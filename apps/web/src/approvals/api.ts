@@ -5,7 +5,7 @@
  * Uses apiFetch/apiGet/apiPost from project utils.
  * Includes mock fallback for development when backend is not available.
  */
-import { apiFetch, apiGet, apiPost } from '../utils/api'
+import { apiFetch, apiGet, apiPost, type ApiFetchOptions } from '../utils/api'
 import { useLocale } from '../composables/useLocale'
 import type {
   ApprovalTemplateListItemDTO,
@@ -1284,15 +1284,18 @@ export async function approvalRequestError(response: Response): Promise<never> {
   throw new ApprovalApiError(message, response.status, payload?.error?.code, details)
 }
 
+export type ApprovalGroupSessionCheck = NonNullable<ApiFetchOptions['assertSession']>
+
 /**
  * POST + parse-JSON, surfacing a failed response via `approvalRequestError` instead of the
  * generic `apiPost` throw. Used by `createApproval` and `dispatchAction` — the two write paths
  * B1-04 covers; every other approval-template endpoint below is unchanged.
  */
-async function postApprovalJson<T>(path: string, payload: unknown): Promise<T> {
+async function postApprovalJson<T>(path: string, payload: unknown, assertSession?: ApprovalGroupSessionCheck): Promise<T> {
   const response = await apiFetch(path, {
     method: 'POST',
     body: JSON.stringify(payload),
+    assertSession,
   })
   if (!response.ok) {
     await approvalRequestError(response)
@@ -1307,18 +1310,19 @@ async function postApprovalJson<T>(path: string, payload: unknown): Promise<T> {
  * (acceptance J's session-org retry flow branches on `SESSION_ORG_REQUIRED`), which the generic
  * `apiGet`/`apiPost` (utils/api.ts) do not preserve.
  */
-async function getApprovalJson<T>(path: string): Promise<T> {
-  const response = await apiFetch(path)
+async function getApprovalJson<T>(path: string, assertSession?: ApprovalGroupSessionCheck): Promise<T> {
+  const response = await apiFetch(path, assertSession ? { assertSession } : undefined)
   if (!response.ok) {
     await approvalRequestError(response)
   }
   return response.json()
 }
 
-async function patchApprovalJson<T>(path: string, payload: unknown): Promise<T> {
+async function patchApprovalJson<T>(path: string, payload: unknown, assertSession?: ApprovalGroupSessionCheck): Promise<T> {
   const response = await apiFetch(path, {
     method: 'PATCH',
     body: JSON.stringify(payload),
+    assertSession,
   })
   if (!response.ok) {
     await approvalRequestError(response)
@@ -1486,15 +1490,16 @@ export function describeApprovalTemplateGroupError(
  * branches on `.code === 'SESSION_ORG_REQUIRED'` (acceptance J); the sections view reads only
  * `.message`, so both callers are served by this one implementation.
  */
-export async function listApprovalTemplateGroups(): Promise<ApprovalTemplateGroupDTO[]> {
-  const data = await getApprovalJson<{ groups: ApprovalTemplateGroupDTO[] }>('/api/approval-template-groups')
+export async function listApprovalTemplateGroups(assertSession?: ApprovalGroupSessionCheck): Promise<ApprovalTemplateGroupDTO[]> {
+  const data = await getApprovalJson<{ groups: ApprovalTemplateGroupDTO[] }>('/api/approval-template-groups', assertSession)
   return data.groups
 }
 
-export async function createApprovalTemplateGroup(name: string): Promise<ApprovalTemplateGroupDTO> {
+export async function createApprovalTemplateGroup(name: string, assertSession?: ApprovalGroupSessionCheck): Promise<ApprovalTemplateGroupDTO> {
   const data = await postApprovalJson<{ group: ApprovalTemplateGroupDTO }>(
     '/api/approval-template-groups',
     { name },
+    assertSession,
   )
   return data.group
 }
@@ -1502,26 +1507,30 @@ export async function createApprovalTemplateGroup(name: string): Promise<Approva
 export async function renameApprovalTemplateGroup(
   groupId: string,
   name: string,
+  assertSession?: ApprovalGroupSessionCheck,
 ): Promise<ApprovalTemplateGroupDTO> {
   const data = await patchApprovalJson<{ group: ApprovalTemplateGroupDTO }>(
     `/api/approval-template-groups/${encodeURIComponent(groupId)}`,
     { name },
+    assertSession,
   )
   return data.group
 }
 
-export async function archiveApprovalTemplateGroup(groupId: string): Promise<ApprovalTemplateGroupDTO> {
+export async function archiveApprovalTemplateGroup(groupId: string, assertSession?: ApprovalGroupSessionCheck): Promise<ApprovalTemplateGroupDTO> {
   const data = await postApprovalJson<{ group: ApprovalTemplateGroupDTO }>(
     `/api/approval-template-groups/${encodeURIComponent(groupId)}/archive`,
     {},
+    assertSession,
   )
   return data.group
 }
 
-export async function unarchiveApprovalTemplateGroup(groupId: string): Promise<ApprovalTemplateGroupDTO> {
+export async function unarchiveApprovalTemplateGroup(groupId: string, assertSession?: ApprovalGroupSessionCheck): Promise<ApprovalTemplateGroupDTO> {
   const data = await postApprovalJson<{ group: ApprovalTemplateGroupDTO }>(
     `/api/approval-template-groups/${encodeURIComponent(groupId)}/unarchive`,
     {},
+    assertSession,
   )
   return data.group
 }

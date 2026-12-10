@@ -155,6 +155,8 @@
             >
               <template #trigger>{{ navLabels.organizationMenu }}</template>
               <router-link v-if="canManageUsers" to="/admin/users" class="nav-link" role="menuitem">{{ navLabels.membersAuthorization }}</router-link>
+              <!-- Same platform-admin gate as 成员与授权. A member of this menu only; 最近 does not record it. -->
+              <router-link v-if="canManageUsers" to="/admin/org-profile" class="nav-link" role="menuitem">{{ navLabels.enterpriseProfile }}</router-link>
               <router-link v-if="canManageUsers" to="/admin/roles" class="nav-link" role="menuitem">{{ navLabels.roles }}</router-link>
               <router-link v-if="canManageScopeEntry" to="/admin/role-delegation" class="nav-link" role="menuitem">{{ navLabels.managementScope }}</router-link>
               <router-link v-if="canManagePermissionSources" to="/admin/permissions" class="nav-link" role="menuitem">{{ navLabels.permissionSources }}</router-link>
@@ -231,10 +233,17 @@
           :pages="recentPageSources"
           :is-app-visible="isRecentAppVisible"
         />
-        <!-- Enterprise chip mount point (not built here): an enterprise logo / short name /
-             switcher goes HERE, between the 最近 menu and the account trigger. `.nav-actions` is a
-             flex row with a gap, so a sibling placed here needs no layout change. Nothing renders
-             in this position today. -->
+        <ShellOrgChip
+          v-if="showOrgChip && orgItems.length"
+          :items="orgItems"
+          :current-org-id="currentOrgId"
+          :is-platform-admin="canManageUsers"
+          :switching="switchingOrg"
+          :error="orgSwitchError"
+          :locale="locale"
+          @request-switch="requestSwitch"
+          @open-settings="canManageUsers && $router.push('/admin/org-profile')"
+        />
         <!-- Account menu (2026-12-05). The top-right used to be five separate things in a row: a
              language select, the account e-mail, 我的委托, 我的会话 and 退出登录. They are now one
              trigger showing the person's NAME, with those entries inside. The language select is
@@ -319,11 +328,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, provide, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { adminAccessCapabilitiesState, reconcileAdminAccessCapabilities } from './composables/adminAccessCapabilities'
 import { useAuth } from './composables/useAuth'
 import { useLocale } from './composables/useLocale'
+import { shellOrgProfilesRefreshKey, shellOrgSwitcherAvailableKey, useShellOrgSwitcher } from './composables/useShellOrgSwitcher'
+import { provideOrgOptionLabels } from './composables/useOrgOptionLabel'
 import { usePlugins } from './composables/usePlugins'
 import ApprovalTodoBadge from './approvals/components/ApprovalTodoBadge.vue'
 import ApprovalBatchTransferNavEntry from './approvals/components/ApprovalBatchTransferNavEntry.vue'
@@ -331,6 +342,7 @@ import TasksTodoBadge from './tasks/TasksTodoBadge.vue'
 import { canSeeTasksEntry } from './tasks/tasksAccess'
 import ShellChromeBoundary from './components/ShellChromeBoundary.vue'
 import ShellNavMenu from './components/layout/ShellNavMenu.vue'
+import ShellOrgChip from './components/layout/ShellOrgChip.vue'
 import ShellRecentMenu from './components/layout/ShellRecentMenu.vue'
 import { isPlatformAppAccessible, isPlatformAppFeatureEnabled, type PlatformAppSummary } from './composables/usePlatformApps'
 import { setMultitableApiErrorLocaleResolver } from './multitable/api/client'
@@ -377,6 +389,13 @@ const isPublicRoute = computed(() => {
     || route.meta?.skipShellBootstrap === true
 })
 const attendanceFocused = computed(() => isAttendanceFocused())
+const showOrgChip = computed(() => showNav.value && !isPublicRoute.value)
+const {
+  items: orgItems, currentOrgId, switching: switchingOrg, error: orgSwitchError, available, requestSwitch, refreshProfiles,
+} = useShellOrgSwitcher(showOrgChip, () => route.path)
+provide(shellOrgSwitcherAvailableKey, available)
+provideOrgOptionLabels(orgItems)
+provide(shellOrgProfilesRefreshKey, refreshProfiles)
 const plmWorkbenchFocused = computed(() => isPlmWorkbenchFocused())
 const isAdmin = computed(() => hasFeature('attendanceAdmin'))
 const canManageUsers = computed(() => {
@@ -445,7 +464,7 @@ const showMoreAdminGroup = computed(() => canManageUsers.value || isAdmin.value)
 // A menu trigger is highlighted while the current route is one of its members'. `route.path` is
 // compared against the same paths the links in the template point at; `shell-topbar-groups.spec.ts`
 // walks every rendered member link and fails if one is missing here.
-const ORGANIZATION_MENU_PATHS = ['/admin/users', '/admin/roles', '/admin/role-delegation', '/admin/permissions']
+const ORGANIZATION_MENU_PATHS = ['/admin/users', '/admin/org-profile', '/admin/roles', '/admin/role-delegation', '/admin/permissions']
 const MORE_MENU_PATHS = [
   '/apps',
   '/integrations/workbench',
@@ -540,6 +559,7 @@ const navLabels = computed(() => {
       moreData: '数据与集成',
       moreAdmin: '系统管理',
       membersAuthorization: '成员与授权',
+      enterpriseProfile: '企业信息',
       roles: '角色',
       managementScope: '管理范围',
       permissionSources: '权限来源与例外',
@@ -581,6 +601,7 @@ const navLabels = computed(() => {
     moreData: 'Data and integration',
     moreAdmin: 'Administration',
     membersAuthorization: 'Members and authorization',
+    enterpriseProfile: 'Enterprise Profile',
     roles: 'Roles',
     managementScope: 'Management scope',
     permissionSources: 'Permission sources and exceptions',

@@ -84,6 +84,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
 import { ElearningApiError } from '../services/elearning'
 import {
@@ -99,6 +100,7 @@ import {
 } from '../services/elearningPractice'
 import { elearningErrorMessage, elearningFailure, elearningLabel } from './elearningLabels'
 
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const requestIds = createElearningPracticeRequestIds()
 const sets = ref<ElearningPracticeSet[]>([])
@@ -128,7 +130,8 @@ async function refreshWrong(): Promise<void> {
     wrongQuestions.value = []
     return
   }
-  const result = await listElearningWrongQuestions(setId)
+  const result = await listElearningWrongQuestions(setId, draftSession.fetch)
+  if (!draftSession.isCurrent()) return
   if (result.practiceSetId !== setId) throw new ElearningApiError('invalid_response', 200)
   wrongQuestions.value = result.questions
 }
@@ -145,11 +148,13 @@ async function startSession(): Promise<void> {
   try {
     const practiceSetId = selectedSetId.value
     const practiceMode = mode.value
-    session.value = await startElearningPracticeSession({
+    const nextSession = await startElearningPracticeSession({
       requestId: requestIds.forSession(practiceSetId, practiceMode),
       practiceSetId,
       mode: practiceMode,
-    })
+    }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
+    session.value = nextSession
     requestIds.settleSession(practiceSetId, practiceMode)
     questionIndex.value = 0
     selectedOptionIds.value = []
@@ -159,6 +164,7 @@ async function startSession(): Promise<void> {
       : ''
     await refreshWrong()
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     statusTone.value = 'error'
     status.value = errorText(error)
   } finally {
@@ -183,7 +189,7 @@ function onOptionChange(event: Event, optionId: string): void {
 async function submitAnswer(): Promise<void> {
   const activeSession = session.value
   const question = currentQuestion.value
-  if (!activeSession || !question || busy.value) return
+  if (!activeSession || !question || busy.value || !draftSession.isCurrent()) return
   if (selectedOptionIds.value.length === 0) {
     statusTone.value = 'error'
     status.value = elearningLabel('validation.practiceAnswerRequired', isZh.value)
@@ -200,7 +206,8 @@ async function submitAnswer(): Promise<void> {
       ),
       questionRevisionId: question.questionRevisionId,
       selectedOptionIds: selected,
-    })
+    }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     statusTone.value = 'info'
     status.value = result.wrongState === 'resolved'
       ? elearningLabel('practiceLearner.resolved', isZh.value)
@@ -208,10 +215,12 @@ async function submitAnswer(): Promise<void> {
         ? elearningLabel('practiceLearner.correct', isZh.value)
         : elearningLabel('practiceLearner.wrong', isZh.value)
     if (result.wrongState !== 'unchanged') await refreshWrong()
+    if (!draftSession.isCurrent()) return
     questionIndex.value += 1
     selectedOptionIds.value = []
     if (!currentQuestion.value) status.value = elearningLabel('practiceLearner.finished', isZh.value)
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     statusTone.value = 'error'
     status.value = errorText(error)
   } finally {
@@ -220,21 +229,25 @@ async function submitAnswer(): Promise<void> {
 }
 
 watch(selectedSetId, () => {
+  if (!draftSession.isCurrent()) return
   session.value = null
   questionIndex.value = 0
   selectedOptionIds.value = []
   void refreshWrong().catch((error) => {
+    if (!draftSession.isCurrent()) return
     statusTone.value = 'error'
     status.value = errorText(error)
   })
 })
 
 onMounted(() => {
-  void listElearningPracticeSets()
+  void listElearningPracticeSets(draftSession.fetch)
     .then((result) => {
+      if (!draftSession.isCurrent()) return
       sets.value = result.practiceSets
     })
     .catch((error) => {
+      if (!draftSession.isCurrent()) return
       statusTone.value = 'error'
       status.value = errorText(error)
     })

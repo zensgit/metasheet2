@@ -315,6 +315,7 @@ import {
 
 const { isZh } = useLocale()
 const {
+  draft: draftSession,
   visible: sessionOrgVisible,
   orgs: sessionOrgIds,
   selectedOrgId: sessionOrgSelectedId,
@@ -613,7 +614,9 @@ async function confirmWatchChallenge(selections: [string, string]): Promise<void
       challenge.challengeId,
       watchChallengeRequestId(currentSession, challenge.challengeId, selections),
       selections,
+      draftSession.fetch,
     )
+    if (!draftSession.isCurrent()) return
     if (watchStopped || epoch !== watchEpoch || sessionId !== currentSession) return
     challengeAckIdentity = null
     const shouldResume = resumePlaybackAfterChallenge
@@ -632,7 +635,7 @@ async function confirmWatchChallenge(selections: [string, string]): Promise<void
         epoch,
         currentSession,
       )
-      if (resumeStatus === 'stale') return
+      if (resumeStatus === 'stale' || !draftSession.isCurrent()) return
       writeStatus(
         elearningLabel(
           resumeStatus === 'resumed'
@@ -646,6 +649,7 @@ async function confirmWatchChallenge(selections: [string, string]): Promise<void
       )
     }
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (!watchStopped && epoch === watchEpoch && sessionId === currentSession) {
       writeStatus(formatError(error), 'error')
     }
@@ -768,7 +772,8 @@ async function renewPlaybackTicket(
 ): Promise<void> {
   if (!isCurrentPlaybackContext(epoch, courseVersionId, itemId) || !itemId) return
   try {
-    const ticket = await issueElearningPlaybackTicket(itemId)
+    const ticket = await issueElearningPlaybackTicket(itemId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     if (!isCurrentPlaybackContext(epoch, courseVersionId, itemId)) return
     if (!isUsablePlaybackTicket(ticket, itemId)) {
       rejectPlaybackTicket()
@@ -777,6 +782,7 @@ async function renewPlaybackTicket(
     applyRenewedPlaybackTicket(ticket.token)
     schedulePlaybackTicketRenewal(ticket.expiresAt, ticket.ttlSeconds)
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (!isCurrentPlaybackContext(epoch, courseVersionId, itemId)) return
     writeStatus(formatError(error), 'error')
     stopWatchSession()
@@ -833,7 +839,8 @@ function isNaturalVideoEnd(video: HTMLVideoElement | null): boolean {
 }
 
 async function ensureV01Ready(): Promise<void> {
-  const capabilities = await getElearningCapabilities()
+  const capabilities = await getElearningCapabilities(draftSession.fetch)
+  if (!draftSession.isCurrent()) return
   assessmentReady.value = isElearningLearnerReady(capabilities)
   contentEnabled.value = isElearningContentReady(capabilities)
   enrollmentEnabled.value = capabilities.enabled === true
@@ -880,9 +887,11 @@ async function enrollAndStart(course: ElearningLearnerCourse): Promise<void> {
   let assessmentToStart: ElearningLearnerAssessmentCourse | null = null
   try {
     const requestId = enrollmentRequestId(course.courseId)
-    await enrollElearningCourse(course.courseId, requestId)
+    await enrollElearningCourse(course.courseId, requestId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     enrollmentRequestIdentity = null
     await refreshCourses()
+    if (!draftSession.isCurrent()) return
     const refreshed = courses.value.find((candidate) => (
       candidate.courseId === course.courseId
       && candidate.courseVersionId === course.courseVersionId
@@ -890,6 +899,7 @@ async function enrollAndStart(course: ElearningLearnerCourse): Promise<void> {
     if (refreshed && isElearningAssessmentCourse(refreshed)) assessmentToStart = refreshed
     writeStatus(elearningLabel('learner.enrolledContinue', isZh.value), 'info')
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     writeStatus(formatError(error), 'error')
   } finally {
     busy.value = false
@@ -898,8 +908,9 @@ async function enrollAndStart(course: ElearningLearnerCourse): Promise<void> {
 }
 
 async function refreshCourses(): Promise<void> {
-  if (!ready.value) return
-  const result = await listMyElearningCourses()
+  if (!ready.value || !draftSession.isCurrent()) return
+  const result = await listMyElearningCourses(draftSession.fetch)
+  if (!draftSession.isCurrent()) return
   courses.value = assessmentReady.value
     ? result.courses
     : result.courses.filter((course) => !isElearningAssessmentCourse(course))
@@ -909,6 +920,7 @@ async function onContentCompleted(): Promise<void> {
   try {
     await refreshCourses()
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     writeStatus(formatError(error), 'error')
   }
 }
@@ -941,7 +953,8 @@ async function flushHeartbeatQueue(): Promise<void> {
         sequence: lastSequence + 1,
         positionMs: beat.positionMs,
         playing: beat.playing,
-      })
+      }, draftSession.fetch)
+      if (!draftSession.isCurrent()) return
       if (watchStopped || epoch !== watchEpoch || sessionId !== currentSession) {
         break
       }
@@ -957,6 +970,7 @@ async function flushHeartbeatQueue(): Promise<void> {
       }
     }
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (drainEpoch === watchEpoch) {
       writeStatus(formatError(error), 'error')
       stopWatchSession()
@@ -1127,15 +1141,18 @@ function clearOwnedDraftSaveError(attempt?: string, epoch?: number): void {
 
 async function runPendingDraftSave(): Promise<void> {
   while (pendingDraft && attemptId.value) {
+    if (!draftSession.isCurrent()) return
     const payload = pendingDraft
     pendingDraft = null
     const currentAttempt = attemptId.value
     const epoch = examEpoch
     try {
-      const result = await saveElearningExamAnswers(currentAttempt, payload)
+      const result = await saveElearningExamAnswers(currentAttempt, payload, draftSession.fetch)
+      if (!draftSession.isCurrent()) return
       if (ownsDraftSave(currentAttempt, epoch)) applyExamDeadline(result.deadlineAt)
       clearOwnedDraftSaveError(currentAttempt, epoch)
     } catch (error) {
+      if (!draftSession.isCurrent()) return
       if (await handleAttemptExpired(error, {
         expectedAttempt: currentAttempt,
         expectedEpoch: epoch,
@@ -1149,7 +1166,7 @@ async function runPendingDraftSave(): Promise<void> {
 }
 
 function queueDraftSave(): void {
-  if (examLocked.value || !attemptId.value || !paper.value) return
+  if (examLocked.value || !attemptId.value || !paper.value || !draftSession.isCurrent()) return
   pendingDraft = canonicalDraft()
   saveWork = saveWork.then(runPendingDraftSave, runPendingDraftSave)
 }
@@ -1214,9 +1231,11 @@ async function startWatch(course: ElearningLearnerAssessmentCourse): Promise<voi
   const courseVersionId = course.courseVersionId
   const itemId = course.video.itemId
   try {
-    const watch = await startElearningWatch(itemId)
+    const watch = await startElearningWatch(itemId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     if (!ownsPendingWatchStart(epoch, courseVersionId)) return
-    const ticket = await issueElearningPlaybackTicket(itemId)
+    const ticket = await issueElearningPlaybackTicket(itemId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     if (!ownsPendingWatchStart(epoch, courseVersionId)) return
     if (!isUsablePlaybackTicket(ticket, itemId)) {
       writeStatus(formatError(null), 'error')
@@ -1235,6 +1254,7 @@ async function startWatch(course: ElearningLearnerAssessmentCourse): Promise<voi
       await refreshCourses()
     }
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (!ownsPendingWatchStart(epoch, courseVersionId)) return
     writeStatus(formatError(error), 'error')
   } finally {
@@ -1256,11 +1276,12 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
   busy.value = true
   try {
     await awaitExamDraftSaves()
-    if (examEpoch !== epochBeforeDraftDrain || statusSource === 'draft') return
+    if (examEpoch !== epochBeforeDraftDrain || statusSource === 'draft' || !draftSession.isCurrent()) return
     clearStatus()
     pendingDraft = null
     examEpoch += 1
-    const result = await startElearningExam(course.exam.itemId)
+    const result = await startElearningExam(course.exam.itemId, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     clearExamDeadline()
     examCourseVersionId.value = course.courseVersionId
     paper.value = result.paper
@@ -1277,6 +1298,7 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
       ]),
     )
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     const currentAttempt = attemptId.value
     const locksCurrentAttempt = currentAttempt !== null
       && examCourseVersionId.value === course.courseVersionId
@@ -1294,7 +1316,7 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
 }
 
 async function submitExam(): Promise<void> {
-  if (busy.value || !ready.value || !attemptId.value || !paper.value) return
+  if (busy.value || !ready.value || !attemptId.value || !paper.value || !draftSession.isCurrent()) return
   if (!examFullyAnswered.value) return
   const currentAttempt = attemptId.value
   const currentEpoch = examEpoch
@@ -1302,9 +1324,11 @@ async function submitExam(): Promise<void> {
   busy.value = true
   try {
     await awaitExamDraftSaves()
-    if (attemptId.value !== currentAttempt || examEpoch !== currentEpoch) return
+    if (attemptId.value !== currentAttempt || examEpoch !== currentEpoch || !draftSession.isCurrent()) return
     const payload = canonicalDraft()
-    examResult.value = await submitElearningExam(currentAttempt, payload)
+    const result = await submitElearningExam(currentAttempt, payload, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
+    examResult.value = result
     examEpoch += 1
     clearExamDeadline()
     paper.value = null
@@ -1312,6 +1336,7 @@ async function submitExam(): Promise<void> {
     clearOwnedDraftSaveError()
     await refreshCourses()
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (await handleAttemptExpired(error, {
       expectedAttempt: currentAttempt,
       expectedEpoch: currentEpoch,
@@ -1331,6 +1356,7 @@ onMounted(() => {
   void ensureV01Ready()
     .then(() => refreshCourses())
     .catch((error) => {
+      if (!draftSession.isCurrent()) return
       writeStatus(formatError(error), 'error')
     })
     .finally(() => {

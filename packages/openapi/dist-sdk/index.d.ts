@@ -14914,6 +14914,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/org-profile/logo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Upload or replace the verified session organization's logo
+         * @description Requires a platform administrator with active membership in the session organization and an existing organization profile. The server validates the static PNG or single-frame JPEG image, dimensions and size. Re-uploading identical bytes preserves the version. Changes increment the shared profile version. No query parameters or organization selectors are accepted. All responses are private, no-store.
+         */
+        put: operations["putAdminOrgProfileLogo"];
+        post?: never;
+        /**
+         * Remove the verified session organization's logo
+         * @description Uses the same membership, administrator and version checks as an upload. Removing an absent logo from an existing profile preserves the version; a successful removal returns a null logo.
+         */
+        delete: operations["deleteAdminOrgProfileLogo"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/org-profiles/mine": {
         parameters: {
             query?: never;
@@ -14923,7 +14947,7 @@ export interface paths {
         };
         /**
          * List the enterprise names of the caller's own organizations
-         * @description Any signed-in user. Takes no parameter: any query key is answered 400 ORG_PROFILE_UNKNOWN_PARAMETERS. One item per active membership of the caller (the same set as /api/auth/session-orgs), in organization id order; an organization without a profile has a null name and short name. `currentOrgId` is the organization of the verified session token, and only when the caller is still an active member of it; no header, query or body can set it. Answers carry Cache-Control private, no-store, including the refusals of the JSON body parser (400, a body that is not valid JSON) and of the global session gate (401), which run before this route.
+         * @description Any signed-in user. Takes no parameter: any query key is answered 400 ORG_PROFILE_UNKNOWN_PARAMETERS. One item per active membership of the caller (the same set as /api/auth/session-orgs), in organization id order; an organization without a profile has a null name, short name and logo. A saved logo is a server-generated image data URL. `currentOrgId` is the organization of the verified session token, and only when the caller is still an active member of it; no header, query or body can set it. Answers carry Cache-Control private, no-store, including the refusals of the JSON body parser (400, a body that is not valid JSON) and of the global session gate (401), which run before this route.
          */
         get: operations["listMyOrgProfiles"];
         put?: never;
@@ -19753,11 +19777,14 @@ export interface components {
                 };
             };
         };
+        /** @description PNG or JPEG data URL assembled by the server from the stored image, or null */
+        OrgProfileLogo: string | null;
         OrgProfileMineItem: {
             orgId: string;
             /** @description Null while the organization has no profile */
             name: string | null;
             shortName: string | null;
+            logo: components["schemas"]["OrgProfileLogo"];
         };
         OrgProfileMine: {
             /** @description The organization of the verified session token while the caller is an active member of it; otherwise null */
@@ -19771,6 +19798,7 @@ export interface components {
             shortName: string | null;
             /** @description Zero while the organization has no profile */
             version: number;
+            logo: components["schemas"]["OrgProfileLogo"];
             /** @description The enterprise name of this organization's active DingTalk directory integration, when there is exactly one valid one */
             suggestedName: string | null;
         };
@@ -19788,6 +19816,26 @@ export interface components {
             shortName: string | null;
             version: number;
         };
+        AdminOrgProfileLogoPut: {
+            /**
+             * Format: byte
+             * @description Canonical base64 of a PNG or JPEG image of 16 to 512 pixels per dimension and at most 65536 bytes
+             */
+            base64: string;
+            expectedVersion: number;
+        };
+        AdminOrgProfileLogoDelete: {
+            expectedVersion: number;
+        };
+        AdminOrgProfileLogoSaved: {
+            /** @enum {boolean} */
+            ok: true;
+            data: {
+                orgId: string;
+                logo: components["schemas"]["OrgProfileLogo"];
+                version: number;
+            };
+        };
         /** @description Values-free rejection of a profile request; fixed codes and tokens only. */
         AdminOrgProfileInvalid: {
             /** @enum {boolean} */
@@ -19799,9 +19847,9 @@ export interface components {
                 /** @description Present for ORG_PROFILE_INVALID only */
                 details?: {
                     /** @enum {string} */
-                    field: "body" | "name" | "shortName" | "expectedVersion";
+                    field: "body" | "name" | "shortName" | "expectedVersion" | "base64";
                     /** @enum {string} */
-                    reason: "not_object" | "required" | "not_string" | "invalid_unicode" | "newline" | "control_character" | "bidi_control" | "zero_width" | "blank_character" | "empty" | "too_long" | "combining_marks" | "no_letter_or_number" | "mixed_script" | "not_version";
+                    reason: "not_object" | "required" | "not_string" | "invalid_unicode" | "newline" | "control_character" | "bidi_control" | "zero_width" | "blank_character" | "empty" | "too_long" | "combining_marks" | "no_letter_or_number" | "mixed_script" | "not_version" | "invalid_base64" | "invalid_image" | "invalid_dimensions" | "too_large";
                 };
             };
         };
@@ -28886,6 +28934,128 @@ export interface operations {
             };
         };
     };
+    putAdminOrgProfileLogo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminOrgProfileLogoPut"];
+            };
+        };
+        responses: {
+            /** @description The current logo and shared profile version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOrgProfileLogoSaved"];
+                };
+            };
+            /** @description The query, fields, image or version are invalid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOrgProfileInvalid"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Administrator or active membership required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SESSION_ORG_REQUIRED, ORG_PROFILE_REQUIRED or ORG_PROFILE_VERSION_CONFLICT */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Organization profile is temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    deleteAdminOrgProfileLogo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminOrgProfileLogoDelete"];
+            };
+        };
+        responses: {
+            /** @description The current logo and shared profile version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOrgProfileLogoSaved"];
+                };
+            };
+            /** @description The query, fields, image or version are invalid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOrgProfileInvalid"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Administrator or active membership required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description SESSION_ORG_REQUIRED, ORG_PROFILE_REQUIRED or ORG_PROFILE_VERSION_CONFLICT */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Organization profile is temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     listMyOrgProfiles: {
         parameters: {
             query?: never;
@@ -28895,7 +29065,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The caller's organizations with their enterprise names */
+            /** @description The caller's organizations with their enterprise names and logos */
             200: {
                 headers: {
                     [name: string]: unknown;
