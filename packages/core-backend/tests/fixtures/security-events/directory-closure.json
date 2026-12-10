@@ -6183,10 +6183,10 @@
     },
     {
       "file": "packages/core-backend/src/routes/org-profile.ts",
-      "symbol": "orgProfileRouter",
+      "symbol": "finishWrite",
       "category": "audit-call",
       "ordinal": 1,
-      "sha256": "6897d76e447372ed9af9e9cda3bbc3860ba93bd377bfd07e2076c235f4f16ce2",
+      "sha256": "64770e6bc2676141e83a51826d1bda8c512f821a36dd5bac8fd82b033a5bedd3",
       "coverage": "pending_other_source"
     },
     {
