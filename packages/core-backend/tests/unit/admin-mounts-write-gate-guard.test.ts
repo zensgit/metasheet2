@@ -174,6 +174,8 @@ vi.mock('../../src/auth/directory-web-login', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'directory-web-login'))
 vi.mock('../../src/directory/directory-sync', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'directory-sync'))
+vi.mock('../../src/directory/account-owner-review', async (importOriginal) =>
+  probe.wrap(await importOriginal<Record<string, unknown>>(), 'account-owner-review'))
 vi.mock('../../src/directory/directory-sync-scheduler', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'directory-sync-scheduler'))
 vi.mock('../../src/directory/directory-sync-alert-delivery', async (importOriginal) =>
@@ -503,7 +505,7 @@ function parseGate(gate: string): { file: string; branches: string[][] } | null 
 }
 
 // ---------------------------------------------------------------------------
-// 登记表（84 条）——`reg` = 注册文件，`gate` = 注册文件 + 门函数名链；均由「fixture 自检」对源码自证
+// 登记表（85 条）——`reg` = 注册文件，`gate` = 注册文件 + 门函数名链；均由「fixture 自检」对源码自证
 // ---------------------------------------------------------------------------
 
 interface WriteRouteEntry {
@@ -567,7 +569,7 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'admin-users', method: 'post', path: '/api/admin/users/:id/activate', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-users', method: 'post', path: '/api/admin/login-aliases/backfill', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
 
-  // --- routes/admin-directory.ts（23 条） ---
+  // --- routes/admin-directory.ts（24 条） ---
   { mount: 'admin-directory', method: 'post', path: '/dingtalk/work-notification/test', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'put', path: '/dingtalk/work-notification', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/dingtalk/work-notification/verify', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
@@ -581,6 +583,7 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'admin-directory', method: 'post', path: '/integrations/test', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/sync', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/sync/preview', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/runs/:runId/ownership-conflicts/:accountId/retain', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/accounts/:accountId/bind', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/accounts/:accountId/admit-user', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/accounts/batch-bind', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
@@ -684,10 +687,10 @@ const NON_ADMIN_USER: Record<string, unknown> = Object.freeze({
 })
 
 /**
- * 路径参数 fixture。`admin-directory` 的四个 id 形参用 uuid 形状：门之后的处理器会（或将会）对畸形 id
+ * 路径参数 fixture。`admin-directory` 的五个 id 形参用 uuid 形状：门之后的处理器会（或将会）对畸形 id
  * 答 400，非管理员用例不受影响（门在前），但只有 uuid 形状的值才能让管理员侧的控制组量到 400 之后的逻辑。
  */
-const UUID_SHAPED_PARAMS = ['eventId', 'integrationId', 'accountId', 'alertId'] as const
+const UUID_SHAPED_PARAMS = ['eventId', 'integrationId', 'accountId', 'alertId', 'runId'] as const
 
 const PARAM_VALUES: Readonly<Record<string, string>> = {
   templateId: 'tpl-1',
@@ -697,6 +700,7 @@ const PARAM_VALUES: Readonly<Record<string, string>> = {
   inviteId: 'inv-1',
   id: 'u-target',
   sessionId: 'sess-1',
+  runId: '55555555-5555-4555-8555-555555555555',
   integrationId: '22222222-2222-4222-8222-222222222222',
   accountId: '33333333-3333-4333-8333-333333333333',
   alertId: '44444444-4444-4444-8444-444444444444',
@@ -908,12 +912,12 @@ describe('/api/admin 挂载点写路由守卫 — fixture 自检', () => {
     }
   })
 
-  it('登记表条数与分族口径固定：84 条 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
-    expect(REGISTRY).toHaveLength(84)
+  it('登记表条数与分族口径固定：85 条 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
+    expect(REGISTRY).toHaveLength(85)
     expect(REGISTRY.filter((e) => e.family === 'delegation')).toHaveLength(2)
     expect(REGISTRY.filter((e) => e.family === 'middleware')).toHaveLength(4)
     expect(REGISTRY.filter((e) => e.family === 'inline')).toHaveLength(1)
-    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(75)
+    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(76)
     expect(REGISTRY.filter((e) => e.family === 'operation')).toHaveLength(2)
     // 每条都必须带来源：reg = 该挂载点的注册文件；gate 可解析，且每条分支链的最后一环是本族的门函数
     for (const entry of REGISTRY) {

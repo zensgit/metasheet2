@@ -1,9 +1,9 @@
 paths:
   /api/admin/directory/integrations/{integrationId}/runs/{runId}/ownership-conflicts:
-    parameters:
-      - &integrationId { in: path, name: integrationId, required: true, schema: { type: string, format: uuid } }
-      - &runId { in: path, name: runId, required: true, schema: { type: string, format: uuid } }
     get:
+      parameters:
+        - &integrationId { in: path, name: integrationId, required: true, schema: { type: string, format: uuid } }
+        - &runId { in: path, name: runId, required: true, schema: { type: string, format: uuid } }
       operationId: listDirectoryAccountOwnerConflicts
       summary: Inspect same-organization ownership conflicts from the latest completed sync
       security: [{ bearerAuth: [] }]
@@ -37,11 +37,11 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '500': { description: The review could not be read }
   /api/admin/directory/integrations/{integrationId}/runs/{runId}/ownership-conflicts/{accountId}/retain:
-    parameters:
-      - *integrationId
-      - *runId
-      - { in: path, name: accountId, required: true, schema: { type: string, format: uuid } }
     post:
+      parameters:
+        - *integrationId
+        - *runId
+        - { in: path, name: accountId, required: true, schema: { type: string, format: uuid } }
       operationId: retainDirectoryAccountOwner
       summary: Confirm that one directory member stays on its existing connection
       description: Repeating the same current decision is safe. Later syncs skip this identity on the requesting connection.

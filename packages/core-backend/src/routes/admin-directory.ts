@@ -1044,8 +1044,7 @@ export function adminDirectoryRouter(): Router {
     }
   })
 
-  const ownershipReviewPath = '/integrations/:integrationId/runs/:runId/ownership-conflicts'
-  router.get(ownershipReviewPath, async (req: Request, res: Response) => {
+  router.get('/integrations/:integrationId/runs/:runId/ownership-conflicts', async (req: Request, res: Response) => {
     if (!await ensurePlatformAdmin(req, res)) return
     if (!validateIdParam(req, res, 'integrationId') || !validateIdParam(req, res, 'runId')) return
     try {
@@ -1056,7 +1055,7 @@ export function adminDirectoryRouter(): Router {
     }
   })
 
-  router.post(ownershipReviewPath + '/:accountId/retain', async (req: Request, res: Response) => {
+  router.post('/integrations/:integrationId/runs/:runId/ownership-conflicts/:accountId/retain', async (req: Request, res: Response) => {
     const actor = await ensurePlatformAdmin(req, res)
     if (!actor || !validateIdParam(req, res, 'integrationId') || !validateIdParam(req, res, 'runId')
       || !validateIdParam(req, res, 'accountId')) return

@@ -52,10 +52,7 @@ export interface paths {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                integrationId: string;
-                runId: string;
-            };
+            path?: never;
             cookie?: never;
         };
         /** Inspect same-organization ownership conflicts from the latest completed sync */
@@ -72,11 +69,7 @@ export interface paths {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                integrationId: string;
-                runId: string;
-                accountId: string;
-            };
+            path?: never;
             cookie?: never;
         };
         get?: never;

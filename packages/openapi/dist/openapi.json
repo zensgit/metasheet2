@@ -16878,27 +16878,27 @@
       }
     },
     "/api/admin/directory/integrations/{integrationId}/runs/{runId}/ownership-conflicts": {
-      "parameters": [
-        {
-          "in": "path",
-          "name": "integrationId",
-          "required": true,
-          "schema": {
-            "type": "string",
-            "format": "uuid"
-          }
-        },
-        {
-          "in": "path",
-          "name": "runId",
-          "required": true,
-          "schema": {
-            "type": "string",
-            "format": "uuid"
-          }
-        }
-      ],
       "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "integrationId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "operationId": "listDirectoryAccountOwnerConflicts",
         "summary": "Inspect same-organization ownership conflicts from the latest completed sync",
         "security": [
@@ -16985,36 +16985,36 @@
       }
     },
     "/api/admin/directory/integrations/{integrationId}/runs/{runId}/ownership-conflicts/{accountId}/retain": {
-      "parameters": [
-        {
-          "in": "path",
-          "name": "integrationId",
-          "required": true,
-          "schema": {
-            "type": "string",
-            "format": "uuid"
-          }
-        },
-        {
-          "in": "path",
-          "name": "runId",
-          "required": true,
-          "schema": {
-            "type": "string",
-            "format": "uuid"
-          }
-        },
-        {
-          "in": "path",
-          "name": "accountId",
-          "required": true,
-          "schema": {
-            "type": "string",
-            "format": "uuid"
-          }
-        }
-      ],
       "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "integrationId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "path",
+            "name": "accountId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "operationId": "retainDirectoryAccountOwner",
         "summary": "Confirm that one directory member stays on its existing connection",
         "description": "Repeating the same current decision is safe. Later syncs skip this identity on the requesting connection.",
