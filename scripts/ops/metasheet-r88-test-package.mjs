@@ -54,6 +54,7 @@ const script = fileURLToPath(import.meta.url)
 const windows = process.platform === 'win32'
 const comparable = file => windows ? file.toLowerCase() : file
 const healthHost = '127.0.0.1'
+const offline = 'PM2 backend is not online; install refused before any write'
 
 function regularFile(file) {
   if (!fs.lstatSync(file).isFile() || comparable(fs.realpathSync.native(file)) !== comparable(path.resolve(file))) {
@@ -184,7 +185,23 @@ export function readPm2Instance(root, pm2 = runPm2) {
   if (!Number.isSafeInteger(env.restart_time) || env.restart_time < 0) {
     throw new Error('Unable to verify the PM2 backend restart count')
   }
-  return { id: app.pm_id, pid: app.pid, restarts: env.restart_time, online: pm2Status(app) === 'online' }
+  const instance = { id: app.pm_id, pid: app.pid, restarts: env.restart_time, online: pm2Status(app) === 'online' }
+  // Kept off the enumerable fields so no result object or log line ever carries connection values.
+  Object.defineProperty(instance, 'databaseEnv', { value: pm2DatabaseEnv(env), enumerable: false })
+  return instance
+}
+
+// The keys that decide which database a backend connects to and how (connection-config.ts).
+const databaseKeys = ['DATABASE_URL', 'NODE_ENV', 'DB_SSL', 'DB_SSL_REJECT_UNAUTHORIZED', 'DB_SSL_CA', 'DB_SSL_CERT', 'DB_SSL_KEY']
+
+function pm2DatabaseEnv(env) {
+  const source = env.env && typeof env.env === 'object' ? env.env : {}
+  const out = {}
+  for (const key of databaseKeys) {
+    const value = Object.hasOwn(source, key) ? source[key] : env[key]
+    if (typeof value === 'string') out[key] = value
+  }
+  return out
 }
 
 // `pm2 jlist` reports the process state as pm2_env.status (what `pm2 describe` shows).
@@ -326,6 +343,9 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
 
   const recorded = guard(mode === 'rollback')
   const instance = readPm2Instance(root, pm2)
+  // Rollback must not overwrite anything changed after this package was installed.
+  if (mode === 'rollback') unchangedSinceInstall(recorded)
+  if (mode === 'install' && !instance.online) throw new Error(offline)
   if (dryRun || mode === 'check') {
     return {
       checked: true,
@@ -342,8 +362,24 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
     }
   }
 
+  // Each installed file must still be what this package published, or what the backup holds
+  // when a failed install already restored it. Anything else is a later change: stop.
+  function unchangedSinceInstall(snapshot) {
+    for (const rel of Object.keys(snapshot.files)) {
+      const live = path.join(root, rel)
+      const current = fs.existsSync(live) ? hashFile(live) : null
+      if (current !== files[rel] && current !== snapshot.files[rel]) {
+        throw new Error('Installed file changed after this package was installed; rollback refused before any write: ' + rel)
+      }
+    }
+  }
+
   const lock = await acquireLock(root)
   try {
+    // Re-read under the lock: the state seen before it may be stale.
+    const locked = readPm2Instance(root, pm2)
+    if (locked.id !== instance.id) throw new Error('PM2 backend instance changed during the update')
+    if (mode === 'install' && !locked.online) throw new Error(offline)
     const restart = prepareRestart(root, port)
 
     async function restore() {
@@ -361,6 +397,7 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
     }
 
     if (mode === 'rollback') {
+      unchangedSinceInstall(readBackup(backup))
       await restore()
       return { mode, backup }
     }
@@ -415,6 +452,101 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
   }
 }
 
+// Same KEY=value parsing as Import-AppEnvFile in multitable-onprem-apply-package.ps1 and the
+// loader in ecosystem.config.cjs, so migrate.js sees the file the PM2 backend was started from.
+export function readEnvFile(file) {
+  const env = {}
+  for (const raw of fs.readFileSync(regularFile(file), 'utf8').split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const eq = line.indexOf('=')
+    if (eq <= 0) continue
+    const key = line.slice(0, eq).trim()
+    let value = line.slice(eq + 1).trim()
+    if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) {
+      value = value.slice(1, -1)
+    }
+    if (key) env[key] = value
+  }
+  return env
+}
+
+const migrateEntry = 'packages/core-backend/dist/src/db/migrate.js'
+
+function runMigrateJs(root, args, env) {
+  // stderr goes straight to the operator's console; only stdout is parsed.
+  const result = spawnSync(process.execPath, [path.join(root, migrateEntry), ...args],
+    { cwd: root, env, encoding: 'utf8', timeout: 15 * 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] })
+  return { status: result.status, stdout: result.stdout ?? '' }
+}
+
+function parsePending(stdout) {
+  const count = /^Pending: (\d+)$/m.exec(stdout)
+  const names = [...stdout.matchAll(/^  - (\S+)$/gm)].map(match => match[1])
+  if (!count || Number(count[1]) !== names.length) throw new Error('Unable to read the pending migration list from migrate.js --list')
+  return names
+}
+
+// The migration run is bound to the database of the running PM2 backend and to an approved list.
+// Nothing is printed that carries a connection value; only migration names leave this function.
+export async function migrations({ bundle, root, port = 8900, envFile, approved = null, pm2 = runPm2, migrate = runMigrateJs, prepareRestart = preparePm2Restart }) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local health port')
+  root = fs.realpathSync.native(root)
+  const { files } = readPackage(bundle)
+  const entry = path.join(root, migrateEntry)
+  if (!fs.existsSync(entry) || hashFile(entry) !== files[migrateEntry]) {
+    throw new Error('The installed migrate.js is not the one from this package; install the package first')
+  }
+  envFile = path.resolve(envFile ?? path.join(root, 'docker', 'app.env'))
+  if (!fs.existsSync(envFile)) throw new Error('Env file not found: ' + envFile)
+
+  function plan() {
+    const fileEnv = readEnvFile(envFile)
+    const instance = readPm2Instance(root, pm2)
+    const running = instance.databaseEnv
+    if (!fileEnv.DATABASE_URL) throw new Error('The env file has no DATABASE_URL')
+    if (!running.DATABASE_URL) throw new Error('Cannot read DATABASE_URL from the PM2 backend; the target database cannot be confirmed')
+    if (fileEnv.DATABASE_URL !== running.DATABASE_URL) {
+      throw new Error('The env file and the running PM2 backend point at different databases; stopped')
+    }
+    // The file sets the base; the running instance decides every database connection setting.
+    const env = { ...process.env, ...fileEnv, ...running }
+    const listed = migrate(root, ['--list'], env)
+    if (listed.status !== 0) throw new Error('migrate.js --list failed (exit ' + listed.status + ')')
+    const pending = parsePending(listed.stdout)
+    const outside = pending.filter(name => !MIGRATIONS_NOT_RUN.includes(name))
+    if (outside.length) throw new Error('Pending migrations outside this package scope; stopped: ' + outside.join(', '))
+    return { env, instance, pending }
+  }
+
+  const first = plan()
+  const result = { root, envFile, sameDatabaseAsPm2: true, pending: first.pending, packageScope: MIGRATIONS_NOT_RUN }
+  if (approved === null) return { ...result, listed: true }
+
+  const want = [...new Set(approved)].sort()
+  const have = [...first.pending].sort()
+  if (!want.length || want.length !== have.length || want.some((name, i) => name !== have[i])) {
+    throw new Error('Pending migrations do not match the approved list; stopped. Pending: ' + (have.join(', ') || '(none)'))
+  }
+  const lock = await acquireLock(root)
+  try {
+    // Re-confirm under the lock, right before the only write.
+    const locked = plan()
+    const again = [...locked.pending].sort()
+    if (again.length !== want.length || want.some((name, i) => name !== again[i])) throw new Error('Pending migrations changed; stopped')
+    const restart = prepareRestart(root, port)
+    const ran = migrate(root, [], locked.env)
+    const executed = [...ran.stdout.matchAll(/^migration "([^"]+)" was executed successfully$/gm)].map(match => match[1])
+    if (ran.status !== 0) throw new Error('migrate.js failed (exit ' + ran.status + '); executed before the failure: ' + (executed.join(', ') || '(none)'))
+    const after = parsePending(migrate(root, ['--list'], locked.env).stdout)
+    if (after.length) throw new Error('Migrations still pending after the run: ' + after.join(', '))
+    await restart()
+    return { ...result, migrated: executed, pendingAfter: 0, restarted: true }
+  } finally {
+    await new Promise(resolve => lock.close(resolve))
+  }
+}
+
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(script)) {
   try {
     const [mode, ...args] = process.argv.slice(2)
@@ -423,8 +555,25 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(scri
     if (mode === 'verify') {
       if (args.length !== 0) throw new Error('Usage: verify (no arguments)')
       console.log(JSON.stringify(verifyPackage(path.dirname(script))))
+    } else if (mode === 'migrations') {
+      if (dryRun) throw new Error('migrations lists by default; --dry-run is not used')
+      const take = flag => {
+        const at = args.indexOf(flag)
+        if (at === -1) return undefined
+        const [, value] = args.splice(at, 2)
+        if (!value || value.startsWith('--')) throw new Error(flag + ' needs a value')
+        return value
+      }
+      const envFile = take('--env-file')
+      const apply = take('--apply')
+      if (args.length < 1 || args.length > 2) {
+        throw new Error('Usage: migrations <installation> [health-port] [--env-file <app.env>] [--apply <name,name,...>]')
+      }
+      const approved = apply === undefined ? null : apply.split(',').map(name => name.trim()).filter(Boolean)
+      const result = await migrations({ bundle: path.dirname(script), root: args[0], port: Number(args[1] ?? 8900), envFile, approved })
+      console.log(JSON.stringify(result))
     } else if (!['install', 'check', 'rollback'].includes(mode) || args.length < 1 || args.length > 2) {
-      throw new Error('Usage: verify | check|install|rollback <installation> [health-port] [--dry-run]')
+      throw new Error('Usage: verify | check|install|rollback <installation> [health-port] [--dry-run] | migrations <installation> [health-port] [--env-file <app.env>] [--apply <names>]')
     } else {
       const result = await applyPackage({ mode, root: args[0], port: Number(args[1] ?? 8900), dryRun, bundle: path.dirname(script) })
       console.log(JSON.stringify(result))
