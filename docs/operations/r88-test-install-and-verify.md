@@ -2,11 +2,11 @@
 
 包内应用内容取自冻结提交 `b4e7855108d9dbdb431c9992d7c4c944d2da9d92`（2026-12-11 01:36 合入的 #7165，当时的 main）。打包期间及之后 main 上的新合并**不在**本包里，本包以这个冻结提交为准。本包只用于测试，不是客户正式版本。
 
-- 发布标签：`onprem-r88-test-20261211`（Pre-release）
+- 发布标签：`onprem-r88-test-20261211-v2`（Pre-release）。**取代 `onprem-r88-test-20261211`，第一版不要装。** 应用内容（`payload/`、`manifest.json`）与第一版逐字相同，只换安装器与本说明：回退前拒绝安装后被改过的文件、后端离线时拒绝安装、新增 `migrations` 子命令把迁移锁定到运行中后端的同一个库和批准名单（PR #7174 首轮审阅的 3 项）
 - 适用对象：222 现场当前的 R87（部署清单 `r87-396b652651`，即提交 `396b65265`）；也可以装在 R87 测试包 v2（`f3e57be4b`）的测试机上
 - 与 222 现场基线 `396b65265` 相比：116 个提交
 - 依赖：与 `396b65265`、`f3e57be4b` 相比 `package.json` / `pnpm-lock.yaml` 均无变化，不需要重装 node_modules
-- **数据库：有 5 个新迁移，安装器不跑迁移。** 不执行迁移时多维表首页会报错，见第二节。迁移要 Harold 批准后才执行
+- **数据库：有 5 个新迁移，`install` 不跑迁移。** 不执行迁移时多维表首页会报错，见第二节。迁移要 Harold 批准后，用安装器的 `migrations --apply` 执行
 
 ## 一、本包包含什么
 
@@ -35,9 +35,9 @@
 
 完整明细以 `manifest.json` 里 2089 个文件的哈希为准；应用内容只来自上面这一个冻结提交。
 
-## 二、数据库迁移（安装器不跑，先看这一节）
+## 二、数据库迁移（`install` 不跑，先看这一节）
 
-R88 安装器和 R87 一样只铺文件、重启，**不调用 `migrate.js`**。
+`install` 和 R87 一样只铺文件、重启，**不调用 `migrate.js`**。迁移另由 `migrations` 子命令在批准后执行（2.3）。
 
 ### 2.1 本包新增的 5 个迁移（`396b65265` → `b4e785510`）
 
@@ -76,11 +76,29 @@ R88 安装器和 R87 一样只铺文件、重启，**不调用 `migrate.js`**。
    ```
 
    预期：后 5 个是 `f`；前 2 个以实际结果为准。把 7 行结果（只要名字和 t/f）报回来。
-2. **执行迁移需要 Harold 另批**，批之前不要执行。批了以后的顺序：先备份数据库 → 按第五节装好本包 → 在安装根目录执行 `node packages\core-backend\dist\src\db\migrate.js`（读后端同一份环境配置）→ `pm2 restart metasheet-backend` → 第六节验证。
+2. **装完后只读列出待执行名单**（不写库）：
+
+   ```powershell
+   node .\metasheet-r88-test-package.mjs migrations <安装根目录>
+   ```
+
+   它做的事，任何一项不对就停、退出码非 0：
+   - 确认安装根目录里的 `migrate.js` 就是本包铺的（没装本包会拒绝）；
+   - 读 `<安装根目录>\docker\app.env`（与 `ecosystem.config.cjs`、`multitable-onprem-apply-package.ps1` 读的同一份；放在别处时加 `--env-file <路径>`），要求其中的 `DATABASE_URL` 与 PM2 里运行中的 `metasheet-backend` 完全一致——**不一致或读不到 PM2 的 `DATABASE_URL` 就停**，保证查的和要改的是后端正在用的那个库；`NODE_ENV` 与 `DB_SSL*` 也取运行实例的值；
+   - 用这份环境跑 `migrate.js --list`，Pending 名单里出现本包 7 个以外的名字就停。
+
+   输出只有迁移名和 `"sameDatabaseAsPm2":true`，不含任何连接串。`pending` 应正好等于第 1 步里 `f` 的那些；对不上就停下报回来。
+3. **执行迁移需要 Harold 另批**，批之前不要执行。批准时写明要执行的迁移名（就是第 2 步的 `pending`）。批了以后：先备份数据库，再执行：
+
+   ```powershell
+   node .\metasheet-r88-test-package.mjs migrations <安装根目录> 8900 --apply <名1>,<名2>,...
+   ```
+
+   `--apply` 后面的名单必须与当时的 Pending **完全相同**（一个不多一个不少，顺序无所谓），否则不写库直接停。通过后它持锁再核一遍同一个库和名单 → 执行 `migrate.js` → 再 `--list` 确认 Pending 为 0 → 重启同一个 PM2 实例并确认新进程 `/health` 正常。输出 `"migrated":[…]`、`"pendingAfter":0`、`"restarted":true`。
    - 迁移文件随本包的后端 `dist` 一起铺上，所以只能装完再执行；装完到执行完之间多维表首页会报错，这段时间尽量短，别安排在 06:00 任务前后。
-   - 也可以装完先 `node packages\core-backend\dist\src\db\migrate.js --list` 只读看 Pending 名单，应正好是第 1 步里 `f` 的那些。
-   - 正常输出：每个迁移一行 `migration "…" was executed successfully`，退出码 `0`。失败时这一批整体回滚、库保持原样；记下迁移名和报错第一行（不要贴连接串），**不要重跑、不要手工建表**，找研发。
-3. 批准之前不能执行迁移的话，**先不要装本包**（R87 继续用），避免多维表首页和钉钉登录探测报错。
+   - 不要直接在安装目录里跑 `node packages\core-backend\dist\src\db\migrate.js`：它不会自动加载 PM2 用的环境，而且会执行目标库里**全部**待执行迁移。
+   - 失败时这一批整体回滚、库保持原样；记下输出里的迁移名和报错第一行（不要贴连接串），**不要重跑、不要手工建表**，找研发。
+4. 批准之前不能执行迁移的话，**先不要装本包**（R87 继续用），避免多维表首页和钉钉登录探测报错。
 
 ## 三、本包不做的事
 
@@ -93,7 +111,7 @@ R88 安装器和 R87 一样只铺文件、重启，**不调用 `migrate.js`**。
 ```
 manifest.json                     冻结提交与每个载荷文件的 SHA-256
 payload/                          2089 个应用文件（前端 dist、后端 dist、插件、运维脚本）
-metasheet-r88-test-package.mjs    安装器（verify / check / install / rollback）
+metasheet-r88-test-package.mjs    安装器（verify / check / install / rollback / migrations）
 web-dist-retain-assets.mjs        安装器依赖的前端产物校验
 r88-test-install-and-verify.zh-CN.md  本说明
 ```
@@ -106,12 +124,12 @@ r88-test-install-and-verify.zh-CN.md  本说明
 
 1. Node.js ≥ 18（安装机已跑后端，通常已满足）。
 2. PM2 里后端实例名必须是 `metasheet-backend`，且其工作目录 = 安装根目录、入口脚本 = `<安装根目录>/packages/core-backend/dist/src/index.js`。安装器会自己核对，不一致直接拒绝。
-3. 先做第二节第 1 步的只读核查，并确认迁移已获批（见 2.3 第 3 条）。
+3. 先做第二节第 1 步的只读核查，并确认迁移已获批（见 2.3 第 4 条）。
 4. 核对 ZIP 的 SHA-256，再解压到**安装根目录之外**的新目录，例如 `D:\pkg\r88-test`。**不要**解压进安装根目录。
 
 ```powershell
-Get-FileHash .\metasheet-r88-test-20261211.zip -Algorithm SHA256
-# 与 metasheet-r88-test-20261211.zip.sha256 中的值逐字比对
+Get-FileHash .\metasheet-r88-test-20261211-v2.zip -Algorithm SHA256
+# 与 metasheet-r88-test-20261211-v2.zip.sha256 中的值逐字比对
 ```
 
 ### 5.2 步骤
@@ -132,7 +150,7 @@ node .\metasheet-r88-test-package.mjs verify
 node .\metasheet-r88-test-package.mjs check <安装根目录> 8900
 ```
 
-期望：`"pm2":{"id":…,"pid":…,"online":true}`；`currentIndex` 与 `packagedIndex` 不同（说明前端入口确实会更新）。`online` 取自 PM2 的 `pm2_env.status`，与 `pm2 describe metasheet-backend` 的 `status` 一致；为 `false` 时先让后端在 PM2 里恢复 `online` 再装。
+期望：`"pm2":{"id":…,"pid":…,"online":true}`；`currentIndex` 与 `packagedIndex` 不同（说明前端入口确实会更新）。`online` 取自 PM2 的 `pm2_env.status`，与 `pm2 describe metasheet-backend` 的 `status` 一致；为 `false` 时 `install`（含 `--dry-run`）会直接拒绝，先让后端在 PM2 里恢复 `online` 再装。
 
 3）演练（不落盘）：
 
@@ -149,7 +167,7 @@ node .\metasheet-r88-test-package.mjs install <安装根目录> 8900
 安装器按这个顺序做，任何一步不合预期就停：
 
 1. 重新校验包体哈希；
-2. 核对 PM2 实例的工作目录与入口脚本；
+2. 核对 PM2 实例的工作目录与入口脚本；持锁后、写任何文件之前再读一次 PM2，实例变了或不是 `online` 就停；
 3. 把将被覆盖的文件完整备份到 `<安装根目录>\output\r88-test-backup\<包摘要>\`（含 `backup.json`，记录原哈希或“原本不存在”）；
 4. 先铺新的前端静态资源（同名不同内容会拒绝，旧资源保留，老页面不白屏）；
 5. 覆盖后端、插件、运维脚本；
@@ -158,13 +176,13 @@ node .\metasheet-r88-test-package.mjs install <安装根目录> 8900
 
 第 5–7 步之间失败时，安装器从备份恢复后端/插件/脚本、重启并确认健康，然后报 `restored the previous release`，退出码非 0。
 
-5）装完立即按第二节 2.3 第 2 步执行已批准的迁移并重启。
+5）装完立即按第二节 2.3 第 2–3 步核对名单、执行已批准的迁移（`--apply` 会自己重启并确认健康）。
 
 ## 六、装完验证
 
 1. 进程：`pm2 jlist` 里 `metasheet-backend` 的 `pid` 变了、`restart_time` 比装前大。
 2. 健康：`curl.exe http://127.0.0.1:8900/health` 返回 200。
-3. 迁移：`node packages\core-backend\dist\src\db\migrate.js --list` 的 Pending 为 0（或第二节核查 SQL 7 行全 `t`）。
+3. 迁移：再跑一次 `node .\metasheet-r88-test-package.mjs migrations <安装根目录>`，`pending` 为 `[]`（或第二节核查 SQL 7 行全 `t`）。
 4. 前端入口：`<安装根目录>\apps\web\dist\index.html` 引用的 `assets/index-*.js` 与 `check` 输出的 `packagedIndex` 对应。浏览器 Ctrl+F5 强制刷新。
 5. 功能抽查（只看界面，不做生产写入）：
    - 多维表首页能列出多维表（验证 `created_by` 迁移）；顶栏有分组菜单、账号菜单和「最近」，换账号后「最近」不串（#7117 #7119 #7122）。
@@ -180,7 +198,7 @@ node .\metasheet-r88-test-package.mjs install <安装根目录> 8900
 node .\metasheet-r88-test-package.mjs rollback <安装根目录> 8900
 ```
 
-回退做什么：校验当前文件仍是本包铺的（被人工改过会拒绝，不会盲覆盖）→ 从备份恢复后端/插件/脚本和 `index.html` → 重启并确认新进程 `/health` 正常。新铺的 `assets/*` 留着（不被引用，无害）。
+回退做什么：持锁后、写任何文件之前逐个核对：当前文件必须仍是本包铺的（或已经是装前原样），有一个被改过、删掉就整体拒绝，报出文件名，什么都不写（`--dry-run` 也做同样核对）→ 从备份恢复后端/插件/脚本和 `index.html` → 重启并确认新进程 `/health` 正常。新铺的 `assets/*` 留着（不被引用，无害）。
 
 **数据库不回退。** 已执行的迁移只加表、加列，回到 R87 的代码不读这些新表新列，照常运行。**不要**执行任何迁移的 down（其中 `create_meta_record_yjs_control` 的 down 会清空协同文档表）。
 
@@ -189,5 +207,9 @@ node .\metasheet-r88-test-package.mjs rollback <安装根目录> 8900
 - `PM2 backend does not match the installation directory and entry script`：安装根目录选错，或这台机的后端不是从该目录启动的。用 `pm2 describe metasheet-backend` 核对 `script path` 与 `exec cwd`，不要绕过该检查。
 - `Existing web asset collides with the package`：目标目录里有一个同名但内容不同的前端资源文件，安装器拒绝覆盖。先确认没有人工改动，再删除该文件后重试。
 - `Could not confirm /health from the restarted PM2 backend`：后端没起来或健康检查不是本实例回的。看 `pm2 logs metasheet-backend --lines 100`，修复后重新 `install`（已恢复的上一个版本可继续用）。
+- `PM2 backend is not online; install refused before any write`：后端在 PM2 里不是 `online`，没有写任何文件。先恢复后端再装。
+- `Installed file changed after this package was installed; rollback refused before any write: <文件>`：装完后这个文件被改过或删掉了，回退没有写任何文件。先弄清是谁改的、要不要保留，找研发，不要手工绕过。
+- `migrations` 报 `different databases; stopped` / `target database cannot be confirmed`：`app.env` 和运行中的后端不是同一个库，或读不到后端的库配置。用 `--env-file` 指向后端实际使用的那份，仍不对就停下找研发。
+- `migrations` 报 `outside this package scope` 或 `do not match the approved list`：库里的待执行迁移与本包或批准名单不一致，没有写库。把输出里的名字报回来，等重新批准。
 - 装完多维表首页报错：先看第六节第 3 条，多半是迁移还没执行。
 - 装完页面白屏：用 `rollback` 先回到原版本，再带上 `install` 输出与 `pm2 logs` 报回来。
