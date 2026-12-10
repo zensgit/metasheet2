@@ -69,6 +69,7 @@ const h_ = vi.hoisted(() => ({
 
 vi.mock('../src/utils/api', () => ({
   apiFetch: h_.apiFetch,
+  authHeaders: () => ({}),
 }))
 
 vi.mock('../src/tasks/tasksContext', () => ({
@@ -1564,6 +1565,144 @@ describe('/tasks — drag and drop (design §6.2)', () => {
     const after = dragEvent('dragover')
     rowOf(el, 't1').dispatchEvent(after)
     expect(after.defaultPrevented).toBe(false)
+  })
+})
+
+describe('group writes across accounts', () => {
+  afterEach(() => { localStorage.removeItem('auth_token') })
+
+  it.each(['/tasks', '/task-lists/tl_1'])('does not submit the old group draft when %s detects a silent switch', async (path) => {
+    localStorage.setItem('auth_token', 'group-reader-a')
+    const el = await mountAt(path)
+    await typeInto(must(el, 'tasks-groups-create-input'), 'A group')
+    const readPath = path === '/tasks' ? USER_GROUPS : listGroupsRead()
+    const readsBefore = reads(readPath)
+    localStorage.setItem('auth_token', 'group-reader-b')
+    await submit(must(el, 'tasks-groups-create-form'))
+    expect(writes()).toEqual([])
+    expect(reads(readPath)).toBe(readsBefore + 1)
+    expect((must(el, 'tasks-groups-create-input') as HTMLInputElement).value).toBe('')
+  })
+})
+
+describe('account-scoped group responses', () => {
+  beforeEach(() => { localStorage.setItem('auth_token', 'group-reader-a') })
+  afterEach(() => { localStorage.removeItem('auth_token') })
+
+  function switchBoard(path: string, notify = false): void {
+    const newRows = [row('b1', { title: 'Reader B row' })]
+    const newGroups = [path === '/tasks' ? userGroup('gb', 'Reader B group', 0, true) : listGroup('gb', 'Reader B group', 0, true)]
+    const newPlacements = [at('gb', 'b1', 0)]
+    if (path === '/tasks') {
+      assigned = newRows
+      userGroups = newGroups
+      userPlacements = newPlacements
+    } else {
+      listRows.tl_1 = newRows
+      listGroups.tl_1 = newGroups
+      listPlacements.tl_1 = newPlacements
+    }
+    localStorage.setItem('auth_token', 'group-reader-b')
+    if (notify) window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+  }
+
+  function expectSecondBoard(el: HTMLElement): void {
+    expect(sections(el).map((group) => group.name)).toEqual(['Reader B group'])
+    expect(layout(el)).toEqual([['gb', ['b1'], []]])
+    expect(el.textContent).toContain('Reader B row')
+    expect(el.textContent).not.toContain('Task One')
+  }
+
+  it.each(['groups', 'last placement page', 'first placement page'] as const)('rejects the old personal %s response after a silent switch', async (source) => {
+    const late = deferred<Response>()
+    const held = source === 'groups' ? h_.userGroupsReply : h_.userPlacementsReply
+    held.mockReturnValueOnce(late.promise)
+    const el = await mountAt('/tasks')
+    expect(reads(ASSIGNED)).toBe(1)
+    expect(reads(USER_GROUPS)).toBe(1)
+    expect(reads(USER_PLACEMENTS)).toBe(1)
+    switchBoard('/tasks')
+    const items = source === 'groups' ? [userGroup('ga', 'Late A group', 0, true)] : [at('ga', 't1', 0)]
+    late.resolve(jsonResponse(200, { items, total: source === 'first placement page' ? 2 : 1 }))
+    await flush()
+    expect(reads('/api/task-groups/items?limit=100&offset=1')).toBe(0)
+    expect(reads(ASSIGNED)).toBe(2)
+    expect(reads(USER_GROUPS)).toBe(2)
+    expect(reads(USER_PLACEMENTS)).toBe(2)
+    expectSecondBoard(el)
+  })
+
+  it('keeps the remounted personal board when both old reads settle after a notified switch', async () => {
+    const groups = deferred<Response>()
+    const placements = deferred<Response>()
+    h_.userGroupsReply.mockReturnValueOnce(groups.promise)
+    h_.userPlacementsReply.mockReturnValueOnce(placements.promise)
+    const el = await mountAt('/tasks')
+    switchBoard('/tasks', true)
+    await flush()
+    expectSecondBoard(el)
+    groups.resolve(jsonResponse(200, { items: [userGroup('ga', 'Late A group', 0, true)], total: 1 }))
+    placements.resolve(jsonResponse(200, { items: [at('ga', 't1', 0)], total: 2 }))
+    await flush()
+    expectSecondBoard(el)
+    expect(reads('/api/task-groups/items?limit=100&offset=1')).toBe(0)
+    expect([reads(ASSIGNED), reads(USER_GROUPS), reads(USER_PLACEMENTS)]).toEqual([2, 2, 2])
+  })
+
+  describe.each(['/tasks', '/task-lists/tl_1'])('%s', (path) => {
+    const personal = path === '/tasks'
+    const rowsPath = personal ? ASSIGNED : listItemsRead()
+    const groupsPath = personal ? USER_GROUPS : listGroupsRead()
+    const placementsPath = personal ? USER_PLACEMENTS : listPlacementsRead()
+    const createPath = personal ? '/api/task-groups' : '/api/task-lists/tl_1/groups'
+
+    it('finishes a same-account create and reloads only the group data', async () => {
+      const el = await mountAt(path)
+      await createGroup(el, 'Confirmed')
+      expect(writes()).toEqual(['POST ' + createPath + ' {"name":"Confirmed"}'])
+      expect(sections(el).map((group) => group.name)).toContain('Confirmed')
+      expect((must(el, 'tasks-groups-create-input') as HTMLInputElement).value).toBe('')
+      expect([reads(rowsPath), reads(groupsPath), reads(placementsPath)]).toEqual([1, 2, 2])
+    })
+
+    it('discards the old optimistic move and reads the new board once when a placement succeeds after a silent switch', async () => {
+      const late = deferred<Response>()
+      const place = personal ? h_.userPlaceReply : h_.listPlaceReply
+      place.mockReturnValueOnce(late.promise)
+      const el = await mountAt(path)
+      await clickIn(el, 't2', 'tasks-group-add-to-order')
+      const target = personal ? '/api/task-groups/items/t2' : '/api/task-lists/tl_1/group-items/t2'
+      expect(writes()).toEqual(['PUT ' + target + ' {"groupId":null,"position":0}'])
+      expect(layout(el)[0][1]).toEqual(['t2'])
+      switchBoard(path)
+      late.resolve(jsonResponse(200, { taskId: 't2', groupId: personal ? LANDED : 'tg_l1', position: 0 }))
+      await flush()
+      expect([reads(rowsPath), reads(groupsPath), reads(placementsPath)]).toEqual([2, 2, 2])
+      expectSecondBoard(el)
+      expect(writes()).toHaveLength(1)
+    })
+
+    it.each(['silent', 'notified'] as const)('discards a pending create response after a %s switch', async (mode) => {
+      const late = deferred<Response>()
+      const create = personal ? h_.userCreateReply : h_.listCreateReply
+      create.mockReturnValueOnce(late.promise)
+      const el = await mountAt(path)
+      await createGroup(el, 'Old group')
+      expect(writes()).toEqual(['POST ' + createPath + ' {"name":"Old group"}'])
+      const draft = mode === 'notified' ? 'B draft' : ''
+      switchBoard(path, mode === 'notified')
+      if (mode === 'notified') {
+        await flush()
+        expectSecondBoard(el)
+        await typeInto(must(el, 'tasks-groups-create-input'), draft)
+      }
+      late.resolve(jsonResponse(200, personal ? userGroup('old', 'Old group', 1) : listGroup('old', 'Old group', 1)))
+      await flush()
+      expect([reads(rowsPath), reads(groupsPath), reads(placementsPath)]).toEqual([2, 2, 2])
+      expectSecondBoard(el)
+      expect((must(el, 'tasks-groups-create-input') as HTMLInputElement).value).toBe(draft)
+      expect(writes()).toHaveLength(1)
+    })
   })
 })
 

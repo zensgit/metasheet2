@@ -8,7 +8,7 @@ import request from 'supertest'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { MetaSheetServer } from '../../src/index'
 import { tasksRouter } from '../../src/routes/tasks'
-import { countPending, createTask, listPending, listTasks } from '../../src/services/task-records'
+import { countPending, createTask, listPending, listTasksPage } from '../../src/services/task-records'
 import { newTaskListId } from '../../src/services/task-ids-runtime'
 import { TASK_DEFAULT_GROUP_NAME } from '../../src/tasks/task-groups'
 import type { TaskListMemberRole } from '../../src/tasks/task-lists'
@@ -751,7 +751,7 @@ describe('archive', () => {
 
     const first = await patch(1, '备料复核一')
     expect(first.status).toBe(200)
-    expect(first.body).toEqual({ id: task.id, version: 2 })
+    expect(first.body).toEqual({ id: task.id, version: 2, remindAt: null })
     expect((await comment(editor, 'editor before')).status).toBe(200)
     expect((await comment(reader, 'reader before')).status).toBe(200)
     const readerBefore = await detail(reader)
@@ -773,7 +773,7 @@ describe('archive', () => {
     expect(editorAfter.body).toEqual(editorBefore.body)
     const second = await patch(2, '备料复核二')
     expect(second.status).toBe(200)
-    expect(second.body).toEqual({ id: task.id, version: 3 })
+    expect(second.body).toEqual({ id: task.id, version: 3, remindAt: null })
     expect((await comment(editor, 'editor after')).status).toBe(200)
     expect((await comment(reader, 'reader after')).status).toBe(200)
     const comments = await server.get(`/api/tasks/${task.id}/comments`).set(auth(reader.bearer))
@@ -799,7 +799,7 @@ describe('archive', () => {
     const rows = await listPending({ orgId, actorId: me.userId, viewerTz: 'UTC' })
     expect(rows.map((row) => row.id)).toEqual([task.id])
     expect(await countPending({ orgId, actorId: me.userId, viewerTz: 'UTC' })).toBe(1)
-    expect((await listTasks({ orgId, actorId: me.userId, view: 'assigned' })).map((row) => row.id)).toEqual([task.id])
+    expect((await listTasksPage({ orgId, actorId: me.userId, view: 'assigned' })).items.map((row) => row.id)).toEqual([task.id])
     const archivedFilter =
       "tasks.status = 'open' AND NOT EXISTS (SELECT 1 FROM task_list_items nc3_tli JOIN task_lists nc3_tl " +
       'ON nc3_tl.id = nc3_tli.list_id WHERE nc3_tli.task_id = tasks.id AND nc3_tl.archived_at IS NOT NULL)'

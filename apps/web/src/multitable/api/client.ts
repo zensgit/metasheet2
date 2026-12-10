@@ -2383,6 +2383,10 @@ export class MultitableApiClient implements CommentsApiClient {
     this.templatesInflight = null
   }
 
+  async listBasesWithCounts(): Promise<{ bases: MetaBase[] }> {
+    return this.parseJson(await this.fetch('/api/multitable/bases?includeRecordCounts=true'))
+  }
+
   async listBases(opts?: { force?: boolean }): Promise<{ bases: MetaBase[] }> {
     if (opts?.force) {
       // Explicit refresh: supersede the cache AND any older in-flight fetch.

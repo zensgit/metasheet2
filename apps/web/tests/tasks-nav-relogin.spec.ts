@@ -373,7 +373,11 @@ describe('task navigation with the app session', () => {
       picker.click()
       await settle()
       expect(requests.slice(start)).toContain('GET /api/auth/me')
-      expect(picker.disabled).toBe(true)
+      expect(picker.isConnected).toBe(false)
+      expect(control<HTMLButtonElement>('tasks-create-pick-assignees').disabled).toBe(true)
+      expect(router.currentRoute.value.path).toBe('/tasks')
+      expect(window.localStorage.getItem('auth_token')).toBe(nextToken)
+      expect(window.localStorage.getItem('jwt')).toBe(nextToken)
 
       server.authMe = 'ok'
       await router.push('/tasks')

@@ -1805,7 +1805,7 @@
       "symbol": "result",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "33a642e637b82fac190552a1a1067d6d840088ddd0de5b489824b62abe66695f",
+      "sha256": "12ad0693936e01feef026036187ac80889817538eb89b2b33e90a159375bf3fd",
       "coverage": "pending_other_source"
     },
     {
@@ -2351,6 +2351,24 @@
       "ordinal": 1,
       "sha256": "03a1bda96219b65503f695301b44e13626dae1e2187d5a016ebc5d0bccedffac",
       "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/auth/session-revocation.ts",
+      "symbol": "reportWatermarkNotWritten",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "b8bfe22746fcc1589488383ca286c99133db9ebb34ab3e2593a136f8f1e059b3",
+      "coverage": "pending_other_source",
+      "reason": "Session revocation reports a failed watermark write through the authentication logger."
+    },
+    {
+      "file": "packages/core-backend/src/auth/user-access-transaction.ts",
+      "symbol": "runUserAccessTransaction",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "5b87962cf90e5f05e3b60207adbc86b671c9d9d4e79d7d2ade79fa2c5340b508",
+      "coverage": "pending_other_source",
+      "reason": "The user access transaction reports the outcome of a backend termination check after its deadline."
     },
     {
       "file": "packages/core-backend/src/db/migrations/20250926_create_operation_audit_logs.ts",
@@ -3080,6 +3098,15 @@
       "ordinal": 7,
       "sha256": "2119cb86819720a9b1d6acc8b9d3782c052ff77960dda4944bc384460ff212d8",
       "coverage": "adapter_ready_callsite_pending"
+    },
+    {
+      "file": "packages/core-backend/src/directory/directory-sync.ts",
+      "symbol": "syncDirectoryIntegration",
+      "category": "warning-or-error",
+      "ordinal": 8,
+      "sha256": "fc29dc492a2dcef25108453f6fb72db275ad17dc2b88f2b9b2800f1a1580866b",
+      "coverage": "pending_other_source",
+      "reason": "This diagnostic identifies a user access batch capacity refusal. The existing directory run contracts do not cover admission capacity."
     },
     {
       "file": "packages/core-backend/src/gateway/APIGateway.ts",
@@ -5300,6 +5327,14 @@
     },
     {
       "file": "packages/core-backend/src/routes/admin-directory.ts",
+      "symbol": "handleDirectoryWebLogin",
+      "category": "audit-call",
+      "ordinal": 1,
+      "sha256": "093fcfb5bf9eafb263431a289b4c1d7540b9bafa234d70db588700f94f327d85",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-directory.ts",
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 1,
@@ -5311,7 +5346,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 2,
-      "sha256": "42d44ac985adbc7487a75047a1948c87c6d504c0dd553396198f24289131a69e",
+      "sha256": "6b08944949f33094591cc3bc641f4229f649ab1ca716dbad7ae75a7b8b397efb",
       "coverage": "pending_other_source"
     },
     {
@@ -5319,7 +5354,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 3,
-      "sha256": "13e6f7877fbffd4c9ece5b06618e446554f871da6fd0eda95253befcecbbb572",
+      "sha256": "42d44ac985adbc7487a75047a1948c87c6d504c0dd553396198f24289131a69e",
       "coverage": "pending_other_source"
     },
     {
@@ -5327,7 +5362,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 4,
-      "sha256": "aff28916abac17a4a692a43a296eee687803c2945044835eeb066fd0e6c08179",
+      "sha256": "13e6f7877fbffd4c9ece5b06618e446554f871da6fd0eda95253befcecbbb572",
       "coverage": "pending_other_source"
     },
     {
@@ -5335,7 +5370,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 5,
-      "sha256": "1d5ed151f74b180ae32b20cd847927a489d02feb7d84a14a9f7e5c0a85c57f4e",
+      "sha256": "aff28916abac17a4a692a43a296eee687803c2945044835eeb066fd0e6c08179",
       "coverage": "pending_other_source"
     },
     {
@@ -5343,7 +5378,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 6,
-      "sha256": "1a4d8439f34e7e84ec2b338fde9de1674f4ff1447a5cbfca84b1496edc44124a",
+      "sha256": "1d5ed151f74b180ae32b20cd847927a489d02feb7d84a14a9f7e5c0a85c57f4e",
       "coverage": "pending_other_source"
     },
     {
@@ -5351,7 +5386,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 7,
-      "sha256": "7745c66931afdad7f51352febc123bbb65660dccf53696fdb134d306a2f55818",
+      "sha256": "1a4d8439f34e7e84ec2b338fde9de1674f4ff1447a5cbfca84b1496edc44124a",
       "coverage": "pending_other_source"
     },
     {
@@ -5359,7 +5394,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 8,
-      "sha256": "8582109524732d3a6474f4dc8241539e8ebb5b88673021c0740ec90f4c27d7c3",
+      "sha256": "7745c66931afdad7f51352febc123bbb65660dccf53696fdb134d306a2f55818",
       "coverage": "pending_other_source"
     },
     {
@@ -5367,7 +5402,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 9,
-      "sha256": "40174da39f5df3b642fa423f97d0056f13e6f64d06c8ac9a320c505cd958f4d5",
+      "sha256": "8582109524732d3a6474f4dc8241539e8ebb5b88673021c0740ec90f4c27d7c3",
       "coverage": "pending_other_source"
     },
     {
@@ -5375,7 +5410,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 10,
-      "sha256": "1adee2c2ab2da22d104755e8120f7398787a33794a41e9329428e01e21d6113a",
+      "sha256": "40174da39f5df3b642fa423f97d0056f13e6f64d06c8ac9a320c505cd958f4d5",
       "coverage": "pending_other_source"
     },
     {
@@ -5383,7 +5418,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 11,
-      "sha256": "69b0d838b1065356872aeb43529676b618c2890eea1e2faabaac988691157629",
+      "sha256": "1adee2c2ab2da22d104755e8120f7398787a33794a41e9329428e01e21d6113a",
       "coverage": "pending_other_source"
     },
     {
@@ -5391,7 +5426,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 12,
-      "sha256": "1ed6d9a16b369fccee211feacb0ce446990eca7f188b16da409bd72c9841056e",
+      "sha256": "69b0d838b1065356872aeb43529676b618c2890eea1e2faabaac988691157629",
       "coverage": "pending_other_source"
     },
     {
@@ -5399,7 +5434,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 13,
-      "sha256": "c64fc69e41afe79e97772c0ef94ef3e91aedb3b9dbb5363cbb3cd50c6f24bdd4",
+      "sha256": "1ed6d9a16b369fccee211feacb0ce446990eca7f188b16da409bd72c9841056e",
       "coverage": "pending_other_source"
     },
     {
@@ -5407,6 +5442,14 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 14,
+      "sha256": "c64fc69e41afe79e97772c0ef94ef3e91aedb3b9dbb5363cbb3cd50c6f24bdd4",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-directory.ts",
+      "symbol": "adminDirectoryRouter",
+      "category": "audit-call",
+      "ordinal": 15,
       "sha256": "c31d276fe7d9bb38c974bf01d8489e542c78dd6de9b0da6a3453137c57872753",
       "coverage": "pending_other_source"
     },
@@ -5751,7 +5794,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 21,
-      "sha256": "af5ffbc632c524cc9503d318e78c1a8d96fd362fb96ee04bc57aa8a5d5397366",
+      "sha256": "191bcfa21e6f9b9706d088c98e0d120c99cba0f3d87e2ec9fb01f4375027b101",
       "coverage": "pending_other_source"
     },
     {
@@ -5759,7 +5802,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 22,
-      "sha256": "abb2af1d797ca7f7131d7188daa794d8bc290d36bcd852ba6a0909d4ec396288",
+      "sha256": "9e598c8369ee9c886e95069761e8b1686d5b40bfd30bcd6c8c94426b2b9cbf2e",
       "coverage": "pending_other_source"
     },
     {
@@ -5767,7 +5810,7 @@
       "symbol": "adminUsersRouter",
       "category": "audit-call",
       "ordinal": 23,
-      "sha256": "ec2cbaa04114aea54dff3e0a757cc73c9fbf79ef461206e29fe912dd6701c334",
+      "sha256": "8c7dfd0d68e57c48f9232179160c4838c7f2daf4b44dae6db28d8e5b0b0782c9",
       "coverage": "pending_other_source"
     },
     {
@@ -6136,6 +6179,22 @@
       "category": "audit-call",
       "ordinal": 1,
       "sha256": "2be9664c7d01db9bfc2d2c95014c840517052986c87471dac84eabc7f75cebe2",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/org-profile.ts",
+      "symbol": "<module>",
+      "category": "audit-reference",
+      "ordinal": 1,
+      "sha256": "c46c39f1cf9be62a7abbb6c03051558600daac5bd5753e67690f4c761faa2448",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/org-profile.ts",
+      "symbol": "orgProfileRouter",
+      "category": "audit-call",
+      "ordinal": 1,
+      "sha256": "6897d76e447372ed9af9e9cda3bbc3860ba93bd377bfd07e2076c235f4f16ce2",
       "coverage": "pending_other_source"
     },
     {
@@ -9216,6 +9275,14 @@
       "category": "warning-or-error",
       "ordinal": 2,
       "sha256": "cd75cf82adff4dea331b6d619cc4fdbfb85a016d1f026871f1faa98eae7e8121",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/task-records.ts",
+      "symbol": "query",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "696770699b993815b002b3c6b704731923903e9582b3d28f4472acf02ee0a524",
       "coverage": "pending_other_source"
     },
     {

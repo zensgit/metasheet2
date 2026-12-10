@@ -839,18 +839,12 @@ describe('attendance report field catalog multitable foundation', () => {
         calls.push(sql)
         if (/FROM attendance_leave_types/.test(sql)) return [{ id: 'lt-1', code: 'annual', name: '年假', is_active: true }]
         if (/FROM attendance_overtime_rules/.test(sql)) return [{ id: 'ot-1', name: '工作日加班', is_active: true }]
-        if (/GROUP BY work_date, request_type, subtype_key/.test(sql)) {
-          return [
-            { work_date: '2026-05-13', request_type: 'leave', subtype_key: 'annual', total_minutes: 240 },
-            { work_date: '2026-05-13', request_type: 'leave', subtype_key: null, total_minutes: 60 },
-            { work_date: '2026-05-13', request_type: 'overtime', subtype_key: 'ot-1', total_minutes: 120 },
-          ]
-        }
-        // base aggregate query
-        return [
-          { work_date: '2026-05-13', request_type: 'leave', total_minutes: 300 },
-          { work_date: '2026-05-13', request_type: 'overtime', total_minutes: 120 },
+        if (/FROM attendance_requests/.test(sql)) return [
+          { work_date: '2026-05-13', request_type: 'leave', subtype_key: 'annual', total_minutes: 240 },
+          { work_date: '2026-05-13', request_type: 'leave', subtype_key: null, total_minutes: 60 },
+          { work_date: '2026-05-13', request_type: 'overtime', subtype_key: 'ot-1', total_minutes: 120 },
         ]
+        return []
       },
     }
     const map = await helpers.loadApprovedMinutesRange(db, 'default', 'user-1', '2026-05-01', '2026-05-31')
@@ -866,6 +860,26 @@ describe('attendance report field catalog multitable foundation', () => {
       .filter(([k]) => k.startsWith('leave_type_'))
       .reduce((acc, [, v]) => acc + (v as number), 0)
     expect(entry.leaveMinutes).toBeGreaterThanOrEqual(leaveSubtypeSum)
+  })
+
+  it('keeps legacy/unsplittable overtime on the request date, never as carry-in', async () => {
+    const date = '2026-06-30'
+    const legacySnapshot = {
+      version: 1, engine: 'attendance_overtime_segmentation_v1', workDate: date,
+      segments: { restdayMinutes: 30 }, totalMinutes: 30, compTimeGrantMinutes: 30,
+    }
+    const db = { query: async (sql: string) => {
+      if (!sql.includes('FROM attendance_requests')) return []
+      // Includes a legacy request with no snapshot and a historic one with
+      // aggregate buckets but no trustworthy per-date evidence.
+      return [null, legacySnapshot].map(segmentation => ({
+        work_date: date, request_type: 'overtime', total_minutes: 30, segmentation,
+      }))
+    } }
+    const current = await helpers.loadApprovedMinutesRange(db, 'org', 'member', date, date, { occurrenceDates: true })
+    expect(current.get(date)).toMatchObject({ overtimeMinutes: 60, restdayOvertimeMinutes: 30, compTimeGrantMinutes: 30 })
+    const july = await helpers.loadApprovedMinutesRange(db, 'org', 'member', '2026-07-01', '2026-07-31', { occurrenceDates: true })
+    expect(july.size).toBe(0)
   })
 
   it('attendance_report_records: stable descriptor + idempotent ensure + degraded fallback', async () => {
@@ -1751,14 +1765,8 @@ describe('attendance report field catalog multitable foundation', () => {
             off_days: 0,
           }]
         }
-        if (/SELECT request_type,\s+COALESCE\(SUM/.test(sql) && /GROUP BY request_type/.test(sql)) {
-          return [{ request_type: 'leave', total_minutes: 240 }]
-        }
-        if (/metadata->'leaveType'->>'code'/.test(sql)) {
+        if (/FROM attendance_requests/.test(sql)) {
           return [{ work_date: '2026-05-02', request_type: 'leave', subtype_key: 'annual', total_minutes: 240 }]
-        }
-        if (/SELECT work_date,\s+request_type/.test(sql) && /GROUP BY work_date, request_type/.test(sql)) {
-          return [{ work_date: '2026-05-02', request_type: 'leave', total_minutes: 240 }]
         }
         if (/FROM users u/.test(sql)) {
           return [{

@@ -657,6 +657,142 @@ describe('useAuth', () => {
     expect(store.user_roles).toBe(JSON.stringify(['admin']))
   })
 
+  // The shell's account trigger shows a person's NAME. The server signs no name into the token, so
+  // the snapshot reads it from the session this tab loaded; these cases pin whose name that can be.
+  describe('display name in the access snapshot', () => {
+    function tokenFor(claims: Record<string, unknown>): string {
+      return `header.${btoa(JSON.stringify(claims))}.sig`
+    }
+    const tokenA = tokenFor({ userId: 'u-a', email: 'user.a@example.test' })
+    const tokenB = tokenFor({ userId: 'u-b', email: 'user.b@example.test' })
+
+    it('is empty until this tab has a session, and is the session user\'s name afterwards', () => {
+      const auth = useAuth()
+      auth.setToken(tokenA)
+      expect(auth.getAccessSnapshot().name).toBe('')
+
+      auth.primeSession({ success: true, data: { user: { id: 'u-a', name: '  示例用户  ', email: 'other@example.test' } } })
+
+      const snapshot = auth.getAccessSnapshot()
+      expect(snapshot.name).toBe('示例用户')
+      // The e-mail is still the token's claim: the two fields have different sources.
+      expect(snapshot.email).toBe('user.a@example.test')
+    })
+
+    it('comes from /api/auth/me when the session is loaded from the server', async () => {
+      const auth = useAuth()
+      auth.setToken(tokenA)
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+        Response.json({ success: true, data: { user: { id: 'u-a', name: '示例用户', permissions: [] }, features: {} } }),
+      ))
+
+      expect(auth.getAccessSnapshot().name).toBe('')
+      await auth.bootstrapSession()
+
+      expect(auth.getAccessSnapshot().name).toBe('示例用户')
+    })
+
+    it('never names the previous person once the token in storage belongs to someone else', () => {
+      const auth = useAuth()
+      auth.setToken(tokenA)
+      auth.primeSession({ success: true, data: { user: { id: 'u-a', name: '示例用户甲' } } })
+      expect(auth.getAccessSnapshot().name).toBe('示例用户甲')
+
+      // Another tab signed in as someone else: storage changed, this tab was told nothing.
+      store.auth_token = tokenB
+      store.jwt = tokenB
+
+      const snapshot = auth.getAccessSnapshot()
+      expect(snapshot.email).toBe('user.b@example.test')
+      expect(snapshot.name).toBe('')
+    })
+
+    it('is dropped by a sign-in as someone else and by a sign-out', () => {
+      const auth = useAuth()
+      auth.setToken(tokenA)
+      auth.primeSession({ success: true, data: { user: { id: 'u-a', name: '示例用户甲' } } })
+
+      auth.setToken(tokenB)
+      expect(auth.getAccessSnapshot().name).toBe('')
+      auth.primeSession({ success: true, data: { user: { id: 'u-b', name: '示例用户乙' } } })
+      expect(auth.getAccessSnapshot().name).toBe('示例用户乙')
+
+      auth.clearToken()
+      expect(auth.getAccessSnapshot().name).toBe('')
+    })
+
+    it('is empty for a session read that failed, whatever its body says', async () => {
+      const auth = useAuth()
+      auth.setToken(tokenA)
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+        Response.json({ success: false, data: { user: { id: 'u-a', name: '示例用户' } } }, { status: 500 }),
+      ))
+
+      const session = await auth.bootstrapSession()
+
+      expect(session.ok).toBe(false)
+      expect(auth.getAccessSnapshot().name).toBe('')
+    })
+
+    it('is empty when the session user has no usable name', () => {
+      const auth = useAuth()
+      for (const name of [undefined, null, '', '   ', 42, { first: '示例' }, ['示例']]) {
+        auth.setToken(tokenA)
+        auth.primeSession({ success: true, data: { user: { id: 'u-a', name } } })
+        expect(auth.getAccessSnapshot().name, JSON.stringify(name)).toBe('')
+      }
+      auth.setToken(tokenA)
+      auth.primeSession({ success: true, data: { user: null } })
+      expect(auth.getAccessSnapshot().name).toBe('')
+      auth.setToken(tokenA)
+      auth.primeSession(null)
+      expect(auth.getAccessSnapshot().name).toBe('')
+    })
+
+    it('costs nothing unless it is read: a permission check does no more storage reads than a bare snapshot', () => {
+      // `hasPermission()` builds a snapshot per check, and views call it in loops. Resolving the
+      // name means comparing the cached session with the token in storage; that work must happen
+      // only for a caller that actually reads `name`.
+      const auth = useAuth()
+      auth.setToken(tokenA)
+      auth.primeSession({ success: true, data: { user: { id: 'u-a', name: '示例用户' } } })
+      const readsDuring = (work: () => void): number => {
+        ls.getItem.mockClear()
+        work()
+        return ls.getItem.mock.calls.length
+      }
+
+      const bareSnapshot = readsDuring(() => { auth.getAccessSnapshot() })
+      const permissionCheck = readsDuring(() => { auth.hasPermission('approvals:read') })
+      const snapshotAndName = readsDuring(() => { expect(auth.getAccessSnapshot().name).toBe('示例用户') })
+
+      // Reading the name is visible to this counter at all...
+      expect(snapshotAndName).toBeGreaterThan(bareSnapshot)
+      // ...and a permission check does not pay for it.
+      expect(permissionCheck).toBe(bareSnapshot)
+    })
+
+    it('is held in memory only: a name is never written to storage', async () => {
+      const auth = useAuth()
+      auth.setToken(tokenA)
+      auth.primeSession({ success: true, data: { user: { id: 'u-a', name: '示例用户甲', role: 'user', permissions: ['approvals:read'] } } })
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+        Response.json({ success: true, data: { user: { id: 'u-a', name: '示例用户甲', role: 'user', permissions: ['approvals:read'] } } }),
+      ))
+      await auth.bootstrapSession(true)
+      expect(auth.getAccessSnapshot().name).toBe('示例用户甲')
+
+      // The permission snapshot IS persisted, so the store is not simply empty.
+      expect(store.user_permissions).toBe(JSON.stringify(['approvals:read']))
+      expect(JSON.stringify(store)).not.toContain('示例用户甲')
+      const session: string[] = []
+      for (let i = 0; i < sessionStorage.length; i += 1) {
+        session.push(String(sessionStorage.getItem(sessionStorage.key(i) ?? '')))
+      }
+      expect(session.join('\n')).not.toContain('示例用户甲')
+    })
+  })
+
   describe('getCurrentUserId with revalidate', () => {
     let fetchMock: ReturnType<typeof vi.fn>
     const okSession = (id: string) => ({

@@ -412,8 +412,9 @@ async function runPatch(
     plan.push({ capability, kind: enabledNow ? 'rebind' : 'enable', scope })
   }
 
+  const viewDeps = { ...deps, readLoginRuntime: () => deps.readLoginRuntime(client) }
   if (plan.length === 0) {
-    return { kind: 'ok', changed: false, view: buildCapabilitiesView(deps, integration, state, ANSWER_VIEW) }
+    return { kind: 'ok', changed: false, view: await buildCapabilitiesView(viewDeps, integration, state, ANSWER_VIEW) }
   }
 
   // 5. The capability row.
@@ -488,7 +489,7 @@ async function runPatch(
     audit.notificationEnabled,
   ])
 
-  return { kind: 'ok', changed: true, view: buildCapabilitiesView(deps, integration, written, ANSWER_VIEW), audit }
+  return { kind: 'ok', changed: true, view: await buildCapabilitiesView(viewDeps, integration, written, ANSWER_VIEW), audit }
 }
 
 /**

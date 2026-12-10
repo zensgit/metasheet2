@@ -45,7 +45,7 @@ export interface CapabilitiesServiceDeps {
   resolveDescriptor(provider: string): ProviderCapabilityDescriptor | null
   isImplementationAvailable(provider: string, capability: IntegrationCapability): boolean
   /** Returns the whole runtime status or only the booleans; the service copies the four booleans. */
-  readLoginRuntime(): LoginRuntimeBooleans
+  readLoginRuntime(reader?: Queryable): LoginRuntimeBooleans | Promise<LoginRuntimeBooleans>
   isIntegrationScopedCredentialsEnabled(): boolean
 }
 
@@ -153,11 +153,11 @@ function updatedAtOf(state: CapabilityRow | null): string | null {
   return date.toISOString()
 }
 
-function legacyViewOf(
+async function legacyViewOf(
   deps: CapabilitiesViewDeps,
   integration: PeekedIntegration,
   capability: IntegrationCapability,
-): DirectoryLegacyView | LoginLegacyView | NotificationLegacyView | undefined {
+): Promise<DirectoryLegacyView | LoginLegacyView | NotificationLegacyView | undefined> {
   if (integration.provider !== 'dingtalk') return undefined
   if (capability === 'directory') {
     const cron = integration.schedule_cron
@@ -167,7 +167,7 @@ function legacyViewOf(
     }
   }
   if (capability === 'login') {
-    const runtime = deps.readLoginRuntime()
+    const runtime = await deps.readLoginRuntime()
     return {
       covers: 'oauth_scan_login_only',
       available: runtime.available === true,
@@ -182,13 +182,13 @@ function legacyViewOf(
   }
 }
 
-function capabilityViewOf(
+async function capabilityViewOf(
   deps: CapabilitiesViewDeps,
   integration: PeekedIntegration,
   state: CapabilityRow | null,
   descriptor: ProviderCapabilityDescriptor | null,
   capability: IntegrationCapability,
-): CapabilityView {
+): Promise<CapabilityView> {
   const evaluation = evaluateIntegrationCapability({
     capability,
     switchOn: true,
@@ -215,7 +215,7 @@ function capabilityViewOf(
     anchor: { bound: anchor !== null, matchesCurrent },
   }
   if (governance === 'legacy') {
-    const legacy = legacyViewOf(deps, integration, capability)
+    const legacy = await legacyViewOf(deps, integration, capability)
     if (legacy !== undefined) view.legacy = legacy
   }
   return view
@@ -227,18 +227,18 @@ function capabilityViewOf(
  * with this one shape. Both scope reads of a capability's view (its evaluation and the comparison
  * with its anchor) go through the one descriptor chosen here.
  */
-export function buildCapabilitiesView(
+export async function buildCapabilitiesView(
   deps: CapabilitiesViewDeps,
   integration: PeekedIntegration,
   state: CapabilityRow | null,
   options: CapabilitiesViewOptions = {},
-): CapabilitiesView {
+): Promise<CapabilitiesView> {
   const resolved = deps.resolveDescriptor(integration.provider)
   const descriptor =
     resolved !== null && options.scopeReadFailureAsNoScope === true ? withNonThrowingScopeRead(resolved) : resolved
   const capabilities = {} as Record<IntegrationCapability, CapabilityView>
   for (const capability of INTEGRATION_CAPABILITIES) {
-    capabilities[capability] = capabilityViewOf(deps, integration, state, descriptor, capability)
+    capabilities[capability] = await capabilityViewOf(deps, integration, state, descriptor, capability)
   }
   return {
     integrationId: integration.id,
@@ -260,7 +260,7 @@ export function createDirectoryIntegrationCapabilitiesService(
       if (!(await probeCapabilityTables(deps.executor))) return { kind: 'schema_unavailable' }
       const peeked = await peekIntegrationCapabilityState(deps.executor, integrationId)
       if (peeked === null) return { kind: 'not_found' }
-      return { kind: 'ok', view: buildCapabilitiesView(deps, peeked.integration, peeked.state) }
+      return { kind: 'ok', view: await buildCapabilitiesView(deps, peeked.integration, peeked.state) }
     },
   }
 }

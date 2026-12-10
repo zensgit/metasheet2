@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { Client, type PoolClient } from 'pg'
 import { readStrictLoginInstallation } from '../src/auth/strict-login-grant-store'
+import { declareUserAccess } from '../src/auth/user-access-lock'
 
 /** Externally reviewed operation inputs. An input file does not authorize an operation. */
 interface ReviewedRow {
@@ -69,12 +70,16 @@ export async function applyReviewedBackfill(
     )
     requireState(environment.rows[0]?.matches === true)
     await client.query("SELECT pg_catalog.set_config('search_path', pg_catalog.format('%I, pg_catalog', $1::text), true)", [plan.schema])
+    // The users of the reviewed plan are known before the transaction starts: every one of them is
+    // declared before any other lock. The order is user keys, the identity maintenance lock, the
+    // table locks, then the user rows.
+    await declareUserAccess(client, { exclusive: users })
     await client.query("SELECT pg_advisory_xact_lock(hashtext('directory:identity-maintenance'))")
-    const lockedUsers = await client.query('SELECT id FROM users WHERE id=ANY($1::text[]) ORDER BY id FOR UPDATE', [users])
-    requireState(lockedUsers.rowCount === users.length)
     // Fence additions as well as changes to the rows used as independent attribution evidence.
     await client.query('LOCK TABLE directory_integrations, directory_accounts, directory_account_links IN SHARE MODE NOWAIT')
     await client.query('LOCK TABLE user_external_identities IN SHARE ROW EXCLUSIVE MODE NOWAIT')
+    const lockedUsers = await client.query('SELECT id FROM users WHERE id=ANY($1::text[]) ORDER BY id FOR UPDATE', [users])
+    requireState(lockedUsers.rowCount === users.length)
     const lockedIdentities = await client.query(
       'SELECT id FROM user_external_identities WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE', [ids],
     )

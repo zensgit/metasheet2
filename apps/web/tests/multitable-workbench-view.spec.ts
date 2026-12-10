@@ -8,7 +8,11 @@ import { resolveMentionDisplayField, resolvePrimaryField } from '../src/multitab
 import { recordLabel } from '../src/multitable/utils/meta-record-labels'
 import { workbenchLabel } from '../src/multitable/utils/workbench-labels'
 import type { MetaField } from '../src/multitable/types'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
+import { MultitableApiClient } from '../src/multitable/api/client'
+import { beginExplicitSessionOrgChange, EXPLICIT_SESSION_ORG_KEY, installExplicitSessionOrg } from '../src/utils/explicitSessionOrg'
 
+const showInfoSpy = vi.fn()
 const showErrorSpy = vi.fn()
 const showSuccessSpy = vi.fn()
 // G-10 follow-up: captures the xlsx tab name the export path passes down, without writing a real
@@ -110,7 +114,25 @@ const { authAccessSnapshot, bulkImportRecordsMock } = vi.hoisted(() => ({
 }))
 
 const FAVORITE_BASES_KEY = 'metasheet:multitable:favorite-base-ids:v1'
-const RECENT_BASES_KEY = 'metasheet:multitable:recent-base-opens:v1'
+// The browser-wide recent-bases list the workbench used to keep. No longer read or written.
+const LEGACY_RECENT_BASES_KEY = 'metasheet:multitable:recent-base-opens:v1'
+// Recent bases are kept per person (base-local-state.ts), under the token subject's key.
+const RECENT_BASES_USER = 'user-wb-001'
+const RECENT_BASES_KEY = `metasheet:multitable:recent-base-opens:v2:user:${RECENT_BASES_USER}`
+const recentBasesKeyFor = (userId: string): string => `metasheet:multitable:recent-base-opens:v2:user:${encodeURIComponent(userId)}`
+const recentBasesJwtPart = (value: unknown): string => btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+function signInRecentBases(userId: string = RECENT_BASES_USER): void {
+  localStorage.setItem('auth_token', `${recentBasesJwtPart({ alg: 'HS256' })}.${recentBasesJwtPart({ userId, exp: 4102444800 })}.sig`)
+}
+function clearRecentBasesState(): void {
+  const keys: string[] = []
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index)
+    if (key && key.startsWith('metasheet:multitable:recent-base-opens')) keys.push(key)
+  }
+  for (const key of keys) localStorage.removeItem(key)
+  localStorage.removeItem('auth_token')
+}
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -435,7 +457,7 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
     // `select-record` alone is now a plain cursor move (W2 lock §3.1 erratum) and no longer opens
     // the inspector; tests that need the panel OPEN click the new `data-expand-record` button
     // (mirrors the real grid's row-number icon → `expand-record`).
-    emits: ['select-record', 'expand-record', 'open-comments', 'open-field-comments', 'resize-column', 'toggle-group', 'bulk-edit', 'selection-change', 'set-frozen-rows', 'open-link-picker', 'open-person-picker'],
+    emits: ['patch-cell', 'select-record', 'expand-record', 'open-comments', 'open-field-comments', 'resize-column', 'toggle-group', 'bulk-edit', 'selection-change', 'set-frozen-rows', 'open-link-picker', 'open-person-picker'],
     render() {
       gridStubSeen.fetchRecord = this.$props.fetchRecord as typeof gridStubSeen.fetchRecord
       gridStubSeen.mentionSearch = this.$props.mentionSearch as typeof gridStubSeen.mentionSearch
@@ -451,6 +473,15 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
             onClick: () => this.$emit('select-record', 'rec_1'),
           },
           'select-record-1',
+        ),
+        // A cell of the grid is saved: what the real grid emits when an edit is confirmed.
+        h(
+          'button',
+          {
+            'data-grid-patch-cell': 'rec_1',
+            onClick: () => this.$emit('patch-cell', 'rec_1', 'fld_title', 'typed in the grid', 3),
+          },
+          'patch-cell-1',
         ),
         h(
           'button',
@@ -681,7 +712,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
       openComments: { type: Boolean, default: false },
     },
     emits: [
-      'close', 'toggle-comments', 'comment-field', 'navigate', 'delete', 'patch',
+      'close', 'toggle-comments', 'comment-field', 'navigate', 'delete', 'patch', 'open-link-picker', 'open-person-picker',
       'comment-submit', 'comment-reply', 'comment-cancel-reply', 'update:comment-draft',
       'comment-edit', 'comment-cancel-edit',
       // Record inspector v3 (2026-09-05, PR-B1 §1.3 "Copy link"): the real inspector's copy-link icon
@@ -745,13 +776,23 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
         ])
       }
       if (!this.$props.visible) return null
-      const recordId = (this.$props.record as { id?: string } | null)?.id ?? ''
+      const record = this.$props.record as { id: string; version: number; data: Record<string, unknown> } | null
+      const recordId = record?.id ?? ''
       return h('div', {
         'data-record-drawer': recordId,
+        'data-record-version': record?.version,
         'data-current-comment-field': this.$props.commentTargetFieldId ?? '',
         'data-highlighted-comment': this.$props.highlightedCommentId ?? '',
         'data-mention-suggestions-count': String((this.$props.mentionSuggestions as unknown[]).length),
       }, [
+        ...(['link', 'person'] as const).map((kind) => {
+          const id = kind === 'link' ? 'fld_parts' : 'fld_owner'
+          return h('button', {
+            'data-drawer-open-picker': kind,
+            'data-selection': JSON.stringify(record?.data[id] ?? []),
+            onClick: () => this.$emit(kind === 'link' ? 'open-link-picker' : 'open-person-picker', { id, name: kind, type: kind }),
+          }, kind)
+        }),
         // PR-B2 (2026-09-05): one node per `fieldErrors` entry, mirroring the real panel's markup, so the
         // `onDrawerPatch` routing tests can assert "inline under THAT field" through this stub. The real
         // panel's alert/aria/draft behaviour is pinned in multitable-record-inspector-field-errors.spec.ts.
@@ -1408,6 +1449,10 @@ vi.mock('../src/multitable/components/MetaBasePicker.vue', () => ({
           },
           this.$props.activeBaseId || 'no-base',
         ),
+        h('button', {
+          'data-select-base': 'base_ops',
+          onClick: () => this.$emit('select', 'base_ops'),
+        }, 'Ops Base'),
         this.$props.canCreate
           ? h(
               'button',
@@ -1428,6 +1473,7 @@ vi.mock('../src/multitable/components/MetaToast.vue', () => ({
     name: 'MetaToast',
     setup(_, { expose }) {
       expose({
+        show: showInfoSpy,
         showError: showErrorSpy,
         showSuccess: showSuccessSpy,
       })
@@ -1650,7 +1696,7 @@ describe('MultitableWorkbench view wiring', () => {
     // hygiene `FAVORITE_BASES_KEY`/`RECENT_BASES_KEY` already get below.
     try { window.history.replaceState(null, '', window.location.pathname + window.location.search) } catch { /* jsdom URL edge case, non-fatal */ }
     localStorage.removeItem(FAVORITE_BASES_KEY)
-    localStorage.removeItem(RECENT_BASES_KEY)
+    clearRecentBasesState()
     loadCommentsSpy = vi.fn()
     addCommentSpy = vi.fn()
     resolveCommentSpy = vi.fn()
@@ -1692,9 +1738,10 @@ describe('MultitableWorkbench view wiring', () => {
     vi.useRealTimers()
     showErrorSpy.mockReset()
     showSuccessSpy.mockReset()
+    showInfoSpy.mockReset()
     pushSpy.mockReset()
     localStorage.removeItem(FAVORITE_BASES_KEY)
-    localStorage.removeItem(RECENT_BASES_KEY)
+    clearRecentBasesState()
     useLocale().setLocale('en')
     vi.clearAllMocks()
   })
@@ -2974,6 +3021,7 @@ describe('MultitableWorkbench view wiring', () => {
   })
 
   it('shows an error when user base switch fails', async () => {
+    signInRecentBases()
     mountWorkbench()
     await flushUi()
 
@@ -2987,10 +3035,38 @@ describe('MultitableWorkbench view wiring', () => {
 
     expect(workbenchMock.switchBase).toHaveBeenCalledWith('base_sales')
     expect(showErrorSpy).toHaveBeenCalledWith('base switch failed')
-    expect(localStorage.getItem(RECENT_BASES_KEY)).not.toContain('base_sales')
+    // Positive control: the open the workbench landed on IS in the person's list, so the absence
+    // of base_sales below is not just an empty list.
+    const recent = JSON.parse(localStorage.getItem(RECENT_BASES_KEY) ?? '[]') as Array<{ baseId: string }>
+    expect(recent.map((entry) => entry.baseId)).toEqual(['base_ops'])
+  })
+
+  it.each([true, false])('ignores a superseded switch result (%s) after the user reselects A', async (result) => {
+    signInRecentBases()
+    mountWorkbench()
+    await flushUi()
+    const shellKey = 'metasheet:shell:recent-opens:v1:user:user-wb-001'
+    const initialBaseRecents = localStorage.getItem(RECENT_BASES_KEY)
+    const initialShellRecents = localStorage.getItem(shellKey)
+    expect(initialBaseRecents).toContain('base_ops')
+    expect(initialShellRecents).toContain('base_ops')
+
+    let finish!: (result: boolean) => void
+    workbenchMock.switchBase.mockReturnValueOnce(new Promise<boolean>((resolve) => { finish = resolve }))
+    container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+    container!.querySelector<HTMLButtonElement>('[data-select-base="base_ops"]')!.click()
+    finish(result)
+    await flushUi()
+
+    expect(workbenchMock.switchBase.mock.calls).toEqual([['base_sales'], ['base_ops']])
+    expect(workbenchMock.activeBaseId.value).toBe('base_ops')
+    expect(localStorage.getItem(RECENT_BASES_KEY)).toBe(initialBaseRecents)
+    expect(localStorage.getItem(shellKey)).toBe(initialShellRecents)
+    expect(showErrorSpy).not.toHaveBeenCalled()
   })
 
   it('records successful workbench base switches as recent opens', async () => {
+    signInRecentBases()
     mountWorkbench()
     await flushUi()
 
@@ -3007,7 +3083,208 @@ describe('MultitableWorkbench view wiring', () => {
     expect(container!.querySelector('[data-base-picker-order]')?.textContent).toContain('base_sales:normal:recent')
   })
 
+  // Recent bases are one list per person (base-local-state.ts): the base picker never marks a base
+  // another person on this browser opened, and nothing is recorded without a known person.
+  describe('the base picker\'s recent marks', () => {
+    it('does not mark for person B the base person A switched to on the same browser', async () => {
+      signInRecentBases('user-wb-a')
+      mountWorkbench()
+      await flushUi()
+      workbenchMock.switchBase.mockImplementation(async (baseId: string) => {
+        workbenchMock.activeBaseId.value = baseId
+        return true
+      })
+      container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+      await flushUi()
+      expect(container!.querySelector('[data-base-picker-order]')?.textContent).toContain('base_sales:normal:recent')
+      app!.unmount()
+      app = null
+      container!.remove()
+      container = document.createElement('div')
+      document.body.appendChild(container)
+
+      signInRecentBases('user-wb-b')
+      mountWorkbench()
+      await flushUi()
+
+      expect(container!.querySelector('[data-base-picker-order]')?.textContent).toContain('base_sales:normal:stale')
+      const forB = JSON.parse(localStorage.getItem(recentBasesKeyFor('user-wb-b')) ?? '[]') as Array<{ baseId: string }>
+      expect(forB.map((entry) => entry.baseId)).toEqual(['base_ops'])
+      expect(localStorage.getItem(LEGACY_RECENT_BASES_KEY)).toBeNull()
+    })
+
+    it('refreshes the base picker for a different account without remounting', async () => {
+      signInRecentBases('user-wb-a')
+      localStorage.setItem(recentBasesKeyFor('user-wb-b'), JSON.stringify([{ baseId: 'base_sales', openedAt: '2026-11-30T00:00:00.000Z' }]))
+      mountWorkbench()
+      await flushUi()
+      const pickerOrder = () => container!.querySelector('[data-base-picker-order]')?.textContent
+      expect(pickerOrder()).toBe('base_ops:normal:recent|base_sales:normal:stale')
+
+      signInRecentBases('user-wb-b')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+
+      expect(pickerOrder()).toBe('base_sales:normal:recent|base_ops:normal:stale')
+      expect(workbenchMock.client.listBases).toHaveBeenLastCalledWith({ force: true })
+    })
+
+    it('discards a base switch from a previous session, including after a switch back', async () => {
+      signInRecentBases('user-wb-a')
+      mountWorkbench()
+      await flushUi()
+      let finish!: (ok: boolean) => void
+      workbenchMock.switchBase.mockReturnValueOnce(new Promise<boolean>((resolve) => { finish = resolve }))
+      container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+      expect(workbenchMock.switchBase).toHaveBeenCalledWith('base_sales')
+
+      signInRecentBases('user-wb-b')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      finish(true)
+      await flushUi()
+      expect(localStorage.getItem(recentBasesKeyFor('user-wb-b'))).toBeNull()
+      expect(localStorage.getItem('metasheet:shell:recent-opens:v1:user:user-wb-b')).toBeNull()
+
+      workbenchMock.switchBase.mockReturnValueOnce(new Promise<boolean>((resolve) => { finish = resolve }))
+      container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+      signInRecentBases('user-wb-a')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      signInRecentBases('user-wb-b')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      finish(true)
+      await flushUi()
+      expect(localStorage.getItem(recentBasesKeyFor('user-wb-b'))).toBeNull()
+    })
+
+    it('records and marks nothing without a known person', async () => {
+      mountWorkbench()
+      await flushUi()
+      workbenchMock.switchBase.mockImplementation(async (baseId: string) => {
+        workbenchMock.activeBaseId.value = baseId
+        return true
+      })
+      container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+      await flushUi()
+
+      expect(container!.querySelector('[data-base-picker-order]')?.textContent).toBe('base_ops:normal:stale|base_sales:normal:stale')
+      for (let index = 0; index < localStorage.length; index += 1) {
+        expect(localStorage.key(index)?.startsWith('metasheet:multitable:recent-base-opens')).toBe(false)
+      }
+    })
+  })
+
+  // 最近 / Recent (top bar): the workbench records the base it landed on and each base picked inside it, in the
+  // signed-in person's own list (utils/shellRecentOpens.ts), ids only, alongside the per-person recent-bases list above.
+  describe('the top bar 最近 list', () => {
+    const SHELL_RECENT_KEY = 'metasheet:shell:recent-opens:v1:user:user-wb-001'
+    const b64url = (value: unknown): string => btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+    const readShellRecent = (): Array<Record<string, unknown>> => JSON.parse(localStorage.getItem(SHELL_RECENT_KEY) ?? '[]') as Array<Record<string, unknown>>
+
+    beforeEach(() => {
+      localStorage.setItem('auth_token', `${b64url({ alg: 'HS256' })}.${b64url({ userId: 'user-wb-001', exp: 4102444800 })}.sig`)
+    })
+
+    afterEach(() => {
+      localStorage.removeItem('auth_token')
+      localStorage.removeItem(SHELL_RECENT_KEY)
+    })
+
+    it('records the base an open landed on, with its sheet and view, and nothing that names it', async () => {
+      mountWorkbench()
+      await flushUi()
+
+      expect(readShellRecent()).toEqual([
+        { kind: 'base', id: 'base_ops', openedAt: expect.any(String), sheetId: 'sheet_orders', viewId: 'view_grid' },
+      ])
+    })
+
+    it('records a base picked inside the workbench, newest first', async () => {
+      mountWorkbench()
+      await flushUi()
+      workbenchMock.switchBase.mockImplementation(async (baseId: string) => {
+        workbenchMock.activeBaseId.value = baseId
+        workbenchMock.activeSheetId.value = 'sheet_deals'
+        workbenchMock.activeViewId.value = 'view_board'
+        return true
+      })
+
+      container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+      await flushUi()
+
+      expect(readShellRecent().map((entry) => [entry.id, entry.sheetId, entry.viewId])).toEqual([
+        ['base_sales', 'sheet_deals', 'view_board'],
+        ['base_ops', 'sheet_orders', 'view_grid'],
+      ])
+    })
+
+    it('records a sheet link followed while the workbench stays mounted, and not one that failed', async () => {
+      const hostState = mountWorkbench()
+      await flushUi()
+      workbenchMock.syncExternalContext.mockImplementation(async (context: { baseId: string; sheetId: string; viewId: string }) => {
+        workbenchMock.activeBaseId.value = context.baseId
+        workbenchMock.activeSheetId.value = context.sheetId
+        workbenchMock.activeViewId.value = context.viewId
+        return true
+      })
+
+      Object.assign(hostState, { baseId: 'base_sales', sheetId: 'sheet_deals', viewId: 'view_board' })
+      await flushUi()
+      await flushUi()
+      expect(workbenchMock.syncExternalContext).toHaveBeenCalled()
+      expect(readShellRecent().map((entry) => [entry.id, entry.sheetId, entry.viewId])).toEqual([
+        ['base_sales', 'sheet_deals', 'view_board'],
+        ['base_ops', 'sheet_orders', 'view_grid'],
+      ])
+
+      // A sync that fails part-way (state already moved) is still not an open.
+      workbenchMock.syncExternalContext.mockImplementation(async (context: { baseId: string; sheetId: string; viewId: string }) => {
+        workbenchMock.activeBaseId.value = context.baseId
+        workbenchMock.activeSheetId.value = context.sheetId
+        workbenchMock.activeViewId.value = context.viewId
+        workbenchMock.error.value = 'context failed'
+        return false
+      })
+      Object.assign(hostState, { baseId: 'base_hr', sheetId: 'sheet_people', viewId: 'view_grid' })
+      await flushUi()
+      await flushUi()
+      expect(readShellRecent().map((entry) => entry.id)).toEqual(['base_sales', 'base_ops'])
+    })
+
+    it('records neither a failed open nor a failed switch', async () => {
+      workbenchMock.loadBaseContext.mockImplementation(async () => {
+        workbenchMock.error.value = 'context failed'
+        return false
+      })
+      mountWorkbench()
+      await flushUi()
+      expect(readShellRecent()).toEqual([])
+
+      workbenchMock.switchBase.mockImplementation(async () => {
+        workbenchMock.error.value = 'base switch failed'
+        return false
+      })
+      container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+      await flushUi()
+      expect(readShellRecent()).toEqual([])
+    })
+
+    it('records nothing for a session without a known user', async () => {
+      localStorage.removeItem('auth_token')
+      mountWorkbench()
+      await flushUi()
+      let keys = 0
+      for (let index = 0; index < localStorage.length; index += 1) {
+        if (localStorage.key(index)?.startsWith('metasheet:shell:recent-opens:')) keys += 1
+      }
+      expect(keys).toBe(0)
+    })
+  })
+
   it('sorts workbench base picker favorites and toggles them without switching base', async () => {
+    signInRecentBases()
     localStorage.setItem(FAVORITE_BASES_KEY, JSON.stringify(['base_sales']))
 
     mountWorkbench()
@@ -3421,6 +3698,460 @@ describe('MultitableWorkbench view wiring', () => {
     await flushUi()
     expect(workbenchMock.client.submitForm).toHaveBeenCalledTimes(1)
     expect(workbenchMock.client.submitForm).toHaveBeenCalledWith('view_form', expect.objectContaining({ recordId: 'rec_1', expectedVersion: 10 }))
+  })
+
+  it.each(['link', 'person'] as const)('a delayed form %s pick keeps the next record and its version', async (kind) => {
+    const fieldId = kind === 'link' ? 'fld_parts' : 'fld_owner'
+    const picked = kind === 'link' ? 'rec_part_1' : 'user_jamie'
+    const selected = kind === 'link' ? 'rec_part_2' : 'user_bea'
+    const recordA = { id: 'rec_1', version: 9, data: { fld_title: 'Form A', [fieldId]: [] } }
+    const recordB = { id: 'rec_2', version: 9, data: { fld_title: 'Form B', [fieldId]: [selected] } }
+    workbenchMock.views.value = [{ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' }]
+    workbenchMock.client.loadFormContext.mockImplementation(async ({ recordId }: { recordId?: string }) => ({
+      fields: [{ id: fieldId, name: 'Selection', type: kind }],
+      record: recordId === recordB.id ? recordB : recordA,
+      rowActions: { canEdit: true, canDelete: true, canComment: true },
+    }))
+    const summaries = kind === 'link' ? gridMock.linkSummaries : gridMock.personSummaries
+    summaries.value[recordB.id] = { [fieldId]: [{ id: selected, display: 'Record B selection' }] }
+    let finish!: () => void
+    workbenchMock.client.patchRecords.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ updated: [{ recordId: recordA.id, version: 10 }] })
+    }))
+    workbenchMock.client.submitForm.mockResolvedValue({ mode: 'update', record: { ...recordB, version: 10 } })
+    const host = mountWorkbench({ viewId: 'view_form', recordId: recordA.id })
+    await flushUi(8)
+    container!.querySelector<HTMLButtonElement>(`[data-form-open-${kind}-picker]`)!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>(`[data-${kind}-picker-confirm="true"]`)!.click()
+    await flushUi()
+    expect(workbenchMock.client.patchRecords).toHaveBeenCalledWith(expect.objectContaining({
+      changes: [{ recordId: recordA.id, fieldId, value: [picked], expectedVersion: 9 }],
+    }))
+
+    host.recordId = recordB.id
+    await flushUi(8)
+    const shownB = formStubSeen.record
+    expect(shownB).toEqual(recordB)
+    showSuccessSpy.mockClear()
+    showErrorSpy.mockClear()
+    finish()
+    await flushUi()
+    expect(formStubSeen.record).toBe(shownB)
+    expect(formStubSeen.record).toEqual({ id: 'rec_2', version: 9, data: { fld_title: 'Form B', [fieldId]: [selected] } })
+    expect(summaries.value[recordB.id]?.[fieldId]).toEqual([{ id: selected, display: 'Record B selection' }])
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+    container!.querySelector<HTMLButtonElement>('[data-form-submit="true"]')!.click()
+    await flushUi()
+    expect(workbenchMock.client.submitForm).toHaveBeenCalledWith('view_form', expect.objectContaining({
+      recordId: recordB.id, expectedVersion: 9,
+    }))
+  })
+
+  it.each([
+    ['a silent account switch', 'link'],
+    ['a rejected save after an account switch', 'person'],
+    ['an observed account round trip', 'link'],
+    ['a tenant switch for the same account', 'person'],
+    ['a token refresh for the same account', 'link'],
+    ['an incomplete session switch at confirmation', 'person'],
+  ] as const)('settles a form picker save under %s', async (change, kind) => {
+    const keys = ['auth_token', EXPLICIT_SESSION_ORG_KEY, 'tenantId']
+    const previous = keys.map((key) => localStorage.getItem(key))
+    const token = (sub: string, serial: number) => `test.${btoa(JSON.stringify({ sub, serial }))}.test`
+    const first = token('picker-a', 1)
+    try {
+      localStorage.setItem('auth_token', first)
+      localStorage.setItem('tenantId', 'org-a')
+      localStorage.removeItem(EXPLICIT_SESSION_ORG_KEY)
+      const recordId = 'rec_1'
+      const fieldId = kind === 'link' ? 'fld_parts' : 'fld_owner'
+      const picked = kind === 'link' ? 'rec_part_1' : 'user_jamie'
+      const summaries = kind === 'link' ? gridMock.linkSummaries : gridMock.personSummaries
+      const original = [{ id: 'original', display: 'Original' }]
+      summaries.value[recordId] = { [fieldId]: original }
+      workbenchMock.views.value = [{ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' }]
+      workbenchMock.client.loadFormContext.mockResolvedValue({
+        fields: [{ id: fieldId, name: 'Selection', type: kind }],
+        record: { id: recordId, version: 9, data: { [fieldId]: ['original'] } },
+        rowActions: { canEdit: true, canDelete: true, canComment: true },
+      })
+      let finish!: () => void
+      workbenchMock.client.patchRecords.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => change === 'a rejected save after an account switch'
+          ? reject(new Error('Old picker failed')) : resolve({ updated: [{ recordId, version: 10 }] })
+      }))
+      mountWorkbench({ viewId: 'view_form', recordId })
+      await flushUi(8)
+      const shown = formStubSeen.record
+      container!.querySelector<HTMLButtonElement>(`[data-form-open-${kind}-picker]`)!.click()
+      await flushUi()
+      showErrorSpy.mockClear()
+      showSuccessSpy.mockClear()
+      if (change === 'an incomplete session switch at confirmation') {
+        localStorage.setItem(EXPLICIT_SESSION_ORG_KEY, JSON.stringify({ state: 'changing' }))
+      }
+      container!.querySelector<HTMLButtonElement>(`[data-${kind}-picker-confirm="true"]`)!.click()
+      await flushUi()
+      if (change === 'an incomplete session switch at confirmation') {
+        expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+      } else {
+        expect(workbenchMock.client.patchRecords).toHaveBeenCalledWith(expect.objectContaining({
+          changes: [{ recordId, fieldId, value: [picked], expectedVersion: 9 }],
+        }))
+        if (change === 'a token refresh for the same account') {
+          localStorage.setItem('auth_token', token('picker-a', 2))
+        } else if (change === 'a tenant switch for the same account') {
+          localStorage.setItem('tenantId', 'org-b')
+        } else {
+          localStorage.setItem('auth_token', token('picker-b', 1))
+          if (change === 'an observed account round trip') {
+            window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+            localStorage.setItem('auth_token', first)
+          }
+        }
+        finish()
+        await flushUi()
+      }
+      expect(showErrorSpy).not.toHaveBeenCalled()
+      if (change === 'a token refresh for the same account') {
+        expect(formStubSeen.record).toEqual({ id: recordId, version: 10, data: { [fieldId]: [picked] } })
+        expect(summaries.value[recordId]?.[fieldId]).toEqual([{ id: picked, display: 'Part 1' }])
+        expect(showSuccessSpy).toHaveBeenCalledWith('Linked records updated', undefined)
+      } else {
+        expect(formStubSeen.record).toBe(shown)
+        expect(formStubSeen.record).toEqual({ id: recordId, version: 9, data: { [fieldId]: ['original'] } })
+        expect(summaries.value[recordId]?.[fieldId]).toEqual(original)
+        expect(showSuccessSpy).not.toHaveBeenCalled()
+      }
+      const shouldNotify = change !== 'a token refresh for the same account' && change !== 'an incomplete session switch at confirmation'
+      expect(showInfoSpy.mock.calls).toEqual(shouldNotify ? [['Refresh the current record to see whether your changes were saved.', 'info', 5000]] : [])
+    } finally {
+      keys.forEach((key, index) => {
+        const value = previous[index]
+        if (value == null) localStorage.removeItem(key)
+        else localStorage.setItem(key, value)
+      })
+    }
+  })
+
+  it.each([
+    ['link', 'switch'],
+    ['person', 'switch'],
+    ['link', 'observed round trip'],
+    ['person', 'token refresh'],
+  ] as const)('binds a form %s picker to its opening account through confirmation (%s)', async (kind, change) => {
+    const previous = localStorage.getItem('auth_token')
+    const token = (sub: string, serial: number) => `test.${btoa(JSON.stringify({ sub, serial }))}.test`
+    const first = token('reader-a', 1)
+    try {
+      localStorage.setItem('auth_token', first)
+      const fieldId = kind === 'link' ? 'fld_parts' : 'fld_owner'
+      const record = { id: 'rec_1', version: 9, data: { [fieldId]: [] } }
+      workbenchMock.views.value = [{ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' }]
+      workbenchMock.client.loadFormContext.mockResolvedValue({
+        fields: [{ id: fieldId, name: 'Selection', type: kind }],
+        record,
+        rowActions: { canEdit: true, canDelete: true, canComment: true },
+      })
+      workbenchMock.client.patchRecords.mockResolvedValue({ updated: [{ recordId: record.id, version: 10 }] })
+      mountWorkbench({ viewId: 'view_form', recordId: record.id })
+      await flushUi(8)
+      container!.querySelector<HTMLButtonElement>(`[data-form-open-${kind}-picker]`)!.click()
+      await flushUi()
+      const selector = `[data-${kind}-picker-confirm="true"]`
+      const confirm = container!.querySelector<HTMLButtonElement>(selector)!
+      expect(confirm).toBeTruthy()
+      showSuccessSpy.mockClear()
+      showErrorSpy.mockClear()
+      localStorage.setItem('auth_token', token(change === 'token refresh' ? 'reader-a' : 'reader-b', 2))
+      if (change === 'observed round trip') {
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+        await flushUi()
+        expect(container!.querySelector(selector)).toBeNull()
+        localStorage.setItem('auth_token', first)
+      }
+      confirm.click()
+      await flushUi()
+      expect(gridMock.patchCell).not.toHaveBeenCalled()
+      expect(showErrorSpy).not.toHaveBeenCalled()
+      expect(container!.querySelector(selector)).toBeNull()
+      if (change === 'token refresh') {
+        expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
+        expect(formStubSeen.record).toEqual({ id: record.id, version: 10, data: { [fieldId]: ['user_jamie'] } })
+      } else {
+        expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+        expect(formStubSeen.record).toEqual(record)
+        expect(showSuccessSpy).not.toHaveBeenCalled()
+      }
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  it.each([
+    'auth session switch',
+    'multitable before-send',
+  ] as const)('invalidates the open form link picker on an account round trip observed by %s', async (subscriber) => {
+    const previousToken = localStorage.getItem('auth_token')
+    const sessionToken = (account: string) => `test.${btoa(JSON.stringify({ sub: account, serial: 1 }))}.test`
+    try {
+      localStorage.setItem('auth_token', sessionToken('acct-a'))
+      const record = { id: 'rec_1', version: 9, data: { fld_parts: [] as string[] } }
+      workbenchMock.views.value = [{ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' }]
+      workbenchMock.client.loadFormContext.mockResolvedValue({
+        fields: [{ id: 'fld_parts', name: 'Selection', type: 'link' }],
+        record,
+        rowActions: { canEdit: true, canDelete: true, canComment: true },
+      })
+      mountWorkbench({ viewId: 'view_form', recordId: record.id })
+      await flushUi(8)
+      container!.querySelector<HTMLButtonElement>('[data-form-open-link-picker]')!.click()
+      await flushUi()
+      const selector = '[data-link-picker-confirm="true"]'
+      const confirm = container!.querySelector<HTMLButtonElement>(selector)
+      expect(confirm).toBeTruthy()
+      // Same-window storage write does not notify. The picker stays open until the subscriber below runs.
+      localStorage.setItem('auth_token', sessionToken('acct-b'))
+      expect(container!.querySelector(selector)).toBe(confirm)
+
+      if (subscriber === 'auth session switch') {
+        notifyAuthPrincipalChange()
+        await Promise.resolve()
+      } else {
+        const transport = vi.fn(async (_input: string, _init?: RequestInit) => new Response(JSON.stringify({ bases: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }))
+        const api = new MultitableApiClient({ fetchFn: transport })
+        await api.listBases()
+        expect(transport).toHaveBeenCalledTimes(1)
+      }
+      await flushUi()
+
+      expect(container!.querySelector(selector)).toBeNull()
+      // Restored only after the event. A confirm that still holds A's owner would submit, so dropping only that subscriber fails.
+      localStorage.setItem('auth_token', sessionToken('acct-a'))
+      confirm!.click()
+      await flushUi()
+      expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+      expect(workbenchMock.client.submitForm).not.toHaveBeenCalled()
+      expect(gridMock.patchCell).not.toHaveBeenCalled()
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+      expect(showErrorSpy).not.toHaveBeenCalled()
+      expect(showInfoSpy).not.toHaveBeenCalled()
+    } finally {
+      if (previousToken === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previousToken)
+    }
+  })
+
+  describe('picker saves in a form or an off-page drawer', () => {
+    type Kind = 'link' | 'person'
+    const remote = 'rec_remote'
+    const field = { link: 'fld_parts', person: 'fld_owner' }
+    const picked = { link: 'rec_part_1', person: 'user_jamie' }
+    const makeRecord = (id: string, version: number, ids: string[] = []) => ({
+      id, version, data: { fld_parts: ids, fld_owner: ids },
+    })
+
+    function deferSave() {
+      let accept!: (result: { updated: Array<{ recordId: string; version: number }> }) => void
+      let reject!: (error: Error) => void
+      const promise = new Promise<{ updated: Array<{ recordId: string; version: number }> }>((yes, no) => {
+        accept = yes
+        reject = no
+      })
+      workbenchMock.client.patchRecords.mockReturnValueOnce(promise)
+      return { accept, reject }
+    }
+
+    async function mountRemote() {
+      workbenchMock.client.getRecord.mockResolvedValueOnce({ record: makeRecord(remote, 9) })
+      const host = mountWorkbench({ recordId: remote })
+      await flushUi(8)
+      expect(gridMock.rows.value.map((row: { id: string }) => row.id)).not.toContain(remote)
+      expect(container!.querySelector(`[data-record-drawer="${remote}"]`)).toBeTruthy()
+      return host
+    }
+
+    async function openPick(place: 'form' | 'drawer', kind: Kind) {
+      const selector = place === 'form' ? `[data-form-open-${kind}-picker]` : `[data-drawer-open-picker="${kind}"]`
+      container!.querySelector<HTMLButtonElement>(selector)!.click()
+      await flushUi()
+      const confirm = container!.querySelector<HTMLButtonElement>(`[data-${kind}-picker-confirm="true"]`)
+      expect(confirm).toBeTruthy()
+      return confirm!
+    }
+
+    async function confirmPick(place: 'form' | 'drawer', kind: Kind) {
+      const confirm = await openPick(place, kind)
+      confirm.click()
+      await flushUi()
+    }
+
+    it('reports the second form picker save conflict after the first save advances the same record', async () => {
+      workbenchMock.views.value = [{ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' }]
+      workbenchMock.client.loadFormContext.mockResolvedValue({ record: makeRecord('rec_1', 9) })
+      const first = deferSave()
+      const second = deferSave()
+      mountWorkbench({ viewId: 'view_form', recordId: 'rec_1' })
+      await flushUi(8)
+      await confirmPick('form', 'link')
+      await confirmPick('form', 'person')
+      expect(workbenchMock.client.patchRecords.mock.calls.map(([call]: [{ changes: unknown }]) => call.changes)).toEqual([
+        [{ recordId: 'rec_1', fieldId: field.link, value: [picked.link], expectedVersion: 9 }],
+        [{ recordId: 'rec_1', fieldId: field.person, value: [picked.person], expectedVersion: 9 }],
+      ])
+      first.accept({ updated: [{ recordId: 'rec_1', version: 10 }] })
+      await flushUi()
+      second.reject(new Error('This record has changed'))
+      await flushUi()
+      expect(formStubSeen.record).toEqual({ id: 'rec_1', version: 10, data: { fld_parts: [picked.link], fld_owner: [] } })
+      expect(showErrorSpy.mock.calls).toEqual([['This record has changed']])
+      expect(showInfoSpy).not.toHaveBeenCalled()
+    })
+
+    it.each(['link', 'person'] as const)('uses the returned version when a %s save updates the off-page drawer copy', async (kind) => {
+      const save = deferSave()
+      await mountRemote()
+      await confirmPick('drawer', kind)
+      expect(workbenchMock.client.patchRecords.mock.calls).toEqual([[{
+        sheetId: 'sheet_orders', viewId: 'view_grid', changes: [{ recordId: remote, fieldId: field[kind], value: [picked[kind]], expectedVersion: 9 }],
+      }]])
+      save.accept({ updated: [{ recordId: remote, version: 17 }] })
+      await flushUi()
+      const drawer = container!.querySelector(`[data-record-drawer="${remote}"]`)!
+      expect(drawer.getAttribute('data-record-version')).toBe('17')
+      expect(drawer.querySelector(`[data-drawer-open-picker="${kind}"]`)?.getAttribute('data-selection')).toBe(JSON.stringify([picked[kind]]))
+      expect(gridMock.patchCell).not.toHaveBeenCalled()
+      expect(showSuccessSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the newer off-page drawer copy when a picker save arrives after a record refresh', async () => {
+      const save = deferSave()
+      await mountRemote()
+      await confirmPick('drawer', 'link')
+      expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
+      workbenchMock.client.getRecord.mockResolvedValueOnce({ record: makeRecord(remote, 15, ['newer']) })
+      const realtime = useMultitableSheetRealtimeMock.mock.calls[0]?.[0] as { mergeRemoteRecord: (id: string) => Promise<boolean> }
+      expect(await realtime.mergeRemoteRecord(remote)).toBe(true)
+      await flushUi()
+      save.accept({ updated: [{ recordId: remote, version: 10 }] })
+      await flushUi()
+      const drawer = container!.querySelector(`[data-record-drawer="${remote}"]`)!
+      expect(drawer.getAttribute('data-record-version')).toBe('15')
+      expect(drawer.querySelector('[data-drawer-open-picker="link"]')?.getAttribute('data-selection')).toBe('["newer"]')
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+    })
+
+    it('reports an off-page drawer save error to the same account after another record is selected', async () => {
+      const save = deferSave()
+      const host = await mountRemote()
+      await confirmPick('drawer', 'link')
+      host.recordId = 'rec_2'
+      await flushUi(8)
+      expect(container!.querySelector('[data-record-drawer="rec_2"]')).toBeTruthy()
+      save.reject(new Error('The selection could not be saved'))
+      await flushUi()
+      expect(showErrorSpy.mock.calls).toEqual([['The selection could not be saved']])
+      expect(showInfoSpy).not.toHaveBeenCalled()
+    })
+
+    it.each(['token replacement without a user ID', 'same-organization reselection', 'explicit session expiry'] as const)(
+      'shows a neutral notice for five seconds after %s during an off-page drawer save',
+      async (change) => {
+        const keys = ['auth_token', 'jwt', EXPLICIT_SESSION_ORG_KEY]
+        const previous = keys.map((key) => localStorage.getItem(key))
+        const exp = Math.floor(Date.now() / 1000) + 3600
+        const claims = { sub: 'drawer-user', tenantId: 'drawer-org', exp }
+        const explicit = change !== 'token replacement without a user ID'
+        const token = explicit ? `test.${btoa(JSON.stringify(claims))}.test` : 'first-drawer-token'
+        const now = vi.spyOn(Date, 'now')
+        function selectOrganization() {
+          const selection = beginExplicitSessionOrgChange(token)
+          expect(selection).toBeTruthy()
+          expect(installExplicitSessionOrg(token, claims.tenantId, claims, selection!)).toBe(true)
+        }
+        try {
+          useLocale().setLocale('zh-CN')
+          localStorage.removeItem(EXPLICIT_SESSION_ORG_KEY)
+          localStorage.setItem('auth_token', token)
+          localStorage.setItem('jwt', token)
+          if (explicit) selectOrganization()
+          const save = deferSave()
+          await mountRemote()
+          await confirmPick('drawer', 'person')
+          expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
+          if (change === 'same-organization reselection') selectOrganization()
+          else if (change === 'explicit session expiry') now.mockReturnValue(exp * 1000)
+          else localStorage.setItem('auth_token', 'second-drawer-token')
+          save.reject(new Error('Previous session error'))
+          await flushUi()
+          expect(showInfoSpy.mock.calls).toEqual([['请刷新当前记录，确认刚才的修改是否已保存。', 'info', 5000]])
+          expect(showErrorSpy).not.toHaveBeenCalled()
+          expect(showSuccessSpy).not.toHaveBeenCalled()
+          expect(container!.querySelector('[data-record-drawer]')?.getAttribute('data-record-version')).toBe('9')
+        } finally {
+          now.mockRestore()
+          keys.forEach((key, i) => {
+            const value = previous[i]
+            if (value === null) localStorage.removeItem(key)
+            else localStorage.setItem(key, value)
+          })
+        }
+      },
+    )
+
+    it.each(['selecting another record', 'closing the drawer', 'unmounting the workbench'] as const)(
+      'silences a previous account’s off-page drawer reply after %s',
+      async (destination) => {
+        const previous = localStorage.getItem('auth_token')
+        try {
+          localStorage.setItem('auth_token', 'first-drawer-session')
+          const save = deferSave()
+          const host = await mountRemote()
+          await confirmPick('drawer', 'person')
+          expect(workbenchMock.client.patchRecords).toHaveBeenCalledTimes(1)
+          localStorage.setItem('auth_token', 'second-drawer-session')
+          if (destination === 'selecting another record') {
+            host.recordId = 'rec_2'
+            await flushUi(8)
+            expect(container!.querySelector('[data-record-drawer="rec_2"]')).toBeTruthy()
+          } else if (destination === 'closing the drawer') {
+            container!.querySelector<HTMLButtonElement>('[data-close-drawer="true"]')!.click()
+            await flushUi()
+            expect(container!.querySelector('[data-record-drawer]')).toBeNull()
+          } else {
+            app!.unmount()
+            app = null
+          }
+          save.reject(new Error('Previous session error'))
+          await flushUi()
+          expect(showInfoSpy).not.toHaveBeenCalled()
+          expect(showSuccessSpy).not.toHaveBeenCalled()
+          expect(showErrorSpy).not.toHaveBeenCalled()
+        } finally {
+          if (previous === null) localStorage.removeItem('auth_token')
+          else localStorage.setItem('auth_token', previous)
+        }
+      },
+    )
+
+    it('refuses an off-page drawer pick when a different record is selected before confirmation', async () => {
+      const host = await mountRemote()
+      const confirm = await openPick('drawer', 'person')
+      host.recordId = 'rec_2'
+      await flushUi(8)
+      expect(container!.querySelector('[data-record-drawer="rec_2"]')).toBeTruthy()
+      confirm.click()
+      await flushUi()
+      expect(workbenchMock.client.patchRecords).not.toHaveBeenCalled()
+      expect(gridMock.patchCell).not.toHaveBeenCalled()
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+    })
   })
 
   it('blocks form submit updates when scoped rowActions disallow edits', async () => {
@@ -5658,6 +6389,70 @@ describe('MultitableWorkbench view wiring', () => {
   // `canAnchorFieldError` answer (`inspectorStubAnchor`, default true). The real panel's
   // alert/aria/draft behaviour and the real inspector's `canAnchorFieldError` predicate are pinned in
   // multitable-record-inspector-field-errors.spec.ts.
+  describe('a cell save of the grid that is not accepted is said to the user', () => {
+    async function saveACell() {
+      mountWorkbench()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-grid-patch-cell="rec_1"]')!.click()
+      await flushUi()
+      expect(gridMock.patchCell).toHaveBeenCalledTimes(1)
+      expect(gridMock.patchCell.mock.calls[0].slice(0, 4)).toEqual(['rec_1', 'fld_title', 'typed in the grid', 3])
+    }
+    /** What the grid does with a save that failed: its error is set and the failure of this save returned. */
+    function theSaveFails(message: string, failure: Record<string, unknown>) {
+      gridMock.patchCell.mockImplementation(async (recordId: string, fieldId: string, value: unknown) => {
+        gridMock.error.value = message || 'Failed to update cell'
+        if (failure.code === 'VERSION_CONFLICT') gridMock.conflict.value = { recordId, fieldId, attemptedValue: value, message, serverVersion: 9 }
+        return { recordId, fieldId, attemptedValue: value, message, ...failure }
+      })
+    }
+    const banner = () => container!.querySelector('.mt-workbench__conflict')
+
+    it.each([
+      ['the server answers that it is not available', 'Server is shutting down', { status: 503, code: 'SERVICE_UNAVAILABLE' }],
+      ['nothing answers', 'Failed to fetch', { status: 0 }],
+      ['the server refuses the value', 'Title is too long', { status: 422, code: 'VALIDATION_ERROR' }],
+    ])('%s: the user is told, with what the save answered', async (_label, message, failure) => {
+      theSaveFails(message, failure)
+      await saveACell()
+      expect(showErrorSpy).toHaveBeenCalledTimes(1)
+      expect(showErrorSpy).toHaveBeenCalledWith(message)
+      expect(banner()).toBeNull()
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+    })
+
+    it('a failure that says nothing itself is told with the words the page has for a cell that was not saved', async () => {
+      theSaveFails('', { status: 500 })
+      await saveACell()
+      expect(showErrorSpy).toHaveBeenCalledTimes(1)
+      expect(String(showErrorSpy.mock.calls[0][0]).length).toBeGreaterThan(0)
+    })
+
+    it('the record was changed elsewhere: the banner is shown, and nothing is said a second time', async () => {
+      theSaveFails('Row changed elsewhere', { status: 409, code: 'VERSION_CONFLICT' })
+      await saveACell()
+      expect(banner()).not.toBeNull()
+      expect(showErrorSpy).not.toHaveBeenCalled()
+    })
+
+    it('the save was accepted: nothing is said', async () => {
+      gridMock.patchCell.mockImplementation(async () => {
+        gridMock.error.value = null
+        return null
+      })
+      await saveACell()
+      expect(showErrorSpy).not.toHaveBeenCalled()
+      expect(banner()).toBeNull()
+    })
+
+    it('the save was replaced by a newer save of the same cell before it was sent: nothing is said for it', async () => {
+      const { CELL_WRITE_SUPERSEDED } = await import('../src/multitable/utils/cell-write')
+      gridMock.patchCell.mockImplementation(async () => CELL_WRITE_SUPERSEDED)
+      await saveACell()
+      expect(showErrorSpy).not.toHaveBeenCalled()
+    })
+  })
+
   describe('onDrawerPatch — field-anchored server errors (PR-B2 §1.3)', () => {
     const ATTEMPTED = 'Patched title' // what the stub's `data-patch-record="fld_title"` button emits
     const ATTEMPTED_STATUS = 'Patched status' // …and its `fld_status` sibling

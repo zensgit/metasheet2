@@ -98,6 +98,22 @@ describe('StockPreparationYidaOwnerSendPanel explicit owner controls', () => {
   async function save() { fetchSpy.mockResolvedValueOnce(json(serverDraft(), 201)); await click('save') }
   async function selectRow(rowKey = ids.rowA) { const select = q<HTMLSelectElement>('row'); select.value = rowKey; select.dispatchEvent(new Event('change')); await flush() }
   async function preview() { await save(); await selectRow(); fetchSpy.mockResolvedValueOnce(json(serverPreview())); await click('preview') }
+  it('displays an omitted organization in the server preview and still requires explicit acknowledgement', async () => {
+    await save(); await selectRow()
+    const reply = serverPreview()
+    const { organizationId: _organizationId, ...target } = reply.target
+    fetchSpy.mockResolvedValueOnce(json({ ...reply, target })); await click('preview')
+    expect(q('target').textContent).toContain('未提供')
+    expect(q('target').textContent).toContain(target.targetRef)
+    expect(q<HTMLButtonElement>('approve').disabled).toBe(true)
+  })
+  it.each([null, '', ' SYN-ORG'])('rejects malformed organization evidence in the server preview (%j)', async organizationId => {
+    await save(); await selectRow()
+    const reply = serverPreview()
+    fetchSpy.mockResolvedValueOnce(json({ ...reply, target: { ...reply.target, organizationId } })); await click('preview')
+    expect(q('error').textContent).toBe('YIDA_OWNER_RESPONSE_INVALID')
+    expect(absent('approve')).toBe(true)
+  })
   async function acknowledge() { const ack = q<HTMLInputElement>('ack'); ack.checked = true; ack.dispatchEvent(new Event('change')); await flush() }
   async function approve() { await preview(); await acknowledge(); fetchSpy.mockResolvedValueOnce(json({ ...serverApproval(), reused: false }, 201)); await click('approve') }
 

@@ -34,7 +34,7 @@
             <option v-for="connection in connections" :key="connection.connectionId" :value="connection.connectionId">{{ connection.name }} · {{ connection.appType }} · {{ connection.appKeyHint }}</option>
           </select>
         </label>
-        <p v-if="selectedConnection" data-testid="sp-yida-connection-summary">已选连接 {{ selectedConnection.name }}：所属组织 {{ selectedConnection.organizationId }}；宜搭应用 {{ selectedConnection.appType }}；appKey {{ selectedConnection.appKeyHint }}；默认执行人 {{ selectedConnection.executorHint }}。凭据保存在服务器，本页只显示脱敏摘要。</p>
+        <p v-if="selectedConnection" data-testid="sp-yida-connection-summary">已选连接 {{ selectedConnection.name }}：所属组织 {{ selectedConnection.organizationId ?? '未提供' }}；宜搭应用 {{ selectedConnection.appType }}；appKey {{ selectedConnection.appKeyHint }}；默认执行人 {{ selectedConnection.executorHint }}。凭据保存在服务器，本页只显示脱敏摘要。</p>
         <p v-if="connectionAppMismatch" data-testid="sp-yida-connection-app-mismatch">当前填写的宜搭应用与所选连接不一致：请选择与该应用匹配的连接，或取消连接并为该应用输入自己的凭据重新验证。</p>
         <p v-if="usingConnection" data-testid="sp-yida-connection-hint">使用已保存连接：只需填写表单 ID（formUuid），字段映射按这张表单独配置。</p>
         <div v-if="selectedConnection && !initialized" class="sp-yida-setup__connection-actions">
@@ -62,8 +62,8 @@
           <input v-model="formUuid" data-testid="sp-yida-form-uuid" autocomplete="off" required aria-required="true">
         </label>
         <label v-if="!usingConnection">
-          <span>organizationId（钉钉组织 ID）<span class="sp-yida-setup__req" aria-hidden="true">*</span></span>
-          <input :value="organizationId" data-testid="sp-yida-organization" :disabled="initialized" autocomplete="off" required aria-required="true" @input="setText('organization', $event)">
+          <span>organizationId（钉钉组织 ID，选填）</span>
+          <input :value="organizationId" data-testid="sp-yida-organization" :disabled="initialized" autocomplete="off" @input="setText('organization', $event)">
         </label>
         <template v-if="!usingConnection">
           <label v-for="field in secretFields" :key="field">
@@ -76,7 +76,7 @@
           </label>
         </template>
       </div>
-      <p v-if="!usingConnection" class="sp-yida-setup__note">带 * 的七项都必填。appKey、appSecret、systemToken 会自动去掉首尾空白和换行；中间含空白或不可见字符时不发送。</p>
+      <p v-if="!usingConnection" class="sp-yida-setup__note">带 * 的六项必填；organizationId 选填，留空即不提供。appKey、appSecret、systemToken 会自动去掉首尾空白和换行；中间含空白或不可见字符时不发送。</p>
       <p v-else class="sp-yida-setup__note">使用已保存连接时凭据由服务器保管，本页只填表单 ID；字段映射与预演照常。</p>
       <p v-if="blockedFields.length > 0" data-testid="sp-yida-material-hint">{{ blockedFields.join('、') }} 去掉首尾空白后仍含空白、换行或不可见字符，本页不会发送；请从原处重新复制。</p>
       <button type="button" data-testid="sp-yida-connection-test" :disabled="!mayTestConnection" @click="testConnection">测试连接{{ formFieldsReadOn ? '并读取表单字段' : '' }}</button>
@@ -276,6 +276,12 @@ function setMaterial(field: keyof YidaInitializationMaterial, event: Event): voi
 function pasteMaterial(field: keyof YidaInitializationMaterial, event: ClipboardEvent): void {
   event.preventDefault()
   if (editAllowed() && event.clipboardData) material[field] = event.clipboardData.getData('text')
+}
+// R-107 revision (2026-12-04): organizationId is optional. A blank input is an explicit omission: the key is left out of
+// the request (never '' and never a default organization). Anything else is sent exactly as typed and checked by the
+// client and the server, so padding or an over-long value is still refused. Initialization and save-connection share it.
+function suppliedOrganization(): { organizationId?: string } {
+  return organizationId.value.trim() ? { organizationId: organizationId.value } : {}
 }
 function setText(field: 'review' | 'organization', event: Event): void {
   if (!editAllowed()) return
@@ -651,7 +657,6 @@ const saveBlockedReason = computed(() => {
     if (!selectedConnection.value) return '请选择应用连接。'
     if (connectionAppMismatch.value) return '表单的应用与所选连接不一致。'
   } else {
-    if (!organizationId.value) return '第 1 步的表单信息没有填完。'
     if (!(['appKey', 'appSecret', 'systemToken', 'userId'] as const).every(field => material[field].trim().length > 0)) return '第 1 步的四项凭据没有填完。'
     if (blockedFields.value.length > 0) return '有凭据含不可发送的字符。'
   }
@@ -696,7 +701,7 @@ async function save(): Promise<void> {
         attestation: { kind: 'owner-reviewed-target', reviewRef: reviewRef.value } })
       : sessionClient().initialize({ commandId: commandId.value, material: { appKey: sendable('appKey'),
         appSecret: sendable('appSecret'), systemToken: sendable('systemToken'), userId: material.userId }, draft,
-        attestation: { kind: 'owner-reviewed-target', reviewRef: reviewRef.value, organizationId: organizationId.value, executionIdentity: material.userId } })
+        attestation: { kind: 'owner-reviewed-target', reviewRef: reviewRef.value, ...suppliedOrganization(), executionIdentity: material.userId } })
     // The request owns its detached strings; the inputs no longer hold them.
     clearPrivate()
     const result = await pending
@@ -738,7 +743,7 @@ function selectConnection(event: Event): void {
   if (!connection) return
   // The connection's own application and organization; the form is what is typed next.
   appType.value = connection.appType
-  organizationId.value = connection.organizationId
+  organizationId.value = connection.organizationId ?? ''
   for (const field of secretFields) material[field] = ''
   material.userId = ''
   fieldsStale.value = formRead.value !== null
@@ -793,7 +798,7 @@ async function revokeConnection(): Promise<void> {
 const canOfferSaveConnection = computed(() => savedConnectionsOn.value && !usingConnection.value && !replacingConnection.value
   && currentFormReadOk.value && !initialized.value && !invalidated.value)
 const maySaveConnection = computed(() => canOfferSaveConnection.value && !busy.value && connectionName.value.trim().length > 0
-  && appType.value.trim().length > 0 && organizationId.value.length > 0)
+  && appType.value.trim().length > 0)
 const mayReplaceConnection = computed(() => replacingConnection.value && currentFormReadOk.value && !busy.value
   && selectedConnection.value !== null && appType.value.trim() === selectedConnection.value.appType)
 async function saveConnection(): Promise<void> {
@@ -802,7 +807,7 @@ async function saveConnection(): Promise<void> {
   busy.value = true; connectionError.value = ''; connectionNotice.value = ''
   try {
     const saved = await sessionClient().saveConnection({ name: connectionName.value.trim(), appType: appType.value.trim(),
-      organizationId: organizationId.value, material: { appKey: sendable('appKey'), appSecret: sendable('appSecret'),
+      ...suppliedOrganization(), material: { appKey: sendable('appKey'), appSecret: sendable('appSecret'),
         systemToken: sendable('systemToken'), userId: material.userId } })
     if (active !== generation) return
     connections.value = [...connections.value, saved].sort((left, right) => left.name.localeCompare(right.name, 'zh'))
@@ -891,7 +896,7 @@ function applyDraft(content: YidaSetupDraftContent): void {
   selectedConnectionId.value = connection ? connection.connectionId : ''
   appType.value = connection ? connection.appType : content.appType
   formUuid.value = content.formUuid
-  organizationId.value = connection ? connection.organizationId : content.organizationId
+  organizationId.value = (connection ? connection.organizationId : content.organizationId) ?? ''
   reviewRef.value = content.reviewRef
   rowsText.value = content.rowsText
   allocationMode.value = content.allocationMode

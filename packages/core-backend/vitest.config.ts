@@ -29,6 +29,7 @@ export default defineConfig({
     // Most integration tests require database/external services and custom PluginLoader API.
     // Mock-DB integration tests (comment-flow, collab-ux-flow) can run without a live DB.
     exclude: [
+      'tests/integration/directory-connection-disable.realdb.test.ts',
       'tests/integration/security-events-directory.db.test.ts',
       'tests/integration/security-events-schema.db.test.ts',
       'tests/integration/admin-user-batch-review.db.test.ts',
@@ -122,6 +123,10 @@ export default defineConfig({
       // WHOLE FILE into .github/workflows/approval-realdb-revoke-terminal-guard.yml, which arms
       // EXPECT_DB=1.
       'tests/integration/approval-revoke-terminal-guard.db.test.ts',
+      // Enterprise profile (org_profiles): migration, membership SQL, the FOR SHARE re-check inside the
+      // write and concurrent writers. Excluded from the no-DB default job so `describeIfDatabase` cannot
+      // skip-green it; wired as a WHOLE FILE into .github/workflows/org-profiles-realdb.yml (EXPECT_DB=1).
+      'tests/integration/org-profiles.db.test.ts',
       // `canDecideCurrentNode` — the viewer-scoped decision affordance on the detail DTO, asserted
       // together with what the decision endpoint actually does for the same viewer. Requires real
       // PostgreSQL: the ROLE arm resolves through AuthService -> `user_roles` (the case is a
@@ -526,6 +531,17 @@ export default defineConfig({
       'tests/integration/realtime-authority-read.db.test.ts',
       'tests/integration/realtime-revalidation.db.test.ts',
       'tests/integration/realtime-yjs-startup-wiring.db.test.ts',
+      // Realtime document control row: the migration and the conditional writes on a real PostgreSQL;
+      // excluded from the no-DB job so describe.skip cannot report them green.
+      'tests/integration/yjs-control-migration.db.test.ts',
+      'tests/integration/yjs-heartbeat-migration.db.test.ts',
+      'tests/integration/yjs-document-store.db.test.ts',
+      // More than one server process on one real PostgreSQL; each process is started by the file
+      // itself. Excluded from the no-DB job so describe.skip cannot report it green.
+      'tests/integration/yjs-two-processes.db.test.ts',
+      // User access protocol: lock state read from a second connection on a real PostgreSQL; excluded
+      // from the no-DB job so describe.skip cannot report it green.
+      'tests/integration/user-access-protocol.db.test.ts',
       // Database-side census of the classifier input tables (triggers, rules, function bodies,
       // users-locking functions, cascading foreign keys, the default expressions of the three
       // users columns the classifier reads, views and materialized views over an input table, the
@@ -2196,6 +2212,8 @@ export default defineConfig({
       'tests/integration/task-m4-realtime.db.test.ts',
       // G2-core status filter on GET /api/tasks: real DB, same lane as the files above.
       'tests/integration/task-g2-status-filter.db.test.ts',
+      // Two-session task page snapshots use the migrated database in tasks-realdb.yml.
+      'tests/integration/task-page-snapshots.db.test.ts',
       // The todo center's task source under the production wiring: real DB, same lane.
       'tests/integration/task-todo-source.db.test.ts',
       // Draft attachments bound on write (create-form uploads kept by the draft sweep): real DB, its own step in

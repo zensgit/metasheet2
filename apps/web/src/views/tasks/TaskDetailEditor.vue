@@ -181,8 +181,8 @@
             @change="onReminderInput"
           />
         </template>
-        <p v-if="reminderNotFollowing" class="tasks-detail-editor__note" data-testid="tasks-detail-editor-remind-hint" role="status">
-          {{ t.editorReminderNotFollowing }}
+        <p v-if="showDefaultReminderHint" class="tasks-detail-editor__note" data-testid="tasks-detail-editor-remind-hint" role="status">
+          {{ t.editorReminderFollowsDefault }}
         </p>
         <p
           v-if="fieldErrors.remindAt"
@@ -248,8 +248,7 @@ function zoneOptionsFor(browserZone: string): TimezoneOption[] {
  *   - clearing a date clears its time too (the server rejects a time without its date);
  *   - the first date on a task without a zone takes the browser's zone ([own-07] below);
  *   - touching the reminder (either choice, or the time) marks it touched; only a touched reminder
- *     enters the request, and a changed due date with an untouched reminder shows that the
- *     reminder does not follow it ([own-06]);
+ *     enters the request. The server decides whether an untouched reminder follows a changed deadline;
  *   - the reminder time is entered in the browser's local time and kept as `Date#toISOString()`;
  *     choosing "at a set time" without a time leaves `''`, which the pre-check reports;
  *   - the submit button is disabled while an action is pending or nothing differs;
@@ -329,11 +328,11 @@ const conflictMessage = computed<string | null>(() => {
   return props.conflictVersion !== null ? fmt.value.versionConflict(props.conflictVersion) : t.value.versionConflictUnknown
 })
 
-// ASSUMPTION(task-m4-fe): [own-06] (PR-3a) — a PATCH never derives the reminder; changing the due
-// date leaves it where it is.
-const reminderNotFollowing = computed(() => {
+const showDefaultReminderHint = computed(() => {
   const changes = patch.value
-  return changes !== null && ('dueDate' in changes || 'dueTime' in changes) && !props.draft.remindTouched
+  if (changes === null || props.draft.remindTouched) return false
+  return 'dueDate' in changes || 'dueTime' in changes
+    || (props.draft.dueDate !== null && changes.timeZone !== undefined && changes.timeZone !== props.task.timeZone)
 })
 
 /** The browser's zone when it is a usable IANA name, `''` otherwise (shared with the create form). */

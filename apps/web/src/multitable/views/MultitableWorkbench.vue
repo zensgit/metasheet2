@@ -696,7 +696,7 @@
       :visible="linkPickerVisible"
       :field="linkPickerField"
       :current-value="linkPickerCurrentValue"
-      @close="linkPickerVisible = false"
+      @close="pickerSessions.close('link')"
       @confirm="onLinkPickerConfirm"
     />
     <MetaPersonPicker
@@ -706,7 +706,7 @@
       :sheet-id="workbench.activeSheetId.value"
       :current-value="personPickerCurrentValue"
       :current-summaries="personPickerCurrentSummaries"
-      @close="personPickerVisible = false"
+      @close="pickerSessions.close('person')"
       @confirm="onPersonPickerConfirm"
     />
     <MetaFieldManager
@@ -929,6 +929,7 @@ import type {
   MetaViewPermissionEntry,
   MetaTemplate,
   CreateTemplateFromBaseResult,
+  PatchResult,
   PersonSummary,
   RowDensity,
 } from '../types'
@@ -962,6 +963,8 @@ import { useMultitableGrid } from '../composables/useMultitableGrid'
 import { CELL_WRITE_SUPERSEDED } from '../utils/cell-write'
 import { fieldAnchoredPatchMessage, resolvePatchFailureRoute } from '../utils/patch-failure-routing'
 import { metaCoreLabel, fieldTypeLabel } from '../utils/meta-core-labels'
+import { onYjsClientOutdated } from '../utils/yjsClientOutdatedNotice'
+import { onYjsRecordLocked } from '../utils/yjsRecordLockedNotice'
 import { viewTypeLabel } from '../utils/meta-manager-labels'
 import { useMultitableCapabilities } from '../composables/useMultitableCapabilities'
 import { usePersonalViewToggle } from '../composables/usePersonalViewToggle'
@@ -1000,6 +1003,7 @@ import { resolveSelectionLabels } from '../utils/batch-restore-labels'
 import MetaFormView from '../components/MetaFormView.vue'
 import MetaRecordInspector from '../components/MetaRecordInspector.vue'
 import { createDispatchBinding } from '../../tasks/recordTaskDispatchIdentity'
+import { useFormPickerSession, type PickerOwner } from '../composables/useFormPickerSession'
 import { onMultitableBeforeSend } from '../api/beforeSend'
 import MetaNotificationBell from '../components/MetaNotificationBell.vue'
 import MetaLinkPicker from '../components/MetaLinkPicker.vue'
@@ -1083,10 +1087,10 @@ import { buildFieldScaleMap, buildRecordFormattingMap, decideScaleStatsRefetch, 
 import {
   decorateAndSortBases,
   readFavoriteBaseIds,
-  readRecentBaseOpens,
-  rememberRecentBaseOpen,
   toggleFavoriteBaseId,
 } from '../utils/base-local-state'
+import { useRecentBaseSession } from '../composables/useRecentBaseSession'
+import { recordShellRecentBaseOpen } from '../../utils/shellRecentOpens'
 import { ElIcon } from 'element-plus'
 import {
   MessageBox as IconMentions,
@@ -1158,7 +1162,17 @@ onBeforeUnmount(() => {
   stopDispatchSendChecks()
   dispatchBinding.dispose()
 })
-const workbench = useMultitableWorkbench({ initialBaseId: props.baseId, initialSheetId: props.sheetId, initialViewId: props.viewId })
+const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBaseSession(() => {
+  bases.value = []
+  installingTemplateId.value = null
+  void loadBases({ force: true })
+})
+const workbench = useMultitableWorkbench({
+  initialBaseId: props.baseId,
+  initialSheetId: props.sheetId,
+  initialViewId: props.viewId,
+  captureSession: captureBaseSession,
+})
 const capabilitySource = computed(() => workbench.capabilities.value ?? role.value)
 const caps = useMultitableCapabilities(capabilitySource)
 // 人工补充行 B3 (ADR adr-stock-prep-manual-rows-20261030 §3.7, OQ3–OQ8): /context sends `stockPreparationManualRows`
@@ -1597,6 +1611,10 @@ const personPickerCurrentValue = ref<unknown>(null)
 // an un-searched assignee would round-trip into the grid as a raw userId. Snapshot (not a computed)
 // so a background refetch mid-dialog cannot swap the set under the open picker.
 const personPickerCurrentSummaries = ref<PersonSummary[]>([])
+const pickerSessions = useFormPickerSession((kind) => {
+  const visible = kind === 'link' ? linkPickerVisible : personPickerVisible
+  visible.value = false
+})
 const showFieldManager = ref(false)
 const showPermissionManager = ref(false)
 const showAutomationManager = ref(false)
@@ -1825,7 +1843,6 @@ const viewPermissionEntries = ref<MetaViewPermissionEntry[]>([])
 const showViewManager = ref(false)
 const bases = ref<MetaBase[]>([])
 const favoriteBaseIds = ref<string[]>(readFavoriteBaseIds())
-const recentBaseOpens = ref(readRecentBaseOpens())
 const basePickerBases = computed(() => decorateAndSortBases(bases.value, favoriteBaseIds.value, recentBaseOpens.value))
 const activeBaseId = computed(() => workbench.activeBaseId.value)
 const toastRef = ref<InstanceType<typeof MetaToast> | null>(null)
@@ -3289,7 +3306,13 @@ async function onPatchCell(recordId: string, fieldId: string, value: unknown, ve
   if (!ensureCanEditRecord(recordId)) return
   // ADR §12.7 ①: a manual row's 图号 that other manual rows name as their parent asks first (only then is this awaited).
   if (manualRowCodeChangeChecked(recordId, fieldId, value) && !(await confirmManualRowDependents([recordId]))) return
-  await grid.patchCell(recordId, fieldId, value, version)
+  const failure = await grid.patchCell(recordId, fieldId, value, version)
+  // A cell save that was not accepted is said to the user: the grid has put the stored value back,
+  // and without a word the edit would only seem to have vanished. A version conflict has its banner
+  // and needs no second notice; a save replaced by a newer one of the same cell is not a failure.
+  if (!failure || failure === CELL_WRITE_SUPERSEDED) return
+  if (resolvePatchFailureRoute(failure) === 'conflict') return
+  showError(failure.message || metaCoreLabel('grid.errorPatchCell', isZh.value))
 }
 async function onTimelinePatchDates(payload: {
   recordId: string
@@ -4281,11 +4304,73 @@ async function onUnreactToComment(commentId: string, emoji: string) {
   }
 }
 
-function openLinkPicker(field: MetaField) { linkPickerField.value = field; linkPickerRecordId.value = selectedRecordId.value; linkPickerCurrentValue.value = selectedRecordResolved.value?.data[field.id] ?? null; linkPickerVisible.value = true }
-function onGridLinkPicker(ctx: { recordId: string; field: MetaField }) { const row = grid.rows.value.find((r) => r.id === ctx.recordId); linkPickerField.value = ctx.field; linkPickerRecordId.value = ctx.recordId; linkPickerCurrentValue.value = row?.data[ctx.field.id] ?? null; linkPickerVisible.value = true }
+// A form picker saves on the displayed copy. Its reply can arrive after navigation or a refresh.
+async function saveSelectedPickerField(
+  owner: PickerOwner, recordId: string, fieldId: string, value: string[], applySummaries: (result: PatchResult) => void,
+) {
+  const record = selectedRecordResolved.value
+  if (record?.id !== recordId) return
+  const expectedVersion = record.version
+  const sheetId = workbench.activeSheetId.value
+  const viewId = workbench.activeViewId.value
+  const viewType = activeViewType.value
+  const session = owner === 'grid' ? pickerSessions.capture() : owner
+  if (!session) return
+  const acceptsReply = () => {
+    if (!workbenchAlive || workbench.activeSheetId.value !== sheetId
+      || workbench.activeViewId.value !== viewId || activeViewType.value !== viewType) return false
+    if (pickerSessions.holds(session)) return true
+    if (owner !== 'grid' && selectedRecordResolved.value?.id === recordId && (viewType === 'form' || inspectorOpen.value)) {
+      toastRef.value?.show(wb('toast.pickerSaveSessionChanged', isZh.value), 'info', 5000)
+    }
+    return false
+  }
+  try {
+    const result = await workbench.client.patchRecords({
+      sheetId: sheetId || undefined,
+      viewId: viewId || undefined,
+      changes: [{ recordId, fieldId, value, expectedVersion }],
+    })
+    if (!acceptsReply()) return
+    const current = selectedRecordResolved.value
+    if (current?.id !== recordId) {
+      // Names are cached by record. Keep the saved record's names unless a newer copy is already known.
+      const saved = drawerRecordById(recordId)
+      if (!saved || saved.version <= expectedVersion) applySummaries(result)
+      return
+    }
+    if (current.version !== expectedVersion) return
+    deepLinkedRecord.value = {
+      ...current,
+      version: result.updated?.find((item) => item.recordId === recordId)?.version ?? expectedVersion + 1,
+      data: { ...current.data, [fieldId]: value },
+    }
+    applySummaries(result)
+    showSuccess(wb('toast.linkedRecordsUpdated', isZh.value))
+  } catch (error) {
+    if (!acceptsReply()) return
+    showError(error instanceof Error ? error.message : wb('toast.linkedRecordsUpdateFailed', isZh.value))
+  }
+}
+
+function openLinkPicker(field: MetaField) {
+  if (!pickerSessions.openForm('link')) return
+  linkPickerField.value = field
+  linkPickerRecordId.value = selectedRecordId.value
+  linkPickerCurrentValue.value = selectedRecordResolved.value?.data[field.id] ?? null
+  linkPickerVisible.value = true
+}
+function onGridLinkPicker(ctx: { recordId: string; field: MetaField }) {
+  pickerSessions.openGrid('link')
+  const row = grid.rows.value.find((r) => r.id === ctx.recordId)
+  linkPickerField.value = ctx.field
+  linkPickerRecordId.value = ctx.recordId
+  linkPickerCurrentValue.value = row?.data[ctx.field.id] ?? null
+  linkPickerVisible.value = true
+}
 async function onLinkPickerConfirm(payload: { recordIds: string[]; summaries: LinkedRecordSummary[] }) {
-  linkPickerVisible.value = false
-  if (!linkPickerRecordId.value || !linkPickerField.value) return
+  const owner = pickerSessions.confirm('link')
+  if (!owner || !linkPickerRecordId.value || !linkPickerField.value) return
   const recordId = linkPickerRecordId.value
   if (!ensureCanEditRecord(recordId)) return
   const fieldId = linkPickerField.value.id
@@ -4302,6 +4387,7 @@ async function onLinkPickerConfirm(payload: { recordIds: string[]; summaries: Li
     // The composable's local row-action refusal sets its error before the call returns.
     const refusedLocally = grid.error.value
     const failure = await write
+    if (!pickerSessions.holds(owner)) return
     // Replaced before it was sent by a newer save of the same cell, whose answer is the cell's.
     if (failure === CELL_WRITE_SUPERSEDED) return
     if (failure) {
@@ -4312,35 +4398,17 @@ async function onLinkPickerConfirm(payload: { recordIds: string[]; summaries: Li
       showError(refusedLocally)
       return
     }
-  } else if (selectedRecordResolved.value?.id === recordId) {
-    try {
-      const result = await workbench.client.patchRecords({
-        sheetId: workbench.activeSheetId.value || undefined,
-        viewId: workbench.activeViewId.value || undefined,
-        changes: [{ recordId, fieldId, value: payload.recordIds, expectedVersion: selectedRecordResolved.value.version }],
-      })
-      const nextVersion = result.updated?.find((item) => item.recordId === recordId)?.version ?? selectedRecordResolved.value.version + 1
-      deepLinkedRecord.value = {
-        ...selectedRecordResolved.value,
-        version: nextVersion,
-        data: {
-          ...selectedRecordResolved.value.data,
-          [fieldId]: payload.recordIds,
-        },
-      }
-      applyLocalLinkSummaries(recordId, fieldId, result.linkSummaries?.[recordId]?.[fieldId] ?? payload.summaries)
-    } catch (e: any) {
-      showError(e.message ?? wb('toast.linkedRecordsUpdateFailed', isZh.value))
-      return
-    }
   } else {
-    return
+    return saveSelectedPickerField(owner, recordId, fieldId, payload.recordIds, (result) => {
+      applyLocalLinkSummaries(recordId, fieldId, result.linkSummaries?.[recordId]?.[fieldId] ?? payload.summaries)
+    })
   }
   showSuccess(wb('toast.linkedRecordsUpdated', isZh.value))
 }
 
 // --- Native person (人员) picker ---
 function openPersonPicker(field: MetaField) {
+  if (!pickerSessions.openForm('person')) return
   personPickerField.value = field
   personPickerRecordId.value = selectedRecordId.value
   personPickerCurrentValue.value = selectedRecordResolved.value?.data[field.id] ?? null
@@ -4349,6 +4417,7 @@ function openPersonPicker(field: MetaField) {
   personPickerVisible.value = true
 }
 function onGridPersonPicker(ctx: { recordId: string; field: MetaField }) {
+  pickerSessions.openGrid('person')
   const row = grid.rows.value.find((r) => r.id === ctx.recordId)
   personPickerField.value = ctx.field
   personPickerRecordId.value = ctx.recordId
@@ -4358,8 +4427,8 @@ function onGridPersonPicker(ctx: { recordId: string; field: MetaField }) {
   personPickerVisible.value = true
 }
 async function onPersonPickerConfirm(payload: { userIds: string[]; summaries: PersonSummary[] }) {
-  personPickerVisible.value = false
-  if (!personPickerRecordId.value || !personPickerField.value) return
+  const owner = pickerSessions.confirm('person')
+  if (!owner || !personPickerRecordId.value || !personPickerField.value) return
   const recordId = personPickerRecordId.value
   if (!ensureCanEditRecord(recordId)) return
   const fieldId = personPickerField.value.id
@@ -4370,6 +4439,7 @@ async function onPersonPickerConfirm(payload: { userIds: string[]; summaries: Pe
     const write = grid.patchCell(row.id, fieldId, payload.userIds, row.version)
     const refusedLocally = grid.error.value
     const failure = await write
+    if (!pickerSessions.holds(owner)) return
     // Replaced unsent by a newer save of the cell: that save's summaries are the cell's, not these.
     if (failure === CELL_WRITE_SUPERSEDED) return
     if (failure) {
@@ -4381,26 +4451,10 @@ async function onPersonPickerConfirm(payload: { userIds: string[]; summaries: Pe
       return
     }
     applyLocalPersonSummaries(recordId, fieldId, payload.summaries)
-  } else if (selectedRecordResolved.value?.id === recordId) {
-    try {
-      const result = await workbench.client.patchRecords({
-        sheetId: workbench.activeSheetId.value || undefined,
-        viewId: workbench.activeViewId.value || undefined,
-        changes: [{ recordId, fieldId, value: payload.userIds, expectedVersion: selectedRecordResolved.value.version }],
-      })
-      const nextVersion = result.updated?.find((item) => item.recordId === recordId)?.version ?? selectedRecordResolved.value.version + 1
-      deepLinkedRecord.value = {
-        ...selectedRecordResolved.value,
-        version: nextVersion,
-        data: { ...selectedRecordResolved.value.data, [fieldId]: payload.userIds },
-      }
-      applyLocalPersonSummaries(recordId, fieldId, payload.summaries)
-    } catch (e: any) {
-      showError(e.message ?? wb('toast.linkedRecordsUpdateFailed', isZh.value))
-      return
-    }
   } else {
-    return
+    return saveSelectedPickerField(owner, recordId, fieldId, payload.userIds, () => {
+      applyLocalPersonSummaries(recordId, fieldId, payload.summaries)
+    })
   }
   showSuccess(wb('toast.linkedRecordsUpdated', isZh.value))
 }
@@ -4969,9 +5023,11 @@ async function onCopySheetCopied(result: CopySheetResult): Promise<void> {
 }
 
 // --- Base management ---
-async function loadBases() {
+async function loadBases(opts?: { force: boolean }) {
+  const isCurrent = captureBaseSession()
   try {
-    const data = await workbench.client.listBases()
+    const data = opts ? await workbench.client.listBases(opts) : await workbench.client.listBases()
+    if (!isCurrent()) return
     bases.value = data.bases ?? []
     // When the URL anchors on a sheetId, defer base selection — the sheet
     // may belong to a base that is NOT the user's first one. Auto-picking
@@ -4997,18 +5053,19 @@ function exitDashboard() {
   showDashboardView.value = false
 }
 
+let baseSelection = 0
+
 async function onSelectBase(baseId: string) {
-  // N1 (2026-09-25 review): exitDashboard() must not run until the switch actually happens — a
-  // discard-changes confirm the user CANCELS must leave the dashboard exactly as it was. The
-  // already-active equality branch never prompts, so it still exits immediately (re-clicking the
-  // current base while the dashboard is open returns to the grid instead of doing nothing).
-  if (baseId === workbench.activeBaseId.value) {
-    exitDashboard()
-    return
-  }
-  if (!confirmDiscardContextChanges()) return
+  const isCurrent = captureBaseSession()
+  if (!isCurrent()) return
+  const alreadyActive = baseId === workbench.activeBaseId.value
+  // A declined switch leaves the dashboard open. Reselecting its current base
+  // closes it and lets the workbench invalidate any pending switch.
+  if (!alreadyActive && !confirmDiscardContextChanges()) return
+  const selection = ++baseSelection
   exitDashboard()
   const ok = await workbench.switchBase(baseId)
+  if (!isCurrent() || selection !== baseSelection || alreadyActive) return
   if (!ok) {
     showError(workbench.error.value ?? wb('toast.baseLoadFailed', isZh.value))
     return
@@ -5021,7 +5078,24 @@ function onToggleFavoriteBase(baseId: string) {
 }
 
 function rememberWorkbenchBaseOpen(baseId: string) {
-  recentBaseOpens.value = rememberRecentBaseOpen(baseId)
+  rememberRecentBase(baseId)
+  // 最近 / Recent (top bar): a base open is recorded here, by the workbench, not from the route: a
+  // sheet link does not always name its base, and a base picked inside the workbench does not
+  // change the route. Reached when an open's context loaded and when a switch succeeded (a context
+  // applied after mount is recorded in applyExternalContext). Per user
+  // and ids only (utils/shellRecentOpens.ts). (The base picker's list above is per user as well:
+  // multitable/utils/base-local-state.ts.)
+  recordWorkbenchShellRecentBase()
+}
+
+// Callers reach this only after a successful open or switch; a base without a resolved sheet and
+// view is not recorded (its row could not be opened again).
+function recordWorkbenchShellRecentBase() {
+  const baseId = workbench.activeBaseId.value ?? ''
+  const sheetId = workbench.activeSheetId.value ?? ''
+  const viewId = workbench.activeViewId.value ?? ''
+  if (!baseId || !sheetId || !viewId) return
+  recordShellRecentBaseOpen(baseId, sheetId, viewId)
 }
 
 // Returns whether the active sheet is now `sheetId`: true if already there or switched, false if the
@@ -5308,11 +5382,17 @@ function resolveAppliedExternalContextEcho(request: { baseId: string; sheetId: s
 }
 
 async function applyExternalContext(input: { baseId: string; sheetId: string; viewId: string }) {
+  const isCurrent = captureBaseSession()
+  if (!isCurrent()) return false
   pendingExternalContext.value = null
   pendingExternalContextReason.value = null
   pendingExternalContextNoticeKey.value = ''
   const ok = await workbench.syncExternalContext(input)
+  if (!isCurrent()) return false
   if (!ok) showError(workbench.error.value ?? wb('toast.contextSyncFailed', isZh.value))
+  // 最近 / Recent: a link to another sheet while the workbench stays mounted (the route reuses
+  // it) lands here, not in the mount path, so it is recorded here too.
+  else recordWorkbenchShellRecentBase()
   return ok
 }
 
@@ -5453,15 +5533,18 @@ async function requestExternalContextSync(
 }
 
 async function onCreateBase(name: string) {
+  const isCurrent = captureBaseSession()
+  if (!isCurrent()) return
   if (!canCreateBasesAndSheets.value) {
     showError(wb('toast.baseCreateBlocked', isZh.value))
     return
   }
   try {
     const res = await workbench.client.createBase({ name })
+    if (!isCurrent()) return
     bases.value.push(res.base)
     await onSelectBase(res.base.id)
-  } catch (e: any) { showError(e.message ?? wb('toast.baseCreateFailed', isZh.value)) }
+  } catch (e: any) { if (isCurrent()) showError(e.message ?? wb('toast.baseCreateFailed', isZh.value)) }
 }
 
 // Rename gates server-side on canManageFields — the affordance is hidden client-side for that
@@ -5470,11 +5553,14 @@ async function onCreateBase(name: string) {
 // pass through client.renameBase's own invalidateBasesCache, so a later force-refresh will not
 // see a stale cached name either).
 async function onRenameBase(baseId: string, name: string) {
+  const isCurrent = captureBaseSession()
+  if (!isCurrent()) return
   try {
     const res = await workbench.client.renameBase(baseId, name)
+    if (!isCurrent()) return
     const idx = bases.value.findIndex((base) => base.id === baseId)
     if (idx >= 0) bases.value[idx] = { ...bases.value[idx], ...res.base }
-  } catch (e: any) { showError(e.message ?? wb('toast.baseRenameFailed', isZh.value)) }
+  } catch (e: any) { if (isCurrent()) showError(e.message ?? wb('toast.baseRenameFailed', isZh.value)) }
 }
 
 async function loadTemplateLibrary() {
@@ -5636,6 +5722,8 @@ async function openTemplateLibrary() {
 }
 
 async function onInstallTemplate(template: MetaTemplate) {
+  const isCurrent = captureBaseSession()
+  if (!isCurrent()) return
   if (!canCreateBasesAndSheets.value) {
     showError(wb('toast.templateInstallBlocked', isZh.value))
     return
@@ -5644,6 +5732,7 @@ async function onInstallTemplate(template: MetaTemplate) {
   installingTemplateId.value = template.id
   try {
     const result = await workbench.client.installTemplate(template.id)
+    if (!isCurrent()) return
     if (!bases.value.some((base) => base.id === result.base.id)) {
       bases.value.push(result.base)
     }
@@ -5652,6 +5741,7 @@ async function onInstallTemplate(template: MetaTemplate) {
       sheetId: result.sheets[0]?.id,
       viewId: result.views[0]?.id,
     })
+    if (!isCurrent()) return
     if (!ok) {
       showError(workbench.error.value ?? wb('toast.templateRefreshFailed', isZh.value))
       return
@@ -5661,9 +5751,9 @@ async function onInstallTemplate(template: MetaTemplate) {
     showTemplateLibrary.value = false
     showSuccess(fmtTemplateInstalled(result.template.name, isZh.value))
   } catch (e: any) {
-    showError(e.message ?? wb('toast.templateInstallFailed', isZh.value))
+    if (isCurrent()) showError(e.message ?? wb('toast.templateInstallFailed', isZh.value))
   } finally {
-    installingTemplateId.value = null
+    if (isCurrent()) installingTemplateId.value = null
   }
 }
 
@@ -6176,6 +6266,8 @@ const workbenchUndo = createWorkbenchUndo({
   isGridTarget: isWorkbenchGridTarget,
 })
 let removeWorkbenchUndo: (() => void) | null = null
+let removeYjsClientOutdatedNotice: (() => void) | null = null
+let removeYjsRecordLockedNotice: (() => void) | null = null
 // The drawer's controls are reused when it shows another record (and the sheet's and view's controls
 // when those change), so a control's history must not outlive what it was typed for: with equal content
 // in both (commonly empty), an undo would bring record A's typing into record B and save it there.
@@ -6926,6 +7018,9 @@ watch(
 
 onMounted(async () => {
   removeWorkbenchUndo = installWorkbenchUndo(workbenchUndo, { undo: () => grid.undo(), redo: () => grid.redo() })
+  // Realtime record editing was refused because this page is older than the server: said once per page load.
+  removeYjsClientOutdatedNotice = onYjsClientOutdated(() => showError(metaCoreLabel('yjs.clientOutdated', isZh.value)))
+  removeYjsRecordLockedNotice = onYjsRecordLocked(() => showError(metaCoreLabel('yjs.recordLocked', isZh.value)))
   window.addEventListener('beforeunload', onBeforeUnload)
   syncRailViewportState() // UI-P2-2c: establish narrow/wide state at mount. Runs in onMounted (AFTER the
   // first paint), so a narrow viewport may show the expanded rail for one frame before auto-collapse;
@@ -6947,6 +7042,7 @@ onMounted(async () => {
     // bases[0] via selectBase, and its guard already skips that when a sheetId
     // is anchored or a base is active). Anchored opens run it in parallel so an
     // uncached, sheet-irrelevant list stops serializing ahead of the grid.
+    const isCurrent = captureBaseSession()
     const basesLoaded = loadBases()
     let contextLoaded = false
     if (workbench.activeBaseId.value) {
@@ -6963,6 +7059,7 @@ onMounted(async () => {
       // Nothing anchored: base selection depends on the bases list, so this
       // branch (and only this branch) waits for it before loading context.
       await basesLoaded
+      if (!isCurrent()) return
       if (workbench.activeBaseId.value) {
         contextLoaded = await workbench.loadBaseContext(workbench.activeBaseId.value, {
           sheetId: props.sheetId,
@@ -6974,6 +7071,7 @@ onMounted(async () => {
       }
     }
     await basesLoaded
+    if (!isCurrent()) return
     if (contextLoaded && workbench.activeBaseId.value) {
       rememberWorkbenchBaseOpen(workbench.activeBaseId.value)
     }
@@ -7014,6 +7112,10 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   removeWorkbenchUndo?.()
   removeWorkbenchUndo = null
+  removeYjsClientOutdatedNotice?.()
+  removeYjsClientOutdatedNotice = null
+  removeYjsRecordLockedNotice?.()
+  removeYjsRecordLockedNotice = null
   workbenchAlive = false
   closeConfigHistory()
   window.removeEventListener('beforeunload', onBeforeUnload)

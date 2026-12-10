@@ -5,17 +5,21 @@
  * - markInviteAccepted requires status='pending' and RETURNING non-empty
  * - user UPDATE requires activation_status='activated' and RETURNING non-empty
  * - either zero-row aborts and rolls back the other
+ * - the session watermark of the user is written in the same transaction
  *
  * Extracted so real-DB concurrency/rollback goldens exercise the same path as /invite/accept.
  */
 
-import { transaction } from '../db/pg'
+import { transaction } from './user-access-transaction'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
 import {
+  declareUsersForAccessGraphWrite,
   lockUsersForAccessGraphWrite,
   supersedeDeprovisionEvidenceForAccessGraphWrite,
 } from '../directory/access-graph-mutex'
+import { requestWriteDeadlineAt } from './user-access-deadline'
 import { markInviteAccepted } from './invite-ledger'
+import { writeSessionWatermarkOnTransaction } from './session-revocation'
 
 export const INVITE_LEDGER_CONSUME_FAILED = 'INVITE_LEDGER_CONSUME_FAILED'
 export const INVITE_TARGET_UPDATE_MISMATCH = 'INVITE_TARGET_UPDATE_MISMATCH'
@@ -41,7 +45,10 @@ export async function applyInviteAcceptanceWrites(input: InviteAcceptWriteInput)
   // O2-S2: `users` is a recovery-authority table — a write under a held recovery lease
   // fails with the marker 40001. Surface it as the named retryable RecoveryConflictError;
   // every other error rethrows unchanged (INVITE_* codes keep their exact semantics).
+  const deadlineAt = requestWriteDeadlineAt()
   await translateRecoveryConflict(() => transaction(async (client) => {
+    // The budget counts from the arrival of the request: the password hash is inside it.
+    await declareUsersForAccessGraphWrite(client, [input.userId], { deadlineAt })
     const locked = await lockUsersForAccessGraphWrite(client, [input.userId])
     const lockedUser = locked.get(input.userId)
     if (!lockedUser) {
@@ -86,5 +93,9 @@ export async function applyInviteAcceptanceWrites(input: InviteAcceptWriteInput)
         reason: 'superseded by invite acceptance activation',
       })
     }
+
+    // The watermark commits with the acceptance: sessions opened before it end when the password
+    // is set, and an acceptance whose watermark cannot be written is not accepted at all.
+    await writeSessionWatermarkOnTransaction(client, input.userId, { updatedBy: input.userId, reason: 'invite-accepted' })
   }))
 }

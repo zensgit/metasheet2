@@ -152,6 +152,25 @@ for (const mode of ['original', 'equal_integer', 'equal_decimal_exact']) {
   })
 }
 
+test('preview omits an absent organization and preserves the execution digest and execution-user binding', async () => {
+  const f = await fixture(), request = f.selection(), target = f.state[TARGET][0]
+  const previous = await f.port.previewInTransaction(f.trx, request)
+  const digest = f.port.executionPayloadDigest(await f.port.resolveSelectionInTransaction(f.trx, request), grant())
+  const envelope = await f.unseal(target.evidence_encrypted)
+  assert.equal(previous.target.organizationId, envelope.attestation.organizationId)
+  delete envelope.attestation.organizationId
+  target.evidence_encrypted = await f.seal(envelope)
+  const current = await f.port.previewInTransaction(f.trx, request)
+  const expectedTarget = { ...previous.target }
+  delete expectedTarget.organizationId
+  assert.deepEqual(current, { ...previous, target: expectedTarget })
+  assert.equal(f.port.executionPayloadDigest(await f.port.resolveSelectionInTransaction(f.trx, request), grant()), digest)
+  envelope.attestation.executionIdentity = 'synthetic-other'
+  target.evidence_encrypted = await f.seal(envelope)
+  await assert.rejects(f.port.previewInTransaction(f.trx, request), { code: 'YIDA_SEND_AUTHORITY_CONFLICT' })
+  assert.equal(f.state[LEDGER].length, 0)
+})
+
 test('execution digest is the original runner formula, binds grant and requires this port actual selection object', async () => {
   const f = await fixture('equal_integer'), selected = await f.port.resolveSelectionInTransaction(f.trx, f.selection(f.draft, 2))
   const authorization = grant(), payload = selected.plan.rows[2], intent = 'create'

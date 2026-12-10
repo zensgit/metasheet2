@@ -2,13 +2,13 @@ import '../helpers/assert-rbac-optional-off'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import express from 'express'
+import type express from 'express'
 import jwt from 'jsonwebtoken'
 import pg from 'pg'
 import request from 'supertest'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { MetaSheetServer } from '../../src/index'
-import { completeTask, countPendingList, countTasks, createTask } from '../../src/services/task-records'
+import { completeTask, countPendingList, createTask, listTasksPage } from '../../src/services/task-records'
 import { dropTaskM4Fixtures, runSourceMutant, seedOrgMembers, seedTaskActor, type SeededTaskActor } from '../helpers/task-m4-fixtures'
 import { startTasksListener, tasksClient, type TasksClient, type TasksListener } from '../helpers/tasks-http-harness'
 
@@ -141,7 +141,7 @@ describe('R15 pagination', () => {
     expect(Object.keys(first.body).sort()).toEqual(['items', 'total'])
     expect(first.body.items).toHaveLength(100)
     expect(first.body.total).toBe(101)
-    expect(Object.keys(first.body.items[0]).sort()).toEqual(['completion_mode', 'created_by', 'due_at', 'id', 'status', 'title'])
+    expect(Object.keys(first.body.items[0]).sort()).toEqual(['completion_mode', 'created_by', 'due_at', 'due_date', 'due_time', 'id', 'status', 'subtask_progress', 'time_zone', 'title'])
     const rest = await server.get('/api/tasks').query({ view: 'created', offset: '100' }).set(auth(me.bearer))
     expect(rest.status).toBe(200)
     expect(rest.body.items).toHaveLength(1)
@@ -149,7 +149,7 @@ describe('R15 pagination', () => {
     const seen = [...first.body.items, ...rest.body.items].map((row: { id: string }) => row.id)
     expect(new Set(seen).size).toBe(101)
     expect([...seen].sort()).toEqual([...ids].sort())
-    expect(await countTasks({ orgId, actorId: me.userId, view: 'created' })).toBe(101)
+    expect((await listTasksPage({ orgId, actorId: me.userId, view: 'created' })).total).toBe(101)
   }, 60000)
 
   it('paging|boundaries: limit 1 and 100, offset 0, offset past the end, offset at the safe-integer maximum', async () => {
@@ -294,7 +294,7 @@ describe('R15 pagination', () => {
       expect(all.body.total, view).toBe(ids.length)
       const first = await app().get('/api/tasks').query({ view, limit: '1' }).set(auth(me.bearer))
       expect(first.body.total, view).toBe(ids.length)
-      expect(await countTasks({ orgId, actorId: me.userId, view }), view).toBe(ids.length)
+      expect((await listTasksPage({ orgId, actorId: me.userId, view })).total, view).toBe(ids.length)
     }
     // /pending: the caller's own open assigned task only; the other open tasks of the org are not counted.
     const pending = await app().get('/api/tasks/pending').set(auth(me.bearer))

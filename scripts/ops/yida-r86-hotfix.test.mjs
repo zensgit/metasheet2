@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
-import { applyHotfix, baseline, preparePm2Restart } from './yida-r86-hotfix.mjs'
+import { applyHotfix, baseline, optionalOrgBaseline, preparePm2Restart } from './yida-r86-hotfix.mjs'
 import { buildBundle } from './yida-r86-hotfix-build.mjs'
 
 const controls = Object.keys(baseline)
@@ -15,7 +15,7 @@ const ownerRoute = 'packages/core-backend/dist/src/routes/integration-yida-owner
 const assets = 'apps/web/dist/assets/'
 const html = asset => '<script type="module" src="/assets/' + asset + '"></script>'
 
-function fixture(t) {
+function fixture(t, version = 1) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'yida-r86-test-'))
   t.after(() => {
     assert.equal(path.dirname(fs.realpathSync.native(temp)), fs.realpathSync.native(os.tmpdir()))
@@ -28,7 +28,7 @@ function fixture(t) {
     fs.writeFileSync(target, value)
   }
   const before = {}
-  for (const rel of controls) {
+  for (const rel of Object.keys(version === 1 ? baseline : optionalOrgBaseline)) {
     const old = rel === index ? html('old-11111111.js') : 'old-' + rel
     write(root, rel, old)
     before[rel] = createHash('sha256').update(old).digest('hex')
@@ -37,12 +37,43 @@ function fixture(t) {
   write(root, assets + 'old-11111111.js', 'old asset')
   write(root, backendEntry, 'backend entry')
   write(staging, assets + 'new-22222222.js', 'new asset')
-  buildBundle(staging, bundle)
+  buildBundle(staging, bundle, version)
   const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
   const run = (mode, { restart = async () => {}, prepareRestart = () => restart, ...options } = {}) =>
     applyHotfix({ root, bundle, before, mode, prepareRestart, ...options })
   return { root, bundle, run, read, write }
 }
+
+// R-107 revision (#7081): manifest version 2 replaces the seven pinned files of the optional organization ID patch.
+test('optional organization patch checks, installs and rolls back every affected runtime module', async t => {
+  const { read, run, bundle } = fixture(t, 2)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(bundle, 'manifest.json'), 'utf8')).version, 2)
+  await run('check')
+  const { backup } = await run('install')
+  assert.match(path.basename(backup), /^r86-yida-optional-org-/)
+  const replaced = Object.keys(optionalOrgBaseline).filter(key => key !== index)
+  assert.equal(replaced.length, 6)
+  for (const rel of replaced) {
+    assert.equal(read(rel), 'new-' + rel)
+    assert.equal(fs.readFileSync(path.join(backup, rel), 'utf8'), 'old-' + rel)
+  }
+  assert.equal(read(index), html('new-22222222.js'))
+  await run('rollback')
+  for (const rel of replaced) assert.equal(read(rel), 'old-' + rel)
+  assert.equal(read(index), html('old-11111111.js'))
+})
+
+test('the optional organization patch uses its own pinned baseline by default and refuses an unknown manifest version', async t => {
+  const { bundle, root, write } = fixture(t, 2)
+  // No explicit `before`: the version-2 baseline pins real release hashes, so these synthetic files are refused.
+  await assert.rejects(applyHotfix({ root, bundle, mode: 'check', prepareRestart: () => async () => {} }), /Unexpected live file/)
+  // A baseline of another version is refused before any file is compared.
+  await assert.rejects(applyHotfix({ root, bundle, mode: 'check', before: baseline }), /Baseline does not match the patch version/)
+  const manifest = path.join(bundle, 'manifest.json')
+  write(bundle, 'manifest.json', JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest, 'utf8')), version: 3 }))
+  await assert.rejects(applyHotfix({ root, bundle, mode: 'check', before: {} }), /Unknown hotfix version/)
+  assert.equal(fs.existsSync(path.join(root, 'output')), false)
+})
 
 test('dry run, install, rollback and re-install preserve old clients and publish index only after a healthy restart', async t => {
   const { root, read, run } = fixture(t)

@@ -20,7 +20,8 @@ vi.mock('../src/tasks/tasksContext', () => ({ loadTasksContext: mocks.loadTasksC
 vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({ getCurrentUserId: mocks.getCurrentUserId }),
 }))
-vi.mock('../src/tasks/recordTaskDispatchIdentity', () => ({
+vi.mock('../src/tasks/recordTaskDispatchIdentity', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/tasks/recordTaskDispatchIdentity')>()),
   readDispatchIdentity: () => mocks.identity,
 }))
 vi.mock('../src/tasks/tasksApi', async (importOriginal) => ({
@@ -323,6 +324,107 @@ describe('Choosing assignees when creating a task', () => {
     await submit()
     expect(mocks.createTask.mock.calls[0][0].assignees).toEqual(['creator-b', 'person-b'])
   })
+
+  it.each(['creator unchecked', 'another assignee'] as const)(
+    'clears the old successful draft when only A had %s and B left people at their defaults', async (selection) => {
+      const created = deferred<{ kind: 'ok'; id: string }>()
+      mocks.createTask.mockReturnValueOnce(created.promise)
+      await mount()
+      if (selection === 'creator unchecked') await toggleSelf()
+      else await pick('person-a')
+      await submit()
+      mocks.identity = 'viewer-b'
+      mocks.getCurrentUserId.mockResolvedValue('creator-b')
+      // The late result itself detects this otherwise silent switch and resets people.
+      created.resolve({ kind: 'ok', id: 'old-task' })
+      await flush()
+      expect(control<HTMLInputElement>('tasks-create-title').value).toBe('')
+      expect(control<HTMLInputElement>('tasks-create-assign-self').checked).toBe(true)
+      expect(query('tasks-create-assignee')).toBeNull()
+      control<HTMLFormElement>('tasks-create-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await flush()
+      expect(mocks.createTask).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it.each(['creator unchecked', 'another assignee'] as const)(
+    'preserves B’s people edit matching A’s %s after A succeeds', async (selection) => {
+      const created = deferred<{ kind: 'ok'; id: string }>()
+      mocks.createTask.mockReturnValueOnce(created.promise)
+      await mount()
+      if (selection === 'creator unchecked') await toggleSelf()
+      else await pick('person-a')
+      await submit()
+      mocks.identity = 'viewer-b'
+      mocks.getCurrentUserId.mockResolvedValue('creator-b')
+      window.dispatchEvent(new Event('storage'))
+      await flush()
+      if (selection === 'creator unchecked') await toggleSelf()
+      else await pick('person-a')
+      created.resolve({ kind: 'ok', id: 'old-task' })
+      await flush()
+      expect(control<HTMLInputElement>('tasks-create-title').value).toBe('Review drawings')
+      expect(control<HTMLInputElement>('tasks-create-assign-self').checked).toBe(selection !== 'creator unchecked')
+      expect([...host!.querySelectorAll('[data-testid="tasks-create-assignee"]')].map((node) => node.textContent?.trim()))
+        .toEqual(selection === 'creator unchecked' ? [] : ['张三移除'])
+      expect(control<HTMLButtonElement>('tasks-create-submit').disabled).toBe(false)
+      expect(mocks.createTask).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('keeps the current reader’s open picker and its selection when an earlier create clears the submitted title', async () => {
+    const created = deferred<{ kind: 'ok'; id: string }>()
+    mocks.createTask.mockReturnValueOnce(created.promise)
+    await mount()
+    await submit()
+    mocks.identity = 'viewer-b'
+    mocks.getCurrentUserId.mockResolvedValue('creator-b')
+    window.dispatchEvent(new Event('storage'))
+    await flush()
+    await openPicker()
+    personCheck('person-b').click()
+    await flush()
+    created.resolve({ kind: 'ok', id: 'old-task' })
+    await flush()
+    expect(control<HTMLInputElement>('tasks-create-title').value).toBe('')
+    expect(query('task-people-picker')).not.toBeNull()
+    expect(personCheck('person-b').checked).toBe(true)
+    control<HTMLButtonElement>('task-people-picker-confirm').click()
+    await flush()
+    expect(control('tasks-create-assignee').getAttribute('data-person-id')).toBe('person-b')
+    expect(mocks.listTasks).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['detail page', 'pending context', 'failed create'] as const)(
+    'keeps the returning reader’s current page when an earlier submission settles with a %s', async (scenario) => {
+      const created = deferred<{ kind: 'ok'; id: string } | { kind: 'invalid_title' }>()
+      mocks.createTask.mockReturnValueOnce(created.promise)
+      await mount()
+      await submit()
+      mocks.identity = 'viewer-b'
+      window.dispatchEvent(new Event('storage'))
+      await flush()
+      const context = deferred<{ state: 'ready'; orgId: string }>()
+      if (scenario === 'pending context') mocks.loadTasksContext.mockReturnValueOnce(context.promise)
+      mocks.identity = 'viewer-a'
+      window.dispatchEvent(new Event('storage'))
+      await flush()
+      if (scenario === 'detail page') {
+        await router.push('/tasks/existing-task')
+        await flush()
+      }
+      const reads = mocks.listTasks.mock.calls.length
+      created.resolve(scenario === 'failed create' ? { kind: 'invalid_title' } : { kind: 'ok', id: 'created-task' })
+      await flush()
+      expect(mocks.listTasks).toHaveBeenCalledTimes(reads)
+      expect(query('tasks-create-error')).toBeNull()
+      if (scenario === 'pending context') {
+        context.resolve({ state: 'ready', orgId: 'org-a' })
+        await flush()
+        expect(mocks.listTasks).toHaveBeenCalledTimes(reads + 1)
+      }
+    },
+  )
 
   it('re-reads Me after an account change when the cached user still belongs to the previous account', async () => {
     await mount()
