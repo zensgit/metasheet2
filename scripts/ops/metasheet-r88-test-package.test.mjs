@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { FROZEN_COMMIT, MIGRATIONS_NOT_RUN, MigrationsCommittedError, MigrationsUnknownError, applyPackage, migrations, preparePm2Restart, verifyPackage } from './metasheet-r88-test-package.mjs'
+import { FROZEN_COMMIT, MIGRATIONS_NOT_RUN, MigrationsCommittedError, MigrationsUnknownError, applyPackage, migrations, parseRunnerReceipt, preparePm2Restart, verifyPackage } from './metasheet-r88-test-package.mjs'
 import { buildBundle } from './metasheet-r88-test-build.mjs'
 
 const index = 'apps/web/dist/index.html'
@@ -50,9 +50,8 @@ function fixture(t) {
         pm_cwd: root,
         pm_exec_path: path.join(root, backendEntry),
         restart_time: restarts,
-        pm_uptime: 1765400000000,
         ...(status === undefined ? {} : { status }),
-        env: database === null ? {} : { DATABASE_URL: database, NODE_ENV: 'production', SECRET_PROVIDER: 'file', SECRET_FILE_PATH: 'secrets.json' },
+        env: database === null ? {} : { DATABASE_URL: database, NODE_ENV: 'production', APP_NAME: 'metasheet-backend' },
         ...topEnv,
       },
     }
@@ -293,10 +292,10 @@ test('migrations lists read-only with the running backend environment only, and 
   assert.equal(listed.target, target)
   assert.equal(listed.listed, true)
   assert.equal(JSON.stringify(listed).includes('db.invalid'), false)
-  assert.deepEqual(ctx.calls.map(call => call.args), [['list', '1765400000000']])
+  assert.deepEqual(ctx.calls.map(call => call.args), [['list']])
   const env = ctx.calls[0].env
   assert.equal(env.DATABASE_URL, dbUrl)
-  assert.equal(env.SECRET_PROVIDER, 'file')
+  assert.equal(env.APP_NAME, 'metasheet-backend')
   assert.equal(env.R88_INSTALLER_ONLY_MARKER, undefined)
   assert.equal(ctx.calls[0].root, fs.realpathSync.native(ctx.root))
 
@@ -318,7 +317,7 @@ test('migrations --apply is bound to the listed target and the exact approved li
   assert.equal(ctx.calls.filter(call => call.args[0] === 'apply').length, 0)
 
   const applied = await ctx.go({ approved: [...t5].reverse(), target })
-  assert.deepEqual(ctx.calls.at(-1).args, ['apply', '1765400000000', target, [...t5].sort().join(',')])
+  assert.deepEqual(ctx.calls.at(-1).args, ['apply', target, [...t5].sort().join(',')])
   assert.deepEqual(applied.migrated, t5)
   assert.equal(applied.committed, true)
   assert.equal(applied.restarted, true)
@@ -354,15 +353,15 @@ test('committed migrations are reported, not called rolled back, when the restar
   assert.equal(partial.restarts.count, 0)
 })
 
-test('migrations needs the backend online with a start time, the reference for its database', async t => {
+test('migrations needs the backend online and refuses a file-provider secret it cannot tie to that backend', async t => {
   const ctx = migrationFixture(t)
   await ctx.run('install')
-  await assert.rejects(ctx.go({ pm2: () => JSON.stringify([ctx.instance({ status: 'stopped' })]) }), /must be online with a known start time so its database can be confirmed/)
+  await assert.rejects(ctx.go({ pm2: () => JSON.stringify([ctx.instance({ status: 'stopped' })]) }), /must be online so the database it uses can be confirmed/)
   assert.equal(ctx.calls.length, 0)
-  const unconfirmed = migrationFixture(t, { listed: { ok: false, phase: 'target', committed: false,
-    reason: 'The backend secret file changed after the backend started, so the backend may still use another database; restart the backend, then list again; stopped' } })
-  await unconfirmed.run('install')
-  await assert.rejects(unconfirmed.go(), /secret file changed after the backend started/)
+  // A file-provider secret cannot be tied to the running backend: refused before the runner starts.
+  await assert.rejects(ctx.go({ pm2: () => JSON.stringify([ctx.instance({ topEnv: { SECRET_PROVIDER: 'file', SECRET_FILE_PATH: 'secrets.json' } })]) }),
+    /reads DATABASE_URL from a secret file \(SECRET_PROVIDER=file\).*stopped/)
+  assert.equal(ctx.calls.length, 0)
 })
 
 test('a missing receipt reports the commit state as unknown with a read-only ledger check, and never restarts', async t => {
@@ -387,4 +386,41 @@ test('a missing receipt reports the commit state as unknown with a read-only led
   await assert.rejects(blind.go({ approved: t5, target }), error =>
     error instanceof MigrationsUnknownError && /Read-only ledger check: failed \(ledger unreachable\)/.test(error.message))
   assert.equal(blind.restarts.count, 0)
+})
+
+test('the ledger check after a lost receipt reads only the approved target, else the outcome stays unknown', async t => {
+  const moved = migrationFixture(t, { applied: { ok: false, phase: 'receipt', committed: 'unknown', reason: 'no result' },
+    afterApply: { ok: true, target: 'ffffffffffffffff', pending: [] } })
+  await moved.run('install')
+  await assert.rejects(moved.go({ approved: t5, target }), error => {
+    assert.ok(error instanceof MigrationsUnknownError)
+    assert.match(error.message, /Read-only ledger check: failed \(the backend now resolves another database than the approved target\)/)
+    assert.equal(error.result.ledger.executed, undefined)
+    return true
+  })
+  assert.equal(moved.restarts.count, 0)
+
+  const foreign = migrationFixture(t, { applied: { ok: true, phase: 'committed', committed: true, target: 'ffffffffffffffff', migrated: t5, pendingAfter: [] },
+    afterApply: { ok: true, target, pending: t5 } })
+  await foreign.run('install')
+  await assert.rejects(foreign.go({ approved: t5, target }), error =>
+    error instanceof MigrationsUnknownError && /receipt names another database than the approved target/.test(error.message) &&
+    /not executed .*multitable_base_creator/.test(error.message))
+  assert.equal(foreign.restarts.count, 0)
+})
+
+test('only a complete, well-formed receipt is trusted; truncated or malformed ones read as unknown', () => {
+  const prefix = '@@metasheet-r88-migrations@@'
+  const good = { ok: true, phase: 'committed', committed: true, target, migrated: t5, pendingAfter: [] }
+  assert.deepEqual(parseRunnerReceipt('noise\n' + prefix + JSON.stringify(good) + '\n', 0), good)
+  const full = prefix + JSON.stringify(good)
+  for (const [stdout, why] of [['', /no result/], ['log line only\n', /no result/], [full.slice(0, full.length - 7), /unreadable or truncated/],
+    [prefix + JSON.stringify({ ...good, migrated: 'x' }), /malformed/], [prefix + JSON.stringify({ ...good, target: undefined }), /malformed/],
+    [prefix + JSON.stringify({ ...good, committed: 'yes' }), /malformed/], [prefix + 'null', /malformed/]]) {
+    const parsed = parseRunnerReceipt(stdout, 0)
+    assert.equal(parsed.committed, 'unknown', stdout.slice(0, 40))
+    assert.match(parsed.reason, why)
+  }
+  const list = { ok: true, target, pending: t5 }
+  assert.deepEqual(parseRunnerReceipt(prefix + JSON.stringify(list), 0), list)
 })

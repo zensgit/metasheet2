@@ -185,7 +185,7 @@ export function readPm2Instance(root, pm2 = runPm2) {
   if (!Number.isSafeInteger(env.restart_time) || env.restart_time < 0) {
     throw new Error('Unable to verify the PM2 backend restart count')
   }
-  const instance = { id: app.pm_id, pid: app.pid, restarts: env.restart_time, online: pm2Status(app) === 'online', startedAt: env.pm_uptime }
+  const instance = { id: app.pm_id, pid: app.pid, restarts: env.restart_time, online: pm2Status(app) === 'online' }
   // Kept off the enumerable fields so no result object or log line ever carries its values.
   Object.defineProperty(instance, 'processEnv', { value: pm2ProcessEnv(env), enumerable: false })
   return instance
@@ -466,14 +466,33 @@ const runnerDependencies = [
   'packages/core-backend/dist/src/security/SecretManager.js',
 ]
 
+// A receipt is trusted only when it is complete and well-formed; anything else is "unknown".
+export function parseRunnerReceipt(stdout, status) {
+  const line = String(stdout ?? '').split(/\r?\n/).reverse().find(text => text.startsWith(runnerPrefix))
+  const unknown = reason => ({ ok: false, phase: 'receipt', committed: 'unknown', reason })
+  // No receipt says nothing about the database: the runner may have died after its COMMIT.
+  if (!line) return unknown('The migration runner returned no result (exit ' + status + ')')
+  let receipt
+  try {
+    receipt = JSON.parse(line.slice(runnerPrefix.length))
+  } catch {
+    return unknown('The migration runner result is unreadable or truncated (exit ' + status + ')')
+  }
+  const names = value => Array.isArray(value) && value.every(name => typeof name === 'string')
+  const valid = receipt && typeof receipt === 'object' && typeof receipt.ok === 'boolean' &&
+    (receipt.committed === undefined || [true, false, 'unknown'].includes(receipt.committed)) &&
+    (receipt.target === undefined || (typeof receipt.target === 'string' && /^[0-9a-f]{16}$/.test(receipt.target))) &&
+    (receipt.pending === undefined || names(receipt.pending)) && (receipt.migrated === undefined || names(receipt.migrated)) &&
+    (receipt.pendingAfter === undefined || names(receipt.pendingAfter)) &&
+    (receipt.committed !== true || (typeof receipt.target === 'string' && names(receipt.migrated)))
+  return valid ? receipt : unknown('The migration runner result is malformed (exit ' + status + ')')
+}
+
 function runMigrationRunner(bundle, root, args, env) {
   // stderr goes straight to the operator's console; only the prefixed stdout line is read.
   const result = spawnSync(process.execPath, [path.join(bundle, runnerFile), ...args],
     { cwd: root, env, encoding: 'utf8', timeout: 15 * 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] })
-  const line = (result.stdout ?? '').split(/\r?\n/).reverse().find(text => text.startsWith(runnerPrefix))
-  // No receipt says nothing about the database: the runner may have died after its COMMIT.
-  if (!line) return { ok: false, phase: 'receipt', committed: 'unknown', reason: 'The migration runner returned no result (exit ' + result.status + ')' }
-  return JSON.parse(line.slice(runnerPrefix.length))
+  return parseRunnerReceipt(result.stdout, result.status)
 }
 
 const sameNames = (a, b) => a.length === b.length && [...a].sort().every((name, i) => name === [...b].sort()[i])
@@ -505,21 +524,24 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
       throw new Error('The installed backend is not the one from this package (' + rel + '); install the package first')
     }
   }
-  // The runner resolves the database from the environment and start time of this running backend.
+  // The runner resolves the database from the process environment of this running backend.
   function backend() {
     const instance = readPm2Instance(root, pm2)
     if (!instance.processEnv) throw new Error('PM2 reports conflicting environment values for the backend; the target database cannot be confirmed')
-    if (!instance.online || !Number.isSafeInteger(instance.startedAt) || instance.startedAt <= 0) {
-      throw new Error('The PM2 backend must be online with a known start time so its database can be confirmed; stopped')
+    if (!instance.online) throw new Error('The PM2 backend must be online so the database it uses can be confirmed; stopped')
+    if (instance.processEnv.SECRET_PROVIDER === 'file' && instance.processEnv.SECRET_FILE_PATH) {
+      throw new Error('The backend reads DATABASE_URL from a secret file (SECRET_PROVIDER=file); the database of the running backend cannot be confirmed from it; stopped')
     }
     return instance
   }
   const list = () => {
     const instance = backend()
-    return runner(bundle, root, ['list', String(instance.startedAt)], instance.processEnv)
+    return runner(bundle, root, ['list'], instance.processEnv)
   }
   const listed = list()
-  if (!listed.ok) throw new Error(listed.reason || 'Unable to list pending migrations')
+  if (!listed.ok || listed.committed !== false && listed.committed !== undefined || !Array.isArray(listed.pending) || typeof listed.target !== 'string') {
+    throw new Error(listed.reason || 'Unable to list pending migrations')
+  }
   const outside = listed.pending.filter(name => !MIGRATIONS_NOT_RUN.includes(name))
   if (outside.length) throw new Error('Pending migrations outside this package scope; stopped: ' + outside.join(', '))
   const result = { root, target: listed.target, pending: listed.pending, packageScope: MIGRATIONS_NOT_RUN }
@@ -535,15 +557,21 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
     const restart = prepareRestart(root, port)
     // The runner re-checks target and list inside the database migration lock and runs nothing else.
     const instance = backend()
-    const ran = runner(bundle, root, ['apply', String(instance.startedAt), target, [...approved].sort().join(',')], instance.processEnv)
+    const ran = runner(bundle, root, ['apply', target, [...approved].sort().join(',')], instance.processEnv)
+    // A committed receipt must come from the approved target; otherwise its outcome is not ours to report.
+    if (ran.committed === true && ran.target !== target) {
+      ran.committed = 'unknown'
+      ran.reason = 'The receipt names another database than the approved target'
+    }
     if (ran.committed === 'unknown' || (ran.committed !== true && ran.committed !== false)) {
-      // Never restart or re-run on an unknown outcome. Read the ledger (read-only) and report it.
+      // Never restart or re-run on an unknown outcome. Read the ledger (read-only) of the approved
+      // target only, and report it.
       let ledger
       try {
         const now = list()
-        ledger = now.ok
-          ? { target: now.target, executed: approved.filter(name => !now.pending.includes(name)).sort(), notExecuted: approved.filter(name => now.pending.includes(name)).sort() }
-          : { error: now.reason || 'ledger read failed' }
+        if (!now.ok || !Array.isArray(now.pending) || typeof now.target !== 'string') ledger = { error: now.reason || 'ledger read failed' }
+        else if (now.target !== target) ledger = { error: 'the backend now resolves another database than the approved target' }
+        else ledger = { target: now.target, executed: approved.filter(name => !now.pending.includes(name)).sort(), notExecuted: approved.filter(name => now.pending.includes(name)).sort() }
       } catch (error) {
         ledger = { error: error.message }
       }
