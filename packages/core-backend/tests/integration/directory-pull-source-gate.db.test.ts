@@ -992,7 +992,8 @@ describeIfDatabase('pull-source write gate (real DB, pool default REPEATABLE REA
       //    SHARE mode and waits for the integration row the activation has locked. Its own deadlock
       //    check is set late, so the waiter PostgreSQL cancels is one of the two gate writers.
       await third.query(`SET deadlock_timeout = '20s'`)
-      await third.query('BEGIN')
+      // Match the controlled-handover writer; only the service pool is meant to default to repeatable read.
+      await third.query('BEGIN ISOLATION LEVEL READ COMMITTED')
       await third.query('LOCK TABLE org_directory_routing_policy IN SHARE MODE NOWAIT')
       const rowWait = third.query('SELECT id FROM directory_integrations WHERE id = $1 FOR UPDATE', [b]).then(() => 'granted', (error: { code?: string }) => `failed:${error.code}`)
       await waitUntilBlocked(thirdPid)
@@ -1038,7 +1039,8 @@ describeIfDatabase('pull-source write gate (real DB, pool default REPEATABLE REA
       // mode and then waits for the row the set has locked. Its own deadlock check is set late, so the
       // waiter PostgreSQL ends is the set.
       await third.query(`SET deadlock_timeout = '20s'`)
-      await third.query('BEGIN')
+      // Match the controlled-handover writer; only the service pool is meant to default to repeatable read.
+      await third.query('BEGIN ISOLATION LEVEL READ COMMITTED')
       await third.query('LOCK TABLE org_directory_routing_policy IN SHARE MODE NOWAIT')
       const parked = parkBefore(isPolicyInsert)
       const set = patchPolicy({ canonicalIntegrationId: b }).then((res) => res)

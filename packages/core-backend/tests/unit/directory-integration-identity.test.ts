@@ -9,7 +9,10 @@ import {
 import { readDirectoryIdentityStatus, readDirectoryIntegrationAppKey } from '../../src/directory/integration-identity'
 
 const { queryMock } = vi.hoisted(() => ({ queryMock: vi.fn() }))
-vi.mock('../../src/db/pg', () => ({ query: queryMock }))
+vi.mock('../../src/db/pg', () => ({
+  query: queryMock,
+  transaction: (run: (client: unknown) => Promise<unknown>) => run({ query: async () => ({ rows: [] }) }),
+}))
 
 const input = { name: 'Synthetic directory', corpId: 'synthetic-corp', appKey: 'synthetic-app', appSecret: 'synthetic-secret' }
 const identity = { corpId: input.corpId, appKey: input.appKey, corpName: '合成企业', appName: '合成应用', confirm: true, appCorpId: input.corpId, appCorpName: '合成企业' }

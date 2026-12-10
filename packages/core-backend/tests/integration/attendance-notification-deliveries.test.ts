@@ -469,6 +469,8 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
     const runSuffix = Date.now().toString(36)
     const orgId = `c5-outcome-unknown-${runSuffix}`
     const sourceId = randomUUID()
+    const integrationId = randomUUID()
+    const registration = new Pool({ connectionString: dbUrl })
     const firstNow = new Date('2099-08-01T00:00:00.000Z')
     // beyond computeDeliveryBackoffMs(1)=60s, so the retrying row is due again on batch 2
     const secondNow = new Date('2099-08-01T00:05:00.000Z')
@@ -480,6 +482,11 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
     // Per-recipient send attempts — the resend-hazard counter.
     const sendAttemptsByUser = new Map<string, number>()
     try {
+      await registration.query(
+        `INSERT INTO directory_integrations (id, org_id, provider, name, status, corp_id, config)
+         VALUES ($1,$2,'dingtalk','C5 transport','active',$3,$4::jsonb)`,
+        [integrationId, orgId, orgId, JSON.stringify({ appKey: integrationId })],
+      )
       await createAttendanceNotificationDeliveries(workerDb)
       // the migration under test: widens the status CHECK by 'outcome_unknown'
       await addOutcomeUnknownDeliveryStatus(workerDb)
@@ -504,11 +511,11 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const channel = new DingTalkAttendanceDeliveryChannel({
         query: (async (sqlText: string, params?: unknown[]) => {
           if (sqlText.includes('directory_account_links')) {
-            return { rows: [{ integration_id: 'integ-1', external_user_id: `dd_${String(params?.[0])}` }] }
+            return { rows: [{ integration_id: integrationId, external_user_id: `dd_${String(params?.[0])}` }] }
           }
           return { rows: [{ org_has_active_integration: true }] }
         }) as never,
-        readConfig: async () => ({ appKey: 'k', appSecret: 's', agentId: '42' }),
+        readConfig: async () => ({ appKey: integrationId, appSecret: 's', agentId: '42' }),
         fetchAccessToken: async () => 'tok',
         sendWorkNotification: async (accessToken, input, config) => {
           const target = input.userIds[0]
@@ -568,6 +575,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       expect(sendAttemptsByUser.get('dd_u-unknown')).toBe(1)
       expect(sendAttemptsByUser.get('dd_u-transient')).toBe(2)
     } finally {
+      try { await registration.query('DELETE FROM directory_integrations WHERE id = $1', [integrationId]) } finally { await registration.end() }
       await workerPool.end().catch(() => undefined)
       await workerDb.destroy().catch(() => undefined)
       await dropSchema(dbUrl, workerSchemaName).catch(() => undefined)
@@ -668,7 +676,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
           return config
         },
         fetchAccessToken: async (receivedConfig) => {
-          expect(receivedConfig).toBe(config)
+          expect(receivedConfig).toEqual({ ...config, integrationId })
           return 'access-token'
         },
         sendWorkNotification: async (accessToken, input, receivedConfig) => {
@@ -694,7 +702,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
           title: 'C5 DingTalk smoke',
           content: 'Please check the attendance reminder.',
         },
-        receivedConfig: config,
+        receivedConfig: { ...config, integrationId },
       }])
       const row = (await publicPool.query(
         `SELECT status, delivered_at, last_error, attempt_count, claim_worker_id, claim_expires_at

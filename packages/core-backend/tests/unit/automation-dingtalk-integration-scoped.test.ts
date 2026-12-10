@@ -24,10 +24,12 @@ import { normalizeStoredSecretValue } from '../../src/security/encrypted-secrets
 
 const dbMocks = vi.hoisted(() => ({
   query: vi.fn(),
+  guardQuery: vi.fn(),
 }))
 
 vi.mock('../../src/db/pg', () => ({
   query: dbMocks.query,
+  transaction: (run: (client: { query: typeof dbMocks.query }) => Promise<unknown>) => run({ query: dbMocks.guardQuery }),
 }))
 
 import {
@@ -143,6 +145,18 @@ function makeHarness(options: {
     const target = String(url)
     if (target.includes('gettoken')) return tokenResponse(target)
     return target.includes('createAndDeliver') ? interactiveOkResponse() : sendOkResponse()
+  })
+  dbMocks.guardQuery.mockImplementation(async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('OR id = $2::uuid')) {
+      return { rows: [...integrations].filter(([id, row]) => row.config.appKey === params[0] || id === params[1])
+        .map(([id]) => ({ id })) }
+    }
+    if (sql.includes("config->>'appKey' = $1 FOR SHARE")) {
+      const source = integrationRow(String(params[1]))
+      return { rows: source?.config.appKey === params[0] ? [source] : [] }
+    }
+    if (sql.includes('AS disabled')) return { rows: [{ disabled: false }] }
+    return { rows: [] }
   })
   dbMocks.query.mockImplementation(async (_sql: string, params: unknown[] = []) => {
     const id = String(params[0])
@@ -508,7 +522,7 @@ describe('send_dingtalk_approval_card — assignee integration not active (switc
   // intg_b. The interactive-card Stream app is bound to intg_b, so the interactive path is the one chosen.
   function enableInteractiveCardForIntgB() {
     process.env.DINGTALK_INTERACTIVE_CARD_STREAM_ENABLED = 'true'
-    process.env.DINGTALK_INTERACTIVE_CARD_CLIENT_ID = 'stream-client-label'
+    process.env.DINGTALK_INTERACTIVE_CARD_CLIENT_ID = APP_B_KEY
     process.env.DINGTALK_INTERACTIVE_CARD_CLIENT_SECRET = 'stream-secret-label'
     process.env.DINGTALK_INTERACTIVE_CARD_TEMPLATE_ID = 'card-template-label'
     process.env.DINGTALK_INTERACTIVE_CARD_STREAM_INTEGRATION_ID = 'intg_b'

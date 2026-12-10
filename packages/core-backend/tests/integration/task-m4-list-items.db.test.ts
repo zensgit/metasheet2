@@ -8,7 +8,7 @@ import { poolManager } from '../../src/integration/db/connection-pool'
 import { createTask } from '../../src/services/task-records'
 import { newTaskListId } from '../../src/services/task-ids-runtime'
 import { TASK_ROLES, can, type TaskRole } from '../../src/tasks/task-access'
-import { TASK_LISTS_PER_TASK_SOFT_LIMIT, type TaskListMemberRole } from '../../src/tasks/task-lists'
+import { TASK_LISTS_PER_TASK_SOFT_LIMIT, TASK_LIST_MEMBER_ROLES, toTaskListMemberships, type TaskListMemberRole } from '../../src/tasks/task-lists'
 import {
   dropTaskM4Fixtures,
   runSourceMutant,
@@ -898,14 +898,20 @@ describe('read', () => {
       return child
     }
 
-    // Separate children keep each grant independent, including the two paths to list-editor.
+    // Separate children keep each grant independent, including every path to a list task role.
     const children: Record<TaskRole, string[]> = {
       creator: [await newTask(orgId, viewer.userId, [])],
       assignee: [await newTask(orgId, other.userId, [viewer.userId])],
       follower: [await newTask(orgId, other.userId, [])],
-      'list-editor': [await listChild('owner'), await listChild('edit')],
-      'list-reader': [await listChild('read')],
+      'list-editor': [],
+      'list-reader': [],
       none: [await newTask(orgId, other.userId, [other.userId])],
+    }
+    for (const membership of TASK_LIST_MEMBER_ROLES) {
+      const taskRole = toTaskListMemberships([{ listId: 'child-role-fixture', role: membership }])[0]!.role === 'editor'
+        ? 'list-editor'
+        : 'list-reader'
+      children[taskRole].push(await listChild(membership))
     }
     const [otherOnly] = children.none
     await seedList(orgId, other.userId, [[other.userId, 'owner']], { taskIds: [otherOnly] })

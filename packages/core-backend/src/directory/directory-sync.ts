@@ -1,3 +1,4 @@
+import { DirectoryConnectionError, assertDirectoryConnectionEnabled, withDirectoryEnterpriseRegistration } from './connection-disable'
 import { DirectoryUserPaginationError } from './directory-user-pagination'
 import { readDirectoryIdentityVerification, type DirectoryIdentityVerification } from './integration-identity'
 import * as bcrypt from 'bcryptjs'
@@ -371,6 +372,7 @@ export type DirectoryIntegrationSummary = {
   createdAt: string
   updatedAt: string
   config: {
+    connectionDisabled?: true
     corpName: string | null
     appName: string | null
     identityStatus: 'unverified' | 'verified' | 'mismatch'
@@ -2017,6 +2019,7 @@ function summarizeIntegration(row: DirectoryIntegrationRow): DirectoryIntegratio
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     config: {
+      ...(rawConfig.connectionDisabled === true ? { connectionDisabled: true as const } : {}),
       corpName: config.corpName,
       appName: config.appName,
       identityVerification,
@@ -2684,7 +2687,7 @@ export async function createDirectoryIntegration(
   // A row created active adds a pull source: it goes through the gate, which runs the statement on the
   // pool exactly as before while the switch is off. A row created in any other status adds none and stays
   // the one statement it was.
-  const outcome = await (
+  const outcome = await withDirectoryEnterpriseRegistration(DEFAULT_ORG_ID, normalized.corpId, normalized.appKey, () =>
     normalized.status === 'active'
       ? runGatedPullSourceWrite(
         { orgId: DEFAULT_ORG_ID, provider: DEFAULT_PROVIDER, corpId: normalized.corpId, enforce: 'flagged' },
@@ -2990,6 +2993,10 @@ export async function updateDirectoryIntegration(
   const current = await getIntegrationRow(integrationId)
   if (!current) return null
 
+  const storedConfig = parseJsonRecord(current.config)
+  if (storedConfig.connectionDisabled === true && normalizeText(input.appKey) !== normalizeText(storedConfig.appKey)) {
+    throw new DirectoryConnectionError('DIRECTORY_CONNECTION_DISABLED', 409)
+  }
   const currentConfig = parseIntegrationConfig(current)
   const normalized = normalizeIntegrationInput(input, currentConfig)
 
@@ -3057,6 +3064,11 @@ export async function updateDirectoryIntegration(
     normalized.status,
     normalized.corpId,
     JSON.stringify({
+      ...(storedConfig.connectionDisabled === true ? {
+        connectionDisabled: true,
+        connectionDisabledAppKey: storedConfig.connectionDisabledAppKey,
+        enterpriseConnectionDisabled: storedConfig.enterpriseConnectionDisabled,
+      } : {}),
       corpName: normalized.corpName,
       appName: normalized.appName,
       identityVerification,
@@ -3079,7 +3091,7 @@ export async function updateDirectoryIntegration(
       approvalCardPublicAppUrl: carriedApprovalCardPublicAppUrl,
       todoOperatorUnionId: carriedTodoOperatorUnionId,
     }),
-    Boolean(normalized.syncEnabled),
+    storedConfig.connectionDisabled !== true && Boolean(normalized.syncEnabled),
     normalized.scheduleCron,
     scheduleTimezone,
     normalized.defaultDeprovisionPolicy,
@@ -3124,7 +3136,7 @@ export async function updateDirectoryIntegration(
   // first, and whether the save turns a non-active row active is decided from the status read under that
   // lock, never from the read at the top of this function. A save to any other status adds no source and
   // stays the one statement it was.
-  const outcome = await (
+  const save = () => (
     normalized.status === 'active'
       ? runGatedPullSourceWrite(
         { orgId: current.org_id, provider: current.provider, corpId: normalized.corpId, enforce: 'flagged' },
@@ -3135,6 +3147,10 @@ export async function updateDirectoryIntegration(
         },
       )
       : update({ query }, UNGATED_INTEGRATION_WRITE).then((result) => ({ result, ...UNGATED_INTEGRATION_WRITE }))
+  )
+  const outcome = await (normalized.appKey !== currentConfig.appKey
+    ? withDirectoryEnterpriseRegistration(current.org_id, normalized.corpId, normalized.appKey, save)
+    : save()
   ).catch((error: unknown) => {
     // The gate read the row, under its lock, in another organisation than the one read above: the
     // configuration changed under this save, the same conflict as a save that matches no row.
@@ -3218,6 +3234,7 @@ async function resolveDirectoryTestCurrentConfig(input: DirectoryIntegrationTest
 }
 
 export async function testDirectoryIntegration(input: DirectoryIntegrationTestInput): Promise<DirectoryIntegrationTestResult> {
+  if (input.integrationId) await assertDirectoryConnectionEnabled(input.integrationId)
   const current = await resolveDirectoryTestCurrentConfig(input)
   const normalized = normalizeIntegrationInput(input, current)
   const adapter = resolveDirectoryAdapter(DIRECTORY_TEST_PROVIDER)
@@ -4152,6 +4169,7 @@ export async function syncDirectoryIntegration(
   // stale-run reclaim, run-lease claim, apply-txn lock, under-lock recheck, and every write.
   const integrationId = integration.id
 
+  if (integration.provider === 'dingtalk') await assertDirectoryConnectionEnabled(integrationId)
   const config = parseIntegrationConfig(integration)
   const adapter = resolveDirectoryAdapter(integration.provider)
   const directoryDeprovisionEnabled = isDirectoryDeprovisionEnabled()
@@ -4325,6 +4343,7 @@ export async function syncDirectoryIntegration(
       // completion write, or run completion write. Bypass/remove either the lock or the recheck
       // → the two-connection create/refreeze-vs-sync barrier suite reds.
       await acquireSourceSyncFreezeLock(client, integrationId)
+      if (integration.provider === 'dingtalk') await assertDirectoryConnectionEnabled(integrationId, client)
       await assertDirectorySyncNotFrozenByTransfer(integrationId, client as FreezeCheckClient)
       // D21 (Y5a): only a configured department this run fetched gets a plan (the plans skip the
       // rest), so the inventory reads exactly the markers the projection can write. A configured
@@ -5439,6 +5458,7 @@ export async function previewDirectorySyncIntegration(integrationId: string): Pr
   const activeRunId = await findActiveDirectorySyncRunId(integrationId)
   if (activeRunId) throw new DirectorySyncInProgressError(activeRunId)
 
+  if (integration.provider === 'dingtalk') await assertDirectoryConnectionEnabled(integration.id)
   const config = parseIntegrationConfig(integration)
   const adapter = resolveDirectoryAdapter(integration.provider)
   const departments = await adapter.fetchDepartments(config, integration.name)

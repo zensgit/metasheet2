@@ -506,6 +506,33 @@ describe('list page — context and page states', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('list page — items', () => {
+  it('marks a timed row overdue when its deadline passes while the named list stays open', async () => {
+    vi.useFakeTimers()
+    const timeout = vi.spyOn(globalThis, 'setTimeout')
+    try {
+      vi.setSystemTime(new Date('2026-12-02T00:00:00.000Z'))
+      items.tl_1 = [item('t1', 'Soon', {
+        due_date: '2026-12-02',
+        due_time: '00:01:30',
+        due_at: '2026-12-02T00:01:30.000Z',
+        time_zone: 'UTC',
+      })]
+      const el = await mountAt('/task-lists/tl_1')
+      expect(shown(el, 'tasks-list-detail-item-overdue')).toBeNull()
+      expect(timeout).toHaveBeenCalledWith(expect.any(Function), 60_000)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(shown(el, 'tasks-list-detail-item-overdue')).toBeNull()
+      expect(timeout).toHaveBeenCalledWith(expect.any(Function), 30_001)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(shown(el, 'tasks-list-detail-item-overdue')).toBeNull()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(shown(el, 'tasks-list-detail-item-overdue')?.textContent).toBe('已逾期')
+    } finally {
+      timeout.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('shows an overdue floating date only on the open named-list item', async () => {
     const date = { due_date: '2000-01-01', due_time: null, due_at: null, time_zone: 'Pacific/Kiritimati' }
     items.tl_1 = [item('t1', 'Old', date), item('t2', 'Done', { ...date, status: 'done' }), item('t3', 'Undated')]
@@ -527,14 +554,18 @@ describe('list page — items', () => {
     expect(itemRows(el)).toEqual([['t1', 'Alpha'], ['t2', 'Beta']])
     expect(overdueByTask()).toEqual([['t1', '已逾期'], ['t2', null]])
     const itemsReply = deferred<Response>()
+    const listReply = deferred<Response>()
     h_.itemsReply.mockImplementationOnce(() => itemsReply.promise)
+    h_.listReply.mockImplementationOnce(() => listReply.promise)
     items.tl_1 = [item('t1', 'Alpha', scheduled), item('t2', 'Beta', overdue)]
     must(el, 'tasks-groups-refresh').click()
     await flush()
     expect(itemRows(el)).toEqual([['t1', 'Alpha'], ['t2', 'Beta']])
     expect(overdueByTask()).toEqual([['t1', '已逾期'], ['t2', null]])
+    expect(shown(el, 'tasks-list-detail-loading')).toBeNull()
     expect(shown(el, 'tasks-list-detail-items-loading')).toBeNull()
     itemsReply.resolve(page(items.tl_1, 'offset=0'))
+    listReply.resolve(jsonResponse(200, lists.tl_1))
     await flush()
     expect(itemRows(el)).toEqual([['t1', 'Alpha'], ['t2', 'Beta']])
     expect(overdueByTask()).toEqual([['t1', null], ['t2', '已逾期']])

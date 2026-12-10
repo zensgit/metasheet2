@@ -13,8 +13,15 @@ function calendarDay(now: number, timeZone: string): string | null {
   }
 }
 
+/** Timers can be paused while the computer sleeps or the tab is in the background, and the cap
+ * limits how late a marker can be after the page wakes. */
+const MAX_OVERDUE_TIMER_MS = 60_000
+
 /** One timer for the visible list. Timed deadlines turn overdue one millisecond after equality.
- * All-day rows follow the viewer's civil day, falling back to the task's zone. */
+ * All-day rows follow the viewer's civil day, falling back to the task's zone, and are checked
+ * again at the next UTC minute boundary.
+ * The timer waits at most 60 seconds and then checks again. Becoming visible runs that same check
+ * at once, so a deadline that passed while the timer was frozen is marked without waiting it out. */
 export function useOverdueTaskRows(rows: () => readonly TaskListItem[]) {
   let previous = new Set<string>()
   const overdue = shallowRef(previous)
@@ -50,10 +57,22 @@ export function useOverdueTaskRows(rows: () => readonly TaskListItem[]) {
         previous = next
         overdue.value = next
       }
-      if (Number.isFinite(nextCheck)) timer = setTimeout(update, Math.min(Math.max(1, nextCheck - Date.now()), 2_147_483_647))
+      if (timer !== undefined) clearTimeout(timer)
+      timer = undefined
+      if (Number.isFinite(nextCheck)) {
+        timer = setTimeout(update, Math.min(Math.max(1, nextCheck - Date.now()), MAX_OVERDUE_TIMER_MS))
+      }
     }
+    function onPageVisible() {
+      if (document.visibilityState === 'visible') update()
+    }
+    // Registered before the listener and the first check, so a throw still removes the listener.
+    onCleanup(() => {
+      if (timer !== undefined) clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onPageVisible)
+    })
+    document.addEventListener('visibilitychange', onPageVisible)
     update()
-    onCleanup(() => clearTimeout(timer))
   })
   return overdue
 }
