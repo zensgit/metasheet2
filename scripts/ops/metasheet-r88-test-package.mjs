@@ -529,10 +529,16 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
     const instance = readPm2Instance(root, pm2)
     if (!instance.processEnv) throw new Error('PM2 reports conflicting environment values for the backend; the target database cannot be confirmed')
     if (!instance.online) throw new Error('The PM2 backend must be online so the database it uses can be confirmed; stopped')
-    if (instance.processEnv.SECRET_PROVIDER === 'file' && instance.processEnv.SECRET_FILE_PATH) {
-      throw new Error('The backend reads DATABASE_URL from a secret file (SECRET_PROVIDER=file); the database of the running backend cannot be confirmed from it; stopped')
-    }
     return instance
+  }
+  // Mirrors SecretManager#createProvider (path resolved against the backend's working directory).
+  const secretFileOf = env => env.SECRET_PROVIDER === 'file' && env.SECRET_FILE_PATH ? path.resolve(root, env.SECRET_FILE_PATH) : null
+  const secretHash = file => {
+    try {
+      return createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+    } catch {
+      return null
+    }
   }
   const list = () => {
     const instance = backend()
@@ -544,7 +550,11 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
   }
   const outside = listed.pending.filter(name => !MIGRATIONS_NOT_RUN.includes(name))
   if (outside.length) throw new Error('Pending migrations outside this package scope; stopped: ' + outside.join(', '))
-  const result = { root, target: listed.target, pending: listed.pending, packageScope: MIGRATIONS_NOT_RUN }
+  const secretFile = secretFileOf(backend().processEnv)
+  // With a file secret the running backend may still hold what the file said at its start: apply
+  // restarts it on the current file first (under the lock), so the listing alone binds nothing.
+  const result = { root, target: listed.target, pending: listed.pending, packageScope: MIGRATIONS_NOT_RUN,
+    secretSource: secretFile ? 'file' : 'env', ...(secretFile ? { applyRestartsBackendFirst: true } : {}) }
   if (approved === null) return { ...result, listed: true }
 
   if (typeof target !== 'string' || !/^[0-9a-f]{16}$/.test(target)) throw new Error('--apply needs --target <target from the approved listing>')
@@ -555,9 +565,28 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
   const lock = await acquireLock(root)
   try {
     const restart = prepareRestart(root, port)
+    const args = ['apply', target, [...approved].sort().join(',')]
+    if (secretFile) {
+      // Bind the backend to the current secret file: the file must resolve the approved target and
+      // list, then keep the same bytes across a confirmed restart of the backend and the run itself.
+      const before = secretHash(secretFile)
+      const again = list()
+      if (!before || !again.ok || again.target !== target || !Array.isArray(again.pending) || !sameNames(again.pending, approved)) {
+        throw new Error('The secret file no longer resolves the approved target and list; nothing was migrated; stopped')
+      }
+      if (secretHash(secretFile) !== before) throw new Error('The secret file changed during the check; nothing was migrated; stopped')
+      try {
+        await restart()
+      } catch (error) {
+        throw new Error('The backend restart before migrating failed; nothing was migrated: ' + error.message)
+      }
+      if (secretHash(secretFile) !== before) throw new Error('The secret file changed while the backend restarted; nothing was migrated; stopped')
+      if (secretFileOf(backend().processEnv) !== secretFile) throw new Error('The backend secret configuration changed; nothing was migrated; stopped')
+      args.push(before)
+    }
     // The runner re-checks target and list inside the database migration lock and runs nothing else.
     const instance = backend()
-    const ran = runner(bundle, root, ['apply', target, [...approved].sort().join(',')], instance.processEnv)
+    const ran = runner(bundle, root, args, instance.processEnv)
     // A committed receipt must come from the approved target; otherwise its outcome is not ours to report.
     if (ran.committed === true && ran.target !== target) {
       ran.committed = 'unknown'

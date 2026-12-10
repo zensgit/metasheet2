@@ -3,17 +3,19 @@
 // running PM2 backend, and connects through the backend's own compiled code: SecretManager
 // (env or file provider) -> connection-config -> PoolManager -> db.
 //
-//   list                             target fingerprint + pending migration names
-//   apply <target> <name,name,...>   run exactly the approved names
+//   list                                          target fingerprint + pending migration names
+//   apply <target> <name,name,...> [secret-hash]  run exactly the approved names
 //
 // Which database does the running backend use? Its pool is built once at start from what its
 // SecretManager returns for DATABASE_URL. With the env provider that is the process environment,
 // which PM2 recorded when it spawned the process and which the backend never changes; the caller
 // passes exactly that environment and runs this in the backend's working directory, so this
-// resolves the same connection string. With SECRET_PROVIDER=file the value came from a file as it
-// was at start, and nothing here can prove the file still holds it (timestamps can be restored):
-// that configuration is refused. Matching live sockets against pg_stat_activity was rejected too:
-// port forwarding or a proxy rewrites the client port.
+// resolves the same connection string. With SECRET_PROVIDER=file the value came from the file as it
+// was at start, which nothing can prove later (timestamps can be restored). For that configuration
+// the caller restarts the backend under its lock and passes the SHA-256 of the file bytes it saw
+// before and after that restart; apply runs only while the file still has exactly those bytes,
+// checked before the backend modules load and again after the pool is built. Matching live
+// sockets against pg_stat_activity was rejected: port forwarding or a proxy rewrites the client port.
 //
 // apply runs on ONE database session (works with DB_POOL_MAX=1): BEGIN, Kysely's own
 // pg_advisory_xact_lock, the ledger read, the pending == approved check, every approved migration
@@ -41,13 +43,22 @@ function emit(result) {
 function fileProviderInUse() {
   return process.env.SECRET_PROVIDER === 'file' && !!process.env.SECRET_FILE_PATH
 }
-const FILE_PROVIDER_REFUSAL = 'The backend reads DATABASE_URL from a secret file (SECRET_PROVIDER=file); the database of the running backend cannot be confirmed from it; stopped'
+function secretFileHash() {
+  try {
+    return createHash('sha256').update(fs.readFileSync(path.resolve(process.env.SECRET_FILE_PATH))).digest('hex')
+  } catch {
+    return null
+  }
+}
+const SECRET_CHANGED = 'The secret file is not the one the backend was restarted with; stopped'
 
 async function main() {
-  const [mode, expectedTarget, approvedList] = process.argv.slice(2)
-  if (!['list', 'apply'].includes(mode)) throw new Error('usage: list | apply <target> <names>')
-  if (fileProviderInUse()) {
-    emit({ ok: false, phase: 'target', committed: false, reason: FILE_PROVIDER_REFUSAL })
+  const [mode, expectedTarget, approvedList, expectedSecret] = process.argv.slice(2)
+  if (!['list', 'apply'].includes(mode)) throw new Error('usage: list | apply <target> <names> [secret-hash]')
+  const fileSecret = fileProviderInUse()
+  const secretSource = fileSecret ? 'file' : 'env'
+  if (mode === 'apply' && fileSecret && (!/^[0-9a-f]{64}$/.test(expectedSecret || '') || secretFileHash() !== expectedSecret)) {
+    emit({ ok: false, phase: 'target', committed: false, reason: SECRET_CHANGED })
     return
   }
   const { db } = require(path.join(dbDir, 'db.js'))
@@ -55,6 +66,12 @@ async function main() {
   const { createCoreBackendMigrationProvider } = require(path.join(dbDir, 'migration-provider.js'))
   const { sql } = require(require.resolve('kysely', { paths: [dbDir] }))
   const pool = poolManager.get().getInternalPool()
+  // The file was read while the modules above loaded: it must still hold the same bytes.
+  if (mode === 'apply' && fileSecret && secretFileHash() !== expectedSecret) {
+    emit({ ok: false, phase: 'target', committed: false, reason: SECRET_CHANGED })
+    await db.destroy().catch(() => {})
+    return
+  }
   const connectionString = pool.options && pool.options.connectionString
   if (typeof connectionString !== 'string' || !connectionString) {
     emit({ ok: false, phase: 'target', committed: false, reason: 'The backend configuration resolves no DATABASE_URL; the target database cannot be confirmed' })
@@ -72,7 +89,7 @@ async function main() {
       const ledger = async executor => new Set((await sql`SELECT name FROM kysely_migration`.execute(executor)).rows.map(r => r.name))
       const pendingOf = executed => Object.keys(all).filter(name => !executed.has(name)).sort()
       if (mode === 'list') {
-        emit({ ok: true, target, pending: pendingOf(await ledger(session)) })
+        emit({ ok: true, target, secretSource, pending: pendingOf(await ledger(session)) })
         return
       }
 
