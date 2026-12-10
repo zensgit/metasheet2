@@ -1,4 +1,6 @@
 import { DirectoryConnectionError, assertDirectoryConnectionEnabled, withDirectoryEnterpriseRegistration } from './connection-disable'
+import { findOtherDirectoryAccountOwners } from './directory-account-owners'
+import { recordDirectoryAccountOwnerConflict } from './account-owner-review'
 import { DirectoryUserPaginationError } from './directory-user-pagination'
 import { readDirectoryIdentityVerification, type DirectoryIdentityVerification } from './integration-identity'
 import * as bcrypt from 'bcryptjs'
@@ -4442,8 +4444,23 @@ export async function syncDirectoryIntegration(
       let accountsCreatedCount = 0
       let accountsUpdatedCount = 0
       const userList = Array.from(users.values())
+      const otherOwners = await findOtherDirectoryAccountOwners(client, integration,
+        userList.map((user) => normalizeText(user.unionId || user.openId || user.userId)), true)
+      const blockedUserIds = new Set<string>()
+      let ownershipRetainedCount = 0
       for (const user of userList) {
         const externalKey = normalizeText(user.unionId || user.openId || user.userId)
+        const owner = otherOwners.get(externalKey)
+        if (owner !== undefined) {
+          blockedUserIds.add(user.userId)
+          if (owner) {
+            const retained = await recordDirectoryAccountOwnerConflict(client, {
+              targetIntegrationId: integrationId, runId, ...owner, externalKey,
+            })
+            if (retained) ownershipRetainedCount += 1
+          }
+          continue
+        }
         const accountUpsert = await client.query(
           DIRECTORY_ACCOUNT_UPSERT_SQL,
           [
@@ -4504,8 +4521,9 @@ export async function syncDirectoryIntegration(
         `UPDATE directory_accounts
          SET is_active = false, updated_at = NOW()
          WHERE integration_id = $1 AND last_seen_at < $2 AND is_active = true
+           AND NOT (external_user_id = ANY($3::text[]))
          RETURNING id::text AS id`,
-        [integrationId, syncTimestamp],
+        [integrationId, syncTimestamp, Array.from(blockedUserIds)],
       )
       const deactivatedAccountIds = (deactivatedAccountsResult.rows as Array<{ id: string }>).map((row) => row.id)
       // F4-E: preserve only the departed account's source position before the membership rebuild
@@ -4546,6 +4564,7 @@ export async function syncDirectoryIntegration(
 
       const accountIdMap = new Map<string, DirectoryAccountRow>()
       for (const row of accountRows.rows as DirectoryAccountRow[]) {
+        if (blockedUserIds.has(row.external_user_id)) continue
         accountIdMap.set(row.external_user_id, row)
       }
 
@@ -4553,8 +4572,9 @@ export async function syncDirectoryIntegration(
         `DELETE FROM directory_account_departments
          WHERE directory_account_id IN (
            SELECT id FROM directory_accounts WHERE integration_id = $1
+             AND NOT (external_user_id = ANY($2::text[]))
          )`,
-        [integrationId],
+        [integrationId, Array.from(blockedUserIds)],
       )
 
       await upsertDirectoryAccountDepartments(client, {
@@ -5020,6 +5040,10 @@ export async function syncDirectoryIntegration(
           heldUserIds: new Set([...syncAccess.lockedUserIds, ...newlyAdmittedUserIds]),
         },
         triggeredBy,
+        new Set(Array.from(blockedUserIds).flatMap((id) => {
+          const prior = syncAccess.priorAccessByExternalUserId.get(id)
+          return prior?.link_status === 'linked' && prior.local_user_id ? [prior.local_user_id] : []
+        })),
       )
       for (const userId of memberGroupProjection.governedUserIds) {
         const normalizedUserId = normalizeText(userId)
@@ -5057,7 +5081,11 @@ export async function syncDirectoryIntegration(
       const applyTransactionMs = Date.now() - applyTransactionStartedAtMs
       const stats = {
         departmentsSynced: departments.size,
-        accountsSynced: users.size,
+        accountsSynced: accountsCreatedCount + accountsUpdatedCount,
+        ...(blockedUserIds.size > 0 ? {
+          ownershipConflictCount: blockedUserIds.size - ownershipRetainedCount,
+        } : {}),
+        ...(ownershipRetainedCount > 0 ? { ownershipRetainedCount } : {}),
         // §7.7 sync-performance telemetry — external directory-pull call counts for THIS run.
         // `externalUserDetailCalls` is the N+1: compare it against `accountsSynced` (≈ equal
         // means one `user/get` per account). Makes the eventual `user/list` staging fix
@@ -5418,6 +5446,7 @@ export type DirectorySyncPreview = {
   departmentsSeen: number
   accountsSeen: number
   wouldCreateAccounts: number
+  existingOwnerAccountCount?: number
   wouldDeactivateAccounts: number
   /** Deactivations that still hold a linked local user — the offboardings (see DT-OPS-01). */
   wouldDeactivateLinkedAccounts: number
@@ -5499,7 +5528,11 @@ export async function previewDirectorySyncIntegration(integrationId: string): Pr
     // so this is a type-shape fill, not a semantic claim about persisted account state.
     is_active: true,
   }))
-  const identityMatchMaps = await loadMatchMaps(pulledAccountsForMatching, integration.provider)
+  const otherOwners = await findOtherDirectoryAccountOwners({ query }, integration,
+    pulledAccountsForMatching.map((account) => account.external_key), false)
+  const writableAccounts = pulledAccountsForMatching.filter((account) => !otherOwners.has(account.external_key))
+  const existingOwnerAccountCount = pulledAccountsForMatching.length - writableAccounts.length
+  const identityMatchMaps = await loadMatchMaps(writableAccounts, integration.provider)
 
   const sampledNewAccounts: DirectorySyncPreview['sampledNewAccounts'] = []
   let wouldCreateAccounts = 0
@@ -5508,7 +5541,7 @@ export async function previewDirectorySyncIntegration(integrationId: string): Pr
   let autoAdmissionExcludedCount = 0
   let adminUnboundHeldCount = 0
 
-  for (const account of pulledAccountsForMatching) {
+  for (const account of writableAccounts) {
     const user = users.get(account.external_user_id)
     if (!user) continue
 
@@ -5630,6 +5663,7 @@ export async function previewDirectorySyncIntegration(integrationId: string): Pr
     integrationName: integration.name,
     departmentsSeen: departments.size,
     accountsSeen: users.size,
+    ...(existingOwnerAccountCount > 0 ? { existingOwnerAccountCount } : {}),
     wouldCreateAccounts,
     wouldDeactivateAccounts,
     wouldDeactivateLinkedAccounts,
@@ -7033,6 +7067,7 @@ async function syncProjectedDepartmentMemberGroupsInTransaction(
     heldUserIds: ReadonlySet<string>
   },
   adminUserId: string,
+  preserveMembershipFor: ReadonlySet<string> = new Set(),
 ): Promise<{
   memberGroupsCreatedCount: number
   memberGroupsSyncedCount: number
@@ -7113,7 +7148,12 @@ async function syncProjectedDepartmentMemberGroupsInTransaction(
     )
     const desiredMembers = new Set(plan.memberUserIds.map((value) => normalizeText(value)).filter(Boolean))
 
-    const membersToDelete = Array.from(currentMembers).filter((value) => !desiredMembers.has(value))
+    // A fetched member may share its provider user id with an older target-side account,
+    // yet carry an identity owned by another connection. Keep the older account's existing
+    // group memberships until that ambiguity clears, without projecting any new ones.
+    const membersToDelete = Array.from(currentMembers).filter((value) =>
+      !desiredMembers.has(value) && !preserveMembershipFor.has(value),
+    )
     const membersToInsert = Array.from(desiredMembers).filter((value) => !currentMembers.has(value))
 
     // D21 (Y5a, refute [1]): every subject this projection changes must already be held by the
