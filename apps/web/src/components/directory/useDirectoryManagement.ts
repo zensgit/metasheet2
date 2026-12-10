@@ -21,6 +21,14 @@ import {
 } from '../../utils/dingtalkLoginConfig'
 import { subscribeToLocationChanges } from '../../utils/browserLocation'
 
+export interface DirectoryIntakePreviewMember {
+  externalUserId: string
+  name: string
+  departmentNames?: string[]
+  bindingState?: 'unbound' | 'linked' | 'manual_unbound' | 'needs_review'
+  localAccountLabel?: string | null
+}
+
 export function useDirectoryManagement() {
 
 type DirectoryIntegration = {
@@ -90,7 +98,7 @@ type DirectorySyncPreview = {
   autoAdmissionCandidateCount: number
   autoAdmissionSkippedMissingEmailCount: number
   autoAdmissionExcludedCount: number
-  sampledNewAccounts: Array<{ externalUserId: string; name: string }>
+  sampledNewAccounts: DirectoryIntakePreviewMember[]
   sampledDeactivations: Array<{ externalUserId: string; name: string; linked: boolean }>
 }
 
@@ -3885,15 +3893,20 @@ function onReviewSelectionChange(accountId: string, event: Event) {
   updateReviewSelection(accountId, target instanceof HTMLInputElement ? target.checked : false)
 }
 
-function focusReviewAccount(item: DirectoryReviewItem) {
+async function focusDirectoryAccount(integrationId: string, accountId: string, externalUserId: string) {
+  if (selectedIntegration.value?.id !== integrationId) return
   setDirectoryTab('accounts')
   accountStatusFilter.value = 'all'
-  focusedAccountId.value = item.account.id
+  focusedAccountId.value = accountId
   pendingFocusedAccountScroll.value = true
-  accountQuery.value = item.account.externalUserId
+  accountQuery.value = externalUserId
+  accountPage.value = 1
+  await loadAccounts(integrationId)
+}
+
+function focusReviewAccount(item: DirectoryReviewItem) {
   if (selectedIntegration.value) {
-    accountPage.value = 1
-    void loadAccounts(selectedIntegration.value.id)
+    void focusDirectoryAccount(selectedIntegration.value.id, item.account.id, item.account.externalUserId)
   }
 }
 
@@ -5062,6 +5075,7 @@ return {
   selectVisibleReviewItems,
   selectVisibleRecommendedReviewItems,
   onReviewSelectionChange,
+  focusDirectoryAccount,
   focusReviewAccount,
   applyInitialDirectoryNavigationBeforeLoads,
   handleDirectoryNavigationChange,

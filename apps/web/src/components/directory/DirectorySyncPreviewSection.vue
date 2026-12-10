@@ -37,14 +37,23 @@
             </p>
             <div class="directory-admin__hint">
               当前连接尚未收录：{{ previewResult.wouldCreateAccounts === 0 ? '无' : `共 ${previewResult.wouldCreateAccounts} 人，显示 ${previewResult.sampledNewAccounts.length} 人` }}
-              <ul v-if="previewResult.sampledNewAccounts.length">
+              <p v-if="selectedIntegration.provider === 'dingtalk' && selectedIntegration.config.identityStatus !== 'verified' && previewResult.sampledNewAccounts.length">
+                接入成员前，请先在「设置」中完成企业与应用归属核验。
+              </p>
+              <ul v-if="previewResult.sampledNewAccounts.length" class="intake-members">
                 <li v-for="member in previewResult.sampledNewAccounts" :key="member.externalUserId">
-                  {{ member.name }} ({{ member.externalUserId }})
+                  <strong>{{ member.name }}</strong> ({{ member.externalUserId }})
+                  <template v-if="selectedIntegration.provider === 'dingtalk'">
+                    <span class="intake-details">部门：{{ departmentLabel(member) }} · {{ bindingLabel(member) }}</span>
+                    <span v-if="member.bindingState === 'linked' && member.localAccountLabel" class="intake-details">
+                      已绑定账号：{{ member.localAccountLabel }}
+                    </span>
+                  </template>
                   <button
                     v-if="selectedIntegration.provider === 'dingtalk'"
                     type="button"
                     class="directory-admin__button directory-admin__button--secondary"
-                    :disabled="intakeBlocked || intakePending"
+                    :disabled="intakeBlocked || intakePending || member.bindingState !== 'unbound'"
                     @click="void intakeMember(member)"
                   >接入此成员</button>
                 </li>
@@ -61,13 +70,13 @@
 import { computed, inject, onBeforeUnmount, ref } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import { apiFetch } from '../../utils/api'
-import { directoryManagementKey } from './useDirectoryManagement'
+import { directoryManagementKey, type DirectoryIntakePreviewMember } from './useDirectoryManagement'
 
 const {
   busy,
   formatPreviewDeactivationSample,
   loadIntegrations,
-  loadAccounts,
+  focusDirectoryAccount,
   loadReviewItems,
   readJson,
   setStatus,
@@ -81,19 +90,35 @@ let active = true
 onBeforeUnmount(() => { active = false })
 const intakePending = ref(false)
 const intakeBlocked = computed(() => busy.value || previewBusy.value || previewBlockedBySync.value
-  || selectedIntegration.value?.status !== 'active' || selectedIntegration.value.config.connectionDisabled === true)
+  || selectedIntegration.value?.status !== 'active' || selectedIntegration.value.config.connectionDisabled === true
+  || selectedIntegration.value.config.identityStatus !== 'verified')
 
-async function intakeMember(member: { externalUserId: string; name: string }) {
+function departmentLabel(member: DirectoryIntakePreviewMember): string {
+  return member.departmentNames?.join('、') || '未提供可核对的部门'
+}
+
+function bindingLabel(member: DirectoryIntakePreviewMember): string {
+  switch (member.bindingState) {
+    case 'unbound': return '未绑定本地账号'
+    case 'linked': return '已绑定本地账号，请核验原关联'
+    case 'manual_unbound': return '管理员已解绑，请核验原处理记录'
+    case 'needs_review': return '归属待核验，请先复核成员身份'
+    default: return '尚无绑定核验结果，请重新预览'
+  }
+}
+
+async function intakeMember(member: DirectoryIntakePreviewMember) {
   const integration = selectedIntegration.value
   const preview = previewResult.value
   if (!integration || integration.provider !== 'dingtalk' || !preview || preview.integrationId !== integration.id
-    || !preview.sampledNewAccounts.includes(member) || intakePending.value || intakeBlocked.value) return
+    || !preview.sampledNewAccounts.includes(member) || member.bindingState !== 'unbound'
+    || intakePending.value || intakeBlocked.value) return
   const isCurrent = () => active && preview === previewResult.value && selectedIntegration.value?.id === integration.id
   intakePending.value = true
   try {
     try {
       await ElMessageBox.confirm(
-        `将「${member.name}」（${member.externalUserId}）接入「${integration.name}」的目录成员列表？`,
+        `将「${member.name}」（${member.externalUserId}）接入「${integration.name}」的目录成员列表？部门：${departmentLabel(member)}。本地账号：未绑定，接入后选择已有账号或创建普通用户。钉钉登录授权需另行核对。`,
         '确认接入此成员',
         { confirmButtonText: '确认接入', cancelButtonText: '取消', type: 'warning' },
       )
@@ -114,14 +139,18 @@ async function intakeMember(member: { externalUserId: string; name: string }) {
       return
     }
     const receipt = body?.data
-    if (!receipt?.accountId || !['claimed', 'already_present'].includes(receipt.status)) {
+    if (typeof receipt?.accountId !== 'string' || !receipt.accountId.trim() || !['claimed', 'already_present'].includes(receipt.status)) {
       setStatus('接入结果暂时无法确认，请刷新成员账号列表核对。', 'error')
       return
     }
     previewResult.value = null
     const result = receipt.status === 'claimed' ? '成员已接入' : '该成员已在目录中'
-    setStatus(`${result}。请到「成员账号」绑定已有用户，或为新成员创建普通用户并绑定。`)
-    await Promise.all([loadIntegrations(), loadAccounts(integration.id), loadReviewItems(integration.id)])
+    setStatus(`${result}。在当前成员的「更多操作」中，可搜索并绑定已有账号，或点「手动创建用户」。钉钉登录授权需另行核对。`)
+    await Promise.all([
+      loadIntegrations(),
+      focusDirectoryAccount(integration.id, receipt.accountId, member.externalUserId),
+      loadReviewItems(integration.id),
+    ])
   } catch {
     if (isCurrent()) setStatus('接入结果暂时无法确认，请刷新成员账号列表核对。', 'error')
   } finally {
@@ -131,3 +160,8 @@ async function intakeMember(member: { externalUserId: string; name: string }) {
 </script>
 
 <style scoped src="./directory-admin.css"></style>
+<style scoped>
+.intake-members { padding-inline-start: 1.25rem; }
+.intake-members li + li { margin-block-start: .5rem; }
+.intake-details { display: block; }
+</style>

@@ -12671,8 +12671,9 @@ describe('DirectoryManagementView', () => {
       admissionDepartmentIds: ['100'],
     }
 
-    async function openMemberIntakePreview(overrides: Record<string, unknown> = {}) {
-      const integrations = [createIntegration(overrides), createIntegration({ id: 'dir-2', name: '其他连接' })]
+    async function openMemberIntakePreview(overrides: Record<string, unknown> = {}, selectedMember: Record<string, unknown> = {}) {
+      const integration = createIntegration({ config: { ...createIntegration().config, identityStatus: 'verified' }, ...overrides })
+      const integrations = [integration, createIntegration({ id: 'dir-2', name: '其他连接' })]
       apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: integrations } }))
       mockIntegrationDetails()
       mountView()
@@ -12680,7 +12681,8 @@ describe('DirectoryManagementView', () => {
       container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
       apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({
         sampledNewAccounts: [
-          { externalUserId: 'member-a', name: '同名成员' }, { externalUserId: 'member-b', name: '同名成员' },
+          { externalUserId: 'member-a', name: '同名成员', bindingState: 'unbound' },
+          { externalUserId: 'member-b', name: '同名成员', bindingState: 'unbound', ...selectedMember },
         ],
       })))
       findButton('预览同步')!.click()
@@ -12689,7 +12691,7 @@ describe('DirectoryManagementView', () => {
     }
 
     it.each(['claimed', 'already_present'])('confirms exactly one selected preview member and handles %s', async (status) => {
-      const integrations = await openMemberIntakePreview()
+      const integrations = await openMemberIntakePreview({}, { departmentNames: ['演示培训部'], bindingState: 'unbound', localAccountLabel: null })
       const rows = syncPreviewSection().querySelectorAll('li')
       expect(rows).toHaveLength(2)
       const button = rows[1].querySelector('button')!
@@ -12699,23 +12701,58 @@ describe('DirectoryManagementView', () => {
       const intakePath = '/api/admin/directory/integrations/dir-1/single-member-intake'
       expect(apiFetchMock.mock.calls.filter(([url]) => url === intakePath)).toHaveLength(0)
       expect(ElMessageBox.confirm).toHaveBeenCalledWith(
-        '将「同名成员」（member-b）接入「DingTalk CN」的目录成员列表？', '确认接入此成员',
+        expect.stringMatching(/同名成员.*member-b.*DingTalk CN[\s\S]*演示培训部[\s\S]*未绑定[\s\S]*接入后选择/), '确认接入此成员',
         expect.objectContaining({ confirmButtonText: '确认接入', cancelButtonText: '取消' }),
       )
 
       apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { status, accountId: 'account-b' } }))
         .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: integrations } }))
-        .mockResolvedValueOnce(createJsonResponse(createAccountListPayload([])))
+        .mockResolvedValueOnce(createJsonResponse(createAccountListPayload([
+          createAccount({ id: 'account-b', externalUserId: 'member-b', name: '同名成员' }),
+        ])))
         .mockResolvedValueOnce(createJsonResponse(createReviewItemsPayload([])))
       button.click()
       button.click()
-      await flushUi()
+      await flushUi(16)
       expect(apiFetchMock.mock.calls.filter(([url]) => url === intakePath)).toEqual([
         [intakePath, { method: 'POST', body: JSON.stringify({ externalUserId: 'member-b' }) }],
       ])
       expect(container!.textContent).toContain(status === 'claimed' ? '成员已接入' : '该成员已在目录中')
-      expect(container!.textContent).toContain('请到「成员账号」绑定已有用户，或为新成员创建普通用户并绑定')
+      expect(container!.querySelector('#directory-tab-accounts')?.getAttribute('aria-selected')).toBe('true')
+      expect(container!.querySelector('.directory-admin__account--focused')?.textContent).toContain('member-b')
+      expect(apiFetchMock.mock.calls.some(([url]) => String(url).endsWith('/accounts?page=1&pageSize=25&q=member-b'))).toBe(true)
+      expect(container!.textContent).toContain('钉钉登录授权需另行核对')
       expect(findButton('接入此成员')).toBeUndefined()
+    })
+
+    it.each([
+      ['linked', '演示账号乙', '已绑定'],
+      ['manual_unbound', null, '管理员已解绑'],
+      ['needs_review', null, '归属待核验'],
+      [undefined, null, '尚无绑定核验结果'],
+    ])('keeps protected identities visible for review and disables intake for %s', async (bindingState, localAccountLabel, label) => {
+      await openMemberIntakePreview({}, { departmentNames: ['演示培训部'], bindingState, localAccountLabel })
+      const row = syncPreviewSection().querySelectorAll('li')[1]
+      expect(row.textContent).toContain(label)
+      expect(row.textContent).toContain('演示培训部')
+      if (localAccountLabel) expect(row.textContent).toContain(localAccountLabel)
+      const button = row.querySelector('button')!
+      expect(button.disabled).toBe(true)
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await flushUi()
+      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+      expect(apiFetchMock.mock.calls.some(([url]) => String(url).includes('single-member-intake'))).toBe(false)
+    })
+
+    it.each(['unverified', 'mismatch', undefined])('requires verified enterprise and application identity before intake for %s', async (identityStatus) => {
+      await openMemberIntakePreview({ config: { ...createIntegration().config, identityStatus } })
+      const section = syncPreviewSection()
+      expect(section.textContent).toContain('请先在「设置」中完成企业与应用归属核验')
+      const button = section.querySelectorAll('li')[0].querySelector('button')!
+      expect(button.disabled).toBe(true)
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await flushUi()
+      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
     })
 
     it('does not expose member intake for other providers', async () => {
