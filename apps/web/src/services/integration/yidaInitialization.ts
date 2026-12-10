@@ -137,6 +137,9 @@ export interface YidaSetupDraft {
 export interface YidaSetupDraftSaved { readonly version: number; readonly updatedAt: string }
 
 const endpoint = '/api/integration/yida-owner-send/initialization'
+// Issue #7066 (R87 rehearsal): saved connections are registered at the owner-send root, beside /initialization, not
+// under it (packages/core-backend/src/routes/integration-yida-owner.ts). Draft and connection-test stay under endpoint.
+const connectionsEndpoint = '/api/integration/yida-owner-send/connections'
 const maximumBodyBytes = 1024 * 1024
 const uuidPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u
 const errorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze({
@@ -557,25 +560,25 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
     /** Issue #7066: the tenant's active application connections, newest-named first as the server lists them. */
     async listConnections(signal?: AbortSignal): Promise<readonly YidaSavedConnection[]> {
       assertCurrentSession()
-      return await request('GET', `${endpoint}/connections`, 200, undefined, signal, connectionList)
+      return await request('GET', connectionsEndpoint, 200, undefined, signal, connectionList)
     },
     /** Save the just-tested material as a named connection. The server re-checks the test, not this page. */
     async saveConnection(value: YidaSavedConnectionSaveInput, signal?: AbortSignal): Promise<YidaSavedConnection> {
       assertCurrentSession()
-      return await request('POST', `${endpoint}/connections`, 201, connectionSaveInput(value), signal, savedConnection)
+      return await request('POST', connectionsEndpoint, 201, connectionSaveInput(value), signal, savedConnection)
     },
     /** 更换: new material for the same application, after a passing test of exactly that material. */
     async replaceConnection(connectionId: string, value: { expectedVersion: number; material: YidaInitializationMaterial }, signal?: AbortSignal): Promise<YidaSavedConnection> {
       assertCurrentSession()
       const id = uuid(connectionId)
-      return await request('POST', `${endpoint}/connections/${id}/replace`, 200,
+      return await request('POST', `${connectionsEndpoint}/${id}/replace`, 200,
         { expectedVersion: value.expectedVersion, material: connectionMaterial(value.material) }, signal, savedConnection)
     },
     /** 撤销: the server erases the sealed material; the connection leaves the list. */
     async revokeConnection(connectionId: string, expectedVersion: number, signal?: AbortSignal): Promise<string> {
       assertCurrentSession()
       const id = uuid(connectionId)
-      return await request('POST', `${endpoint}/connections/${id}/revoke`, 200, { expectedVersion }, signal,
+      return await request('POST', `${connectionsEndpoint}/${id}/revoke`, 200, { expectedVersion }, signal,
         data => { const row = object(data, ['connectionId', 'revoked']); if (uuid(row.connectionId) !== id || row.revoked !== true) invalid(); return id })
     },
     /** Issue #7066: this admin's draft for the observed target form, or null. Never a credential. */

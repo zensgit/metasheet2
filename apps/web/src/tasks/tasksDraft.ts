@@ -129,17 +129,16 @@ type RebasedField = Exclude<TaskDraftField, 'remindAt'>
 
 // RULED(2026-10-07): [R03] — a draft survives a reload of the task, the 409 reload included
 // (design §4.3, §7.3, §12-Q6). Which part of it survives is `[fe-19]`, below.
-/**
- * Rebuild the draft after a reload, including a 409 ([fe-19]). For ordinary fields, keep
- * changes relative to the original base and take the latest server values for the rest.
- * If the pending patch explicitly included a reminder, keep that choice for the retry even
- * when the server reminder has changed. A deadline edit can explicitly pin the original
- * instant or null. Otherwise the draft adopts the reloaded reminder.
- */
-export function rebaseDraft(base: TaskDraft, draft: TaskDraft, next: TaskDraft): TaskDraft {
+
+/** Rebase the editor after any detail reload. During a deadline edit, a choice that restated the
+ *  previous server reminder expires when that reminder changes. Explicit edits to a different value survive.
+ *  Exception to [fe-19] since 2026-12-08: during a deadline edit, a touched reminder equal to the saved one stays touched while the server value is unchanged, and is dropped, untouched, when it changes. */
+export function rebaseDraftWithReminderStatus(base: TaskDraft, draft: TaskDraft, next: TaskDraft) {
   const keep = <K extends RebasedField>(key: K): TaskDraft[K] => (draft[key] !== base[key] ? draft[key] : next[key])
-  const keepReminder = buildTaskPatch(base, draft)?.remindAt !== undefined
-  return {
+  const pendingReminder = buildTaskPatch(base, draft)?.remindAt
+  const reminderSuperseded = pendingReminder === base.remindAt && next.remindAt !== base.remindAt
+  const keepReminder = pendingReminder !== undefined && !reminderSuperseded
+  const rebased: TaskDraft = {
     title: keep('title'),
     description: keep('description'),
     dueDate: keep('dueDate'),
@@ -150,6 +149,11 @@ export function rebaseDraft(base: TaskDraft, draft: TaskDraft, next: TaskDraft):
     remindAt: keepReminder ? draft.remindAt : next.remindAt,
     remindTouched: keepReminder,
   }
+  return { draft: rebased, reminderSuperseded }
+}
+
+export function rebaseDraft(base: TaskDraft, draft: TaskDraft, next: TaskDraft): TaskDraft {
+  return rebaseDraftWithReminderStatus(base, draft, next).draft
 }
 
 // ---- pre-checks (mirror of task-edit.ts) ----------------------------------------------------

@@ -2276,7 +2276,7 @@ describe('attendance UUID route validation', () => {
         return [{ schedule_group_id: scheduleGroupId, department_ref: 'factory-1' }]
       }
       if (sql.includes('FROM attendance_current_records ar')) return [attendanceRecordRow()]
-      if (sql.includes('FROM attendance_requests') && sql.includes('GROUP BY work_date, request_type')) return []
+      if (sql.includes('FROM attendance_requests') && sql.includes("status = 'approved'") && sql.includes('AS segmentation')) return []
       if (sql.includes('FROM attendance_leave_types')) return []
       if (sql.includes('FROM attendance_overtime_rules')) return []
       if (sql.includes('SELECT value FROM system_configs')) return []

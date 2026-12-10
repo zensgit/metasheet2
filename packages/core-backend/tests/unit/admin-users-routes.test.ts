@@ -61,6 +61,10 @@ const inviteMocks = vi.hoisted(() => ({
   isInviteTokenExpired: vi.fn((token: string) => token === 'eyJhbGciOiJIUzI1NiJ9.eyJ0eXBlIjoiaW52aXRlIiwiZXhwIjoxfQ.sig'),
 }))
 
+vi.mock('../../src/auth/directory-web-login', async (original) => ({
+  ...await original<typeof import('../../src/auth/directory-web-login')>(), readDirectoryWebLogin: async () => null,
+}))
+
 const dingtalkOauthMocks = vi.hoisted(() => ({
   getDingTalkRuntimeStatus: vi.fn(),
 }))

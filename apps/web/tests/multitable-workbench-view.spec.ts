@@ -114,7 +114,25 @@ const { authAccessSnapshot, bulkImportRecordsMock } = vi.hoisted(() => ({
 }))
 
 const FAVORITE_BASES_KEY = 'metasheet:multitable:favorite-base-ids:v1'
-const RECENT_BASES_KEY = 'metasheet:multitable:recent-base-opens:v1'
+// The browser-wide recent-bases list the workbench used to keep. No longer read or written.
+const LEGACY_RECENT_BASES_KEY = 'metasheet:multitable:recent-base-opens:v1'
+// Recent bases are kept per person (base-local-state.ts), under the token subject's key.
+const RECENT_BASES_USER = 'user-wb-001'
+const RECENT_BASES_KEY = `metasheet:multitable:recent-base-opens:v2:user:${RECENT_BASES_USER}`
+const recentBasesKeyFor = (userId: string): string => `metasheet:multitable:recent-base-opens:v2:user:${encodeURIComponent(userId)}`
+const recentBasesJwtPart = (value: unknown): string => btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+function signInRecentBases(userId: string = RECENT_BASES_USER): void {
+  localStorage.setItem('auth_token', `${recentBasesJwtPart({ alg: 'HS256' })}.${recentBasesJwtPart({ userId, exp: 4102444800 })}.sig`)
+}
+function clearRecentBasesState(): void {
+  const keys: string[] = []
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index)
+    if (key && key.startsWith('metasheet:multitable:recent-base-opens')) keys.push(key)
+  }
+  for (const key of keys) localStorage.removeItem(key)
+  localStorage.removeItem('auth_token')
+}
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -1431,6 +1449,10 @@ vi.mock('../src/multitable/components/MetaBasePicker.vue', () => ({
           },
           this.$props.activeBaseId || 'no-base',
         ),
+        h('button', {
+          'data-select-base': 'base_ops',
+          onClick: () => this.$emit('select', 'base_ops'),
+        }, 'Ops Base'),
         this.$props.canCreate
           ? h(
               'button',
@@ -1674,7 +1696,7 @@ describe('MultitableWorkbench view wiring', () => {
     // hygiene `FAVORITE_BASES_KEY`/`RECENT_BASES_KEY` already get below.
     try { window.history.replaceState(null, '', window.location.pathname + window.location.search) } catch { /* jsdom URL edge case, non-fatal */ }
     localStorage.removeItem(FAVORITE_BASES_KEY)
-    localStorage.removeItem(RECENT_BASES_KEY)
+    clearRecentBasesState()
     loadCommentsSpy = vi.fn()
     addCommentSpy = vi.fn()
     resolveCommentSpy = vi.fn()
@@ -1719,7 +1741,7 @@ describe('MultitableWorkbench view wiring', () => {
     showInfoSpy.mockReset()
     pushSpy.mockReset()
     localStorage.removeItem(FAVORITE_BASES_KEY)
-    localStorage.removeItem(RECENT_BASES_KEY)
+    clearRecentBasesState()
     useLocale().setLocale('en')
     vi.clearAllMocks()
   })
@@ -2999,6 +3021,7 @@ describe('MultitableWorkbench view wiring', () => {
   })
 
   it('shows an error when user base switch fails', async () => {
+    signInRecentBases()
     mountWorkbench()
     await flushUi()
 
@@ -3012,10 +3035,38 @@ describe('MultitableWorkbench view wiring', () => {
 
     expect(workbenchMock.switchBase).toHaveBeenCalledWith('base_sales')
     expect(showErrorSpy).toHaveBeenCalledWith('base switch failed')
-    expect(localStorage.getItem(RECENT_BASES_KEY)).not.toContain('base_sales')
+    // Positive control: the open the workbench landed on IS in the person's list, so the absence
+    // of base_sales below is not just an empty list.
+    const recent = JSON.parse(localStorage.getItem(RECENT_BASES_KEY) ?? '[]') as Array<{ baseId: string }>
+    expect(recent.map((entry) => entry.baseId)).toEqual(['base_ops'])
+  })
+
+  it.each([true, false])('ignores a superseded switch result (%s) after the user reselects A', async (result) => {
+    signInRecentBases()
+    mountWorkbench()
+    await flushUi()
+    const shellKey = 'metasheet:shell:recent-opens:v1:user:user-wb-001'
+    const initialBaseRecents = localStorage.getItem(RECENT_BASES_KEY)
+    const initialShellRecents = localStorage.getItem(shellKey)
+    expect(initialBaseRecents).toContain('base_ops')
+    expect(initialShellRecents).toContain('base_ops')
+
+    let finish!: (result: boolean) => void
+    workbenchMock.switchBase.mockReturnValueOnce(new Promise<boolean>((resolve) => { finish = resolve }))
+    container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+    container!.querySelector<HTMLButtonElement>('[data-select-base="base_ops"]')!.click()
+    finish(result)
+    await flushUi()
+
+    expect(workbenchMock.switchBase.mock.calls).toEqual([['base_sales'], ['base_ops']])
+    expect(workbenchMock.activeBaseId.value).toBe('base_ops')
+    expect(localStorage.getItem(RECENT_BASES_KEY)).toBe(initialBaseRecents)
+    expect(localStorage.getItem(shellKey)).toBe(initialShellRecents)
+    expect(showErrorSpy).not.toHaveBeenCalled()
   })
 
   it('records successful workbench base switches as recent opens', async () => {
+    signInRecentBases()
     mountWorkbench()
     await flushUi()
 
@@ -3032,8 +3083,101 @@ describe('MultitableWorkbench view wiring', () => {
     expect(container!.querySelector('[data-base-picker-order]')?.textContent).toContain('base_sales:normal:recent')
   })
 
+  // Recent bases are one list per person (base-local-state.ts): the base picker never marks a base
+  // another person on this browser opened, and nothing is recorded without a known person.
+  describe('the base picker\'s recent marks', () => {
+    it('does not mark for person B the base person A switched to on the same browser', async () => {
+      signInRecentBases('user-wb-a')
+      mountWorkbench()
+      await flushUi()
+      workbenchMock.switchBase.mockImplementation(async (baseId: string) => {
+        workbenchMock.activeBaseId.value = baseId
+        return true
+      })
+      container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+      await flushUi()
+      expect(container!.querySelector('[data-base-picker-order]')?.textContent).toContain('base_sales:normal:recent')
+      app!.unmount()
+      app = null
+      container!.remove()
+      container = document.createElement('div')
+      document.body.appendChild(container)
+
+      signInRecentBases('user-wb-b')
+      mountWorkbench()
+      await flushUi()
+
+      expect(container!.querySelector('[data-base-picker-order]')?.textContent).toContain('base_sales:normal:stale')
+      const forB = JSON.parse(localStorage.getItem(recentBasesKeyFor('user-wb-b')) ?? '[]') as Array<{ baseId: string }>
+      expect(forB.map((entry) => entry.baseId)).toEqual(['base_ops'])
+      expect(localStorage.getItem(LEGACY_RECENT_BASES_KEY)).toBeNull()
+    })
+
+    it('refreshes the base picker for a different account without remounting', async () => {
+      signInRecentBases('user-wb-a')
+      localStorage.setItem(recentBasesKeyFor('user-wb-b'), JSON.stringify([{ baseId: 'base_sales', openedAt: '2026-11-30T00:00:00.000Z' }]))
+      mountWorkbench()
+      await flushUi()
+      const pickerOrder = () => container!.querySelector('[data-base-picker-order]')?.textContent
+      expect(pickerOrder()).toBe('base_ops:normal:recent|base_sales:normal:stale')
+
+      signInRecentBases('user-wb-b')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+
+      expect(pickerOrder()).toBe('base_sales:normal:recent|base_ops:normal:stale')
+      expect(workbenchMock.client.listBases).toHaveBeenLastCalledWith({ force: true })
+    })
+
+    it('discards a base switch from a previous session, including after a switch back', async () => {
+      signInRecentBases('user-wb-a')
+      mountWorkbench()
+      await flushUi()
+      let finish!: (ok: boolean) => void
+      workbenchMock.switchBase.mockReturnValueOnce(new Promise<boolean>((resolve) => { finish = resolve }))
+      container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+      expect(workbenchMock.switchBase).toHaveBeenCalledWith('base_sales')
+
+      signInRecentBases('user-wb-b')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      finish(true)
+      await flushUi()
+      expect(localStorage.getItem(recentBasesKeyFor('user-wb-b'))).toBeNull()
+      expect(localStorage.getItem('metasheet:shell:recent-opens:v1:user:user-wb-b')).toBeNull()
+
+      workbenchMock.switchBase.mockReturnValueOnce(new Promise<boolean>((resolve) => { finish = resolve }))
+      container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+      signInRecentBases('user-wb-a')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      signInRecentBases('user-wb-b')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi()
+      finish(true)
+      await flushUi()
+      expect(localStorage.getItem(recentBasesKeyFor('user-wb-b'))).toBeNull()
+    })
+
+    it('records and marks nothing without a known person', async () => {
+      mountWorkbench()
+      await flushUi()
+      workbenchMock.switchBase.mockImplementation(async (baseId: string) => {
+        workbenchMock.activeBaseId.value = baseId
+        return true
+      })
+      container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+      await flushUi()
+
+      expect(container!.querySelector('[data-base-picker-order]')?.textContent).toBe('base_ops:normal:stale|base_sales:normal:stale')
+      for (let index = 0; index < localStorage.length; index += 1) {
+        expect(localStorage.key(index)?.startsWith('metasheet:multitable:recent-base-opens')).toBe(false)
+      }
+    })
+  })
+
   // 最近 / Recent (top bar): the workbench records the base it landed on and each base picked inside it, in the
-  // signed-in person's own list (utils/shellRecentOpens.ts), ids only, alongside the browser-wide list above.
+  // signed-in person's own list (utils/shellRecentOpens.ts), ids only, alongside the per-person recent-bases list above.
   describe('the top bar 最近 list', () => {
     const SHELL_RECENT_KEY = 'metasheet:shell:recent-opens:v1:user:user-wb-001'
     const b64url = (value: unknown): string => btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -3140,6 +3284,7 @@ describe('MultitableWorkbench view wiring', () => {
   })
 
   it('sorts workbench base picker favorites and toggles them without switching base', async () => {
+    signInRecentBases()
     localStorage.setItem(FAVORITE_BASES_KEY, JSON.stringify(['base_sales']))
 
     mountWorkbench()

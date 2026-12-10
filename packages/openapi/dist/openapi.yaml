@@ -2413,8 +2413,15 @@ components:
             - employee_override
             - calculation_group
             - legacy_record
+        overtime_only:
+          type: boolean
+          description: >-
+            Report row for approved overtime carried into a date without an
+            attendance record.
         id:
           type: string
+          nullable: true
+          description: Null for an overtime-only report row.
         user_id:
           type: string
         org_id:
@@ -2424,6 +2431,7 @@ components:
           format: date
         timezone:
           type: string
+          nullable: true
         first_in_at:
           type: string
           format: date-time
@@ -2442,6 +2450,7 @@ components:
           type: string
         is_workday:
           type: boolean
+          nullable: true
         meta:
           type: object
         created_at:

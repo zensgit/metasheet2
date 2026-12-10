@@ -654,6 +654,15 @@ describe('tasksDateDisplay — locale parameters', () => {
   const timed = { dueAt: '2026-10-01T09:30:00Z', dueDate: null, dueTime: null, timeZone: null }
   const none = { dueAt: null, dueDate: null, dueTime: null, timeZone: null }
 
+  it('uses English label brackets for an all-day date with a derived dueAt', () => {
+    expect(formatDueDisplay({
+      dueAt: '2031-03-15T15:59:59.999Z',
+      dueDate: '2031-03-15',
+      dueTime: null,
+      timeZone: 'Asia/Shanghai',
+    }, TASKS_EN, 'en-US')).toBe('2031-03-15 (Asia/Shanghai)')
+  })
+
   it('with no locale arguments both formatters render the zh-CN forms (the M2 / M3 output)', () => {
     expect(formatViewerInstant('2026-10-01T09:30:00Z', 'Asia/Shanghai')).toBe('2026年10月1日 17:30')
     expect(formatDueDisplay(allDay)).toBe('2026-10-05 08:30（Asia/Shanghai）')
