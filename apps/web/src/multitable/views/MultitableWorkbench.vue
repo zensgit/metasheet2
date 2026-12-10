@@ -5053,21 +5053,19 @@ function exitDashboard() {
   showDashboardView.value = false
 }
 
+let baseSelection = 0
+
 async function onSelectBase(baseId: string) {
   const isCurrent = captureBaseSession()
   if (!isCurrent()) return
-  // N1 (2026-09-25 review): exitDashboard() must not run until the switch actually happens — a
-  // discard-changes confirm the user CANCELS must leave the dashboard exactly as it was. The
-  // already-active equality branch never prompts, so it still exits immediately (re-clicking the
-  // current base while the dashboard is open returns to the grid instead of doing nothing).
-  if (baseId === workbench.activeBaseId.value) {
-    exitDashboard()
-    return
-  }
-  if (!confirmDiscardContextChanges()) return
+  const alreadyActive = baseId === workbench.activeBaseId.value
+  // A declined switch leaves the dashboard open. Reselecting its current base
+  // closes it and lets the workbench invalidate any pending switch.
+  if (!alreadyActive && !confirmDiscardContextChanges()) return
+  const selection = ++baseSelection
   exitDashboard()
   const ok = await workbench.switchBase(baseId)
-  if (!isCurrent()) return
+  if (!isCurrent() || selection !== baseSelection || alreadyActive) return
   if (!ok) {
     showError(workbench.error.value ?? wb('toast.baseLoadFailed', isZh.value))
     return

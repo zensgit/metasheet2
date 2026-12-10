@@ -1449,6 +1449,10 @@ vi.mock('../src/multitable/components/MetaBasePicker.vue', () => ({
           },
           this.$props.activeBaseId || 'no-base',
         ),
+        h('button', {
+          'data-select-base': 'base_ops',
+          onClick: () => this.$emit('select', 'base_ops'),
+        }, 'Ops Base'),
         this.$props.canCreate
           ? h(
               'button',
@@ -3035,6 +3039,30 @@ describe('MultitableWorkbench view wiring', () => {
     // of base_sales below is not just an empty list.
     const recent = JSON.parse(localStorage.getItem(RECENT_BASES_KEY) ?? '[]') as Array<{ baseId: string }>
     expect(recent.map((entry) => entry.baseId)).toEqual(['base_ops'])
+  })
+
+  it.each([true, false])('ignores a superseded switch result (%s) after the user reselects A', async (result) => {
+    signInRecentBases()
+    mountWorkbench()
+    await flushUi()
+    const shellKey = 'metasheet:shell:recent-opens:v1:user:user-wb-001'
+    const initialBaseRecents = localStorage.getItem(RECENT_BASES_KEY)
+    const initialShellRecents = localStorage.getItem(shellKey)
+    expect(initialBaseRecents).toContain('base_ops')
+    expect(initialShellRecents).toContain('base_ops')
+
+    let finish!: (result: boolean) => void
+    workbenchMock.switchBase.mockReturnValueOnce(new Promise<boolean>((resolve) => { finish = resolve }))
+    container!.querySelector<HTMLButtonElement>('[data-select-base="base_sales"]')!.click()
+    container!.querySelector<HTMLButtonElement>('[data-select-base="base_ops"]')!.click()
+    finish(result)
+    await flushUi()
+
+    expect(workbenchMock.switchBase.mock.calls).toEqual([['base_sales'], ['base_ops']])
+    expect(workbenchMock.activeBaseId.value).toBe('base_ops')
+    expect(localStorage.getItem(RECENT_BASES_KEY)).toBe(initialBaseRecents)
+    expect(localStorage.getItem(shellKey)).toBe(initialShellRecents)
+    expect(showErrorSpy).not.toHaveBeenCalled()
   })
 
   it('records successful workbench base switches as recent opens', async () => {

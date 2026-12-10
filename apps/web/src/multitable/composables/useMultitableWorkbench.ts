@@ -87,6 +87,7 @@ export function useMultitableWorkbench(opts?: {
   const error = ref<string | null>(null)
   const suppressedSheetMetaReloads = new Set<string>()
   let contextLoadGeneration = 0
+  let pendingBaseSwitchGeneration: number | undefined
 
   // A newer load or a user selection owns the context, even if an older request finishes last.
   function currentContextRequest(generation = contextLoadGeneration): () => boolean {
@@ -396,6 +397,12 @@ export function useMultitableWorkbench(opts?: {
       (!requestedSheetId || requestedSheetId === activeSheetId.value) &&
       (!requestedViewId || requestedViewId === activeViewId.value)
     ) {
+      // The visible base remains active until a switch commits. Selecting it again
+      // supersedes a pending switch without cancelling a refresh of the current sheet.
+      if (pendingBaseSwitchGeneration === contextLoadGeneration) {
+        contextLoadGeneration += 1
+        loading.value = false
+      }
       return true
     }
     const snapshot = snapshotState()
@@ -403,8 +410,11 @@ export function useMultitableWorkbench(opts?: {
       sheetId: requestedSheetId || undefined,
       viewId: requestedViewId || undefined,
     })
-    const isCurrent = currentContextRequest()
+    const generation = contextLoadGeneration
+    pendingBaseSwitchGeneration = generation
+    const isCurrent = currentContextRequest(generation)
     const ok = await pending
+    if (pendingBaseSwitchGeneration === generation) pendingBaseSwitchGeneration = undefined
     if (ok) return true
     if (!isCurrent()) return false
     const failureMessage = error.value
