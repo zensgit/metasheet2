@@ -14,10 +14,11 @@
  * Network failures, thrown calls, statuses of 500 or higher and rate limits queue the failed and
  * unsent ids for retry on one timer. The delays are 5, 15 and 45 seconds, with at most three timers per
  * failure streak. A call that sends at least one part and gets only successful answers removes
- * its ids from the queue and resets the budget when the queue is empty. Clearing or changing the
- * identity also resets the budget. Those actions, disposal and a 403 answer cancel the timer
- * and empty the queue. A 403 stops every lookup until another identity is seen. Other failures
- * leave the failed and unsent ids available for a later explicit request.
+ * its ids from the queue and resets the budget when no queued or in-flight retries remain.
+ * Clearing or changing the identity also resets the budget. Those actions, disposal and a 403
+ * answer cancel the timer and empty the queue. A 403 stops every lookup until another identity
+ * is seen. Other failures remove the answered ids from the queue and leave the failed and unsent
+ * ids available for a later explicit request.
  *
  * Identity: the instance holds the identity a request would carry (`readDispatchIdentity`, the user
  * and org, read as the people picker and the task detail page read it) and compares it with `===`.
@@ -101,13 +102,19 @@ export function createTaskPeopleNames(options: { onSwitch?: () => void } = {}): 
   let forbidden = false
   let disposed = false
   const pending = new Set<string>()
+  const activeRetries = new Set<readonly string[]>()
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let retryStep = 0
 
-  function cancelRetries(): void {
+  function cancelRetryTimer(): void {
     if (retryTimer !== undefined) clearTimeout(retryTimer)
     retryTimer = undefined
+  }
+
+  function cancelRetries(): void {
+    cancelRetryTimer()
     pending.clear()
+    activeRetries.clear()
   }
 
   function scheduleRetry(ids: readonly string[]): void {
@@ -118,7 +125,7 @@ export function createTaskPeopleNames(options: { onSwitch?: () => void } = {}): 
       retryTimer = undefined
       const idsToRetry = [...pending]
       pending.clear()
-      void request(idsToRetry)
+      void request(idsToRetry, true)
     }, RETRY_DELAYS_MS[retryStep])
     retryStep += 1
   }
@@ -139,7 +146,7 @@ export function createTaskPeopleNames(options: { onSwitch?: () => void } = {}): 
     return false
   }
 
-  async function request(ids: readonly string[]): Promise<void> {
+  async function request(ids: readonly string[], fromRetryTimer = false): Promise<void> {
     if (disposed || !identityHolds() || forbidden) return
     const fresh: string[] = []
     for (const id of ids) {
@@ -147,49 +154,58 @@ export function createTaskPeopleNames(options: { onSwitch?: () => void } = {}): 
       asked.add(id)
       fresh.push(id)
     }
+    if (fresh.length === 0) return
+    if (fromRetryTimer || fresh.some((id) => pending.has(id))) activeRetries.add(fresh)
+
     let completed = 0
     const mine = generation
-    for (const part of lookupParts(fresh)) {
-      if (mine !== generation || !identityHolds() || forbidden) return
-      let result: SearchPeopleResult | undefined
-      try {
-        result = await resolvePeople(part)
-      } catch {
-        result = undefined
-      }
-      // An answer that lands after a clear, a dispose or another identity is dropped.
-      if (mine !== generation || !identityHolds()) return
-      if (!result || result.kind !== 'ok') {
-        if (result?.kind === 'forbidden') {
-          forbidden = true
-          cancelRetries()
-        } else {
-          const remaining = fresh.slice(completed)
-          for (const id of remaining) asked.delete(id)
-          if (
-            !result || result.kind === 'rate_limited'
-            || (result.kind === 'error' && (result.status === 0 || result.status >= 500))
-          ) {
-            scheduleRetry(remaining)
-          }
+    try {
+      for (const part of lookupParts(fresh)) {
+        if (mine !== generation || !identityHolds() || forbidden) return
+        let result: SearchPeopleResult | undefined
+        try {
+          result = await resolvePeople(part)
+        } catch {
+          result = undefined
         }
-        return
+        // An answer that lands after a clear, a dispose or another identity is dropped.
+        if (mine !== generation || !identityHolds()) return
+        if (!result || result.kind !== 'ok') {
+          if (result?.kind === 'forbidden') {
+            forbidden = true
+            cancelRetries()
+          } else {
+            const remaining = fresh.slice(completed)
+            for (const id of remaining) asked.delete(id)
+            if (
+              !result || result.kind === 'rate_limited'
+              || (result.kind === 'error' && (result.status === 0 || result.status >= 500))
+            ) {
+              scheduleRetry(remaining)
+            } else {
+              for (const id of part) pending.delete(id)
+              if (pending.size === 0) cancelRetryTimer()
+            }
+          }
+          return
+        }
+        completed += part.length
+        const inPart = new Set(part)
+        const next = new Map(names.value)
+        const nextAccess = new Map(taskAccess.value)
+        for (const person of result.items) {
+          if (person.name && inPart.has(person.id)) next.set(person.id, person.name)
+          if (inPart.has(person.id)) nextAccess.set(person.id, person.canUseTasks)
+        }
+        names.value = next
+        taskAccess.value = nextAccess
       }
-      completed += part.length
-      const inPart = new Set(part)
-      const next = new Map(names.value)
-      const nextAccess = new Map(taskAccess.value)
-      for (const person of result.items) {
-        if (person.name && inPart.has(person.id)) next.set(person.id, person.name)
-        if (inPart.has(person.id)) nextAccess.set(person.id, person.canUseTasks)
-      }
-      names.value = next
-      taskAccess.value = nextAccess
+    } finally {
+      activeRetries.delete(fresh)
     }
-    if (completed === 0) return
     for (const id of fresh) pending.delete(id)
-    if (pending.size === 0) {
-      cancelRetries()
+    if (pending.size === 0 && activeRetries.size === 0) {
+      cancelRetryTimer()
       retryStep = 0
     }
   }

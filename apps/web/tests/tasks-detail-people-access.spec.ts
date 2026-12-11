@@ -551,6 +551,78 @@ describe('Retrying task people lookups', () => {
     expect(lookupUrls()).toEqual([first, first, second, second])
   })
 
+  it.each(['automatic', 'explicit'])('keeps the retry budget when an unrelated lookup succeeds during an %s retry', async (retrySource) => {
+    const names = startLookup()
+    const retriedUrl = lookupUrl('blocked')
+    const unrelatedUrl = lookupUrl('allowed')
+    const late = deferred<Response>()
+    mocks.apiFetch
+      .mockResolvedValue(response(500))
+      .mockResolvedValueOnce(response(500))
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce(response())
+    await names.request(['blocked'])
+
+    const explicitRetry = retrySource === 'explicit' ? names.request(['blocked']) : undefined
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(lookupUrls()).toEqual([retriedUrl, retriedUrl])
+    await names.request(['allowed'])
+    expect(names.nameOf('allowed')).toBe(options[1].name)
+    late.resolve(response(500))
+    await explicitRetry
+    await flush()
+
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(lookupUrls()).toEqual([retriedUrl, retriedUrl, unrelatedUrl])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lookupUrls()).toEqual([retriedUrl, retriedUrl, unrelatedUrl, retriedUrl])
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(lookupUrls()).toEqual([retriedUrl, retriedUrl, unrelatedUrl, retriedUrl, retriedUrl])
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(lookupUrls()).toEqual([retriedUrl, retriedUrl, unrelatedUrl, retriedUrl, retriedUrl])
+  })
+
+  it.each([404, 422, 200])('cancels the queued retry after an explicit lookup returns a definitive %s failure', async (status) => {
+    const names = startLookup()
+    const url = lookupUrl('blocked')
+    mocks.apiFetch.mockResolvedValueOnce(response(500)).mockResolvedValueOnce(response(status, [{}]))
+    await names.request(['blocked'])
+    expect(vi.getTimerCount()).toBe(1)
+
+    await names.request(['blocked'])
+    expect(lookupUrls()).toEqual([url, url])
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(lookupUrls()).toEqual([url, url])
+
+    mocks.apiFetch.mockResolvedValueOnce(response(500))
+    await names.request(['blocked'])
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(lookupUrls()).toEqual([url, url, url])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lookupUrls()).toEqual([url, url, url, url])
+    expect(names.nameOf('blocked')).toBe(options[0].name)
+  })
+
+  it('preserves the timer for other queued ids after a definitive explicit lookup failure', async () => {
+    const names = startLookup()
+    const first = lookupUrl('blocked')
+    const second = lookupUrl('allowed')
+    mocks.apiFetch
+      .mockResolvedValueOnce(response(500))
+      .mockResolvedValueOnce(response(500))
+      .mockResolvedValueOnce(response(404))
+    await names.request(['blocked'])
+    await names.request(['allowed'])
+    await names.request(['blocked'])
+    expect(vi.getTimerCount()).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(lookupUrls()).toEqual([first, second, first, second])
+    expect(names.nameOf('allowed')).toBe(options[1].name)
+    expect(names.nameOf('blocked')).toBe('')
+  })
+
   it('cancels the retry and resets the delay when an explicit request succeeds', async () => {
     const names = startLookup()
     const first = lookupUrl('first')
