@@ -281,7 +281,8 @@ function membershipBucket(count) {
  * @param {{
  *   claimOrgId: string | null,
  *   selectors: { present: boolean, values: string[] },
- *   legacy?: { orgId: string | null, rejected: boolean } | null,
+ *   legacy?: { orgId: string | null, rejected?: boolean, mustMatchClaim?: boolean } | null,
+ *   ignoreSelectorMismatch?: boolean,
  *   expects?: { row: boolean, derivation: boolean } | null,
  *   slot?: { row?: { orgId: string | null } | null, derivation?: { orgId?: string | null, rejected?: string | null } | null } | null,
  *   txn?: 'commit' | 'rollback' | 'refused_pre_txn' | null,
@@ -323,9 +324,11 @@ function classifyAttendanceSessionOrgRequestV1(input) {
     else derivation = observed.orgId === claim ? 'equal' : 'different'
   }
 
+  // Dispatch authorizes a scheduler in its existing group scope before the Lock-11 handoff.
+  const groupScopeMismatch = input.legacy?.mustMatchClaim === true && legacy === 'different'
   let proposed = 'pass'
   if (claim === null) proposed = 'session_org_required'
-  else if (selector === 'mismatch' || row === 'different') proposed = 'not_found'
+  else if ((selector === 'mismatch' && !input.ignoreSelectorMismatch) || row === 'different' || groupScopeMismatch) proposed = 'not_found'
   else if (derivation === 'different' || derivation.startsWith('rejected_')) proposed = 'subject_check'
 
   const txn = TXN_WORDS.includes(input.txn) ? input.txn : 'na'
@@ -1026,14 +1029,15 @@ class AttendanceSessionOrgShadowRecorderV1 {
     }
   }
 
-  /** A route without an in-transaction observation point (punch). */
-  observeRoute({ routeFamily, req, userId, legacyOrgId, legacyRejected }) {
+  /** A route without an in-transaction observation point. */
+  observeRoute({ routeFamily, req, userId, legacyOrgId, legacyRejected, ignoreSelectorMismatch }) {
     try {
       this.record({
         routeFamily,
         req,
         userId,
         legacy: { orgId: typeof legacyOrgId === 'string' ? legacyOrgId : null, rejected: legacyRejected === true },
+        ignoreSelectorMismatch,
         expects: EXPECTS_NOTHING,
         slot: null,
         txn: null,
@@ -1056,7 +1060,7 @@ class AttendanceSessionOrgShadowRecorderV1 {
     } finally {
       if (scope.armed && !scope.entered) {
         try {
-          this.record({ ...scope.armed, legacy: null, slot: null, txn: TXN_REFUSED_PRE_TXN })
+          this.record({ ...scope.armed, slot: null, txn: TXN_REFUSED_PRE_TXN })
         } catch (error) {
           this.warn('observe', 'Attendance session-org shadow observation failed', error)
         }
@@ -1065,11 +1069,11 @@ class AttendanceSessionOrgShadowRecorderV1 {
   }
 
   /** The handler passed its org decision point with an authenticated caller. Memory only. */
-  arm({ routeFamily, req, userId, expects }) {
+  arm({ routeFamily, req, userId, expects, legacy = null }) {
     try {
       const store = sessionOrgShadowStorage.getStore()
       if (store && store.request && !store.request.armed) {
-        store.request.armed = { routeFamily, req, userId, expects: expects || EXPECTS_NOTHING }
+        store.request.armed = { routeFamily, req, userId, legacy, expects: expects || EXPECTS_NOTHING }
       }
     } catch (error) {
       this.warn('observe', 'Attendance session-org shadow observation failed', error)
@@ -1092,7 +1096,7 @@ class AttendanceSessionOrgShadowRecorderV1 {
           routeFamily: context.routeFamily,
           req: context.req,
           userId: context.userId,
-          legacy: null,
+          legacy: context.legacy || null,
           expects: context.expects || EXPECTS_NOTHING,
           slot,
           txn,
@@ -1148,13 +1152,13 @@ class AttendanceSessionOrgShadowRecorderV1 {
     }
   }
 
-  record({ routeFamily, req, userId, legacy, expects, slot, txn }) {
+  record({ routeFamily, req, userId, legacy, expects, slot, txn, ignoreSelectorMismatch }) {
     // Classify first, at once (the request object is not kept); then count. Nothing below can throw,
     // so `attempted` and the outcome it splits into are always added together.
     const claimOrgId = readAttendanceSessionOrgClaimV1(req)
     const selectors = readAttendanceSessionOrgSelectorsV1(req)
     const { categories, trivial, fingerprint } = classifyAttendanceSessionOrgRequestV1({
-      claimOrgId, selectors, legacy, expects, slot, txn,
+      claimOrgId, selectors, legacy, expects, slot, txn, ignoreSelectorMismatch,
     })
     const observation = {
       routeFamily,
@@ -1350,7 +1354,7 @@ function armAttendanceSessionOrgShadowRequestV1(recorder, context) {
   recorder.arm(context)
 }
 
-/** A route without an in-transaction point (punch). With no recorder it does nothing. */
+/** A route without an in-transaction point. With no recorder it does nothing. */
 function observeAttendanceSessionOrgShadowRouteV1(recorder, observation) {
   if (!recorder) return
   recorder.observeRoute(observation)
