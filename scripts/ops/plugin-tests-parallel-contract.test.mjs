@@ -437,6 +437,11 @@ function assertParallelWorkflow(doc) {
         }
       }
       if (suite === 'multitable-db' && step.id === 'multitable-real-db-integration') {
+        const reviewedPredecessor = '  tests/integration/stock-preparation-fieldperm-write-gate-realdb.test.ts \\\n'
+        const reviewedSuite = '  tests/integration/stock-preparation-row-handoffs.db.test.ts \\\n'
+        assert.equal(step.run.split(reviewedSuite).length - 1, 1, 'Run stock-preparation-row-handoffs.db.test.ts once')
+        assert.ok(step.run.includes(reviewedPredecessor + reviewedSuite), 'Keep the suite next to its prerequisite in the real database lane')
+        step.run = step.run.replace(reviewedSuite, '')
         // R-69 1b-ii (job lease): explicit additive suite — preserve the frozen original command byte-for-byte.
         const predecessor = '  tests/integration/multitable-automation-outbound-intent-realdb.test.ts \\\n'
         const leaseAddition = '  tests/integration/multitable-automation-job-lease-realdb.test.ts \\\n'
@@ -467,6 +472,11 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(deliveryAddition, '')
       }
       if (suite === 'attendance-db' && step.id === 'attendance-real-db-integration') {
+        const reviewedPredecessor = '  tests/integration/attendance-online-punch-replay.db.test.ts \\\n'
+        const reviewedSuite = '  tests/integration/attendance-approval-todo.db.test.ts \\\n'
+        assert.equal(step.run.split(reviewedSuite).length - 1, 1, 'Run attendance-approval-todo.db.test.ts once')
+        assert.ok(step.run.includes(reviewedPredecessor + reviewedSuite), 'Keep the suite next to its prerequisite in the real database lane')
+        step.run = step.run.replace(reviewedSuite, '')
         // AOI-0 (attendance org isolation): explicit additive suite. The session-org shadow v2 real-DB suite runs
         // whole-file right after the shadow v1 suite whose table v2 stops writing; the frozen original command is
         // otherwise preserved byte-for-byte.
