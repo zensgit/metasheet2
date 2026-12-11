@@ -41,7 +41,7 @@
 - **values-free**：issue、PR 和证据里不写主机、IP、口令、authorityCode、appKey 或凭据，只写位置。
 - **默认关闭**：一切外部写默认关闭，只有字面值 `'true'` 才打开；新开关登记在 `scripts/ops/global-history-flag-manifest`。
 - **owner 层先批后动**：真实客户数据、写客户生产主表、外部系统写回、部署与发送。K3 的保存、提交、审核永久禁止。
-- **宜搭**：合并、部署、打开发送开关各自单独批准。`INTEGRATION_YIDA_OWNER_SEND_ENABLED` 只由 owner 或现场操作员设置。
+- **宜搭**：合并、部署、打开发送开关各自单独批准。`INTEGRATION_YIDA_OWNER_SEND_ENABLED` 只由 owner 或现场操作员设置；2026-12-11 owner 批准随 R88 安装器打开宜搭正式表单推送的 7 个开关（R-108，`docs/operations/r88-test-install-and-verify.md` 第九节）。
 - **测试**：不调用真实的钉钉或宜搭。
 
 **模型与 effort 按难度分配**
