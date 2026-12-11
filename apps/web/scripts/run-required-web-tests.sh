@@ -580,6 +580,9 @@ npx vitest run tests/App.spec.ts attendance-date-only-format accountIdentityDisp
 # future sibling specs. The L3 pair (elearning-manual-grading-client.spec.ts,
 # elearning-manual-grading-view.spec.ts) covers the standalone elearning:grade
 # queue/detail/submit UI added over the pre-existing manual-grading endpoints.
+# Session binding (2026-12-10): `tests/elearning-session-fetch-callsites.spec.ts` is a static guard
+# that every call of a session-aware e-learning service function in apps/web/src passes a
+# session-bound fetch, so an organization switch in another tab cannot redirect a classroom write.
 npx vitest run \
   tests/elearning-client.spec.ts \
   tests/elearning-app-client.spec.ts \
@@ -610,6 +613,7 @@ npx vitest run \
   tests/elearning-practice-client.spec.ts \
   tests/elearning-practice-learner.spec.ts \
   tests/elearning-title-admin.spec.ts \
+  tests/elearning-session-fetch-callsites.spec.ts \
   --reporter=dot
 # Attendance group list-detail closeout (#4354): these existing specs carry the
 # four-stage interaction and focused admin-rail behavior. Run them in an isolated
@@ -1659,12 +1663,25 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `shell-topbar-groups.spec.ts`; `shellRecentOpens.spec.ts` between `shell-topbar-groups.spec.ts` and `statusTag`.
 # Each matches exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest
 # token finds none. The manifest was regenerated with the same command.
-# Approval remind notifications (2026-10-27): ONE token added, `approval-center-remind-notify-summary`,
-# for apps/web/tests/approval-center-remind-notify-summary.spec.ts (the toast summary shown after a
-# remind), paired with the same token on approval-web-guard.yml's targeted run line. It matches exactly
-# that one spec file. Bidirectional substring scan against every manifest token: it contains none of
-# them except the bare `approval-center`, which already incidentally collects every `approval-center-*`
-# spec, and no token contains it. Listed explicitly all the same, per this file's own discipline.
+# Enterprise profile navigation (2026-12-08): FOUR existing specs registered. None was selected by a
+# required-lane token before. `org-profile-view.spec.ts` is the mounted enterprise-profile page.
+# `orgProfileAdmin.spec.ts` is that page's admin client. `shell-org-chip.spec.ts` mounts the
+# enterprise chip. `shellOrgChipState.spec.ts` is the chip's pure state. Inserted at their
+# case-insensitive positions: `org-profile-view.spec.ts` then `orgProfileAdmin.spec.ts` between
+# `notificationPreferences.spec.ts` and `pageShell`; `shell-org-chip.spec.ts` between
+# `shell-nav-menu.spec.ts` and `shell-recent-menu.spec.ts`; `shellOrgChipState.spec.ts` between
+# `shell-topbar-groups.spec.ts` and `shellRecentOpens.spec.ts`. Each matches exactly one file under
+# apps/web/tests, and a substring check in BOTH directions over every manifest token finds none.
+# The manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Enterprise logo (2026-12-10): TWO existing specs registered. Neither was selected by a required-lane
+# token before. `org-logo-editor.spec.ts` is the logo editor on the enterprise-profile page.
+# `org-logo-image.spec.ts` is the client check that decides whether a stored logo may become an
+# `<img src>`. Inserted at their case-insensitive positions, in that order, between
+# `notificationPreferences.spec.ts` and `org-profile-view.spec.ts`. Each matches exactly one file under
+# apps/web/tests, and a substring check in BOTH directions over every manifest token finds none.
+# The manifest was regenerated with the same command.
+# `approval-center-remind-notify-summary` checks the toast shown after an approval reminder.
+# The approval web guard also selects this spec explicitly.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -2104,6 +2121,10 @@ exec npx vitest run \
   notificationApi.spec.ts \
   notificationLabels.spec.ts \
   notificationPreferences.spec.ts \
+  org-logo-editor.spec.ts \
+  org-logo-image.spec.ts \
+  org-profile-view.spec.ts \
+  orgProfileAdmin.spec.ts \
   pageShell \
   parallelBranchRunsView \
   permissionChecker.spec.ts \
@@ -2129,8 +2150,10 @@ exec npx vitest run \
   shared-comments-stub-client \
   shell-attendance-nav.spec.ts \
   shell-nav-menu.spec.ts \
+  shell-org-chip.spec.ts \
   shell-recent-menu.spec.ts \
   shell-topbar-groups.spec.ts \
+  shellOrgChipState.spec.ts \
   shellRecentOpens.spec.ts \
   statusTag \
   StockPreparationCodeHelp \

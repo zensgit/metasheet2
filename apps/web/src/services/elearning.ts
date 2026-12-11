@@ -428,10 +428,11 @@ async function requestJson(
   path: string,
   expectedStatus: number,
   init: RequestInit,
+  send: typeof apiFetch = apiFetch,
 ): Promise<unknown> {
   let response: Response
   try {
-    response = await apiFetch(path, init)
+    response = await send(path, init)
   } catch {
     fail('network_error', 0)
   }
@@ -443,18 +444,18 @@ async function requestJson(
   return payload
 }
 
-function postJson(path: string, expectedStatus: number, body: Record<string, unknown>) {
+function postJson(path: string, expectedStatus: number, body: Record<string, unknown>, send: typeof apiFetch) {
   return requestJson(path, expectedStatus, {
     method: 'POST',
     body: JSON.stringify(body),
-  })
+  }, send)
 }
 
-function putJson(path: string, expectedStatus: number, body: Record<string, unknown>) {
+function putJson(path: string, expectedStatus: number, body: Record<string, unknown>, send: typeof apiFetch) {
   return requestJson(path, expectedStatus, {
     method: 'PUT',
     body: JSON.stringify(body),
-  })
+  }, send)
 }
 
 function parseOption(value: unknown, status: number): ElearningPublicOption {
@@ -811,8 +812,8 @@ export function isElearningContentReady(payload: ElearningCapabilities): boolean
   return payload.enabled === true && payload.capabilities.content === true
 }
 
-export async function getElearningCapabilities(): Promise<ElearningCapabilities> {
-  const payload = await requestJson('/api/elearning/capabilities', 200, { method: 'GET' })
+export async function getElearningCapabilities(send: typeof apiFetch = apiFetch): Promise<ElearningCapabilities> {
+  const payload = await requestJson('/api/elearning/capabilities', 200, { method: 'GET' }, send)
   return parseCapabilities(payload, 200)
 }
 
@@ -976,13 +977,16 @@ function parseMediaUploadWire(value: unknown, status: number): ElearningMediaUpl
   }
 }
 
-export async function uploadElearningMedia(file: File): Promise<ElearningMediaUploadResult> {
+export async function uploadElearningMedia(
+  file: File,
+  send: typeof apiFetch = apiFetch,
+): Promise<ElearningMediaUploadResult> {
   const form = new FormData()
   form.append('file', file)
   const payload = await requestJson('/api/elearning/media', 201, {
     method: 'POST',
     body: form,
-  })
+  }, send)
   const wire = parseMediaUploadWire(payload, 201)
   if (wire.status === 'rejected') fail('rejected', 201)
   return wire
@@ -990,6 +994,7 @@ export async function uploadElearningMedia(file: File): Promise<ElearningMediaUp
 
 export async function publishElearningCourse(
   input: ElearningCoursePublishRequest,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningCoursePublishResult> {
   const payload = await postJson('/api/elearning/courses/publish', 201, {
     requestId: input.requestId,
@@ -998,7 +1003,7 @@ export async function publishElearningCourse(
     passScore: input.passScore,
     maxAttempts: input.maxAttempts,
     questions: input.questions,
-  })
+  }, send)
   if (!isPlainObject(payload) || !exactKeys(payload, [
     'courseId',
     'courseVersionId',
@@ -1026,6 +1031,7 @@ export async function publishElearningCourse(
 
 export async function assignElearningDirect(
   input: ElearningDirectAssignmentRequest,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningDirectAssignmentResult> {
   const body: Record<string, unknown> = {
     targetUserId: input.targetUserId,
@@ -1033,7 +1039,7 @@ export async function assignElearningDirect(
     sourceKey: input.sourceKey,
   }
   if (input.deadline !== undefined) body.deadline = input.deadline
-  const payload = await postJson('/api/elearning/assignments/direct', 201, body)
+  const payload = await postJson('/api/elearning/assignments/direct', 201, body, send)
   if (!isPlainObject(payload) || !exactKeys(payload, ['assignmentId', 'memberId', 'duplicate'])) {
     failShape(201)
   }
@@ -1044,8 +1050,8 @@ export async function assignElearningDirect(
   }
 }
 
-export async function listMyElearningCourses(): Promise<ElearningLearnerCourseList> {
-  const payload = await requestJson('/api/elearning/me/courses', 200, { method: 'GET' })
+export async function listMyElearningCourses(send: typeof apiFetch = apiFetch): Promise<ElearningLearnerCourseList> {
+  const payload = await requestJson('/api/elearning/me/courses', 200, { method: 'GET' }, send)
   if (!isPlainObject(payload) || !exactKeys(payload, ['courses']) || !Array.isArray(payload.courses)) {
     failShape(200)
   }
@@ -1057,12 +1063,14 @@ export async function listMyElearningCourses(): Promise<ElearningLearnerCourseLi
 export async function enrollElearningCourse(
   courseId: string,
   requestId: string,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningCourseEnrollmentResult> {
   const expectedCourseId = requireUuid(courseId, 0)
   const payload = await postJson(
     `/api/elearning/me/courses/${encodeURIComponent(expectedCourseId)}/enrollments`,
     201,
     { requestId },
+    send,
   )
   if (!isPlainObject(payload) || !exactKeys(payload, [
     'enrollmentId',
@@ -1083,16 +1091,23 @@ export async function enrollElearningCourse(
   }
 }
 
-export async function startElearningWatch(itemId: string): Promise<ElearningWatchState> {
-  const payload = await postJson(`/api/elearning/watch/items/${encodeURIComponent(itemId)}/start`, 200, {})
+export async function startElearningWatch(
+  itemId: string,
+  send: typeof apiFetch = apiFetch,
+): Promise<ElearningWatchState> {
+  const payload = await postJson(`/api/elearning/watch/items/${encodeURIComponent(itemId)}/start`, 200, {}, send)
   return parseWatchState(payload, 200)
 }
 
-export async function issueElearningPlaybackTicket(itemId: string): Promise<ElearningPlaybackTicket> {
+export async function issueElearningPlaybackTicket(
+  itemId: string,
+  send: typeof apiFetch = apiFetch,
+): Promise<ElearningPlaybackTicket> {
   const payload = await postJson(
     `/api/elearning/watch/items/${encodeURIComponent(itemId)}/playback-ticket`,
     200,
     {},
+    send,
   )
   if (!isPlainObject(payload) || !exactKeys(payload, ['token', 'expiresAt', 'ttlSeconds', 'itemId', 'mediaId'])) {
     failShape(200)
@@ -1109,6 +1124,7 @@ export async function issueElearningPlaybackTicket(itemId: string): Promise<Elea
 export async function sendElearningHeartbeat(
   sessionId: string,
   input: ElearningHeartbeatRequest,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningWatchState> {
   const payload = await postJson(
     `/api/elearning/watch/sessions/${encodeURIComponent(sessionId)}/heartbeat`,
@@ -1118,6 +1134,7 @@ export async function sendElearningHeartbeat(
       positionMs: input.positionMs,
       playing: input.playing,
     },
+    send,
   )
   return parseWatchState(payload, 200)
 }
@@ -1127,29 +1144,36 @@ export async function acknowledgeElearningWatchChallenge(
   challengeId: string,
   requestId: string,
   selections: readonly [string, string],
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningWatchState> {
   const payload = await postJson(
     `/api/elearning/watch/sessions/${encodeURIComponent(sessionId)}`
       + `/challenges/${encodeURIComponent(challengeId)}/ack`,
     200,
     { requestId, selections },
+    send,
   )
   return parseWatchState(payload, 200)
 }
 
-export async function startElearningExam(itemId: string): Promise<ElearningExamStartResult> {
-  const payload = await postJson(`/api/elearning/exams/items/${encodeURIComponent(itemId)}/start`, 200, {})
+export async function startElearningExam(
+  itemId: string,
+  send: typeof apiFetch = apiFetch,
+): Promise<ElearningExamStartResult> {
+  const payload = await postJson(`/api/elearning/exams/items/${encodeURIComponent(itemId)}/start`, 200, {}, send)
   return parseExamStartResult(payload, 200)
 }
 
 export async function saveElearningExamAnswers(
   attemptId: string,
   answers: ElearningExamAnswers,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningExamStartResult> {
   const payload = await putJson(
     `/api/elearning/exams/attempts/${encodeURIComponent(attemptId)}/answers`,
     200,
     { answers },
+    send,
   )
   return parseExamStartResult(payload, 200)
 }
@@ -1157,11 +1181,13 @@ export async function saveElearningExamAnswers(
 export async function submitElearningExam(
   attemptId: string,
   answers: ElearningExamAnswers,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningExamSubmitResult> {
   const payload = await postJson(
     `/api/elearning/exams/attempts/${encodeURIComponent(attemptId)}/submit`,
     200,
     { answers },
+    send,
   )
   if (!isPlainObject(payload) || !exactKeys(payload, [
     'attemptId',

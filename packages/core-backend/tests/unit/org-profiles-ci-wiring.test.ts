@@ -21,7 +21,7 @@
  *                      EXPECTED_TRIGGER_PATHS below;
  *   SENTINEL           the suite keeps its top-level sentinel, armed by EXPECT_DB === '1', which fails
  *                      when DATABASE_URL is missing;
- *   CASE_FLOOR         the suite keeps at least MIN_CASES cases (its 17 database cases and the sentinel).
+ *   CASE_FLOOR         the suite keeps at least MIN_CASES cases (its 19 database cases and the sentinel).
  *
  * Every check is a pure function of the three texts. The second describe block feeds the function an
  * in-memory mutation of the real files for each key and expects exactly that key back, so each check is
@@ -38,13 +38,14 @@ import {
 const SUITE = 'tests/integration/org-profiles.db.test.ts'
 const JOB = 'org-profiles-realdb'
 const PACKAGE_DIR = 'packages/core-backend'
-const MIN_CASES = 18
+const MIN_CASES = 20
 const BACKSLASH = String.fromCharCode(92)
 
 /** Both `paths` lists of the workflow, in order. A change to the list is a change to this guard too. */
 const EXPECTED_TRIGGER_PATHS: readonly string[] = [
   'packages/core-backend/src/routes/org-profile.ts',
   'packages/core-backend/src/org-profile/**',
+  'packages/core-backend/src/services/imageMagicBytes.ts',
   'packages/core-backend/src/util/response.ts',
   'packages/core-backend/src/routes/admin-users.ts',
   'packages/core-backend/src/middleware/auth.ts',
@@ -63,6 +64,7 @@ const EXPECTED_TRIGGER_PATHS: readonly string[] = [
   'packages/core-backend/src/db/migration-provider.ts',
   'packages/core-backend/src/db/migrations/**',
   'packages/core-backend/tests/integration/org-profiles.db.test.ts',
+  'packages/core-backend/tests/fixtures/org-profile-logo.ts',
   'packages/core-backend/tests/setup.integration.ts',
   'packages/core-backend/tests/globalTeardown.ts',
   'packages/core-backend/tests/utils/pinned-server.ts',

@@ -97,7 +97,7 @@ describe('ElearningPracticeAdminSection', () => {
       requestId: REQUEST_A,
       paperId: PAPER,
       title: 'Safety practice',
-    })
+    }, expect.any(Function))
     expect(view.querySelector('[data-testid="elearning-practice-admin-list"]')?.textContent)
       .toContain('Safety practice')
   })
