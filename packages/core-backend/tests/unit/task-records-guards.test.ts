@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { encodeTaskCursor } from '../../src/tasks/task-pagination'
 import { query } from '../../src/db/pg'
 import { patchTask } from '../../src/services/task-patch'
 import {
@@ -366,6 +367,15 @@ describe('countPending badge scope (M4 PR-3a)', () => {
 })
 
 describe('parseTaskPage (M4 PR-3a)', () => {
+  it('maps malformed and conflicting cursors to INVALID_CURSOR and accepts a cursor alone', () => {
+    const cursor = { updatedAt: '2026-12-11T00:00:00.000001Z', id: 'task' }
+    const encoded = encodeTaskCursor(cursor)
+    expect(parseTaskPage({ cursor: encoded })).toEqual({ limit: 100, offset: 0, cursor })
+    for (const input of [{ cursor: 'bad' }, { cursor: encoded, offset: '0' }]) {
+      expect(() => parseTaskPage(input)).toThrow(expect.objectContaining({ status: 422, code: 'INVALID_CURSOR' }))
+    }
+  })
+
   it('defaults to limit 100, offset 0', () => {
     expect(parseTaskPage({})).toEqual({ limit: 100, offset: 0 })
   })
@@ -856,7 +866,7 @@ describe('task list items (M4 PR-3a S7)', () => {
       if (sql.includes('FROM task_lists WHERE')) return { rows: [listRow('read')] }
       if (sql.startsWith('SELECT count(*)')) return { rows: [{ n: '1' }] }
     }
-    await expect(listTaskListItems({ ...base, query: { limit: '2', offset: '1' } })).resolves.toEqual({ items: [], total: 1 })
+    await expect(listTaskListItems({ ...base, query: { limit: '2', offset: '1' } })).resolves.toEqual({ items: [], total: 1, nextCursor: null })
     expect(query).not.toHaveBeenCalled()
     expect(state.transactions).toBe(1)
     const statements = sqls()
@@ -866,14 +876,14 @@ describe('task list items (M4 PR-3a S7)', () => {
     expect(state.calls[1].params).toEqual(['tlst_1', 'org-1', 'usr-1'])
     const columns = statements[2].split(', (SELECT json_build_object(')[0]
     expect(columns).toBe('SELECT id, title, status, completion_mode, created_by, due_at, due_date::text AS due_date, due_time::text AS due_time, time_zone')
-    expect(statements[2]).toContain('AS subtask_progress FROM tasks WHERE')
+    expect(statements[2]).toContain(`AS subtask_progress, to_char(tasks.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_updated_at`)
     expect(statements[2]).toContain('child.created_by = $3')
     expect(statements[3]).toBe(`SELECT count(*)::text AS n FROM tasks WHERE ${statements[2].split(' FROM tasks WHERE ')[1].split(' ORDER BY ')[0]}`)
     expect(state.calls[3].params).toEqual(['tlst_1', 'org-1'])
     const read = { sql: statements[2], params: state.calls[2].params }
     expect(read.sql).toContain('EXISTS (SELECT 1 FROM task_list_items tli WHERE tli.task_id = tasks.id AND tli.list_id = $1)')
     expect(read.sql).toContain('ORDER BY tasks.updated_at DESC, tasks.id DESC LIMIT $4 OFFSET $5')
-    expect(read.params).toEqual(['tlst_1', 'org-1', 'usr-1', 2, 1])
+    expect(read.params).toEqual(['tlst_1', 'org-1', 'usr-1', 3, 1])
 
     state.calls.length = 0
     await listTasksPage({ orgId: base.orgId, actorId: base.actorId, view: 'created' })
@@ -1939,5 +1949,39 @@ describe('createTask with a source and a dispatch key', () => {
     await expect(createTask({ ...base, assignees: undefined, source: { ...SOURCE, sheetId: 'sht/1' } }))
       .rejects.toMatchObject({ status: 422, code: 'INVALID_SOURCE' })
     expect(state.transactions).toBe(0)
+  })
+})
+
+describe('cursor page service reads', () => {
+  beforeEach(() => {
+    state.calls.length = 0
+    state.transactions = 0
+    state.respond = undefined
+  })
+
+  it.each(['personal', 'named'] as const)('keeps the total unpaged and reads one extra row for %s tasks', async (kind) => {
+    const at = '2026-12-11T00:00:00.123456Z'
+    const cursor = encodeTaskCursor({ updatedAt: at, id: 'z' })
+    state.respond = (sql) => {
+      if (sql.includes('FROM task_lists WHERE')) return { rows: [{ id: 'list', org_id: 'org', my_role: 'owner', owner_id: 'actor', archived_at: null }] }
+      if (sql.startsWith('SELECT count(*)')) return { rows: [{ n: '20' }] }
+      if (sql.includes(' FROM tasks WHERE ')) return { rows: [{ id: 'b', cursor_updated_at: at }, { id: 'a', cursor_updated_at: at }] }
+    }
+    const result = kind === 'personal'
+      ? await listTasksPage({ orgId: 'org', actorId: 'actor', view: 'created', status: 'open', q: 'title', page: parseTaskPage({ limit: 1, cursor }) })
+      : await listTaskListItems({ orgId: 'org', actorId: 'actor', listId: 'list', query: { limit: 1, cursor } })
+    expect(result).toEqual({ items: [{ id: 'b' }], total: 20, nextCursor: encodeTaskCursor({ updatedAt: at, id: 'b' }) })
+    const read = state.calls.find((call) => call.sql.includes(' FROM tasks WHERE '))!
+    expect(read.sql).toContain('(tasks.updated_at, tasks.id) < ($4::timestamptz, $5::text)')
+    expect(read.sql).toContain("to_char(tasks.updated_at AT TIME ZONE 'UTC'")
+    expect(read.params?.slice(-3)).toEqual([at, 'z', 2])
+    const counts = state.calls.filter((call) => call.sql.startsWith('SELECT count(*)'))
+    expect(counts).toHaveLength(1)
+    expect(counts[0].sql).not.toContain('tasks.updated_at')
+    if (kind === 'personal') {
+      expect(read.sql).toContain("tasks.status = 'open'")
+      expect(read.sql).toContain('tasks.title ILIKE $3')
+      expect(counts[0].params).toEqual(['actor', 'org', '%title%'])
+    } else expect(counts[0].params).toEqual(['list', 'org'])
   })
 })
