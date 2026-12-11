@@ -172,6 +172,37 @@ suite('authorization operation table fence on a migrated synthetic database', ()
     } finally { await other.query('ROLLBACK') }
   })
 
+  // MO-A1a (zzzz20261211120000_org_directory_sources): the directory-sources addition is accepted when present in
+  // full and when absent (an image that runs before the migration); a missing, changed or extra row refuses.
+  it('accepts the registered MO-A1a directory-sources addition, present or absent', async () => {
+    const query = (sql: string, params?: unknown[]) => other.query(sql, params)
+    await other.query('BEGIN')
+    try {
+      await other.query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+      const triggers = await other.query(`SELECT tgname FROM pg_catalog.pg_trigger
+        WHERE tgrelid IN ('public.directory_integrations'::regclass, 'public.directory_sync_runs'::regclass)
+          AND NOT tgisinternal AND tgname = ANY($1::text[]) ORDER BY tgname`,
+      [['00_di_source_autocreate', '00_di_triple_change', 'di_source_reclaim', 'di_sync_enable', 'dsr_first_sync', 'dsr_pin_source', 'dsr_source_fixed']])
+      expect(triggers.rows).toHaveLength(7)
+      await assertAuthorizationOperationSchema(query)
+      await other.query(`DROP TRIGGER "00_di_source_autocreate" ON public.directory_integrations;
+        DROP TRIGGER "00_di_triple_change" ON public.directory_integrations;
+        DROP TRIGGER di_sync_enable ON public.directory_integrations;
+        DROP TRIGGER di_source_reclaim ON public.directory_integrations;
+        DROP TRIGGER dsr_pin_source ON public.directory_sync_runs;
+        DROP TRIGGER dsr_source_fixed ON public.directory_sync_runs;
+        DROP TRIGGER dsr_first_sync ON public.directory_sync_runs;
+        ALTER TABLE public.directory_sync_runs DROP CONSTRAINT dsr_source_live_fk;
+        ALTER TABLE public.directory_integrations DROP CONSTRAINT di_source_live_fk, DROP CONSTRAINT di_source_fk, DROP COLUMN source_live;
+        ALTER TABLE public.directory_sync_runs DROP COLUMN source_run_live, DROP COLUMN source_tenant_key,
+          DROP COLUMN source_provider, DROP COLUMN source_org_id;
+        DROP FUNCTION public.mo_di_source_autocreate(), public.mo_di_triple_change(), public.mo_di_sync_enable(),
+          public.mo_di_source_reclaim_on_delete(), public.mo_dsr_pin_source(), public.mo_dsr_source_fixed(),
+          public.mo_dsr_first_sync()`)
+      await assertAuthorizationOperationSchema(query)
+    } finally { await other.query('ROLLBACK') }
+  })
+
   for (const { name, ddl } of [
     { name: 'partial directory ownership review foreign keys', ddl: `ALTER TABLE public.directory_account_owner_reviews
         DROP CONSTRAINT directory_account_owner_reviews_source_integration_id_fkey` },
@@ -197,6 +228,13 @@ suite('authorization operation table fence on a migrated synthetic database', ()
         ADD CONSTRAINT ncv_conn_fk FOREIGN KEY (connection_id, provider) REFERENCES public.directory_integrations(id, provider) ON UPDATE RESTRICT ON DELETE CASCADE` },
     { name: 'additional foreign key from the registered N78 source', ddl: `ALTER TABLE public.notification_connection_verifications
         ADD CONSTRAINT ncv_extra_fk FOREIGN KEY (connection_id) REFERENCES public.directory_integrations(id)` },
+    { name: 'missing MO-A1a directory-sources trigger', ddl: 'DROP TRIGGER dsr_first_sync ON public.directory_sync_runs' },
+    { name: 'changed MO-A1a directory-sources trigger function', ddl: `CREATE OR REPLACE FUNCTION public.mo_dsr_source_fixed()
+        RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$` },
+    { name: 'additional trigger under an MO-A1a directory-sources name', ddl: `CREATE TRIGGER dsr_pin_source BEFORE INSERT
+        ON public.directory_accounts FOR EACH ROW EXECUTE FUNCTION public.mo_dsr_pin_source()` },
+    { name: 'deferrable MO-A1a directory-source foreign key', ddl: `ALTER TABLE public.directory_integrations
+        ALTER CONSTRAINT di_source_fk DEFERRABLE INITIALLY DEFERRED` },
   ]) it(`refuses ${name} without weakening the original profile`, async () => {
     const query = (sql: string, params?: unknown[]) => other.query(sql, params)
     await other.query('BEGIN')

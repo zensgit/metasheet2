@@ -172,6 +172,49 @@ function belongsToYidaLayoutCatalog(section: number, row: CatalogRow): boolean {
   return section === 7 && YIDA_LAYOUT_FUNCTIONS.has(String(row.proname))
 }
 
+// MO-A1a directory sources (zzzz20261211120000_org_directory_sources, ADR v5 B.0/B.2) adds to the two fenced
+// directory tables: five columns that pin a connection and a sync run to their source, three foreign keys to
+// org_directory_sources, seven triggers, and the seven public trigger functions they call. Everything else the
+// slice adds lives outside `public` (schema `mo`) or on unfenced tables. A permission operation only reads these
+// tables, so it never fires the triggers. As with the precedents above: the addition may be absent (an image that
+// runs before the migration), and when present it must match this digest in full, measured on PostgreSQL 14.
+const DIRECTORY_SOURCES_CATALOG_ADDITIONS = '7980615f841350537c525e91e623501cae74031764b219647f588205f2e36c9d'
+const DIRECTORY_SOURCES_COLUMNS = new Set([
+  'directory_integrations.source_live',
+  'directory_sync_runs.source_org_id', 'directory_sync_runs.source_provider',
+  'directory_sync_runs.source_tenant_key', 'directory_sync_runs.source_run_live',
+])
+const DIRECTORY_SOURCES_FOREIGN_KEYS = new Set(['di_source_fk', 'di_source_live_fk', 'dsr_source_live_fk'])
+const DIRECTORY_SOURCES_TRIGGERS = new Set([
+  '00_di_source_autocreate', '00_di_triple_change', 'di_sync_enable', 'di_source_reclaim',
+  'dsr_pin_source', 'dsr_source_fixed', 'dsr_first_sync',
+])
+const DIRECTORY_SOURCES_FUNCTIONS = new Set([
+  'mo_di_source_autocreate', 'mo_di_triple_change', 'mo_di_sync_enable', 'mo_di_source_reclaim_on_delete',
+  'mo_dsr_pin_source', 'mo_dsr_source_fixed', 'mo_dsr_first_sync',
+])
+
+function belongsToDirectorySourcesCatalog(section: number, row: CatalogRow): boolean {
+  switch (section) {
+    case 1: return DIRECTORY_SOURCES_COLUMNS.has(`${String(row.relname)}.${String(row.attname)}`)
+    case 2: return (row.source === 'directory_integrations' || row.source === 'directory_sync_runs')
+      && DIRECTORY_SOURCES_FOREIGN_KEYS.has(String(row.conname))
+    case 4: return DIRECTORY_SOURCES_TRIGGERS.has(String(row.tgname))
+    case 7: return DIRECTORY_SOURCES_FUNCTIONS.has(String(row.proname))
+    default: return false
+  }
+}
+
+/** The MO-A1a rows of a catalog (section order as in the schema queries); empty sections when absent. */
+export function authorizationOperationDirectorySourcesAdditionRows(rows: CatalogRow[][]): CatalogRow[][] {
+  return rows.map((catalog, section) => catalog.filter(row => belongsToDirectorySourcesCatalog(section, row)))
+}
+
+/** The MO-A1a addition's digest over raw catalog rows; used to measure and pin DIRECTORY_SOURCES_CATALOG_ADDITIONS. */
+export function authorizationOperationDirectorySourcesAdditionDigest(rows: CatalogRow[][]): string {
+  return schemaDigest(authorizationOperationDirectorySourcesAdditionRows(rows))
+}
+
 function schemaDigest(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
 }
@@ -192,8 +235,13 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   const projectDeleteFunctions: CatalogRow[] = []
   const webLoginForeignKeys: CatalogRow[] = []
   const ownerReviewForeignKeys: CatalogRow[] = []
+  const directorySources = rows.map(() => [] as CatalogRow[])
   for (const [section, catalog] of rows.entries()) {
     for (const row of catalog) {
+      if (belongsToDirectorySourcesCatalog(section, row)) {
+        directorySources[section].push(row)
+        continue
+      }
       if (section === 2 && row.source === 'directory_account_owner_reviews') {
         ownerReviewForeignKeys.push(row)
         continue
@@ -220,6 +268,8 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   if (projectDeleteFunctions.length > 0 && schemaDigest(projectDeleteFunctions) !== PROJECT_DELETE_FUNCTION_PROFILE) return undefined
   if (ownerReviewForeignKeys.length > 0 && schemaDigest(ownerReviewForeignKeys) !== DIRECTORY_OWNER_REVIEW_FOREIGN_KEY_PROFILE) return undefined
   if (webLoginForeignKeys.length > 0 && schemaDigest(webLoginForeignKeys) !== DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE) return undefined
+  if (directorySources.some(section => section.length > 0)
+    && schemaDigest(directorySources) !== DIRECTORY_SOURCES_CATALOG_ADDITIONS) return undefined
   if (schemaDigest(additions) === B2_CATALOG_ADDITIONS
     && schemaDigest(yidaLayout) === YIDA_LAYOUT_CATALOG_ADDITIONS) return schemaDigest({ database, rows: base })
 }

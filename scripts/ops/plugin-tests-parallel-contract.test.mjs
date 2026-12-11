@@ -173,6 +173,8 @@ const grantDbFiles = [
   'tests/integration/yjs-document-store.db.test.ts',
   'tests/integration/yjs-two-processes.db.test.ts',
   'tests/integration/user-access-protocol.db.test.ts',
+  // MO-A1a directory sources (own scratch database, all migrations).
+  'tests/integration/org-directory-sources.db.test.ts',
 ]
 
 function assertParallelWorkflow(doc) {
