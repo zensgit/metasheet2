@@ -138,7 +138,7 @@ describe('R15 pagination', () => {
     const server = app()
     const first = await server.get('/api/tasks').query({ view: 'created' }).set(auth(me.bearer))
     expect(first.status).toBe(200)
-    expect(Object.keys(first.body).sort()).toEqual(['items', 'total'])
+    expect(Object.keys(first.body).sort()).toEqual(['items', 'nextCursor', 'total'])
     expect(first.body.items).toHaveLength(100)
     expect(first.body.total).toBe(101)
     expect(Object.keys(first.body.items[0]).sort()).toEqual(['completion_mode', 'created_by', 'due_at', 'due_date', 'due_time', 'id', 'status', 'subtask_progress', 'time_zone', 'title'])
@@ -165,10 +165,10 @@ describe('R15 pagination', () => {
     expect([hundred.status, hundred.body.items.length, hundred.body.total]).toEqual([200, 3, 3])
     const past = await get({ offset: '3' })
     expect(past.status).toBe(200)
-    expect(past.body).toEqual({ items: [], total: 3 })
+    expect(past.body).toEqual({ items: [], total: 3, nextCursor: null })
     const max = await get({ offset: '9007199254740991' })
     expect(max.status).toBe(200)
-    expect(max.body).toEqual({ items: [], total: 3 })
+    expect(max.body).toEqual({ items: [], total: 3, nextCursor: null })
   })
 
   const INVALID: Array<[string, string]> = [
@@ -701,4 +701,104 @@ describe('gate 13 (settings)', () => {
       process.exit(unregistered && orgResolved ? 0 : 1)
     `, { G13_BEARER: me.bearer, G13_ORG: orgId }, { unique: true, timeoutMs: 240000 })
   }, 300000)
+})
+
+describe('task cursor paging', () => {
+  it('returns every visible row once across equal and microsecond timestamps', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('cursor', stamp)
+    const me = await actor('cursor', stamp, orgId)
+    const other = await actor('hidden', stamp, orgId)
+    const ids = await createdTasks(orgId, me.userId, 5)
+    const hidden = await createdTasks(orgId, other.userId, 2)
+    const elsewhere = await createdTasks(orgOf('elsewhere', stamp), me.userId, 1)
+    await poolManager.get().query(`UPDATE tasks SET updated_at = '2026-12-10T00:00:00Z'::timestamptz WHERE id = ANY($1::text[])`, [[...hidden, ...elsewhere]])
+    await poolManager.get().query(`UPDATE tasks SET updated_at = '2026-12-11T00:00:00.123456Z'::timestamptz WHERE id = ANY($1::text[])`, [ids])
+    await poolManager.get().query(`UPDATE tasks SET updated_at = '2026-12-11T00:00:00.123455Z'::timestamptz WHERE id = $1`, [ids[0]])
+    const expected = await idsInSqlOrder(ids, 'updated_at DESC, id DESC')
+    const seen: string[] = []
+    let cursor: string | null = null
+    for (let page = 0; page < ids.length; page += 1) {
+      const response = await app().get('/api/tasks').query({ view: 'created', limit: '1', ...(cursor ? { cursor } : {}) }).set(auth(me.bearer))
+      expect(response.status).toBe(200)
+      expect(response.body.total).toBe(ids.length)
+      expect(response.body.items).toHaveLength(1)
+      seen.push(response.body.items[0].id)
+      cursor = response.body.nextCursor
+      if (page < ids.length - 1) {
+        expect(typeof cursor).toBe('string')
+        expect(JSON.parse(Buffer.from(cursor!, 'base64url').toString())[0]).toBe('2026-12-11T00:00:00.123456Z')
+      } else expect(cursor).toBeNull()
+    }
+    expect(seen).toEqual(expected)
+    expect(new Set(seen).size).toBe(ids.length)
+    for (const [offset, hasMore] of [[0, true], [4, false], [5, false]] as const) {
+      const page = await app().get('/api/tasks').query({ view: 'created', limit: '1', offset: String(offset) }).set(auth(me.bearer))
+      expect(page.status).toBe(200)
+      expect(page.body.total).toBe(5)
+      expect(page.body.nextCursor === null).toBe(!hasMore)
+    }
+  })
+
+  it.each(['complete', 'remove'] as const)('does not skip after a loaded task is changed by %s', async (change) => {
+    const stamp = stampOf()
+    const orgId = orgOf(change, stamp)
+    const me = await actor(change, stamp, orgId)
+    const ids: string[] = []
+    for (let i = 0; i < 4; i += 1) ids.push((await createTask({ orgId, creatorId: me.userId, title: 'Cursor task', assignees: [me.userId], completionMode: 'all' })).id)
+    const expected = await idsInSqlOrder(ids, 'updated_at DESC, id DESC')
+    const first = await app().get('/api/tasks').query({ view: 'assigned', status: 'open', limit: '2' }).set(auth(me.bearer))
+    expect(first.status).toBe(200)
+    expect(typeof first.body.nextCursor).toBe('string')
+    if (change === 'complete') await completeTask({ orgId, actorId: me.userId, taskId: expected[0] })
+    else await poolManager.get().query('UPDATE tasks SET deleted_at = now() WHERE id = $1', [expected[0]])
+    const rest = await app().get('/api/tasks').query({ view: 'assigned', status: 'open', limit: '2', cursor: first.body.nextCursor }).set(auth(me.bearer))
+    expect(rest.status).toBe(200)
+    expect(rest.body.items.map((row: { id: string }) => row.id)).toEqual(expected.slice(2))
+    expect(rest.body.total).toBe(3)
+    expect(rest.body.nextCursor).toBeNull()
+  })
+
+  it.each(['assigned', 'created', 'delegated', 'following', 'any_role'])('keeps view, status and title filters on cursor pages for %s', async (view) => {
+    const stamp = stampOf()
+    const orgId = orgOf('filters', stamp)
+    const me = await actor('filters', stamp, orgId)
+    const other = await actor('recipient', stamp, orgId)
+    const ids: string[] = []
+    const excluded: string[] = []
+    for (let i = 0; i < 4; i += 1) {
+      const task = await createTask({ orgId, creatorId: me.userId, title: i === 3 ? 'Different' : 'Cursor match', assignees: [me.userId, other.userId], completionMode: 'any' })
+      await poolManager.get().query('INSERT INTO task_followers (task_id, user_id) VALUES ($1, $2)', [task.id, me.userId])
+      if (i === 2) await completeTask({ orgId, actorId: me.userId, taskId: task.id })
+      if (i < 2) ids.push(task.id)
+      else excluded.push(task.id)
+    }
+    excluded.push((await createTask({ orgId, creatorId: other.userId, title: 'Cursor match', assignees: [], completionMode: 'all' })).id)
+    // Excluded rows must remain below the cursor to expose a missing filter on later pages.
+    await poolManager.get().query(`UPDATE tasks SET updated_at = (SELECT min(updated_at) - interval '1 second' FROM tasks WHERE id = ANY($1::text[])) WHERE id = ANY($2::text[])`, [ids, excluded])
+    const expected = await idsInSqlOrder(ids, 'updated_at DESC, id DESC')
+    const filter = { view, status: 'open', q: 'CURSOR', limit: '1' }
+    const first = await app().get('/api/tasks').query(filter).set(auth(me.bearer))
+    expect(first.status).toBe(200)
+    expect(first.body.total).toBe(2)
+    expect(first.body.items.map((row: { id: string }) => row.id)).toEqual(expected.slice(0, 1))
+    expect(typeof first.body.nextCursor).toBe('string')
+    const last = await app().get('/api/tasks').query({ ...filter, cursor: first.body.nextCursor }).set(auth(me.bearer))
+    expect(last.status).toBe(200)
+    expect(last.body.total).toBe(2)
+    expect(last.body.items.map((row: { id: string }) => row.id)).toEqual(expected.slice(1))
+    expect(last.body.nextCursor).toBeNull()
+  })
+
+  it('refuses malformed and conflicting cursors before view validation', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('invalidcursor', stamp)
+    const me = await actor('invalidcursor', stamp, orgId)
+    const valid = Buffer.from(JSON.stringify(['2026-12-11T00:00:00.000001Z', 'task'])).toString('base64url')
+    for (const query of [{ cursor: '!' }, { cursor: valid, offset: '0' }, { cursor: valid, offset: 'bad' }]) {
+      const response = await app().get('/api/tasks').query({ ...query, view: 'invalid' }).set(auth(me.bearer))
+      expect(response.status).toBe(422)
+      expect(response.body).toEqual({ error: { code: 'INVALID_CURSOR' } })
+    }
+  })
 })

@@ -40,7 +40,7 @@ import {
 } from '../tasks/task-completion'
 import { normalizeUserText } from '../tasks/task-ids'
 import { toTaskListMemberships, visibleTaskListIds, type TaskListMemberRole } from '../tasks/task-lists'
-import { parsePageParams, TASK_PAGE_SORT_KEY, type TaskPageParams } from '../tasks/task-pagination'
+import { parsePageParams, TASK_PAGE_SORT_KEY, TASK_CURSOR_COLUMN, taskCursorPageClause, taskCursorPage, type TaskPageParams, type TaskPageParamsInput } from '../tasks/task-pagination'
 import { pendingScopeForBadge } from '../tasks/task-settings'
 import {
   isDispatchKey,
@@ -312,14 +312,10 @@ export function isoOrNull(value: Date | null): string | null {
   return value === null ? null : value.toISOString()
 }
 
-// RULED(2026-10-07): [R15] list pagination. `limit` 1..100 (default 100, the former hard cap,
-// so a caller that sends no page parameters gets the same rows as before), `offset` >= 0; any
-// other form is 422 INVALID_LIMIT / INVALID_OFFSET, never clamped. Parsing is task D's
-// `parsePageParams`; this wrapper only maps its reason to the HTTP code. The M3 comment list keeps
-// its own parser and single INVALID_PAGE code; whether the two code sets merge is open (design
-// §12-Q8), so they coexist.
-export function parseTaskPage(input: { limit?: unknown; offset?: unknown }): TaskPageParams {
-  const parsed = parsePageParams({ limit: input.limit, offset: input.offset })
+// Page validation maps parser failures to INVALID_LIMIT, INVALID_OFFSET or INVALID_CURSOR.
+// Values are never clamped; the comment list keeps its separate INVALID_PAGE contract.
+export function parseTaskPage(input: TaskPageParamsInput): TaskPageParams {
+  const parsed = parsePageParams(input)
   if (parsed.ok === false) fail(422, parsed.reason.toUpperCase())
   return parsed.params
 }
@@ -351,7 +347,7 @@ export type TaskStatusFilter = (typeof TASK_STATUS_FILTERS)[number]
 // G2-core; gate 19 and gate 4 row sets unchanged); whether the server default becomes `open` is an
 // owner question (design task-g2-core-design-20261011.md §5). Each clause is a fixed string chosen
 // by the closed-set value after validation: no request text reaches the SQL, the bind slots stay
-// `$1`/`$2` and `pageClause` numbers on.
+// `$1`/`$2` and `taskCursorPageClause` numbers on.
 // The clause is added here, after the view condition, and not in `buildTaskScopeCondition`: that
 // builder is the org single-emission point and `/pending` derives from it.
 const TASK_STATUS_CLAUSE: Readonly<Record<TaskStatusFilter, string>> = {
@@ -402,19 +398,19 @@ function taskViewCondition(input: TaskViewInput): TaskScopeCondition {
     orgParam: input.orgId,
   })
   if (pattern === null) return { sql: `${cond.sql}${statusClause}`, params: cond.params }
-  // After the view and status clauses, numbered after the condition's own parameters; `pageClause`
+  // After the view and status clauses, numbered after the condition's own parameters; `taskCursorPageClause`
   // numbers on from there.
   const params = [...cond.params, pattern]
   return { sql: `${cond.sql}${statusClause} AND tasks.title ILIKE $${params.length} ESCAPE '\\'`, params }
 }
 
-async function readTaskRows(db: Db, cond: TaskScopeCondition, page?: TaskPageParams): Promise<Row[]> {
-  const paged = pageClause(cond.params, pageOrDefault(page))
+async function readTaskRows(db: Db, cond: TaskScopeCondition, page: TaskPageParams) {
+  const paged = taskCursorPageClause(cond.params, page)
   const result = await db.query(
-    `SELECT ${TASK_LIST_ROW_COLUMNS}, ${subtaskProgressSql('$1')} FROM tasks WHERE ${cond.sql} ${paged.sql}`,
+    `SELECT ${TASK_LIST_ROW_COLUMNS}, ${subtaskProgressSql('$1')}, ${TASK_CURSOR_COLUMN} FROM tasks WHERE ${cond.sql} ${paged.sql}`,
     paged.params,
   )
-  return result.rows
+  return taskCursorPage(result.rows, page.limit)
 }
 
 async function readTaskCount(db: Db, cond: TaskScopeCondition): Promise<number> {
@@ -423,12 +419,12 @@ async function readTaskCount(db: Db, cond: TaskScopeCondition): Promise<number> 
 }
 
 /** [own-10] Pair the page and its unpaged total under one predicate and snapshot, even for an empty page. */
-export async function listTasksPage(input: TaskViewInput & { page?: TaskPageParams }): Promise<{ items: Row[]; total: number }> {
+export async function listTasksPage(input: TaskViewInput & { page?: TaskPageParams }): Promise<{ items: Row[]; total: number; nextCursor: string | null }> {
   const cond = taskViewCondition(input)
   return withTaskReadSnapshot('tasks.page', async (db) => {
-    const items = await readTaskRows(db, cond, input.page)
+    const page = await readTaskRows(db, cond, pageOrDefault(input.page))
     const total = await readTaskCount(db, cond)
-    return { items, total }
+    return { ...page, total }
   })
 }
 

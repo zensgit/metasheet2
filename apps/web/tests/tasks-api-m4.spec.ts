@@ -2421,3 +2421,87 @@ describe('checkListName / checkGroupName', () => {
     expect(checkGroupName('a\u0000')).toBe('INVALID_NAME')
   })
 })
+
+describe('task cursor responses', () => {
+  it.each(['after-row', null, undefined])('parses nextCursor %j on both task reads', async (nextCursor) => {
+    const cursor = nextCursor === undefined ? {} : { nextCursor }
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [], total: 0, ...cursor }))
+    const expected = { kind: 'ok', items: [], total: 0, ...cursor }
+    await expect(listTasks('assigned', { cursor: 'sent/cursor' }, 'open', 'drawing')).resolves.toEqual(expected)
+    expect(lastCall()[0]).toBe('/api/tasks?view=assigned&status=open&q=drawing&limit=100&cursor=sent%2Fcursor')
+    await expect(listTaskListItems('list', { cursor: 'sent/cursor' })).resolves.toEqual(expected)
+    expect(lastCall()[0]).toBe(nextCursor === undefined
+      ? '/api/task-lists/list/items?limit=100&offset=0'
+      : '/api/task-lists/list/items?limit=100&cursor=sent%2Fcursor')
+  })
+
+  it.each(['', 42, false, {}, []])('rejects malformed nextCursor %j on both task reads', async (nextCursor) => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [], total: 0, nextCursor }))
+    await expect(listTasks('assigned')).resolves.toEqual({ kind: 'error', status: 200 })
+    await expect(listTaskListItems('list')).resolves.toEqual({ kind: 'error', status: 200 })
+  })
+
+  it('follows named list cursors despite changing totals and stops at null', async () => {
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { items: [{ ...itemBody, id: 'a' }], total: 1, nextCursor: 'after-a' }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [{ ...itemBody, id: 'b' }], total: 1, nextCursor: 'after-b' }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [{ ...itemBody, id: 'c' }], total: 99, nextCursor: null }))
+    const result = await listTaskListItems('list')
+    expect(calledPaths()).toEqual([
+      '/api/task-lists/list/items?limit=100&offset=0',
+      '/api/task-lists/list/items?limit=100&cursor=after-a',
+      '/api/task-lists/list/items?limit=100&cursor=after-b',
+    ])
+    expect(result).toMatchObject({ kind: 'ok', items: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], nextCursor: null })
+  })
+
+  it('bounds cursor reads and retains the continuation when the bound is reached', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [itemBody], total: 1, nextCursor: 'more' }))
+    const result = await listTaskListItems('list')
+    expect(h.apiFetch).toHaveBeenCalledTimes(TASK_MAX_PAGES)
+    expect(result).toMatchObject({ items: [itemBody], nextCursor: 'more' })
+  })
+
+  it('restarts named list reads in offset mode when a cursor response omits nextCursor', async () => {
+    const first = { ...itemBody, id: 'a' }
+    const second = { ...itemBody, id: 'b' }
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { items: [{ ...itemBody, id: 'old' }], total: 2, nextCursor: 'after-old' }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [first], total: 2 }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [first], total: 2 }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [second], total: 2 }))
+    await expect(listTaskListItems('list')).resolves.toEqual({ kind: 'ok', items: [first, second], total: 2 })
+    expect(calledPaths()).toEqual([
+      '/api/task-lists/list/items?limit=100&offset=0',
+      '/api/task-lists/list/items?limit=100&cursor=after-old',
+      '/api/task-lists/list/items?limit=100&offset=0',
+      '/api/task-lists/list/items?limit=100&offset=1',
+    ])
+  })
+
+  it('keeps the original page bound after restarting in offset mode', async () => {
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { items: [itemBody], total: 100, nextCursor: 'after-row' }))
+      .mockResolvedValue(jsonResponse(200, { items: [itemBody], total: 100 }))
+    const result = await listTaskListItems('list')
+    expect(h.apiFetch).toHaveBeenCalledTimes(TASK_MAX_PAGES)
+    expect(calledPaths()[2]).toBe('/api/task-lists/list/items?limit=100&offset=0')
+    expect(lastCall()[0]).toBe(`/api/task-lists/list/items?limit=100&offset=${TASK_MAX_PAGES - 3}`)
+    expect(result).toEqual({ kind: 'ok', items: [itemBody], total: 100 })
+  })
+
+  it('stops cursor reads when superseded', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [itemBody], total: 100, nextCursor: 'more' }))
+    await listTaskListItems('list', { isSuperseded: () => true })
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps other collections on their offset path even with a cursor field', async () => {
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { items: [{ ...listBody, id: 'a' }], total: 2, nextCursor: null }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [{ ...listBody, id: 'b' }], total: 2, nextCursor: {} }))
+    const result = await listAllTaskLists({ includeArchived: false })
+    expect(result).toEqual({ kind: 'ok', items: [{ ...listBody, id: 'a' }, { ...listBody, id: 'b' }], total: 2 })
+    expect(result).not.toHaveProperty('nextCursor')
+    expect(calledPaths()).toEqual([
+      '/api/task-lists?includeArchived=false&limit=100&offset=0',
+      '/api/task-lists?includeArchived=false&limit=100&offset=1',
+    ])
+  })
+})

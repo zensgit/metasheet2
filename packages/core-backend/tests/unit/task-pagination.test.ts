@@ -6,6 +6,10 @@ import {
   TASK_PAGE_OFFSET_DEFAULT,
   TASK_PAGE_SORT_KEY,
   parsePageParams,
+  encodeTaskCursor,
+  decodeTaskCursor,
+  taskCursorPageClause,
+  taskCursorPage,
 } from '../../src/tasks/task-pagination'
 
 describe('task-pagination', () => {
@@ -147,5 +151,70 @@ describe('task-pagination', () => {
     it('both limit and offset invalid -> reports the limit failure first', () => {
       expect(parsePageParams({ limit: 0, offset: -1 })).toEqual({ ok: false, reason: 'invalid_limit' })
     })
+  })
+})
+
+describe('task cursors', () => {
+  const at = '2026-12-11T09:08:07.123456Z'
+  const cursor = { updatedAt: at, id: 'task-z' }
+  const encoded = encodeTaskCursor(cursor)
+  const raw = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url')
+
+  it('round trips a URL-safe cursor without losing microseconds', () => {
+    expect(encoded).toMatch(/^[A-Za-z0-9_-]+$/)
+    expect(decodeTaskCursor(encoded)).toEqual(cursor)
+    expect(decodeTaskCursor(encodeTaskCursor({ ...cursor, updatedAt: '2024-02-29T00:00:00.000001Z' }))?.updatedAt).toBe('2024-02-29T00:00:00.000001Z')
+  })
+
+  it.each([undefined, null, '', '!', 'abc=', 'a', 'Zh', [], {}, 1,
+    'WyIyMDI2LTEyLTExVDAwOjAwOjAwLjAwMDAwMVoiLCJ0YXNrIl1',
+    'WyIyMDI2LTEyLTExVDAwOjAwOjAwLjAwMDAwMVoiLCJ0_2siXQ',
+    raw(null), raw({ updatedAt: at, id: 'task' }), raw([at]), raw([at, 'task', 1]),
+    raw([at, '']), raw([at, ' ']), raw([at, null]), raw([at, '\u0000']), raw([at, '\ud800']),
+    raw(['garbage', 'task']), raw(['2026-02-29T00:00:00.000000Z', 'task']),
+    raw(['2026-04-31T00:00:00.000000Z', 'task']), raw(['0000-01-01T00:00:00.000000Z', 'task']),
+    raw(['2026-01-01T24:00:00.000000Z', 'task']), raw(['2026-01-01T00:60:00.000000Z', 'task']),
+    raw(['2026-01-01T00:00:60.000000Z', 'task']), raw(['2026-01-01T00:00:00.123Z', 'task']),
+    raw(['2026-01-01T00:00:00.123456+00:00', 'task']), Buffer.from([0xff]).toString('base64url'),
+  ])('refuses malformed cursor %j', (value) => {
+    expect(decodeTaskCursor(value)).toBeNull()
+  })
+
+  it('accepts 512 characters and refuses a longer valid cursor', () => {
+    const boundary = { updatedAt: at, id: 'x'.repeat(350) }
+    const accepted = encodeTaskCursor(boundary)
+    const rejected = encodeTaskCursor({ ...boundary, id: boundary.id + 'x' })
+    expect(accepted).toHaveLength(512)
+    expect(rejected).toHaveLength(514)
+    expect(decodeTaskCursor(accepted)).toEqual(boundary)
+    expect(decodeTaskCursor(rejected)).toBeNull()
+    expect(parsePageParams({ cursor: rejected })).toEqual({ ok: false, reason: 'invalid_cursor' })
+  })
+
+  it('parses a cursor page while preserving the existing limit and offset rules', () => {
+    expect(parsePageParams({ cursor: encoded, limit: '2' })).toEqual({ ok: true, params: { limit: 2, offset: 0, cursor } })
+    expect(parsePageParams({ cursor: 'bad' })).toEqual({ ok: false, reason: 'invalid_cursor' })
+    for (const offset of ['0', 'bad', null]) {
+      expect(parsePageParams({ cursor: encoded, offset })).toEqual({ ok: false, reason: 'invalid_cursor' })
+    }
+    expect(parsePageParams({ cursor: 'bad', limit: '0', offset: 'bad' })).toEqual({ ok: false, reason: 'invalid_limit' })
+    expect(parsePageParams({ offset: 'bad' })).toEqual({ ok: false, reason: 'invalid_offset' })
+    expect(parsePageParams({})).toEqual({ ok: true, params: { limit: 100, offset: 0 } })
+  })
+
+  it('uses both sort values in the strict keyset condition and binds the full timestamp', () => {
+    const page = taskCursorPageClause(['actor', 'org', '%title%'], { limit: 2, offset: 0, cursor })
+    expect(page.sql).toContain('AND (tasks.updated_at, tasks.id) < ($4::timestamptz, $5::text)')
+    expect(page.sql).toContain(`ORDER BY ${TASK_PAGE_SORT_KEY} LIMIT $6`)
+    expect(page.sql).not.toContain('OFFSET')
+    expect(page.params).toEqual(['actor', 'org', '%title%', at, 'task-z', 3])
+    expect(taskCursorPageClause(['actor'], { limit: 2, offset: 4 }).params).toEqual(['actor', 3, 4])
+  })
+
+  it('returns a cursor from the last included row only when the extra row exists', () => {
+    const rows = ['z', 'y', 'x'].map((id) => ({ id, cursor_updated_at: at }))
+    expect(taskCursorPage(rows, 2)).toEqual({ items: [{ id: 'z' }, { id: 'y' }], nextCursor: encodeTaskCursor({ updatedAt: at, id: 'y' }) })
+    expect(taskCursorPage(rows.slice(0, 2), 2)).toEqual({ items: [{ id: 'z' }, { id: 'y' }], nextCursor: null })
+    expect(taskCursorPage([], 2)).toEqual({ items: [], nextCursor: null })
   })
 })
