@@ -385,6 +385,7 @@ export default defineConfig({
       'tests/integration/directory-org-transfer-source-freeze.db.test.ts',
       'tests/integration/directory-controlled-handover.db.test.ts',
       'tests/integration/directory-single-member-intake.db.test.ts',
+      'tests/integration/directory-member-comparison.db.test.ts',
       'tests/integration/dingtalk-login-repair.db.test.ts',
       // Privilege classification for security actions against real Postgres: one-statement grant read on a
       // read-committed transaction, refusal when any source cannot be read, superset of the authorization

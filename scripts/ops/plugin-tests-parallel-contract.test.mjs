@@ -285,13 +285,15 @@ function assertParallelWorkflow(doc) {
         // Explicit additive suite: preserve the frozen original command byte-for-byte.
         const addition = '  tests/integration/directory-controlled-handover.db.test.ts \\\n'
         const intakeAddition = '  tests/integration/directory-single-member-intake.db.test.ts \\\n'
+        const comparisonAddition = '  tests/integration/directory-member-comparison.db.test.ts \\\n'
         const predecessor = '  tests/integration/directory-org-transfer-source-freeze.db.test.ts \\\n'
         assert.equal(step.run.split(addition).length - 1, 1, 'Handover DB suite must run exactly once')
         assert.ok(step.run.includes(predecessor + addition), 'Keep the new whole-file suite at its reviewed position')
         const repairAddition = '  tests/integration/dingtalk-login-repair.db.test.ts \\\n'
         assert.equal(step.run.split(repairAddition).length - 1, 1, 'Login repair DB suite must run exactly once')
         assert.equal(step.run.split(intakeAddition).length - 1, 1, 'Single-member intake DB suite must run exactly once')
-        assert.ok(step.run.includes(addition + intakeAddition + repairAddition), 'Keep the login repair suite at its reviewed position')
+        assert.equal(step.run.split(comparisonAddition).length - 1, 1, 'Member comparison DB suite must run exactly once')
+        assert.ok(step.run.includes(addition + intakeAddition + comparisonAddition + repairAddition), 'Keep the intake, comparison and repair suites at their reviewed positions')
         const privilegeAddition = '  tests/integration/security-action-privilege.db.test.ts \\\n'
         assert.equal(step.run.split(privilegeAddition).length - 1, 1, 'Privilege classification DB suite must run exactly once')
         assert.ok(step.run.includes(repairAddition + privilegeAddition), 'Keep the privilege classification suite at its reviewed position')
@@ -373,6 +375,7 @@ function assertParallelWorkflow(doc) {
         assert.ok(step.run.includes(notificationVerificationProductionAddition + notificationCapabilityProductionAddition), 'Keep the notification production suite after its registered predecessor')
         step.run = step.run.replace(addition, '')
         step.run = step.run.replace(intakeAddition, '')
+        step.run = step.run.replace(comparisonAddition, '')
         step.run = step.run.replace(repairAddition, '')
         step.run = step.run.replace(privilegeAddition, '')
         step.run = step.run.replace(intentAddition, '')
@@ -566,6 +569,7 @@ for (const file of [
   'tests/integration/role-delegation-namespace-admission-transaction.db.test.ts',
   'tests/integration/admin-user-batch-birth-transaction.db.test.ts',
   'tests/integration/admin-user-single-birth-transaction.db.test.ts',
+  'tests/integration/directory-member-comparison.db.test.ts',
 ]) test(`${file} has exact whole-file ownership and exclusion`, () => {
   const doc = parseYamlDocument(workflow)
   const occurrences = Object.entries(doc.jobs).flatMap(([job, config]) => (config.steps ?? []).flatMap(step =>
