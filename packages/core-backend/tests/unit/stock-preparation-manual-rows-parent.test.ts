@@ -466,25 +466,25 @@ describe('G-03 /context: parentFieldIds', () => {
     const withRead = (sheet: FakeSheet, canWritePair: ((manualSheet: ManualRowsSheet) => boolean) | undefined, canRead: ((fieldId: string) => boolean) | undefined, env: NodeJS.ProcessEnv = ENV_ON) =>
       resolveManualRowsContextBlock(query, sheet.sheetId, sheet.fields, env, canWritePair, canRead)
 
-    it('sent with parentFieldIds when the actor may read the column: the physical id of 图号, appended last', async () => {
+    it('sent with parentFieldIds when the actor may read the column: the physical ids of 图号 and 名称', async () => {
       const block = (await withRead(S.PREG, yes, yes))!
       expect(block.componentCodeFieldId).toBe(ph(S.PREG, 'componentCode'))
-      expect(Object.keys(block)).toEqual(['state', 'editableFieldIds', 'requiredFieldIds', 'dialogFieldIds', 'parentFieldIds', 'componentCodeFieldId'])
+      expect(Object.keys(block)).toEqual(['state', 'editableFieldIds', 'requiredFieldIds', 'dialogFieldIds', 'parentFieldIds', 'componentCodeFieldId', 'componentNameFieldId'])
       // it is one of the six the grid already edits — the block names it once more, on its own, for the parent picker
       expect(block.editableFieldIds).toContain(block.componentCodeFieldId)
       expect(block.parentFieldIds).toEqual(pairOf(S.PREG))
     })
-    it('the actor is asked about ONE column — the row\'s own 图号 — and only once the pair is being sent', async () => {
+    it('the row\'s own name and drawing number are checked individually after the pair is writable', async () => {
       const canRead = vi.fn((fieldId: string) => fieldId === ph(S.PREG, 'componentCode'))
       expect((await withRead(S.PREG, yes, canRead))!.componentCodeFieldId).toBe(ph(S.PREG, 'componentCode'))
-      expect(canRead.mock.calls).toEqual([[ph(S.PREG, 'componentCode')]])
+      expect(canRead.mock.calls).toEqual([[ph(S.PREG, 'componentCode')], [ph(S.PREG, 'componentName')]])
     })
     it('NOT sent when the actor may not read 图号: the pair is still named, the block is otherwise the same', async () => {
       const readable = (await withRead(S.PREG, yes, yes))!
       const unreadable = (await withRead(S.PREG, yes, () => false))!
       expect('componentCodeFieldId' in unreadable).toBe(false)
       expect(unreadable.parentFieldIds).toEqual(pairOf(S.PREG))
-      const { componentCodeFieldId: _dropped, ...rest } = readable
+      const { componentCodeFieldId: _code, componentNameFieldId: _name, ...rest } = readable
       expect(unreadable).toEqual(rest)
       // …and without a read callback it is never sent (the block is the one the pair alone produced)
       expect(await withRead(S.PREG, yes, undefined)).toEqual(unreadable)
