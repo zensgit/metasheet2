@@ -18242,14 +18242,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     const viewIdParam = typeof req.query.viewId === 'string' ? req.query.viewId.trim() : undefined
     const assistant = req.query.assistant === 'true'
     const assistantCount = assistant && req.query.assistantDetail === 'count'
+    const bomReview = assistant && (req.query.assistantDetail === 'bomReviewFields' || req.query.assistantDetail === 'bomReviewRows')
     const assistantScanLimit = 10000
     if (assistant) {
       res.setHeader('Cache-Control', 'no-store')
       if (!assistantSessionUser(req)) return sendManualRowsSessionOnly(res)
       if (!isBusinessAssistantEnabled()) return sendForbidden(res)
+      if (bomReview && (req.query.search !== undefined || (req.query.assistantDetail === 'bomReviewFields' && req.query.viewerFilter !== undefined))) {
+        return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: VIEWER_FILTER_INVALID_MESSAGE } })
+      }
       if (!sheetIdParam || !viewIdParam || req.query.seed !== undefined || req.query.includeLinkSummaries !== undefined
         || (req.query.offset !== undefined && req.query.offset !== '0')
-        || (req.query.assistantDetail !== undefined && req.query.assistantDetail !== 'aiFields' && req.query.assistantDetail !== 'summarySources' && !assistantCount)
+        || (req.query.assistantDetail !== undefined && req.query.assistantDetail !== 'aiFields' && req.query.assistantDetail !== 'summarySources' && !assistantCount && !bomReview)
         || (req.query.limit !== undefined && (typeof req.query.limit !== 'string' || !/^[1-9][0-9]{0,8}$/.test(req.query.limit)))) {
         return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'A bounded first page of an explicit existing view is required' } })
       }
@@ -18825,7 +18829,19 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const viewPermissions = deriveViewPermissions([viewConfig], capabilities, viewScopes)
         if (!viewPermissions[viewConfig.id]?.canAccess || await readBusinessAssistantMode(query, sheetId) !== 'inherit') return sendForbidden(res)
         const fieldPermissions = deriveFieldPermissions(visiblePropertyFields, capabilities, { hiddenFieldIds: viewConfig.hiddenFieldIds ?? [], fieldScopeMap })
-        const bindings = await resolveProcurementFieldBindings(query, sheetId, fields, allowedFieldIds)
+        const bindings = await resolveProcurementFieldBindings(query, sheetId, fields, allowedFieldIds, bomReview ? 'bomReview' : 'procurement')
+        if (req.query.assistantDetail === 'bomReviewFields') rows = []
+        if (req.query.assistantDetail === 'bomReviewRows') {
+          const { projectNo, componentCode, active } = bindings
+          const conditions = viewerFilter.kind === 'present' ? viewerFilter.conditions : []
+          const project = conditions.find(c => c.fieldId === projectNo)?.value
+          const code = conditions.find(c => c.fieldId === componentCode)?.value
+          if (!active || !projectNo || !componentCode || !fieldPermissions[projectNo]?.visible || !fieldPermissions[componentCode]?.visible
+            || conditions.length !== 2 || typeof project !== 'string' || typeof code !== 'string') {
+            return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: VIEWER_FILTER_FIELD_NOT_PERMITTED_MESSAGE } })
+          }
+          rows = rows.filter(row => row.data[projectNo] === project && row.data[componentCode] === code && row.data[active] !== false)
+        }
         const outputIds = new Set(Object.values(bindings).filter(id => id === bindings.active || fieldPermissions[id]?.visible))
         const outputFields = visiblePropertyFields.filter(field => outputIds.has(field.id)).map(field => ({
           id: field.id, name: field.name, type: field.type,
@@ -18836,7 +18852,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           rows: rows.map(row => ({ id: row.id, version: row.version, data: filterRecordDataByFieldIds(row.data, outputIds) })),
           view: { id: viewConfig.id, sheetId, name: viewConfig.name, type: viewConfig.type },
           meta: {
-            stockPreparationProcurementFields: Object.fromEntries(Object.entries(bindings).filter(([, id]) => outputIds.has(id))),
+            [bomReview ? 'stockPreparationBomReviewFields' : 'stockPreparationProcurementFields']: Object.fromEntries(Object.entries(bindings).filter(([, id]) => outputIds.has(id))),
             ...(warnings.length ? { warnings: ['View evaluation requires review'] } : {}),
             permissions: { viewPermissions, fieldPermissions: Object.fromEntries(outputFields.map(field => [field.id, fieldPermissions[field.id]])),
               rowActionOverrides: Object.fromEntries(rows.filter(row => plmRowDisplay.manualIds.has(row.id)).map(row => [row.id, { manualSupplement: true, canEdit: false, canDelete: false, canComment: false }])) },

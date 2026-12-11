@@ -27,6 +27,11 @@ export const BOARD_QUESTIONS = [
     en: 'Which purchases are unfinished?',
   },
   {
+    id: 'bom_review_candidates',
+    zh: 'BOM 改版后，哪些备料行需要复核？',
+    en: 'Which stock-preparation rows should I review after a BOM change?',
+  },
+  {
     id: 'live_changes',
     zh: '现场刷新有哪些变化？',
     en: 'What changed in the live stock-preparation project?',
@@ -42,7 +47,7 @@ type BoardQuestionId = typeof BOARD_QUESTIONS[number]['id']
 
 export type ProcurementQuestionId = Extract<BoardQuestionId, 'unanswered_purchases' | 'unfinished_purchases'>
 export type ChangeQuestionId = Extract<BoardQuestionId, 'live_changes' | 'archive_changes'>
-export type ProjectSummaryQuestionId = Exclude<BoardQuestionId, ProcurementQuestionId | ChangeQuestionId>
+export type ProjectSummaryQuestionId = Exclude<BoardQuestionId, ProcurementQuestionId | ChangeQuestionId | 'bom_review_candidates'>
 
 export function isChangeQuestion(id: BoardQuestionId): id is ChangeQuestionId {
   return id === 'live_changes' || id === 'archive_changes'
@@ -66,6 +71,7 @@ const EXTRA_ALIASES: Record<BoardQuestionId, readonly string[]> = {
     'How many pending decisions are there',
     'How many items need confirmation',
   ],
+  bom_review_candidates: ['BOM 改版复核', '按图号查备料', 'Review a BOM change'],
   live_changes: ['上次变了什么', '当前刷新计划是什么', '上次刷新变了什么'],
   archive_changes: ['上次归档变了什么', '有哪些归档变化'],
   unanswered_purchases: ['查未回复', '哪些采购项还没回复', '哪些外购项未回复', '哪些外购项还没有采购回复'],

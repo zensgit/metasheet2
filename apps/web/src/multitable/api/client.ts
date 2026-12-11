@@ -3236,6 +3236,7 @@ export class MultitableApiClient implements CommentsApiClient {
   }
 
   async loadAssistantView(params: {
+    assistantDetail?: 'bomReviewFields' | 'bomReviewRows'
     sheetId: string
     viewId: string
     search?: string

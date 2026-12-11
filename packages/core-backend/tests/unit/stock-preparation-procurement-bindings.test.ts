@@ -25,6 +25,14 @@ describe('stock preparation purchase field bindings', () => {
     expect(await resolveProcurementFieldBindings(registry, 'sheet', [unbound], allowed)).toEqual({})
   })
 
+  it('issues only registered review evidence, omitting inaccessible paths and purchase details', async () => {
+    const parent = field('parentComponentCode', 'string', 'plm_system')
+    const path = field('path', 'string', 'plm_system')
+    const reply = field('procurementReply', 'string', 'human_preserved')
+    expect(await resolveProcurementFieldBindings(registry, 'sheet', [parent, path, reply],
+      new Set([parent.id, reply.id]), 'bomReview')).toEqual({ parentComponentCode: parent.id })
+  })
+
   it('refuses an unrelated plugin, an absent registry row or unreadable registry', async () => {
     const fields = [field('active', 'boolean', 'plm_system')]
     const allowed = new Set(fields.map(f => f.id))

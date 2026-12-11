@@ -266,6 +266,40 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and 
     expect(JSON.stringify(refused.body)).not.toContain(replyField)
   })
 
+  it('returns BOM candidates only for the issued, visible project and drawing fields', async () => {
+    const { getObjectFieldId } = await import('../../src/multitable/provisioning')
+    const code = getObjectFieldId(projectId, objectId, 'componentCode')
+    const active = getObjectFieldId(projectId, objectId, 'active')
+    const fields = [code, active]
+    try {
+      for (const [id, type] of [[code, 'string'], [active, 'boolean']]) {
+        await q('INSERT INTO meta_fields(id,sheet_id,name,type,property) VALUES($1,$2,$3,$4,$5::jsonb)',
+          [id, sheetId, id, type, JSON.stringify({ stockPreparation: { ownership: 'plm_system' } })])
+      }
+      await q('UPDATE meta_records SET data=data || $2::jsonb WHERE sheet_id=$1',
+        [sheetId, JSON.stringify({ [code]: 'DRAW-01', [active]: true })])
+      const schema = await view(member, { assistantDetail: 'bomReviewFields' })
+      expect(schema.body.data.rows).toEqual([])
+      expect(schema.body.data.meta.stockPreparationBomReviewFields).toMatchObject({ projectNo: projectField, componentCode: code, active })
+      const params = { assistantDetail: 'bomReviewRows', viewerFilter: JSON.stringify({ conditions: [
+        { fieldId: projectField, operator: 'is', value: 'P01' }, { fieldId: code, operator: 'is', value: 'DRAW-01' },
+      ] }) }
+      const authorized = await view(member, params)
+      expect(authorized.body.data.rows.map((r: { id: string }) => r.id)).toEqual([publicRow])
+      expect(JSON.stringify(authorized.body)).not.toContain(makeOrBuyField)
+      expect((await view(manager, params)).body.data.rows).toHaveLength(2)
+      expect((await view(member, { assistantDetail: 'bomReviewRows' })).status).toBe(400)
+      expect((await view(member, { ...params, viewId: restrictedGrid })).status).toBe(403)
+      await q("INSERT INTO field_permissions(sheet_id,field_id,subject_type,subject_id,visible,read_only) VALUES($1,$2,'user',$3,false,true)",
+        [sheetId, code, member])
+      expect((await view(member, params)).status).toBe(400)
+    } finally {
+      await q('DELETE FROM field_permissions WHERE sheet_id=$1 AND field_id=$2 AND subject_id=$3', [sheetId, code, member])
+      await q('UPDATE meta_records SET data=data - $2::text[] WHERE sheet_id=$1', [sheetId, fields])
+      await q('DELETE FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheetId, fields])
+    }
+  })
+
   it('explains visible AI fields only when every source is visible, without returning examples or prompt configuration', async () => {
     const params = { assistantDetail: 'aiFields' }
     const [editor, reader] = await Promise.all([view(manager, params), view(member, params)])

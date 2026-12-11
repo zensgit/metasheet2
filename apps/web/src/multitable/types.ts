@@ -312,6 +312,9 @@ export interface MetaViewData {
 }
 
 export interface MetaViewMeta {
+  stockPreparationBomReviewFields?: Partial<Record<
+    'projectNo' | 'active' | 'componentCode' | 'componentName' | 'parentComponentCode' | 'path', string
+  >>
   stockPreparationProcurementFields?: Partial<Record<
     'projectNo' | 'active' | 'makeOrBuy' | 'procurementReply' | 'procurementDone' | 'procurementReplyDate'
     | 'componentSourceId' | 'componentCode' | 'componentName', string

@@ -41,6 +41,33 @@
           {{ t('请选择上方的问题，查询项目看板或核对采购跟进记录。', 'Choose a question above to read the project board or check purchase follow-ups.') }}
         </p>
         <p v-else-if="notice === 'unavailable'">{{ t('当前无法读取此项目的助理结果。', 'The assistant result for this project is unavailable.') }}</p>
+        <template v-else-if="review">
+          <p>{{ t('对照 PLM 冻结基线中的变化行，输入子件在备料表使用的图号。', 'Check the changed line in the frozen PLM comparison and enter the child drawing number used on this sheet.') }}</p>
+          <form class="board-assistant__form" @submit.prevent="ask('bom_review_candidates', undefined, undefined, drawing.trim())">
+            <label>{{ t('子件图号', 'Child drawing number') }}
+              <input v-model="drawing" maxlength="240" required @input="review = { kind: 'input' }; evidenceChanged = false" />
+            </label>
+            <button :disabled="!drawing.trim()">{{ t('查找候选行', 'Find candidate rows') }}</button>
+          </form>
+          <p v-if="review.kind === 'missing'">{{ t('当前视图无法核实项目号、图号或有效状态。', 'This view cannot verify the project, drawing number or active status.') }}</p>
+          <template v-if="review.kind === 'answer'">
+            <p>{{ t('当前读取窗口中可见的候选行', 'Visible candidate rows in this read window') }} · {{ review.rows.length }}</p>
+            <small>{{ projectNo }} · {{ review.viewName }} · {{ review.code }}</small>
+            <p>{{ t('每次最多核对当前视图首批 200 行匹配记录。', 'Each read checks up to the first 200 matching rows in this view.') }}</p>
+            <p v-if="review.rows.length">{{ t('逐行核对父组件和装配位置，再决定是否调整备料。', 'Verify the parent and assembly position for each candidate before adjusting stock preparation.') }}</p>
+            <p v-if="evidenceChanged">{{ t('所选记录已不在当前结果中。', 'The selected record is no longer in the current results.') }}</p>
+            <ul>
+              <li v-for="row in review.rows" :key="row.id">
+                <button type="button" @click="ask('bom_review_candidates', undefined, row.id, review.code)">
+                  {{ row.name || review.code }} · {{ row.id }}
+                </button>
+                <span v-if="row.parent"> · {{ t('父组件图号', 'Parent drawing') }} {{ row.parent }}</span>
+                <span v-if="row.path"> · {{ t('展开路径', 'BOM path') }} {{ row.path }}</span>
+                <span v-if="row.manual"> · {{ t('人工补充', 'Manual supplement') }}</span>
+              </li>
+            </ul>
+          </template>
+        </template>
         <template v-else-if="changes">
           <p v-for="(entry, index) in changes.data.lines" :key="index">{{ t(entry.zh, entry.en) }}</p>
           <small>{{ t('来源', 'Source') }} · {{ t(changes.data.source.zh, changes.data.source.en) }} · {{ projectNo }}
@@ -138,6 +165,7 @@ import {
   type FollowUpGroup, type ProcurementFollowUp, type PurchaseChoice,
 } from '../../../services/integration/stockPreparation/procurementAssistant'
 
+import { readBomReviewCandidates, type BomReview } from '../../../services/integration/stockPreparation/bomReviewAssistant'
 import StockPreparationSharedView from './StockPreparationSharedView.vue'
 import StockPreparationFollowUpTable from './StockPreparationFollowUpTable.vue'
 import type { AssistantFollowUpSource } from '../../../multitable/api/businessAssistantDrafts'
@@ -176,10 +204,16 @@ const groupedRows = computed(() => {
     .filter(group => group.rows.length)
 })
 const result = shallowRef<{ intent: ProjectSummaryQuestionId; board: StockPreparationProjectBoard; readAt: Date } | null>(null)
+const review = shallowRef<BomReview | null>(null)
+const drawing = ref('')
+let reviewTarget: StockPreparationFillTarget | null = null
 let generation = 0
 
 function reset() {
   generation++
+  review.value = null
+  drawing.value = ''
+  reviewTarget = null
   evidenceChanged.value = false
   changes.value = null
   procurement.value = null
@@ -236,11 +270,9 @@ function submit() {
   }
   const intent = resolveBoardQuestion(question.value)
   if (!intent) {
-    generation++
-    changes.value = null
-    procurement.value = null
-    result.value = null
-    busy.value = false
+    const submitted = question.value
+    reset()
+    question.value = submitted
     notice.value = ['上一批', '上一批呢', 'previous batch'].includes(text) ? 'batch' : 'unsupported'
     return
   }
@@ -264,7 +296,11 @@ function navigateToRecord(target: StockPreparationFillTarget, id: string) {
   window.location.assign(`${base}/multitable/${encodeURIComponent(target.sheetId)}/${encodeURIComponent(target.viewId)}#recordId=${encodeURIComponent(id)}`)
 }
 
-async function ask(intent: Question['id'], choice?: PurchaseChoice, evidenceId?: string) {
+async function ask(intent: Question['id'], choice?: PurchaseChoice, evidenceId?: string, code?: string) {
+  const priorTarget = reviewTarget
+  reviewTarget = null
+  review.value = null
+  if (!code) drawing.value = ''
   const current = ++generation
   const session = readAuthSessionSignature()
   const projectNo = props.projectNo
@@ -280,6 +316,26 @@ async function ask(intent: Question['id'], choice?: PurchaseChoice, evidenceId?:
     if (!isCurrent()) return
     if (board?.assistantEnabled !== true || board.projectNo !== projectNo) {
       notice.value = 'unavailable'
+      return
+    }
+    if (intent === 'bom_review_candidates') {
+      const target = board.fillTarget
+      if (!target || !board.pullTargetReady || (code && (priorTarget?.sheetId !== target.sheetId || priorTarget.viewId !== target.viewId))) {
+        notice.value = 'unavailable'
+        return
+      }
+      const data: BomReview = code ? await readBomReviewCandidates(target, projectNo, code, isCurrent) : { kind: 'input' }
+      if (!isCurrent()) return
+      if (data.kind === 'unavailable') {
+        notice.value = 'unavailable'
+        return
+      }
+      reviewTarget = target
+      review.value = data
+      if (evidenceId) {
+        if (data.kind === 'answer' && data.rows.some(row => row.id === evidenceId)) navigateToRecord(target, evidenceId)
+        else evidenceChanged.value = true
+      }
       return
     }
     if (isChangeQuestion(intent)) {
