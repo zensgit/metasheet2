@@ -472,6 +472,8 @@
         :key="openedProjectNo"
         :project-no="openedProjectNo"
         :scope="scope"
+        :target="board.fillTarget"
+        :can-read-plan="canOpenRefreshQueue"
       />
       <!-- ── 2. 状态条 ──────────────────────────────────────────────────────────────────────────
            Everything an operator needs to know before deciding what to press, in one line each. No

@@ -1,0 +1,49 @@
+import { getObjectFieldId } from './provisioning'
+import { normalizeProperty } from './record-duplicate-guard'
+import { readManualRowsHostRegistry, type ManualRowsQueryFn } from './stock-preparation-manual-rows-gate'
+import { STOCK_PREPARATION_PROJECT_SHEET_PLUGIN } from './stock-preparation-project-sheet-schema-clamp'
+
+const requiredShape = {
+  projectNo: ['string', 'plm_system'],
+  active: ['boolean', 'plm_system'],
+  componentSourceId: ['string', 'plm_system'],
+  componentCode: ['string', 'plm_system'],
+  componentName: ['string', 'plm_system'],
+  makeOrBuy: ['select', 'human_preserved'],
+  procurementReply: ['string', 'human_preserved'],
+  procurementDone: ['boolean', 'human_preserved'],
+  procurementReplyDate: ['date', 'human_preserved'],
+} as const
+
+type LogicalField = keyof typeof requiredShape
+type FieldLike = { id: string; type: string; property?: unknown }
+
+/** Project and shared targets both use the host provisioning registry's hashed field IDs. */
+export async function resolveProcurementFieldBindings(
+  query: ManualRowsQueryFn,
+  sheetId: string,
+  fields: ReadonlyArray<FieldLike>,
+  readableFieldIds: ReadonlySet<string>,
+): Promise<Partial<Record<LogicalField, string>>> {
+  const host = await readManualRowsHostRegistry(query, sheetId)
+  if (host.kind !== 'present' || host.row.pluginName !== STOCK_PREPARATION_PROJECT_SHEET_PLUGIN) return {}
+  const { projectId, objectId } = host.row
+  if (typeof projectId !== 'string' || !projectId || typeof objectId !== 'string' || !objectId) return {}
+
+  const byId = new Map(fields.map(field => [field.id, field]))
+  const bindings: Partial<Record<LogicalField, string>> = {}
+  for (const key of Object.keys(requiredShape) as LogicalField[]) {
+    const id = getObjectFieldId(projectId, objectId, key)
+    if (!readableFieldIds.has(id)) continue
+    const field = byId.get(id)
+    const [type, ownership] = requiredShape[key]
+    const stanza = normalizeProperty(normalizeProperty(field?.property)?.stockPreparation)
+    if (field?.type !== type || stanza?.ownership !== ownership) continue
+    if (key === 'makeOrBuy') {
+      const source = normalizeProperty(stanza.optionSource)
+      if (source?.type !== 'config_info' || source.key !== 'make_or_buy') continue
+    }
+    bindings[key] = id
+  }
+  return bindings
+}

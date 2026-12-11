@@ -1074,6 +1074,7 @@ const COMMENT_ID_ROUTES = [
 ]
 
 const COVERED: Record<string, CoveredFile> = {
+  'routes/business-assistant.ts': { minHandlers: 4, minInScope: 4, exempt: {} },
   'routes/api-tokens.ts': {
     minHandlers: 15,
     minInScope: 7,

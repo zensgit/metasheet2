@@ -1,0 +1,121 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { MetaField, MetaFieldType, MetaViewData } from '../src/multitable/types'
+import { multitableClient } from '../src/multitable/api/client'
+import { PROCUREMENT_PAGE_SIZE, readProcurementFollowUp } from '../src/services/integration/stockPreparation/procurementAssistant'
+
+vi.mock('../src/multitable/api/client', () => ({ multitableClient: { businessAssistantCapabilities: vi.fn(), loadAssistantView: vi.fn() } }))
+const capability = vi.mocked(multitableClient.businessAssistantCapabilities)
+const loadView = vi.mocked(multitableClient.loadAssistantView)
+const target = { sheetId: 'sheet', viewId: 'view' }
+const fields: Record<string, MetaFieldType> = {
+  projectNo: 'string', active: 'boolean', makeOrBuy: 'select', procurementReply: 'string', procurementDone: 'boolean',
+  componentName: 'string', procurementReplyDate: 'date', componentSourceId: 'string',
+}
+const id = (key: string) => 'fld-' + key
+const choice = { ...target, fieldId: id('makeOrBuy'), projectFieldId: id('projectNo'), value: 'buy-id' }
+const current = () => true
+function view(rows: Record<string, unknown>[] = []): MetaViewData {
+  const metaFields: MetaField[] = Object.entries(fields).map(([key, type]) => ({
+    id: id(key), name: '任意列名', type,
+    ...(key === 'makeOrBuy' ? { options: [{ value: 'buy-id' }, { value: 'make-id' }, { value: '外购相似值' }] } : {}),
+  }))
+  return {
+    id: target.sheetId, view: { id: target.viewId, sheetId: target.sheetId, name: '备料填写', type: 'grid' },
+    fields: metaFields, rows: rows.map((data, index) => ({
+      id: 'row-' + index, version: 1,
+      data: Object.fromEntries(Object.entries({ projectNo: 'P1', active: true, makeOrBuy: 'buy-id', ...data }).map(([key, value]) => [id(key), value])),
+    })),
+    meta: {
+      stockPreparationProcurementFields: Object.fromEntries(Object.keys(fields).map(key => [key, id(key)])),
+      permissions: {
+        viewPermissions: { view: { canAccess: true, canConfigure: false, canDelete: false } },
+        fieldPermissions: Object.fromEntries(metaFields.map(f => [f.id, { visible: f.id !== id('active'), readOnly: true }])),
+        rowActionOverrides: { 'row-2': { manualSupplement: true, canComment: false, canEdit: false, canDelete: false } },
+      },
+    },
+    page: { total: 198765, offset: 0, limit: PROCUREMENT_PAGE_SIZE, hasMore: true },
+  }
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  capability.mockResolvedValue({ enabled: true, mode: 'inherit', canManage: false })
+})
+
+describe('purchase follow-ups on the authorized stock-preparation view', () => {
+  it('asks which visible option means purchased and publishes no rows before clarification', async () => {
+    loadView.mockResolvedValue(view([{ componentName: 'row detail' }]))
+    const answer = await readProcurementFollowUp('unanswered_purchases', 'P1', target, undefined, current)
+    expect(answer).toEqual({ kind: 'choose', source: { ...target, fieldId: id('makeOrBuy'), projectFieldId: id('projectNo') }, options: ['buy-id', 'make-id', '外购相似值'] })
+    expect(loadView).toHaveBeenCalledWith({ ...target, offset: 0, limit: 1 })
+  })
+
+  it('counts blank replies for in-project active purchase rows, disambiguates undecided rows, and counts materials only by a reliable ID', async () => {
+    loadView.mockResolvedValue(view([
+      { componentSourceId: 'M1', procurementReply: ' \t ' }, { componentSourceId: 'M1', active: null },
+      { componentSourceId: 'M2', procurementReply: '' }, { procurementReply: '已联系' }, { active: false }, { projectNo: 'P2' },
+      { makeOrBuy: 'obsolete' }, { makeOrBuy: null }, { makeOrBuy: 'make-id' }, { makeOrBuy: '外购相似值' }, { procurementReply: {} },
+    ]))
+    const answer = await readProcurementFollowUp('unanswered_purchases', 'P1', target, choice, current)
+    expect(answer).toMatchObject({ kind: 'answer', reviewed: 9, matched: 3, distinctMaterials: 2 })
+    if (answer.kind !== 'answer') throw Error('expected rows')
+    expect(answer.rows.map(row => row.group)).toEqual(['unanswered', 'unanswered', 'unanswered', 'unknown_class', 'unknown_class', 'unknown_reply'])
+    expect(answer.rows[2].manual).toBe(true)
+    expect(loadView).toHaveBeenCalledOnce()
+    const query = loadView.mock.calls[0][0]
+    expect(query).toMatchObject({ ...target, limit: 200, offset: 0 })
+    expect(JSON.parse(query.viewerFilter!)).toEqual({ conditions: [{ fieldId: id('projectNo'), operator: 'is', value: 'P1' }] })
+    expect(JSON.stringify(answer)).not.toContain('198765')
+  })
+
+  it('uses only boolean completion, retains missing dates, handles missing material identity', async () => {
+    loadView.mockResolvedValue(view([
+      { procurementDone: false, procurementReply: '供应商确认', procurementReplyDate: '2026-12-02' },
+      { procurementDone: false, procurementReply: ' ' }, { procurementDone: null }, { procurementDone: 'false' },
+      { procurementDone: true },
+    ]))
+    const answer = await readProcurementFollowUp('unfinished_purchases', 'P1', target, choice, current)
+    expect(answer).toMatchObject({ kind: 'answer', matched: 2, distinctMaterials: null })
+    if (answer.kind !== 'answer') throw Error('expected rows')
+    expect(answer.rows.map(r => [r.group, r.replyDate])).toEqual([
+      ['replied_unfinished', '2026-12-02'], ['unanswered_unfinished', null], ['unknown_done', null], ['unknown_done', null],
+    ])
+  })
+
+  it('validates the view, each required field and option membership again after clarification', async () => {
+    const data = view([{ procurementReply: 'private' }])
+    data.meta!.permissions!.fieldPermissions![id('procurementReply')].visible = false
+    loadView.mockResolvedValueOnce(data)
+    expect(await readProcurementFollowUp('unanswered_purchases', 'P1', target, choice, current)).toEqual({ kind: 'missing', fields: ['procurementReply'] })
+    const wrongView = view()
+    wrongView.view!.sheetId = 'other'
+    loadView.mockResolvedValueOnce(wrongView)
+    expect(await readProcurementFollowUp('unanswered_purchases', 'P1', target, choice, current)).toEqual({ kind: 'unavailable' })
+    const deniedView = view()
+    deniedView.meta!.permissions!.viewPermissions!.view.canAccess = false
+    loadView.mockResolvedValueOnce(deniedView)
+    expect(await readProcurementFollowUp('unanswered_purchases', 'P1', target, choice, current)).toEqual({ kind: 'unavailable' })
+    loadView.mockResolvedValueOnce(view())
+    expect(await readProcurementFollowUp('unanswered_purchases', 'P1', target, { ...choice, value: 'old-id' }, current)).toMatchObject({ kind: 'choose' })
+    expect(capability).toHaveBeenCalledTimes(4)
+  })
+
+  it('handles an empty dictionary and a missing canonical binding, ignoring similarly named fields', async () => {
+    const data = view()
+    data.fields.find(f => f.id === id('makeOrBuy'))!.options = []
+    loadView.mockResolvedValueOnce(data)
+    expect(await readProcurementFollowUp('unanswered_purchases', 'P1', target, choice, current)).toEqual({ kind: 'dictionary' })
+    delete data.meta!.stockPreparationProcurementFields!.makeOrBuy
+    data.fields.find(f => f.id === id('makeOrBuy'))!.name = '自制/外购'
+    loadView.mockResolvedValueOnce(data)
+    expect(await readProcurementFollowUp('unanswered_purchases', 'P1', target, choice, current)).toEqual({ kind: 'missing', fields: ['makeOrBuy'] })
+  })
+
+  it('makes no view request after disablement or a session switch during authorization', async () => {
+    capability.mockResolvedValueOnce({ enabled: false, mode: 'disabled', canManage: true })
+    expect(await readProcurementFollowUp('unanswered_purchases', 'P1', target, choice, current)).toEqual({ kind: 'unavailable' })
+    const switched = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+    expect(await readProcurementFollowUp('unanswered_purchases', 'P1', target, choice, switched)).toEqual({ kind: 'unavailable' })
+    expect(loadView).not.toHaveBeenCalled()
+  })
+})

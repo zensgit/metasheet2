@@ -35,11 +35,15 @@ function board(overrides: Partial<StockPreparationProjectBoard> = {}): StockPrep
 }
 
 describe('board question resolution', () => {
-  it('exposes the three supported questions in both languages', () => {
+  it('exposes the supported questions in both languages', () => {
     expect(BOARD_QUESTIONS.map(question => question.id)).toEqual([
       'active_rows',
       'pending_decisions',
       'archive_batches',
+      'unanswered_purchases',
+      'unfinished_purchases',
+      'live_changes',
+      'archive_changes',
     ])
     for (const question of BOARD_QUESTIONS) {
       expect(resolveBoardQuestion(question.zh)).toBe(question.id)

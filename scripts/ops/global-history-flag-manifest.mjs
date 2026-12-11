@@ -48,6 +48,16 @@
 /** @type {FlagSpec[]} */
 export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
   {
+    key: 'BUSINESS_ASSISTANT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose: 'Enables the multitable business assistant; each source sheet may further restrict its use.',
+    source: 'packages/core-backend/src/multitable/business-assistant-policy.ts#isBusinessAssistantEnabled',
+  },
+  {
     key: 'STOCK_PREP_BOARD_ASSISTANT_ENABLED',
     type: 'boolean',
     activationValue: 'true',

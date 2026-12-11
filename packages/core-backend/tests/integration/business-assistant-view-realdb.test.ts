@@ -1,0 +1,356 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import type { Server } from 'node:http'
+import express from 'express'
+import jwt from 'jsonwebtoken'
+import request from 'supertest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import type { poolManager as MainPoolManager } from '../../src/integration/db/connection-pool'
+
+const suffix = randomUUID().replace(/-/g, '').slice(0, 24)
+const manager = `policy-manager-${suffix}`
+const member = `policy-member-${suffix}`
+const outsider = `policy-outsider-${suffix}`
+const projectId = `assistant-project-${suffix}`
+const objectId = `plm_stock_preparation_sandbox_p_${suffix}`
+const baseId = `base_assistant_${suffix}`
+const gridId = `grid_assistant_${suffix}`
+const restrictedGrid = `private_grid_${suffix}`
+const publicRow = `visible_${suffix}`
+const deniedRow = `restricted_${suffix}`
+const outsideView = `unlisted_${suffix}`
+const unrelated = `fld_extra_${suffix}`
+const itemSummary = `fld_summary_${suffix}`
+const quoteExtract = `fld_extract_${suffix}`
+const privateSummary = `fld_private_summary_${suffix}`
+const signingKey = randomBytes(32).toString('hex')
+let sheetId: string
+let projectField: string
+let labelField: string
+let replyField: string
+let makeOrBuyField: string
+let server: Server
+let pools: typeof MainPoolManager
+const q = (sql: string, args?: unknown[]) => pools.get().query(sql, args)
+const token = (userId: string) => `Bearer ${jwt.sign({ userId }, signingKey, { expiresIn: '5m' })}`
+const path = () => `/api/multitable/sheets/${sheetId}/business-assistant`
+const caps = (id: string) => request(server).get(path()).set('Authorization', token(id))
+const setPolicy = (id: string, mode: string) => request(server).put(path()).set('Authorization', token(id)).send({ mode })
+const interpret = (id: string, text: string) =>
+  request(server).post(`${path()}/interpret`).set('Authorization', token(id)).send({ question: text })
+const view = (id: string, params: Record<string, unknown> = {}) => request(server).get('/api/multitable/view')
+  .set('Authorization', token(id)).query({ sheetId, viewId: gridId, assistant: 'true', ...params })
+
+const count = (id: string, params: Record<string, unknown> = {}) =>
+  view(id, { assistantDetail: 'count', ...params })
+
+describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and model fallback with session HTTP and PostgreSQL', () => {
+  beforeAll(async () => {
+    vi.stubEnv('NODE_ENV', 'production')
+    vi.stubEnv('SECRET_PROVIDER', 'env')
+    vi.stubEnv('JWT_SECRET', signingKey)
+    vi.stubEnv('RBAC_BYPASS', 'false')
+    vi.stubEnv('RBAC_TOKEN_TRUST', 'false')
+    vi.stubEnv('RBAC_OPTIONAL', '0')
+    vi.stubEnv('DB_SSL', 'false')
+    vi.stubEnv('BUSINESS_ASSISTANT_ENABLED', 'true')
+    vi.stubEnv('MULTITABLE_AI_ENABLED', '0')
+    ;({ poolManager: pools } = await import('../../src/integration/db/connection-pool'))
+    const { jwtAuthMiddleware } = await import('../../src/auth/jwt-middleware')
+    const { univerMetaRouter } = await import('../../src/routes/univer-meta')
+    const { getObjectSheetId, getObjectFieldId } = await import('../../src/multitable/provisioning')
+    sheetId = getObjectSheetId(projectId, objectId)
+    const fieldId = (key: string) => getObjectFieldId(projectId, objectId, key)
+    projectField = fieldId('projectNo')
+    labelField = fieldId('componentName')
+    replyField = fieldId('procurementReply')
+    makeOrBuyField = fieldId('makeOrBuy')
+    const app = express()
+    app.use(express.json())
+    app.use(jwtAuthMiddleware)
+    app.use('/api/multitable', univerMetaRouter())
+    server = app.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    for (const [id, role, permissions] of [
+      [manager, 'admin', ['multitable:read', 'multitable:write', 'multitable:share']],
+      [member, 'member', ['multitable:read', 'multitable:write']],
+      [outsider, 'member', ['comments:read']],
+    ] as const) {
+      await q(`INSERT INTO users (id,email,name,password_hash,role,permissions,is_active,is_admin,activation_status,local_password_set,must_change_password)
+        VALUES ($1,$2,$1,'synthetic',$3,$4::jsonb,true,$5,'activated',true,false)`,
+      [id, `${id}@example.invalid`, role, JSON.stringify(permissions), role === 'admin'])
+    }
+    await q('INSERT INTO meta_bases (id,name,owner_id) VALUES ($1,$2,$3)', [baseId, '合成备料 Base', manager])
+    await q('INSERT INTO meta_sheets (id,name,base_id,row_level_read_permissions_enabled) VALUES ($1,$2,$3,true)',
+      [sheetId, '合成备料表', baseId])
+    await q(`INSERT INTO plugin_multitable_object_registry (sheet_id,project_id,object_id,plugin_name)
+      VALUES ($1,$2,$3,'plugin-integration-core')`, [sheetId, projectId, objectId])
+    const definitions = [
+      [projectField, '项目号', 'string', { stockPreparation: { ownership: 'plm_system' } }],
+      [labelField, '组件名称', 'string', { stockPreparation: { ownership: 'plm_system' } }],
+      [replyField, '采购回复', 'string', { stockPreparation: { ownership: 'human_preserved' } }],
+      [makeOrBuyField, '自制外购', 'select', {
+        options: [{ value: '外购' }, { value: '自制' }], stockPreparation: {
+          ownership: 'human_preserved', optionSource: { type: 'config_info', key: 'make_or_buy' },
+        },
+      }],
+      [unrelated, '合成内部备注', 'string', {}],
+      [itemSummary, '物料摘要', 'longText', { aiShortcut: { kind: 'summarize', sourceFieldIds: [projectField, labelField] } }],
+      [quoteExtract, '回复提取', 'string', { aiShortcut: {
+        kind: 'extract', sourceFieldIds: [projectField, replyField], params: { instruction: '私有提取配置文案' },
+      } }],
+      [privateSummary, '内部摘要', 'longText', { aiShortcut: { kind: 'summarize', sourceFieldIds: [labelField] } }],
+    ]
+    for (const [order, [id, name, type, property]] of definitions.entries()) {
+      await q('INSERT INTO meta_fields (id,sheet_id,name,type,property,"order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)',
+        [id, sheetId, name, type, JSON.stringify(property), order])
+    }
+    const filter = { conditions: [{ fieldId: projectField, operator: 'is', value: 'P01' }] }
+    for (const id of [gridId, restrictedGrid]) await q(
+      `INSERT INTO meta_views (id,sheet_id,name,type,filter_info) VALUES ($1,$2,$3,'grid',$4::jsonb)`,
+      [id, sheetId, '合成现场视图', JSON.stringify(filter)])
+    await q(`INSERT INTO meta_view_permissions (view_id,subject_type,subject_id,permission) VALUES ($1,'user',$2,'read')`,
+      [restrictedGrid, manager])
+    for (const [id, number, name, reply] of [
+      [publicRow, 'P01', '合成可见件', '回复仅授权人可见'],
+      [deniedRow, 'P01', '合成受限件', '受限行回复'],
+      [outsideView, 'P02', '另一项目件', '另一项目回复'],
+    ]) await q('INSERT INTO meta_records (id,sheet_id,data) VALUES ($1,$2,$3::jsonb)',
+      [id, sheetId, JSON.stringify({ [projectField]: number, [labelField]: name, [replyField]: reply,
+        [makeOrBuyField]: '外购', [unrelated]: '另一个业务用途的内部备注' })])
+    await q(`INSERT INTO field_permissions (sheet_id,field_id,subject_type,subject_id,visible,read_only)
+      VALUES ($1,$2,'user',$3,false,true)`, [sheetId, replyField, member])
+    await q(`INSERT INTO field_permissions (sheet_id,field_id,subject_type,subject_id,visible,read_only)
+      VALUES ($1,$2,'user',$3,false,true)`, [sheetId, privateSummary, member])
+    await q(`INSERT INTO record_permissions (sheet_id,record_id,subject_type,subject_id,access_level)
+      VALUES ($1,$2,'user',$3,'none')`, [sheetId, deniedRow, member])
+  })
+
+  afterAll(async () => {
+    if (server?.listening) {
+      const closed = once(server, 'close')
+      server.close()
+      await closed
+    }
+    if (pools) {
+      await q('DELETE FROM meta_config_revisions WHERE sheet_id = $1', [sheetId])
+      await q('DELETE FROM field_permissions WHERE sheet_id = $1', [sheetId])
+      await q('DELETE FROM record_permissions WHERE sheet_id = $1', [sheetId])
+      await q('DELETE FROM meta_sheets WHERE id = $1', [sheetId])
+      await q('DELETE FROM meta_bases WHERE id = $1', [baseId])
+      await q('DELETE FROM users WHERE id IN ($1,$2,$3)', [member, manager, outsider])
+    }
+    vi.unstubAllEnvs()
+  })
+
+  it('refuses a deleted sheet before reading policy or suggesting, and preserves the unreadable refusal', async () => {
+    await q('UPDATE meta_sheets SET deleted_at=now() WHERE id=$1', [sheetId])
+    try {
+      expect((await caps(outsider)).status).toBe(403)
+      expect((await caps(manager)).status).toBe(404)
+      expect((await setPolicy(manager, 'disabled')).status).toBe(404)
+      expect((await interpret(manager, 'Synthetic question')).status).toBe(404)
+      const suggested = await request(server).post(path() + '/table-structure')
+        .set('Authorization', token(manager)).send({ question: '创建采购跟进表' })
+      expect(suggested.status).toBe(404)
+    } finally {
+      await q('UPDATE meta_sheets SET deleted_at=NULL WHERE id=$1', [sheetId])
+    }
+  })
+
+  it('reads capabilities only with a session and sheet access, and ordinary editors cannot change policy', async () => {
+    expect((await request(server).get(path())).status).toBe(401)
+    expect((await caps(outsider)).status).toBeGreaterThanOrEqual(403)
+    expect((await caps(manager)).body.data).toMatchObject({ enabled: true, canManage: true, mode: 'inherit' })
+    expect((await caps(member)).body.data).toMatchObject({ enabled: true, canManage: false, mode: 'inherit' })
+    expect((await setPolicy(member, 'disabled')).status).toBe(403)
+    expect((await caps(member)).body.data.mode).toBe('inherit')
+  })
+
+  it('requires an explicit existing accessible view and prohibits seeding, summaries and page offsets', async () => {
+    const missing = await request(server).get('/api/multitable/view').set('Authorization', token(member)).query({ assistant: 'true', sheetId })
+    expect(missing.status).toBe(400)
+    expect((await view(member, { viewId: 'missing-view' })).status).toBe(404)
+    expect((await view(member, { viewId: restrictedGrid })).status).toBe(403)
+    expect((await view(outsider)).status).toBeGreaterThanOrEqual(403)
+    for (const args of [{ seed: 'true' }, { includeLinkSummaries: 'true' }, { offset: '1' }]) {
+      expect((await view(manager, args)).status).toBe(400)
+    }
+    expect((await q('SELECT COUNT(*)::int AS count FROM meta_records WHERE sheet_id=$1', [sheetId])).rows[0].count).toBe(3)
+  })
+
+  it('matches the current user’s filtered records and omits denied rows, fields and pre-permission totals', async () => {
+    const [reader, admin] = await Promise.all([view(member), view(manager)])
+    expect((await count(manager, { limit: 1 })).body).toEqual({ ok: true, data: { count: 2 } })
+    expect((await count(member, { limit: 1 })).body).toEqual({ ok: true, data: { count: 1 } })
+    expect((await count(member, { viewId: restrictedGrid })).status).toBe(403)
+    expect(reader.status, JSON.stringify(reader.body)).toBe(200)
+    expect(admin.status, JSON.stringify(admin.body)).toBe(200)
+    const ordinary = await request(server).get('/api/multitable/view').set('Authorization', token(member)).query({ sheetId, viewId: gridId })
+    expect(ordinary.status, JSON.stringify(ordinary.body)).toBe(200)
+    expect(reader.body.data.rows.map((row: { id: string }) => row.id)).toEqual(ordinary.body.data.rows.map((row: { id: string }) => row.id))
+    expect(reader.body.data.rows).toEqual([expect.objectContaining({
+      id: publicRow, data: { [projectField]: 'P01', [labelField]: '合成可见件', [makeOrBuyField]: '外购' },
+    })])
+    expect(admin.body.data.rows.map((row: { id: string }) => row.id).sort()).toEqual([deniedRow, publicRow].sort())
+    expect(admin.body.data.rows.find((row: { id: string }) => row.id === publicRow).data[replyField]).toBe('回复仅授权人可见')
+    expect(reader.body.data.meta.stockPreparationProcurementFields).toMatchObject({ projectNo: projectField, componentName: labelField })
+    expect(reader.body.data.fields.find((field: { id: string }) => field.id === makeOrBuyField).options)
+      .toEqual([{ value: '外购' }, { value: '自制' }])
+    expect(reader.headers['cache-control']).toContain('no-store')
+    const serialized = JSON.stringify(reader.body)
+    for (const forbidden of [replyField, deniedRow, outsideView, '回复仅授权人可见', '合成受限件', unrelated, '"total":', '"hasMore":']) {
+      expect(serialized).not.toContain(forbidden)
+    }
+    const refused = await view(member, { viewerFilter: JSON.stringify({ conditions: [{ fieldId: replyField, operator: 'is', value: '任意' }] }) })
+    expect(refused.status).toBe(400)
+    expect(JSON.stringify(refused.body)).not.toContain(replyField)
+  })
+
+  it('explains visible AI fields only when every source is visible, without returning examples or prompt configuration', async () => {
+    const params = { assistantDetail: 'aiFields' }
+    const [editor, reader] = await Promise.all([view(manager, params), view(member, params)])
+    expect(editor.status).toBe(200)
+    expect(editor.body.data).toEqual({ modelAvailable: false, fields: [
+      { id: itemSummary, name: '物料摘要', targetType: 'longText', task: 'summarize', editable: true },
+      { id: quoteExtract, name: '回复提取', targetType: 'string', task: 'extract', editable: true },
+      { id: privateSummary, name: '内部摘要', targetType: 'longText', task: 'summarize', editable: true },
+    ] })
+    expect(reader.status).toBe(200)
+    expect(reader.body.data).toEqual({ modelAvailable: false, fields: [
+      { id: itemSummary, name: '物料摘要', targetType: 'longText', task: 'summarize', editable: false },
+    ] })
+    for (const reply of [reader, editor]) {
+      for (const forbidden of [publicRow, replyField, '回复仅授权人可见', '私有提取配置文案']) {
+        expect(JSON.stringify(reply.body)).not.toContain(forbidden)
+      }
+    }
+    await q(`INSERT INTO field_permissions (sheet_id,field_id,subject_type,subject_id,visible,read_only)
+      VALUES ($1,$2,'user',$3,false,true)`, [sheetId, labelField, member])
+    try {
+      expect((await view(member, params)).body.data).toEqual({ modelAvailable: false, fields: [] })
+      expect((await view(member, { ...params, viewId: restrictedGrid })).status).toBe(403)
+    } finally {
+      await q('DELETE FROM field_permissions WHERE sheet_id=$1 AND field_id=$2 AND subject_id=$3', [sheetId, labelField, member])
+    }
+  })
+
+  it('applies the signed-in actor’s personal filter and hidden fields on the same view', async () => {
+    vi.stubEnv('MULTITABLE_ENABLE_PERSONAL_VIEWS', 'true')
+    await q('INSERT INTO meta_view_personal_configs (view_id,user_id,config) VALUES ($1,$2,$3::jsonb)',
+      [gridId, member, JSON.stringify({
+        filterInfo: { conditions: [{ fieldId: projectField, operator: 'is', value: 'P02' }] },
+        hiddenFieldIds: [labelField],
+      })])
+    const extraP02 = `personal-p02-${suffix}-`
+    await q(`INSERT INTO meta_records (id,sheet_id,data)
+      SELECT $1 || n::text,$2,$3::jsonb FROM generate_series(1,2) AS n`,
+    [extraP02, sheetId, JSON.stringify({ [projectField]: 'P02', [makeOrBuyField]: '外购' })])
+    try {
+      const [personal, shared] = await Promise.all([view(member), view(manager)])
+      expect((await count(member)).body.data).toEqual({ count: 3 })
+      expect((await count(manager)).body.data).toEqual({ count: 2 })
+      expect(personal.status).toBe(200)
+      expect(personal.body.data.rows.map((row: { id: string }) => row.id).sort())
+        .toEqual([outsideView, extraP02 + '1', extraP02 + '2'].sort())
+      for (const row of personal.body.data.rows) expect(row.data).toEqual({ [projectField]: 'P02', [makeOrBuyField]: '外购' })
+      expect(JSON.stringify(personal.body)).not.toContain(labelField)
+      expect((await view(member, { assistantDetail: 'aiFields' })).body.data.fields).toEqual([])
+      expect(shared.status, JSON.stringify(shared.body)).toBe(200)
+      expect(shared.body.data.rows.map((row: { id: string }) => row.id).sort()).toEqual([deniedRow, publicRow].sort())
+      expect(shared.body.data.rows[0].data).toHaveProperty(labelField)
+    } finally {
+      await q('DELETE FROM meta_records WHERE sheet_id=$1 AND left(id,length($2))=$2', [sheetId, extraP02])
+      await q('DELETE FROM meta_view_personal_configs WHERE view_id=$1 AND user_id=$2', [gridId, member])
+      vi.stubEnv('MULTITABLE_ENABLE_PERSONAL_VIEWS', 'false')
+    }
+  })
+
+  it('respects a conditional row-deny and caps an oversized first page without publishing a total', async () => {
+    await q('UPDATE meta_sheets SET conditional_read_rules=$2::jsonb WHERE id=$1',
+      [sheetId, JSON.stringify([{ id: 'test-rule', fieldId: labelField, operator: 'eq', value: '合成可见件', effect: 'deny_read' }])])
+    try {
+      const restricted = await view(member)
+      expect(restricted.status).toBe(200)
+      expect(restricted.body.data.rows).toEqual([])
+      expect((await count(member, { limit: 1 })).body.data).toEqual({ count: 0 })
+      expect((await count(manager, { limit: 1 })).body.data).toEqual({ count: 2 })
+    } finally {
+      await q("UPDATE meta_sheets SET conditional_read_rules='[]'::jsonb WHERE id=$1", [sheetId])
+    }
+    const batch = `window-${suffix}-`
+    await q(`INSERT INTO meta_records (id,sheet_id,data)
+      SELECT $1 || n::text,$2,$3::jsonb FROM generate_series(1,205) AS n`,
+    [batch, sheetId, JSON.stringify({ [projectField]: 'P01', [labelField]: '合成窗口件' })])
+    try {
+      const bounded = await view(manager, { limit: 5000 })
+      expect(bounded.status).toBe(200)
+      expect(bounded.body.data.rows).toHaveLength(200)
+      expect((await count(manager, { limit: 1 })).body).toEqual({ ok: true, data: { count: 207 } })
+      expect((await count(member, { limit: 1 })).body).toEqual({ ok: true, data: { count: 206 } })
+      expect(bounded.body.data).not.toHaveProperty('page')
+      expect(JSON.stringify(bounded.body)).not.toContain('"total":')
+    } finally {
+      await q('DELETE FROM meta_records WHERE sheet_id=$1 AND left(id,length($2))=$2', [sheetId, batch])
+    }
+  })
+
+  it('counts at the scan boundary and returns only a refusal above it or for the People directory', async () => {
+    const batch = `cap-${suffix}-`
+    await q(`INSERT INTO meta_records (id,sheet_id,data)
+      SELECT $1 || n::text,$2,$3::jsonb FROM generate_series(1,9997) AS n`,
+    [batch, sheetId, JSON.stringify({ [projectField]: 'P01' })])
+    try {
+      // The shared view matches 9,999 of the 10,000 records. One of its matches is denied to the member.
+      expect((await count(manager, { limit: 1 })).body).toEqual({ ok: true, data: { count: 9999 } })
+      expect((await count(member, { limit: 1 })).body).toEqual({ ok: true, data: { count: 9998 } })
+      await q('INSERT INTO meta_records (id,sheet_id,data) VALUES ($1,$2,$3::jsonb)',
+        [batch + 'overflow', sheetId, JSON.stringify({ [projectField]: 'P02' })])
+      const overflow = await count(member, { limit: 1 })
+      expect(overflow.status).toBe(413)
+      expect(overflow.body).toEqual({ ok: false, error: { code: 'ASSISTANT_VIEW_TOO_LARGE', message: expect.any(String) } })
+      expect(JSON.stringify(overflow.body)).not.toMatch(/10001|10000|9999|9998/)
+    } finally {
+      await q('DELETE FROM meta_records WHERE sheet_id=$1 AND left(id,length($2))=$2', [sheetId, batch])
+    }
+
+    const { SYSTEM_PEOPLE_SHEET_DESCRIPTION } = await import('../../src/multitable/system-sheet-predicate')
+    await q('UPDATE meta_sheets SET description=$2 WHERE id=$1', [sheetId, SYSTEM_PEOPLE_SHEET_DESCRIPTION])
+    try {
+      const directory = await count(manager)
+      expect(directory.status).toBe(403)
+      expect(directory.body).not.toHaveProperty('data')
+      expect(directory.body.error).not.toHaveProperty('total')
+    } finally {
+      await q('UPDATE meta_sheets SET description=NULL WHERE id=$1', [sheetId])
+    }
+  })
+
+  it('enforces deployment and sheet switches at read and interpretation, and recovers through an authorized policy update', async () => {
+    expect((await setPolicy(manager, 'disabled')).body.data).toMatchObject({ enabled: false, mode: 'disabled' })
+    try {
+      expect((await caps(member)).body.data.enabled).toBe(false)
+      expect((await view(member)).status).toBe(403)
+      expect((await count(member)).status).toBe(403)
+      expect((await view(member, { assistantDetail: 'aiFields' })).status).toBe(403)
+      expect((await interpret(member, '帮我看看')).status).toBe(403)
+    } finally {
+      expect((await setPolicy(manager, 'inherit')).status).toBe(200)
+    }
+    vi.stubEnv('BUSINESS_ASSISTANT_ENABLED', 'TRUE')
+    try {
+      expect((await caps(member)).body.data.enabled).toBe(false)
+      expect((await view(member)).status).toBe(403)
+      expect((await count(member)).status).toBe(403)
+      expect((await view(member, { assistantDetail: 'aiFields' })).status).toBe(403)
+      expect((await interpret(member, '帮我看看')).status).toBe(403)
+    } finally {
+      vi.stubEnv('BUSINESS_ASSISTANT_ENABLED', 'true')
+    }
+    const reading = await view(member)
+    expect(reading.status).toBe(200)
+    const offline = await interpret(member, '这个项目下一步怎么安排')
+    expect(offline.status, JSON.stringify(offline.body)).toBe(200)
+    expect(offline.body.data).toEqual({ available: false, intent: 'clarify' })
+  })
+})

@@ -55,6 +55,23 @@
       <button v-if="activeBaseId" class="mt-workbench__mgr-btn" data-action="open-history" @click="historyDeepLinkBatchId = null; showHistory = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.history" /></el-icon> {{ isZh ? '历史' : 'History' }}</button>
       <button v-if="workbench.activeSheetId.value" class="mt-workbench__mgr-btn" data-action="open-config-history" @click="openConfigHistory"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.configHistory" /></el-icon> {{ isZh ? '配置历史' : 'Config history' }}</button>
       <button v-if="workbench.activeSheetId.value" class="mt-workbench__mgr-btn" data-action="open-archive-recovery" @click="showRecoveryArchive = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.archiveRecovery" /></el-icon> {{ isZh ? '归档恢复' : 'Archive recovery' }}</button>
+      <MetaBusinessAssistant
+        :client="workbench.client"
+        :is-zh="isZh"
+        :base-id="activeBaseId || ''"
+        :base-name="activeBaseName"
+        :sheet-id="workbench.activeSheetId.value || ''"
+        :sheet-name="activeSheetName"
+        :view-id="workbench.activeViewId.value || ''"
+        :view-name="workbench.activeView.value?.name || ''"
+        :can-read-sheet="assistantCanReadSheet"
+        :can-read-view="assistantCanReadView"
+        :can-create-sheet="canCreateBasesAndSheets"
+        :unsaved-filters="grid.sortFilterDirty?.value === true"
+        :search="searchText"
+        :viewer-filter="grid.viewerFilterParam?.value"
+        :open-table="onOpenAssistantTable"
+      />
     </div>
     <ResetToPointPicker
       v-if="workbench.activeSheetId.value"
@@ -1035,6 +1052,8 @@ import MetaImportModal from '../components/MetaImportModal.vue'
 import MetaBulkEditDialog from '../components/MetaBulkEditDialog.vue'
 import MetaMentionPopover from '../components/MetaMentionPopover.vue'
 import MetaDashboardView from '../components/MetaDashboardView.vue'
+import MetaBusinessAssistant from '../components/MetaBusinessAssistant.vue'
+import type { AssistantTableResult } from '../api/businessAssistantDrafts'
 import { MtButton } from '../ui'
 import type { MetaBase } from '../types'
 import { bulkImportRecords } from '../import/bulk-import'
@@ -2117,6 +2136,16 @@ const mentionDisplayFieldId = computed(() =>
   ?? null,
 )
 const canConfigureCurrentView = computed(() => currentViewPermission.value?.canConfigure ?? true)
+const assistantCanReadSheet = computed(() =>
+  Boolean(workbench.activeSheetId.value) && !capabilitiesStale.value && workbench.capabilities.value?.canRead === true,
+)
+const assistantCanReadView = computed(() =>
+  assistantCanReadSheet.value
+  && Boolean(workbench.activeViewId.value)
+  && currentViewPermission.value?.canAccess !== false
+  && activeViewType.value !== 'form'
+  && !showDashboardView.value,
+)
 const limitedCapabilityLabels = computed(() => {
   const labels: string[] = []
   if (!caps.canCreateRecord.value) labels.push('record creation')
@@ -4901,6 +4930,11 @@ async function onViewPermissionUpdated() {
 }
 
 // --- Sheet management ---
+async function onOpenAssistantTable({ baseId, sheetId, viewId }: AssistantTableResult): Promise<void> {
+  const result = await requestExternalContextSync({ baseId, sheetId, viewId }, { confirmIfBlocked: true })
+  if (result.status === 'failed') throw new Error('Unable to open assistant table')
+}
+
 async function onCreateSheet(name: string) {
   if (!canCreateBasesAndSheets.value) {
     showError(wb('toast.sheetCreateBlocked', isZh.value))

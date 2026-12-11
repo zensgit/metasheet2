@@ -1,3 +1,5 @@
+import { createBusinessAssistantRoutes } from './business-assistant'
+import { businessAssistantEmptyTableRouter } from './business-assistant-empty-table'
 import { legacyGrantAllowsPublicForm } from '../auth/dingtalk-legacy-resource-scope'
 import type { Request, Response } from 'express'
 import { randomUUID, createHash } from 'crypto'
@@ -24,7 +26,9 @@ import {
   stripHumanWriteLockKey,
   withHumanWriteLockKey,
 } from '../multitable/human-write-lock'
-import { validateAiShortcutFieldProperty } from '../multitable/ai-shortcut-config'
+import { AiProviderClient } from '../services/ai-provider-client'
+import { resolveShortcutAvailability } from '../services/ai-shortcut-availability'
+import { AI_SHORTCUT_TARGET_FIELD_TYPES, parseAiShortcutConfig, validateAiShortcutSourceFields, validateAiShortcutFieldProperty } from '../multitable/ai-shortcut-config'
 import { withFieldRequiredWhenRule, withFieldVisibilityRule } from '../multitable/field-visibility-rule'
 import { parseConditionalRules } from '../multitable/permission-rule-evaluator'
 import { withFormLayout, projectPublicFormLayout, sanitizeFormRedirectUrl } from '../multitable/form-layout'
@@ -231,6 +235,8 @@ import {
   parseViewerFilterParam,
   viewerFilterFieldsPermitted,
 } from '../multitable/viewer-filter'
+import { assistantSessionAuthorityCurrent, assistantSessionUser, isBusinessAssistantEnabled, readBusinessAssistantMode } from '../multitable/business-assistant-policy'
+import { resolveProcurementFieldBindings } from '../multitable/stock-preparation-procurement-bindings'
 import { isApiTokenBearer } from '../multitable/oapi-read-allowlist'
 import { managedFieldDeleteRefusalBody, resolveManagedFieldDeleteRefusal } from '../multitable/managed-field-delete-guard'
 import {
@@ -8696,6 +8702,12 @@ export interface RecoveryArchiveRouterDatabaseRuntime {
 
 export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router {
   const router = Router()
+  router.use(createBusinessAssistantRoutes())
+  router.use('/business-assistant', businessAssistantEmptyTableRouter({
+    acquireLinkTargetMaterializationLock,
+    validateSheetCreateNoRetroactiveCrossBaseLink,
+    viewHistoryKeys: VIEW_CONFIG_HISTORY_KEYS,
+  }))
   const injectedRecoveryArchiveDatabase = options.recoveryArchiveDatabaseRuntime
   if (
     (options.recoveryArchiveRuntime || injectedRecoveryArchiveDatabase) &&
@@ -18143,6 +18155,20 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   router.get('/view', apiTokenAuth, oapiScopeGuard, requireScope('records:read'), async (req: Request, res: Response) => {
     const sheetIdParam = typeof req.query.sheetId === 'string' ? req.query.sheetId.trim() : undefined
     const viewIdParam = typeof req.query.viewId === 'string' ? req.query.viewId.trim() : undefined
+    const assistant = req.query.assistant === 'true'
+    const assistantCount = assistant && req.query.assistantDetail === 'count'
+    const assistantScanLimit = 10000
+    if (assistant) {
+      res.setHeader('Cache-Control', 'no-store')
+      if (!assistantSessionUser(req)) return sendManualRowsSessionOnly(res)
+      if (!isBusinessAssistantEnabled()) return sendForbidden(res)
+      if (!sheetIdParam || !viewIdParam || req.query.seed !== undefined || req.query.includeLinkSummaries !== undefined
+        || (req.query.offset !== undefined && req.query.offset !== '0')
+        || (req.query.assistantDetail !== undefined && req.query.assistantDetail !== 'aiFields' && !assistantCount)
+        || (req.query.limit !== undefined && (typeof req.query.limit !== 'string' || !/^[1-9][0-9]{0,8}$/.test(req.query.limit)))) {
+        return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'A bounded first page of an explicit existing view is required' } })
+      }
+    }
     const seed = req.query.seed === 'true'
     const includeLinkSummaries = req.query.includeLinkSummaries === 'true'
     const search = normalizeSearchTerm(req.query.search)
@@ -18156,6 +18182,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     let limit = Number.isFinite(limitParam) ? Math.min(Math.max(limitParam!, 1), 5000) : undefined
     let offset = Number.isFinite(offsetParam) ? Math.max(offsetParam!, 0) : 0
 
+    if (assistant) limit = assistantCount ? assistantScanLimit + 1 : Math.min(limit ?? 50, 200)
     try {
       const pool = poolManager.get()
       const resolved = await orRefuseSheetViewMismatch(res, resolveMetaSheetId(pool as unknown as { query: QueryFn }, {
@@ -18165,7 +18192,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // null = the view names another sheet; the values-free 404 is already on the wire (#5946).
       if (!resolved) return
       const sheetId = resolved.sheetId
-      const viewConfig = resolved.view
+      let viewConfig = resolved.view
       const { access, capabilities, capabilityOrigin, sheetScope, sheetLiveness } = await resolveSheetReadableCapabilities(req, pool.query.bind(pool), sheetId)
       if (!access.userId) {
         return res.status(401).json({ error: 'Authentication required' })
@@ -18189,7 +18216,19 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // 404 above (it must add no oracle) and BEFORE every record query below, so the SQL itself asks for
       // at most the window. `readBound.bounded` is false for every ordinary sheet and every branch below
       // is then byte-identical to before.
+      if (assistant) {
+        if (!await assistantSessionAuthorityCurrent(pool.query.bind(pool), access)) return sendForbidden(res)
+        if (!viewConfig || viewConfig.id !== viewIdParam) return sendSheetNotLive(res, 'absent')
+        if (await readBusinessAssistantMode(pool.query.bind(pool), sheetId) !== 'inherit') return sendForbidden(res)
+        const scopes = await loadViewPermissionScopeMap(pool.query.bind(pool), [viewConfig.id], access.userId)
+        if (!deriveViewPermissions([viewConfig], capabilities, scopes)[viewConfig.id]?.canAccess) return sendForbidden(res)
+        if (isPersonalViewsEnabled()) {
+          const overlays = await fetchPersonalViewConfigsForViews(pool.query.bind(pool), [viewConfig.id], access.userId)
+          viewConfig = applyPersonalViewOverlay(viewConfig, overlays.get(viewConfig.id))
+        }
+      }
       const readBound = await resolvePeopleSheetReadBound(pool.query.bind(pool), sheetId)
+      if (assistantCount && refuseBoundedSheetBulkRead(res, readBound)) return
       const boundedWindow = boundReadWindow(readBound, { limit, offset })
       limit = boundedWindow.limit
       offset = boundedWindow.offset
@@ -18238,6 +18277,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // appears in the returned field list (parity with how a masked lookup keeps its column); only
       // the per-row materialized value is withheld.
       allowedFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, visiblePropertyFields, allowedFieldIds)
+      if (assistant && req.query.assistantDetail === 'aiFields' && viewConfig) {
+        const displayPermissions = deriveFieldPermissions(visiblePropertyFields, capabilities, { hiddenFieldIds: viewConfig.hiddenFieldIds ?? [], fieldScopeMap })
+        const visible = visiblePropertyFields.filter(field => allowedFieldIds.has(field.id) && displayPermissions[field.id]?.visible)
+        const sourceTypes = new Map(visible.map(field => [field.id, field.type]))
+        const explanations = visible.flatMap(field => {
+          if (!AI_SHORTCUT_TARGET_FIELD_TYPES.has(field.type)) return []
+          const parsed = parseAiShortcutConfig(field.property?.aiShortcut)
+          if ('error' in parsed || validateAiShortcutSourceFields(parsed.config, sourceTypes)) return []
+          return [{ id: field.id, name: field.name, targetType: field.type, task: parsed.config.kind, editable: capabilities.canManageFields }]
+        })
+        return res.json({ ok: true, data: { fields: explanations, modelAvailable: resolveShortcutAvailability(new AiProviderClient()) } })
+      }
       const fieldTypeById = new Map(visiblePropertyFields.map((f) => [f.id, resolveEffectiveFieldType(f)] as const))
       // #2038 (a): search/sort/filter SELECTION is gated by allowedFieldIds (layer-3, the field-read gate) —
       // a field_permissions-denied field is treated as unavailable (not searchable/filterable/sortable),
@@ -18245,6 +18296,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // layer-1 (view.hidden_field_ids) stays display-only here (a readable-but-view-hidden field is still
       // searchable). Denied fields are SILENTLY dropped — NOT added to the "field doesn't exist" warning below.
       const searchableFields = visiblePropertyFields.filter((field) => allowedFieldIds.has(field.id) && isSearchableFieldType(field.type))
+      if (assistant && (rawSortRules.some(rule => !allowedFieldIds.has(rule.fieldId))
+        || collectLeafConditions(rawFilterInfo).some(condition => !allowedFieldIds.has(condition.fieldId)))) {
+        return sendForbidden(res)
+      }
       const searchableFieldIds = searchableFields.map((field) => field.id)
       const warnings: string[] = []
 
@@ -18360,10 +18415,14 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           }
         }
       } else if (hasInMemoryProcessing) {
-        const recordRes = await pool.query(
-          'SELECT id, version, data, created_at, locked, locked_by, locked_at FROM meta_records WHERE sheet_id = $1 ORDER BY created_at ASC, id ASC',
-          [sheetId],
-        )
+        const orderedRecordsSql = 'SELECT id, version, data, created_at, locked, locked_by, locked_at FROM meta_records WHERE sheet_id = $1 ORDER BY created_at ASC, id ASC'
+        // View filters can need in-memory evaluation. Refuse before loading an unbounded sheet.
+        const recordRes = assistant
+          ? await pool.query(orderedRecordsSql + ' LIMIT $2', [sheetId, assistantScanLimit + 1])
+          : await pool.query(orderedRecordsSql, [sheetId])
+        if (assistant && recordRes.rows.length > assistantScanLimit) {
+          return res.status(413).json({ ok: false, error: { code: 'ASSISTANT_VIEW_TOO_LARGE', message: 'View exceeds the assistant processing limit' } })
+        }
 
         let all = recordRes.rows.map((r: any) => ({
           id: String(r.id),
@@ -18527,6 +18586,22 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         page = boundPageMeta(readBound, page ?? { offset, limit: limit ?? readBound.maxItems, total: rows.length, hasMore: false })
       }
 
+      if (assistant && viewConfig) {
+        if (assistantCount && (rows.length > assistantScanLimit || page?.hasMore)) {
+          return res.status(413).json({ ok: false, error: { code: 'ASSISTANT_VIEW_TOO_LARGE', message: 'View exceeds the assistant processing limit' } })
+        }
+        const query = pool.query.bind(pool)
+        if (!access.isAdminRole && await loadRowLevelReadDenyEnabled(query, sheetId)) {
+          const denied = await loadDeniedRecordIds(query, sheetId, access.userId, rows.map(row => row.id))
+          rows = rows.filter(row => !denied.has(row.id))
+        }
+        if (assistantCount) {
+          const scopes = await loadViewPermissionScopeMap(query, [viewConfig.id], access.userId)
+          if (!deriveViewPermissions([viewConfig], capabilities, scopes)[viewConfig.id]?.canAccess || await readBusinessAssistantMode(query, sheetId) !== 'inherit') return sendForbidden(res)
+          return res.json({ ok: true, data: { count: rows.length } })
+        }
+      }
+
       const linkValuesByRecord = await loadLinkValuesByRecord(
         pool.query.bind(pool),
         rows.map((r) => r.id),
@@ -18610,6 +18685,30 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             })
           }
         }
+      }
+      if (assistant && viewConfig) {
+        const query = pool.query.bind(pool)
+        const viewScopes = await loadViewPermissionScopeMap(query, [viewConfig.id], access.userId)
+        const viewPermissions = deriveViewPermissions([viewConfig], capabilities, viewScopes)
+        if (!viewPermissions[viewConfig.id]?.canAccess || await readBusinessAssistantMode(query, sheetId) !== 'inherit') return sendForbidden(res)
+        const fieldPermissions = deriveFieldPermissions(visiblePropertyFields, capabilities, { hiddenFieldIds: viewConfig.hiddenFieldIds ?? [], fieldScopeMap })
+        const bindings = await resolveProcurementFieldBindings(query, sheetId, fields, allowedFieldIds)
+        const outputIds = new Set(Object.values(bindings).filter(id => id === bindings.active || fieldPermissions[id]?.visible))
+        const outputFields = visiblePropertyFields.filter(field => outputIds.has(field.id)).map(field => ({
+          id: field.id, name: field.name, type: field.type,
+          ...(field.id === bindings.makeOrBuy ? { options: field.options ?? [] } : {}),
+        }))
+        return res.json({ ok: true, data: {
+          id: sheetId, fields: outputFields,
+          rows: rows.map(row => ({ id: row.id, version: row.version, data: filterRecordDataByFieldIds(row.data, outputIds) })),
+          view: { id: viewConfig.id, sheetId, name: viewConfig.name, type: viewConfig.type },
+          meta: {
+            stockPreparationProcurementFields: Object.fromEntries(Object.entries(bindings).filter(([, id]) => outputIds.has(id))),
+            ...(warnings.length ? { warnings: ['View evaluation requires review'] } : {}),
+            permissions: { viewPermissions, fieldPermissions: Object.fromEntries(outputFields.map(field => [field.id, fieldPermissions[field.id]])),
+              rowActionOverrides: Object.fromEntries(rows.filter(row => plmRowDisplay.manualIds.has(row.id)).map(row => [row.id, { manualSupplement: true, canEdit: false, canDelete: false, canComment: false }])) },
+          },
+        } })
       }
       const linkSummaries = includeLinkSummaries
         ? filterRecordFieldSummaryMap(

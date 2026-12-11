@@ -312,6 +312,10 @@ export interface MetaViewData {
 }
 
 export interface MetaViewMeta {
+  stockPreparationProcurementFields?: Partial<Record<
+    'projectNo' | 'active' | 'makeOrBuy' | 'procurementReply' | 'procurementDone' | 'procurementReplyDate'
+    | 'componentSourceId' | 'componentCode' | 'componentName', string
+  >>
   warnings?: string[]
   computedFilterSort?: boolean
   ignoredSortFieldIds?: string[]

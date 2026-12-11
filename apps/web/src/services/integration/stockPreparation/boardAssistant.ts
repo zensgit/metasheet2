@@ -16,9 +16,41 @@ export const BOARD_QUESTIONS = [
     zh: '当前项目有多少个归档批次？',
     en: 'How many archive batches are there?',
   },
+  {
+    id: 'unanswered_purchases',
+    zh: '哪些外购项还没回复？',
+    en: 'Which purchased items are awaiting a reply?',
+  },
+  {
+    id: 'unfinished_purchases',
+    zh: '哪些采购还没完成？',
+    en: 'Which purchases are unfinished?',
+  },
+  {
+    id: 'live_changes',
+    zh: '现场刷新有哪些变化？',
+    en: 'What changed in the live stock-preparation project?',
+  },
+  {
+    id: 'archive_changes',
+    zh: '最近两次归档快照有什么变化？',
+    en: 'What changed between the latest archived snapshots?',
+  },
 ] as const satisfies readonly { id: string; zh: string; en: string }[]
 
 type BoardQuestionId = typeof BOARD_QUESTIONS[number]['id']
+
+export type ProcurementQuestionId = Extract<BoardQuestionId, 'unanswered_purchases' | 'unfinished_purchases'>
+export type ChangeQuestionId = Extract<BoardQuestionId, 'live_changes' | 'archive_changes'>
+export type ProjectSummaryQuestionId = Exclude<BoardQuestionId, ProcurementQuestionId | ChangeQuestionId>
+
+export function isChangeQuestion(id: BoardQuestionId): id is ChangeQuestionId {
+  return id === 'live_changes' || id === 'archive_changes'
+}
+
+export function isProcurementQuestion(id: BoardQuestionId): id is ProcurementQuestionId {
+  return id === 'unanswered_purchases' || id === 'unfinished_purchases'
+}
 
 const EXTRA_ALIASES: Record<BoardQuestionId, readonly string[]> = {
   active_rows: [
@@ -34,6 +66,10 @@ const EXTRA_ALIASES: Record<BoardQuestionId, readonly string[]> = {
     'How many pending decisions are there',
     'How many items need confirmation',
   ],
+  live_changes: ['上次变了什么', '当前刷新计划是什么', '上次刷新变了什么'],
+  archive_changes: ['上次归档变了什么', '有哪些归档变化'],
+  unanswered_purchases: ['哪些外购项未回复', '哪些外购项还没有采购回复'],
+  unfinished_purchases: ['哪些外购项未完成', '哪些采购尚未完成'],
   archive_batches: [
     '有多少归档批次',
     '归档批次有多少',
@@ -69,7 +105,7 @@ function plural(count: number, singular: string, pluralForm: string): string {
 }
 
 export function answerBoardQuestion(
-  id: BoardQuestionId,
+  id: ProjectSummaryQuestionId,
   board: StockPreparationProjectBoard,
   locale: string,
 ): string {
