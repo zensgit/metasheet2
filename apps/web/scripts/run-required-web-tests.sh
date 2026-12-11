@@ -1868,6 +1868,7 @@ exec npx vitest run \
   DirectoryDeprovisionEvidencePanel.spec.ts \
   DirectoryIntegrationIdentityPanel.spec.ts \
   directoryManagementView \
+  directoryMemberComparison \
   employeeCardOAuthFlow \
   featureFlagsApprovalMobile \
   ForcePasswordChangeView.spec.ts \
