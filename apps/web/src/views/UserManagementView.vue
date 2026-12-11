@@ -331,16 +331,27 @@
         </label>
       </div>
       <fieldset v-if="namespaceAdmissionCapability === 'ready'" class="user-admin__create-grid" data-testid="create-admission-namespaces">
-        <legend>插件使用（默认都不开通）</legend>
+        <legend>新用户的插件使用权限</legend>
         <p v-for="note in createAdmissionOffer.notes" :key="note" class="user-admin__hint" data-testid="create-admission-unknown">{{ note }}</p>
-        <p v-if="createAdmissionOffer.namespaces.length === 0 && createAdmissionOffer.notes.length === 0" class="user-admin__hint">没有可勾选的插件使用。</p>
+        <p v-if="attendancePluginOfferBlocked" class="user-admin__hint" data-testid="attendance-plugin-offer-blocked">
+          没有可勾选的考勤插件。请到
+          <router-link to="/admin/roles">角色管理</router-link>
+          确认「考勤员工」包含考勤读取和考勤写入，然后重新加载本页。
+        </p>
+        <p v-else-if="createAdmissionOffer.namespaces.length === 0 && createAdmissionOffer.notes.length === 0" class="user-admin__hint">没有可勾选的插件使用。</p>
         <label v-for="namespace in createAdmissionOffer.namespaces" :key="namespace" class="user-admin__toggle">
           <input
             type="checkbox"
-            :checked="createAdmissionNamespaces.includes(namespace)"
+            :checked="checkedCreateNamespaces().includes(namespace)"
+            :disabled="namespace === 'attendance' && !attendanceSetupReady"
             @change="toggleCreateAdmission(namespace, $event)"
           />
-          <span>{{ namespace }}</span>
+          <span>
+            {{ namespace === 'attendance' && employeeAttendancePreset ? '开通员工考勤' : admissionNamespaceTitle(namespace) }}
+            <small v-if="namespace === 'attendance' && employeeAttendancePreset">可查看本人考勤、上下班打卡和申请补卡。</small>
+            <small v-else-if="admissionNamespaceDetail(namespace)">{{ admissionNamespaceDetail(namespace) }}</small>
+            <small class="user-admin__code">{{ namespace }}</small>
+          </span>
         </label>
       </fieldset>
       <p v-else-if="namespaceAdmissionCapability === 'unavailable'" class="user-admin__hint" data-testid="namespace-admission-capability">
@@ -357,6 +368,7 @@
       </button>
       <p v-if="attendanceSetupLoadError" class="user-admin__hint">
         {{ attendanceSetupLoadError }}
+        <router-link to="/attendance?tab=admin">核对考勤配置与权限</router-link>
       </p>
       <p class="user-admin__hint" data-create-user-org-hint>{{ attendanceOrgHint }}</p>
       <p v-if="attendanceOnboardingOrgNote" class="user-admin__hint" data-create-user-attendance-org-note>
@@ -374,6 +386,7 @@
         新用户临时密码：{{ createdTemporaryPassword }}
       </p>
       <div v-if="createdAttendanceOnboardingTarget" class="user-admin__preset user-admin__attendance-next" data-attendance-onboarding-next-step>
+        <p v-if="createdAttendanceResult" data-testid="created-attendance-result">{{ createdAttendanceResult }}</p>
         <strong>下一步：补齐考勤配置</strong>
         <p>{{ createdAttendanceOnboardingSummary }}</p>
         <div class="user-admin__role-actions">
@@ -1135,7 +1148,8 @@
             </div>
             <div v-if="memberAdmission?.namespaceAdmissions?.length" class="user-admin__role-list">
               <article v-for="admission in memberAdmission.namespaceAdmissions || []" :key="admission.namespace" class="user-admin__role-card user-admin__role-card--namespace">
-                <strong>{{ admission.namespace }}</strong>
+                <strong>{{ admissionNamespaceTitle(admission.namespace) }}</strong>
+                <small class="user-admin__code">{{ admission.namespace }}</small>
                 <span v-if="admission.updatedAt">更新时间：{{ formatDate(admission.updatedAt) }}</span>
                 <div class="user-admin__chips">
                   <span class="user-admin__chip" :class="{ 'user-admin__chip--success': admission.hasRole, 'user-admin__chip--danger': !admission.hasRole }">
@@ -1484,7 +1498,6 @@ import {
   AUTHORIZATION_MEMBER_CHANGED_MESSAGE,
   AUTHORIZATION_NOT_CHECKED_MESSAGE,
   AUTHORIZATION_PENDING_MESSAGE,
-  AUTHORIZATION_PREVIEW_FAILED_MESSAGE,
   AUTHORIZATION_PRINCIPAL_CHANGED_MESSAGE,
   AUTHORIZATION_PRINCIPAL_MISSING_MESSAGE,
   INDEPENDENT_BATCH_FLOW_MESSAGE,
@@ -1498,7 +1511,11 @@ import {
   authorizationLiveReadAgrees,
   memberPageCanVerifyAction,
   describeAdmissionChange,
+  describeAuthorizationPreviewFailure,
   describeVerifiedAuthorization,
+  authorizationPreviewFailureIsCatalogChange,
+  namespacesImpliedByGrant,
+  presentAdmissionNamespace,
   buildAdmissionDisableAuthorization,
   buildAdmissionEnableAuthorization,
   buildCreateUserAuthorization,
@@ -1824,6 +1841,8 @@ const loadingSessions = ref(false)
 const loadingDingTalk = ref(false)
 const loadingAdmission = ref(false)
 const attendanceSetupLoading = ref(false)
+const attendanceSetupReady = ref(false)
+const createdAttendanceResult = ref('')
 const bulkBusy = ref(false)
 const managementBusy = ref(false)
 const activeCreate = shallowRef<InviteCreation | null>(null)
@@ -2000,6 +2019,7 @@ const selectedUserId = ref('')
 const retainedSelectionId = ref('')
 const namespaceAdmissionCapability = ref<'unknown' | 'ready' | 'unavailable'>('unknown')
 const createAdmissionNamespaces = ref<string[]>([])
+const employeeAttendanceChoice = ref<boolean | null>(null)
 const authorizationDraft = ref<AdminAuthorizationDraft | null>(null)
 const authorizationPhrase = ref('')
 const memberAuthorizationBusy = ref(false)
@@ -2235,7 +2255,36 @@ const unverifiedInviteMembership = computed(() =>
   Boolean(createForm.value.attendanceOrgId) && !attendanceOrgOptions.value.includes(createForm.value.attendanceOrgId),
 )
 const selectedPreset = computed(() => accessPresets.value.find((preset) => preset.id === createForm.value.presetId) || null)
+// An unconfigured ordinary invite can use the existing self-service preset. An explicit
+// preset/role wins, and a locally broadened role must never become an automatic grant.
+const employeeAttendancePreset = computed(() => {
+  const form = createForm.value
+  if (form.role !== 'user' || (form.presetId && form.presetId !== 'attendance-employee')
+    || (form.roleId && form.roleId !== 'attendance_employee')) return null
+  const preset = accessPresets.value.find(item => item.id === 'attendance-employee')
+  const role = catalogRole('attendance_employee')
+  const selfPermissions = ['attendance:read', 'attendance:write']
+  if (preset?.role !== 'user' || preset.roleId !== 'attendance_employee' || !role
+    || !Array.isArray(role.permissions) || !Array.isArray(preset.permissions)
+    || !selfPermissions.every(code => preset.permissions.includes(code))
+    || ![...role.permissions, ...preset.permissions].every(code => selfPermissions.includes(code))) return null
+  return preset
+})
+const employeeAttendanceEnabled = computed(() => attendanceSetupReady.value
+  && namespaceAdmissionCapability.value === 'ready'
+  && (employeeAttendanceChoice.value ?? Boolean(employeeAttendancePreset.value)))
+const inviteGrantPreset = computed(() => selectedPreset.value
+  ?? (employeeAttendanceEnabled.value ? employeeAttendancePreset.value : null))
+const inviteGrantRoleId = computed(() => createForm.value.roleId.trim() || inviteGrantPreset.value?.roleId || '')
 const createAdmissionOffer = computed(() => offeredCreateNamespaces())
+const attendancePluginOfferBlocked = computed(() => {
+  const preset = selectedPreset.value
+  const roleId = createForm.value.roleId.trim()
+  const attendanceSelection = preset?.productMode === 'attendance'
+    || preset?.id.startsWith('attendance-') === true
+    || roleId.startsWith('attendance_')
+  return attendanceSelection && !createAdmissionOffer.value.namespaces.includes('attendance')
+})
 const presetInheritedPreview = computed(() => presetInheritedState())
 const attendanceOrgHint = computed(() => {
   if (unverifiedInviteMembership.value) {
@@ -3480,6 +3529,8 @@ function syncInviteSession(): boolean {
     pending.readbacks.abort()
     if (pending.createdUserId && selectedUserId.value === pending.createdUserId) clearStaleUserSelection()
   }
+  attendanceSetupReady.value = false
+  employeeAttendanceChoice.value = null
   attendanceGroups.value = []
   attendanceShifts.value = []
   attendanceOrgOptions.value = []
@@ -3500,6 +3551,7 @@ function syncInviteSession(): boolean {
   createdTemporaryPassword.value = ''
   createdInviteMessage.value = ''
   createdOnboarding.value = null
+  createdAttendanceResult.value = ''
   createdAttendanceOnboardingTarget.value = null
   // Keep the same admin's explicit membership choice through the switch barrier.
   // A different account (or sign-out) starts a fresh invitation.
@@ -3521,6 +3573,7 @@ function syncInviteSession(): boolean {
 async function loadAttendanceOnboardingOptions(session: InviteSession): Promise<void> {
   if (!inviteStillCurrent(session)) return
   attendanceSetupLoading.value = true
+  attendanceSetupReady.value = false
   attendanceSetupLoadError.value = ''
   try {
     const [groupsResponse, shiftsResponse] = await Promise.all([
@@ -3541,11 +3594,12 @@ async function loadAttendanceOnboardingOptions(session: InviteSession): Promise<
 
     attendanceGroups.value = normalizeAttendanceGroupOptions(groupsPayload)
     attendanceShifts.value = normalizeAttendanceShiftOptions(shiftsPayload)
+    attendanceSetupReady.value = true
   } catch {
     if (!inviteStillCurrent(session)) return
     attendanceGroups.value = []
     attendanceShifts.value = []
-    attendanceSetupLoadError.value = '考勤配置选项暂不可用，可创建后从下一步进入考勤管理配置。'
+    attendanceSetupLoadError.value = '考勤配置选项暂不可用，暂不能在本次邀请中开通员工考勤。可创建后从下一步进入考勤管理配置。'
   } finally {
     if (inviteStillCurrent(session)) attendanceSetupLoading.value = false
   }
@@ -4077,13 +4131,18 @@ async function loadMemberAdmission(userId?: string, creation?: InviteCreation): 
       return
     }
 
-    const admission = memberAdmissionFromData(payload.data as Record<string, unknown> | undefined)
+    const data = payload.data as Record<string, unknown> | undefined
+    const admission = memberAdmissionFromData(data)
     if (admission.userId !== token.userId) {
       memberAdmission.value = null
       memberAdmissionLoadFailure.value = { correlationId: null }
       return
     }
     memberAdmission.value = admission
+    if (creation && Array.isArray(data?.namespaceAdmissions) && data.namespaceAdmissions.length === admission.namespaceAdmissions.length) {
+      const active = admission.namespaceAdmissions.some(item => item.namespace === 'attendance' && item.effective)
+      createdAttendanceResult.value = active ? '账号已创建，员工考勤已开通。' : '账号已创建，员工考勤未开通。'
+    }
     memberAdmissionLoadFailure.value = null
   } catch {
     if (!memberTokenCurrent(token) || !inviteReadbackCurrent(creation)) return
@@ -4230,36 +4289,78 @@ function addUniqueNamespaces(target: string[], values: readonly string[]): void 
   }
 }
 
+function contributeReportedOrImplied(
+  source: object,
+  roleId: string,
+  permissionCodes: readonly unknown[],
+  missingNote: string,
+  namespaces: string[],
+  notes: string[],
+): boolean {
+  const implied = namespacesImpliedByGrant(roleId, permissionCodes)
+  const reported = Object.prototype.hasOwnProperty.call(source, 'admissionNamespaces')
+    ? readAdmissionNamespaceFact((source as { admissionNamespaces?: unknown }).admissionNamespaces)
+    : { known: false, namespaces: [] as string[] }
+  if (!reported.known) {
+    if (implied.length === 0) notes.push(missingNote)
+    else addUniqueNamespaces(namespaces, implied)
+    return implied.length > 0
+  }
+  if (reported.namespaces.length > 0) {
+    addUniqueNamespaces(namespaces, reported.namespaces)
+    return false
+  }
+  if (implied.length === 0) return false
+  addUniqueNamespaces(namespaces, implied)
+  return true
+}
+
 function offeredCreateNamespaces(): { namespaces: string[]; notes: string[] } {
   const namespaces: string[] = []
   const notes: string[] = []
-  const preset = selectedPreset.value
+  let implied = false
+  const preset = selectedPreset.value ?? employeeAttendancePreset.value
   if (preset) {
-    if (!Object.prototype.hasOwnProperty.call(preset, 'admissionNamespaces')) {
-      notes.push('所选预设没有报告可开通的插件范围。未列出的范围不会自动开通。')
-    } else {
-      const fact = readAdmissionNamespaceFact(preset.admissionNamespaces)
-      if (!fact.known) notes.push('所选预设没有报告可开通的插件范围。未列出的范围不会自动开通。')
-      else addUniqueNamespaces(namespaces, fact.namespaces)
-    }
+    implied = contributeReportedOrImplied(
+      preset,
+      preset.roleId || '',
+      Array.isArray(preset.permissions) ? preset.permissions : [],
+      '所选预设没有报告可开通的插件范围。未列出的范围不会自动开通。',
+      namespaces,
+      notes,
+    ) || implied
   }
   const roleId = createForm.value.roleId.trim()
   if (roleId) {
     const role = catalogRole(roleId)
     if (!role) notes.push('所选角色没有出现在角色目录里，不能列出它会开通的插件范围。')
-    else if (!Object.prototype.hasOwnProperty.call(role, 'admissionNamespaces')) {
-      notes.push('所选角色没有报告可开通的插件范围。未列出的范围不会自动开通。')
-    } else {
-      const fact = readAdmissionNamespaceFact(role.admissionNamespaces)
-      if (!fact.known) notes.push('所选角色没有报告可开通的插件范围。未列出的范围不会自动开通。')
-      else addUniqueNamespaces(namespaces, fact.namespaces)
+    else {
+      implied = contributeReportedOrImplied(
+        role,
+        role.id,
+        Array.isArray(role.permissions) ? role.permissions : [],
+        '所选角色没有报告可开通的插件范围。未列出的范围不会自动开通。',
+        namespaces,
+        notes,
+      ) || implied
     }
+  }
+  if (implied) {
+    notes.push('目录没有列出插件范围，下列选项是按权限码整理的。创建时会再核对，核对不过不会创建账号。')
   }
   return { namespaces, notes }
 }
 
+function admissionNamespaceTitle(namespace: string): string {
+  return presentAdmissionNamespace(namespace).title
+}
+
+function admissionNamespaceDetail(namespace: string): string {
+  return presentAdmissionNamespace(namespace).detail
+}
+
 function presetInheritedState(): { known: boolean; codes: string[] } {
-  const roleId = createForm.value.roleId.trim()
+  const roleId = inviteGrantRoleId.value
   if (!roleId) return { known: true, codes: [] }
   const role = catalogRole(roleId)
   if (!role) return { known: false, codes: [] }
@@ -4268,7 +4369,9 @@ function presetInheritedState(): { known: boolean; codes: string[] } {
 
 function checkedCreateNamespaces(): string[] {
   const allowed = new Set(offeredCreateNamespaces().namespaces)
-  return createAdmissionNamespaces.value.filter((namespace) => allowed.has(namespace))
+  const checked = createAdmissionNamespaces.value.filter(namespace => namespace !== 'attendance' && allowed.has(namespace))
+  if (allowed.has('attendance') && employeeAttendanceEnabled.value) checked.push('attendance')
+  return checked
 }
 
 function buildCreateRequestBody(): Record<string, unknown> {
@@ -4286,9 +4389,9 @@ function buildCreateRequestBody(): Record<string, unknown> {
     defaultShiftStartDate: createForm.value.defaultShiftStartDate || undefined,
     attendanceOrgId: createForm.value.attendanceOrgId || undefined,
     password: createForm.value.password || undefined,
-    presetId: createForm.value.presetId || undefined,
+    presetId: inviteGrantPreset.value?.id || undefined,
     role: createForm.value.role || undefined,
-    roleId: createForm.value.roleId || undefined,
+    roleId: inviteGrantRoleId.value || undefined,
     isActive: createForm.value.isActive,
     admissionNamespaces: checkedCreateNamespaces(),
   }
@@ -4296,13 +4399,13 @@ function buildCreateRequestBody(): Record<string, unknown> {
 
 function buildLiveCreateDraft(): AdminAuthorizationDraft {
   const inherited = presetInheritedState()
-  const roleId = createForm.value.roleId.trim()
+  const roleId = inviteGrantRoleId.value
   const role = roleId ? catalogRole(roleId) : undefined
   return buildCreateUserAuthorization({
     targetName: createForm.value.name || createForm.value.username || createForm.value.email || '新用户',
     roleId,
     roleName: role ? role.name : (roleId || '不分配角色'),
-    directPermissionCodes: selectedPreset.value?.permissions || [],
+    directPermissionCodes: inviteGrantPreset.value?.permissions || [],
     inheritedPermissionCodes: inherited.codes,
     inheritedKnown: inherited.known,
     admissionNamespaces: checkedCreateNamespaces(),
@@ -4402,6 +4505,10 @@ function batchResultMessage(item: Record<string, unknown>): string {
 
 function toggleCreateAdmission(namespace: string, event: Event): void {
   const checked = event.target instanceof HTMLInputElement && event.target.checked
+  if (namespace === 'attendance') {
+    employeeAttendanceChoice.value = checked
+    return
+  }
   const current = new Set(createAdmissionNamespaces.value)
   if (checked) current.add(namespace)
   else current.delete(namespace)
@@ -4812,6 +4919,7 @@ async function commitCreateUser(draft: AdminAuthorizationDraft, creation: Invite
   createdTemporaryPassword.value = ''
   createdInviteMessage.value = ''
   createdOnboarding.value = null
+  createdAttendanceResult.value = ''
   createdAttendanceOnboardingTarget.value = null
   try {
     const response = await apiFetch('/api/admin/users', {
@@ -4842,8 +4950,10 @@ async function commitCreateUser(draft: AdminAuthorizationDraft, creation: Invite
     createdOnboarding.value = ((payload.data as Record<string, unknown>).onboarding as OnboardingPacket | undefined) || null
     createdInviteMessage.value = String(createdOnboarding.value?.inviteMessage || '')
     createdAttendanceOnboardingTarget.value = buildAttendanceOnboardingTarget(access.value.user)
+    createdAttendanceResult.value = '账号已创建，考勤开通结果待核对。'
     createForm.value = emptyCreateForm()
     createAdmissionNamespaces.value = []
+    employeeAttendanceChoice.value = null
     presetModeFilter.value = ''
     await Promise.all([loadUsers(creation), loadInviteRecords(creation.createdUserId, creation), loadMemberAdmission(creation.createdUserId, creation)])
     if (inviteStillCurrent(session)) setStatus('用户已创建')
@@ -5146,12 +5256,12 @@ async function previewAtomic(request: AdminAuthorizationRequest): Promise<void> 
     setMemberStatus(token, sharedRefusal, 'error')
     return
   }
-  if (phase === 'validation_failed' && authorizationFaultCode) {
+  if (phase === 'validation_failed' && authorizationPreviewFailureIsCatalogChange(authorizationFaultCode)) {
     setMemberStatus(token, ROLE_VERSION_MISMATCH_MESSAGE, 'error')
     return
   }
   if (detail === 'preview_failed' || phase === 'idle' || phase === 'validation_failed') {
-    setMemberStatus(token, AUTHORIZATION_PREVIEW_FAILED_MESSAGE, 'error')
+    setMemberStatus(token, describeAuthorizationPreviewFailure(authorizationFaultCode), 'error')
   }
 }
 
@@ -6344,7 +6454,7 @@ watch(() => authorizationOperation.receipt.value, (receipt) => {
 })
 
 watch(
-  [selectedUserId, selectedRoleId, createForm, createAdmissionNamespaces, roleCatalog, access, namespaceAdmissionCapability],
+  [selectedUserId, selectedRoleId, createForm, createAdmissionNamespaces, employeeAttendanceEnabled, inviteGrantPreset, roleCatalog, access, namespaceAdmissionCapability],
   () => {
     const draft = authorizationDraft.value
     if (!draft || authorizationBusy.value || authorizationPanelHeld.value || authorizationDetached.value) return
