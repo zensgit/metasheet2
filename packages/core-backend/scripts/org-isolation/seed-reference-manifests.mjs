@@ -25,9 +25,13 @@ const tables = facts.tables.map(t => t.table)
 const columnsOf = new Map(tables.map(t => [t, []]))
 for (const c of facts.columns) columnsOf.get(c.table)?.push(c)
 const fkOf = new Map()
+const fksOf = new Map()
+const tableSet = new Set(tables)
 for (const fk of facts.fks) for (const [i, column] of fk.columns.entries()) {
+  if (!tableSet.has(fk.table)) continue // partitions inherit their parent's keys
   const key = `${fk.table}.${column}`
   if (!fkOf.has(key)) fkOf.set(key, { target: fk.target, targetColumn: fk.targetColumns[i], constraint: fk.name })
+  fksOf.set(key, [...(fksOf.get(key) ?? []), `${fk.name}: (${fk.columns.join(',')}) -> ${fk.target}(${fk.targetColumns.join(',')})`].sort())
 }
 
 // Attendance-owned: every attendance table of the AOI classification, including its shared ledgers (leave balances,
@@ -99,11 +103,12 @@ function seedColumns(existing, classes) {
     const fk = fkOf.get(key)
     if (!fk && !/_ids?$/.test(c.column)) continue
     if (existing[key]) { out[key] = existing[key]; continue }
-    if (classes[t].class === 'AOI') { out[key] = { target: 'AOI', rule: 'AOI', owner: 'AOI' }; continue }  // follows the table
-    if (c.column === 'org_id' || c.column === 'tenant_id') { out[key] = { target: 'organization', rule: 'org-column', owner: classes[t].owner, seed: true }; continue }
+    const fks = fksOf.has(key) ? { fks: fksOf.get(key) } : {}
+    if (classes[t].class === 'AOI') { out[key] = { target: 'AOI', rule: 'AOI', owner: 'AOI', ...fks, exempt: 'AOI' }; continue }  // follows the table
+    if (c.column === 'org_id' || c.column === 'tenant_id') { out[key] = { target: 'organization', rule: 'org-column', owner: classes[t].owner, ...fks, seed: true }; continue }
     const target = fk?.target ?? NAME_TARGETS.find(([re]) => re.test(c.column))?.[1]
-    if (!target) { out[key] = { target: 'unclassified', rule: 'unclassified', owner: classes[t].owner, seed: true }; continue }
-    out[key] = { target, rule: ruleFor(classes[target]?.class), owner: classes[t].owner, ...(fk ? { fk: fk.constraint } : {}), seed: true }
+    if (!target) { out[key] = { target: 'unclassified', rule: 'unclassified', owner: classes[t].owner, ...fks, seed: true }; continue }
+    out[key] = { target, rule: ruleFor(classes[target]?.class), owner: classes[t].owner, ...fks, seed: true }
   }
   return out
 }
@@ -115,7 +120,7 @@ function seedJson(existing, classes) {
     if (!/^jsonb?$/.test(c.type)) continue
     const key = `${t}.${c.column}`
     if (existing[key]) out[key] = existing[key]
-    else out[key] = classes[t].class === 'AOI' ? { refs: 'AOI', owner: 'AOI' } : { refs: 'unclassified', owner: classes[t].owner, seed: true }
+    else out[key] = classes[t].class === 'AOI' ? { refs: 'AOI', owner: 'AOI', exempt: 'AOI' } : { refs: 'unclassified', owner: classes[t].owner, seed: true }
   }
   return out
 }

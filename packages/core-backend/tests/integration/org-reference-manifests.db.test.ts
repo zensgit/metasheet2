@@ -23,7 +23,7 @@ const scratchName = `ms2_refm_${randomUUID().replace(/-/g, '').slice(0, 12)}`
 type Facts = {
   tables: Array<{ table: string }>
   columns: Array<{ table: string; column: string; type: string }>
-  fks: Array<{ table: string; columns: string[] }>
+  fks: Array<{ table: string; name: string; columns: string[]; target: string; targetColumns: string[] }>
 }
 
 suite('MO-S2b reference manifests against the migrated schema', () => {
@@ -63,10 +63,39 @@ suite('MO-S2b reference manifests against the migrated schema', () => {
   })
 
   it('has a reference-column row for every _id/_ids column and every foreign-key column', () => {
-    const fkColumns = new Set(facts.fks.flatMap(fk => fk.columns.map(column => `${fk.table}.${column}`)))
+    const tables = new Set(facts.tables.map(t => t.table))
+    const fkColumns = new Set(facts.fks.filter(fk => tables.has(fk.table)).flatMap(fk => fk.columns.map(column => `${fk.table}.${column}`)))
     const actual = facts.columns.map(c => `${c.table}.${c.column}`)
       .filter(key => fkColumns.has(key) || /_ids?$/.test(key.split('.')[1]))
     expect(diff(actual, Object.keys(REFERENCE_COLUMNS))).toEqual({ unregistered: [], stale: [] })
+  })
+
+  it('registers both ends of every foreign key, and a different target only explicitly', () => {
+    // Review round 1: the guard compares foreign keys, not just column names. Every row of a column that takes part in
+    // a foreign key lists each of them exactly (constraint, source columns, target table and columns); the row's target
+    // is one of those target tables, unless the row says `logicalTarget` (a composite key that checks the organization,
+    // a membership or a parent row) — never for a single-column key, except the row's own organization column.
+    const tables = new Set(facts.tables.map(t => t.table))
+    const actual = new Map<string, typeof facts.fks>()
+    for (const fk of facts.fks.filter(f => tables.has(f.table))) for (const column of fk.columns) {
+      const key = `${fk.table}.${column}`
+      actual.set(key, [...(actual.get(key) ?? []), fk])
+    }
+    const describeFk = (fk: Facts['fks'][number]) => `${fk.name}: (${fk.columns.join(',')}) -> ${fk.target}(${fk.targetColumns.join(',')})`
+    const wrong: string[] = []
+    for (const [key, row] of Object.entries(REFERENCE_COLUMNS)) {
+      const fks = actual.get(key) ?? []
+      const listed = [...(row.fks ?? [])].sort()
+      const real = fks.map(describeFk).sort()
+      if (JSON.stringify(listed) !== JSON.stringify(real)) { wrong.push(`${key}: listed ${JSON.stringify(listed)} real ${JSON.stringify(real)}`); continue }
+      if (!fks.length || row.rule === 'AOI') continue
+      const targets = fks.map(fk => fk.target)
+      const singleColumn = fks.some(fk => fk.columns.length === 1)
+      if (targets.includes(row.target)) { if (row.logicalTarget) wrong.push(`${key}: logicalTarget on a direct target`); continue }
+      if (!row.logicalTarget) wrong.push(`${key}: target ${row.target} is none of ${targets.join(',')}`)
+      else if (singleColumn && row.rule !== 'org-column') wrong.push(`${key}: a single-column key decides the target (${targets.join(',')})`)
+    }
+    expect(wrong).toEqual([])
   })
 
   it('has a persisted-reference row for every json/jsonb column', () => {
