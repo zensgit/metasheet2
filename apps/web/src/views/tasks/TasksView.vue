@@ -723,7 +723,7 @@
                  can succeed and change nothing (the detail turns such a click off and says why). -->
             <!-- Keep the loaded rows visible while another page is requested. -->
             <p
-              v-if="listResult.kind === 'ok' && listResult.truncated && listResult.total !== null"
+              v-if="listResult.kind === 'ok' && listResult.truncated && listResult.total !== null && listResult.items.length < listResult.total"
               class="tasks-view__message"
               data-testid="tasks-list-truncated"
             >{{ fmt.listTruncated(listResult.items.length, listResult.total) }}</p>
@@ -991,7 +991,7 @@ function clearSearchTimer(): void {
 type ListRenderState =
   | { kind: 'loading' }
   // More task pages remain; personal sorting stays off until they have loaded.
-  | { kind: 'ok'; items: TaskListItem[]; truncated: boolean; total: number | null; nextOffset: number }
+  | { kind: 'ok'; items: TaskListItem[]; truncated: boolean; total: number | null; nextOffset: number; nextCursor?: string | null }
   | { kind: 'empty' }
   // `invalidSearch`: the server refused the search text (only text the box cannot rule out itself,
   // such as a paste that normalizes to more than the limit), so the viewer can act on it unlike a
@@ -1317,7 +1317,7 @@ let listGeneration = 0
 let listPageToken = 0
 
 /** Every page uses the current view, status and title search. */
-function readList(page?: { offset: number }): ReturnType<typeof listTasks> {
+function readList(page?: { offset: number } | { cursor: string }): ReturnType<typeof listTasks> {
   const q = activeSearch.value
   return q === ''
     ? listTasks(currentView.value, page, currentStatus.value)
@@ -1342,7 +1342,7 @@ async function loadList(): Promise<void> {
     listResult.value =
       result.items.length === 0
         ? { kind: 'empty' }
-        : { kind: 'ok', items: result.items, truncated: result.total !== undefined && result.items.length < result.total, total: result.total ?? null, nextOffset: result.items.length }
+        : { kind: 'ok', items: result.items, truncated: result.nextCursor !== undefined ? result.nextCursor !== null : result.total !== undefined && result.items.length < result.total, total: result.total ?? null, nextOffset: result.items.length, nextCursor: result.nextCursor }
     return
   }
   if (result.kind === 'org_missing') {
@@ -1372,7 +1372,7 @@ async function reloadListQuietly(): Promise<void> {
     listResult.value =
       result.items.length === 0
         ? { kind: 'empty' }
-        : { kind: 'ok', items: result.items, truncated: result.total !== undefined && result.items.length < result.total, total: result.total ?? null, nextOffset: result.items.length }
+        : { kind: 'ok', items: result.items, truncated: result.nextCursor !== undefined ? result.nextCursor !== null : result.total !== undefined && result.items.length < result.total, total: result.total ?? null, nextOffset: result.items.length, nextCursor: result.nextCursor }
     return
   }
   if (result.kind === 'org_missing') {
@@ -1390,7 +1390,7 @@ async function loadMoreTasks(): Promise<void> {
   loadMoreFailed.value = false
   try {
     if (!peopleIdentityHolds()) return
-    const result = await readList({ offset: state.nextOffset })
+    const result = await readList(typeof state.nextCursor === 'string' ? { cursor: state.nextCursor } : { offset: state.nextOffset })
     if (mine !== listGeneration || !peopleIdentityHolds()) return
     if (result.kind === 'org_missing') {
       orgMissingFromAction.value = true
@@ -1400,11 +1400,15 @@ async function loadMoreTasks(): Promise<void> {
       loadMoreFailed.value = true
       return
     }
+    if (typeof state.nextCursor === 'string' && result.nextCursor === undefined) {
+      await loadList()
+      return
+    }
     const itemsById = new Map(state.items.map((item) => [item.id, item]))
     for (const item of result.items) itemsById.set(item.id, item)
     const items = [...itemsById.values()]
     const total = result.total ?? state.total
-    const truncated = total !== null && items.length < total
+    const truncated = result.nextCursor !== undefined ? result.nextCursor !== null : total !== null && items.length < total
     if (result.items.length === 0 && truncated) {
       await loadList()
       return
@@ -1415,6 +1419,7 @@ async function loadMoreTasks(): Promise<void> {
       truncated,
       total,
       nextOffset: state.nextOffset + result.items.length,
+      nextCursor: result.nextCursor,
     }
   } catch {
     if (mine !== listGeneration || !peopleIdentityHolds()) return
