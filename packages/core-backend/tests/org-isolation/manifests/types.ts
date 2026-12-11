@@ -41,6 +41,9 @@ export interface PersistedReferenceEntry {
   /** `none` = holds no reference to organization data; a list = the JSON paths that do; `AOI`; or `unclassified`. */
   refs: 'none' | 'AOI' | 'unclassified' | string[]
   owner: string
+  /** The type the column's writer builds (repo-relative file + type name); its declaration is pinned by `writerDigest` (E11). */
+  writer?: { file: string; type: string }
+  writerDigest?: string
   note?: string
   seed?: true
 }
