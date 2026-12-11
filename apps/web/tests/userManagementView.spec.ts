@@ -2885,6 +2885,7 @@ describe('UserManagementView', () => {
 
     const searchInput = container!.querySelector('input[type="search"]')
     expect(searchInput).toBeInstanceOf(HTMLInputElement)
+    expect(searchInput?.getAttribute('placeholder')).toBe('搜索邮箱、登录名、手机号、姓名、员工号、部门或用户 ID')
     expect((searchInput as HTMLInputElement).value).toBe('')
   })
 

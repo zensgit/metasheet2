@@ -1405,7 +1405,10 @@ export function adminDirectoryRouter(): Router {
         return
       }
       if (error instanceof PasswordPolicyError) {
-        jsonError(res, 400, error.code, error.message, { details: [...error.errors] })
+        jsonError(res, 400, error.code, error.message, {
+          details: [...error.errors],
+          reasons: [...error.reasons],
+        })
         return
       }
       if (sendIfLoginAliasConflict(res, error)) return

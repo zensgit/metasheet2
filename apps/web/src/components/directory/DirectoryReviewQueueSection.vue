@@ -188,7 +188,7 @@
             </div>
             <div v-if="item.kind === 'pending_binding'" class="directory-admin__form-grid directory-admin__form-grid--account">
               <label class="directory-admin__field">
-                <span>绑定到本地用户 ID / 邮箱 / 用户名 / 手机号</span>
+                <span>绑定到本地用户 ID / 邮箱 / 登录名 / 手机号</span>
                 <input
                   :value="readBindingDraft(item.account)"
                   class="directory-admin__input"

@@ -4299,6 +4299,12 @@ describe('DirectoryManagementView', () => {
     toggleButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await flushUi(2)
 
+    const bindingInputs = container!.querySelectorAll<HTMLInputElement>('input[placeholder="例如 user-123 或 alpha@example.com"]')
+    expect(bindingInputs).toHaveLength(2)
+    for (const input of bindingInputs) {
+      expect(input.labels?.[0]?.textContent?.trim()).toBe('绑定到本地用户 ID / 邮箱 / 登录名 / 手机号')
+    }
+
     // Same account expanded => the review-queue form AND the account-list form are both rendered.
     const forms = Array.from(container!.querySelectorAll('.directory-admin__review-admission'))
       .filter((form) => form.textContent?.includes('创建本地用户') || form.querySelector('input[placeholder="例如 liqing"]'))
@@ -4342,16 +4348,29 @@ describe('DirectoryManagementView', () => {
     expect(container?.textContent).not.toContain('最近创建并绑定结果')
   })
 
-  it('keeps the server message for an admission error without the login-name rule code (#6259)', async () => {
-    mockDirectoryLoadWithPendingAccount('account-en-fallback', false)
-    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
-      ok: false,
+  it.each([
+    {
+      scenario: 'keeps the server message without a login-name rule code',
+      username: 'li qing',
+      error: { code: 'INVALID_USERNAME', message: LOGIN_NAME_RULE_EN },
+      expected: LOGIN_NAME_RULE_EN,
+    },
+    {
+      scenario: 'shows the password rules in Chinese for a password-policy error',
+      username: 'liqing',
       error: {
-        // Same code but no details.rule: localisation is keyed by the rule code, never by prose.
-        code: 'INVALID_USERNAME',
-        message: LOGIN_NAME_RULE_EN,
+        code: 'PASSWORD_POLICY_FAILED',
+        message: 'Password must be at least 8 characters long',
+        details: {
+          details: ['Password must be at least 8 characters long', 'Password must contain at least one number'],
+          reasons: ['too_short', 'no_digit'],
+        },
       },
-    }, 400))
+      expected: '密码不符合要求：至少 8 位；要有数字',
+    },
+  ])('$scenario on directory admission (#6259)', async ({ username, error, expected }) => {
+    mockDirectoryLoadWithPendingAccount('account-rule-error', false)
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: false, error }, 400))
 
     app = createApp(DirectoryManagementView)
     registerRouterLink(app)
@@ -4366,7 +4385,7 @@ describe('DirectoryManagementView', () => {
 
     const usernameInput = accountCard.querySelector('input[placeholder="例如 liqing"]') as HTMLInputElement | null
     expect(usernameInput).toBeTruthy()
-    usernameInput!.value = 'li qing'
+    usernameInput!.value = username
     usernameInput!.dispatchEvent(new Event('input', { bubbles: true }))
     await flushUi(2)
 
@@ -4375,11 +4394,11 @@ describe('DirectoryManagementView', () => {
     await flushUi(12)
 
     expect(apiFetchMock).toHaveBeenCalledWith(
-      '/api/admin/directory/accounts/account-en-fallback/admit-user',
+      '/api/admin/directory/accounts/account-rule-error/admit-user',
       expect.objectContaining({ method: 'POST' }),
     )
     const status = container!.querySelector('.directory-admin__status.directory-admin__status--error')
-    expect(status?.textContent?.trim()).toBe(LOGIN_NAME_RULE_EN)
+    expect(status?.textContent?.trim()).toBe(expected)
     expect(container?.textContent).not.toContain(LOGIN_NAME_RULE_ZH)
   })
 
