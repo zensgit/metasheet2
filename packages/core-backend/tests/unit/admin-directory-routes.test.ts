@@ -47,6 +47,12 @@ vi.mock('../../src/auth/directory-web-login', async (original) => ({
   ...await original<typeof import('../../src/auth/directory-web-login')>(), ...webSelection,
 }))
 
+const memberComparison = vi.hoisted(() => ({ readDirectoryMemberComparison: vi.fn(), applyDirectoryMemberBatch: vi.fn() }))
+vi.mock('../../src/directory/member-comparison', () => memberComparison)
+
+const intake = vi.hoisted(() => vi.fn())
+vi.mock('../../src/directory/single-member-intake', () => ({ claimDingTalkDirectoryMember: intake }))
+
 const auditMocks = vi.hoisted(() => ({
   auditLog: vi.fn(),
 }))
@@ -2846,10 +2852,10 @@ describe('adminDirectoryRouter', () => {
     expect(auditMocks.auditLog).not.toHaveBeenCalled()
   })
 
-  it('answers a password-policy failure with 400 PASSWORD_POLICY_FAILED and the policy strings', async () => {
+  it('answers a password-policy failure with 400 PASSWORD_POLICY_FAILED, policy strings and reason codes', async () => {
     directoryMocks.admitDirectoryAccountUser.mockRejectedValue(new PasswordPolicyError([
       'Password contains a common weak pattern',
-    ]))
+    ], ['weak_pattern']))
 
     const response = await invokeRoute('post', '/accounts/:accountId/admit-user', {
       params: { accountId: 'ac000000-0000-4000-8000-000000000001' },
@@ -2863,7 +2869,7 @@ describe('adminDirectoryRouter', () => {
       error: {
         code: 'PASSWORD_POLICY_FAILED',
         message: 'Password contains a common weak pattern',
-        details: { details: ['Password contains a common weak pattern'] },
+        details: { details: ['Password contains a common weak pattern'], reasons: ['weak_pattern'] },
       },
     })
   })
@@ -3438,6 +3444,7 @@ describe('adminDirectoryRouter', () => {
     const ALL_MOCK_GROUPS = [
       ownerReview,
       directoryMocks,
+      { intake },
       schedulerMocks,
       workNotificationMocks,
       deprovisionMocks,
@@ -3482,10 +3489,10 @@ describe('adminDirectoryRouter', () => {
       return called
     }
 
-    it('is not vacuous: 29 routes carry scoped ids, including 23 integration paths', () => {
+    it('is not vacuous: 32 routes carry scoped ids, including 26 integration paths', () => {
       const routes = paramRoutes()
-      expect(routes).toHaveLength(29)
-      expect(routes.filter((r) => r.params.includes('integrationId'))).toHaveLength(23)
+      expect(routes).toHaveLength(32)
+      expect(routes.filter((r) => r.params.includes('integrationId'))).toHaveLength(26)
       expect(routes.filter((r) => r.params.includes('accountId'))).toHaveLength(6)
       expect(routes.filter((r) => r.params.includes('runId'))).toHaveLength(3)
       expect(routes.filter((r) => r.params.includes('alertId'))).toHaveLength(1)
@@ -3564,6 +3571,77 @@ describe('adminDirectoryRouter', () => {
 
       expect(response.statusCode).toBe(200)
       expect(directoryMocks.getDirectoryAccountSummary).toHaveBeenCalledWith(upper)
+    })
+  })
+
+  describe('member comparison and batch', () => {
+    const params = { integrationId: '11111111-1111-4111-8111-111111111111' }
+    const admin = { id: 'operator', role: 'admin' }
+    beforeEach(() => { memberComparison.readDirectoryMemberComparison.mockReset(); memberComparison.applyDirectoryMemberBatch.mockReset() })
+    it('reads only the server-selected tenant and applies the exact confirmed body', async () => {
+      memberComparison.readDirectoryMemberComparison.mockResolvedValue({ members: [] })
+      const listed = await invokeRoute('get', '/integrations/:integrationId/member-comparison', { params, user: admin, authenticatedTenantId: 'session-org', query: { orgId: 'elsewhere' } })
+      expect(listed.statusCode).toBe(200)
+      expect(memberComparison.readDirectoryMemberComparison).toHaveBeenCalledWith(params.integrationId, 'session-org')
+      const body = { action: 'create', members: [{ externalUserId: 'member', selectionKey: '0'.repeat(64) }] }
+      memberComparison.applyDirectoryMemberBatch.mockResolvedValue({ items: [] })
+      const applied = await invokeRoute('post', '/integrations/:integrationId/member-batch', { params, user: admin, authenticatedTenantId: 'session-org', body })
+      expect(applied.statusCode).toBe(200)
+      expect(memberComparison.applyDirectoryMemberBatch).toHaveBeenCalledWith(params.integrationId, 'session-org', 'operator', body)
+    })
+    it('rejects an ordinary user before reading the provider or changing any member', async () => {
+      const ordinary = { id: 'reader', role: 'user' }
+      const options = { params, user: ordinary }
+      expect((await invokeRoute('get', '/integrations/:integrationId/member-comparison', options)).statusCode).toBe(403)
+      expect((await invokeRoute('post', '/integrations/:integrationId/member-batch', options)).statusCode).toBe(403)
+      expect(memberComparison.readDirectoryMemberComparison).not.toHaveBeenCalled()
+      expect(memberComparison.applyDirectoryMemberBatch).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('single member intake', () => {
+    const path = '/integrations/:integrationId/single-member-intake'
+    const integrationId = '11111111-1111-4111-8111-111111111111'
+    const params = { integrationId }
+    const user = { id: 'operator', role: 'admin' }
+    const body = { externalUserId: 'member-1' }
+
+    beforeEach(() => { intake.mockReset() })
+
+    it('passes only the selected member and server-side directory scope', async () => {
+      const receipt = { accountId: '22222222-2222-4222-8222-222222222222', status: 'claimed' }
+      intake.mockResolvedValue(receipt)
+      const response = await invokeRoute('post', path, { params, user, body })
+      expect(response.body).toEqual({ ok: true, data: receipt })
+      expect(intake).toHaveBeenCalledWith({ integrationId, externalUserId: 'member-1', actorId: 'operator', orgId: 'default' })
+    })
+
+    it('matches the ownership review to the authenticated organization', async () => {
+      intake.mockResolvedValue({ accountId: integrationId, status: 'already_present' })
+      await invokeRoute('post', path, { params, user, body, authenticatedTenantId: 'session-org', query: { orgId: 'foreign-org' } })
+      expect(intake).toHaveBeenCalledWith({ integrationId, externalUserId: 'member-1', actorId: 'operator', orgId: 'session-org' })
+    })
+
+    it.each([
+      [undefined, 401], [{ id: 'learner', role: 'user' }, 403],
+    ] as const)('requires an authenticated platform administrator', async (actor, status) => {
+      rbacMocks.isRbacAdmin.mockResolvedValue(false)
+      expect((await invokeRoute('post', path, { params, body, user: actor })).statusCode).toBe(status)
+      expect(intake).not.toHaveBeenCalled()
+    })
+
+    it.each([{}, { externalUserId: ' ' }, { ...body, orgId: 'other' }, { ...body, role: 'admin' }])(
+      'rejects incomplete or expanded commands', async (invalid) => {
+        expect((await invokeRoute('post', path, { params, user, body: invalid })).statusCode).toBe(400)
+        expect(intake).not.toHaveBeenCalled()
+      },
+    )
+
+    it('reports an ownership conflict', async () => {
+      intake.mockRejectedValue(new DirectoryConflictError('Directory member is unavailable'))
+      const response = await invokeRoute('post', path, { params, body, user })
+      expect(response.statusCode).toBe(409)
+      expect(response.body).toEqual({ ok: false, error: { code: 'DIRECTORY_SINGLE_MEMBER_INTAKE_FAILED', message: 'Directory member is unavailable' } })
     })
   })
 

@@ -3130,6 +3130,30 @@
       "reason": "This diagnostic identifies a user access batch capacity refusal. The existing directory run contracts do not cover admission capacity."
     },
     {
+      "file": "packages/core-backend/src/directory/single-member-intake.ts",
+      "symbol": "claimDingTalkDirectoryMember",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "7feba453515e23e827342db4914c48a3fa41eb80358c0681bb1bfe68ddeb64a1",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/directory/single-member-intake.ts",
+      "symbol": "claimDingTalkDirectoryMember",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 2,
+      "sha256": "10d4c81d3f39199da7f2c60e073a4fc4506d33c09c188ce53720a21428988bae",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/directory/single-member-intake.ts",
+      "symbol": "claimDingTalkDirectoryMember",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "d446555823393dfcee435b4f39a8b1cdd4e6d6447cbad7e702535be67c60bcce",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/gateway/APIGateway.ts",
       "symbol": "createAuthMiddleware",
       "category": "warning-or-error",
@@ -4767,6 +4791,14 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 41,
+      "sha256": "415a12e75cbe81fa2656255a53562f18a5cf76ab0a47f98fd0f267e596405ac6",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/rbac/authorization-input-writers.ts",
+      "symbol": "AUTHORIZATION_INPUT_WRITERS",
+      "category": "authorization-writer",
+      "ordinal": 42,
       "sha256": "52bf38d133c21282de638141b3cf39c2573ed9d4687384e6e7a257b5e491db51",
       "coverage": "pending_other_source"
     },

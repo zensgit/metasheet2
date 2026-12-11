@@ -514,7 +514,7 @@
             v-model.trim="search"
             class="user-admin__search"
             type="search"
-            placeholder="搜索邮箱、用户名、手机号、姓名、员工号、部门或用户 ID"
+            placeholder="搜索邮箱、登录名、手机号、姓名、员工号、部门或用户 ID"
             aria-label="搜索成员"
             @keyup.enter="void loadUsers()"
           />

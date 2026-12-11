@@ -212,6 +212,14 @@ describe('authorization fact writers and the registry of authorization input wri
     expect(unregistered).toEqual([])
   })
 
+  it('single-member intake writes only the directory account authorization fact and its preview writes none', () => {
+    const writtenBy = (name: string) => userAuthorizationFactTablesWritten(
+      fs.readFileSync(path.join(REPO_ROOT, 'packages/core-backend/src/directory', name), 'utf8'),
+    )
+    expect(writtenBy('single-member-intake.ts')).toEqual(['directory_accounts'])
+    expect(writtenBy('directory-preview-members.ts')).toEqual([])
+  })
+
   it('a file with a fact write site and no declaration is never registered as a reader', () => {
     const wrong = Object.entries(USER_ACCESS_SITE_LEDGER)
       .filter(([, entry]) => entry.state === 'reader-unverified' && ((entry.sites.factWrite ?? 0) + (entry.sites.factHelper ?? 0) + (entry.sites.write ?? 0) + (entry.sites.watermarkWrite ?? 0)) > 0)

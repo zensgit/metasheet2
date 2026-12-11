@@ -45,6 +45,12 @@ const CLASSIFIED: ReadonlyArray<{ path: string; contains: string; category: 'dis
     contains: 'elearning-department-stats:aggregate',
     category: 'display read',
   },
+  // Preview hides labels when the corporate identity is ambiguous or the selected connection changed.
+  {
+    path: 'directory/directory-preview-members.ts',
+    contains: 'FROM evidence ev CROSS JOIN current_target',
+    category: 'display read',
+  },
 ]
 
 /** Files whose statements route through the builders; each must interpolate these names. */

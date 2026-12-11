@@ -37,6 +37,8 @@ import {
   updateDirectoryIntegration,
   updateDirectoryIntegrationIdentity,
 } from '../directory/directory-sync'
+import { applyDirectoryMemberBatch, readDirectoryMemberComparison } from '../directory/member-comparison'
+import { claimDingTalkDirectoryMember } from '../directory/single-member-intake'
 import { getDirectoryInactiveLinkedMetric, getDirectoryManagerBindingCoverage } from '../directory/directory-sync-alert-delivery'
 import {
   DIRECTORY_ROUTING_POLICY_REQUIRED_CODE,
@@ -1000,6 +1002,45 @@ export function adminDirectoryRouter(): Router {
     }
   })
 
+  router.get('/integrations/:integrationId/member-comparison', async (req: Request, res: Response) => {
+    const actor = await ensurePlatformAdmin(req, res)
+    if (!actor || !validateIdParam(req, res, 'integrationId')) return
+    try {
+      jsonOk(res, await readDirectoryMemberComparison(req.params.integrationId, req.authenticatedTenantId || 'default'))
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_MEMBER_COMPARISON_FAILED', 'Failed to compare directory members')
+    }
+  })
+
+  router.post('/integrations/:integrationId/member-batch', async (req: Request, res: Response) => {
+    const actor = await ensurePlatformAdmin(req, res)
+    if (!actor || !validateIdParam(req, res, 'integrationId')) return
+    try {
+      jsonOk(res, await applyDirectoryMemberBatch(req.params.integrationId, req.authenticatedTenantId || 'default', actor, req.body))
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_MEMBER_BATCH_FAILED', 'Failed to process directory member selection')
+    }
+  })
+
+  router.post('/integrations/:integrationId/single-member-intake', async (req: Request, res: Response) => {
+    const actorId = await ensurePlatformAdmin(req, res)
+    if (!actorId || !validateIdParam(req, res, 'integrationId')) return
+    const externalUserId = req.body?.externalUserId
+    if (typeof externalUserId !== 'string' || !externalUserId.trim() || externalUserId.length > 256
+      || Object.keys(req.body).length !== 1) {
+      jsonError(res, 400, 'DIRECTORY_SINGLE_MEMBER_INVALID', 'A single directory member identifier is required')
+      return
+    }
+    try {
+      const receipt = await claimDingTalkDirectoryMember({
+        integrationId: req.params.integrationId, externalUserId, actorId, orgId: req.authenticatedTenantId || 'default',
+      })
+      jsonOk(res, receipt)
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_SINGLE_MEMBER_INTAKE_FAILED', 'Failed to take in directory member')
+    }
+  })
+
   router.get('/integrations/:integrationId/runs', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
@@ -1385,7 +1426,10 @@ export function adminDirectoryRouter(): Router {
         return
       }
       if (error instanceof PasswordPolicyError) {
-        jsonError(res, 400, error.code, error.message, { details: [...error.errors] })
+        jsonError(res, 400, error.code, error.message, {
+          details: [...error.errors],
+          reasons: [...error.reasons],
+        })
         return
       }
       if (sendIfLoginAliasConflict(res, error)) return
