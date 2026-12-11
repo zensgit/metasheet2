@@ -535,6 +535,9 @@ export default defineConfig({
       // real PostgreSQL, started by the file itself. Excluded from the no-DB job so describe.skip cannot
       // report it green.
       'tests/integration/server-stop-open-connections.db.test.ts',
+      // API token issuance fence: writers race create and rotate on a real PostgreSQL; excluded from
+      // the no-DB job so describe.skip cannot report them green.
+      'tests/integration/api-token-issuance-fence.db.test.ts',
       // Realtime document control row: the migration and the conditional writes on a real PostgreSQL;
       // excluded from the no-DB job so describe.skip cannot report them green.
       'tests/integration/yjs-control-migration.db.test.ts',
