@@ -305,7 +305,8 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and 
     const key = randomBytes(16).toString('hex')
     const target = { key, tenantId: 'default', projectNo: 'P01', sheetId, viewId: gridId, recordId: publicRow,
       componentSourceId: 'legacy-part', parentSourceId: 'legacy-parent', path: 'root/part', sourceVersion: 'S2', lastPlmRefreshRunId: 'R2' }
-    const evidence = { active: true, componentCode: 'C01', componentSourceId: target.componentSourceId,
+    const writtenAt = '2026-10-26T01:00:00.000Z'
+    const evidence = { lastPlmRefreshAt: writtenAt, active: true, componentCode: 'C01', componentSourceId: target.componentSourceId,
       parentSourceId: target.parentSourceId, path: target.path, sourceVersion: target.sourceVersion, lastPlmRefreshRunId: target.lastPlmRefreshRunId }
     const fields = Object.entries(evidence).map(([logical, value]) => [getObjectFieldId(projectId, objectId, logical), value] as const)
     const targetId = randomUUID()
@@ -322,7 +323,7 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and 
         [targetId, target.tenantId, target.projectNo, sheetId, objectId, manager])
       for (const [id, value] of fields) {
         await q('INSERT INTO meta_fields(id,sheet_id,name,type,property) VALUES($1,$2,$1,$3,$4::jsonb)',
-          [id, sheetId, typeof value === 'boolean' ? 'boolean' : 'string', JSON.stringify({ stockPreparation: { ownership: 'plm_system' } })])
+          [id, sheetId, id === getObjectFieldId(projectId, objectId, 'lastPlmRefreshAt') ? 'date' : typeof value === 'boolean' ? 'boolean' : 'string', JSON.stringify({ stockPreparation: { ownership: 'plm_system' } })])
       }
       await q('UPDATE meta_records SET data=data || $2::jsonb WHERE sheet_id=$1', [sheetId, JSON.stringify(Object.fromEntries(fields))])
       const allowed = await read()
@@ -334,6 +335,45 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and 
         process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify([{ ...target, ...change }])
         expect((await read()).status).toBe(403)
       }
+      const { recordId, lastPlmRefreshRunId, ...source } = target
+      const rule = { ...source, sourceContentDigest: 'a'.repeat(32), externalSystemId: 'plm-fixture' }
+      process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify([rule])
+      expect((await read()).status).toBe(403)
+      await q('UPDATE integration_stock_prep_project_target SET pilot_enabled_at=now(), pilot_readiness_version=1 WHERE id=$1',[targetId])
+      const receipt = { recordId, runId:lastPlmRefreshRunId, writtenAt, sourceContentDigest:rule.sourceContentDigest, externalSystemId:rule.externalSystemId }
+      await q(`INSERT INTO integration_stock_prep_refresh_execution
+        (id,tenant_id,sheet_id,project_no,write_scope_key,lane,lease_run_id,lease_id,fencing_epoch,generation,generation_token,
+         token_revision,plan_digest,planned_counts,refresh_binding,status,started_by,finished_at,bom_review_receipts)
+        VALUES($1,$2,$3,$4,$3,'small_apply','run','lease',1,1,'g','rev','d','{}','{}','succeeded',$5,now(),$6::jsonb)`,
+        [targetId, target.tenantId, sheetId, target.projectNo, manager, JSON.stringify({[key]:receipt})])
+      const auto = await read()
+      expect(auto.status, JSON.stringify(auto.body)).toBe(200)
+      expect(auto.body.data).toEqual(allowed.body.data)
+      expect((await read('other')).status).toBe(403)
+      expect((await read('default', outsider)).status).toBe(403)
+      for (const change of [{ externalSystemId: 'other' }, { sourceContentDigest: 'b'.repeat(32) }]) {
+        process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify([{ ...rule, ...change }])
+        expect((await read()).status).toBe(403)
+      }
+      process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify([rule])
+      await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1',[recordId,JSON.stringify({
+        [getObjectFieldId(projectId,objectId,'lastPlmRefreshAt')]:'2026-10-27T01:00:00.000Z',
+      })])
+      expect((await read()).status).toBe(403)
+      await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1',[recordId,JSON.stringify(Object.fromEntries(fields))])
+      await q(`INSERT INTO integration_stock_prep_refresh_execution
+        (id,tenant_id,sheet_id,project_no,write_scope_key,lane,lease_run_id,lease_id,fencing_epoch,generation,generation_token,
+         token_revision,plan_digest,planned_counts,refresh_binding,status,started_by)
+        VALUES($1,$2,$3,$4,$3,'small_apply','retry','lease2',2,1,'g','rev','d','{}','{}','running',$5)`,
+        [targetId+'-retry',target.tenantId,sheetId,target.projectNo,manager])
+      expect((await read()).status).toBe(403)
+      await q("UPDATE integration_stock_prep_refresh_execution SET status='partial', finished_at=now() WHERE id=$1", [targetId+'-retry'])
+      expect((await read()).status).toBe(403)
+      await q("UPDATE integration_stock_prep_refresh_execution SET status='succeeded' WHERE id=$1", [targetId+'-retry'])
+      expect((await read()).status).toBe(403)
+      await q('UPDATE integration_stock_prep_refresh_execution SET fencing_epoch=1, bom_review_receipts=$2::jsonb WHERE id=$1',
+        [targetId+'-retry', JSON.stringify({ [key]: receipt })])
+      expect((await read()).status).toBe(403)
       process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify([target])
       await setPolicy(manager, 'disabled')
       expect((await read()).status).toBe(403)
@@ -343,6 +383,7 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and 
       else process.env.QIAN_STOCK_REVIEW_TARGETS = originalTargets
       if (originalFlag === undefined) delete process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED
       else process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED = originalFlag
+      await q('DELETE FROM integration_stock_prep_refresh_execution WHERE sheet_id=$1 AND id IN ($2,$3)', [sheetId,targetId,targetId+'-retry'])
       await q('DELETE FROM integration_stock_prep_project_target WHERE id=$1', [targetId])
       await q('DELETE FROM user_orgs WHERE user_id=$1 AND org_id=$2', [manager, target.tenantId])
       const ids = fields.map(([id]) => id)

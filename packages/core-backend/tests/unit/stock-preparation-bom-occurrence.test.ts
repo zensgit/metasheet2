@@ -19,6 +19,18 @@ describe('registered BOM occurrence', () => {
     }
   })
 
+  it('requires a frozen source and one registered position for an automatic receipt', () => {
+    const { recordId, lastPlmRefreshRunId, ...scope } = target
+    const rule = { ...scope, sourceContentDigest: 'b'.repeat(32), externalSystemId: 'source' }
+    vi.stubEnv('QIAN_STOCK_REVIEW_TARGETS', JSON.stringify([rule]))
+    expect(findBomOccurrenceTarget(target.key)).toEqual(rule)
+    for (const entries of [[{ ...rule, recordId }], [{ ...rule, lastPlmRefreshRunId }],
+      [{ ...rule, sourceContentDigest: 'unknown' }], [rule, { ...rule, key: 'c'.repeat(32), viewId: 'other' }]]) {
+      vi.stubEnv('QIAN_STOCK_REVIEW_TARGETS', JSON.stringify(entries))
+      expect(findBomOccurrenceTarget(target.key)).toBeNull()
+    }
+  })
+
   it('checks the exact published row, all source fields, active state and pull batch', () => {
     expect(matchesBomOccurrence(target, row, ids)).toBe(true)
     expect(matchesBomOccurrence(target, {...row, id:'right'}, ids)).toBe(false)

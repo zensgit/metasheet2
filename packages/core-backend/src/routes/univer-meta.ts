@@ -239,7 +239,7 @@ import {
   viewerFilterFieldsPermitted,
 } from '../multitable/viewer-filter'
 import { assistantSessionAuthorityCurrent, assistantSessionUser, findAssistantFollowUpGrid, isBusinessAssistantEnabled, readBusinessAssistantMode } from '../multitable/business-assistant-policy'
-import { findBomOccurrenceTarget, matchesBomOccurrence } from '../multitable/stock-preparation-bom-occurrence'
+import { findBomOccurrenceTarget, matchesBomOccurrence, readLatestBomOccurrenceReceipt } from '../multitable/stock-preparation-bom-occurrence'
 import { isRegisteredProcurementGrid, resolveProcurementFieldBindings } from '../multitable/stock-preparation-procurement-bindings'
 import { isApiTokenBearer } from '../multitable/oapi-read-allowlist'
 import { managedFieldDeleteRefusalBody, resolveManagedFieldDeleteRefusal } from '../multitable/managed-field-delete-guard'
@@ -18245,18 +18245,19 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     const assistantCount = assistant && req.query.assistantDetail === 'count'
     const bomReview = assistant && (req.query.assistantDetail === 'bomReviewFields' || req.query.assistantDetail === 'bomReviewRows')
     const occurrenceRead = assistant && req.query.assistantDetail === 'bomOccurrence'
-    const occurrence = occurrenceRead ? findBomOccurrenceTarget(req.query.reviewKey) : null
+    const declaration = occurrenceRead ? findBomOccurrenceTarget(req.query.reviewKey) : null
+    let occurrence = declaration && 'recordId' in declaration ? declaration : null
     const assistantScanLimit = 10000
     if (assistant) {
       res.setHeader('Cache-Control', 'no-store')
       if (!assistantSessionUser(req)) return sendManualRowsSessionOnly(res)
       if (!isBusinessAssistantEnabled()) return sendForbidden(res)
       if (occurrenceRead) {
-        if (!occurrence || req.query.sheetId !== undefined || req.query.viewId !== undefined || req.query.viewerFilter !== undefined
-          || req.query.search !== undefined || resolveTemplateTenantId(req) !== occurrence.tenantId
+        if (!declaration || req.query.sheetId !== undefined || req.query.viewId !== undefined || req.query.viewerFilter !== undefined
+          || req.query.search !== undefined || resolveTemplateTenantId(req) !== declaration.tenantId
           || process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED !== 'true') return sendForbidden(res)
-        sheetIdParam = occurrence.sheetId
-        viewIdParam = occurrence.viewId
+        sheetIdParam = declaration.sheetId
+        viewIdParam = declaration.viewId
       }
       if (bomReview && (req.query.search !== undefined || (req.query.assistantDetail === 'bomReviewFields' && req.query.viewerFilter !== undefined))) {
         return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: VIEWER_FILTER_INVALID_MESSAGE } })
@@ -18336,7 +18337,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         if (restricted.rows.length) return sendForbidden(res)
       }
       if (assistant) {
-        if (occurrence) {
+        if (declaration) {
           const canReadBoard = access.isAdminRole || access.permissions.some(code => ['role:admin', 'integration:admin', 'stock-prep:admin'].includes(code))
             || (access.permissions.includes('stock-prep:operate') && access.permissions.includes('stock-prep:read'))
           if (!canReadBoard) return sendForbidden(res)
@@ -18345,8 +18346,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
                ON r.sheet_id=t.sheet_id AND r.object_id=t.object_id AND r.plugin_name='plugin-integration-core'
              JOIN user_orgs o ON o.org_id=t.tenant_id AND o.user_id=$4 AND o.is_active
              WHERE t.sheet_id=$1 AND t.project_no=$2 AND t.tenant_id=$3 AND t.status='active'`,
-            [sheetId, occurrence.projectNo, occurrence.tenantId, access.userId])
+            [sheetId, declaration.projectNo, declaration.tenantId, access.userId])
           if (!registered.rows.length) return sendForbidden(res)
+          if ('sourceContentDigest' in declaration) {
+            occurrence = await readLatestBomOccurrenceReceipt(pool.query.bind(pool), declaration)
+            if (!occurrence) return sendForbidden(res)
+          }
         }
         if (!await assistantSessionAuthorityCurrent(pool.query.bind(pool), access)) return sendForbidden(res)
         if (!viewConfig || viewConfig.id !== viewIdParam) return sendSheetNotLive(res, 'absent')
@@ -18867,6 +18872,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             || !fieldsByKey.componentCode || !fieldPermissions[fieldsByKey.componentCode]?.visible) return sendForbidden(res)
           const code = record.data[fieldsByKey.componentCode]
           if (typeof code !== 'string' || !code.trim() || !await assistantSessionAuthorityCurrent(query, access)) return sendForbidden(res)
+          if (declaration && 'sourceContentDigest' in declaration) {
+            const current = await readLatestBomOccurrenceReceipt(query, declaration)
+            if (current?.executionId !== occurrence.executionId) return sendForbidden(res)
+          }
           return res.json({ ok: true, data: { projectNo: occurrence.projectNo, sheetId, viewId: viewConfig.id, recordId: record.id, code } })
         }
         const bindings = await resolveProcurementFieldBindings(query, sheetId, fields, allowedFieldIds, bomReview ? 'bomReview' : 'procurement')

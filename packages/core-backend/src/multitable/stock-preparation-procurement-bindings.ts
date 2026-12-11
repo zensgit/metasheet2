@@ -30,6 +30,7 @@ const occurrenceShape = {
   parentSourceId: ['string', 'plm_system'],
   sourceVersion: ['string', 'plm_system'],
   lastPlmRefreshRunId: ['string', 'plm_system'],
+  lastPlmRefreshAt: ['date', 'plm_system'],
 } as const
 
 type LogicalField = keyof typeof requiredShape | keyof typeof occurrenceShape
