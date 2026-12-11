@@ -230,6 +230,31 @@ describe('MetaFormShareManager', () => {
     expect(document.body.textContent).toContain('Members are checked individually')
   })
 
+  it('adds a user returned for initials to the form allowlist by ID', async () => {
+    const { client } = mockClient(fakeConfig({ accessMode: 'dingtalk' }))
+    const user = { subjectType: 'user' as const, subjectId: 'synthetic-person', label: '曾芃璐', subtitle: null, isActive: true, accessLevel: null }
+    const searchUsers = vi.spyOn(client, 'listFormShareCandidates').mockImplementation(async (_sheet, params) => {
+      const items = params?.q === 'zpl' ? [user] : []
+      return { items, total: items.length, limit: 20, query: params?.q ?? '', hasMore: false, requiresQuery: !params?.q, minQueryLength: 1 }
+    })
+    const save = vi.spyOn(client, 'updateFormShareConfig')
+    const { app } = mount({ visible: true, sheetId: 'sh_1', viewId: 'v_1', client })
+    try {
+      await flushPromises()
+      const search = document.querySelector<HTMLInputElement>('[data-form-share-allowlist-search]')!
+      search.value = 'zpl'
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      const selector = '[data-form-share-add-subject="user:synthetic-person"]'
+      await vi.waitFor(() => expect(document.querySelector(selector)?.textContent).toContain('曾芃璐'))
+      expect(searchUsers).toHaveBeenCalledWith('sh_1', { q: 'zpl', limit: 20 })
+      document.querySelector<HTMLButtonElement>(selector)!.click()
+      await flushPromises()
+      expect(save).toHaveBeenCalledWith('sh_1', 'v_1', { allowedUserIds: ['synthetic-person'], allowedMemberGroupIds: [] })
+    } finally {
+      app.unmount()
+    }
+  })
+
   it('explains DingTalk delivery still uses local allowlists for granted mode', async () => {
     const { client } = mockClient(fakeConfig({ accessMode: 'dingtalk_granted' }))
     mount({ visible: true, sheetId: 'sh_1', viewId: 'v_1', client })

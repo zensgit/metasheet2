@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App } from 'vue'
+import { createApp, h, nextTick, ref, type App } from 'vue'
 import fs from 'node:fs'
 import path from 'node:path'
 import AttendanceView from '../src/views/AttendanceView.vue'
@@ -406,6 +406,69 @@ describe('attendance user picker typeahead empty hint', () => {
     app = null
     container?.remove()
     container = null
+  })
+
+  it('selects a pinyin-only result by ID and discards old query and organization replies', async () => {
+    const orgId = ref('org-a')
+    const selected = ref('')
+    const pending = new Map<string, (value: Response) => void>()
+    vi.mocked(apiFetch).mockImplementation(async (url) => {
+      const params = new URL(String(url), 'http://localhost').searchParams
+      if (!params.has('q')) return jsonResponse(200, { ok: true, data: { items: [] } })
+      return new Promise(resolve => pending.set(`${params.get('orgId')}/${params.get('q')}`, resolve))
+    })
+    const reply = (key: string, id: string, name: string, matchMode?: string) => {
+      expect(pending.has(key)).toBe(true)
+      pending.get(key)!(jsonResponse(200, { ok: true, data: { items: [{ id, name, email: null }], matchMode } }))
+    }
+    container = document.createElement('div')
+    app = createApp({
+      setup: () => () => h(AttendanceUserPickerField, {
+        modelValue: selected.value, label: 'Person', tr: (en: string) => en, typeahead: true,
+        endpoint: ATTENDANCE_USER_SEARCH, orgId: orgId.value,
+        'onUpdate:modelValue': (id: string) => { selected.value = id },
+      }),
+    })
+    app.provide(attendanceSessionGuardKey, createAttendanceSessionGuard('org-a', () => 'epoch'))
+    app.mount(container)
+    await flushUi()
+    vi.useFakeTimers()
+    const input = container.querySelector('input')!
+    const type = async (value: string) => {
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+      await nextTick()
+      await vi.advanceTimersByTimeAsync(250)
+    }
+    await type('zs')
+    await type('shanqian')
+    orgId.value = 'org-b'
+    await flushUi()
+    reply('org-b/shanqian', 'chosen-id', '单芊', 'pinyin')
+    await flushUi()
+    reply('org-a/shanqian', 'foreign-id', 'Foreign')
+    reply('org-a/zs', 'obsolete-id', 'Obsolete')
+    await flushUi()
+    expect(Array.from(container.querySelectorAll('[data-attendance-user-picker-menu] button'), el => el.textContent)).toEqual(['单芊'])
+    expect(container.querySelector('select')!.textContent).toBe('Select user单芊')
+    input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }))
+    await flushUi()
+    expect(selected.value).toBe('chosen-id')
+    expect(input.value).toBe('单芊')
+
+    await type('shanqian')
+    expect(container.querySelector('[data-attendance-user-picker-menu] button')).toBeNull()
+    reply('org-b/shanqian', 'chosen-id', '单芊', 'pinyin')
+    await flushUi()
+    expect(container.querySelector('[data-attendance-user-picker-menu] button')?.textContent).toBe('单芊')
+
+    for (const [needle, marker] of [['sq', undefined], ['shan', 'PINYIN']] as const) {
+      await type(needle)
+      reply('org-b/' + needle, 'chosen-id', '单芊', marker)
+      await flushUi()
+      expect(container.querySelector('[data-attendance-user-picker-menu] button')).toBeNull()
+      expect(container.querySelector('[data-attendance-search-empty]')).not.toBeNull()
+    }
   })
 
   it('shows 搜索不到 only after a non-empty name query settles empty', async () => {

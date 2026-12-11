@@ -23,7 +23,9 @@
  * module (defense in depth; the route's own check is primary — see `approval-comments.ts`).
  */
 import { randomUUID } from 'crypto'
-import { canReadApprovalInstance, isPlmApprovalId } from './approval-instance-readability'
+import type { ConnectionPool } from '../integration/db/connection-pool'
+import { directoryPinyinKey, matchesDirectoryPinyin } from './directory-pinyin'
+import { canReadApprovalInstance, isOrgPinEnabled, isPlmApprovalId } from './approval-instance-readability'
 import { visibleUserPredicate } from '../admin/user-visibility'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { transaction as runInTransaction } from '../db/pg'
@@ -499,11 +501,27 @@ export interface ApprovalMentionCandidate {
   email: string
 }
 
+type MentionRow = { id: string; name: string | null; email: string | null; literal_match?: boolean }
+
 export async function listMentionCandidates(
+  db: Queryable & Pick<ConnectionPool, 'transaction'>,
+  input: ListMentionCandidatesInput,
+): Promise<{ users: ApprovalMentionCandidate[]; pinyinSearch?: true }> {
+  if (isPlmApprovalId(input.instanceId)) throw new ApprovalCommentNotFoundError()
+  if (process.env.APPROVAL_COMMENT_MENTION_PINYIN_ENABLED !== 'true') {
+    return readMentionCandidates(db, input, false)
+  }
+  return db.transaction(async client => {
+    await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    return readMentionCandidates(client, input, true)
+  })
+}
+
+async function readMentionCandidates(
   db: Queryable,
   input: ListMentionCandidatesInput,
-): Promise<{ users: ApprovalMentionCandidate[] }> {
-  if (isPlmApprovalId(input.instanceId)) throw new ApprovalCommentNotFoundError()
+  enabled: boolean,
+): Promise<{ users: ApprovalMentionCandidate[]; pinyinSearch?: true }> {
   const readable = await canReadApprovalInstance(db, input.viewerId, input.instanceId)
   if (!readable) throw new ApprovalCommentNotFoundError()
 
@@ -514,8 +532,14 @@ export async function listMentionCandidates(
   const q = (input.q ?? '').trim()
   const qParam = `%${q}%`
 
-  const result = await db.query(
-    `WITH candidate_ids AS (
+  const literalMatch = `u.name ILIKE $3 OR u.email ILIKE $3${enabled ? ' OR lower(u.id) = lower($2)' : ''}`
+  const order = enabled ? 'u.name ASC, u.id ASC' : 'u.name ASC'
+  const key = enabled ? directoryPinyinKey(q) : null
+  const orgFilter = enabled && isOrgPinEnabled()
+    ? `AND EXISTS (SELECT 1 FROM user_orgs m JOIN approval_instances i ON i.org_id = m.org_id
+                    WHERE i.id = $1 AND m.user_id = u.id AND m.is_active = TRUE)`
+    : ''
+  const directory = `WITH candidate_ids AS (
        -- arm 1: requester
        SELECT i.requester_snapshot->>'id' AS user_id
          FROM approval_instances i WHERE i.id = $1 AND i.requester_snapshot->>'id' IS NOT NULL
@@ -563,21 +587,35 @@ export async function listMentionCandidates(
          JOIN approval_records r ON r.metadata->>'targetId' = u.role
         WHERE r.instance_id = $1 AND r.action = 'cc' AND r.metadata->>'targetType' = 'role'
      )
-     SELECT u.id, u.name, u.email
+     SELECT u.id, u.name, u.email${key ? `, (${literalMatch}) AS literal_match` : ''}
        FROM users u
        JOIN candidate_ids c ON c.user_id = u.id
       WHERE u.is_active = TRUE
         AND ${visibleUserPredicate('u')}
-        AND ($2 = '' OR u.name ILIKE $3 OR u.email ILIKE $3)
-      ORDER BY u.name ASC
-      LIMIT $4`,
-    [input.instanceId, q, qParam, limit],
-  )
-  const users = (result.rows as Array<{ id: string; name: string | null; email: string | null }>).map((row) => ({
-    id: row.id,
-    name: row.name ?? '',
-    email: row.email ?? '',
-  }))
+        ${orgFilter}`
+
+  let rows: MentionRow[]
+  if (key) {
+    await db.query(`DECLARE approval_mentions NO SCROLL CURSOR FOR ${directory} ORDER BY ${order}`, [input.instanceId, q, qParam])
+    rows = []
+    while (rows.length < limit) {
+      const batch = await db.query('FETCH FORWARD 256 FROM approval_mentions')
+      for (const row of batch.rows as MentionRow[]) {
+        if (row.literal_match || (row.name && matchesDirectoryPinyin(row.name, key, true))) rows.push(row)
+        if (rows.length === limit) break
+      }
+      if (batch.rows.length < 256) break
+    }
+  } else {
+    const result = await db.query(
+      `${directory} AND ($2 = '' OR ${literalMatch})
+       ORDER BY ${order} LIMIT $4`,
+      [input.instanceId, q, qParam, limit],
+    )
+    rows = result.rows as MentionRow[]
+  }
+  const users = rows.map(row => ({ id: row.id, name: row.name ?? '', email: row.email ?? '' }))
+  if (enabled && !q) return { users, pinyinSearch: true }
   return { users }
 }
 

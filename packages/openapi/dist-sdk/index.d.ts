@@ -562,6 +562,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/approvals/{id}/comments/mention-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search people eligible for an approval comment mention
+         * @description Requires approvals:read and access to the platform instance. An enabled
+         *     instance roster advertises pinyin search. Search terms then match names
+         *     by full pinyin or initials. They also accept exact case-insensitive participant IDs
+         *     in addition to the existing name and email lookup.
+         */
+        get: operations["listApprovalCommentMentionCandidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/approvals/directory/departments": {
         parameters: {
             query?: never;
@@ -4612,6 +4635,92 @@ export interface paths {
                             };
                         };
                     };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance-admin/users/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search the attendance administrator's user directory
+         * @description Requires attendance administrator access. Provide orgId for an active organization membership or scope=global for explicit platform administrator access. Organization results contain active members. The global directory includes inactive accounts. Both exclude deleted and purged users. Search covers account profile fields. An enabled phonetic search also matches personal and department names.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    orgId?: string;
+                    scope?: "org" | "global";
+                    q?: string;
+                    page?: number;
+                    pageSize?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Matching users in creation-time order, newest first */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: {
+                                /**
+                                 * @description Present only when this query used phonetic matching. The server has already matched the returned candidates.
+                                 * @enum {string}
+                                 */
+                                matchMode?: "pinyin";
+                                total: number;
+                                page: number;
+                                pageSize: number;
+                                items: {
+                                    id: string;
+                                    email: string | null;
+                                    name: string | null;
+                                    employeeNo: string | null;
+                                    department: string | null;
+                                    is_active: boolean;
+                                    /** Format: date-time */
+                                    created_at: string;
+                                    /** @description Returned in global scope. */
+                                    role?: string;
+                                    /** @description Returned in global scope. */
+                                    is_admin?: boolean;
+                                    /**
+                                     * Format: date-time
+                                     * @description Returned in global scope.
+                                     */
+                                    last_login_at?: string | null;
+                                }[];
+                            };
+                        };
+                    };
+                };
+                /** @description Invalid or missing scope selection */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
                 401: components["responses"]["Unauthorized"];
                 403: components["responses"]["Forbidden"];
@@ -9049,7 +9158,7 @@ export interface paths {
         };
         /**
          * List comment mention candidates
-         * @description Returns active user suggestions for multitable comment authoring. Search-required (#5795) - a call without a non-blank `q` returns no items and `requiresQuery` true instead of a user list. By default the term is a literal case-insensitive substring of name, email or id. When `match=exact-email` (#5819) is set, the term is instead matched against the stored email by trimmed, case-insensitive equality - still requires a non-blank `q`, and the returned rows are a subset of what the substring search would return for the same term. `limit` is capped at 50 and `hasMore` reports truncation. `total` is the size of the returned page, not a population count.
+         * @description Returns active user suggestions for multitable comment authoring. Search-required (#5795) - a call without a non-blank `q` returns no items and `requiresQuery` true instead of a user list. By default the term is a literal case-insensitive substring of name, email or id. With comment mention pinyin enabled, signed-in users with an explicit organization can also match names by pinyin or initials. These additional matches follow literal matches and require visible, active members of the same organization with direct read grants on the live sheet. Row-restricted and projection sheets retain literal matching. When `match=exact-email` (#5819) is set, the term is instead matched against the stored email by trimmed, case-insensitive equality - still requires a non-blank `q`, and the returned rows are a subset of what the substring search would return for the same term. `limit` is capped at 50 and `hasMore` reports truncation. `total` is the size of the returned page, not a population count.
          */
         get: {
             parameters: {
@@ -10942,6 +11051,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/elearning/admin/scope-courses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search published courses the current teacher may manage for self-enrollment
+         * @description Requires content and write access. Results are limited to the active organization, course ownership or a scope grant, or an organization-wide administrator. Search accepts a literal case-insensitive title substring or an exact course ID.
+         */
+        get: operations["listElearningScopeCourses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/courses/{courseId}/scope/assignees": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search people a teacher can include in the selected course audience
+         * @description Requires course scope authority and write access. Results are active organization members. Delegated teachers see only people covered by their active department scopes.
+         */
+        get: operations["searchElearningCourseScopeAssignees"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/courses/{courseId}/scope/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search eligible people, departments and positions by name or pinyin
+         * @description Requires course scope authority and write access. Delegated teachers see only people and departments in their active management scopes. Position choices require global e-learning administration. An empty query lists choices. Chinese display names match full pinyin or initials.
+         */
+        get: operations["searchElearningCourseScopeOptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/elearning/courses/{courseId}/scope": {
         parameters: {
             query?: never;
@@ -10949,7 +11118,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Read the active course visibility rules for editing
+         * @description Requires content, write access and course scope authority. A delegated teacher may only read an audience inside their management scope. Revision zero represents a course with no configured audience.
+         */
+        get: operations["getElearningCourseScope"];
         /**
          * Append and activate a course visibility-scope revision
          * @description L2 content operation. RBAC requires `elearning:write` or
@@ -23625,6 +23798,8 @@ export interface components {
             includeChildren?: false;
         };
         ElearningScopeUpdateRequest: {
+            /** @description If supplied, replace the audience only when this is the current revision. Use zero for the first edit. */
+            expectedRevision?: number;
             reason: string;
             /** @description Empty array is the explicit auditable visible-to-nobody revision. */
             rules: components["schemas"]["ElearningScopeRule"][];
@@ -24670,6 +24845,58 @@ export interface operations {
              *     (`ok: false` with nested `error.code` + `error.message`; it never
              *     distinguishes missing from denied).
              */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listApprovalCommentMentionCandidates: {
+        parameters: {
+            query?: {
+                q?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The instance's active, visible mention candidates in name order. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            /**
+                             * @description Present on the initial, empty-query roster when pinyin search is enabled.
+                             * @enum {boolean}
+                             */
+                            pinyinSearch?: true;
+                            users: {
+                                id: string;
+                                name: string;
+                                email: string;
+                            }[];
+                        };
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Unknown or unreadable approval instance. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -27464,6 +27691,161 @@ export interface operations {
             503: components["responses"]["ElearningError"];
         };
     };
+    listElearningScopeCourses: {
+        parameters: {
+            query?: {
+                q?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching course choices, ordered by title and ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            courseId: components["schemas"]["ElearningUuid"];
+                            title: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    searchElearningCourseScopeAssignees: {
+        parameters: {
+            query?: {
+                q?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                courseId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching people, ordered by display name and ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            id: string;
+                            name: string | null;
+                            email: string | null;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    searchElearningCourseScopeOptions: {
+        parameters: {
+            query: {
+                type: "user" | "department" | "position";
+                q?: string;
+                limit?: number;
+                /** @description Number of matching authorized choices to skip. Supply zero for the first page. */
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                courseId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching choices, ordered by label and ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description Present on requests with offset and true when another matching choice follows this page. */
+                        hasMore?: boolean;
+                        items: {
+                            id: string;
+                            label: string;
+                            detail?: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningCourseScope: {
+        parameters: {
+            query?: {
+                /** @description Include current directory labels for the saved rules. */
+                includeLabels?: boolean;
+            };
+            header?: never;
+            path: {
+                courseId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The current revision and its complete audience. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        courseId: components["schemas"]["ElearningUuid"];
+                        revision: number;
+                        rules: components["schemas"]["ElearningScopeRule"][];
+                        /** @description Display information available for saved people and departments within the teacher's current directory scope. A missing label preserves the saved rule. */
+                        labels?: {
+                            /** @enum {string} */
+                            subjectType: "department" | "user";
+                            subjectRef: string;
+                            label: string;
+                            detail?: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
     setElearningCourseScope: {
         parameters: {
             query?: never;
@@ -27496,6 +27878,8 @@ export interface operations {
             403: components["responses"]["ElearningError"];
             /** @description Content surface flags off, course not found, or audience subject not found */
             404: components["responses"]["ElearningError"];
+            /** @description scope_conflict when the supplied revision is stale, or scope_busy while another course operation holds its lock. No changes are applied. */
+            409: components["responses"]["ElearningError"];
             /** @description unsupported_subject for role rules without org-scoped role membership */
             422: components["responses"]["ElearningError"];
             /** @description internal_error */

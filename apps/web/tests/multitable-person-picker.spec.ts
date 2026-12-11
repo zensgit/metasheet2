@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref } from 'vue'
+import { createApp, defineComponent, h, nextTick, ref, shallowRef } from 'vue'
 import MetaPersonPicker from '../src/multitable/components/MetaPersonPicker.vue'
 
 // Native person (人员) picker — sources the field's assignable member-group DIRECTORY
@@ -40,13 +40,13 @@ function mount(
   const Harness = defineComponent({
     setup() {
       const visible = ref(false)
-      return { visible, onClose: () => { visible.value = false } }
+      return { visible, field: shallowRef(field), sheetId: ref('sheet_1'), onClose: () => { visible.value = false } }
     },
     render() {
       return h(MetaPersonPicker, {
         visible: this.visible,
-        field,
-        sheetId: 'sheet_1',
+        field: this.field,
+        sheetId: this.sheetId,
         currentValue,
         currentSummaries,
         onClose: this.onClose,
@@ -55,7 +55,7 @@ function mount(
     },
   })
   const app = createApp(Harness)
-  const vm = app.mount(container) as unknown as { visible: boolean }
+  const vm = app.mount(container) as unknown as { visible: boolean; field: Record<string, unknown>; sheetId: string }
   return { container, app, vm, onConfirm }
 }
 
@@ -113,6 +113,99 @@ describe('MetaPersonPicker (field member-group directory)', () => {
       summaries: [{ id: 'u2', display: 'Bob' }],
     })
     app.unmount(); container.remove()
+  })
+
+  it.each(['field', 'sheet', 'reopen'])('discards results from the old %s request while the current scope is loading', async (change) => {
+    let oldResponse!: (value: typeof directory) => void
+    let currentResponse!: (value: typeof directory) => void
+    mockListDirectory
+      .mockImplementationOnce(() => new Promise(resolve => { oldResponse = resolve }))
+      .mockImplementationOnce(() => new Promise(resolve => { currentResponse = resolve }))
+    const { container, app, vm, onConfirm } = mount({ id: 'f1', type: 'person' }, ['u1'])
+    try {
+      vm.visible = true
+      await flush()
+      if (change === 'field') vm.field = { id: 'f2', type: 'person' }
+      if (change === 'sheet') vm.sheetId = 'sheet_2'
+      if (change === 'reopen') {
+        vm.visible = false
+        await flush()
+        vm.visible = true
+      }
+      await flush()
+      expect(mockListDirectory).toHaveBeenLastCalledWith(vm.sheetId, vm.field.id, { q: undefined })
+      oldResponse(directory)
+      await flush()
+      expect(container.textContent).not.toContain('Alice')
+      expect(container.querySelector('.meta-person-picker__loading')).not.toBeNull()
+      currentResponse({ items: [], total: 0, query: '' })
+      await flush()
+      ;(container.querySelector('[data-test="person-picker-confirm"]') as HTMLButtonElement).click()
+      expect(onConfirm).toHaveBeenCalledWith({ userIds: ['u1'], summaries: [{ id: 'u1', display: 'u1' }] })
+    } finally {
+      app.unmount()
+      container.remove()
+    }
+  })
+
+  it('ignores a previous result during the debounce and cancels the new request on unmount', async () => {
+    vi.useFakeTimers()
+    let previous!: (value: typeof directory) => void
+    mockListDirectory.mockClear().mockImplementationOnce(() => new Promise(resolve => { previous = resolve }))
+    const { container, app, vm } = mount({ id: 'owner', type: 'person' }, [])
+    try {
+      vm.visible = true
+      await flush()
+      const input = container.querySelector('.meta-person-picker__input') as HTMLInputElement
+      input.value = 'zhangsan'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      previous(directory)
+      await flush()
+      expect(container.querySelector('[data-test="person-picker-member"]')).toBeNull()
+      app.unmount()
+      await vi.advanceTimersByTimeAsync(300)
+      expect(mockListDirectory).toHaveBeenCalledTimes(1)
+    } finally {
+      if (container.firstChild) app.unmount()
+      container.remove()
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears old choices when typing and keeps newer pinyin matches after a late query failure', async () => {
+    vi.useFakeTimers()
+    let failOld!: (error: Error) => void
+    mockListDirectory.mockResolvedValueOnce(directory)
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { failOld = reject }))
+      .mockResolvedValueOnce({ items: [{ userId: 'zhang', name: '张三', email: null }], hasMore: true })
+    const { container, app, vm, onConfirm } = mount({ id: 'owner', type: 'person' }, [])
+    try {
+      vm.visible = true
+      await flush()
+      const input = container.querySelector('.meta-person-picker__input') as HTMLInputElement
+      const type = async (value: string) => {
+        input.value = value
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await nextTick()
+      }
+      await type('z')
+      expect(container.querySelector('[data-test="person-picker-member"]')).toBeNull()
+      await vi.advanceTimersByTimeAsync(300)
+      await type('zs')
+      await vi.advanceTimersByTimeAsync(300)
+      expect(mockListDirectory).toHaveBeenLastCalledWith('sheet_1', 'owner', { q: 'zs' })
+      failOld(new Error('stale request'))
+      await flush()
+      expect(container.querySelector('.meta-person-picker__error')).toBeNull()
+      expect(container.querySelector('[data-test="person-picker-truncated"]')).not.toBeNull()
+      ;(container.querySelector('[data-test="person-picker-member"] input') as HTMLInputElement).click()
+      ;(container.querySelector('[data-test="person-picker-confirm"]') as HTMLButtonElement).click()
+      expect(onConfirm).toHaveBeenCalledWith({ userIds: ['zhang'], summaries: [{ id: 'zhang', display: '张三' }] })
+    } finally {
+      app.unmount()
+      container.remove()
+      vi.useRealTimers()
+    }
   })
 
   // 2c-S3 invariant: a stored value NOT in the current directory (inactive / out-of-restriction) is

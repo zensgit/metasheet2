@@ -41,6 +41,7 @@
     "packages/core-backend/src/routes/cache-test.ts",
     "packages/core-backend/src/routes/canary-routes.ts",
     "packages/core-backend/src/routes/change-management.ts",
+    "packages/core-backend/src/routes/comment-mention-session.ts",
     "packages/core-backend/src/routes/comments.ts",
     "packages/core-backend/src/routes/dashboard.ts",
     "packages/core-backend/src/routes/data-sources.ts",
@@ -1121,7 +1122,7 @@
   "resolutionInputs": [
     {
       "path": "packages/core-backend/package.json",
-      "sha256": "a31b07e4a2d9531c1fa8b293676b1e34fd8fd0d0217b9cf64b07f7fcb53a358c"
+      "sha256": "0e0a7e146e4987412f1d9060af654cfd441a91e2a0a9a2bd4d0dbf2885cf45e5"
     },
     {
       "path": "packages/core-backend/tsconfig.json",

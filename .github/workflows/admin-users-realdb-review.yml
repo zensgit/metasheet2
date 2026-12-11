@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - 'packages/core-backend/src/admin/**'
+      - 'packages/core-backend/src/services/directory-pinyin.ts'
       - 'packages/core-backend/src/auth/**'
       - 'packages/core-backend/src/multitable/api-token-service.ts'
       - 'packages/core-backend/src/routes/admin-user*.ts'
@@ -27,6 +28,7 @@ on:
     branches: [main]
     paths:
       - 'packages/core-backend/src/admin/**'
+      - 'packages/core-backend/src/services/directory-pinyin.ts'
       - 'packages/core-backend/src/auth/**'
       - 'packages/core-backend/src/multitable/api-token-service.ts'
       - 'packages/core-backend/src/routes/admin-user*.ts'
@@ -94,9 +96,11 @@ jobs:
         run: |
           mkdir -p artifacts/admin-users-realdb
           pnpm --filter @metasheet/core-backend exec vitest run --config vitest.admin-users-realdb.config.ts \
+            tests/integration/admin-user-name-pinyin.db.test.ts \
             tests/integration/admin-user-batch-review.db.test.ts \
+            tests/integration/admin-user-attendance-directory.db.test.ts \
             --reporter=verbose --reporter=json --outputFile.json=../../artifacts/admin-users-realdb/batch-vitest.json
-          node scripts/ops/vitest-zero-skip.mjs artifacts/admin-users-realdb/batch-vitest.json 1
+          node scripts/ops/vitest-zero-skip.mjs artifacts/admin-users-realdb/batch-vitest.json 3
       - name: Recycle regression tests against isolated PostgreSQL
         if: matrix.slice == 'recycle'
         run: |

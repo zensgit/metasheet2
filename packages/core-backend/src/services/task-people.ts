@@ -16,8 +16,9 @@
  */
 import { can } from '../tasks/task-access'
 import { escapeLikeTerm, maskEmail, PEOPLE_SEARCH_BATCH, PEOPLE_SEARCH_MAX_BATCHES } from '../tasks/task-people-search'
+import { matchesDirectoryPinyin } from './directory-pinyin'
 import { findTaskAccessHolders } from './task-member-access'
-import { findActiveOrgMembers } from './task-org-members'
+import { ACTIVE_ORG_MEMBERS, findActiveOrgMembers } from './task-org-members'
 import { fail, loadRowRoles, loadTask, plainDb, type Db, type Row } from './task-records'
 
 export interface PersonOption {
@@ -48,6 +49,9 @@ function toOptions(rows: Row[], holders: Set<string>): PersonOption[] {
   })
 }
 
+type PeopleSearchInput = { orgId: string; term: string; limit: number }
+type PeopleSearchResult = { items: PersonOption[]; hasMore: boolean }
+
 /**
  * Active members of `orgId` whose name contains `term` (a literal, case-insensitive substring) or
  * whose id is exactly `term`, ordered by name then id, at most `limit` of them. The candidates of the
@@ -55,7 +59,7 @@ function toOptions(rows: Row[], holders: Set<string>): PersonOption[] {
  * `PEOPLE_SEARCH_MAX_BATCHES` batches the search stops with `hasMore`, so a term that matches many
  * people who are no longer members costs a bounded number of statements.
  */
-export async function searchOrgPeople(db: Db, input: { orgId: string; term: string; limit: number }): Promise<{ items: PersonOption[]; hasMore: boolean }> {
+export async function searchOrgPeople(db: Db, input: PeopleSearchInput): Promise<PeopleSearchResult> {
   const pattern = `%${escapeLikeTerm(input.term)}%`
   const kept: Row[] = []
   let exhausted = false
@@ -79,6 +83,40 @@ export async function searchOrgPeople(db: Db, input: { orgId: string; term: stri
   const page = kept.slice(0, input.limit)
   const holders = await findTaskAccessHolders(db, page.map((row) => String(row.id)))
   return { items: toOptions(page, holders), hasMore: kept.length > input.limit || !exhausted }
+}
+
+/** Include phonetic matches in the directory's ordinary order. `db` holds a read snapshot. */
+export async function searchOrgPeopleByPinyin(db: Db, input: PeopleSearchInput, key: string): Promise<PeopleSearchResult> {
+  const literalMatch = `(COALESCE(u.name, '') ILIKE $2 OR u.id = $3)`
+  const literalPattern = `%${escapeLikeTerm(input.term)}%`
+  // Filter with the write-side membership predicate before reading any names. A cursor
+  // keeps the sort and membership snapshot fixed while scanning for a late match.
+  await db.query(
+    `DECLARE task_people_pinyin NO SCROLL CURSOR FOR
+     SELECT u.id, u.name, u.email, ${literalMatch} AS literal_match
+     ${ACTIVE_ORG_MEMBERS} AND uo.org_id = $1
+       AND (${literalMatch} OR octet_length(u.name) > char_length(u.name))
+     ORDER BY u.name NULLS LAST, u.id`,
+    [input.orgId, literalPattern, input.term],
+  )
+
+  const page: Row[] = []
+  let hasMore = false
+  while (!hasMore) {
+    const { rows } = await db.query(`FETCH FORWARD ${PEOPLE_SEARCH_BATCH} FROM task_people_pinyin`)
+    for (const row of rows) {
+      if (row.literal_match !== true && !matchesDirectoryPinyin(textOf(row.name), key, true)) continue
+      if (page.length === input.limit) {
+        hasMore = true
+        break
+      }
+      page.push(row)
+    }
+    if (rows.length < PEOPLE_SEARCH_BATCH) break
+  }
+
+  const holders = await findTaskAccessHolders(db, page.map((row) => String(row.id)))
+  return { items: toOptions(page, holders), hasMore }
 }
 
 /** The subset of `ids` that are active members of `orgId`, in the order given. An id that is

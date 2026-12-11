@@ -107,6 +107,8 @@ const {
   formatUserLabel,
   loading,
   loadUsers,
+  resultQuery,
+  matchedWithPinyin,
   searchQuery,
   statusMessage,
   users,
@@ -141,6 +143,9 @@ const menuUsers = computed(() => {
   if (!props.typeahead) return []
   const query = searchQuery.value.trim().toLowerCase()
   if (!query) return []
+  if (matchedWithPinyin.value) {
+    return resultQuery.value === searchQuery.value.trim() ? users.value.slice(0, 8) : []
+  }
   return displayUsers.value.filter((user) => {
     const label = formatUserLabel(user).toLowerCase()
     return label.includes(query) || user.id.toLowerCase().includes(query)
@@ -270,6 +275,10 @@ function handleChange(event: Event) {
   selectUser((event.target as HTMLSelectElement).value)
 }
 
+watch([() => props.orgId, () => props.globalScope], () => {
+  if (props.endpoint === '/api/attendance-admin/users/search') searchNow()
+})
+
 watch(users, () => {
   emit('update:displayName', primaryLabel(props.modelValue))
 })
@@ -279,6 +288,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  typeaheadSeq += 1
   if (typeaheadTimer) clearTimeout(typeaheadTimer)
   if (typeaheadBlurTimer) clearTimeout(typeaheadBlurTimer)
 })

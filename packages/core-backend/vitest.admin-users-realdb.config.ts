@@ -14,7 +14,9 @@ export default defineConfig({
     isolate: true,
     deps: { interopDefault: true },
     include: [
+      'tests/integration/admin-user-name-pinyin.db.test.ts',
       'tests/integration/admin-user-batch-review.db.test.ts',
+      'tests/integration/admin-user-attendance-directory.db.test.ts',
       'tests/integration/admin-user-recycle-review.db.test.ts',
     ],
     exclude: ['**/node_modules/**', '**/dist/**'],

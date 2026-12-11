@@ -100,6 +100,7 @@ import { ElearningApiError } from '../services/elearning'
 import {
   ELEARNING_ASSIGNEE_SEARCH_MAX_QUERY_LENGTH,
   searchElearningAssignees,
+  searchElearningScopeAssignees,
   type ElearningAssigneeCandidate,
 } from '../services/elearningContent'
 import {
@@ -116,7 +117,9 @@ const props = withDefaults(defineProps<{
   testIdPrefix: string
   pasteTestId: string
   disabled?: boolean
-}>(), { disabled: false })
+  scopeCourseId?: string
+  showSelectedId?: boolean
+}>(), { disabled: false, showSelectedId: false })
 
 const emit = defineEmits<{ (event: 'update:modelValue', value: string): void }>()
 
@@ -134,8 +137,9 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
 const selectedLabel = computed(() => {
   const current = picked.value
-  if (!current || current.id !== props.modelValue.trim()) return ''
-  return elearningAssigneeDisplayName(current, props.isZh)
+  const id = props.modelValue.trim()
+  if (current && current.id === id) return elearningAssigneeDisplayName(current, props.isZh)
+  return props.showSelectedId ? id : ''
 })
 
 const statusText = computed(() => {
@@ -165,6 +169,7 @@ function scheduleSearch(): void {
 
 async function runSearch(): Promise<void> {
   cancelPendingSearch()
+  if (!draftSession.isCurrent()) return
   const seq = ++searchSeq
   const term = searchText.value.trim()
   if (term === '') {
@@ -174,7 +179,9 @@ async function runSearch(): Promise<void> {
   }
   searchState.value = 'loading'
   try {
-    const found = await searchElearningAssignees(term, undefined, draftSession.fetch)
+    const found = props.scopeCourseId === undefined
+      ? await searchElearningAssignees(term, undefined, draftSession.fetch)
+      : await searchElearningScopeAssignees(props.scopeCourseId, term, draftSession.fetch)
     if (!draftSession.isCurrent()) return
     if (seq !== searchSeq) return
     results.value = found

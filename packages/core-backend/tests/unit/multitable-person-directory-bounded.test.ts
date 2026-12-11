@@ -30,6 +30,7 @@ import express, { type Express } from 'express'
 import request from 'supertest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { PersonDirectoryHydrationOptions } from '../../src/multitable/person-field-restriction'
 import { usePinnedServer } from '../utils/pinned-server'
 
 const SHEET_ID = 'sheet_person_dir'
@@ -43,7 +44,7 @@ interface DirectoryCall {
   sheetId: string
   restrictGroupIds: string[]
   resolveAllowed: unknown
-  options: { search?: string; limit?: number } | undefined
+  options: PersonDirectoryHydrationOptions | undefined
 }
 
 /** Obviously fake directory rows — never real user data. */
@@ -59,12 +60,20 @@ const pinned = usePinnedServer()
 
 let directoryCalls: DirectoryCall[] = []
 let directoryRows: Array<{ userId: string; name: string | null; email: string | null }> = []
+let fieldScopeReads = 0
 let MAX_ITEMS = 0
 let MIN_QUERY_LENGTH = 0
 
-async function buildApp(opts?: { restrictToMemberGroupIds?: string[]; sheetAccess?: string }): Promise<Express> {
+async function buildApp(opts?: {
+  restrictToMemberGroupIds?: string[]
+  sheetAccess?: string
+  actorId?: string
+  fieldProperty?: Record<string, unknown>
+  fieldScope?: { visible: boolean; read_only: boolean } | 'schema-missing'
+}): Promise<Express> {
   vi.resetModules()
   directoryCalls = []
+  fieldScopeReads = 0
 
   vi.doMock('../../src/rbac/service', () => ({
     isAdmin: vi.fn().mockResolvedValue(false),
@@ -86,7 +95,7 @@ async function buildApp(opts?: { restrictToMemberGroupIds?: string[]; sheetAcces
           sheetId: string,
           restrictGroupIds: string[],
           resolveAllowed?: unknown,
-          options?: { search?: string; limit?: number },
+          options?: PersonDirectoryHydrationOptions,
         ) => {
           directoryCalls.push({ sheetId, restrictGroupIds, resolveAllowed, options })
           // Mirror the real resolver's SQL bound: it never returns more than `limit` rows.
@@ -114,6 +123,12 @@ async function buildApp(opts?: { restrictToMemberGroupIds?: string[]; sheetAcces
     if (sql.includes('FROM spreadsheet_permissions') && sql.includes('sheet_id = ANY')) {
       return { rows: [{ sheet_id: SHEET_ID, perm_code: opts?.sheetAccess ?? 'spreadsheet:write', subject_type: 'user' }] }
     }
+    if (sql.includes('FROM field_permissions fp')) {
+      fieldScopeReads++
+      expect(_params).toEqual(['user_editor_1', SHEET_ID])
+      if (opts?.fieldScope === 'schema-missing') throw Object.assign(new Error('relation field_permissions does not exist'), { code: '42P01' })
+      return { rows: opts?.fieldScope ? [{ field_id: FIELD_ID, ...opts.fieldScope }] : [] }
+    }
     if (sql.includes('FROM meta_fields WHERE sheet_id = $1')) {
       return {
         rows: [
@@ -121,7 +136,7 @@ async function buildApp(opts?: { restrictToMemberGroupIds?: string[]; sheetAcces
             id: FIELD_ID,
             name: 'Owner',
             type: 'person',
-            property: opts?.restrictToMemberGroupIds ? { restrictToMemberGroupIds: opts.restrictToMemberGroupIds } : {},
+            property: { ...opts?.fieldProperty, restrictToMemberGroupIds: opts?.restrictToMemberGroupIds },
             order: 1,
           },
           { id: TEXT_FIELD_ID, name: 'Title', type: 'text', property: {}, order: 2 },
@@ -136,7 +151,7 @@ async function buildApp(opts?: { restrictToMemberGroupIds?: string[]; sheetAcces
   const app = express()
   app.use(express.json())
   app.use((req, _res, next) => {
-    ;(req as any).user = { id: 'user_editor_1', roles: [], perms: ['multitable:read', 'multitable:write'] }
+    ;(req as any).user = { id: opts?.actorId ?? 'user_editor_1', roles: [], perms: ['multitable:read', 'multitable:write'] }
     next()
   })
   app.use('/api/multitable', univerMeta.univerMetaRouter())
@@ -151,6 +166,7 @@ describe('#5781 person-field directory — bounded disclosure', () => {
   })
 
   afterEach(() => {
+    vi.unstubAllEnvs()
     vi.restoreAllMocks()
     vi.resetModules()
   })
@@ -393,6 +409,64 @@ describe('#5781 person-field directory — bounded disclosure', () => {
       const res = await request(pinned.url()).get(url())
       expect(res.status).toBe(403)
       expect(directoryCalls).toHaveLength(0)
+    })
+  })
+
+  describe('restricted Person pinyin gate', () => {
+    const restricted = { restrictToMemberGroupIds: ['grp_reviewers'] }
+
+    it('uses the normalized pinyin key and canonical resolver only for a writable restricted field', async () => {
+      vi.stubEnv('MULTITABLE_PERSON_DIRECTORY_PINYIN_ENABLED', 'true')
+      pinned.setApp(await buildApp(restricted))
+      const res = await request(pinned.url()).get(url('?q=Zhang-San'))
+      expect(res.body).toEqual({
+        ok: true,
+        data: { items: directoryRows, total: directoryRows.length, limit: MAX_ITEMS, query: 'Zhang-San', hasMore: false, requiresQuery: false, minQueryLength: 1 },
+      })
+      expect(fieldScopeReads).toBe(1)
+      expect(directoryCalls).toEqual([{
+        sheetId: SHEET_ID, restrictGroupIds: restricted.restrictToMemberGroupIds, resolveAllowed: undefined,
+        options: { search: 'Zhang-San', limit: MAX_ITEMS + 1, pinyinKey: 'zhangsan' },
+      }])
+    })
+
+    it.each([
+      ['unrestricted field', {}],
+      ['no actor', { ...restricted, actorId: '' }],
+      ['hidden property', { ...restricted, fieldProperty: { hidden: true } }],
+      ['human write lock', { ...restricted, fieldProperty: { humanWriteLock: 'plm_system' } }],
+      ['invisible to actor', { ...restricted, fieldScope: { visible: false, read_only: false } }],
+      ['read only for actor', { ...restricted, fieldScope: { visible: true, read_only: true } }],
+      ['missing permission schema', { ...restricted, fieldScope: 'schema-missing' as const }],
+    ] as const)('keeps literal hydration for %s', async (_case, opts) => {
+      vi.stubEnv('MULTITABLE_PERSON_DIRECTORY_PINYIN_ENABLED', 'true')
+      pinned.setApp(await buildApp(opts))
+      const res = await request(pinned.url()).get(url('?q=zs'))
+      expect(res.status).toBe(200)
+      expect(directoryCalls.map(call => call.options)).toEqual([{ search: 'zs', limit: MAX_ITEMS + 1 }])
+    })
+
+    it.each([undefined, 'false', 'TRUE', ' true', 'true '])('requires literal true (%s)', async (flag) => {
+      vi.stubEnv('MULTITABLE_PERSON_DIRECTORY_PINYIN_ENABLED', flag ?? '')
+      if (flag === undefined) delete process.env.MULTITABLE_PERSON_DIRECTORY_PINYIN_ENABLED
+      pinned.setApp(await buildApp(restricted))
+      await request(pinned.url()).get(url('?q=zs'))
+      expect(fieldScopeReads).toBe(0)
+      expect(directoryCalls.map(call => call.options)).toEqual([{ search: 'zs', limit: MAX_ITEMS + 1 }])
+    })
+
+    it('keeps exact, browse and literal-only hydration unchanged even when enabled', async () => {
+      vi.stubEnv('MULTITABLE_PERSON_DIRECTORY_PINYIN_ENABLED', 'true')
+      pinned.setApp(await buildApp(restricted))
+      for (const term of ['', '张三', '%', '_', 'a1']) {
+        await request(pinned.url()).get(url()).query({ q: term })
+      }
+      await request(pinned.url()).get(url('?q=zs&match=exact'))
+      expect(fieldScopeReads).toBe(0)
+      expect(directoryCalls.map(call => call.options)).toEqual([
+        ...['', '张三', '%', '_', 'a1'].map(search => ({ search, limit: MAX_ITEMS + 1 })),
+        { exact: 'zs', limit: MAX_ITEMS + 1 },
+      ])
     })
   })
 

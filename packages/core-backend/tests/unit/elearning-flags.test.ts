@@ -37,7 +37,7 @@ describe('elearning V0.1 flags', () => {
     vi.resetModules()
   })
 
-  it('canonical list is exactly the nine contract names and has no TASKS/STATS aliases', () => {
+  it('canonical list is exactly the contract names and has no TASKS/STATS aliases', () => {
     expect([...ELEARNING_FLAG_NAMES]).toEqual([
       'ELEARNING_ENABLED',
       'ELEARNING_CONTENT_ENABLED',
@@ -48,6 +48,7 @@ describe('elearning V0.1 flags', () => {
       'ELEARNING_MEDIA_ENABLED',
       'ELEARNING_WATCH_CHALLENGE_ENABLED',
       'ELEARNING_ENROLLMENT_ENABLED',
+      'ELEARNING_ASSIGNEE_PINYIN_ENABLED',
     ])
     const joined = ELEARNING_FLAG_NAMES.join(' ')
     expect(joined).not.toMatch(/TASKS|STATS/)
@@ -142,7 +143,7 @@ describe('elearning V0.1 flags', () => {
     }
   })
 
-  it('FEATURE_FLAGS registers the nine names, default OFF, exact true only', async () => {
+  it('FEATURE_FLAGS registers the contract names, default OFF, exact true only', async () => {
     for (const name of ELEARNING_FLAG_NAMES) {
       delete process.env[name]
     }

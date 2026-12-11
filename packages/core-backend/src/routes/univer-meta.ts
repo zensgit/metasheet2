@@ -38,6 +38,7 @@ import {
   type MultitableCapabilities,
   type ResolvedRequestAccess,
 } from '../multitable/access'
+import { searchSheetAccessCandidates } from '../multitable/sheet-access-candidate-search'
 import {
   CANONICAL_SHEET_PERMISSION_CODE_BY_ACCESS_LEVEL,
   MANAGED_SHEET_PERMISSION_CODES,
@@ -54,7 +55,6 @@ import {
   filterReadableSheetRowsForAccess,
   hasRecordPermissionAssignments,
   isSheetPermissionSubjectType,
-  listSheetPermissionCandidates,
   listSheetPermissionEntries,
   loadFieldPermissionScopeMap,
   loadRecordCreatorMap,
@@ -114,7 +114,9 @@ import {
   TRUST_CHECKPOINT_SHEET_NOT_ALLOWLISTED_CODE,
   TRUST_CHECKPOINT_SHEET_NOT_ALLOWLISTED_MESSAGE,
 } from '../multitable/trust-checkpoint-activation-authz'
-import { createPersonMemberResolver, escapeLikeTerm, personRestrictGroupIds, resolvePersonAssignableDirectory } from '../multitable/person-field-restriction'
+import { readTenantPersonDirectory } from '../multitable/tenant-person-directory'
+import { directoryPinyinKey } from '../services/directory-pinyin'
+import { createPersonMemberResolver, escapeLikeTerm, personRestrictGroupIds, resolvePersonAssignableDirectory, type PersonDirectoryHydrationOptions } from '../multitable/person-field-restriction'
 import { resolveUserDisplayNames } from '../multitable/user-display'
 import {
   lockRecordLinkAuthorityRowsOnQuery,
@@ -10186,7 +10188,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!capabilities.canManageSheetAccess) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
-      const items = await listSheetPermissionCandidates(pool.query.bind(pool), sheetId, { q, limit })
+      const items = await searchSheetAccessCandidates(pool, req, capabilities, sheetId, { q, limit })
       return res.json({ ok: true, data: { items, total: items.length, limit, query: q } })
     } catch (err) {
       const hint = getDbNotReadyMessage(err)
@@ -10327,11 +10329,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     const exactMatch = req.query.match === 'exact'
     try {
       const pool = poolManager.get()
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const query = pool.query.bind(pool)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, query, sheetId)
       if (!capabilities.canEditRecord) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
-      const fields = await loadFieldsForSheet(pool.query.bind(pool), sheetId)
+      const fields = await loadFieldsForSheet(query, sheetId)
       const field = fields.find((f) => f.id === fieldId)
       if (!field || field.type !== 'person') {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Person field not found: ${fieldId}` } })
@@ -10369,18 +10372,22 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         })
       }
 
-      const page = await resolvePersonAssignableDirectory(
-        pool.query.bind(pool),
-        sheetId,
-        restrictGroupIds,
-        undefined, // keep the canonical (write-validator) allowed-set resolver — eligibility unchanged
-        // Search + ceiling are pushed into the hydration query: fetch one past the ceiling to learn
-        // `hasMore` without a second COUNT (the queryRecordsWithCursor convention), so the DB never
-        // hands back more than PERSON_DIRECTORY_MAX_ITEMS + 1 rows of display data.
-        exactMatch
-          ? { exact: q, limit: PERSON_DIRECTORY_MAX_ITEMS + 1 }
-          : { search: q, limit: PERSON_DIRECTORY_MAX_ITEMS + 1 },
-      )
+      const limit = PERSON_DIRECTORY_MAX_ITEMS + 1
+      const options: PersonDirectoryHydrationOptions = exactMatch ? { exact: q, limit } : { search: q, limit }
+      const key = process.env.MULTITABLE_PERSON_DIRECTORY_PINYIN_ENABLED === 'true' && !exactMatch && restrictGroupIds.length > 0
+        ? directoryPinyinKey(q) : null
+      if (key && access.userId) {
+        // Normal PATCH field authority. An unavailable scope table cannot establish permission
+        // for additional candidates; the original literal read still works on older schemas.
+        const fieldScopeMap = await loadFieldPermissionScopeMap(query, sheetId, access.userId, { requireSchema: true }).catch(() => null)
+        if (fieldScopeMap) {
+          const permissions = deriveFieldPermissions(filterVisiblePropertyFields([field]), capabilities, { hiddenFieldIds: [], fieldScopeMap })
+          if (!isFieldWriteForbidden(permissions[field.id])) options.pinyinKey = key
+        }
+      }
+      const tenantPage = process.env.MULTITABLE_PERSON_TENANT_PINYIN_ENABLED === 'true' && !exactMatch && restrictGroupIds.length === 0
+        ? await readTenantPersonDirectory(req, pool, sheetId, fieldId, access.userId, q, limit) : null
+      const page = tenantPage ?? await resolvePersonAssignableDirectory(query, sheetId, restrictGroupIds, undefined, options)
       const hasMore = page.length > PERSON_DIRECTORY_MAX_ITEMS
       const items = hasMore ? page.slice(0, PERSON_DIRECTORY_MAX_ITEMS) : page
       return res.json({
@@ -16631,9 +16638,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         })
       }
 
-      const page = (await listSheetPermissionCandidates(pool.query.bind(pool), sheetId, {
+      const page = (await searchSheetAccessCandidates(pool, req, capabilities, sheetId, {
         q: escapeLikeTerm(q),
         limit: limit + 1,
+        formShare: true,
       }))
         .filter((candidate) => candidate.subjectType === 'user' || candidate.subjectType === 'member-group')
       const hasMore = page.length > limit

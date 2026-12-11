@@ -29,6 +29,8 @@ const resolveCommentMock = vi.fn()
 const addReactionMock = vi.fn()
 const removeReactionMock = vi.fn()
 const mentionCandidatesMock = vi.fn()
+const mentionSearchMock = vi.fn()
+let pinyinEnabled = false
 // Mutable so a test can flip it to `true` BEFORE mounting (gate P2-1's untested half — the
 // truncation notice itself was never exercised; see the dedicated describe block below).
 const mockTruncated = { value: false }
@@ -44,7 +46,10 @@ vi.mock('../src/approvals/approvalCommentsClient', () => ({
     addReaction: (...args: unknown[]) => addReactionMock(...args),
     removeReaction: (...args: unknown[]) => removeReactionMock(...args),
   }),
-  fetchApprovalCommentMentionCandidates: (...args: unknown[]) => mentionCandidatesMock(...args),
+  fetchApprovalCommentMentionCandidates: (...args: unknown[]) => mentionSearchMock(...args),
+  fetchApprovalCommentMentionPage: async (...args: unknown[]) => ({
+    users: await mentionCandidatesMock(...args), pinyinSearch: pinyinEnabled,
+  }),
 }))
 
 const resolvedNames = new Map<string, string | null>()
@@ -89,6 +94,8 @@ beforeEach(() => {
   resolveCommentMock.mockReset()
   addReactionMock.mockReset()
   removeReactionMock.mockReset()
+  pinyinEnabled = false
+  mentionSearchMock.mockReset().mockResolvedValue([])
   mentionCandidatesMock.mockReset().mockResolvedValue([])
   mockTruncated.value = false
   resolvedNames.clear()
@@ -102,6 +109,97 @@ afterEach(async () => {
   }
   useLocale().setLocale('en')
   vi.restoreAllMocks()
+})
+
+describe('approval directory @ search', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  async function type(container: HTMLElement, value: string) {
+    const input = container.querySelector('textarea')!
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    await vi.advanceTimersByTimeAsync(160)
+    await flushUi()
+  }
+
+  function labels(container: HTMLElement) {
+    return Array.from(container.querySelectorAll('.meta-comment-composer__suggestion strong'), el => el.textContent)
+  }
+
+  it('keeps disabled lookup local and enabled bare @ reuses the initial roster', async () => {
+    mentionCandidatesMock.mockResolvedValue([{ id: 'member-a', name: 'Alpha', email: '' }])
+    const off = mount(ApprovalCommentsPanel, { instanceId: 'old' })
+    await flushUi()
+    await type(off, '@Al')
+    expect(labels(off)).toEqual(['@Alpha'])
+    expect(mentionSearchMock).not.toHaveBeenCalled()
+
+    pinyinEnabled = true
+    const on = mount(ApprovalCommentsPanel, { instanceId: 'new' })
+    await flushUi()
+    await type(on, '@')
+    expect(labels(on)).toEqual(['@Alpha'])
+    expect(mentionSearchMock).not.toHaveBeenCalled()
+    await type(on, '@Al')
+    expect(mentionSearchMock).toHaveBeenCalledWith('new', { q: 'Al', limit: 7 })
+    expect(labels(on)).toEqual([]) // empty server result overrides the previously loaded roster
+  })
+
+  it('keeps phonetic matches visible, uses an ordinal for blank names, and submits the chosen ID', async () => {
+    pinyinEnabled = true
+    mentionSearchMock.mockResolvedValue([
+      { id: 'private-named-id', name: '单晓', email: '' },
+      { id: 'private-unnamed-id', name: ' ', email: 'sx@example.test' },
+    ])
+    createCommentMock.mockResolvedValue({ comment: null })
+    const container = mount(ApprovalCommentsPanel, { instanceId: 'current' })
+    await flushUi()
+    await type(container, '@sx')
+    expect(labels(container)).toEqual(['@单晓', '@Member 2'])
+    expect(container.textContent).not.toContain('private-')
+    container.querySelector<HTMLButtonElement>('.meta-comment-composer__suggestion')!.click()
+    await flushUi()
+    container.querySelector<HTMLButtonElement>('.meta-comment-composer__submit')!.click()
+    await flushUi()
+    expect(createCommentMock.mock.calls[0]?.[0]).toMatchObject({
+      containerId: 'current', content: '@[单晓](private-named-id)', mentions: ['private-named-id'],
+    })
+  })
+
+  it('ignores revoked, superseded and cross-instance responses including a late initial roster', async () => {
+    pinyinEnabled = true
+    const active = vueRef('first')
+    const container = mount(defineComponent({ setup: () => () => h(ApprovalCommentsPanel, { instanceId: active.value }) }), {})
+    await flushUi()
+    type Candidate = { id: string; name: string; email: string }
+    let resolveSearch!: (rows: Candidate[]) => void
+    const stale = [{ id: 'retired', name: 'Superseded', email: '' }]
+    mentionSearchMock.mockReturnValueOnce(new Promise<Candidate[]>(resolve => { resolveSearch = resolve }))
+    await type(container, '@s')
+    await type(container, '@su')
+    resolveSearch(stale)
+    await flushUi()
+    expect(labels(container)).toEqual([])
+
+    mentionSearchMock.mockReturnValueOnce(new Promise<Candidate[]>(resolve => { resolveSearch = resolve }))
+    await type(container, '@s')
+    let resolveRoster!: (rows: Candidate[]) => void
+    mentionCandidatesMock.mockReturnValueOnce(new Promise<Candidate[]>(resolve => { resolveRoster = resolve }))
+    active.value = 'second'
+    await flushUi()
+    active.value = 'third'
+    await flushUi()
+    await type(container, '@s')
+    resolveSearch(stale)
+    resolveRoster(stale)
+    await flushUi()
+    expect(labels(container)).toEqual([])
+    await type(container, '@')
+    expect(labels(container)).toEqual([])
+    expect(mentionSearchMock).toHaveBeenLastCalledWith('third', { q: 's', limit: 7 })
+  })
 })
 
 describe('enableReactions gate mechanism (raw kit, positive control)', () => {

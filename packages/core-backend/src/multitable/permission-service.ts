@@ -243,7 +243,7 @@ export function isSheetPermissionSubjectType(
   return value === 'user' || value === 'role' || value === 'member-group'
 }
 
-async function loadCandidateUserEligibilityMap(
+export async function loadCandidateUserEligibilityMap(
   query: QueryFn,
   userIds: string[],
 ): Promise<Map<string, boolean>> {
@@ -454,12 +454,32 @@ export async function listSheetPermissionCandidates(
   return eligible.slice(0, limit)
 }
 
+/** Rehydrate an already eligible, bounded set under the roster's exact SQL order and wire projection. */
+export async function mergeSheetPermissionCandidateMatches(
+  query: QueryFn,
+  sheetId: string,
+  literal: MultitableSheetPermissionCandidate[],
+  phoneticUserIds: string[],
+  limit: number,
+): Promise<MultitableSheetPermissionCandidate[]> {
+  if (phoneticUserIds.length === 0) return literal
+  const ids = {
+    user: [...phoneticUserIds],
+    'member-group': [] as string[],
+    role: [] as string[],
+  }
+  for (const candidate of literal) ids[candidate.subjectType].push(candidate.subjectId)
+  const page = await readSheetPermissionCandidatePage(query, sheetId, undefined, limit, 0, ids)
+  return page.eligible
+}
+
 async function readSheetPermissionCandidatePage(
   query: QueryFn,
   sheetId: string,
   rawQ: string | undefined,
   pageSize: number,
   offset: number,
+  ids?: Record<MultitableSheetPermissionSubjectType, string[]>,
 ): Promise<{ eligible: MultitableSheetPermissionCandidate[]; rowCount: number }> {
   const q = rawQ?.trim() ?? ''
   const term = q ? `%${q}%` : '%'
@@ -486,7 +506,8 @@ async function readSheetPermissionCandidatePage(
          AND sp.subject_type = 'user'
          AND sp.subject_id = u.id
         WHERE ${visibleUserPredicate('u')}
-          AND ($2 = '' OR u.id ILIKE $3 OR u.email ILIKE $3 OR COALESCE(u.name, '') ILIKE $3 OR COALESCE(u.username, '') ILIKE $3)
+          AND ${ids ? 'u.id = ANY($2::text[])'
+            : "($2 = '' OR u.id ILIKE $3 OR u.email ILIKE $3 OR COALESCE(u.name, '') ILIKE $3 OR COALESCE(u.username, '') ILIKE $3)"}
         GROUP BY u.id, u.name, u.email, u.username, u.is_active
       ),
       member_group_candidates AS (
@@ -512,7 +533,8 @@ async function readSheetPermissionCandidatePage(
           ON sp.sheet_id = $1
          AND sp.subject_type = 'member-group'
          AND sp.subject_id = g.id::text
-        WHERE ($2 = '' OR g.id::text ILIKE $3 OR COALESCE(g.name, '') ILIKE $3 OR COALESCE(g.description, '') ILIKE $3)
+        WHERE ${ids ? 'g.id::text = ANY($3::text[])'
+            : "($2 = '' OR g.id::text ILIKE $3 OR COALESCE(g.name, '') ILIKE $3 OR COALESCE(g.description, '') ILIKE $3)"}
         GROUP BY g.id, g.name, g.description
       ),
       role_candidates AS (
@@ -536,7 +558,8 @@ async function readSheetPermissionCandidatePage(
           ON sp.sheet_id = $1
          AND sp.subject_type = 'role'
          AND sp.subject_id = r.id
-        WHERE ($2 = '' OR r.id ILIKE $3 OR COALESCE(r.name, '') ILIKE $3)
+        WHERE ${ids ? 'r.id = ANY($6::text[])'
+            : "($2 = '' OR r.id ILIKE $3 OR COALESCE(r.name, '') ILIKE $3)"}
         GROUP BY r.id, r.name
       )
       SELECT *
@@ -557,7 +580,9 @@ async function readSheetPermissionCandidatePage(
         COALESCE(NULLIF(user_name, ''), NULLIF(user_email, ''), NULLIF(user_username, ''), NULLIF(group_name, ''), NULLIF(role_name, ''), subject_id) ASC,
         subject_id ASC
       LIMIT $4 OFFSET $5`,
-    [sheetId, q, term, pageSize, offset],
+    ids
+      ? [sheetId, ids.user, ids['member-group'], pageSize, offset, ids.role]
+      : [sheetId, q, term, pageSize, offset],
   )
 
   const rowCount = result.rows.length
@@ -910,6 +935,7 @@ export async function loadFieldPermissionScopeMap(
   query: QueryFn,
   sheetId: string,
   userId: string,
+  options?: { requireSchema: boolean },
 ): Promise<Map<string, FieldPermissionScope>> {
   if (!userId || !sheetId) return new Map()
   try {
@@ -953,6 +979,7 @@ export async function loadFieldPermissionScopeMap(
     }
     return scopes
   } catch (err) {
+    if (options?.requireSchema) throw err
     if (
       isUndefinedTableError(err, 'field_permissions')
       || isUndefinedTableError(err, 'user_roles')

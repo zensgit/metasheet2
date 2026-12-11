@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto'
 import express from 'express'
 import { Client } from 'pg'
 import request, { type Response } from 'supertest'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { authService } from '../../src/auth/AuthService'
 import { query } from '../../src/db/pg'
 import { adminUsersRouter } from '../../src/routes/admin-users'
+import { usePinnedServer } from '../utils/pinned-server'
 
 // A missing DB or a general integration setup must fail before any fixtures run.
 if (process.env.EXPECT_DB !== '1' || !process.env.DATABASE_URL
@@ -19,6 +20,8 @@ if (!/^\/admin_review_synthetic(?:_[a-z0-9_]+)?$/.test(new URL(process.env.DATAB
 const app = express()
 app.use(express.json())
 app.use(adminUsersRouter())
+const pinned = usePinnedServer()
+pinned.setApp(app)
 
 const runId = randomUUID().replaceAll('-', '').slice(0, 12)
 const prefix = `ux-admin-${runId}`
@@ -68,11 +71,11 @@ function token(userId: string, tenantId?: string): string {
 }
 
 function get(actorId: string, path: string, tenantId?: string) {
-  return request(app).get(path).auth(token(actorId, tenantId), { type: 'bearer' })
+  return request(pinned.url()).get(path).auth(token(actorId, tenantId), { type: 'bearer' })
 }
 
 function post(actorId: string, path: string, body: Record<string, unknown>, tenantId?: string) {
-  return request(app).post(path).auth(token(actorId, tenantId), { type: 'bearer' }).send(body)
+  return request(pinned.url()).post(path).auth(token(actorId, tenantId), { type: 'bearer' }).send(body)
 }
 
 async function seedUser(options: { role?: string; roles?: string[]; isAdmin?: boolean; orgs?: string[] } = {}): Promise<string> {
@@ -1207,5 +1210,129 @@ describe('permission UX admin through production routes and real PostgreSQL', ()
       if (pending) await pending
       await blocker.end()
     }
+  })
+})
+
+describe('selectable role delegation user name search', () => {
+  const flag = 'ROLE_DELEGATION_USER_PINYIN_ENABLED'
+  afterEach(() => vi.unstubAllEnvs())
+
+  async function search(actor: string, q: string, extra: Record<string, string> = {}) {
+    const params = new URLSearchParams({ q, ...extra })
+    const response = await get(actor, `/api/admin/role-delegation/users?${params}`)
+    expectStatus(response, 200)
+    return payload<{ items: Candidate[]; page: number; pageSize: number; total: number }>(response)
+  }
+
+  it('applies phonetic matching inside both audience arms before paging without adding grey matches', async () => {
+    vi.stubEnv(flag, 'true')
+    const a = await audience()
+    const groupOnly = await seedUser()
+    const secondNamespace = await seedUser()
+    const other = await audience()
+    const deleted = await seedUser()
+    expectStatus(await assignScope(a.actorId, a.directory.parentId, true), 200)
+    const groupId = await memberGroup(a.actorId, [groupOnly, a.parentUserId, deleted])
+    expectStatus(await assignScope(other.actorId, other.directory.parentId, true), 200)
+    await query("INSERT INTO user_roles(user_id, role_id) VALUES ($1, 'attendance_admin')", [a.actorId])
+    await memberGroup(a.actorId, [secondNamespace], 'attendance')
+    await query("DELETE FROM user_roles WHERE user_id = $1 AND role_id = 'attendance_admin'", [a.actorId])
+
+    // All the unfiltered first 100 eligible records are newer than the name hits.
+    const fillers = Array.from({ length: 110 }, () => randomUUID())
+    ownedUsers.push(...fillers)
+    await query("INSERT INTO users(id, password_hash, name) SELECT id, '-', '其他成员' FROM unnest($1::text[]) AS id", [fillers])
+    await query('INSERT INTO platform_member_group_members(group_id, user_id) SELECT $1, id FROM unnest($2::text[]) AS id', [groupId, fillers])
+    const sameSound = [a.parentUserId, a.childUserId, groupOnly, a.outsideUserId, secondNamespace, other.childUserId, deleted]
+    for (const [i, id] of sameSound.entries()) {
+      await query("UPDATE users SET name = $2, created_at = TIMESTAMPTZ '2000-01-01' - $3::int * INTERVAL '1 day' WHERE id = $1",
+        [id, i % 2 ? '单秋学' : '单秋雪', i])
+    }
+    await query('UPDATE users SET deleted_at = NOW() WHERE id = $1', [deleted])
+    expect((await search(a.actorId, '', { pageSize: '100' })).items.every(item => fillers.includes(item.id))).toBe(true)
+    for (const [i, expected] of [[1, [a.parentUserId]], [2, [a.childUserId]], [3, [groupOnly]], [4, []]] as const) {
+      const result = await search(a.actorId, 'SHAN QIU-XUE', { includeIneligible: 'true', pageSize: '1', page: String(i) })
+      expect(result.items.map(row => [row.id, row.selectable])).toEqual(expected.map(id => [id, true]))
+      expect(result.total).toBe(3)
+    }
+    const eligible = await search(a.actorId, 'SQX')
+    expect(eligible.items.map(row => row.id)).toEqual([a.parentUserId, a.childUserId, groupOnly])
+    expect(eligible.items[0]).toEqual((await search(a.actorId, a.parentUserId)).items[0])
+    const platform = await search(platformId, 'sqx', { includeIneligible: 'true' })
+    expect(platform.items.map(row => row.id)).toEqual(sameSound.slice(0, -1))
+    expect(platform.total).toBe(6)
+    expect(platform.items[0]).toEqual((await search(platformId, a.parentUserId)).items[0])
+    expectStatus(await get(a.outsideUserId, '/api/admin/role-delegation/users?q=sqx'), 403)
+    await expectDeniedTarget(a.actorId, a.outsideUserId)
+    await expectDeniedTarget(a.actorId, secondNamespace)
+
+    expectStatus(await withExactDepartmentEnabled(() => assignScope(a.actorId, a.directory.parentId, false)), 200)
+    expect((await search(a.actorId, 'sqx')).items.map(row => row.id)).toEqual([a.parentUserId, groupOnly])
+    await query('DELETE FROM platform_member_group_members WHERE group_id = $1 AND user_id = $2', [groupId, groupOnly])
+    expect((await search(a.actorId, 'sqx')).items.map(row => row.id)).toEqual([a.parentUserId])
+    await query("UPDATE users SET name = '张新明' WHERE id = $1", [a.parentUserId])
+    expect((await search(a.actorId, 'sqx')).total).toBe(0)
+    expect((await search(a.actorId, 'zhangxinming')).items.map(row => row.id)).toEqual([a.parentUserId])
+  })
+
+  it('matches profile department readings only within the current namespace and group union', async () => {
+    const a = await audience()
+    const person = await seedUser()
+    const first = a.parentUserId
+    const second = a.outsideUserId
+    await query("UPDATE users SET department = '单元组' WHERE id = ANY($1::text[])", [[first, second]])
+    await query("UPDATE users SET name = '单元组' WHERE id = $1", [person])
+    expectStatus(await assignScope(a.actorId, a.directory.parentId, true), 200)
+    await memberGroup(a.actorId, [first, person])
+    await query("INSERT INTO user_roles(user_id, role_id) VALUES ($1, 'attendance_admin')", [a.actorId])
+    await memberGroup(a.actorId, [second], 'attendance')
+    vi.stubEnv(flag, 'false')
+    expect((await search(a.actorId, 'danyuanzu')).items).toEqual([])
+    const literal = await search(a.actorId, '单元组')
+    vi.stubEnv(flag, 'true')
+    expect(await search(a.actorId, '单元组')).toEqual(literal)
+    expect((await search(a.actorId, 'DAN YUAN-ZU')).items.map(row => row.id).sort()).toEqual([first, second].sort())
+    expect((await search(a.actorId, 'shanyuanzu')).items.map(row => row.id)).toEqual([person])
+
+    await query("DELETE FROM user_roles WHERE user_id = $1 AND role_id = 'attendance_admin'", [a.actorId])
+    const visible = await search(a.actorId, 'DYZ', { includeIneligible: 'true', pageSize: '1' })
+    expect(visible.items.map(row => [row.id, row.selectable])).toEqual([[first, true]])
+    expect(visible.total).toBe(1)
+    expect((await search(a.actorId, 'DYZ', { page: '2', pageSize: '1' })).items).toEqual([])
+    expect((await search(platformId, 'danyuanzu')).items.map(row => row.id).sort()).toEqual([first, second].sort())
+    expect((await search(platformId, 'SYZ')).items.map(row => row.id)).toEqual([person])
+    await query("UPDATE users SET department = '质量组' WHERE id = $1", [first])
+    expect((await search(a.actorId, 'dyz')).total).toBe(0)
+    expect((await search(a.actorId, 'zhiliangzu')).items.map(row => row.id)).toEqual([first])
+  })
+
+  it('keeps original search responses for disabled flags and respects mirrored account and department state', async () => {
+    const a = await audience()
+    expectStatus(await assignScope(a.actorId, a.directory.parentId, true), 200)
+    await query("UPDATE users SET name = '吕青Nova' WHERE id = $1", [a.childUserId])
+    for (const actor of [a.actorId, platformId]) {
+      vi.stubEnv(flag, 'false')
+      delete process.env[flag]
+      const absent = await search(actor, 'lü-qingnova')
+      expect(absent.total).toBe(0)
+      for (const setting of ['false', 'TRUE', ' true', '1']) {
+        vi.stubEnv(flag, setting)
+        expect(await search(actor, 'lü-qingnova')).toEqual(absent)
+      }
+      for (const q of [a.childUserId, '吕青', '吕%', '']) {
+        vi.stubEnv(flag, 'false')
+        const baseline = await search(actor, q)
+        vi.stubEnv(flag, 'true')
+        expect(await search(actor, q)).toEqual(baseline)
+      }
+    }
+    expect((await search(a.actorId, 'LÜ QINGNOVA')).items.map(row => row.id)).toEqual([a.childUserId])
+    await query('UPDATE directory_departments SET is_active = FALSE WHERE id = $1', [a.directory.childId])
+    expect((await search(a.actorId, 'lvqingnova')).total).toBe(0)
+    await query('UPDATE directory_departments SET is_active = TRUE WHERE id = $1', [a.directory.childId])
+    await query(`UPDATE directory_accounts SET is_active = FALSE WHERE id IN (
+      SELECT directory_account_id FROM directory_account_links WHERE local_user_id = $1)`, [a.childUserId])
+    expect((await search(a.actorId, 'lvqingnova')).total).toBe(0)
+    expect((await search(platformId, 'lvqingnova')).items.map(row => row.id)).toEqual([a.childUserId])
   })
 })

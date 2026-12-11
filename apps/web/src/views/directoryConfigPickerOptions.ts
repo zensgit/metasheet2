@@ -24,6 +24,7 @@ export type DirectoryPickerOption = {
   label: string
   detail?: string
   keywords?: string
+  pinyin?: readonly string[]
 }
 
 export type DirectoryRoleCatalogItem = {

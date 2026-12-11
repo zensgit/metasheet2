@@ -2447,6 +2447,51 @@ describe('adminDirectoryRouter', () => {
     })
   })
 
+  it('adds department search terms only to an authorized mirror when exactly enabled', async () => {
+    const integrationId = 'd1000000-0000-4000-8000-000000000001'
+    const original = {
+      items: [
+        { externalDepartmentId: '1', name: '研发部' },
+        { externalDepartmentId: '2', name: 'Finance' },
+      ],
+      total: 2,
+    }
+    const list = () => invokeRoute('get', '/integrations/:integrationId/departments', {
+      params: { integrationId },
+      user: { id: 'admin-1', role: 'admin' },
+    })
+    directoryMocks.listDirectoryIntegrationDepartments.mockResolvedValue(original)
+    try {
+      for (const value of [undefined, 'TRUE', ' true']) {
+        vi.stubEnv('DIRECTORY_DEPARTMENT_PINYIN_ENABLED', value ?? '')
+        if (value === undefined) delete process.env.DIRECTORY_DEPARTMENT_PINYIN_ENABLED
+        expect((await list()).body).toEqual({ ok: true, data: original })
+      }
+      vi.stubEnv('DIRECTORY_DEPARTMENT_PINYIN_ENABLED', 'true')
+      expect((await list()).body).toEqual({
+        ok: true,
+        data: {
+          items: [
+            { ...original.items[0], pinyin: ['yanfabu', 'yfb'] },
+            original.items[1],
+          ],
+          total: 2,
+        },
+      })
+      expect(directoryMocks.listDirectoryIntegrationDepartments).toHaveBeenCalledTimes(4)
+      expect(directoryMocks.listDirectoryIntegrationDepartments).toHaveBeenLastCalledWith(integrationId)
+      rbacMocks.isRbacAdmin.mockResolvedValue(false)
+      const denied = await invokeRoute('get', '/integrations/:integrationId/departments', {
+        params: { integrationId },
+        user: { id: 'user-1', role: 'user' },
+      })
+      expect(denied.statusCode).toBe(403)
+      expect(directoryMocks.listDirectoryIntegrationDepartments).toHaveBeenCalledTimes(4)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('returns directory manager binding coverage for an integration (DT-OPS-03)', async () => {
     alertDeliveryMocks.getDirectoryManagerBindingCoverage.mockResolvedValue({
       managerCount: 4,

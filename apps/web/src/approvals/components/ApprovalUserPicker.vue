@@ -6,6 +6,7 @@
     clearable
     :multiple="multiple"
     :multiple-limit="multiple ? maxSelections ?? 0 : 0"
+    :debounce="0"
     :remote-method="handleSearch"
     :loading="loading"
     :disabled="disabled"
@@ -45,6 +46,8 @@
 // add-sign "repeated pick" chips) show a friendly label without a second lookup.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { searchApprovalDirectoryUsers, type ApprovalDirectoryUser } from '../api'
+import { getAuthPrincipalKey, onAuthSessionSwitch } from '../../composables/authPrincipal'
+import { authHeaders } from '../../utils/api'
 import { useLocale } from '../../composables/useLocale'
 import { USER_PICKER_EN, USER_PICKER_ZH } from './approvalPickerLabels'
 
@@ -85,6 +88,37 @@ const emit = defineEmits<{
 const fetchedOptions = ref<ApprovalUserPickerOption[]>([])
 const loading = ref(false)
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+let searchGeneration = 0
+let currentQuery = ''
+let currentScope = readDirectoryScope()
+
+function readDirectoryScope(): string | null {
+  try {
+    // Include the explicit switch epoch, actual token and effective tenant hint.
+    return JSON.stringify([getAuthPrincipalKey(), authHeaders()])
+  } catch {
+    return null
+  }
+}
+
+function invalidateSearch(): number {
+  if (debounceTimer !== null) clearTimeout(debounceTimer)
+  debounceTimer = null
+  loading.value = false
+  return ++searchGeneration
+}
+
+function refreshDirectoryScope(): boolean {
+  const scope = readDirectoryScope()
+  if (scope === currentScope) return false
+  currentScope = scope
+  currentQuery = ''
+  invalidateSearch()
+  fetchedOptions.value = []
+  return true
+}
+
+const stopSessionListener = onAuthSessionSwitch(refreshDirectoryScope)
 
 // Keeps `initialOption` visible even after a search page that doesn't happen to include its id —
 // without this, a preselected value would render as a blank/id-only chip once any search runs.
@@ -136,35 +170,52 @@ function isUnidentifiable(option: ApprovalUserPickerOption): boolean {
   return !option.name?.trim()
 }
 
-async function runSearch(query: string): Promise<void> {
-  loading.value = true
+async function runSearch(query: string, generation: number): Promise<void> {
+  if (generation !== searchGeneration || refreshDirectoryScope()) return
+  let options: ApprovalUserPickerOption[]
   try {
-    fetchedOptions.value = await searchApprovalDirectoryUsers(query)
+    options = await searchApprovalDirectoryUsers(query)
   } catch {
-    // Defensive belt-and-suspenders: searchApprovalDirectoryUsers already never throws (it
-    // resolves to [] on any failure internally) — this catch only guards a misbehaving mock/DI
-    // in tests from ever reaching the caller.
-    fetchedOptions.value = []
-  } finally {
-    loading.value = false
+    options = []
+  }
+  if (generation !== searchGeneration || refreshDirectoryScope()) return
+  fetchedOptions.value = options
+  loading.value = false
+}
+
+function startSearch(query: string, debounce: boolean): void {
+  refreshDirectoryScope()
+  const generation = invalidateSearch()
+  currentQuery = query
+  fetchedOptions.value = []
+  if (currentScope === null) return
+  loading.value = true
+  if (debounce) {
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null
+      void runSearch(query, generation)
+    }, 300)
+  } else {
+    void runSearch(query, generation)
   }
 }
 
-// ~300ms debounce on typed queries (matches MetaPersonPicker/MetaLinkPicker's established
-// setTimeout convention in this codebase) — the initial page (onMounted) and the
-// re-search-on-open (visible-change) below run immediately, undebounced.
 function handleSearch(query: string): void {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  debounceTimer = setTimeout(() => {
-    void runSearch(query)
-  }, 300)
+  startSearch(query, true)
 }
 
 function onVisibleChange(visible: boolean): void {
-  if (visible) void runSearch('')
+  if (visible) {
+    // Element Plus can open in response to typing and has already reported that term.
+    if (!currentQuery) startSearch('', false)
+  } else {
+    currentQuery = ''
+    invalidateSearch()
+  }
 }
 
 function onSelect(value: unknown): void {
+  if (refreshDirectoryScope() || currentScope === null) return
   if (props.multiple) {
     const ids = Array.isArray(value)
       ? value.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
@@ -179,10 +230,13 @@ function onSelect(value: unknown): void {
 }
 
 onMounted(() => {
-  void runSearch('')
+  window.addEventListener('storage', refreshDirectoryScope)
+  startSearch('', false)
 })
 
 onBeforeUnmount(() => {
-  if (debounceTimer) clearTimeout(debounceTimer)
+  invalidateSearch()
+  stopSessionListener()
+  window.removeEventListener('storage', refreshDirectoryScope)
 })
 </script>

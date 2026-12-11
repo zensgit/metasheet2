@@ -7,6 +7,7 @@ import {
   type CommentAddressRecord,
   type CommentInboxRowDenySheet,
   type CommentInboxScope,
+  type CommentMentionSearchOptions,
   type CommentQueryOptions,
 } from '../di/identifiers'
 import { Logger } from '../core/logger'
@@ -40,6 +41,7 @@ import {
   CommentValidationError,
 } from '../services/CommentService'
 import {
+  isCommentMentionPinyinEnabled,
   MENTION_CANDIDATES_MAX_ITEMS,
   MENTION_CANDIDATES_MIN_QUERY_LENGTH,
 } from '../services/comment-mention-bounds'
@@ -442,9 +444,9 @@ function filterDeniedRows(rowIds: string[] | undefined, context: CommentReadCont
  *  (c) NO DEPLOYMENT-WIDE COUNT. The service no longer computes one; callers report `total` as the
  *      clamped page size (the #5781 / sibling /permission-candidates convention), never a population.
  *
- * ELIGIBILITY IS UNCHANGED: who can be returned for a matching term is still every active user
- * (CommentService.listMentionCandidates's predicate is untouched). Narrowing that set — e.g. to the
- * sheet's readers — is a separate change and is NOT done here.
+ * Literal eligibility remains every active user. When enabled, an ordinary session with a verified
+ * organization can also match direct sheet readers' names phonetically. The service restricts those
+ * additions before matching and fills only the space left by the legacy rows.
  *
  * #5809 — `exactEmail` (GET /api/comments/mention-candidates?match=exact-email) asks the service for
  * EMAIL EQUALITY instead of the substring search. (a)–(c) apply unchanged — a term is still required
@@ -455,6 +457,8 @@ async function loadBoundedMentionCandidates(
   spreadsheetId: string,
   rawQuery: string | undefined,
   requestedLimit: number,
+  req: Request,
+  context: CommentReadContext,
   exactEmail = false,
 ): Promise<{
   items: CommentMentionCandidate[]
@@ -469,10 +473,16 @@ async function loadBoundedMentionCandidates(
   if (query.length < MENTION_CANDIDATES_MIN_QUERY_LENGTH) {
     return { items: [], limit, query: '', hasMore: false, requiresQuery: true, minQueryLength: MENTION_CANDIDATES_MIN_QUERY_LENGTH }
   }
-  const result = await commentService.listMentionCandidates(
-    spreadsheetId,
-    exactEmail ? { q: query, limit: limit + 1, match: 'exact-email' } : { q: query, limit: limit + 1 },
-  )
+  const options: CommentMentionSearchOptions = { q: query, limit: limit + 1 }
+  if (exactEmail) {
+    options.match = 'exact-email'
+  } else if (isCommentMentionPinyinEnabled()) {
+    options.resolvePhoneticScope = async (query) => {
+      const { readCommentMentionSession } = await import('./comment-mention-session')
+      return readCommentMentionSession(req, context.authenticatedUserId, query)
+    }
+  }
+  const result = await commentService.listMentionCandidates(spreadsheetId, options)
   const hasMore = result.items.length > limit
   const items = hasMore ? result.items.slice(0, limit) : result.items
   return { items, limit, query, hasMore, requiresQuery: false, minQueryLength: MENTION_CANDIDATES_MIN_QUERY_LENGTH }
@@ -584,6 +594,8 @@ export function commentsRouter(injector?: Injector): Router {
         parsed.data.spreadsheetId,
         parsed.data.q,
         clampLimit(parsed.data.limit),
+        req,
+        context,
         exactEmail,
       )
       return res.json({
@@ -998,6 +1010,8 @@ export function commentsRouter(injector?: Injector): Router {
         spreadsheetId,
         parsed.data.q,
         clampLimit(parsed.data.limit ?? 10),
+        req,
+        context,
       )
       // Map to { userId, displayName } shape expected by the mention composer
       const items = bounded.items.map((candidate) => ({

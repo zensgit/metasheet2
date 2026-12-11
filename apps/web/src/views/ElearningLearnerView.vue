@@ -26,10 +26,16 @@
       :model-value="sessionOrgSelectedId"
       :loading="sessionOrgLoading"
       :switching="sessionOrgSwitching"
-      :disabled="busy"
+      :disabled="busy || scopeBusy"
       :error-message="sessionOrgError"
       :has-usable-claim="Boolean(sessionOrgCurrentId)"
       @change="changeSessionOrg"
+    />
+
+    <ElearningCourseScopeSection
+      v-if="enrollmentEnabled && hasPermission('elearning:write')"
+      :is-zh="isZh"
+      @busy="scopeBusy = $event"
     />
 
     <ElearningPortalHero v-if="contentEnabled" />
@@ -258,6 +264,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { useAuth } from '../composables/useAuth'
 import { useLocale } from '../composables/useLocale'
 import SessionOrgSwitcher from '../components/SessionOrgSwitcher.vue'
 import { useElearningSessionOrg } from '../composables/useElearningSessionOrg'
@@ -291,6 +298,7 @@ import {
   type ElearningWatchState,
   type ElearningWatchChallenge,
 } from '../services/elearning'
+import ElearningCourseScopeSection from './ElearningCourseScopeSection.vue'
 import ElearningContentLearnerCourse from './ElearningContentLearnerCourse.vue'
 import ElearningCreditWalletSection from './ElearningCreditWalletSection.vue'
 import ElearningCertificateWalletSection from './ElearningCertificateWalletSection.vue'
@@ -313,6 +321,7 @@ import {
   formatElearningDate,
 } from './elearningLabels'
 
+const { hasPermission } = useAuth()
 const { isZh } = useLocale()
 const {
   draft: draftSession,
@@ -336,6 +345,7 @@ function sessionOrgText(en: string, zh: string): string {
 const courses = ref<ElearningLearnerCourse[]>([])
 const loading = ref(false)
 const busy = ref(false)
+const scopeBusy = ref(false)
 const ready = ref(false)
 const assessmentReady = ref(false)
 const contentEnabled = ref(false)

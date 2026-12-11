@@ -4399,6 +4399,30 @@ describe('UserManagementView', () => {
     expect(names).toEqual(['Delta', 'Charlie', 'Bravo', 'Alpha'])
   })
 
+  it('displays the server name matches when the search box contains pinyin initials', async () => {
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname !== '/api/admin/users' || url.searchParams.get('q') !== 'sqx') return base(input, init)
+      return createJsonResponse({
+        ok: true,
+        data: { total: 2, items: [
+          { id: 'person-a', name: '单秋雪', role: 'user', is_active: true },
+          { id: 'person-b', name: '单秋学', role: 'user', is_active: true },
+        ] },
+      })
+    })
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    await setSearchValue(container!, 'sqx')
+    findButtonByText(container!, '查询').click()
+    await waitForCondition(() => container!.textContent?.includes('单秋雪') === true)
+    const names = Array.from(container!.querySelectorAll('.user-admin__user strong'), node => node.textContent?.trim())
+    expect(names).toEqual(['单秋雪', '单秋学'])
+  })
+
   it('checks the server admission filter for both the visible page and bulk selection', async () => {
     const base = createApiImplementation(callLog)
     let echoVisibleFilter = true

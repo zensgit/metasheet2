@@ -102,9 +102,11 @@ const props = withDefaults(defineProps<{
    * #5795: server-side mention search supplied by the host (the multitable workbench). When present,
    * the `@query` being typed is sent to it (debounced) and its answer is merged ahead of the static
    * `suggestions`; a term-less `@` renders the "type to search" hint the server's `requiresQuery`
-   * marker asks for. When absent (approval comments) the static list behaves exactly as before.
+   * marker asks for. When absent the composer filters its static list.
    */
   mentionSearch?: MetaCommentMentionSearch | null
+  /** Only the host directory can grant candidate visibility for this consumer. */
+  authoritativeMentionSearch?: boolean
   /**
    * #5813: opt-in, for a host that unmounts this composer while its draft lives on (the record
    * inspector's comments tab). When the prop is passed (`null` included) the composer reports its picked
@@ -178,6 +180,10 @@ const filteredSuggestions = computed(() => {
   // an email-only match must not vanish client-side. A stale answer is narrowed like the static list
   // (and dropped entirely under a bare `@`, where it would otherwise show unfiltered).
   const remoteIsCurrent = remoteQuery.value !== null && remoteQuery.value.toLowerCase() === query
+  if (props.authoritativeMentionSearch) {
+    const items = query ? (remoteIsCurrent ? remoteSuggestions.value : []) : props.suggestions
+    return items.filter(item => !selectedMentions.value.some(selected => selected.id === item.id)).slice(0, 6)
+  }
   const remote = remoteIsCurrent
     ? remoteSuggestions.value
     : query ? remoteSuggestions.value.filter(matchesQuery) : []
@@ -236,6 +242,7 @@ watch(
       clearTimeout(mentionSearchTimer)
       mentionSearchTimer = null
     }
+    if (props.authoritativeMentionSearch) resetMentionSearch()
     const search = props.mentionSearch
     if (query === null || !search) {
       resetMentionSearch()

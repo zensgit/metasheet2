@@ -160,23 +160,18 @@ async function parseApprovalCommentEnvelope<T>(res: Response): Promise<T> {
   return (json.data ?? ({} as T))
 }
 
-/**
- * Fetches the mention-candidate roster ONCE (no `q`) — the composer filters client-side (mirrors
- * every other `MetaCommentComposer` consumer). Not part of `CommentsApiClient` (the kit interface
- * has no mention-candidates method); called directly by the wrapper on tab activation.
- */
-export async function fetchApprovalCommentMentionCandidates(
+export async function fetchApprovalCommentMentionPage(
   instanceId: string,
   opts: { q?: string; limit?: number } = {},
-): Promise<ApprovalCommentMentionCandidate[]> {
+): Promise<{ users: ApprovalCommentMentionCandidate[]; pinyinSearch: boolean }> {
   const qp = new URLSearchParams()
   if (opts.q) qp.set('q', opts.q)
   if (typeof opts.limit === 'number') qp.set('limit', String(opts.limit))
   const suffix = qp.toString() ? `?${qp.toString()}` : ''
   const res = await apiFetch(`/api/approvals/${encodeURIComponent(instanceId)}/comments/mention-candidates${suffix}`)
-  const data = await parseApprovalCommentEnvelope<{ users?: unknown }>(res)
+  const data = await parseApprovalCommentEnvelope<{ users?: unknown; pinyinSearch?: unknown }>(res)
   const users = Array.isArray(data.users) ? data.users : []
-  return users
+  const candidates = users
     .filter((u): u is { id: unknown; name: unknown; email: unknown } => !!u && typeof u === 'object')
     .map((u) => ({
       id: typeof u.id === 'string' ? u.id : '',
@@ -184,6 +179,14 @@ export async function fetchApprovalCommentMentionCandidates(
       email: typeof u.email === 'string' ? u.email : '',
     }))
     .filter((u) => u.id.length > 0)
+  return { users: candidates, pinyinSearch: data.pinyinSearch === true }
+}
+
+export async function fetchApprovalCommentMentionCandidates(
+  instanceId: string,
+  opts: { q?: string; limit?: number } = {},
+): Promise<ApprovalCommentMentionCandidate[]> {
+  return (await fetchApprovalCommentMentionPage(instanceId, opts)).users
 }
 
 export type ApprovalCommentsClient = CommentsApiClient & {

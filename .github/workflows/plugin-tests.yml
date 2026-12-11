@@ -2380,6 +2380,8 @@ jobs:
             tests/integration/multitable-link-summary-display-field-mask.test.ts \
             tests/integration/multitable-view-summary-recordperm-leak.test.ts \
             tests/integration/multitable-person-summary-field-mask.test.ts \
+            tests/integration/multitable-comment-mention-pinyin.db.test.ts \
+            tests/integration/multitable-person-tenant-pinyin.db.test.ts \
             tests/integration/multitable-person-member-group-restrict.test.ts \
             tests/integration/multitable-person-restrict-route-parity.test.ts \
             tests/integration/multitable-button-send-notification.test.ts \
@@ -2701,6 +2703,7 @@ jobs:
           pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
             tests/integration/approval-directory-endpoints.api.test.ts \
             tests/integration/approval-participant-directory.api.test.ts \
+            tests/integration/approval-department-pinyin.db.test.ts \
             tests/integration/approval-p1c-field-permissions.api.test.ts \
             tests/integration/approval-wp-add-reduce-sign.api.test.ts \
             tests/integration/approval-direct-manager.api.test.ts \
@@ -2712,6 +2715,7 @@ jobs:
             tests/integration/dept-head-sync-plumbing.test.ts \
             tests/integration/approval-manager-chain.db.test.ts \
             tests/integration/directory-sync-admission-orphan-guard.db.test.ts \
+            tests/integration/directory-integration-account-pinyin.db.test.ts \
             tests/integration/directory-dingtalk-openid-grant-path.db.test.ts \
             tests/integration/approval-requester-department.db.test.ts \
             tests/integration/approval-requester-title.db.test.ts \

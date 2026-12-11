@@ -27,7 +27,7 @@
  */
 import { fail, type Db } from './task-records'
 
-const ACTIVE_ORG_MEMBERS = `FROM user_orgs uo
+export const ACTIVE_ORG_MEMBERS = `FROM user_orgs uo
      JOIN users u ON u.id = uo.user_id
      WHERE uo.is_active = true AND u.is_active = true
        AND (to_jsonb(u) ->> 'deleted_at') IS NULL AND (to_jsonb(u) ->> 'purged_at') IS NULL

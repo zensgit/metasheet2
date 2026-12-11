@@ -38,14 +38,19 @@ import {
  * here observes REAL admission decisions; the wrapper exists solely so C-6 can prove a `plm:` id
  * never reaches it.
  */
-const readabilitySpyState = { calls: 0 }
+const readabilitySpyState: {
+  calls: number
+  afterRead?: (viewerId: string, instanceId: string) => Promise<void>
+} = { calls: 0 }
 vi.mock('../../src/services/approval-instance-readability', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/services/approval-instance-readability')>()
   return {
     ...actual,
     canReadApprovalInstance: async (...args: Parameters<typeof actual.canReadApprovalInstance>) => {
       readabilitySpyState.calls += 1
-      return actual.canReadApprovalInstance(...args)
+      const admitted = await actual.canReadApprovalInstance(...args)
+      if (admitted) await readabilitySpyState.afterRead?.(args[1], args[2])
+      return admitted
     },
   }
 })
@@ -216,6 +221,7 @@ describeIfDatabase('Lock-10 (S2) approval_comments — full gate battery, real D
 
   afterEach(() => {
     readabilitySpyState.calls = 0
+    delete readabilitySpyState.afterRead
     delete process.env.APPROVAL_S1_ORG_PIN_ENABLED
   })
 
@@ -831,6 +837,133 @@ describeIfDatabase('Lock-10 (S2) approval_comments — full gate battery, real D
       const targeted = await mentionCandidates(instanceId, token, `?q=${encodeURIComponent(nonParticipantId)}`)
       const targetedJson = (await targeted.json()) as { data: { users: Array<{ id: string }> } }
       expect(targetedJson.data.users.map((u) => u.id)).not.toContain(nonParticipantId)
+    })
+  })
+
+  describe('approval mention pinyin', () => {
+    afterEach(() => vi.unstubAllEnvs())
+
+    it('searches the authorized union beyond a full cursor batch and preserves literal, identity and limit semantics', async () => {
+      const requester = freshId('mention-pinyin-requester')
+      const instance = await seedInstance(requester)
+      const token = await participantToken(requester)
+      const filler = Array.from({ length: 260 }, (_, i) => `${requester}-${i}`)
+      createdUserIds.push(...filler)
+      await pool().query(
+        `INSERT INTO users (id, email, name, password_hash, is_active)
+         SELECT id, id || '@example.test', '单', 'x', TRUE FROM unnest($1::text[]) id`, [filler],
+      )
+      await pool().query(
+        `INSERT INTO approval_assignments (instance_id, assignment_type, assignee_id, is_active)
+         SELECT $1, 'user', id, TRUE FROM unnest($2::text[]) id`, [instance, filler],
+      )
+
+      // Letters only exercise the cursor's exact-ID branch. The sibling ID uses the literal SQL branch.
+      const target = 'MentionPinyinFirst' + requester.replace(/[^a-z]/gi, '')
+      const twin = freshId('mention-pinyin-second')
+      const outside = freshId('mention-pinyin-outsider')
+      const hidden = freshId('mention-pinyin-hidden')
+      for (const id of [target, twin, outside, hidden]) await seedUser(id)
+      await pool().query('UPDATE users SET name = $1 WHERE id = ANY($2::text[])', ['单晓', [target, twin, outside, hidden]])
+      for (const id of [target, twin, hidden]) await seedAssignment(instance, id)
+      await pool().query('UPDATE users SET deleted_at = now() WHERE id = $1', [hidden])
+      const otherInstance = await seedInstance(outside)
+      await seedAssignment(otherInstance, outside)
+
+      const search = async (q: string, limit = 50) => {
+        const res = await mentionCandidates(instance, token, `?q=${encodeURIComponent(q)}&limit=${limit}`)
+        expect(res.status).toBe(200)
+        return res.json()
+      }
+      const emailFor = (id: string) => `${id === target ? 'primary' : 'secondary'}-${outside}@example.test`
+      for (const id of [target, twin]) await pool().query('UPDATE users SET email = $1 WHERE id = $2', [emailFor(id), id])
+      const user = (id: string) => ({ id, name: '单晓', email: emailFor(id) })
+      for (const off of [undefined, 'TRUE', '1', ' true ']) {
+        vi.stubEnv('APPROVAL_COMMENT_MENTION_PINYIN_ENABLED', off ?? '')
+        if (off === undefined) delete process.env.APPROVAL_COMMENT_MENTION_PINYIN_ENABLED
+        expect(await search(target.toUpperCase())).toEqual({ ok: true, data: { users: [] } })
+        expect(await search('shanxiao')).toEqual({ ok: true, data: { users: [] } })
+        const roster = await search('', 1)
+        expect(roster).toEqual({ ok: true, data: { users: [expect.objectContaining({ name: '单' })] } })
+      }
+      vi.stubEnv('APPROVAL_COMMENT_MENTION_PINYIN_ENABLED', 'true')
+      const roster = await search('')
+      expect(roster.data.pinyinSearch).toBe(true)
+      expect(roster.data.users).toHaveLength(50)
+      expect(roster.data.users.every((u: { name: string }) => u.name === '单')).toBe(true)
+      const ordered = await pool().query('SELECT id FROM users WHERE id = ANY($1::text[]) ORDER BY id', [[target, twin]])
+      const expected = ordered.rows.map(row => user(row.id))
+      for (const q of ['单晓', 'SHAN XIAO', 'sx']) {
+        expect(await search(q)).toEqual({ ok: true, data: { users: expected } })
+      }
+      expect(await search('sx', 1)).toEqual({ ok: true, data: { users: expected.slice(0, 1) } })
+      expect(await search(target.toUpperCase())).toEqual({ ok: true, data: { users: [user(target)] } })
+      expect(await search(target.slice(0, 10))).toEqual({ ok: true, data: { users: [] } })
+      expect(await search(emailFor(target))).toEqual({ ok: true, data: { users: [user(target)] } })
+      expect(await search(twin.toUpperCase())).toEqual({ ok: true, data: { users: [user(twin)] } })
+      await pool().query('UPDATE users SET is_active = FALSE WHERE id = $1', [twin])
+      expect(await search('sx')).toEqual({ ok: true, data: { users: [user(target)] } })
+      await pool().query('UPDATE users SET name = $1 WHERE id = $2', ['李明', target])
+      expect(await search('sx')).toEqual({ ok: true, data: { users: [] } })
+      expect(await search('lm')).toEqual({ ok: true, data: { users: [{ ...user(target), name: '李明' }] } })
+      const denied = await mentionCandidates(instance, await participantToken(outside), '?q=lm')
+      expect(denied.status).toBe(404)
+      expect(await denied.json()).toEqual({ ok: false, error: { code: 'APPROVAL_NOT_FOUND', message: 'Approval instance not found' } })
+    })
+
+    it('never mixes an admitted viewer with a roster introduced after their seat was revoked', async () => {
+      vi.stubEnv('APPROVAL_COMMENT_MENTION_PINYIN_ENABLED', 'true')
+      const viewer = freshId('mention-snapshot-viewer')
+      const replacement = freshId('mention-snapshot-replacement')
+      await seedUser(viewer)
+      await seedUser(replacement)
+      const instance = await seedInstance(freshId('mention-snapshot-requester'))
+      await seedAssignment(instance, viewer)
+      await pool().query('UPDATE users SET name = $1 WHERE id = $2', ['张华', replacement])
+      const token = await participantToken(viewer)
+
+      // Commit a seat transfer on a separate connection between real admission and the directory read.
+      readabilitySpyState.afterRead = async (actor, id) => {
+        if (actor === viewer && id === instance) {
+          await pool().query('UPDATE approval_assignments SET assignee_id = $1 WHERE instance_id = $2 AND assignee_id = $3',
+            [replacement, instance, viewer])
+        }
+      }
+      const result = await mentionCandidates(instance, token, '?q=zhanghua')
+      expect(result.status).toBe(200)
+      expect(await result.json()).toEqual({ ok: true, data: { users: [] } })
+      expect((await mentionCandidates(instance, token, '?q=zhanghua')).status).toBe(404)
+    })
+
+    it('applies an active instance org pin to the initial roster, literal and phonetic searches, and rechecks revoked readers', async () => {
+      vi.stubEnv('APPROVAL_COMMENT_MENTION_PINYIN_ENABLED', 'true')
+      vi.stubEnv('APPROVAL_S1_ORG_PIN_ENABLED', 'true')
+      const viewer = freshId('mention-pinyin-org-viewer')
+      const allowed = freshId('mention-pinyin-org-home')
+      const foreign = freshId('mention-pinyin-org-away')
+      const home = freshId('mention-pinyin-home')
+      const away = freshId('mention-pinyin-away')
+      const instance = await seedInstance(viewer)
+      await pool().query('UPDATE approval_instances SET org_id = $1 WHERE id = $2', [home, instance])
+      for (const id of [viewer, allowed, foreign]) {
+        await seedUser(id)
+        await pool().query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1,$2,TRUE)', [id, id === foreign ? away : home])
+      }
+      for (const id of [allowed, foreign]) await seedAssignment(instance, id)
+      await pool().query('UPDATE users SET name = $1 WHERE id = ANY($2::text[])', ['周琪', [allowed, foreign]])
+      const token = await participantToken(viewer)
+      const expected = { id: allowed, name: '周琪', email: `${allowed}@example.test` }
+      for (const q of ['', '周琪', 'zhouqi']) {
+        const result = await mentionCandidates(instance, token, `?q=${encodeURIComponent(q)}`)
+        expect(result.status).toBe(200)
+        const { data } = await result.json()
+        if (q) expect(data).toEqual({ users: [expected] })
+        else expect(data.users.map((u: { id: string }) => u.id).sort()).toEqual([allowed, viewer].sort())
+        for (const candidate of data.users) expect(await canReadApprovalInstance(pool(), candidate.id, instance)).toBe(true)
+      }
+      expect(await canReadApprovalInstance(pool(), foreign, instance)).toBe(false)
+      await pool().query('UPDATE user_orgs SET is_active = FALSE WHERE user_id = $1', [viewer])
+      expect((await mentionCandidates(instance, token, '?q=zhouqi')).status).toBe(404)
     })
   })
 

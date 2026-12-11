@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick } from 'vue'
+import { computed, createApp, h, nextTick, ref } from 'vue'
+import { createAttendanceAudienceNameSearch } from '../src/views/attendance/attendanceAudienceNameSearch'
+import AttendanceOverrideAudienceFields from '../src/views/attendance/AttendanceOverrideAudienceFields.vue'
 import AttendanceAudienceChipField from '../src/views/attendance/AttendanceAudienceChipField.vue'
 import AttendanceHolidayIndexHelp from '../src/views/attendance/AttendanceHolidayIndexHelp.vue'
 import AttendanceLocaleTimeInput from '../src/views/attendance/AttendanceLocaleTimeInput.vue'
@@ -52,6 +54,100 @@ describe('attendance audience chip field', () => {
 
     app.unmount()
     container.remove()
+  })
+
+  it('keeps include and exclude names, trusts marked server hits, and filters legacy replies', async () => {
+    vi.useFakeTimers()
+    const form = ref({ userNames: '王明', excludeUserNames: '' })
+    const container = document.createElement('div')
+    let matchMode: string | undefined = 'pinyin'
+    const send = vi.fn(async () => ({
+      ok: true, json: async () => ({ ok: true, data: {
+        matchMode, items: [{ id: 'first', name: ' 单芊' }, { id: 'twin', name: '单芊' }, { id: 'empty', name: null }],
+      } }),
+    } as Response))
+    const search = createAttendanceAudienceNameSearch(send, { orgId: 'org-a' })
+    const app = createApp({ setup: () => () => h(AttendanceOverrideAudienceFields, { override: form.value, tr, searchUserNames: search }) })
+    try {
+      app.mount(container)
+      const searchOptions = async (placeholder: string) => {
+        const input = container.querySelector<HTMLInputElement>(`[placeholder="${placeholder}"]`)!
+        input.value = 'sq'
+        input.dispatchEvent(new Event('input'))
+        await vi.advanceTimersByTimeAsync(250)
+        await flush()
+        return Array.from(input.closest('[data-audience-chip-field]')!.querySelectorAll('.audience-chip-field__menu button'))
+      }
+      const include = await searchOptions('搜索姓名')
+      expect(send).toHaveBeenCalledWith('/api/attendance-admin/users/search?q=sq&page=1&pageSize=8&orgId=org-a')
+      expect(include.map(button => button.textContent)).toEqual(['单芊'])
+      include[0]!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      expect(form.value.userNames).toBe('王明,单芊')
+
+      matchMode = undefined
+      expect(await searchOptions('搜索要排除的姓名')).toEqual([])
+      expect(form.value.excludeUserNames).toBe('')
+      matchMode = 'pinyin'
+      const exclude = await searchOptions('搜索要排除的姓名')
+      expect(exclude.map(button => button.textContent)).toEqual(['单芊'])
+      exclude[0]!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      expect(form.value.excludeUserNames).toBe('单芊')
+    } finally {
+      app.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('invalidates marked results on input, scope changes, clearing, and unmount', async () => {
+    vi.useFakeTimers()
+    const scope = ref('org-a')
+    const container = document.createElement('div')
+    const pending = new Map<string, (response: Response) => void>()
+    const send = vi.fn((url: string) => new Promise<Response>(resolve => pending.set(url, resolve)))
+    const search = computed(() => createAttendanceAudienceNameSearch(send, { orgId: scope.value }))
+    const app = createApp({ setup: () => () => h(AttendanceAudienceChipField, { options: ['无关'], search: search.value, tr }) })
+    const reply = (q: string, org: string, name: string) => {
+      pending.get(`/api/attendance-admin/users/search?q=${q}&page=1&pageSize=8&orgId=${org}`)!({
+        ok: true, json: async () => ({ ok: true, data: { items: [{ name }], matchMode: 'pinyin' } }),
+      } as Response)
+    }
+    try {
+      app.mount(container)
+      const input = container.querySelector<HTMLInputElement>('input[type=text]')!
+      const type = (q: string) => {
+        input.value = q
+        input.dispatchEvent(new Event('input'))
+      }
+      const buttons = () => Array.from(container.querySelectorAll('li button'), el => el.textContent)
+      type('zs')
+      await vi.advanceTimersByTimeAsync(250)
+      type('sq')
+      await vi.advanceTimersByTimeAsync(250)
+      scope.value = 'org-b'
+      await flush()
+      await vi.advanceTimersByTimeAsync(250)
+      reply('sq', 'org-b', '单芊')
+      await vi.advanceTimersByTimeAsync(0)
+      reply('sq', 'org-a', '外部')
+      reply('zs', 'org-a', '旧名')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(buttons()).toEqual(['单芊'])
+      type('abc')
+      await flush()
+      expect(buttons()).toEqual([])
+      await vi.advanceTimersByTimeAsync(250)
+      type('')
+      reply('abc', 'org-b', '旧名')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(buttons()).toEqual(['无关'])
+      type('last')
+      app.unmount()
+      await vi.advanceTimersByTimeAsync(250)
+      expect(send).toHaveBeenCalledTimes(4)
+    } finally {
+      if (container.hasChildNodes()) app.unmount()
+      vi.useRealTimers()
+    }
   })
 
   it('waits for a live search before showing 搜索不到', async () => {

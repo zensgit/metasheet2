@@ -109,6 +109,7 @@ vi.mock('../src/approvals/approvalCommentsClient', () => ({
       removeReaction: vi.fn().mockRejectedValue(new Error('not exercised in this spec')),
     }
   },
+  fetchApprovalCommentMentionPage: vi.fn().mockResolvedValue({ users: [], pinyinSearch: false }),
   fetchApprovalCommentMentionCandidates: vi.fn().mockResolvedValue([]),
 }))
 

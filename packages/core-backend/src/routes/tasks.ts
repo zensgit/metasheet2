@@ -23,6 +23,7 @@ import {
   parseTaskPage,
   plainDb,
   reopenTask,
+  withTaskReadSnapshot,
 } from '../services/task-records'
 import {
   addAssignee,
@@ -40,7 +41,8 @@ import {
   updateComment,
 } from '../services/task-structure'
 import { isVersionConflict, patchTask } from '../services/task-patch'
-import { loadTaskPeople, resolveOrgPeople, searchOrgPeople } from '../services/task-people'
+import { directoryPinyinKey } from '../services/directory-pinyin'
+import { loadTaskPeople, resolveOrgPeople, searchOrgPeople, searchOrgPeopleByPinyin } from '../services/task-people'
 import { createRateLimiter } from '../middleware/rate-limiter'
 import { PEOPLE_QUERY_MIN_LENGTH, parsePeopleRequest } from '../tasks/task-people-search'
 import { actorId, orgId, sendError } from './tasks-http'
@@ -149,7 +151,11 @@ export function tasksRouter(): Router | null {
         res.json({ items, truncated: request.truncated })
         return
       }
-      const found = await searchOrgPeople(plainDb, { orgId: org, term: request.term, limit: request.limit })
+      const input = { orgId: org, term: request.term, limit: request.limit }
+      const key = process.env.TASKS_PEOPLE_PINYIN_ENABLED === 'true' ? directoryPinyinKey(input.term) : null
+      const found = key
+        ? await withTaskReadSnapshot('tasks.people', (db) => searchOrgPeopleByPinyin(db, input, key))
+        : await searchOrgPeople(plainDb, input)
       res.json({ items: found.items, hasMore: found.hasMore, requiresQuery: false, limit: request.limit })
     } catch (err) {
       sendError(res, err)

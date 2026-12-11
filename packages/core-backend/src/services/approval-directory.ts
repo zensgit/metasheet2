@@ -1,4 +1,5 @@
-import { query } from '../db/pg'
+import { query, transaction } from '../db/pg'
+import { directoryPinyinKey, matchesDirectoryPinyin } from './directory-pinyin'
 
 /**
  * Minimal-exposure directory lookups for the approval-authoring assignee picker.
@@ -38,6 +39,35 @@ function clampLimit(limit: number): number {
   return Math.min(Math.max(Math.trunc(limit), 1), MAX_LIMIT)
 }
 
+// The caller supplies the authorized candidate query in its original display order.
+async function readPhoneticPage<T extends { name: string | null; literal_match?: boolean }>(
+  sql: string, params: unknown[], limit: number, key: string, surname: boolean,
+): Promise<T[]> {
+  return transaction(async client => {
+    await client.query(`DECLARE approval_directory_choices NO SCROLL CURSOR FOR ${sql}`, params)
+    const matches: T[] = []
+    while (matches.length < limit) {
+      const batch = await client.query('FETCH FORWARD 256 FROM approval_directory_choices')
+      for (const row of batch.rows as T[]) {
+        if (row.literal_match || (row.name && matchesDirectoryPinyin(row.name, key, surname))) matches.push(row)
+        if (matches.length === limit) break
+      }
+      if (batch.rows.length < 256) break
+    }
+    await client.query('CLOSE approval_directory_choices')
+    return matches
+  })
+}
+
+interface DepartmentRow {
+  id: string
+  name: string
+  full_path: string | null
+  parent_id: string | null
+  has_children: boolean
+  literal_match?: boolean
+}
+
 export async function listApprovalDepartments(
   integrationId: string,
   q: string,
@@ -48,15 +78,12 @@ export async function listApprovalDepartments(
   if (!anchor) return []
   const safeLimit = clampLimit(limit)
   const term = q.trim() ? `%${q.trim()}%` : null
-  const result = await query<{
-    id: string
-    name: string
-    full_path: string | null
-    parent_id: string | null
-    has_children: boolean
-  }>(
-    `SELECT d.id::text AS id,
+  const key = treeParentId === undefined && process.env.APPROVAL_DEPARTMENT_PINYIN_ENABLED === 'true'
+    ? directoryPinyinKey(q.trim()) : null
+  const literal = "($2::text IS NULL OR d.name ILIKE $2 OR COALESCE(d.full_path, '') ILIKE $2)"
+  const sql = `SELECT d.id::text AS id,
             d.name,
+            ${key ? `${literal} AS literal_match,` : ''}
             d.full_path,
             p.id::text AS parent_id,
             EXISTS (
@@ -74,19 +101,21 @@ export async function listApprovalDepartments(
       WHERE d.integration_id = $1::uuid
         AND d.is_active = true
         AND (
-          $4::boolean = false
-          AND ($2::text IS NULL OR d.name ILIKE $2 OR COALESCE(d.full_path, '') ILIKE $2)
-          OR $4::boolean = true
+          $3::boolean = false
+          AND (${literal}${key ? ' OR octet_length(d.name) > char_length(d.name)' : ''})
+          OR $3::boolean = true
           AND (
-            ($5::uuid IS NULL AND p.id IS NULL)
-            OR p.id = $5::uuid
+            ($4::uuid IS NULL AND p.id IS NULL)
+            OR p.id = $4::uuid
           )
         )
       ORDER BY COALESCE(d.full_path, d.name), d.id
-      LIMIT $3`,
-    [anchor, term, safeLimit, treeParentId !== undefined, treeParentId ?? null],
-  )
-  return result.rows.map((row) => ({
+      `
+  const params = [anchor, term, treeParentId !== undefined, treeParentId ?? null]
+  const rows = key
+    ? await readPhoneticPage<DepartmentRow>(sql, params, safeLimit, key, false)
+    : (await query<DepartmentRow>(`${sql} LIMIT $5`, [...params, safeLimit])).rows
+  return rows.map((row) => ({
     id: row.id,
     name: row.name,
     fullPath: row.full_path?.trim() || row.name,
@@ -120,10 +149,13 @@ export async function searchDirectoryUsers(
   const term = q ? `%${q}%` : null
   const params: unknown[] = []
   const conditions: string[] = ['is_active = TRUE', 'deleted_at IS NULL']
+  const key = process.env.APPROVAL_USER_PINYIN_ENABLED === 'true' ? directoryPinyinKey(q.trim()) : null
+  let literal = ''
   if (term) {
     params.push(term)
     const p = `$${params.length}`
-    conditions.push(`(COALESCE(email, '') ILIKE ${p} OR COALESCE(username, '') ILIKE ${p} OR name ILIKE ${p} OR id ILIKE ${p})`)
+    literal = `(COALESCE(email, '') ILIKE ${p} OR COALESCE(username, '') ILIKE ${p} OR name ILIKE ${p} OR id ILIKE ${p})`
+    conditions.push(key ? `(${literal} OR octet_length(name) > char_length(name))` : literal)
   }
   const scopeUserIds = (scope.userIds ?? []).map((id) => id.trim()).filter((id) => id.length > 0)
   if (scopeUserIds.length > 0) {
@@ -135,16 +167,15 @@ export async function searchDirectoryUsers(
     params.push(scopeRoleIds)
     conditions.push(`EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = users.id AND ur.role_id = ANY($${params.length}::varchar[]))`)
   }
-  params.push(safeLimit)
   const sql = `
-    SELECT id, name, COALESCE(email, '') AS email
+    SELECT id, name, COALESCE(email, '') AS email ${key ? `, ${literal} AS literal_match` : ''}
     FROM users
     WHERE ${conditions.join(' AND ')}
-    ORDER BY name ASC
-    LIMIT $${params.length}
-  `
-  const result = await query<{ id: string; name: string; email: string }>(sql, params)
-  return result.rows.map((row) => ({ id: row.id, name: row.name ?? '', email: row.email ?? '' }))
+    ORDER BY name ASC${key ? ', id ASC' : ''}`
+  const rows = key
+    ? await readPhoneticPage<DirectoryUserOption>(sql, params, safeLimit, key, true)
+    : (await query<DirectoryUserOption>(`${sql} LIMIT $${params.length + 1}`, [...params, safeLimit])).rows
+  return rows.map(row => ({ id: row.id, name: row.name ?? '', email: row.email ?? '' }))
 }
 
 const RESOLVE_MAX_IDS = 200

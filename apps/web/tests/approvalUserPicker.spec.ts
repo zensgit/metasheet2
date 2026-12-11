@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { useLocale } from '../src/composables/useLocale'
 import { createApp, defineComponent, h, nextTick, type App as VueApp } from 'vue'
 
@@ -36,7 +37,9 @@ const ElSelect = defineComponent({
   emits: ['update:modelValue', 'visible-change'],
   render() {
     const remoteMethod = this.remoteMethod as ((q: string) => void) | undefined
-    return h('div', { 'data-el-select-stub': 'true' }, [
+    return h('div', { 'data-el-select-stub': 'true', 'data-loading': String(this.loading) }, [
+      h('button', { 'data-open': '', onClick: () => this.$emit('visible-change', true) }),
+      h('button', { 'data-close': '', onClick: () => this.$emit('visible-change', false) }),
       h('input', {
         'data-testid': 'stub-query-input',
         onInput: (e: Event) => remoteMethod?.((e.target as HTMLInputElement).value),
@@ -96,7 +99,7 @@ describe('ApprovalUserPicker', () => {
     vi.useRealTimers()
   })
 
-  async function mountPicker(props: Record<string, unknown> = {}) {
+  async function mountPicker(props: Record<string, unknown> = {}, nativeSelect = false) {
     const events: {
       'update:modelValue': unknown[]
       'update:multipleModelValue': unknown[]
@@ -119,8 +122,9 @@ describe('ApprovalUserPicker', () => {
       },
     })
     app = createApp(Host)
-    app.component('ElSelect', ElSelect)
-    app.component('ElOption', ElOption)
+    const components = nativeSelect ? await import('element-plus') : { ElSelect, ElOption }
+    app.component('ElSelect', components.ElSelect)
+    app.component('ElOption', components.ElOption)
     app.mount(container!)
     await flushUi()
     return events
@@ -161,6 +165,141 @@ describe('ApprovalUserPicker', () => {
     await vi.advanceTimersByTimeAsync(150)
     expect(searchSpy).toHaveBeenCalledTimes(1)
     expect(searchSpy).toHaveBeenCalledWith('ali')
+  })
+
+  function typeQuery(query: string): void {
+    const input = container!.querySelector<HTMLInputElement>('[data-testid="stub-query-input"]')!
+    input.value = query
+    input.dispatchEvent(new Event('input'))
+  }
+
+  function labels(): (string | null)[] {
+    return Array.from(container!.querySelectorAll('option'), (option) => option.textContent)
+  }
+
+  function pendingSearch() {
+    type User = { id: string, name: string, email: string }
+    let resolve!: (users: User[]) => void
+    let reject!: () => void
+    searchSpy.mockReturnValueOnce(new Promise<User[]>((accept, fail) => {
+      resolve = accept
+      reject = fail
+    }))
+    return { resolve, reject }
+  }
+
+  it.each(['success', 'failure'])('keeps the latest pinyin match after an older %s', async (outcome) => {
+    vi.useFakeTimers()
+    await mountPicker()
+    const older = pendingSearch()
+    typeQuery('zh')
+    await vi.advanceTimersByTimeAsync(300)
+    const latest = pendingSearch()
+    typeQuery('ls')
+    await vi.advanceTimersByTimeAsync(300)
+    latest.resolve([{ id: 'li', name: '李四', email: '' }])
+    await flushUi()
+    expect(labels()).toEqual(['李四'])
+
+    if (outcome === 'success') older.resolve([{ id: 'zhang', name: '张三', email: '' }])
+    else older.reject()
+    await flushUi()
+    expect(labels()).toEqual(['李四'])
+  })
+
+  it('invalidates the previous page on the real Element Plus input event before its debounce', async () => {
+    vi.useFakeTimers()
+    const older = pendingSearch()
+    await mountPicker({}, true)
+    const input = container!.querySelector<HTMLInputElement>('input[role="combobox"]')!
+    input.value = 'ls'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    older.resolve([{ id: 'formerly', name: '张三', email: '' }])
+    await flushUi()
+    expect(document.body.textContent).not.toContain('张三')
+    expect(searchSpy.mock.calls).toEqual([['']])
+
+    searchSpy.mockResolvedValueOnce([{ id: 'current', name: '李四', email: '' }])
+    await vi.advanceTimersByTimeAsync(300)
+    expect(searchSpy.mock.calls).toEqual([[''], ['ls']])
+    expect(document.body.textContent).toContain('李四')
+  })
+
+  it('clearing a query immediately invalidates the pending search during debounce', async () => {
+    vi.useFakeTimers()
+    await mountPicker()
+    const older = pendingSearch()
+    typeQuery('zhangsan')
+    await vi.advanceTimersByTimeAsync(300)
+    typeQuery('')
+    older.resolve([{ id: 'zhang', name: '张三', email: '' }])
+    await flushUi()
+    expect(labels()).toEqual([])
+    expect(container!.querySelector('[data-el-select-stub]')?.getAttribute('data-loading')).toBe('true')
+
+    searchSpy.mockResolvedValueOnce([{ id: 'first', name: '首页成员', email: '' }])
+    await vi.advanceTimersByTimeAsync(300)
+    expect(searchSpy.mock.calls).toEqual([[''], ['zhangsan'], ['']])
+    expect(labels()).toEqual(['首页成员'])
+  })
+
+  it('closes a pending debounce and ignores the previous open session after reopening', async () => {
+    vi.useFakeTimers()
+    const older = pendingSearch()
+    await mountPicker()
+    typeQuery('zh')
+    container!.querySelector<HTMLButtonElement>('[data-close]')!.click()
+    searchSpy.mockResolvedValueOnce([{ id: 'current', name: '新成员', email: '' }])
+    container!.querySelector<HTMLButtonElement>('[data-open]')!.click()
+    await flushUi()
+    older.resolve([{ id: 'former', name: '旧成员', email: '' }])
+    await vi.advanceTimersByTimeAsync(300)
+    expect(searchSpy.mock.calls).toEqual([[''], ['']])
+    expect(labels()).toEqual(['新成员'])
+  })
+
+  it('discards an old organization response before a storage event and clears completed hits on a session switch', async () => {
+    vi.useFakeTimers()
+    const storedToken = localStorage.getItem('auth_token')
+    const priorOrg = localStorage.getItem('tenantId')
+    try {
+      localStorage.setItem('auth_token', 'picker-session-a')
+      localStorage.setItem('tenantId', 'picker-org-a')
+      const oldOrg = pendingSearch()
+      await mountPicker()
+      localStorage.setItem('tenantId', 'picker-org-b')
+      oldOrg.resolve([{ id: 'former', name: '旧企业成员', email: '' }])
+      await flushUi()
+      expect(labels()).toEqual([])
+
+      searchSpy.mockResolvedValueOnce([{ id: 'current', name: '当前企业成员', email: '' }])
+      typeQuery('dq')
+      await vi.advanceTimersByTimeAsync(300)
+      expect(labels()).toEqual(['当前企业成员'])
+      localStorage.setItem('tenantId', 'picker-org-c')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'tenantId' }))
+      await flushUi()
+      expect(labels()).toEqual([])
+
+      typeQuery('dq')
+      localStorage.setItem('tenantId', 'picker-org-d')
+      await vi.advanceTimersByTimeAsync(300)
+      expect(searchSpy.mock.calls).toEqual([[''], ['dq']])
+
+      searchSpy.mockResolvedValueOnce([{ id: 'last', name: '本次会话成员', email: '' }])
+      typeQuery('bc')
+      await vi.advanceTimersByTimeAsync(300)
+      expect(labels()).toEqual(['本次会话成员'])
+      localStorage.setItem('auth_token', 'picker-session-b')
+      notifyAuthPrincipalChange()
+      await flushUi()
+      expect(labels()).toEqual([])
+    } finally {
+      if (storedToken === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', storedToken)
+      if (priorOrg === null) localStorage.removeItem('tenantId')
+      else localStorage.setItem('tenantId', priorOrg)
+    }
   })
 
   it('selecting an option emits the id via update:modelValue and the full option via select', async () => {

@@ -879,6 +879,40 @@ describe('DirectoryManagementView', () => {
       expect(apiFetchMock.mock.calls.slice(6)).toEqual([[url]])
     })
 
+    it('matches department pinyin in the mirror and the configuration picker', async () => {
+      const departments = [
+        { ...mirrorRow('root', null), name: '总部', pinyin: ['zongbu', 'zb'] },
+        { ...mirrorRow('d-rd', 'root'), name: '研发部', pinyin: ['yanfabu', 'yfb'] },
+        { ...mirrorRow('d-fin', 'root'), name: '财务部' },
+      ]
+      const { mirror, picker } = await loadMirror(departments)
+      const search = mirror.querySelector<HTMLInputElement>('.directory-admin__department-search input')!
+      const type = async (input: HTMLInputElement, value: string) => {
+        input.value = value
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await flushUi()
+      }
+      await type(search, 'YAN FA BU')
+      expect(treeNames(mirror)).toEqual(['研发部'])
+      await type(search, 'caiwubu')
+      expect(treeNames(mirror)).toEqual([])
+      await type(search, '财务部')
+      expect(treeNames(mirror)).toEqual(['财务部'])
+      await type(search, 'yfb')
+      expect(treeNames(mirror)).toEqual(['研发部'])
+      picker.querySelector<HTMLButtonElement>('.directory-picker__toggle')!.click()
+      await flushUi()
+      const pickerSearch = picker.querySelector<HTMLInputElement>('.directory-picker__search')!
+      await type(pickerSearch, 'YFB')
+      const options = Array.from(picker.querySelectorAll<HTMLElement>('.directory-picker__option'))
+      expect(options.map(option => option.dataset.value)).toEqual(['d-rd'])
+      options[0].querySelector<HTMLInputElement>('input')!.click()
+      await flushUi()
+      expect(picker.querySelector('.directory-picker__chip')?.getAttribute('data-value')).toBe('d-rd')
+      expect(picker.querySelector('.directory-picker__chip-label')?.textContent).toBe('研发部')
+      expect(apiFetchMock.mock.calls.slice(6)).toEqual([[url]])
+    })
+
     it('revalidates the temporary picker selection on same-integration refresh', async () => {
       const selectable = mirrorRow('A', null)
       const { mirror, draft } = await loadMirror([selectable], 'existing')
@@ -1239,6 +1273,54 @@ describe('DirectoryManagementView', () => {
     await flushUi()
     expect(container!.querySelector('[data-overview="unmatched"] strong')?.textContent).toBe('0')
     expect(container!.querySelector('.directory-admin__account-head strong')?.textContent).toBe('Newer result')
+  })
+
+  it('passes account name pinyin to the selected integration and keeps status filtering on the current page', async () => {
+    mockInitialLoad([], [createAccount()])
+    const linkedNames = Array.from({ length: 23 }, (_, index) => `欧阳娜${index + 1}`)
+    apiFetchMock
+      .mockResolvedValueOnce(createJsonResponse(createAccountListPayload([
+        createAccount({ name: '欧阳娜', linkStatus: 'linked' }),
+        createAccount({ id: 'account-pending', name: '欧阳纳', linkStatus: 'pending' }),
+        ...linkedNames.map((name, index) => createAccount({ id: `account-linked-${index}`, name, linkStatus: 'linked' })),
+      ], { total: 26, query: 'Ou-yang Na' })))
+      .mockResolvedValueOnce(createJsonResponse(createAccountListPayload([
+        createAccount({ id: 'account-next', name: '欧阳娜娜', linkStatus: 'pending' }),
+      ], { total: 26, page: 2, query: 'Ou-yang Na' })))
+
+    app = createApp(DirectoryManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi()
+
+    const section = findAccountsSection(container!)
+    const search = section.querySelector<HTMLInputElement>('input[type="text"]')!
+    search.value = 'Ou-yang Na'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    search.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }))
+    await flushUi()
+
+    const listedNames = () => Array.from(section.querySelectorAll('.directory-admin__account-head strong'), (node) => node.textContent)
+    const pageLabel = () => section.querySelector('.directory-admin__pagination p')?.textContent?.trim()
+    expect(apiFetchMock).toHaveBeenLastCalledWith('/api/admin/directory/integrations/dir-1/accounts?page=1&pageSize=25&q=Ou-yang+Na')
+    expect(listedNames()).toEqual(['欧阳娜', '欧阳纳', ...linkedNames])
+    expect(pageLabel()).toBe('第 1 / 2 页 · 显示 1-25 / 26')
+
+    const callsBeforeStatus = apiFetchMock.mock.calls.length
+    const filter = section.querySelector<HTMLSelectElement>('[aria-label="本页成员状态"]')!
+    filter.value = 'pending'
+    filter.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    expect(apiFetchMock).toHaveBeenCalledTimes(callsBeforeStatus)
+    expect(listedNames()).toEqual(['欧阳纳'])
+    expect(section.querySelector('[data-testid="directory-account-filter-scope"]')?.textContent).toContain('显示 1 / 25 条')
+    expect(pageLabel()).toBe('第 1 / 2 页 · 显示 1-25 / 26')
+
+    clickButton(section, '下一页')
+    await flushUi()
+    expect(apiFetchMock).toHaveBeenLastCalledWith('/api/admin/directory/integrations/dir-1/accounts?page=2&pageSize=25&q=Ou-yang+Na')
+    expect(listedNames()).toEqual(['欧阳娜娜'])
+    expect(pageLabel()).toBe('第 2 / 2 页 · 显示 26-26 / 26')
   })
 
   it.each([200, 404, 'network'] as const)('does not restore an obsolete deep-link focus after reset (result %s)', async (status) => {

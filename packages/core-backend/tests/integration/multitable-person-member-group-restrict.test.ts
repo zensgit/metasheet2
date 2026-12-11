@@ -17,12 +17,15 @@
  * sheet members; the member-group restriction is the only differentiator. Real-DB only (sentinel
  * fails-not-skips; registered in plugin-tests.yml).
  */
-import type { Request } from 'express'
+import express, { type Request } from 'express'
+import { randomUUID } from 'node:crypto'
+import request from 'supertest'
 import { EventEmitter } from 'events'
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { RecordWriteService, RecordValidationError, type RecordPatchInput } from '../../src/multitable/record-write-service'
-import { createRecordWriteHelpers } from '../../src/routes/univer-meta'
+import { usePinnedServer } from '../utils/pinned-server'
+import { createRecordWriteHelpers, PERSON_DIRECTORY_MAX_ITEMS, univerMetaRouter } from '../../src/routes/univer-meta'
 import { deriveCapabilities } from '../../src/multitable/sheet-capabilities'
 import { resolvePersonAssignableDirectory } from '../../src/multitable/person-field-restriction'
 import { CommentService } from '../../src/services/CommentService'
@@ -36,8 +39,8 @@ const SHEET_ID = `sheet_pmg_${TS}`
 const REC_ID = `rec_pmg_${TS}`
 const REC_GF = `rec_pmg_gf_${TS}`
 const ACTOR = `u_pmg_actor_${TS}`
-const G_ALLOW = '11111111-1111-4111-8111-111111111111'
-const G_OTHER = '22222222-2222-4222-8222-222222222222'
+const G_ALLOW = randomUUID()
+const G_OTHER = randomUUID()
 const U_IN = `u_pmg_in_${TS}`
 const U_OUT = `u_pmg_out_${TS}`
 const U_INACTIVE = `u_pmg_inactive_${TS}` // 2c-S2: in G_ALLOW but is_active=FALSE → excluded from the assignable directory
@@ -52,9 +55,9 @@ const U_PADDED = `u_pmg_padded_${TS}`
 const U_PADDED_NAME = `Fake Padded ${TS}`
 const U_PADDED_EMAIL = `fake.padded.${TS}@t.local`
 
-const F_PERSON = 'fld_person_restricted'
-const F_PERSON_FREE = 'fld_person_free'
-const F_STR = 'fld_str'
+const F_PERSON = `fld_pmg_restricted_${TS}`
+const F_PERSON_FREE = `fld_pmg_free_${TS}`
+const F_STR = `fld_pmg_str_${TS}`
 
 async function readData(recId: string): Promise<Record<string, unknown>> {
   const r = await q('SELECT data FROM meta_records WHERE id = $1', [recId])
@@ -113,8 +116,8 @@ describeIfDatabase('#16 person restrictToMemberGroupIds enforcement (real DB)', 
       // group restriction — make all three eligible so the member-group restriction is what differentiates.
       await q(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1,'multitable:read') ON CONFLICT DO NOTHING`, [uid])
     }
-    await q('INSERT INTO platform_member_groups (id, name) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING', [G_ALLOW, 'Allowed'])
-    await q('INSERT INTO platform_member_groups (id, name) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING', [G_OTHER, 'Other'])
+    await q('INSERT INTO platform_member_groups (id, name) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING', [G_ALLOW, `PMG Allowed ${TS}`])
+    await q('INSERT INTO platform_member_groups (id, name) VALUES ($1,$2) ON CONFLICT (id) DO NOTHING', [G_OTHER, `PMG Other ${TS}`])
     await q('INSERT INTO platform_member_group_members (group_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [G_ALLOW, U_IN])
     await q('INSERT INTO platform_member_group_members (group_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [G_OTHER, U_OUT])
     // 2c-S2 fixture: an INACTIVE user in the allowed group — must be excluded from the assignable directory
@@ -140,8 +143,8 @@ describeIfDatabase('#16 person restrictToMemberGroupIds enforcement (real DB)', 
     await q('DELETE FROM meta_bases WHERE id = $1', [BASE_ID]).catch(() => {})
     await q('DELETE FROM platform_member_group_members WHERE group_id = ANY($1)', [[G_ALLOW, G_OTHER]]).catch(() => {})
     await q('DELETE FROM platform_member_groups WHERE id = ANY($1)', [[G_ALLOW, G_OTHER]]).catch(() => {})
-    await q('DELETE FROM user_permissions WHERE user_id = ANY($1)', [[ACTOR, U_IN, U_OUT, U_EXACT, U_PADDED]]).catch(() => {})
-    await q('DELETE FROM users WHERE id = ANY($1)', [[ACTOR, U_IN, U_OUT, U_EXACT, U_PADDED]]).catch(() => {})
+    await q('DELETE FROM user_permissions WHERE user_id = ANY($1)', [[ACTOR, U_IN, U_OUT, U_INACTIVE, U_EXACT, U_PADDED]]).catch(() => {})
+    await q('DELETE FROM users WHERE id = ANY($1)', [[ACTOR, U_IN, U_OUT, U_INACTIVE, U_EXACT, U_PADDED]]).catch(() => {})
   })
 
   test('sentinel: DATABASE_URL set', () => {
@@ -321,5 +324,97 @@ describeIfDatabase('#16 person restrictToMemberGroupIds enforcement (real DB)', 
     // Names and ids are not matched in this mode.
     expect((await exactEmail(U_EXACT_NAME)).items).toEqual([])
     expect((await exactEmail(U_EXACT)).items).toEqual([])
+  })
+  describe('restricted Person pinyin through the field directory', () => {
+    const pinned = usePinnedServer()
+    const groupId = randomUUID()
+    const fieldId = `fld_pmg_search_${TS}`
+    const readOnlyFieldId = `fld_pmg_readonly_${TS}`
+    const uid = (suffix: string) => `u_pmg_py_${TS}_${suffix}`
+    const email = (id: string) => `${id}@example.invalid`
+    const sameNames = Array.from({ length: PERSON_DIRECTORY_MAX_ITEMS + 1 }, (_, i) => uid(String(i).padStart(3, '0')))
+    const refused = ['outside', 'ungranted', 'inactive', 'deleted', 'purged'].map(uid)
+    const target = uid('target')
+    const literal = uid('literal')
+    const allIds = [...sameNames, ...refused, target, literal]
+    const search = (field: string, term: string, mode?: string) =>
+      request(pinned.url()).get(`/sheets/${SHEET_ID}/person-fields/${field}/directory`).query({ q: term, match: mode })
+    const entry = (id: string, name: string, address = email(id)) => ({ userId: id, name, email: address })
+    const page = (query: string, items: ReturnType<typeof entry>[], hasMore = false) => ({
+      ok: true, data: { items, total: items.length, limit: PERSON_DIRECTORY_MAX_ITEMS, query, hasMore, requiresQuery: false, minQueryLength: 1 },
+    })
+
+    beforeAll(async () => {
+      const app = express()
+      app.use((req, _res, next) => {
+        req.user = { id: ACTOR, perms: ['multitable:read', 'multitable:write'] }
+        next()
+      })
+      app.use(univerMetaRouter())
+      pinned.setApp(app)
+
+      await q('INSERT INTO platform_member_groups (id, name) VALUES ($1,$2)', [groupId, `PMG Search ${TS}`])
+      for (const id of [fieldId, readOnlyFieldId]) {
+        await q(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$1,'person',$3,4)`,
+          [id, SHEET_ID, JSON.stringify({ restrictToMemberGroupIds: [groupId] })])
+      }
+      await q(`INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, read_only) VALUES ($1,$2,'user',$3,TRUE)`,
+        [SHEET_ID, readOnlyFieldId, ACTOR])
+      const names = allIds.map(id => sameNames.includes(id) ? '100 李华' : id === literal ? '200 Alpha' : '900 张三')
+      const addresses = allIds.map(id => id === literal ? `吴敏.zs.${email(id)}` : email(id))
+      await q(`INSERT INTO users (id, email, name, password_hash, role, is_active, deleted_at, purged_at)
+        SELECT id, email, name, 'x', 'user', id <> $4,
+               CASE WHEN id = $5 THEN now() END, CASE WHEN id = $6 THEN now() END
+        FROM unnest($1::text[], $2::text[], $3::text[]) AS people(id, email, name)`,
+        [allIds, addresses, names, uid('inactive'), uid('deleted'), uid('purged')])
+      await q(`INSERT INTO user_permissions (user_id, permission_code)
+        SELECT id, 'multitable:read' FROM unnest($1::text[]) AS id`, [allIds.filter(id => id !== uid('ungranted'))])
+      await q(`INSERT INTO platform_member_group_members (group_id, user_id)
+        SELECT $1, id FROM unnest($2::text[]) AS id`, [groupId, allIds.filter(id => id !== uid('outside'))])
+      await q('INSERT INTO platform_member_group_members (group_id, user_id) VALUES ($1,$2)', [G_OTHER, uid('outside')])
+    })
+
+    afterAll(async () => {
+      await q('DELETE FROM field_permissions WHERE sheet_id = $1 AND field_id = $2', [SHEET_ID, readOnlyFieldId])
+      await q('DELETE FROM platform_member_group_members WHERE user_id = ANY($1)', [allIds])
+      await q('DELETE FROM platform_member_groups WHERE id = $1', [groupId])
+      await q('DELETE FROM user_permissions WHERE user_id = ANY($1)', [allIds])
+      await q('DELETE FROM users WHERE id = ANY($1)', [allIds])
+    })
+
+    beforeEach(() => vi.stubEnv('MULTITABLE_PERSON_DIRECTORY_PINYIN_ENABLED', 'true'))
+    afterEach(() => vi.unstubAllEnvs())
+
+    test('Chinese, full pinyin and initials find a matching name past the first directory page', async () => {
+      const targetEntry = entry(target, '900 张三')
+      const literalEntry = entry(literal, '200 Alpha', `吴敏.zs.${email(literal)}`)
+      for (const term of ['张三', 'Zhang San']) {
+        expect((await search(fieldId, term)).body).toEqual(page(term, [targetEntry]))
+      }
+      expect((await search(fieldId, 'zs')).body).toEqual(page('zs', [literalEntry, targetEntry]))
+      expect((await search(fieldId, 'wumin')).body).toEqual(page('wumin', []))
+      expect((await search(fieldId, '吴敏')).body).toEqual(page('吴敏', [literalEntry]))
+      expect((await search(readOnlyFieldId, 'zs')).body).toEqual(page('zs', [literalEntry]))
+      expect((await search(F_PERSON_FREE, 'zhangsan')).body).toEqual(page('zhangsan', []))
+      expect((await search(fieldId, 'zhangsan', 'exact')).body).toEqual(page('zhangsan', []))
+      expect((await search(fieldId, '900 张三', 'exact')).body).toEqual(page('900 张三', [targetEntry]))
+    })
+
+    test('counts matching names before the response limit and breaks equal-name ties by ID', async () => {
+      expect((await search(fieldId, 'lh')).body).toEqual(page('lh', sameNames.slice(0, -1).map(id => entry(id, '100 李华')), true))
+    })
+
+    test('the selected ID is writable and matching users outside the canonical assignable set are rejected', async () => {
+      const result = await search(fieldId, 'zhangsan')
+      expect(result.body).toEqual(page('zhangsan', [entry(target, '900 张三')]))
+      const service = makeService()
+      const chosen = result.body.data.items[0].userId
+      await service.patchRecords(await buildInput(REC_ID, { [fieldId]: [chosen] }, 'rest'))
+      expect((await readData(REC_ID))[fieldId]).toEqual([target])
+      for (const id of refused) {
+        await expect(service.patchRecords(await buildInput(REC_ID, { [fieldId]: [id] }, 'rest'))).rejects.toBeInstanceOf(RecordValidationError)
+      }
+      expect((await readData(REC_ID))[fieldId]).toEqual([target])
+    })
   })
 })

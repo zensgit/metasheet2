@@ -178,6 +178,26 @@ describe('MetaSheetPermissionManager', () => {
     expect(Array.from(viewSelect.options).map((option) => option.value)).toEqual(['none', 'read', 'write', 'admin'])
   })
 
+  it('uses the selected user ID when the remote search matches initials', async () => {
+    const user = { subjectType: 'user', subjectId: 'synthetic-person', label: '曾芃璐', subtitle: null, isActive: true, accessLevel: null }
+    const client = {
+      listSheetPermissions: vi.fn().mockResolvedValue({ items: [] }),
+      listSheetPermissionCandidates: vi.fn(async (_sheetId, params) => ({ items: params.q === 'zpl' ? [user] : [] })),
+      updateSheetPermission: vi.fn().mockResolvedValue({}),
+    }
+    mountManager({ client })
+    await flushUi()
+    const search = container!.querySelector<HTMLInputElement>('[data-sheet-permission-search]')!
+    search.value = 'zpl'
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    const selector = '[data-sheet-permission-candidate="user:synthetic-person"]'
+    await vi.waitFor(() => expect(container!.querySelector(selector)?.textContent).toContain('曾芃璐'))
+    expect(client.listSheetPermissionCandidates).toHaveBeenCalledWith('sheet_orders', { q: 'zpl', limit: 12 })
+    container!.querySelector<HTMLButtonElement>(selector + ' button.meta-sheet-perm__action--primary')!.click()
+    await flushUi()
+    expect(client.updateSheetPermission).toHaveBeenCalledWith('sheet_orders', 'user', 'synthetic-person', 'read')
+  })
+
   it('loads entries and filters active users out of candidate results', async () => {
     const client = {
       listSheetPermissions: vi.fn().mockResolvedValue({

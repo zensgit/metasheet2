@@ -50,7 +50,7 @@ export interface MetaCommentMentionSearchResult {
 /**
  * A host-supplied mention search (the multitable workbench binds it to its sheet + API client).
  * Components that receive one query the server as the user types instead of filtering a preloaded
- * roster; components that don't keep their static `suggestions` behaviour (approval comments, the
+ * roster; components that don't keep their static `suggestions` behaviour (the
  * anonymous public form's rich-text editor).
  */
 export type MetaCommentMentionSearch = (query: string) => Promise<MetaCommentMentionSearchResult>

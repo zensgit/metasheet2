@@ -2,6 +2,7 @@ import { DirectoryConnectionError, assertDirectoryConnectionEnabled, withDirecto
 import { findOtherDirectoryAccountOwners } from './directory-account-owners'
 import { recordDirectoryAccountOwnerConflict } from './account-owner-review'
 import { DirectoryUserPaginationError } from './directory-user-pagination'
+import { readDirectoryIntegrationAccounts, type DirectoryIntegrationAccountRow } from './directory-integration-account-list'
 import { readDirectoryIdentityVerification, type DirectoryIdentityVerification } from './integration-identity'
 import * as bcrypt from 'bcryptjs'
 import * as crypto from 'crypto'
@@ -252,34 +253,6 @@ type LocalUserRow = {
   email?: string | null
   username?: string | null
   mobile?: string | null
-}
-
-type DirectoryIntegrationAccountRow = {
-  integration_id: string
-  provider: string
-  corp_id: string | null
-  directory_account_id: string
-  external_user_id: string
-  union_id: string | null
-  open_id: string | null
-  /** buildDirectoryAccountLinkedIdentityOpenIdSql('a') — the same source the grant assertion reads. */
-  linked_identity_open_id?: string | null
-  external_key: string
-  account_name: string
-  account_email: string | null
-  account_mobile: string | null
-  account_is_active: boolean
-  account_updated_at: string
-  link_status: string | null
-  match_strategy: string | null
-  reviewed_by: string | null
-  review_note: string | null
-  link_updated_at: string | null
-  local_user_id: string | null
-  local_user_email: string | null
-  local_user_username: string | null
-  local_user_name: string | null
-  department_paths: string[] | null
 }
 
 type DirectoryReviewItemRow = DirectoryIntegrationAccountRow & {
@@ -7361,85 +7334,8 @@ export async function listDirectoryIntegrationAccounts(
   const normalizedIntegrationId = normalizeText(integrationId)
   if (!normalizedIntegrationId) throw new DirectoryValidationError('integrationId is required')
 
-  const normalizedSearch = normalizeText(search)
-  const values: unknown[] = [normalizedIntegrationId]
-  const where: string[] = ['a.integration_id = $1']
-
-  if (normalizedSearch) {
-    values.push(`%${normalizedSearch}%`)
-    where.push(`(
-      a.name ILIKE $${values.length}
-      OR COALESCE(a.email, '') ILIKE $${values.length}
-      OR COALESCE(a.mobile, '') ILIKE $${values.length}
-      OR a.external_user_id ILIKE $${values.length}
-      OR COALESCE(a.union_id, '') ILIKE $${values.length}
-      OR COALESCE(a.open_id, '') ILIKE $${values.length}
-      OR COALESCE(u.email, '') ILIKE $${values.length}
-      OR COALESCE(u.name, '') ILIKE $${values.length}
-      OR COALESCE(u.id, '') ILIKE $${values.length}
-    )`)
-  }
-
-  const whereSql = where.join(' AND ')
-  const countValues = [...values]
-  const listValues = [...values, pagination.limit, pagination.offset]
-
-  const [countResult, rowsResult] = await Promise.all([
-    query<{ total: number }>(
-      `SELECT COUNT(*)::int AS total
-       FROM directory_accounts a
-       LEFT JOIN directory_account_links l ON l.directory_account_id = a.id
-       LEFT JOIN users u ON u.id = l.local_user_id
-       WHERE ${whereSql}`,
-      countValues,
-    ),
-    query<DirectoryIntegrationAccountRow>(
-      `SELECT
-          a.integration_id,
-          a.provider,
-          a.corp_id,
-          a.id AS directory_account_id,
-          a.external_user_id,
-          a.union_id,
-          a.open_id,
-          ${buildDirectoryAccountLinkedIdentityOpenIdSql('a')} AS linked_identity_open_id,
-          a.external_key,
-          a.name AS account_name,
-          a.email AS account_email,
-          a.mobile AS account_mobile,
-          a.is_active AS account_is_active,
-          a.updated_at AS account_updated_at,
-          l.link_status,
-          l.match_strategy,
-          l.reviewed_by,
-          l.review_note,
-          l.updated_at AS link_updated_at,
-          u.id AS local_user_id,
-          u.email AS local_user_email,
-          u.username AS local_user_username,
-          u.name AS local_user_name,
-          COALESCE(array_remove(array_agg(DISTINCT d.full_path), NULL), ARRAY[]::text[]) AS department_paths
-       FROM directory_accounts a
-       LEFT JOIN directory_account_links l ON l.directory_account_id = a.id
-       LEFT JOIN users u ON u.id = l.local_user_id
-       LEFT JOIN directory_account_departments ad ON ad.directory_account_id = a.id
-       LEFT JOIN directory_departments d ON d.id = ad.directory_department_id
-       WHERE ${whereSql}
-       GROUP BY
-         a.integration_id, a.provider, a.corp_id, a.id, a.external_user_id, a.union_id, a.open_id, a.external_key,
-         a.name, a.email, a.mobile, a.is_active, a.updated_at,
-         l.link_status, l.match_strategy, l.reviewed_by, l.review_note, l.updated_at,
-         u.id, u.email, u.username, u.name
-       ORDER BY a.is_active DESC, a.name ASC, a.external_user_id ASC
-       LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
-      listValues,
-    ),
-  ])
-
-  return {
-    items: rowsResult.rows.map(summarizeDirectoryAccount),
-    total: Number(countResult.rows[0]?.total ?? 0),
-  }
+  const result = await readDirectoryIntegrationAccounts(normalizedIntegrationId, pagination, normalizeText(search))
+  return { items: result.rows.map(summarizeDirectoryAccount), total: result.total }
 }
 
 export async function listDirectoryIntegrationDepartments(

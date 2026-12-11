@@ -54,7 +54,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { MtButton, MtIconButton } from '../ui'
 import type { MetaField, PersonSummary } from '../types'
@@ -117,11 +117,24 @@ const titleText = computed(() => personPickerTitle(props.field?.name, isZh.value
 const searchPlaceholder = computed(() => pp('personPicker.searchPlaceholder'))
 const selectedCountText = computed(() => personPickerSelectedCount(selected.size, isZh.value))
 
-watch(() => props.visible, async (visible) => {
-  if (!visible) {
-    if (debounceTimer) clearTimeout(debounceTimer)
-    return
-  }
+let requestVersion = 0
+let debounceTimer: ReturnType<typeof setTimeout> | null = null
+
+function invalidateDirectory() {
+  ++requestVersion
+  if (debounceTimer) clearTimeout(debounceTimer)
+  members.value = []
+  requiresQuery.value = false
+  hasMore.value = false
+  loading.value = false
+  errorMessage.value = ''
+}
+
+onBeforeUnmount(invalidateDirectory)
+
+watch([() => props.visible, () => props.sheetId, () => props.field?.id], ([visible]) => {
+  invalidateDirectory()
+  if (!visible) return
   selected.clear()
   Object.keys(summaryById).forEach((id) => delete summaryById[id])
   const currentValue = props.currentValue
@@ -141,27 +154,19 @@ watch(() => props.visible, async (visible) => {
     summaryById[id] = cached && cached.display && cached.display !== id ? { ...cached, id } : { id, display: id }
   })
   search.value = ''
-  await loadMembers()
-})
+  void loadMembers(requestVersion)
+}, { immediate: true })
 
-async function loadMembers() {
-  if (!props.sheetId) return
+async function loadMembers(version: number) {
   const fieldId = props.field?.id
-  // Field-aware directory (2c-S3): the offered set is the field's assignable member-group directory —
-  // exactly what the write validator accepts. An unsaved field (no id) has no directory yet; stored
-  // chips still render from `selected` / `summaryById`, so nothing already-set is dropped.
-  if (!fieldId) {
-    members.value = []
-    requiresQuery.value = false
-    hasMore.value = false
-    return
-  }
+  if (!props.visible || !props.sheetId || !fieldId) return
   loading.value = true
   errorMessage.value = ''
   try {
     const data = await multitableClient.listPersonFieldDirectory(props.sheetId, fieldId, {
       q: search.value || undefined,
     })
+    if (version !== requestVersion) return
     requiresQuery.value = data.requiresQuery === true
     hasMore.value = data.hasMore === true
     members.value = (data.items ?? []).map((item) => ({
@@ -175,19 +180,21 @@ async function loadMembers() {
       }
     }
   } catch (error: any) {
+    if (version !== requestVersion) return
     members.value = []
     requiresQuery.value = false
     hasMore.value = false
     errorMessage.value = error?.message ?? pp('personPicker.errorLoad')
   } finally {
-    loading.value = false
+    if (version === requestVersion) loading.value = false
   }
 }
 
-let debounceTimer: ReturnType<typeof setTimeout> | null = null
 function onSearch() {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  debounceTimer = setTimeout(() => loadMembers(), 300)
+  invalidateDirectory()
+  const version = requestVersion
+  loading.value = Boolean(props.sheetId && props.field?.id)
+  debounceTimer = setTimeout(() => { void loadMembers(version) }, 300)
 }
 
 function toggleSelect(id: string) {
