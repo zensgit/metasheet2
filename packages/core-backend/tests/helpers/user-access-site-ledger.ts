@@ -153,7 +153,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/integration/automation-synthetic-preview.ts': { sites: { rowLock: 2 }, state: 'reader-unverified' },
   'packages/core-backend/src/integrations/dingtalk/approval-card-config.ts': { sites: { factWrite: 3 }, state: 'writer-unverified' },
   'packages/core-backend/src/integrations/dingtalk/work-notification-settings.ts': { sites: { factWrite: 1 }, state: 'writer-unverified' },
-  'packages/core-backend/src/multitable/api-token-service.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
+  'packages/core-backend/src/multitable/api-token-service.ts': { sites: { lockHelper: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/rbac/authorization-input-lock.ts': { sites: { write: 1, lockHelper: 2, declaration: 1 }, state: 'declares', note: 'Declared: every transaction this module opens, ahead of the world lock: the targets of the plan exclusive, the users named only as witnesses shared. Not declared: a transaction it joins (its owner declares), and users added later in the same transaction through the token.' },
   'packages/core-backend/src/rbac/namespace-admission.ts': { sites: { factWrite: 3 }, state: 'writer-unverified' },
   // The version-row module of the other line. Its two
