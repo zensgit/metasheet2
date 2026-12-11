@@ -1980,3 +1980,159 @@ paths:
                     error:
                       code: FIELD_SCHEMA_CHANGED
                       message: A field this write touches changed type or options while the write was waiting; reload and retry
+
+  /api/multitable/sheets/{sheetId}/stock-prep-handoffs:
+    get:
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+      operationId: listStockPreparationRowHandoffs
+      summary: List the caller's handoffs on a registered project sheet
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Available row handoffs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    required: [available, canCreate, batches]
+                    properties:
+                      available: { type: boolean }
+                      canCreate: { type: boolean }
+                      batches:
+                        type: array
+                        items: { $ref: '#/components/schemas/StockPrepHandoffSummary' }
+        '401': { description: Authentication required }
+        '403': { description: Access denied }
+        '404': { description: Sheet missing }
+    post:
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+      operationId: createStockPreparationRowHandoff
+      summary: Hand a fixed set of record identities to the next configured step
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, recordIds]
+              properties:
+                operationId: { type: string, format: uuid }
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  uniqueItems: true
+                  items: { type: string }
+      responses:
+        '200':
+          description: Current row handoff
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StockPrepHandoffEnvelope' }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Access denied }
+        '404': { description: Resource missing }
+        '409': { description: State or version conflict }
+        '422': { description: Field validation failed }
+  /api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}:
+    get:
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+        - { in: path, name: batchId, required: true, schema: { type: string } }
+      operationId: getStockPreparationRowHandoff
+      summary: Read selected rows, authorized fields and handling history
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Current row handoff
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StockPrepHandoffEnvelope' }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Access denied }
+        '404': { description: Resource missing }
+        '409': { description: State or version conflict }
+        '422': { description: Field validation failed }
+  /api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}/rows/{recordId}:
+    post:
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+        - { in: path, name: batchId, required: true, schema: { type: string } }
+        - { in: path, name: recordId, required: true, schema: { type: string } }
+      operationId: updateStockPreparationHandoffRow
+      summary: Handle or correct one selected row
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, expectedVersion, action]
+              properties:
+                operationId: { type: string, format: uuid }
+                expectedVersion: { type: integer, minimum: 1 }
+                action: { type: string, enum: [save, skip, withdraw, void, correct] }
+                targetStepKey: { type: string, description: Optional already handled step to correct. Defaults to the latest correctable step. }
+                result: { type: string, maxLength: 2000 }
+                reason: { type: string, maxLength: 2000 }
+                recordVersion: { type: integer, minimum: 0 }
+                data:
+                  type: object
+                  additionalProperties:
+                    oneOf: [{ type: string, nullable: true }, { type: number }, { type: boolean }]
+      responses:
+        '200':
+          description: Current row handoff
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StockPrepHandoffEnvelope' }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Access denied }
+        '404': { description: Resource missing }
+        '409': { description: State or version conflict }
+        '422': { description: Field validation failed }
+  /api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}/complete:
+    post:
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+        - { in: path, name: batchId, required: true, schema: { type: string } }
+      operationId: completeStockPreparationRowHandoffStep
+      summary: Complete this step once every actionable row has a result
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, expectedVersion]
+              properties:
+                operationId: { type: string, format: uuid }
+                expectedVersion: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Current row handoff
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StockPrepHandoffEnvelope' }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Access denied }
+        '404': { description: Resource missing }
+        '409': { description: State or version conflict }
+        '422': { description: Field validation failed }

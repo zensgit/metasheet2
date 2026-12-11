@@ -4,6 +4,7 @@ import { randomUUID, createHash } from 'crypto'
 import * as path from 'path'
 import { Router } from 'express'
 import { z } from 'zod'
+import { stockPreparationRowHandoffsRouter } from './stock-preparation-row-handoffs'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
 import {
@@ -7250,6 +7251,9 @@ function serializeWriterFenceConflict(err: unknown): WriterFenceConflictPayload 
 }
 
 function sendWriterFenceConflict(res: Response, err: unknown): Response | null {
+  if ((err as { code?: string } | null)?.code === 'SPH01') {
+    return res.status(409).json({ ok: false, error: { code: 'STOCK_PREP_ROW_PROTECTED', message: '物料已交接或提交审批，请从业务办理入口处理' } })
+  }
   const failure = serializeWriterFenceConflict(err)
   if (!failure) return null
   return res.status(failure.statusCode).json({
@@ -8724,6 +8728,17 @@ export interface RecoveryArchiveRouterDatabaseRuntime {
 
 export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router {
   const router = Router()
+  router.use(stockPreparationRowHandoffsRouter({
+    context: buildRecordPatchContext,
+    writeError: sendManualRowWriteError,
+    writer(req) {
+      const pool = poolManager.get()
+      const service = new RecordWriteService(pool, eventBus, createRecordWriteHelpers(req, pool))
+      if (yjsInvalidator) service.setPostCommitHooks([createYjsInvalidationPostCommitHook(yjsInvalidator)])
+      return service
+    },
+  }))
+
   const injectedRecoveryArchiveDatabase = options.recoveryArchiveDatabaseRuntime
   if (
     (options.recoveryArchiveRuntime || injectedRecoveryArchiveDatabase) &&
@@ -10110,6 +10125,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             // create, edit or delete (see `manualRowsBlock` above); the manual-row routes re-gate on their own.
             ...(manualRowsBlock ? { stockPreparationManualRows: manualRowsBlock } : {}),
             ...(manualRowsFilter ? { stockPreparationManualRowsFilter: true } : {}),
+            ...(manualRowsFilter && stockPrepProjectSheetsEnabledForManualRows() ? { stockPreparationRowHandoffs: true } : {}),
             // 备料 「查看子件」 / 「查看所有使用位置」: sent ONLY on a stock-preparation main-template sheet (see
             // `bomRelationsBlock` above). Field ids only; the buttons narrow GET /view with `viewerFilter`, never a write.
             ...(bomRelationsBlock ? { stockPreparationBomRelations: bomRelationsBlock } : {}),

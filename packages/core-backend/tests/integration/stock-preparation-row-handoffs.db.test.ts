@@ -1,0 +1,412 @@
+import express from 'express'
+import request from 'supertest'
+import { randomUUID } from 'node:crypto'
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { beforeAll, afterAll, it, expect, describe, vi } from 'vitest'
+import { recoverHandoffNotices } from '../../src/multitable/stock-preparation-row-handoff'
+import { DingTalkTaskDeliveryChannel } from '../../src/services/task-notification-dingtalk'
+import { usePinnedServer } from '../utils/pinned-server'
+import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { poolManager } from '../../src/integration/db/connection-pool'
+import { getObjectFieldId, getObjectViewId } from '../../src/multitable/provisioning'
+import { MANUAL_ROW_KEY_V1_PREFIX } from '../../src/multitable/stock-preparation-manual-rows'
+
+const suite = process.env.DATABASE_URL ? describe.sequential : describe.skip
+suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () => {
+  const seed = randomUUID().slice(0, 8)
+  const project = 'synthetic-' + seed,
+    sheet = 'handoff-' + seed,
+    base = 'base-' + seed
+  const object = 'plm_stock_preparation_sandbox_p_' + seed.repeat(3)
+  const tenant = 'default',
+    authors = ['A', 'B', 'C', 'X'].map((a) => a + '-' + seed),
+    [a, b, c, x] = authors
+  const fields = Object.fromEntries(
+    ['material', 'plm', 'hidden', 'active', 'idempotencyKey'].map((k) => [
+      k,
+      getObjectFieldId(project, object, k),
+    ]),
+  )
+  const records = Array.from({ length: 10 }, (_, i) => sheet + '-' + (i + 1))
+  const path = '/api/multitable/sheets/' + sheet + '/stock-prep-handoffs'
+  const server = usePinnedServer()
+  const get = (route: string, actor: string) => request(server.url()).get(route).set('x-test-actor', actor)
+  const post = (route: string, actor: string, data: Record<string, unknown>) =>
+    request(server.url()).post(route).set('x-test-actor', actor).send(data)
+  const q = (s: string, p: unknown[] = []) => poolManager.get().query(s, p)
+  const root = mkdtempSync(join(tmpdir(), 'stock-prep-handoff-test-'))
+  const row = (h: any, rid: string) => h.rows.find((r: any) => r.recordId === rid)
+  const mutate = (
+    id: string,
+    rid: string,
+    actor: string,
+    expectedVersion: number,
+    action: string,
+    extra: Record<string, unknown> = {},
+  ) =>
+    post(path + '/' + id + '/rows/' + rid, actor, {
+      operationId: randomUUID(),
+      action,
+      expectedVersion,
+      ...extra,
+    })
+  beforeAll(async () => {
+    const conf = join(root, 'chain.json')
+    writeFileSync(
+      conf,
+      JSON.stringify({
+        tenantId: tenant,
+        steps: [
+          { key: 'prep_entry', handlerUserIds: [a] },
+          { key: 'process', handlerUserIds: [b], editableFieldKeys: ['material', 'hidden', 'plm'] },
+          { key: 'planning', handlerUserIds: [c], editableFieldKeys: ['material'] },
+        ],
+      }),
+    )
+    vi.stubEnv('INTEGRATION_CORE_STOCK_PREPARATION_HANDOFF_PATH', conf)
+    vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', 'true')
+    vi.stubEnv('PUBLIC_APP_URL', '')
+    vi.stubEnv('APP_BASE_URL', '')
+    const app = express()
+    app.use(express.json())
+    app.use((req, _res, next) => {
+      const id = req.header('x-test-actor')!
+      req.user = {
+        id,
+        perms: [
+          'multitable:read',
+          'multitable:write',
+          'stock-prep:read',
+          ...(req.header('x-test-readonly') ? [] : ['stock-prep:operate']),
+        ],
+      } as typeof req.user
+      req.authenticatedTenantId = tenant
+      next()
+    })
+    app.use('/api/multitable', univerMetaRouter())
+    server.setApp(app)
+    for (const id of authors) {
+      await q(
+        "INSERT INTO users (id,email,name,password_hash,role,is_active) VALUES ($1,$2,$1,'test','user',true)",
+        [id, id + '@example.invalid'],
+      )
+      await q('INSERT INTO user_orgs(user_id,org_id,is_active) VALUES($1,$2,true)', [id, tenant])
+    }
+    await q('INSERT INTO meta_bases(id,name) VALUES($1,$1)', [base])
+    await q('INSERT INTO meta_sheets(id,base_id,name) VALUES($1,$2,$1)', [sheet, base])
+    await q("INSERT INTO meta_views(id,sheet_id,name,type) VALUES($1,$2,$2,'grid')", [
+      getObjectViewId(project, object, 'default'),
+      sheet,
+    ])
+    await q(
+      "INSERT INTO plugin_multitable_object_registry(sheet_id,project_id,object_id,plugin_name) VALUES($1,$2,$3,'plugin-integration-core')",
+      [sheet, project, object],
+    )
+    await q(
+      'INSERT INTO integration_stock_prep_project_target(id,tenant_id,project_no,sheet_id,object_id) VALUES($1,$2,$3,$4,$5)',
+      [seed, tenant, project, sheet, object],
+    )
+    for (const [logical, physical] of Object.entries(fields)) {
+      const property =
+        logical === 'hidden'
+          ? { hidden: true }
+          : ['plm', 'idempotencyKey', 'active'].includes(logical)
+            ? { humanWriteLock: 'plm_system' }
+            : {}
+      await q('INSERT INTO meta_fields(id,sheet_id,name,type,property) VALUES($1,$2,$3,$4,$5::jsonb)', [
+        physical,
+        sheet,
+        logical,
+        logical === 'active' ? 'boolean' : 'string',
+        JSON.stringify(property),
+      ])
+    }
+    for (const [i, id] of records.entries()) {
+      const manual = i < 8
+      await q('INSERT INTO meta_records(id,sheet_id,data,created_by,version) VALUES($1,$2,$3::jsonb,$4,1)', [
+        id,
+        sheet,
+        JSON.stringify({
+          [fields.material]: 'original',
+          [fields.hidden]: 'private',
+          [fields.active]: true,
+          [fields.idempotencyKey]: manual ? MANUAL_ROW_KEY_V1_PREFIX + id : 'plm-' + id,
+        }),
+        manual ? a : null,
+      ])
+    }
+  })
+  afterAll(async () => {
+    for (const table of ['notices', 'events', 'items']) {
+      const where =
+        table === 'notices'
+          ? 'operation_id IN (SELECT operation_id FROM stock_prep_row_handoff_events WHERE batch_id IN (SELECT id FROM stock_prep_row_handoffs WHERE sheet_id=$1))'
+          : 'batch_id IN (SELECT id FROM stock_prep_row_handoffs WHERE sheet_id=$1)'
+      await q('DELETE FROM stock_prep_row_handoff_' + table + ' WHERE ' + where, [sheet])
+    }
+    await q('DELETE FROM stock_prep_row_handoffs WHERE sheet_id=$1', [sheet])
+    await q('DELETE FROM multitable_record_approval_submissions WHERE sheet_id=$1', [sheet])
+    await q('DELETE FROM integration_stock_prep_project_target WHERE sheet_id=$1', [sheet])
+    await q('DELETE FROM meta_bases WHERE id=$1', [base])
+    await q('DELETE FROM user_orgs WHERE user_id=ANY($1::text[])', [authors])
+    await q('DELETE FROM users WHERE id=ANY($1::text[])', [authors])
+    vi.unstubAllEnvs()
+    rmSync(root, { recursive: true, force: true })
+  })
+  it('pins 3 of 10 rows, records B results or skip, and opens an independent C step', async () => {
+    const ids = [records[0], records[2], records[7]]
+    const op = { operationId: randomUUID(), recordIds: ids }
+    expect((await post(path, b, op)).status).toBe(403)
+    const created = await post(path, a, op)
+    expect(created.body.error).toBeUndefined()
+    const batch = created.body.data
+    const target = path + '/' + batch.id
+    expect(batch.rows.map((r: any) => r.recordId)).toEqual(ids)
+    expect((await post(path, a, op)).body.data.id).toBe(batch.id)
+    expect((await post(path, a, { ...op, recordIds: ids.slice(1) })).status).toBe(409)
+    expect((await get(target, x)).status).toBe(403)
+    expect((await get(target, b).set('x-test-readonly', '1')).status).toBe(403)
+    expect((await get(path, b).set('x-test-readonly', '1')).body.data.batches).toHaveLength(1)
+    await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true WHERE id=$1', [sheet])
+    await q(
+      "INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level) VALUES($1,$2,'user',$3,'none')",
+      [sheet, ids[1], b],
+    )
+    const limited = (await get(target, b)).body.data
+    expect(limited.rows.map((r: any) => r.recordId)).toEqual([ids[0], ids[2]])
+    expect((await mutate(batch.id, ids[1], b, 1, 'skip')).status).toBe(403)
+    await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND subject_id=$2', [sheet, b])
+    const forB = (await get(target, b)).body.data
+    expect(row(forB, ids[0]).editableFields.map((f: any) => f.id)).toEqual([fields.material])
+    expect(
+      (
+        await mutate(batch.id, ids[0], b, 1, 'save', {
+          data: { [fields.hidden]: 'overwrite' },
+          recordVersion: 1,
+        })
+      ).status,
+    ).toBe(403)
+    const save = {
+      operationId: randomUUID(),
+      data: { [fields.material]: '填写内容' },
+      recordVersion: 1,
+      result: '已核对',
+    }
+    let r = await mutate(batch.id, ids[0], b, 1, 'save', save)
+    expect(r.body.error).toBeUndefined()
+    expect(row(r.body.data, ids[0]).recordVersion).toBe(2)
+    expect((await mutate(batch.id, ids[0], b, 1, 'save', save)).status).toBe(200)
+    expect((await mutate(batch.id, ids[0], a, 1, 'withdraw')).status).toBe(409)
+    const ordinary = await request(server.url())
+      .patch('/api/multitable/records/' + ids[0])
+      .set('x-test-actor', b)
+      .send({ sheetId: sheet, data: { [fields.material]: 'erase' } })
+    expect(ordinary.body.error?.code).toBe('STOCK_PREP_ROW_PROTECTED')
+    expect(
+      (
+        await request(server.url())
+          .delete('/api/multitable/records/' + ids[0])
+          .set('x-test-actor', a)
+      ).status,
+    ).toBe(409)
+    r = await mutate(batch.id, ids[1], b, 1, 'save', { result: '第二行' })
+    expect(
+      (
+        await post(target + '/complete', b, {
+          operationId: randomUUID(),
+          expectedVersion: r.body.data.version,
+        })
+      ).status,
+    ).toBe(409)
+    expect(
+      (await q('SELECT recipient FROM stock_prep_row_handoff_notices WHERE recipient=$1', [c])).rows,
+    ).toHaveLength(0)
+    r = await mutate(batch.id, ids[2], b, 1, 'skip')
+    expect(r.body.data.canComplete).toBe(true)
+    r = await post(target + '/complete', b, {
+      operationId: randomUUID(),
+      expectedVersion: r.body.data.version,
+    })
+    expect(r.body.data.stepKey).toBe('planning')
+    expect(
+      (await q('SELECT recipient FROM stock_prep_row_handoff_notices WHERE recipient=$1', [c])).rows,
+    ).toHaveLength(1)
+    const corrected = await mutate(batch.id, ids[0], b, row(r.body.data, ids[0]).version, 'correct', {
+      reason: '复核处理结果',
+      targetStepKey: 'process',
+      result: '已更正',
+      recordVersion: 2,
+      data: { [fields.material]: '更正值' },
+    })
+    expect(corrected.body.error).toBeUndefined()
+    expect(row(corrected.body.data, ids[0]).steps.map((s: any) => s.status)).toEqual(['saved', 'pending'])
+    expect(row(corrected.body.data, ids[0]).steps[0].result).toBe('已更正')
+    expect(row(corrected.body.data, ids[0]).audit.at(-1).changes).toEqual([
+      { fieldId: fields.material, name: 'material', before: '填写内容', after: '更正值' },
+    ])
+    await q('UPDATE meta_fields SET property=\'{"hidden":true}\' WHERE id=$1', [fields.material])
+    expect(row((await get(target, b)).body.data, ids[0]).audit.flatMap((e: any) => e.changes)).toEqual([])
+    await q("UPDATE meta_fields SET property='{}' WHERE id=$1", [fields.material])
+    const forC = (await get(target, c)).body.data
+    expect(row(forC, ids[0]).correctableSteps).toEqual([])
+    expect(row(forC, ids[0]).audit.flatMap((e: any) => e.changes)).toEqual([])
+    expect(
+      (
+        await mutate(batch.id, ids[0], c, row(forC, ids[0]).version, 'correct', {
+          reason: '未办理',
+          result: '越步',
+        })
+      ).status,
+    ).toBe(403)
+    expect(row(forC, ids[2]).steps.map((s: any) => s.status)).toEqual(['skipped', 'pending'])
+    expect(row(forC, ids[2]).editableFields[0].value).toBe('original')
+    const voided = await mutate(batch.id, ids[0], a, row(forC, ids[0]).version, 'void', {
+      reason: '人工行已失效',
+    })
+    expect(row(voided.body.data, ids[0]).audit.map((e: any) => e.reason)).toContain('人工行已失效')
+    expect(row(voided.body.data, ids[0]).steps[0].result).toBe('已更正')
+    expect(row(voided.body.data, ids[0]).audit.map((e: any) => e.result)).toContain('已核对')
+    expect(
+      (await q('SELECT data->>$2 AS value FROM meta_records WHERE id=$1', [ids[0], fields.material])).rows[0],
+    ).toEqual({ value: '更正值' })
+    for (const rid of ids.slice(1)) r = await mutate(batch.id, rid, c, row(forC, rid).version, 'skip')
+    expect(
+      (
+        await post(target + '/complete', c, {
+          operationId: randomUUID(),
+          expectedVersion: r.body.data.version,
+        })
+      ).body.data.status,
+    ).toBe('completed')
+  })
+  it('serializes save against withdrawal, preserves the winner and allows a fresh handoff after a withdrawal', async () => {
+    const [first, second] = [records[1], records[3]]
+    const h = (await post(path, a, { operationId: randomUUID(), recordIds: [first, second] })).body.data
+    const [saved, withdrawn] = await Promise.all([
+      mutate(h.id, first, b, 1, 'save', { result: '保留' }),
+      mutate(h.id, first, a, 1, 'withdraw'),
+    ])
+    expect([saved.status, withdrawn.status].sort()).toEqual([200, 409])
+    const item = row((await get(path + '/' + h.id, b)).body.data, first)
+    expect(item.status === 'withdrawn' ? item.canHandle === false : item.steps[0].result === '保留').toBe(
+      true,
+    )
+    expect((await mutate(h.id, second, a, 1, 'withdraw')).body.data.rows[1].status).toBe('withdrawn')
+    expect((await mutate(h.id, second, b, 1, 'skip')).status).toBe(409)
+    expect((await post(path, a, { operationId: randomUUID(), recordIds: [second] })).status).toBe(200)
+    // A borrowed native write transaction attempting to update a family rolls back the earlier unrelated row.
+    await expect(
+      poolManager.get().transaction(async ({ query }) => {
+        for (const id of [records[4], second])
+          await query(
+            'UPDATE meta_records SET data=jsonb_set(data,ARRAY[$2::text],\'"changed"\') WHERE id=$1',
+            [id, fields.material],
+          )
+      }),
+    ).rejects.toMatchObject({ code: 'SPH01' })
+    expect(
+      (await q('SELECT data->>$2 AS value FROM meta_records WHERE id=$1', [records[4], fields.material]))
+        .rows[0],
+    ).toEqual({ value: 'original' })
+  })
+  it('keeps stable PLM row identity after refresh, and protects an approval-submitted manual row before handoff', async () => {
+    const plm = records[8],
+      untouched = records[9]
+    const h = (await post(path, a, { operationId: randomUUID(), recordIds: [plm] })).body.data
+    await q("UPDATE meta_records SET data=jsonb_set(data,ARRAY[$2::text],'false') WHERE id=$1", [
+      plm,
+      fields.active,
+    ])
+    const open = (await get(path + '/' + h.id, b)).body.data
+    expect(open.rows).toHaveLength(1)
+    expect(row(open, plm)).toMatchObject({ recordId: plm, missing: true, canHandle: false })
+    expect((await mutate(h.id, plm, b, 1, 'skip')).status).toBe(409)
+    await q(
+      `INSERT INTO multitable_record_approval_submissions (id,sheet_id,record_id,template_id,status,submitted_by,record_version_at_submit)
+      VALUES($1,$2,$3,'template','pending',$4,1)`,
+      [randomUUID(), sheet, records[5], a],
+    )
+    await expect(q('DELETE FROM meta_records WHERE id=$1', [records[5]])).rejects.toMatchObject({
+      code: 'SPH01',
+    })
+    expect((await post(path, a, { operationId: randomUUID(), recordIds: [records[5]] })).status).toBe(409)
+    expect((await q('DELETE FROM meta_records WHERE id=$1 RETURNING id', [untouched])).rows).toHaveLength(1)
+  })
+  it('delivers only to registered next handlers after commit, with the official view and no duplicate sends', async () => {
+    vi.stubEnv('PUBLIC_APP_URL', 'https://handoff.example.invalid')
+    const calls: { actor: string; text: string }[] = []
+    const transport = vi
+      .spyOn(DingTalkTaskDeliveryChannel.prototype, 'prepare')
+      .mockImplementation(async (target) => {
+        const visible = await q('SELECT 1 FROM stock_prep_row_handoff_events WHERE operation_id=$1', [
+          target.deliveryId,
+        ])
+        expect(visible.rows).toHaveLength(1)
+        expect(target.orgId).toBe(tenant)
+        return {
+          ok: true,
+          send: async (message) => {
+            calls.push({ actor: target.recipientUserId, text: message.content })
+            return { ok: true }
+          },
+        }
+      })
+    try {
+      const payload = { operationId: randomUUID(), recordIds: [records[6]] }
+      const result = (await post(path, a, payload)).body.data
+      expect(result.notification).toEqual({ status: 'sent', stepKey: 'process' })
+      expect(calls).toEqual([
+        {
+          actor: b,
+          text: `[打开本次物料](https://handoff.example.invalid/multitable/${sheet}/${getObjectViewId(project, object, 'default')}?stockPrepHandoff=${result.id})`,
+        },
+      ])
+      expect((await post(path, a, payload)).status).toBe(200)
+      expect(calls).toHaveLength(1)
+      expect((await mutate(result.id, records[6], b, 1, 'skip')).status).toBe(200)
+      const handled = (await get(path + '/' + result.id, b)).body.data
+      transport.mockResolvedValue({
+        ok: false,
+        result: { ok: false, retryable: false, error: 'recipient_ambiguous' },
+      })
+      const advanced = (
+        await post(path + '/' + result.id + '/complete', b, {
+          operationId: randomUUID(),
+          expectedVersion: handled.version,
+        })
+      ).body.data
+      expect(advanced.notification).toEqual({ status: 'failed', stepKey: 'planning' })
+      expect(advanced.stepKey).toBe('planning')
+    } finally {
+      transport.mockRestore()
+      vi.stubEnv('PUBLIC_APP_URL', '')
+    }
+  })
+  it('recovers a committed notice awaiting delivery and preserves an uncertain transport attempt', async () => {
+    const operationId = randomUUID()
+    const result = (await post(path, a, { operationId, recordIds: [records[4]] })).body.data
+    expect(result.rows.map((record: any) => record.recordId)).toEqual([records[4]])
+    await q(
+      "UPDATE stock_prep_row_handoff_notices SET changed_at=now()-interval '30 seconds',status='pending' WHERE operation_id=$1",
+      [operationId],
+    )
+    await recoverHandoffNotices(q)
+    expect(
+      (await q('SELECT status FROM stock_prep_row_handoff_notices WHERE operation_id=$1', [operationId]))
+        .rows[0],
+    ).toEqual({ status: 'not_configured' })
+    await q(
+      "UPDATE stock_prep_row_handoff_notices SET changed_at=now()-interval '3 minutes',status='sending' WHERE operation_id=$1",
+      [operationId],
+    )
+    const send = vi.fn()
+    await recoverHandoffNotices(q, send)
+    expect(send).not.toHaveBeenCalled()
+    expect(
+      (await q('SELECT status FROM stock_prep_row_handoff_notices WHERE operation_id=$1', [operationId]))
+        .rows[0],
+    ).toEqual({ status: 'failed' })
+  })
+})
