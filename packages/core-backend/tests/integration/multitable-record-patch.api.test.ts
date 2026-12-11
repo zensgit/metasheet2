@@ -198,7 +198,7 @@ function derivedRecordFixture(options: {
       const update = JSON.parse(String(arg))
       derivedSave(update, params?.[1], params?.[2])
       row = { ...row, data: { ...row.data, ...update } }
-      return { rows: [], rowCount: 1 }
+      return { rows: [{ id: row.id }], rowCount: 1 }
     }
     if (sql.includes('SELECT id, version, data, locked, locked_by, locked_at FROM meta_records WHERE id = $1 AND sheet_id = $2')) {
       return { rows: [row] }
@@ -866,6 +866,29 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
     expect(fixture.dependencyRead).toHaveBeenCalledOnce()
     expect(fixture.derivedSave).not.toHaveBeenCalled()
     expect(response.body.data.record.data).toEqual({ fld_a: 5, fld_b: 3, fld_link: [] })
+    expect(realtimePublishSpy.mock.calls).toEqual([[expect.objectContaining({
+      fieldIds: ['fld_a'],
+      recordPatches: [{ recordId: 'rec_1', version: 8, patch: { fld_a: 5 } }],
+    })]])
+  })
+
+  test('keeps the stored legacy expression when the indexed formula has no field expression', async () => {
+    const legacyExpression = '={fld_a}*2'
+    const fixture = derivedRecordFixture({
+      routeFields: [...numberFields, testField('fld_total', 'Legacy', 'formula')],
+      dependencies: [['fld_total', 'fld_a']],
+      data: { fld_a: 2, fld_total: legacyExpression },
+    })
+    const { app, realtimePublishSpy } = await createApp({
+      tokenPerms: ['multitable:read', 'multitable:write'],
+      queryHandler: fixture.queryHandler,
+    })
+
+    const response = await patchDerivedRecord(app, { fld_a: 5 })
+
+    expect(fixture.dependencyRead.mock.calls).toEqual([[[['fld_a'], 'sheet_ops']]])
+    expect(fixture.derivedSave).not.toHaveBeenCalled()
+    expect(response.body.data.record.data).toEqual({ fld_a: 5, fld_total: legacyExpression })
     expect(realtimePublishSpy.mock.calls).toEqual([[expect.objectContaining({
       fieldIds: ['fld_a'],
       recordPatches: [{ recordId: 'rec_1', version: 8, patch: { fld_a: 5 } }],

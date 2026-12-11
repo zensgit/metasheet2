@@ -36,6 +36,7 @@ import { assertDerivedMergeTargetsStillDerived } from './field-schema-fence-rech
 import { poolManager } from '../integration/db/connection-pool'
 import { assertInTransaction } from './pg-transaction-guard'
 import type { QueryFn } from './permission-service'
+import type { SheetFieldDefinition } from './loaders'
 
 /** Minimal query shape shared by the callers' QueryFn / MultitableRecordsQueryFn aliases. */
 export type DerivedMergeQueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
@@ -73,6 +74,52 @@ export async function withFencedDerivedTransaction<T>(
   }
 }
 
+export type PatchDerivedSchema = (targets: string[]) => SheetFieldDefinition[] | null
+
+export class PatchDerivedMergeSkipped extends Error {
+  constructor() {
+    super('PATCH_DERIVED_MERGE_SKIPPED')
+  }
+}
+
+async function applyPatchDerivedMerge(
+  query: DerivedMergeQueryFn,
+  sheetId: string,
+  recordId: string,
+  updates: Record<string, unknown>,
+  schema: PatchDerivedSchema,
+): Promise<void> {
+  const expected = schema(Object.keys(updates))
+  if (!expected?.length) throw new PatchDerivedMergeSkipped()
+  // Check the actual versions returned by the field locks, including updates that committed
+  // after the statement snapshot. Hold those locks and the target row lock through the merge.
+  const locks = `WITH expected AS MATERIALIZED (
+    SELECT * FROM jsonb_to_recordset($4::jsonb) AS e(id text, name text, type text, property jsonb)
+  ), locked_fields AS MATERIALIZED (
+    SELECT f.id, f.name, f.type, f.property FROM meta_fields f JOIN expected e ON e.id = f.id
+    WHERE f.sheet_id = $3 ORDER BY f.id FOR SHARE OF f NOWAIT
+  ), locked_record AS MATERIALIZED (
+    SELECT r.id FROM meta_records r WHERE r.id = $2 AND r.sheet_id = $3
+      AND NOT EXISTS (
+        SELECT 1 FROM expected e LEFT JOIN locked_fields f ON f.id = e.id
+        WHERE f.id IS NULL OR f.name IS DISTINCT FROM e.name OR f.type IS DISTINCT FROM e.type
+          OR NULLIF(f.property, 'null'::jsonb) IS DISTINCT FROM e.property
+      )
+    FOR NO KEY UPDATE OF r NOWAIT
+  )`
+  try {
+    // lock-exempt: recomputed formula values after an authorized PATCH, independent of human record lock state
+    // revision-exempt: derived-only merge, the primary PATCH already recorded its authored revision
+    const result = await query(`${locks} UPDATE meta_records SET data = data || $1::jsonb, updated_at = now()
+      WHERE id = (SELECT id FROM locked_record) AND sheet_id = $3 RETURNING id`,
+    [JSON.stringify(updates), recordId, sheetId, JSON.stringify(expected)])
+    if (!result.rows.length) throw new PatchDerivedMergeSkipped()
+  } catch (error) {
+    if ((error as { code?: unknown })?.code === '55P03') throw new PatchDerivedMergeSkipped()
+    throw error
+  }
+}
+
 /**
  * Merge `updates` (derived-value keys only) into one record's `data`, joining the canonical
  * per-sheet writer fence when the L4 flag is ON. Throws `SheetWriterBlockedError` (zero write)
@@ -83,10 +130,12 @@ export async function applyFencedDerivedDataMerge(
   sheetId: string,
   recordId: string,
   updates: Record<string, unknown>,
+  patchSchema?: PatchDerivedSchema,
 ): Promise<void> {
   const scope = scopedDerivedTransactions.get(query)
   if (scope) {
     if (!scope.has(sheetId)) throw new Error('RECOVERY_DERIVED_SCOPE_CHANGED')
+    if (patchSchema) return applyPatchDerivedMerge(query, sheetId, recordId, updates, patchSchema)
     // lock-exempt: derived-only recompute under the scoped sheet fence; record locks do not freeze computed values
     // revision-exempt: recomputed stored inputs, no authored edit or version bump; restore revisions are recorded separately
     await query(
@@ -99,6 +148,8 @@ export async function applyFencedDerivedDataMerge(
     await poolManager.get().transaction(async ({ query: fencedQuery }) => {
       const fq = fencedQuery as unknown as DerivedMergeQueryFn
       await fenceWriterEntry(fq, sheetId)
+      // The PATCH guard covers the target type too and acquires its field locks without waiting.
+      if (patchSchema) return applyPatchDerivedMerge(fq, sheetId, recordId, updates, patchSchema)
       // Field retype slice 3a (ADR §3.11 row 13, derived variant): `updates` were computed OUTSIDE this fence
       // from formula fields. If a key's field was retyped meanwhile (e.g. formula → string, then string →
       // select), refuse with a SheetWriterBlockedError subclass — the callers' existing skip branch drops the
@@ -113,6 +164,7 @@ export async function applyFencedDerivedDataMerge(
     })
   } else {
     // Flag OFF: BYTE-IDENTICAL to the pre-fence write, on the caller's query (mocks stay honored).
+    if (patchSchema) return applyPatchDerivedMerge(query, sheetId, recordId, updates, patchSchema)
     // lock-exempt: system derived-value materialization — no user actor (a record lock is read-only to system recompute)
     // revision-exempt: derived materialization, no version bump — pure fn of stored inputs, recomputed on next write
     await query(

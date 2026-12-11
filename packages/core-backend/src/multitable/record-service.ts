@@ -21,6 +21,7 @@ import {
   normalizeJsonArray,
   validateLongTextValue,
   validatePersonValue,
+  serializeFieldRow,
   type MultitableField,
 } from './field-codecs'
 import { createPersonMemberResolver, personRestrictGroupIds } from './person-field-restriction'
@@ -44,7 +45,7 @@ import {
 import { getDefaultValidationRules, validateRecord } from './field-validation-engine'
 import { assertFieldSchemaUnchangedAfterFence } from './field-schema-fence-recheck'
 import type { FieldValidationConfig } from './field-validation'
-import { loadFieldsForSheet } from './loaders'
+import { loadFieldsForSheet, loadSheetFieldRows, snapshotSheetFieldDefinition, type SheetFieldDefinition } from './loaders'
 import { readYjsRecordOwners, retireYjsRecordDocuments, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import {
   createYjsInvalidationPostCommitHook,
@@ -642,6 +643,7 @@ export type PatchRecalcHook = (
   recordId: string,
   changedFieldIds: string[],
   fields: UniverMetaField[],
+  fieldRows: SheetFieldDefinition[],
 ) => Promise<{
   formulaData: Record<string, unknown>
   relatedRecords: Array<{ sheetId: string; recordId: string; affectedFieldIds: string[] }>
@@ -1674,7 +1676,9 @@ export class RecordService {
       Object.keys(data),
     )
 
-    const fields = await loadFieldsForSheet(this.pool.query.bind(this.pool), sheetId)
+    const fieldRows = await loadSheetFieldRows(this.pool.query.bind(this.pool), sheetId)
+    const patchDefinitionRows = this.patchRecalcHook ? fieldRows.map(snapshotSheetFieldDefinition) : []
+    const fields = fieldRows.map(serializeFieldRow)
     if (fields.length === 0) {
       throw new RecordNotFoundError(`Sheet not found: ${sheetId}`)
     }
@@ -2076,7 +2080,7 @@ export class RecordService {
     let derived: Awaited<ReturnType<PatchRecalcHook>> = { formulaData: {}, relatedRecords: [] }
     if (this.patchRecalcHook && changedFieldIds.length > 0) {
       try {
-        derived = await this.patchRecalcHook(this.pool.query.bind(this.pool), sheetId, recordId, changedFieldIds, fields)
+        derived = await this.patchRecalcHook(this.pool.query.bind(this.pool), sheetId, recordId, changedFieldIds, fields, patchDefinitionRows)
       } catch (err) {
         console.error(`[record-service] Formula recalculation failed for record ${recordId}`, err)
       }

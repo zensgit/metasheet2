@@ -70,6 +70,7 @@ const WRITERS: Readonly<Record<string, WriterEntry>> = {
   '9492a435c65cf6a6': { where: 'multitable/derived-write-fence.ts recomputed inputs under the sheet fence', klass: 'derived' },
   '4453c32675facefd': { where: 'multitable/derived-write-fence.ts derived values', klass: 'derived' },
   '1a429e6382aced3a': { where: 'multitable/derived-write-fence.ts derived values', klass: 'derived' },
+  b6cfd470ec576ac8: { where: 'multitable/derived-write-fence.ts checked derived values after a single-record patch', klass: 'derived' },
   '972ae67e158b779e': { where: 'multitable/auto-number-service.ts backfill', klass: 'system-field' },
   bd624b8f017b4fc6: { where: 'routes/univer-meta.ts key of a deleted field', klass: 'field-removed' },
   'e426edb96b3ddea6': { where: 'routes/univer-meta.ts people directory sync', klass: 'system-sheet' },
@@ -136,9 +137,10 @@ describe('every update and delete of the records table has a class a realtime re
     expect(writerClassProblems(sites, (file) => readSrcFile(SRC, file), WRITERS)).toEqual([])
   })
 
-  it('the writes that leave the version alone are the three derived ones, the number backfill and the key of a deleted field', () => {
+  it('the writes that leave the version alone are derived values, the number backfill and the key of a deleted field', () => {
     const alone = Object.entries(WRITERS).filter(([, entry]) => LEAVES_THE_VERSION_ALONE.includes(entry.klass)).map(([, entry]) => `${entry.klass}: ${entry.where}`).sort()
     expect(alone).toEqual([
+      'derived: multitable/derived-write-fence.ts checked derived values after a single-record patch',
       'derived: multitable/derived-write-fence.ts derived values',
       'derived: multitable/derived-write-fence.ts derived values',
       'derived: multitable/derived-write-fence.ts recomputed inputs under the sheet fence',

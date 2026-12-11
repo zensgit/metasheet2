@@ -545,7 +545,9 @@ describe('RecordService', () => {
       service.setPatchRecalcHook(recalc)
       mockPublish.mockImplementationOnce(() => { order.push('publish') })
       const result = await service.patchRecord(input)
-      expect(recalc.mock.calls).toEqual([[expect.any(Function), input.sheetId, input.recordId, ['fld_title'], result.fields]])
+      expect(recalc.mock.calls).toEqual([[expect.any(Function), input.sheetId, input.recordId, ['fld_title'], result.fields, [
+        { id: 'fld_title', name: 'Title', type: 'string', property: {} },
+      ]]])
       expect(order).toEqual(['commit', 'record hook', 'recalculate', 'publish'])
       expect(mockPublish.mock.calls).toEqual([[{
         ...ownEvent,

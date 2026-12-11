@@ -34,10 +34,13 @@
  */
 import express, { type Express } from 'express'
 import request from 'supertest'
-import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
+import { MultitableFormulaEngine } from '../../src/multitable/formula-engine'
+import * as realtime from '../../src/multitable/realtime-publish'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { usePinnedServer } from '../utils/pinned-server'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 
@@ -306,6 +309,7 @@ describeIfDatabase('multitable formula-over-lookup A-full (real DB)', () => {
 })
 
 describeIfDatabase('single-record PATCH formula recalculation', () => {
+  const server = usePinnedServer()
   const fixtureId = (name: string) => `patch_formula_${TS}_${name}`
   const fieldId = (name: string) => `fld_${fixtureId(name)}`
   const base = fixtureId('base')
@@ -319,6 +323,7 @@ describeIfDatabase('single-record PATCH formula recalculation', () => {
   const link = fieldId('link')
   const lookup = fieldId('lookup')
   const lookupFormula = fieldId('lookup_formula')
+  const lookupProperty = { linkFieldId: link, targetFieldId: target, foreignSheetId: source }
   const sourceRecord = fixtureId('source_record')
   const otherSourceRecord = fixtureId('other_source_record')
   const plainRecord = fixtureId('plain_record')
@@ -347,6 +352,7 @@ describeIfDatabase('single-record PATCH formula recalculation', () => {
       next()
     })
     patchApp.use('/api/multitable', univerMetaRouter())
+    server.setApp(patchApp)
 
     await q('INSERT INTO meta_bases (id, name) VALUES ($1,$2)', [base, 'Formula editing'])
     await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3), ($4,$2,$5)',
@@ -357,7 +363,7 @@ describeIfDatabase('single-record PATCH formula recalculation', () => {
     await seedField(price, derived, 'Price', 'number', 2)
     await seedField(total, derived, 'Total', 'formula', 3, { expression: `={${quantity}}*{${price}}` })
     await seedField(link, derived, 'Link', 'link', 4, { foreignSheetId: source })
-    await seedField(lookup, derived, 'Lookup', 'lookup', 5, { linkFieldId: link, targetFieldId: target, foreignSheetId: source })
+    await seedField(lookup, derived, 'Lookup', 'lookup', 5, lookupProperty)
     await seedField(lookupFormula, derived, 'Lookup formula', 'formula', 6, { expression: `={${lookup}}+1` })
     await q(
       `INSERT INTO formula_dependencies (sheet_id, field_id, depends_on_field_id, depends_on_sheet_id)
@@ -421,5 +427,53 @@ describeIfDatabase('single-record PATCH formula recalculation', () => {
     expect(Object.keys(response.body.data).sort()).toEqual(['commentsScope', 'record'])
     expect(response.body.data.record.data).toEqual({ [note]: 'edited' })
     expect(response.body.data.record.version).toBe(2)
+  })
+
+  test('a source edit does not materialize a related formula evaluated with an older lookup definition', async () => {
+    const alternate = fieldId('alternate')
+    const driftSource = fixtureId('drift_source')
+    const driftDependant = fixtureId('drift_dependant')
+    const nextLookup = { ...lookupProperty, targetFieldId: alternate }
+    await seedField(alternate, source, 'Alternate target', 'number', 3)
+    await seedRecord(driftSource, source, { [target]: 9, [alternate]: 200 })
+    await seedRecord(driftDependant, derived, { [link]: [driftSource], [lookupFormula]: 10, [total]: independentTotal })
+    await q('INSERT INTO meta_links (field_id, record_id, foreign_record_id) VALUES ($1,$2,$3)', [link, driftDependant, driftSource])
+
+    const original = MultitableFormulaEngine.prototype.evaluateField
+    let overlap: { computed: unknown; committedInput: unknown; definition: unknown } | undefined
+    const evaluate = vi.spyOn(MultitableFormulaEngine.prototype, 'evaluateField')
+      .mockImplementation(async function (this: MultitableFormulaEngine, ...args) {
+        const value = await original.call(this, ...args)
+        if (args[0] === `={${lookup}}+1` && value === 81) {
+          const committedInput = await readField(driftSource, source, target)
+          // Change only the lookup used by the related formula, after its old value has
+          // been evaluated. Keep the formula field and its expression byte-identical.
+          const result = await q('UPDATE meta_fields SET property = $1::jsonb WHERE id = $2 RETURNING property',
+            [JSON.stringify(nextLookup), lookup])
+          overlap = { computed: value, committedInput, definition: result.rows[0]?.property }
+        }
+        return value
+      })
+    const publish = vi.spyOn(realtime, 'publishMultitableSheetRealtime')
+    try {
+      const response = await request(server.url())
+        .patch(`/api/multitable/records/${driftSource}`)
+        .send({ sheetId: source, expectedVersion: 1, data: { [target]: 80 } })
+      expect(overlap).toEqual({ computed: 81, committedInput: 80, definition: nextLookup })
+      expect(response.status, response.body.error?.code).toBe(200)
+      expect(response.body.data.record).toMatchObject({ version: 2, data: { [target]: 80, [alternate]: 200 } })
+      expect(response.body.data).not.toHaveProperty('relatedRecords')
+      expect.soft(await readField(driftDependant, derived, lookupFormula)).toBe(10)
+      expect(await readField(driftDependant, derived, total)).toBe(independentTotal)
+      const relatedEvents = publish.mock.calls.map(([event]) => event)
+        .filter((event) => event.spreadsheetId === derived && event.recordIds?.includes(driftDependant))
+      expect(relatedEvents).toHaveLength(1)
+      expect(relatedEvents[0].fieldIds).toEqual([lookup])
+      expect(relatedEvents[0].recordPatches).toBeUndefined()
+    } finally {
+      publish.mockRestore()
+      evaluate.mockRestore()
+      await q('UPDATE meta_fields SET property = $1::jsonb WHERE id = $2', [JSON.stringify(lookupProperty), lookup])
+    }
   })
 })
