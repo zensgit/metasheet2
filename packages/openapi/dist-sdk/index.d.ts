@@ -22346,6 +22346,11 @@ export interface components {
         };
         UnifiedApprovalDTO: {
             id: string;
+            /**
+             * Format: uuid
+             * @description Stored request ID on attendance approval detail reads. Null when the associated request cannot be resolved.
+             */
+            attendanceRequestId?: string | null;
             sourceSystem: string;
             externalApprovalId?: string | null;
             workflowKey?: string | null;

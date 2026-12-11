@@ -576,6 +576,8 @@ export interface ApprovalAssignmentDTO {
 
 export interface UnifiedApprovalDTO {
   id: string
+  /** Stored request association on attendance approval detail reads. */
+  attendanceRequestId?: string | null
   sourceSystem: string
   externalApprovalId: string | null
   workflowKey: string | null
