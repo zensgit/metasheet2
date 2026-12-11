@@ -2,11 +2,11 @@
 
 包内应用内容取自冻结提交 `b4e7855108d9dbdb431c9992d7c4c944d2da9d92`（2026-12-11 01:36 合入的 #7165，当时的 main）。打包期间及之后 main 上的新合并**不在**本包里，本包以这个冻结提交为准。本包只用于测试，不是客户正式版本。
 
-- 发布标签：`onprem-r88-test-20261211-v6`（Pre-release）。**取代 `onprem-r88-test-20261211` 及 `-v2` 到 `-v5`，这五版都不要装。** 应用内容（`payload/`、`manifest.json`）六版逐字相同，只换安装器与本说明。v2–v5 修了回退、离线安装、只执行批准名单、单会话执行、回执与核账（PR #7174 第 1–4 轮审阅）；v6 让文件型密钥也能迁移：执行时先在锁内让后端按当前密钥文件重启，确认文件内容在重启前后和执行时完全一致再迁移（第 5 轮）
+- 发布标签：`onprem-r88-test-20261211-v7`（Pre-release）。**取代 `onprem-r88-test-20261211` 及 `-v2` 到 `-v6`，这六版都不要装。** 应用内容（`payload/`、`manifest.json`）七版逐字相同，只换安装器与本说明。v2–v6 修了回退、离线安装、只执行批准名单、单会话执行、回执与核账、文件型密钥路径（PR #7174 第 1–5 轮审阅）；v7 每次重启后都在批准的库上核对新进程建立的会话（迁移前与提交后），并新增不装包的只读预检，审批改为「预检 → 一次批准安装与迁移 → 窗口内执行」（第 6 轮）
 - 适用对象：222 现场当前的 R87（部署清单 `r87-396b652651`，即提交 `396b65265`）；也可以装在 R87 测试包 v2（`f3e57be4b`）的测试机上
 - 与 222 现场基线 `396b65265` 相比：116 个提交
 - 依赖：与 `396b65265`、`f3e57be4b` 相比 `package.json` / `pnpm-lock.yaml` 均无变化，不需要重装 node_modules
-- **数据库：有 5 个新迁移，`install` 不跑迁移。** 不执行迁移时多维表首页会报错，见第二节。迁移要 Harold 批准后，用安装器的 `migrations --apply` 执行
+- **数据库：有 5 个新迁移，`install` 不跑迁移。** 不执行迁移时多维表首页会报错。**装包前先做第二节 2.3 的只读预检**（`migrations --preflight`，不装包），Harold 按预检结果一次批准安装与迁移后，在同一窗口装包并用 `migrations --apply` 执行
 
 ## 一、本包包含什么
 
@@ -58,60 +58,103 @@
 - `zzzz20261205100000_allow_integration_yida_saved_connection_without_organization`（#7081）：没执行时，宜搭「保存并命名连接」不填组织 ID 会被数据库拒绝
 - `zzzz20261205140000_create_org_profiles`（#7115）：没执行时企业档案接口报错，备料不用
 
-### 2.3 现场怎么做
+### 2.3 现场怎么做：先只读预检，再分两步批准
 
-1. **安装前只读核查**（不写库）。在数据库里执行，`applied` 为 `f` 的就是没执行的：
+整个流程分四步：**① 安装前只读预检 → ② Harold 批准「安装 + 迁移」窗口（含 `target` 与名单）→ ③ 窗口内装包并执行迁移 → ④ 验证**。没有先装后批的环节；预检不需要装包。
 
-   ```sql
-   SELECT n AS migration, EXISTS (SELECT 1 FROM kysely_migration k WHERE k.name = n) AS applied
-   FROM unnest(ARRAY[
-       'zzzz20261205100000_allow_integration_yida_saved_connection_without_organization',
-       'zzzz20261205140000_create_org_profiles',
-       'zzzz20261122190000_create_meta_record_yjs_control',
-       'zzzz20261122210000_create_yjs_instance_heartbeats',
-       'zzzz20261209100000_multitable_base_creator',
-       'zzzz20261209120000_directory_web_login',
-       'zzzz20261210120000_directory_account_owner_reviews'
-     ]) AS n;
-   ```
+**① 安装前只读预检（必做，不装包、不写库、不重启）**
 
-   预期：后 5 个是 `f`；前 2 个以实际结果为准。把 7 行结果（只要名字和 t/f）报回来。
-2. **装完后只读列出待执行名单**（不写库）：
+在解压后的包目录里执行（后端须在 PM2 里 `online`）：
+
+```powershell
+node .\metasheet-r88-test-package.mjs verify
+node .\metasheet-r88-test-package.mjs migrations <安装根目录> --preflight
+```
+
+`--preflight` 用**本包自带的后端编译代码**（`verify` 已校验过哈希）和安装目录里现有的依赖（与 R87 相比 `package.json` / `pnpm-lock.yaml` 没有变化），按运行中后端的进程环境解析数据库连接，只读地列出本包相对该库的待执行迁移。它输出：
+
+- `secretSource`：后端的 `DATABASE_URL` 从哪来。`env` 表示进程环境（222 预期是这种：部署操作单从 `pm2 env 0` 取 `DATABASE_URL`，现场模板里没有 `SECRET_PROVIDER`）；`file` 表示 `SECRET_PROVIDER=file` 加 `SECRET_FILE_PATH`。**这一项是安装前必须确认的**，结果原样报回。
+- `target`：目标库指纹，由解析出的连接和服务端库名、地址、端口算出的 16 位摘要，不含连接值。
+- `pending`：待执行迁移名。名单里出现本包 7 个以外的名字就停。
+
+可以再用下面的只读 SQL 交叉核对一次，`applied` 为 `f` 的就是没执行的：
+
+```sql
+SELECT n AS migration, EXISTS (SELECT 1 FROM kysely_migration k WHERE k.name = n) AS applied
+FROM unnest(ARRAY[
+    'zzzz20261205100000_allow_integration_yida_saved_connection_without_organization',
+    'zzzz20261205140000_create_org_profiles',
+    'zzzz20261122190000_create_meta_record_yjs_control',
+    'zzzz20261122210000_create_yjs_instance_heartbeats',
+    'zzzz20261209100000_multitable_base_creator',
+    'zzzz20261209120000_directory_web_login',
+    'zzzz20261210120000_directory_account_owner_reviews'
+  ]) AS n;
+```
+
+预期：后 5 个是 `f`；前 2 个以实际结果为准。`pending` 应正好等于 `f` 的那些。把 `secretSource`、`target`、`pending` 报回。
+
+**② 批准（Harold）**
+
+一次批两件事，写在同一条批准里：
+
+1. **安装窗口**：时间段（避开 06:00 任务前后）、装 R88、窗口内允许重启后端；
+2. **迁移执行**：预检的 `target` 和要执行的迁移名（即 `pending`）。
+
+只批安装、不批迁移的话，**不要装**（R87 继续用）。原因见下面「对服务的影响」。
+
+**③ 窗口内执行（按顺序，中间不要停太久）**
+
+1. 备份数据库。
+2. 按第五节装包（`check` → `install --dry-run` → `install`）。`install` 会重启后端一次。
+3. 装完后再列一次（只读）：
 
    ```powershell
    node .\metasheet-r88-test-package.mjs migrations <安装根目录>
    ```
 
-   它做的事，任何一项不对就停、退出码非 0：
-   - 确认安装根目录里的后端（`migrate.js`、连接与密钥相关的编译文件）就是本包铺的（没装本包会拒绝）；
-   - 后端必须在 PM2 里 `online`；取 PM2 里这个运行中进程的环境（PM2 启动它时用的那份，进程运行期间不变；不用本机 PowerShell 的环境，也不另读 `app.env`），PM2 记录的两处环境值互相矛盾就停；
-   - 后端的数据库连接是它启动时由自己的 `SecretManager` 读 `DATABASE_URL` 建好的。执行器用同一份进程环境、在同一目录下，通过**后端自己的编译代码**（`SecretManager` → 连接配置 → 连接池）解析连接，所以得到的就是后端进程环境里的那个库；解析不出连接就停；
-   - 输出里的 `secretSource` 说明后端的 `DATABASE_URL` 从哪来：`env`（进程环境，222 预期是这种）或 `file`（`SECRET_PROVIDER=file` 且设了 `SECRET_FILE_PATH`）。`file` 时，运行中的后端连的是它**启动那一刻**文件里的库，列出时只能按当前文件解析，所以会同时输出 `"applyRestartsBackendFirst":true`：第 3 步执行时安装器会先让后端按当前文件重启（见下）；
-   - Pending 名单里出现本包 7 个以外的名字就停。
-
-   输出只有 `target`（目标库指纹：由后端解析出的连接与服务端库名、地址、端口算出的 16 位摘要，不含连接值）和 `pending`（迁移名）。`pending` 应正好等于第 1 步里 `f` 的那些；对不上就停下报回来。
-3. **执行迁移需要 Harold 另批**，批之前不要执行。批准时写明第 2 步输出的 `target` 和要执行的迁移名（就是 `pending`）。批了以后：先备份数据库，再执行：
+   `target` 和 `pending` 必须与预检**完全相同**，否则停下报回，不执行迁移。这一步会确认安装目录里的后端（`migrate.js`、连接与密钥相关的编译文件）就是本包铺的；取 PM2 里运行中进程的环境（PM2 记录的两处环境值互相矛盾就停）；通过后端自己的 `SecretManager` → 连接配置 → 连接池解析连接。
+4. 执行已批准的迁移：
 
    ```powershell
    node .\metasheet-r88-test-package.mjs migrations <安装根目录> 8900 --target <target> --apply <名1>,<名2>,...
    ```
 
-   `secretSource` 为 `file` 时，执行前在同一把锁内多做几步：记下密钥文件内容的 SHA-256 → 再列一次，当前文件必须仍解析到批准的 `target` 和名单（否则**不重启**、直接停）→ 重启后端并确认新进程 `/health` 正常（这时后端按当前文件连库）→ 文件内容必须与重启前完全相同 → 执行器连库前、建好连接后各核一次文件内容仍是这份。任何一步不符都不写库；判断看文件内容，不看修改时间。所以文件型密钥执行一次会重启后端两次（迁移前一次、提交后一次）。
+   执行前，以下任何一项不成立都**不写库**：后端现在解析出的库与 `--target` 不同；当时的待执行名单与 `--apply` 不**完全相同**（一个不多一个不少，顺序无所谓）。
 
-   不写库就停的情况：上面第 2 步的任何一项不成立；后端现在解析出的库与 `--target` 不同；当时的 Pending 与 `--apply` 名单不**完全相同**（一个不多一个不少，顺序无所谓）。都通过后，迁移执行器在**同一个数据库会话**里：开事务 → 取与 Kysely 迁移器相同的迁移锁 → 读迁移账本，Pending 必须仍与批准名单完全相同 → 按名字顺序逐个执行获批迁移并写账本 → 提交。名单外的迁移不会被执行，名单对不上整批不做；整个过程只占一条数据库连接（`DB_POOL_MAX=1` 也能执行）。
-   - 迁移文件随本包的后端 `dist` 一起铺上，所以只能装完再执行；装完到执行完之间多维表首页会报错，这段时间尽量短，别安排在 06:00 任务前后。
-   - 不要直接在安装目录里跑 `node packages\core-backend\dist\src\db\migrate.js`：它不带 PM2 的环境，而且会执行目标库里**全部**待执行迁移。
+   通过后，迁移执行器在**同一个数据库会话**里依次：开事务 → 取与 Kysely 迁移器相同的迁移锁 → 读迁移账本，待执行名单必须仍与批准名单完全相同 → 按名字顺序逐个执行获批迁移并写账本 → 提交。名单外的迁移不会被执行，名单对不上整批不做；全程只占一条数据库连接，`DB_POOL_MAX=1` 也能执行。
 
-   结果分四种，看输出与退出码：
+   提交后重启后端，并**核对重启后的后端确实连在批准的库上**：重启前取该库的服务器时间，重启后要求这个库里出现后端（同一数据库角色、同一 `application_name`）在那之后才建立的会话。旧进程已退出，它的会话随之断开，所以这些会话只能来自新起的进程。按会话起始时间判断、不靠端口，有端口转发或连接代理时同样成立。冻结后端没有自报连接指纹的接口，所以采用这种数据库侧的证明。
 
-   | 结果 | 输出 / 退出码 | 数据库 | 下一步 |
-   | --- | --- | --- | --- |
-   | 成功 | `"committed":true`、`"migrated":[…]`、`"restarted":true`，退出码 0 | 已迁移 | 第六节验证 |
-   | 迁移没提交 | `Migrations not committed; the database is unchanged by this run: …`，退出码 1 | **没有变化**（迁移在一个事务里，任何一个失败整批回滚） | 记下报错里的迁移名和原因（不要贴连接串），**不要重跑、不要手工建表**，找研发 |
-   | 提交状态未知 | `Commit state unknown: …`，同时输出 `"committed":"unknown"` 和 `"ledger"`，退出码 4 | 看 `ledger`：有 `executed` / `notExecuted` 时以它为准；是 `error`（例如后端现在指向别的库）时**仍然未知** | 执行器的回执缺失、截断、格式不对，或回执里的目标库不是批准的那个。安装器会先确认后端仍指向批准的目标库（指纹一致），才只读核对账本里获批的名字；对不上就不报账本结果。**不要重启、不要重跑**，把这段输出报回来，由研发确认后再定下一步 |
-   | 迁移已提交、服务待恢复 | `Migrations committed; the database is NOT rolled back. Committed: …`，同时输出 `"committed":true`、`"migrated":[…]`、`"restarted":false`，退出码 3 | **已迁移，不会回滚** | 不要重跑迁移、不要做迁移的 down；按 `pm2 logs metasheet-backend --lines 100` 恢复后端服务（`pm2 restart metasheet-backend` 后确认 `/health`），把已提交清单报回来 |
+   `secretSource` 为 `file` 时，执行前在同一把锁内还要多做几步，任何一步不符都不写库（看文件内容，不看修改时间）：
 
-4. 批准之前不能执行迁移的话，**先不要装本包**（R87 继续用），避免多维表首页和钉钉登录探测报错。
+   1. 记下密钥文件内容的 SHA-256；
+   2. 再列一次，当前文件必须仍解析到批准的 `target` 和名单，否则**不重启**、直接停；
+   3. 重启后端，确认新进程 `/health` 正常；
+   4. 文件内容必须与重启前完全相同；
+   5. 用上面的会话核对确认新进程连在批准的库上；
+   6. 执行器连库前、建好连接后各核一次文件内容。
+
+   所以 `file` 型执行一次会重启后端两次：迁移前一次、提交后一次。
+5. 第六节验证。
+
+不要直接在安装目录里跑 `node packages\core-backend\dist\src\db\migrate.js`：它不带 PM2 的环境，而且会执行目标库里**全部**待执行迁移。
+
+**对服务的影响**
+
+- 重启：`install` 一次；`env` 型 `--apply` 提交后一次；`file` 型迁移前、提交后各一次。每次都要等新进程 `/health` 正常才算完成。
+- 从 `install` 完成到 `--apply` 成功之间：多维表首页列表、新建多维表、钉钉扫码登录探测会报错；口令登录、备料工作台、宜搭配置等其它功能照常。所以第 2–4 步要连续做。
+- 迁移没提交（退出码 1）时库没有变化：要么找研发后在同一窗口重试，要么用第七节 `rollback` 回到 R87，R87 不读新表新列。
+
+**④ 结果怎么看（`--apply` 的输出与退出码）**
+
+| 结果 | 输出 / 退出码 | 数据库 | 下一步 |
+| --- | --- | --- | --- |
+| 成功 | `"committed":true`、`"migrated":[…]`、`"restarted":true`、`"backendConfirmed":true`，退出码 0 | 已迁移 | 第六节验证 |
+| 迁移没提交 | `Migrations not committed; the database is unchanged by this run: …`（`file` 型迁移前的检查不通过时是 `… nothing was migrated …`），退出码 1 | **没有变化** | 记下报错里的迁移名和原因（不要贴连接串），**不要重跑、不要手工建表**，找研发 |
+| 提交状态未知 | `Commit state unknown: …`，同时输出 `"committed":"unknown"` 和 `"ledger"`，退出码 4 | 看 `ledger`：有 `executed` / `notExecuted` 时以它为准；是 `error` 时**仍然未知** | 执行器回执缺失、截断、格式不对，或回执里的目标库不是批准的那个。安装器会先确认后端仍指向批准的目标库，才只读核对账本里获批的名字。**不要重启、不要重跑**，把输出报回 |
+| 已提交、服务待恢复 | `Migrations committed; the database is NOT rolled back. … Backend restart failed …`，`"restarted":false`，退出码 3 | **已迁移，不会回滚** | 不要重跑迁移、不要做迁移的 down；按 `pm2 logs metasheet-backend --lines 100` 恢复后端，把已提交清单报回 |
+| 已提交、后端未确认在批准库上 | `Migrations committed; … The restarted backend is not confirmed on the approved database …`，`"backendConfirmed":false`，退出码 3 | **已迁移，不会回滚** | 后端可能连到了别的库：先确认后端当前用哪个库再对外服务；不要重跑迁移，报回 |
 
 ## 三、本包不做的事
 
@@ -138,12 +181,12 @@ r88-test-install-and-verify.zh-CN.md  本说明
 
 1. Node.js ≥ 18（安装机已跑后端，通常已满足）。
 2. PM2 里后端实例名必须是 `metasheet-backend`，且其工作目录 = 安装根目录、入口脚本 = `<安装根目录>/packages/core-backend/dist/src/index.js`。安装器会自己核对，不一致直接拒绝。
-3. 先做第二节第 1 步的只读核查，并确认迁移已获批（见 2.3 第 4 条）。
+3. 先做第二节 2.3 的 ① 只读预检，并已按 ② 获批（安装与迁移一起批）。
 4. 核对 ZIP 的 SHA-256，再解压到**安装根目录之外**的新目录，例如 `D:\pkg\r88-test`。**不要**解压进安装根目录。
 
 ```powershell
-Get-FileHash .\metasheet-r88-test-20261211-v6.zip -Algorithm SHA256
-# 与 metasheet-r88-test-20261211-v6.zip.sha256 中的值逐字比对
+Get-FileHash .\metasheet-r88-test-20261211-v7.zip -Algorithm SHA256
+# 与 metasheet-r88-test-20261211-v7.zip.sha256 中的值逐字比对
 ```
 
 ### 5.2 步骤
@@ -190,7 +233,7 @@ node .\metasheet-r88-test-package.mjs install <安装根目录> 8900
 
 第 5–7 步之间失败时，安装器从备份恢复后端/插件/脚本、重启并确认健康，然后报 `restored the previous release`，退出码非 0。
 
-5）装完立即按第二节 2.3 第 2–3 步核对名单、执行已批准的迁移（`--apply` 会自己重启并确认健康；结果按 2.3 第 3 条的三种情况处理）。
+5）装完立即按第二节 2.3 ③ 的第 3–4 步核对名单、执行已批准的迁移（`--apply` 会自己重启、确认健康并核对后端连在批准的库上；结果按 2.3 ④ 处理）。
 
 ## 六、装完验证
 
