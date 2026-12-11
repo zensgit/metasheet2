@@ -15,6 +15,16 @@
 
 首版以单项目、单源表、单张新表为单位。跨项目排名需要跨项目可比的指标和授权；库存缺口需要库存、占用和需求数据；采购建议还需要订单、收货和单位规则。界面遇到这些问题应指出缺哪个数据源或口径。跨系统查询和写回不进入首版验收。
 
+### 市场已有的做法与备料产品的选择
+
+| 公开产品 | 已有做法 | 对 MetaSheet 的启示 |
+|---|---|---|
+| Airtable Omni | 用户通过对话问数据、搭应用和改记录；工作区可开关 AI，Base 的所有者或创建者可配置 Omni，执行权限随当前用户。 | 表上是否启用助理，与发起人此刻能读取或修改什么，是两个独立判断。[Airtable 官方说明](https://support.airtable.com/articles/1744327578-Using-Omni-AI-in-Airtable) |
+| 飞书多维表格 | 用户可描述业务流程来搭建应用，也可在字段中配置来源、生成范围及自动更新方式。 | 聊天建表和逐列生成可以并存。备料有人工回复与复核意见，因此先配置，再由用户决定生成和写回范围。[AI 搭建应用](https://www.feishu.cn/hc/zh-CN/articles/319264811343) · [AI 字段捷径](https://www.feishu.cn/hc/zh-CN/articles/464880997049) |
+| Notion AI | 回答遵循发起人的既有内容访问权限。 | 项目看板、归档、采购回复应分别使用各自的授权读取入口。新增一个聊天框不能扩大检索范围。[Notion 官方说明](https://www.notion.com/help/notion-ai-security-practices) |
+
+自然语言建表已经是市场常见能力。MetaSheet 值得验证的差异在采购交接。现场新位置出现同一料号，采购员可以把本次需要核对的需求固定下来，同事打开跟进表时用自己的权限查原行；后续回复和复核意见可以分别追踪。是否真正节省时间，应让采购员用同一合成项目分别完成手工筛选和助理建表，比较遗漏、错配、耗时，再决定推广范围。
+
 ## 2. 一个容易答错的现场问题
 
 客户指南中的 S-01 第一次独立出现在第 1 批，第 2 批又出现在 P-07 下。旧位置失效，新位置有效。新行的“首次批次”仍为第 1 批，“本次拉取”为第 2 批；旧行可能已有人工填写内容。批次列标的是建立行的那次拉取。一次只有更新的刷新可以不产生新批次。[客户批次说明][batch]
@@ -165,9 +175,27 @@ A1 的运营开关为 `STOCK_PREP_BOARD_ASSISTANT_ENABLED`，仅字面值 `true`
 
 **真实数据库验收。** 使用独立 PostgreSQL 16、真实 JWT 中间件与合成账号。管理员和受限成员在同一现场视图分别得到 207 和 206 条；条件型行拒绝、个人视图过滤、字段授权撤回会改变各自结果。10,001 条候选触发限定错误。已验证草案并发、过期、回滚后重试、失权重放和新表在工作台打开。模型路由和返回值采用合成适配器测试，未调用客户部署的真实模型。
 
-**后续交付。** 此阶段生成空结构，业务数据仍由原表持有。将命中行保存成独立跟进表涉及目标未来读者、来源权限变化、事项存在性和导出；B2 验收必须覆盖这四项。向已有表保存共享筛选视图、经授权创建新的 AI 摘要列、跨批次稳定配对及生产联调仍需独立开发或验证。工作台入口依赖一张现有可读表；完全空的 Base 仍使用平台原有建表入口。
+**上一阶段交付边界（提交 `8def67a69`）。** 此阶段生成空结构，业务数据仍由原表持有。将命中行保存成独立跟进表涉及目标未来读者、来源权限变化、事项存在性和导出；B2 验收必须覆盖这四项。向已有表保存共享筛选视图、经授权创建新的 AI 摘要列、跨批次稳定配对及生产联调仍需独立开发或验证。工作台入口依赖一张现有可读表；完全空的 Base 仍使用平台原有建表入口。
 
 实现入口见[工作台助理](../../apps/web/src/multitable/components/MetaBusinessAssistant.vue)、[采购查询](../../apps/web/src/services/integration/stockPreparation/procurementAssistant.ts)、[变化解释](../../apps/web/src/services/integration/stockPreparation/changeAssistant.ts)、[问句与表策略](../../packages/core-backend/src/routes/business-assistant.ts)、[草案事务](../../packages/core-backend/src/multitable/business-assistant-empty-table.ts)及[实际权限集成测试](../../packages/core-backend/tests/integration/business-assistant-view-realdb.test.ts)。
+
+### 跟进表、共享视图与 AI 摘要列
+
+**固定一批事项。** 在“哪些外购项还没回复”的结果下输入“把这些做成今天的跟进表”，选择目标 Base 并核对预览。提交时重新计算原筛选、选项、命中行的身份与版本，发生变化就要求重新预览。新表包含状态、负责人和复核意见。事项与原记录的对应关系保存在受保护的服务端存储，普通网格、链接预览和普通导出没有对应的源业务行。打开跟进表、修改工作字段、查看证据或下载受控 CSV 时都以当前用户检查目标及来源。源个人筛选固定到创建该清单的人。原行收到回复后仍可跟进，原行删除后重用同一个 ID 也无法打开旧入口。[来源核验](../../packages/core-backend/src/multitable/business-assistant-procurement-source.ts) · [跟进表事务与读取](../../packages/core-backend/src/multitable/business-assistant-follow-up.ts) · [受控工作台](../../apps/web/src/multitable/components/MetaBusinessAssistantFollowUp.vue)
+
+**持续查看最新采购项。** 有视图管理权的用户可以在原表保存共享网格。预览向用户列出将对表读者公开的项目号、外购选项、有效状态以及未回复或未完成条件。原个人过滤、既有受限视图和受限制的筛选字段不能通过此操作公开。无行拒绝且允许发布时，新视图实时执行自己的筛选条件；已有记录的回复变化会改变视图成员。读者失去必要筛选字段的读权，网格会拒绝读取。公开后新增行级拒读规则时，普通成员也无法通过这个网格的原生分页总数推测受限行。独立跟进表则固定当时获准选择的事项。登记项目表的普通编辑继续受结构保护。[共享视图发布](../../packages/core-backend/src/multitable/business-assistant-shared-view.ts)
+
+**配置摘要列。** 工作台列出当前视图中没有明确字段拒读规则的普通文本和长文本。用户最多选择 20 列，预览并确认摘要列名称和来源。服务端重新检查字段管理权、表策略和各来源列，复用字段创建事务、配置历史及原生 `aiShortcut`。同一提交键重试只创建一列。配置可在模型离线时保存，无需读取单元格。以后在原生 AI 字段入口生成并写回的文本，遵循目标列的读取权限；修改源列权限后，已写回的原生文本并不会自动删除。助理问数对已有 AI 衍生列递归检查来源。配置历史显示曾更换或移除捷径的字段，从助理筛选和摘要来源中排除。涉及无法核验来源的公式或关联计算时，助理拒绝相应条件；全文搜索涵盖这类字段时也会拒绝计数。跨表跟进交接使用受控引用，不复制这类文本。[原生字段与助理读写入口](../../packages/core-backend/src/routes/univer-meta.ts) · [摘要列确认表单](../../apps/web/src/multitable/components/MetaBusinessAssistantSummaryForm.vue)
+
+**本地试用顺序。** 使用独立测试库应用本分支的四条业务助理迁移，开启前述的部署与备料看板开关，用带组织身份的测试账号创建受控跟进表或共享采购视图。配置一个普通编辑、一个登记表结构管理员，再用只读成员核对显示差异。固定问数、受控跟进表和共享视图均可离线运行。模型路由只用于解释受支持意图和建议结构。首次验证可用确定性模板，随后再接企业批准的业务模型。
+
+### 最终复核与试点边界
+
+项目页和工作台共用可关闭的侧栏，显示当前项目或表与视图。项目追问“只看外购”沿用上次已核对的选项和查询范围，重新读取业务数据。“上一批”可能指现场拉取或归档快照，界面要求用户明确。归档只有类别汇总证据时只回答类别与版本。缺少需求、库存占用或订单证据时，首版不能判断应否重复采购。[共用侧栏](../../apps/web/src/components/AssistantSidePanel.vue) · [备料问数](../../apps/web/src/components/integration/stockPreparation/StockPreparationBoardAssistant.vue)
+
+Astra Ultra 对最终实现复审后，来源筛选列、来源记录和目标工作列都绑定 PostgreSQL 原始创建时间。身份缺失、列或记录被删除后用同 ID 重建，都不能让旧证据或旧意见再次显示。目标个人过滤、共享过滤、字段读写限制和来源导出限制都应用于受控清单。当前受控网格支持三个工作字段上的简单筛选和排序，复杂分组要求使用其他视图。共享视图确认会短时锁定权限表以验证公开范围，等待超限会返回可重试冲突。[真实数据库跟进表验收](../../packages/core-backend/tests/integration/business-assistant-follow-up-realdb.test.ts) · [来源身份验收](../../packages/core-backend/tests/integration/business-assistant-procurement-source-realdb.test.ts) · [共享视图验收](../../packages/core-backend/tests/integration/business-assistant-shared-view-realdb.test.ts)
+
+本轮验收通过 208 项前端测试、37 项真实 PostgreSQL 集成测试和 153 项后端单元及路由守卫测试。数据库使用 PostgreSQL 16、真实 JWT 和合成账号，前端覆盖侧栏、工作台及备料组件。采购问数和生成跟进表均从最多 200 个当前视图候选位置中核对，并分别报告命中项。现场采购员的手工对照耗时、真实企业模型的质量与延迟、业务负责人对指标的认可，仍需在试点中取得；本地测试结果不替代这些观察。
 
 ## 源码索引
 

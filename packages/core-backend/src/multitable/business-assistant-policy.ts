@@ -39,3 +39,19 @@ export async function assistantSessionAuthorityCurrent(query: QueryFn, access: R
   )
   return membership.rows.length > 0
 }
+
+/** Optional workbench affordance. The live item API independently checks both sources of authority. */
+export async function findAssistantFollowUpGrid(query: QueryFn, sheetId: string, access: ResolvedRequestAccess) {
+  if (!isBusinessAssistantEnabled() || !access.authenticatedTenantId || !access.userId) return undefined
+  try {
+    const result = await query(
+      `SELECT t.view_id FROM business_assistant_follow_up_tables t
+       JOIN meta_sheets s ON s.id = t.sheet_id AND s.deleted_at IS NULL AND NOT s.business_assistant_disabled
+       JOIN user_orgs o ON o.org_id = t.tenant_id AND o.user_id = $3 AND o.is_active
+       WHERE t.sheet_id = $1 AND t.tenant_id = $2`,
+      [sheetId, access.authenticatedTenantId, access.userId],
+    )
+    const id = (result.rows[0] as {view_id?: unknown} | undefined)?.view_id
+    return typeof id === 'string' ? id : undefined
+  } catch { return undefined }
+}

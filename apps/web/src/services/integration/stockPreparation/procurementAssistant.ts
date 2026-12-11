@@ -47,6 +47,7 @@ type ProcurementResult =
   | {
     kind: 'answer'
     choice: PurchaseChoice
+    canSaveView?: boolean
     viewName: string
     reviewed: number
     matched: number
@@ -157,7 +158,7 @@ export async function readProcurementFollowUp(
     })
   }
   return {
-    kind: 'answer', choice, viewName: view.view.name, reviewed, matched,
+    kind: 'answer', choice, canSaveView: view.meta.permissions.viewPermissions?.[viewId]?.canConfigure === true, viewName: view.view.name, reviewed, matched,
     distinctMaterials: hasReliableIds ? materials.size : null, rows,
   }
 }

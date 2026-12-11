@@ -1,0 +1,180 @@
+import { createHash } from 'node:crypto'
+import { z } from 'zod'
+import {
+  collectLeafConditions, compareMetaSortValue, evaluateFilterNode, evaluateMetaFilterCondition,
+  parseMetaFilterInfo, parseMetaSortRules,
+} from '../routes/univer-meta'
+import type { ResolvedRequestAccess } from './access'
+import { assistantSessionAuthorityCurrent, isBusinessAssistantEnabled, readBusinessAssistantMode } from './business-assistant-policy'
+import { changedAssistantShortcutFieldIds } from './ai-shortcut-config'
+import { normalizeJson } from './field-codecs'
+import { loadFieldsForSheet, loadSheetRow, tryResolveView } from './loaders'
+import { deriveFieldPermissions, deriveViewPermissions } from './permission-derivation'
+import {
+  loadDeniedRecordIds, loadFieldPermissionScopeMap, loadRowLevelReadDenyEnabledStrict,
+  loadViewPermissionScopeMap, resolveSheetCapabilitiesForAccess, type QueryFn,
+} from './permission-service'
+import { applyPersonalViewOverlay, fetchPersonalViewConfigsForViews, isPersonalViewsEnabled } from './personal-view-config'
+import { getObjectSheetId, getObjectViewId } from './provisioning'
+import { readManualRowsHostRegistry } from './stock-preparation-manual-rows-gate'
+import { resolveProcurementFieldBindings } from './stock-preparation-procurement-bindings'
+import { STOCK_PREPARATION_PROJECT_SHEET_PLUGIN } from './stock-preparation-project-sheet-schema-clamp'
+
+const objectId = z.string().min(1).max(50)
+export const assistantProcurementSourceSchema = z.object({
+  sheetId: objectId, viewId: objectId, projectNo: z.string().trim().min(1).max(200),
+  purchaseOption: z.string().min(1).max(256),
+  intent: z.enum(['unanswered_purchases', 'unfinished_purchases']),
+}).strict()
+export type AssistantProcurementSource = z.infer<typeof assistantProcurementSourceSchema>
+export type AssistantProcurementDisclosure = {
+  fieldIds: string[]
+  fieldIdentities: Array<[string, string]>
+  personalActorId: string | null
+  targetIdentity: string
+  recordIdentities: Array<[string, string]>
+}
+export class AssistantProcurementSourceUnavailable extends Error {
+  constructor() { super('Procurement source currently unavailable') }
+}
+function unavailable(): never { throw new AssistantProcurementSourceUnavailable() }
+
+const pageSize = 200
+const scanLimit = 10000
+// A computed, relational, or person-display ordering requires materialization with its own ACLs.
+// Follow-up creation accepts only filters and sort keys that the grid evaluates on stored scalar values.
+const storedScalars = new Set(['string', 'longText', 'select', 'boolean', 'number', 'date', 'dateTime', 'currency', 'rating', 'percent', 'duration'])
+const digest = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex')
+const label = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null
+
+export async function resolveAssistantProcurementContext(
+  query: QueryFn, session: ResolvedRequestAccess, source: AssistantProcurementSource,
+  original?: AssistantProcurementDisclosure,
+) {
+  const { sheetId, viewId, projectNo, intent, purchaseOption } = source
+  const tenant = session.authenticatedTenantId
+  if (!isBusinessAssistantEnabled() || !tenant || !await assistantSessionAuthorityCurrent(query, session)) unavailable()
+  if (original?.personalActorId && original.personalActorId !== session.userId) unavailable()
+  const { capabilities, sheetLiveness } = await resolveSheetCapabilitiesForAccess(query, sheetId, session)
+  if (!capabilities.canRead || sheetLiveness !== 'live' || await readBusinessAssistantMode(query, sheetId) !== 'inherit') unavailable()
+
+  const host = await readManualRowsHostRegistry(query, sheetId)
+  const projectId = tenant + ':integration-core'
+  if (host.kind !== 'present' || host.row.projectId !== projectId || host.row.pluginName !== STOCK_PREPARATION_PROJECT_SHEET_PLUGIN
+    || typeof host.row.objectId !== 'string' || getObjectSheetId(projectId, host.row.objectId) !== sheetId) unavailable()
+  const object = host.row.objectId
+  if (object.startsWith('plm_stock_preparation_sandbox_p_')) {
+    const projectHash = createHash('sha256').update(tenant + ':' + projectNo).digest('hex').slice(0, 24)
+    if (object !== 'plm_stock_preparation_sandbox_p_' + projectHash) unavailable()
+  } else if (object !== 'plm_stock_preparation_main' && !/^plm_stock_preparation_sandbox(?:_[a-zA-Z0-9_-]+)?$/.test(object)) unavailable()
+  // The project board selects the fill view when provisioned, the object's default otherwise.
+  // The explicit per-call cache also avoids transaction reads seeing another request's view metadata.
+  const viewCache = new Map()
+  const fillView = await tryResolveView(query, getObjectViewId(projectId, object, 'prep-fill'), viewCache)
+  const sharedView = fillView ?? await tryResolveView(query, getObjectViewId(projectId, object, 'default'), viewCache)
+  const sheet = await loadSheetRow(query, sheetId)
+  if (!sheet?.baseId || sharedView?.sheetId !== sheetId || sharedView.id !== viewId) unavailable()
+  const viewScope = await loadViewPermissionScopeMap(query, [viewId], session.userId)
+  if (!deriveViewPermissions([sharedView], capabilities, viewScope)[viewId]?.canAccess) unavailable()
+  const overlay = isPersonalViewsEnabled()
+    ? (await fetchPersonalViewConfigsForViews(query, [viewId], session.userId)).get(viewId) : undefined
+  const view = applyPersonalViewOverlay(sharedView, overlay)
+  const fields = await loadFieldsForSheet(query, sheetId)
+  const scope = await loadFieldPermissionScopeMap(query, sheetId, session.userId)
+  const security = deriveFieldPermissions(fields, capabilities, { hiddenFieldIds: [], fieldScopeMap: scope })
+  const display = deriveFieldPermissions(fields, capabilities, { hiddenFieldIds: view.hiddenFieldIds ?? [], fieldScopeMap: scope })
+  const changedShortcuts = await changedAssistantShortcutFieldIds(query, sheetId)
+  const readable = new Set(fields.filter(field => !changedShortcuts.has(field.id) && security[field.id]?.visible && storedScalars.has(field.type) && field.property?.aiShortcut === undefined).map(field => field.id))
+  const bindings = await resolveProcurementFieldBindings(query, sheetId, fields, readable)
+  const required = [bindings.projectNo, bindings.active, bindings.makeOrBuy, bindings.procurementReply]
+  if (intent === 'unfinished_purchases') required.push(bindings.procurementDone, bindings.procurementReplyDate)
+  if (required.some(id => !id || (id !== bindings.active && !display[id]?.visible))) unavailable()
+  const fieldMap = new Map(fields.map(f => [f.id, f]))
+  const options = fieldMap.get(bindings.makeOrBuy!)?.options?.map(option => option.value) ?? []
+  if (options.some(value => typeof value !== 'string' || !value.trim()) || new Set(options).size !== options.length
+    || !options.includes(purchaseOption)) unavailable()
+  const filter = parseMetaFilterInfo(view.filterInfo)
+  const sort = parseMetaSortRules(view.sortInfo)
+  const deps = [...new Set([
+    ...(required as string[]), ...collectLeafConditions(filter).map(c => c.fieldId), ...sort.map(rule => rule.fieldId),
+  ])].sort()
+  if (deps.some(id => !readable.has(id)) || original?.fieldIds.some(id => !readable.has(id))) unavailable()
+  const tracked = [...new Set([...deps, ...(original?.fieldIds ?? [])])]
+  const { rows: fieldRows } = await query(
+    'SELECT id, EXTRACT(EPOCH FROM created_at)::text AS birth FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])',
+    [sheetId, tracked],
+  )
+  const births = new Map((fieldRows as Array<{ id: string; birth: string }>).map(f => [f.id, f.birth]))
+  if (tracked.some(id => !births.get(id))) unavailable()
+  const originalBirths = new Map(original?.fieldIdentities)
+  if (original?.fieldIds.some(id => originalBirths.get(id) !== births.get(id))) unavailable()
+  const identity = await query(
+    `SELECT EXTRACT(EPOCH FROM s.created_at)::text AS sheet_birth, EXTRACT(EPOCH FROM v.created_at)::text AS view_birth
+     FROM meta_sheets s JOIN meta_views v ON v.sheet_id = s.id WHERE s.id = $1 AND v.id = $2 AND s.deleted_at IS NULL`,
+    [sheetId, viewId],
+  )
+  const incarnation = identity.rows[0] as { sheet_birth?: string; view_birth?: string } | undefined
+  if (!incarnation?.sheet_birth || !incarnation.view_birth) unavailable()
+  const targetIdentity = digest([sheet.baseId, sheetId, viewId, incarnation])
+  if (original && original.targetIdentity !== targetIdentity) unavailable()
+  const disclosure: AssistantProcurementDisclosure = {
+    fieldIds: deps, fieldIdentities: deps.map(id => [id, births.get(id)!]), personalActorId: overlay ? session.userId : null, targetIdentity, recordIdentities: [],
+  }
+  const stamp = digest([tenant, source, object, sheet.baseId, view.filterInfo, view.sortInfo, view.hiddenFieldIds, bindings, options, disclosure])
+  return { sheet, capabilities, view, filter, sort, fieldMap, display, bindings, options, disclosure, stamp }
+}
+
+export async function resolveAssistantProcurementSource(
+  query: QueryFn, session: ResolvedRequestAccess, source: AssistantProcurementSource,
+  recordIds?: readonly string[], original?: AssistantProcurementDisclosure,
+) {
+  if (recordIds && (recordIds.length > pageSize || !original)) unavailable()
+  const { sheetId, projectNo, intent, purchaseOption } = source
+  const { sheet, capabilities, filter, sort, fieldMap, display, bindings, disclosure, stamp } =
+    await resolveAssistantProcurementContext(query, session, source, original)
+  const result = recordIds
+    ? await query('SELECT id, version, data, created_at, EXTRACT(EPOCH FROM created_at)::text AS birth FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[]) ORDER BY created_at, id', [sheetId, recordIds])
+    : await query('SELECT id, version, data, created_at, EXTRACT(EPOCH FROM created_at)::text AS birth FROM meta_records WHERE sheet_id = $1 ORDER BY created_at, id LIMIT $2', [sheetId, scanLimit + 1])
+  if (result.rows.length > scanLimit) unavailable()
+  const now = Date.now()
+  let rows = (result.rows as Array<{id: string; version: number; data: unknown; created_at: Date | null; birth: string | null}>)
+    .map(row => ({ ...row, data: normalizeJson(row.data) }))
+    .filter(row => evaluateMetaFilterCondition('string', row.data[bindings.projectNo!],
+      { fieldId: bindings.projectNo!, operator: 'is', value: projectNo })
+      && (!filter || evaluateFilterNode(filter, c => evaluateMetaFilterCondition(fieldMap.get(c.fieldId)!.type, row.data[c.fieldId], c, now))))
+  if (!recordIds && sort.length) {
+    rows.sort((left, right) => {
+      for (const key of sort) {
+        const result = compareMetaSortValue(fieldMap.get(key.fieldId)!.type, left.data[key.fieldId], right.data[key.fieldId], key.desc)
+        if (result) return result
+      }
+      if (left.created_at && right.created_at) {
+        const delta = left.created_at.getTime() - right.created_at.getTime()
+        if (delta) return delta
+      }
+      return left.id.localeCompare(right.id)
+    })
+  }
+  if (!recordIds) rows = rows.slice(0, pageSize)
+  const deny = !session.isAdminRole && await loadRowLevelReadDenyEnabledStrict(query, sheetId)
+    ? await loadDeniedRecordIds(query, sheetId, session.userId, rows.map(row => row.id)) : new Set<string>()
+  const births = new Map(original?.recordIdentities)
+  const records = rows.flatMap(row => {
+    if (original && (!row.birth || births.get(row.id) !== row.birth)) return []
+    if (deny.has(row.id) || label(row.data[bindings.projectNo!]) !== projectNo) return []
+    // After creation the task can survive a reply. The record still has to be readable in the
+    // original project and the viewer's current view, including all dependencies of its original selection.
+    if (!recordIds) {
+      const reply = row.data[bindings.procurementReply!]
+      if (row.data[bindings.active!] === false || row.data[bindings.makeOrBuy!] !== purchaseOption
+        || (reply != null && typeof reply !== 'string')) return []
+      if (intent === 'unfinished_purchases' ? row.data[bindings.procurementDone!] !== false : !!label(reply)) return []
+    }
+    const name = bindings.componentName && display[bindings.componentName]?.visible ? label(row.data[bindings.componentName]) : null
+    const code = bindings.componentCode && display[bindings.componentCode]?.visible ? label(row.data[bindings.componentCode]) : null
+    if (!row.birth) unavailable()
+    disclosure.recordIdentities.push([row.id, row.birth])
+    return [{ id: row.id, version: Number(row.version), label: name ?? code }]
+  })
+  return { baseId: sheet.baseId, stamp: digest([stamp, disclosure.recordIdentities]), records, disclosure, canExport: capabilities.canExport === true }
+}

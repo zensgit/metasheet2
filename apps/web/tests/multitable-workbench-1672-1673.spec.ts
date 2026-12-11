@@ -75,6 +75,7 @@ vi.mock('../src/composables/useToast', () => ({
   useToast: () => ({ showSuccess: vi.fn(), showError: vi.fn() }),
 }))
 
+vi.mock('../src/multitable/components/MetaBusinessAssistantFollowUp.vue', () => ({ default: stubComponent('MetaBusinessAssistantFollowUp') }))
 vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({ default: stubComponent('MetaGridTable') }))
 vi.mock('../src/multitable/components/MetaFormView.vue', () => ({ default: stubComponent('MetaFormView') }))
 vi.mock('../src/multitable/components/MetaKanbanView.vue', () => ({ default: stubComponent('MetaKanbanView') }))
@@ -107,6 +108,7 @@ function createWorkbenchMock() {
     activeBaseId: ref('base_1'),
     activeSheetId: ref('sheet_1'),
     activeViewId: ref('view_1'),
+    businessAssistantFollowUpViewId: ref<string | null>(null),
     activeView: computed(() => views[0]),
     sheets: ref([{ id: 'sheet_1', name: 'Sheet 1', baseId: 'base_1', description: '' }]),
     fields: ref(fields),
@@ -223,6 +225,23 @@ describe('MultitableWorkbench #1672 / #1673', () => {
     const texts = managerButtons().map((b) => b.textContent?.trim() ?? '')
     expect(texts.some((t) => t.includes('Workflow'))).toBe(true)
     expect(texts.some((t) => t.includes('Automations'))).toBe(true)
+  })
+
+  it('uses the authorized follow-up panel in place of the grid and its ordinary count action', async () => {
+    workbenchMock.client.businessAssistantCapabilities = vi.fn().mockResolvedValue({ enabled: true, canManage: false, mode: 'inherit' })
+    await mountWorkbench()
+    expect(container!.querySelector('[data-stub-MetaGridTable]')).toBeTruthy()
+
+    workbenchMock.businessAssistantFollowUpViewId.value = 'view_1'
+    await flushUi()
+    expect(container!.querySelector('[data-stub-MetaBusinessAssistantFollowUp]')).toBeTruthy()
+    expect(container!.querySelector('[data-stub-MetaGridTable]')).toBeNull()
+    expect(container!.querySelector('[data-stub-MetaToolbar]')).toBeNull()
+    container!.querySelector<HTMLButtonElement>('[data-action="open-business-assistant"]')!.click()
+    await flushUi()
+    const panel = container!.querySelector('[data-testid="business-assistant"]')
+    expect(panel).toBeTruthy()
+    expect(panel?.textContent).not.toContain('Count current view records')
   })
 
   it('#1672 flushes a focused field edit by blurring the active element on page unload', async () => {

@@ -64,3 +64,61 @@ export function previewAssistantTable(input: AssistantTableInput, isCurrent: () 
 export function commitAssistantTable(draft: AssistantTableDraft, isCurrent: () => boolean): Promise<AssistantTableResult> {
   return postDraftAction(`${draftsPath}/${encodeURIComponent(draft.draftId)}/commit`, { version: draft.version }, isCurrent)
 }
+
+export interface AssistantFollowUpSource {
+  sheetId: string
+  viewId: string
+  projectNo: string
+  purchaseOption: string
+  intent: 'unanswered_purchases' | 'unfinished_purchases'
+}
+
+export interface AssistantFollowUpDraft {
+  draftId: string
+  version: 1
+  baseId: string
+  baseName: string
+  name: string
+  recordCount: number
+  expiresAt: string
+  audience: 'source_and_target' | 'actor_only'
+  items: Array<{ label: string | null }>
+}
+
+export type AssistantFollowUpResult = Omit<AssistantTableResult, 'recordCount'>
+const followUpPath = '/api/multitable/business-assistant/follow-up-drafts'
+
+export function previewAssistantFollowUp(
+  baseId: string, name: string, source: AssistantFollowUpSource, isCurrent: () => boolean,
+): Promise<AssistantFollowUpDraft> {
+  const { projectNo, sheetId, viewId, intent, purchaseOption } = source
+  return postDraftAction(followUpPath, { baseId, name, source: { projectNo, sheetId, viewId, intent, purchaseOption } }, isCurrent)
+}
+
+export function commitAssistantFollowUp(draft: AssistantFollowUpDraft, isCurrent: () => boolean): Promise<AssistantFollowUpResult> {
+  return postDraftAction(`${followUpPath}/${encodeURIComponent(draft.draftId)}/commit`, { version: draft.version }, isCurrent)
+}
+
+export interface AssistantSharedViewDraft {
+  draftId: string
+  version: 1
+  sheetId: string
+  name: string
+  audience: 'sheet_readers'
+  expiresAt: string
+  conditions: Array<{
+    field: 'projectNo' | 'makeOrBuy' | 'active' | 'procurementReply' | 'procurementDone'
+    operator: 'is' | 'isEmpty'
+    value?: string | boolean
+  }>
+}
+const sharedViewPath = '/api/multitable/business-assistant/shared-view-drafts'
+
+export function previewAssistantSharedView(name: string, source: AssistantFollowUpSource, isCurrent: () => boolean): Promise<AssistantSharedViewDraft> {
+  const { projectNo, sheetId, viewId, intent, purchaseOption } = source
+  return postDraftAction(sharedViewPath, { name, source: { projectNo, sheetId, viewId, intent, purchaseOption } }, isCurrent)
+}
+
+export function commitAssistantSharedView(draft: AssistantSharedViewDraft, isCurrent: () => boolean): Promise<{ sheetId: string; viewId: string; replayed: boolean }> {
+  return postDraftAction(`${sharedViewPath}/${encodeURIComponent(draft.draftId)}/commit`, { version: draft.version }, isCurrent)
+}

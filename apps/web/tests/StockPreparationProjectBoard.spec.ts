@@ -929,14 +929,14 @@ describe('项目备料页 — the operator project board', () => {
 
   it('offers board questions only after an opted-in board response', async () => {
     routeApi()
-    expect((await mountBoard()).querySelector('.board-assistant')).toBeNull()
+    expect((await mountBoard()).querySelector('[data-testid="open-stock-prep-assistant"]')).toBeNull()
     remount()
     routeApi({
       board: () => new Response(JSON.stringify({ ok: true, data: boardPayload() }), {
         headers: { 'X-Stock-Prep-Board-Assistant': '1' },
       }),
     })
-    expect((await mountBoard()).querySelector('.board-assistant')).not.toBeNull()
+    expect((await mountBoard()).querySelector('[data-testid="open-stock-prep-assistant"]')).not.toBeNull()
   })
 
   // ---- B-02 the handoff button is optional ---------------------------------------------------

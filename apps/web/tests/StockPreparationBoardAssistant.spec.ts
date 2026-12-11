@@ -18,12 +18,13 @@ const followUp = vi.mocked(readProcurementFollowUp)
 const read = vi.mocked(readStockPreparationProjectBoard)
 let dispose: (() => void) | undefined
 
-function openPanel() {
+async function openPanel() {
   const project = ref('P1')
   const root = document.createElement('div')
   const app = createApp(defineComponent({ setup: () => () => h(Assistant, { projectNo: project.value, scope: {} }) }))
   app.mount(root)
-  root.querySelector('details')!.open = true
+  root.querySelector<HTMLButtonElement>('[data-testid="open-stock-prep-assistant"]')!.click()
+  await nextTick()
   dispose = () => app.unmount()
   function ask(question: string) {
     const input = root.querySelector('input')!
@@ -42,7 +43,11 @@ function board(): StockPreparationProjectBoard {
 describe('project board assistant', () => {
   it('reads on demand, shows provenance and drops the previous answer on refusal', async () => {
     read.mockResolvedValueOnce(board()).mockRejectedValueOnce(new Error('permission changed'))
-    const { root, ask } = openPanel()
+    const { root, ask } = await openPanel()
+    const dialog = root.querySelector('[data-testid="stock-prep-assistant"]')
+    expect(dialog?.getAttribute('role')).toBe('dialog')
+    expect(dialog?.querySelector('h2')?.textContent).toBe('备料助理')
+    expect(dialog?.querySelector('header p')?.textContent).toBe('项目 P1')
     expect(read).not.toHaveBeenCalled()
     const question = BOARD_QUESTIONS.find(q => q.id === 'active_rows')!.zh
     ask(question)
@@ -54,7 +59,7 @@ describe('project board assistant', () => {
   })
 
   it('clarifies unsupported questions without reading any data', async () => {
-    const { root, ask } = openPanel()
+    const { root, ask } = await openPanel()
     ask('给我看看全公司的采购报价')
     await nextTick()
     expect(root.textContent).toContain('请选择上方的问题')
@@ -64,7 +69,7 @@ describe('project board assistant', () => {
   it('drops a late answer for a previously opened project', async () => {
     let finish!: (data: StockPreparationProjectBoard) => void
     read.mockImplementation(() => new Promise(resolve => { finish = resolve }))
-    const { project, root, ask } = openPanel()
+    const { project, root, ask } = await openPanel()
     ask(BOARD_QUESTIONS[0].zh)
     project.value = 'P2'
     await nextTick()
@@ -76,7 +81,7 @@ describe('project board assistant', () => {
 
   it('clears a rendered answer after the user session changes', async () => {
     read.mockResolvedValue(board())
-    const { root, ask } = openPanel()
+    const { root, ask } = await openPanel()
     ask(BOARD_QUESTIONS.find(item => item.id === 'active_rows')!.zh)
     await vi.waitFor(() => expect(root.textContent).toContain('来源：项目看板'))
     const previous = localStorage.getItem('auth_token')
@@ -103,7 +108,7 @@ describe('project board assistant', () => {
         kind: 'answer', choice, viewName: '备料填写', reviewed: 3, matched: 1, distinctMaterials: null,
         rows: [{ group: 'unanswered', id: 'demo', label: '合成零件', manual: true, replyDate: null }],
       })
-    const { root } = openPanel()
+    const { root } = await openPanel()
     const button = (label: string) => Array.from(root.querySelectorAll('button')).find(b => b.textContent?.trim() === label)!
     button('哪些外购项还没回复？').click()
     await vi.waitFor(() => expect(root.textContent).toContain('哪个选项代表外购'))
@@ -120,12 +125,33 @@ describe('project board assistant', () => {
     expect(followUp).toHaveBeenCalledTimes(2)
   })
 
+  it('resolves a purchase follow-up using the same project intent and the exact dictionary option', async () => {
+    const target = { sheetId: 's', viewId: 'v' }
+    const source = { ...target, projectFieldId: 'p', fieldId: 'm' }
+    const { ask, root, project } = await openPanel()
+    read.mockResolvedValue({ ...board(), fillTarget: target })
+    followUp.mockResolvedValue({ kind: 'choose', source, options: ['外购', '外购相似值'] })
+    ask('查未回复')
+    await vi.waitFor(() => expect(root.textContent).toContain('哪个选项代表外购'))
+    ask('只看外购')
+    await vi.waitFor(() => expect(followUp).toHaveBeenLastCalledWith('unanswered_purchases', 'P1', target, { ...source, value: '外购' }, expect.any(Function)))
+    project.value = 'P2'
+    await nextTick()
+    ask('只看外购')
+    await nextTick()
+    expect(read).toHaveBeenCalledTimes(2)
+    ask('上一批呢？')
+    await nextTick()
+    expect(root.textContent).toContain('归档快照还是现场拉取')
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
   it('drops late purchase dictionary values when the project changes', async () => {
     let finish!: (value: Awaited<ReturnType<typeof readProcurementFollowUp>>) => void
     const target = { sheetId: 's', viewId: 'v' }
     read.mockResolvedValue({ ...board(), fillTarget: target })
     followUp.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
-    const { project, root, ask } = openPanel()
+    const { project, root, ask } = await openPanel()
     ask('哪些采购还没完成？')
     await vi.waitFor(() => expect(followUp).toHaveBeenCalledOnce())
     project.value = 'P2'
@@ -139,7 +165,7 @@ describe('project board assistant', () => {
   it('routes archive and live questions to distinct source summaries', async () => {
     read.mockResolvedValue({ ...board(), fillTarget: { sheetId: 'sheet', viewId: 'fill' } })
     const query = vi.mocked(readChangeExplanation)
-    const { root, ask } = openPanel()
+    const { root, ask } = await openPanel()
     for (const [id, question, source] of [
       ['archive_changes', '最近两次归档快照有什么变化？', '归档快照'],
       ['live_changes', '上次变了什么', '当前私有变更计划'],
@@ -153,7 +179,7 @@ describe('project board assistant', () => {
 
   it('checks the deployment capability again for each answer', async () => {
     read.mockResolvedValue({ ...board(), assistantEnabled: false })
-    const { root, ask } = openPanel()
+    const { root, ask } = await openPanel()
     ask(BOARD_QUESTIONS[0].zh)
     await vi.waitFor(() => expect(root.textContent).toContain('当前无法读取'))
     expect(root.textContent).not.toContain('来源：项目看板')

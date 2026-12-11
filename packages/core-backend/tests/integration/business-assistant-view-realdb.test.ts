@@ -179,6 +179,62 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and 
     expect((await q('SELECT COUNT(*)::int AS count FROM meta_records WHERE sheet_id=$1', [sheetId])).rows[0].count).toBe(3)
   })
 
+  it('authors an empty native summary column only from allowed plain text and rechecks every retry', async () => {
+    const assistantSummary = { viewId: gridId, requestId: randomUUID(), sourceFieldIds: [labelField] }
+    const payload = { sheetId, name: '合成摘要配置', assistantSummary }
+    const create = (id: string, body: unknown) => request(server).post('/api/multitable/fields').set('Authorization', token(id)).send(body as object)
+    const sources = await view(manager, { assistantDetail: 'summarySources' })
+    expect(sources.status, JSON.stringify(sources.body)).toBe(200)
+    expect(sources.body.data.fields).toContainEqual({ id: labelField, name: '组件名称' })
+    expect(sources.body.data.fields.map((f: {id: string}) => f.id)).not.toEqual(expect.arrayContaining([replyField]))
+    expect(sources.body.data.fields.map((f: {id: string}) => f.id)).not.toContain(itemSummary)
+    expect((await view(member, { assistantDetail: 'summarySources' })).status).toBe(403)
+    expect((await create(member, payload)).status).toBe(403)
+    expect((await create(manager, { ...payload, property: { arbitrary: true } })).status).toBe(400)
+    expect((await create(manager, { ...payload, assistantSummary: { ...assistantSummary, sourceFieldIds: [replyField] } })).status).toBe(403)
+    expect((await create(manager, { ...payload, assistantSummary: { ...assistantSummary, viewId: 'missing' } })).status).toBe(403)
+    const first = await create(manager, payload)
+    expect(first.status, JSON.stringify(first.body)).toBe(201)
+    const id = first.body.data.fieldId
+    try {
+      expect((await create(manager, payload)).body).toEqual(first.body)
+      expect((await create(manager, { ...payload, name: 'changed' })).status).toBe(409)
+      const stored = (await q('SELECT type,property FROM meta_fields WHERE id=$1', [id])).rows[0]
+      expect(stored).toMatchObject({ type: 'longText', property: { aiShortcut: { kind: 'summarize', sourceFieldIds: [labelField] } } })
+      expect((await q('SELECT 1 FROM meta_records WHERE sheet_id=$1 AND data ? $2', [sheetId, id])).rows).toEqual([])
+      await q("INSERT INTO field_permissions(sheet_id,field_id,subject_type,subject_id,visible,read_only) VALUES ($1,$2,'user',$3,false,true)", [sheetId, labelField, member])
+      try { expect((await create(manager, payload)).status).toBe(403) }
+      finally { await q('DELETE FROM field_permissions WHERE sheet_id=$1 AND field_id=$2 AND subject_id=$3', [sheetId, labelField, member]) }
+      await setPolicy(manager, 'disabled')
+      try { expect((await create(manager, payload)).status).toBe(403) }
+      finally { await setPolicy(manager, 'inherit') }
+    } finally { await q('DELETE FROM meta_fields WHERE id=$1', [id]) }
+    expect((await create(manager, payload)).status).toBe(409)
+  })
+
+  it('refuses to count a computed condition or partial search when source disclosure cannot be established', async () => {
+    const formula = randomUUID()
+    await q("INSERT INTO meta_fields(id,sheet_id,name,type,property) VALUES($1,$2,'派生采购额','formula',$3::jsonb)", [formula, sheetId, JSON.stringify({ expression: replyField })])
+    try {
+      expect((await count(member, { viewerFilter: JSON.stringify({ conditions: [{ fieldId: formula, operator: 'is', value: 'x' }] }) })).status).toBe(400)
+      expect((await count(member, { search: '采购' })).status).toBe(422)
+      expect((await count(member)).body.data.count).toBe(1)
+    } finally { await q('DELETE FROM meta_fields WHERE id=$1', [formula]) }
+  })
+
+  it('does not treat a formerly AI-filled text column as a safe source after its shortcut is removed', async () => {
+    const id = randomUUID()
+    const property = { aiShortcut: { kind: 'summarize', sourceFieldIds: [replyField] } }
+    await q("INSERT INTO meta_fields(id,sheet_id,name,type,property) VALUES($1,$2,'历史摘要','longText',$3::jsonb)", [id, sheetId, JSON.stringify(property)])
+    try {
+      const changed = await request(server).patch('/api/multitable/fields/' + id).set('Authorization', token(manager)).send({ property: {} })
+      expect(changed.status, JSON.stringify(changed.body)).toBe(200)
+      const choices = await view(manager, { assistantDetail: 'summarySources' })
+      expect(choices.body.data.fields.map((field: { id: string }) => field.id)).not.toContain(id)
+      expect((await count(manager, { viewerFilter: JSON.stringify({ conditions: [{ fieldId: id, operator: 'isEmpty' }] }) })).status).toBe(400)
+    } finally { await q('DELETE FROM meta_fields WHERE id=$1', [id]) }
+  })
+
   it('matches the current user’s filtered records and omits denied rows, fields and pre-permission totals', async () => {
     const [reader, admin] = await Promise.all([view(member), view(manager)])
     expect((await count(manager, { limit: 1 })).body).toEqual({ ok: true, data: { count: 2 } })
@@ -202,6 +258,9 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and 
     for (const forbidden of [replyField, deniedRow, outsideView, '回复仅授权人可见', '合成受限件', unrelated, '"total":', '"hasMore":']) {
       expect(serialized).not.toContain(forbidden)
     }
+    const derivedFilter = { viewerFilter: JSON.stringify({ conditions: [{ fieldId: quoteExtract, operator: 'is', value: 'demo' }] }) }
+    expect((await count(member, derivedFilter)).status).toBeGreaterThanOrEqual(400)
+    expect((await count(manager, derivedFilter)).status).toBe(200)
     const refused = await view(member, { viewerFilter: JSON.stringify({ conditions: [{ fieldId: replyField, operator: 'is', value: '任意' }] }) })
     expect(refused.status).toBe(400)
     expect(JSON.stringify(refused.body)).not.toContain(replyField)

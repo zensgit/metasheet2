@@ -10,13 +10,13 @@ function fail(res: Response, status: number, code: string, message: string) {
   return res.status(status).json({ ok: false, error: { code, message } })
 }
 
-async function session(req: Request) {
+export async function assistantTableSession(req: Request) {
   if (!isBusinessAssistantEnabled()) throw new EmptyTableError(403, 'BUSINESS_ASSISTANT_DISABLED', 'Business assistant is disabled')
   if (!assistantSessionUser(req)) throw new EmptyTableError(401, 'SESSION_REQUIRED', 'Sign in to create a table')
   return resolveRequestAccess(req)
 }
 
-function errorResponse(res: Response, error: unknown) {
+export function assistantTableErrorResponse(res: Response, error: unknown) {
   if (error instanceof EmptyTableError) return fail(res, error.status, error.code, error.message)
   const code = (error as { code?: string })?.code
   if (error instanceof SheetWriterBlockedError || ['55P03', '40001', '40P01', '23505'].includes(code ?? '')) {
@@ -31,25 +31,25 @@ export function businessAssistantEmptyTableRouter(platform: EmptyTablePlatform):
   const router = Router()
   router.post('/drafts', async (req, res) => {
     try {
-      const access = await session(req)
+      const access = await assistantTableSession(req)
       const parsed = emptyTableSchema.safeParse(req.body)
       if (!parsed.success) return fail(res, 400, 'VALIDATION_ERROR', 'Check field names, field types, select options and kanban grouping')
       const data = await poolManager.get().transaction(({ query }) => previewEmptyTable(query, access, parsed.data))
       return res.status(201).json({ ok: true, data })
     } catch (error) {
-      return errorResponse(res, error)
+      return assistantTableErrorResponse(res, error)
     }
   })
   router.post('/drafts/:id/commit', async (req, res) => {
     try {
-      const access = await session(req)
+      const access = await assistantTableSession(req)
       const id = z.string().uuid().safeParse(req.params.id)
       const body = commitSchema.safeParse(req.body)
       if (!id.success || !body.success) return fail(res, 400, 'VALIDATION_ERROR', 'A draft ID and version are required')
       const data = await poolManager.get().transaction(({ query }) => commitEmptyTable(query, platform, access, id.data, body.data.version))
       return res.status(data.replayed ? 200 : 201).json({ ok: true, data })
     } catch (error) {
-      return errorResponse(res, error)
+      return assistantTableErrorResponse(res, error)
     }
   })
   return router

@@ -57,7 +57,7 @@ describe('purchase follow-ups on the authorized stock-preparation view', () => {
       { makeOrBuy: 'obsolete' }, { makeOrBuy: null }, { makeOrBuy: 'make-id' }, { makeOrBuy: '外购相似值' }, { procurementReply: {} },
     ]))
     const answer = await readProcurementFollowUp('unanswered_purchases', 'P1', target, choice, current)
-    expect(answer).toMatchObject({ kind: 'answer', reviewed: 9, matched: 3, distinctMaterials: 2 })
+    expect(answer).toMatchObject({ kind: 'answer', canSaveView: false, reviewed: 9, matched: 3, distinctMaterials: 2 })
     if (answer.kind !== 'answer') throw Error('expected rows')
     expect(answer.rows.map(row => row.group)).toEqual(['unanswered', 'unanswered', 'unanswered', 'unknown_class', 'unknown_class', 'unknown_reply'])
     expect(answer.rows[2].manual).toBe(true)
@@ -66,6 +66,15 @@ describe('purchase follow-ups on the authorized stock-preparation view', () => {
     expect(query).toMatchObject({ ...target, limit: 200, offset: 0 })
     expect(JSON.parse(query.viewerFilter!)).toEqual({ conditions: [{ fieldId: id('projectNo'), operator: 'is', value: 'P1' }] })
     expect(JSON.stringify(answer)).not.toContain('198765')
+  })
+
+  it('derives shared-grid authoring from the current view configuration permission', async () => {
+    const data = view([])
+    data.meta!.permissions!.viewPermissions!.view.canConfigure = true
+    loadView.mockResolvedValueOnce(data)
+    expect(await readProcurementFollowUp('unanswered_purchases', 'P1', target, choice, current)).toMatchObject({
+      kind: 'answer', canSaveView: true, matched: 0,
+    })
   })
 
   it('uses only boolean completion, retains missing dates, handles missing material identity', async () => {

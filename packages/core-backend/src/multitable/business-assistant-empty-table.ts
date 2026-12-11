@@ -33,7 +33,7 @@ function assertStructureAuthority(access: ResolvedRequestAccess) {
   }
 }
 
-async function authorizeBase(query: Query, baseId: string, session: ResolvedRequestAccess, creating: boolean) {
+export async function authorizeBase(query: Query, baseId: string, session: ResolvedRequestAccess, creating: boolean) {
   if (isApprovalProjectionBaseId(baseId) || isElearningProjectionBaseIdCandidate(baseId)) unavailable()
   if (creating) assertStructureAuthority(session)
   const base = (await query(
@@ -95,7 +95,7 @@ export interface EmptyTablePlatform {
   viewHistoryKeys: readonly string[]
 }
 
-async function createStructure(query: Query, platform: EmptyTablePlatform, draft: Definition, actorId: string, batchId: string) {
+export async function createStructure(query: Query, platform: EmptyTablePlatform, draft: Definition, actorId: string, batchId: string) {
   const sheetId = `sheet_${randomUUID()}`
   await fenceWriterEntry(query, sheetId)
   await platform.acquireLinkTargetMaterializationLock(query, sheetId)
@@ -134,7 +134,7 @@ async function createStructure(query: Query, platform: EmptyTablePlatform, draft
       ...configCreateDiff({ ...result.view }, platform.viewHistoryKeys),
     })
   }
-  return { sheetId, viewId: gridId }
+  return { sheetId, viewId: gridId, fieldIds }
 }
 
 type LockedDraft = {
@@ -184,5 +184,5 @@ export async function commitEmptyTable(
      WHERE id = $1 AND expires_at > clock_timestamp() RETURNING id`, [draftId, result.sheetId, result.viewId],
   )
   if (!claim.rows.length) throw new EmptyTableError(410, 'DRAFT_EXPIRED', 'Preview the table again')
-  return { baseId: row.base_id, ...result, recordCount: 0, replayed: false }
+  return { baseId: row.base_id, sheetId: result.sheetId, viewId: result.viewId, recordCount: 0, replayed: false }
 }

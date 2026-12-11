@@ -17,6 +17,8 @@ function mountAssistant() {
   const client = {
     businessAssistantCapabilities: vi.fn().mockResolvedValue(enabled),
     explainAssistantAiFields: vi.fn(),
+    assistantSummarySources: vi.fn(),
+    createAssistantSummaryField: vi.fn(),
     interpretBusinessAssistant: vi.fn().mockResolvedValue({ intent: 'clarify', available: false }),
     countAssistantView: vi.fn().mockResolvedValue({ count: 31 }),
     suggestAssistantTableStructure: vi.fn(),
@@ -24,8 +26,9 @@ function mountAssistant() {
   }
   const props = reactive({
     client, isZh: false, baseId: 'base-a', baseName: 'Demo', sheetId: 'sheet-a', sheetName: 'Kit', viewId: 'view-a',
-    viewName: 'Items', canReadSheet: true, canReadView: true, canCreateSheet: true, unsavedFilters: false,
+    viewName: 'Items', canReadSheet: true, canReadView: true, canCreateSheet: true, canManageFields: true, unsavedFilters: false,
     search: 'head', viewerFilter: '{"conditions":[]}', openTable: vi.fn().mockResolvedValue(undefined),
+    refreshSummaryFields: vi.fn().mockResolvedValue(true),
   })
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -78,6 +81,26 @@ afterEach(() => {
 })
 
 describe('multitable business assistant', () => {
+  it('shows the current view in the shared side panel and restores focus when it closes', async () => {
+    const { container } = mountAssistant()
+    await flush()
+    await click(container, toggle)
+    const dialog = container.querySelector<HTMLElement>(panel)!
+    const heading = dialog.querySelector('h2')
+    expect(dialog.getAttribute('role')).toBe('dialog')
+    expect(dialog.getAttribute('aria-labelledby')).toBe(heading?.id)
+    expect(dialog.querySelector('header p')?.textContent).toBe('Demo / Kit / Items')
+    expect(document.activeElement).toBe(heading)
+    heading!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flush()
+    expect(container.querySelector(panel)).toBeNull()
+    expect(document.activeElement).toBe(container.querySelector(toggle))
+    await click(container, toggle)
+    await click(container, '[data-testid="assistant-close"]')
+    expect(container.querySelector(panel)).toBeNull()
+    expect(document.activeElement).toBe(container.querySelector(toggle))
+  })
+
   it('counts readable records in the current view using the active search and filters', async () => {
     const { container, client, props } = mountAssistant()
     await flush()
@@ -202,6 +225,89 @@ describe('multitable business assistant', () => {
     props.canReadView = false
     await flush()
     expect(container.querySelector('[data-testid="assistant-ai-fields"]')).toBeNull()
+  })
+
+  it('configures an AI summary field offline only after review and safely retries with the same request ID', async () => {
+    const { container, client, props } = mountAssistant()
+    client.assistantSummarySources.mockResolvedValue({
+      fields: [
+        { id: 'f-order', name: 'Order heading', sample: 'private-example' },
+        { id: 'f-note', name: 'Receiving notes' },
+      ],
+      modelAvailable: false,
+    })
+    client.createAssistantSummaryField.mockRejectedValueOnce({ status: 503 })
+      .mockResolvedValueOnce({ fieldId: 'summary-id', name: 'Receiving digest' })
+    await flush()
+    await click(container, toggle)
+    await click(container, '[data-testid="assistant-configure-summary"]')
+    expect(client.assistantSummarySources).toHaveBeenCalledWith('sheet-a', 'view-a')
+    expect(client.interpretBusinessAssistant).not.toHaveBeenCalled()
+    expect(client.countAssistantView).not.toHaveBeenCalled()
+    const form = container.querySelector('[data-testid="assistant-summary-form"]')!
+    expect(form.textContent).toContain('when the model is available')
+    expect(form.textContent).not.toContain('private-example')
+    enterText(container, '[data-testid="assistant-summary-name"]', 'Receiving digest')
+    form.querySelector<HTMLInputElement>('input[type="checkbox"][value="f-note"]')!.click()
+    await flush()
+    await click(container, '[data-testid="assistant-summary-review"]')
+    expect(form.textContent).toContain('Receiving notes')
+    expect(form.textContent).not.toContain('Order heading')
+    expect(client.createAssistantSummaryField).not.toHaveBeenCalled()
+    await click(container, '[data-testid="assistant-summary-confirm"]')
+    const submit = client.createAssistantSummaryField.mock.calls[0][0]
+    expect(submit).toEqual({
+      sheetId: 'sheet-a', viewId: 'view-a', name: 'Receiving digest', sourceFieldIds: ['f-note'], requestId: expect.any(String),
+    })
+    expect(props.refreshSummaryFields).not.toHaveBeenCalled()
+    await click(container, '[data-testid="assistant-summary-confirm"]')
+    expect(client.createAssistantSummaryField.mock.calls[1][0]).toEqual(submit)
+    expect(props.refreshSummaryFields).toHaveBeenCalledWith('sheet-a', 'view-a')
+    expect(container.querySelector('[data-testid="assistant-summary-created"]')?.textContent).toContain('Created summary field')
+    expect(container.querySelector('[data-testid="assistant-summary-created"]')?.textContent).toContain('when the model is available')
+  })
+
+  it('requires field management access and clears the summary form on a server refusal', async () => {
+    const { container, client, props } = mountAssistant()
+    props.canManageFields = false
+    await flush()
+    await click(container, toggle)
+    expect(container.querySelector('[data-testid="assistant-configure-summary"]')).toBeNull()
+    await ask(container, 'Configure an AI summary field')
+    expect(client.assistantSummarySources).not.toHaveBeenCalled()
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Field management access is required')
+    props.canManageFields = true
+    client.assistantSummarySources.mockResolvedValue({
+      fields: [{ id: 'f-source', name: 'Visible only before refusal' }], modelAvailable: true,
+    })
+    client.createAssistantSummaryField.mockRejectedValueOnce({ status: 403 })
+    await flush()
+    await click(container, toggle)
+    await click(container, '[data-testid="assistant-configure-summary"]')
+    enterText(container, '[data-testid="assistant-summary-name"]', 'Draft summary name')
+    container.querySelector<HTMLInputElement>('[data-testid="assistant-summary-form"] input[type="checkbox"]')!.click()
+    await flush()
+    await click(container, '[data-testid="assistant-summary-review"]')
+    await click(container, '[data-testid="assistant-summary-confirm"]')
+    expect(container.querySelector('[data-testid="assistant-summary-form"]')).toBeNull()
+    expect(container.textContent).not.toContain('Visible only before refusal')
+    expect(container.textContent).not.toContain('Draft summary name')
+    expect(props.refreshSummaryFields).not.toHaveBeenCalled()
+  })
+
+  it('drops a late summary-source response from the preceding session', async () => {
+    const { container, client } = mountAssistant()
+    let complete = (_: unknown) => {}
+    client.assistantSummarySources.mockReturnValueOnce(new Promise((resolve) => { complete = resolve }))
+    await flush()
+    await click(container, toggle)
+    await click(container, '[data-testid="assistant-configure-summary"]')
+    localStorage.setItem('auth_token', 'demo-session-b')
+    notifyAuthPrincipalChange()
+    complete({ fields: [{ id: 'former', name: 'Former session only' }], modelAvailable: true })
+    await flush()
+    expect(container.querySelector('[data-testid="assistant-summary-form"]')).toBeNull()
+    expect(container.textContent).not.toContain('Former session only')
   })
 
   it('waits for the user to accept a suggested table intent, then prefills an editable structure', async () => {

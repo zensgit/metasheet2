@@ -68,7 +68,7 @@ const EXTRA_ALIASES: Record<BoardQuestionId, readonly string[]> = {
   ],
   live_changes: ['上次变了什么', '当前刷新计划是什么', '上次刷新变了什么'],
   archive_changes: ['上次归档变了什么', '有哪些归档变化'],
-  unanswered_purchases: ['哪些外购项未回复', '哪些外购项还没有采购回复'],
+  unanswered_purchases: ['查未回复', '哪些采购项还没回复', '哪些外购项未回复', '哪些外购项还没有采购回复'],
   unfinished_purchases: ['哪些外购项未完成', '哪些采购尚未完成'],
   archive_batches: [
     '有多少归档批次',

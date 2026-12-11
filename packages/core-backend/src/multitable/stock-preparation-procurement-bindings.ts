@@ -18,6 +18,16 @@ const requiredShape = {
 type LogicalField = keyof typeof requiredShape
 type FieldLike = { id: string; type: string; property?: unknown }
 
+/** The native grid opened from an assistant evidence link must reject an inaccessible procurement view. */
+export async function isRegisteredProcurementGrid(query: ManualRowsQueryFn, sheetId: string): Promise<boolean> {
+  const host = await readManualRowsHostRegistry(query, sheetId)
+  if (host.kind === 'unreadable') throw new Error('Cannot verify procurement grid registration')
+  if (host.kind !== 'present' || host.row.pluginName !== STOCK_PREPARATION_PROJECT_SHEET_PLUGIN) return false
+  const objectId = host.row.objectId
+  return typeof objectId === 'string' && (objectId === 'plm_stock_preparation_main'
+    || /^plm_stock_preparation_sandbox(?:_[a-zA-Z0-9_-]+)?$/.test(objectId))
+}
+
 /** Project and shared targets both use the host provisioning registry's hashed field IDs. */
 export async function resolveProcurementFieldBindings(
   query: ManualRowsQueryFn,

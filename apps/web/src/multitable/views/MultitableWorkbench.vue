@@ -48,7 +48,7 @@
       <button v-if="caps.canManageAutomation.value" class="mt-workbench__mgr-btn" @click="showAutomationManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.automations" /></el-icon> {{ wb('toolbar.automations', isZh) }}</button>
       <button v-if="canCreateBasesAndSheets" class="mt-workbench__mgr-btn" data-action="open-template-library" @click="openTemplateLibrary"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.templates" /></el-icon> {{ wb('toolbar.templates', isZh) }}</button>
       <button v-if="caps.canManageFields.value && workbench.activeSheetId.value" class="mt-workbench__mgr-btn" data-action="save-sheet-as-template" @click="openSaveSheetAsTemplate"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.templates" /></el-icon> {{ wb('saveTpl.open', isZh) }}</button>
-      <button class="mt-workbench__mgr-btn" :class="{ 'mt-workbench__mgr-btn--active': showDashboardView }" :aria-pressed="showDashboardView" @click="showDashboardView = !showDashboardView" data-action="toggle-dashboard"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.dashboard" /></el-icon> {{ wb('toolbar.dashboard', isZh) }}</button>
+      <button v-if="!assistantFollowUpActive" class="mt-workbench__mgr-btn" :class="{ 'mt-workbench__mgr-btn--active': showDashboardView }" :aria-pressed="showDashboardView" @click="showDashboardView = !showDashboardView" data-action="toggle-dashboard"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.dashboard" /></el-icon> {{ wb('toolbar.dashboard', isZh) }}</button>
       <button v-if="activeViewType === 'form'" class="mt-workbench__mgr-btn" @click="showFormShareManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.shareForm" /></el-icon> {{ wb('toolbar.shareForm', isZh) }}</button>
       <button class="mt-workbench__mgr-btn" @click="openApiTokenManager(null)"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.apiWebhooks" /></el-icon> {{ wb('toolbar.apiWebhooks', isZh) }}</button>
       <button v-if="activeBaseId" class="mt-workbench__mgr-btn" data-action="open-trash" @click="showTrash = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.trash" /></el-icon> {{ wb('toolbar.trash', isZh) }}</button>
@@ -66,11 +66,14 @@
         :view-name="workbench.activeView.value?.name || ''"
         :can-read-sheet="assistantCanReadSheet"
         :can-read-view="assistantCanReadView"
+        :follow-up-view="assistantFollowUpActive"
         :can-create-sheet="canCreateBasesAndSheets"
+        :can-manage-fields="caps.canManageFields.value"
         :unsaved-filters="grid.sortFilterDirty?.value === true"
         :search="searchText"
         :viewer-filter="grid.viewerFilterParam?.value"
         :open-table="onOpenAssistantTable"
+        :refresh-summary-fields="onRefreshAssistantSummaryFields"
       />
     </div>
     <ResetToPointPicker
@@ -282,6 +285,7 @@
       @select-record="onMentionPopoverSelect"
     />
     <MetaToolbar
+      v-if="!assistantFollowUpActive"
       :fields="propertyVisibleGridFields" :hidden-field-ids="grid.hiddenFieldIds.value"
       :sort-rules="grid.sortRules.value" :filter-rules="grid.filterRules.value"
       :filter-groups="grid.filterGroups.value"
@@ -337,7 +341,7 @@
         <!-- 备料 「查看子件」 / 「查看所有使用位置」: the viewer filter the drawer set (utils/bom-relations.ts). Per-viewer and
              never stored; 清除 drops it and reloads the page the grid was on, with the view exactly as stored. -->
         <div
-          v-if="viewerFilterState && !showDashboardView"
+          v-if="viewerFilterState && !showDashboardView && !assistantFollowUpActive"
           class="mt-workbench__viewer-filter"
           role="status"
           data-testid="workbench-viewer-filter-banner"
@@ -348,8 +352,16 @@
           </div>
           <MtButton size="sm" data-testid="workbench-viewer-filter-clear" @click="onClearViewerFilter">{{ bomRelationsLabel('banner.clear', isZh) }}</MtButton>
         </div>
+        <MetaBusinessAssistantFollowUp
+          v-if="assistantFollowUpActive"
+          :sheet-id="workbench.activeSheetId.value"
+          :view-id="workbench.activeViewId.value"
+          :is-zh="isZh"
+          :open-source="onOpenAssistantFollowUpSource"
+          :download="triggerDownloadNamed"
+        />
         <MetaDashboardView
-          v-if="showDashboardView"
+          v-else-if="showDashboardView"
           :sheet-id="workbench.activeSheetId.value"
           :fields="scopedAllFields"
           :client="workbench.client"
@@ -1053,7 +1065,9 @@ import MetaBulkEditDialog from '../components/MetaBulkEditDialog.vue'
 import MetaMentionPopover from '../components/MetaMentionPopover.vue'
 import MetaDashboardView from '../components/MetaDashboardView.vue'
 import MetaBusinessAssistant from '../components/MetaBusinessAssistant.vue'
+import MetaBusinessAssistantFollowUp from '../components/MetaBusinessAssistantFollowUp.vue'
 import type { AssistantTableResult } from '../api/businessAssistantDrafts'
+import type { FollowUpSource } from '../api/businessAssistantFollowUp'
 import { MtButton } from '../ui'
 import type { MetaBase } from '../types'
 import { bulkImportRecords } from '../import/bulk-import'
@@ -2139,12 +2153,19 @@ const canConfigureCurrentView = computed(() => currentViewPermission.value?.canC
 const assistantCanReadSheet = computed(() =>
   Boolean(workbench.activeSheetId.value) && !capabilitiesStale.value && workbench.capabilities.value?.canRead === true,
 )
+const assistantFollowUpActive = computed(() =>
+  assistantCanReadSheet.value
+  && Boolean(workbench.activeViewId.value)
+  && workbench.businessAssistantFollowUpViewId?.value === workbench.activeViewId.value
+  && currentViewPermission.value?.canAccess !== false,
+)
 const assistantCanReadView = computed(() =>
   assistantCanReadSheet.value
   && Boolean(workbench.activeViewId.value)
   && currentViewPermission.value?.canAccess !== false
   && activeViewType.value !== 'form'
-  && !showDashboardView.value,
+  && !showDashboardView.value
+  && !assistantFollowUpActive.value,
 )
 const limitedCapabilityLabels = computed(() => {
   const labels: string[] = []
@@ -4935,6 +4956,30 @@ async function onOpenAssistantTable({ baseId, sheetId, viewId }: AssistantTableR
   if (result.status === 'failed') throw new Error('Unable to open assistant table')
 }
 
+async function onRefreshAssistantSummaryFields(sheetId: string, viewId: string): Promise<boolean> {
+  const isCurrentSession = captureBaseSession()
+  const isCurrent = () => isCurrentSession()
+    && workbench.activeSheetId.value === sheetId
+    && workbench.activeViewId.value === viewId
+  if (!isCurrent() || !await workbench.loadSheetMeta(sheetId, { viewId }) || !isCurrent()) return false
+  await grid.reloadCurrentPage()
+  return isCurrent()
+}
+
+async function onOpenAssistantFollowUpSource(source: FollowUpSource): Promise<void> {
+  const isCurrentSession = captureBaseSession()
+  if (!isCurrentSession() || formSubmitting.value || importSubmitting.value) throw new Error('Source access unavailable')
+  if (!confirmDiscardContextChanges()) return
+  if (hasUnsavedWorkbenchDrafts.value) discardWorkbenchDraftsForExternalContextChange()
+  const applied = await workbench.syncExternalContext(source)
+  if (!isCurrentSession()) return
+  const isCurrentSource = () => isCurrentSession() && externalContextMatchesWorkbench(source)
+  if (!applied || !isCurrentSource()) throw new Error('Source access unavailable')
+  exitDashboard()
+  recordWorkbenchShellRecentBase()
+  await resolveDeepLink(source.recordId, { isCurrentEvidence: isCurrentSource })
+}
+
 async function onCreateSheet(name: string) {
   if (!canCreateBasesAndSheets.value) {
     showError(wb('toast.sheetCreateBlocked', isZh.value))
@@ -6584,13 +6629,21 @@ async function onBulkEditApply(payload: { mode: 'set' | 'clear'; fieldId: string
 // the timeline/hierarchy edit surfaces are themselves only reachable with the record already
 // selected in an open inspector), so this is a no-op re-assertion there, not a surprise reopen of a
 // panel the user had deliberately closed for some OTHER record.
-async function resolveDeepLink(recordId: string, options?: { openComments?: boolean; highlightCommentId?: string | null; markReadCommentId?: string | null; targetFieldId?: string | null }) {
+async function resolveDeepLink(recordId: string, options?: {
+  openComments?: boolean
+  highlightCommentId?: string | null
+  markReadCommentId?: string | null
+  targetFieldId?: string | null
+  isCurrentEvidence?: () => boolean
+}) {
   // `open: true` is merged into whatever `selectRecord` opts this call already builds — NOT set on
   // `inspectorOpen` directly here — so a declined discard-changes prompt inside `selectRecord`'s own
   // guard cancels the open too (see that function's own comment; same fix as `openRecord`).
-  const selectOpts = { ...options, open: true }
+  const { isCurrentEvidence, ...recordOptions } = options ?? {}
+  if (isCurrentEvidence?.() === false) return
+  const selectOpts = { ...recordOptions, open: true }
   // First check if it's in the current rows
-  const inPage = grid.rows.value.find((r) => r.id === recordId)
+  const inPage = !isCurrentEvidence && grid.rows.value.find((r) => r.id === recordId)
   if (inPage) {
     await selectRecord(recordId, selectOpts)
     return
@@ -6601,6 +6654,7 @@ async function resolveDeepLink(recordId: string, options?: { openComments?: bool
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
+    if (isCurrentEvidence?.() === false) return
     // When the record shown is itself deep-linked, the drawer shows another record from here on: commit its focused
     // control first (selectRecord then finds none in the drawer, so the focus comes back from here).
     const moves = recordId !== selectedRecordId.value
@@ -6611,6 +6665,13 @@ async function resolveDeepLink(recordId: string, options?: { openComments?: bool
     if (moves && !confirmDiscardRecordChanges()) {
       void restoreDrawerFocus?.()
       return
+    }
+    if (isCurrentEvidence) {
+      grid.mergeRemoteRecord(ctx.record, {
+        linkSummaries: ctx.linkSummaries,
+        personSummaries: ctx.personSummaries,
+        attachmentSummaries: ctx.attachmentSummaries,
+      })
     }
     deepLinkedRecord.value = ctx.record
     deepLinkedRecordLinkSummaries.value = ctx.linkSummaries ?? {}
@@ -6624,7 +6685,11 @@ async function resolveDeepLink(recordId: string, options?: { openComments?: bool
     const selected = selectRecord(recordId, { ...selectOpts, discardConfirmed: true })
     void restoreDrawerFocus?.()
     await selected
-  } catch (e: any) {
+  } catch {
+    if (isCurrentEvidence) {
+      if (isCurrentEvidence()) showError(isZh.value ? '当前无法访问来源记录。' : 'The source record is unavailable.')
+      return
+    }
     showError(fmtRecordNotFound(recordId, isZh.value))
   }
 }

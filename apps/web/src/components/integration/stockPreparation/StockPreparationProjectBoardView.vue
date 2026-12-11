@@ -474,6 +474,7 @@
         :scope="scope"
         :target="board.fillTarget"
         :can-read-plan="canOpenRefreshQueue"
+        @open-multitable="onHomeOpenMultitable"
       />
       <!-- ── 2. 状态条 ──────────────────────────────────────────────────────────────────────────
            Everything an operator needs to know before deciding what to press, in one line each. No

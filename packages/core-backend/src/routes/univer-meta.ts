@@ -1,3 +1,5 @@
+import { businessAssistantSharedViewRouter } from './business-assistant-shared-view'
+import { businessAssistantFollowUpRouter } from './business-assistant-follow-up'
 import { createBusinessAssistantRoutes } from './business-assistant'
 import { businessAssistantEmptyTableRouter } from './business-assistant-empty-table'
 import { legacyGrantAllowsPublicForm } from '../auth/dingtalk-legacy-resource-scope'
@@ -28,7 +30,7 @@ import {
 } from '../multitable/human-write-lock'
 import { AiProviderClient } from '../services/ai-provider-client'
 import { resolveShortcutAvailability } from '../services/ai-shortcut-availability'
-import { AI_SHORTCUT_TARGET_FIELD_TYPES, parseAiShortcutConfig, validateAiShortcutSourceFields, validateAiShortcutFieldProperty } from '../multitable/ai-shortcut-config'
+import { AI_SHORTCUT_COMPUTED_SOURCE_TYPES, AI_SHORTCUT_TARGET_FIELD_TYPES, assistantReadableShortcutFields, changedAssistantShortcutFieldIds, parseAiShortcutConfig, validateAiShortcutSourceFields, validateAiShortcutFieldProperty } from '../multitable/ai-shortcut-config'
 import { withFieldRequiredWhenRule, withFieldVisibilityRule } from '../multitable/field-visibility-rule'
 import { parseConditionalRules } from '../multitable/permission-rule-evaluator'
 import { withFormLayout, projectPublicFormLayout, sanitizeFormRedirectUrl } from '../multitable/form-layout'
@@ -64,6 +66,7 @@ import {
   loadRecordCreatorMap,
   loadRecordPermissionScopeMap,
   loadRowLevelReadDenyEnabled,
+  loadRowLevelReadDenyEnabledStrict,
   loadDeniedRecordIds,
   loadRuleDeniedTrashRecordIds,
   loadSheetMemberUserIdSet,
@@ -235,8 +238,8 @@ import {
   parseViewerFilterParam,
   viewerFilterFieldsPermitted,
 } from '../multitable/viewer-filter'
-import { assistantSessionAuthorityCurrent, assistantSessionUser, isBusinessAssistantEnabled, readBusinessAssistantMode } from '../multitable/business-assistant-policy'
-import { resolveProcurementFieldBindings } from '../multitable/stock-preparation-procurement-bindings'
+import { assistantSessionAuthorityCurrent, assistantSessionUser, findAssistantFollowUpGrid, isBusinessAssistantEnabled, readBusinessAssistantMode } from '../multitable/business-assistant-policy'
+import { isRegisteredProcurementGrid, resolveProcurementFieldBindings } from '../multitable/stock-preparation-procurement-bindings'
 import { isApiTokenBearer } from '../multitable/oapi-read-allowlist'
 import { managedFieldDeleteRefusalBody, resolveManagedFieldDeleteRefusal } from '../multitable/managed-field-delete-guard'
 import {
@@ -2943,7 +2946,7 @@ export function filterInfoExceedsMaxDepth(node: unknown, depth: number): boolean
   return conditions.some((child) => filterInfoExceedsMaxDepth(child, depth + 1))
 }
 
-function parseMetaSortRules(sortInfo: unknown): MetaSortRule[] {
+export function parseMetaSortRules(sortInfo: unknown): MetaSortRule[] {
   if (!sortInfo || typeof sortInfo !== 'object') return []
   const rawRules = (sortInfo as { rules?: unknown }).rules
   if (!Array.isArray(rawRules)) return []
@@ -4930,6 +4933,20 @@ async function loadSheetSummary(
   return sheet
 }
 
+// Assistant authoring only proposes plain text with no subject-specific read restrictions.
+async function assistantSummaryInputs(query: QueryFn, sheetId: string, hiddenFieldIds: string[], actor: string, capabilities: Parameters<typeof deriveFieldPermissions>[1]) {
+  const [fields, fieldScopeMap, restricted, changed] = await Promise.all([
+    loadFieldsForSheetShared(query, sheetId),
+    loadFieldPermissionScopeMap(query, sheetId, actor),
+    query('SELECT DISTINCT field_id FROM field_permissions WHERE sheet_id = $1 AND visible = false', [sheetId]),
+    changedAssistantShortcutFieldIds(query, sheetId),
+  ])
+  const denied = new Set(restricted.rows.map(row => (row as { field_id: string }).field_id))
+  const permissions = deriveFieldPermissions(fields, capabilities, { hiddenFieldIds, fieldScopeMap })
+  return fields.filter(field => AI_SHORTCUT_TARGET_FIELD_TYPES.has(field.type) && !field.property?.aiShortcut
+    && permissions[field.id]?.visible && !denied.has(field.id) && !changed.has(field.id)).map(({ id, name }) => ({ id, name }))
+}
+
 async function loadSheetFields(
   pool: { query: QueryFn },
   sheetId: string,
@@ -6820,14 +6837,14 @@ async function loadRecordSummaries(
 
 async function resolveMetaSheetId(
   pool: { query: QueryFn },
-  args: { sheetId?: string | null; viewId?: string | null },
+  args: { sheetId?: string | null; viewId?: string | null; freshView?: boolean },
 ): Promise<{ sheetId: string; view: UniverMetaViewConfig | null }> {
   const sheetId = typeof args.sheetId === 'string' && args.sheetId.trim().length > 0 ? args.sheetId.trim() : null
   const viewId = typeof args.viewId === 'string' && args.viewId.trim().length > 0 ? args.viewId.trim() : null
 
   if (sheetId) {
     if (!viewId) return { sheetId, view: null }
-    const view = await tryResolveView(pool, viewId)
+    const view = args.freshView ? await tryResolveViewShared(pool, viewId, new Map()) : await tryResolveView(pool, viewId)
     if (!view) return { sheetId, view: null }
     if (view.sheetId !== sheetId) {
       throw new ConflictError(`View ${viewId} does not belong to sheet ${sheetId}`)
@@ -8702,12 +8719,15 @@ export interface RecoveryArchiveRouterDatabaseRuntime {
 
 export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router {
   const router = Router()
-  router.use(createBusinessAssistantRoutes())
-  router.use('/business-assistant', businessAssistantEmptyTableRouter({
+  const assistantTablePlatform = {
     acquireLinkTargetMaterializationLock,
     validateSheetCreateNoRetroactiveCrossBaseLink,
     viewHistoryKeys: VIEW_CONFIG_HISTORY_KEYS,
-  }))
+  }
+  router.use('/business-assistant', businessAssistantEmptyTableRouter(assistantTablePlatform))
+  router.use(businessAssistantFollowUpRouter(assistantTablePlatform))
+  router.use(businessAssistantSharedViewRouter(assistantTablePlatform.viewHistoryKeys))
+  router.use(createBusinessAssistantRoutes())
   const injectedRecoveryArchiveDatabase = options.recoveryArchiveDatabaseRuntime
   if (
     (options.recoveryArchiveRuntime || injectedRecoveryArchiveDatabase) &&
@@ -9886,6 +9906,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // (activeFields above + this fieldScopeMap), so the redaction matches the sheet whose views ship.
       const allowedFieldIds = computeAllowedFieldIds(activeFields, capabilities, fieldScopeMap)
       const viewPermissions = deriveViewPermissions(effectiveViews, capabilities, viewScopeMap)
+      const followUpGrid = capabilities.canRead && effectiveSheetId && assistantSessionUser(req)
+        ? await findAssistantFollowUpGrid(pool.query.bind(pool), effectiveSheetId, access) : undefined
 
       // A6 (customer feedback 2026-09-24 #1b): DELETE /sheets/:sheetId 409s
       // (SHEET_PLUGIN_MANAGED / SHEET_SYSTEM_MANAGED) for a managed sheet no matter who is asking —
@@ -10044,6 +10066,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             description: typeof row.description === 'string' ? row.description : null,
             copiedFrom: serializeCopiedFrom(row),
           })),
+          ...(followUpGrid && viewPermissions[followUpGrid]?.canAccess ? { businessAssistantFollowUpViewId: followUpGrid } : {}),
           views: effectiveViews.map((view: UniverMetaViewConfig) => redactViewConfigFilterLiterals(view, allowedFieldIds)),
           // Slice 3 P1: which of the returned views have a persisted personal override for THIS actor, so the
           // FE "My view" toggle initializes from server state (not local guesswork). Empty when flag-off / no
@@ -14604,6 +14627,22 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   })
 
   router.post('/fields', async (req: Request, res: Response) => {
+    const summarySchema = z.object({
+      sheetId: z.string().min(1).max(50), name: z.string().trim().min(1).max(100),
+      assistantSummary: z.object({
+        viewId: z.string().min(1).max(50), requestId: z.string().uuid(),
+        sourceFieldIds: z.array(z.string().min(1).max(50)).min(1).max(20)
+          .refine(ids => new Set(ids).size === ids.length),
+      }).strict(),
+    }).strict()
+    const summary = req.body && Object.hasOwn(req.body, 'assistantSummary') ? summarySchema.safeParse(req.body) : undefined
+    if (summary) {
+      res.setHeader('Cache-Control', 'no-store')
+      if (!assistantSessionUser(req)) return sendManualRowsSessionOnly(res)
+      if (!isBusinessAssistantEnabled()) return sendForbidden(res)
+      if (!summary.success) return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Invalid summary configuration' } })
+    }
+    const plan = summary?.success ? summary.data.assistantSummary : undefined
     const schema = z.object({
       id: z.string().min(1).max(50).optional(),
       sheetId: z.string().min(1).max(50),
@@ -14619,13 +14658,13 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     }
 
     const sheetId = parsed.data.sheetId
-    const fieldId = parsed.data.id ?? buildId('fld').slice(0, 50)
+    let fieldId = parsed.data.id ?? buildId('fld').slice(0, 50)
     const name = parsed.data.name.trim()
     // Mojibake gate — the live incident created FIELDS this way, so the create path is gated first.
     const createHygieneRefusal = sendDisplayNameHygieneRefusal(res, name)
     if (createHygieneRefusal) return createHygieneRefusal
-    const requestedType = parsed.data.type
-    const rawProperty = parsed.data.property ?? {}
+    const requestedType = plan ? 'longText' : parsed.data.type
+    const rawProperty = plan ? { aiShortcut: { kind: 'summarize', sourceFieldIds: plan.sourceFieldIds }, assistantAuthoringViewId: plan.viewId } : parsed.data.property ?? {}
     const desiredOrder = parsed.data.order
 
     try {
@@ -14633,11 +14672,49 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageFields) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
+      let replayed = false
       await pool.transaction(async ({ query }) => {
+        if (plan) await query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')
         // Exact-anchor recovery binds its plan to the complete field schema. Join the canonical
         // sheet fence before reading or changing that schema so a create cannot commit between
         // the recovery transaction's schema hash and its final writes. Flag-off remains a no-op.
         await fenceWriterEntry(query, sheetId)
+        if (plan) {
+          await assertSheetLiveForUpdate(query, sheetId)
+          const { access, capabilities: current } = await resolveSheetCapabilities(req, query, sheetId)
+          if (!current.canManageFields || !current.canRead || !access.userId || !await assistantSessionAuthorityCurrent(query, access)
+            || await readBusinessAssistantMode(query, sheetId) !== 'inherit') throw new PermissionError('Action unavailable')
+          if (await findAssistantFollowUpGrid(query, sheetId, access) === plan.viewId) throw new PermissionError('Action unavailable')
+          let view = await tryResolveViewShared(query, plan.viewId, new Map())
+          if (!view || view.sheetId !== sheetId) throw new PermissionError('Action unavailable')
+          const scopes = await loadViewPermissionScopeMap(query, [view.id], access.userId)
+          if (!deriveViewPermissions([view], current, scopes)[view.id]?.canAccess) throw new PermissionError('Action unavailable')
+          if (isPersonalViewsEnabled()) {
+            const overlays = await fetchPersonalViewConfigsForViews(query, [view.id], access.userId)
+            view = applyPersonalViewOverlay(view, overlays.get(view.id))
+          }
+          const choices = await assistantSummaryInputs(query, sheetId, view.hiddenFieldIds ?? [], access.userId, current)
+          if (plan.sourceFieldIds.some(id => !choices.some(field => field.id === id))) throw new PermissionError('Source unavailable')
+          fieldId = 'fld_' + createHash('sha256').update(JSON.stringify([access.userId, access.authenticatedTenantId, sheetId, plan.requestId])).digest('hex').slice(0, 32)
+          const existing = (await query('SELECT name, type, property FROM meta_fields WHERE sheet_id = $1 AND id = $2', [sheetId, fieldId])).rows[0]
+          if (existing) {
+            const row = existing as { name: string; type: string; property: Record<string, unknown> }
+            const props = row.property
+            const config = parseAiShortcutConfig(props.aiShortcut)
+            const fieldScopeMap = await loadFieldPermissionScopeMap(query, sheetId, access.userId)
+            if (!deriveFieldPermissions([{ id: fieldId, type: row.type, property: props }], current, { hiddenFieldIds: view.hiddenFieldIds ?? [], fieldScopeMap })[fieldId]?.visible) throw new PermissionError('Action unavailable')
+            if (row.name !== name || row.type !== 'longText' || props.assistantAuthoringViewId !== plan.viewId || !config.ok
+              || config.config.kind !== 'summarize' || JSON.stringify(config.config.sourceFieldIds) !== JSON.stringify(plan.sourceFieldIds)) throw new ConflictError('Summary configuration changed')
+            replayed = true
+            return
+          }
+          const collision = await query(
+            `SELECT 1 FROM meta_fields WHERE sheet_id = $1 AND name = $2
+             UNION ALL SELECT 1 FROM meta_config_revisions WHERE sheet_id = $1 AND entity_type = 'field' AND entity_id = $3 LIMIT 1`,
+            [sheetId, name, fieldId],
+          )
+          if (collision.rows.length) throw new ConflictError('Summary configuration changed')
+        }
         const configBatchId = randomUUID() // T9-R1: one batchId per request — the new field + any shifted fields share it
         const { type, property } = await normalizeFieldWriteInput(
           query as unknown as QueryFn,
@@ -14715,6 +14792,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         })
       })
 
+      if (plan) {
+        invalidateFieldCache(sheetId)
+        return res.status(replayed ? 200 : 201).json({ ok: true, data: { fieldId, name } })
+      }
       const fieldRes = await pool.query(
         'SELECT id, name, type, property, "order" FROM meta_fields WHERE id = $1',
         [fieldId],
@@ -14724,6 +14805,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     } catch (err: any) {
       // W0-1 L4cov: creating an auto-number field runs `backfillAutoNumberField`, now fence-then-block-checked;
       // a durable recovery block surfaces here → 409 RECOVERY_IN_PROGRESS (same shape as reset/revert).
+      if (plan && err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
+      if (plan && (err instanceof ConflictError || err?.code === '40001' || err?.code === '40P01')) {
+        return res.status(409).json({ ok: false, error: { code: 'CONFLICT', message: 'Summary configuration changed or a concurrent write must be retried' } })
+      }
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
       }
@@ -18164,7 +18249,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!isBusinessAssistantEnabled()) return sendForbidden(res)
       if (!sheetIdParam || !viewIdParam || req.query.seed !== undefined || req.query.includeLinkSummaries !== undefined
         || (req.query.offset !== undefined && req.query.offset !== '0')
-        || (req.query.assistantDetail !== undefined && req.query.assistantDetail !== 'aiFields' && !assistantCount)
+        || (req.query.assistantDetail !== undefined && req.query.assistantDetail !== 'aiFields' && req.query.assistantDetail !== 'summarySources' && !assistantCount)
         || (req.query.limit !== undefined && (typeof req.query.limit !== 'string' || !/^[1-9][0-9]{0,8}$/.test(req.query.limit)))) {
         return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'A bounded first page of an explicit existing view is required' } })
       }
@@ -18188,6 +18273,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const resolved = await orRefuseSheetViewMismatch(res, resolveMetaSheetId(pool as unknown as { query: QueryFn }, {
         sheetId: sheetIdParam,
         viewId: viewIdParam,
+        freshView: assistant,
       }))
       // null = the view names another sheet; the values-free 404 is already on the wire (#5946).
       if (!resolved) return
@@ -18216,16 +18302,43 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // 404 above (it must add no oracle) and BEFORE every record query below, so the SQL itself asks for
       // at most the window. `readBound.bounded` is false for every ordinary sheet and every branch below
       // is then byte-identical to before.
+      // Evidence links open the ordinary workbench. Check the view again on that read even if
+      // access was withdrawn between the assistant's authorized locator and the native grid request.
+      const publishedProcurement = viewConfig?.config?.businessAssistantSharedProcurement === true
+      if (!assistant && viewConfig && (isBusinessAssistantEnabled() || publishedProcurement)) {
+        const query = pool.query.bind(pool)
+        const scopes = await loadViewPermissionScopeMap(query, [viewConfig.id], access.userId)
+        if (!deriveViewPermissions([viewConfig], capabilities, scopes)[viewConfig.id]?.canAccess
+          && (publishedProcurement || await isRegisteredProcurementGrid(query, sheetId))) return sendForbidden(res)
+      }
+      if (publishedProcurement && !access.isAdminRole) {
+        // Native page totals can precede the row-deny pass. A live publication whose audience
+        // becomes restricted must no longer expose the original membership through those totals.
+        const restricted = await pool.query(
+          `SELECT 1 FROM meta_sheets s WHERE s.id=$1 AND s.row_level_read_permissions_enabled AND
+            (COALESCE(s.conditional_read_rules,'[]'::jsonb) <> '[]'::jsonb OR EXISTS
+              (SELECT 1 FROM record_permissions p WHERE p.sheet_id=s.id AND p.access_level='none'))`, [sheetId],
+        )
+        if (restricted.rows.length) return sendForbidden(res)
+      }
       if (assistant) {
         if (!await assistantSessionAuthorityCurrent(pool.query.bind(pool), access)) return sendForbidden(res)
         if (!viewConfig || viewConfig.id !== viewIdParam) return sendSheetNotLive(res, 'absent')
         if (await readBusinessAssistantMode(pool.query.bind(pool), sheetId) !== 'inherit') return sendForbidden(res)
+        if (await findAssistantFollowUpGrid(pool.query.bind(pool), sheetId, access) === viewConfig.id) {
+          return sendForbidden(res, 'Use the authorized follow-up list for this grid')
+        }
         const scopes = await loadViewPermissionScopeMap(pool.query.bind(pool), [viewConfig.id], access.userId)
         if (!deriveViewPermissions([viewConfig], capabilities, scopes)[viewConfig.id]?.canAccess) return sendForbidden(res)
         if (isPersonalViewsEnabled()) {
           const overlays = await fetchPersonalViewConfigsForViews(pool.query.bind(pool), [viewConfig.id], access.userId)
           viewConfig = applyPersonalViewOverlay(viewConfig, overlays.get(viewConfig.id))
         }
+      }
+      if (assistant && req.query.assistantDetail === 'summarySources' && viewConfig) {
+        if (!capabilities.canManageFields) return sendForbidden(res)
+        const fields = await assistantSummaryInputs(pool.query.bind(pool), sheetId, viewConfig.hiddenFieldIds ?? [], access.userId, capabilities)
+        return res.json({ ok: true, data: { fields, modelAvailable: resolveShortcutAvailability(new AiProviderClient()) } })
       }
       const readBound = await resolvePeopleSheetReadBound(pool.query.bind(pool), sheetId)
       if (assistantCount && refuseBoundedSheetBulkRead(res, readBound)) return
@@ -18247,7 +18360,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       const [sheet, fields] = await Promise.all([
         loadSheetSummary(pool as unknown as { query: QueryFn }, sheetId),
-        loadSheetFields(pool as unknown as { query: QueryFn }, sheetId),
+        assistant ? loadFieldsForSheetShared(pool.query.bind(pool), sheetId) : loadSheetFields(pool as unknown as { query: QueryFn }, sheetId),
       ])
 
       if (!sheet) {
@@ -18277,6 +18390,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // appears in the returned field list (parity with how a masked lookup keeps its column); only
       // the per-row materialized value is withheld.
       allowedFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, visiblePropertyFields, allowedFieldIds)
+      if (assistant && viewConfig) {
+        const direct = visiblePropertyFields.filter(field => !AI_SHORTCUT_COMPUTED_SOURCE_TYPES.has(field.type))
+        const changed = await changedAssistantShortcutFieldIds(pool.query.bind(pool), sheetId)
+        const provenInputs = new Set([...allowedFieldIds].filter(id => !changed.has(id)))
+        const safe = assistantReadableShortcutFields(direct, provenInputs, viewConfig.hiddenFieldIds ?? [])
+        // A partial full-text search would present a different grid as an exact count. Refuse
+        // when the native search spans a derived value whose inputs we cannot establish.
+        if (search && visiblePropertyFields.some(field => allowedFieldIds.has(field.id) && !safe.has(field.id) && isSearchableFieldType(field.type))) {
+          return res.status(422).json({ ok: false, error: { code: 'ASSISTANT_SEARCH_UNAVAILABLE', message: 'This search contains unverified derived fields' } })
+        }
+        allowedFieldIds = safe
+      }
       if (assistant && req.query.assistantDetail === 'aiFields' && viewConfig) {
         const displayPermissions = deriveFieldPermissions(visiblePropertyFields, capabilities, { hiddenFieldIds: viewConfig.hiddenFieldIds ?? [], fieldScopeMap })
         const visible = visiblePropertyFields.filter(field => allowedFieldIds.has(field.id) && displayPermissions[field.id]?.visible)
@@ -18296,9 +18421,17 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // layer-1 (view.hidden_field_ids) stays display-only here (a readable-but-view-hidden field is still
       // searchable). Denied fields are SILENTLY dropped — NOT added to the "field doesn't exist" warning below.
       const searchableFields = visiblePropertyFields.filter((field) => allowedFieldIds.has(field.id) && isSearchableFieldType(field.type))
-      if (assistant && (rawSortRules.some(rule => !allowedFieldIds.has(rule.fieldId))
-        || collectLeafConditions(rawFilterInfo).some(condition => !allowedFieldIds.has(condition.fieldId)))) {
-        return sendForbidden(res)
+      const unavailableSelection = rawSortRules.some(rule => !allowedFieldIds.has(rule.fieldId))
+        || collectLeafConditions(rawFilterInfo).some(condition => !allowedFieldIds.has(condition.fieldId))
+      if (unavailableSelection) {
+        if (assistant || publishedProcurement) return sendForbidden(res)
+        if (isBusinessAssistantEnabled() && viewConfig) {
+          const published = await pool.query(
+            'SELECT 1 FROM business_assistant_shared_view_drafts WHERE sheet_id=$1 AND view_id=$2',
+            [sheetId, viewConfig.id],
+          )
+          if (published.rows.length) return sendForbidden(res)
+        }
       }
       const searchableFieldIds = searchableFields.map((field) => field.id)
       const warnings: string[] = []
@@ -18591,7 +18724,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           return res.status(413).json({ ok: false, error: { code: 'ASSISTANT_VIEW_TOO_LARGE', message: 'View exceeds the assistant processing limit' } })
         }
         const query = pool.query.bind(pool)
-        if (!access.isAdminRole && await loadRowLevelReadDenyEnabled(query, sheetId)) {
+        if (!access.isAdminRole && await loadRowLevelReadDenyEnabledStrict(query, sheetId)) {
           const denied = await loadDeniedRecordIds(query, sheetId, access.userId, rows.map(row => row.id))
           rows = rows.filter(row => !denied.has(row.id))
         }

@@ -3269,6 +3269,19 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
+  async assistantSummarySources(sheetId: string, viewId: string): Promise<{ fields: Array<{ id: string; name: string }>; modelAvailable: boolean }> {
+    const res = await this.fetchAssistant(`/api/multitable/view${qs({ sheetId, viewId, assistant: 'true', assistantDetail: 'summarySources' })}`)
+    return this.parseJson(res)
+  }
+
+  async createAssistantSummaryField(input: { sheetId: string; viewId: string; name: string; sourceFieldIds: string[]; requestId: string }): Promise<{ fieldId: string; name: string }> {
+    const { sheetId, name, ...assistantSummary } = input
+    const res = await this.fetchAssistant('/api/multitable/fields', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sheetId, name, assistantSummary }),
+    })
+    return this.parseJson(res)
+  }
+
   async suggestAssistantTableStructure(sheetId: string, question: string): Promise<{
     structure: Pick<AssistantTableInput, 'name' | 'fields' | 'kanbanField'> | null
   }> {

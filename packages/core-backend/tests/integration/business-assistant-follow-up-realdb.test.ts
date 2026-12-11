@@ -1,0 +1,351 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import type { Server } from 'node:http'
+import express from 'express'
+import jwt from 'jsonwebtoken'
+import request from 'supertest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import type { poolManager as MainPool } from '../../src/integration/db/connection-pool'
+
+const suffix = randomUUID().slice(0, 8)
+const org = 'b2-' + suffix
+const alternateOrg = 'other-' + suffix
+const actor = 'creator-' + suffix
+const reader = 'viewer-' + suffix
+const editor = 'editor-' + suffix
+const base = 'base_src_' + suffix
+const target = 'base_dst_' + suffix
+const first = 'source_one_' + suffix
+const second = 'source_two_' + suffix
+const secret = 'quote_' + suffix
+const extraFilter = 'scope_' + suffix
+const key = randomBytes(32).toString('hex')
+const prefix = '/api/multitable/business-assistant/follow-up-drafts'
+let sheetId: string, viewId: string, replyField: string
+let pools: typeof MainPool, server: Server
+const q = (sql: string, args?: unknown[]) => pools.get().query(sql, args)
+const auth = (userId: string, tenantId: string | null = org) =>
+  'Bearer ' + jwt.sign({ userId, ...(tenantId ? { tenantId } : {}) }, key, { expiresIn: '5m' })
+const definition = () => ({ baseId: target, name: '采购跟进表', source: {
+  sheetId, viewId, projectNo: '项目甲', purchaseOption: '外购', intent: 'unanswered_purchases',
+} })
+const preview = (token = auth(actor)) => request(server).post(prefix).set('Authorization', token).send(definition())
+const commit = (id: string, token = auth(actor)) => request(server).post(`${prefix}/${id}/commit`).set('Authorization', token).send({ version: 1 })
+type Result = { sheetId: string; viewId: string }
+const path = (r: Result) => `/api/multitable/sheets/${r.sheetId}/business-assistant/follow-up`
+const list = (result: Result, token = auth(actor), exporting = false) =>
+  request(server).get(path(result)).set('Authorization', token).query({ viewId: result.viewId, ...(exporting ? { purpose: 'export' } : {}) })
+const origin = (r: Result, id: string, token = auth(actor)) =>
+  request(server).get(`${path(r)}/items/${id}/source`).set('Authorization', token).query({ viewId: r.viewId })
+const patch = (r: Result, id: string, values: Record<string, unknown>, token = auth(actor)) =>
+  request(server).patch(`${path(r)}/items/${id}`).set('Authorization', token).send({ viewId: r.viewId, ...values })
+async function makeDraft() {
+  const p = await preview()
+  expect(p.status, JSON.stringify(p.body)).toBe(201)
+  return p.body.data.draftId as string
+}
+async function makeTable(): Promise<Result> {
+  const c = await commit(await makeDraft())
+  expect(c.status, JSON.stringify(c.body)).toBe(201)
+  return c.body.data
+}
+
+describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up through JWT and PostgreSQL', () => {
+  beforeAll(async () => {
+    for (const [name, value] of Object.entries({
+      NODE_ENV: 'production', SECRET_PROVIDER: 'env', JWT_SECRET: key, RBAC_BYPASS: 'false', RBAC_TOKEN_TRUST: 'false',
+      RBAC_OPTIONAL: '0', DB_SSL: 'false', BUSINESS_ASSISTANT_ENABLED: 'true', MULTITABLE_ENABLE_PERSONAL_VIEWS: 'true',
+    })) vi.stubEnv(name, value)
+    ;({ poolManager: pools } = await import('../../src/integration/db/connection-pool'))
+    const { jwtAuthMiddleware } = await import('../../src/auth/jwt-middleware')
+    const { univerMetaRouter } = await import('../../src/routes/univer-meta')
+    const { getObjectFieldId, getObjectSheetId, getObjectViewId } = await import('../../src/multitable/provisioning')
+    const project = org + ':integration-core', object = 'plm_stock_preparation_main'
+    sheetId = getObjectSheetId(project, object)
+    viewId = getObjectViewId(project, object, 'prep-fill')
+    const field = (name: string) => getObjectFieldId(project, object, name)
+    replyField = field('procurementReply')
+    const app = express()
+    app.use(express.json(), jwtAuthMiddleware)
+    app.use('/api/multitable', univerMetaRouter())
+    server = app.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    for (const [user, permissions] of [
+      [actor, ['multitable:write', 'multitable:manage-schema', 'multitable:base:read']],
+      [reader, ['multitable:read', 'multitable:base:read']],
+      [editor, ['multitable:write', 'multitable:base:read']],
+    ] as const) {
+      await q(`INSERT INTO users (id,email,name,password_hash,role,permissions,is_active,is_admin,activation_status,local_password_set,must_change_password)
+        VALUES ($1,$2,$1,'synthetic','member',$3::jsonb,true,false,'activated',true,false)`,
+      [user, user + '@example.invalid', JSON.stringify(permissions)])
+      await q('INSERT INTO user_orgs (user_id,org_id,is_active) VALUES ($1,$2,true),($1,$3,true)', [user,org,alternateOrg])
+    }
+    await q('INSERT INTO meta_bases (id,name,owner_id) VALUES ($1,$1,$3),($2,$2,$3)', [base,target,actor])
+    await q('INSERT INTO meta_sheets (id,name,base_id,row_level_read_permissions_enabled) VALUES ($1,$1,$2,true)', [sheetId,base])
+    await q(`INSERT INTO plugin_multitable_object_registry (sheet_id,project_id,object_id,plugin_name)
+      VALUES ($1,$2,$3,'plugin-integration-core')`, [sheetId,project,object])
+    const filter = { conditions: [{ fieldId: extraFilter, operator: 'is', value: 'show' }] }
+    await q(`INSERT INTO meta_views (id,sheet_id,name,type,filter_info) VALUES ($1,$2,'采购现场','grid',$3::jsonb)`,
+      [viewId,sheetId,JSON.stringify(filter)])
+    const definitions = [
+      [field('projectNo'), 'string', { stockPreparation: { ownership: 'plm_system' } }],
+      [field('componentName'), 'string', { stockPreparation: { ownership: 'plm_system' } }],
+      [field('active'), 'boolean', { stockPreparation: { ownership: 'plm_system' } }],
+      [replyField, 'string', { stockPreparation: { ownership: 'human_preserved' } }],
+      [field('makeOrBuy'), 'select', { options: [{ value: '外购' }, { value: '自制' }],
+        stockPreparation: { ownership: 'human_preserved', optionSource: { type: 'config_info', key: 'make_or_buy' } } }],
+      [secret, 'string', {}], [extraFilter, 'string', {}],
+    ] as const
+    for (const [n, [id, type, property]] of definitions.entries()) {
+      await q('INSERT INTO meta_fields (id,sheet_id,name,type,property,"order") VALUES ($1,$2,$1,$3,$4::jsonb,$5)',
+        [id,sheetId,type,JSON.stringify(property),n])
+    }
+    for (const [id, name] of [[first, '合成物料一'],[second, '合成物料二']]) {
+      await q('INSERT INTO meta_records (id,sheet_id,data) VALUES ($1,$2,$3::jsonb)', [id,sheetId,JSON.stringify({
+        [field('projectNo')]: '项目甲', [field('active')]: true, [field('makeOrBuy')]: '外购', [replyField]: '',
+        [field('componentName')]: name, [secret]:'合成受限报价', [extraFilter]:'show',
+      })])
+    }
+  })
+
+  afterAll(async () => {
+    if (server?.listening) {
+      const closed = once(server, 'close'); server.close(); await closed
+    }
+    if (pools) {
+      await q('DELETE FROM meta_config_revisions WHERE actor_id=$1', [actor])
+      await q('DELETE FROM field_permissions WHERE sheet_id=$1 OR sheet_id IN (SELECT id FROM meta_sheets WHERE base_id=$2)', [sheetId,target])
+      await q('DELETE FROM record_permissions WHERE sheet_id=$1 OR sheet_id IN (SELECT id FROM meta_sheets WHERE base_id=$2)', [sheetId,target])
+      await q('DELETE FROM business_assistant_follow_up_drafts WHERE tenant_id=$1',[org])
+      await q('DELETE FROM meta_sheets WHERE base_id IN ($1,$2)', [base,target])
+      await q('DELETE FROM meta_bases WHERE id IN ($1,$2)', [base,target])
+      await q('DELETE FROM user_orgs WHERE org_id IN ($1,$2)', [org,alternateOrg])
+      await q('DELETE FROM users WHERE id IN ($1,$2,$3)', [actor,reader,editor])
+    }
+    vi.unstubAllEnvs()
+  })
+
+  it('freezes scope, binds actor and signed tenant, commits once and keeps source work out of generic records', async () => {
+    expect((await preview(auth(actor, null))).status).toBe(404)
+    expect((await preview(auth(actor, alternateOrg))).status).toBe(404)
+    expect((await preview(auth(reader))).status).toBe(403)
+    const p = await preview()
+    expect(p.status, JSON.stringify(p.body)).toBe(201)
+    expect(p.body.data).toMatchObject({ recordCount: 2, audience: 'source_and_target', items: [{ label: '合成物料一' }, { label: '合成物料二' }] })
+    const draftId = p.body.data.draftId
+    expect((await commit(draftId, auth(editor))).status).toBe(404)
+    expect((await commit(draftId, auth(actor, alternateOrg))).status).toBe(404)
+    await q('UPDATE meta_records SET version=version+1 WHERE id=$1', [first])
+    expect((await commit(draftId)).body.error.code).toBe('DRAFT_SOURCE_CHANGED')
+    const id = await makeDraft()
+    const [a, b] = await Promise.all([commit(id), commit(id)])
+    expect([a.status,b.status].sort(), JSON.stringify([a.body,b.body])).toEqual([200,201])
+    expect(a.body.data.sheetId).toBe(b.body.data.sheetId)
+    const r: Result = a.body.data
+    expect((await q('SELECT id FROM meta_records WHERE sheet_id=$1',[r.sheetId])).rows).toEqual([])
+    expect((await q('SELECT description FROM meta_sheets WHERE id=$1',[r.sheetId])).rows[0].description).toBeNull()
+    const ordinary = await request(server).get('/api/multitable/view').set('Authorization',auth(reader)).query(r)
+    expect(ordinary.status).toBe(200)
+    expect(ordinary.body.data.rows).toEqual([])
+    expect(JSON.stringify(ordinary.body)).not.toMatch(/合成物料|合成受限报价|项目甲/)
+    const genericCount = await request(server).get('/api/multitable/view').set('Authorization',auth(reader))
+      .query({ ...r, assistant: 'true', assistantDetail: 'count' })
+    expect(genericCount.status).toBe(403)
+    expect(genericCount.body).not.toHaveProperty('data')
+    const assistantGrid = await request(server).get('/api/multitable/view').set('Authorization',auth(reader))
+      .query({ ...r, assistant:'true' })
+    expect(assistantGrid.status).toBe(403)
+    expect(assistantGrid.body).not.toHaveProperty('data')
+    const exported = await request(server).get(`/api/multitable/sheets/${r.sheetId}/export-xlsx`)
+      .query({ viewId: r.viewId }).set('Authorization',auth(reader)).buffer(true).parse((res, callback) => {
+        const chunks: Buffer[] = []
+        res.on('data', chunk => chunks.push(Buffer.from(chunk)))
+        res.on('end', () => callback(null, Buffer.concat(chunks)))
+      })
+    expect(exported.status).toBe(200)
+    const xlsx = await import('xlsx')
+    const workbook = xlsx.read(exported.body, { type: 'buffer' })
+    expect(xlsx.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { header: 1 })).toEqual([['状态','负责人','复核意见']])
+    expect((await list(r,auth(reader, alternateOrg))).status).toBe(404)
+    const result = await list(r,auth(reader))
+    expect(result.status, JSON.stringify(result.body)).toBe(200)
+    expect(result.body.data.items[0]).toMatchObject({ owner:'', note:'', status:'待处理', editableFields:[] })
+    expect((await list(r,auth(reader),true)).body.data).toMatchObject({ canExport:true })
+    const item = result.body.data.items[0]
+    expect((await patch(r,item.id,{version:1,note:'无权'},auth(reader))).status).toBe(403)
+    expect((await origin(r,item.id,auth(reader))).body.data).toEqual({ baseId:base,sheetId,viewId,recordId:first })
+    const changes = await Promise.all([patch(r,item.id,{version:1,owner:'采购员'},auth(editor)), patch(r,item.id,{version:1,note:'复核'},auth(editor))])
+    expect(changes.map(c=>c.status).sort(), JSON.stringify(changes.map(c=>c.body))).toEqual([200,409])
+    await q(`UPDATE meta_sheets SET grid_export_closure='stock_prep_pilot',grid_export_closed_at=now() WHERE id=$1`, [sheetId])
+    try {
+      expect((await list(r,auth(reader))).body.data.canExport).toBe(false)
+      expect((await list(r,auth(reader),true)).status).toBe(403)
+    } finally { await q('UPDATE meta_sheets SET grid_export_closure=NULL,grid_export_closed_at=NULL WHERE id=$1',[sheetId]) }
+    expect((await q('SELECT data->>$2 AS reply FROM meta_records WHERE id=$1',[first,replyField])).rows[0].reply).toBe('')
+  })
+
+  it('rechecks row, required and originally filtered fields before list, source navigation, update or export', async () => {
+    const r = await makeTable()
+    const before = await list(r,auth(editor))
+    const [item1,item2] = before.body.data.items
+    await q(`INSERT INTO record_permissions (sheet_id,record_id,subject_type,subject_id,access_level)
+      VALUES ($1,$2,'user',$3,'none')`, [sheetId,first,editor])
+    try {
+      const visible = await list(r,auth(editor))
+      expect(visible.body.data.items.map((item:{id:string})=>item.id)).toEqual([item2.id])
+      expect((await origin(r,item1.id,auth(editor))).status).toBe(404)
+      expect((await patch(r,item1.id,{version:1,status:'已完成'},auth(editor))).status).toBe(404)
+      expect((await list(r,auth(editor),true)).body.data.items).toEqual(visible.body.data.items)
+    } finally { await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND subject_id=$2',[sheetId,editor]) }
+    await q(`UPDATE meta_records SET data=jsonb_set(data,ARRAY[$2::text],'"已回复"'::jsonb),version=version+1 WHERE id=$1`,[first,replyField])
+    try {
+      expect((await origin(r,item1.id,auth(reader))).body.data.recordId).toBe(first)
+    } finally {
+      await q(`UPDATE meta_records SET data=jsonb_set(data,ARRAY[$2::text],'""'::jsonb),version=version+1 WHERE id=$1`,[first,replyField])
+    }
+    const prior = (await q('SELECT filter_info FROM meta_views WHERE id=$1',[viewId])).rows[0].filter_info
+    await q("UPDATE meta_views SET filter_info='{}'::jsonb WHERE id=$1",[viewId])
+    await q(`INSERT INTO field_permissions (sheet_id,field_id,subject_type,subject_id,visible,read_only)
+      VALUES ($1,$2,'user',$3,false,true)`, [sheetId,extraFilter,editor])
+    try {
+      expect((await list(r,auth(editor))).body.data).toMatchObject({ canExport:false,items:[] })
+      expect((await origin(r,item1.id,auth(editor))).status).toBe(404)
+      expect((await list(r,auth(editor),true)).status).toBe(403)
+    } finally {
+      await q('DELETE FROM field_permissions WHERE sheet_id=$1 AND field_id=$2 AND subject_id=$3',[sheetId,extraFilter,editor])
+      await q('UPDATE meta_views SET filter_info=$2::jsonb WHERE id=$1',[viewId,JSON.stringify(prior)])
+    }
+    await q('UPDATE meta_sheets SET business_assistant_disabled=true WHERE id=$1',[sheetId])
+    try {
+      expect((await list(r,auth(editor))).body.data.items).toEqual([])
+      expect((await origin(r,item1.id,auth(editor))).status).toBe(404)
+      expect((await commit((await q('SELECT id FROM business_assistant_follow_up_drafts WHERE sheet_id=$1',[r.sheetId])).rows[0].id)).status).toBe(404)
+    } finally { await q('UPDATE meta_sheets SET business_assistant_disabled=false WHERE id=$1',[sheetId]) }
+  })
+
+  it('applies target visibility, field write locks and conditional rules before returning work cells', async () => {
+    const r = await makeTable()
+    const fieldIds = (await q('SELECT field_ids FROM business_assistant_follow_up_tables WHERE sheet_id=$1',[r.sheetId])).rows[0].field_ids
+    const [item] = (await list(r)).body.data.items
+    expect((await patch(r,item.id,{version:1,owner:'同事',note:'受控意见',status:'跟进中'})).status).toBe(200)
+    await q(`INSERT INTO field_permissions (sheet_id,field_id,subject_type,subject_id,visible,read_only)
+      VALUES ($1,$2,'user',$3,false,true),($1,$4,'user',$3,true,true)`,[r.sheetId,fieldIds.note,editor,fieldIds.owner])
+    const items = (await list(r,auth(editor))).body.data.items
+    expect(items[0]).not.toHaveProperty('note')
+    expect(items[0].editableFields).toEqual(['status'])
+    expect((await patch(r,item.id,{version:2,owner:'拒绝'},auth(editor))).status).toBe(403)
+    const maskedExport = await list(r,auth(editor),true)
+    expect(maskedExport.status).toBe(200)
+    expect(maskedExport.body.data.items).toEqual(items)
+    expect(JSON.stringify(maskedExport.body)).not.toContain('受控意见')
+    await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true,conditional_read_rules=$2::jsonb WHERE id=$1',
+      [r.sheetId,JSON.stringify([{id:'deny-wip',fieldId:fieldIds.status,operator:'eq',value:'跟进中',effect:'deny_read'}])])
+    expect((await list(r,auth(editor))).body.data.items.map((i:{id:string})=>i.id)).not.toContain(item.id)
+    expect((await origin(r,item.id,auth(editor))).status).toBe(404)
+    await q('UPDATE meta_sheets SET deleted_at=now() WHERE id=$1',[r.sheetId])
+    expect((await list(r,auth(reader))).status).toBe(404)
+    await q('UPDATE meta_sheets SET deleted_at=NULL WHERE id=$1',[r.sheetId])
+    expect((await origin(r,item.id,auth(editor))).status).toBe(404)
+  })
+
+  it('refuses item values and existence if a work column is replaced or its original identity is missing', async () => {
+    const r = await makeTable()
+    const [item] = (await list(r)).body.data.items
+    await patch(r, item.id, { version: 1, note: '原始工作意见' })
+    const config = (await q('SELECT field_ids,disclosure FROM business_assistant_follow_up_tables WHERE sheet_id=$1', [r.sheetId])).rows[0]
+    await q("UPDATE business_assistant_follow_up_tables SET disclosure=disclosure-'targetFieldIdentities' WHERE sheet_id=$1", [r.sheetId])
+    expect((await list(r)).status).toBe(404)
+    await q('UPDATE business_assistant_follow_up_tables SET disclosure=$2::jsonb WHERE sheet_id=$1', [r.sheetId, JSON.stringify(config.disclosure)])
+    const id = config.field_ids.note
+    const previous = (await q('DELETE FROM meta_fields WHERE id=$1 RETURNING name,type,property', [id])).rows[0]
+    await q('INSERT INTO meta_fields(id,sheet_id,name,type,property) VALUES($1,$2,$3,$4,$5::jsonb)', [id,r.sheetId,previous.name,previous.type,JSON.stringify(previous.property)])
+    for (const response of [await list(r), await list(r, auth(actor), true), await origin(r, item.id), await patch(r, item.id, { version: 2, owner: '复核' })]) {
+      expect(response.status).toBe(404)
+      expect(JSON.stringify(response.body)).not.toContain('原始工作意见')
+    }
+  })
+
+  it('preserves target notes across source recycling without binding them to a reused source id', async () => {
+    const r = await makeTable()
+    const [item] = (await list(r)).body.data.items
+    await patch(r,item.id,{version:1,note:'保留原事项'})
+    const old = (await q('SELECT id,sheet_id,data,version,created_at::text AS birth FROM meta_records WHERE id=$1',[first])).rows[0]
+    await q('DELETE FROM meta_records WHERE id=$1',[first])
+    expect((await origin(r,item.id)).status).toBe(404)
+    await q('INSERT INTO meta_records (id,sheet_id,data,version) VALUES ($1,$2,$3::jsonb,$4)',
+      [old.id,old.sheet_id,JSON.stringify(old.data),old.version])
+    try {
+      expect((await origin(r,item.id)).status).toBe(404)
+      expect((await patch(r,item.id,{version:2,note:'不应修改'})).status).toBe(404)
+      expect((await list(r)).body.data.items).toHaveLength(1)
+      expect((await q('SELECT note FROM business_assistant_follow_up_items WHERE id=$1',[item.id])).rows[0].note).toBe('保留原事项')
+    } finally {
+      await q('UPDATE meta_records SET created_at=$2::timestamptz WHERE id=$1',[first,old.birth])
+    }
+  })
+
+  it('restricts own-write grantees and rolls back every work row and receipt on a late database failure', async () => {
+    const draftId = await makeDraft()
+    const existing = (await q('SELECT id FROM meta_sheets WHERE base_id=$1 ORDER BY id',[target])).rows
+    const pool = pools.get()
+    const transaction = pool.transaction.bind(pool)
+    const injection = vi.spyOn(pool,'transaction').mockImplementation(handler => transaction(async client => handler({
+      ...client, query: async (sql, params, options) => {
+        if (typeof sql === 'string' && sql.startsWith('UPDATE business_assistant_follow_up_drafts') && params?.[0] === draftId) {
+          await client.query('SELECT 1 / 0')
+        }
+        return client.query(sql,params,options)
+      },
+    })))
+    try {
+      expect((await commit(draftId)).status).toBe(503)
+    } finally { injection.mockRestore() }
+    expect((await q('SELECT id FROM meta_sheets WHERE base_id=$1 ORDER BY id',[target])).rows).toEqual(existing)
+    expect((await q('SELECT sheet_id FROM business_assistant_follow_up_drafts WHERE id=$1',[draftId])).rows).toEqual([{sheet_id:null}])
+    const c = await commit(draftId)
+    expect(c.status).toBe(201)
+    const r:Result = c.body.data
+    // A member granted write-own can edit their own work records. These private rows were created by the draft actor.
+    await q(`INSERT INTO spreadsheet_permissions (sheet_id,subject_type,subject_id,perm_code)
+      VALUES ($1,'user',$2,'spreadsheet:write-own')`,[r.sheetId,reader])
+    try {
+      const own = await list(r,auth(reader))
+      expect(own.status).toBe(200)
+      expect(own.body.data.items[0].editableFields).toEqual([])
+      expect((await patch(r,own.body.data.items[0].id,{version:1,note:'不可写'},auth(reader))).status).toBe(403)
+    } finally { await q('DELETE FROM spreadsheet_permissions WHERE sheet_id=$1 AND subject_id=$2',[r.sheetId,reader]) }
+  })
+
+  it('applies target shared and personal work-cell filters to lists, edits, evidence and exports', async () => {
+    const r = await makeTable()
+    const [started, waiting] = (await list(r)).body.data.items
+    await patch(r,started.id,{version:1,status:'跟进中'})
+    const fieldId = (await q('SELECT field_ids FROM business_assistant_follow_up_tables WHERE sheet_id=$1',[r.sheetId])).rows[0].field_ids.status
+    const filter = (value:string) => ({ conditions:[{fieldId,operator:'is',value}] })
+    await q('UPDATE meta_views SET filter_info=$2::jsonb WHERE id=$1',[r.viewId,JSON.stringify(filter('跟进中'))])
+    expect((await list(r)).body.data.items.map((item:{id:string})=>item.id)).toEqual([started.id])
+    expect((await origin(r,waiting.id)).status).toBe(404)
+    await q('INSERT INTO meta_view_personal_configs (view_id,user_id,config) VALUES ($1,$2,$3::jsonb)',
+      [r.viewId,editor,JSON.stringify({filterInfo:filter('待处理')})])
+    const personalized = (await list(r,auth(editor),true)).body.data.items
+    expect(personalized.map((item:{id:string})=>item.id)).toEqual([waiting.id])
+    expect((await patch(r,started.id,{version:2,note:'隐藏'},auth(editor))).status).toBe(404)
+    await q('UPDATE meta_views SET group_info=$2::jsonb WHERE id=$1',[r.viewId,JSON.stringify({fieldId})])
+    expect((await list(r)).status).toBe(404)
+    expect((await list(r,auth(editor),true)).status).toBe(404)
+  })
+
+  it('keeps personal-scope items private even after the creator removes the personal filter', async () => {
+    await q(`INSERT INTO meta_view_personal_configs (view_id,user_id,config) VALUES ($1,$2,$3::jsonb)`,
+      [viewId,actor,JSON.stringify({ filterInfo:{conditions:[{fieldId:extraFilter,operator:'is',value:'show'}]} })])
+    const p = await preview()
+    expect(p.body.data.audience).toBe('actor_only')
+    const c = await commit(p.body.data.draftId)
+    expect(c.status).toBe(201)
+    const r:Result = c.body.data
+    await q('DELETE FROM meta_view_personal_configs WHERE view_id=$1 AND user_id=$2',[viewId,actor])
+    expect((await list(r)).body.data.items).toHaveLength(2)
+    expect((await list(r,auth(reader))).body.data.items).toEqual([])
+    expect((await list(r,auth(reader),true)).status).toBe(403)
+  })
+})

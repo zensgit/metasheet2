@@ -441,6 +441,7 @@ export interface MetaScopedPermissions {
 
 // --- Context (GET /api/multitable/context) ---
 export interface MetaContext {
+  businessAssistantFollowUpViewId?: string
   base?: MetaBase | null
   sheet?: MetaSheet | null
   sheets: MetaSheet[]
