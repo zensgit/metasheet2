@@ -14442,6 +14442,182 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/multitable/sheets/{sheetId}/manual-rows/parent-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List readable parent choices for manual supplementary rows */
+        get: {
+            parameters: {
+                query?: {
+                    q?: string;
+                    limit?: number;
+                };
+                header?: never;
+                path: {
+                    sheetId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Parent choices after applying record and field visibility. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            ok: boolean;
+                            data: {
+                                items: components["schemas"]["StockPreparationManualParentOption"][];
+                                truncated: boolean;
+                            };
+                        };
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+                409: components["responses"]["Conflict"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/manual-rows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a manual supplementary row and optionally associate a stable parent */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    sheetId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        data?: {
+                            [key: string]: unknown;
+                        };
+                        parentRef?: components["schemas"]["StockPreparationManualParentRef"];
+                    };
+                };
+            };
+            responses: {
+                /** @description Saved manual supplementary row. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            ok: boolean;
+                            data: {
+                                record: components["schemas"]["MultitableRecord"];
+                            };
+                        };
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+                409: components["responses"]["Conflict"];
+                /** @description Invalid parent or missing required material fields. */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/records/{recordId}/manual-fields": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Edit manual material fields, reassign a parent, or supply its drawing number */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    recordId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        sheetId?: string;
+                        expectedVersion?: number;
+                        data: {
+                            [key: string]: unknown;
+                        };
+                        parentRef?: components["schemas"]["StockPreparationManualParentRef"];
+                        /**
+                         * Format: uuid
+                         * @description Atomically number this existing parent using its name and new drawing number in data. The path record must belong to this parent.
+                         */
+                        numberParentId?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Versions and authorized data for the modified records. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            ok: boolean;
+                            data: components["schemas"]["MultitablePatchResult"];
+                        };
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+                409: components["responses"]["Conflict"];
+                /** @description Invalid parent assignment or drawing number. */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        trace?: never;
+    };
     "/api/multitable/records/{recordId}": {
         parameters: {
             query?: never;
@@ -21935,8 +22111,56 @@ export interface components {
             capabilityOrigin?: components["schemas"]["MultitableCapabilityOrigin"];
             permissions?: components["schemas"]["MultitableScopedPermissions"];
         };
+        StockPreparationManualParentRef: {
+            /** @enum {string} */
+            kind: "new";
+        } | {
+            /** @enum {string} */
+            kind: "parent";
+            /** Format: uuid */
+            id: string;
+        } | {
+            /** @enum {string} */
+            kind: "record";
+            id: string;
+        };
+        StockPreparationManualParentOption: {
+            /** @enum {string} */
+            kind: "parent" | "component";
+            /** @description Empty when the drawing number is pending. */
+            code: string;
+            name: string | null;
+            childCount?: number;
+            /**
+             * Format: uuid
+             * @description Stable identity scoped to this sheet.
+             */
+            parentId?: string;
+            /** @description Material record used to establish a stable parent. */
+            recordId?: string;
+            /** @description A visible child that can locate the parent for numbering. */
+            childRecordId?: string;
+        };
         MultitableCapabilities: {
             canRead: boolean;
+            stockPreparationManualRows?: {
+                /** @enum {string} */
+                state: "allowed" | "disabled" | "unavailable";
+                reason?: string;
+                editableFieldIds: string[];
+                requiredFieldIds: string[];
+                dialogFieldIds?: string[];
+                /** @description The sheet allows a new manual parent to start with only its name. */
+                allowUnnumberedParents?: boolean;
+                /** @description Existing stable parent identities can be selected on this sheet. */
+                stableParentOptions?: boolean;
+                componentCodeFieldId?: string;
+                componentNameFieldId?: string;
+                parentFieldIds?: {
+                    code: string;
+                    name: string;
+                };
+            };
             /** @description Present and true when a reader can use the manual supplementary row filter on the current sheet. */
             stockPreparationManualRowsFilter?: boolean;
             canCreateRecord: boolean;

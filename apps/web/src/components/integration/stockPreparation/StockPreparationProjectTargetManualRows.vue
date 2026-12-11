@@ -60,8 +60,14 @@
       data-testid="stock-prep-project-manual-rows-set"
       :data-target-policy="nextPolicy"
       :disabled="busy"
-      @click="openPrompt"
+      @click="openPrompt()"
     >{{ bi(actionEntry.zh, actionEntry.en) }}</button>
+    <button v-if="canOfferSet && !prompt" type="button" class="sp-mr__link" data-testid="stock-prep-unnumbered-parent-set"
+      :disabled="busy" @click="openPrompt('unnumberedParents')">
+      {{ state.allowUnnumberedParents
+        ? bi('关闭无图号父组件', 'Disable unnumbered parent components')
+        : bi('允许新建父组件时不填图号', 'Allow parent components without a drawing number') }}
+    </button>
     <div v-if="prompt" class="sp-mr__prompt" role="group" data-testid="stock-prep-project-manual-rows-prompt" :data-target-policy="prompt.policy">
       <p class="sp-mr__hint">{{ bi(confirmEntry.zh, confirmEntry.en) }}</p>
       <label class="sp-mr__field">
@@ -316,10 +322,10 @@ function promptContextIsCurrent(context: PromptContext): boolean {
 
 // The switch control's own state — declared before the watch below, which clears it on a project change.
 const busy = ref(false)
-const prompt = ref<{ policy: StockPrepManualRowsPolicy; context: PromptContext } | null>(null)
+const prompt = ref<{ policy: StockPrepManualRowsPolicy; context: PromptContext; setting?: 'unnumberedParents' } | null>(null)
 const typed = ref('')
 type Notice =
-  | { kind: 'allowed' | 'disabled' | 'unchanged' | 'mismatch' | 'not_permitted' }
+  | { kind: 'allowed' | 'disabled' | 'unchanged' | 'mismatch' | 'not_permitted' | 'parents_allowed' | 'parents_disabled' }
   | { kind: 'refused'; status: number; code: string | null }
 const notice = ref<Notice | null>(null)
 
@@ -382,12 +388,18 @@ const statusEntry = computed<StockPrepPlainEntry>(() => {
   return current && current.policySource === 'set' ? text('status_allowed') : text('status_allowed_default')
 })
 const actionEntry = computed<StockPrepPlainEntry>(() => text(nextPolicy.value === 'disabled' ? 'action_disable' : 'action_allow'))
-const confirmEntry = computed<StockPrepPlainEntry>(() => text(prompt.value && prompt.value.policy === 'disabled' ? 'confirm_disable' : 'confirm_allow'))
+const confirmEntry = computed<StockPrepPlainEntry>(() => {
+  if (prompt.value?.setting === 'unnumberedParents') return prompt.value.policy === 'allowed'
+    ? { zh: '允许本表新建无图号父组件，之后可补录图号。', en: 'Allow new parent components without a drawing number on this sheet.' }
+    : { zh: '关闭后，新建父组件须填写图号。', en: 'Require drawing numbers for new parent components on this sheet.' }
+  return text(prompt.value?.policy === 'disabled' ? 'confirm_disable' : 'confirm_allow')
+})
 const typePrompt = computed<StockPrepPlainEntry>(() => stockPrepProjectTargetPlain('confirm_type_project_no') ?? { zh: '请输入项目号确认:', en: 'Type the project number to confirm:' })
 
-function openPrompt(): void {
+function openPrompt(setting?: 'unnumberedParents'): void {
   if (!canOfferSet.value) return
-  prompt.value = { policy: nextPolicy.value, context: currentPromptContext() }
+  const policy = setting === 'unnumberedParents' ? (state.value?.allowUnnumberedParents ? 'disabled' : 'allowed') : nextPolicy.value
+  prompt.value = { policy, context: currentPromptContext(), setting }
   typed.value = ''
   notice.value = null
 }
@@ -408,7 +420,7 @@ async function confirmSet(): Promise<void> {
   busy.value = true
   const projectNo = asked.context.projectNo
   try {
-    const outcome = await setStockPreparationManualRows({ api: resolveApi(), canSet: canSet.value }, projectNo, typed.value, asked.policy)
+    const outcome = await setStockPreparationManualRows({ api: resolveApi(), canSet: canSet.value }, projectNo, typed.value, asked.policy, asked.setting)
     // An answer for a project, scope or session the section has left is not painted here.
     if (!promptContextIsCurrent(asked.context)) return
     if (outcome.kind === 'mismatch') {
@@ -421,9 +433,9 @@ async function confirmSet(): Promise<void> {
       const { written: _written, changed, ...readBack } = outcome.result
       readTicket += 1
       load.value = { kind: 'ready', state: readBack }
-      let kind: 'allowed' | 'disabled' | 'unchanged' = 'unchanged'
-      if (changed) kind = readBack.policy === 'disabled' ? 'disabled' : 'allowed'
-      notice.value = { kind }
+      if (!changed) notice.value = { kind: 'unchanged' }
+      else if (asked.setting === 'unnumberedParents') notice.value = { kind: readBack.allowUnnumberedParents ? 'parents_allowed' : 'parents_disabled' }
+      else notice.value = { kind: readBack.policy === 'disabled' ? 'disabled' : 'allowed' }
       return
     }
     notice.value = outcome.kind === 'not_permitted' ? { kind: 'not_permitted' } : { kind: 'refused', status: outcome.status, code: outcome.code }

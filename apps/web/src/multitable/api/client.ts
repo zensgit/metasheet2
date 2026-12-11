@@ -41,6 +41,7 @@ import type {
   CreateRecordInput,
   PatchManualRowFieldsInput,
   MetaManualRowParentOptionsPage,
+  MetaManualParentRef,
   PatchRecordsInput,
   FormSubmitInput,
   MultitableComment,
@@ -3849,11 +3850,11 @@ export class MultitableApiClient implements CommentsApiClient {
 
   // 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.2–§3.4; host routes of #6664, session requests only).
   // 新增: `data` is { <physical field id>: value }; the server stamps 项目号, the row's own `manual:v1:` key and 有效.
-  async createManualRow(sheetId: string, data: Record<string, unknown>): Promise<{ record: MetaRecord }> {
+  async createManualRow(sheetId: string, data: Record<string, unknown>, parentRef?: MetaManualParentRef): Promise<{ record: MetaRecord }> {
     const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/manual-rows`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data }),
+      body: JSON.stringify({ data, parentRef }),
     })
     return this.parseJson(res)
   }
