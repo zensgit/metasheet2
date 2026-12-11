@@ -37963,10 +37963,10 @@ module.exports = {
       )
     }
 
-    function armCreateSessionOrgShadow(routeFamily, req, userId, legacyOrgId = null) {
+    function armCreateSessionOrgShadow(routeFamily, req, userId, legacy = null) {
       const shadowContext = {
         routeFamily, req, userId,
-        legacy: legacyOrgId === null ? null : { orgId: legacyOrgId },
+        legacy,
         expects: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_DERIVATION,
       }
       armAttendanceSessionOrgShadowRequestV1(attendanceSessionOrgShadowRecorder, shadowContext)
@@ -38783,7 +38783,10 @@ module.exports = {
           }
           throw error
         }
-        const shadowContext = armCreateSessionOrgShadow('POST /api/attendance/schedule-dispatch-requests', req, actorAccess.userId, orgId)
+        const shadowContext = armCreateSessionOrgShadow(
+          'POST /api/attendance/schedule-dispatch-requests', req, actorAccess.userId,
+          { orgId, mustMatchClaim: true },
+        )
         if (attendanceSessionOrgEnforce) {
           // The scheduler's group guard authorizes its own org. The Lock-11 stamp must agree
           // with that scope and the verified claim, including on legacy-shaped users.
@@ -39123,7 +39126,7 @@ module.exports = {
         }
 
         const reason = normalizeOptionalText(parsed.data.reason)
-        const shadowContext = armCreateSessionOrgShadow(routeFamily, req, actorUserId, orgId)
+        const shadowContext = armCreateSessionOrgShadow(routeFamily, req, actorUserId, { orgId })
         if (!w4RequestOperationBoundary) {
           res.status(503).json({
             ok: false,

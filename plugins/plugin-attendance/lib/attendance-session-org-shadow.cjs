@@ -281,7 +281,7 @@ function membershipBucket(count) {
  * @param {{
  *   claimOrgId: string | null,
  *   selectors: { present: boolean, values: string[] },
- *   legacy?: { orgId: string | null, rejected: boolean } | null,
+ *   legacy?: { orgId: string | null, rejected?: boolean, mustMatchClaim?: boolean } | null,
  *   ignoreSelectorMismatch?: boolean,
  *   expects?: { row: boolean, derivation: boolean } | null,
  *   slot?: { row?: { orgId: string | null } | null, derivation?: { orgId?: string | null, rejected?: string | null } | null } | null,
@@ -324,9 +324,11 @@ function classifyAttendanceSessionOrgRequestV1(input) {
     else derivation = observed.orgId === claim ? 'equal' : 'different'
   }
 
+  // Dispatch authorizes a scheduler in its existing group scope before the Lock-11 handoff.
+  const groupScopeMismatch = input.legacy?.mustMatchClaim === true && legacy === 'different'
   let proposed = 'pass'
   if (claim === null) proposed = 'session_org_required'
-  else if ((selector === 'mismatch' && !input.ignoreSelectorMismatch) || row === 'different') proposed = 'not_found'
+  else if ((selector === 'mismatch' && !input.ignoreSelectorMismatch) || row === 'different' || groupScopeMismatch) proposed = 'not_found'
   else if (derivation === 'different' || derivation.startsWith('rejected_')) proposed = 'subject_check'
 
   const txn = TXN_WORDS.includes(input.txn) ? input.txn : 'na'
