@@ -499,6 +499,173 @@ describe('RecordService', () => {
     )
   })
 
+  describe('single record patch recalculation', () => {
+    const input = {
+      recordId: 'rec_existing',
+      sheetId: 'sheet_ops',
+      data: { fld_title: 'After' },
+      expectedVersion: 4,
+      access: { userId: 'user_1', permissions: [], isAdminRole: false },
+      capabilities: fullCapabilities,
+    }
+    const ownEvent = {
+      spreadsheetId: input.sheetId,
+      actorId: input.access.userId,
+      source: 'multitable',
+      kind: 'record-updated',
+      recordId: input.recordId,
+      recordIds: [input.recordId],
+      fieldIds: ['fld_title'],
+      recordPatches: [{ recordId: input.recordId, version: 5, patch: input.data }],
+    }
+    const legacyEvent = {
+      sheetId: input.sheetId,
+      recordId: input.recordId,
+      data: input.data,
+      actorId: input.access.userId,
+      _eventId: expect.any(String),
+    }
+
+    const createService = () => new RecordService(pool, eventBus as unknown as ConstructorParameters<typeof RecordService>[1])
+
+    it('recalculates after commit and record hooks and publishes the formula with the patch', async () => {
+      const order: string[] = []
+      const originalTransaction = pool.transaction
+      pool.transaction = async (fn) => {
+        const result = await originalTransaction(fn)
+        order.push('commit')
+        return result
+      }
+      const service = createService()
+      service.setPostCommitHooks([() => { order.push('record hook') }])
+      const recalc = vi.fn(async () => {
+        order.push('recalculate')
+        return { formulaData: { fld_total: 15 }, relatedRecords: [] }
+      })
+      service.setPatchRecalcHook(recalc)
+      mockPublish.mockImplementationOnce(() => { order.push('publish') })
+      const result = await service.patchRecord(input)
+      expect(recalc.mock.calls).toEqual([[expect.any(Function), input.sheetId, input.recordId, ['fld_title'], result.fields]])
+      expect(order).toEqual(['commit', 'record hook', 'recalculate', 'publish'])
+      expect(mockPublish.mock.calls).toEqual([[{
+        ...ownEvent,
+        fieldIds: ['fld_title', 'fld_total'],
+        recordPatches: [{ recordId: input.recordId, version: 5, patch: { ...input.data, fld_total: 15 } }],
+      }]])
+      expect(eventBus.emit.mock.calls).toEqual([['multitable.record.updated', legacyEvent]])
+      expect(result.version).toBe(5)
+      expect(result.patch).toEqual(input.data)
+    })
+
+    it('groups affected records and fields once per sheet for hooks and realtime', async () => {
+      const service = createService()
+      const postCommit = vi.fn()
+      const failure = new Error('Related document unavailable')
+      service.setPostCommitHooks([
+        (context) => { if (context.sheetId === 'other') throw failure },
+        postCommit,
+      ])
+      service.setPatchRecalcHook(async () => ({
+        formulaData: {},
+        relatedRecords: [
+          { sheetId: 'other', recordId: 'first', affectedFieldIds: ['lookup'] },
+          { sheetId: 'other', recordId: 'second', affectedFieldIds: ['lookup', 'total'] },
+          { sheetId: 'other', recordId: 'first', affectedFieldIds: ['total'] },
+          { sheetId: input.sheetId, recordId: input.recordId, affectedFieldIds: ['self'] },
+          { sheetId: 'unaffected', recordId: 'third', affectedFieldIds: [] },
+        ],
+      }))
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        await service.patchRecord(input)
+        expect(logged.mock.calls).toEqual([[expect.any(String), failure]])
+      } finally {
+        logged.mockRestore()
+      }
+      const context = {
+        actorId: input.access.userId,
+        source: 'rest',
+        sheetId: input.sheetId,
+        recordIds: [input.recordId],
+        committedOwners: [{ recordId: input.recordId, incarnation: 'replacement', retired: true }],
+      }
+      expect(postCommit.mock.calls).toEqual([
+        [context],
+        [{ ...context, sheetId: 'other', recordIds: ['first', 'second'], committedOwners: [] }],
+        [context],
+      ])
+      expect(mockPublish.mock.calls).toEqual([
+        [ownEvent],
+        [{ spreadsheetId: 'other', source: 'multitable', kind: 'record-updated', recordIds: ['first', 'second'], fieldIds: ['lookup', 'total'] }],
+        [{ spreadsheetId: input.sheetId, actorId: input.access.userId, source: 'multitable', kind: 'record-updated', recordIds: [input.recordId], fieldIds: ['self'] }],
+      ])
+    })
+
+    it('issues only the original queries and publishes only the patch with the hook cleared', async () => {
+      const service = createService()
+      const recalc = vi.fn()
+      service.setPatchRecalcHook(recalc)
+      service.setPatchRecalcHook(null)
+      await service.patchRecord(input)
+      expect(recalc).not.toHaveBeenCalled()
+      expect(mockPublish.mock.calls).toEqual([[ownEvent]])
+      expect(pool.queryMock.mock.calls.map(([sql]) => sql)).toEqual([
+        expect.stringContaining('FROM meta_fields'),
+        expect.stringContaining('FROM meta_records WHERE id = $1 AND sheet_id = $2 FOR UPDATE'),
+        expect.stringContaining('RETURNING version, yjs_incarnation'),
+        expect.stringContaining('INSERT INTO meta_record_revisions'),
+        expect.stringContaining('FROM meta_record_subscriptions'),
+      ])
+    })
+
+    it('skips recalculation when the saved patch is empty', async () => {
+      const service = createService()
+      const recalc = vi.fn()
+      service.setPatchRecalcHook(recalc)
+      const result = await service.patchRecord({ ...input, data: {} })
+      expect(result.version).toBe(4)
+      expect(recalc).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      { label: 'invalid field', data: { unknown: 3 }, version: 4, locked: false, error: RecordPatchFieldValidationError },
+      { label: 'version conflict', data: input.data, version: 2, locked: false, error: VersionConflictError },
+      { label: 'locked record', data: input.data, version: 4, locked: true, error: RecordPermissionError },
+    ])('skips recalculation after rejecting a patch for $label', async ({ data, version, locked, error }) => {
+      pool = createMockPool({
+        SELECT_PATCH_FOR_UPDATE: { rows: [{ id: input.recordId, version: 4, locked, created_by: 'other', locked_by: 'other' }] },
+      })
+      const service = createService()
+      const recalc = vi.fn()
+      service.setPatchRecalcHook(recalc)
+      await expect(service.patchRecord({ ...input, data, expectedVersion: version })).rejects.toBeInstanceOf(error)
+      expect(recalc).not.toHaveBeenCalled()
+      expect(mockPublish).not.toHaveBeenCalled()
+    })
+
+    it('returns the saved record and publishes the original patch when recalculation throws', async () => {
+      const failure = new Error('Formula calculation unavailable')
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        const service = createService()
+        const postCommit = vi.fn()
+        service.setPostCommitHooks([postCommit])
+        service.setPatchRecalcHook(async () => { throw failure })
+        const result = await service.patchRecord(input)
+        expect(result).toEqual({
+          recordId: input.recordId, sheetId: input.sheetId, patch: input.data, version: 5,
+          fields: [{ id: 'fld_title', name: 'Title', type: 'string', order: 0, property: {} }],
+        })
+        expect(logged.mock.calls).toEqual([[expect.stringContaining(input.recordId), failure]])
+        expect(postCommit).toHaveBeenCalledTimes(1)
+        expect(mockPublish.mock.calls).toEqual([[ownEvent]])
+        expect(eventBus.emit.mock.calls).toEqual([['multitable.record.updated', legacyEvent]])
+      } finally {
+        logged.mockRestore()
+      }
+    })
+  })
+
   it('notifies record subscribers after a successful single-record patch and suppresses the actor', async () => {
     pool = createMockPool({
       SELECT_RECORD_SUBSCRIPTIONS: {

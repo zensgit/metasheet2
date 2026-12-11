@@ -31,9 +31,10 @@
  */
 import express, { type Express } from 'express'
 import request from 'supertest'
-import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
+import * as realtime from '../../src/multitable/realtime-publish'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
@@ -141,5 +142,35 @@ describeIfDatabase('F3 write-echo field mask (real DB)', () => {
     expect(res.status).toBe(200)
     expect(res.body.data.record.data[FLD_SECRET]).toBe(await dbField(FLD_SECRET)) // present, equals persisted value
     currentUser = { id: USER_ID, roles: ['member'], perms: ['multitable:write'] }
+  })
+
+  test('single-record edits save the formula and include it in the response and realtime patch for readers', async () => {
+    const publish = vi.spyOn(realtime, 'publishMultitableSheetRealtime')
+    try {
+      currentUser = { id: USER_ID_2, roles: ['member'], perms: ['multitable:write'] }
+      const allowed = await patchReq(REC_ID, { sheetId: SHEET_ID, data: { [FLD_VISIBLE]: 50 } })
+      expect(allowed.status).toBe(200)
+      expect(await dbField(FLD_FORMULA)).toBe(51)
+      expect(allowed.body.data.record.data[FLD_FORMULA]).toBe(51)
+      expect(publish).toHaveBeenCalledTimes(1)
+      const allowedPayload = publish.mock.calls[0][0]
+      expect(allowedPayload.spreadsheetId).toBe(SHEET_ID)
+      expect(allowedPayload.fieldIds).toEqual([FLD_VISIBLE, FLD_FORMULA])
+      expect(allowedPayload.recordPatches?.[0]?.patch).toEqual({ [FLD_VISIBLE]: 50, [FLD_FORMULA]: 51 })
+
+      publish.mockClear()
+      currentUser = { id: USER_ID, roles: ['member'], perms: ['multitable:write'] }
+      const restricted = await patchReq(REC_ID, { sheetId: SHEET_ID, data: { [FLD_VISIBLE]: 60 } })
+      expect(restricted.status).toBe(200)
+      expect(await dbField(FLD_FORMULA)).toBe(61)
+      expect(restricted.body.data.record.data).not.toHaveProperty(FLD_FORMULA)
+      expect(publish).toHaveBeenCalledTimes(1)
+      const restrictedPayload = publish.mock.calls[0][0]
+      expect(restrictedPayload.spreadsheetId).toBe(SHEET_ID)
+      expect(restrictedPayload.fieldIds).toEqual([FLD_VISIBLE])
+      expect(restrictedPayload.recordPatches?.[0]?.patch).toEqual({ [FLD_VISIBLE]: 60 })
+    } finally {
+      publish.mockRestore()
+    }
   })
 })

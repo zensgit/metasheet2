@@ -5,6 +5,8 @@ import type { YjsInvalidator } from '../../src/multitable/post-commit-hooks'
 import { answerSheetLiveness, isSheetLivenessQuery } from './sheet-liveness-mock'
 
 const recordIncarnation = '00000000-0000-4000-8000-000000000001'
+const reverseLinkRead = 'SELECT record_id FROM meta_links WHERE foreign_record_id = ANY($1::text[])'
+const hydrationRead = 'SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])'
 
 type QueryResult = {
   rows: any[]
@@ -105,6 +107,125 @@ async function createApp(args: {
   return { app, publishSpy, emitSpy, realtimePublishSpy, mockPool }
 }
 
+function testField(id: string, name: string, type: string, property: Record<string, unknown> = {}) {
+  return { id, name, type, property, order: 0 }
+}
+
+const numberFields = [testField('fld_a', 'A', 'number'), testField('fld_b', 'B', 'number')]
+const totalField = testField('fld_total', 'Total', 'formula', { expression: '={fld_a}*{fld_b}' })
+const lookupField = testField('fld_lookup', 'Lookup', 'lookup', {
+  linkFieldId: 'fld_link', targetFieldId: 'fld_rate', foreignSheetId: 'sheet_reference',
+})
+
+function derivedRecordFixture(options: {
+  routeFields?: readonly ReturnType<typeof testField>[]
+  serviceFields?: readonly ReturnType<typeof testField>[]
+  beforeServiceFieldReads?: number
+  data?: Record<string, unknown>
+  dependencies?: Array<[formulaFieldId: string, inputFieldId: string]>
+  hiddenFormula?: 'always' | 'after-write'
+  reverseLinkError?: Error
+} = {}) {
+  const routeFields = options.routeFields ?? [...numberFields, totalField]
+  const serviceFields = options.serviceFields ?? routeFields
+  const dependencies = options.dependencies ?? [['fld_total', 'fld_a'], ['fld_total', 'fld_b']]
+  const dependencyRead = vi.fn()
+  const hydrate = vi.fn()
+  const derivedSave = vi.fn()
+  let sourceFieldReads = 0
+  let row = { id: 'rec_1', version: 7, data: options.data ?? { fld_a: 2, fld_b: 3, fld_total: 6 } }
+  const linkedRecords = new Set<string>()
+
+  const queryHandler: QueryHandler = (sql, params) => {
+    const [arg] = params ?? []
+    if (sql.includes('FROM spreadsheet_permissions')) return { rows: [] }
+    if (sql.includes('field_permissions')) {
+      const hidden = options.hiddenFormula === 'always' || (options.hiddenFormula === 'after-write' && row.version > 7)
+      return { rows: hidden && params?.[1] === 'sheet_ops' ? [{ field_id: 'fld_total', visible: false, read_only: false }] : [] }
+    }
+    if (sql.includes('SELECT id, sheet_id FROM meta_records WHERE id = $1 AND sheet_id = $2')) {
+      return { rows: [{ id: 'rec_1', sheet_id: 'sheet_ops' }] }
+    }
+    if (sql.includes('SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1')) {
+      return { rows: [{ id: arg, base_id: 'base_ops', name: 'Sheet', description: null }] }
+    }
+    if (/FROM meta_sheets WHERE id = ANY[\s\S]*base_id/i.test(sql)) return { rows: [] }
+    if (sql.includes('SELECT row_level_read_permissions_enabled AS enabled')) {
+      return { rows: [{ enabled: false, base_id: 'base_ops' }] }
+    }
+    if (sql.includes('SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1')) {
+      if (arg === 'sheet_reference') return { rows: [testField('fld_rate', 'Rate', 'number')] }
+      sourceFieldReads += 1
+      const fields = sourceFieldReads <= (options.beforeServiceFieldReads ?? 1) ? routeFields : serviceFields
+      return { rows: [...fields] }
+    }
+    if (sql.includes('SELECT id, version, data, created_by, locked, locked_by FROM meta_records WHERE id = $1 AND sheet_id = $2 FOR UPDATE')) {
+      return { rows: [{ ...row, created_by: 'user_patch_1', locked: false, locked_by: null }] }
+    }
+    if (sql.includes('UPDATE meta_records') && sql.includes('RETURNING version, yjs_incarnation')) {
+      row = { ...row, version: row.version + 1, data: { ...row.data, ...JSON.parse(String(arg)) } }
+      return { rows: [{ version: row.version, yjs_incarnation: null }] }
+    }
+    if (sql.includes('INSERT INTO meta_record_revisions')) return { rows: [], rowCount: 1 }
+    if (sql.includes('FROM meta_record_subscriptions')) return { rows: [] }
+    if (sql.includes('INSERT INTO meta_record_subscription_notifications')) return { rows: [], rowCount: 0 }
+    if (sql.includes(reverseLinkRead)) {
+      if (options.reverseLinkError) throw options.reverseLinkError
+      return { rows: [] }
+    }
+    if (sql.includes(hydrationRead)) {
+      hydrate(params)
+      return { rows: [{ ...row, data: { ...row.data } }] }
+    }
+    if (sql.includes('SELECT DISTINCT field_id FROM formula_dependencies')) {
+      dependencyRead(params)
+      const changedFieldIds = Array.isArray(arg) ? arg : []
+      return { rows: dependencies.filter(([, input]) => changedFieldIds.includes(input)).map(([field_id]) => ({ field_id })) }
+    }
+    if (sql.includes('SELECT field_id, depends_on_field_id FROM formula_dependencies')) {
+      return { rows: dependencies.map(([field_id, depends_on_field_id]) => ({ field_id, depends_on_field_id })) }
+    }
+    if (sql.includes('SELECT id, data FROM meta_records WHERE id = $1 AND sheet_id = $2')) {
+      return { rows: [row] }
+    }
+    if (sql.includes('UPDATE meta_records SET data = data || $1::jsonb, updated_at = now()')) {
+      const update = JSON.parse(String(arg))
+      derivedSave(update, params?.[1], params?.[2])
+      row = { ...row, data: { ...row.data, ...update } }
+      return { rows: [], rowCount: 1 }
+    }
+    if (sql.includes('SELECT id, version, data, locked, locked_by, locked_at FROM meta_records WHERE id = $1 AND sheet_id = $2')) {
+      return { rows: [row] }
+    }
+    if (sql.includes('SELECT id FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])')) {
+      return { rows: [{ id: 'rec_reference' }] }
+    }
+    if (sql.includes('SELECT foreign_record_id FROM meta_links WHERE field_id = $1 AND record_id = $2')) {
+      return { rows: [...linkedRecords].map((foreign_record_id) => ({ foreign_record_id })) }
+    }
+    if (sql.includes('INSERT INTO meta_links')) {
+      linkedRecords.add(String(params?.[3]))
+      return { rows: [], rowCount: 1 }
+    }
+    if (sql.includes('SELECT field_id, record_id, foreign_record_id')) {
+      return { rows: [...linkedRecords].map((foreign_record_id) => ({ field_id: 'fld_link', record_id: 'rec_1', foreign_record_id })) }
+    }
+    if (sql.includes('SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])')) {
+      return { rows: [{ id: 'rec_reference', data: { fld_rate: 9 } }] }
+    }
+    throw new Error(`Unhandled SQL in test: ${sql}`)
+  }
+  return { queryHandler, dependencyRead, hydrate, derivedSave }
+}
+
+function patchDerivedRecord(app: express.Express, data: Record<string, unknown>) {
+  return request(app).patch('/api/multitable/records/rec_1').send({
+    sheetId: 'sheet_ops',
+    expectedVersion: 7,
+    data,
+  }).expect(200)
+}
+
 /**
  * Integration coverage for `PATCH /records/:recordId` after the M2 slice 3
  * extraction into `multitable/record-service.ts`.
@@ -125,6 +246,7 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
 
   test('patches a text field and returns the hydrated record payload', async () => {
     const yjsInvalidatorSpy = vi.fn(async (_: string[]) => {})
+    const recalculationErrors = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { app, emitSpy, realtimePublishSpy } = await createApp({
       tokenPerms: ['multitable:write'],
       expectedIncarnation: recordIncarnation,
@@ -164,6 +286,7 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
         if (sql.includes('FROM meta_record_subscriptions')) {
           return { rows: [] }
         }
+        if (sql.includes(reverseLinkRead)) return { rows: [] }
         if (sql.includes('INSERT INTO meta_record_subscription_notifications')) {
           return { rows: [], rowCount: 0 }
         }
@@ -220,6 +343,7 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
       actorId: 'user_patch_1',
       _eventId: expect.any(String),
     })
+    expect(recalculationErrors).not.toHaveBeenCalled()
   })
 
   test('returns 400 with aggregated fieldErrors when multiple EXISTING fields fail validation', async () => {
@@ -228,7 +352,7 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
     // multiple simultaneous failures into one 400 — unchanged. (A field id the layer-3 gate itself
     // rejects — e.g. unknown/hidden/readonly — never reaches this validation at all; see the two
     // dedicated W1-3 tests below for that new, earlier-and-generic 403 behavior.)
-    const { app } = await createApp({
+    const { app, mockPool } = await createApp({
       tokenPerms: ['multitable:write'],
       queryHandler: async (sql, _params) => {
         if (sql.includes('FROM spreadsheet_permissions')) return { rows: [] }
@@ -266,6 +390,7 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
       fld_tag: 'Invalid select option',
       fld_priority: 'Invalid select option',
     })
+    expect(mockPool.query.mock.calls.some(([sql]) => sql.includes(reverseLinkRead))).toBe(false)
   })
 
   test('W1-3: an UNKNOWN field id is rejected by the layer-3 gate (403), never reaching the spine\'s "Unknown field" validation — parity with grid /patch\'s existence-oracle-safe posture', async () => {
@@ -380,11 +505,13 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
     expect(invalidate).not.toHaveBeenCalled()
     expect(emitSpy).not.toHaveBeenCalled()
     expect(realtimePublishSpy).not.toHaveBeenCalled()
+    expect(mockPool.query.mock.calls.some(([sql]) => sql.includes(reverseLinkRead))).toBe(false)
   })
 
   test('updates link targets: diff-inserts new links and removes dropped ones', async () => {
     const yjsInvalidatorSpy = vi.fn(async (_: string[]) => { mockPool.lifecycle.push('invalidate') })
     const captured: Array<{ sql: string; params?: unknown[] }> = []
+    const recalculationErrors = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { app, emitSpy, realtimePublishSpy, mockPool } = await createApp({
       tokenPerms: ['multitable:write'],
       expectedIncarnation: null,
@@ -436,6 +563,7 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
         if (sql.includes('FROM meta_record_subscriptions')) {
           return { rows: [] }
         }
+        if (sql.includes(reverseLinkRead)) return { rows: [] }
         if (sql.includes('INSERT INTO meta_record_subscription_notifications')) {
           return { rows: [], rowCount: 0 }
         }
@@ -498,6 +626,7 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
       data: { fld_customer: ['rec_c2', 'rec_c3'] },
       actorId: 'user_patch_1',
     }))
+    expect(recalculationErrors).not.toHaveBeenCalled()
   })
 
   test('preserves best-effort Yjs invalidation: PATCH returns 200 even when the invalidator throws', async () => {
@@ -551,6 +680,7 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
         if (sql.includes('FROM meta_record_subscriptions')) {
           return { rows: [] }
         }
+        if (sql.includes(reverseLinkRead) || sql.includes(hydrationRead)) return { rows: [] }
         if (sql.includes('INSERT INTO meta_record_subscription_notifications')) {
           return { rows: [], rowCount: 0 }
         }
@@ -583,6 +713,156 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
       return typeof msg === 'string' && msg.includes('Post-commit hook failed')
     })
     expect(hadWarning).toBe(true)
+    expect(errorSpy.mock.calls.map(([, error]) => error)).toEqual([invalidatorError])
     errorSpy.mockRestore()
+  })
+
+  test('recalculates and publishes a formula that depends on the changed field', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const fixture = derivedRecordFixture()
+    const { app, emitSpy, realtimePublishSpy } = await createApp({
+      tokenPerms: ['multitable:read', 'multitable:write'],
+      queryHandler: fixture.queryHandler,
+    })
+
+    const response = await patchDerivedRecord(app, { fld_a: 5 })
+
+    expect(fixture.dependencyRead.mock.calls).toEqual([[[['fld_a'], 'sheet_ops']]])
+    expect(fixture.derivedSave.mock.calls).toEqual([[{ fld_total: 15 }, 'rec_1', 'sheet_ops']])
+    expect(fixture.hydrate).not.toHaveBeenCalled()
+    expect(response.body.data.record).toMatchObject({
+      id: 'rec_1', version: 8, data: { fld_a: 5, fld_b: 3, fld_total: 15 },
+    })
+    expect(Object.keys(response.body.data).sort()).toEqual(['commentsScope', 'record'])
+    expect(realtimePublishSpy.mock.calls).toEqual([[expect.objectContaining({
+      fieldIds: ['fld_a', 'fld_total'],
+      recordPatches: [{ recordId: 'rec_1', version: 8, patch: { fld_a: 5, fld_total: 15 } }],
+    })]])
+    expect(emitSpy).toHaveBeenCalledWith('multitable.record.updated', expect.objectContaining({ data: { fld_a: 5 } }))
+    expect(errors).not.toHaveBeenCalled()
+  })
+
+  test('saves a formula that the actor cannot read without including it in the response or realtime', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const fixture = derivedRecordFixture({ hiddenFormula: 'always' })
+    const { app, realtimePublishSpy } = await createApp({
+      tokenPerms: ['multitable:read', 'multitable:write'],
+      queryHandler: fixture.queryHandler,
+    })
+
+    const response = await patchDerivedRecord(app, { fld_a: 5 })
+
+    expect(fixture.derivedSave.mock.calls).toEqual([[{ fld_total: 15 }, 'rec_1', 'sheet_ops']])
+    expect(response.body.data.record.data).toEqual({ fld_a: 5, fld_b: 3 })
+    expect(realtimePublishSpy.mock.calls).toEqual([[expect.objectContaining({
+      fieldIds: ['fld_a'],
+      recordPatches: [{ recordId: 'rec_1', version: 8, patch: { fld_a: 5 } }],
+    })]])
+    expect(errors).not.toHaveBeenCalled()
+  })
+
+  test('recalculates a first formula from the write snapshot and returns it in the response', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const fixture = derivedRecordFixture({
+      routeFields: numberFields,
+      serviceFields: [...numberFields, totalField],
+      data: { fld_a: 2, fld_b: 3 },
+    })
+    const { app, realtimePublishSpy } = await createApp({
+      tokenPerms: ['multitable:read', 'multitable:write'],
+      queryHandler: fixture.queryHandler,
+    })
+
+    const response = await patchDerivedRecord(app, { fld_a: 5 })
+
+    expect(fixture.derivedSave.mock.calls).toEqual([[{ fld_total: 15 }, 'rec_1', 'sheet_ops']])
+    expect(response.body.data.record.data).toEqual({ fld_a: 5, fld_b: 3, fld_total: 15 })
+    expect(realtimePublishSpy.mock.calls).toEqual([[expect.objectContaining({
+      fieldIds: ['fld_a'],
+      recordPatches: [{ recordId: 'rec_1', version: 8, patch: { fld_a: 5 } }],
+    })]])
+    expect(errors).not.toHaveBeenCalled()
+  })
+
+  test('hydrates the first lookup from the write snapshot before recalculating', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const link = testField('fld_link', 'Link', 'link', { foreignSheetId: 'sheet_reference' })
+    const formula = testField('fld_total', 'Total', 'formula', { expression: '={fld_lookup}+1' })
+    const fixture = derivedRecordFixture({
+      routeFields: [link],
+      serviceFields: [link, lookupField, formula],
+      data: { fld_link: [] },
+      dependencies: [['fld_total', 'fld_lookup']],
+    })
+    const { app, realtimePublishSpy } = await createApp({
+      tokenPerms: ['multitable:read', 'multitable:write'],
+      queryHandler: fixture.queryHandler,
+    })
+
+    const response = await patchDerivedRecord(app, { fld_link: ['rec_reference'] })
+
+    expect(fixture.hydrate.mock.calls).toEqual([[['sheet_ops', ['rec_1']]]])
+    expect(fixture.dependencyRead.mock.calls).toEqual([[[['fld_link', 'fld_lookup'], 'sheet_ops']]])
+    expect(fixture.derivedSave.mock.calls).toEqual([[{ fld_total: 10 }, 'rec_1', 'sheet_ops']])
+    expect(response.body.data.record.data).toEqual({ fld_link: ['rec_reference'], fld_total: 10 })
+    expect(realtimePublishSpy.mock.calls).toEqual([[expect.objectContaining({
+      fieldIds: ['fld_link'],
+      recordPatches: [{ recordId: 'rec_1', version: 8, patch: { fld_link: ['rec_reference'] } }],
+    })]])
+    expect(errors).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ['the write snapshot', {
+      serviceFields: [...numberFields, { ...totalField, property: { ...totalField.property, hidden: true } }],
+      beforeServiceFieldReads: 2,
+    }],
+    ['the updated field permissions', { hiddenFormula: 'after-write' as const }],
+  ] as const)('omits a previously visible formula when hidden by %s', async (_change, options) => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const fixture = derivedRecordFixture(options)
+    const { app, realtimePublishSpy } = await createApp({
+      tokenPerms: ['multitable:read', 'multitable:write'],
+      queryHandler: fixture.queryHandler,
+    })
+
+    const response = await patchDerivedRecord(app, { fld_a: 5 })
+
+    expect(fixture.derivedSave.mock.calls).toEqual([[{ fld_total: 15 }, 'rec_1', 'sheet_ops']])
+    expect(response.body.data.record.data).toEqual({ fld_a: 5, fld_b: 3 })
+    expect(realtimePublishSpy.mock.calls).toEqual([[expect.objectContaining({
+      fieldIds: ['fld_a'],
+      recordPatches: [{ recordId: 'rec_1', version: 8, patch: { fld_a: 5 } }],
+    })]])
+    expect(errors).not.toHaveBeenCalled()
+  })
+
+  test('returns the committed edit when recalculation fails after commit', async () => {
+    const recalculationError = new Error('Could not read record links')
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const fixture = derivedRecordFixture({
+      routeFields: numberFields,
+      data: { fld_a: 2, fld_b: 3 },
+      reverseLinkError: recalculationError,
+    })
+    const { app, emitSpy, realtimePublishSpy, mockPool } = await createApp({
+      tokenPerms: ['multitable:read', 'multitable:write'],
+      queryHandler: fixture.queryHandler,
+    })
+
+    const response = await patchDerivedRecord(app, { fld_a: 5 })
+
+    expect(mockPool.lifecycle).toEqual(['begin', 'commit'])
+    expect(response.body.data.record).toMatchObject({
+      id: 'rec_1', version: 8, data: { fld_a: 5, fld_b: 3 },
+    })
+    expect(realtimePublishSpy.mock.calls).toEqual([[expect.objectContaining({
+      fieldIds: ['fld_a'],
+      recordPatches: [{ recordId: 'rec_1', version: 8, patch: { fld_a: 5 } }],
+    })]])
+    expect(emitSpy.mock.calls).toEqual([['multitable.record.updated', {
+      sheetId: 'sheet_ops', recordId: 'rec_1', data: { fld_a: 5 }, actorId: 'user_patch_1', _eventId: expect.any(String),
+    }]])
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining('rec_1'), recalculationError)
   })
 })

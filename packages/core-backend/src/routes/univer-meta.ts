@@ -3659,6 +3659,54 @@ async function recalcNewRecordFormulas(
   return results
 }
 
+async function recalcPatchedRecordDerived(
+  req: Request,
+  query: QueryFn,
+  sheetId: string,
+  recordId: string,
+  changedFieldIds: string[],
+  fields: UniverMetaField[],
+  preflightReadableIds: Set<string>,
+  access: ResolvedRequestAccess,
+  capabilities: MultitableCapabilities,
+) {
+  // Field definitions can change after the route checks the patch. Hydrate and calculate
+  // from the fields the service used for the write, even when the route saw no formula.
+  const needsReadability = fields.some((f) => f.type === 'formula' || f.type === 'lookup' || f.type === 'rollup' || f.type === 'attachment')
+  const readability = needsReadability
+    ? await resolveRecordPatchReadability(req, query, sheetId, fields, access, capabilities)
+    : undefined
+  let hydrated: Map<string, Record<string, unknown>> | undefined
+  if (readability && (readability.attachmentFields.length > 0 || readability.readableEchoFields.some((f) => f.type === 'lookup' || f.type === 'rollup'))) {
+    const recordRes = await query(
+      'SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
+      [sheetId, [recordId]],
+    )
+    const rows = (recordRes.rows as Array<{ id: string; version: number; data: unknown }>).map((row) => ({
+      id: String(row.id),
+      version: Number(row.version ?? 0),
+      data: normalizeJson(row.data),
+    }))
+    const links = fields
+      .map((f) => (f.type === 'link' ? { fieldId: f.id, cfg: parseLinkFieldConfig(f.property) } : null))
+      .filter((v): v is RelationalLinkField => !!v && !!v.cfg)
+    const linkValues = await loadLinkValuesByRecord(query, rows.map((row) => row.id), links)
+    await applyLookupRollup(req, query, sheetId, fields, rows, links, linkValues)
+    hydrated = new Map(rows.map((row) => [row.id, row.data]))
+  }
+
+  const related = await computeDependentLookupRollupRecords(req, query, sheetId, [recordId], changedFieldIds)
+  const formulaRecords = await recalculateFormulaFields(req, query, sheetId, fields, [recordId], changedFieldIds, hydrated)
+  // A realtime formula value must be readable under both field snapshots.
+  const readableEchoFieldIds = new Set([...preflightReadableIds].filter((id) => readability?.readableEchoFieldIds.has(id)))
+  const record = formulaRecords.find((entry) => entry.recordId === recordId)
+  const formulaData = record ? filterRecordDataByFieldIds(record.data, readableEchoFieldIds) : {}
+  return {
+    formulaData,
+    relatedRecords: related.map(({ sheetId, recordId, affectedFieldIds }) => ({ sheetId, recordId, affectedFieldIds })),
+  }
+}
+
 /**
  * §2a.3 — per (foreignSheetId) actor-scoped foreign-field readability + cross-base flag.
  * `readableFieldIds` = the foreign fields the actor may read (visible !== false under the
@@ -5367,6 +5415,18 @@ export async function buildRecordPatchContext(
   if (fieldRes.rows.length === 0) return null
 
   const fields = (fieldRes.rows as any[]).map(serializeFieldRow)
+  const readability = await resolveRecordPatchReadability(req, query, sheetId, fields, access, capabilities)
+  return { fields, ...readability, fieldById: buildFieldMutationGuardMap(fields) }
+}
+
+async function resolveRecordPatchReadability(
+  req: Request,
+  query: QueryFn,
+  sheetId: string,
+  fields: UniverMetaField[],
+  access: ResolvedRequestAccess,
+  capabilities: MultitableCapabilities,
+) {
   const visiblePropertyFields = filterVisiblePropertyFields(fields)
   const echoFieldScopeMap = access.userId
     ? await loadFieldPermissionScopeMap(query, sheetId, access.userId)
@@ -5390,9 +5450,7 @@ export async function buildRecordPatchContext(
   )
   const readableEchoFields = echoVisibleFields.filter((field) => readableEchoFieldIds.has(field.id))
   const attachmentFields = readableEchoFields.filter((field) => field.type === 'attachment')
-  const fieldById = buildFieldMutationGuardMap(fields)
-
-  return { fields, readableEchoFields, readableEchoFieldIds, attachmentFields, fieldById, fieldPermissions }
+  return { readableEchoFields, readableEchoFieldIds, attachmentFields, fieldPermissions }
 }
 
 function redactRecordRevisionEntry(item: RecordRevisionEntry, allowedFieldIds: Set<string>): RecordRevisionEntry {
@@ -19759,6 +19817,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
 
       const recordService = new RecordService(pool, eventBus)
+      recordService.setPatchRecalcHook((q, sid, rid, changed, fields) =>
+        recalcPatchedRecordDerived(req, q, sid, rid, changed, fields, patchContext.readableEchoFieldIds, access, capabilities))
       if (yjsInvalidator) {
         recordService.setPostCommitHooks([createYjsInvalidationPostCommitHook(yjsInvalidator)])
       }
