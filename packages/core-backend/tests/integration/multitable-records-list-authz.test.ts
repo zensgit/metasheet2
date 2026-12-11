@@ -41,6 +41,9 @@ const SHEET_ID = `sheet_f0a_${TS}`
 const FLD_VISIBLE = `fld_f0a_visible_${TS}` // never denied — the positive control
 const FLD_SECRET = `fld_f0a_secret_${TS}` // denied to USER_ID via field_permissions.visible=false (layer-3 only)
 const REC_ID = `rec_f0a_${TS}`
+const PAGING_SHEET_ID = `sheet_f0a_paging_${TS}`
+const PAGING_FIELD_ID = `fld_f0a_paging_${TS}`
+const PAGING_RECORD_IDS = Array.from({ length: 5 }, (_, index) => `rec_f0a_paging_${TS}_${index}`)
 const USER_ID = `u_f0a_${TS}` // FLD_SECRET denied to this subject
 const USER_ID_2 = `u_f0a_other_${TS}` // NO deny row → must still see FLD_SECRET (per-subject, grant-additive)
 const VISIBLE_VALUE = 10
@@ -74,6 +77,18 @@ describeIfDatabase('F0a GET /records authz + field mask (real DB)', () => {
     await q('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1,$2,$3::jsonb,1)', [REC_ID, SHEET_ID, JSON.stringify({ [FLD_VISIBLE]: VISIBLE_VALUE, [FLD_SECRET]: SECRET_CANARY })])
     // The real field-read deny gate: subject-scoped, layer-3. USER_ID_2 gets NO row (T6 control).
     await q('INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only) VALUES ($1,$2,$3,$4,$5,$6)', [SHEET_ID, FLD_SECRET, 'user', USER_ID, false, false])
+
+    await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3)', [PAGING_SHEET_ID, BASE_ID, 'Paging Sheet'])
+    await q(
+      'INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)',
+      [PAGING_FIELD_ID, PAGING_SHEET_ID, 'Sort Key', 'string', '{}', 1],
+    )
+    await q(
+      `INSERT INTO meta_records (id, sheet_id, data, version)
+       SELECT id, $1, jsonb_build_object($2::text, sort_key), 1
+       FROM unnest($3::text[], $4::text[]) AS records(id, sort_key)`,
+      [PAGING_SHEET_ID, PAGING_FIELD_ID, PAGING_RECORD_IDS, ['c', 'a', 'e', 'b', 'd']],
+    )
   })
 
   afterAll(async () => {
@@ -82,6 +97,9 @@ describeIfDatabase('F0a GET /records authz + field mask (real DB)', () => {
     await q('DELETE FROM meta_records WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
     await q('DELETE FROM meta_fields WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
     await q('DELETE FROM meta_sheets WHERE id = $1', [SHEET_ID]).catch(() => {})
+    await q('DELETE FROM meta_records WHERE sheet_id = $1', [PAGING_SHEET_ID]).catch(() => {})
+    await q('DELETE FROM meta_fields WHERE sheet_id = $1', [PAGING_SHEET_ID]).catch(() => {})
+    await q('DELETE FROM meta_sheets WHERE id = $1', [PAGING_SHEET_ID]).catch(() => {})
     await q('DELETE FROM meta_bases WHERE id = $1', [BASE_ID]).catch(() => {})
   })
 
@@ -181,5 +199,31 @@ describeIfDatabase('F0a GET /records authz + field mask (real DB)', () => {
     expect(res.status).toBe(403) // identical to T1's existing-but-denied sheet → indistinguishable, no 500
     expect(JSON.stringify(res.body)).not.toContain(SECRET_CANARY)
     testPerms = ['multitable:read']
+  })
+
+  test.each<{ order: string; sort: Record<string, string>; expectedPages: number[][] }>([
+    { order: 'default record order', sort: {}, expectedPages: [[0, 1], [2, 3], [4]] },
+    { order: 'ascending field order', sort: { sortField: PAGING_FIELD_ID, sortDir: 'asc' }, expectedPages: [[1, 3], [0, 4], [2]] },
+  ])('lists each record once across three pages in $order', async ({ sort, expectedPages }) => {
+    testUserId = USER_ID
+    testPerms = ['multitable:read']
+
+    const query: Record<string, string> = { sheetId: PAGING_SHEET_ID, limit: '2', ...sort }
+    for (const [index, expectedRecords] of expectedPages.entries()) {
+      const res = await recordsReq(query)
+      expect(res.status).toBe(200)
+      const { records, nextCursor, hasMore } = res.body.data
+      expect(records.map((record: { id: string }) => record.id)).toEqual(
+        expectedRecords.map((recordIndex) => PAGING_RECORD_IDS[recordIndex]),
+      )
+      if (index === expectedPages.length - 1) {
+        expect(hasMore).toBe(false)
+        expect(nextCursor).toBeNull()
+      } else {
+        expect(hasMore).toBe(true)
+        expect(nextCursor).toEqual(expect.any(String))
+        query.cursor = nextCursor
+      }
+    }
   })
 })
