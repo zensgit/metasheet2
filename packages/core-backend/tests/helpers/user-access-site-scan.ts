@@ -39,6 +39,7 @@ export const USER_AUTHORIZATION_FACT_HELPERS = [
   'assignUserRoles', 'unassignUserRoles',
   'grantNamespaceAdmissions', 'writeUserNamespaceAdmission', 'disableNamespaceAdmissionsWithoutRoles',
   'writeAuthorizationException', 'revokeLockedLegacyUserPermission', 'syncLegacyAdminProfile',
+  'upsertDingTalkGrants',
 ] as const
 
 const FACT_TABLE = `(?:${USER_AUTHORIZATION_FACT_TABLES.join('|')})`
