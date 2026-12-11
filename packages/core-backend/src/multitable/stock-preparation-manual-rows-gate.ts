@@ -827,13 +827,26 @@ export async function assertManualRowCreateInTransaction(
  *     first's committed value and is refused (422 `self_parent`). A patch that names neither column is not judged, so
  *     an unrelated edit never fails on a row's existing cells.
  */
+export function assertManualRowEditInTransaction(
+  query: ManualRowsQueryFn,
+  sheet: ManualRowsSheet,
+  recordId: string,
+  changes?: Readonly<Record<string, unknown>>,
+): Promise<void>
+export function assertManualRowEditInTransaction(
+  query: ManualRowsQueryFn,
+  sheet: ManualRowsSheet,
+  recordId: string,
+  changes: Readonly<Record<string, unknown>>,
+  stableParent: boolean,
+): Promise<ManualRowsSheet>
 export async function assertManualRowEditInTransaction(
   query: ManualRowsQueryFn,
   sheet: ManualRowsSheet,
   recordId: string,
   changes: Readonly<Record<string, unknown>> = {},
-  stableParent = false,
-): Promise<ManualRowsSheet> {
+  stableParent?: boolean,
+): Promise<ManualRowsSheet | void> {
   const recordRes = await query('SELECT id, data, created_by FROM meta_records WHERE sheet_id = $1 AND id = $2 FOR UPDATE', [sheet.sheetId, recordId])
   const record = (Array.isArray(recordRes?.rows) ? recordRes.rows[0] : undefined) as Record<string, unknown> | undefined
   const fieldRes = await query('SELECT id, property FROM meta_fields WHERE sheet_id = $1', [sheet.sheetId])
@@ -863,7 +876,9 @@ export async function assertManualRowEditInTransaction(
     const merged = (fieldId: string) => (hasOwn(changes, fieldId) ? changes[fieldId] : data[fieldId])
     if (isManualRowSelfParent(merged(parentCodeId), merged(componentCodeId))) throw new StockPrepManualRowParentRefusedError('self_parent')
   }
-  return fresh
+  // The association-aware writer needs the sheet re-read under the transaction's locks.
+  // Existing assertion-only callers receive no value on success.
+  if (stableParent !== undefined) return fresh
 }
 
 /**
