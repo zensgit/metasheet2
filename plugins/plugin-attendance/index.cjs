@@ -39082,6 +39082,7 @@ module.exports = {
         const actor = resolveCreateActor(req, res, routeFamily)
         if (!actor) return
         const { orgId, userId: actorUserId } = actor
+        const shadowContext = armCreateSessionOrgShadow(routeFamily, req, actorUserId, { orgId })
         let requesterAssignmentId
         let counterpartyAssignmentId
         let approvalFlowId
@@ -39126,7 +39127,6 @@ module.exports = {
         }
 
         const reason = normalizeOptionalText(parsed.data.reason)
-        const shadowContext = armCreateSessionOrgShadow(routeFamily, req, actorUserId, { orgId })
         if (!w4RequestOperationBoundary) {
           res.status(503).json({
             ok: false,
