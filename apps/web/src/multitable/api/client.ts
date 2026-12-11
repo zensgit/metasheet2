@@ -3235,6 +3235,11 @@ export class MultitableApiClient implements CommentsApiClient {
     return response
   }
 
+  async readBomOccurrence(reviewKey: string): Promise<{ projectNo: string; sheetId: string; viewId: string; recordId: string; code: string }> {
+    const response = await this.fetchAssistant('/api/multitable/view' + qs({ assistant: 'true', assistantDetail: 'bomOccurrence', reviewKey }))
+    return this.parseJson(response)
+  }
+
   async loadAssistantView(params: {
     assistantDetail?: 'bomReviewFields' | 'bomReviewRows'
     sheetId: string

@@ -239,6 +239,7 @@ import {
   viewerFilterFieldsPermitted,
 } from '../multitable/viewer-filter'
 import { assistantSessionAuthorityCurrent, assistantSessionUser, findAssistantFollowUpGrid, isBusinessAssistantEnabled, readBusinessAssistantMode } from '../multitable/business-assistant-policy'
+import { findBomOccurrenceTarget, matchesBomOccurrence } from '../multitable/stock-preparation-bom-occurrence'
 import { isRegisteredProcurementGrid, resolveProcurementFieldBindings } from '../multitable/stock-preparation-procurement-bindings'
 import { isApiTokenBearer } from '../multitable/oapi-read-allowlist'
 import { managedFieldDeleteRefusalBody, resolveManagedFieldDeleteRefusal } from '../multitable/managed-field-delete-guard'
@@ -18238,22 +18239,31 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   })
 
   router.get('/view', apiTokenAuth, oapiScopeGuard, requireScope('records:read'), async (req: Request, res: Response) => {
-    const sheetIdParam = typeof req.query.sheetId === 'string' ? req.query.sheetId.trim() : undefined
-    const viewIdParam = typeof req.query.viewId === 'string' ? req.query.viewId.trim() : undefined
+    let sheetIdParam = typeof req.query.sheetId === 'string' ? req.query.sheetId.trim() : undefined
+    let viewIdParam = typeof req.query.viewId === 'string' ? req.query.viewId.trim() : undefined
     const assistant = req.query.assistant === 'true'
     const assistantCount = assistant && req.query.assistantDetail === 'count'
     const bomReview = assistant && (req.query.assistantDetail === 'bomReviewFields' || req.query.assistantDetail === 'bomReviewRows')
+    const occurrenceRead = assistant && req.query.assistantDetail === 'bomOccurrence'
+    const occurrence = occurrenceRead ? findBomOccurrenceTarget(req.query.reviewKey) : null
     const assistantScanLimit = 10000
     if (assistant) {
       res.setHeader('Cache-Control', 'no-store')
       if (!assistantSessionUser(req)) return sendManualRowsSessionOnly(res)
       if (!isBusinessAssistantEnabled()) return sendForbidden(res)
+      if (occurrenceRead) {
+        if (!occurrence || req.query.sheetId !== undefined || req.query.viewId !== undefined || req.query.viewerFilter !== undefined
+          || req.query.search !== undefined || resolveTemplateTenantId(req) !== occurrence.tenantId
+          || process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED !== 'true') return sendForbidden(res)
+        sheetIdParam = occurrence.sheetId
+        viewIdParam = occurrence.viewId
+      }
       if (bomReview && (req.query.search !== undefined || (req.query.assistantDetail === 'bomReviewFields' && req.query.viewerFilter !== undefined))) {
         return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: VIEWER_FILTER_INVALID_MESSAGE } })
       }
       if (!sheetIdParam || !viewIdParam || req.query.seed !== undefined || req.query.includeLinkSummaries !== undefined
         || (req.query.offset !== undefined && req.query.offset !== '0')
-        || (req.query.assistantDetail !== undefined && req.query.assistantDetail !== 'aiFields' && req.query.assistantDetail !== 'summarySources' && !assistantCount && !bomReview)
+        || (req.query.assistantDetail !== undefined && req.query.assistantDetail !== 'aiFields' && req.query.assistantDetail !== 'summarySources' && !assistantCount && !bomReview && !occurrenceRead)
         || (req.query.limit !== undefined && (typeof req.query.limit !== 'string' || !/^[1-9][0-9]{0,8}$/.test(req.query.limit)))) {
         return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'A bounded first page of an explicit existing view is required' } })
       }
@@ -18326,6 +18336,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         if (restricted.rows.length) return sendForbidden(res)
       }
       if (assistant) {
+        if (occurrence) {
+          const canReadBoard = access.isAdminRole || access.permissions.some(code => ['role:admin', 'integration:admin', 'stock-prep:admin'].includes(code))
+            || (access.permissions.includes('stock-prep:operate') && access.permissions.includes('stock-prep:read'))
+          if (!canReadBoard) return sendForbidden(res)
+          const registered = await pool.query(
+            `SELECT 1 FROM integration_stock_prep_project_target t JOIN plugin_multitable_object_registry r
+               ON r.sheet_id=t.sheet_id AND r.object_id=t.object_id AND r.plugin_name='plugin-integration-core'
+             JOIN user_orgs o ON o.org_id=t.tenant_id AND o.user_id=$4 AND o.is_active
+             WHERE t.sheet_id=$1 AND t.project_no=$2 AND t.tenant_id=$3 AND t.status='active'`,
+            [sheetId, occurrence.projectNo, occurrence.tenantId, access.userId])
+          if (!registered.rows.length) return sendForbidden(res)
+        }
         if (!await assistantSessionAuthorityCurrent(pool.query.bind(pool), access)) return sendForbidden(res)
         if (!viewConfig || viewConfig.id !== viewIdParam) return sendSheetNotLive(res, 'absent')
         if (await readBusinessAssistantMode(pool.query.bind(pool), sheetId) !== 'inherit') return sendForbidden(res)
@@ -18491,7 +18513,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const hasSearch = search.length > 0
       const hasFilterOrSort = sortRules.length > 0 || !!filterInfo
       const hasSimpleSearchFastPath = hasSearch && !hasFilterOrSort
-      const hasInMemoryProcessing = hasFilterOrSort || hasSearch
+      const hasInMemoryProcessing = hasFilterOrSort || hasSearch || !!occurrence
 
       let computedFilterSort = false
 
@@ -18554,9 +18576,16 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       } else if (hasInMemoryProcessing) {
         const orderedRecordsSql = 'SELECT id, version, data, created_at, locked, locked_by, locked_at FROM meta_records WHERE sheet_id = $1 ORDER BY created_at ASC, id ASC'
         // View filters can need in-memory evaluation. Refuse before loading an unbounded sheet.
-        const recordRes = assistant
-          ? await pool.query(orderedRecordsSql + ' LIMIT $2', [sheetId, assistantScanLimit + 1])
-          : await pool.query(orderedRecordsSql, [sheetId])
+        let recordRes
+        if (occurrence) {
+          recordRes = await pool.query(
+            'SELECT id, version, data, created_at, locked, locked_by, locked_at FROM meta_records WHERE sheet_id=$1 AND id=$2',
+            [sheetId, occurrence.recordId])
+        } else if (assistant) {
+          recordRes = await pool.query(orderedRecordsSql + ' LIMIT $2', [sheetId, assistantScanLimit + 1])
+        } else {
+          recordRes = await pool.query(orderedRecordsSql, [sheetId])
+        }
         if (assistant && recordRes.rows.length > assistantScanLimit) {
           return res.status(413).json({ ok: false, error: { code: 'ASSISTANT_VIEW_TOO_LARGE', message: 'View exceeds the assistant processing limit' } })
         }
@@ -18829,6 +18858,17 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const viewPermissions = deriveViewPermissions([viewConfig], capabilities, viewScopes)
         if (!viewPermissions[viewConfig.id]?.canAccess || await readBusinessAssistantMode(query, sheetId) !== 'inherit') return sendForbidden(res)
         const fieldPermissions = deriveFieldPermissions(visiblePropertyFields, capabilities, { hiddenFieldIds: viewConfig.hiddenFieldIds ?? [], fieldScopeMap })
+        if (occurrence) {
+          const fieldsByKey = await resolveProcurementFieldBindings(query, sheetId, fields, allowedFieldIds, 'bomOccurrence')
+          const record = rows[0]
+          if (warnings.length || collectLeafConditions(rawFilterInfo).some(c => !allowedFieldIds.has(c.fieldId))
+            || !record || plmRowDisplay.manualIds.has(record.id) || !matchesBomOccurrence(occurrence, record, fieldsByKey)
+            || !fieldsByKey.projectNo || !fieldPermissions[fieldsByKey.projectNo]?.visible
+            || !fieldsByKey.componentCode || !fieldPermissions[fieldsByKey.componentCode]?.visible) return sendForbidden(res)
+          const code = record.data[fieldsByKey.componentCode]
+          if (typeof code !== 'string' || !code.trim() || !await assistantSessionAuthorityCurrent(query, access)) return sendForbidden(res)
+          return res.json({ ok: true, data: { projectNo: occurrence.projectNo, sheetId, viewId: viewConfig.id, recordId: record.id, code } })
+        }
         const bindings = await resolveProcurementFieldBindings(query, sheetId, fields, allowedFieldIds, bomReview ? 'bomReview' : 'procurement')
         if (req.query.assistantDetail === 'bomReviewFields') rows = []
         if (req.query.assistantDetail === 'bomReviewRows') {

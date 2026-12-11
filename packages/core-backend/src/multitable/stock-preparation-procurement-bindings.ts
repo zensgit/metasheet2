@@ -24,7 +24,15 @@ const bomReviewShape = {
   path: ['string', 'plm_system'],
 } as const
 
-type LogicalField = keyof typeof requiredShape | keyof typeof bomReviewShape
+const occurrenceShape = {
+  ...bomReviewShape,
+  componentSourceId: requiredShape.componentSourceId,
+  parentSourceId: ['string', 'plm_system'],
+  sourceVersion: ['string', 'plm_system'],
+  lastPlmRefreshRunId: ['string', 'plm_system'],
+} as const
+
+type LogicalField = keyof typeof requiredShape | keyof typeof occurrenceShape
 type FieldLike = { id: string; type: string; property?: unknown }
 
 /** The native grid opened from an assistant evidence link must reject an inaccessible procurement view. */
@@ -43,7 +51,7 @@ export async function resolveProcurementFieldBindings(
   sheetId: string,
   fields: ReadonlyArray<FieldLike>,
   readableFieldIds: ReadonlySet<string>,
-  purpose: 'procurement' | 'bomReview' = 'procurement',
+  purpose: 'procurement' | 'bomReview' | 'bomOccurrence' = 'procurement',
 ): Promise<Partial<Record<LogicalField, string>>> {
   const host = await readManualRowsHostRegistry(query, sheetId)
   if (host.kind !== 'present' || host.row.pluginName !== STOCK_PREPARATION_PROJECT_SHEET_PLUGIN) return {}
@@ -52,7 +60,7 @@ export async function resolveProcurementFieldBindings(
 
   const byId = new Map(fields.map(field => [field.id, field]))
   const bindings: Partial<Record<LogicalField, string>> = {}
-  const shape = purpose === 'bomReview' ? bomReviewShape : requiredShape
+  const shape = { procurement: requiredShape, bomReview: bomReviewShape, bomOccurrence: occurrenceShape }[purpose]
   for (const [logical, [type, ownership]] of Object.entries(shape)) {
     const key = logical as LogicalField
     const id = getObjectFieldId(projectId, objectId, key)

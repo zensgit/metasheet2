@@ -300,6 +300,57 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and 
     }
   })
 
+  it('resolves an attested occurrence only for an active target, signed tenant and current authorized evidence', async () => {
+    const { getObjectFieldId } = await import('../../src/multitable/provisioning')
+    const key = randomBytes(16).toString('hex')
+    const target = { key, tenantId: 'default', projectNo: 'P01', sheetId, viewId: gridId, recordId: publicRow,
+      componentSourceId: 'legacy-part', parentSourceId: 'legacy-parent', path: 'root/part', sourceVersion: 'S2', lastPlmRefreshRunId: 'R2' }
+    const evidence = { active: true, componentCode: 'C01', componentSourceId: target.componentSourceId,
+      parentSourceId: target.parentSourceId, path: target.path, sourceVersion: target.sourceVersion, lastPlmRefreshRunId: target.lastPlmRefreshRunId }
+    const fields = Object.entries(evidence).map(([logical, value]) => [getObjectFieldId(projectId, objectId, logical), value] as const)
+    const targetId = randomUUID()
+    const read = (tenantId = 'default', userId = manager) => request(server).get('/api/multitable/view')
+      .query({ assistant: 'true', assistantDetail: 'bomOccurrence', reviewKey: key })
+      .set('Authorization', 'Bearer ' + jwt.sign({ userId, tenantId }, signingKey, { expiresIn: '5m' }))
+    const originalTargets = process.env.QIAN_STOCK_REVIEW_TARGETS
+    const originalFlag = process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED
+    try {
+      process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify([target])
+      process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED = 'true'
+      await q('INSERT INTO user_orgs(user_id,org_id,is_active) VALUES($1,$2,true)', [manager, target.tenantId])
+      await q("INSERT INTO integration_stock_prep_project_target(id,tenant_id,project_no,sheet_id,object_id,status,created_by) VALUES($1,$2,$3,$4,$5,'active',$6)",
+        [targetId, target.tenantId, target.projectNo, sheetId, objectId, manager])
+      for (const [id, value] of fields) {
+        await q('INSERT INTO meta_fields(id,sheet_id,name,type,property) VALUES($1,$2,$1,$3,$4::jsonb)',
+          [id, sheetId, typeof value === 'boolean' ? 'boolean' : 'string', JSON.stringify({ stockPreparation: { ownership: 'plm_system' } })])
+      }
+      await q('UPDATE meta_records SET data=data || $2::jsonb WHERE sheet_id=$1', [sheetId, JSON.stringify(Object.fromEntries(fields))])
+      const allowed = await read()
+      expect(allowed.status, JSON.stringify(allowed.body)).toBe(200)
+      expect(allowed.body.data).toEqual({ sheetId, viewId: gridId, recordId: publicRow, code:'C01', projectNo:'P01' })
+      expect((await read('other')).status).toBe(403)
+      expect((await read('default', outsider)).status).toBe(403)
+      for (const change of [{ lastPlmRefreshRunId:'stale' }, { path:'different' }, { recordId:outsideView }]) {
+        process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify([{ ...target, ...change }])
+        expect((await read()).status).toBe(403)
+      }
+      process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify([target])
+      await setPolicy(manager, 'disabled')
+      expect((await read()).status).toBe(403)
+    } finally {
+      await setPolicy(manager, 'inherit')
+      if (originalTargets === undefined) delete process.env.QIAN_STOCK_REVIEW_TARGETS
+      else process.env.QIAN_STOCK_REVIEW_TARGETS = originalTargets
+      if (originalFlag === undefined) delete process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED
+      else process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED = originalFlag
+      await q('DELETE FROM integration_stock_prep_project_target WHERE id=$1', [targetId])
+      await q('DELETE FROM user_orgs WHERE user_id=$1 AND org_id=$2', [manager, target.tenantId])
+      const ids = fields.map(([id]) => id)
+      await q('UPDATE meta_records SET data=data - $2::text[] WHERE sheet_id=$1', [sheetId, ids])
+      await q('DELETE FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheetId, ids])
+    }
+  })
+
   it('explains visible AI fields only when every source is visible, without returning examples or prompt configuration', async () => {
     const params = { assistantDetail: 'aiFields' }
     const [editor, reader] = await Promise.all([view(manager, params), view(member, params)])
