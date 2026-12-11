@@ -152,6 +152,135 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     })
   })
 
+  // Mutation round (review): the enforcing branches, the row-shape constraints and the switch table's one-way and latch
+  // rules. Each case runs in its own rolled-back transaction on the still clean database, so the guard lets the switch
+  // to enforcing through and later groups start from the same state.
+  describe('enforcing mode refuses what shadow mode only notes (MO-A1b switches it on; the database already enforces)', () => {
+    const enforce = (c: Client) => c.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'directory_sources'`)
+    const insertSource = (c: Client, org: string, key: string, extra: { state?: string; slot?: number | null; claim?: number } = {}) => c.query(
+      `INSERT INTO org_directory_sources (org_id, provider, tenant_key, state, slot, tenant_claim, created_by, updated_by)
+       VALUES ($1, 'dingtalk', $2, $3, $4, $5, 'test', 'test')`,
+      [org, key, extra.state ?? 'bound', extra.slot === undefined ? 0 : extra.slot, extra.claim ?? 0])
+
+    it('refuses a bound source whose enterprise another organization holds (claim above 0)', async () => {
+      await inTransaction(async c => {
+        await enforce(c)
+        await refused(insertSource(c, `o-${uid()}`, `corp-${uid()}`, { claim: 1 }), 'ods_tenant_one_org', '23505')
+      })
+    })
+
+    it('refuses a second live source of one provider in one organization', async () => {
+      await inTransaction(async c => {
+        await enforce(c)
+        const org = `o-${uid()}`
+        await connection(org, `corp-${uid()}`, { client: c })
+        await refused(insertSource(c, org, `corp-${uid()}`, { slot: 1 }), 'ods_one_live_source', '23505')
+      })
+    })
+
+    it('refuses a source with an empty enterprise key', async () => {
+      await inTransaction(async c => {
+        await enforce(c)
+        await refused(insertSource(c, `o-${uid()}`, '   '), 'ods_empty_key', '23514')
+      })
+    })
+
+    it('refuses an unbound source that still carries a claim number', async () => {
+      await inTransaction(async c => {
+        await enforce(c)
+        await refused(insertSource(c, `o-${uid()}`, `corp-${uid()}`, { state: 'unbound', slot: null, claim: 1 }), 'ods_tenant_one_org', '23505')
+      })
+    })
+
+    it('refuses a second sync-enabled connection of one enterprise, and notes nothing', async () => {
+      await inTransaction(async c => {
+        await enforce(c)
+        const org = `o-${uid()}`, corp = `corp-${uid()}`
+        await connection(org, corp, { client: c, sync: true })
+        await refused(connection(org, corp, { client: c, sync: true }), 'di_one_sync_connection', '23505')
+      })
+    })
+
+    it('refuses rewriting a connection\'s source triple in place', async () => {
+      await inTransaction(async c => {
+        await enforce(c)
+        const id = await connection(`o-${uid()}`, `corp-${uid()}`, { client: c })
+        await refused(c.query(`UPDATE directory_integrations SET corp_id = $2 WHERE id = $1`, [id, `corp-${uid()}`]), 'di_triple_immutable', '23514')
+      })
+    })
+
+    it('refuses claiming a run while another connection of the enterprise owns its accounts', async () => {
+      await inTransaction(async c => {
+        await enforce(c)
+        const org = `o-${uid()}`, corp = `corp-${uid()}`
+        const owner = await connection(org, corp, { client: c })
+        await c.query(`INSERT INTO directory_accounts (integration_id, provider, corp_id, external_user_id, external_key, name)
+          VALUES ($1, 'dingtalk', $2, $3, $3, 'synthetic')`, [owner, corp, `u-${uid()}`])
+        const other = await connection(org, corp, { client: c })
+        await refused(c.query('INSERT INTO directory_sync_runs (integration_id) VALUES ($1)', [other]), 'ods_one_sync_connection', '23505')
+      })
+    })
+
+    it('refuses down once the switch has left shadow', async () => {
+      await inTransaction(async c => {
+        await enforce(c)
+        await expect(migration.down(kysely(c))).rejects.toMatchObject({ code: '55000' })
+      })
+    })
+
+    it('refuses relaxing a rule back to shadow once multi-organization data is latched', async () => {
+      await inTransaction(async c => {
+        await enforce(c)
+        await c.query(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ('multi_org_data', 'latched', 'test')`)
+        await refused(c.query(`UPDATE org_isolation_rules SET mode = 'shadow' WHERE rule = 'directory_sources'`), 'oir_latched', '23514')
+      })
+    })
+
+    it('keeps one-way rules one-way (closed, latched, per_org, multi)', async () => {
+      for (const [rule, from, to] of [['registry', 'closed', 'open'], ['multi_org_data', 'latched', 'absent'], ['grant_scope', 'per_org', 'global'], ['single_home', 'multi', 'enforcing']]) {
+        await inTransaction(async c => {
+          await c.query(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ($1, $2, 'test')`, [rule, from])
+          await refused(c.query(`UPDATE org_isolation_rules SET mode = $2 WHERE rule = $1`, [rule, to]), 'oir_one_way', '23514')
+        })
+      }
+    })
+
+    it('enforces the row shapes of a source in either mode', async () => {
+      const cases: Array<[string, { state?: string; slot?: number | null; claim?: number }]> = [
+        ['ods_slot_shape', { state: 'bound', slot: null }],
+        ['ods_slot_shape', { state: 'unbound', slot: 0 }],
+        ['ods_claim_shape', { claim: -1 }],
+      ]
+      for (const [constraint, extra] of cases) {
+        await inTransaction(async c => { await refused(insertSource(c, `o-${uid()}`, `corp-${uid()}`, extra), constraint, '23514') })
+      }
+      // A state other than bound / unbound: ods_state_chk names it, and ods_slot_shape (CASE ... ELSE false) refuses it
+      // as well — PostgreSQL reports whichever check it evaluates first, so either name is the same refusal.
+      await inTransaction(async c => {
+        const error = await insertSource(c, `o-${uid()}`, `corp-${uid()}`, { state: 'closed', slot: null }).then(() => null, (e: PgError) => e)
+        expect(error?.code).toBe('23514')
+        expect(['ods_state_chk', 'ods_slot_shape']).toContain(error?.constraint)
+      })
+    })
+  })
+
+  describe('readiness report content', () => {
+    it('lists the shadow log as a count per rule and serializes no enterprise, organization or detail', async () => {
+      await inTransaction(async c => {
+        const org = `o-leak-${uid()}`, corp = `corp-leak-${uid()}`
+        await connection(org, corp, { client: c })
+        await connection(org, `${corp}-second`, { client: c })
+        const report = await readDirectorySourcesReadinessSnapshotOn(c)
+        expect(report.shadowLog).toEqual([{ rule: 'ods_one_live_source', count: 1 }])
+        expect(Object.keys(report).sort()).toEqual(['blockers', 'mode', 'neverSyncedSources', 'organizationsWithSeveralEnterprises',
+          'ready', 'shadowLog', 'sources', 'unfinishedEnterpriseTransfers'])
+        for (const item of report.shadowLog) expect(Object.keys(item).sort()).toEqual(['count', 'rule'])
+        const text = JSON.stringify(report)
+        for (const leaked of [org, corp, 'slot 1', 'detail', 'tenant', 'org_id']) expect(text).not.toContain(leaked)
+      })
+    })
+  })
+
   describe('shadow group: today\'s legal writes pass (p1 T1-T13 on real tables)', () => {
     it('T1: a new connection gets a bound source in slot 0 with claim 0, and no shadow note', async () => {
       const org = `o-${uid()}`

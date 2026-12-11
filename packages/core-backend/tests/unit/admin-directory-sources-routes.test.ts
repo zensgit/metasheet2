@@ -98,6 +98,7 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     expect(Object.keys(data.blockers as object).sort()).toEqual(['accountsSplitAcrossConnections', 'emptyEnterpriseKey',
       'enterpriseInSeveralOrganizations', 'severalSyncConnections'])
     expect(Object.keys(data.sources as object).sort()).toEqual(['bound', 'total', 'unbound'])
+    expect(data.shadowLog).toEqual([{ rule: 'ods_tenant_one_org', count: 2 }])
     for (const row of data.shadowLog as object[]) expect(Object.keys(row).sort()).toEqual(['count', 'rule'])
     expect(data).toMatchObject({ mode: 'shadow', ready: false, blockers: { enterpriseInSeveralOrganizations: 1, severalSyncConnections: 2 } })
     expect(JSON.stringify(res.body)).not.toMatch(/admin:someone|changedBy|changedAt|lastNotedAt|2026-12-11/)
