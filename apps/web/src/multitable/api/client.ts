@@ -5,6 +5,7 @@
 import { requireRecoveryArchiveCaptureStatus, requireRecoveryArchiveRequestId,
   type RecoveryArchiveCaptureStatus } from './recovery-archive-manual'
 import { setBusinessTimezone } from '../utils/business-timezone'
+import { handoffPath, type HandoffBatch, type HandoffList, type HandoffUpdate } from './stock-prep-row-handoffs'
 export type { RecoveryArchiveCaptureStatus } from './recovery-archive-manual'
 
 import type {
@@ -3845,6 +3846,34 @@ export class MultitableApiClient implements CommentsApiClient {
       body: JSON.stringify(input),
     })
     return this.parseJson(res)
+  }
+
+  async listStockPrepHandoffs(sheetId: string): Promise<HandoffList> {
+    return this.parseJson(await this.fetch(handoffPath(sheetId)))
+  }
+
+  async getStockPrepHandoff(sheetId: string, batchId: string): Promise<HandoffBatch> {
+    return this.parseJson(await this.fetch(handoffPath(sheetId, batchId)))
+  }
+
+  async createStockPrepHandoff(sheetId: string, operationId: string, recordIds: string[]): Promise<HandoffBatch> {
+    return this.postStockPrepHandoff(handoffPath(sheetId), { operationId, recordIds })
+  }
+
+  async updateStockPrepHandoffRow(sheetId: string, batchId: string, recordId: string, update: HandoffUpdate): Promise<HandoffBatch> {
+    return this.postStockPrepHandoff(handoffPath(sheetId, batchId) + '/rows/' + encodeURIComponent(recordId), update)
+  }
+
+  async completeStockPrepHandoff(sheetId: string, batchId: string, operationId: string, expectedVersion: number): Promise<HandoffBatch> {
+    return this.postStockPrepHandoff(handoffPath(sheetId, batchId) + '/complete', { operationId, expectedVersion })
+  }
+
+  private async postStockPrepHandoff(path: string, body: object): Promise<HandoffBatch> {
+    return this.parseJson(await this.fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }))
   }
 
   // 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.2–§3.4; host routes of #6664, session requests only).

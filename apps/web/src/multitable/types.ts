@@ -706,6 +706,7 @@ export interface MetaCapabilities {
   stockPreparationManualRows?: MetaManualRowsContextBlock
   /** Whether the current sheet supports the manual-row filter for this reader. */
   stockPreparationManualRowsFilter?: true
+  stockPreparationRowHandoffs?: true
   /**
    * 备料 「查看子件」 / 「查看所有使用位置」 (owner question 2026-11-07): set by /context ONLY on a stock-preparation
    * main-template sheet, to any reader who may read the five columns (see MetaBomRelationsBlock). The record drawer then

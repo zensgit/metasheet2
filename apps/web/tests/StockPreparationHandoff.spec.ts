@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import StockPrepRowHandoffs from '../src/multitable/components/StockPrepRowHandoffs.vue'
+import type { HandoffBatch, HandoffRow } from '../src/multitable/api/stock-prep-row-handoffs'
+import type { MultitableApiClient } from '../src/multitable/api/client'
 
 // 通知下一步 — the light multi-person handoff on the confirmation-queue workbench.
 //
@@ -847,4 +850,96 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     expect(text, 'the chain IS configured; only the destination is absent').not.toContain('还没有配置备料接力的步骤')
   })
 
+})
+
+describe('material row handoffs', () => {
+  let app: VueApp<Element>
+  let root: HTMLDivElement
+  const row = (id: string): HandoffRow => ({
+    recordId: id, displayName: '物料 ' + id, missing: false, status: 'active', version: 2, recordVersion: 7,
+    canHandle: true, canWithdraw: false, canCorrect: false, canVoid: false, correctableSteps: [],
+    editableFields: [{ id: 'quantity', type: 'number', name: '数量', value: 4 }],
+    steps: [{ stepKey: 'procurement', status: 'pending', result: null }], audit: [],
+  })
+  const batch = (rows: HandoffRow[]): HandoffBatch => ({
+    id: 'batch-1', projectNo: 'QA', stepKey: 'procurement', version: 3,
+    status: 'open', rows, canComplete: false, notification: { status: 'sent', stepKey: 'procurement' },
+  })
+  function client(detail: HandoffBatch) {
+    return {
+      listStockPrepHandoffs: vi.fn().mockResolvedValue({ available: true, canCreate: true, batches: [] }),
+      getStockPrepHandoff: vi.fn().mockResolvedValue(detail), createStockPrepHandoff: vi.fn().mockResolvedValue(detail),
+      updateStockPrepHandoffRow: vi.fn().mockResolvedValue(detail), completeStockPrepHandoff: vi.fn().mockResolvedValue(detail),
+    }
+  }
+  async function render(api: ReturnType<typeof client>, initialBatchId = '') {
+    root = document.createElement('div')
+    document.body.appendChild(root)
+    app = createApp(StockPrepRowHandoffs, { sheetId: 'sheet', initialBatchId, isZh: true,
+      selectedIds: ['one', 'three', 'eight'], labels: { three: '测试件' }, client: api as unknown as MultitableApiClient })
+    app.mount(root)
+    await flush()
+  }
+  function button(label: string) {
+    const hit = [...root.querySelectorAll('button')].find(x => x.textContent?.trim() === label)
+    expect(hit, label).toBeTruthy()
+    return hit!
+  }
+  afterEach(() => { app?.unmount(); root?.remove() })
+
+  it('confirms stable selected IDs and reuses the same operation ID after a lost response', async () => {
+    const api = client(batch([row('one'), row('three'), row('eight')]))
+    api.createStockPrepHandoff.mockRejectedValueOnce(new TypeError('network'))
+    await render(api)
+    button('交接选中行 (3)').click(); await flush()
+    expect(root.querySelector('.handoffs__confirm')?.textContent).toContain('测试件')
+    expect(api.createStockPrepHandoff).not.toHaveBeenCalled()
+    button('确认发起交接').click(); await flush()
+    button('确认发起交接').click(); await flush()
+    const [first, retry] = api.createStockPrepHandoff.mock.calls
+    expect(first).toEqual(['sheet', expect.any(String), ['one', 'three', 'eight']])
+    expect(retry).toEqual(first)
+    expect(root.querySelectorAll('.handoffs__row')).toHaveLength(3)
+    expect(root.textContent).toContain('通知已发送')
+  })
+
+  it('edits only the offered physical field and reloads current rights on a stale version', async () => {
+    const entry = row('three')
+    const api = client(batch([entry]))
+    api.updateStockPrepHandoffRow.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409 }))
+    api.getStockPrepHandoff.mockResolvedValueOnce(batch([entry]))
+      .mockResolvedValueOnce(batch([{ ...entry, status: 'withdrawn', canHandle: false }]))
+    await render(api, 'batch-1')
+    button('保存办理结果').click(); await flush()
+    const quantity = root.querySelector<HTMLInputElement>('input[type="number"]')!
+    quantity.value = '10'; quantity.dispatchEvent(new Event('input')); await flush()
+    root.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true })); await flush()
+    expect(api.updateStockPrepHandoffRow).toHaveBeenCalledWith('sheet', 'batch-1', 'three', {
+      action: 'save', operationId: expect.any(String), expectedVersion: 2, recordVersion: 7, data: { quantity: 10 },
+    })
+    expect(root.textContent).toContain('已撤回')
+    expect(root.textContent).not.toContain('保存办理结果')
+    expect(root.getElementsByTagName('form')).toHaveLength(0)
+  })
+
+  it('corrects the selected past step and shows the retained result and reason to an authorized reader', async () => {
+    const entry = { ...row('one'), canHandle: false, canCorrect: true, canVoid: true,
+      correctableSteps: [{ stepKey: 'design', editableFields: [] }, { stepKey: 'procurement', editableFields: [] }],
+      audit: [{ action: 'correct', at: '2026-12-11', actorId: 'reviewer', stepKey: 'design', reason: '规格变更',
+        result: '新规格', changes: [{ fieldId: 'size', name: '规格', before: 'A', after: 'B' }] }] }
+    const api = client(batch([entry]))
+    await render(api, 'batch-1')
+    expect(root.textContent).toContain('规格变更')
+    expect(root.textContent).toContain('A → B')
+    button('更正').click(); await flush()
+    const select = root.querySelector<HTMLSelectElement>('form select')!
+    select.value = 'design'; select.dispatchEvent(new Event('change')); await flush()
+    const [result, reason] = root.querySelectorAll('form textarea')
+    result.value = '已核对'; result.dispatchEvent(new Event('input'))
+    reason.value = '型号修订'; reason.dispatchEvent(new Event('input')); await flush()
+    root.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true })); await flush()
+    expect(api.updateStockPrepHandoffRow).toHaveBeenCalledWith('sheet', 'batch-1', 'one', {
+      action: 'correct', targetStepKey: 'design', operationId: expect.any(String), expectedVersion: 2, reason: '型号修订', result: '已核对',
+    })
+  })
 })
