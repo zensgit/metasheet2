@@ -2,7 +2,7 @@
 
 包内应用内容取自冻结提交 `b4e7855108d9dbdb431c9992d7c4c944d2da9d92`（2026-12-11 01:36 合入的 #7165，当时的 main）。打包期间及之后 main 上的新合并**不在**本包里，本包以这个冻结提交为准。本包只用于测试，不是客户正式版本。
 
-- 发布标签：`onprem-r88-test-20261211-v11`（Pre-release）。**取代 `onprem-r88-test-20261211` 及 `-v2` 到 `-v10`，这十版都不要装。** 应用内容仍只来自冻结提交；`payload/` 与 v8–v10 逐字相同（v1–v7 的 2089 个文件，加 81 个 SQL 迁移和 1 份说明，均与冻结提交和 R87 基线一致）。v2–v10 修了回退、离线安装、只执行批准名单、单会话执行、回执与核账、文件型密钥、只读预检、进程连接核对、同一迁移清单、进程号与重启计数绑定、提交前核对 PM2 实例（PR #7174 第 1–9 轮审阅）。v10 曾加的「安装时自动打开宜搭开关」已按 owner 2026-12-11 的决定（R-108）撤回：v11 安装器只装包和迁移；宜搭正式表单推送在装完、迁移完成后经 Harold 批准由现场手动打开，见第九节
+- 发布标签：`onprem-r88-test-20261211-v12`（Pre-release）。**取代 `onprem-r88-test-20261211` 及 `-v2` 到 `-v11`，这十一版都不要装。** 应用内容仍只来自冻结提交；`payload/` 与 v8–v11 逐字相同（v1–v7 的 2089 个文件，加 81 个 SQL 迁移和 1 份说明，均与冻结提交和 R87 基线一致）。安装器和迁移执行器与 v11 相同（PR #7174 第 1–9 轮审阅的修复）；只装包和迁移，不碰宜搭开关（R-108）。v12 只改说明：第九节手动打开宜搭开关改用随包工具 `r88-yida-switches.cjs`，只改 7 个键并核对其它运行配置不变，写明 222 上实际生效的配置文件怎么确认；「保存连接」验收挪到开关打开之后（第 11 轮审阅）
 - 适用对象：222 现场当前的 R87（部署清单 `r87-396b652651`，即提交 `396b65265`）；也可以装在 R87 测试包 v2（`f3e57be4b`）的测试机上
 - 与 222 现场基线 `396b65265` 相比：116 个提交
 - 依赖：与 `396b65265`、`f3e57be4b` 相比 `package.json` / `pnpm-lock.yaml` 均无变化，不需要重装 node_modules
@@ -175,6 +175,7 @@ metasheet-r88-test-package.mjs    安装器（verify / check / install / rollbac
 metasheet-r88-migration-runner.cjs  迁移执行器（由 migrations 调用，不单独运行）
 web-dist-retain-assets.mjs        安装器依赖的前端产物校验
 r88-test-install-and-verify.zh-CN.md  本说明
+r88-yida-switches.cjs             第九节用：只改运行中后端的 7 个宜搭开关并核对其它配置不变（不随 install 运行）
 ```
 
 安装器只动安装根目录下的这几处：`apps/web/dist`、`packages/core-backend/dist`、`packages/core-backend/migrations`（SQL 迁移，内容与现场相同）、`packages/core-backend/src/db/migrations` 下 2 个 SQL 文件、`packages/openapi/dist-sdk/index.d.ts`、`plugins/plugin-integration-core`、`plugins/plugin-attendance` 的 `index.cjs`/`package.json`/`plugin.json`/`app.manifest.json`/`lib`，以及 5 个运维脚本。
@@ -247,7 +248,7 @@ node .\metasheet-r88-test-package.mjs install <安装根目录> 8900
 4. 前端入口：`<安装根目录>\apps\web\dist\index.html` 引用的 `assets/index-*.js` 与 `check` 输出的 `packagedIndex` 对应。浏览器 Ctrl+F5 强制刷新。
 5. 功能抽查（只看界面，不做生产写入）：
    - 多维表首页能列出多维表（验证 `created_by` 迁移）；顶栏有分组菜单、账号菜单和「最近」，换账号后「最近」不串（#7117 #7119 #7122）。
-   - 宜搭配置：组织 ID 可以不填；「保存连接」不再 404（#7081 #7163）。宜搭开关在验证通过后按第九节手动打开（需 Harold 批准）。
+   - 宜搭配置：组织 ID 可以不填（#7081）。「保存连接」不再 404（#7163）**这一项不在这里验**：开关关着时这条路由本来就不生效，挪到第九节 9.2 第 6 步，在 Harold 批准、现场打开开关并核对生效之后再验。
    - 任务列表、任务详情切换账号后不残留上一个账号的数据（#7101）。
    - 考勤导出时区、夜班预览（#7047）。
    - 跨批次沿用（#7165）：只在合成/测试项目上验，先拉子组件、填材料类型等人工字段并保存，再改拉上级组件，已填值应仍在填写视图里。**不要在正式项目上重拉验证。**
@@ -302,15 +303,37 @@ owner 2026-12-11 决定：宜搭正式表单推送在 R88 装完、迁移完成�
 
 ### 9.2 怎么打开（现场操作员，Harold 批准之后）
 
-前提：R88 已装好，第二节的迁移已执行（`migrations <安装根目录>` 的 `pending` 为 `[]`），第六节验证通过。
+前提：R88 已装好，第二节的迁移已执行（`migrations <安装根目录>` 的 `pending` 为 `[]`），第六节验证通过。以下命令都在安装根目录执行；`r88-yida-switches.cjs` 在解压后的包目录里（下面写成 `<包目录>`）。
 
-1. 先备份配置文件：
+**做法：** 运行中的后端用随包工具 `r88-yida-switches.cjs` 打开。它从 PM2 读出这个实例自己的运行环境，只把 7 个键改掉，再 `pm2 restart <id> --update-env`；终端里的变量、配置文件里的其它键都不会带进后端。配置文件只是为了以后按现场脚本重启时开关不丢，所以只改实际生效的那一份。**不要**用现场启动脚本 `attendance-onprem-start-pm2.ps1` 来让开关生效：它会把整份配置文件连同当前终端的环境一起带进 PM2。
+
+1. **记下当前状态（只读）**：
 
    ```powershell
-   Copy-Item .\docker\app.env .\docker\app.env.before-yida-push
+   node <包目录>\r88-yida-switches.cjs show
    ```
 
-2. 用记事本打开 `<安装根目录>\docker\app.env`，确保下面 7 个键**每个只有一行**、值是小写的 `true`、不加引号、不加空格。已有这个键的，改那一行；没有的，加到文件末尾。按原编码（UTF-8）保存，不要动其它行。
+   输出里有三样：`switches`（7 个键现在的值，`null` 表示没设）、`otherKeys`（其它键的个数）、`otherKeysDigest`（其它键的摘要，不含任何值）。把整段输出存下来。
+
+2. **确认 222 上实际生效的是哪份配置文件**：
+
+   ```powershell
+   'rootAppEnv=' + (Test-Path .\app.env) + ' dockerAppEnv=' + (Test-Path .\docker\app.env)
+   ```
+
+   现场启动脚本先找安装根目录下的 `app.env`，没有才用 `docker\app.env`（`scripts/ops/attendance-onprem-start-pm2.ps1` 的 `Resolve-AppEnvFile`）。
+   - `rootAppEnv=True`：生效的是根目录 `app.env`，改它。两份都在时，`docker\app.env` 不会被启动脚本读取，不要只改它。
+   - `rootAppEnv=False dockerAppEnv=True`：改 `docker\app.env`。
+
+   下面把要改的这份叫「生效文件」。
+
+3. **先备份生效文件，再改**：
+
+   ```powershell
+   Copy-Item <生效文件> <生效文件>.before-yida-push
+   ```
+
+   用记事本打开生效文件，确保下面 7 个键**每个只有一行**，值是小写的 `true`，不加引号、不加空格。已有这个键的改那一行，没有的加到文件末尾。按原编码（UTF-8）保存，不要动其它行。
 
    ```
    INTEGRATION_YIDA_OWNER_SEND_ENABLED=true
@@ -322,27 +345,40 @@ owner 2026-12-11 决定：宜搭正式表单推送在 R88 装完、迁移完成�
    INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED=true
    ```
 
-3. 只重启后端，并让它读到新配置：在安装根目录运行现场的启动脚本（它把 `docker\app.env` 读进环境，再执行 `pm2 restart metasheet-backend --update-env`）：
+4. **只重启后端，并且只让这 7 个键生效**：
 
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\ops\attendance-onprem-start-pm2.ps1
+   node <包目录>\r88-yida-switches.cjs apply on
    ```
 
-   不要只敲 `pm2 restart metasheet-backend`：不带 `--update-env` 的重启不会读新配置。
+   工具会等到新进程 `online`，再逐项核对：7 个键都是 `true`，`otherKeys` 和 `otherKeysDigest` 都与重启前相同（也就是数据库连接等其它运行配置一个没变）。全部符合时最后一行是 `OK: only the seven YiDa switches changed (true); all … other keys unchanged`，退出码 0。有任何一项不符就退出码 1：**停下，按 9.3 改回，报研发**。
 
-4. 核对后端进程真的读到了（应看到 7 行，值都是 `true`）：
+5. **再核对一遍**：
 
    ```powershell
-   pm2 env (pm2 id metasheet-backend | ConvertFrom-Json)[0] | Select-String '^INTEGRATION_YIDA_'
+   node <包目录>\r88-yida-switches.cjs show
    curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:8900/health
    ```
 
-   第二行应输出 `200`。界面上：锚点账号退出后重新登录，按 Ctrl+F5 强制刷新，项目备料页的宜搭区应出现「打开单行 CREATE 确认（服务器已开通）」。
+   - `switches` 7 项都是 `true`；
+   - `otherKeys`、`otherKeysDigest` 与第 1 步的输出完全相同；
+   - 第二条命令输出 `200`。
+
+   界面上：锚点账号退出后重新登录，按 Ctrl+F5 强制刷新，项目备料页的宜搭区应出现「打开单行 CREATE 确认（服务器已开通）」。
+
+6. **开关生效后的验收**（原第六节「保存连接」一项挪到这里，因为开关关着时这条路由不生效）：在「宜搭表单配置」里用一张**测试**表单「测试连接」，再点「保存并命名这条连接」。应保存成功，不再出现 404（#7163）。用的凭据和表单按 Harold 的安排。
 
 ### 9.3 怎么改回去
 
-1. 把 `docker\app.env` 里要关的键改成 `=false`，**不要删行**。启动脚本只读文件里写着的键；PM2 的 `--update-env` 又是合并环境，删掉的键会保留旧值，删行关不掉。要全部恢复原样，也可以用第 1 步的备份覆盖回去，再把原文件里没有的这几个键补上 `=false`。
-2. 按 9.2 第 3 步重启，再按第 4 步核对：这几行应显示 `false`。
+1. 关掉运行中的后端开关（同样只改这 7 个键，其它不动）：
+
+   ```powershell
+   node <包目录>\r88-yida-switches.cjs apply off
+   ```
+
+   最后一行应为 `OK: only the seven YiDa switches changed (false); …`。PM2 重启时是合并环境，删不掉一个键，所以这里写成 `false`。这几个开关只认字面值 `true`，`false` 就是关。
+2. 把生效文件里这 7 行改成 `=false`，**不要删行**：现场启动脚本只读文件里写着的键，删掉的键在 PM2 里会保留旧值。也可以用 9.2 第 3 步的备份覆盖回去，再补上这 7 行 `=false`。
+3. 按 9.2 第 5 步核对：`switches` 7 项都是 `false`，`otherKeys`、`otherKeysDigest` 与开之前相同。
 
 ### 9.4 在界面上绑三张正式表单（owner 本人，锚点账号）
 
