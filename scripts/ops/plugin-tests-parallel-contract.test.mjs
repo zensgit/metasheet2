@@ -80,6 +80,26 @@ const permissionLifecycleStep = {
   ].join('\n'),
 }
 
+// Additive zero-skip database gate for private learning results.
+const assignmentResultExportStep = {
+  name: "Run learning assignment results export real-DB gate",
+  id: "elearning-assignment-results-export-realdb",
+  if: "matrix.node-version == '20.x'",
+  env: {"DATABASE_URL":"postgresql://postgres@localhost:5432/metasheet_test"},
+  run: [
+    ": \"${DATABASE_URL:?DATABASE_URL is required for the assignment results gate}\"",
+    "mkdir -p artifacts/elearning-assignment-results",
+    "pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \\",
+    "  tests/integration/elearning-assignment-results-source.db.test.ts \\",
+    "  tests/integration/elearning-assignment-results-snapshot.db.test.ts \\",
+    "  tests/integration/elearning-assignment-results-http.db.test.ts \\",
+    "  --reporter=dot --reporter=json \\",
+    "  --outputFile.json=\"$PWD/artifacts/elearning-assignment-results/vitest.json\"",
+    "node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 3",
+    "",
+  ].join('\n'),
+}
+
 const permissionBrowserDatabase = {
   image: 'postgres:16',
   env: {
@@ -241,6 +261,10 @@ function assertParallelWorkflow(doc) {
     }
     if (suite === 'permissions') assert.deepEqual(actual.splice(-1), [permissionStep])
     if (suite === 'runtime-db') {
+      const exportAnchor = actual.findIndex(step => step.id === 'elearning-v01-content-assessment-schema-gate')
+      assert.ok(exportAnchor >= 0, 'Keep the migrated learning content gate')
+      assert.deepEqual(actual.splice(exportAnchor + 1, 1), [assignmentResultExportStep],
+        'Keep the three assignment result suites and zero-skip check after the learning content gate')
       const laneIndex = actual.findIndex(step => step.id === 'external-system-delete-bind-lock-protocol-real-db')
       assert.ok(laneIndex >= 0, 'Keep the original external-system / YiDa real-DB lane')
       assert.deepEqual(actual.splice(laneIndex + 1, 1), [syntheticPreviewRealDbStep],

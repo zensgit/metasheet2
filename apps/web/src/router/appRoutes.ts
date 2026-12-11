@@ -172,6 +172,13 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'Multitable', titleZh: '多维表', requiresAuth: true },
   },
   {
+    path: ROUTE_PATHS.MULTITABLE_LEARNING_RESULTS,
+    name: AppRouteNames.MULTITABLE_LEARNING_RESULTS,
+    component: () => import('../multitable/views/MultitableLearningResultsView.vue'),
+    props: true,
+    meta: { title: 'Learning Results', titleZh: '学习结果', requiresAuth: true, requiredFeature: 'elearning' },
+  },
+  {
     path: ROUTE_PATHS.MULTITABLE_TEMPLATES,
     name: AppRouteNames.MULTITABLE_TEMPLATES,
     component: () => import('../views/MultitableTemplateCenterView.vue'),

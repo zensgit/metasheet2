@@ -10059,12 +10059,78 @@ export interface paths {
          * Report e-learning master and capability flags
          * @description Plugin route. JWT session is required by the global `/api` gate.
          *     Returns `{ enabled, capabilities }` with keys content, assignment,
-         *     assessment, incentive, analytics, media, enrollment. V0.1 readiness is enabled
+         *     assessment, incentive, analytics, media, enrollment, and an optional
+         *     assignmentResultsExport capability for managers. V0.1 readiness is enabled
          *     plus content/assignment/assessment/media only; incentive and analytics
          *     stay parked. Secondary master-off after registration is a values-free
          *     404 FEATURE_DISABLED (no flag names, no capabilities object).
          */
         get: operations["getElearningCapabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/assignment-results/cohorts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List learning assignments whose complete roster the caller may export
+         * @description Requires a live organization-bound session and learning management authority.
+         *     A delegated manager needs tracking access and scope over every learner.
+         *     A page may be empty while nextCursor points to more assignments.
+         */
+        get: operations["listElearningAssignmentResultCohorts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/assignments/{assignmentId}/result-export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create or refresh the caller's private learning results sheet
+         * @description Exports one row for every learner in the selected assignment. Results reflect
+         *     current attainment for the assigned course version. Repeating the same export
+         *     preserves the sheet and row identities. The caller must confirm the roster count.
+         */
+        post: operations["exportElearningAssignmentResults"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/assignment-results/exports/{sheetId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the caller's private learning results sheet
+         * @description Returns saved native rows after checking the caller's current authority
+         *     over the assignment and every stored learner.
+         */
+        get: operations["getElearningAssignmentResultAnalysis"];
         put?: never;
         post?: never;
         delete?: never;
@@ -22957,6 +23023,59 @@ export interface components {
             media: boolean;
             /** @description Reported from ELEARNING_ENROLLMENT_ENABLED. Requires content and gates audit-only self-study registration. */
             enrollment: boolean;
+            /**
+             * @description Available for managers when private assignment result export is enabled.
+             * @enum {boolean}
+             */
+            assignmentResultsExport?: true;
+        };
+        ElearningAssignmentResultCohortPage: {
+            /** @description Instance IANA timezone for the native grid. */
+            businessTimezone: string;
+            cohorts: {
+                /** Format: uuid */
+                assignmentId: string;
+                /** Format: uuid */
+                courseVersionId: string;
+                courseVersionTitle: string;
+                /** Format: date-time */
+                assignedAt: string;
+                memberCount: number;
+            }[];
+            nextCursor: string | null;
+        };
+        ElearningAssignmentResultExport: {
+            baseId: string;
+            sheetId: string;
+            total: number;
+            created: number;
+            updated: number;
+            unchanged: number;
+        };
+        ElearningAssignmentResultAnalysis: {
+            /** @description Instance IANA timezone for the native grid. */
+            businessTimezone: string;
+            courseVersionTitle: string;
+            /** Format: date-time */
+            assignedAt: string;
+            total: number;
+            fields: {
+                id: string;
+                name: string;
+                /** @enum {string} */
+                type: "string" | "dateTime" | "number";
+            }[];
+            records: {
+                id: string;
+                data: {
+                    [key: string]: (string | null) | number;
+                };
+                version: number;
+                /** Format: date-time */
+                createdAt: string;
+                /** Format: date-time */
+                updatedAt: string;
+            }[];
         };
         ElearningAppInstallation: {
             /** @enum {string} */
@@ -26040,6 +26159,125 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+        };
+    };
+    listElearningAssignmentResultCohorts: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                courseVersionId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of eligible assignment cohorts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningAssignmentResultCohortPage"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            /** @description A live organization-bound session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    exportElearningAssignmentResults: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                assignmentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expectedMemberCount: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Private sheet identity and row change counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningAssignmentResultExport"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            /** @description A live organization-bound session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            /** @description Roster changed since confirmation, or the snapshot cannot be updated safely. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        error: "ROSTER_CHANGED" | "conflict";
+                    };
+                };
+            };
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningAssignmentResultAnalysis: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Private native analysis sheet. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningAssignmentResultAnalysis"];
+                };
+            };
+            /** @description A live organization-bound session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            409: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
         };
     };
     listElearningCreditRules: {

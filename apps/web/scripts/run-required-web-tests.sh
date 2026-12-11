@@ -602,6 +602,7 @@ npx vitest run \
   tests/elearning-learner-view.spec.ts \
   tests/elearning-admin-view.spec.ts \
   tests/elearning-routes.spec.ts \
+  tests/elearning-results-export.spec.ts \
   tests/elearning-manual-grading-client.spec.ts \
   tests/elearning-manual-grading-view.spec.ts \
   tests/elearning-learning-profile-client.spec.ts \

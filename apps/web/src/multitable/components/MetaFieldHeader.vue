@@ -3,7 +3,8 @@
     class="meta-field-header"
     :class="{ 'meta-field-header--sortable': sortable, 'meta-field-header--drag-over': isDragOver }"
     :style="headerStyle"
-    draggable="true"
+    :aria-sort="analysisOnly && sortDirection ? (sortDirection === 'asc' ? 'ascending' : 'descending') : undefined"
+    :draggable="!analysisOnly"
     @click="sortable && emit('toggle-sort')"
     @dragstart="onDragStart"
     @dragover.prevent="onDragOver"
@@ -11,7 +12,16 @@
     @drop.prevent="onDrop"
   >
     <span class="meta-field-header__icon">{{ fieldTypeIcon }}</span>
+    <button
+      v-if="analysisOnly && sortable"
+      type="button"
+      class="meta-field-header__name meta-field-header__sort-button"
+      :title="headerTitle"
+      :data-meta-datetime-zone-hint="dateTimeHint || undefined"
+      @click.stop="emit('toggle-sort')"
+    >{{ field.name }}</button>
     <span
+      v-else
       class="meta-field-header__name"
       :title="headerTitle"
       :data-meta-datetime-zone-hint="dateTimeHint || undefined"
@@ -20,6 +30,7 @@
       {{ sortDirection === 'asc' ? '\u25B2' : '\u25BC' }}
     </span>
     <button
+      v-if="!analysisOnly"
       type="button"
       class="meta-field-header__pin"
       :class="{ 'meta-field-header__pin--on': frozen }"
@@ -29,6 +40,7 @@
       @mousedown.stop
     >&#x1F4CC;</button>
     <div
+      v-if="!analysisOnly"
       class="meta-field-header__resize"
       @mousedown.stop.prevent="onResizeStart"
     />
@@ -54,6 +66,7 @@ const props = defineProps<{
   field: MetaField
   sortDirection?: 'asc' | 'desc' | null
   sortable?: boolean
+  analysisOnly?: boolean
   width?: number
   frozen?: boolean
   frozenLeft?: number | null
@@ -77,13 +90,13 @@ function onDragStart(e: DragEvent) {
 }
 
 function onDragOver() {
-  isDragOver.value = true
+  if (!props.analysisOnly) isDragOver.value = true
 }
 
 function onDrop(e: DragEvent) {
   isDragOver.value = false
   const fromId = e.dataTransfer?.getData('text/plain')
-  if (fromId && fromId !== props.field.id) {
+  if (!props.analysisOnly && fromId && fromId !== props.field.id) {
     emit('reorder', fromId, props.field.id)
   }
 }
@@ -155,6 +168,7 @@ function onResizeStart(e: MouseEvent) {
 .meta-field-header--sortable:hover { background: var(--ms-bg-page, #f5f6f8); }
 .meta-field-header__icon { display: inline-block; width: 22px; text-align: center; color: #999; font-size: 12px; margin-right: 4px; }
 .meta-field-header__name { overflow: hidden; text-overflow: ellipsis; }
+.meta-field-header__sort-button { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
 .meta-field-header__sort { margin-left: 4px; font-size: 10px; color: #409eff; }
 .meta-field-header__pin { border: none; background: none; cursor: pointer; padding: 0 2px; margin-left: 4px; font-size: 11px; line-height: 1; opacity: 0; transition: opacity 0.12s; vertical-align: middle; }
 .meta-field-header:hover .meta-field-header__pin { opacity: 0.4; }

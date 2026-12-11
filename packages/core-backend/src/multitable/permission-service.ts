@@ -1,3 +1,4 @@
+import { isAssignmentResultsStorageId } from './assignment-results-identity-protection'
 /**
  * Multitable permission-service (M4).
  *
@@ -1766,11 +1767,12 @@ export async function filterReadableSheetRowsForAccess<T extends { id: string }>
   access: ResolvedRequestAccess,
   baseCapabilities?: MultitableCapabilities,
 ): Promise<T[]> {
-  if (sheetRows.length === 0 || access.isAdminRole) return sheetRows
+  const ordinaryRows = sheetRows.filter(row => !isAssignmentResultsStorageId(String(row.id)))
+  if (ordinaryRows.length === 0 || access.isAdminRole) return ordinaryRows
   const effectiveCapabilities = baseCapabilities ?? deriveCapabilities(access.permissions, access.isAdminRole)
   const scopeMap = await loadSheetPermissionScopeMap(
     query,
-    sheetRows.map((row) => String(row.id)),
+    ordinaryRows.map((row) => String(row.id)),
     access.userId,
   )
   // A: exclude approval projection sheets from a non-admin's readable/listing set (admins returned above).
@@ -1780,15 +1782,15 @@ export async function filterReadableSheetRowsForAccess<T extends { id: string }>
   // listing — their rows are then narrowed by the row-deny choke. Non-participants keep the full
   // fence: the sheet (and hence the base) never surfaces. Fail-closed: participant lookup errors
   // resolve to non-participant.
-  const projectionSheetIds = await loadApprovalProjectionSheetIds(query, sheetRows.map((row) => String(row.id)))
+  const projectionSheetIds = await loadApprovalProjectionSheetIds(query, ordinaryRows.map((row) => String(row.id)))
   const participantSheetIds = projectionSheetIds.size > 0
     ? await loadApprovalProjectionParticipantSheetIds(query, Array.from(projectionSheetIds), access.userId)
     : new Set<string>()
   const elearningProjectionOrgBySheet = await loadElearningProjectionSheetOrgMap(
     query,
-    sheetRows.map((row) => String(row.id)),
+    ordinaryRows.map((row) => String(row.id)),
   )
-  return sheetRows.filter((row) =>
+  return ordinaryRows.filter((row) =>
     elearningProjectionOrgBySheet.has(String(row.id))
       ? canAccessElearningProjectionSheet(
           access,
@@ -1888,6 +1890,16 @@ export async function resolveSheetCapabilitiesForAccess(
    */
   stockPrepProjectSheetSchemaClamped?: true
 }> {
+  // Learning result data is read only by the export route's locked source authorization.
+  if (isAssignmentResultsStorageId(sheetId)) {
+    const capabilities = deriveCapabilities([], false)
+    return {
+      access,
+      capabilities,
+      capabilityOrigin: deriveCapabilityOrigin(capabilities, capabilities, undefined, false),
+      sheetLiveness: 'absent',
+    }
+  }
   const baseCapabilities = deriveCapabilities(access.permissions, access.isAdminRole)
   const sheetLiveness = await loadSheetLiveness(query, sheetId)
   const scopeMap = await loadSheetPermissionScopeMap(query, [sheetId], access.userId)
@@ -2000,7 +2012,9 @@ export async function resolveReadableSheetIds(
   sheetIds: Iterable<string>,
   authorityAccess?: ResolvedRequestAccess,
 ): Promise<Set<string>> {
-  const uniqueSheetIds = Array.from(new Set(Array.from(sheetIds).map((sheetId) => sheetId.trim()).filter(Boolean)))
+  const uniqueSheetIds = Array.from(new Set(Array.from(sheetIds)
+    .map(sheetId => sheetId.trim())
+    .filter(sheetId => sheetId && !isAssignmentResultsStorageId(sheetId))))
   if (uniqueSheetIds.length === 0) return new Set()
 
   const access = authorityAccess ?? (req ? await resolveRequestAccess(req) : null)
@@ -2064,7 +2078,7 @@ export async function resolveBaseReadableForAccess(
   access: ResolvedRequestAccess,
 ): Promise<boolean> {
   const normalizedBaseId = baseId.trim()
-  if (!normalizedBaseId) return false
+  if (!normalizedBaseId || isAssignmentResultsStorageId(normalizedBaseId)) return false
 
   // Symmetry with `resolveBaseWritable`'s NIT-1: resolve target-base EXISTENCE FIRST. A missing /
   // soft-deleted base is NOT readable by ANYONE — including an admin / base-read-grant holder — which is
@@ -2116,7 +2130,7 @@ export async function resolveBaseWritable(
   const normalizedUserId = typeof userId === 'string' ? userId.trim() : ''
   if (!normalizedUserId) return false // fail-closed: no identity → no write
   const normalizedBaseId = baseId.trim()
-  if (!normalizedBaseId) return false
+  if (!normalizedBaseId || isAssignmentResultsStorageId(normalizedBaseId)) return false
 
   // NIT-1: target-base EXISTENCE first (mirrors the owner SELECT's `deleted_at IS NULL` guard). A
   // missing / soft-deleted base is NOT writable by ANYONE — including an admin/grant holder. Resolving
@@ -2186,7 +2200,7 @@ export async function resolveCopyTargetWritable(
   const normalizedUserId = typeof access.userId === 'string' ? access.userId.trim() : ''
   if (!normalizedUserId) return false // fail-closed: no identity → no write (admin flag alone is not an identity)
   const normalizedBaseId = typeof baseId === 'string' ? baseId.trim() : ''
-  if (!normalizedBaseId) return false
+  if (!normalizedBaseId || isAssignmentResultsStorageId(normalizedBaseId)) return false
   if (isApprovalProjectionBaseId(normalizedBaseId) || isElearningProjectionBaseIdCandidate(normalizedBaseId)) return false
 
   if (!access.isAdminRole) return resolveBaseWritable(normalizedUserId, query, normalizedBaseId)

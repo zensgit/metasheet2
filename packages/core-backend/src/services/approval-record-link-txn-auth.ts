@@ -24,6 +24,7 @@ import {
   loadSheetPermissionScopeMap,
   type QueryFn,
 } from '../multitable/permission-service'
+import { isAssignmentResultsStorageId } from '../multitable/assignment-results-identity-protection'
 import { restrictApprovalProjectionCapabilitiesPerRow } from '../multitable/approval-projection-constants'
 import {
   deriveCapabilities,
@@ -643,7 +644,7 @@ export async function resolveBaseReadableForUserOnQuery(
 ): Promise<boolean> {
   const normalizedUserId = typeof userId === 'string' ? userId.trim() : ''
   const normalizedBaseId = baseId.trim()
-  if (!normalizedUserId || !normalizedBaseId) {
+  if (!normalizedUserId || !normalizedBaseId || isAssignmentResultsStorageId(normalizedBaseId)) {
     // Still emit a fixed-length stage list for empty identity/base so callers comparing
     // transcripts across outcomes are not confused by a shorter path.
     for (const stage of RECORD_LINK_BASE_AUTH_STAGES) pushStage(transcript, stage)
@@ -703,6 +704,15 @@ export async function resolveSheetCapabilitiesForUserOnQuery(
 }> {
   const normalizedUserId = userId.trim()
   const normalizedSheetId = sheetId.trim()
+  if (isAssignmentResultsStorageId(normalizedSheetId)) {
+    if (!precomputed) {
+      pushStage(transcript, 'admin_role')
+      pushStage(transcript, 'permission_codes')
+    }
+    pushStage(transcript, 'sheet_scope')
+    pushStage(transcript, 'sheet_cap_eval')
+    return { isAdminRole: false, permissions: [], capabilities: deriveCapabilities([], false) }
+  }
 
   let isAdminRole = precomputed?.isAdminRole
   let permissions = precomputed?.permissions
@@ -800,6 +810,14 @@ export async function resolveRecordLinkTargetAuthOnQuery(
   const userId = input.userId.trim()
   const baseId = input.baseId.trim()
   const sheetId = input.sheetId.trim()
+  if (isAssignmentResultsStorageId(baseId) || isAssignmentResultsStorageId(sheetId)) {
+    for (const stage of RECORD_LINK_TARGET_AUTH_STAGES) pushStage(stages, stage)
+    return {
+      ok: false, membershipOk: false, baseReadable: false, sheetReadable: false, isAdminRole: false,
+      capabilities: { canRead: false, canEditRecord: false, canCreateRecord: false },
+      stages,
+    }
+  }
 
   pushStage(stages, 'sheet_membership')
   let membershipOk = false

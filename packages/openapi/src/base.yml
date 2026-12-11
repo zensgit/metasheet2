@@ -6330,6 +6330,76 @@ components:
         enrollment:
           type: boolean
           description: Reported from ELEARNING_ENROLLMENT_ENABLED. Requires content and gates audit-only self-study registration.
+        assignmentResultsExport:
+          type: boolean
+          enum: [true]
+          description: Available for managers when private assignment result export is enabled.
+    ElearningAssignmentResultCohortPage:
+      type: object
+      additionalProperties: false
+      required: [cohorts, nextCursor, businessTimezone]
+      properties:
+        businessTimezone: { type: string, description: Instance IANA timezone for the native grid. }
+        cohorts:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [assignmentId, courseVersionId, courseVersionTitle, assignedAt, memberCount]
+            properties:
+              assignmentId: { type: string, format: uuid }
+              courseVersionId: { type: string, format: uuid }
+              courseVersionTitle: { type: string }
+              assignedAt: { type: string, format: date-time }
+              memberCount: { type: integer, minimum: 1 }
+        nextCursor: { type: string, nullable: true, pattern: '^[0-9a-f]{64}$' }
+    ElearningAssignmentResultExport:
+      type: object
+      additionalProperties: false
+      required: [baseId, sheetId, total, created, updated, unchanged]
+      properties:
+        baseId: { type: string, pattern: '^base_el_res_[0-9a-f]{32}$' }
+        sheetId: { type: string, pattern: '^sht_el_res_[0-9a-f]{32}$' }
+        total: { type: integer, minimum: 1, maximum: 10000 }
+        created: { type: integer, minimum: 0 }
+        updated: { type: integer, minimum: 0 }
+        unchanged: { type: integer, minimum: 0 }
+    ElearningAssignmentResultAnalysis:
+      type: object
+      additionalProperties: false
+      required: [courseVersionTitle, assignedAt, total, fields, records, businessTimezone]
+      properties:
+        businessTimezone: { type: string, description: Instance IANA timezone for the native grid. }
+        courseVersionTitle: { type: string }
+        assignedAt: { type: string, format: date-time }
+        total: { type: integer, minimum: 1, maximum: 10000 }
+        fields:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, type]
+            properties:
+              id: { type: string, pattern: '^fld_el_res_[0-9a-f]{32}$' }
+              name: { type: string }
+              type: { type: string, enum: [string, dateTime, number] }
+        records:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, data, version, createdAt, updatedAt]
+            properties:
+              id: { type: string, pattern: '^rec_el_res_[0-9a-f]{32}$' }
+              data:
+                type: object
+                additionalProperties:
+                  anyOf:
+                    - { type: string, nullable: true }
+                    - { type: number }
+              version: { type: integer, minimum: 1 }
+              createdAt: { type: string, format: date-time }
+              updatedAt: { type: string, format: date-time }
     ElearningAppInstallation:
       type: object
       additionalProperties: false

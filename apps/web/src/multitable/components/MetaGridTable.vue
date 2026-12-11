@@ -26,6 +26,7 @@
               :field="field"
               :sort-direction="getSortDir(field.id)"
               :sortable="isSortable(field)"
+              :analysis-only="analysisOnly"
               :width="columnWidths?.[field.id]"
               :frozen="isFrozen(fi)"
               :frozen-left="isFrozen(fi) ? frozenLeft(fi) : null"
@@ -74,6 +75,7 @@
                   :title="manualRowLabel('tag.manualTitle', isZh)"
                 >{{ manualRowLabel('tag.manual', isZh) }}</span>
                 <button
+                  v-if="!analysisOnly"
                   type="button"
                   class="meta-grid__open-record-btn"
                   data-test="grid-open-record"
@@ -227,6 +229,7 @@
               <td class="meta-grid__row-num" :style="isFrozenRow(ri) ? { left: `${rowNumLeft}px`, position: 'sticky', top: `${frozenRowTop(ri)}px`, zIndex: '3' } : { left: `${rowNumLeft}px` }">
                 <button class="meta-grid__expand-btn" :class="{ 'meta-grid__expand-btn--open': expandedRowIds.has(row.id) }" :aria-label="expandedRowIds.has(row.id) ? l('grid.collapseRow') : l('grid.expandRow')" @click.stop="toggleRowExpand(row.id)">&#x25B6;</button>
                 <button
+                  v-if="!analysisOnly"
                   type="button"
                   class="meta-grid__open-record-btn"
                   data-test="grid-open-record"
@@ -602,6 +605,7 @@ const props = defineProps<{
   canBulkEdit?: boolean
   canBulkRestore?: boolean
   canCreate?: boolean
+  analysisOnly?: boolean
   frozenLeftColumnIds?: string[]
   // #5863c: first N rows (flat/ungrouped path only — see isFrozenRow) pinned under the sticky
   // header, same opaque-config narrowing pattern as frozenLeftColumnIds (see utils/frozen-rows.ts).
@@ -2168,7 +2172,7 @@ function onKeydown(e: KeyboardEvent) {
   // types, per #5481 (the design's own grounding-facts note: Proposal 1's bare-Space open was stale
   // against this head and is replaced by Shift+Space for exactly this reason). Gated on
   // `focusRow`/`focusCol` (a real focused row), not `editCell` a second time (already returned above).
-  if (e.shiftKey && !mod && !e.altKey && e.key === ' ' && focusRow.value >= 0) {
+  if (!props.analysisOnly && e.shiftKey && !mod && !e.altKey && e.key === ' ' && focusRow.value >= 0) {
     const r = navRows[focusRow.value]
     if (r) {
       e.preventDefault()

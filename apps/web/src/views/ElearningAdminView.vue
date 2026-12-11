@@ -295,6 +295,8 @@
       @busy="scopeBusy = $event"
     />
 
+    <ElearningResultsExportSection v-if="resultsExportEnabled && !sessionOrgStale" :is-zh="isZh" />
+
     <ElearningPortalAdminSection v-if="contentEnabled" />
 
     <ElearningCreditAdminSection v-if="incentiveEnabled" />
@@ -348,6 +350,7 @@ import ElearningCourseScopeSection from './ElearningCourseScopeSection.vue'
 import ElearningContentAdminSection from './ElearningContentAdminSection.vue'
 import ElearningAssigneePicker from './ElearningAssigneePicker.vue'
 import ElearningPortalAdminSection from './ElearningPortalAdminSection.vue'
+import ElearningResultsExportSection from './ElearningResultsExportSection.vue'
 import ElearningCreditAdminSection from './ElearningCreditAdminSection.vue'
 import ElearningPracticeAdminSection from './ElearningPracticeAdminSection.vue'
 import { isElearningPracticeReady } from '../services/elearningPractice'
@@ -425,6 +428,7 @@ const courseForScope = ref<ElearningScopeCourse | null>(null)
 function selectCourseForScope(course: ElearningScopeCourse): void {
   if (enrollmentEnabled.value) courseForScope.value = course
 }
+const resultsExportEnabled = ref(false)
 const practiceEnabled = ref(false)
 // F11: null until GET /api/elearning/capabilities answers (and again after it fails), then the
 // deployment's MEDIA capability under the master flag.
@@ -624,6 +628,7 @@ async function ensureV01Ready(): Promise<void> {
   const capabilities = await getElearningCapabilities(draftSession.fetch)
   if (!draftSession.isCurrent()) return
   contentEnabled.value = isElearningContentReady(capabilities)
+  resultsExportEnabled.value = capabilities.enabled && capabilities.capabilities.assignmentResultsExport === true
   assignmentEnabled.value = capabilities.enabled === true
     && capabilities.capabilities.assignment === true
   incentiveEnabled.value = capabilities.enabled === true
@@ -637,6 +642,7 @@ async function ensureV01Ready(): Promise<void> {
   mediaEnabled.value = capabilities.enabled === true && capabilities.capabilities.media === true
   if (
     !ready.value
+    && !resultsExportEnabled.value
     && !contentEnabled.value
     && !incentiveEnabled.value
     && !analyticsEnabled.value

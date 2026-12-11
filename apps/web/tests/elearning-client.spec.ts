@@ -1360,6 +1360,16 @@ describe('elearning capabilities client', () => {
     expect(isElearningV01Ready(result)).toBe(true)
   })
 
+  it('accepts a boolean results-export capability only when explicitly present', async () => {
+    for (const assignmentResultsExport of [true, false]) {
+      const dto = capabilitiesDto({}, { assignmentResultsExport })
+      apiFetchMock.mockResolvedValueOnce(jsonResponse(200, dto))
+      await expect(getElearningCapabilities()).resolves.toEqual(dto)
+    }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, capabilitiesDto({}, { assignmentResultsExport: 'true' })))
+    await expect(getElearningCapabilities()).rejects.toMatchObject({ code: 'invalid_response', status: 200 })
+  })
+
   it('rejects extra keys, missing keys, and non-boolean capability flags', async () => {
     apiFetchMock.mockResolvedValueOnce(jsonResponse(200, capabilitiesDto({ orgId: 'evil-org' })))
     await expect(getElearningCapabilities()).rejects.toMatchObject({

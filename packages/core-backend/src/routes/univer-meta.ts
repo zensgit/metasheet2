@@ -1,3 +1,4 @@
+import { ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN, isAssignmentResultsStorageId } from '../multitable/assignment-results-identity-protection'
 import { legacyGrantAllowsPublicForm } from '../auth/dingtalk-legacy-resource-scope'
 import type { Request, Response } from 'express'
 import { randomUUID, createHash } from 'crypto'
@@ -1028,7 +1029,7 @@ async function isPublicFormAccessAllowed(
   publicToken: string,
 ): Promise<boolean> {
   if (!view || !publicToken) return false
-  if (isElearningProjectionSheetIdCandidate(view.sheetId)) return false
+  if (isElearningProjectionSheetIdCandidate(view.sheetId) || isAssignmentResultsStorageId(view.sheetId)) return false
   const publicForm = getPublicFormConfig(view)
   if (!publicForm || publicForm.enabled !== true) return false
   const configuredToken = typeof publicForm.publicToken === 'string' ? publicForm.publicToken.trim() : ''
@@ -1049,7 +1050,7 @@ function canManageFormShareForSheet(
   capabilities: { canManageViews: boolean },
   sheetId: string,
 ): boolean {
-  return capabilities.canManageViews && !isElearningProjectionSheetIdCandidate(sheetId)
+  return capabilities.canManageViews && !isElearningProjectionSheetIdCandidate(sheetId) && !isAssignmentResultsStorageId(sheetId)
 }
 
 async function loadPublicFormAllowedSubjectSummaries(
@@ -2188,6 +2189,9 @@ async function validateLinkFieldConfig(
   // No foreign sheet in the payload → nothing to validate (e.g. an incomplete draft). The authoritative
   // compat gate lives at the call sites; this internal guard is defensive.
   if (!linkCfg) return null
+  if (isAssignmentResultsStorageId(linkCfg.foreignSheetId) || isAssignmentResultsStorageId(linkCfg.foreignBaseId)) {
+    return '链接字段目标不可用'
+  }
 
   const sourceSheet = await loadSheetRowShared(query, sourceSheetId)
   const foreignSheet = await loadSheetRowShared(query, linkCfg.foreignSheetId)
@@ -8698,6 +8702,12 @@ export interface RecoveryArchiveRouterDatabaseRuntime {
 
 export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router {
   const router = Router()
+  for (const id of ['baseId', 'sheetId', 'viewId', 'fieldId', 'recordId', 'sourceSheetId']) {
+    router.param(id, (_req, res, next, value: string) => {
+      if (isAssignmentResultsStorageId(value)) return sendSheetNotLive(res, 'absent')
+      next()
+    })
+  }
   const injectedRecoveryArchiveDatabase = options.recoveryArchiveDatabaseRuntime
   if (
     (options.recoveryArchiveRuntime || injectedRecoveryArchiveDatabase) &&
@@ -8725,9 +8735,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           `SELECT id, name, icon, color, owner_id, workspace_id, created_at,
              (SELECT name FROM users WHERE users.id = meta_bases.created_by) AS creator_name
            FROM meta_bases
-           WHERE deleted_at IS NULL
+           WHERE deleted_at IS NULL AND id !~ $1
            ORDER BY created_at ASC
            LIMIT 200`,
+          [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN],
         )
         const visibleSheetRows = filterVisibleSheetRows((
           await query(
@@ -8908,6 +8919,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     }
 
     const baseId = parsed.data.id ?? buildId('base').slice(0, 50)
+    if (isAssignmentResultsStorageId(baseId)) return sendForbidden(res)
     const ownerId = parsed.data.ownerId ?? req.user?.id?.toString() ?? null
     if (isElearningProjectionBaseIdCandidate(baseId)) {
       return sendElearningProjectionIdentityForbidden(res)
@@ -9602,6 +9614,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       const baseCapabilities = deriveCapabilities(access.permissions, access.isAdminRole)
 
+      if (isAssignmentResultsStorageId(baseId)) return sendSheetNotLive(res, 'absent')
       let resolvedBaseId = baseId || null
       let resolvedSheetId = sheetId || null
       // A viewId WITHOUT a sheetId is the ONLY resolution that must happen before the gate below:
@@ -10124,7 +10137,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         `SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind,
                 (to_jsonb(meta_sheets) ->> 'copied_from_kind') AS copied_from_kind,
                 (to_jsonb(meta_sheets) ->> 'copied_at') AS copied_at
-           FROM meta_sheets WHERE deleted_at IS NULL ORDER BY created_at ASC LIMIT 200`,
+           FROM meta_sheets WHERE deleted_at IS NULL AND id !~ $1 ORDER BY created_at ASC LIMIT 200`,
+        [ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN],
       )
       const readableSheetRows = await filterReadableSheetRowsForAccess(
         pool.query.bind(pool),
@@ -14615,6 +14629,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
     const sheetId = parsed.data.sheetId
     const fieldId = parsed.data.id ?? buildId('fld').slice(0, 50)
+    if (isAssignmentResultsStorageId(fieldId)) return sendForbidden(res)
     const name = parsed.data.name.trim()
     // Mojibake gate — the live incident created FIELDS this way, so the create path is gated first.
     const createHygieneRefusal = sendDisplayNameHygieneRefusal(res, name)
@@ -15951,6 +15966,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     }
 
     const viewId = parsed.data.id ?? buildId('view')
+    if (isAssignmentResultsStorageId(viewId)) return sendForbidden(res)
     const sheetId = parsed.data.sheetId
     const name = parsed.data.name
     const type = parsed.data.type ?? 'grid'
@@ -17115,6 +17131,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     }
 
     const sheetId = parsed.data.id ?? buildId('sheet').slice(0, 50)
+    if (isAssignmentResultsStorageId(sheetId)) return sendForbidden(res)
     const name = parsed.data.name ?? `Univer Sheet ${new Date().toISOString()}`
     const description = parsed.data.description ?? null
     // #5807: the People sentinel description is how pre-`system_kind` People sheets are still found by
@@ -17124,6 +17141,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: RESERVED_SHEET_DESCRIPTION_MESSAGE } })
     }
     const requestedBaseId = parsed.data.baseId?.trim()
+    if (isAssignmentResultsStorageId(requestedBaseId)) return sendForbidden(res)
     const seed = parsed.data.seed === true
     if (
       isElearningProjectionSheetIdCandidate(sheetId)

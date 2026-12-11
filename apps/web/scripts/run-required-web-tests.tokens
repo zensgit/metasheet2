@@ -661,6 +661,7 @@ tests/elearning-portal-learner.spec.ts
 tests/elearning-practice-admin.spec.ts
 tests/elearning-practice-client.spec.ts
 tests/elearning-practice-learner.spec.ts
+tests/elearning-results-export.spec.ts
 tests/elearning-routes.spec.ts
 tests/elearning-session-fetch-callsites.spec.ts
 tests/elearning-title-admin.spec.ts

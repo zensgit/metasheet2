@@ -91,6 +91,19 @@ describe('elearning V0.1 routes and plugin navigation', () => {
     expect(isLazyViewLoader(route.component, 'ElearningManualGradingView.vue')).toBe(true)
   })
 
+  it('uses a dedicated authenticated multitable analysis route with an elearning feature gate', () => {
+    const route = routeByName('multitable-learning-results')
+    expect(route.path).toBe('/multitable/learning-results/:sheetId')
+    expect(route.props).toBe(true)
+    expect(route.meta).toEqual({
+      title: 'Learning Results',
+      titleZh: '学习结果',
+      requiresAuth: true,
+      requiredFeature: 'elearning',
+    })
+    expect(isLazyViewLoader(route.component, 'MultitableLearningResultsView.vue')).toBe(true)
+  })
+
   it('keeps the catch-all last and does not expose broader e-learning routes', () => {
     expect(appRoutes.at(-1)).toMatchObject({
       path: '/:pathMatch(.*)*',
@@ -203,6 +216,17 @@ describe('elearning V0.1 focus-mode reachability (behavior)', () => {
       expect(decide('/learn', learnerMeta, focus)).toEqual({ action: 'allow' })
       expect(decide('/admin/elearning', adminMeta, focus)).toEqual({ action: 'allow' })
       expect(decide('/elearning/grading', gradingMeta, focus)).toEqual({ action: 'allow' })
+    }
+  })
+
+  it('keeps the protected analysis route reachable in both focused shells', () => {
+    const route = routeByName('multitable-learning-results')
+    const path = '/multitable/learning-results/synthetic-sheet'
+    for (const focus of [{ attendanceFocused: true }, { plmWorkbenchFocused: true }]) {
+      const input = { path, name: String(route.name), meta: route.meta }
+      expect(resolveRouteGuardDecision(input, ctx(focus))).toEqual({ action: 'allow' })
+      expect(resolveRouteGuardDecision(input, ctx({ ...focus, hasFeature: () => false })))
+        .toEqual({ action: 'redirect', target: '/HOME' })
     }
   })
 

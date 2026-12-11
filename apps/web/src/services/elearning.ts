@@ -58,6 +58,7 @@ export interface ElearningCapabilityFlags {
   analytics: boolean
   media: boolean
   enrollment: boolean
+  assignmentResultsExport?: boolean
 }
 
 export interface ElearningCapabilities {
@@ -805,9 +806,10 @@ function parseLearnerVideo(value: unknown, status: number): ElearningLearnerVide
 
 function parseCapabilities(value: unknown, status: number): ElearningCapabilities {
   if (!isPlainObject(value) || !exactKeys(value, ['enabled', 'capabilities'])) failShape(status)
-  if (!isPlainObject(value.capabilities) || !exactKeys(value.capabilities, CAPABILITY_KEYS)) {
-    failShape(status)
-  }
+  if (!isPlainObject(value.capabilities)) failShape(status)
+  const hasResultsExport = Object.hasOwn(value.capabilities, 'assignmentResultsExport')
+  const expectedKeys = hasResultsExport ? [...CAPABILITY_KEYS, 'assignmentResultsExport'] : CAPABILITY_KEYS
+  if (!exactKeys(value.capabilities, expectedKeys)) failShape(status)
   return {
     enabled: requireBoolean(value.enabled, status),
     capabilities: {
@@ -818,6 +820,7 @@ function parseCapabilities(value: unknown, status: number): ElearningCapabilitie
       analytics: requireBoolean(value.capabilities.analytics, status),
       media: requireBoolean(value.capabilities.media, status),
       enrollment: requireBoolean(value.capabilities.enrollment, status),
+      ...(hasResultsExport ? { assignmentResultsExport: requireBoolean(value.capabilities.assignmentResultsExport, status) } : {}),
     },
   }
 }

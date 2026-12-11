@@ -717,6 +717,16 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/elearning/feature-flags.ts:21-26',
   },
   {
+    key: 'ELEARNING_ASSIGNMENT_RESULTS_EXPORT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['ELEARNING_ENABLED', 'ELEARNING_CONTENT_ENABLED', 'ELEARNING_ASSIGNMENT_ENABLED'],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose: 'Default OFF. Enables private export of a complete authorized assignment roster and its pinned course-version results to a system-managed multitable. Existing shares and API tokens cannot open the export.',
+    source: 'packages/core-backend/src/elearning/assignment-results-export-flag.ts#isElearningAssignmentResultsExportEnabled',
+  },
+  {
     key: 'ELEARNING_ASSIGNMENT_ENABLED',
     type: 'boolean',
     activationValue: 'true',

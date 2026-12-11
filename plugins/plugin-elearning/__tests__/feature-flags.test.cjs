@@ -412,3 +412,20 @@ assertCaps({ permissions: ['elearning:Admin'] }, allCapabilities(false))
 }
 
 console.log('✓ feature-flags: exact-literal master/capability matrix')
+
+{
+  const family = {
+    ELEARNING_ENABLED: 'true',
+    ELEARNING_CONTENT_ENABLED: 'true',
+    ELEARNING_ASSIGNMENT_ENABLED: 'true',
+    ELEARNING_ASSIGNMENT_RESULTS_EXPORT_ENABLED: 'true',
+  }
+  const manager = { id: 'synthetic-manager', role: 'user', permissions: ['elearning:write'] }
+  assert.equal(getCapabilitiesPayload(family, manager).capabilities.assignmentResultsExport, true)
+  for (const flag of Object.keys(family)) {
+    const env = { ...family, [flag]: 'TRUE' }
+    assert.equal(Object.hasOwn(getCapabilitiesPayload(env, manager).capabilities, 'assignmentResultsExport'), false)
+  }
+  const learner = { id: 'synthetic-learner', role: 'user', permissions: ['elearning:read'], perms: ['elearning:admin'] }
+  assert.equal(Object.hasOwn(getCapabilitiesPayload(family, learner).capabilities, 'assignmentResultsExport'), false)
+}
