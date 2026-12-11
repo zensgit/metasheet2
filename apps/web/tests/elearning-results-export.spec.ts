@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises'
 import { createApp, h, nextTick } from 'vue'
 import type { App } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
@@ -87,10 +88,9 @@ async function mount(path = '/admin/elearning') {
 }
 
 async function settle() {
-  for (let index = 0; index < 8; index += 1) {
-    await Promise.resolve()
-    await nextTick()
-  }
+  // Let the mocked Response bodies finish decoding and Vue render the follow-up state.
+  await setImmediate()
+  await nextTick()
 }
 
 function change(value: string, selector: string): void {
