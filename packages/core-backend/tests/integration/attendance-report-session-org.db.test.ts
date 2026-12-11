@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { Client } from 'pg'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as cleaningAuthority from '../../src/attendance/attendance-multitable-cleaning-authority'
 import { getObjectFieldId } from '../../src/multitable/provisioning'
@@ -190,7 +191,7 @@ describe('AOI-2 record writes through HTTP and PostgreSQL', () => {
     operator = { ...await fixture.start(), orgId: fixture.orgId }
     await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin') ON CONFLICT DO NOTHING", [operator.userId])
     memberA = await member(fixture.orgId)
-    memberB = await member(randomUUID())
+    memberB = await member('ab' + randomUUID().slice(2))
     vi.stubEnv('ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED', [memberA.orgId, memberB.orgId].join(','))
     await fixture.configure(operator.token, {
       attendanceMultitableCleaningPolicy: { enabled: true },
@@ -241,6 +242,40 @@ describe('AOI-2 record writes through HTTP and PostgreSQL', () => {
     } finally {
       readSeed.mockRestore()
     }
+  }, 60_000)
+
+  it('P32524 refuses a mixed-case UUID session org without changing either spelling', async () => {
+    // The lowercase spelling is a separate, W4-authoritative org. Give the actor
+    // membership in both so a case-folded lookup would pass the membership check.
+    const actor = await member('A' + memberB.orgId.slice(1), false)
+    await pool.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [actor.userId, memberB.orgId])
+    const day = new Date(Date.now() - ++workDayOffset * 86_400_000).toISOString().slice(0, 10)
+    const own = await prepareTarget(actor, day, false)
+    const folded = await prepareTarget(memberB, day, false)
+    const before = [await snapshot(own), await snapshot(folded)]
+
+    const operationId = randomUUID()
+    // Observe SQL on the real driver so a write followed by rollback also fails the test.
+    const queries = vi.spyOn(Client.prototype, 'query')
+    try {
+      const result = await fixture.request(`/api/attendance/records/${own.recordId}/recompute`, actor.token, {
+        policy: 'frozen_prior', operationId, expectedCalculationId: own.calculationId, expectedCalculationVersion: 1,
+      })
+      expect(result.status).toBe(422)
+      const code = 'W4C3C_RECORD_ORG_OUTSIDE_W4_DOMAIN'
+      expect(result.body).toEqual({ ok: false, error: { code, message: code } })
+
+      const statements = queries.mock.calls.map(([input]: readonly unknown[]) => typeof input === 'string' ? input
+        : input && typeof input === 'object' && 'text' in input && typeof input.text === 'string' ? input.text : '')
+      expect(statements.some(sql => /\bFROM attendance_records r\b/.test(sql))).toBe(true)
+      const resultDml = /\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+attendance_(?:records|record_calculations|record_segments|record_result_edits|result_operations|result_event_outbox)\b/i
+      expect(statements.filter(sql => resultDml.test(sql))).toEqual([])
+    } finally {
+      queries.mockRestore()
+    }
+    const operation = await pool.query('SELECT operation_id FROM attendance_result_operations WHERE operation_id = $1', [operationId])
+    expect(operation.rows).toEqual([])
+    expect([await snapshot(own), await snapshot(folded)]).toEqual(before)
   }, 60_000)
 
   it('P32391 legacy posture without an operation UUID checks the actor in the resolved org', async () => {

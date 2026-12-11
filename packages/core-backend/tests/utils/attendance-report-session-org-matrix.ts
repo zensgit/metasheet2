@@ -5,6 +5,7 @@ import { expect, vi } from 'vitest'
 
 const require = createRequire(import.meta.url)
 export const SESSION = 'org-session'
+export const MIXED_CASE_SESSION = 'Org-Session'
 const PROFILE = 'org-profile'
 const SELECTOR = 'org-selected'
 export const ID = '11111111-1111-4111-8111-111111111111'
@@ -46,13 +47,16 @@ export const routes: Route[] = [
 const variants = [
   'unnamed', 'selector', 'claimless', 'headerPrincipal', 'headerSelector', 'bodySelector',
   'numericSelector', 'blankSelector', 'defaultClaim', 'arraySelector', 'matching', 'blankBody', 'matchingBody', 'noPrincipal',
+  'bodyNumber', 'bodyArray', 'bodyObject', 'bodyNull',
 ] as const
-export type Variant = typeof variants[number] | 'foreignRow' | 'missingRow' | 'invalidForeign' | 'invalidMatching'
+const w4Routes = new Set(['P32092', 'P32383', 'P32391', 'P32524', 'P32587'])
+export type Variant = typeof variants[number] | 'foreignRow' | 'missingRow' | 'invalidForeign' | 'invalidMatching' | 'mixedCaseClaim'
 export function byId(route: Route) {
   return route.path.includes('/:') || route.id === 'P32391'
 }
 export function cases(route: Route): Variant[] {
   const result: Variant[] = [...variants]
+  if (!w4Routes.has(route.id)) result.push('mixedCaseClaim')
   if (byId(route)) result.push('foreignRow', 'missingRow')
   if (route.invalid || route.invalidQuery || route.path.includes('/:id')) result.push('invalidForeign', 'invalidMatching')
   return result
@@ -67,16 +71,22 @@ function request(route: Route, key: Variant) {
   if (key === 'headerSelector') headers['x-org-id'] = SELECTOR
   if (key === 'selector' || key === 'invalidForeign') query.orgId = SELECTOR
   if (['matching', 'invalidMatching', 'missingRow'].includes(key)) query.orgId = SESSION
+  if (key === 'mixedCaseClaim') query.orgId = MIXED_CASE_SESSION
   if (key === 'numericSelector') query.orgId = 17
   if (key === 'arraySelector') query.orgId = [SESSION, SELECTOR]
   if (key === 'blankSelector') query.orgId = '   '
   if (key === 'bodySelector') body.orgId = SELECTOR
   if (key === 'blankBody') body.orgId = '  '
   if (key === 'matchingBody') body.orgId = SESSION
-  const profile = ['unnamed', 'selector', 'bodySelector', 'numericSelector', 'blankSelector', 'foreignRow'].includes(key)
+  if (key === 'bodyNumber') body.orgId = 17
+  if (key === 'bodyArray') body.orgId = [SESSION]
+  if (key === 'bodyObject') body.orgId = { org: SESSION }
+  if (key === 'bodyNull') body.orgId = null
+  const profile = ['unnamed', 'selector', 'bodySelector', 'numericSelector', 'blankSelector', 'foreignRow', 'bodyNull'].includes(key)
+  const claim = key === 'defaultClaim' ? 'default' : key === 'mixedCaseClaim' ? MIXED_CASE_SESSION : SESSION
   return {
     user: key === 'headerPrincipal' || key === 'noPrincipal' ? undefined : { id: 'actor', ...(profile ? { orgId: PROFILE } : {}) },
-    authenticatedTenantId: key === 'claimless' ? undefined : key === 'defaultClaim' ? 'default' : SESSION,
+    authenticatedTenantId: key === 'claimless' ? undefined : claim,
     params: { id: invalid && !route.invalid ? 'invalid' : ID, recordId: 'rec_review', code: 'custom_review' },
     query, body, headers, get: () => undefined, ip: null, correlationId: 'matrix-request',
   }
@@ -137,7 +147,7 @@ export async function runMatrix(mode: 'off' | 'shadow' | 'enforce', pluginDir: s
         id: ID, org_id: rowOrg, user_id: 'actor', work_date: DAY, status: 'late', visibility_state: 'active',
       }] : []
     }
-    if (sql.includes('FROM users u JOIN user_orgs uo') && sql.includes('u.id=ANY($2::text[])') && params[0] === SESSION) {
+    if (sql.includes('FROM users u JOIN user_orgs uo') && sql.includes('u.id=ANY($2::text[])') && params[0] === rowOrg) {
       return [{ id: 'actor' }]
     }
     if (sql.includes('FROM user_orgs uo') && params[0] === rowOrg) {
@@ -310,7 +320,8 @@ export async function runMatrix(mode: 'off' | 'shadow' | 'enforce', pluginDir: s
       for (const key of cases(route)) {
         plugin.resetAttendanceSettingsCacheForTests()
         delivery = undefined
-        rowOrg = key === 'missingRow' ? undefined : key === 'foreignRow' ? PROFILE : SESSION
+        rowOrg = key === 'missingRow' ? undefined : key === 'foreignRow' ? PROFILE
+          : key === 'mixedCaseClaim' ? MIXED_CASE_SESSION : SESSION
         formulaRows = route.id === 'P52293' && rowOrg ? [{
           id: 'rec_formula', sheetId: sheet(rowOrg), data: { field_code: 'custom_review', source: 'custom' },
         }] : []

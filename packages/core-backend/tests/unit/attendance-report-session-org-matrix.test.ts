@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { byId, cases, DAY, ID, routes, runMatrix, SESSION } from '../utils/attendance-report-session-org-matrix'
+import { byId, cases, DAY, ID, MIXED_CASE_SESSION, routes, runMatrix, SESSION } from '../utils/attendance-report-session-org-matrix'
 import type { Outputs, Run, Variant } from '../utils/attendance-report-session-org-matrix'
 
 // The oracle is the output of these registered handlers from the AOI-1 git archive.
@@ -63,6 +63,11 @@ const tuples: Record<Variant, readonly string[] | null> = {
   defaultClaim: ['present', 'absent', 'equal', 'pass'],
   matching: ['present', 'equal', 'equal', 'pass'],
   matchingBody: ['present', 'equal', 'equal', 'pass'],
+  bodyNumber: ['present', 'mismatch', 'different', 'not_found'],
+  bodyArray: ['present', 'equal', 'different', 'pass'],
+  bodyObject: ['present', 'mismatch', 'different', 'not_found'],
+  bodyNull: ['present', 'absent', 'different', 'pass'],
+  mixedCaseClaim: ['present', 'equal', 'equal', 'pass'],
   foreignRow: ['present', 'absent', 'different', 'pass'],
   missingRow: ['present', 'equal', 'equal', 'pass'],
   invalidForeign: ['present', 'mismatch', 'different', 'not_found'],
@@ -87,15 +92,15 @@ describe('AOI-2 S2 matrix', () => {
     })
 
     it('records the full shadow category tuple at the decision point', () => {
-      const family = fixture.routes[id === 'P46848' ? 'P46842' : id].route
+      const family = fixture.routes[id].route
       for (const key of cases(route)) {
         const rows = shadow[id][key]!.deltas
         const attempted = rows.filter(row => row.outcome === 'attempted')
         expect(attempted.map(row => [row.routeFamily, row.count]), key).toEqual(tuples[key] ? [[family, 1]] : [])
         const classified = rows.filter(row => ['trivial', 'started', 'deduped', 'dropped'].includes(row.outcome))
-        expect(classified.map(({ categories, count }) =>
-          [count, categories.claim, categories.selector, categories.legacy, categories.proposed]), key)
-          .toEqual(tuples[key] ? [[1, ...tuples[key]!]] : [])
+        expect(classified.map(({ routeFamily, categories, count }) =>
+          [routeFamily, count, categories.claim, categories.selector, categories.legacy, categories.proposed]), key)
+          .toEqual(tuples[key] ? [[family, 1, ...tuples[key]!]] : [])
       }
     })
 
@@ -103,7 +108,7 @@ describe('AOI-2 S2 matrix', () => {
       expect(enforce[id].noPrincipal?.run).toEqual(needsPrincipal)
       expect(enforce[id].headerPrincipal?.run).toEqual(needsPrincipal)
       expect(enforce[id].claimless?.run).toEqual(needsClaim)
-      for (const key of ['selector', 'bodySelector', 'headerSelector', 'arraySelector', 'numericSelector'] as const) {
+      for (const key of ['selector', 'bodySelector', 'headerSelector', 'arraySelector', 'numericSelector', 'bodyNumber', 'bodyObject'] as const) {
         expect(enforce[id][key]?.run, key).toEqual(mismatch)
       }
     })
@@ -115,11 +120,21 @@ describe('AOI-2 S2 matrix', () => {
       expect(matched.status).toBeGreaterThanOrEqual(200)
       expect(matched.status).toBeLessThan(300)
       expect(JSON.stringify(matched.calls)).toContain(SESSION)
-      for (const key of ['unnamed', 'matching', 'matchingBody', 'blankSelector', 'blankBody'] as const) {
+      for (const key of ['unnamed', 'matching', 'matchingBody', 'blankSelector', 'blankBody', 'bodyArray', 'bodyNull'] as const) {
         expect(enforce[id][key]?.run, key).toStrictEqual(matched)
       }
       expect(enforce[id].defaultClaim?.run).toStrictEqual(base(id, 'defaultClaim'))
     })
+
+    if (cases(route).includes('mixedCaseClaim')) {
+      it('preserves the exact mixed-case session org in SQL and port calls', () => {
+        const matched = base(id, 'mixedCaseClaim')
+        expect(matched.status).toBeGreaterThanOrEqual(200)
+        expect(matched.status).toBeLessThan(300)
+        expect(JSON.stringify(matched.calls)).toContain(MIXED_CASE_SESSION)
+        expect(enforce[id].mixedCaseClaim?.run).toStrictEqual(matched)
+      })
+    }
 
     if (cases(route).includes('invalidForeign')) {
       it('observes before validation and preserves legacy errors for authorized invalid requests', () => {
@@ -142,6 +157,16 @@ describe('AOI-2 S2 matrix', () => {
           expect(JSON.parse(ownedByLegacyOrg.bytes).data.operation).toBe('patched')
         }
       })
+    }
+  })
+
+  it('P32391 rejects every non-string body org selector with its legacy validation error', () => {
+    for (const key of ['bodyNumber', 'bodyArray', 'bodyObject', 'bodyNull'] as const) {
+      const expected = base('P32391', key)
+      expect(expected.status, key).toBe(400)
+      expect(JSON.parse(expected.bytes).error.code, key).toBe('VALIDATION_ERROR')
+      expect(expected.calls, key).toEqual([])
+      expect(off.P32391[key]?.run, key).toStrictEqual(expected)
     }
   })
 

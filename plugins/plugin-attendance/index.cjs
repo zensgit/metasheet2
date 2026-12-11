@@ -47145,7 +47145,7 @@ module.exports = {
       'GET',
       '/api/attendance/payroll-cycles/:id/export',
       withPermission('attendance:read', async (req, res) => {
-        const orgId = await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/payroll-cycles/:id/summary/export')
+        const orgId = await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/payroll-cycles/:id/export')
         if (!orgId) return
         return handlePayrollCycleSummaryExport(req, res, orgId)
       })
