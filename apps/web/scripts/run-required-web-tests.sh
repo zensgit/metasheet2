@@ -1870,6 +1870,7 @@ exec npx vitest run \
   directoryManagementView \
   employeeCardOAuthFlow \
   featureFlagsApprovalMobile \
+  ForcePasswordChangeView.spec.ts \
   formViewValidation \
   guardPolicy.managementScope.spec.ts \
   integrationErrorCodeLabels \
