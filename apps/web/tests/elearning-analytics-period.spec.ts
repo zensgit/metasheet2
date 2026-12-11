@@ -129,6 +129,7 @@ describe('e-learning analytics period section', () => {
       DEPARTMENT,
       '2026-08-23T00:00:00.000Z',
       '2026-08-30T00:00:00.000Z',
+      expect.any(Function),
     )
     expect(root.querySelector('[data-testid="elearning-analytics-period-metrics"]')?.textContent)
       .toContain('80.0%')
@@ -218,13 +219,13 @@ describe('e-learning analytics period section', () => {
     expect((root.querySelector('[data-testid="elearning-analytics-export-download"]') as HTMLButtonElement).disabled)
       .toBe(true)
     await click(root, 'elearning-analytics-export-refresh')
-    expect(getExportMock).toHaveBeenCalledWith(EXPORT)
+    expect(getExportMock).toHaveBeenCalledWith(EXPORT, expect.any(Function))
     // F13: the export expiry goes through the shared formatter, never the raw ISO string.
     expect(root.textContent).not.toContain('2026-09-06T00:00:00.000Z')
     expect(root.querySelector('[data-testid="elearning-analytics-export-status"]')?.textContent)
       .toBe('succeeded')
     await click(root, 'elearning-analytics-export-download')
-    expect(downloadExportMock).toHaveBeenCalledWith(EXPORT)
+    expect(downloadExportMock).toHaveBeenCalledWith(EXPORT, expect.any(Function))
     expect(createObjectUrl).toHaveBeenCalledTimes(1)
     expect(clicked).toHaveBeenCalledTimes(1)
     expect(revokeObjectUrl).toHaveBeenCalledWith('blob:elearning-analytics')

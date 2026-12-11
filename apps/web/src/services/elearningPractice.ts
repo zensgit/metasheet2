@@ -219,10 +219,11 @@ async function requestJson(
   method: 'GET' | 'POST',
   expectedStatuses: readonly number[],
   body?: Record<string, unknown>,
+  send: typeof apiFetch = apiFetch,
 ): Promise<{ payload: unknown; status: number }> {
   let response: Response
   try {
-    response = await apiFetch(path, {
+    response = await send(path, {
       method,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
@@ -285,12 +286,13 @@ export async function createElearningPracticeSet(input: {
   requestId: string
   paperId: string
   title: string
-}): Promise<ElearningPracticeSet & { duplicate: boolean }> {
+}, send: typeof apiFetch = apiFetch): Promise<ElearningPracticeSet & { duplicate: boolean }> {
   const { payload, status } = await requestJson(
     '/api/elearning/admin/practice-sets',
     'POST',
     [200, 201],
     input,
+    send,
   )
   if (!isObject(payload) || !exactKeys(payload, [
     'practiceSetId', 'paperId', 'title', 'status', 'createdAt', 'duplicate',
@@ -307,8 +309,8 @@ export async function createElearningPracticeSet(input: {
   }
 }
 
-export async function listElearningPracticeSets(): Promise<{ practiceSets: ElearningPracticeSet[] }> {
-  const { payload, status } = await requestJson('/api/elearning/me/practice-sets', 'GET', [200])
+export async function listElearningPracticeSets(send: typeof apiFetch = apiFetch): Promise<{ practiceSets: ElearningPracticeSet[] }> {
+  const { payload, status } = await requestJson('/api/elearning/me/practice-sets', 'GET', [200], undefined, send)
   if (!isObject(payload) || !exactKeys(payload, ['practiceSets']) || !Array.isArray(payload.practiceSets)) {
     failShape(status)
   }
@@ -321,12 +323,13 @@ export async function startElearningPracticeSession(input: {
   requestId: string
   practiceSetId: string
   mode: ElearningPracticeMode
-}): Promise<ElearningPracticeSession> {
+}, send: typeof apiFetch = apiFetch): Promise<ElearningPracticeSession> {
   const { payload, status } = await requestJson(
     '/api/elearning/me/practice-sessions',
     'POST',
     [200, 201],
     input,
+    send,
   )
   if (!isObject(payload) || !exactKeys(payload, [
     'sessionId', 'practiceSetId', 'mode', 'questions', 'createdAt', 'duplicate',
@@ -348,12 +351,14 @@ export async function submitElearningPracticeAnswer(
     questionRevisionId: string
     selectedOptionIds: string[]
   },
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningPracticeAnswerResult> {
   const { payload, status } = await requestJson(
     `/api/elearning/me/practice-sessions/${encodeURIComponent(sessionId)}/answers`,
     'POST',
     [200],
     input,
+    send,
   )
   if (!isObject(payload) || !exactKeys(payload, [
     'answerId',
@@ -382,11 +387,14 @@ export async function submitElearningPracticeAnswer(
 
 export async function listElearningWrongQuestions(
   practiceSetId: string,
+  send: typeof apiFetch = apiFetch,
 ): Promise<{ practiceSetId: string; questions: ElearningPracticeQuestion[] }> {
   const { payload, status } = await requestJson(
     `/api/elearning/me/practice-sets/${encodeURIComponent(practiceSetId)}/wrong-questions`,
     'GET',
     [200],
+    undefined,
+    send,
   )
   if (!isObject(payload) || !exactKeys(payload, ['practiceSetId', 'questions'])) failShape(status)
   return {
