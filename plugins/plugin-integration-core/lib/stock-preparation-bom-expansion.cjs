@@ -3368,6 +3368,7 @@ function summarizeBomExpansionForEvidence(result = {}) {
 }
 
 module.exports = {
+  relationshipIdentity,
   DEFAULT_PAGE_LIMIT,
   DEFAULT_MAX_PAGES,
   DEFAULT_MAX_DEPTH,
