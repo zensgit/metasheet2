@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { Pool } from 'pg'
+import { Client, Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { PERSISTED_REFERENCES } from '../org-isolation/manifests/persisted-references'
 import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
@@ -29,6 +29,8 @@ type Facts = {
 suite('MO-S2b reference manifests against the migrated schema', () => {
   let admin: Pool
   let facts: Facts
+  let scratchUrl = ''
+  let factsSql = ''
 
   beforeAll(async () => {
     assertSafeScratchDatabaseName(scratchName)
@@ -40,10 +42,11 @@ suite('MO-S2b reference manifests against the migrated schema', () => {
     delete env.MIGRATION_EXCLUDE
     const migrate = spawnSync('pnpm', ['run', '--silent', 'db:migrate'], { cwd: backendDir, env, encoding: 'utf8', timeout: 240_000 })
     if (migrate.status !== 0) throw new Error(`scratch migration failed: ${migrate.stderr.slice(-2000)}`)
-    const sql = fs.readFileSync(path.join(backendDir, 'scripts/org-isolation/schema-facts.sql'), 'utf8')
+    factsSql = fs.readFileSync(path.join(backendDir, 'scripts/org-isolation/schema-facts.sql'), 'utf8')
       .split('\n').filter(line => !line.startsWith('\\') && !line.startsWith('--')).join('\n').replace(/;\s*$/, '')
-    const pool = new Pool({ connectionString: parsed.toString(), max: 1 })
-    try { facts = Object.values((await pool.query(sql)).rows[0])[0] as Facts } finally { await pool.end() }
+    scratchUrl = parsed.toString()
+    const pool = new Pool({ connectionString: scratchUrl, max: 1 })
+    try { facts = Object.values((await pool.query(factsSql)).rows[0])[0] as Facts } finally { await pool.end() }
   }, 300_000)
 
   afterAll(async () => {
@@ -53,21 +56,55 @@ suite('MO-S2b reference manifests against the migrated schema', () => {
     }
   }, 60_000)
 
+  // One check for all three manifests, used by the guard cases below and by the negative case that plants unregistered
+  // objects in the scratch database (mutation round): both sides of each comparison must stay in it.
   const diff = (actual: string[], registered: string[]) => ({
     unregistered: actual.filter(key => !registered.includes(key)).sort(),
     stale: registered.filter(key => !actual.includes(key)).sort(),
   })
+  function registrationProblems(f: Facts) {
+    const tables = new Set(f.tables.map(t => t.table))
+    const fkColumns = new Set(f.fks.filter(fk => tables.has(fk.table)).flatMap(fk => fk.columns.map(column => `${fk.table}.${column}`)))
+    const referenceColumns = f.columns.map(c => `${c.table}.${c.column}`).filter(key => fkColumns.has(key) || /_ids?$/.test(key.split('.')[1]))
+    const jsonColumns = f.columns.filter(c => c.type === 'json' || c.type === 'jsonb').map(c => `${c.table}.${c.column}`)
+    return {
+      tables: diff(f.tables.map(t => t.table), Object.keys(TABLE_CLASSES)),
+      columns: diff(referenceColumns, Object.keys(REFERENCE_COLUMNS)),
+      json: diff(jsonColumns, Object.keys(PERSISTED_REFERENCES)),
+    }
+  }
+  const NONE = { unregistered: [], stale: [] }
 
   it('has a table-class row for every public table and none for a table that does not exist', () => {
-    expect(diff(facts.tables.map(t => t.table), Object.keys(TABLE_CLASSES))).toEqual({ unregistered: [], stale: [] })
+    expect(registrationProblems(facts).tables).toEqual(NONE)
   })
 
   it('has a reference-column row for every _id/_ids column and every foreign-key column', () => {
-    const tables = new Set(facts.tables.map(t => t.table))
-    const fkColumns = new Set(facts.fks.filter(fk => tables.has(fk.table)).flatMap(fk => fk.columns.map(column => `${fk.table}.${column}`)))
-    const actual = facts.columns.map(c => `${c.table}.${c.column}`)
-      .filter(key => fkColumns.has(key) || /_ids?$/.test(key.split('.')[1]))
-    expect(diff(actual, Object.keys(REFERENCE_COLUMNS))).toEqual({ unregistered: [], stale: [] })
+    expect(registrationProblems(facts).columns).toEqual(NONE)
+  })
+
+  it('has a persisted-reference row for every json/jsonb column', () => {
+    expect(registrationProblems(facts).json).toEqual(NONE)
+  })
+
+  it('reports an unregistered table, reference column, jsonb column and plain json column (negative case)', async () => {
+    const client = new Client({ connectionString: scratchUrl })
+    await client.connect()
+    try {
+      await client.query('BEGIN')
+      const host = Object.keys(TABLE_CLASSES).find(table => facts.tables.some(t => t.table === table))!
+      await client.query('CREATE TABLE mo_s2b_probe_unregistered (id text PRIMARY KEY)')
+      await client.query(`ALTER TABLE "${host}" ADD COLUMN mo_s2b_probe_foo_id text, ADD COLUMN mo_s2b_probe_payload jsonb, ADD COLUMN mo_s2b_probe_plain json`)
+      const planted = Object.values((await client.query(factsSql)).rows[0])[0] as Facts
+      const problems = registrationProblems(planted)
+      expect(problems.tables.unregistered).toEqual(['mo_s2b_probe_unregistered'])
+      expect(problems.columns.unregistered).toEqual([`${host}.mo_s2b_probe_foo_id`])
+      expect(problems.json.unregistered).toEqual([`${host}.mo_s2b_probe_payload`, `${host}.mo_s2b_probe_plain`])
+      expect([problems.tables.stale, problems.columns.stale, problems.json.stale]).toEqual([[], [], []])
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined)
+      await client.end()
+    }
   })
 
   it('registers both ends of every foreign key, and a different target only explicitly', () => {
@@ -98,8 +135,4 @@ suite('MO-S2b reference manifests against the migrated schema', () => {
     expect(wrong).toEqual([])
   })
 
-  it('has a persisted-reference row for every json/jsonb column', () => {
-    const actual = facts.columns.filter(c => /^jsonb?$/.test(c.type)).map(c => `${c.table}.${c.column}`)
-    expect(diff(actual, Object.keys(PERSISTED_REFERENCES))).toEqual({ unregistered: [], stale: [] })
-  })
 })
