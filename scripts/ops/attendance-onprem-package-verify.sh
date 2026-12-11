@@ -312,6 +312,7 @@ required=(
   "plugins/plugin-attendance/plugin.json"
   "plugins/plugin-attendance/index.cjs"
   "scripts/ops/attendance-onprem-start-pm2.ps1"
+  "scripts/ops/attendance-onprem-pm2-jlist-project.mjs"
   "scripts/ops/attendance-onprem-deploy-run.ps1"
   "scripts/ops/attendance-onprem-package-install.sh"
   "scripts/ops/attendance-onprem-package-upgrade.sh"
