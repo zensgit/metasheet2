@@ -1022,8 +1022,8 @@ export const attendanceGuideTopics: GuideTopic[] = [
       'A shift assignment is a person, a shift, a date range, and a slot. Status moves from draft to pending to published. Save draft and Update draft do not publish. Preflight checks the selected drafts. Publish selected drafts locks the published rows. The same draft and publish flow exists for rotation assignments.',
       '排班分配是一个人、一个班次、一段日期和一个槽位。状态从草稿到待发布，再到已发布。保存草稿和更新草稿不会发布。预检选中草稿只做检查。发布选中草稿会锁定已发布的行。轮班分配走同一套草稿和发布。',
     ], [
-      'A temporary shift is a one-day replacement draft against an already published assignment. Publish that draft to make the replacement active. A direct immediate temporary assignment is rejected. Advanced scheduling is a read-only snapshot of published rows, coverage, and conflicts. Comprehensive hours is a read-only comparison of planned or actual minutes against a cap; it does not save and does not block a schedule save.',
-      '临时替班是针对一条已发布分配的单日替换草稿。发布该草稿后替换才生效。直接写成立即生效的临时分配会被拒绝。高级排班是已发布排班、覆盖和冲突的只读快照。综合工时是计划工时或实际工时与上限的只读对比；它不保存，也不拦住排班保存。',
+      'A temporary shift is a one-day replacement draft against an already published assignment. Publish that draft to make the replacement active. A direct immediate temporary assignment is rejected. Advanced scheduling is a read-only snapshot of published rows, coverage, and conflicts. Comprehensive hours lets you compare scheduled or recorded work with each employee’s cap.',
+      '临时替班是针对一条已发布分配的单日替换草稿。发布该草稿后替换才生效。直接写成立即生效的临时分配会被拒绝。高级排班是已发布排班、覆盖和冲突的只读快照。在「综合工时」可逐人核对计划工时或实际工时与上限的差额。',
     ]],
     scenarios: [[
       'Publish who works which shift, replace one day, or preview a fixed weekly pattern before applying it.',
@@ -1039,8 +1039,22 @@ export const attendanceGuideTopics: GuideTopic[] = [
         detail: ['Filter drafts or published rows. A rotation rule is a name, a timezone, an ordered list of shift ids, and an enabled flag. A rotation assignment binds a person, a rule, and a date range. Writing these rows needs dispatch scope over the person’s schedule group, and it also follows the shift edit window.', '按草稿或已发布筛选。轮班规则包含名称、时区、有序的班次和启用开关。轮班分配把一个人、一条规则和一段日期绑在一起。写入这些行需要对该人所在排班组具备「调度」，并且还要落在排班编辑窗口内。'],
       },
       {
+        path: ['Comprehensive hours → Preview comprehensive hours', '综合工时 → 预览综合工时'],
+        detail: [
+          'Select the employees and period. Choose Planned minutes for the effective schedule or Actual minutes for recorded attendance. Enter the cap in hours and run the read-only preview. Compare each employee’s minutes with the cap shown in their row. A total equal to that limit is within the cap.',
+          '选择员工和周期。核对生效排班选「计划工时」，核对考勤记录选「实际工时」。按小时填写上限，再点「预览综合工时」。本次预览只读。逐人查看结果表中的指标分钟与上限，恰好等于该分钟上限时为正常。',
+        ],
+      },
+      {
+        path: ['Comprehensive hours → Save-time strong control', '综合工时 → 保存时强管控'],
+        detail: [
+          'With Save-time strong control selected, saving a shift or rotation assignment checks planned minutes for that employee and the assignment dates. A violation blocks the save. A warning, a failed preview or a degraded result allows the save to proceed to the organization’s Shift compliance checks.',
+          '勾选「保存时强管控」后，保存班次或轮班分配时会按该员工和分配日期检查计划工时。结果为违规时拦截本次保存。预警、预览失败或结果降级时可继续提交，组织的「排班合规」上限仍会独立检查。',
+        ],
+      },
+      {
         path: ['Settings → Shift compliance and Multi-shift day', '设置 → 排班合规，以及一天多班次'],
-        detail: ['Block on save with a filled daily, weekly, or monthly cap rolls the save back when explicit scheduled minutes exceed it. The cap counts days covered by a shift or rotation assignment. Days that only fall back to the default rule are not counted. Warn does not block. Multi-shift day is off until saved. The maximum slots field accepts 1–3. Attendance results still summarize the day’s punches.', '「保存时阻断」并且填写了每日、每周或每月上限时，显式排班分钟超出上限会回滚这次保存。上限统计的是班次或轮班覆盖到的日期。只回落到默认规则的日期不计入。「预警」不拦截。一天多班次在保存打开之前是关闭的。每日最多槽位可填 1–3。出勤结果仍按当日打卡汇总。'],
+        detail: ['Enter the limits in minutes, select Block on save, then click Save shift compliance. A saved daily, weekly, or monthly cap rolls the save back when explicit scheduled minutes exceed it. The cap counts days covered by a shift or rotation assignment. Days that only fall back to the default rule are not counted. Warn does not block. Multi-shift day is off until saved. The maximum slots field accepts 1–3. Attendance results still summarize the day’s punches.', '按分钟填写每日、每周或每月上限，选择「保存时阻断」，再点击「保存排班合规」。保存后，显式排班分钟超出上限会回滚这次保存。上限统计的是班次或轮班覆盖到的日期。只回落到默认规则的日期不计入。「预警」不拦截。一天多班次在保存打开之前是关闭的。每日最多槽位可填 1–3。出勤结果仍按当日打卡汇总。'],
       },
       {
         path: ['Who can publish', '前提条件/权限'],
