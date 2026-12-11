@@ -6621,14 +6621,65 @@ describe('UserManagementView authorization handlers', () => {
     expect(offer?.textContent).not.toContain('没有可勾选的插件使用')
     const box = Array.from(offer?.querySelectorAll('input') ?? []).find((input) => input.parentElement?.textContent?.includes('考勤'))
     if (!(box instanceof HTMLInputElement)) throw new Error('attendance checkbox missing')
-    expect(box.checked).toBe(false)
-    box.checked = true
-    box.dispatchEvent(new Event('change', { bubbles: true }))
-    await flushUi()
+    expect(box.checked).toBe(true)
     findButtonByText(root, '创建用户').click()
     await confirmAdminAuthorization(root)
     await waitForCondition(() => postCalls().some((call) => call.url === '/api/admin/users'))
     expect(postCalls().find((call) => call.url === '/api/admin/users')?.body.admissionNamespaces).toEqual(['attendance'])
+  })
+
+  it.each([true, false])('applies only the chosen self-service permissions to a plain invite (enabled=%s)', async enabled => {
+    install({
+      presets: [attendanceEmployeePreset(['attendance'])],
+      roleItems: [{ id: 'attendance_employee', name: '员工', permissions: ['attendance:read', 'attendance:write'], admissionNamespaces: ['attendance'] }],
+    })
+    const root = await mount()
+    await chooseCreatePreset(root, '考勤员工', '')
+    const selector = '[data-testid="create-admission-namespaces"] input'
+    const box = root.querySelector<HTMLInputElement>(selector)!
+    expect(box.checked).toBe(true)
+    if (!enabled) { box.click(); await flushUi() }
+    findButtonByText(root, '创建用户').click()
+    await waitForCondition(() => Boolean(root.querySelector('[data-testid="admin-authorization-dialog"]')))
+    expect(root.querySelector('[data-testid="admin-authorization-dialog"]')?.textContent).toContain(
+      enabled ? 'attendance' : '不会开通插件使用',
+    )
+    await confirmAdminAuthorization(root)
+    await waitForCondition(() => postCalls().some(call => call.url === '/api/admin/users'))
+    const body = postCalls().find(call => call.url === '/api/admin/users')!.body
+    expect(body.admissionNamespaces).toEqual(enabled ? ['attendance'] : [])
+    expect(body.presetId).toBe(enabled ? 'attendance-employee' : undefined)
+    expect(body.roleId).toBe(enabled ? 'attendance_employee' : undefined)
+    await waitForCondition(() => root.querySelector('[data-testid="created-attendance-result"]')?.textContent?.includes('员工考勤未开通') === true)
+    // The common fixture returns a successful account creation and no active namespace.
+    expect(root.querySelector('[data-testid="created-attendance-result"]')?.textContent).toContain('员工考勤未开通')
+    expect(root.querySelector<HTMLInputElement>(selector)?.checked).toBe(true)
+  })
+
+  it('keeps employee attendance unavailable when this administrator cannot read the attendance setup', async () => {
+    install({
+      presets: [attendanceEmployeePreset(['attendance'])],
+      roleItems: [{ id: 'attendance_employee', name: '员工', permissions: ['attendance:read', 'attendance:write'], admissionNamespaces: ['attendance'] }],
+    })
+    const original = apiFetchMock.getMockImplementation()!
+    apiFetchMock.mockImplementation(async (input, init) => {
+      if (String(input).startsWith('/api/attendance/groups?')) return createJsonResponse({ ok: false }, 403)
+      return original(input, init)
+    })
+    const root = await mount()
+    const input = root.querySelector<HTMLInputElement>('[data-testid="create-admission-namespaces"] input')!
+    expect(input.disabled).toBe(true)
+    expect(input.checked).toBe(false)
+    expect(root.textContent).toContain('暂不能在本次邀请中开通员工考勤')
+  })
+
+  it('does not preselect a broadened employee role for an ordinary invitation', async () => {
+    install({
+      presets: [attendanceEmployeePreset(['attendance'])],
+      roleItems: [{ id: 'attendance_employee', name: '员工', permissions: ['attendance:read', 'attendance:write', 'attendance:approve'], admissionNamespaces: ['attendance'] }],
+    })
+    const root = await mount()
+    expect(root.querySelector('[data-testid="create-admission-namespaces"] input')).toBeNull()
   })
 
   it('keeps the reported attendance plugin visible and does not invent extra namespaces', async () => {
