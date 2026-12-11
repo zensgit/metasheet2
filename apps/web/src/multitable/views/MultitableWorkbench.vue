@@ -334,6 +334,13 @@
           </div>
           <MtButton size="sm" data-testid="workbench-viewer-filter-clear" @click="onClearViewerFilter">{{ bomRelationsLabel('banner.clear', isZh) }}</MtButton>
         </div>
+        <StockPrepRowHandoffs
+          v-if="workbench.activeSheetId.value && !showDashboardView && !capabilitiesStale && (canReadRowHandoffs || linkedHandoffId)"
+          :key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
+          :sheet-id="workbench.activeSheetId.value" :initial-batch-id="linkedHandoffId" :client="workbench.client"
+          :selected-ids="handoffSelection" :labels="gridSelectionLabels" :is-zh="isZh"
+          @open-record="openRecord" @changed="grid.loadViewData(grid.page.value.offset)"
+        />
         <MetaDashboardView
           v-if="showDashboardView"
           :sheet-id="workbench.activeSheetId.value"
@@ -997,6 +1004,7 @@ import { subscribeToMultitableCommentSheetRealtime } from '../realtime/comments-
 import MetaSheetViewRail from '../components/MetaSheetViewRail.vue'
 import MetaToolbar from '../components/MetaToolbar.vue'
 import MetaGridTable from '../components/MetaGridTable.vue'
+import StockPrepRowHandoffs from '../components/StockPrepRowHandoffs.vue'
 import MetaExportDialog, { type ExportConfirmPayload } from '../components/MetaExportDialog.vue'
 import MetaCopySheetDialog from '../components/MetaCopySheetDialog.vue'
 import { copySheetLabel, copySheetSuccessToast } from '../utils/meta-copy-sheet-labels'
@@ -2105,6 +2113,11 @@ const activeViewType = computed(() => {
   if (forcedMode) return forcedMode
   return workbench.activeView.value?.type ?? 'grid'
 })
+const linkedHandoffId = computed(() => {
+  const value = router?.currentRoute?.value?.query?.stockPrepHandoff
+  return typeof value === 'string' ? value : ''
+})
+const canReadRowHandoffs = computed(() => capabilitySource.value?.stockPreparationRowHandoffs === true)
 const manualRowsFilterAvailable = computed(() => (
   activeViewType.value === 'grid' && !capabilitiesStale.value && capabilitySource.value?.stockPreparationManualRowsFilter === true
 ))
@@ -6180,7 +6193,12 @@ const exportDialogVisible = ref(false)
 const exportInitialFormat = ref<'csv' | 'xlsx'>('xlsx')
 // Selected row ids surfaced from the grid's existing multi-select (selection-change).
 const exportSelectedRecordIds = ref<Set<string>>(new Set())
+const handoffSelection = ref<string[]>([])
+// The grid clears its checkboxes when the page is replaced. A handoff already submitted
+// keeps its server-side list; a new one must reflect the boxes currently checked.
+watch(() => grid.rows.value, () => { handoffSelection.value = [] })
 function onGridSelectionChange(recordIds: string[]) {
+  handoffSelection.value = [...recordIds]
   exportSelectedRecordIds.value = new Set(recordIds)
   captureSelectionLabels(recordIds) // capture batch-restore titles while the rows are still loaded (off-page resolution)
 }
