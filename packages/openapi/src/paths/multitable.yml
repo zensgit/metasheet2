@@ -1480,6 +1480,103 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /api/multitable/sheets/{sheetId}/manual-rows/parent-options:
+    get:
+      summary: List readable parent choices for manual supplementary rows
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+        - { in: query, name: q, schema: { type: string, maxLength: 200 } }
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses:
+        '200':
+          description: Parent choices after applying record and field visibility.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    required: [items, truncated]
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/StockPreparationManualParentOption' }
+                      truncated: { type: boolean }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /api/multitable/sheets/{sheetId}/manual-rows:
+    post:
+      summary: Create a manual supplementary row and optionally associate a stable parent
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                data: { type: object, additionalProperties: true }
+                parentRef: { $ref: '#/components/schemas/StockPreparationManualParentRef' }
+      responses:
+        '200':
+          description: Saved manual supplementary row.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    type: object
+                    required: [record]
+                    properties:
+                      record: { $ref: '#/components/schemas/MultitableRecord' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { description: Invalid parent or missing required material fields. }
+  /api/multitable/records/{recordId}/manual-fields:
+    patch:
+      summary: Edit manual material fields, reassign a parent, or supply its drawing number
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: path, name: recordId, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [data]
+              properties:
+                sheetId: { type: string }
+                expectedVersion: { type: integer, minimum: 0 }
+                data: { type: object, minProperties: 1, additionalProperties: true }
+                parentRef: { $ref: '#/components/schemas/StockPreparationManualParentRef' }
+                numberParentId:
+                  type: string
+                  format: uuid
+                  description: Atomically number this existing parent using its name and new drawing number in data. The path record must belong to this parent.
+      responses:
+        '200':
+          description: Versions and authorized data for the modified records.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean }
+                  data: { $ref: '#/components/schemas/MultitablePatchResult' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { description: Invalid parent assignment or drawing number. }
   /api/multitable/records/{recordId}:
     get:
       summary: Load multitable record drawer context

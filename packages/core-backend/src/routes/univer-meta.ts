@@ -215,6 +215,7 @@ import {
 import {
   MANUAL_ROW_PARENT_DEPENDENTS_SQL,
   MANUAL_ROW_PARENT_OPTIONS_SQL,
+  STABLE_MANUAL_ROW_PARENT_OPTIONS_SQL,
   manualRowParentDependentsCountOf,
   manualRowParentDependentsParams,
   manualRowParentOptionKindOf,
@@ -225,6 +226,10 @@ import {
   type ManualRowParentOption,
   type ManualRowParentOptionRow,
 } from '../multitable/stock-preparation-manual-row-parent-options'
+import {
+  ManualParentIdentityError, resolveManualParentBinding, linkManualParent, unlinkManualParent, readManualParentFamily, assertSameManualParentFamily,
+  type ManualParentRef, type ManualParentBinding,
+} from '../multitable/stock-preparation-parent-identity'
 import { resolveBomRelationsContextBlock, type BomRelationsContextBlock } from '../multitable/stock-preparation-bom-relations-context'
 import {
   VIEWER_FILTER_FIELD_NOT_PERMITTED_MESSAGE,
@@ -8501,6 +8506,27 @@ function actorCanWriteManualRowParentPair(
  * manual-row extension (conditions 3, 4, 6 run again inside the create transaction), then the create echo through the
  * layer-2 ∧ layer-3 read mask, as POST /records does.
  */
+const manualParentRefSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('new') }).strict(),
+  z.object({ kind: z.literal('parent'), id: z.string().uuid() }).strict(),
+  z.object({ kind: z.literal('record'), id: z.string().min(1).max(200) }).strict(),
+]).transform(ref => ref as ManualParentRef)
+
+function manualParentBinding(req: Request, ref: ManualParentRef, sheet: ManualRowsSheet, fields: UniverMetaField[],
+  access: ResolvedRequestAccess, capabilities: MultitableCapabilities): ManualParentBinding {
+  if (!access.userId) throw new ManualParentIdentityError(403, '无权修改此父组件。')
+  return { ref, actorId: access.userId, async readScope(query) {
+    const scope = await loadManualRowParentReadScope(req, query, sheet.sheetId, fields, access, capabilities)
+    const required = [sheet.derived.parent.code, sheet.derived.parent.name]
+    if (required.some(id => !scope.readableFieldIds.has(id))) throw new ManualParentIdentityError(403, '无权读取所选父组件。')
+    return {
+      deniedRecords: scope.deniedRecordIds,
+      canReadComponent: scope.readableFieldIds.has(sheet.derived.componentCode) && scope.readableFieldIds.has(sheet.derived.componentName),
+      activeFieldId: scope.readableFieldIds.has(sheet.derived.active) ? sheet.derived.active : null,
+    }
+  } }
+}
+
 async function createManualSupplementRow(
   req: Request,
   pool: ReturnType<typeof poolManager.get>,
@@ -8510,6 +8536,8 @@ async function createManualSupplementRow(
     capabilities: MultitableCapabilities
     data: Record<string, unknown>
     origin: ManualRowCreateOrigin
+    parentRef?: ManualParentRef
+    copySourceId?: string
     fields?: UniverMetaField[]
     sheet?: ManualRowsSheet
     fieldScopeMap?: Map<string, FieldPermissionScope>
@@ -8526,7 +8554,7 @@ async function createManualSupplementRow(
   const fieldScopeMap = input.fieldScopeMap ?? await loadFieldPermissionScopeMap(query, input.sheetId, input.access.userId)
   assertManualRowCreateFieldsWritable(fields, sheet, input.capabilities, fieldScopeMap, submittedFieldIds)
   // Rules P3 – P5 on the submitted pair (400 / 422), after the 403s; the create transaction checks them again.
-  assertManualRowParentPairForCreate(sheet, input.data)
+  assertManualRowParentPairForCreate(sheet, input.data, !!input.parentRef)
 
   const recordService = new RecordService(pool, eventBus)
   // A-min-create (#2255): the new row's same-record formula-over-lookup, as on POST /records.
@@ -8536,7 +8564,7 @@ async function createManualSupplementRow(
     capabilities: input.capabilities,
     actorId: getRequestActorId(req),
     data: input.data,
-    manualRow: mintManualRowCreateExtension(sheet, input.origin),
+    manualRow: mintManualRowCreateExtension(sheet, input.origin, input.parentRef && { ...manualParentBinding(req, input.parentRef, sheet, fields, input.access, input.capabilities), sourceChildId: input.copySourceId }),
   })
 
   // Create echo — the layer-2 ∧ layer-3 READ mask of POST /records (F4), over the same fields.
@@ -8570,6 +8598,7 @@ async function buildManualRowCopyData(
   input: {
     sheetId: string
     recordId: string
+    stableParent?: boolean
     sourceData: Record<string, unknown>
     fields: UniverMetaField[]
     sheet: ManualRowsSheet
@@ -8610,6 +8639,7 @@ async function buildManualRowCopyData(
     fields: input.fields,
     sheet: input.sheet,
     sourceData,
+    stableParent: input.stableParent,
     copyComponentCode: copyData[input.sheet.derived.componentCode],
     canRead: (fieldId) => readableFieldIds.has(fieldId),
     canWrite: (fieldId) => !isFieldWriteForbidden(copyWritePermissions[fieldId]),
@@ -8666,6 +8696,7 @@ async function loadViewRecordSelection(
 
 /** The manual-row routes' refusal mapping (null = not one of theirs; the route answers 500). */
 function sendManualRowWriteError(res: Response, err: unknown): Response | null {
+  if (err instanceof ManualParentIdentityError) return res.status(err.status).json({ ok: false, error: { code: 'STOCK_PREP_PARENT_IDENTITY', message: err.message } })
   if (err instanceof StockPrepManualRowsRefusedError) return res.status(err.status).json(err.body())
   // ADR §12.3 rules P3 – P5 on the parent pair: 400 (a half pair, a value that is not text) or 422 (a name without a
   // 图号, the row as its own parent). Also thrown from inside the create / edit transaction, which it rolls back.
@@ -21273,7 +21304,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'sheetId is required' } })
     }
     if (isApiTokenBearer(req.headers.authorization)) return sendManualRowsSessionOnly(res)
-    const parsed = z.object({ data: z.record(z.unknown()).optional() }).safeParse(req.body ?? {})
+    const parsed = z.object({ data: z.record(z.unknown()).optional(), parentRef: manualParentRefSchema.optional() }).safeParse(req.body ?? {})
     if (!parsed.success) {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
     }
@@ -21292,6 +21323,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         capabilities,
         data: parsed.data.data ?? {},
         origin: 'create',
+        parentRef: parsed.data.parentRef,
       })
       return res.json({ ok: true, data: { record } })
     } catch (err) {
@@ -21355,7 +21387,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (columns.code === null && columns.parentCode === null) {
         return res.json({ ok: true, data: { items: [], truncated: false } })
       }
-      const result = await query(MANUAL_ROW_PARENT_OPTIONS_SQL, manualRowParentOptionsParams({ sheetId, columns, deniedRecordIds, q, limit }))
+      const params = manualRowParentOptionsParams({ sheetId, columns, deniedRecordIds, q, limit })
+      const result = sheet.stableParentOptions
+        ? await query(STABLE_MANUAL_ROW_PARENT_OPTIONS_SQL, [...params, derived.key, !!sheet.allowUnnumberedParents])
+        : await query(MANUAL_ROW_PARENT_OPTIONS_SQL, params)
       const page = manualRowParentOptionsPage(result.rows as ManualRowParentOptionRow[], limit)
       const items: ManualRowParentOption[] = []
       for (const row of page.rows) {
@@ -21392,7 +21427,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     const parsed = z.object({
       sheetId: z.string().min(1).optional(),
       expectedParent: z.object({
-        code: z.string().refine((value) => value.trim().length > 0),
+        code: z.string().refine(value => value === '' || value.trim().length > 0),
         name: z.string().nullable(),
       }).optional(),
     }).safeParse(req.body ?? {})
@@ -21424,7 +21459,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const fields = await loadFieldsForSheet(query, sheetId)
       const sheet = assertManualRowsAllowed(await loadManualRowsVerdict(query, sheetId, fields, 'create', stockPrepProjectSheetsEnabledForManualRows()))
       const fieldScopeMap = await loadFieldPermissionScopeMap(query, sheetId, access.userId)
+      const sourceLink = sheet.stableParentOptions
+        ? (await query('SELECT parent_id FROM stock_prep_manual_parent_links WHERE sheet_id=$1 AND record_id=$2', [sheetId, recordId])).rows[0] as {parent_id:string} | undefined
+        : undefined
       const data = await buildManualRowCopyData(req, query, {
+        stableParent: !!sourceLink,
         sheetId,
         recordId,
         sourceData: normalizeJson(sourceRow.data),
@@ -21437,13 +21476,15 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // If the pair was masked, the same refusal applies regardless of its stored value.
       const expected = parsed.data.expectedParent
       const parent = sheet.derived.parent
-      if (expected && (data[parent.code] !== expected.code || data[parent.name] !== expected.name)) {
+      if (expected && ((data[parent.code] ?? '') !== expected.code || data[parent.name] !== expected.name || (!expected.code && !sourceLink))) {
         return res.status(409).json({
           ok: false,
           error: { code: 'STALE_MANUAL_ROW_PARENT', message: '无法确认父组件归属，请刷新后重新选择源行。' },
         })
       }
-      const record = await createManualSupplementRow(req, pool, { sheetId, access, capabilities, data, origin: 'copy', fields, sheet, fieldScopeMap })
+      const record = await createManualSupplementRow(req, pool, { sheetId, access, capabilities, data, origin: 'copy', fields, sheet, fieldScopeMap,
+        ...(sourceLink && Object.prototype.hasOwnProperty.call(data, parent.code) ? { parentRef: { kind: 'parent', id: sourceLink.parent_id }, copySourceId: recordId } : {}),
+      })
       return res.json({ ok: true, data: { record } })
     } catch (err) {
       const refusal = sendManualRowWriteError(res, err)
@@ -21485,6 +21526,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       sheetId: z.string().min(1).optional(),
       expectedVersion: z.number().int().nonnegative().optional(),
       data: z.record(z.unknown()),
+      parentRef: manualParentRefSchema.optional(),
+      numberParentId: z.string().uuid().optional(),
     }).safeParse(req.body ?? {})
     if (!parsed.success) {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
@@ -21583,7 +21626,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       // Rules P3 and P4 on the submitted pair (a half pair or a value that is not text: 400; a name without a 图号:
       // 422) — facts of the request alone. P5 needs the row and is decided in the transaction (below).
-      const parentPairProblem = manualRowParentPairProblemOf(sheet, changes)
+      const parentPairProblem = manualRowParentPairProblemOf(sheet, changes, !!parsed.data.parentRef)
       if (parentPairProblem) throw new StockPrepManualRowParentRefusedError(parentPairProblem)
       // The field-guard map: the general one, with ONLY the eight accepted entries rebuilt from the lock-lifted fields.
       const fieldById = new Map(patchContext.fieldById)
@@ -21595,18 +21638,81 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (yjsInvalidator) {
         recordWriteService.setPostCommitHooks([createYjsInvalidationPostCommitHook(yjsInvalidator)])
       }
+      const pair = sheet.derived.parent
+      const componentCode = sheet.derived.componentCode
+      const componentName = sheet.derived.componentName
+      const numberParentId = parsed.data.numberParentId
+      if (numberParentId && (parsed.data.parentRef || submittedFieldIds.length !== 2 || !submittedFieldIds.includes(pair.code)
+        || !submittedFieldIds.includes(pair.name) || typeof changes[pair.code] !== 'string' || !String(changes[pair.code]).trim())) {
+        throw new ManualParentIdentityError(422, '补录图号需要确认父组件名称和新图号。')
+      }
+      const selector = numberParentId ? { parentId: numberParentId, childId: recordId } : { componentId: recordId }
+      const checksFamily = !!numberParentId || (!!sheet.stableParentOptions
+        && (submittedFieldIds.includes(componentCode) || submittedFieldIds.includes(componentName)))
+      const family = checksFamily ? await readManualParentFamily(query, sheetId, selector) : null
+      if (family && !ensureRecordWriteAllowed(capabilities, sheetScope, access, family.created_by, 'edit')) {
+        throw new ManualParentIdentityError(403, '无权修改此父组件。')
+      }
+      if (numberParentId && (!family || family.code !== null || family.name !== changes[pair.name])) {
+        throw new ManualParentIdentityError(409, '父组件已补号或归属已变更，请刷新后重试。')
+      }
+      const code = numberParentId ? changes[pair.code] : (submittedFieldIds.includes(componentCode) ? changes[componentCode] : family?.code)
+      const name = numberParentId ? family?.name : (submittedFieldIds.includes(componentName) ? changes[componentName] : family?.name)
+      const familyChanges = new Map<string, Record<string, unknown>>([[recordId, changes]])
+      if (family) {
+        if (!(typeof name === 'string' && name.trim()) || !(code == null || typeof code === 'string')) {
+          throw new ManualParentIdentityError(422, '请填写有效的父组件名称和图号。')
+        }
+        for (const childId of family.children) familyChanges.set(childId, { ...familyChanges.get(childId), [pair.code]: code || null, [pair.name]: name })
+        if (numberParentId && family.component_record_id) familyChanges.set(family.component_record_id, { [componentCode]: code })
+        const required = new Set([...familyChanges.values()].flatMap(row => Object.keys(row)))
+        if (!patchContext.readableEchoFieldIds.has(componentCode)) throw new ManualParentIdentityError(403, '无权读取关联物料图号。')
+        if ([...required].some(id => isFieldWriteForbidden(manualEditFieldPermissions[id]) || !patchContext.readableEchoFieldIds.has(id))) {
+          throw new ManualParentIdentityError(403, '无权修改本次关联物料的字段。')
+        }
+      }
       // In the write transaction, after the fence and under the row lock: M and the gate again, and rule P5 on the row
       // as this patch will leave it (both directions — the patch is handed over for that).
       const manualRowRecheck = async (txQuery: QueryFn): Promise<void> => {
-        await assertManualRowEditInTransaction(txQuery, sheet, recordId, changes)
+        if (checksFamily || parsed.data.parentRef || sheet.stableParentOptions && namesManualRowParentPair(sheet.derived, submittedFieldIds)) {
+          await acquireCanonicalSheetFence(txQuery, sheetId)
+        }
+        if (checksFamily) assertSameManualParentFamily(family, await readManualParentFamily(txQuery, sheetId, selector))
+        if (family) {
+          const scope = await loadManualRowParentReadScope(req, txQuery, sheetId, fields, access, capabilities)
+          if ([...familyChanges.keys()].some(id => scope.deniedRecordIds.includes(id))) {
+            throw new ManualParentIdentityError(403, '无权修改本次关联物料。')
+          }
+          const members = await txQuery(
+            'SELECT id,created_by,locked,locked_by FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[]) ORDER BY id COLLATE "C" FOR UPDATE',
+            [sheetId, [...familyChanges.keys()]],
+          )
+          if (members.rows.length !== familyChanges.size) throw new ManualParentIdentityError(409, '关联物料已变更，请刷新后重试。')
+          for (const member of members.rows as Array<{ created_by: string | null; locked: boolean; locked_by: string | null }>) {
+            if (!ensureRecordWriteAllowed(capabilities, sheetScope, access, member.created_by, 'edit')) {
+              throw new ManualParentIdentityError(403, '无权修改本次关联物料。')
+            }
+            ensureRecordNotLocked(getRequestActorId(req), member, () => new ManualParentIdentityError(403, '关联物料已锁定，暂时无法补录图号。'))
+          }
+          await txQuery('UPDATE stock_prep_manual_parents SET code=$3,name=$4 WHERE sheet_id=$1 AND id=$2::uuid', [sheetId, family.id, code || null, name])
+        }
+        let fresh = sheet
+        for (const [id, rowChanges] of familyChanges) {
+          fresh = await assertManualRowEditInTransaction(txQuery, sheet, id, rowChanges, !!parsed.data.parentRef || !!family)
+        }
+        if (parsed.data.parentRef) {
+          const binding = manualParentBinding(req, parsed.data.parentRef, fresh, fields, access, capabilities)
+          const parent = await resolveManualParentBinding(txQuery, fresh, recordId, changes, binding)
+          await linkManualParent(txQuery, sheetId, recordId, parent.id)
+        } else if (!numberParentId && sheet.stableParentOptions && namesManualRowParentPair(sheet.derived, submittedFieldIds)) {
+          await unlinkManualParent(txQuery, sheetId, recordId)
+        }
       }
       const result = await recordWriteService.patchRecords({
         sheetId,
-        changesByRecord: new Map([[recordId, submittedFieldIds.map((fieldId) => ({
-          fieldId,
-          value: changes[fieldId],
-          expectedVersion: parsed.data.expectedVersion,
-        }))]]),
+        changesByRecord: new Map([...familyChanges].map(([id, rowChanges]) => [id, Object.entries(rowChanges).map(([fieldId, value]) => ({
+          fieldId, value, expectedVersion: id === recordId ? parsed.data.expectedVersion : undefined,
+        }))])),
         actorId: getRequestActorId(req),
         fields: patchContext.fields,
         visiblePropertyFields: patchContext.readableEchoFields,

@@ -173,6 +173,7 @@ export function manualRowLabel(key: ManualRowLabelKey, isZh: boolean): string {
 }
 
 export function manualRowDestinationText(parent: { code: string; name: string | null }, isZh: boolean): string {
+  if (!parent.code && parent.name?.trim()) return isZh ? '将添加到：' + parent.name + '（待补图号）' : 'Add to: ' + parent.name + ' (drawing number pending)'
   const label = parent.name?.trim() ? `${parent.name} (${parent.code})` : parent.code
   return isZh ? `将添加到：${label}` : `Add to: ${label}`
 }

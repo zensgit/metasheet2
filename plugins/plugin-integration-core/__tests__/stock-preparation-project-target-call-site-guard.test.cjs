@@ -486,9 +486,9 @@ check('C-14 (B4) the switch routes: READ = PULL gate, SET = ADMIN gate → switc
   assert.ok(requestAt !== -1 && scopeAt !== -1 && requestAt < scopeAt, 'the typed confirmation and the closed policy are checked (pure) before the scope and every await')
   assert.ok(lockAt !== -1 && writeAt > lockAt, 'the write runs inside the registry\'s locked re-check')
   assert.equal((setBody.match(/setManualRowsPolicy\(/g) || []).length, 1, 'exactly one write call')
-  assert.match(setBody, /objectId: locked\.objectId, policy \}\)/, 'the write is addressed by the LOCKED registry row\'s objectId, never the request')
+  assert.match(setBody, /objectId: locked\.objectId, policy, setting \}\)/, 'the write is addressed by the LOCKED registry row\'s objectId, never the request')
   assert.ok(appendAt > writeAt, 'the audit row follows the write')
-  assert.match(setBody, /if \(change\.written\) \{\s*await audit\.append\(\{[\s\S]*?action: STOCK_PREPARATION_PROJECT_FIELDS_UPDATE_AUDIT_ACTION,[\s\S]*?mode: STOCK_PREPARATION_MANUAL_ROWS_AUDIT_MODES\[policy\],/, 'ONE row, 088\'s project_fields_update, a closed mode, only when written')
+  assert.match(setBody, /if \(change\.written\) \{\s*await audit\.append\(\{[\s\S]*?action: STOCK_PREPARATION_PROJECT_FIELDS_UPDATE_AUDIT_ACTION,[\s\S]*?mode: setting === 'unnumberedParents' \? 'manual_unnumbered_parents' : STOCK_PREPARATION_MANUAL_ROWS_AUDIT_MODES\[policy\],/, 'ONE row, 088\'s project_fields_update, a closed mode, only when written')
   const unconfirmedAt = setBody.indexOf('if (change.unconfirmed) throw manualRowsSwitchUnconfirmedError(change.unconfirmed)')
   assert.ok(unconfirmedAt > appendAt, 'an unconfirmed write is AUDITED before it answers 500 — a landed switch change is never left unaudited')
   assert.match(setBody, /confirmed: change\.unconfirmed === null,/, 'the row says whether the read-back confirmed the write')
@@ -496,7 +496,7 @@ check('C-14 (B4) the switch routes: READ = PULL gate, SET = ADMIN gate → switc
   // The library: its ONE host write is the one-key patch of the key column; it has no SQL of its own.
   const LIB_CODE = stripComments(fs.readFileSync(path.join(LIB, 'stock-preparation-manual-rows.cjs'), 'utf8'))
   assert.equal((LIB_CODE.match(/patchObjectFieldProperty\(/g) || []).length, 1, 'the switch library has exactly one provisioning write')
-  assert.match(LIB_CODE, /port\.patchObjectFieldProperty\(\{\s*projectId,\s*objectId,\s*fieldId: MANUAL_ROWS_KEY_FIELD_ID,\s*propertyPatch: \{ \[MANUAL_ROWS_POLICY_PROPERTY_KEY\]: policy \},\s*\}\)/, 'one key, the switch, on the key column — never the lock or the stanza')
+  assert.match(LIB_CODE, /port\.patchObjectFieldProperty\(\{\s*projectId,\s*objectId,\s*fieldId: MANUAL_ROWS_KEY_FIELD_ID,\s*propertyPatch: parentSetting \? \{ stockPreparationUnnumberedParents: enabled \} : \{ \[MANUAL_ROWS_POLICY_PROPERTY_KEY\]: policy \},\s*\}\)/, 'one key, the switch, on the key column — never the lock or the stanza')
   for (const forbidden of ['.query(', 'UPDATE ', 'INSERT ', 'DELETE ']) {
     assert.ok(!LIB_CODE.includes(forbidden), `the switch library has no raw SQL (${forbidden})`)
   }

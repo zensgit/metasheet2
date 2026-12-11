@@ -1586,6 +1586,44 @@ describe('manual sibling and child shortcuts on a selected grid row', () => {
     expect(document.body.querySelector('[data-manual-parent-mode="none"]:checked')).not.toBeNull()
   })
 
+  it('submits the selected drawingless manual material by record id only when its sheet opted in', async () => {
+    const toolbar = await start(withBlock({ ...block, allowUnnumberedParents: true, stableParentOptions: true }))
+    const select = captured.MetaGridTable!.onSelectRecord as (id: string) => void
+    select('rec_wb_manual')
+    await flushUi()
+    button(toolbar, 'toolbar-add-manual-child')!.click()
+    await flushUi()
+    expect(document.body.querySelector('[data-testid="manual-row-destination"]')?.textContent).toContain('Synthetic part')
+    fill(F.name, '子件')
+    fill(F.total, '1')
+    workbenchMock.client.createManualRow.mockResolvedValue({ record: null })
+    save()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledWith('sheet_wb',
+      { [F.name]: '子件', [F.total]: 1, [pair.code]: '', [pair.name]: 'Synthetic part' },
+      { kind: 'record', id: 'rec_wb_manual' })
+  })
+
+  it('submits a new parent without a drawing number only after receiving its name', async () => {
+    await start(withBlock({ ...block, allowUnnumberedParents: true, stableParentOptions: true }))
+    await openFromToolbarEntry()
+    fill(F.name, '物料一')
+    fill(F.total, '2')
+    document.body.querySelector<HTMLInputElement>('[data-manual-parent-mode="new"]')!.click()
+    await flushUi()
+    save()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).not.toHaveBeenCalled()
+    const parentName = document.body.querySelector<HTMLInputElement>('[data-testid="manual-parent-new-name"]')!
+    parentName.value = '共同显示名称'
+    parentName.dispatchEvent(new Event('input', { bubbles: true }))
+    workbenchMock.client.createManualRow.mockResolvedValue({ record: null })
+    save()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledWith('sheet_wb',
+      { [F.name]: '物料一', [F.total]: 2, [pair.code]: '', [pair.name]: '共同显示名称' }, { kind: 'new' })
+  })
+
   it('asks to reselect if a source has only a parent name or a component lacks a drawing number', async () => {
     const confirm = vi.spyOn(window, 'confirm')
     const toolbar = await start(withBlock(block), ' ', '')

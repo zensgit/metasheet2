@@ -4547,11 +4547,60 @@ components:
           $ref: '#/components/schemas/MultitableCapabilityOrigin'
         permissions:
           $ref: '#/components/schemas/MultitableScopedPermissions'
+    StockPreparationManualParentRef:
+      oneOf:
+        - type: object
+          required: [kind]
+          additionalProperties: false
+          properties:
+            kind: { type: string, enum: [new] }
+        - type: object
+          required: [kind, id]
+          additionalProperties: false
+          properties:
+            kind: { type: string, enum: [parent] }
+            id: { type: string, format: uuid }
+        - type: object
+          required: [kind, id]
+          additionalProperties: false
+          properties:
+            kind: { type: string, enum: [record] }
+            id: { type: string }
+    StockPreparationManualParentOption:
+      type: object
+      required: [kind, code, name]
+      properties:
+        kind: { type: string, enum: [parent, component] }
+        code: { type: string, description: Empty when the drawing number is pending. }
+        name: { type: string, nullable: true }
+        childCount: { type: integer, minimum: 0 }
+        parentId: { type: string, format: uuid, description: Stable identity scoped to this sheet. }
+        recordId: { type: string, description: Material record used to establish a stable parent. }
+        childRecordId: { type: string, description: A visible child that can locate the parent for numbering. }
     MultitableCapabilities:
       type: object
       properties:
         canRead:
           type: boolean
+        stockPreparationManualRows:
+          type: object
+          required: [state, editableFieldIds, requiredFieldIds]
+          properties:
+            state: { type: string, enum: [allowed, disabled, unavailable] }
+            reason: { type: string }
+            editableFieldIds: { type: array, items: { type: string } }
+            requiredFieldIds: { type: array, items: { type: string } }
+            dialogFieldIds: { type: array, items: { type: string } }
+            allowUnnumberedParents: { type: boolean, description: The sheet allows a new manual parent to start with only its name. }
+            stableParentOptions: { type: boolean, description: Existing stable parent identities can be selected on this sheet. }
+            componentCodeFieldId: { type: string }
+            componentNameFieldId: { type: string }
+            parentFieldIds:
+              type: object
+              required: [code, name]
+              properties:
+                code: { type: string }
+                name: { type: string }
         stockPreparationManualRowsFilter:
           type: boolean
           description: Present and true when a reader can use the manual supplementary row filter on the current sheet.

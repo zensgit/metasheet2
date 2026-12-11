@@ -222,6 +222,34 @@ describe('MP-D MetaManualRowDialog 「父组件」', () => {
     })
   })
 
+  it('distinguishes same-name parents, numbers the picked identity and submits the same stable reference', async () => {
+    useLocale().setLocale('zh-CN')
+    const parent = (id: string, child: string) => ({
+      kind: 'parent', name: '同名父件', code: '', childCount: 1, parentId: id, childRecordId: child,
+    })
+    const a = parent('00000000-0000-4000-8000-000000000001', 'visible-a')
+    const b = parent('00000000-0000-4000-8000-000000000002', 'visible-b')
+    const numberParent = vi.fn().mockResolvedValue(undefined)
+    const { onSubmit } = mountDialog({ allowUnnumberedParents: true, numberParent,
+      searchParentOptions: vi.fn().mockResolvedValue({ items: [a,b], truncated: false }) })
+    await fillRow()
+    await choose('pick')
+    expect(optionTexts()).toEqual([
+      expect.stringContaining('00000001'), expect.stringContaining('00000002'),
+    ])
+    document.body.querySelectorAll<HTMLButtonElement>('[data-manual-parent-option]')[1].click()
+    await flushUi()
+    type(q<HTMLInputElement>('[data-testid="manual-parent-drawing-number"]'), 'SYN-LATE')
+    await flushUi()
+    q<HTMLButtonElement>('[data-action="manual-parent-number-save"]')!.click()
+    await flushUi()
+    expect(numberParent).toHaveBeenCalledWith({ code: '', name: b.name, parentId: b.parentId, childRecordId: b.childRecordId }, 'SYN-LATE')
+    await submit()
+    expect(onSubmit).toHaveBeenCalledWith({
+      [F.name]: 'Synthetic row', [F.code]: 'SYN-OWN', [F.pcode]: 'SYN-LATE', [F.pname]: b.name,
+    }, { kind: 'parent', id: b.parentId })
+  })
+
   it('选已有的: a pick that becomes the own 图号 after typing is refused (self-parent)', async () => {
     useLocale().setLocale('zh-CN')
     const { onSubmit } = mountDialog()

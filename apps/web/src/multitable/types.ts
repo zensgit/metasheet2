@@ -360,6 +360,8 @@ export type MetaManualRowsUnavailableReason =
  * Every id list is SHEET-level; the web narrows them by the actor's field permissions (utils/manual-rows.ts, N5).
  */
 export interface MetaManualRowsContextBlock {
+  allowUnnumberedParents?: true
+  stableParentOptions?: true
   state: MetaManualRowsState
   /** Only with `unavailable`. */
   reason?: string
@@ -391,7 +393,12 @@ export interface MetaManualRowParentFieldIds {
 }
 
 /** ADR §12.6: one entry of GET /sheets/:sheetId/manual-rows/parent-options (values exactly as stored, never trimmed). */
+export type MetaManualParentRef = { kind: 'new' } | { kind: 'parent'; id: string } | { kind: 'record'; id: string }
+
 export interface MetaManualRowParentOption {
+  parentId?: string
+  recordId?: string
+  childRecordId?: string
   code: string
   name: string | null
   /** 'parent' = a 父组件 already used on some row (with `childCount`); 'component' = a row's own 图号 + 名称. */
@@ -419,6 +426,8 @@ export interface MetaBomRelationsBlock {
 
 /** The block as the web reads it (utils/manual-rows.ts readManualRowsBlock): every list present, malformed → unavailable. */
 export interface MetaManualRowsBlock {
+  allowUnnumberedParents?: true
+  stableParentOptions?: true
   state: MetaManualRowsState
   reason?: string
   editableFieldIds: string[]
@@ -1239,6 +1248,8 @@ export interface PatchRecordsInput {
 /** 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.4): PATCH /records/:recordId/manual-fields — the six fillable
  *  columns of ONE manual row; the answer has the /patch shape (`updated` carries the new version). */
 export interface PatchManualRowFieldsInput {
+  parentRef?: MetaManualParentRef
+  numberParentId?: string
   sheetId?: string
   expectedVersion?: number
   data: Record<string, unknown>
