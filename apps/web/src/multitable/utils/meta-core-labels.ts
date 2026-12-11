@@ -81,7 +81,7 @@ export type MetaCoreLabelKey =
   | 'grid.errorEditRowBlocked' | 'grid.errorDeleteRowBlocked'
   | 'grid.errorContextRequired'
   | 'grid.errorCreateRecord' | 'grid.errorDeleteRecord' | 'grid.errorDuplicateRecord'
-  | 'grid.errorCellUpdatedElsewhere' | 'grid.errorPatchCell'
+  | 'grid.errorCellUpdatedElsewhere' | 'grid.errorPatchCell' | 'grid.errorSessionChanged'
   | 'grid.errorRecordVersionUnavailable' | 'grid.errorPatchFailed'
   // --- MetaCellEditor static (T3A2) ---
   | 'cell.editing'
@@ -268,6 +268,7 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
     zh: '该单元格已在别处更新。请重新加载后重试。',
   },
   'grid.errorPatchCell': { en: 'Failed to patch cell', zh: '更新单元格失败' },
+  'grid.errorSessionChanged': { en: 'You switched accounts, so this change was not saved. Refresh the page and try again.', zh: '账号已切换，这次修改没有保存。请刷新页面后再改。' },
   'grid.errorRecordVersionUnavailable': {
     en: 'The latest record version is not available on this page anymore.',
     zh: '此页面已无法获取该记录的最新版本。',

@@ -93,6 +93,24 @@ describe('task pending source', () => {
     }])
   })
 
+  it.each([
+    { label: 'all-day', dueTime: null, expectedTime: null, dueAt: '2031-01-03T15:59:59.999Z' },
+    { label: 'timed', dueTime: '09:30:00.123', expectedTime: '09:30:00', dueAt: '2031-01-03T01:30:00.123Z' },
+  ])('passes the stored date and time for task type: $label', async ({ dueTime, expectedTime, dueAt }) => {
+    state.rows = [{ ...ROW, due_date: '2031-01-03', due_time: dueTime, due_at: dueAt }]
+    const [item] = await taskPendingSource.listPendingForUser(VIEWER)
+    expect(item).toEqual({
+      source: 'task',
+      id: 'task-1',
+      title: ROW.title,
+      href: '/tasks/task-1',
+      updatedAt: '2031-01-02T03:04:05.000Z',
+      dueAt,
+      dueDate: '2031-01-03',
+      dueTime: expectedTime,
+    })
+  })
+
   it('a task with no due date has no dueAt key', async () => {
     state.rows = [{ ...ROW, due_at: null }]
     const [item] = await taskPendingSource.listPendingForUser(VIEWER)

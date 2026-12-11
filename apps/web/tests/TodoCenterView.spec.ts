@@ -214,6 +214,58 @@ describe('todo center view', () => {
     expect(withDue?.querySelector('[data-testid="todo-center-item-due-at"]')?.textContent).toContain('截止')
   })
 
+  it.each([
+    { label: 'an approval with a due date', source: 'approval', dueTime: null },
+    { label: 'a timed task with a due date', source: 'task', dueTime: '09:30:00' },
+  ])('hides the due line for $label without a due timestamp', async ({ source, dueTime }) => {
+    getTodoItemsSpy.mockResolvedValue({
+      items: [{ source, id: 'no-instant', title: 'Pending item', href: source === 'task' ? '/tasks/no-instant' : '/approvals/no-instant', updatedAt: '2031-01-01T00:00:00.000Z', dueDate: '2031-01-03', dueTime }],
+      sources: { [source]: 'ok' },
+    })
+
+    const root = await mountView()
+    expect(root.querySelector('[data-testid="todo-center-item-meta"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="todo-center-item-due-at"]')).toBeNull()
+  })
+
+  it.each([
+    { locale: 'Chinese', isZh: true, dueTime: null, dueAt: '2031-01-04T09:59:59.999Z' },
+    { locale: 'English', isZh: false, dueTime: undefined, dueAt: '2031-01-04T09:59:59.999Z' },
+    { locale: 'English', isZh: false, dueTime: null, dueAt: undefined },
+  ])('shows only the stored all-day date in $locale with due time $dueTime and instant $dueAt', async ({ isZh, dueTime, dueAt }) => {
+    mocks.isZh = isZh
+    getTodoItemsSpy.mockResolvedValue({
+      items: [{ source: 'task', id: 'all-day', title: 'All-day task', href: '/tasks/all-day', updatedAt: '2031-01-01T00:00:00.000Z', dueDate: '2031-01-03', dueTime, dueAt }],
+      sources: { task: 'ok' },
+    })
+
+    const root = await mountView()
+    expect(root.querySelector('[data-testid="todo-center-item-due-at"]')?.textContent)
+      .toBe(`${isZh ? '截止' : 'Due'} 2031-01-03`)
+  })
+
+  it.each([{ locale: 'Chinese', isZh: true }, { locale: 'English', isZh: false }])('keeps instant formatting for timed tasks, approvals and older responses in $locale', async ({ isZh }) => {
+    mocks.isZh = isZh
+    const dueAt = '2031-01-03T01:30:00.000Z'
+    const common = { title: 'Pending item', updatedAt: '2031-01-01T00:00:00.000Z', dueAt }
+    getTodoItemsSpy.mockResolvedValue({
+      items: [
+        { ...common, source: 'task', id: 'timed', href: '/tasks/timed', dueDate: '2031-01-03', dueTime: '09:30:00' },
+        { ...common, source: 'approval', id: 'approval', href: '/approvals/approval' },
+        { ...common, source: 'task', id: 'legacy', href: '/tasks/legacy' },
+        { ...common, source: 'approval', id: 'approval-date', href: '/approvals/approval-date', dueDate: '2031-01-03', dueTime: null },
+      ],
+      sources: { task: 'ok', approval: 'ok' },
+    })
+
+    const root = await mountView()
+    const lines = Array.from(root.querySelectorAll('[data-testid="todo-center-item-due-at"]'))
+    expect(lines).toHaveLength(4)
+    for (const line of lines) {
+      expect(line.textContent).toBe(`${isZh ? '截止' : 'Due'} ${new Date(dueAt).toLocaleString(isZh ? 'zh-CN' : 'en-US')}`)
+    }
+  })
+
   it('renders updatedAt/dueAt in English when the locale is en, and passes an unparseable value through unchanged rather than "Invalid Date"', async () => {
     mocks.isZh = false
     getTodoItemsSpy.mockResolvedValue({

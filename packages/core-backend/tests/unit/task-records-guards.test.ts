@@ -315,6 +315,23 @@ describe('pending items', () => {
       time_zone: 'Asia/Shanghai',
     })
     expect(item.dueAt).toBe('2026-09-28T15:59:59.999Z')
+    expect(item.dueDate).toBe('2026-09-28')
+    expect(item.dueTime).toBeNull()
+  })
+
+  it('normalizes stored date and time while preserving the stored due instant', () => {
+    const item = toTaskPendingItem({
+      id: 'tsk_timed',
+      title: 'Timed task',
+      updated_at: '2026-09-27T00:00:00.000Z',
+      due_at: '2026-09-28T01:02:03.000Z',
+      due_date: '2026-09-28',
+      due_time: '09:02:03.123',
+      time_zone: 'Asia/Shanghai',
+    })
+    expect(item.dueDate).toBe('2026-09-28')
+    expect(item.dueTime).toBe('09:02:03')
+    expect(item.dueAt).toBe('2026-09-28T01:02:03.000Z')
   })
 })
 

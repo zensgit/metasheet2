@@ -30,6 +30,10 @@ export interface PendingItem {
   id: string
   title: string
   dueAt?: string | null
+  /** Stored calendar due date (YYYY-MM-DD), supplied only by the task source. */
+  dueDate?: string | null
+  /** Stored local due time (HH:mm:ss), supplied only by the task source; empty means all-day. */
+  dueTime?: string | null
   href: string
   updatedAt: string
   /** Domain-specific: true when the viewer's own action would be accepted right now. Absent for a

@@ -435,7 +435,7 @@
                   </template>
                   <template v-else>
                     <span data-testid="tasks-detail-comment-body">{{ comment.deleted ? t.commentDeleted : comment.body }}</span>
-                    <!-- Scoped name, else the directory name, else the id. Edit and delete go by the id. -->
+                    <!-- Scoped name, else the directory name, else the id; shared names get a · id suffix to distinguish people. Edit and delete go by the id. -->
                     <span data-testid="tasks-detail-comment-author" :data-author-id="comment.authorId">{{ personName(comment.authorId) }}</span>
                     <span
                       v-if="isDeactivatedPerson(comment.authorId)"
@@ -1466,8 +1466,36 @@ async function loadTaskPeople(id: string): Promise<void> {
   taskPeopleReady.value = true
 }
 
+function personBaseName(userId: string): string {
+  return taskPeople.value?.get(userId)?.name || memberPeople.nameOf(userId)
+}
+
+// Count distinct assignees, followers and authors of comments currently shown so shared names use name · id, as in the list members dialog; the creator is not shown on this page.
+// An edited comment contributes no author because its author label is hidden, but another visible comment by that author still counts.
+const personNameCounts = computed(() => {
+  const counts = new Map<string, number>()
+  const detail = detailResult.value
+  if (detail.kind !== 'ok') return counts
+  const userIds = new Set([
+    ...detail.task.assignees.map((assignee) => assignee.userId),
+    ...(followersState.value ?? []),
+  ])
+  if (commentsResult.value.kind === 'ok') {
+    for (const comment of commentsResult.value.items) {
+      if (comment.id !== editingCommentId.value) userIds.add(comment.authorId)
+    }
+  }
+  for (const userId of userIds) {
+    const name = personBaseName(userId)
+    if (name) counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  return counts
+})
+
 function personName(userId: string): string {
-  return taskPeople.value?.get(userId)?.name || memberPeople.nameOf(userId) || userId
+  const name = personBaseName(userId)
+  if (!name) return userId
+  return (personNameCounts.value.get(name) ?? 0) > 1 ? `${name} · ${userId}` : name
 }
 
 function isDeactivatedPerson(userId: string): boolean {

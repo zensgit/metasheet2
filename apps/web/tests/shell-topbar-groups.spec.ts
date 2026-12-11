@@ -167,7 +167,7 @@ const ALL_GATES: Gates = {
 /** What the organization menu must contain for these gates. Written from the gates, not the DOM. */
 function expectedOrganizationMembers(gates: Gates): string[] {
   return [
-    ...(gates.users ? ['/admin/users', '/admin/roles'] : []),
+    ...(gates.users ? ['/admin/users', '/admin/org-profile', '/admin/roles'] : []),
     ...(gates.scope ? ['/admin/role-delegation'] : []),
     ...(gates.permissionSources ? ['/admin/permissions'] : []),
   ]
@@ -341,6 +341,7 @@ describe('top bar: what is always visible and what is grouped', () => {
 
     expect(memberLinks(root, 'organization')).toEqual([
       { href: '/admin/users', text: '成员与授权' },
+      { href: '/admin/org-profile', text: '企业信息' },
       { href: '/admin/roles', text: '角色' },
       { href: '/admin/role-delegation', text: '管理范围' },
       { href: '/admin/permissions', text: '权限来源与例外' },
@@ -588,9 +589,9 @@ describe('top bar: which trigger is highlighted', () => {
     for (const id of ['organization', 'more', 'account']) {
       for (const href of memberHrefs(root, id)) owners.push([id, href])
     }
-    // 4 organization + 11 more (the app catalog included) + 2 account links: a missing link here
-    // would mean the walk below silently skipped it.
-    expect(owners).toHaveLength(17)
+    // 5 organization (enterprise profile included) + 11 more (the app catalog included) + 2 account
+    // links: a missing link here would mean the walk below silently skipped it.
+    expect(owners).toHaveLength(18)
     expect(owners).toContainEqual(['more', '/apps'])
 
     for (const [id, href] of owners) {
@@ -619,6 +620,79 @@ describe('top bar: which trigger is highlighted', () => {
       await goTo(path)
       expect(activeTriggers(root), path).toEqual([])
     }
+  })
+})
+
+describe('top bar: enterprise profile', () => {
+  it('sits beside Members and authorization for a platform admin, in both languages', async () => {
+    applyFullAdministrator()
+    const zh = await mountShell()
+    expect(memberLinks(zh, 'organization').slice(0, 3)).toEqual([
+      { href: '/admin/users', text: '成员与授权' },
+      { href: '/admin/org-profile', text: '企业信息' },
+      { href: '/admin/roles', text: '角色' },
+    ])
+    // The more menu, the account menu, and 最近 keep their existing entries.
+    expect(memberHrefs(zh, 'more')).not.toContain('/admin/org-profile')
+    expect(memberHrefs(zh, 'account')).not.toContain('/admin/org-profile')
+    expect(Array.from(zh.querySelector('.nav-actions')?.children ?? []).map((child) => child.getAttribute('data-shell-nav-menu')))
+      .toEqual(['recent', 'account'])
+    unmountShell()
+
+    shell.locale.value = 'en'
+    const en = await mountShell()
+    expect(memberLinks(en, 'organization').find((link) => link.href === '/admin/org-profile'))
+      .toEqual({ href: '/admin/org-profile', text: 'Enterprise Profile' })
+    expect(memberLinks(en, 'organization').find((link) => link.href === '/admin/users')?.text)
+      .toBe('Members and authorization')
+  })
+
+  it('highlights the organization menu on /admin/org-profile and not on similarly named routes', async () => {
+    applyFullAdministrator()
+    const root = await mountShell()
+    expect(memberHrefs(root, 'organization')).toContain('/admin/org-profile')
+
+    await goTo('/admin/org-profile')
+    expect(activeTriggers(root)).toEqual(['organization'])
+    await goTo('/admin/org-profile/history')
+    expect(activeTriggers(root)).toEqual(['organization'])
+
+    for (const path of ['/admin/org-profiles', '/admin/org-profile-settings', '/administrator/org-profile', '/org-profile']) {
+      await goTo(path)
+      expect(activeTriggers(root), path).toEqual([])
+    }
+    await goTo('/admin/users')
+    expect(activeTriggers(root)).toEqual(['organization'])
+    await goTo('/apps')
+    expect(activeTriggers(root)).toEqual(['more'])
+  })
+
+  it('stays hidden for a member, for delegated scope, while loading, and when signed out', async () => {
+    const member = await mountShell()
+    expect(member.querySelector('a[href="/admin/org-profile"]')).toBeNull()
+    expect(menu(member, 'organization')).toBeNull()
+    unmountShell()
+
+    applyGates({ ...NO_GATES, scope: true })
+    const scope = await mountShell()
+    expect(memberHrefs(scope, 'organization')).toEqual(['/admin/role-delegation'])
+    expect(scope.querySelector('a[href="/admin/org-profile"]')).toBeNull()
+    unmountShell()
+
+    applyFullAdministrator()
+    shell.capabilities.loaded = false
+    const loading = await mountShell()
+    expect(loading.querySelector('a[href="/admin/org-profile"]')).toBeNull()
+    expect(menu(loading, 'organization')).toBeNull()
+    unmountShell()
+
+    shell.state.token = null
+    applyGates(NO_GATES)
+    const signedOut = await mountShell()
+    expect(signedOut.querySelector('a[href="/admin/org-profile"]')).toBeNull()
+    expect(menu(signedOut, 'organization')).toBeNull()
+    expect(menu(signedOut, 'recent')).toBeNull()
+    expect(menu(signedOut, 'account')).toBeNull()
   })
 })
 

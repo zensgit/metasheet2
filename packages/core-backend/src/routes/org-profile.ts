@@ -4,8 +4,9 @@
  *   GET /api/org-profiles/mine   any signed-in session: the profiles of the caller's own organizations
  *   GET /api/admin/org-profile   platform administrators: the profile of the session organization
  *   PUT /api/admin/org-profile   platform administrators: create or change that profile
+ *   PUT, DELETE /api/admin/org-profile/logo   platform administrators: change its logo
  *
- * WHICH ORGANIZATION. The two administrator routes act on exactly one organization: the one carried
+ * WHICH ORGANIZATION. The administrator routes act on exactly one organization: the one carried
  * by the verified session token, `req.authenticatedTenantId`. Nothing a request brings can name
  * another one. The body, the query string, the path, the `x-tenant-id` and `x-org-id` headers and
  * `req.user.tenantId` (which a header fills when the token carries no organization) are never read
@@ -17,8 +18,8 @@
  * for the write.
  *
  * WHAT A REQUEST MAY BRING. No route takes a query parameter: any query key is answered 400. The
- * write takes `name`, `shortName` and `expectedVersion` and nothing else: any other body key is
- * answered 400 instead of being ignored.
+ * name write takes `name`, `shortName` and `expectedVersion`. Logo writes take `expectedVersion`
+ * and uploads also take `base64`. Unknown body keys are answered 400.
  *
  * WHO. The administrator routes use the platform administrator check of the administrator routes
  * (`ensurePlatformAdmin`), as the first statement of the handler. A caller who fails it gets no
@@ -40,7 +41,7 @@
  * disabled account.
  *
  * WHAT THE READ SHOWS. `/mine` lists the organizations the caller is an active member of, through
- * the function `/api/auth/session-orgs` uses, and adds their names. There is no route that reads a
+ * the function `/api/auth/session-orgs` uses, and adds their names and logos. There is no route that reads a
  * profile by organization identifier, lists profiles, or searches by name.
  *
  * FAILURES. Whatever fails, the administrator check included, the answer is one fixed 503. The log
@@ -64,6 +65,7 @@ import { authService } from '../auth/AuthService'
 import { Logger } from '../core/logger'
 import { query, transaction } from '../db/pg'
 import { authenticate } from '../middleware/auth'
+import { logoDataUrl, readOrgProfileLogo, type OrgProfileLogo } from '../org-profile/org-profile-logo'
 import {
   normalizeOrgProfileName,
   normalizeOrgProfileShortName,
@@ -156,6 +158,8 @@ interface StoredProfile {
   version: number
 }
 
+interface DisplayProfile extends StoredProfile { logo: string | null }
+
 interface ProfileRow {
   org_id: string
   name: string
@@ -170,14 +174,21 @@ const storedProfileOf = (row: ProfileRow): StoredProfile => ({
 })
 
 /** Profiles of exactly the listed organizations. An organization without a row is absent from the map. */
-async function readProfilesOf(orgIds: readonly string[]): Promise<Map<string, StoredProfile>> {
-  const profiles = new Map<string, StoredProfile>()
+async function readProfilesOf(orgIds: readonly string[]): Promise<Map<string, DisplayProfile>> {
+  const profiles = new Map<string, DisplayProfile>()
   if (orgIds.length === 0) return profiles
-  const result = await query<ProfileRow>(
-    'SELECT org_id, name, short_name, version FROM org_profiles WHERE org_id = ANY($1::text[])',
+  const result = await query<ProfileRow & { content_type: OrgProfileLogo['contentType'] | null; bytes: Buffer | null }>(
+    `SELECT org_id, name, short_name, version, content_type, bytes
+     FROM org_profiles LEFT JOIN org_profile_logos USING (org_id)
+     WHERE org_id = ANY($1::text[])`,
     [[...orgIds]],
   )
-  for (const row of result.rows) profiles.set(row.org_id, storedProfileOf(row))
+  for (const row of result.rows) {
+    profiles.set(row.org_id, {
+      ...storedProfileOf(row),
+      logo: row.content_type && row.bytes ? logoDataUrl(row.content_type, row.bytes) : null,
+    })
+  }
   return profiles
 }
 
@@ -216,23 +227,36 @@ interface WriteInput {
 }
 
 /** The write body, or null after the 400 has been sent. */
-function readWriteInput(req: Request, res: Response): WriteInput | null {
+function readWriteFields(req: Request, res: Response, allowed: readonly string[]): Record<string, unknown> | null {
   const body: unknown = req.body
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
     refuseInvalid(res, 'body', 'not_object')
     return null
   }
   const record = body as Record<string, unknown>
-  if (Object.keys(record).some((key) => !WRITE_FIELDS.includes(key))) {
+  if (Object.keys(record).some((key) => !allowed.includes(key))) {
     jsonError(res, 400, 'ORG_PROFILE_UNKNOWN_FIELDS', 'Request body contains fields not accepted by this endpoint')
     return null
   }
-  for (const field of WRITE_FIELDS) {
+  for (const field of allowed) {
     if (!Object.prototype.hasOwnProperty.call(record, field)) {
       refuseInvalid(res, field, 'required')
       return null
     }
   }
+  return record
+}
+
+function readExpectedVersion(record: Record<string, unknown>, res: Response): number | null {
+  const version = record.expectedVersion
+  if (typeof version === 'number' && Number.isInteger(version) && version >= 0 && version <= MAX_VERSION) return version
+  refuseInvalid(res, 'expectedVersion', 'not_version')
+  return null
+}
+
+function readWriteInput(req: Request, res: Response): WriteInput | null {
+  const record = readWriteFields(req, res, WRITE_FIELDS)
+  if (!record) return null
   const name = normalizeOrgProfileName(record.name)
   if (name.ok === false) {
     refuseInvalid(res, 'name', name.problem)
@@ -243,16 +267,16 @@ function readWriteInput(req: Request, res: Response): WriteInput | null {
     refuseInvalid(res, 'shortName', shortName.problem)
     return null
   }
-  const expectedVersion = record.expectedVersion
-  if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion) || expectedVersion < 0 || expectedVersion > MAX_VERSION) {
-    refuseInvalid(res, 'expectedVersion', 'not_version')
-    return null
-  }
+  const expectedVersion = readExpectedVersion(record, res)
+  if (expectedVersion === null) return null
   return { name: name.value, shortName: shortName.value, expectedVersion }
 }
 
+interface LogoWriteInput { logo: OrgProfileLogo | null; expectedVersion: number }
+
 type WriteOutcome =
   | { kind: 'not_member' }
+  | { kind: 'profile_required' }
   | { kind: 'version_conflict' }
   | { kind: 'unchanged'; version: number }
   | { kind: 'saved'; created: boolean; version: number; fields: string[] }
@@ -262,7 +286,7 @@ type WriteOutcome =
  * version is compared, and only then is anything written. `expectedVersion` 0 means "there is no
  * profile yet".
  */
-async function writeProfile(adminUserId: string, orgId: string, input: WriteInput): Promise<WriteOutcome> {
+async function writeProfile(adminUserId: string, orgId: string, input: WriteInput | LogoWriteInput): Promise<WriteOutcome> {
   return transaction(async (client): Promise<WriteOutcome> => {
     // The account row first, then the membership row: the order of the access-graph protocol
     // (directory/access-graph-mutex.ts: a writer locks every affected users row before it touches a
@@ -282,7 +306,34 @@ async function writeProfile(adminUserId: string, orgId: string, input: WriteInpu
       [orgId],
     )
     const stored = current.rows.length > 0 ? storedProfileOf(current.rows[0] as ProfileRow) : null
+    if ('logo' in input && !stored) return { kind: 'profile_required' }
     if ((stored?.version ?? 0) !== input.expectedVersion) return { kind: 'version_conflict' }
+
+    if ('logo' in input) {
+      const { logo } = input
+      const existing = await client.query('SELECT sha256 FROM org_profile_logos WHERE org_id = $1', [orgId])
+      if ((existing.rows[0]?.sha256 ?? null) === (logo?.sha256 ?? null)) {
+        return { kind: 'unchanged', version: input.expectedVersion }
+      }
+      if (logo) {
+        await client.query(
+          `INSERT INTO org_profile_logos (org_id, content_type, bytes, sha256, width, height, updated_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           ON CONFLICT (org_id) DO UPDATE SET content_type = EXCLUDED.content_type, bytes = EXCLUDED.bytes,
+             sha256 = EXCLUDED.sha256, width = EXCLUDED.width, height = EXCLUDED.height,
+             updated_by = EXCLUDED.updated_by, updated_at = now()`,
+          [orgId, logo.contentType, logo.bytes, logo.sha256, logo.width, logo.height, adminUserId],
+        )
+      } else {
+        await client.query('DELETE FROM org_profile_logos WHERE org_id = $1', [orgId])
+      }
+      // The parent row is locked until both changes commit (also for the first upload).
+      const updated = await client.query(
+        'UPDATE org_profiles SET version = version + 1, updated_at = now(), updated_by = $2 WHERE org_id = $1 RETURNING version',
+        [orgId, adminUserId],
+      )
+      return { kind: 'saved', created: false, version: Number(updated.rows[0].version), fields: ['logo'] }
+    }
 
     if (!stored) {
       const inserted = await client.query(
@@ -314,6 +365,30 @@ async function writeProfile(adminUserId: string, orgId: string, input: WriteInpu
   })
 }
 
+async function finishWrite(res: Response, adminUserId: string, orgId: string, outcome: WriteOutcome): Promise<number | null> {
+  if (outcome.kind === 'not_member') {
+    refuseNotMember(res)
+    return null
+  }
+  if (outcome.kind === 'profile_required') {
+    jsonError(res, 409, 'ORG_PROFILE_REQUIRED', 'Save the organization profile before changing its logo')
+    return null
+  }
+  if (outcome.kind === 'version_conflict') {
+    jsonError(res, 409, 'ORG_PROFILE_VERSION_CONFLICT', 'The organization profile was changed by someone else; reload it and try again')
+    return null
+  }
+  // Record changed field names after the transaction commits. The admin feed reads the actor from meta.
+  if (outcome.kind === 'saved') {
+    await auditLog({
+      actorId: adminUserId, actorType: 'user', action: outcome.created ? 'create' : 'update',
+      resourceType: 'org-profile', resourceId: orgId,
+      meta: { adminUserId, orgId, fields: outcome.fields, version: outcome.version },
+    })
+  }
+  return outcome.version
+}
+
 export function orgProfileRouter(): Router {
   const router = Router()
 
@@ -337,7 +412,7 @@ export function orgProfileRouter(): Router {
         currentOrgId: sessionOrgId !== '' && orgIds.includes(sessionOrgId) ? sessionOrgId : null,
         items: orgIds.map((orgId) => {
           const profile = profiles.get(orgId)
-          return { orgId, name: profile?.name ?? null, shortName: profile?.shortName ?? null }
+          return { orgId, name: profile?.name ?? null, shortName: profile?.shortName ?? null, logo: profile?.logo ?? null }
         }),
       })
     }),
@@ -367,6 +442,7 @@ export function orgProfileRouter(): Router {
         orgId,
         name: profile?.name ?? null,
         shortName: profile?.shortName ?? null,
+        logo: profile?.logo ?? null,
         version: profile?.version ?? 0,
         suggestedName: await readSuggestedName(orgId),
       })
@@ -392,32 +468,39 @@ export function orgProfileRouter(): Router {
       }
 
       const outcome = await writeProfile(adminUserId, orgId, input)
-      if (outcome.kind === 'not_member') {
-        refuseNotMember(res)
-        return
-      }
-      if (outcome.kind === 'version_conflict') {
-        jsonError(res, 409, 'ORG_PROFILE_VERSION_CONFLICT', 'The organization profile was changed by someone else; reload it and try again')
-        return
-      }
-      // After the commit. `auditLog` swallows its own failure (it logs and counts it), so a change whose
-      // audit write fails is still answered 200 below, saved and without its record.
-      if (outcome.kind === 'saved') {
-        await auditLog({
-          actorId: adminUserId,
-          actorType: 'user',
-          action: outcome.created ? 'create' : 'update',
-          resourceType: 'org-profile',
-          resourceId: orgId,
-          // Field names only, never a name. `adminUserId` is the key the administrator audit feed reads
-          // the actor from (`action_details->>'adminUserId'`): the audit writer keeps only a numeric id
-          // in its own user column.
-          meta: { adminUserId, orgId, fields: outcome.fields, version: outcome.version },
-        })
-      }
-      jsonOk(res, { orgId, name: input.name, shortName: input.shortName, version: outcome.version })
+      const version = await finishWrite(res, adminUserId, orgId, outcome)
+      if (version !== null) jsonOk(res, { orgId, name: input.name, shortName: input.shortName, version })
     }),
   )
+
+  const writeLogo = answering('administrator logo write', async (req, res) => {
+    const adminUserId = await ensurePlatformAdmin(req, res)
+    if (!adminUserId || refusedQuery(req, res)) return
+    const remove = req.method === 'DELETE'
+    const record = readWriteFields(req, res, remove ? ['expectedVersion'] : ['base64', 'expectedVersion'])
+    if (!record) return
+    const expectedVersion = readExpectedVersion(record, res)
+    if (expectedVersion === null) return
+    const orgId = sessionOrgIdOf(req)
+    if (!orgId) {
+      refuseWithoutSessionOrg(res)
+      return
+    }
+    let logo: OrgProfileLogo | null = null
+    if (!remove) {
+      const parsed = readOrgProfileLogo(record.base64)
+      if (parsed.ok === false) {
+        refuseInvalid(res, 'base64', parsed.reason)
+        return
+      }
+      logo = parsed.logo
+    }
+    const outcome = await writeProfile(adminUserId, orgId, { expectedVersion, logo })
+    const version = await finishWrite(res, adminUserId, orgId, outcome)
+    if (version !== null) jsonOk(res, { orgId, logo: logo ? logoDataUrl(logo.contentType, logo.bytes) : null, version })
+  })
+  router.put('/api/admin/org-profile/logo', orgProfileNoStoreMiddleware, authenticate, writeLogo)
+  router.delete('/api/admin/org-profile/logo', orgProfileNoStoreMiddleware, authenticate, writeLogo)
 
   return router
 }

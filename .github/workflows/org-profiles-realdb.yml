@@ -6,7 +6,8 @@ name: Org profiles real-DB acceptance
 # suggestion (only an active DingTalk integration is read), the session-organization rule of
 # /api/admin/org-profile (a token claim without an active membership is dropped, x-tenant-id never
 # stands in), the FOR SHARE account and membership re-check inside the write transaction against a
-# concurrent deactivation or account disable, and concurrent writers with one expected version.
+# concurrent deactivation or account disable, and concurrent name and logo writers with one expected version. The same suite exercises logo storage,
+# member reads, replacement and removal.
 # Ephemeral first-party PostgreSQL container; synthetic identifiers only; no customer source, no
 # deployment, no flag change.
 #
@@ -40,6 +41,7 @@ on:
     paths:
       - 'packages/core-backend/src/routes/org-profile.ts'
       - 'packages/core-backend/src/org-profile/**'
+      - 'packages/core-backend/src/services/imageMagicBytes.ts'
       - 'packages/core-backend/src/util/response.ts'
       - 'packages/core-backend/src/routes/admin-users.ts'
       - 'packages/core-backend/src/middleware/auth.ts'
@@ -58,6 +60,7 @@ on:
       - 'packages/core-backend/src/db/migration-provider.ts'
       - 'packages/core-backend/src/db/migrations/**'
       - 'packages/core-backend/tests/integration/org-profiles.db.test.ts'
+      - 'packages/core-backend/tests/fixtures/org-profile-logo.ts'
       - 'packages/core-backend/tests/setup.integration.ts'
       - 'packages/core-backend/tests/globalTeardown.ts'
       - 'packages/core-backend/tests/utils/pinned-server.ts'
@@ -72,6 +75,7 @@ on:
     paths:
       - 'packages/core-backend/src/routes/org-profile.ts'
       - 'packages/core-backend/src/org-profile/**'
+      - 'packages/core-backend/src/services/imageMagicBytes.ts'
       - 'packages/core-backend/src/util/response.ts'
       - 'packages/core-backend/src/routes/admin-users.ts'
       - 'packages/core-backend/src/middleware/auth.ts'
@@ -90,6 +94,7 @@ on:
       - 'packages/core-backend/src/db/migration-provider.ts'
       - 'packages/core-backend/src/db/migrations/**'
       - 'packages/core-backend/tests/integration/org-profiles.db.test.ts'
+      - 'packages/core-backend/tests/fixtures/org-profile-logo.ts'
       - 'packages/core-backend/tests/setup.integration.ts'
       - 'packages/core-backend/tests/globalTeardown.ts'
       - 'packages/core-backend/tests/utils/pinned-server.ts'
@@ -183,7 +188,7 @@ jobs:
           {
             echo "evidenceKind=CONTROLLED_SYNTHETIC_FUNCTIONAL"
             echo "suites=org-profiles.db.test.ts"
-            echo "scope=org_profiles migration + CHECKs, R1 membership SQL, session-org rule (claim drop, no x-tenant-id fallback), FOR SHARE account and membership re-check in the write, suggestion filters, concurrent writers"
+            echo "scope=org_profiles migration + CHECKs, R1 membership SQL, session-org rule (claim drop, no x-tenant-id fallback), FOR SHARE account and membership re-check in the write, suggestion filters, concurrent name and logo writes, scoped logo storage and reads"
             echo "sentinelArmed=EXPECT_DB=1"
             echo "customerSourceAccess=NOT_INVOLVED"
             echo "flagChanged=false"

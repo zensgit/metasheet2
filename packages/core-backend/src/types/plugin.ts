@@ -963,6 +963,15 @@ export interface MultitableRecordsAPI {
    * `patchRecord` / `deleteRecord` (and the persist unit of work) refuse the overview for every plugin.
    */
   stockPreparationOverview?: StockPreparationOverviewRecordsPort
+  /** Same-sheet predecessor retirement and successor creation under one stock-preparation lease. */
+  replaceStockPreparationRecord?(input: {
+    sheetId: string
+    predecessorId: string
+    expectedVersion: number
+    predecessorChanges: Record<string, unknown>
+    data: Record<string, unknown>
+    writeFence: PluginRecordWriteFence
+  }): ReturnType<MultitableRecordsAPI['createRecord']>
 }
 
 /** S3 fix round 2 (F3): see `MultitableRecordsAPI.stockPreparationOverview`. */
