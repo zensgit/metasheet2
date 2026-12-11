@@ -1680,6 +1680,8 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `notificationPreferences.spec.ts` and `org-profile-view.spec.ts`. Each matches exactly one file under
 # apps/web/tests, and a substring check in BOTH directions over every manifest token finds none.
 # The manifest was regenerated with the same command.
+# `approval-center-remind-notify-summary` checks the toast shown after an approval reminder.
+# The approval web guard also selects this spec explicitly.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -1700,6 +1702,7 @@ exec npx vitest run \
   approval-center-detail-pane-controller \
   approval-center-master-detail \
   approval-center-notify-badges \
+  approval-center-remind-notify-summary \
   approval-civil-date-tz-probe \
   approval-comments-client \
   approval-comments-panel \
