@@ -1,0 +1,456 @@
+/**
+ * MO-A1a (ADR v5 B.0 + B.2) on real tables: directory sources in shadow mode.
+ *
+ * Runs in its own scratch database, created from DATABASE_URL's server and migrated with the production
+ * `db:migrate` (all migrations), so readiness counts and the switch guard see exactly the rows this file writes.
+ * Groups:
+ *   - switch table: one-way rows, no removal, missing rule refused;
+ *   - shadow group (probe p1 T1-T14 replayed on real tables): today's legal writes pass, what enforcing mode would
+ *     refuse goes to the shadow log, runs pin their source, history is kept;
+ *   - the switch guard (T14) and the readiness report read the same four blockers;
+ *   - named two-session cases: unbind vs manual sync start, two connections of one enterprise starting together,
+ *     reclaim vs an insert of the same triple;
+ *   - backfill of the seven shapes through the migration's own down/up, and when down is refused.
+ */
+import { randomUUID } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
+import { Kysely, PostgresDialect } from 'kysely'
+import { Client, Pool } from 'pg'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import * as migration from '../../src/db/migrations/zzzz20261211120000_org_directory_sources'
+import { listDirectorySourcesSnapshot, readDirectorySourcesReadinessSnapshot } from '../../src/org/readiness'
+import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
+
+const baseUrl = process.env.DATABASE_URL
+if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('org-directory-sources.db.test.ts: DATABASE_URL is required when EXPECT_DB=1')
+const suite = baseUrl ? describe : describe.skip
+
+const backendDir = path.resolve(__dirname, '../..')
+const scratchName = `ms2_ods_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+const uid = () => randomUUID().slice(0, 8)
+
+type Row = Record<string, unknown>
+type PgError = { code?: string; constraint?: string }
+
+suite('MO-A1a directory sources on real tables (shadow mode)', () => {
+  let admin: Pool
+  let pool: Pool
+  let url: string
+  const q = async (sql: string, params?: unknown[]): Promise<Row[]> => (await pool.query(sql, params)).rows
+
+  async function refused(run: Promise<unknown>, constraint: string, code?: string): Promise<void> {
+    const error = await run.then(() => null, (failure: PgError) => failure)
+    expect(error, `expected ${constraint}`).not.toBeNull()
+    expect(error?.constraint).toBe(constraint)
+    if (code) expect(error?.code).toBe(code)
+  }
+
+  async function connection(org: string, corp: string, options: { provider?: string; status?: string; sync?: boolean; client?: { query: Pool['query'] } } = {}): Promise<string> {
+    const runner = options.client ?? pool
+    const result = await runner.query(
+      `INSERT INTO directory_integrations (org_id, provider, name, corp_id, status, sync_enabled)
+       VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+      [org, options.provider ?? 'dingtalk', `conn-${uid()}`, corp, options.status ?? 'active', options.sync ?? false],
+    )
+    return String(result.rows[0].id)
+  }
+
+  async function account(integrationId: string, corp: string): Promise<void> {
+    const key = `u-${uid()}`
+    await pool.query(
+      `INSERT INTO directory_accounts (integration_id, provider, corp_id, external_user_id, external_key, name)
+       VALUES ($1, 'dingtalk', $2, $3, $3, 'synthetic')`, [integrationId, corp, key])
+  }
+
+  const sources = (org: string) => q(
+    `SELECT provider, tenant_key, state, slot, tenant_claim, first_synced_at IS NOT NULL AS synced, created_by
+       FROM org_directory_sources WHERE org_id = $1 ORDER BY provider, slot NULLS LAST, tenant_key`, [org])
+  const notes = (org: string) => q(
+    `SELECT rule, tenant_key, detail FROM org_directory_source_shadow_log WHERE org_id = $1 ORDER BY id`, [org])
+
+  beforeAll(async () => {
+    assertSafeScratchDatabaseName(scratchName)
+    admin = new Pool({ connectionString: baseUrl, max: 2 })
+    await admin.query(`CREATE DATABASE ${scratchName}`)
+    const parsed = new URL(baseUrl!)
+    parsed.pathname = `/${scratchName}`
+    url = parsed.toString()
+    // The production migration path, all migrations (no exclusions), as a release would run it.
+    const env = { ...process.env, DATABASE_URL: url }
+    delete env.MIGRATION_EXCLUDE
+    const migrate = spawnSync('pnpm', ['run', '--silent', 'db:migrate'], { cwd: backendDir, env, encoding: 'utf8', timeout: 240_000 })
+    if (migrate.status !== 0) throw new Error(`scratch migration failed: ${migrate.stderr.slice(-2000)}`)
+    pool = new Pool({ connectionString: url, max: 6 })
+  }, 300_000)
+
+  afterAll(async () => {
+    await pool?.end()
+    if (admin) {
+      console.info(formatScratchDropOutcome('org-directory-sources', await dropScratchDatabase(admin, scratchName)))
+      await admin.end()
+    }
+  }, 60_000)
+
+  describe('the switch table (B.0)', () => {
+    it('starts with directory_sources in shadow at revision 1 and nothing else', async () => {
+      expect(await q('SELECT rule, mode, revision, changed_by FROM org_isolation_rules ORDER BY rule'))
+        .toEqual([{ rule: 'directory_sources', mode: 'shadow', revision: '1', changed_by: 'migration:mo-a1a' }])
+    })
+
+    it('refuses removing, truncating or renaming a rule, and a rule that has no row', async () => {
+      await refused(pool.query(`DELETE FROM org_isolation_rules WHERE rule = 'directory_sources'`), 'org_isolation_rules_no_removal', '23514')
+      await refused(pool.query('TRUNCATE org_isolation_rules'), 'org_isolation_rules_no_removal', '23514')
+      await refused(pool.query(`UPDATE org_isolation_rules SET rule = 'isolation' WHERE rule = 'directory_sources'`), 'oir_rule_immutable', '23514')
+      await refused(pool.query(`SELECT mo.mo_rule_mode('isolation')`), 'oir_missing', '23514')
+      await refused(pool.query(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ('directory_sources', 'enforcing', 'x')`), 'org_isolation_rules_pkey', '23505')
+      await refused(pool.query(`INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ('registry', 'shadow', 'x')`), 'oir_rule_mode', '23514')
+    })
+  })
+
+  describe('switch guard and readiness on the clean database (T14)', () => {
+    it('reports ready with every blocker at zero, and the guard accepts shadow -> enforcing', async () => {
+      const report = await readDirectorySourcesReadinessSnapshot(handler => withClient(handler))
+      expect(report).toMatchObject({
+        rule: { rule: 'directory_sources', mode: 'shadow', revision: 1 }, ready: true,
+        blockers: { enterpriseInSeveralOrganizations: 0, emptyEnterpriseKey: 0, severalSyncConnections: 0, accountsSplitAcrossConnections: 0 },
+      })
+      await inTransaction(async client => {
+        const switched = await client.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test'
+          WHERE rule = 'directory_sources' RETURNING mode, revision`)
+        expect(switched.rows).toEqual([{ mode: 'enforcing', revision: '2' }])
+      })
+    })
+
+    it('refuses the switch on each blocker, and the report counts the same rows', async () => {
+      const blockers: Array<[string, (client: Client) => Promise<void>, keyof Awaited<ReturnType<typeof readDirectorySourcesReadinessSnapshot>>['blockers']]> = [
+        ['oir_sources_tenant_conflict', async client => {
+          await connection(`o-${uid()}`, 'corp-shared', { client }); await connection(`o-${uid()}`, 'corp-shared', { client })
+        }, 'enterpriseInSeveralOrganizations'],
+        ['oir_sources_empty_key', async client => {
+          await client.query(`INSERT INTO org_directory_sources (org_id, provider, tenant_key, slot, created_by, updated_by)
+            VALUES ($1, 'dingtalk', '  ', 0, 'test', 'test')`, [`o-${uid()}`])
+        }, 'emptyEnterpriseKey'],
+        ['oir_sources_sync_split', async client => {
+          const org = `o-${uid()}`; await connection(org, 'corp-split', { client, sync: true }); await connection(org, 'corp-split', { client, sync: true })
+        }, 'severalSyncConnections'],
+        ['oir_sources_owner_split', async client => {
+          const org = `o-${uid()}`; const a = await connection(org, 'corp-own', { client }); const b = await connection(org, 'corp-own', { client })
+          for (const id of [a, b]) await client.query(`INSERT INTO directory_accounts (integration_id, provider, corp_id, external_user_id, external_key, name)
+            VALUES ($1, 'dingtalk', 'corp-own', $2, $2, 'synthetic')`, [id, `u-${uid()}`])
+        }, 'accountsSplitAcrossConnections'],
+      ]
+      for (const [constraint, seed, blocker] of blockers) {
+        await inTransaction(async client => {
+          await seed(client)
+          const report = await readDirectorySourcesReadinessSnapshotOn(client)
+          expect(report.ready, constraint).toBe(false)
+          expect(report.blockers[blocker], constraint).toBe(1)
+          await refused(client.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'directory_sources'`), constraint, '23514')
+        })
+      }
+    })
+  })
+
+  describe('shadow group: today\'s legal writes pass (p1 T1-T13 on real tables)', () => {
+    it('T1: a new connection gets a bound source in slot 0 with claim 0, and no shadow note', async () => {
+      const org = `o-${uid()}`
+      await connection(org, 'corp-t1')
+      expect(await sources(org)).toEqual([{ provider: 'dingtalk', tenant_key: 'corp-t1', state: 'bound', slot: 0, tenant_claim: 0, synced: false, created_by: 'system:auto' }])
+      expect(await notes(org)).toEqual([])
+    })
+
+    it('T4: a second enterprise of one organization takes the next slot and is noted', async () => {
+      const org = `o-${uid()}`
+      await connection(org, 'corp-t4a'); await connection(org, 'corp-t4b')
+      expect((await sources(org)).map(s => [s.tenant_key, s.slot, s.tenant_claim])).toEqual([['corp-t4a', 0, 0], ['corp-t4b', 1, 0]])
+      expect(await notes(org)).toEqual([{ rule: 'ods_one_live_source', tenant_key: 'corp-t4b', detail: 'slot 1' }])
+    })
+
+    it('T5: the same enterprise in a second organization takes claim 1 and is noted, case-folded', async () => {
+      const a = `o-${uid()}`, b = `o-${uid()}`, c = `o-${uid()}`, corp = `Corp-${uid()}`
+      await connection(a, corp); await connection(b, corp); await connection(c, corp.toLowerCase())
+      expect((await sources(b))[0]).toMatchObject({ slot: 0, tenant_claim: 1 })
+      expect((await sources(c))[0]).toMatchObject({ slot: 0, tenant_claim: 2 })
+      expect(await notes(b)).toEqual([{ rule: 'ods_tenant_one_org', tenant_key: corp, detail: 'claim 1' }])
+    })
+
+    it('T7: rewriting the triple in place follows the repair: new source, unsynced old one reclaimed, noted', async () => {
+      const org = `o-${uid()}`
+      const id = await connection(org, 'corp-t7-old')
+      await pool.query(`UPDATE directory_integrations SET corp_id = 'corp-t7-new' WHERE id = $1`, [id])
+      expect((await sources(org)).map(s => [s.tenant_key, s.slot])).toEqual([['corp-t7-new', 0]])
+      expect(await notes(org)).toEqual([{ rule: 'di_triple_immutable', tenant_key: 'corp-t7-new', detail: 'rewritten in place' }])
+    })
+
+    it('T7b: a name-only update leaves no ghost source and no note', async () => {
+      const org = `o-${uid()}`
+      const id = await connection(org, 'corp-t7b')
+      await pool.query(`UPDATE directory_integrations SET name = $2, status = 'active' WHERE id = $1`, [id, `renamed-${uid()}`])
+      expect((await sources(org)).map(s => s.tenant_key)).toEqual(['corp-t7b'])
+      expect(await notes(org)).toEqual([])
+    })
+
+    it('T8/T8c: a run that writes only its connection id is pinned; completion records first sync once', async () => {
+      const org = `o-${uid()}`
+      const id = await connection(org, 'corp-t8')
+      const run = (await q(`INSERT INTO directory_sync_runs (integration_id) VALUES ($1)
+        RETURNING id, source_org_id, source_provider, source_tenant_key, source_run_live`, [id]))[0]
+      expect(run).toMatchObject({ source_org_id: org, source_provider: 'dingtalk', source_tenant_key: 'corp-t8', source_run_live: true })
+      await pool.query(`UPDATE directory_sync_runs SET status = 'completed', finished_at = now() WHERE id = $1`, [run.id])
+      const first = (await q(`SELECT first_synced_at FROM org_directory_sources WHERE org_id = $1`, [org]))[0].first_synced_at
+      expect(first).not.toBeNull()
+      const second = (await q(`INSERT INTO directory_sync_runs (integration_id, status) VALUES ($1, 'completed') RETURNING source_run_live`, [id]))[0]
+      expect(second.source_run_live).toBeNull()
+      expect((await q(`SELECT first_synced_at FROM org_directory_sources WHERE org_id = $1`, [org]))[0].first_synced_at).toEqual(first)
+      await refused(pool.query(`UPDATE org_directory_sources SET first_synced_at = now() + interval '1 day' WHERE org_id = $1`, [org]), 'ods_first_synced_once', '23514')
+      await refused(pool.query(`UPDATE directory_sync_runs SET source_org_id = 'elsewhere' WHERE id = $1`, [run.id]), 'dsr_source_fixed', '23514')
+    })
+
+    it('T9/T9b: an unsynced source goes with its last connection; a synced one and a local anchor are kept', async () => {
+      const org = `o-${uid()}`
+      const fresh = await connection(org, 'corp-t9')
+      await pool.query('DELETE FROM directory_integrations WHERE id = $1', [fresh])
+      expect(await sources(org)).toEqual([])
+
+      const synced = await connection(org, 'corp-t9b')
+      await pool.query(`INSERT INTO directory_sync_runs (integration_id, status) VALUES ($1, 'completed')`, [synced])
+      await pool.query('DELETE FROM directory_integrations WHERE id = $1', [synced])
+      expect((await sources(org)).map(s => [s.tenant_key, s.synced])).toEqual([['corp-t9b', true]])
+      await refused(pool.query(`DELETE FROM org_directory_sources WHERE org_id = $1`, [org]), 'ods_history_kept', '23514')
+
+      const localOrg = `o-${uid()}`
+      const local = await connection(localOrg, `local:${localOrg}`, { provider: 'local' })
+      await refused(pool.query(`UPDATE org_directory_sources SET state = 'unbound', slot = NULL WHERE org_id = $1`, [localOrg]), 'ods_local_bound', '23514')
+      await pool.query('DELETE FROM directory_integrations WHERE id = $1', [local])
+      expect((await sources(localOrg)).map(s => s.provider)).toEqual(['local'])
+    })
+
+    it('T12/T13: a second syncing connection of one enterprise, and a run claimed beside an account owner, are noted', async () => {
+      const org = `o-${uid()}`
+      const owner = await connection(org, 'corp-t12', { sync: true })
+      await account(owner, 'corp-t12')
+      const second = await connection(org, 'corp-t12', { sync: true })
+      const third = await connection(org, 'corp-t12')
+      await pool.query('UPDATE directory_integrations SET sync_enabled = true WHERE id = $1', [third])
+      await pool.query('INSERT INTO directory_sync_runs (integration_id) VALUES ($1)', [second])
+      expect((await notes(org)).map(n => n.rule)).toEqual(['di_one_sync_connection', 'di_one_sync_connection', 'ods_one_sync_connection'])
+      // A source row is the serialisation point: every claim and every enabling bumps its sequence.
+      expect(Number((await q('SELECT claim_seq FROM org_directory_sources WHERE org_id = $1', [org]))[0].claim_seq)).toBe(4)
+    })
+
+    it('keeps the source triple, the slot and the claim number fixed outside a state change', async () => {
+      const org = `o-${uid()}`
+      await connection(org, 'corp-fixed'); await connection(org, 'corp-fixed-2')
+      await refused(pool.query(`UPDATE org_directory_sources SET tenant_key = 'other' WHERE org_id = $1 AND slot = 0`, [org]), 'ods_triple_immutable', '23514')
+      await refused(pool.query(`UPDATE org_directory_sources SET slot = 7 WHERE org_id = $1 AND slot = 1`, [org]), 'ods_slot_fixed', '23514')
+      await refused(pool.query(`UPDATE org_directory_sources SET tenant_claim = 3 WHERE org_id = $1 AND slot = 1`, [org]), 'ods_claim_fixed', '23514')
+    })
+
+    it('holds a live connection and a running sync to a source that accepts (unbind is MO-A1b; the database already pins it)', async () => {
+      const org = `o-${uid()}`
+      const id = await connection(org, 'corp-live')
+      const unbind = `UPDATE org_directory_sources SET state = 'unbound', slot = NULL, updated_by = 'test' WHERE org_id = $1`
+      await refused(pool.query(unbind, [org]), 'di_source_live_fk', '23503')
+      await pool.query(`UPDATE directory_integrations SET status = 'disabled', sync_enabled = false WHERE id = $1`, [id])
+      expect((await q(`${unbind} RETURNING state, slot, revision`, [org]))).toEqual([{ state: 'unbound', slot: null, revision: '2' }])
+      await refused(pool.query('INSERT INTO directory_sync_runs (integration_id) VALUES ($1)', [id]), 'dsr_source_live_fk', '23503')
+      // A non-running run under an unbound source is history, not live work.
+      await pool.query(`INSERT INTO directory_sync_runs (integration_id, status) VALUES ($1, 'failed')`, [id])
+      // Rebinding in shadow mode takes a slot again.
+      await pool.query(`UPDATE org_directory_sources SET state = 'bound', slot = 0 WHERE org_id = $1`, [org])
+      await pool.query(`UPDATE directory_integrations SET status = 'active' WHERE id = $1`, [id])
+      // Leave this database's `down` allowed for the backfill group below.
+    })
+  })
+
+  describe('named two-session cases', () => {
+    it('unbind and a manual sync start: whichever commits first wins, the other is refused', async () => {
+      const org = `o-${uid()}`
+      const id = await connection(org, 'corp-race-unbind')
+      await pool.query(`UPDATE directory_integrations SET status = 'disabled', sync_enabled = false WHERE id = $1`, [id])
+      const [a, b] = [await client(), await client()]
+      try {
+        // Unbind first: the run start waits on the source row, then fails its foreign key.
+        await a.query('BEGIN')
+        await a.query(`UPDATE org_directory_sources SET state = 'unbound', slot = NULL WHERE org_id = $1`, [org])
+        await b.query('BEGIN')
+        const start = b.query('INSERT INTO directory_sync_runs (integration_id) VALUES ($1)', [id]).then(() => null, (e: PgError) => e)
+        await expectWaiting(b)
+        await a.query('COMMIT')
+        expect(await start).toMatchObject({ code: '23503', constraint: 'dsr_source_live_fk' })
+        await b.query('ROLLBACK')
+
+        // Run first: the unbind waits, then fails because a running sync pins the source.
+        await pool.query(`UPDATE org_directory_sources SET state = 'bound', slot = 0 WHERE org_id = $1`, [org])
+        await b.query('BEGIN')
+        await b.query('INSERT INTO directory_sync_runs (integration_id) VALUES ($1)', [id])
+        await a.query('BEGIN')
+        const unbind = a.query(`UPDATE org_directory_sources SET state = 'unbound', slot = NULL WHERE org_id = $1`, [org]).then(() => null, (e: PgError) => e)
+        await expectWaiting(a)
+        await b.query('COMMIT')
+        expect(await unbind).toMatchObject({ code: '23503', constraint: 'dsr_source_live_fk' })
+        await a.query('ROLLBACK')
+      } finally { await a.end(); await b.end() }
+    })
+
+    it('two connections of one enterprise starting a sync together are serialised on the source row', async () => {
+      const org = `o-${uid()}`
+      const first = await connection(org, 'corp-race-sync')
+      const second = await connection(org, 'corp-race-sync')
+      const [a, b] = [await client(), await client()]
+      try {
+        await a.query('BEGIN')
+        await a.query('INSERT INTO directory_sync_runs (integration_id) VALUES ($1)', [first])
+        await b.query('BEGIN')
+        const claim = b.query('INSERT INTO directory_sync_runs (integration_id) VALUES ($1)', [second])
+        await expectWaiting(b)
+        await a.query('COMMIT')
+        await claim
+        await b.query('COMMIT')
+      } finally { await a.end(); await b.end() }
+      // The second claim saw the first one running: what enforcing mode refuses is noted, exactly once.
+      expect((await notes(org)).map(n => n.rule)).toEqual(['ods_one_sync_connection'])
+    })
+
+    it('reclaiming a source and inserting a connection with the same triple: the insert never fails in shadow mode', async () => {
+      for (const order of ['delete-first', 'insert-first'] as const) {
+        const org = `o-${uid()}`
+        const old = await connection(org, 'corp-race-reclaim')
+        const [a, b] = [await client(), await client()]
+        try {
+          await a.query('BEGIN'); await b.query('BEGIN')
+          if (order === 'delete-first') {
+            await a.query('DELETE FROM directory_integrations WHERE id = $1', [old])
+            const insert = connection(org, 'corp-race-reclaim', { client: b })
+            await expectWaiting(b)
+            await a.query('COMMIT')
+            await insert
+            await b.query('COMMIT')
+          } else {
+            await connection(org, 'corp-race-reclaim', { client: b })
+            const remove = a.query('DELETE FROM directory_integrations WHERE id = $1', [old])
+            await expectWaiting(a)
+            await b.query('COMMIT')
+            await remove
+            await a.query('COMMIT')
+          }
+        } finally { await a.end(); await b.end() }
+        expect((await sources(org)).map(s => [s.tenant_key, s.state]), order).toEqual([['corp-race-reclaim', 'bound']])
+        expect(Number((await q(`SELECT count(*) FROM directory_integrations WHERE org_id = $1`, [org]))[0].count), order).toBe(1)
+      }
+    })
+  })
+
+  describe('backfill through the migration (seven shapes) and when down is refused', () => {
+    it('lists sources and reports with the real queries', async () => {
+      const listed = await listDirectorySourcesSnapshot(handler => withClient(handler))
+      expect(listed.rule).toMatchObject({ rule: 'directory_sources', mode: 'shadow' })
+      expect(listed.items.length).toBeGreaterThan(10)
+      expect(listed.items.every(item => typeof item.integrationCount === 'number')).toBe(true)
+    })
+
+    it('refuses down while a source is unbound, a later slice owns a rule, or the data is latched', async () => {
+      const org = `o-${uid()}`
+      const id = await connection(org, 'corp-down')
+      await pool.query(`UPDATE directory_integrations SET status = 'disabled' WHERE id = $1`, [id])
+      const cases: Array<[string, string]> = [
+        ['unbound source', `UPDATE org_directory_sources SET state = 'unbound', slot = NULL WHERE org_id = '${org}'`],
+        ['later rule', `INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ('registry', 'open', 'test')`],
+        ['latched', `INSERT INTO org_isolation_rules (rule, mode, changed_by) VALUES ('multi_org_data', 'latched', 'test')`],
+      ]
+      for (const [name, setup] of cases) {
+        await inTransaction(async c => {
+          await c.query(setup)
+          await expect(migration.down(kysely(c)), name).rejects.toMatchObject({ code: '55000' })
+        })
+      }
+      await pool.query(`UPDATE directory_integrations SET status = 'active' WHERE id = $1`, [id])
+    })
+
+    it('re-derives the sources of the seven shapes on up, never aborting', async () => {
+      await inTransaction(async client => {
+        await migration.down(kysely(client))
+        expect((await client.query(`SELECT to_regclass('public.org_directory_sources') AS t, to_regnamespace('mo') AS s`)).rows[0]).toEqual({ t: null, s: null })
+        await client.query('DELETE FROM directory_integrations')
+        const ins = async (org: string, corp: string, extra: { provider?: string; created?: string; success?: string | null } = {}) => (await client.query(
+          `INSERT INTO directory_integrations (org_id, provider, name, corp_id, created_at, last_success_at)
+           VALUES ($1, $2, $3, $4, $5::timestamptz, $6::timestamptz) RETURNING id`,
+          [org, extra.provider ?? 'dingtalk', `b-${uid()}`, corp, extra.created ?? '2026-01-01T00:00:00Z', extra.success ?? null])).rows[0].id as string
+        // 1 single enterprise; 2 one organization with two enterprises; 3 one enterprise in two organizations;
+        // 4 an empty enterprise key left by an old row; 5 a local anchor; 6 an unfinished enterprise transfer;
+        // 7 a row with sync evidence (last success and an older first account).
+        await ins('single', 'corp-1')
+        await ins('multi', 'corp-2b', { created: '2026-02-01T00:00:00Z' }); await ins('multi', 'corp-2a', { created: '2026-01-15T00:00:00Z' })
+        await ins('first', 'corp-3', { created: '2026-01-01T00:00:00Z' }); await ins('second', 'CORP-3', { created: '2026-03-01T00:00:00Z' })
+        await client.query('ALTER TABLE directory_integrations DROP CONSTRAINT directory_integrations_corp_id_canonical')
+        await ins('empty', '')
+        await client.query(`ALTER TABLE directory_integrations ADD CONSTRAINT directory_integrations_corp_id_canonical CHECK (corp_id ~ '^[!-~]+$') NOT VALID`)
+        await ins('anchor', 'local:anchor', { provider: 'local' })
+        const source = await ins('transfer', 'corp-6a'), target = await ins('transfer', 'corp-6b', { created: '2026-01-02T00:00:00Z' })
+        await client.query(`INSERT INTO provider_org_transfers (org_id, provider, source_integration_id, target_integration_id) VALUES ('transfer', 'dingtalk', $1, $2)`, [source, target])
+        const evidence = await ins('evidence', 'corp-7', { success: '2026-05-01T00:00:00Z' })
+        await client.query(`INSERT INTO directory_accounts (integration_id, provider, corp_id, external_user_id, external_key, name, created_at)
+          VALUES ($1, 'dingtalk', 'corp-7', 'u-7', 'u-7', 'synthetic', '2026-04-01T00:00:00Z')`, [evidence])
+        await client.query(`INSERT INTO directory_sync_runs (integration_id, status) VALUES ($1, 'running')`, [evidence])
+
+        await migration.up(kysely(client))
+
+        const rows = (await client.query(`SELECT org_id, provider, tenant_key, state, slot, tenant_claim, first_synced_at, created_by
+          FROM org_directory_sources ORDER BY org_id, slot`)).rows
+        const pick = (org: string) => rows.filter(r => r.org_id === org).map(r => [r.tenant_key, r.slot, r.tenant_claim])
+        expect(rows.every(r => r.state === 'bound' && r.created_by === 'migration:backfill')).toBe(true)
+        expect(pick('single')).toEqual([['corp-1', 0, 0]])
+        expect(pick('multi')).toEqual([['corp-2a', 0, 0], ['corp-2b', 1, 0]])
+        expect([...pick('first'), ...pick('second')]).toEqual([['corp-3', 0, 0], ['CORP-3', 0, 1]])
+        expect(pick('empty')).toEqual([['', 0, 0]])
+        expect(rows.filter(r => r.org_id === 'anchor').map(r => r.provider)).toEqual(['local'])
+        expect(pick('transfer')).toEqual([['corp-6a', 0, 0], ['corp-6b', 1, 0]])
+        expect(rows.find(r => r.org_id === 'evidence')?.first_synced_at).toEqual(new Date('2026-04-01T00:00:00Z'))
+        expect((await client.query(`SELECT source_org_id, source_tenant_key, source_run_live FROM directory_sync_runs`)).rows)
+          .toEqual([{ source_org_id: 'evidence', source_tenant_key: 'corp-7', source_run_live: true }])
+        // The backfill reports instead of refusing: the readiness report shows exactly what to resolve.
+        const report = await readDirectorySourcesReadinessSnapshotOn(client)
+        expect(report).toMatchObject({
+          ready: false,
+          blockers: { enterpriseInSeveralOrganizations: 1, emptyEnterpriseKey: 1, severalSyncConnections: 0, accountsSplitAcrossConnections: 0 },
+          organizationsWithSeveralEnterprises: 2, unfinishedEnterpriseTransfers: 1, sources: { total: 10, bound: 10, unbound: 0 },
+        })
+        expect(report.neverSyncedSources).toBe(9)
+      })
+    })
+  })
+
+  // ---- helpers bound to the scratch database ----
+  async function client(): Promise<Client> {
+    const c = new Client({ connectionString: url, application_name: 'mo-a1a-race' })
+    await c.connect()
+    return c
+  }
+  async function inTransaction(run: (client: Client) => Promise<void>): Promise<void> {
+    const c = await client()
+    try { await c.query('BEGIN'); await run(c) } finally { await c.query('ROLLBACK').catch(() => undefined); await c.end() }
+  }
+  async function withClient<T>(handler: (c: { query: (sql: string, params?: unknown[]) => Promise<{ rows: Row[] }> }) => Promise<T>): Promise<T> {
+    const c = await client()
+    try { await c.query('BEGIN'); const result = await handler(c); await c.query('COMMIT'); return result } finally { await c.end() }
+  }
+  async function readDirectorySourcesReadinessSnapshotOn(c: Client) {
+    // Already inside a transaction: read the report on this connection (the snapshot helper opens its own).
+    const { readDirectorySourcesReadiness } = await import('../../src/org/readiness')
+    return readDirectorySourcesReadiness((sql, params) => c.query(sql, params))
+  }
+  function kysely(c: Client): Kysely<unknown> {
+    const single = { connect: async () => Object.assign(c, { release: () => undefined }), end: async () => undefined }
+    return new Kysely<unknown>({ dialect: new PostgresDialect({ pool: single as never }) })
+  }
+  async function expectWaiting(c: Client): Promise<void> {
+    const pid = (c as unknown as { processID: number }).processID
+    for (let i = 0; i < 100; i++) {
+      const waiting = await q(`SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1`, [pid])
+      if (waiting[0]?.wait_event_type === 'Lock') return
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    throw new Error('the second session never waited on a lock')
+  }
+})

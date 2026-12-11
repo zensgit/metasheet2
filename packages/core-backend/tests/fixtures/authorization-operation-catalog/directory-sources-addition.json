@@ -1,0 +1,264 @@
+{
+ "rows": [
+  [],
+  [
+   {
+    "relname": "directory_integrations",
+    "attnum": 18,
+    "attname": "source_live",
+    "type": "boolean",
+    "attnotnull": false,
+    "attidentity": "",
+    "attgenerated": "s",
+    "collation": null,
+    "default_expression": "\nCASE\n    WHEN ((status = 'active'::text) OR sync_enabled) THEN true\n    ELSE NULL::boolean\nEND"
+   },
+   {
+    "relname": "directory_sync_runs",
+    "attnum": 16,
+    "attname": "source_org_id",
+    "type": "text",
+    "attnotnull": false,
+    "attidentity": "",
+    "attgenerated": "",
+    "collation": "default",
+    "default_expression": null
+   },
+   {
+    "relname": "directory_sync_runs",
+    "attnum": 17,
+    "attname": "source_provider",
+    "type": "text",
+    "attnotnull": false,
+    "attidentity": "",
+    "attgenerated": "",
+    "collation": "default",
+    "default_expression": null
+   },
+   {
+    "relname": "directory_sync_runs",
+    "attnum": 18,
+    "attname": "source_tenant_key",
+    "type": "text",
+    "attnotnull": false,
+    "attidentity": "",
+    "attgenerated": "",
+    "collation": "default",
+    "default_expression": null
+   },
+   {
+    "relname": "directory_sync_runs",
+    "attnum": 19,
+    "attname": "source_run_live",
+    "type": "boolean",
+    "attnotnull": false,
+    "attidentity": "",
+    "attgenerated": "s",
+    "collation": null,
+    "default_expression": "\nCASE\n    WHEN (status = 'running'::text) THEN true\n    ELSE NULL::boolean\nEND"
+   }
+  ],
+  [
+   {
+    "source_schema": "public",
+    "source": "directory_integrations",
+    "conname": "di_source_fk",
+    "contype": "f",
+    "convalidated": true,
+    "condeferrable": false,
+    "condeferred": false,
+    "connoinherit": true,
+    "target_schema": "public",
+    "target": "org_directory_sources",
+    "definition": "FOREIGN KEY (org_id, provider, corp_id) REFERENCES org_directory_sources(org_id, provider, tenant_key)"
+   },
+   {
+    "source_schema": "public",
+    "source": "directory_integrations",
+    "conname": "di_source_live_fk",
+    "contype": "f",
+    "convalidated": true,
+    "condeferrable": false,
+    "condeferred": false,
+    "connoinherit": true,
+    "target_schema": "public",
+    "target": "org_directory_sources",
+    "definition": "FOREIGN KEY (org_id, provider, corp_id, source_live) REFERENCES org_directory_sources(org_id, provider, tenant_key, accepts_live)"
+   },
+   {
+    "source_schema": "public",
+    "source": "directory_sync_runs",
+    "conname": "dsr_source_live_fk",
+    "contype": "f",
+    "convalidated": true,
+    "condeferrable": false,
+    "condeferred": false,
+    "connoinherit": true,
+    "target_schema": "public",
+    "target": "org_directory_sources",
+    "definition": "FOREIGN KEY (source_org_id, source_provider, source_tenant_key, source_run_live) REFERENCES org_directory_sources(org_id, provider, tenant_key, accepts_live)"
+   }
+  ],
+  [],
+  [
+   {
+    "relname": "directory_integrations",
+    "tgname": "00_di_source_autocreate",
+    "tgenabled": "O",
+    "tgtype": 5,
+    "definition": "CREATE TRIGGER \"00_di_source_autocreate\" AFTER INSERT ON directory_integrations FOR EACH ROW EXECUTE FUNCTION mo_di_source_autocreate()",
+    "function_schema": "public",
+    "proname": "mo_di_source_autocreate",
+    "arguments": ""
+   },
+   {
+    "relname": "directory_integrations",
+    "tgname": "00_di_triple_change",
+    "tgenabled": "O",
+    "tgtype": 17,
+    "definition": "CREATE TRIGGER \"00_di_triple_change\" AFTER UPDATE OF org_id, provider, corp_id ON directory_integrations FOR EACH ROW EXECUTE FUNCTION mo_di_triple_change()",
+    "function_schema": "public",
+    "proname": "mo_di_triple_change",
+    "arguments": ""
+   },
+   {
+    "relname": "directory_integrations",
+    "tgname": "di_source_reclaim",
+    "tgenabled": "O",
+    "tgtype": 9,
+    "definition": "CREATE TRIGGER di_source_reclaim AFTER DELETE ON directory_integrations FOR EACH ROW EXECUTE FUNCTION mo_di_source_reclaim_on_delete()",
+    "function_schema": "public",
+    "proname": "mo_di_source_reclaim_on_delete",
+    "arguments": ""
+   },
+   {
+    "relname": "directory_integrations",
+    "tgname": "di_sync_enable",
+    "tgenabled": "O",
+    "tgtype": 17,
+    "definition": "CREATE TRIGGER di_sync_enable AFTER UPDATE OF sync_enabled ON directory_integrations FOR EACH ROW WHEN (new.sync_enabled AND NOT old.sync_enabled) EXECUTE FUNCTION mo_di_sync_enable()",
+    "function_schema": "public",
+    "proname": "mo_di_sync_enable",
+    "arguments": ""
+   },
+   {
+    "relname": "directory_sync_runs",
+    "tgname": "dsr_first_sync",
+    "tgenabled": "O",
+    "tgtype": 21,
+    "definition": "CREATE TRIGGER dsr_first_sync AFTER INSERT OR UPDATE OF status ON directory_sync_runs FOR EACH ROW EXECUTE FUNCTION mo_dsr_first_sync()",
+    "function_schema": "public",
+    "proname": "mo_dsr_first_sync",
+    "arguments": ""
+   },
+   {
+    "relname": "directory_sync_runs",
+    "tgname": "dsr_pin_source",
+    "tgenabled": "O",
+    "tgtype": 7,
+    "definition": "CREATE TRIGGER dsr_pin_source BEFORE INSERT ON directory_sync_runs FOR EACH ROW EXECUTE FUNCTION mo_dsr_pin_source()",
+    "function_schema": "public",
+    "proname": "mo_dsr_pin_source",
+    "arguments": ""
+   },
+   {
+    "relname": "directory_sync_runs",
+    "tgname": "dsr_source_fixed",
+    "tgenabled": "O",
+    "tgtype": 19,
+    "definition": "CREATE TRIGGER dsr_source_fixed BEFORE UPDATE ON directory_sync_runs FOR EACH ROW EXECUTE FUNCTION mo_dsr_source_fixed()",
+    "function_schema": "public",
+    "proname": "mo_dsr_source_fixed",
+    "arguments": ""
+   }
+  ],
+  [],
+  [],
+  [
+   {
+    "nspname": "public",
+    "proname": "mo_di_source_autocreate",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": null,
+    "definition": "CREATE OR REPLACE FUNCTION public.mo_di_source_autocreate()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n  PERFORM mo.mo_di_source_ensure(NEW.org_id, NEW.provider, NEW.corp_id, NEW.id);\n  IF NEW.sync_enabled THEN\n    PERFORM mo.mo_di_sync_owner(NEW.id, NEW.org_id, NEW.provider, NEW.corp_id);\n  END IF;\n  RETURN NULL;\nEND $function$\n",
+    "owner_trusted": true
+   },
+   {
+    "nspname": "public",
+    "proname": "mo_di_source_reclaim_on_delete",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": null,
+    "definition": "CREATE OR REPLACE FUNCTION public.mo_di_source_reclaim_on_delete()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n  PERFORM mo.mo_di_source_reclaim(OLD.org_id, OLD.provider, OLD.corp_id);\n  RETURN NULL;\nEND $function$\n",
+    "owner_trusted": true
+   },
+   {
+    "nspname": "public",
+    "proname": "mo_di_sync_enable",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": null,
+    "definition": "CREATE OR REPLACE FUNCTION public.mo_di_sync_enable()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n  PERFORM mo.mo_di_sync_owner(NEW.id, NEW.org_id, NEW.provider, NEW.corp_id);\n  RETURN NULL;\nEND $function$\n",
+    "owner_trusted": true
+   },
+   {
+    "nspname": "public",
+    "proname": "mo_di_triple_change",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": null,
+    "definition": "CREATE OR REPLACE FUNCTION public.mo_di_triple_change()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n  IF NEW.org_id IS NOT DISTINCT FROM OLD.org_id AND NEW.provider IS NOT DISTINCT FROM OLD.provider\n     AND NEW.corp_id IS NOT DISTINCT FROM OLD.corp_id THEN\n    RETURN NULL;\n  END IF;\n  IF mo.mo_rule_mode('directory_sources') = 'enforcing' THEN\n    RAISE EXCEPTION 'directory integration source triple is immutable'\n      USING ERRCODE = '23514', CONSTRAINT = 'di_triple_immutable';\n  END IF;\n  -- Reclaim the old triple first, so a repaired connection takes the slot it frees instead of the next one.\n  PERFORM mo.mo_di_source_reclaim(OLD.org_id, OLD.provider, OLD.corp_id);\n  PERFORM mo.mo_di_source_ensure(NEW.org_id, NEW.provider, NEW.corp_id, NEW.id);\n  PERFORM mo.mo_ods_note('di_triple_immutable', NEW.org_id, NEW.provider, NEW.corp_id, NEW.id, 'rewritten in place');\n  IF NEW.sync_enabled THEN\n    PERFORM mo.mo_di_sync_owner(NEW.id, NEW.org_id, NEW.provider, NEW.corp_id);\n  END IF;\n  RETURN NULL;\nEND $function$\n",
+    "owner_trusted": true
+   },
+   {
+    "nspname": "public",
+    "proname": "mo_dsr_first_sync",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": null,
+    "definition": "CREATE OR REPLACE FUNCTION public.mo_dsr_first_sync()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n  IF NEW.status = 'completed' AND (TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM 'completed') THEN\n    UPDATE public.org_directory_sources SET first_synced_at = now()\n     WHERE org_id = NEW.source_org_id AND provider = NEW.source_provider AND tenant_key = NEW.source_tenant_key\n       AND first_synced_at IS NULL;\n  END IF;\n  RETURN NULL;\nEND $function$\n",
+    "owner_trusted": true
+   },
+   {
+    "nspname": "public",
+    "proname": "mo_dsr_pin_source",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": null,
+    "definition": "CREATE OR REPLACE FUNCTION public.mo_dsr_pin_source()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nDECLARE v record;\nBEGIN\n  SELECT i.org_id, i.provider, i.corp_id INTO v\n    FROM public.directory_integrations i WHERE i.id = NEW.integration_id FOR SHARE;\n  IF NOT FOUND THEN RETURN NEW; END IF;\n  NEW.source_org_id := v.org_id;\n  NEW.source_provider := v.provider;\n  NEW.source_tenant_key := v.corp_id;\n  IF NEW.status IS DISTINCT FROM 'running' THEN RETURN NEW; END IF;\n  UPDATE public.org_directory_sources SET claim_seq = claim_seq + 1\n   WHERE org_id = v.org_id AND provider = v.provider AND tenant_key = v.corp_id;\n  IF EXISTS (SELECT 1 FROM public.directory_integrations j\n              WHERE j.org_id = v.org_id AND j.provider = v.provider AND j.corp_id = v.corp_id\n                AND j.id <> NEW.integration_id\n                AND (EXISTS (SELECT 1 FROM public.directory_accounts a WHERE a.integration_id = j.id)\n                     OR EXISTS (SELECT 1 FROM public.directory_sync_runs r\n                                 WHERE r.integration_id = j.id AND r.status = 'running'))) THEN\n    IF mo.mo_rule_mode('directory_sources') = 'enforcing' THEN\n      RAISE EXCEPTION 'another connection of this enterprise owns its accounts or is syncing'\n        USING ERRCODE = '23505', CONSTRAINT = 'ods_one_sync_connection';\n    END IF;\n    PERFORM mo.mo_ods_note('ods_one_sync_connection', v.org_id, v.provider, v.corp_id, NEW.integration_id, 'run claimed');\n  END IF;\n  RETURN NEW;\nEND $function$\n",
+    "owner_trusted": true
+   },
+   {
+    "nspname": "public",
+    "proname": "mo_dsr_source_fixed",
+    "arguments": "",
+    "lanname": "plpgsql",
+    "prosecdef": false,
+    "provolatile": "v",
+    "proparallel": "u",
+    "proconfig": null,
+    "definition": "CREATE OR REPLACE FUNCTION public.mo_dsr_source_fixed()\n RETURNS trigger\n LANGUAGE plpgsql\nAS $function$\nBEGIN\n  IF NEW.source_org_id IS DISTINCT FROM OLD.source_org_id OR NEW.source_provider IS DISTINCT FROM OLD.source_provider\n     OR NEW.source_tenant_key IS DISTINCT FROM OLD.source_tenant_key THEN\n    RAISE EXCEPTION 'the source of a sync run is fixed' USING ERRCODE = '23514', CONSTRAINT = 'dsr_source_fixed';\n  END IF;\n  RETURN NEW;\nEND $function$\n",
+    "owner_trusted": true
+   }
+  ]
+ ]
+}
