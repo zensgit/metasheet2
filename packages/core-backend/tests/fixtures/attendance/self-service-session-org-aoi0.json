@@ -1,0 +1,199 @@
+{
+  "base": "302924d7",
+  "statements": [
+    "probeOnlinePunchReplay",
+    "SELECT org_id FROM user_orgs WHERE user_id = $1 AND is_active = true",
+    "SELECT COUNT(*)::int AS total\n             FROM attendance_events\n             WHERE user_id = $1\n               AND org_id = $2\n               AND work_date BETWEEN $3 AND $4\n               AND event_type = ANY($5)",
+    "SELECT *\n             FROM attendance_events\n             WHERE user_id = $1\n               AND org_id = $2\n               AND work_date BETWEEN $3 AND $4\n               AND event_type = ANY($5)\n             ORDER BY occurred_at DESC, created_at DESC\n             LIMIT $6 OFFSET $7",
+    "execute",
+    "SELECT COUNT(*)::int AS total\n             FROM attendance_requests\n             WHERE user_id = $1 AND org_id = $2 AND work_date BETWEEN $3 AND $4 AND (request_type <> 'business_trip' OR (org_id = $5 AND EXISTS (\n            SELECT 1 FROM users u JOIN user_orgs uo ON uo.user_id = u.id\n            WHERE u.id = $6 AND u.is_active = true AND uo.is_active = true\n              AND uo.org_id = attendance_requests.org_id))) ",
+    "SELECT * FROM attendance_requests\n             WHERE user_id = $1 AND org_id = $2 AND work_date BETWEEN $3 AND $4 AND (request_type <> 'business_trip' OR (org_id = $5 AND EXISTS (\n            SELECT 1 FROM users u JOIN user_orgs uo ON uo.user_id = u.id\n            WHERE u.id = $6 AND u.is_active = true AND uo.is_active = true\n              AND uo.org_id = attendance_requests.org_id))) \n             ORDER BY created_at DESC\n             LIMIT $7 OFFSET $8",
+    "SELECT org_id FROM attendance_requests WHERE id=$1 AND request_type='business_trip'",
+    "SELECT * FROM attendance_requests WHERE id = $1 AND org_id = $2",
+    "SELECT id, user_id, status, request_type, approval_instance_id FROM attendance_requests WHERE id = $1 AND org_id = $2",
+    "listSeatedPendingRounds",
+    "SELECT ar.id, ar.user_id, ar.status, ar.request_type, ar.approval_instance_id,\n                        ar.requested_in_at, ar.requested_out_at, u.name AS requester_name\n                   FROM attendance_requests ar\n                   LEFT JOIN users u ON u.id = ar.user_id\n                  WHERE ar.org_id = $1\n                    AND ar.approval_instance_id = ANY($2::text[])\n                  ORDER BY ar.id",
+    "SELECT d.*, r.status AS request_status, r.work_date AS request_work_date, r.reason AS request_reason,\n                r.metadata AS request_metadata, r.approval_instance_id AS approval_instance_id\n           FROM attendance_schedule_dispatch_requests d\n           JOIN attendance_requests r ON r.id = d.request_id\n          WHERE d.org_id = $1 AND d.request_id = $2\n          LIMIT 1 ",
+    "SELECT COUNT(*)::int AS total\n               FROM attendance_shift_swap_requests d\n               JOIN attendance_requests r ON r.id = d.request_id\n              WHERE d.org_id = $1\n                AND (d.requester_user_id = $2 OR d.counterparty_user_id = $2)",
+    "SELECT d.*, r.status AS request_status, r.work_date AS request_work_date, r.reason AS request_reason,\n                    r.metadata AS request_metadata, r.approval_instance_id AS approval_instance_id\n               FROM attendance_shift_swap_requests d\n               JOIN attendance_requests r ON r.id = d.request_id\n              WHERE d.org_id = $1\n                AND (d.requester_user_id = $2 OR d.counterparty_user_id = $2)\n              ORDER BY d.created_at DESC\n              LIMIT $3 OFFSET $4",
+    "SELECT d.*, r.status AS request_status, r.work_date AS request_work_date, r.reason AS request_reason,\n                r.metadata AS request_metadata, r.approval_instance_id AS approval_instance_id\n           FROM attendance_shift_swap_requests d\n           JOIN attendance_requests r ON r.id = d.request_id\n          WHERE d.org_id = $1 AND d.request_id = $2\n          ",
+    "SELECT\n           COALESCE(SUM(CASE WHEN e.event_type = 'grant'  THEN e.delta_minutes  ELSE 0 END), 0) AS granted,\n           COALESCE(SUM(CASE WHEN e.event_type = 'deduct' THEN -e.delta_minutes ELSE 0 END), 0) AS exhausted,\n           COALESCE(SUM(CASE WHEN e.event_type = 'expire' THEN -e.delta_minutes ELSE 0 END), 0) AS expired\n         FROM attendance_leave_balance_events e\n         JOIN attendance_leave_balances b ON b.id = e.balance_id AND b.org_id = e.org_id AND b.user_id = e.user_id\n         WHERE e.org_id = $1 AND e.user_id = $2 AND b.leave_type_code = $3",
+    "SELECT COALESCE(SUM(remaining_minutes), 0) AS remaining\n         FROM attendance_leave_balances\n         WHERE org_id = $1 AND user_id = $2 AND leave_type_code = $3 AND status = 'active'",
+    "SELECT id, leave_type_code, amount_minutes, remaining_minutes, source_type, source_id, status, granted_at, expires_at, overtime_source\n         FROM attendance_leave_balances\n         WHERE org_id = $1 AND user_id = $2 AND leave_type_code = $3 AND status = 'active'\n         ORDER BY expires_at ASC NULLS LAST, granted_at ASC, id ASC",
+    "SELECT e.event_type, e.delta_minutes, e.source_type, e.source_id, e.balance_id, e.occurred_at\n         FROM attendance_leave_balance_events e\n         JOIN attendance_leave_balances b ON b.id = e.balance_id AND b.org_id = e.org_id AND b.user_id = e.user_id\n         WHERE e.org_id = $1 AND e.user_id = $2 AND b.leave_type_code = $3\n         ORDER BY e.occurred_at DESC, e.id DESC\n         LIMIT $4",
+    "BEGIN",
+    "acquireTimezoneRuntimeLocks",
+    "SELECT u.id FROM users u JOIN user_orgs uo ON uo.user_id=u.id\n      WHERE uo.org_id=$1 AND u.id=ANY($2::text[]) AND u.is_active=true AND uo.is_active=true",
+    "ROLLBACK"
+  ],
+  "routes": {
+    "P30916": {
+      "route": "POST /api/attendance/punch",
+      "cases": {
+          "unnamed": {"status": 200, "json": "{\"ok\":true,\"data\":{\"replayed\":true}}", "calls": [[0, {"orgId": "org-profile", "userId": "actor", "tokenSubjectUserId": "actor", "operationId": "11111111-1111-4111-8111-111111111111", "client": {"eventType": "check_in", "timezone": null, "source": null, "location": null, "meta": null, "photoFileId": null, "requestNamedOrgId": null}}]]},
+          "selector": {"status": 200, "json": "{\"ok\":true,\"data\":{\"replayed\":true}}", "calls": [[1, ["actor"]], [0, {"orgId": "org-selected", "userId": "actor", "tokenSubjectUserId": "actor", "operationId": "11111111-1111-4111-8111-111111111111", "client": {"eventType": "check_in", "timezone": null, "source": null, "location": null, "meta": null, "photoFileId": null, "requestNamedOrgId": "org-selected"}}]]},
+          "claimless": {"status": 200, "json": "{\"ok\":true,\"data\":{\"replayed\":true}}", "calls": [[0, {"orgId": "default", "userId": "actor", "tokenSubjectUserId": "actor", "operationId": "11111111-1111-4111-8111-111111111111", "client": {"eventType": "check_in", "timezone": null, "source": null, "location": null, "meta": null, "photoFileId": null, "requestNamedOrgId": null}}]]}
+      }
+    },
+    "P31402": {
+      "route": "GET /api/attendance/punch/events",
+      "cases": {
+          "unnamed": {"status": 200, "json": "{\"ok\":true,\"data\":{\"items\":[],\"total\":0,\"page\":1,\"pageSize\":50,\"from\":\"2026-11-02\",\"to\":\"2026-12-02\"}}", "calls": [[2, ["actor", "org-profile", "2026-11-02", "2026-12-02", ["check_in", "check_out"]]], [3, ["actor", "org-profile", "2026-11-02", "2026-12-02", ["check_in", "check_out"], 50, 0]]]},
+          "selector": {"status": 200, "json": "{\"ok\":true,\"data\":{\"items\":[],\"total\":0,\"page\":1,\"pageSize\":50,\"from\":\"2026-11-02\",\"to\":\"2026-12-02\"}}", "calls": [[2, ["actor", "org-selected", "2026-11-02", "2026-12-02", ["check_in", "check_out"]]], [3, ["actor", "org-selected", "2026-11-02", "2026-12-02", ["check_in", "check_out"], 50, 0]]]},
+          "claimless": {"status": 200, "json": "{\"ok\":true,\"data\":{\"items\":[],\"total\":0,\"page\":1,\"pageSize\":50,\"from\":\"2026-11-02\",\"to\":\"2026-12-02\"}}", "calls": [[2, ["actor", "default", "2026-11-02", "2026-12-02", ["check_in", "check_out"]]], [3, ["actor", "default", "2026-11-02", "2026-12-02", ["check_in", "check_out"], 50, 0]]]}
+      }
+    },
+    "P37784": {
+      "route": "POST /api/attendance/requests",
+      "cases": {
+          "unnamed": {"status": 201, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_create", "operationId": null, "correlationId": "matrix-request", "routeVariant": "generic", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "requesterName": "actor", "orgId": "org-profile", "requestId": null, "requestBody": {"workDate": "2026-12-02", "requestType": "missed_check_in", "requestedInAt": "2026-12-02T09:00:00.000Z"}, "requestNamedOrgId": null}}]]},
+          "selector": {"status": 201, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_create", "operationId": null, "correlationId": "matrix-request", "routeVariant": "generic", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "requesterName": "actor", "orgId": "org-selected", "requestId": null, "requestBody": {"workDate": "2026-12-02", "requestType": "missed_check_in", "requestedInAt": "2026-12-02T09:00:00.000Z"}, "requestNamedOrgId": "org-selected"}}]]},
+          "claimless": {"status": 201, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_create", "operationId": null, "correlationId": "matrix-request", "routeVariant": "generic", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "requesterName": "actor", "orgId": "default", "requestId": null, "requestBody": {"workDate": "2026-12-02", "requestType": "missed_check_in", "requestedInAt": "2026-12-02T09:00:00.000Z"}, "requestNamedOrgId": null}}]]}
+      }
+    },
+    "P37865": {
+      "route": "GET /api/attendance/requests",
+      "cases": {
+          "unnamed": {"status": 200, "json": "{\"ok\":true,\"success\":true,\"data\":{\"items\":[],\"total\":0,\"page\":1,\"pageSize\":50}}", "calls": [[5, ["actor", "org-profile", "2026-11-02", "2026-12-02", "org-profile", "actor"]], [6, ["actor", "org-profile", "2026-11-02", "2026-12-02", "org-profile", "actor", 50, 0]]]},
+          "selector": {"status": 200, "json": "{\"ok\":true,\"success\":true,\"data\":{\"items\":[],\"total\":0,\"page\":1,\"pageSize\":50}}", "calls": [[5, ["actor", "org-selected", "2026-11-02", "2026-12-02", "org-profile", "actor"]], [6, ["actor", "org-selected", "2026-11-02", "2026-12-02", "org-profile", "actor", 50, 0]]]},
+          "claimless": {"status": 200, "json": "{\"ok\":true,\"success\":true,\"data\":{\"items\":[],\"total\":0,\"page\":1,\"pageSize\":50}}", "calls": [[5, ["actor", "default", "2026-11-02", "2026-12-02", null, "actor"]], [6, ["actor", "default", "2026-11-02", "2026-12-02", null, "actor", 50, 0]]]}
+      }
+    },
+    "P37960": {
+      "route": "GET /api/attendance/requests/:id",
+      "cases": {
+          "unnamed": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Request not found\"}}", "calls": [[7, ["11111111-1111-4111-8111-111111111111"]], [8, ["11111111-1111-4111-8111-111111111111", "org-profile"]]]},
+          "selector": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Request not found\"}}", "calls": [[7, ["11111111-1111-4111-8111-111111111111"]], [8, ["11111111-1111-4111-8111-111111111111", "org-selected"]]]},
+          "claimless": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Request not found\"}}", "calls": [[7, ["11111111-1111-4111-8111-111111111111"]], [8, ["11111111-1111-4111-8111-111111111111", "default"]]]}
+      }
+    },
+    "P38153": {
+      "route": "GET /api/attendance/requests/:id/cancel-round",
+      "cases": {
+          "unnamed": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Request not found\"}}", "calls": [[7, ["11111111-1111-4111-8111-111111111111"]], [9, ["11111111-1111-4111-8111-111111111111", "org-profile"]]]},
+          "selector": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Request not found\"}}", "calls": [[7, ["11111111-1111-4111-8111-111111111111"]], [9, ["11111111-1111-4111-8111-111111111111", "org-selected"]]]},
+          "claimless": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Request not found\"}}", "calls": [[7, ["11111111-1111-4111-8111-111111111111"]], [9, ["11111111-1111-4111-8111-111111111111", "default"]]]}
+      }
+    },
+    "P38191": {
+      "route": "POST /api/attendance/requests/:id/cancel-round",
+      "cases": {
+          "unnamed": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Request not found\"}}", "calls": [[7, ["11111111-1111-4111-8111-111111111111"]], [9, ["11111111-1111-4111-8111-111111111111", "org-profile"]]]},
+          "selector": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Request not found\"}}", "calls": [[7, ["11111111-1111-4111-8111-111111111111"]], [9, ["11111111-1111-4111-8111-111111111111", "org-selected"]]]},
+          "claimless": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Request not found\"}}", "calls": [[7, ["11111111-1111-4111-8111-111111111111"]], [9, ["11111111-1111-4111-8111-111111111111", "default"]]]}
+      }
+    },
+    "P38318": {
+      "route": "POST /api/attendance/requests/:id/cancel-round/actions",
+      "cases": {
+          "unnamed": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Request not found\"}}", "calls": [[7, ["11111111-1111-4111-8111-111111111111"]], [9, ["11111111-1111-4111-8111-111111111111", "org-profile"]]]},
+          "selector": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Request not found\"}}", "calls": [[7, ["11111111-1111-4111-8111-111111111111"]], [9, ["11111111-1111-4111-8111-111111111111", "org-selected"]]]},
+          "claimless": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Request not found\"}}", "calls": [[7, ["11111111-1111-4111-8111-111111111111"]], [9, ["11111111-1111-4111-8111-111111111111", "default"]]]}
+      }
+    },
+    "P38386": {
+      "route": "POST /api/attendance/requests/:id/cancel-round/withdraw",
+      "cases": {
+          "unnamed": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Request not found\"}}", "calls": [[7, ["11111111-1111-4111-8111-111111111111"]], [9, ["11111111-1111-4111-8111-111111111111", "org-profile"]]]},
+          "selector": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Request not found\"}}", "calls": [[7, ["11111111-1111-4111-8111-111111111111"]], [9, ["11111111-1111-4111-8111-111111111111", "org-selected"]]]},
+          "claimless": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Request not found\"}}", "calls": [[7, ["11111111-1111-4111-8111-111111111111"]], [9, ["11111111-1111-4111-8111-111111111111", "default"]]]}
+      }
+    },
+    "P38481": {
+      "route": "GET /api/attendance/cancel-rounds/pending",
+      "cases": {
+          "unnamed": {"status": 200, "json": "{\"ok\":true,\"data\":{\"items\":[],\"total\":0}}", "calls": [[10, "actor"], [11, ["org-profile", ["document"]]]]},
+          "selector": {"status": 200, "json": "{\"ok\":true,\"data\":{\"items\":[],\"total\":0}}", "calls": [[10, "actor"], [11, ["org-selected", ["document"]]]]},
+          "claimless": {"status": 200, "json": "{\"ok\":true,\"data\":{\"items\":[],\"total\":0}}", "calls": [[10, "actor"], [11, ["default", ["document"]]]]}
+      }
+    },
+    "P38556": {
+      "route": "POST /api/attendance/schedule-dispatch-requests",
+      "cases": {
+          "unnamed": {"status": 201, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_create", "operationId": null, "correlationId": "matrix-request", "routeVariant": "schedule_dispatch", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "actorFullAdmin": true, "requesterName": "assignee", "orgId": "org-session", "input": {"userId": "assignee", "targetScheduleGroupId": "11111111-1111-4111-8111-111111111111", "targetShiftId": "22222222-2222-4222-8222-222222222222", "startDate": "2026-12-02", "endDate": "2026-12-02", "slotIndex": 0, "reason": null, "approvalFlowId": null}, "requestNamedOrgId": null}}]]},
+          "selector": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Group not found\"}}", "calls": []},
+          "claimless": {"status": 403, "json": "{\"ok\":false,\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"Authenticated organization not found\"}}", "calls": []}
+      }
+    },
+    "P38733": {
+      "route": "GET /api/attendance/schedule-dispatch-requests/:id",
+      "cases": {
+          "unnamed": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Schedule-dispatch request not found\"}}", "calls": [[12, ["org-profile", "11111111-1111-4111-8111-111111111111"]]]},
+          "selector": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Schedule-dispatch request not found\"}}", "calls": [[12, ["org-selected", "11111111-1111-4111-8111-111111111111"]]]},
+          "claimless": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Schedule-dispatch request not found\"}}", "calls": [[12, ["default", "11111111-1111-4111-8111-111111111111"]]]}
+      }
+    },
+    "P38774": {
+      "route": "POST /api/attendance/schedule-dispatch-requests/:id/cancel",
+      "cases": {
+          "unnamed": {"status": 200, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_cancel", "operationId": null, "correlationId": "matrix-request", "routeVariant": "schedule_dispatch_cancel", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "actorName": "actor", "orgId": "org-profile", "requestId": "11111111-1111-4111-8111-111111111111", "requestBody": {}, "ipAddress": null, "userAgent": null}}]]},
+          "selector": {"status": 200, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_cancel", "operationId": null, "correlationId": "matrix-request", "routeVariant": "schedule_dispatch_cancel", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "actorName": "actor", "orgId": "org-selected", "requestId": "11111111-1111-4111-8111-111111111111", "requestBody": {}, "ipAddress": null, "userAgent": null}}]]},
+          "claimless": {"status": 200, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_cancel", "operationId": null, "correlationId": "matrix-request", "routeVariant": "schedule_dispatch_cancel", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "actorName": "actor", "orgId": "default", "requestId": "11111111-1111-4111-8111-111111111111", "requestBody": {}, "ipAddress": null, "userAgent": null}}]]}
+      }
+    },
+    "P38838": {
+      "route": "POST /api/attendance/shift-swap-requests",
+      "cases": {
+          "unnamed": {"status": 201, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_create", "operationId": null, "correlationId": "matrix-request", "routeVariant": "shift_swap", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "requesterName": null, "orgId": "org-profile", "requesterAssignmentId": "11111111-1111-4111-8111-111111111111", "counterpartyAssignmentId": "22222222-2222-4222-8222-222222222222", "approvalFlowId": null, "reason": null, "requestNamedOrgId": null}}]]},
+          "selector": {"status": 201, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_create", "operationId": null, "correlationId": "matrix-request", "routeVariant": "shift_swap", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "requesterName": null, "orgId": "org-selected", "requesterAssignmentId": "11111111-1111-4111-8111-111111111111", "counterpartyAssignmentId": "22222222-2222-4222-8222-222222222222", "approvalFlowId": null, "reason": null, "requestNamedOrgId": "org-selected"}}]]},
+          "claimless": {"status": 201, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_create", "operationId": null, "correlationId": "matrix-request", "routeVariant": "shift_swap", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "requesterName": null, "orgId": "default", "requesterAssignmentId": "11111111-1111-4111-8111-111111111111", "counterpartyAssignmentId": "22222222-2222-4222-8222-222222222222", "approvalFlowId": null, "reason": null, "requestNamedOrgId": null}}]]}
+      }
+    },
+    "P38965": {
+      "route": "GET /api/attendance/shift-swap-requests",
+      "cases": {
+          "unnamed": {"status": 200, "json": "{\"ok\":true,\"data\":{\"items\":[],\"total\":0,\"page\":1,\"pageSize\":50}}", "calls": [[13, ["org-profile", "actor"]], [14, ["org-profile", "actor", 50, 0]]]},
+          "selector": {"status": 200, "json": "{\"ok\":true,\"data\":{\"items\":[],\"total\":0,\"page\":1,\"pageSize\":50}}", "calls": [[13, ["org-selected", "actor"]], [14, ["org-selected", "actor", 50, 0]]]},
+          "claimless": {"status": 200, "json": "{\"ok\":true,\"data\":{\"items\":[],\"total\":0,\"page\":1,\"pageSize\":50}}", "calls": [[13, ["default", "actor"]], [14, ["default", "actor", 50, 0]]]}
+      }
+    },
+    "P39022": {
+      "route": "GET /api/attendance/shift-swap-requests/:id",
+      "cases": {
+          "unnamed": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Shift-swap request not found\"}}", "calls": [[15, ["org-profile", "11111111-1111-4111-8111-111111111111"]]]},
+          "selector": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Shift-swap request not found\"}}", "calls": [[15, ["org-selected", "11111111-1111-4111-8111-111111111111"]]]},
+          "claimless": {"status": 404, "json": "{\"ok\":false,\"error\":{\"code\":\"NOT_FOUND\",\"message\":\"Shift-swap request not found\"}}", "calls": [[15, ["default", "11111111-1111-4111-8111-111111111111"]]]}
+      }
+    },
+    "P39131": {
+      "route": "POST /api/attendance/shift-swap-requests/:id/accept",
+      "cases": {
+          "unnamed": {"status": 200, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_decision", "operationId": null, "correlationId": "matrix-request", "routeVariant": "shift_swap_accept", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "actorName": "actor", "orgId": "org-profile", "requestId": "11111111-1111-4111-8111-111111111111", "action": "approve", "requestBody": {}, "ipAddress": null, "userAgent": null}}]]},
+          "selector": {"status": 200, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_decision", "operationId": null, "correlationId": "matrix-request", "routeVariant": "shift_swap_accept", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "actorName": "actor", "orgId": "org-selected", "requestId": "11111111-1111-4111-8111-111111111111", "action": "approve", "requestBody": {}, "ipAddress": null, "userAgent": null}}]]},
+          "claimless": {"status": 200, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_decision", "operationId": null, "correlationId": "matrix-request", "routeVariant": "shift_swap_accept", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "actorName": "actor", "orgId": "default", "requestId": "11111111-1111-4111-8111-111111111111", "action": "approve", "requestBody": {}, "ipAddress": null, "userAgent": null}}]]}
+      }
+    },
+    "P39137": {
+      "route": "POST /api/attendance/shift-swap-requests/:id/reject",
+      "cases": {
+          "unnamed": {"status": 200, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_decision", "operationId": null, "correlationId": "matrix-request", "routeVariant": "shift_swap_reject", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "actorName": "actor", "orgId": "org-profile", "requestId": "11111111-1111-4111-8111-111111111111", "action": "reject", "requestBody": {}, "ipAddress": null, "userAgent": null}}]]},
+          "selector": {"status": 200, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_decision", "operationId": null, "correlationId": "matrix-request", "routeVariant": "shift_swap_reject", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "actorName": "actor", "orgId": "org-selected", "requestId": "11111111-1111-4111-8111-111111111111", "action": "reject", "requestBody": {}, "ipAddress": null, "userAgent": null}}]]},
+          "claimless": {"status": 200, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_decision", "operationId": null, "correlationId": "matrix-request", "routeVariant": "shift_swap_reject", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "actorName": "actor", "orgId": "default", "requestId": "11111111-1111-4111-8111-111111111111", "action": "reject", "requestBody": {}, "ipAddress": null, "userAgent": null}}]]}
+      }
+    },
+    "P39143": {
+      "route": "POST /api/attendance/shift-swap-requests/:id/cancel",
+      "cases": {
+          "unnamed": {"status": 200, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_cancel", "operationId": null, "correlationId": "matrix-request", "routeVariant": "shift_swap_cancel", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "actorName": "actor", "orgId": "org-profile", "requestId": "11111111-1111-4111-8111-111111111111", "requestBody": {}, "ipAddress": null, "userAgent": null}}]]},
+          "selector": {"status": 200, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_cancel", "operationId": null, "correlationId": "matrix-request", "routeVariant": "shift_swap_cancel", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "actorName": "actor", "orgId": "org-selected", "requestId": "11111111-1111-4111-8111-111111111111", "requestBody": {}, "ipAddress": null, "userAgent": null}}]]},
+          "claimless": {"status": 200, "json": "{\"ok\":true,\"data\":{\"request\":{\"id\":\"11111111-1111-4111-8111-111111111111\"}}}", "calls": [[4, {"kind": "request_cancel", "operationId": null, "correlationId": "matrix-request", "routeVariant": "shift_swap_cancel", "routeInput": {"actorId": "actor", "tokenSubjectUserId": "actor", "actorName": "actor", "orgId": "default", "requestId": "11111111-1111-4111-8111-111111111111", "requestBody": {}, "ipAddress": null, "userAgent": null}}]]}
+      }
+    },
+    "P52517": {
+      "route": "GET /api/attendance/leave-balances/me",
+      "cases": {
+          "unnamed": {"status": 200, "json": "{\"ok\":true,\"data\":{\"userId\":\"actor\",\"summary\":{\"leaveTypeCode\":\"annual\",\"grantedMinutes\":0,\"remainingMinutes\":0,\"exhaustedMinutes\":0,\"expiredMinutes\":0},\"activeLots\":[],\"recentEvents\":[],\"eventLimit\":50}}", "calls": [[16, ["org-profile", "actor", "annual"]], [17, ["org-profile", "actor", "annual"]], [18, ["org-profile", "actor", "annual"]], [19, ["org-profile", "actor", "annual", 50]]]},
+          "selector": {"status": 200, "json": "{\"ok\":true,\"data\":{\"userId\":\"actor\",\"summary\":{\"leaveTypeCode\":\"annual\",\"grantedMinutes\":0,\"remainingMinutes\":0,\"exhaustedMinutes\":0,\"expiredMinutes\":0},\"activeLots\":[],\"recentEvents\":[],\"eventLimit\":50}}", "calls": [[16, ["org-profile", "actor", "annual"]], [17, ["org-profile", "actor", "annual"]], [18, ["org-profile", "actor", "annual"]], [19, ["org-profile", "actor", "annual", 50]]]},
+          "claimless": {"status": 200, "json": "{\"ok\":true,\"data\":{\"userId\":\"actor\",\"summary\":{\"leaveTypeCode\":\"annual\",\"grantedMinutes\":0,\"remainingMinutes\":0,\"exhaustedMinutes\":0,\"expiredMinutes\":0},\"activeLots\":[],\"recentEvents\":[],\"eventLimit\":50}}", "calls": [[16, ["default", "actor", "annual"]], [17, ["default", "actor", "annual"]], [18, ["default", "actor", "annual"]], [19, ["default", "actor", "annual", 50]]]}
+      }
+    },
+    "P52566": {
+      "route": "GET /api/attendance/rules/me",
+      "cases": {
+          "unnamed": {"status": 403, "json": "{\"ok\":false,\"error\":{\"code\":\"ATTENDANCE_TIMEZONE_MEMBER_REQUIRED\",\"message\":\"ATTENDANCE_TIMEZONE_MEMBER_REQUIRED\"}}", "calls": [[20], [21, {"orgId": "org-profile", "userId": "actor", "mode": "shared"}], [22, ["org-profile", ["actor"]]], [23]]},
+          "selector": {"status": 400, "json": "{\"ok\":false,\"error\":{\"code\":\"ATTENDANCE_RULES_ME_SUBJECT_OVERRIDE\",\"message\":\"rules/me does not accept userId, orgId, or groupId overrides\"}}", "calls": []},
+          "claimless": {"status": 403, "json": "{\"ok\":false,\"error\":{\"code\":\"ATTENDANCE_TIMEZONE_MEMBER_REQUIRED\",\"message\":\"ATTENDANCE_TIMEZONE_MEMBER_REQUIRED\"}}", "calls": [[20], [21, {"orgId": "default", "userId": "actor", "mode": "shared"}], [22, ["default", ["actor"]]], [23]]}
+      }
+    }
+  }
+}
