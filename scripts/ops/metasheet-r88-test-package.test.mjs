@@ -258,12 +258,13 @@ const target = 'a1b2c3d4e5f60718'
 const t5 = MIGRATIONS_NOT_RUN.slice(2)
 
 const since = '2026-12-11T00:00:00.000000Z'
-function migrationFixture(t, { listed = { ok: true, target, pending: [...t5], serverNow: since }, applied, afterApply, restartFails = false, onRestart = () => {}, lists, confirms } = {}) {
+function migrationFixture(t, { listed = { ok: true, target, pending: [...t5], serverNow: since }, applied, afterApply, restartFails = false, onRestart = () => {}, lists, confirms, onRun = () => {} } = {}) {
   const base = fixture(t)
   const calls = []
   let applies = 0
   const runner = (_bundle, root, args, env) => {
     calls.push({ args, env, root })
+    onRun(args, calls.length)
     if (args[0] === 'list') return applies && afterApply ? afterApply : lists ? lists.shift() ?? listed : listed
     if (args[0] === 'confirm') return (confirms && confirms.shift()) ?? { ok: true, phase: 'confirm', target, sessions: 2 }
     applies++
@@ -321,7 +322,7 @@ test('migrations --apply is bound to the listed target and the exact approved li
   const applied = await ctx.go({ approved: [...t5].reverse(), target })
   assert.deepEqual(ctx.calls.map(call => call.args[0]).slice(-4), ['list', 'confirm', 'apply', 'confirm'])
   assert.deepEqual(ctx.calls.at(-3).args, ['confirm', target, '4242'])
-  assert.deepEqual(ctx.calls.at(-2).args, ['apply', target, [...t5].sort().join(',')])
+  assert.deepEqual(ctx.calls.at(-2).args, ['apply', target, [...t5].sort().join(','), '4242'])
   assert.deepEqual(ctx.calls.at(-1).args, ['confirm', target, '4242'])
   assert.equal(ctx.calls.at(-1).env.METASHEET_R88_DIST_ROOT, path.join(ctx.bundle, 'payload'))
   assert.deepEqual(applied.migrated, t5)
@@ -448,7 +449,7 @@ test('a file secret is supported: apply restarts the backend on the current file
   assert.equal(ctx.restarts.count, 2) // once on the current file before migrating, once after committing
   assert.deepEqual(ctx.calls.map(call => call.args[0]), ['list', 'list', 'list', 'confirm', 'apply', 'confirm'])
   assert.deepEqual(ctx.calls.at(-3).args, ['confirm', target, '4242', ctx.sha()])
-  assert.deepEqual(ctx.calls.at(-2).args, ['apply', target, [...t5].sort().join(','), ctx.sha()])
+  assert.deepEqual(ctx.calls.at(-2).args, ['apply', target, [...t5].sort().join(','), '4242', ctx.sha()])
   assert.deepEqual(ctx.calls.at(-1).args, ['confirm', target, '4242', ctx.sha()])
   assert.equal(applied.backendConfirmed, true)
   assert.equal(ctx.calls.at(-1).env.SECRET_FILE_PATH, 'secrets.json')
@@ -538,4 +539,56 @@ test('preflight lists read-only before installing, from the package backend and 
   assert.equal(seen.backendConnectionConfirmed, false)
   assert.match(seen.backendConnectionReason, /No connection of backend process 4242/)
   await assert.rejects(ctx.go({ preflight: true, pm2: () => JSON.stringify([ctx.instance({ status: 'stopped' })]) }), /must be online/)
+})
+
+test('the confirmed backend is bound to its PID and PM2 restart count before writing and after committing', async t => {
+  // PM2 state the fake reports: { pid, restarts }.
+  const state = { pid: 4242, restarts: 1 }
+  const bump = () => { state.pid += 1; state.restarts += 1 }
+  const make = (options = {}) => {
+    const ctx = migrationFixture(t, options)
+    ctx.pm2 = () => JSON.stringify([ctx.instance({ pid: state.pid, restarts: state.restarts })])
+    return ctx
+  }
+
+  // Replaced during the pre-migration confirmation: not confirmed, nothing migrated.
+  state.pid = 4242; state.restarts = 1
+  let ctx = make({ onRun: args => { if (args[0] === 'confirm') bump() } })
+  await ctx.run('install')
+  await assert.rejects(ctx.go({ approved: t5, target, pm2: ctx.pm2 }), /not confirmed on the approved database; nothing was migrated: PM2 replaced or restarted the backend during the confirmation/)
+  assert.equal(ctx.calls.filter(call => call.args[0] === 'apply').length, 0)
+
+  // Replaced after the confirmation, before writing: the new process is confirmed again and bound.
+  state.pid = 4242; state.restarts = 1
+  let armed = null
+  ctx = make({ onRun: args => { if (args[0] === 'confirm' && armed === null) armed = 0 } })
+  await ctx.run('install')
+  // After the first confirmation: read 1 is its own re-read (unchanged), read 2 is the check before writing.
+  const pm2Late = () => { if (armed !== null && ++armed === 2) bump(); return ctx.pm2() }
+  const applied = await ctx.go({ approved: t5, target, pm2: pm2Late })
+  assert.deepEqual(ctx.calls.map(call => call.args[0]), ['list', 'confirm', 'confirm', 'apply', 'confirm'])
+  assert.equal(ctx.calls[1].args[2], '4242')
+  assert.equal(ctx.calls[2].args[2], '4243')
+  assert.equal(ctx.calls[3].args[3], '4243') // apply carries the re-confirmed PID
+  assert.equal(applied.backendConfirmed, true)
+
+  // Replaced during the post-commit confirmation: committed list kept, exit-3 path, never confirmed.
+  state.pid = 4242; state.restarts = 1
+  let confirms = 0
+  ctx = make({ onRun: args => { if (args[0] === 'confirm' && ++confirms === 2) bump() } })
+  await ctx.run('install')
+  await assert.rejects(ctx.go({ approved: t5, target, pm2: ctx.pm2 }), error => {
+    assert.ok(error instanceof MigrationsCommittedError)
+    assert.match(error.message, /restarted backend is not confirmed on the approved database: PM2 replaced or restarted the backend during the confirmation/)
+    assert.equal(error.result.backendConfirmed, false)
+    assert.deepEqual(error.result.migrated, t5)
+    return true
+  })
+
+  // A runner that found the confirmed process gone before COMMIT rolled back: not committed.
+  state.pid = 4242; state.restarts = 1
+  ctx = make({ applied: { ok: false, phase: 'migrate', committed: false, reason: 'The confirmed backend process 4242 is gone (PM2 replaced or restarted it); the run was rolled back', failed: [] } })
+  await ctx.run('install')
+  await assert.rejects(ctx.go({ approved: t5, target, pm2: ctx.pm2 }), error =>
+    !(error instanceof MigrationsCommittedError) && /not committed; the database is unchanged by this run: The confirmed backend process 4242 is gone/.test(error.message))
 })

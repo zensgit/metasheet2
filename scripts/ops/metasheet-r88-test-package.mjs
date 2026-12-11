@@ -599,15 +599,19 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
   const lock = await acquireLock(root)
   try {
     const restart = prepareRestart(root, port)
-    const args = ['apply', target, [...approved].sort().join(',')]
     let secretBytes = null
+    // The same PM2 instance: same process id, same restart count, still online.
+    const sameInstance = (a, b) => a.id === b.id && a.pid === b.pid && a.restarts === b.restarts && a.online && b.online
     // The backend process PM2 runs now must itself hold a connection that is a session of the approved
-    // database (matched by the runner through the OS socket table of that PID).
+    // database (matched by the runner through the OS socket table of that PID). PM2 is read before and
+    // after: a process replaced or restarted meanwhile is not the one that was confirmed.
     const confirm = secret => {
       const instance = backend()
       if (!Number.isSafeInteger(instance.pid) || instance.pid <= 0) return { ok: false, reason: 'PM2 reports no process id for the backend' }
       const seen = run(['confirm', target, String(instance.pid), ...(secret ? [secret] : [])], instance.processEnv)
-      return seen.ok && seen.target === target ? seen : { ok: false, reason: seen.reason || 'confirmation failed' }
+      if (!seen.ok || seen.target !== target) return { ok: false, reason: seen.reason || 'confirmation failed' }
+      if (!sameInstance(instance, readPm2Instance(root, pm2))) return { ok: false, reason: 'PM2 replaced or restarted the backend during the confirmation' }
+      return { ...seen, instance }
     }
     if (secretFile) {
       // Bind the backend to the current secret file: the file must resolve the approved target and
@@ -625,16 +629,21 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
       }
       if (secretHash(secretFile) !== before) throw new Error('The secret file changed while the backend restarted; nothing was migrated; stopped')
       if (secretFileOf(backend().processEnv) !== secretFile) throw new Error('The backend secret configuration changed; nothing was migrated; stopped')
-      // The restarted process itself must have connected to the approved database.
-      args.push(before)
       secretBytes = before
     }
     // Before migrating (both secret sources): the running backend process is on the approved database.
-    const seen = confirm(secretBytes)
+    let seen = confirm(secretBytes)
     if (!seen.ok) throw new Error('The running backend is not confirmed on the approved database; nothing was migrated: ' + (seen.reason || 'unknown'))
-    // The runner re-checks target and list inside the database migration lock and runs nothing else.
-    const instance = backend()
-    const ran = run(args, instance.processEnv)
+    // Bound to that process: if PM2 replaced or restarted it since, confirm the new one once more.
+    if (!sameInstance(seen.instance, readPm2Instance(root, pm2))) {
+      seen = confirm(secretBytes)
+      if (!seen.ok) throw new Error('The PM2 backend changed after it was confirmed and the new process is not confirmed; nothing was migrated: ' + (seen.reason || 'unknown'))
+      if (!sameInstance(seen.instance, readPm2Instance(root, pm2))) throw new Error('The PM2 backend keeps changing; nothing was migrated; stopped')
+    }
+    // The runner re-checks target and list inside the database migration lock, runs nothing else, and
+    // rolls back unless the confirmed process is still alive right before COMMIT.
+    const args = ['apply', target, [...approved].sort().join(','), String(seen.instance.pid), ...(secretBytes ? [secretBytes] : [])]
+    const ran = run(args, seen.instance.processEnv)
     // A committed receipt must come from the approved target; otherwise its outcome is not ours to report.
     if (ran.committed === true && ran.target !== target) {
       ran.committed = 'unknown'
