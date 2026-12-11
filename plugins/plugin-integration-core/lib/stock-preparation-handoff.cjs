@@ -175,7 +175,7 @@ function stringList(value) {
 // allowlists: a key the parser does not know is a TYPO until proven otherwise, and the whole reason
 // this config exists is that a typo here means nobody gets told anything.
 const HANDOFF_TOP_LEVEL_KEYS = Object.freeze(['tenantId', 'steps', 'notify', 'terminal'])
-const STEP_KEYS = Object.freeze(['key', 'handlerUserIds'])
+const STEP_KEYS = Object.freeze(['key', 'handlerUserIds', 'editableFieldKeys'])
 const NOTIFY_KEYS = Object.freeze(['groupDestinationId'])
 const TERMINAL_KEYS = Object.freeze(['groupDestinationIds', 'exportPath'])
 
@@ -303,10 +303,17 @@ function parseStockPreparationHandoffConfig(config) {
     if (handlerUserIds.length === 0) {
       throw new StockPreparationHandoffError(500, 'STOCK_PREPARATION_HANDOFF_CONFIG_INVALID', 'each step must name at least one handler', { field: `steps[${index}].handlerUserIds` })
     }
+    const fields = entry.editableFieldKeys
+    if (fields !== undefined && (!Array.isArray(fields) || fields.length > 100 ||
+      fields.some((field) => typeof field !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,127}$/.test(field)) ||
+      new Set(fields).size !== fields.length)) {
+      throw new StockPreparationHandoffError(500, 'STOCK_PREPARATION_HANDOFF_CONFIG_INVALID', 'editableFieldKeys must be distinct logical column ids', { field: `steps[${index}].editableFieldKeys` })
+    }
     steps.push(Object.freeze({
       key,
       order: index,
       handlerUserIds: Object.freeze(handlerUserIds),
+      ...(fields === undefined ? {} : { editableFieldKeys: Object.freeze([...fields]) }),
     }))
   }
 

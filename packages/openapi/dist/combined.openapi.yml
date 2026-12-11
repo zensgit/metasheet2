@@ -6280,6 +6280,225 @@ components:
         childRecordId:
           type: string
           description: A visible child that can locate the parent for numbering.
+    StockPrepHandoffField:
+      type: object
+      required:
+        - id
+        - name
+        - type
+        - value
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+          enum:
+            - string
+            - longText
+            - number
+            - boolean
+            - date
+        value:
+          oneOf:
+            - type: string
+              nullable: true
+            - type: number
+            - type: boolean
+    StockPrepHandoffSummary:
+      type: object
+      required:
+        - id
+        - projectNo
+        - stepKey
+        - status
+      properties:
+        id:
+          type: string
+          format: uuid
+        projectNo:
+          type: string
+        stepKey:
+          type: string
+        status:
+          type: string
+          enum:
+            - open
+            - completed
+    StockPrepHandoffDetail:
+      allOf:
+        - $ref: '#/components/schemas/StockPrepHandoffSummary'
+        - type: object
+          required:
+            - sheetId
+            - version
+            - canComplete
+            - notification
+            - rows
+          properties:
+            sheetId:
+              type: string
+            version:
+              type: integer
+              minimum: 1
+            canComplete:
+              type: boolean
+            notification:
+              type: object
+              required:
+                - status
+                - stepKey
+              properties:
+                status:
+                  type: string
+                  enum:
+                    - pending
+                    - sent
+                    - failed
+                    - not_configured
+                stepKey:
+                  type: string
+                  nullable: true
+            rows:
+              type: array
+              items:
+                type: object
+                required:
+                  - recordId
+                  - displayName
+                  - correctableSteps
+                  - missing
+                  - status
+                  - version
+                  - recordVersion
+                  - canHandle
+                  - canWithdraw
+                  - canCorrect
+                  - canVoid
+                  - editableFields
+                  - steps
+                  - audit
+                properties:
+                  displayName:
+                    type: string
+                    nullable: true
+                  recordId:
+                    type: string
+                  missing:
+                    type: boolean
+                    description: The selected source is missing or inactive.
+                  status:
+                    type: string
+                    enum:
+                      - active
+                      - withdrawn
+                      - voided
+                  version:
+                    type: integer
+                  recordVersion:
+                    type: integer
+                    nullable: true
+                  canHandle:
+                    type: boolean
+                  canWithdraw:
+                    type: boolean
+                  canCorrect:
+                    type: boolean
+                  canVoid:
+                    type: boolean
+                  editableFields:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/StockPrepHandoffField'
+                  correctableSteps:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        - stepKey
+                        - editableFields
+                      properties:
+                        stepKey:
+                          type: string
+                        editableFields:
+                          type: array
+                          items:
+                            $ref: '#/components/schemas/StockPrepHandoffField'
+                  steps:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        - stepKey
+                        - status
+                        - result
+                      properties:
+                        stepKey:
+                          type: string
+                        status:
+                          type: string
+                          enum:
+                            - pending
+                            - saved
+                            - skipped
+                        result:
+                          type: string
+                          nullable: true
+                  audit:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        - action
+                        - at
+                        - actorId
+                        - stepKey
+                        - reason
+                        - result
+                        - changes
+                      properties:
+                        action:
+                          type: string
+                        at:
+                          type: string
+                          format: date-time
+                        changes:
+                          type: array
+                          items:
+                            type: object
+                            required:
+                              - fieldId
+                              - name
+                              - before
+                              - after
+                            properties:
+                              fieldId:
+                                type: string
+                              name:
+                                type: string
+                              before: {}
+                              after: {}
+                        actorId:
+                          type: string
+                        stepKey:
+                          type: string
+                        reason:
+                          type: string
+                          nullable: true
+                        result:
+                          type: string
+                          nullable: true
+    StockPrepHandoffEnvelope:
+      type: object
+      required:
+        - ok
+        - data
+      properties:
+        ok:
+          type: boolean
+        data:
+          $ref: '#/components/schemas/StockPrepHandoffDetail'
     MultitableCapabilities:
       type: object
       properties:
@@ -6334,6 +6553,11 @@ components:
                   type: string
                 name:
                   type: string
+        stockPreparationRowHandoffs:
+          type: boolean
+          description: >-
+            Present and true on a readable registered stock-preparation sheet
+            when project sheets are enabled.
         stockPreparationManualRowsFilter:
           type: boolean
           description: >-
@@ -32177,6 +32401,281 @@ paths:
                       message: >-
                         A field this write touches changed type or options while
                         the write was waiting; reload and retry
+  /api/multitable/sheets/{sheetId}/stock-prep-handoffs:
+    get:
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema:
+            type: string
+      operationId: listStockPreparationRowHandoffs
+      summary: List the caller's handoffs on a registered project sheet
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Available row handoffs
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                  data:
+                    type: object
+                    required:
+                      - available
+                      - canCreate
+                      - batches
+                    properties:
+                      available:
+                        type: boolean
+                      canCreate:
+                        type: boolean
+                      batches:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/StockPrepHandoffSummary'
+        '401':
+          description: Authentication required
+        '403':
+          description: Access denied
+        '404':
+          description: Sheet missing
+    post:
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema:
+            type: string
+      operationId: createStockPreparationRowHandoff
+      summary: Hand a fixed set of record identities to the next configured step
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - operationId
+                - recordIds
+              properties:
+                operationId:
+                  type: string
+                  format: uuid
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  uniqueItems: true
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: Current row handoff
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockPrepHandoffEnvelope'
+        '400':
+          description: Invalid request
+        '401':
+          description: Authentication required
+        '403':
+          description: Access denied
+        '404':
+          description: Resource missing
+        '409':
+          description: State or version conflict
+        '422':
+          description: Field validation failed
+  /api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}:
+    get:
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: batchId
+          required: true
+          schema:
+            type: string
+      operationId: getStockPreparationRowHandoff
+      summary: Read selected rows, authorized fields and handling history
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Current row handoff
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockPrepHandoffEnvelope'
+        '400':
+          description: Invalid request
+        '401':
+          description: Authentication required
+        '403':
+          description: Access denied
+        '404':
+          description: Resource missing
+        '409':
+          description: State or version conflict
+        '422':
+          description: Field validation failed
+  /api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}/rows/{recordId}:
+    post:
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: batchId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: recordId
+          required: true
+          schema:
+            type: string
+      operationId: updateStockPreparationHandoffRow
+      summary: Handle or correct one selected row
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - operationId
+                - expectedVersion
+                - action
+              properties:
+                operationId:
+                  type: string
+                  format: uuid
+                expectedVersion:
+                  type: integer
+                  minimum: 1
+                action:
+                  type: string
+                  enum:
+                    - save
+                    - skip
+                    - withdraw
+                    - void
+                    - correct
+                targetStepKey:
+                  type: string
+                  description: >-
+                    Optional already handled step to correct. Defaults to the
+                    latest correctable step.
+                result:
+                  type: string
+                  maxLength: 2000
+                reason:
+                  type: string
+                  maxLength: 2000
+                recordVersion:
+                  type: integer
+                  minimum: 0
+                data:
+                  type: object
+                  additionalProperties:
+                    oneOf:
+                      - type: string
+                        nullable: true
+                      - type: number
+                      - type: boolean
+      responses:
+        '200':
+          description: Current row handoff
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockPrepHandoffEnvelope'
+        '400':
+          description: Invalid request
+        '401':
+          description: Authentication required
+        '403':
+          description: Access denied
+        '404':
+          description: Resource missing
+        '409':
+          description: State or version conflict
+        '422':
+          description: Field validation failed
+  /api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}/complete:
+    post:
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: batchId
+          required: true
+          schema:
+            type: string
+      operationId: completeStockPreparationRowHandoffStep
+      summary: Complete this step once every actionable row has a result
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - operationId
+                - expectedVersion
+              properties:
+                operationId:
+                  type: string
+                  format: uuid
+                expectedVersion:
+                  type: integer
+                  minimum: 1
+      responses:
+        '200':
+          description: Current row handoff
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockPrepHandoffEnvelope'
+        '400':
+          description: Invalid request
+        '401':
+          description: Authentication required
+        '403':
+          description: Access denied
+        '404':
+          description: Resource missing
+        '409':
+          description: State or version conflict
+        '422':
+          description: Field validation failed
   /api/admin/org-profile/logo:
     put:
       tags:

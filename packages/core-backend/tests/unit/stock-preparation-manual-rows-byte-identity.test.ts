@@ -253,8 +253,10 @@ function withoutReadCapabilities(s: { key: string; objectId: string; plugin: str
   const capabilities = (body as { data?: { capabilities?: Record<string, unknown> } } | null)?.data?.capabilities
   expect(capabilities?.[BOM_RELATIONS_KEY], `${BOM_RELATIONS_KEY} on this sheet`).toEqual(expectedBomRelations(s))
   expect(capabilities?.stockPreparationManualRowsFilter).toBe(['S_PREG', 'S_NO087'].includes(s.key) ? true : undefined)
+  expect(capabilities?.stockPreparationRowHandoffs).toBe(process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED === 'true' &&
+    ['S_PREG', 'S_NO087'].includes(s.key) ? true : undefined)
   if (!capabilities) return body
-  const { [BOM_RELATIONS_KEY]: _bomRelations, stockPreparationManualRowsFilter: _manualFilter, ...rest } = capabilities
+  const { stockPreparationRowHandoffs: _rowHandoffs, [BOM_RELATIONS_KEY]: _bomRelations, stockPreparationManualRowsFilter: _manualFilter, ...rest } = capabilities
   const data = (body as { data: Record<string, unknown> }).data
   return { ...(body as Record<string, unknown>), data: { ...data, capabilities: rest } }
 }

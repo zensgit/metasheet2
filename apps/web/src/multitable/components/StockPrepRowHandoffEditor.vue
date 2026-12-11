@@ -12,7 +12,7 @@
           <span>{{ field.name }}</span>
           <input v-if="field.type === 'boolean'" type="checkbox" :checked="field.value === true"
             @change="setCheck(field.id, $event)">
-          <textarea v-else-if="field.type === 'longText'" :value="field.value ?? ''"
+          <textarea v-else-if="field.type === 'longText'" :value="String(field.value ?? '')"
             @input="setValue(field, $event)" />
           <input v-else :type="field.type === 'number' ? 'number' : field.type === 'date' ? 'date' : 'text'"
             :step="field.type === 'number' ? 'any' : undefined" :value="field.value ?? ''" @input="setValue(field, $event)">
