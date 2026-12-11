@@ -7301,6 +7301,13 @@ components:
       properties:
         id:
           type: string
+        attendanceRequestId:
+          type: string
+          format: uuid
+          nullable: true
+          description: >-
+            Stored request ID on attendance approval detail reads. Null when the
+            associated request cannot be resolved.
         sourceSystem:
           type: string
         externalApprovalId:

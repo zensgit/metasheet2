@@ -15,6 +15,7 @@ import type { EffectiveNodeOperations } from './approval-effective-node-operatio
 
 export interface UnifiedApprovalDTO {
   id: string
+  attendanceRequestId?: string | null
   sourceSystem: string
   externalApprovalId: string | null
   workflowKey: string | null

@@ -28,6 +28,7 @@ import {
   rejectIfCancelRound,
 } from '../services/ApprovalBridgeService'
 import {
+  ATTENDANCE_APPROVAL_WORKFLOW_KEY,
   assertAttendanceCentralMutationFailClosed,
   attendanceCentralApprovalErrorToServiceFields,
   isCancelRoundInstance,
@@ -70,6 +71,7 @@ import {
   isApprovalMineOutcomeBadgeEnabled,
 } from '../services/approval-notify-badge-flags'
 import { countApprovalPendingForViewer } from '../services/approval-pending-query'
+import { loadAttendanceApprovalRequestIds } from '../services/attendance-approval-request-links'
 import { APPROVAL_PENDING_SOURCE_NAME } from '../services/approval-pending-source'
 import {
   assignmentMatchesActor,
@@ -5147,6 +5149,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         )
       }
 
+      if (approval.workflowKey === ATTENDANCE_APPROVAL_WORKFLOW_KEY && pool) {
+        const requestIds = await loadAttendanceApprovalRequestIds(pool, [approval])
+        return res.json({ ...approval, attendanceRequestId: requestIds.get(approval.id) ?? null })
+      }
       res.json(approval)
     } catch (error) {
       handleApprovalsError(

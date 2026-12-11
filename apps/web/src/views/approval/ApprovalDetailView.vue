@@ -566,6 +566,18 @@
 
       <!-- Action bar -->
       <div v-if="approval" class="approval-detail__actions">
+        <template v-if="isAttendanceSourcedApproval">
+          <span>{{ attendanceRequestIdOf(approval) ? t.attendanceDecisionHint : t.attendanceRequestMissing }}</span>
+          <el-button
+            v-if="canOpenAttendance"
+            type="primary"
+            :disabled="!actionsEnabled"
+            data-testid="approval-open-attendance"
+            @click="openAttendanceRequest"
+          >
+            {{ approval.status === 'pending' && canDecideAttendance && canDecideCurrentNode ? t.handleInAttendance : t.openAttendanceRequests }}
+          </el-button>
+        </template>
         <template v-if="approval.status === 'pending'">
           <!-- B3-13 按动作 loading: every action button binds to `inFlightAction === '<its own
                action>'` instead of the store-global `loading` flag, so only the button whose
@@ -665,7 +677,7 @@
                  check via `allowRevoke` below: absent/legacy/null policy hides it (fail-closed,
                  mirroring the backend default-deny for instances without a runtime graph). -->
             <el-popconfirm
-              v-if="isRequester && !isMobileLayout && allowRevoke"
+              v-if="isRequester && !isMobileLayout && allowRevoke && !isAttendanceSourcedApproval"
               :title="t.revokeConfirmTitle"
               :confirm-button-text="t.confirm"
               :cancel-button-text="t.cancel"
@@ -1163,6 +1175,7 @@ import {
   Remove,
 } from '@element-plus/icons-vue'
 import type { ApprovalActionType, ApprovalAssignmentDTO, ApprovalGraph, UnifiedApprovalDTO } from '../../types/approval'
+import { attendanceRequestIdOf, attendanceRequestQuery, isAttendanceApproval } from '../../approvals/attendanceRequestLink'
 import { useApprovalStore } from '../../approvals/store'
 import { useApprovalPermissions } from '../../approvals/permissions'
 import { useApprovalTemplateStore } from '../../approvals/templateStore'
@@ -1581,10 +1594,7 @@ const detailTables = computed<Record<string, DetailDisplayTable>>(() => {
 // two keys so they render as zone-labelled local times instead of the raw `...Z` text, mirroring the
 // approval center's own attendance detection (`isAttendanceApproval` in ApprovalCenterView.vue).
 const ATTENDANCE_SNAPSHOT_INSTANT_KEYS = ['requestedInAt', 'requestedOutAt'] as const
-const isAttendanceSourcedApproval = computed(() =>
-  approval.value?.workflowKey === 'attendance.request'
-  || approval.value?.formSnapshot?.attendanceRequestId !== undefined,
-)
+const isAttendanceSourcedApproval = computed(() => !!approval.value && isAttendanceApproval(approval.value))
 const displayFields = computed<DisplayField[]>(() =>
   buildDisplayFields(approval.value?.formSchema ?? null, approval.value?.formSnapshot ?? null, {
     attachmentPipelineEnabled: attachmentPipelineEnabled.value,
@@ -1771,11 +1781,12 @@ const canDecideCurrentNode = computed(() => approval.value?.canDecideCurrentNode
 // other member verbs stay hidden — the lock's §9-9 allowed set refuses transfer / add_sign /
 // reduce_sign / return on a cancel round. The server (seat check, §9-9, grant) remains the authority.
 const isCancelRound = computed(() => isCancelRoundWorkflow(approval.value))
-const canActOnCancelRound = computed(() => canDecideCancelRoundWith(approvalAccess?.value))
+const canDecideAttendance = computed(() => canDecideCancelRoundWith(approvalAccess?.value))
+const canOpenAttendance = computed(() => canDecideAttendance.value || approvalAccess?.value?.permissions.includes('attendance:read'))
 const canDecidePrimary = computed(() =>
-  (isCancelRound.value ? canActOnCancelRound.value : canAct.value) && canDecideCurrentNode.value,
+  !isAttendanceSourcedApproval.value && (isCancelRound.value ? canDecideAttendance.value : canAct.value) && canDecideCurrentNode.value,
 )
-const canDecide = computed(() => !isCancelRound.value && canAct.value && canDecideCurrentNode.value)
+const canDecide = computed(() => !isCancelRound.value && !isAttendanceSourcedApproval.value && canAct.value && canDecideCurrentNode.value)
 
 // Process-evidence (过程附件) uploader affordance — the server's answer, not a client mirror. The
 // backend resolves it with the decision door's own seat predicate restricted to the seat-gated door
@@ -2621,7 +2632,13 @@ function handleResubmit(): void {
   })
 }
 
+function openAttendanceRequest() {
+  if (!actionsEnabled.value || !canOpenAttendance.value || !approval.value || !isAttendanceSourcedApproval.value) return
+  void router.push({ name: 'attendance', query: attendanceRequestQuery(approval.value) })
+}
+
 function openActionDialog(action: 'approve' | 'reject') {
+  if (isAttendanceSourcedApproval.value) return
   currentAction.value = action
   actionComment.value = ''
   actionDialogError.value = null
@@ -2787,6 +2804,7 @@ async function refreshHistoryForActedInstance(id: string): Promise<void> {
 }
 
 async function submitAction() {
+  if (isAttendanceSourcedApproval.value) return
   if (actionConfirmDisabled.value) return
   if (inFlightAction.value) return
   // Instance-consistency gate: act on the instance actually displayed, never on whatever the
