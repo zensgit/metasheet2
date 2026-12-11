@@ -3,8 +3,13 @@
 // running PM2 backend, and connects through the backend's own compiled code: SecretManager
 // (env or file provider) -> connection-config -> PoolManager -> db.
 //
-//   list                                          target fingerprint + pending migration names
+//   list                                          target fingerprint, server clock, pending names
 //   apply <target> <name,name,...> [secret-hash]  run exactly the approved names
+//   confirm <target> <since> [secret-hash]        the backend restarted after <since> (server
+//                                                 clock) has opened sessions on this database
+//
+// METASHEET_R88_DIST_ROOT, when set, is a package payload whose compiled backend is used instead of
+// the installed one (read-only preflight before installing; dependencies resolve via NODE_PATH).
 //
 // Which database does the running backend use? Its pool is built once at start from what its
 // SecretManager returns for DATABASE_URL. With the env provider that is the process environment,
@@ -29,7 +34,7 @@ const { createHash } = require('node:crypto')
 
 const RESULT_PREFIX = '@@metasheet-r88-migrations@@'
 const KYSELY_LOCK_ID = '3853314791062309107' // kysely dist/cjs/dialect/postgres/postgres-adapter.js
-const root = process.cwd()
+const root = process.env.METASHEET_R88_DIST_ROOT || process.cwd()
 const dbDir = path.join(root, 'packages', 'core-backend', 'dist', 'src', 'db')
 // 'before' -> 'committing' (body done, COMMIT sent) -> 'committed' (COMMIT returned)
 let stage = 'before'
@@ -53,11 +58,15 @@ function secretFileHash() {
 const SECRET_CHANGED = 'The secret file is not the one the backend was restarted with; stopped'
 
 async function main() {
-  const [mode, expectedTarget, approvedList, expectedSecret] = process.argv.slice(2)
-  if (!['list', 'apply'].includes(mode)) throw new Error('usage: list | apply <target> <names> [secret-hash]')
+  const [mode, expectedTarget, third, expectedSecret] = process.argv.slice(2)
+  if (!['list', 'apply', 'confirm'].includes(mode)) throw new Error('usage: list | apply <target> <names> [secret-hash] | confirm <target> <since> [secret-hash]')
+  if (mode !== 'list' && process.env.METASHEET_R88_DIST_ROOT) throw new Error('the preflight payload is for list only')
+  const approvedList = mode === 'apply' ? third : ''
+  const since = mode === 'confirm' ? third : ''
   const fileSecret = fileProviderInUse()
   const secretSource = fileSecret ? 'file' : 'env'
-  if (mode === 'apply' && fileSecret && (!/^[0-9a-f]{64}$/.test(expectedSecret || '') || secretFileHash() !== expectedSecret)) {
+  const bound = mode === 'apply' || mode === 'confirm'
+  if (bound && fileSecret && (!/^[0-9a-f]{64}$/.test(expectedSecret || '') || secretFileHash() !== expectedSecret)) {
     emit({ ok: false, phase: 'target', committed: false, reason: SECRET_CHANGED })
     return
   }
@@ -67,7 +76,7 @@ async function main() {
   const { sql } = require(require.resolve('kysely', { paths: [dbDir] }))
   const pool = poolManager.get().getInternalPool()
   // The file was read while the modules above loaded: it must still hold the same bytes.
-  if (mode === 'apply' && fileSecret && secretFileHash() !== expectedSecret) {
+  if (bound && fileSecret && secretFileHash() !== expectedSecret) {
     emit({ ok: false, phase: 'target', committed: false, reason: SECRET_CHANGED })
     await db.destroy().catch(() => {})
     return
@@ -84,12 +93,37 @@ async function main() {
       const rows = async query => (await query.execute(session)).rows
       const [server] = await rows(sql`SELECT current_database() AS d, host(inet_server_addr()) AS a, inet_server_port() AS p`)
       const target = createHash('sha256').update(JSON.stringify([connectionString, server.d, server.a, server.p])).digest('hex').slice(0, 16)
+      const serverNow = async () => (await rows(sql`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS t`))[0].t
+
+      if (mode === 'confirm') {
+        if (target !== expectedTarget) {
+          emit({ ok: false, phase: 'confirm', target, reason: 'The backend configuration now resolves a different database than the approved target' })
+          return
+        }
+        if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(since || '')) throw new Error('confirm needs the server time taken before the restart')
+        // A backend process that started after <since> and connected here leaves sessions whose
+        // backend_start is later than <since> on THIS database. Ports are not used: forwarding and
+        // proxies rewrite them. Sessions of this role are fully visible to it.
+        const appName = process.env.APP_NAME || 'metasheet-backend'
+        let sessions = 0
+        for (let attempt = 0; attempt < 20 && !sessions; attempt++) {
+          if (attempt) await new Promise(resolve => setTimeout(resolve, 3000))
+          await rows(sql`SELECT pg_stat_clear_snapshot()`)
+          const [row] = await rows(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database()
+            AND pid <> pg_backend_pid() AND application_name = ${appName} AND backend_start > ${since}::timestamptz`)
+          sessions = row.n
+        }
+        emit(sessions
+          ? { ok: true, phase: 'confirm', target, sessions }
+          : { ok: false, phase: 'confirm', target, reason: 'No backend session opened after the restart on the approved database; the restarted backend is not confirmed on it' })
+        return
+      }
 
       const all = await provider.getMigrations()
       const ledger = async executor => new Set((await sql`SELECT name FROM kysely_migration`.execute(executor)).rows.map(r => r.name))
       const pendingOf = executed => Object.keys(all).filter(name => !executed.has(name)).sort()
       if (mode === 'list') {
-        emit({ ok: true, target, secretSource, pending: pendingOf(await ledger(session)) })
+        emit({ ok: true, target, secretSource, serverNow: await serverNow(), pending: pendingOf(await ledger(session)) })
         return
       }
 
@@ -130,7 +164,7 @@ async function main() {
         return
       }
       const after = pendingOf(await ledger(session))
-      emit({ ok: after.length === 0, phase: 'committed', committed: true, target, migrated, pendingAfter: after })
+      emit({ ok: after.length === 0, phase: 'committed', committed: true, target, migrated, pendingAfter: after, committedAt: await serverNow() })
     })
   } finally {
     await db.destroy().catch(() => {})
