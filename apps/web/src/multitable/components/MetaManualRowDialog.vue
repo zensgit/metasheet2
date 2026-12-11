@@ -84,7 +84,8 @@
           </label>
 
           <!-- ADR §12.2 「新增时选父组件」: only when /context names the pair for this actor (`parentFieldIds`). -->
-          <fieldset v-if="parentFieldIds" class="meta-manual-row__parent" data-testid="manual-row-dialog-parent">
+          <strong v-if="destination" data-testid="manual-row-destination">{{ manualRowDestinationText(destination, isZh) }}</strong>
+          <fieldset v-else-if="parentFieldIds" class="meta-manual-row__parent" data-testid="manual-row-dialog-parent">
             <legend class="meta-manual-row__parent-legend">{{ l('parent.legend') }}</legend>
             <div class="meta-manual-row__parent-modes" role="radiogroup" :aria-label="l('parent.legend')">
               <label v-for="mode in parentModes" :key="mode.value" class="meta-manual-row__parent-mode">
@@ -119,8 +120,8 @@
               </label>
               <p class="meta-manual-row__hint">{{ l('parent.newHint') }}</p>
             </template>
-            <span v-if="parentError" class="meta-manual-row__field-error" role="alert" data-testid="manual-row-dialog-parent-error">{{ parentError }}</span>
           </fieldset>
+          <span v-if="parentError" class="meta-manual-row__field-error" role="alert" data-testid="manual-row-dialog-parent-error">{{ parentError }}</span>
 
           <div v-if="plan.blockedRequiredCount > 0" class="meta-manual-row__error" role="alert" data-testid="manual-row-dialog-blocked">
             {{ l('dialog.blockedRequired') }}
@@ -158,11 +159,12 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { MtButton, MtIconButton } from '../ui'
 import type { MetaField, MetaManualRowParentFieldIds } from '../types'
-import { manualRowLabel, manualRowRequiredMessage, type ManualRowLabelKey } from '../utils/manual-row-labels'
+import { manualRowDestinationText, manualRowLabel, manualRowRequiredMessage, type ManualRowLabelKey } from '../utils/manual-row-labels'
 import {
   isBlankManualRowValue,
   manualRowParentPayload,
   manualRowParentProblem,
+  type ManualRowDestination,
   type ManualRowDialogPlan,
   type ManualRowParentChoice,
   type ManualRowParentProblem,
@@ -178,6 +180,7 @@ const props = withDefaults(defineProps<{
   fieldErrors?: Record<string, string> | null
   /** ADR §12.6: /context's pair — absent ⇒ no 「父组件」 fieldset. */
   parentFieldIds?: MetaManualRowParentFieldIds | null
+  destination?: ManualRowDestination | null
   /** The 图号 column's id, so the row's own 图号 is neither offered nor accepted as its parent. */
   ownCodeFieldId?: string | null
   /** GET …/manual-rows/parent-options for 「选已有的」. */
@@ -233,6 +236,7 @@ const PARENT_PROBLEM_KEYS: Readonly<Record<ManualRowParentProblem, ManualRowLabe
 }
 
 function parentChoice(): ManualRowParentChoice {
+  if (props.destination) return { mode: 'pick', option: props.destination }
   if (parentMode.value === 'pick') return { mode: 'pick', option: parentPicked.value }
   if (parentMode.value === 'new') return { mode: 'new', code: parentNewCode.value, name: parentNewName.value }
   return { mode: 'none' }

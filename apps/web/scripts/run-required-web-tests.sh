@@ -2005,6 +2005,7 @@ exec npx vitest run \
   multitable-grid-cell-edit-commit-round2.spec.ts \
   multitable-grid-cell-edit-commit.spec.ts \
   multitable-grid-expand-record \
+  multitable-grid-manual-row-filter.spec.ts \
   multitable-hierarchy-view \
   multitable-history-center-ai-shortcut-label \
   multitable-history-center-inline-diff \

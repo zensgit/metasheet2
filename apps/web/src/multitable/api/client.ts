@@ -3201,6 +3201,7 @@ export class MultitableApiClient implements CommentsApiClient {
     search?: string
     /** 备料 「查看子件」 / 「查看所有使用位置」: the grid's transient viewer filter (JSON), ANDed server-side for this read only. */
     viewerFilter?: string
+    manualRowsOnly?: true
   }): Promise<MetaViewData> {
     const res = await this.fetch(`/api/multitable/view${qs(params as Record<string, string | number | boolean | undefined>)}`)
     return this.parseJson(res)
@@ -3209,11 +3210,11 @@ export class MultitableApiClient implements CommentsApiClient {
   // Footer aggregation (#4-3b-1): server aggregates over the full filtered set. On 413 (too large)
   // parseJson throws a MultitableApiError with code 'AGGREGATE_TOO_LARGE' — caller handles, never
   // falls back to local aggregation.
-  async aggregateView(params: { sheetId: string; viewId?: string; search?: string; viewerFilter?: string; statsFields?: string[] }): Promise<ViewAggregateResult> {
+  async aggregateView(params: { sheetId: string; viewId?: string; search?: string; viewerFilter?: string; manualRowsOnly?: true; statsFields?: string[] }): Promise<ViewAggregateResult> {
     const { sheetId, statsFields, ...rest } = params
     // A5: request full-column numeric min/max/count for the given fields (conditional-formatting scale).
     // Joined CSV → the server omits `stats` entirely when this is absent (byte-identical footer shape).
-    const query = qs({ ...(rest as Record<string, string | undefined>), statsFields: statsFields && statsFields.length ? statsFields.join(',') : undefined })
+    const query = qs({ ...rest, statsFields: statsFields && statsFields.length ? statsFields.join(',') : undefined })
     const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/view-aggregate${query}`)
     return this.parseJson(res)
   }
@@ -3858,11 +3859,14 @@ export class MultitableApiClient implements CommentsApiClient {
   }
 
   // 复制为新行: a NEW manual row from the whitelisted columns of `recordId` (the server picks the columns).
-  async copyAsManualRow(recordId: string, params?: { sheetId?: string }): Promise<{ record: MetaRecord }> {
+  async copyAsManualRow(recordId: string, params?: {
+    sheetId?: string
+    expectedParent?: { code: string; name: string | null }
+  }): Promise<{ record: MetaRecord }> {
     const res = await this.fetch(`/api/multitable/records/${encodeURIComponent(recordId)}/manual-copy`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params?.sheetId ? { sheetId: params.sheetId } : {}),
+      body: JSON.stringify({ sheetId: params?.sheetId || undefined, expectedParent: params?.expectedParent }),
     })
     return this.parseJson(res)
   }
