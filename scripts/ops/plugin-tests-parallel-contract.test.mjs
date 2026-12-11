@@ -471,6 +471,10 @@ function assertParallelWorkflow(doc) {
         const selfServiceAddition = '  tests/integration/attendance-self-service-session-org.db.test.ts \\\n'
         assert.equal(step.run.split(selfServiceAddition).length - 1, 1, 'Self-service session-org DB suite must run exactly once')
         assert.ok(step.run.includes(sessionOrgShadowAddition + selfServiceAddition), 'Keep the self-service suite right after shadow v2')
+        const reportAddition = '  tests/integration/attendance-report-session-org.db.test.ts \\\n'
+        assert.equal(step.run.split(reportAddition).length - 1, 1, 'Report session-org DB suite must run exactly once')
+        assert.ok(step.run.includes(selfServiceAddition + reportAddition), 'Keep the report suite right after self-service')
+        step.run = step.run.replace(reportAddition, '')
         step.run = step.run.replace(selfServiceAddition, '')
         step.run = step.run.replace(sessionOrgShadowAddition, '')
       }
@@ -675,6 +679,7 @@ test('attendance template wiring rejects omissions, duplicates, wrong lanes and 
 for (const file of [
   'tests/integration/attendance-session-org-shadow.db.test.ts',
   'tests/integration/attendance-self-service-session-org.db.test.ts',
+  'tests/integration/attendance-report-session-org.db.test.ts',
 ]) {
   test(`${file} wiring rejects omissions, duplicates, relocation, wrong lanes and unknown additions`, () => {
     const exclusion = readFileSync(new URL('../../packages/core-backend/vitest.config.ts', import.meta.url), 'utf8')
