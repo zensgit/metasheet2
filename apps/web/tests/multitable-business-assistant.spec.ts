@@ -87,6 +87,8 @@ describe('multitable business assistant', () => {
     await click(container, toggle)
     const dialog = container.querySelector<HTMLElement>(panel)!
     const heading = dialog.querySelector('h2')
+    expect(container.querySelector(toggle)?.getAttribute('aria-label')).toBe('Ask Qian')
+    expect(heading?.textContent).toBe('Qian')
     expect(dialog.getAttribute('role')).toBe('dialog')
     expect(dialog.getAttribute('aria-labelledby')).toBe(heading?.id)
     expect(dialog.querySelector('header p')?.textContent).toBe('Demo / Kit / Items')
@@ -188,7 +190,7 @@ describe('multitable business assistant', () => {
     await click(container, '[data-testid="assistant-toggle-policy"]')
     expect(client.setBusinessAssistantPolicy).toHaveBeenCalledWith('sheet-a', 'disabled')
     expect(container.querySelector(question)).toBeNull()
-    expect(container.querySelector(panel)?.textContent).toContain('Xiaowei is disabled for this table.')
+    expect(container.querySelector(panel)?.textContent).toContain('Qian is disabled for this table.')
   })
 
   it('explains only returned AI field descriptors and keeps the existing cell confirmation flow', async () => {

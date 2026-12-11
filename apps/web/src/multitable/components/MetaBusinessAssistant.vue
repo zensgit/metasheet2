@@ -66,7 +66,7 @@
         </div>
       </form>
       <p v-else-if="capability && !busy" class="assistant__notice" role="status">
-        {{ capability.mode === 'disabled' ? tr('本表已禁用小维。', 'Xiaowei is disabled for this table.') : tr('当前部署未启用小维。', 'Xiaowei is disabled for this deployment.') }}
+        {{ capability.mode === 'disabled' ? tr('本表已禁用小千。', 'Qian is disabled for this table.') : tr('当前部署未启用小千。', 'Qian is disabled for this deployment.') }}
       </p>
 
       <div v-if="output.kind === 'clarify'" class="assistant__output" role="status">

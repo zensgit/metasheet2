@@ -894,17 +894,17 @@ describe('top bar: the account menu', () => {
 
   it('places the contextual assistant immediately before Recent while its page offers it', async () => {
     const available = ref(true)
-    const root = await mountShell({ render: () => available.value ? h(AssistantLauncher, { label: '问小维' }) : null })
+    const root = await mountShell({ render: () => available.value ? h(AssistantLauncher, { label: '问小千' }) : null })
     const host = menu(root, 'recent')?.previousElementSibling
     const button = host?.querySelector('button')
-    expect(button?.getAttribute('aria-label')).toBe('问小维')
+    expect(button?.getAttribute('aria-label')).toBe('问小千')
     expect(button?.textContent?.trim()).toBe('')
-    expect(root.querySelectorAll('button[aria-label="问小维"]')).toHaveLength(1)
+    expect(root.querySelectorAll('button[aria-label="问小千"]')).toHaveLength(1)
 
     available.value = false
     await flush()
     expect(host?.childElementCount).toBe(0)
-    expect(root.querySelector('button[aria-label="问小维"]')).toBeNull()
+    expect(root.querySelector('button[aria-label="问小千"]')).toBeNull()
   })
 
   it('shows only Recent and Account when the page has no assistant and the enterprise chip is absent', async () => {
