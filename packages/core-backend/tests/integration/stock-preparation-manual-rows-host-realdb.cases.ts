@@ -302,6 +302,45 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
         expect.arrayContaining([[leftId, filled], [rightId, '']]))
     })
 
+    test.each([['permission',403],['type',409]] as const)('R87 stable parent rechecks the field %s after waiting, before numbering any sibling', async (change, status) => {
+      actor = WRITER
+      const stack = await provision('parentwait' + change, { lock: true })
+      await enableParentSetting(stack, true)
+      const name = '等待授权合成父件'
+      const first = idFromCreate(await createBound(stack, name, { kind: 'new' }))
+      const id = (await stableOptions(stack, name))[0].parentId!
+      const second = idFromCreate(await createBound(stack, name, { kind:'parent', id }))
+      const holder = new Client({ connectionString:process.env.DATABASE_URL })
+      await holder.connect()
+      try {
+        await holder.query('BEGIN')
+        const {rows:[backend]} = await holder.query('SELECT pg_backend_pid() AS pid')
+        await holder.query('SELECT id FROM meta_sheets WHERE id=$1 FOR UPDATE', [stack.sheetId])
+        const fill = edit(first, parent(stack,'SYN-STALE',name), {numberParentId:id}).then(r => r)
+        const deadline = Date.now() + 8000
+        let waiting = false
+        do {
+          const probe = await q(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+            AND $1=ANY(pg_blocking_pids(pid)) AND query LIKE 'SELECT deleted_at FROM meta_sheets WHERE id = $1 FOR UPDATE%'`, [backend.pid])
+          waiting = probe.rows.length > 0
+          if (!waiting) await new Promise(resolve => setTimeout(resolve,25))
+        } while (!waiting && Date.now()<deadline)
+        expect(waiting).toBe(true)
+        if (change === 'permission') {
+          await holder.query("INSERT INTO field_permissions(sheet_id,field_id,subject_type,subject_id,visible,read_only) VALUES($1,$2,'user',$3,true,true)",
+            [stack.sheetId,pair(stack).code,WRITER.id])
+        } else await holder.query("UPDATE meta_fields SET type='number' WHERE sheet_id=$1 AND id=$2", [stack.sheetId,pair(stack).code])
+        await holder.query('COMMIT')
+        expect((await fill).status).toBe(status)
+        for (const child of [first,second]) expect((await row(child))!.data[pair(stack).code]).toBeNull()
+        expect((await stableOptions(stack,name))[0].code).toBe('')
+      } finally {
+        await holder.query('ROLLBACK')
+        await holder.end()
+        await q('DELETE FROM field_permissions WHERE sheet_id=$1 AND field_id=$2 AND subject_id=$3', [stack.sheetId,pair(stack).code,WRITER.id])
+      }
+    }, 20000)
+
     test('R87 stable parent checks the parent owner and every sibling before an atomic number assignment', async () => {
       actor = WRITER
       const stack = await provision('scopedparent', { lock: true })

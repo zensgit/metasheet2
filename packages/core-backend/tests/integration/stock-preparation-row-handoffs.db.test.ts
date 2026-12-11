@@ -1,5 +1,6 @@
 import express from 'express'
 import request from 'supertest'
+import { Client } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -155,6 +156,77 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     vi.unstubAllEnvs()
     rmSync(root, { recursive: true, force: true })
   })
+  it('refuses a queued handoff after the sheet is soft-deleted and keeps its ledger empty', async () => {
+    const operationId = randomUUID()
+    const deletion = new Client({ connectionString: process.env.DATABASE_URL })
+    await deletion.connect()
+    try {
+      await deletion.query('BEGIN')
+      const { rows: [owner] } = await deletion.query('SELECT pg_backend_pid() AS pid')
+      await deletion.query('UPDATE meta_sheets SET deleted_at=now() WHERE id=$1', [sheet])
+      const pending = post(path, a, { operationId, recordIds: [records[0]] }).then(r => r)
+      await waitForSheetLock(owner.pid)
+      await deletion.query('COMMIT')
+      const response = await pending
+      expect(response.status).toBe(404)
+      expect(response.body.error.code).toBe('SHEET_DELETED')
+      expect((await q('SELECT 1 FROM stock_prep_row_handoff_events WHERE operation_id=$1', [operationId])).rows).toHaveLength(0)
+    } finally {
+      await deletion.query('ROLLBACK')
+      await deletion.end()
+      await q('UPDATE meta_sheets SET deleted_at=NULL WHERE id=$1', [sheet])
+    }
+  }, 20000)
+
+  async function waitForSheetLock(pid: number) {
+    const end = Date.now() + 8000
+    do {
+      const result = await q(`SELECT 1 FROM pg_stat_activity
+        WHERE datname=current_database() AND wait_event_type='Lock' AND $1=ANY(pg_blocking_pids(pid))
+          AND query LIKE 'SELECT deleted_at FROM meta_sheets WHERE id = $1 FOR UPDATE%'`, [pid])
+      if (result.rows.length) return
+      await new Promise(resolve => setTimeout(resolve, 25))
+    } while (Date.now() < end)
+    throw new Error('The handoff did not wait for the sheet liveness lock')
+  }
+
+  it.each([['permission', 403], ['type', 422]] as const)('rechecks the field %s after waiting for the sheet and rolls back its result', async (change, status) => {
+    const recordId = sheet + '-field-race-' + change
+    await q('INSERT INTO meta_records(id,sheet_id,data,created_by,version) VALUES($1,$2,$3::jsonb,$4,1)', [
+      recordId, sheet, JSON.stringify({[fields.active]:true,[fields.material]:'before',[fields.idempotencyKey]:MANUAL_ROW_KEY_V1_PREFIX+recordId}), a,
+    ])
+    const create = await post(path, a, { operationId:randomUUID(), recordIds:[recordId] })
+    expect(create.status).toBe(200)
+    const batch = create.body.data
+    const permission = new Client({ connectionString:process.env.DATABASE_URL })
+    await permission.connect()
+    try {
+      await permission.query('BEGIN')
+      const { rows:[owner] } = await permission.query('SELECT pg_backend_pid() AS pid')
+      await permission.query('SELECT id FROM meta_sheets WHERE id=$1 FOR UPDATE', [sheet])
+      const pending = mutate(batch.id, recordId, b, row(batch, recordId).version, 'save', { recordVersion:1, data:{[fields.material]:'after'} }).then(r => r)
+      await waitForSheetLock(owner.pid)
+      if (change === 'permission') {
+        await permission.query(`INSERT INTO field_permissions(sheet_id,field_id,subject_type,subject_id,visible,read_only)
+          VALUES($1,$2,'user',$3,true,true)`, [sheet,fields.material,b])
+      } else await permission.query("UPDATE meta_fields SET type='boolean' WHERE id=$1 AND sheet_id=$2", [fields.material,sheet])
+      await permission.query('COMMIT')
+      expect((await pending).status).toBe(status)
+      expect((await q('SELECT data,version FROM meta_records WHERE id=$1', [recordId])).rows[0]).toMatchObject({data:{[fields.material]:'before'},version:1})
+      expect((await q('SELECT outcomes FROM stock_prep_row_handoff_items WHERE batch_id=$1', [batch.id])).rows[0]).toMatchObject({outcomes:{}})
+    } finally {
+      await permission.query('ROLLBACK')
+      await permission.end()
+      await q("DELETE FROM field_permissions WHERE sheet_id=$1 AND field_id=$2 AND subject_type='user' AND subject_id=$3", [sheet,fields.material,b])
+      if (change === 'type') await q("UPDATE meta_fields SET type='string' WHERE id=$1 AND sheet_id=$2", [fields.material,sheet])
+      await q('DELETE FROM stock_prep_row_handoff_notices WHERE operation_id IN (SELECT operation_id FROM stock_prep_row_handoff_events WHERE batch_id=$1)', [batch.id])
+      await q('DELETE FROM stock_prep_row_handoff_events WHERE batch_id=$1', [batch.id])
+      await q('DELETE FROM stock_prep_row_handoff_items WHERE batch_id=$1', [batch.id])
+      await q('DELETE FROM stock_prep_row_handoffs WHERE id=$1', [batch.id])
+      await q('DELETE FROM meta_records WHERE sheet_id=$1 AND id=$2', [sheet,recordId])
+    }
+  }, 20000)
+
   it('pins 3 of 10 rows, records B results or skip, and opens an independent C step', async () => {
     const ids = [records[0], records[2], records[7]]
     const op = { operationId: randomUUID(), recordIds: ids }

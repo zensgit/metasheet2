@@ -1074,6 +1074,7 @@ const COMMENT_ID_ROUTES = [
 ]
 
 const COVERED: Record<string, CoveredFile> = {
+  'routes/stock-preparation-row-handoffs.ts': { minHandlers: 5, minInScope: 5, exempt: {} },
   'routes/api-tokens.ts': {
     minHandlers: 15,
     minInScope: 7,
