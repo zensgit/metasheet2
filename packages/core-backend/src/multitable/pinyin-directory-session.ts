@@ -1,7 +1,5 @@
 import type { Request } from 'express'
-import { authService } from '../auth/AuthService'
 import { classifyVerifiedSessionPayload, strictSessionOrgIdOf } from '../auth/strict-dingtalk-entry'
-import { readStrictPrincipal } from '../rbac/strict-principal'
 import type { QueryFn } from './permission-service'
 
 /** Bind additional directory results to a live ordinary session and its signed organization. */
@@ -10,12 +8,14 @@ export async function readMultitablePinyinSession(req: Request, actorId: string,
   const authorization = req.headers.authorization
   if (!actorId || !orgId || orgId.trim() !== orgId || !authorization?.startsWith('Bearer ')
       || req.apiTokenId || req.apiTokenScopes || req.user?.apiToken || strictSessionOrgIdOf(req.user)) return undefined
+  const { authService } = await import('../auth/AuthService')
   const claims = authService.readTokenPayload(authorization.slice(7))
   if (!claims || classifyVerifiedSessionPayload(claims) !== 'standard'
       || (claims.userId || claims.id || claims.sub) !== actorId || claims.tenantId !== orgId
       || typeof claims.sid !== 'string' || !claims.sid.trim()
       || !Number.isSafeInteger(claims.iat) || claims.iat <= 0) return undefined
 
+  const { readStrictPrincipal } = await import('../rbac/strict-principal')
   if (!await readStrictPrincipal(query, actorId)) return undefined
   const session = await query(
     `SELECT 1 FROM user_sessions s
