@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { FROZEN_COMMIT, MIGRATIONS_NOT_RUN, MigrationsCommittedError, MigrationsUnknownError, applyPackage, migrations, parseRunnerReceipt, preparePm2Restart, verifyPackage } from './metasheet-r88-test-package.mjs'
+import { FROZEN_COMMIT, MIGRATIONS_NOT_RUN, MigrationsCommittedError, MigrationsUnknownError, applyPackage, migrations, parseRunnerReceipt, runMigrationRunner, preparePm2Restart, verifyPackage } from './metasheet-r88-test-package.mjs'
 import { buildBundle } from './metasheet-r88-test-build.mjs'
 
 const index = 'apps/web/dist/index.html'
@@ -262,12 +262,16 @@ function migrationFixture(t, { listed = { ok: true, target, pending: [...t5], se
   const base = fixture(t)
   const calls = []
   let applies = 0
-  const runner = (_bundle, root, args, env) => {
-    calls.push({ args, env, root })
+  const runner = (_bundle, root, args, env, extra = {}) => {
+    calls.push({ args, env, root, gated: typeof extra.gate === 'function' })
     onRun(args, calls.length)
     if (args[0] === 'list') return applies && afterApply ? afterApply : lists ? lists.shift() ?? listed : listed
     if (args[0] === 'confirm') return (confirms && confirms.shift()) ?? { ok: true, phase: 'confirm', target, sessions: 2 }
     applies++
+    // Like the real runner: the gate is asked right before COMMIT, and anything but true rolls back.
+    if (args[0] === 'apply' && !applied && (typeof extra.gate !== 'function' || extra.gate() !== true)) {
+      return { ok: false, phase: 'migrate', committed: false, reason: 'PM2 no longer runs the confirmed backend instance (or the installer did not confirm it) right before COMMIT; the run was rolled back', failed: [] }
+    }
     return applied ?? { ok: true, phase: 'committed', committed: true, target, migrated: [...t5], pendingAfter: [], committedAt: since }
   }
   const restarts = { count: 0 }
@@ -591,4 +595,46 @@ test('the confirmed backend is bound to its PID and PM2 restart count before wri
   await ctx.run('install')
   await assert.rejects(ctx.go({ approved: t5, target, pm2: ctx.pm2 }), error =>
     !(error instanceof MigrationsCommittedError) && /not committed; the database is unchanged by this run: The confirmed backend process 4242 is gone/.test(error.message))
+})
+
+test('right before COMMIT PM2 must still run the confirmed instance, even while the old process is alive', async t => {
+  const state = { pid: 4242, restarts: 1 }
+  const ctx = migrationFixture(t, { onRun: args => { if (args[0] === 'apply') { state.pid = 5151; state.restarts = 2 } } })
+  await ctx.run('install')
+  const pm2 = () => JSON.stringify([ctx.instance({ pid: state.pid, restarts: state.restarts })])
+  await assert.rejects(ctx.go({ approved: t5, target, pm2 }), error =>
+    !(error instanceof MigrationsCommittedError) && /not committed; the database is unchanged by this run: PM2 no longer runs the confirmed backend instance/.test(error.message))
+  const apply = ctx.calls.find(call => call.args[0] === 'apply')
+  assert.equal(apply.gated, true)
+  assert.equal(apply.args[3], '4242')
+  assert.equal(ctx.restarts.count, 0)
+  // Same instance throughout: the gate answers COMMIT.
+  const ok = migrationFixture(t)
+  await ok.run('install')
+  assert.equal((await ok.go({ approved: t5, target })).committed, true)
+})
+
+test('the runner gate protocol: COMMIT only on a true answer; false, a throw or no gate never commits', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'metasheet-r88-gate-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  // A stand-in runner speaking the same protocol: GATE line, one answer line, then the receipt.
+  fs.writeFileSync(path.join(dir, 'metasheet-r88-migration-runner.cjs'), `
+    const out = r => process.stdout.write('\\n@@metasheet-r88-migrations@@' + JSON.stringify(r) + '\\n')
+    if (process.argv[2] !== 'apply') { out({ ok: true, target: '${target}', pending: [] }); process.exit(0) }
+    let buffer = ''
+    process.stdin.setEncoding('utf8')
+    process.stdin.on('data', c => { buffer += c })
+    process.stdin.on('end', () => {
+      const commit = buffer.split('\\n')[0].trim() === 'COMMIT'
+      out(commit ? { ok: true, phase: 'committed', committed: true, target: '${target}', migrated: ['m1'], pendingAfter: [] }
+        : { ok: false, phase: 'migrate', committed: false, reason: 'rolled back' })
+    })
+    process.stdout.write('noise\\n@@metasheet-r88-gate@@4242\\n')
+  `)
+  const apply = gate => runMigrationRunner(dir, dir, ['apply', target, 'm1', '4242'], process.env, { gate })
+  assert.equal((await apply(() => true)).committed, true)
+  assert.equal((await apply(() => false)).committed, false)
+  assert.equal((await apply(() => { throw new Error('pm2 down') })).committed, false)
+  assert.equal((await apply(() => 'yes')).committed, false)
+  assert.equal(runMigrationRunner(dir, dir, ['list'], process.env).ok, true)
 })
