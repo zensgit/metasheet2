@@ -2540,6 +2540,48 @@ describe('package 1b — the names on the task', () => {
   const thread = (...items: Array<Record<string, unknown>>) => () => jsonResponse(200, { items, total: items.length })
   const authorTexts = (el: HTMLElement) => shownAll(el, 'tasks-detail-comment-author').map((node) => node.textContent?.trim())
 
+  it.each([
+    ['Chinese', {
+      zh: true, remove: '移除', edit: '编辑', deleteText: '删除',
+      assigneeNames: ['移除负责人「Shared label · u1」', '移除负责人「Shared label · u2」'],
+      followerName: '移除关注人「Shared label · u5」',
+      editName: '编辑「Shared label · u1」的评论', deleteName: '删除「Shared label · u1」的评论',
+    }],
+    ['English', {
+      zh: false, remove: 'Remove', edit: 'Edit', deleteText: 'Delete',
+      assigneeNames: ['Remove assignee "Shared label · u1"', 'Remove assignee "Shared label · u2"'],
+      followerName: 'Remove follower "Shared label · u5"',
+      editName: 'Edit comment by "Shared label · u1"', deleteName: 'Delete comment by "Shared label · u1"',
+    }],
+  ] as const)('names detail buttons after the displayed person in %s', async (_locale, {
+    zh, remove, edit, deleteText, assigneeNames, followerName, editName, deleteName,
+  }) => {
+    h_.zh = zh
+    h_.detailReply.mockImplementation(() => jsonResponse(200, memberBody({
+      canEdit: true, canManageMembers: true,
+    }, {
+      assignees: [{ userId: 'u1', completedAt: null }, { userId: 'u2', completedAt: null }],
+      followers: ['u5'],
+    })))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: 'Shared label', status: 'active' },
+      u2: { name: 'Shared label', status: 'active' },
+      u5: { name: 'Shared label', status: 'active' },
+    } }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u1'), commentRow('c2', 'u2')))
+    const el = await mountAt('/tasks/t1')
+    const buttonLabels = (testId: string) => shownAll(el, testId).map((button) => [
+      button.textContent?.trim(),
+      button.getAttribute('aria-label'),
+    ])
+    expect(assigneeTexts(el)).toEqual(['Shared label · u1', 'Shared label · u2'])
+    expect(authorTexts(el)).toEqual(['Shared label · u1', 'Shared label · u2'])
+    expect(buttonLabels('tasks-detail-assignee-remove')).toEqual(assigneeNames.map((name) => [remove, name]))
+    expect(buttonLabels('tasks-detail-follower-remove')).toEqual([[remove, followerName]])
+    expect(buttonLabels('tasks-detail-comment-edit')).toEqual([[edit, editName]])
+    expect(buttonLabels('tasks-detail-comment-delete')).toEqual([[deleteText, deleteName]])
+  })
+
   it('disambiguates two assignees while keeping inactive and task access marks on their ids', async () => {
     h_.detailReply.mockImplementation(() => jsonResponse(200, body()))
     h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {

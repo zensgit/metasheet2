@@ -1,7 +1,7 @@
 /**
- * Names for the user ids a task page shows without a name of its own: the actors of the list page's
- * activity and the roster of the list members dialog. Each page or dialog holds its own instance.
- * Task details also use the answered task-access status, independently of these names.
+ * Names for people who appear without a name in task details, list activity or the list members
+ * roster. Each page or dialog holds its own instance. Task details also use the answered task-access
+ * status, independently of these names.
  *
  * Names come only from the people lookup (`resolvePeople`, `GET /api/tasks/people?ids=`). An id the
  * lookup gives no name stays as it is, and nothing is read into the missing name. Access status is
@@ -10,9 +10,14 @@
  * `request(ids)` asks only for ids not asked yet under the identity held (until `clear()`) that are
  * printable ASCII, 1 to 255 characters long, not `.` or `..`, and hold no comma. They go out in parts
  * of at most 50 ids and at most 4096 characters joined by commas, one part after the other. An `ok`
- * answer adds the names it gives for that part's ids. A 403 answer stops every lookup until another
- * identity is seen. Any other answer, a thrown call or no answer gives no names and stops the parts
- * still to go. A later request may retry the failed part and the parts that were not sent.
+ * answer adds the names it gives for that part's ids. A failure stops the parts still to go.
+ * Network failures, thrown calls, statuses of 500 or higher and rate limits queue the failed and
+ * unsent ids for retry on one timer. The delays are 5, 15 and 45 seconds, with at most three timers per
+ * failure streak. A call that sends at least one part and gets only successful answers removes
+ * its ids from the queue and resets the budget when the queue is empty. Clearing or changing the
+ * identity also resets the budget. Those actions, disposal and a 403 answer cancel the timer
+ * and empty the queue. A 403 stops every lookup until another identity is seen. Other failures
+ * leave the failed and unsent ids available for a later explicit request.
  *
  * Identity: the instance holds the identity a request would carry (`readDispatchIdentity`, the user
  * and org, read as the people picker and the task detail page read it) and compares it with `===`.
@@ -34,6 +39,8 @@ import { resolvePeople, type SearchPeopleResult } from './tasksApi'
 const PART_MAX_IDS = 50
 /** Most characters in one part of a lookup, its ids joined by commas. */
 const PART_MAX_CHARS = 4096
+const RETRY_DELAYS_MS = [5000, 15000, 45000]
+const RETRY_MAX_TIMERS = RETRY_DELAYS_MS.length
 const ID_MAX_LENGTH = 255
 const PRINTABLE_ID = /^[!-~]+$/
 
@@ -93,6 +100,28 @@ export function createTaskPeopleNames(options: { onSwitch?: () => void } = {}): 
   let asked = new Set<string>()
   let forbidden = false
   let disposed = false
+  const pending = new Set<string>()
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let retryStep = 0
+
+  function cancelRetries(): void {
+    if (retryTimer !== undefined) clearTimeout(retryTimer)
+    retryTimer = undefined
+    pending.clear()
+  }
+
+  function scheduleRetry(ids: readonly string[]): void {
+    if (forbidden || (retryTimer === undefined && retryStep >= RETRY_MAX_TIMERS)) return
+    for (const id of ids) pending.add(id)
+    if (retryTimer !== undefined) return
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined
+      const idsToRetry = [...pending]
+      pending.clear()
+      void request(idsToRetry)
+    }, RETRY_DELAYS_MS[retryStep])
+    retryStep += 1
+  }
 
   function identityHolds(): boolean {
     const current = readDispatchIdentity()
@@ -102,6 +131,8 @@ export function createTaskPeopleNames(options: { onSwitch?: () => void } = {}): 
     generation += 1
     asked = new Set()
     forbidden = false
+    cancelRetries()
+    retryStep = 0
     names.value = new Map()
     taskAccess.value = new Map()
     options.onSwitch?.()
@@ -129,9 +160,18 @@ export function createTaskPeopleNames(options: { onSwitch?: () => void } = {}): 
       // An answer that lands after a clear, a dispose or another identity is dropped.
       if (mine !== generation || !identityHolds()) return
       if (!result || result.kind !== 'ok') {
-        if (result?.kind === 'forbidden') forbidden = true
-        else {
-          for (const id of fresh.slice(completed)) asked.delete(id)
+        if (result?.kind === 'forbidden') {
+          forbidden = true
+          cancelRetries()
+        } else {
+          const remaining = fresh.slice(completed)
+          for (const id of remaining) asked.delete(id)
+          if (
+            !result || result.kind === 'rate_limited'
+            || (result.kind === 'error' && (result.status === 0 || result.status >= 500))
+          ) {
+            scheduleRetry(remaining)
+          }
         }
         return
       }
@@ -146,11 +186,19 @@ export function createTaskPeopleNames(options: { onSwitch?: () => void } = {}): 
       names.value = next
       taskAccess.value = nextAccess
     }
+    if (completed === 0) return
+    for (const id of fresh) pending.delete(id)
+    if (pending.size === 0) {
+      cancelRetries()
+      retryStep = 0
+    }
   }
 
   function clear(): void {
     generation += 1
     asked = new Set()
+    cancelRetries()
+    retryStep = 0
     names.value = new Map()
     taskAccess.value = new Map()
   }
@@ -163,6 +211,7 @@ export function createTaskPeopleNames(options: { onSwitch?: () => void } = {}): 
     if (disposed) return
     disposed = true
     generation += 1
+    cancelRetries()
     stopSessionSwitch()
     if (typeof window !== 'undefined') window.removeEventListener('storage', onStorage)
   }

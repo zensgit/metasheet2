@@ -37,6 +37,7 @@ vi.mock('../src/composables/useLocale', () => ({
 
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { TASKS_EN, TASKS_ZH } from '../src/tasks/labels'
+import { createTaskPeopleNames } from '../src/tasks/taskPeopleNames'
 import type { GetTaskResult, PersonOption, TaskDetail } from '../src/tasks/tasksApi'
 import TasksView from '../src/views/tasks/TasksView.vue'
 
@@ -369,5 +370,328 @@ describe('Task member access marks', () => {
     pending.resolve(response())
     await flush()
     expect(mocks.apiFetch).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Retrying task people lookups', () => {
+  let lookup: ReturnType<typeof createTaskPeopleNames> | undefined
+
+  function startLookup(onSwitch?: () => void) {
+    lookup = createTaskPeopleNames({ onSwitch })
+    return lookup
+  }
+
+  const lookupUrls = () => mocks.apiFetch.mock.calls.map(([url]) => url)
+  const lookupUrl = (...ids: string[]) => `/api/tasks/people?ids=${ids.join(',')}`
+  const taskMemberUrl = lookupUrl('blocked', 'allowed', 'unknown', 'unnamed', 'watcher')
+
+  async function switchLookupIdentity(): Promise<void> {
+    mocks.identity = 'viewer-b'
+    window.localStorage.setItem('auth_token', 'test-session-b')
+    notifyAuthPrincipalChange()
+    await flush()
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    app?.unmount()
+    app = null
+    lookup?.dispose()
+    lookup = undefined
+    vi.useRealTimers()
+  })
+
+  it('retries a 500 after five seconds and adds the returned name', async () => {
+    const names = startLookup()
+    const url = lookupUrl('directory-only')
+    mocks.apiFetch
+      .mockResolvedValueOnce(response(500))
+      .mockResolvedValueOnce(response(200, [person('directory-only', true, 'Directory label')]))
+
+    await names.request(['directory-only'])
+    expect(lookupUrls()).toEqual([url])
+    expect(names.nameOf('directory-only')).toBe('')
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(lookupUrls()).toEqual([url])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lookupUrls()).toEqual([url, url])
+    expect(names.nameOf('directory-only')).toBe('Directory label')
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each([
+    ['a thrown fetch', () => mocks.apiFetch.mockRejectedValueOnce(new TypeError('Connection unavailable'))],
+    ['a 429', () => mocks.apiFetch.mockResolvedValueOnce(response(429))],
+    ['a 503', () => mocks.apiFetch.mockResolvedValueOnce(response(503))],
+  ])('retries %s', async (_failure, failNextFetch) => {
+    const names = startLookup()
+    failNextFetch()
+    await names.request(['blocked'])
+    expect(lookupUrls()).toEqual([lookupUrl('blocked')])
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(lookupUrls()).toEqual([lookupUrl('blocked'), lookupUrl('blocked')])
+    expect(names.nameOf('blocked')).toBe(options[0].name)
+  })
+
+  it('stops after a 403 without leaving a retry timer', async () => {
+    const names = startLookup()
+    mocks.apiFetch.mockResolvedValueOnce(response(403))
+    await names.request(['first'])
+    expect(vi.getTimerCount()).toBe(0)
+    await names.request(['second'])
+    await vi.advanceTimersByTimeAsync(70_000)
+    expect(lookupUrls()).toEqual([lookupUrl('first')])
+  })
+
+  it('cancels an armed retry on a 403 and leaves no timer when a pending failure arrives', async () => {
+    const names = startLookup()
+    mocks.apiFetch.mockResolvedValueOnce(response(500))
+    await names.request(['queued'])
+    expect(vi.getTimerCount()).toBe(1)
+
+    const late = deferred<Response>()
+    mocks.apiFetch.mockReturnValueOnce(late.promise).mockResolvedValueOnce(response(403))
+    const inFlight = names.request(['in-flight'])
+    await names.request(['forbidden'])
+    expect(vi.getTimerCount()).toBe(0)
+    late.resolve(response(500))
+    await inFlight
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(70_000)
+    expect(lookupUrls()).toEqual([lookupUrl('queued'), lookupUrl('in-flight'), lookupUrl('forbidden')])
+  })
+
+  it.each([
+    ['a 404', () => response(404)],
+    ['a 422', () => response(422)],
+    ['a malformed 200', () => response(200, [{}])],
+    ['a missing organization', () => ({ status: 422, json: async () => ({ error: { code: 'ORG_MISSING' } }) }) as Response],
+  ])('leaves ids available for an explicit request after %s without retrying', async (_failure, reply) => {
+    const names = startLookup()
+    mocks.apiFetch.mockResolvedValueOnce(reply())
+    await names.request(['blocked'])
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(70_000)
+    expect(lookupUrls()).toEqual([lookupUrl('blocked')])
+    await names.request(['blocked'])
+    expect(lookupUrls()).toEqual([lookupUrl('blocked'), lookupUrl('blocked')])
+    expect(names.nameOf('blocked')).toBe(options[0].name)
+  })
+
+  it('sends at zero, five, twenty and sixty-five seconds and then waits for an explicit request', async () => {
+    const names = startLookup()
+    const url = lookupUrl('blocked')
+    mocks.apiFetch.mockResolvedValue(response(500))
+
+    await names.request(['blocked'])
+    expect(lookupUrls()).toEqual([url])
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(lookupUrls()).toEqual([url])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lookupUrls()).toEqual([url, url])
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(lookupUrls()).toEqual([url, url])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lookupUrls()).toEqual([url, url, url])
+    await vi.advanceTimersByTimeAsync(44_999)
+    expect(lookupUrls()).toEqual([url, url, url])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lookupUrls()).toEqual([url, url, url, url])
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(lookupUrls()).toEqual([url, url, url, url])
+
+    await names.request([])
+    await names.request(['blocked'])
+    expect(lookupUrls()).toEqual([url, url, url, url, url])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('keeps the retry step when fifty ids succeed and the remaining ten fail', async () => {
+    const names = startLookup()
+    const ids = Array.from({ length: 60 }, (_, index) => `person-${index}`)
+    const firstPart = lookupUrl(...ids.slice(0, 50))
+    const lastPart = lookupUrl(...ids.slice(50))
+    mocks.apiFetch
+      .mockResolvedValue(response(500))
+      .mockResolvedValueOnce(response(500))
+      .mockResolvedValueOnce(response(200, [person(ids[0], true, 'Directory label')]))
+
+    await names.request(ids)
+    expect(lookupUrls()).toEqual([firstPart])
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(lookupUrls()).toEqual([firstPart, firstPart, lastPart])
+    expect(names.nameOf(ids[0])).toBe('Directory label')
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(lookupUrls()).toEqual([firstPart, firstPart, lastPart])
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(lookupUrls()).toEqual([firstPart, firstPart, lastPart, lastPart])
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(lookupUrls()).toEqual([firstPart, firstPart, lastPart, lastPart, lastPart])
+    await vi.advanceTimersByTimeAsync(600_000)
+    expect(lookupUrls()).toEqual([firstPart, firstPart, lastPart, lastPart, lastPart])
+  })
+
+  it('starts the next failure at five seconds after a fully successful retry', async () => {
+    const names = startLookup()
+    const first = lookupUrl('first')
+    const second = lookupUrl('second')
+    mocks.apiFetch.mockResolvedValueOnce(response(500))
+    await names.request(['first'])
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(lookupUrls()).toEqual([first, first])
+
+    mocks.apiFetch.mockResolvedValueOnce(response(500))
+    await names.request(['second'])
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(lookupUrls()).toEqual([first, first, second])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lookupUrls()).toEqual([first, first, second, second])
+  })
+
+  it('cancels the retry and resets the delay when an explicit request succeeds', async () => {
+    const names = startLookup()
+    const first = lookupUrl('first')
+    const second = lookupUrl('second')
+    mocks.apiFetch.mockResolvedValueOnce(response(500))
+    await names.request(['first'])
+    expect(vi.getTimerCount()).toBe(1)
+    await names.request(['first'])
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(lookupUrls()).toEqual([first, first])
+
+    mocks.apiFetch.mockResolvedValueOnce(response(500))
+    await names.request(['second'])
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(lookupUrls()).toEqual([first, first, second])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lookupUrls()).toEqual([first, first, second, second])
+  })
+
+  it('shares the first timer across failures and skips ids already requested again', async () => {
+    const names = startLookup()
+    const first = lookupUrl('first', 'second')
+    const third = lookupUrl('third')
+    mocks.apiFetch.mockResolvedValueOnce(response(500)).mockResolvedValueOnce(response(500))
+    await names.request(['first', 'second'])
+    await vi.advanceTimersByTimeAsync(1000)
+    await names.request(['third'])
+    expect(vi.getTimerCount()).toBe(1)
+
+    await names.request(['second'])
+    expect(vi.getTimerCount()).toBe(1)
+    const late = deferred<Response>()
+    mocks.apiFetch.mockReturnValueOnce(late.promise).mockResolvedValueOnce(response(500))
+    const inFlight = names.request(['first'])
+    await vi.advanceTimersByTimeAsync(3999)
+    expect(lookupUrls()).toEqual([first, third, lookupUrl('second'), lookupUrl('first')])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lookupUrls()).toEqual([first, third, lookupUrl('second'), lookupUrl('first'), third])
+    late.resolve(response(200, []))
+    await inFlight
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(lookupUrls()).toEqual([first, third, lookupUrl('second'), lookupUrl('first'), third])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lookupUrls()).toEqual([first, third, lookupUrl('second'), lookupUrl('first'), third, third])
+  })
+
+  it('includes a new failure when the last retry timer is already armed', async () => {
+    const names = startLookup()
+    const first = lookupUrl('first')
+    mocks.apiFetch.mockResolvedValue(response(500))
+    await names.request(['first'])
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(lookupUrls()).toEqual([first, first, first])
+    await names.request(['second'])
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(lookupUrls()).toEqual([first, first, first, lookupUrl('second'), lookupUrl('first', 'second')])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('sends no retry after the detail page unmounts', async () => {
+    mocks.apiFetch.mockResolvedValueOnce(response(500))
+    await mount()
+    expect(lookupUrls()).toEqual([taskMemberUrl])
+    app!.unmount()
+    app = null
+    await vi.advanceTimersByTimeAsync(70_000)
+    expect(lookupUrls()).toEqual([taskMemberUrl])
+  })
+
+  it('cancels the timer when a lookup is disposed', async () => {
+    const names = startLookup()
+    mocks.apiFetch.mockResolvedValueOnce(response(500))
+    await names.request(['blocked'])
+    expect(vi.getTimerCount()).toBe(1)
+    names.dispose()
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(70_000)
+    expect(lookupUrls()).toEqual([lookupUrl('blocked')])
+  })
+
+  it('clears the retry for old ids when moving to another task', async () => {
+    mocks.apiFetch.mockResolvedValueOnce(response(500))
+    await mount()
+    expect(lookupUrls()).toEqual([taskMemberUrl])
+
+    mocks.getTask.mockResolvedValue({ kind: 'ok', task: task({
+      id: 'task-b', assignees: [{ userId: 'new-assignee', completedAt: null }], followers: ['new-follower'],
+    }) })
+    mocks.getTaskPeople.mockResolvedValue({ kind: 'ok', people: new Map() })
+    await router.push('/tasks/task-b')
+    await flush()
+    const current = lookupUrl('new-assignee', 'new-follower')
+    expect(lookupUrls()).toEqual([taskMemberUrl, current])
+    await vi.advanceTimersByTimeAsync(70_000)
+    expect(lookupUrls()).toEqual([taskMemberUrl, current])
+  })
+
+  it('detects an unobserved identity switch when the timer fires without sending old ids', async () => {
+    const onSwitch = vi.fn()
+    const names = startLookup(onSwitch)
+    mocks.apiFetch.mockResolvedValueOnce(response(500))
+    await names.request(['blocked'])
+    expect(vi.getTimerCount()).toBe(1)
+    mocks.identity = 'viewer-b'
+    await vi.advanceTimersByTimeAsync(70_000)
+    expect(onSwitch).toHaveBeenCalledTimes(1)
+    expect(names.identitySwitches()).toBe(1)
+    expect(lookupUrls()).toEqual([lookupUrl('blocked')])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each(['clear', 'identity switch'])('cancels the old timer and resets the delay after %s', async (event) => {
+    const names = startLookup()
+    mocks.apiFetch.mockResolvedValueOnce(response(500))
+    await names.request(['former'])
+    expect(vi.getTimerCount()).toBe(1)
+    if (event === 'clear') names.clear()
+    else await switchLookupIdentity()
+    expect(vi.getTimerCount()).toBe(0)
+
+    mocks.apiFetch.mockResolvedValueOnce(response(500))
+    await names.request(['current'])
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(lookupUrls()).toEqual([lookupUrl('former'), lookupUrl('current'), lookupUrl('current')])
+  })
+
+  it.each(['clear', 'disposal', 'identity switch'])('drops a retry answer that lands after %s', async (event) => {
+    const names = startLookup()
+    const late = deferred<Response>()
+    mocks.apiFetch.mockResolvedValueOnce(response(500)).mockReturnValueOnce(late.promise)
+    await names.request(['blocked'])
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(lookupUrls()).toEqual([lookupUrl('blocked'), lookupUrl('blocked')])
+    if (event === 'clear') names.clear()
+    else if (event === 'disposal') names.dispose()
+    else await switchLookupIdentity()
+    late.resolve(response())
+    await flush()
+    expect(names.nameOf('blocked')).toBe('')
+    expect([...names.taskAccess.value]).toEqual([])
   })
 })

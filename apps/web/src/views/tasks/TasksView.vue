@@ -88,6 +88,7 @@
                   v-if="canManageTaskMembers"
                   type="button"
                   data-testid="tasks-detail-assignee-remove"
+                  :aria-label="fmt.assigneeRemoveNamed(personName(assignee.userId))"
                   :disabled="detailActionPending"
                   @click="onRemoveAssignee(assignee.userId)"
                 >{{ t.remove }}</button>
@@ -340,6 +341,7 @@
                     v-if="canManageTaskMembers"
                     type="button"
                     data-testid="tasks-detail-follower-remove"
+                    :aria-label="fmt.followerRemoveNamed(personName(followerId))"
                     :disabled="detailActionPending"
                     @click="onRemoveFollower(followerId)"
                   >{{ t.remove }}</button>
@@ -446,12 +448,14 @@
                       <button
                         type="button"
                         data-testid="tasks-detail-comment-edit"
+                        :aria-label="fmt.commentEditNamed(personName(comment.authorId))"
                         :disabled="detailActionPending"
                         @click="onStartEditComment(comment)"
                       >{{ t.edit }}</button>
                       <button
                         type="button"
                         data-testid="tasks-detail-comment-delete"
+                        :aria-label="fmt.commentDeleteNamed(personName(comment.authorId))"
                         :disabled="detailActionPending"
                         @click="onDeleteComment(comment.id)"
                       >{{ t.delete }}</button>
@@ -613,8 +617,8 @@
                 </label>
                 <ul v-if="newAssignees.size" class="tasks-view__create-people">
                   <li v-for="[id, name] in newAssignees" :key="id" data-testid="tasks-create-assignee" :data-person-id="id">
-                    <span>{{ name || id }}</span>
-                    <button type="button" data-testid="tasks-create-assignee-remove" :aria-label="`${t.remove} ${name || id}`" @click="newAssignees.delete(id)">{{ t.remove }}</button>
+                    <span>{{ createAssigneeLabel(id, name) }}</span>
+                    <button type="button" data-testid="tasks-create-assignee-remove" :aria-label="`${t.remove} ${createAssigneeLabel(id, name)}`" @click="newAssignees.delete(id)">{{ t.remove }}</button>
                   </li>
                 </ul>
                 <button
@@ -894,6 +898,7 @@ import {
 } from '../../tasks/tasksApi'
 import { isSameDispatchIdentity, readDispatchIdentity } from '../../tasks/recordTaskDispatchIdentity'
 import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
+import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
 import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
 import { taskSourceRecordPath } from '../../tasks/taskSourceLink'
 import { formatDueDisplay, formatStartDisplay, formatViewerInstant } from '../../tasks/tasksDateDisplay'
@@ -1030,6 +1035,12 @@ const titleComposing = ref(false)
 const newCompletionMode = ref<CompletionMode>('all')
 const newCreatorAssigned = ref(true)
 const newAssignees = ref(new Map<string, string>())
+const newAssigneesByName = computed(() => peopleByName(newAssignees.value))
+
+function createAssigneeLabel(id: string, name: string): string {
+  return personLabel(id, name, newAssigneesByName.value)
+}
+
 const createPeoplePickerOpen = ref(false)
 // The create form's due date and time, as their controls report them (`''` when empty). Clearing
 // the date clears the time too: the time control is off without a date.
