@@ -482,6 +482,7 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
   const sealHits = new Map(SEAL_TOKENS.map((token) => [token, []]))
   const forms = Object.fromEntries(Object.keys(FORMS).map((form) => [form, []]))
   const specifiers = []
+  const reportRoutes = new Set()
   const helperSet = new Set(helperCalls)
   const functionStack = []
   // The SEAL anchors around the node being visited, innermost last: { fn } for a named function,
@@ -714,6 +715,10 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
       }
       const named = calleeName(node.expression)
       if (named) {
+        if (named.name === 'resolveAttendanceReportOrgV1') {
+          const route = anchorStack.at(-1)?.route
+          if (route) reportRoutes.add(route)
+        }
         const line = lineOf(named.node)
         for (const entry of calls) if (named.name.endsWith(entry.name)) hit(entry.token, line)
         let helper = helperSet.has(named.name) ? named.name : null
@@ -776,7 +781,7 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
     if (pushedAnchor) anchorStack.pop()
   }
   visit(sourceFile)
-  return { tokenHits, sealHits, forms, specifiers }
+  return { tokenHits, sealHits, forms, specifiers, reportRoutes }
 }
 
 // name -> (facts) => occurrences. Order is the pin order.
@@ -1642,6 +1647,12 @@ export function evaluate({ source, headPins, base }) {
   if (headPins.schema !== PIN_SCHEMA) problems.push(`the HEAD pin file has schema ${schemaLabel(headPins.schema)}; this ratchet reads schema ${PIN_SCHEMA}`)
   const exclusions = headPins.exclusions ?? []
   const measured = measure(source, headPins.tokens, exclusions)
+  // A missing resolver can also be replaced with a constant, which adds zero legacy reads.
+  // Count distinct route registrations, including both payroll export URLs. The S2 matrix
+  // verifies the exact census IDs, registered paths and behavior at each of those sites.
+  const spec = { tokens: allTokens(headPins.tokens), helperCalls: headPins.tokens.helperCalls }
+  const { reportRoutes } = analyzeFile(createSource(source), PLUGIN_INDEX, 'js', spec)
+  if (reportRoutes.size !== 24) problems.push(`AOI-2 report resolver covers ${reportRoutes.size} route registrations, expected 24`)
   const seal = measureSeal(source, headPins.seal, exclusions, headPins.tokens)
   const stale = diffPins(headPins, measured, seal.goes)
   problems.push(...seal.problems, ...stale.map((line) => `pin file out of date: ${line}`))
