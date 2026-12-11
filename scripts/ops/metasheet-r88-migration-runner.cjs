@@ -4,7 +4,9 @@
 // (env or file provider) -> connection-config -> PoolManager -> db.
 //
 //   list                                          target fingerprint, server clock, pending names
-//   apply <target> <name,name,...> [secret-hash]  run exactly the approved names
+//   apply <target> <names> <pid> [secret-hash]    run exactly the approved names; roll back unless
+//                                                 the confirmed backend process <pid> is still alive
+//                                                 right before COMMIT
 //   confirm <target> <pid> [secret-hash]          the backend process <pid> itself is connected to
 //                                                 this database right now
 //
@@ -74,6 +76,15 @@ function backendSockets(pid) {
   })
 }
 
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error.code === 'EPERM'
+  }
+}
+
 // Mirrors SecretManager#createProvider: only SECRET_PROVIDER=file with a path reads a file.
 function fileProviderInUse() {
   return process.env.SECRET_PROVIDER === 'file' && !!process.env.SECRET_FILE_PATH
@@ -88,10 +99,12 @@ function secretFileHash() {
 const SECRET_CHANGED = 'The secret file is not the one the backend was restarted with; stopped'
 
 async function main() {
-  const [mode, expectedTarget, third, expectedSecret] = process.argv.slice(2)
-  if (!['list', 'apply', 'confirm'].includes(mode)) throw new Error('usage: list | apply <target> <names> [secret-hash] | confirm <target> <pid> [secret-hash]')
-  const approvedList = mode === 'apply' ? third : ''
-  const backendPid = mode === 'confirm' ? Number(third) : 0
+  const [mode, expectedTarget, ...rest] = process.argv.slice(2)
+  if (!['list', 'apply', 'confirm'].includes(mode)) throw new Error('usage: list | apply <target> <names> <pid> [secret-hash] | confirm <target> <pid> [secret-hash]')
+  const approvedList = mode === 'apply' ? rest[0] : ''
+  const backendPid = mode === 'apply' ? Number(rest[1]) : mode === 'confirm' ? Number(rest[0]) : 0
+  const expectedSecret = mode === 'apply' ? rest[2] : mode === 'confirm' ? rest[1] : undefined
+  if (mode !== 'list' && (!Number.isSafeInteger(backendPid) || backendPid <= 0)) throw new Error(mode + ' needs the confirmed backend process id')
   const fileSecret = fileProviderInUse()
   const secretSource = fileSecret ? 'file' : 'env'
   const bound = mode === 'apply' || mode === 'confirm'
@@ -188,6 +201,13 @@ async function main() {
             await all[name].up(trx)
             await sql`INSERT INTO kysely_migration (name, timestamp) VALUES (${name}, ${new Date().toISOString()})`.execute(trx)
             migrated.push(name)
+          }
+          // The confirmed backend process must still exist right before COMMIT; PM2 replacing it means
+          // the process serving now was never confirmed: roll the whole run back.
+          if (!processAlive(backendPid)) {
+            refusal = 'The confirmed backend process ' + backendPid + ' is gone (PM2 replaced or restarted it); the run was rolled back'
+            migrated.length = 0
+            throw new Error('REFUSED')
           }
           stage = 'committing'
         })
