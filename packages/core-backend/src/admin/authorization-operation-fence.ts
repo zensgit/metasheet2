@@ -160,6 +160,13 @@ const YIDA_LAYOUT_FUNCTIONS = new Set(['integration_yida_generated_layout_immuta
 // authorization tables. Pin the entire ordered pg_proc projection, including bodies and settings.
 const PROJECT_DELETE_FUNCTION_PROFILE = '2704da5fa9cf8526d653851a30faef18a7df8971524ff9fa072cd0e2045b062f'
 
+// This trigger belongs to meta_records and cannot run from an authorization write.
+// Pin its complete pg_proc projection for both the original and project-retention migrations.
+const STOCK_PREP_HANDOFF_FUNCTION_PROFILES = new Set([
+  'f52748190e1a8979ffc3ea75fcc1f3a46330d0d9400e6dd178b13740901319bb',
+  '78079e3e6d7c769adca578fe69bf1b936570bcfca1355506ab96fae71b373071',
+])
+
 // Measured after zzzz20261209120000_directory_web_login on PostgreSQL 15, C/UTF8.
 // The only new dependency on a fenced table is the inbound RESTRICT FK to directory_integrations.
 const DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE = '58596a7e88c444ff2418a1eb63408aef2959e8157ae271a3b9e81bf05d464873'
@@ -190,6 +197,7 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   const d21 = rows.map(() => [] as CatalogRow[])
   const yidaLayout = rows.map(() => [] as CatalogRow[])
   const projectDeleteFunctions: CatalogRow[] = []
+  const handoffRecordFunctions: CatalogRow[] = []
   const webLoginForeignKeys: CatalogRow[] = []
   const ownerReviewForeignKeys: CatalogRow[] = []
   for (const [section, catalog] of rows.entries()) {
@@ -206,6 +214,10 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
         projectDeleteFunctions.push(row)
         continue
       }
+      if (section === 7 && row.proname === 'guard_stock_prep_handoff_record') {
+        handoffRecordFunctions.push(row)
+        continue
+      }
       const partition = section === 2 && N78_FOREIGN_KEY_SOURCES.has(String(row.source)) ? n78
         : belongsToB2Catalog(section, row) ? additions
           : belongsToD21Catalog(section, row) ? d21
@@ -218,6 +230,7 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   // when both additions exist, each must match its own complete digest.
   if (n78[2].length > 0 && schemaDigest(n78) !== N78_CATALOG_ADDITIONS) return undefined
   if (projectDeleteFunctions.length > 0 && schemaDigest(projectDeleteFunctions) !== PROJECT_DELETE_FUNCTION_PROFILE) return undefined
+  if (handoffRecordFunctions.length > 0 && !STOCK_PREP_HANDOFF_FUNCTION_PROFILES.has(schemaDigest(handoffRecordFunctions))) return undefined
   if (ownerReviewForeignKeys.length > 0 && schemaDigest(ownerReviewForeignKeys) !== DIRECTORY_OWNER_REVIEW_FOREIGN_KEY_PROFILE) return undefined
   if (webLoginForeignKeys.length > 0 && schemaDigest(webLoginForeignKeys) !== DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE) return undefined
   if (schemaDigest(additions) === B2_CATALOG_ADDITIONS
