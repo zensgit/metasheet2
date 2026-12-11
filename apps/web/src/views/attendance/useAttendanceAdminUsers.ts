@@ -1,4 +1,4 @@
-import { ref, type Ref } from 'vue'
+import { getCurrentScope, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { apiFetch as defaultApiFetch } from '../../utils/api'
 
 type Translate = (en: string, zh: string) => string
@@ -78,8 +78,33 @@ export function useAttendanceAdminUsers({
   const loading = ref(false)
   const statusMessage = ref('')
 
+  const scopedDirectory = endpoint === '/api/attendance-admin/users/search'
+  const resultQuery = ref<string | null>(null)
+  const matchedWithPinyin = ref(false)
+  let requestId = 0
+
+  if (scopedDirectory) {
+    if (getCurrentScope()) onScopeDispose(invalidateSearch)
+    watch(searchQuery, invalidateSearch, { flush: 'sync' })
+    watch([() => orgId?.value, () => globalScope?.value], () => {
+      invalidateSearch()
+      users.value = []
+      matchedWithPinyin.value = false
+    }, { flush: 'sync' })
+  }
+
+  function invalidateSearch() {
+    requestId += 1
+    resultQuery.value = null
+    loading.value = false
+    statusMessage.value = ''
+  }
+
   async function loadUsers(query = searchQuery.value) {
     if (!isSessionCurrent()) return
+    const currentRequest = ++requestId
+    const isCurrent = () => (!scopedDirectory || currentRequest === requestId) && isSessionCurrent()
+    resultQuery.value = null
     loading.value = true
     statusMessage.value = ''
     try {
@@ -88,7 +113,7 @@ export function useAttendanceAdminUsers({
       if (normalizedQuery) {
         params.set('q', normalizedQuery)
       }
-      if (endpoint === '/api/attendance-admin/users/search') {
+      if (scopedDirectory) {
         if (globalScope?.value === true) {
           params.set('scope', 'global')
         } else {
@@ -102,7 +127,7 @@ export function useAttendanceAdminUsers({
         }
       }
       const response = await apiFetch(`${endpoint}${params.size ? `?${params.toString()}` : ''}`)
-      if (!isSessionCurrent()) return
+      if (!isCurrent()) return
       if (response.status === 403) {
         adminForbidden && (adminForbidden.value = true)
         users.value = []
@@ -110,27 +135,28 @@ export function useAttendanceAdminUsers({
         return
       }
       const data = await readJson(response)
-      if (!isSessionCurrent()) return
+      if (!isCurrent()) return
       if (!response.ok || data?.ok !== true) {
         throw new Error(String((data?.error as Record<string, unknown> | undefined)?.message || tr('Failed to load users', '加载用户失败')))
       }
 
-      const items = data?.data && typeof data.data === 'object'
-        ? (data.data as Record<string, unknown>).items
-        : []
+      const page = data.data as { items?: unknown; matchMode?: unknown } | null
+      const items = page?.items
       // Normalise the optional email at the boundary: users created without one come back with null (#6344).
       users.value = Array.isArray(items)
         ? (items as AttendanceAdminUserSearchItem[]).map((item) => (
           typeof item?.email === 'string' ? item : { ...item, email: '' }
         ))
         : []
+      matchedWithPinyin.value = scopedDirectory && page?.matchMode === 'pinyin'
+      resultQuery.value = normalizedQuery
     } catch (error: unknown) {
-      if (!isSessionCurrent()) return
+      if (!isCurrent()) return
       statusMessage.value = error instanceof Error && error.message
         ? error.message
         : tr('Failed to load users', '加载用户失败')
     } finally {
-      if (isSessionCurrent()) loading.value = false
+      if (isCurrent()) loading.value = false
     }
   }
 
@@ -161,6 +187,8 @@ export function useAttendanceAdminUsers({
     loading,
     loadUsers,
     searchQuery,
+    resultQuery,
+    matchedWithPinyin,
     statusMessage,
     users,
   }

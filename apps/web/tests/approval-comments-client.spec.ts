@@ -14,6 +14,7 @@ vi.mock('../src/utils/api', () => ({
 import {
   createApprovalCommentsClient,
   fetchApprovalCommentMentionCandidates,
+  fetchApprovalCommentMentionPage,
   ApprovalCommentsUnsupportedOperationError,
 } from '../src/approvals/approvalCommentsClient'
 
@@ -380,6 +381,15 @@ describe('fetchApprovalCommentMentionCandidates', () => {
 
     expect(apiFetchMock.mock.calls[0]?.[0]).toBe('/api/approvals/apv_1/comments/mention-candidates')
     expect(result).toEqual([{ id: 'user_2', name: 'Bob', email: 'bob@x.io' }])
+  })
+
+  it('accepts only a boolean capability and encodes the scoped search URL', async () => {
+    for (const capability of [true, false, 'true', undefined]) {
+      apiFetchMock.mockResolvedValueOnce(jsonResponse({ ok: true, data: { users: [], pinyinSearch: capability } }))
+      expect(await fetchApprovalCommentMentionPage('scope/1', { q: '单 & sx', limit: 7 }))
+        .toEqual({ users: [], pinyinSearch: capability === true })
+      expect(apiFetchMock).toHaveBeenLastCalledWith('/api/approvals/scope%2F1/comments/mention-candidates?q=%E5%8D%95+%26+sx&limit=7')
+    }
   })
 
   it('drops entries with a blank id', async () => {

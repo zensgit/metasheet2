@@ -4,6 +4,7 @@ import type { Socket } from 'socket.io';
 import type { AthenaDocument, DocumentVersion } from '../data-adapters/AthenaAdapter';
 import type { QueryResult } from '../data-adapters/BaseAdapter';
 import type { ApprovalHistoryEntry, ApprovalRequest, BOMItem, PLMItemMetadata, PLMProduct } from '../data-adapters/PLMAdapter';
+import type { QueryFn } from '../multitable/permission-service';
 import type { ConfigValue } from '../services/ConfigService';
 import type { CollectionDefinition } from '../types/collection';
 import type { Repository } from '../core/database/Repository';
@@ -393,6 +394,15 @@ export interface CommentMentionSummary {
     items: CommentMentionSummaryItem[];
 }
 
+/** A verified ordinary session from a successful live sheet-read gate. Internal service input. */
+export type CommentMentionSearchScope = { actorId: string; orgId: string }
+export type CommentMentionSearchOptions = {
+  q?: string
+  limit?: number
+  match?: 'exact-email'
+  resolvePhoneticScope?: (query: QueryFn) => Promise<CommentMentionSearchScope | undefined>
+}
+
 /** A candidate user for @-mention autocomplete. */
 export interface CommentMentionCandidate {
     id: string;
@@ -485,7 +495,7 @@ export interface ICommentService {
      */
     listMentionCandidates(
       spreadsheetId: string,
-      options?: { q?: string; limit?: number; match?: 'exact-email' },
+      options?: CommentMentionSearchOptions,
     ): Promise<{ items: CommentMentionCandidate[] }>;
     /**
      * #5831 part B — the distinct sheets holding a comment the caller's inbox would list (by someone

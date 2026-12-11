@@ -27,6 +27,10 @@
  * person-directory route in routes/univer-meta.ts). It removes the UI's automatic term-less request;
  * against a deliberate caller the per-request bound is MENTION_CANDIDATES_MAX_ITEMS alone.
  */
+export function isCommentMentionPinyinEnabled(): boolean {
+  return process.env.MULTITABLE_COMMENT_MENTION_PINYIN_ENABLED === 'true'
+}
+
 export const MENTION_CANDIDATES_MAX_ITEMS = 50
 export const MENTION_CANDIDATES_MIN_QUERY_LENGTH = 1
 

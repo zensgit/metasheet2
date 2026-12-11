@@ -68,6 +68,7 @@ vi.mock('../src/approvals/approvalCommentsClient', () => ({
     addReaction: vi.fn(),
     removeReaction: vi.fn(),
   }),
+  fetchApprovalCommentMentionPage: vi.fn().mockResolvedValue({ users: [], pinyinSearch: false }),
   fetchApprovalCommentMentionCandidates: vi.fn().mockResolvedValue([]),
 }))
 

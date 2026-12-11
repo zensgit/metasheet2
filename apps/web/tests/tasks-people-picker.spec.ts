@@ -344,7 +344,7 @@ describe('TaskPeoplePicker', () => {
     })
   }
 
-  it('assignee mode: someone who cannot use tasks yet is marked, cannot be ticked, and confirm hands back only the ticked ids', async () => {
+  it('assignee mode: a pinyin search shows task access and confirms eligible selections by id', async () => {
     mocks.apiFetch.mockResolvedValue(jsonResponse(200, searchBody([
       row('u1', '张三', 'zh***@example.test', false),
       row('u2', '张伟', 'zw***@example.test'),
@@ -352,8 +352,9 @@ describe('TaskPeoplePicker', () => {
     ])))
     const { el, confirmed } = mountPicker('assignee')
     await flush()
-    type(el, '张')
+    type(el, 'zhang')
     await pause()
+    expect(urls()).toEqual(['/api/tasks/people?q=zhang'])
     const blocked = el.querySelector<HTMLElement>('[data-person-id="u1"]')!
     expect(blocked.querySelector('[data-testid="task-people-picker-no-access"]')!.textContent).toBe(TASKS_ZH.peopleCannotUseTasks)
     expect(blocked.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true)
@@ -367,12 +368,13 @@ describe('TaskPeoplePicker', () => {
     expect(confirmed).toEqual([{ ids: ['u3', 'u2'], names: { u3: '张亮', u2: '张伟' } }])
   })
 
-  it('follower mode: the same person is marked and can be ticked', async () => {
+  it('follower mode: an initials search can select a marked person by id', async () => {
     mocks.apiFetch.mockResolvedValue(jsonResponse(200, searchBody([row('u1', '张三', 'zh***@example.test', false)])))
     const { el, confirmed } = mountPicker('follower')
     await flush()
-    type(el, '张')
+    type(el, 'zs')
     await pause()
+    expect(urls()).toEqual(['/api/tasks/people?q=zs'])
     expect(el.querySelector('[data-testid="task-people-picker-no-access"]')).not.toBeNull()
     tick(el, 'u1')
     await flush()

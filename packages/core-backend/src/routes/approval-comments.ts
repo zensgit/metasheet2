@@ -37,6 +37,7 @@ import type { Request, Response } from 'express'
 import { Router } from 'express'
 import { authenticate } from '../middleware/auth'
 import { rbacGuard } from '../rbac/rbac'
+import { poolManager } from '../integration/db/connection-pool'
 import { pool } from '../db/pg'
 import {
   createApprovalComment,
@@ -101,7 +102,7 @@ export function approvalCommentsRouter(): Router {
 
         const q = typeof req.query.q === 'string' ? req.query.q : undefined
         const limit = Number.parseInt(String(req.query.limit ?? ''), 10)
-        const result = await listMentionCandidates(pool, {
+        const result = await listMentionCandidates(poolManager.get(), {
           instanceId: req.params.id,
           viewerId,
           q,

@@ -6854,7 +6854,7 @@
               class="attendance__admin-section attendance__form-sheet"
               v-bind="adminSectionBinding(ATTENDANCE_ADMIN_SECTION_IDS.teamAvailability)"
             >
-              <AttendanceTeamAvailabilitySection :tr="tr" :user-scope="attendanceTeamAvailabilityUserScope" />
+              <AttendanceTeamAvailabilitySection :tr="tr" :user-scope="attendanceDirectoryUserScope" />
             </div>
 
             <div
@@ -10804,6 +10804,7 @@ import AttendancePayrollCycleHelp from './attendance/AttendancePayrollCycleHelp.
 import AttendanceAnnualOpsHelp from './attendance/AttendanceAnnualOpsHelp.vue'
 import AttendanceAdminGuide from './attendance/AttendanceAdminGuide.vue'
 import AttendanceOverrideAudienceFields from './attendance/AttendanceOverrideAudienceFields.vue'
+import { createAttendanceAudienceNameSearch } from './attendance/attendanceAudienceNameSearch'
 import { formatAnnualBalanceSubject } from './attendance/annualBalanceSubject'
 
 import { getCalendarVisibleRange } from '../composables/useCalendarDays'
@@ -14581,23 +14582,6 @@ const audienceRoleOptions = computed(() => {
   return Array.from(new Set(values))
 })
 
-async function searchAudienceUserNames(query: string): Promise<string[]> {
-  const trimmed = query.trim()
-  if (!trimmed) return []
-  try {
-    const params = new URLSearchParams({ q: trimmed, page: '1', pageSize: '8' })
-    Object.entries(attendanceAdminUserScopePayload()).forEach(([key, value]) => params.set(key, value))
-    const response = await apiFetch(`/api/attendance-admin/users/search?${params.toString()}`)
-    if (!response.ok) return []
-    const data = await response.json().catch(() => null)
-    const items = Array.isArray(data?.data?.items) ? data.data.items : []
-    return items
-      .map((item: { name?: string | null }) => (typeof item?.name === 'string' ? item.name.trim() : ''))
-      .filter(Boolean)
-  } catch {
-    return []
-  }
-}
 const scheduledAttendanceGroupOptions = computed(() =>
   attendanceGroups.value.filter(group => readAttendanceGroupType(group) === 'scheduled_shift')
 )
@@ -17810,7 +17794,7 @@ function comprehensiveHoursRowPrimaryLabel(userId: string): string {
 
 async function resolveComprehensiveHoursPreviewNames(userIds: string[]): Promise<void> {
   const ids = Array.from(new Set(userIds.map(id => id.trim()).filter(Boolean)))
-  const scope = attendanceTeamAvailabilityUserScope.value
+  const scope = attendanceDirectoryUserScope.value
   if (!scope || ids.length === 0) return
   try {
     const response = await apiFetch('/api/attendance-admin/users/batch/resolve', {
@@ -18628,11 +18612,13 @@ function attendanceAdminUserScopePayload(): { scope: 'global' } | { orgId: strin
     : { orgId: requiredAttendanceAdminOrgId() }
 }
 
-const attendanceTeamAvailabilityUserScope = computed<{ scope: 'global' } | { orgId: string } | null>(() => {
+const attendanceDirectoryUserScope = computed<{ scope: 'global' } | { orgId: string } | null>(() => {
   if (attendanceAdminGlobalUserScope.value) return { scope: 'global' }
   const org = normalizedOrgId()
   return org ? { orgId: org } : null
 })
+
+const searchAudienceUserNames = computed(() => createAttendanceAudienceNameSearch(apiFetch, attendanceDirectoryUserScope.value))
 
 function attendanceAdminUserScopeQuery(): string {
   return new URLSearchParams(attendanceAdminUserScopePayload()).toString()

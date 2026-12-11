@@ -8431,6 +8431,10 @@ components:
       additionalProperties: false
       required: [reason, rules]
       properties:
+        expectedRevision:
+          type: integer
+          minimum: 0
+          description: If supplied, replace the audience only when this is the current revision. Use zero for the first edit.
         reason:
           type: string
           minLength: 1

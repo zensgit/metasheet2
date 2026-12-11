@@ -11056,6 +11056,12 @@ components:
         - reason
         - rules
       properties:
+        expectedRevision:
+          type: integer
+          minimum: 0
+          description: >-
+            If supplied, replace the audience only when this is the current
+            revision. Use zero for the first edit.
         reason:
           type: string
           minLength: 1
@@ -13627,6 +13633,94 @@ paths:
             (`ok: false` with nested `error.code` + `error.message`; it never
 
             distinguishes missing from denied).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/approvals/{id}/comments/mention-candidates:
+    get:
+      operationId: listApprovalCommentMentionCandidates
+      tags:
+        - Approvals
+      summary: Search people eligible for an approval comment mention
+      description: >
+        Requires approvals:read and access to the platform instance. An enabled
+
+        instance roster advertises pinyin search. Search terms then match names
+
+        by full pinyin or initials. They also accept exact case-insensitive
+        participant IDs
+
+        in addition to the existing name and email lookup.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: q
+          schema:
+            type: string
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 50
+      responses:
+        '200':
+          description: The instance's active, visible mention candidates in name order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    required:
+                      - users
+                    properties:
+                      pinyinSearch:
+                        type: boolean
+                        enum:
+                          - true
+                        description: >-
+                          Present on the initial, empty-query roster when pinyin
+                          search is enabled.
+                      users:
+                        type: array
+                        items:
+                          type: object
+                          required:
+                            - id
+                            - name
+                            - email
+                          properties:
+                            id:
+                              type: string
+                            name:
+                              type: string
+                            email:
+                              type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Unknown or unreadable approval instance.
           content:
             application/json:
               schema:
@@ -18516,6 +18610,133 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /api/attendance-admin/users/search:
+    get:
+      summary: Search the attendance administrator's user directory
+      description: >-
+        Requires attendance administrator access. Provide orgId for an active
+        organization membership or scope=global for explicit platform
+        administrator access. Organization results contain active members. The
+        global directory includes inactive accounts. Both exclude deleted and
+        purged users. Search covers account profile fields. An enabled phonetic
+        search also matches personal and department names.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: orgId
+          schema:
+            type: string
+        - in: query
+          name: scope
+          schema:
+            type: string
+            enum:
+              - org
+              - global
+        - in: query
+          name: q
+          schema:
+            type: string
+        - in: query
+          name: page
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - in: query
+          name: pageSize
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        '200':
+          description: Matching users in creation-time order, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    required:
+                      - items
+                      - total
+                      - page
+                      - pageSize
+                    properties:
+                      matchMode:
+                        type: string
+                        enum:
+                          - pinyin
+                        description: >-
+                          Present only when this query used phonetic matching.
+                          The server has already matched the returned
+                          candidates.
+                      total:
+                        type: integer
+                      page:
+                        type: integer
+                      pageSize:
+                        type: integer
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required:
+                            - id
+                            - email
+                            - name
+                            - employeeNo
+                            - department
+                            - is_active
+                            - created_at
+                          properties:
+                            id:
+                              type: string
+                            email:
+                              type: string
+                              nullable: true
+                            name:
+                              type: string
+                              nullable: true
+                            employeeNo:
+                              type: string
+                              nullable: true
+                            department:
+                              type: string
+                              nullable: true
+                            is_active:
+                              type: boolean
+                            created_at:
+                              type: string
+                              format: date-time
+                            role:
+                              type: string
+                              description: Returned in global scope.
+                            is_admin:
+                              type: boolean
+                              description: Returned in global scope.
+                            last_login_at:
+                              type: string
+                              format: date-time
+                              nullable: true
+                              description: Returned in global scope.
+        '400':
+          description: Invalid or missing scope selection
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
   /api/attendance-admin/calculation-group-memberships:
     get:
       summary: List a user's effective calculation-group membership timeline
@@ -22900,10 +23121,15 @@ paths:
         Returns active user suggestions for multitable comment authoring.
         Search-required (#5795) - a call without a non-blank `q` returns no
         items and `requiresQuery` true instead of a user list. By default the
-        term is a literal case-insensitive substring of name, email or id. When
-        `match=exact-email` (#5819) is set, the term is instead matched against
-        the stored email by trimmed, case-insensitive equality - still requires
-        a non-blank `q`, and the returned rows are a subset of what the
+        term is a literal case-insensitive substring of name, email or id. With
+        comment mention pinyin enabled, signed-in users with an explicit
+        organization can also match names by pinyin or initials. These
+        additional matches follow literal matches and require visible, active
+        members of the same organization with direct read grants on the live
+        sheet. Row-restricted and projection sheets retain literal matching.
+        When `match=exact-email` (#5819) is set, the term is instead matched
+        against the stored email by trimmed, case-insensitive equality - still
+        requires a non-blank `q`, and the returned rows are a subset of what the
         substring search would return for the same term. `limit` is capped at 50
         and `hasMore` reports truncation. `total` is the size of the returned
         page, not a population count.
@@ -25837,7 +26063,308 @@ paths:
         '503':
           description: unavailable
           $ref: '#/components/responses/ElearningError'
+  /api/elearning/admin/scope-courses:
+    get:
+      operationId: listElearningScopeCourses
+      summary: >-
+        Search published courses the current teacher may manage for
+        self-enrollment
+      description: >-
+        Requires content and write access. Results are limited to the active
+        organization, course ownership or a scope grant, or an organization-wide
+        administrator. Search accepts a literal case-insensitive title substring
+        or an exact course ID.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: q
+          schema:
+            type: string
+            maxLength: 100
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        '200':
+          description: Matching course choices, ordered by title and ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required:
+                        - courseId
+                        - title
+                      properties:
+                        courseId:
+                          $ref: '#/components/schemas/ElearningUuid'
+                        title:
+                          type: string
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+  /api/elearning/courses/{courseId}/scope/assignees:
+    get:
+      operationId: searchElearningCourseScopeAssignees
+      summary: Search people a teacher can include in the selected course audience
+      description: >-
+        Requires course scope authority and write access. Results are active
+        organization members. Delegated teachers see only people covered by
+        their active department scopes.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: courseId
+          required: true
+          schema:
+            $ref: '#/components/schemas/ElearningUuid'
+        - in: query
+          name: q
+          schema:
+            type: string
+            maxLength: 100
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        '200':
+          description: Matching people, ordered by display name and ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - items
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required:
+                        - id
+                        - name
+                        - email
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                          nullable: true
+                        email:
+                          type: string
+                          nullable: true
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+        '503':
+          $ref: '#/components/responses/ElearningError'
+  /api/elearning/courses/{courseId}/scope/options:
+    get:
+      operationId: searchElearningCourseScopeOptions
+      summary: Search eligible people, departments and positions by name or pinyin
+      description: >-
+        Requires course scope authority and write access. Delegated teachers see
+        only people and departments in their active management scopes. Position
+        choices require global e-learning administration. An empty query lists
+        choices. Chinese display names match full pinyin or initials.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: courseId
+          required: true
+          schema:
+            $ref: '#/components/schemas/ElearningUuid'
+        - in: query
+          name: type
+          required: true
+          schema:
+            type: string
+            enum:
+              - user
+              - department
+              - position
+        - in: query
+          name: q
+          schema:
+            type: string
+            maxLength: 100
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+        - in: query
+          name: offset
+          description: >-
+            Number of matching authorized choices to skip. Supply zero for the
+            first page.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9007199254740991
+      responses:
+        '200':
+          description: Matching choices, ordered by label and ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - items
+                properties:
+                  hasMore:
+                    type: boolean
+                    description: >-
+                      Present on requests with offset and true when another
+                      matching choice follows this page.
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required:
+                        - id
+                        - label
+                      properties:
+                        id:
+                          type: string
+                        label:
+                          type: string
+                        detail:
+                          type: string
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+        '503':
+          $ref: '#/components/responses/ElearningError'
   /api/elearning/courses/{courseId}/scope:
+    get:
+      operationId: getElearningCourseScope
+      summary: Read the active course visibility rules for editing
+      description: >-
+        Requires content, write access and course scope authority. A delegated
+        teacher may only read an audience inside their management scope.
+        Revision zero represents a course with no configured audience.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: courseId
+          required: true
+          schema:
+            $ref: '#/components/schemas/ElearningUuid'
+        - in: query
+          name: includeLabels
+          description: Include current directory labels for the saved rules.
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: The current revision and its complete audience.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - courseId
+                  - revision
+                  - rules
+                properties:
+                  courseId:
+                    $ref: '#/components/schemas/ElearningUuid'
+                  revision:
+                    type: integer
+                    minimum: 0
+                  rules:
+                    type: array
+                    maxItems: 100
+                    items:
+                      $ref: '#/components/schemas/ElearningScopeRule'
+                  labels:
+                    type: array
+                    maxItems: 100
+                    description: >-
+                      Display information available for saved people and
+                      departments within the teacher's current directory scope.
+                      A missing label preserves the saved rule.
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required:
+                        - subjectType
+                        - subjectRef
+                        - label
+                      properties:
+                        subjectType:
+                          type: string
+                          enum:
+                            - department
+                            - user
+                        subjectRef:
+                          type: string
+                        label:
+                          type: string
+                        detail:
+                          type: string
+        '400':
+          $ref: '#/components/responses/ElearningError'
+        '401':
+          $ref: '#/components/responses/ElearningAuthError'
+        '403':
+          $ref: '#/components/responses/ElearningError'
+        '404':
+          $ref: '#/components/responses/ElearningError'
+        '500':
+          $ref: '#/components/responses/ElearningError'
+        '503':
+          $ref: '#/components/responses/ElearningError'
     put:
       operationId: setElearningCourseScope
       summary: Append and activate a course visibility-scope revision
@@ -25900,6 +26427,12 @@ paths:
           description: >-
             Content surface flags off, course not found, or audience subject not
             found
+          $ref: '#/components/responses/ElearningError'
+        '409':
+          description: >-
+            scope_conflict when the supplied revision is stale, or scope_busy
+            while another course operation holds its lock. No changes are
+            applied.
           $ref: '#/components/responses/ElearningError'
         '422':
           description: >-

@@ -284,6 +284,66 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /api/approvals/{id}/comments/mention-candidates:
+    get:
+      operationId: listApprovalCommentMentionCandidates
+      tags: [Approvals]
+      summary: Search people eligible for an approval comment mention
+      description: |
+        Requires approvals:read and access to the platform instance. An enabled
+        instance roster advertises pinyin search. Search terms then match names
+        by full pinyin or initials. They also accept exact case-insensitive participant IDs
+        in addition to the existing name and email lookup.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: query
+          name: q
+          schema: { type: string }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 50, default: 50 }
+      responses:
+        '200':
+          description: The instance's active, visible mention candidates in name order.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    required: [users]
+                    properties:
+                      pinyinSearch:
+                        type: boolean
+                        enum: [true]
+                        description: Present on the initial, empty-query roster when pinyin search is enabled.
+                      users:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, name, email]
+                          properties:
+                            id: { type: string }
+                            name: { type: string }
+                            email: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Unknown or unreadable approval instance.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
   /api/approvals/directory/departments:
     get:
       operationId: listApprovalDirectoryDepartments

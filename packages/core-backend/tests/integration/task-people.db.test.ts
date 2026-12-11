@@ -1,6 +1,6 @@
 import '../helpers/assert-rbac-optional-off'
 import { randomUUID } from 'node:crypto'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import jwt from 'jsonwebtoken'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { createTask, type Db } from '../../src/services/task-records'
@@ -357,6 +357,69 @@ describe('people directory: bounds and fields', () => {
     expect((await search(member, caller.bearer)).items).toEqual([
       { id: member, name: '', detail: 'us***@tasks-people.test', canUseTasks: false },
     ])
+  })
+})
+
+describe('people directory: pinyin', () => {
+  it('finds late homophones by full pinyin or initials and preserves the write-side directory rules', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('pinyin', stamp)
+    const otherOrgId = orgOf('pinyinOther', stamp)
+    const caller = await actor('pinyin', stamp, orgId)
+    const other = await actor('pinyinOther', stamp, otherOrgId)
+    for (let i = 0; i < 105; i += 1) {
+      await person(`usrPy_early_${i}_${stamp}`, orgId, { name: `0${String(i).padStart(3, '0')} 李四` })
+    }
+    const second = await person(`usrPy_b_${stamp}`, orgId, { name: '1000 张三' })
+    const first = await person(`usrPy_a_${stamp}`, orgId, { name: '1000 张三' })
+    const homophone = await person(`usrPy_c_${stamp}`, orgId, { name: '1001 章三' })
+    const outsider = await person(`usrPy_out_${stamp}`, otherOrgId, { name: '1000 张三' })
+    await person(`usrPy_off_${stamp}`, orgId, { name: '1000 张三', active: false })
+    await person(`usrPy_left_${stamp}`, orgId, { name: '1000 张三', orgActive: false })
+    const recycled = await person(`usrPy_bin_${stamp}`, orgId, { name: '1000 张三' })
+    await pool().query('UPDATE users SET deleted_at = now() WHERE id = $1', [recycled])
+    await grantFixtureTaskAccess([first])
+    const exactId = `taskpeopletest${stamp.replace(/\d/g, (digit) => 'ghijklmnop'[Number(digit)])}`
+    await person(exactId, orgId, { name: 'Pinyin Literal' })
+
+    const expected = [
+      { id: first, name: '1000 张三', detail: 'us***@tasks-people.test', canUseTasks: true },
+      { id: second, name: '1000 张三', detail: 'us***@tasks-people.test', canUseTasks: false },
+      { id: homophone, name: '1001 章三', detail: 'us***@tasks-people.test', canUseTasks: false },
+    ]
+    const chinese = await search('张三', caller.bearer)
+    const literal = await search('pinyin literal', caller.bearer)
+    const idLookup = await search(exactId, caller.bearer)
+    const resolution = await resolve([first, outsider, second, recycled], caller.bearer)
+    expect(chinese.items).toEqual(expected.slice(0, 2))
+    expect(literal.items.map((item) => item.id)).toEqual([exactId])
+    expect(idLookup.items.map((item) => item.id)).toEqual([exactId])
+    expect(resolution).toEqual(expected.slice(0, 2))
+
+    try {
+      for (const flag of [undefined, 'TRUE', ' true', '1']) {
+        vi.stubEnv('TASKS_PEOPLE_PINYIN_ENABLED', flag)
+        expect((await search('zhangsan', caller.bearer)).text).toBe(
+          JSON.stringify({ items: [], hasMore: false, requiresQuery: false, limit: 20 }),
+        )
+      }
+      vi.stubEnv('TASKS_PEOPLE_PINYIN_ENABLED', 'true')
+      for (const term of ['Zhang-San', 'zs']) {
+        expect((await search(term, caller.bearer)).text).toBe(
+          JSON.stringify({ items: expected, hasMore: false, requiresQuery: false, limit: 20 }),
+        )
+      }
+      expect((await search('zs', caller.bearer, '&limit=2')).text).toBe(
+        JSON.stringify({ items: expected.slice(0, 2), hasMore: true, requiresQuery: false, limit: 2 }),
+      )
+      expect((await search('zhangsan', other.bearer)).items.map((item) => item.id)).toEqual([outsider])
+      expect(await search('张三', caller.bearer)).toEqual(chinese)
+      expect(await search('pinyin literal', caller.bearer)).toEqual(literal)
+      expect(await search(exactId, caller.bearer)).toEqual(idLookup)
+      expect(await resolve([first, outsider, second, recycled], caller.bearer)).toEqual(resolution)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })
 

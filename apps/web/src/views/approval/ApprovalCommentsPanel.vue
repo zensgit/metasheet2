@@ -8,8 +8,7 @@
     - the member-display-identity guard (resolved name, or a values-free `成员 N` ordinal — NEVER
       the raw author/mention id — per approval-member-identity-coverage-enumeration.spec.ts's
       "GATE FOR THE NEXT SLICE" disposition)
-    - the mention-candidate roster fetch (once per instance, no per-keystroke network — the
-      composer filters client-side)
+    - the initial mention roster and optional instance-scoped directory search
 
   Capability gating: `:can-resolve="false"` and `:enable-reactions="false"` — S2 exposes neither
   endpoint. The adapter's `resolveComment`/`addReaction`/`removeReaction` additionally THROW
@@ -33,6 +32,7 @@
       {{ truncatedNotice }}
     </div>
     <MetaCommentsPanel
+      :key="instanceId"
       :comments="commentsForPanel"
       :loading="comments.loading.value"
       :can-comment="true"
@@ -48,7 +48,9 @@
       :updating-ids="comments.updatingIds.value"
       :deleting-ids="comments.deletingIds.value"
       :current-user-id="currentUserId"
-      :mention-suggestions="mentionSuggestionsForPanel"
+      :mention-suggestions="pinyinSearch ? directorySuggestions(mentionCandidates) : mentionSuggestionsForPanel"
+      :mention-search="pinyinSearch ? searchMentions : null"
+      :authoritative-mention-search="pinyinSearch"
       :composer-initial-mentions="composerInitialMentions"
       @submit="handleSubmit"
       @reply="handleReplyStart"
@@ -66,10 +68,11 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import MetaCommentsPanel from '../../shared/comments/components/MetaCommentsPanel.vue'
 import { useMultitableComments } from '../../shared/comments/composables/useMultitableComments'
-import type { MetaCommentMentionSuggestion } from '../../shared/comments/types'
+import type { MetaCommentMentionSearch, MetaCommentMentionSuggestion } from '../../shared/comments/types'
 import {
   createApprovalCommentsClient,
   fetchApprovalCommentMentionCandidates,
+  fetchApprovalCommentMentionPage,
   type ApprovalCommentMentionCandidate,
 } from '../../approvals/approvalCommentsClient'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
@@ -91,6 +94,9 @@ const replyToCommentId = ref<string | null>(null)
 const editingCommentId = ref<string | null>(null)
 const composerInitialMentions = ref<MetaCommentMentionSuggestion[]>([])
 const mentionCandidates = ref<ApprovalCommentMentionCandidate[]>([])
+
+const pinyinSearch = ref(false)
+let instanceGeneration = 0
 
 const scopeTarget = computed(() => ({
   containerId: props.instanceId,
@@ -309,22 +315,48 @@ function handleRetry(): void {
   void comments.loadComments(scopeTarget.value)
 }
 
-async function loadMentionCandidates(): Promise<void> {
+function directorySuggestions(users: ApprovalCommentMentionCandidate[]): MetaCommentMentionSuggestion[] {
+  const ordinals = new Map(memberIdentity.value.suggestions.map((item, i) => [item.id, i + 1]))
+  return users.map(user => {
+    const ordinal = ordinals.get(user.id) ?? ordinals.size + 1
+    ordinals.set(user.id, ordinal)
+    return {
+      id: user.id,
+      label: user.name.trim() || (isZh.value ? `成员 ${ordinal}` : `Member ${ordinal}`),
+      subtitle: user.email || undefined,
+    }
+  })
+}
+
+const searchMentions: MetaCommentMentionSearch = async query => {
+  const generation = instanceGeneration
+  const users = query
+    ? await fetchApprovalCommentMentionCandidates(props.instanceId, { q: query, limit: 7 })
+    : mentionCandidates.value
+  const items = generation === instanceGeneration ? directorySuggestions(users) : []
+  return { items: items.slice(0, 6), requiresQuery: false, hasMore: items.length > 6 }
+}
+
+async function loadMentionCandidates(generation: number): Promise<void> {
   try {
-    mentionCandidates.value = await fetchApprovalCommentMentionCandidates(props.instanceId)
+    const page = await fetchApprovalCommentMentionPage(props.instanceId)
+    if (generation !== instanceGeneration) return
+    mentionCandidates.value = page.users
+    pinyinSearch.value = page.pinyinSearch
   } catch {
-    // Degrade to no suggestions — the composer still accepts free-text @mentions typed manually
-    // (they just won't autocomplete); never surfaced as a blocking error.
-    mentionCandidates.value = []
+    // Comment entry remains available when the roster request fails.
   }
 }
 
 async function activate(): Promise<void> {
+  const generation = ++instanceGeneration
+  mentionCandidates.value = []
+  pinyinSearch.value = false
   comments.clearComments()
   handleCancel()
   await Promise.all([
     comments.loadComments(scopeTarget.value),
-    loadMentionCandidates(),
+    loadMentionCandidates(generation),
   ])
 }
 

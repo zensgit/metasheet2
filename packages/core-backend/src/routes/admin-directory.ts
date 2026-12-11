@@ -37,6 +37,7 @@ import {
   updateDirectoryIntegration,
   updateDirectoryIntegrationIdentity,
 } from '../directory/directory-sync'
+import { directoryPinyinTerms } from '../services/directory-pinyin'
 import { getDirectoryInactiveLinkedMetric, getDirectoryManagerBindingCoverage } from '../directory/directory-sync-alert-delivery'
 import {
   DIRECTORY_ROUTING_POLICY_REQUIRED_CODE,
@@ -1181,6 +1182,15 @@ export function adminDirectoryRouter(): Router {
 
     try {
       const result = await listDirectoryIntegrationDepartments(req.params.integrationId)
+      if (process.env.DIRECTORY_DEPARTMENT_PINYIN_ENABLED === 'true') {
+        return jsonOk(res, {
+          items: result.items.map(department => {
+            const pinyin = directoryPinyinTerms(department.name, false)
+            return pinyin ? { ...department, pinyin } : department
+          }),
+          total: result.total,
+        })
+      }
       jsonOk(res, {
         items: result.items,
         total: result.total,

@@ -247,6 +247,21 @@ describe('MetaCommentComposer', () => {
       app.unmount()
     })
 
+    it('keeps a phonetic server hit and submits its user ID with the Chinese label', async () => {
+      const search = vi.fn(async () => ({ items: [{ id: 'person_1', label: '欧阳晓琪' }] }))
+      const { app, submitSpy } = mountWithSearch('@oyxq', search)
+      await settle()
+      expect(search).toHaveBeenLastCalledWith('oyxq')
+      const option = container!.querySelector<HTMLButtonElement>('.meta-comment-composer__suggestion')!
+      expect(option.textContent).toContain('欧阳晓琪')
+      option.click()
+      await nextTick()
+      container!.querySelector<HTMLButtonElement>('.meta-comment-composer__submit')!.click()
+      await nextTick()
+      expect(submitSpy).toEqual([{ content: '@[欧阳晓琪](person_1)', mentions: ['person_1'] }])
+      app.unmount()
+    })
+
     it('a slower answer for an older term never replaces the newer one', async () => {
       let releaseOld: (() => void) | null = null
       const search = vi.fn((q: string) => {

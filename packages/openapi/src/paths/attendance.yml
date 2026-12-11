@@ -2503,6 +2503,62 @@ paths:
                       to: { type: string, format: date }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /api/attendance-admin/users/search:
+    get:
+      summary: Search the attendance administrator's user directory
+      description: >-
+        Requires attendance administrator access. Provide orgId for an active organization
+        membership or scope=global for explicit platform administrator access. Organization
+        results contain active members. The global directory includes inactive accounts.
+        Both exclude deleted and purged users. Search covers account profile fields. An
+        enabled phonetic search also matches personal and department names.
+      security: [ { bearerAuth: [] } ]
+      parameters:
+        - { in: query, name: orgId, schema: { type: string } }
+        - { in: query, name: scope, schema: { type: string, enum: [org, global] } }
+        - { in: query, name: q, schema: { type: string } }
+        - { in: query, name: page, schema: { type: integer, minimum: 1, default: 1 } }
+        - { in: query, name: pageSize, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+      responses:
+        '200':
+          description: Matching users in creation-time order, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    required: [items, total, page, pageSize]
+                    properties:
+                      matchMode:
+                        type: string
+                        enum: [pinyin]
+                        description: Present only when this query used phonetic matching. The server has already matched the returned candidates.
+                      total: { type: integer }
+                      page: { type: integer }
+                      pageSize: { type: integer }
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required: [id, email, name, employeeNo, department, is_active, created_at]
+                          properties:
+                            id: { type: string }
+                            email: { type: string, nullable: true }
+                            name: { type: string, nullable: true }
+                            employeeNo: { type: string, nullable: true }
+                            department: { type: string, nullable: true }
+                            is_active: { type: boolean }
+                            created_at: { type: string, format: date-time }
+                            role: { type: string, description: Returned in global scope. }
+                            is_admin: { type: boolean, description: Returned in global scope. }
+                            last_login_at: { type: string, format: date-time, nullable: true, description: Returned in global scope. }
+        '400': { description: Invalid or missing scope selection }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /api/attendance-admin/calculation-group-memberships:
     get:
       summary: List a user's effective calculation-group membership timeline

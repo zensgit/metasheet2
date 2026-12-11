@@ -181,6 +181,22 @@ describe('MetaRichLongTextEditor — #5795 server-side mention search', () => {
     expect(emitted[emitted.length - 1]).toContain('data-mention-id="u_fake_rt"')
   })
 
+  it('selects a phonetic server hit with its original name and user ID', async () => {
+    const search = vi.fn(async () => ({ items: [{ id: 'person_1', label: '欧阳晓琪' }] }))
+    mount({ modelValue: '', mentionSearch: search })
+    await nextTick()
+    const editor = container!.querySelector<HTMLElement>('[data-test="rich-longtext-editor"]')!
+    editor.focus()
+    typeInto(editor, '@ouyangxiaoqi')
+    await settle()
+    expect(search).toHaveBeenLastCalledWith('ouyangxiaoqi')
+    const option = container!.querySelector<HTMLButtonElement>('[data-test="rich-longtext-mention-option"]')!
+    expect(option.textContent).toContain('欧阳晓琪')
+    option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    await nextTick()
+    expect(editor.querySelector('[data-mention-id="person_1"]')?.textContent).toContain('欧阳晓琪')
+  })
+
   it('erasing back to a bare @ never shows the answer for the previous term while the new ask is pending', async () => {
     const search = vi.fn((q: string) => (q
       ? Promise.resolve({ items: [{ id: 'u_prev_rt', label: 'Fake Previous' }], requiresQuery: false, hasMore: false })

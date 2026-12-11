@@ -175,6 +175,18 @@ const grantDbFiles = [
   'tests/integration/user-access-protocol.db.test.ts',
 ]
 
+function stripReviewedPinyinSuites(run, predecessor, files) {
+  const wholeFileLine = file => '  tests/integration/' + file + ' \\\n'
+  const additions = files.map(wholeFileLine)
+  for (const line of additions) {
+    assert.equal(run.split(line).length - 1, 1, `Pinyin DB suite must run exactly once: ${line.trim()}`)
+  }
+  const anchor = wholeFileLine(predecessor)
+  const block = anchor + additions.join('')
+  assert.ok(run.includes(block), `Keep pinyin DB suites immediately after ${predecessor}`)
+  return run.replace(block, anchor)
+}
+
 function assertParallelWorkflow(doc) {
   const metadata = Object.fromEntries(Object.entries(doc).filter(([key]) => key !== 'jobs'))
   assert.equal(digest(metadata), baseline.workflowMetadataSha256, 'Triggers, concurrency and workflow environment stay unchanged')
@@ -258,6 +270,20 @@ function assertParallelWorkflow(doc) {
       assert.deepEqual(actual.splice(-1), [resultUpload(suite)])
     }
     for (const step of actual) {
+      if (suite === 'multitable-db' && step.id === 'multitable-real-db-integration') {
+        step.run = stripReviewedPinyinSuites(step.run, 'multitable-person-summary-field-mask.test.ts', [
+          'multitable-comment-mention-pinyin.db.test.ts',
+          'multitable-person-tenant-pinyin.db.test.ts',
+        ])
+      }
+      if (suite === 'approval-db' && step.id === 'approval-real-db-integration') {
+        step.run = stripReviewedPinyinSuites(step.run, 'approval-participant-directory.api.test.ts', [
+          'approval-department-pinyin.db.test.ts',
+        ])
+        step.run = stripReviewedPinyinSuites(step.run, 'directory-sync-admission-orphan-guard.db.test.ts', [
+          'directory-integration-account-pinyin.db.test.ts',
+        ])
+      }
       if (suite === 'unit' && step.name === 'Run attendance work-date resolver W2 unit') {
         const addition = '  tests/unit/attendance-overnight-preview.test.ts \\\n'
         const predecessor = '  tests/unit/attendance-live-punch-work-date.test.ts \\\n'

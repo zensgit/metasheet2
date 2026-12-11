@@ -1,3 +1,4 @@
+import { matchesDirectoryPinyin } from '../services/directory-pinyin'
 import { JS_TRIM_WHITESPACE } from '../utils/js-trim-whitespace'
 import { loadSheetMemberUserIdSet, type QueryFn } from './permission-service'
 
@@ -87,6 +88,10 @@ export interface PersonDirectoryHydrationOptions {
    *  filter in memory before #5781. LIKE metacharacters in the term are escaped, so it stays a literal
    *  substring match (a bare `%` matches a literal percent sign, not everything). */
   search?: string
+  /** Normalized search key, supplied only after checking the restricted field write permission. */
+  pinyinKey?: string
+  /** User IDs matched inside the authenticated tenant and write set within the current read transaction. */
+  tenantMatchIds?: string[]
   /** #5809 — EXACT lookup, used by the import resolver instead of `search`. When `exact` is present
    *  (even blank), `search` is ignored. Case-insensitive EQUALITY against the user id, the trimmed
    *  name or the trimmed email — never a substring — so a lookup hands back only the rows that ARE the
@@ -168,7 +173,25 @@ export async function resolvePersonAssignableDirectory(
     )
   } else if (search) {
     params.push(`%${escapeLikeTerm(search)}%`)
-    conditions.push(`(COALESCE(name, '') ILIKE $${params.length} OR COALESCE(email, '') ILIKE $${params.length})`)
+    const literal = `COALESCE(name, '') ILIKE $${params.length} OR COALESCE(email, '') ILIKE $${params.length}`
+    if (options?.pinyinKey && restrictGroupIds.length > 0) {
+      // Inspect only names in the canonical write set. The display query then applies literal OR
+      // matched name before ORDER BY/LIMIT, keeping the response stable even for late matches.
+      const names = await query(
+        `SELECT DISTINCT name FROM users WHERE id::text = ANY($1::text[]) AND is_active = TRUE AND name IS NOT NULL`,
+        [params[0]],
+      )
+      const key = options.pinyinKey
+      const matchedNames = (names.rows as Array<{ name: string }>).map(row => row.name)
+        .filter(name => matchesDirectoryPinyin(name, key, true))
+      params.push(matchedNames)
+      conditions.push(`(${literal} OR name = ANY($${params.length}::text[]))`)
+    } else if (restrictGroupIds.length === 0 && options?.tenantMatchIds?.length) {
+      params.push(options.tenantMatchIds)
+      conditions.push(`(${literal} OR id::text = ANY($${params.length}::text[]))`)
+    } else {
+      conditions.push(`(${literal})`)
+    }
   }
   let sql = `SELECT id::text AS uid, name, email
        FROM users

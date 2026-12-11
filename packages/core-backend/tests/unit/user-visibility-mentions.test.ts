@@ -24,9 +24,10 @@ describe('mention search', () => {
   it('drops recycled and purged users from mention candidates', async () => {
     const calls: string[] = []
     const db = {
+      transaction: vi.fn(),
       query: async (sql: string) => {
         calls.push(sql)
-        return { rows: [] }
+        return { rows: [], rowCount: 0 }
       },
     }
     await listMentionCandidates(db, { instanceId: 'apr_1', viewerId: 'viewer', q: 'lin' })

@@ -20,7 +20,7 @@ import {
   assignAttendanceGlobalRolesCommand,
   unassignAttendanceGlobalRolesCommand,
 } from '../admin/attendance-role-commands'
-import { escapeLikePattern, visibleUserPredicate } from '../admin/user-visibility'
+import { isAttendanceDirectoryPinyinEnabled, searchAttendanceDirectoryUsers } from '../admin/attendance-directory-search'
 import { redeliverFailedAttendanceNotification } from '../services/AttendanceNotificationRedelivery'
 import { ensurePlatformAdmin } from './admin-users'
 import { isDatabaseSchemaError } from '../utils/database-errors'
@@ -991,54 +991,14 @@ export function attendanceAdminRouter(): Router {
       const result = await transaction(async (client) => {
         const runQuery = client.query as typeof query
         const scope = await resolveAttendanceAdminUserScope(req, runQuery, true)
-        const term = q ? `%${escapeLikePattern(q)}%` : '%'
-        const from = scope.kind === 'org'
-          ? `FROM users u
-             JOIN user_orgs uo
-               ON uo.user_id = u.id
-              AND uo.org_id = $1
-              AND uo.is_active = true`
-          : 'FROM users u'
-        const whereParams: unknown[] = scope.kind === 'org' ? [scope.orgId] : []
-        const clauses: string[] = [visibleUserPredicate('u')]
-        if (scope.kind === 'org') clauses.push('u.is_active = true')
-        if (q) {
-          whereParams.push(term)
-          const termIndex = whereParams.length
-          clauses.push(`(
-            COALESCE(u.email, '') ILIKE $${termIndex} ESCAPE E'\\\\'
-            OR COALESCE(u.username, '') ILIKE $${termIndex} ESCAPE E'\\\\'
-            OR u.name ILIKE $${termIndex} ESCAPE E'\\\\'
-            OR COALESCE(u.mobile, '') ILIKE $${termIndex} ESCAPE E'\\\\'
-            OR COALESCE(u.employee_no, '') ILIKE $${termIndex} ESCAPE E'\\\\'
-            OR COALESCE(u.department, '') ILIKE $${termIndex} ESCAPE E'\\\\'
-            OR u.id ILIKE $${termIndex} ESCAPE E'\\\\'
-          )`)
-        }
-        const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''
-        const countSql = `SELECT COUNT(*)::int AS c ${from} ${where}`
-        const projection = scope.kind === 'org'
-          ? `u.id, u.email, u.name, u.employee_no AS "employeeNo", u.department,
-             u.is_active, u.created_at`
-          : `u.id, u.email, u.name, u.employee_no AS "employeeNo", u.department,
-             u.role, u.is_active, u.is_admin, u.last_login_at, u.created_at`
-        const listSql = `
-          SELECT ${projection}
-          ${from}
-          ${where}
-          ORDER BY u.created_at DESC
-          LIMIT $${whereParams.length + 1} OFFSET $${whereParams.length + 2}
-        `
-
-        const count = await runQuery<{ c: number }>(countSql, whereParams)
-        const list = await runQuery(listSql, [...whereParams, pageSize, offset])
-        return { items: list.rows, total: count.rows[0]?.c ?? 0 }
+        return searchAttendanceDirectoryUsers(runQuery, scope, q, pageSize, offset)
       })
 
       return jsonOk(res, { ...result, page, pageSize })
     } catch (error) {
       if (sendIfAttendanceAdminUserScopeError(res, error)) return
-      return jsonError(res, 500, 'USER_SEARCH_FAILED', (error as Error)?.message || 'Failed to search users')
+      const message = isAttendanceDirectoryPinyinEnabled() ? 'Failed to search users' : (error as Error)?.message || 'Failed to search users'
+      return jsonError(res, 500, 'USER_SEARCH_FAILED', message)
     }
   })
 

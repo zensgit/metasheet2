@@ -72,6 +72,7 @@ let nextPickerInstanceId = 0
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { directoryPinyinSearchKey } from './directoryPinyinSearch'
 import type { DirectoryPickerOption } from '../../views/directoryConfigPickerOptions'
 
 const props = withDefaults(defineProps<{
@@ -128,12 +129,14 @@ const selectedSet = computed(() => new Set(props.selected))
 const matchedOptions = computed(() => {
   const normalizedQuery = query.value.trim().toLocaleLowerCase()
   if (!normalizedQuery) return props.options
+  const pinyinKey = directoryPinyinSearchKey(query.value)
   return props.options.filter((option) => (
     [option.label, option.detail, option.value, option.keywords]
       .filter(Boolean)
       .join(' ')
       .toLocaleLowerCase()
       .includes(normalizedQuery)
+      || (pinyinKey && option.pinyin?.some(term => term.includes(pinyinKey)))
   ))
 })
 const visibleOptions = computed(() => matchedOptions.value.slice(0, Math.max(1, props.maxResults)))

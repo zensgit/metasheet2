@@ -1,3 +1,5 @@
+import { adminUserListSearch, type AdminUserListSearch } from '../admin/user-list-search'
+import { fetchPlatformDelegationUsers, fetchScopedDelegationUsers } from '../admin/role-delegation-user-directory'
 import { queryAdminAuditFeed } from '../admin/authorization-operation-audit-feed'
 import { isUserWithinDelegatedScope } from '../admin/authorization-operation-audience'
 import {
@@ -44,6 +46,7 @@ import { auditLog } from '../audit/audit'
 import { authenticate } from '../middleware/auth'
 import { transaction, USER_ACCESS_OUTCOME_UNKNOWN_CODE, USER_ACCESS_OUTCOME_UNKNOWN_HTTP_STATUS, USER_ACCESS_OUTCOME_UNKNOWN_MESSAGE, UserAccessOutcomeUnknownError } from '../auth/user-access-transaction'
 import { query } from '../db/pg'
+import { fetchDelegatedDepartmentCatalog } from '../admin/delegation-department-catalog'
 import { invalidateUserPerms, isAdmin as isRbacAdmin, listUserPermissions } from '../rbac/service'
 import { hasLegacyAdminClaim } from '../rbac/platform-admin'
 import {
@@ -427,18 +430,6 @@ type DelegatedScopeAssignmentRow = {
   created_by: string | null
   created_at: string
   updated_at: string
-  integration_id: string
-  integration_name: string
-  provider: string
-  corp_id: string | null
-  external_department_id: string
-  department_name: string
-  department_full_path: string | null
-  department_is_active: boolean
-}
-
-type DelegatedDepartmentCatalogRow = {
-  directory_department_id: string
   integration_id: string
   integration_name: string
   provider: string
@@ -1244,7 +1235,7 @@ async function fetchAdminUserListSignals(userIds: string[]): Promise<Map<string,
   return signalMap
 }
 
-async function fetchAdminUserListMeta(q: string): Promise<{
+async function fetchAdminUserListMeta(search: AdminUserListSearch): Promise<{
   roleOptions: string[]
   summary: {
     total: number
@@ -1256,14 +1247,9 @@ async function fetchAdminUserListMeta(q: string): Promise<{
     dingtalkOpenIdPending: number
   }
 }> {
-  const term = q ? `%${q}%` : ''
-  const where = q
-    ? `WHERE u.deleted_at IS NULL AND (COALESCE(u.email, '') ILIKE $1 OR COALESCE(u.username, '') ILIKE $1 OR u.name ILIKE $1 OR COALESCE(u.mobile, '') ILIKE $1 OR COALESCE(u.employee_no, '') ILIKE $1 OR COALESCE(u.department, '') ILIKE $1 OR u.id ILIKE $1)`
-    : 'WHERE u.deleted_at IS NULL'
-  const roleWhere = q
-    ? `WHERE deleted_at IS NULL AND (COALESCE(email, '') ILIKE $1 OR COALESCE(username, '') ILIKE $1 OR name ILIKE $1 OR COALESCE(mobile, '') ILIKE $1 OR COALESCE(employee_no, '') ILIKE $1 OR COALESCE(department, '') ILIKE $1 OR id ILIKE $1)`
-    : 'WHERE deleted_at IS NULL'
-  const params = q ? [term] : undefined
+  const params = search.params.length ? search.params : undefined
+  const where = `WHERE u.deleted_at IS NULL${params ? ` AND ${search.predicate('u')}` : ''}`
+  const roleWhere = `WHERE deleted_at IS NULL${params ? ` AND ${search.predicate()}` : ''}`
   const [roles, counts] = await Promise.all([
     query<{ role: string }>(
       `SELECT role
@@ -1652,48 +1638,6 @@ async function fetchDelegatedScopeAssignments(adminUserId: string, namespaces?: 
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    integrationId: row.integration_id,
-    integrationName: row.integration_name,
-    provider: row.provider,
-    corpId: row.corp_id,
-    externalDepartmentId: row.external_department_id,
-    departmentName: row.department_name,
-    departmentFullPath: row.department_full_path,
-    departmentActive: row.department_is_active,
-  }))
-}
-
-async function fetchDelegatedDepartmentCatalog(search: string, limit = 50) {
-  const trimmed = search.trim()
-  const term = trimmed ? `%${trimmed}%` : '%'
-  const result = await query<DelegatedDepartmentCatalogRow>(
-    `SELECT
-        d.id AS directory_department_id,
-        d.integration_id,
-        i.name AS integration_name,
-        i.provider,
-        i.corp_id,
-        d.external_department_id,
-        d.name AS department_name,
-        d.full_path AS department_full_path,
-        d.is_active AS department_is_active
-     FROM directory_departments d
-     JOIN directory_integrations i ON i.id = d.integration_id
-     WHERE d.is_active = true
-       AND (
-         $1 = '%'
-         OR d.name ILIKE $1
-         OR COALESCE(d.full_path, '') ILIKE $1
-         OR i.name ILIKE $1
-         OR d.external_department_id ILIKE $1
-       )
-     ORDER BY i.name ASC, COALESCE(d.full_path, d.name) ASC
-     LIMIT $2`,
-    [term, limit],
-  )
-
-  return result.rows.map((row) => ({
-    directoryDepartmentId: row.directory_department_id,
     integrationId: row.integration_id,
     integrationName: row.integration_name,
     provider: row.provider,
@@ -2127,186 +2071,6 @@ function hasDelegatedAudienceAssignments(
   groupAssignments: Array<{ id: string }>,
 ): boolean {
   return scopeAssignments.length > 0 || groupAssignments.length > 0
-}
-
-async function fetchScopedDelegationUsers(adminUserId: string, namespaces: string[], search: string, pageSize: number, offset: number) {
-  if (namespaces.length === 0) {
-    return { total: 0, items: [] as AdminUserProfile[] }
-  }
-
-  const term = search.trim() ? `%${search.trim()}%` : ''
-  const filterSql = term
-    ? `AND (
-      u.email ILIKE $3
-      OR COALESCE(u.username, '') ILIKE $3
-      OR COALESCE(u.name, '') ILIKE $3
-      OR COALESCE(u.mobile, '') ILIKE $3
-      OR COALESCE(u.employee_no, '') ILIKE $3
-      OR COALESCE(u.department, '') ILIKE $3
-      OR u.id ILIKE $3
-    )`
-    : ''
-  const paginationParams = term ? [adminUserId, namespaces, term, pageSize, offset] : [adminUserId, namespaces, pageSize, offset]
-
-  const countSql = `
-    WITH RECURSIVE seed_departments AS (
-      SELECT d.id,
-             d.integration_id,
-             d.external_department_id,
-             bool_or(COALESCE(s.include_children, TRUE)) AS include_children
-      FROM delegated_role_admin_scopes s
-      JOIN directory_departments d ON d.id = s.directory_department_id
-      WHERE s.admin_user_id = $1
-        AND s.namespace = ANY($2::text[])
-        AND d.is_active = true
-      GROUP BY d.id, d.integration_id, d.external_department_id
-    ),
-    allowed_departments AS (
-      SELECT id, integration_id, external_department_id, include_children
-      FROM seed_departments
-      UNION
-      SELECT child.id, child.integration_id, child.external_department_id, TRUE AS include_children
-      FROM directory_departments child
-      JOIN allowed_departments parent
-        ON child.integration_id = parent.integration_id
-       AND child.external_parent_department_id = parent.external_department_id
-      WHERE parent.include_children IS TRUE
-        AND child.is_active = true
-    ),
-    allowed_groups AS (
-      SELECT DISTINCT gscope.group_id
-      FROM delegated_role_admin_member_groups gscope
-      WHERE gscope.admin_user_id = $1
-        AND gscope.namespace = ANY($2::text[])
-    ),
-    scoped_users AS (
-      SELECT DISTINCT u.id
-      FROM users u
-      JOIN directory_account_links l
-        ON l.local_user_id = u.id
-       AND l.link_status = 'linked'
-      JOIN directory_accounts a
-        ON a.id = l.directory_account_id
-       AND a.is_active = true
-      JOIN directory_account_departments ad
-        ON ad.directory_account_id = a.id
-      JOIN allowed_departments scoped
-        ON scoped.id = ad.directory_department_id
-      WHERE u.deleted_at IS NULL
-      ${filterSql}
-      UNION
-      SELECT DISTINCT u.id
-      FROM users u
-      JOIN platform_member_group_members gm
-        ON gm.user_id = u.id
-      JOIN allowed_groups scoped_groups
-        ON scoped_groups.group_id = gm.group_id
-      WHERE u.deleted_at IS NULL
-      ${filterSql}
-    )
-    SELECT COUNT(*)::int AS c
-    FROM scoped_users
-  `
-
-  const listSql = `
-    WITH RECURSIVE seed_departments AS (
-      SELECT d.id,
-             d.integration_id,
-             d.external_department_id,
-             bool_or(COALESCE(s.include_children, TRUE)) AS include_children
-      FROM delegated_role_admin_scopes s
-      JOIN directory_departments d ON d.id = s.directory_department_id
-      WHERE s.admin_user_id = $1
-        AND s.namespace = ANY($2::text[])
-        AND d.is_active = true
-      GROUP BY d.id, d.integration_id, d.external_department_id
-    ),
-    allowed_departments AS (
-      SELECT id, integration_id, external_department_id, include_children
-      FROM seed_departments
-      UNION
-      SELECT child.id, child.integration_id, child.external_department_id, TRUE AS include_children
-      FROM directory_departments child
-      JOIN allowed_departments parent
-        ON child.integration_id = parent.integration_id
-       AND child.external_parent_department_id = parent.external_department_id
-      WHERE parent.include_children IS TRUE
-        AND child.is_active = true
-    ),
-    allowed_groups AS (
-      SELECT DISTINCT gscope.group_id
-      FROM delegated_role_admin_member_groups gscope
-      WHERE gscope.admin_user_id = $1
-        AND gscope.namespace = ANY($2::text[])
-    ),
-    scoped_users AS (
-      SELECT DISTINCT
-        u.id,
-        u.email,
-        u.username,
-        u.name,
-        u.mobile,
-        u.employee_no AS "employeeNo",
-        u.department,
-        u.position,
-        u.hire_date AS "hireDate",
-        u.role,
-        u.is_active,
-        u.is_admin,
-        u.last_login_at,
-        u.created_at,
-        u.updated_at
-      FROM users u
-      JOIN directory_account_links l
-        ON l.local_user_id = u.id
-       AND l.link_status = 'linked'
-      JOIN directory_accounts a
-        ON a.id = l.directory_account_id
-       AND a.is_active = true
-      JOIN directory_account_departments ad
-        ON ad.directory_account_id = a.id
-      JOIN allowed_departments scoped
-        ON scoped.id = ad.directory_department_id
-      WHERE u.deleted_at IS NULL
-      ${filterSql}
-      UNION
-      SELECT DISTINCT
-        u.id,
-        u.email,
-        u.username,
-        u.name,
-        u.mobile,
-        u.employee_no AS "employeeNo",
-        u.department,
-        u.position,
-        u.hire_date AS "hireDate",
-        u.role,
-        u.is_active,
-        u.is_admin,
-        u.last_login_at,
-        u.created_at,
-        u.updated_at
-      FROM users u
-      JOIN platform_member_group_members gm
-        ON gm.user_id = u.id
-      JOIN allowed_groups scoped_groups
-        ON scoped_groups.group_id = gm.group_id
-      WHERE u.deleted_at IS NULL
-      ${filterSql}
-    )
-    SELECT id, email, username, name, mobile, "employeeNo", department, position, "hireDate", role, is_active, is_admin, last_login_at, created_at, updated_at
-    FROM scoped_users
-    ORDER BY created_at DESC
-    LIMIT $${term ? 4 : 3} OFFSET $${term ? 5 : 4}
-  `
-
-  const count = await query<{ c: number }>(countSql, term ? [adminUserId, namespaces, term] : [adminUserId, namespaces])
-  const list = await query<AdminUserProfile>(listSql, paginationParams)
-
-  return {
-    total: count.rows[0]?.c ?? 0,
-    items: list.rows,
-  }
 }
 
 function deriveVisibleDelegatedMemberGroupIds(groupAssignments: Array<{ groupId: string }>): string[] {
@@ -4061,32 +3825,12 @@ export function adminUsersRouter(): Router {
         ? await Promise.all([
           Promise.resolve([]),
           Promise.resolve([]),
-          (async () => {
-            const term = q ? `%${q}%` : '%'
-            const where = q
-              ? 'WHERE deleted_at IS NULL AND (COALESCE(email, \'\') ILIKE $1 OR COALESCE(username, \'\') ILIKE $1 OR name ILIKE $1 OR COALESCE(mobile, \'\') ILIKE $1 OR COALESCE(employee_no, \'\') ILIKE $1 OR COALESCE(department, \'\') ILIKE $1 OR id ILIKE $1)'
-              : 'WHERE deleted_at IS NULL'
-            const countSql = `SELECT COUNT(*)::int AS c FROM users ${where}`
-            const listSql = `
-              SELECT ${ADMIN_USER_PROFILE_SELECT}
-              FROM users
-              ${where}
-              ORDER BY created_at DESC
-              LIMIT $${q ? 2 : 1} OFFSET $${q ? 3 : 2}
-            `
-
-            const count = await query<{ c: number }>(countSql, q ? [term] : undefined)
-            const list = await query<AdminUserProfile>(listSql, q ? [term, pageSize, offset] : [pageSize, offset])
-            return {
-              total: count.rows[0]?.c ?? 0,
-              items: list.rows,
-            }
-          })(),
+          fetchPlatformDelegationUsers<AdminUserProfile>(q, pageSize, offset, ADMIN_USER_PROFILE_SELECT),
         ])
         : await Promise.all([
           fetchDelegatedScopeAssignments(delegation.actorId, delegation.delegableNamespaces),
           fetchDelegatedGroupAssignments(delegation.actorId, delegation.delegableNamespaces),
-          fetchScopedDelegationUsers(delegation.actorId, delegation.delegableNamespaces, q, pageSize, offset),
+          fetchScopedDelegationUsers<AdminUserProfile>(delegation.actorId, delegation.delegableNamespaces, q, pageSize, offset),
         ])
 
       // Platform admin already lists the directory. The flag does not add grey rows
@@ -4533,13 +4277,10 @@ export function adminUsersRouter(): Router {
         maxPageSize: 100,
       })
 
-      const params: unknown[] = []
+      const search = await adminUserListSearch(q)
+      const params = [...search.params]
       const clauses = ['deleted_at IS NULL']
-      if (q) {
-        params.push(`%${q}%`)
-        const index = params.length
-        clauses.push(`(COALESCE(email, '') ILIKE $${index} OR COALESCE(username, '') ILIKE $${index} OR name ILIKE $${index} OR COALESCE(mobile, '') ILIKE $${index} OR COALESCE(employee_no, '') ILIKE $${index} OR COALESCE(department, '') ILIKE $${index} OR id ILIKE $${index})`)
-      }
+      if (q) clauses.push(search.predicate())
       if (role) {
         params.push(role)
         clauses.push(`role = $${params.length}`)
@@ -4606,7 +4347,7 @@ export function adminUsersRouter(): Router {
           })
         }
       }
-      const listMeta = includeMeta ? await fetchAdminUserListMeta(q) : null
+      const listMeta = includeMeta ? await fetchAdminUserListMeta(search) : null
 
       return jsonOk(res, {
         items: items.map((row) => {

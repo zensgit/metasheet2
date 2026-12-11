@@ -3,7 +3,7 @@ import express from 'express'
 import jwt from 'jsonwebtoken'
 import request, { type Response } from 'supertest'
 import { Client } from 'pg'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { authService } from '../../src/auth/AuthService'
 import { resolveRuntimeJwtSecret } from '../../src/security/auth-runtime-config'
 import { secretManager } from '../../src/security/SecretManager'
@@ -2535,6 +2535,65 @@ describe('locked actor authority on attendance role writes and user status', () 
       await restoreOwnedCatalog(catalog, [roleId], ['attendance:admin'])
       await deleteNewAudits(auditResources, auditsBefore)
       await removeOwnedUsers(ids)
+    }
+  })
+})
+
+describe('platform delegation department catalog', () => {
+  it('finds names beyond the first batch, excludes inactive departments, and denies other actors', async () => {
+    const integrationId = randomUUID()
+    const actor = await seedUser(true)
+    const delegate = await seedUser()
+    const flag = 'DELEGATION_DEPARTMENT_PINYIN_ENABLED'
+    try {
+      await query("INSERT INTO user_roles(user_id, role_id) VALUES ($1, 'attendance_admin')", [delegate])
+      await query(
+        `INSERT INTO directory_integrations(id, org_id, provider, name, corp_id, sync_enabled)
+         VALUES ($1::uuid, 'default', 'dingtalk', 'Synthetic department catalog', $1::uuid::text, FALSE)`,
+        [integrationId],
+      )
+      await query(
+        `INSERT INTO directory_departments
+           (id, integration_id, provider, external_department_id, name, full_path, is_active)
+         SELECT gen_random_uuid(), $1, 'dingtalk', n::text,
+           CASE WHEN n < 55 THEN '事业部' ELSE '测试组' END,
+           'A-' || lpad(n::text, 4, '0'), TRUE
+         FROM generate_series(1, 270) n`,
+        [integrationId],
+      )
+      await query(
+        `INSERT INTO directory_departments
+           (id, integration_id, provider, external_department_id, name, full_path, is_active)
+         VALUES (gen_random_uuid(), $1, 'dingtalk', 'active', '震舜采集部', 'Z-1', TRUE),
+                (gen_random_uuid(), $1, 'dingtalk', 'inactive', '震舜采集部', 'Z-2', FALSE)`,
+        [integrationId],
+      )
+      const endpoint = '/api/admin/role-delegation/departments'
+      const search = (userId: string, q: string) => request(app).get(endpoint).query({ q })
+        .auth(token(userId), { type: 'bearer' })
+      const names = async (q: string) => {
+        const response = await search(actor, q).expect(200)
+        return response.body.data.items.map((item: { externalDepartmentId: string }) => item.externalDepartmentId)
+      }
+
+      const baseline = await names('震舜采集部')
+      expect(baseline).toEqual(['active'])
+      for (const value of ['', 'TRUE', ' true']) {
+        vi.stubEnv(flag, value)
+        expect(await names('zscjb')).toEqual([])
+        expect(await names('震舜采集部')).toEqual(baseline)
+      }
+      vi.stubEnv(flag, 'true')
+      for (const q of ['zscjb', 'ZHEN SHUN CAI JI BU', '震舜采集部']) {
+        expect(await names(q)).toEqual(baseline)
+      }
+      expect(await names('syb')).toEqual(Array.from({ length: 50 }, (_, index) => String(index + 1)))
+      await search(delegate, 'zscjb').expect(403)
+    } finally {
+      vi.unstubAllEnvs()
+      await query('DELETE FROM directory_departments WHERE integration_id = $1', [integrationId])
+      await query('DELETE FROM directory_integrations WHERE id = $1', [integrationId])
+      await query('DELETE FROM users WHERE id = ANY($1::text[])', [[actor, delegate]])
     }
   })
 })

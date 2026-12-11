@@ -1,3 +1,4 @@
+import { directoryPinyinSearchKey } from './directoryPinyinSearch'
 import { canCopyText, copyText } from '../../utils/clipboard'
 import { formatDirectoryRunChanges } from './directoryRunChangeSummary'
 import { type InjectionKey, computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
@@ -244,6 +245,7 @@ type DirectoryDepartment = {
   accountCount: number
   linkedAccountCount: number
   childCount: number
+  pinyin?: readonly string[]
 }
 
 type DirectoryDepartmentTreeRow = DirectoryDepartment & {
@@ -848,6 +850,7 @@ const departmentPickerOptions = computed<DirectoryPickerOption[]>(() =>
       label: department.name || department.externalDepartmentId,
       detail,
       keywords: `${department.name} ${path}`,
+      pinyin: department.pinyin,
     }
   }),
 )
@@ -2044,6 +2047,7 @@ function filterDirectoryDepartmentRows(
 ): DirectoryDepartmentTreeRow[] {
   const normalizedQuery = normalizeDepartmentSearchValue(query)
   if (normalizedQuery.length === 0) return rows
+  const pinyinKey = directoryPinyinSearchKey(query)
   return rows.filter((department) => {
     const searchable = [
       department.name,
@@ -2054,6 +2058,7 @@ function filterDirectoryDepartmentRows(
       .map(normalizeDepartmentSearchValue)
       .join(' ')
     return searchable.includes(normalizedQuery)
+      || (pinyinKey && department.pinyin?.some(term => term.includes(pinyinKey)))
   })
 }
 
@@ -3448,7 +3453,10 @@ async function loadDepartments(integrationId: string, options: { force?: boolean
     if (body?.ok !== true || !Array.isArray(items) || body.data.total !== items.length
       || !items.every((item) => typeof item?.externalDepartmentId === 'string'
         && item.externalDepartmentId.length > 0 && item.externalDepartmentId === item.externalDepartmentId.trim()
-        && typeof item.isActive === 'boolean')
+        && typeof item.isActive === 'boolean'
+        && (item.pinyin === undefined || (
+          Array.isArray(item.pinyin) && item.pinyin.length === 2 && item.pinyin.every((term: unknown) => typeof term === 'string')
+        )))
       || new Set(items.map((item) => item.externalDepartmentId)).size !== items.length) {
       throw new Error('组织架构读取结果无效，请重新加载')
     }

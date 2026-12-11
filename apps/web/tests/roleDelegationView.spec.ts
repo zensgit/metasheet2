@@ -408,6 +408,29 @@ describe('RoleDelegationView', () => {
     expect(container?.textContent).not.toContain('华东销售模板')
   })
 
+  it('keeps server phonetic results selectable when the search text is initials', async () => {
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation(async (input: unknown, init?: { method?: string; body?: string }) => {
+      const url = new URL(String(input), 'http://localhost')
+      if (url.pathname !== '/api/admin/role-delegation/users' || url.searchParams.get('q') !== 'sqx') return base(input, init)
+      expect(url.searchParams.get('includeIneligible')).toBe('true')
+      return createJsonResponse({ ok: true, data: { items: [
+        { id: 'match-1', name: '单秋雪', role: 'user', is_active: true, selectable: true },
+        { id: 'match-2', name: '单秋学', role: 'user', is_active: true, selectable: true },
+      ] } })
+    })
+    await mountView()
+    const input = container!.querySelector<HTMLInputElement>('input[placeholder="搜索邮箱、姓名或用户 ID"]')!
+    input.value = 'sqx'
+    input.dispatchEvent(new Event('input'))
+    await flushUi()
+    findButtonByText(container!, '查询').click()
+    await waitForCondition(() => Boolean(listedMemberButton('单秋雪')))
+    expect(listedMemberButton('单秋雪')?.disabled).toBe(false)
+    expect(listedMemberButton('单秋学')?.disabled).toBe(false)
+    expect(listedMemberButton('Alpha')).toBeNull()
+  })
+
   it('clears stale selected user after filtering to an empty result set', async () => {
     await mountView()
 
@@ -5787,6 +5810,41 @@ describe('RoleDelegationView', () => {
     })
     findButtonByText(container!, '添加部门范围').click()
   }
+
+  it('shows the server match for a phonetic department query and keeps the directory ID', async () => {
+    installHeldScopeReload([])
+    const initialApi = apiFetchMock.getMockImplementation()!
+    apiFetchMock.mockImplementation(async (input: unknown, init?: { method?: string; body?: string }) => {
+      const url = new URL(String(input), window.location.origin)
+      if (url.pathname !== '/api/admin/role-delegation/departments' || url.searchParams.get('q') !== 'zscjb') {
+        return initialApi(input, init)
+      }
+      return createJsonResponse({
+        ok: true,
+        data: { items: [{
+          directoryDepartmentId: 'dept-pinyin', integrationId: 'ding', integrationName: '目录',
+          provider: 'dingtalk', corpId: null, externalDepartmentId: 'ext-pinyin',
+          departmentName: '震舜采集部', departmentFullPath: '总部 / 震舜采集部', departmentActive: true,
+        }] },
+      })
+    })
+    await mountDelegation()
+    await waitForCondition(() => (container?.textContent || '').includes('可选部门'))
+    const input = container!.querySelector<HTMLInputElement>('input[placeholder="搜索部门路径、部门名或集成名"]')!
+    input.value = 'zscjb'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    findButtonByText(container!, '查询部门').click()
+    await waitForCondition(() => !!container?.querySelector('option[value="dept-pinyin"]'))
+    const option = container!.querySelector<HTMLOptionElement>('option[value="dept-pinyin"]')!
+    expect(option.textContent).toContain('震舜采集部')
+    expect(container!.querySelector('option[value="dept-1"]')).toBeNull()
+    const select = option.closest('select')!
+    select.value = option.value
+    select.dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(select.value).toBe('dept-pinyin')
+  })
 
   it('notes that an unpinned member left scope when the reload omits them', async () => {
     const harness = installHeldScopeReload([

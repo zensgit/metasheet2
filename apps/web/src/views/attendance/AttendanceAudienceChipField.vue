@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import type { AudienceNameSearch, AudienceNameSearchResult } from './attendanceAudienceNameSearch'
 
 type Translate = (en: string, zh: string) => string
 
@@ -9,7 +10,7 @@ const props = withDefaults(defineProps<{
   placeholder?: string
   tr: Translate
   inputAttrs?: Record<string, string>
-  search?: (query: string) => Promise<string[]>
+  search?: AudienceNameSearch
 }>(), {
   modelValue: '',
   options: () => [],
@@ -24,9 +25,10 @@ const emit = defineEmits<{
 
 const draft = ref('')
 const menuOpen = ref(false)
-const searchHits = ref<string[]>([])
+const searchResult = ref<AudienceNameSearchResult>([])
 const searchPending = ref(false)
 let searchTimer = 0
+let blurTimer = 0
 let searchSeq = 0
 
 function parseList(value?: string): string[] {
@@ -43,11 +45,14 @@ const suggestions = computed(() => {
   const chosen = new Set(selected.value.map((item) => item.toLowerCase()))
   const needle = draft.value.trim().toLowerCase()
   const seen = new Set<string>()
-  return [...props.options, ...searchHits.value].filter((item) => {
+  const literalMatch = (value: string) => value.trim().toLowerCase().includes(needle)
+  const remote = Array.isArray(searchResult.value)
+    ? searchResult.value.filter(literalMatch)
+    : searchResult.value.names
+  return [...props.options.filter(literalMatch), ...remote].filter((item) => {
     const text = item.trim()
     const key = text.toLowerCase()
     if (!text || chosen.has(key) || seen.has(key)) return false
-    if (needle && !key.includes(needle)) return false
     seen.add(key)
     return true
   }).slice(0, 8)
@@ -77,7 +82,7 @@ function addValue(raw: string): void {
   }
   write(next)
   draft.value = ''
-  searchHits.value = []
+  invalidateSearch()
   menuOpen.value = false
 }
 
@@ -85,42 +90,52 @@ function removeValue(value: string): void {
   write(selected.value.filter((item) => item !== value))
 }
 
-function onDraftInput(): void {
-  menuOpen.value = true
-  if (!props.search) {
-    searchPending.value = false
-    return
-  }
-  const query = draft.value.trim()
+function invalidateSearch(): void {
+  searchSeq += 1
   window.clearTimeout(searchTimer)
-  if (query.length < 1) {
-    searchHits.value = []
-    searchPending.value = false
-    return
-  }
+  searchResult.value = []
+  searchPending.value = false
+}
+
+function onDraftInput(): void {
+  invalidateSearch()
+  menuOpen.value = true
+  const search = props.search
+  const query = draft.value.trim()
+  if (!search || !query) return
   searchPending.value = true
-  const seq = ++searchSeq
+  const seq = searchSeq
   searchTimer = window.setTimeout(() => {
-    void props.search?.(query).then((hits) => {
-      if (seq !== searchSeq) return
-      searchHits.value = Array.isArray(hits) ? hits : []
+    void search(query).then((hits) => {
+      if (seq === searchSeq) searchResult.value = hits
     }).catch(() => {
-      if (seq === searchSeq) searchHits.value = []
+      if (seq === searchSeq) searchResult.value = []
     }).finally(() => {
       if (seq === searchSeq) searchPending.value = false
     })
   }, 250)
 }
 
+watch(() => props.search, () => {
+  if (menuOpen.value) onDraftInput()
+  else invalidateSearch()
+}, { flush: 'sync' })
+
 function onFocus(): void {
+  window.clearTimeout(blurTimer)
   menuOpen.value = true
 }
 
 function onBlur(): void {
-  window.setTimeout(() => {
+  blurTimer = window.setTimeout(() => {
     menuOpen.value = false
   }, 160)
 }
+
+onBeforeUnmount(() => {
+  invalidateSearch()
+  window.clearTimeout(blurTimer)
+})
 </script>
 
 <template>

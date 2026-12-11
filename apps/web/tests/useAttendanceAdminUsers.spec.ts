@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { ref } from 'vue'
+import { effectScope, ref } from 'vue'
 import { useAttendanceAdminUsers, type AttendanceAdminUserSearchItem } from '../src/views/attendance/useAttendanceAdminUsers'
 
 function jsonResponse(status: number, payload: unknown): Response {
@@ -109,6 +109,47 @@ describe('useAttendanceAdminUsers', () => {
     orgId.value = 'org-a'
     await users.loadUsers('alice')
     expect(apiFetch).toHaveBeenCalledWith('/api/attendance-admin/users/search?q=alice&orgId=org-a')
+  })
+
+  it('clears a previous scope immediately and ignores stale denials and completion while the current query loads', async () => {
+    const orgId = ref('a')
+    const adminForbidden = ref(false)
+    const pending: Array<(value: Response) => void> = []
+    const apiFetch = vi.fn(() => new Promise<Response>(resolve => pending.push(resolve)))
+    const model = useAttendanceAdminUsers({ apiFetch, orgId, adminForbidden, endpoint: '/api/attendance-admin/users/search' })
+    const first = model.loadUsers('sq')
+    pending.shift()!(jsonResponse(200, { ok: true, data: { items: [{ id: 'only-a', name: '单芊' }] } }))
+    await first
+    expect(model.users.value.map(user => user.id)).toEqual(['only-a'])
+    const obsolete = model.loadUsers('sq')
+    orgId.value = 'b'
+    expect(model.users.value).toEqual([])
+    const current = model.loadUsers('sq')
+    pending.shift()!(jsonResponse(403, { ok: false }))
+    await obsolete
+    expect(adminForbidden.value).toBe(false)
+    expect(model.statusMessage.value).toBe('')
+    expect(model.loading.value).toBe(true)
+    pending.shift()!(jsonResponse(200, { ok: true, data: { items: [] } }))
+    await current
+    expect(model.loading.value).toBe(false)
+    expect(model.users.value).toEqual([])
+  })
+
+  it('discards an outstanding directory response after the picker unmounts', async () => {
+    const lifecycle = effectScope()
+    let finish!: (response: Response) => void
+    const apiFetch = vi.fn(() => new Promise<Response>(resolve => { finish = resolve }))
+    const model = lifecycle.run(() => useAttendanceAdminUsers({
+      apiFetch, orgId: ref('a'), endpoint: '/api/attendance-admin/users/search',
+    }))!
+    const pending = model.loadUsers('sq')
+    lifecycle.stop()
+    finish(jsonResponse(200, { ok: true, data: { matchMode: 'pinyin', items: [{ id: 'retired', name: '单芊' }] } }))
+    await pending
+    expect(model.users.value).toEqual([])
+    expect(model.resultQuery.value).toBeNull()
+    expect(model.matchedWithPinyin.value).toBe(false)
   })
 
   it('uses explicit global scope only when the caller identifies a platform administrator', async () => {

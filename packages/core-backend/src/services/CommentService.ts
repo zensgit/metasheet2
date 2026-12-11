@@ -7,6 +7,7 @@ import {
   type CommentInboxItem,
   type CommentInboxScope,
   type CommentMentionCandidate,
+  type CommentMentionSearchOptions,
   type CommentPresenceViewer,
   type CommentQueryOptions,
   type CommentReactionSummary,
@@ -21,6 +22,7 @@ import { notifyRecordSubscribersWithKysely } from '../multitable/record-subscrip
 import { JS_TRIM_WHITESPACE } from '../utils/js-trim-whitespace'
 import {
   escapeMentionLikeTerm,
+  isCommentMentionPinyinEnabled,
   MENTION_CANDIDATES_MAX_ITEMS,
   MENTION_CANDIDATES_MIN_QUERY_LENGTH,
   MENTION_LABELS_MAX_IDS,
@@ -658,10 +660,12 @@ export class CommentService {
    * subset of the substring rows for the same term. Everything else is shared: the term requirement,
    * `is_active`, the LIMIT ceiling, the ordering and the row mapping. Any other `match` is the
    * substring search.
+   * Verified interactive searches can fill any remaining places with scoped phonetic matches.
+   * The separate reader scans authorized names in batches and hydrates email only for matching IDs.
    */
   async listMentionCandidates(
     spreadsheetId: string,
-    options?: { q?: string; limit?: number; match?: 'exact-email' },
+    options?: CommentMentionSearchOptions,
   ): Promise<{ items: CommentMentionCandidate[] }> {
     const normalizedSheetId = spreadsheetId.trim()
     if (!normalizedSheetId) return { items: [] }
@@ -703,6 +707,13 @@ export class CommentService {
       .limit(limit)
       .execute()
 
+    if (!exactEmail && options?.resolvePhoneticScope && rows.length < limit && isCommentMentionPinyinEnabled()) {
+      const { additionalCommentMentionRows } = await import('./comment-mention-pinyin')
+      const extras = await additionalCommentMentionRows(
+        normalizedSheetId, options.resolvePhoneticScope, normalizedQuery, rows.map((row) => row.id), limit - rows.length,
+      )
+      rows.push(...extras)
+    }
     return {
       items: rows.map((row) => {
         const label = mentionUserLabel(row) || row.id

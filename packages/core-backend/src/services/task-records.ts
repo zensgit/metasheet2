@@ -89,9 +89,9 @@ export type TaskListPageOperation = 'task-list.items' | 'task-list.members' | 't
 
 const taskReadLogger = new Logger('TaskReadSnapshot')
 
-/** Keep the rows and total of a task page on one database snapshot. */
+/** Keep a task page or directory lookup on one database snapshot. */
 export function withTaskReadSnapshot<T>(
-  operation: TaskListPageOperation | 'tasks.page',
+  operation: TaskListPageOperation | 'tasks.page' | 'tasks.people',
   read: (db: Db) => Promise<T>,
 ): Promise<T> {
   return transaction(async (db) => {

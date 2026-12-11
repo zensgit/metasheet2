@@ -4,7 +4,7 @@
  */
 import { randomUUID } from 'node:crypto'
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { Pool, type PoolClient } from 'pg'
 
 import {
@@ -27,6 +27,16 @@ import {
   type ElearningAdminAccessQueryable,
 } from '../../src/services/elearning-admin-access'
 
+import {
+  getElearningCourseScopeAuthorized,
+  listElearningScopeCourses,
+  searchElearningCourseScopeAssignees,
+  searchElearningCourseScopeOptions,
+  setElearningCourseScopeAuthorized,
+} from '../../src/services/elearning-admin-operations'
+import { publishElearningContentCourse } from '../../src/services/elearning-content-course-publish'
+import { storeElearningContentRevision } from '../../src/services/elearning-content-revision-postgres'
+
 const DATABASE_URL = process.env.DATABASE_URL
 if (!DATABASE_URL) {
   throw new Error(
@@ -46,14 +56,16 @@ async function exec(target: Pool | PoolClient, sql: string, params?: unknown[]) 
 }
 
 class PoolDb implements ElearningAdminAccessDb {
+  constructor(private readonly connectionPool: Pool = pool) {}
+
   async query(sql: string, params?: unknown[]) {
-    return exec(pool, sql, params)
+    return exec(this.connectionPool, sql, params)
   }
 
   async transaction<T>(
     handler: (tx: ElearningAdminAccessQueryable) => Promise<T>,
   ): Promise<T> {
-    const client = await pool.connect()
+    const client = await this.connectionPool.connect()
     try {
       await client.query('BEGIN')
       const value = await handler({ query: (sql, params) => exec(client, sql, params) })
@@ -672,4 +684,299 @@ describe('e-learning object collaboration ACL', () => {
       [ORG_A, id],
     ))
   })
+})
+
+describe('teacher course visibility editor', () => {
+  async function publishCourse(orgId: string, actorId: string, title: string): Promise<string> {
+    const article = await storeElearningContentRevision(db, {
+      orgId, actorId, requestId: randomUUID(), itemType: 'article',
+      title, articleHtml: '<p>Lesson</p>', externalUrl: null,
+    })
+    const result = await publishElearningContentCourse(db, {
+      orgId, actorId, title, requestId: randomUUID(),
+      items: [{ itemType: 'article', contentRevisionId: article.contentRevisionId }],
+    })
+    return result.courseId
+  }
+
+  it('lists by title and exact course scope ACL, then removes access on revocation', async () => {
+    const title = 'Scoped teacher course'
+    const courseId = await publishCourse(ORG_A, OWNER, title)
+    const otherTenant = await publishCourse(ORG_B, ORG_B_USER, title)
+    const owner = { orgId: ORG_A, actorId: OWNER, isGlobalAdmin: false }
+    const colleague = { ...owner, actorId: COLLABORATOR }
+    const empty = { courseId, revision: 0, rules: [] }
+    const search = { query: title, limit: 20 }
+    const grant = {
+      ...owner, object: { courseId }, granteeUserId: COLLABORATOR, reason: 'teacher access change',
+    }
+    expect(await listElearningScopeCourses(db, { ...owner, ...search })).toEqual({ items: [{ courseId, title }] })
+    expect(await getElearningCourseScopeAuthorized(db, { ...owner, courseId })).toEqual(empty)
+    await expect(getElearningCourseScopeAuthorized(db, { ...owner, courseId: otherTenant }))
+      .rejects.toMatchObject({ code: 'not_found' })
+    await replaceElearningObjectAcl(db, { ...grant, actions: ['assign'] })
+    expect(await listElearningScopeCourses(db, { ...colleague, ...search })).toEqual({ items: [] })
+    await expect(getElearningCourseScopeAuthorized(db, { ...colleague, courseId }))
+      .rejects.toMatchObject({ code: 'forbidden' })
+    await replaceElearningObjectAcl(db, { ...grant, actions: ['scope'] })
+    expect(await listElearningScopeCourses(db, { ...colleague, ...search })).toEqual({ items: [{ courseId, title }] })
+    expect(await getElearningCourseScopeAuthorized(db, { ...colleague, courseId })).toEqual(empty)
+    await replaceElearningObjectAcl(db, { ...grant, actions: [] })
+    expect(await listElearningScopeCourses(db, { ...colleague, ...search })).toEqual({ items: [] })
+    await expect(getElearningCourseScopeAuthorized(db, { ...colleague, courseId }))
+      .rejects.toMatchObject({ code: 'forbidden' })
+  })
+
+  it('searches only manageable people for the selected course, before taking the page limit', async () => {
+    const courseId = await publishCourse(ORG_A, OWNER, 'Scoped people lookup')
+    const actor = { orgId: ORG_A, actorId: COLLABORATOR, isGlobalAdmin: false }
+    const grant = {
+      orgId: ORG_A, actorId: OWNER, isGlobalAdmin: false, object: { courseId },
+      granteeUserId: COLLABORATOR, reason: 'delegate audience management',
+    }
+    const search = (query: string, limit = 50) =>
+      searchElearningCourseScopeAssignees(db, { ...actor, courseId, query, limit })
+    await replaceElearningObjectAcl(db, { ...grant, actions: ['scope'] })
+    const manage = { orgId: ORG_A, actorId: GLOBAL_ADMIN, targetUserId: COLLABORATOR, reason: 'department scope' }
+    await replaceElearningAdminScopes(db, { ...manage, scopes: [{ departmentId: ROOT_A, includeChildren: false }] })
+    expect((await search('', 1)).items.map(row => row.id)).toEqual([ROOT_USER])
+    await replaceElearningAdminScopes(db, { ...manage, scopes: [{ departmentId: ROOT_A, includeChildren: true }] })
+    expect((await search('')).items.map(row => row.id)).toEqual([CHILD_USER, ROOT_USER])
+    const ids = [ROOT_USER, OUTSIDE_USER, ORG_B_USER]
+    await pool.query("UPDATE users SET name = '张宁' WHERE id = ANY($1::text[])", [ids])
+    try {
+      vi.stubEnv('ELEARNING_ASSIGNEE_PINYIN_ENABLED', 'true')
+      expect((await search('zhangning')).items.map(row => row.id)).toEqual([ROOT_USER])
+      expect((await search('ZN')).items.map(row => row.id)).toEqual([ROOT_USER])
+    } finally {
+      vi.unstubAllEnvs()
+      await pool.query('UPDATE users SET name = id WHERE id = ANY($1::text[])', [ids])
+    }
+    expect(await search(OUTSIDE_USER)).toEqual({ items: [] })
+    expect(await search(ORG_B_USER)).toEqual({ items: [] })
+    const foreignCourse = await publishCourse(ORG_B, ORG_B_USER, 'Other org')
+    await expect(searchElearningCourseScopeAssignees(db, { ...actor, courseId: foreignCourse, query: '', limit: 1 }))
+      .rejects.toMatchObject({ code: 'not_found' })
+    await replaceElearningAdminScopes(db, { ...manage, scopes: [] })
+    expect(await search('')).toEqual({ items: [] })
+    await replaceElearningObjectAcl(db, { ...grant, actions: [] })
+    await expect(search('')).rejects.toMatchObject({ code: 'forbidden' })
+  })
+
+  it('commits one competing initial revision and closes only from the current revision', async () => {
+    const courseId = await publishCourse(ORG_A, OWNER, 'Concurrent visibility')
+    const admin = { courseId, orgId: ORG_A, actorId: GLOBAL_ADMIN, isGlobalAdmin: true }
+    await replaceElearningAdminScopes(db, {
+      orgId: ORG_A, actorId: GLOBAL_ADMIN, targetUserId: OWNER, reason: 'teacher department',
+      scopes: [{ departmentId: ROOT_A, includeChildren: true }],
+    })
+    const writers = [{ ...admin, actorId: OWNER, isGlobalAdmin: false }, admin]
+    const candidates = [ROOT_USER, CHILD_USER].map(subjectRef => [{
+      subjectType: 'user' as const, subjectRef, includeChildren: false as const,
+    }])
+    const writes = await Promise.allSettled(writers.map((writer, i) => setElearningCourseScopeAuthorized(
+      db, { ...writer, rules: candidates[i], reason: 'Open enrollment', expectedRevision: 0 },
+    )))
+    const winner = writes.findIndex(result => result.status === 'fulfilled')
+    expect(winner).toBeGreaterThanOrEqual(0)
+    expect(writes[1 - winner]).toMatchObject({ status: 'rejected', reason: { code: 'scope_conflict' } })
+    expect(await getElearningCourseScopeAuthorized(db, admin)).toEqual({
+      courseId, revision: 1, rules: candidates[winner],
+    })
+    await setElearningCourseScopeAuthorized(db, {
+      ...admin, reason: 'Close enrollment', expectedRevision: 1, rules: [],
+    })
+    expect(await getElearningCourseScopeAuthorized(db, admin)).toEqual({ courseId, revision: 2, rules: [] })
+  })
+
+  it('returns a retryable conflict while a course is locked for sharing and writes only after release', async () => {
+    const courseId = await publishCourse(ORG_A, OWNER, 'Busy visibility')
+    const admin = { courseId, orgId: ORG_A, actorId: GLOBAL_ADMIN, isGlobalAdmin: true }
+    const rules = [{ subjectType: 'user' as const, subjectRef: ROOT_USER, includeChildren: false as const }]
+    const write = { ...admin, reason: 'Open enrollment', expectedRevision: 0, rules }
+    // A blocking implementation would otherwise hang while this test holds the other transaction open.
+    const writerPool = new Pool({ connectionString: DATABASE_URL, max: 1, statement_timeout: 5000 })
+    const writer = new PoolDb(writerPool)
+    const holder = await pool.connect()
+    try {
+      await holder.query('BEGIN')
+      await holder.query('SELECT id FROM elearning_courses WHERE org_id = $1 AND id = $2 FOR SHARE', [ORG_A, courseId])
+      await expect(setElearningCourseScopeAuthorized(writer, write)).rejects.toMatchObject({ code: 'scope_busy' })
+      expect(await getElearningCourseScopeAuthorized(db, admin)).toEqual({ courseId, revision: 0, rules: [] })
+    } finally {
+      await holder.query('ROLLBACK')
+      holder.release()
+      await writerPool.end()
+    }
+    await setElearningCourseScopeAuthorized(db, write)
+    expect(await getElearningCourseScopeAuthorized(db, admin)).toEqual({ courseId, revision: 1, rules })
+  })
+
+  it('round-trips mixed rules with current names and withholds stale directory labels', async () => {
+    const courseId = await publishCourse(ORG_A, OWNER, 'Mixed audience display')
+    const admin = { courseId, orgId: ORG_A, actorId: GLOBAL_ADMIN, isGlobalAdmin: true }
+    const userId = `${NS}-moved`
+    await seedUser(userId, ORG_A)
+    const email = `${userId}@elearning-admin.test`
+    await pool.query('UPDATE users SET name = $2, email = $3 WHERE id = $1', [userId, '张宁', email])
+    const departmentId = randomUUID()
+    await pool.query(
+      `INSERT INTO directory_departments (id, integration_id, provider, external_department_id, name, full_path, is_active)
+       VALUES ($1, $2, 'dingtalk', $3, '研发部', '总部/研发部', TRUE)`,
+      [departmentId, INTEGRATION_A, `${NS}-dev`],
+    )
+    const rules = [
+      { subjectType: 'department' as const, subjectRef: departmentId, includeChildren: true },
+      { subjectType: 'user' as const, subjectRef: userId, includeChildren: false as const },
+    ]
+    await setElearningCourseScopeAuthorized(db, { ...admin, rules, expectedRevision: 0, reason: 'Select audience' })
+    expect(await getElearningCourseScopeAuthorized(db, admin)).toEqual({ courseId, revision: 1, rules })
+    const readLabels = () => getElearningCourseScopeAuthorized(db, { ...admin, includeLabels: true })
+    expect(await readLabels()).toEqual({
+      courseId, revision: 1, rules, labels: [
+        { subjectType: 'department', subjectRef: departmentId, label: '研发部', detail: '总部/研发部' },
+        { subjectType: 'user', subjectRef: userId, label: '张宁', detail: email },
+      ],
+    })
+    await pool.query('UPDATE user_orgs SET is_active = FALSE WHERE org_id = $1 AND user_id = $2', [ORG_A, userId])
+    await pool.query('INSERT INTO user_orgs (org_id, user_id, is_active) VALUES ($1, $2, TRUE)', [ORG_B, userId])
+    await pool.query('UPDATE directory_departments SET is_active = FALSE WHERE id = $1', [departmentId])
+    expect(await readLabels()).toEqual({ courseId, revision: 1, rules, labels: [] })
+  })
+
+  it('withholds existing audience rules outside a teacher’s management scope', async () => {
+    const courseId = await publishCourse(ORG_A, OWNER, 'Private audience')
+    const owner = { orgId: ORG_A, actorId: OWNER, isGlobalAdmin: false }
+    await replaceElearningAdminScopes(db, {
+      orgId: ORG_A, actorId: GLOBAL_ADMIN, targetUserId: OWNER, reason: 'single department',
+      scopes: [{ departmentId: ROOT_A, includeChildren: false }],
+    })
+    await setElearningCourseScopeAuthorized(db, {
+      ...owner, actorId: GLOBAL_ADMIN, isGlobalAdmin: true, courseId, expectedRevision: 0,
+      rules: [{ subjectType: 'user', subjectRef: OUTSIDE_USER }], reason: 'Restricted audience',
+    })
+    await expect(getElearningCourseScopeAuthorized(db, { ...owner, courseId, includeLabels: true }))
+      .rejects.toMatchObject({ code: 'target_out_of_scope' })
+    const within = [{ subjectType: 'user' as const, subjectRef: ROOT_USER }]
+    await expect(setElearningCourseScopeAuthorized(db, {
+      ...owner, courseId, expectedRevision: 1, reason: 'Update audience', rules: within,
+    })).rejects.toMatchObject({ code: 'target_out_of_scope' })
+    await expect(setElearningCourseScopeAuthorized(db, {
+      ...owner, courseId, reason: 'Legacy client update', rules: within,
+    })).rejects.toMatchObject({ code: 'target_out_of_scope' })
+    const admin = { ...owner, courseId, actorId: GLOBAL_ADMIN, isGlobalAdmin: true }
+    expect((await getElearningCourseScopeAuthorized(db, admin)).revision).toBe(1)
+    await setElearningCourseScopeAuthorized(db, {
+      ...admin, expectedRevision: 1, reason: 'Return course to teacher', rules: within,
+    })
+    await setElearningCourseScopeAuthorized(db, {
+      ...owner, courseId, expectedRevision: 2, reason: 'Close own audience', rules: [],
+    })
+    expect(await getElearningCourseScopeAuthorized(db, { ...owner, courseId }))
+      .toEqual({ courseId, revision: 3, rules: [] })
+  })
+  it('searches eligible scope options in pinyin across pages and across only authorized departments', async () => {
+    const courseId = await publishCourse(ORG_A, OWNER, 'Search audience options')
+    const admin = { orgId: ORG_A, actorId: GLOBAL_ADMIN, courseId, isGlobalAdmin: true }
+    const delegate = { ...admin, actorId: OWNER, isGlobalAdmin: false }
+    const find = (
+      type: 'user' | 'department' | 'position', query: string, actor = delegate, limit = 20,
+    ) => searchElearningCourseScopeOptions(db, { ...actor, type, query, limit })
+    const manage = { orgId: ORG_A, actorId: GLOBAL_ADMIN, targetUserId: OWNER, reason: 'Manage department' }
+    await replaceElearningAdminScopes(db, { ...manage, scopes: [{ departmentId: ROOT_A, includeChildren: true }] })
+    await pool.query(
+      "UPDATE users SET name = '张三', email = id || '@placeholder.local' WHERE id = ANY($1::text[])",
+      [[CHILD_USER, OUTSIDE_USER, ORG_B_USER]],
+    )
+    await pool.query(
+      "UPDATE directory_departments SET name = '研发中心', full_path = '总部/研发中心' WHERE id = ANY($1::uuid[])",
+      [[CHILD_A, ROOT_OUTSIDE, ROOT_ORG_B]],
+    )
+    const person = { id: CHILD_USER, label: '张三' }
+    for (const q of ['张', 'zhangsan', 'ZS', 'Zhang San', CHILD_USER]) {
+      expect(await find('user', q)).toEqual({ items: [person] })
+    }
+    expect(await find('user', 'placeholder.local')).toEqual({ items: [] })
+    const dept = { id: CHILD_A, label: '研发中心', detail: '总部/研发中心' }
+    for (const q of ['研发', 'yanfazhongxin', 'YFZX', CHILD_A]) {
+      expect(await find('department', q)).toEqual({ items: [dept] })
+    }
+    const { items: browsed } = await find('department', '')
+    const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id)
+    expect(browsed.sort(byId)).toEqual([dept, { id: ROOT_A, label: 'Root A' }].sort(byId))
+    await expect(find('position', '')).rejects.toMatchObject({ code: 'target_out_of_scope' })
+    await pool.query(
+      "UPDATE directory_accounts SET title = ' 工程师 ' WHERE id IN (SELECT directory_account_id FROM directory_account_links WHERE local_user_id = $1)",
+      [CHILD_USER],
+    )
+    await pool.query(
+      "UPDATE directory_accounts SET title = '外部岗位' WHERE integration_id = $1",
+      [INTEGRATION_B],
+    )
+    expect(await find('position', 'gcs', admin)).toEqual({ items: [{ id: '工程师', label: '工程师' }] })
+    expect(await find('position', '', admin)).toEqual({ items: [{ id: '工程师', label: '工程师' }] })
+
+    // The matching name is past the first FETCH, and ID/name/email literal search cannot match it.
+    await pool.query(
+      `INSERT INTO directory_departments (integration_id, provider, external_department_id, name, is_active)
+       SELECT $1, 'dingtalk', 'page-' || n, 'AAA测试', TRUE FROM generate_series(1, 260) n`,
+      [INTEGRATION_A],
+    )
+    expect(await find('department', 'yanfazhongxin', admin, 1)).toEqual({
+      items: [{ ...dept, id: [CHILD_A, ROOT_OUTSIDE].sort()[0] }],
+    })
+    const { rows: pageIds } = await pool.query<{ id: string }>(
+      `SELECT id::text AS id FROM directory_departments
+       WHERE integration_id = $1 AND name = 'AAA测试' ORDER BY id LIMIT 21`, [INTEGRATION_A],
+    )
+    const nextPage = await searchElearningCourseScopeOptions(db, {
+      ...admin, type: 'department', query: 'ceshi', limit: 1, offset: 20,
+    })
+    expect(nextPage).toEqual({ items: [{ id: pageIds[20].id, label: 'AAA测试' }], hasMore: true })
+    const orderedIds = [CHILD_A, ROOT_OUTSIDE].sort()
+    for (const query of ['研发中心', 'yanfazhongxin', 'yfzx']) {
+      const page = (offset: number, actor = admin) => searchElearningCourseScopeOptions(db, {
+        ...actor, type: 'department', query, limit: 1, offset,
+      })
+      expect(await page(0)).toEqual({ items: [{ ...dept, id: orderedIds[0] }], hasMore: true })
+      expect(await page(1)).toEqual({ items: [{ ...dept, id: orderedIds[1] }], hasMore: false })
+      expect(await page(2)).toEqual({ items: [], hasMore: false })
+      expect(await page(0, delegate)).toEqual({ items: [dept], hasMore: false })
+      expect(await page(1, delegate)).toEqual({ items: [], hasMore: false })
+    }
+    expect(await find('department', ROOT_ORG_B, admin)).toEqual({ items: [] })
+    await replaceElearningAdminScopes(db, { ...manage, scopes: [] })
+    expect(await find('department', '')).toEqual({ items: [] })
+    expect(await find('user', 'ZS')).toEqual({ items: [] })
+    await expect(find('department', '', { ...admin, courseId: COURSE_B })).rejects.toMatchObject({ code: 'not_found' })
+    await expect(find('department', '', { ...delegate, actorId: CHILD_USER })).rejects.toMatchObject({ code: 'forbidden' })
+  })
+  it('keeps authorized homophones and namesakes individually addressable by ID', async () => {
+    const courseId = await publishCourse(ORG_A, OWNER, 'Search namesakes')
+    const actor = { orgId: ORG_A, actorId: GLOBAL_ADMIN, isGlobalAdmin: true, courseId }
+    const users = [
+      { id: ROOT_USER, label: '张宁' }, { id: CHILD_USER, label: '张宁' }, { id: OUTSIDE_USER, label: '章宁' },
+    ].map(person => ({ ...person, detail: `${person.id}@example.test` }))
+    for (const { id, label, detail } of [...users, { id: ORG_B_USER, label: '张宁', detail: `${ORG_B_USER}@example.test` }]) {
+      await pool.query('UPDATE users SET name = $2, email = $3 WHERE id = $1', [id, label, detail])
+    }
+    const departments = [
+      { id: ROOT_A, label: '研发部', detail: '东区/研发部' },
+      { id: CHILD_A, label: '研发部', detail: '西区/研发部' },
+      { id: ROOT_OUTSIDE, label: '研法部', detail: '总部/研法部' },
+    ]
+    for (const { id, label, detail } of [...departments, { id: ROOT_ORG_B, label: '研发部', detail: '东区/研发部' }]) {
+      await pool.query('UPDATE directory_departments SET name = $2, full_path = $3 WHERE id = $1', [id, label, detail])
+    }
+    const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id)
+    for (const [type, queries, expected] of [
+      ['user', ['zhangning', 'ZN'], users], ['department', ['yanfabu', 'YFB'], departments],
+    ] as const) {
+      for (const query of queries) {
+        const { items } = await searchElearningCourseScopeOptions(db, { ...actor, type, query, limit: 20 })
+        expect(items.sort(byId)).toEqual([...expected].sort(byId))
+      }
+    }
+  })
+
 })

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AttendanceAudienceChipField from './AttendanceAudienceChipField.vue'
+import type { AudienceNameSearch } from './attendanceAudienceNameSearch'
 
 type Translate = (en: string, zh: string) => string
 
@@ -21,7 +22,7 @@ withDefaults(defineProps<{
   groupOptions?: string[]
   roleOptions?: string[]
   tr: Translate
-  searchUserNames?: (query: string) => Promise<string[]>
+  searchUserNames?: AudienceNameSearch
   markCalendarPolicy?: boolean
 }>(), {
   groupOptions: () => [],

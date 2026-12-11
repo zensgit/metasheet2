@@ -11,6 +11,7 @@ import {
 import {
   createElearningPilotRouter,
   ELEARNING_EXAM_ANSWERS_JSON_LIMIT_BYTES,
+  type ElearningPilotRouteDeps,
 } from '../../src/routes/elearning-pilot'
 import {
   ElearningDirectAssignmentError,
@@ -435,6 +436,9 @@ function makeApp(
     examReviewResult?: ElearningExamReviewResult
     publishResult?: ElearningCoursePublishResult
     learnerResult?: ElearningLearnerCourse[]
+    searchElearningCourseScopeOptions?: ElearningPilotRouteDeps['searchElearningCourseScopeOptions']
+    listElearningScopeCourses?: ElearningPilotRouteDeps['listElearningScopeCourses']
+    getElearningCourseScope?: ElearningPilotRouteDeps['getElearningCourseScope']
     scopeResult?: SetElearningCourseScopeResult
   } = {},
 ) {
@@ -545,6 +549,9 @@ function makeApp(
       if (over.learnerError) throw over.learnerError
       return over.learnerResult ?? LEARNER_COURSES
     },
+    searchElearningCourseScopeOptions: over.searchElearningCourseScopeOptions,
+    listElearningScopeCourses: over.listElearningScopeCourses,
+    getElearningCourseScope: over.getElearningCourseScope,
     setElearningCourseScope: async (_db, input) => {
       scopeCalls.push(input)
       order.push('service')
@@ -812,6 +819,8 @@ describe('elearning routes (independent content/assignment/watch/exam gates)', (
       { rules: [] },
       { ...SCOPE_BODY, orgId: 'evil-org' },
       { ...SCOPE_BODY, actorId: 'evil-actor' },
+      ...[-1, null, true, 1.5, '0', Number.MAX_SAFE_INTEGER + 1]
+        .map(expectedRevision => ({ ...SCOPE_BODY, expectedRevision })),
       null,
       [],
     ]) {
@@ -843,6 +852,112 @@ describe('elearning routes (independent content/assignment/watch/exam gates)', (
     expect(disabled.status).toBe(404)
     expect(app.scopeCalls).toHaveLength(1)
   })
+
+  test.each(['scope_conflict', 'scope_busy'] as const)(
+    'forwards revision zero and returns HTTP 409 for %s without exposing request values',
+    async (code) => {
+      const ctx = makeApp({ scopeError: new ElearningScopeError(code) })
+      const body = { ...SCOPE_BODY, expectedRevision: 0 }
+      const response = await serve(ctx.app).put(`/api/elearning/courses/${REQUEST_ID}/scope`).send(body)
+      expect(ctx.scopeCalls).toEqual([{ ...body, courseId: REQUEST_ID, orgId: ORG, actorId: ACTOR, isGlobalAdmin: false }])
+      expect(response.status).toBe(409)
+      expect(response.body).toEqual({ error: code })
+    },
+  )
+
+  test('reads editable courses and their current audience using server-derived identity', async () => {
+    const course = { courseId: REQUEST_ID, title: 'Example' }
+    const current = { courseId: REQUEST_ID, revision: 0, rules: [] }
+    const calls: unknown[] = []
+    const ctx = makeApp({
+      listElearningScopeCourses: async (_db, input) => {
+        calls.push(input)
+        return { items: [course] }
+      },
+      getElearningCourseScope: async (_db, input) => {
+        calls.push(input)
+        return current
+      },
+    })
+    const listUrl = '/api/elearning/admin/scope-courses'
+    const scopeUrl = `/api/elearning/courses/${REQUEST_ID}/scope`
+    const list = await serve(ctx.app).get(listUrl).query({ q: ' Example ', limit: 10 })
+    expect(list.status).toBe(200)
+    expect(list.body).toEqual({ items: [course] })
+    const read = await serve(ctx.app).get(scopeUrl)
+    expect(read.status).toBe(200)
+    expect(read.body).toEqual(current)
+    for (const path of [scopeUrl, listUrl]) {
+      const invalid = await serve(ctx.app).get(path).query({ orgId: 'other-org' })
+      expect(invalid.status).toBe(400)
+      expect(invalid.body).toEqual({ error: 'invalid_input' })
+    }
+    expect(calls).toEqual([
+      { actorId: ACTOR, orgId: ORG, isGlobalAdmin: false, query: 'Example', limit: 10 },
+      { actorId: ACTOR, orgId: ORG, isGlobalAdmin: false, courseId: REQUEST_ID },
+    ])
+  })
+
+  test('returns labels only on request and rejects malformed label options', async () => {
+    const courseId = REQUEST_ID
+    const current = { courseId, revision: 1, rules: [{ subjectType: 'user' as const, subjectRef: 'person', includeChildren: false }] }
+    const labels = [{ subjectType: 'user' as const, subjectRef: 'person', label: '张宁' }]
+    const ctx = makeApp({
+      getElearningCourseScope: async (_db, input) => input.includeLabels ? { ...current, labels } : current,
+    })
+    const scopeUrl = `/api/elearning/courses/${courseId}/scope`
+    expect((await serve(ctx.app).get(scopeUrl)).body).toEqual(current)
+    expect((await serve(ctx.app).get(scopeUrl).query({ includeLabels: 'false' })).body).toEqual(current)
+    expect((await serve(ctx.app).get(scopeUrl).query({ includeLabels: 'true' })).body).toEqual({ ...current, labels })
+    for (const includeLabels of ['yes', '', ['true', 'true']]) {
+      const result = await serve(ctx.app).get(scopeUrl).query({ includeLabels })
+      expect(result.status).toBe(400)
+      expect(result.body).toEqual({ error: 'invalid_input' })
+    }
+  })
+
+  test('requires one known option type and passes only validated directory search parameters', async () => {
+    const calls: unknown[] = []
+    const options = { items: [{ id: 'dep', label: '研发部' }] }
+    const ctx = makeApp({ searchElearningCourseScopeOptions: async (_db, input) => {
+      calls.push(input)
+      return input.offset === undefined ? options : { ...options, hasMore: false }
+    } })
+    const path = `/api/elearning/courses/${REQUEST_ID}/scope/options`
+    for (const query of ['', '?type=all', '?type=role', '?type=user&type=position',
+      '?type=user&orgId=foreign', '?type=position&limit=51', '?type=user&q=a&q=b',
+      '?type=user&offset=-1', '?type=user&offset=1.5', '?type=user&offset=1&offset=2',
+      '?type=user&offset=9007199254740992']) {
+      const response = await serve(ctx.app).get(path + query)
+      expect(response.status).toBe(400)
+      expect(response.body).toEqual({ error: 'invalid_input' })
+    }
+    const response = await serve(ctx.app).get(path).query({ type: 'department', q: ' yfb ', limit: 4 })
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual(options)
+    const paged = await serve(ctx.app).get(path).query({ type: 'department', offset: 0 })
+    expect(paged.status).toBe(200)
+    expect(paged.body).toEqual({ ...options, hasMore: false })
+    expect(calls).toEqual([{ courseId: REQUEST_ID, actorId: ACTOR, orgId: ORG,
+      isGlobalAdmin: false, type: 'department', query: 'yfb', limit: 4 }, { courseId: REQUEST_ID, actorId: ACTOR, orgId: ORG,
+      isGlobalAdmin: false, type: 'department', query: '', limit: 20, offset: 0 }])
+  })
+
+  test.each([
+    '/api/elearning/admin/scope-courses',
+    `/api/elearning/courses/${REQUEST_ID}/scope`,
+    `/api/elearning/courses/${REQUEST_ID}/scope/assignees`,
+    `/api/elearning/courses/${REQUEST_ID}/scope/options?type=department`,
+  ])(
+    'requires a writer for the teacher endpoint %s',
+    async (path) => {
+      const ctx = makeApp({ hasAdmin: false, hasRead: true })
+      const response = await serve(ctx.app).get(path)
+      expect(response.status).toBe(403)
+      expect(ctx.adminCalls).toBe(1)
+      expect(ctx.readCalls).toBe(0)
+    },
+  )
 
   test('identity then org then RBAC occur before service calls', async () => {
     const anon = makeApp({

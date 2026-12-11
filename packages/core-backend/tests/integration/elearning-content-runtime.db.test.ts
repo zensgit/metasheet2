@@ -4,7 +4,7 @@ import { promisify } from 'node:util'
 
 import { Kysely, PostgresDialect } from 'kysely'
 import { Pool } from 'pg'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import {
   CONTENT_IMMUTABLE_ROW_TRIGGERS,
@@ -1233,5 +1233,30 @@ describe('e-learning content runtime PostgreSQL authority', () => {
     expect(limited.items).toHaveLength(1)
     const otherOrg = await searchElearningAssignees(db, { orgId: orgB, query: `alice ${tag}`, limit: 20 })
     expect(otherOrg.items.map((item) => item.id)).toEqual([`${NS}-assignee-other-org`])
+
+    // Force the target beyond the first 256-row cursor fetch in lexical order.
+    await firstPool.query(`WITH people AS (
+      INSERT INTO users (id, name, password_hash)
+      SELECT $1::text || n, 'A甲' || n, 'x' FROM generate_series(1, 257) n RETURNING id
+    ) INSERT INTO user_orgs (user_id, org_id, is_active) SELECT id, $2, TRUE FROM people`, [`${NS}-scan-`, orgA])
+    const target = `${NS}-pinyin`
+    const targetEmail = `hidden${tag}@PLACEHOLDER.LOCAL `
+    await seed(target, orgA, { name: '单宁', email: targetEmail })
+    await seed(`${NS}-phonetic-foreign`, orgB, { name: '单宁', email: null })
+    await seed(`${NS}-phonetic-inactive`, orgA, { name: '单宁', email: null, userActive: false })
+    await seed(`${NS}-phonetic-left`, orgA, { name: '单宁', email: null, memberActive: false })
+    const lookup = (query: string, limit = 20) => searchElearningAssignees(db, { orgId: orgA, query, limit })
+    try {
+      vi.stubEnv('ELEARNING_ASSIGNEE_PINYIN_ENABLED', 'TRUE')
+      expect(await lookup('shanning')).toEqual({ items: [] })
+      vi.stubEnv('ELEARNING_ASSIGNEE_PINYIN_ENABLED', 'true')
+      const expected = { items: [{ id: target, name: '单宁', email: null }] }
+      expect(await lookup('SHAN NING', 1)).toEqual(expected)
+      expect(await lookup('sn')).toEqual(expected)
+      expect(await lookup('hidden')).toEqual({ items: [] })
+      expect(await lookup('alice')).toEqual(byName)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })

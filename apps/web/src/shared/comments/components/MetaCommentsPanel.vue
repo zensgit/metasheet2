@@ -180,6 +180,7 @@
         v-model="draftModel"
         :suggestions="mentionSuggestions"
         :mention-search="mentionSearch"
+        :authoritative-mention-search="authoritativeMentionSearch"
         :initial-mentions="composerInitialMentions"
         :mention-selection="composerMentionSelection"
         :disabled="!canComment"
@@ -244,6 +245,7 @@ const props = withDefaults(defineProps<{
   mentionCandidates?: MentionCandidateInput[]
   /** #5795: host-supplied server-side mention search, forwarded to the composer untouched. */
   mentionSearch?: MetaCommentMentionSearch | null
+  authoritativeMentionSearch?: boolean
   /**
    * S3b: gates the reactions block (picker + existing chips) independent of `canComment`.
    * Defaults `true` so every existing multitable mount (which never passes this prop) is
@@ -426,6 +428,7 @@ const defaultMentionSuggestions = computed<MetaCommentMentionSuggestion[]>(() =>
 })
 
 const mentionSuggestions = computed(() => {
+  if (props.authoritativeMentionSearch) return props.mentionSuggestions ?? []
   const seen = new Set<string>()
   return [...(props.mentionSuggestions ?? []), ...defaultMentionSuggestions.value]
     .filter((item) => {

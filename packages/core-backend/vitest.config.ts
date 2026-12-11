@@ -29,10 +29,15 @@ export default defineConfig({
     // Most integration tests require database/external services and custom PluginLoader API.
     // Mock-DB integration tests (comment-flow, collab-ux-flow) can run without a live DB.
     exclude: [
+      'tests/integration/multitable-person-tenant-pinyin.db.test.ts',
+      'tests/integration/multitable-comment-mention-pinyin.db.test.ts',
+      'tests/integration/directory-integration-account-pinyin.db.test.ts',
       'tests/integration/directory-connection-disable.realdb.test.ts',
       'tests/integration/security-events-directory.db.test.ts',
       'tests/integration/security-events-schema.db.test.ts',
+      'tests/integration/admin-user-name-pinyin.db.test.ts',
       'tests/integration/admin-user-batch-review.db.test.ts',
+      'tests/integration/admin-user-attendance-directory.db.test.ts',
       'tests/integration/admin-user-recycle-review.db.test.ts',
       // This suite has a dedicated isolated-PG runner with trust-on/off sentinels.
       'tests/integration/business-check-realdb.test.ts',
@@ -46,6 +51,7 @@ export default defineConfig({
       'tests/integration/after-sales-registry-backfill.test.ts',
       'tests/integration/approval-directory-endpoints.api.test.ts',
       'tests/integration/approval-participant-directory.api.test.ts',
+      'tests/integration/approval-department-pinyin.db.test.ts',
       // member-display-identity (2026-08-19): the authorized-scope EXACT id->name batch resolver
       // (GET /api/approvals/directory/resolve). Requires real PostgreSQL (users/roles rows);
       // excluded from the no-DB job so describeIfDatabase cannot skip-green it, and wired as a
@@ -879,6 +885,7 @@ export default defineConfig({
       // no-DB default job so `describeIfDatabase` cannot skip-green it; wired as a WHOLE FILE into the
       // standalone .github/workflows/multitable-realdb-context-read-verdict.yml lane, which arms EXPECT_DB=1.
       'tests/integration/multitable-context-read-verdict.db.test.ts',
+      'tests/integration/multitable-access-candidate-pinyin.db.test.ts',
       // RP-1: route-preview shared substrate goldens (preview===create, zero-write, whitelist gate).
       'tests/integration/approval-route-preview-substrate.db.test.ts',
       'tests/integration/approval-route-preview-api.db.test.ts',

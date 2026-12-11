@@ -36,6 +36,10 @@ on:
     # keeps it off unrelated PRs.
     paths:
       - 'packages/core-backend/tests/integration/multitable-context-read-verdict.db.test.ts'
+      - 'packages/core-backend/tests/integration/multitable-access-candidate-pinyin.db.test.ts'
+      - 'packages/core-backend/src/multitable/sheet-access-candidate-search.ts'
+      - 'packages/core-backend/src/multitable/pinyin-directory-session.ts'
+      - 'packages/core-backend/src/services/directory-pinyin.ts'
       - 'packages/core-backend/tests/utils/sheet-existence-oracle.ts'
       - 'packages/core-backend/tests/utils/pinned-server.ts'
       - 'packages/core-backend/src/routes/univer-meta.ts'
@@ -67,6 +71,10 @@ on:
     branches: [main]
     paths:
       - 'packages/core-backend/tests/integration/multitable-context-read-verdict.db.test.ts'
+      - 'packages/core-backend/tests/integration/multitable-access-candidate-pinyin.db.test.ts'
+      - 'packages/core-backend/src/multitable/sheet-access-candidate-search.ts'
+      - 'packages/core-backend/src/multitable/pinyin-directory-session.ts'
+      - 'packages/core-backend/src/services/directory-pinyin.ts'
       - 'packages/core-backend/tests/utils/sheet-existence-oracle.ts'
       - 'packages/core-backend/tests/utils/pinned-server.ts'
       - 'packages/core-backend/src/routes/univer-meta.ts'
@@ -161,11 +169,18 @@ jobs:
           tests/integration/multitable-context-read-verdict.db.test.ts
           --reporter=verbose
 
+      - name: Run sheet access and form-share candidate directory acceptance
+        run: >-
+          pnpm --filter @metasheet/core-backend exec vitest
+          --config vitest.integration.config.ts run
+          tests/integration/multitable-access-candidate-pinyin.db.test.ts
+          --reporter=verbose
+
       - name: Values-free evidence (this job)
         run: |
           {
             echo "evidenceKind=CONTROLLED_SYNTHETIC_FUNCTIONAL"
-            echo "suites=multitable-context-read-verdict.db.test.ts"
+            echo "suites=multitable-context-read-verdict.db.test.ts,multitable-access-candidate-pinyin.db.test.ts"
             echo "scope=GET /context takes its sheet read verdict, sibling list and capability block from the shared fenced resolvers; a sheet the resolver refuses answers byte-identically to an absent sheet for the same caller; a system read-model base with no readable sheet answers like an absent base; participants get their own sheet and the read plane only; ordinary sheets unchanged byte-for-byte; admins, e-learning organisation administrators, sheet-scoped grants and the stock-preparation overview clamp keep their access"
             echo "sentinelArmed=EXPECT_DB=1"
             echo "customerSourceAccess=NOT_INVOLVED"
