@@ -512,6 +512,8 @@ test('MS-07b drawingless parents are an independent opt-in per project that only
     const other = seed(h, { projectNo: OTHER_PROJECT })
     const set = (user, policy) => setSwitch(h, user, policy, { body: { confirmProjectNo: PROJECT, policy, setting: 'unnumberedParents' } })
     assert.equal((await read(h, WORKBENCH_ADMIN)).body.data.allowUnnumberedParents, undefined)
+    assert.equal((await set(WORKBENCH_ADMIN, 'disabled')).body.data.written, false)
+    assert.equal(keyField(h, objectId).property.stockPreparationUnnumberedParents, undefined)
     assert.equal((await set(PULLER, 'allowed')).statusCode, 403)
     const enabled = await set(WORKBENCH_ADMIN, 'allowed')
     assert.equal(enabled.statusCode, 200, JSON.stringify(enabled.body))
@@ -523,6 +525,7 @@ test('MS-07b drawingless parents are an independent opt-in per project that only
     assert.equal((await read(h, WORKBENCH_ADMIN)).body.data.allowUnnumberedParents, true)
     assert.equal((await set(WORKBENCH_ADMIN, 'disabled')).body.data.allowUnnumberedParents, undefined)
     assert.equal(keyField(h, objectId).property.stockPreparationUnnumberedParents, false)
+    assert.equal((await set(WORKBENCH_ADMIN, 'disabled')).body.data.written, false)
     assert.equal(keyField(h, objectId).property.stockPreparationManualRows, 'disabled')
   } finally {
     h.restore()

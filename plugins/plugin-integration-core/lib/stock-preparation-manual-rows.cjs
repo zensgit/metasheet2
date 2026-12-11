@@ -406,7 +406,7 @@ function manualRowsKeyColumnState(field) {
     policy: stored || MANUAL_ROWS_POLICY_ALLOWED,
     source: stored === null ? 'default' : 'set',
     stored,
-    allowUnnumberedParents: property.stockPreparationUnnumberedParents === true,
+    ...(property.stockPreparationUnnumberedParents === true ? { allowUnnumberedParents: true } : {}),
     locked: property[HUMAN_WRITE_LOCK_PROPERTY_KEY] === HUMAN_WRITE_LOCK_PLM_SYSTEM,
     keyStanza: Boolean(stanza) && stanza.key === true,
   }
@@ -467,7 +467,7 @@ async function setManualRowsPolicy({ provisioning, projectId, objectId, policy, 
   }
   const parentSetting = setting === 'unnumberedParents'
   const enabled = policy === MANUAL_ROWS_POLICY_ALLOWED
-  if (parentSetting ? before.allowUnnumberedParents === enabled : before.stored === policy) return { before, after: before, written: false, unconfirmed: null }
+  if (parentSetting ? Boolean(before.allowUnnumberedParents) === enabled : before.stored === policy) return { before, after: before, written: false, unconfirmed: null }
   await port.patchObjectFieldProperty({
     projectId,
     objectId,
@@ -481,7 +481,7 @@ async function setManualRowsPolicy({ provisioning, projectId, objectId, policy, 
     return { before, after: null, written: true, unconfirmed: 'readback' }
   }
   let unconfirmed = null
-  if (!after.present || (parentSetting ? after.allowUnnumberedParents !== enabled : after.stored !== policy)) unconfirmed = 'policy'
+  if (!after.present || (parentSetting ? Boolean(after.allowUnnumberedParents) !== enabled : after.stored !== policy)) unconfirmed = 'policy'
   else if (after.locked !== before.locked) unconfirmed = 'lock'
   else if (after.keyStanza !== before.keyStanza) unconfirmed = 'key_stanza'
   return { before, after, written: true, unconfirmed }
