@@ -609,6 +609,32 @@ describe('最近: the old browser-wide recent-bases list', () => {
   })
 })
 
+// The multitable's old favorites list was one key for the whole browser too, so it could not say whose
+// choice it held. The shell deletes it when it loads, without folding it into anyone's list; favorites
+// are now kept per person (multitable/utils/base-local-state.ts). No multitable view is mounted here.
+describe('the old browser-wide favorite-bases list', () => {
+  const LEGACY_FAVORITE_BASES_KEY = 'metasheet:multitable:favorite-base-ids:v1'
+  const favoriteBasesKey = (userId: string): string => `metasheet:multitable:favorite-base-ids:v2:user:${encodeURIComponent(userId)}`
+
+  it('is deleted when the shell loads, not imported, and person A keeps their own favorites', async () => {
+    localStorage.setItem(LEGACY_FAVORITE_BASES_KEY, JSON.stringify(['base-2']))
+    localStorage.setItem(favoriteBasesKey(USER_A), JSON.stringify(['base-1']))
+    await mountShell()
+
+    expect(localStorage.getItem(LEGACY_FAVORITE_BASES_KEY)).toBeNull()
+    expect(localStorage.getItem(favoriteBasesKey(USER_A))).toBe(JSON.stringify(['base-1']))
+  })
+
+  it('is deleted when the shell loads with nobody signed in', async () => {
+    localStorage.setItem(LEGACY_FAVORITE_BASES_KEY, JSON.stringify(['base-2']))
+    signInAs(null)
+    shell.state.token = null
+    await mountShell()
+
+    expect(localStorage.getItem(LEGACY_FAVORITE_BASES_KEY)).toBeNull()
+  })
+})
+
 describe('最近: the width rule that keeps the bar on one line (stylesheet contract)', () => {
   // Measured in Chromium (every gate open, the stress set with a long name and 99+ badges, zh and
   // en, 390px to 1920px): with the clock trigger and the account name's floor at 14ch the English
