@@ -931,6 +931,27 @@
       "c0808edd9375fc8b7c66bd984c4df7e80bef269852451416ec6a936680ba09e6"
     ],
     [
+      "scripts/ops/attendance-org-isolation-ratchet.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/attendance-org-isolation-ratchet.mjs",
+      "createRequire",
+      "loader-reference",
+      "moduleRequire",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "scripts/ops/attendance-org-isolation-ratchet.mjs",
+      "createRequire",
+      "loader-reference",
+      "resolveWithNode",
+      "9634fd132070cf2ff789898d82b87c2f26acedc2ba65d9d53c365d9caad266ae"
+    ],
+    [
       "scripts/ops/attendance-selfservice-fixture-verify.mts",
       "createRequire",
       "loader-reference",

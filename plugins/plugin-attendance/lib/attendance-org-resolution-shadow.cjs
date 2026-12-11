@@ -185,8 +185,9 @@ function parseAttendanceOrgResolutionShadowModeV1(rawValue) {
   const trimmed = typeof rawValue === 'string' ? rawValue.trim() : ''
   if (trimmed.length === 0 || trimmed === SHADOW_MODE_OFF) return SHADOW_MODE_OFF
   if (trimmed === SHADOW_MODE_SHADOW) return SHADOW_MODE_SHADOW
+  // AOI-0 (ADR §3.4): the message reaches plugin status and logs, so it never repeats the value.
   throw new Error(
-    `ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1=${JSON.stringify(rawValue)} is not a supported value. `
+    'ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1 is set to a value that is not supported (the value is not repeated here). '
       + `Use "off" (the default; omit the variable entirely for the same effect) or "shadow". `
       + `"enforce" is reserved for a future PR and is NOT implemented by this build; any other `
       + `value is rejected the same way — the plugin fails to activate rather than silently `

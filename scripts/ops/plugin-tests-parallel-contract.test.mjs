@@ -460,6 +460,16 @@ function assertParallelWorkflow(doc) {
         assert.ok(step.run.includes(deliveryPredecessor + deliveryAddition), 'Keep the delivery-result suite at its reviewed position')
         step.run = step.run.replace(deliveryAddition, '')
       }
+      if (suite === 'attendance-db' && step.id === 'attendance-real-db-integration') {
+        // AOI-0 (attendance org isolation): explicit additive suite. The session-org shadow v2 real-DB suite runs
+        // whole-file right after the shadow v1 suite whose table v2 stops writing; the frozen original command is
+        // otherwise preserved byte-for-byte.
+        const sessionOrgShadowPredecessor = '  tests/integration/attendance-org-resolution-shadow.db.test.ts \\\n'
+        const sessionOrgShadowAddition = '  tests/integration/attendance-session-org-shadow.db.test.ts \\\n'
+        assert.equal(step.run.split(sessionOrgShadowAddition).length - 1, 1, 'Session-org shadow v2 DB suite must run exactly once')
+        assert.ok(step.run.includes(sessionOrgShadowPredecessor + sessionOrgShadowAddition), 'Keep the session-org shadow v2 suite right after the shadow v1 suite')
+        step.run = step.run.replace(sessionOrgShadowAddition, '')
+      }
       if (suite !== 'unit' && step.name === 'Upload install log on failure') {
         assert.equal(step.with.name, `install-log-${nodeMatrix}-${suite}`)
         step.with.name = `install-log-${nodeMatrix}`
@@ -650,6 +660,35 @@ test('attendance template wiring rejects omissions, duplicates, wrong lanes and 
     candidate => { const target = candidate.jobs['approval-db'].steps.find(entry => entry.id === step.id); target.run = target.run.replace(line, ''); candidate.jobs['runtime-db'].steps.find(entry => entry.run).run += line },
     candidate => { const target = candidate.jobs['approval-db'].steps.find(entry => entry.id === step.id); target.run = target.run.replace(line, '').replace('  tests/integration/authorization-input-census.db.test.ts \\\n', '  tests/integration/authorization-input-census.db.test.ts \\\n' + line) },
     candidate => { const target = candidate.jobs['approval-db'].steps.find(entry => entry.id === step.id); target.run = target.run.replace(line, line + '  tests/integration/unknown-new-suite.db.test.ts \\\n') },
+  ]
+  for (const mutate of mutations) {
+    const candidate = structuredClone(doc)
+    mutate(candidate)
+    assert.throws(() => assertParallelWorkflow(candidate))
+  }
+})
+
+test('session-org shadow v2 wiring rejects omissions, duplicates, relocation, wrong lanes and unknown additions', () => {
+  const line = '  tests/integration/attendance-session-org-shadow.db.test.ts \\\n'
+  const anchor = '  tests/integration/attendance-punch-org-resolution.db.test.ts \\\n'
+  const doc = parseYamlDocument(workflow)
+  const attendanceStep = candidate => candidate.jobs['attendance-db'].steps.find(entry => entry.id === 'attendance-real-db-integration')
+  const otherLane = candidate => candidate.jobs['runtime-db'].steps.find(entry => entry.run)
+  assert.equal(attendanceStep(doc).run.split(line).length - 1, 1)
+  assert.equal(attendanceStep(doc).run.split(anchor).length - 1, 1)
+  assert.doesNotThrow(() => assertParallelWorkflow(doc))
+  const mutations = [
+    candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, '') },
+    candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, line + line) },
+    candidate => {
+      // Still exactly once in the step, but no longer right after the shadow v1 suite.
+      const step = attendanceStep(candidate)
+      step.run = step.run.replace(line, '').replace(anchor, line + anchor)
+      assert.equal(step.run.split(line).length - 1, 1)
+    },
+    candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, ''); otherLane(candidate).run += line },
+    candidate => { otherLane(candidate).run += line },
+    candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, line + '  tests/integration/unknown-new-suite.db.test.ts \\\n') },
   ]
   for (const mutate of mutations) {
     const candidate = structuredClone(doc)

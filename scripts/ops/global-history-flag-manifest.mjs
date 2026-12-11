@@ -1080,6 +1080,42 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
       "Leave cancel-round product entry (approval change-request lock C v5.9, entry addendum P-1…P-11): the LAUNCH gate of POST /api/attendance/requests/:id/cancel-round, read by the attendance plugin (not by packages/core-backend/src). Default OFF; exact literal 'true' only (no trim, no case folding; '1' / 'yes' / 'TRUE' stay OFF — unlike the plugin's older env flags, it does NOT go through parseBoolean). Off: the launch answers the same 404 body as a never-existing request id, before any read or write. It gates ONLY the launch: the summary read (which reports this flag's state as entryEnabled), the approver decision, the requester's withdraw and the attendance-side pending list are not flag-gated, so a round launched while ON can still be read, decided and withdrawn after it is switched OFF. Read on every call, never cached at module load. danger=medium (PROPOSED, owner to confirm): ON lets an employee start a cancellation of their own approved leave; once the original approvers approve it, the leave is cancelled and its leave balance returned.",
     source: 'plugins/plugin-attendance/index.cjs#isAttendanceCancelRoundEntryEnabled',
   },
+  // Attendance org isolation (ADR census-and-adr v3.1 §3.4, slice AOI-0): three switches, all read once at
+  // attendance plugin activation. The shadow switch predates this registry (#5064/#5073) and is registered here
+  // for the first time; the other two are new.
+  {
+    key: 'ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1',
+    type: 'enum',
+    activationValue: "'shadow' turns shadow v2 on; unset, blank or 'off' = off; any other value, including the reserved 'enforce', makes plugin activation fail",
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Attendance org isolation shadow v2 (AOI-0): off|shadow, trimmed, enum-strict. Off (default) does nothing at all: no classification, no timer, no run marker, no SQL. Shadow classifies each request on the wired route families in memory (POST /api/attendance/punch and the request approve/reject routes in AOI-0), flushes closed-category counters and a per-activation heartbeat to attendance_session_org_shadow_counters / _runs every 60 s, and tries at most one values-free sample per user x route family x day x category fingerprint x row/subject relation, written to attendance_session_org_shadow_samples on its own connection (never inside a business transaction; no org id is stored; stored rows are unique on the closed membership words, and a sample the unique index absorbs is counted as duplicate, not written). Shadow work never queues for a pool connection: with a waiter queued, any pool occupancy figure unreadable, or fewer than two spare connections it drops the sample or skips the beat; it holds at most two connections at once (one sample, one beat); and every shadow transaction sets a 1 s lock timeout and a 4 s statement timeout, each bounding one statement (worst case about 16 s of bounded statements per shadow transaction). The old attendance_org_resolution_shadow table is no longer written. 'enforce' stays reserved and rejected so ATTENDANCE_SESSION_ORG_ENFORCE_V1 is the only way to enforce. The parse error never repeats the value. danger=medium: shadow adds out-of-band writes and stores user ids in sample rows (reading them is owner gate G8).",
+    source: 'plugins/plugin-attendance/index.cjs#activate (parseAttendanceOrgResolutionShadowModeV1 in plugins/plugin-attendance/lib/attendance-org-resolution-shadow.cjs)',
+  },
+  {
+    key: 'ATTENDANCE_SESSION_ORG_ENFORCE_V1',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Attendance org isolation enforcement (AOI-0 registers it; AOI-1..13 wire it; AOI-10 seals it). Default OFF; exact literal 'true' only (no trim, no case folding: ' true' and 'TRUE' stay off). Read once at attendance plugin activation. While the build-complete constant ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE is false (every build before the sealing slice), switching it on makes the attendance plugin refuse to activate, so every attendance route is unavailable; the refusal message names the switch, never its value. Orthogonal to the shadow switch. Core readers of this switch arrive with AOI-8, AOI-9, AOI-12 and AOI-13 and will be added to source then. danger=high: once sealed, it replaces today's selector-or-'default' org resolution with the verified session org and refuses requests without one.",
+    source: 'plugins/plugin-attendance/lib/attendance-session-org.cjs#readAttendanceSessionOrgEnforceFlagV1',
+  },
+  {
+    key: 'ATTENDANCE_JOB_ORG_FANOUT_V1',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Attendance scheduled-job org fan-out (ADR §2.6; the fan-out itself lands in AOI-4). Default OFF; exact literal 'true' only (no trim, no case folding). In AOI-0 its only reader is the activation status line, which reports it on or off; no job reads it yet. Independent of ATTENDANCE_SESSION_ORG_ENFORCE_V1 by design (dependsOn is empty). danger=high: once wired, the two scheduled jobs it gates (auto-shift auto-write and the report digest, J3/J4) act on every organization that has a rule row instead of only on 'default', and any organization's admin settings then steer both jobs for all organizations (owner gate G9).",
+    source: 'plugins/plugin-attendance/lib/attendance-session-org.cjs#readAttendanceJobOrgFanoutFlagV1',
+  },
   {
     key: 'AUTOMATION_CLASSB_OUTBOUND_ENABLED',
     type: 'boolean',
