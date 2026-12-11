@@ -1442,6 +1442,7 @@ export default defineConfig({
       'tests/integration/attendance-timezone-policy-routes.db.test.ts',
       'tests/integration/attendance-business-trip.db.test.ts',
       'tests/integration/attendance-multitimezone-browser.db.test.ts',
+      'tests/integration/attendance-timezone-display-browser.db.test.ts',
       'tests/integration/attendance-timezone-policy-write-routes.db.test.ts',
       'tests/integration/attendance-timezone-target-routes.db.test.ts',
       'tests/integration/attendance-timezone-read-context.db.test.ts',
