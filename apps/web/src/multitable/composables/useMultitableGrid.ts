@@ -719,7 +719,10 @@ export function useMultitableGrid(opts: {
   let rangeContextId = 0
   let loadedRangeContextId = -1
   // Invalidate immediately, including an away/back roundtrip hidden by Vue's batched watcher.
-  watch([opts.sheetId, opts.viewId], () => { rangeContextId++ }, { flush: 'sync' })
+  watch([opts.sheetId, opts.viewId], () => {
+    rangeContextId++
+    loadError.value = null
+  }, { flush: 'sync' })
 
   // Pagination
   const page = ref<MetaPage>({ offset: 0, limit: initialPageSize, total: 0, hasMore: false })
@@ -2333,7 +2336,6 @@ export function useMultitableGrid(opts: {
       offsetBeforeViewerFilter = 0
       clearEditHistory()
       dismissConflict()
-      loadError.value = null
       if (opts.sheetId.value) loadViewData(0)
     },
     { immediate: true },

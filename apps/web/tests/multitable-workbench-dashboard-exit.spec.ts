@@ -308,6 +308,17 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', () => ({
     },
   }),
 }))
+vi.mock('../src/multitable/components/MetaMentionPopover.vue', () => ({
+  default: defineComponent({
+    emits: ['select-record'],
+    setup(_, { emit }) {
+      return () => h('button', {
+        'data-testid': 'stub-select-mentioned-record',
+        onClick: () => emit('select-record', { rowId: 'record-a', fieldId: null, mentionedFieldIds: [] }),
+      })
+    },
+  }),
+}))
 vi.mock('../src/multitable/components/MetaCommentsDrawer.vue', () => ({ default: stubComponent('MetaCommentsDrawer') }))
 vi.mock('../src/multitable/components/MetaLinkPicker.vue', () => ({ default: stubComponent('MetaLinkPicker') }))
 vi.mock('../src/multitable/components/MetaFieldManager.vue', () => ({ default: stubMetaFieldManagerDirty() }))
@@ -323,12 +334,14 @@ vi.mock('../src/multitable/components/MetaViewManager.vue', () => ({ default: st
 vi.mock('../src/multitable/components/HistoryCenterModal.vue', () => ({ default: stubHistoryCenterModal() }))
 vi.mock('../src/multitable/components/MetaTemplateCard.vue', () => ({ default: stubMetaTemplateCard() }))
 
+const showWorkbenchError = vi.fn()
+
 vi.mock('../src/multitable/components/MetaToast.vue', () => ({
   default: defineComponent({
     name: 'MetaToast',
     setup(_, { expose }) {
       expose({
-        showError: vi.fn(),
+        showError: showWorkbenchError,
         showSuccess: vi.fn(),
       })
       return () => h('div', { 'data-toast': 'true' })
@@ -906,11 +919,15 @@ describe('MultitableWorkbench dashboard exit (A2)', () => {
       expect(inspector()).toBeNull()
     })
 
-    it('ignores a drawer read already in flight at the time of denial', async () => {
+    it.each(['fulfilled', 'rejected'] as const)('ignores a %s drawer read already in flight at the time of denial', async (outcome) => {
       const loadError = ref<GridLoadError | null>(null)
       gridMock.loadError = loadError
       let finishRead!: (value: { record: { id: string; version: number; data: Record<string, unknown> } }) => void
-      workbenchMock.client.getRecord.mockReturnValue(new Promise((resolve) => { finishRead = resolve }))
+      let failRead!: (reason: Error) => void
+      workbenchMock.client.getRecord.mockReturnValue(new Promise((resolve, reject) => {
+        finishRead = resolve
+        failRead = reject
+      }))
       const root = mountWorkbench('off-page-record')
       await flushUi()
       expect(workbenchMock.client.getRecord).toHaveBeenCalledTimes(1)
@@ -918,7 +935,22 @@ describe('MultitableWorkbench dashboard exit (A2)', () => {
       await flushUi()
       loadError.value = null
       gridMock.loading.value = true
-      finishRead({ record: { id: 'off-page-record', version: 1, data: {} } })
+      if (outcome === 'fulfilled') finishRead({ record: { id: 'off-page-record', version: 1, data: {} } })
+      else failRead(new Error('Record read failed'))
+      await flushUi()
+      expect(root.querySelector('[data-stub-MetaRecordInspector]')).toBeNull()
+      expect(showWorkbenchError).not.toHaveBeenCalled()
+    })
+
+    it('does not queue an inspector open from a mention while the view is denied', async () => {
+      const loadError = ref<GridLoadError | null>({ kind: 'denied' })
+      gridMock.loadError = loadError
+      const root = mountWorkbench()
+      await flushUi()
+      root.querySelector<HTMLButtonElement>('[data-testid="stub-select-mentioned-record"]')!.click()
+      await flushUi()
+      loadError.value = null
+      gridMock.loading.value = true
       await flushUi()
       expect(root.querySelector('[data-stub-MetaRecordInspector]')).toBeNull()
     })

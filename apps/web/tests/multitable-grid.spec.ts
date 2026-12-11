@@ -1617,6 +1617,18 @@ describe('useMultitableGrid view read failures', () => {
     expect(test.grid.loadError.value).toBeNull()
   })
 
+  it.each(['sheet', 'view'] as const)('clears the old denial synchronously on a %s switch', async (target) => {
+    const test = setup()
+    test.read.mockRejectedValueOnce(httpError(403))
+    await loadFirst(test)
+    expect(test.grid.loadError.value).toEqual({ kind: 'denied' })
+    if (target === 'sheet') test.sheetId.value = 'sheet-b'
+    else test.viewId.value = 'view-b'
+    expect(test.grid.loadError.value).toBeNull()
+    await nextTick()
+    await vi.waitFor(() => expect(test.grid.rows.value).toEqual(results.rows))
+  })
+
   it('leaves the load error unset for a successful empty view', async () => {
     const test = setup()
     test.read.mockResolvedValueOnce({ id: 'view-a', fields: [], rows: [] })

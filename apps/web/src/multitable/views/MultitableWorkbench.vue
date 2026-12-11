@@ -3223,6 +3223,7 @@ async function searchCommentMentions(query: string): Promise<MetaCommentMentionS
 // the grid (plain click/arrow navigation, `openComments` absent) is UNCHANGED — it still only moves
 // the cursor (see `onSelectRecord` below), never this branch.
 async function selectRecord(recordId: string, opts?: { openComments?: boolean; open?: boolean; opener?: HTMLElement | null; highlightCommentId?: string | null; markReadCommentId?: string | null; targetFieldId?: string | null; discardConfirmed?: boolean }) {
+  if (recordViewDenied.value) return
   // Every move to another record (the drawer's previous / next, a duplicate, a new record, a deep link, the browser's
   // back / forward) commits the drawer's focused control first, and gives it the focus back after the move, or after
   // a declined discard prompt (the control still shows this record).
@@ -6626,6 +6627,7 @@ async function resolveDeepLink(recordId: string, options?: { openComments?: bool
     void restoreDrawerFocus?.()
     await selected
   } catch (e: any) {
+    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     showError(fmtRecordNotFound(recordId, isZh.value))
   }
 }
