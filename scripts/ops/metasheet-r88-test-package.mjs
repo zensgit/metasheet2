@@ -152,7 +152,10 @@ export function payloadFiles(payload) {
 }
 
 function runPm2(...args) {
-  const options = { encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }
+  // An options object may close the argument list: { env } replaces the PM2 CLI environment
+  // (used only with --update-env, carrying the instance's own environment plus the YiDa keys).
+  const extra = args.length && typeof args.at(-1) === 'object' ? args.pop() : {}
+  const options = { encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, ...(extra.env ? { env: extra.env } : {}) }
   const result = windows
     ? spawnSync('cmd.exe', ['/d', '/c', 'pm2 ' + args.join(' ')], options)
     : spawnSync('pm2', args, options)
@@ -192,6 +195,12 @@ export function readPm2Instance(root, pm2 = runPm2) {
   const instance = { id: app.pm_id, pid: app.pid, restarts: env.restart_time, online: pm2Status(app) === 'online' }
   // Kept off the enumerable fields so no result object or log line ever carries its values.
   Object.defineProperty(instance, 'processEnv', { value: pm2ProcessEnv(env), enumerable: false })
+  // The application environment PM2 keeps for this instance (pm2_env.env): what it was started or
+  // last --update-env'ed with, PM2_HOME and PATH included. Only string values reach a process.
+  const appEnv = env.env && typeof env.env === 'object'
+    ? Object.fromEntries(Object.entries(env.env).filter(([, value]) => typeof value === 'string'))
+    : null
+  Object.defineProperty(instance, 'appEnv', { value: appEnv, enumerable: false })
   return instance
 }
 
@@ -278,9 +287,10 @@ export function preparePm2Restart(root, port, {
     if (app.id !== id) throw new Error('PM2 backend instance changed during the update')
     return app
   }
-  return async () => {
+  return async ({ env } = {}) => {
     const previous = current()
-    pm2('restart', String(id))
+    if (env) pm2('restart', String(id), '--update-env', { env })
+    else pm2('restart', String(id))
     for (let attempt = 0; attempt < 30; attempt++) {
       const app = current()
       if (app.online && Number.isSafeInteger(app.pid) && app.pid > 0 &&
@@ -326,7 +336,114 @@ export function verifyPackage(bundle) {
   return { verified: true, frozenCommit: FROZEN_COMMIT, files: Object.keys(files).length, digest: id }
 }
 
-export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = false, prepareRestart = preparePm2Restart, pm2 = runPm2 }) {
+// YiDa formal-form push, opened with the install only when --enable-yida-push is given. Owner
+// 2026-12-11: approved at 13:51, taken out of R88 at 14:49 (R-108: R88 opens them by hand), and at
+// 14:59 back for the next version once the two round-10 review findings are fixed. Exactly these
+// keys; issue-confirm write-back, reconciliation reads and the unbound test-target list are not part
+// of pushing and stay as they are.
+export const YIDA_PUSH_FLAGS = [
+  'INTEGRATION_YIDA_OWNER_SEND_ENABLED',
+  'INTEGRATION_YIDA_MULTI_TARGET_ENABLED',
+  'INTEGRATION_YIDA_SHEET_SOURCE_ENABLED',
+  'INTEGRATION_YIDA_CONNECTION_TEST_ENABLED',
+  'INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED',
+  'INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED',
+  'INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED',
+]
+const appEnvRel = 'docker/app.env'
+const appEnvMarker = '# metasheet installer: YiDa formal-form push opened with --enable-yida-push (owner decision 2026-12-11)'
+
+// Same reading as Import-AppEnvFile in attendance-onprem-start-pm2.ps1 / multitable-onprem-apply-package.ps1.
+export function parseEnvText(text) {
+  const env = {}
+  for (const raw of String(text).split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const eq = line.indexOf('=')
+    if (eq <= 0) continue
+    const key = line.slice(0, eq).trim()
+    let value = line.slice(eq + 1).trim()
+    if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) value = value.slice(1, -1)
+    if (key) env[key] = value
+  }
+  return env
+}
+
+// Sets each key to the literal true: rewrites every active KEY= line that is not already exactly
+// true, appends the missing keys at the end, and leaves every other byte (comments, other keys,
+// line endings) as it was. Running it again changes nothing.
+export function setEnvFlags(text, keys) {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  const lines = text.split(/\r?\n/)
+  const seen = new Set()
+  const changed = []
+  for (let i = 0; i < lines.length; i++) {
+    const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(lines[i])
+    if (!match || !keys.includes(match[1])) continue
+    seen.add(match[1])
+    if (lines[i] !== match[1] + '=true') {
+      lines[i] = match[1] + '=true'
+      if (!changed.includes(match[1])) changed.push(match[1])
+    }
+  }
+  const missing = keys.filter(key => !seen.has(key))
+  let next = lines.join(eol)
+  if (missing.length) {
+    if (next.length && !next.endsWith(eol)) next += eol
+    next += [appEnvMarker, ...missing.map(key => key + '=true')].join(eol) + eol
+    changed.push(...missing)
+  }
+  return { text: next, changed }
+}
+
+const sha256 = data => createHash('sha256').update(data).digest('hex')
+
+// Written to a temporary file, flushed to disk, then renamed (or, createOnly, linked so an existing
+// target is never replaced). A crash leaves either the old file or the complete new one.
+function writeDurable(file, data, { createOnly = false, mode = 0o600 } = {}) {
+  const tmp = file + '.' + randomUUID() + '.tmp'
+  try {
+    const fd = fs.openSync(tmp, 'wx', mode)
+    try {
+      fs.writeFileSync(fd, data)
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
+    if (createOnly) fs.linkSync(tmp, file)
+    else fs.renameSync(tmp, file)
+  } finally {
+    if (fs.existsSync(tmp)) fs.unlinkSync(tmp)
+  }
+}
+
+// `pm2 restart --update-env` merges the PM2 CLI environment into the instance's. The CLI environment
+// is therefore the instance's own application environment with only the YiDa keys set: nothing from
+// the operator's shell and nothing else from docker/app.env reaches the running backend. PM2 puts
+// PM2_HOME into every application environment, so the CLI reaches the daemon that runs the instance.
+function switchEnv(instance, values) {
+  const env = instance.appEnv
+  if (!env || typeof env.PM2_HOME !== 'string' || !env.PM2_HOME) {
+    throw new Error('PM2 does not report the backend application environment; the YiDa switches cannot be applied without touching other settings')
+  }
+  return { ...env, ...values }
+}
+
+// After the restart every other key must be exactly as before and the YiDa keys exactly as intended,
+// in PM2's application environment and in the environment the process was started with. Only key
+// names are reported, never values.
+function expectSwitchEnv(before, instance, values) {
+  const after = instance.appEnv
+  if (!after) throw new Error('PM2 does not report the backend application environment after the restart')
+  const expected = { ...before, ...values }
+  const off = new Set([...Object.keys(expected), ...Object.keys(after)].filter(key => expected[key] !== after[key]))
+  const started = instance.processEnv
+  if (!started) off.add('(process environment unreadable)')
+  else for (const key of YIDA_PUSH_FLAGS) if (started[key] !== expected[key]) off.add(key)
+  if (off.size) throw new Error('The restarted backend environment differs from the approved change: ' + [...off].sort().join(', '))
+}
+
+export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = false, yidaPush = false, prepareRestart = preparePm2Restart, pm2 = runPm2 }) {
   if (!['check', 'install', 'rollback'].includes(mode)) throw new Error('Unknown package operation')
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local health port')
   root = fs.realpathSync.native(root)
@@ -347,11 +464,54 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
     return null
   }
 
+  if (yidaPush && mode !== 'install' && mode !== 'check') throw new Error('--enable-yida-push applies to check and install only')
+  const appEnv = path.join(root, appEnvRel)
+  const appEnvBackup = path.join(backup, 'app-env')
+  const appEnvMeta = path.join(appEnvBackup, 'app-env.json')
+  const appEnvCopy = path.join(appEnvBackup, 'app.env')
+
+  // The record kept next to an exact copy of docker/app.env as it was before the first install that
+  // changed it: that copy's hash, the hash of what the latest install writes, and the YiDa keys as
+  // the running instance had them before that first install (null = not set).
+  function readAppEnvBackup() {
+    if (!fs.existsSync(appEnvMeta)) return null
+    const record = JSON.parse(fs.readFileSync(regularFile(appEnvMeta), 'utf8'))
+    const running = record?.runningBefore
+    if (record?.version !== 2 || !/^[0-9a-f]{64}$/.test(record.before) || !/^[0-9a-f]{64}$/.test(record.after) ||
+      !running || typeof running !== 'object' || Object.keys(running).length !== YIDA_PUSH_FLAGS.length ||
+      YIDA_PUSH_FLAGS.some(key => !Object.hasOwn(running, key) || (running[key] !== null && typeof running[key] !== 'string'))) {
+      throw new Error('Invalid app.env backup metadata')
+    }
+    expectedHash(appEnvCopy, record.before)
+    return record
+  }
+
+  // Everything --enable-yida-push needs, checked before any write (and again under the lock).
+  function planSwitches(instance) {
+    if (!fs.existsSync(appEnv)) throw new Error('docker/app.env not found under the installation; the YiDa push switches cannot be written')
+    const raw = fs.readFileSync(regularFile(appEnv))
+    const before = raw.toString('utf8')
+    if (!Buffer.from(before, 'utf8').equals(raw)) throw new Error('docker/app.env is not plain UTF-8; the YiDa push switches are not written into it')
+    const running = switchEnv(instance, {})
+    const record = readAppEnvBackup()
+    const hash = sha256(raw)
+    if (record && hash !== record.before && hash !== record.after) {
+      throw new Error('docker/app.env changed after the installer backed it up (' + path.relative(root, appEnvBackup) + '); check that backup and move it aside, then run again')
+    }
+    if (!record && fs.existsSync(appEnvCopy) && hashFile(appEnvCopy) !== hash) {
+      throw new Error('An app.env backup copy without its record differs from docker/app.env; check ' + path.relative(root, appEnvBackup) + ' and move it aside, then run again')
+    }
+    const { text, changed } = setEnvFlags(before, YIDA_PUSH_FLAGS)
+    return { raw, before, text, changed, record, fileMode: fs.statSync(appEnv).mode & 0o777,
+      runningNow: Object.fromEntries(YIDA_PUSH_FLAGS.map(key => [key, running[key] ?? null])) }
+  }
+
   const recorded = guard(mode === 'rollback')
   const instance = readPm2Instance(root, pm2)
   // Rollback must not overwrite anything changed after this package was installed.
   if (mode === 'rollback') unchangedSinceInstall(recorded)
   if (mode === 'install' && !instance.online) throw new Error(offline)
+  const pushPlan = yidaPush ? planSwitches(instance) : null
   if (dryRun || mode === 'check') {
     return {
       checked: true,
@@ -365,6 +525,8 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
       packagedIndex: files[index],
       previousBackup: fs.existsSync(backup),
       migrationsNotRunByInstaller: MIGRATIONS_NOT_RUN,
+      ...(pushPlan ? { yidaPush: { appEnv, flags: YIDA_PUSH_FLAGS, willSet: pushPlan.changed,
+        alreadyTrue: YIDA_PUSH_FLAGS.filter(key => !pushPlan.changed.includes(key)), runningNow: pushPlan.runningNow } } : {}),
     }
   }
 
@@ -388,6 +550,13 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
     if (mode === 'install' && !locked.online) throw new Error(offline)
     const restart = prepareRestart(root, port)
 
+    function appEnvUnchangedSinceInstall(record) {
+      const current = fs.existsSync(appEnv) ? hashFile(appEnv) : null
+      if (current !== record.after && current !== record.before) {
+        throw new Error('docker/app.env changed after this package wrote it; rollback refused before any write')
+      }
+    }
+
     async function restore() {
       const snapshot = guard(true) ?? readBackup(backup)
       for (const rel of Object.keys(snapshot.files)) {
@@ -399,13 +568,29 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
           publish(path.join(backup, rel), live, previous)
         }
       }
-      await restart()
+      const record = readAppEnvBackup()
+      if (!record) return await restart()
+      if (!fs.existsSync(appEnv) || hashFile(appEnv) !== record.before) publish(appEnvCopy, appEnv, record.before)
+      // The YiDa keys go back to what the running instance had before the first install. PM2 cannot
+      // unset a key on restart, so a key it did not have and that is set now becomes false (these
+      // switches are on only at the literal true). Keys that are already right are not sent.
+      const live = readPm2Instance(root, pm2)
+      const current = switchEnv(live, {})
+      const values = {}
+      for (const key of YIDA_PUSH_FLAGS) {
+        const want = record.runningBefore[key]
+        if (want !== null ? current[key] !== want : current[key] !== undefined && current[key] !== 'false') values[key] = want ?? 'false'
+      }
+      await restart(Object.keys(values).length ? { env: switchEnv(live, values) } : {})
+      expectSwitchEnv(live.appEnv, readPm2Instance(root, pm2), values)
     }
 
     if (mode === 'rollback') {
       unchangedSinceInstall(readBackup(backup))
+      const record = readAppEnvBackup()
+      if (record) appEnvUnchangedSinceInstall(record)
       await restore()
-      return { mode, backup }
+      return { mode, backup, ...(record ? { appEnvRestored: true, yidaSwitchesRestored: true } : {}) }
     }
 
     // Publish a complete backup before touching the live tree. Keep it across rollback/re-install.
@@ -431,6 +616,28 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
       const existing = readBackup(backup)
       if (existing.id !== id) throw new Error('Backup directory holds a different package digest')
     }
+
+    // --enable-yida-push: the app.env copy and its record are written, flushed and read back before
+    // anything on site changes. If any of that fails, the install stops here with nothing touched.
+    let switches = null
+    if (yidaPush) {
+      try {
+        switches = planSwitches(locked)
+        let record = switches.record
+        if (!record) {
+          fs.mkdirSync(appEnvBackup, { recursive: true })
+          if (!fs.existsSync(appEnvCopy)) writeDurable(appEnvCopy, switches.raw, { createOnly: true })
+          record = { version: 2, before: sha256(switches.raw), runningBefore: switches.runningNow }
+        }
+        record = { ...record, after: sha256(switches.text) }
+        writeDurable(appEnvMeta, JSON.stringify(record, null, 2) + '\n', { mode: 0o644 })
+        if (JSON.stringify(readAppEnvBackup()) !== JSON.stringify(record)) throw new Error('the record did not read back')
+        switches.record = record
+      } catch (error) {
+        throw new Error('Could not record the docker/app.env backup; nothing on site was changed: ' + error.message)
+      }
+    }
+
     for (const rel of assets) {
       const to = path.join(root, rel)
       if (fs.existsSync(to)) {
@@ -444,7 +651,18 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
       for (const rel of Object.keys(files).filter(rel => rel !== index && !rel.startsWith(assetsPrefix))) {
         publish(path.join(payload, rel), path.join(root, rel), files[rel])
       }
-      await restart()
+      if (switches) {
+        if (hashFile(appEnv) !== sha256(switches.raw)) throw new Error('docker/app.env changed during the install')
+        if (switches.text !== switches.before) writeDurable(appEnv, switches.text, { mode: switches.fileMode })
+        if (hashFile(appEnv) !== switches.record.after) throw new Error('docker/app.env does not hold what the installer wrote')
+        // Restart with only the seven keys changed, then check exactly that in the new process.
+        const values = Object.fromEntries(YIDA_PUSH_FLAGS.map(key => [key, 'true']))
+        const live = readPm2Instance(root, pm2)
+        await restart({ env: switchEnv(live, values) })
+        expectSwitchEnv(live.appEnv, readPm2Instance(root, pm2), values)
+      } else {
+        await restart()
+      }
       // The frontend entry moves last, only after the restarted backend answers /health.
       expectedHash(path.join(payload, index), files[index])
       publish(path.join(payload, index), path.join(root, index), files[index])
@@ -452,7 +670,8 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
       try { await restore() } catch (recovery) { throw new Error(error.message + '; rollback needs attention: ' + recovery.message) }
       throw new Error(error.message + '; restored the previous release')
     }
-    return { mode, backup, pm2: { id: instance.id }, migrationsNotRunByInstaller: MIGRATIONS_NOT_RUN }
+    return { mode, backup, pm2: { id: instance.id }, migrationsNotRunByInstaller: MIGRATIONS_NOT_RUN,
+      ...(switches ? { yidaPush: { appEnv, flags: YIDA_PUSH_FLAGS, set: switches.changed, verifiedInBackendProcess: true } } : {}) }
   } finally {
     await new Promise(resolve => lock.close(resolve))
   }
@@ -741,8 +960,11 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(script)) {
   try {
     const [mode, ...args] = process.argv.slice(2)
+    const yidaPush = args.includes('--enable-yida-push')
+    if (yidaPush) args.splice(args.indexOf('--enable-yida-push'), 1)
     const dryRun = args.at(-1) === '--dry-run'
     if (dryRun) args.pop()
+    if (yidaPush && !['install', 'check'].includes(mode)) throw new Error('--enable-yida-push applies to check and install only')
     if (mode === 'verify') {
       if (args.length !== 0) throw new Error('Usage: verify (no arguments)')
       console.log(JSON.stringify(verifyPackage(path.dirname(script))))
@@ -766,9 +988,9 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(scri
       const result = await migrations({ bundle: path.dirname(script), root: args[0], port: Number(args[1] ?? 8900), approved, target: target ?? null, preflight })
       console.log(JSON.stringify(result))
     } else if (!['install', 'check', 'rollback'].includes(mode) || args.length < 1 || args.length > 2) {
-      throw new Error('Usage: verify | check|install|rollback <installation> [health-port] [--dry-run] | migrations <installation> [health-port] [--apply <names> --target <target>]')
+      throw new Error('Usage: verify | check|install|rollback <installation> [health-port] [--enable-yida-push] [--dry-run] | migrations <installation> [health-port] [--apply <names> --target <target>]')
     } else {
-      const result = await applyPackage({ mode, root: args[0], port: Number(args[1] ?? 8900), dryRun, bundle: path.dirname(script) })
+      const result = await applyPackage({ mode, root: args[0], port: Number(args[1] ?? 8900), dryRun, yidaPush, bundle: path.dirname(script) })
       console.log(JSON.stringify(result))
     }
   } catch (error) {
