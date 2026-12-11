@@ -1,19 +1,14 @@
 <template>
-  <button
+  <AssistantLauncher
     v-if="capability?.enabled || capability?.canManage"
     ref="assistantTrigger"
-    type="button"
-    class="assistant-toggle"
+    :label="tr('业务助手', 'Business assistant')"
     data-action="open-business-assistant"
     :aria-expanded="open"
-    aria-haspopup="dialog"
     :disabled="writing"
     :aria-controls="panelId"
     @click="toggle"
-  >
-    <el-icon><ChatDotSquare /></el-icon>
-    {{ tr('业务助手', 'Business assistant') }}
-  </button>
+  />
   <AssistantSidePanel
     v-if="open"
     :id="panelId"
@@ -21,7 +16,7 @@
     :scope="scopeLabel"
     :close-label="tr('关闭', 'Close')"
     :close-disabled="writing"
-    :return-focus="assistantTrigger"
+    :return-focus="assistantTrigger?.button"
     :busy="busy !== null"
     data-testid="business-assistant"
     @close="close"
@@ -210,8 +205,8 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref, useId, watch } from 'vue'
-import { ChatDotSquare } from '@element-plus/icons-vue'
 import { ElIcon } from 'element-plus'
+import AssistantLauncher from '../../components/AssistantLauncher.vue'
 import AssistantSidePanel from '../../components/AssistantSidePanel.vue'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../../composables/authPrincipal'
 import { commitAssistantTable, previewAssistantTable } from '../api/businessAssistantDrafts'
@@ -268,7 +263,7 @@ const props = defineProps<{
 
 const panelId = useId()
 const questionId = useId()
-const assistantTrigger = ref<HTMLButtonElement | null>(null)
+const assistantTrigger = ref<InstanceType<typeof AssistantLauncher> | null>(null)
 const capability = ref<BusinessAssistantCapabilities | null>(null)
 const open = ref(false)
 const question = ref('')
@@ -631,18 +626,6 @@ onScopeDispose(() => {
 </script>
 
 <style scoped>
-.assistant-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--ms-space-1);
-  padding: var(--ms-space-1) var(--ms-space-2);
-  border: 1px solid var(--el-color-primary-light-7);
-  border-radius: var(--ms-radius-sm);
-  color: var(--ms-color-primary);
-  background: var(--el-color-primary-light-9);
-  font: inherit;
-  cursor: pointer;
-}
 .assistant { display: grid; gap: var(--ms-space-3); min-width: 0; }
 .assistant p { margin: 0; line-height: 1.5; }
 .assistant__policy {

@@ -20,6 +20,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { computed, createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import App from '../src/App.vue'
+import AssistantLauncher from '../src/components/AssistantLauncher.vue'
 import { resolveAccountAvatarTone } from '../src/utils/accountAvatar'
 import { truncateAccountIdentity } from '../src/utils/accountIdentityDisplay'
 
@@ -226,11 +227,11 @@ async function flush(cycles = 4): Promise<void> {
   }
 }
 
-async function mountShell(): Promise<HTMLElement> {
+async function mountShell(routeView: Component = { render: () => h('div') }): Promise<HTMLElement> {
   container = document.createElement('div')
   document.body.appendChild(container)
   app = createApp(App as Component)
-  app.component('RouterView', { render: () => h('div') })
+  app.component('RouterView', routeView)
   app.component('RouterLink', {
     props: { to: { type: [String, Object], default: '' } },
     render() {
@@ -635,7 +636,7 @@ describe('top bar: enterprise profile', () => {
     // The more menu, the account menu, and 最近 keep their existing entries.
     expect(memberHrefs(zh, 'more')).not.toContain('/admin/org-profile')
     expect(memberHrefs(zh, 'account')).not.toContain('/admin/org-profile')
-    expect(Array.from(zh.querySelector('.nav-actions')?.children ?? []).map((child) => child.getAttribute('data-shell-nav-menu')))
+    expect(Array.from(zh.querySelectorAll('.nav-actions > :not(.nav-assistant-slot:empty)')).map((child) => child.getAttribute('data-shell-nav-menu')))
       .toEqual(['recent', 'account'])
     unmountShell()
 
@@ -891,13 +892,26 @@ describe('top bar: the account menu', () => {
     expect(root.querySelector('[data-testid="locale-switcher"]')).toBeNull()
   })
 
-  // 最近 (2026-12-05) is the first thing in the account area; the enterprise chip's place, between
-  // it and the account trigger, is still empty. shell-recent-menu.spec.ts covers the 最近 menu.
-  it('leaves the place for an enterprise chip empty: only 最近 and the account menu are in the account area', async () => {
+  it('places the contextual assistant immediately before Recent while its page offers it', async () => {
+    const available = ref(true)
+    const root = await mountShell({ render: () => available.value ? h(AssistantLauncher, { label: '业务助手' }) : null })
+    const host = menu(root, 'recent')?.previousElementSibling
+    const button = host?.querySelector('button')
+    expect(button?.getAttribute('aria-label')).toBe('业务助手')
+    expect(button?.textContent?.trim()).toBe('')
+    expect(root.querySelectorAll('button[aria-label="业务助手"]')).toHaveLength(1)
+
+    available.value = false
+    await flush()
+    expect(host?.childElementCount).toBe(0)
+    expect(root.querySelector('button[aria-label="业务助手"]')).toBeNull()
+  })
+
+  it('shows only Recent and Account when the page has no assistant and the enterprise chip is absent', async () => {
     const root = await mountShell()
 
     const actions = root.querySelector('.nav-actions') as HTMLElement
-    expect(Array.from(actions.children).map((child) => child.getAttribute('data-shell-nav-menu'))).toEqual(['recent', 'account'])
+    expect(Array.from(actions.querySelectorAll(':scope > :not(.nav-assistant-slot:empty)')).map((child) => child.getAttribute('data-shell-nav-menu'))).toEqual(['recent', 'account'])
   })
 
   // The avatar (2026-12-05) is decoration: hidden from assistive technology, its character drawn

@@ -1,21 +1,19 @@
 <template>
-  <button
+  <AssistantLauncher
     ref="assistantTrigger"
-    type="button"
-    class="board-assistant-trigger"
+    :label="t('问备料助理', 'Ask the stock preparation assistant')"
     :aria-expanded="open"
     :aria-controls="panelId"
-    aria-haspopup="dialog"
     data-testid="open-stock-prep-assistant"
     @click="toggle"
-  >{{ t('问备料助理', 'Ask the stock preparation assistant') }}</button>
+  />
   <AssistantSidePanel
     v-if="open"
     :id="panelId"
     :title="t('备料助理', 'Stock preparation assistant')"
     :scope="`${t('项目', 'Project')} ${projectNo}`"
     :close-label="t('关闭', 'Close')"
-    :return-focus="assistantTrigger"
+    :return-focus="assistantTrigger?.button"
     :busy="busy"
     data-testid="stock-prep-assistant"
     @close="close"
@@ -125,6 +123,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
+import AssistantLauncher from '../../AssistantLauncher.vue'
 import AssistantSidePanel from '../../AssistantSidePanel.vue'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useLocale } from '../../../composables/useLocale'
@@ -151,7 +150,7 @@ const t = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 const label = (pair: readonly [string, string]) => t(pair[0], pair[1])
 type Question = typeof BOARD_QUESTIONS[number]
 const panelId = useId()
-const assistantTrigger = ref<HTMLButtonElement | null>(null)
+const assistantTrigger = ref<InstanceType<typeof AssistantLauncher> | null>(null)
 const open = ref(false)
 const question = ref('')
 const busy = ref(false)
@@ -324,17 +323,6 @@ async function ask(intent: Question['id'], choice?: PurchaseChoice, evidenceId?:
 </script>
 
 <style scoped>
-.board-assistant-trigger {
-  margin-block: 1rem;
-  padding: .4rem .65rem;
-  color: var(--ms-color-primary, #1d4ed8);
-  background: var(--el-color-primary-light-9, #eff6ff);
-  border: 1px solid var(--el-color-primary-light-7, #bfdbfe);
-  border-radius: var(--ms-radius-sm, 4px);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
 .board-assistant__form, .board-assistant__questions { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
 .board-assistant__questions { margin-top: .75rem; }
 .board-assistant input { width: 100%; box-sizing: border-box; }
