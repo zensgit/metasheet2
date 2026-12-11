@@ -2096,6 +2096,11 @@ export default defineConfig({
       // management-scope rechecks. Excluded from no-DB collection and wired whole-file
       // post-migrate in plugin-tests.yml.
       'tests/integration/elearning-analytics-export.db.test.ts',
+      // Assignment export uses real source authority, snapshots and standard session rows.
+      // All three files run together after migrate in plugin-tests.yml.
+      'tests/integration/elearning-assignment-results-source.db.test.ts',
+      'tests/integration/elearning-assignment-results-snapshot.db.test.ts',
+      'tests/integration/elearning-assignment-results-http.db.test.ts',
       // E-learning L3.5 objective practice authority requires real PostgreSQL
       // for immutable sessions/answers, request replay, and wrong-book projection.
       // Excluded from no-DB collection and wired whole-file post-migrate.

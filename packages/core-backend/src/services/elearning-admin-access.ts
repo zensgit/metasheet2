@@ -259,7 +259,7 @@ export function elearningObjectAclLockKey(
   return `elearning-object-acl:${orgId}:${objectType}:${objectId}:${granteeUserId}`
 }
 
-async function requireActiveMembership(
+export async function requireElearningActiveMembership(
   db: ElearningAdminAccessQueryable,
   orgId: string,
   userId: string,
@@ -317,8 +317,8 @@ export async function replaceElearningAdminScopes(
          SELECT pg_advisory_xact_lock(hashtext($1))`,
         [elearningAdminScopeLockKey(orgId, targetUserId)],
       )
-      await requireActiveMembership(tx, orgId, actorId)
-      await requireActiveMembership(tx, orgId, targetUserId)
+      await requireElearningActiveMembership(tx, orgId, actorId)
+      await requireElearningActiveMembership(tx, orgId, targetUserId)
 
       if (scopes.length > 0) {
         const departments = await tx.query(
@@ -444,10 +444,10 @@ export async function replaceElearningObjectAcl(
           granteeUserId,
         )],
       )
-      await requireActiveMembership(tx, orgId, actorId)
+      await requireElearningActiveMembership(tx, orgId, actorId)
       const ownerId = await loadObjectOwner(tx, orgId, ref)
       if (!input.isGlobalAdmin && ownerId !== actorId) fail('forbidden')
-      await requireActiveMembership(tx, orgId, granteeUserId)
+      await requireElearningActiveMembership(tx, orgId, granteeUserId)
 
       const objectColumn = ref.objectType === 'course' ? 'course_id' : 'training_plan_id'
       const current = await tx.query(
@@ -545,7 +545,7 @@ export async function authorizeElearningObjectAction(
     fail('invalid_input')
   }
   const ref = objectRef(input.object)
-  await requireActiveMembership(db, orgId, actorId)
+  await requireElearningActiveMembership(db, orgId, actorId)
   const ownerId = await loadObjectOwner(db, orgId, ref)
   if (input.isGlobalAdmin || ownerId === actorId) return
 

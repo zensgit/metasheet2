@@ -1,3 +1,5 @@
+import { ASSIGNMENT_RESULTS_SYSTEM_KIND } from './elearning-assignment-results-identity'
+
 /**
  * W0-1 (owner §6.1, hardened by v3.7 §3/§8 + the L5 P1-a correction) — the ONE `isSystemSheet` predicate.
  * System-regenerated read-models are excluded from the user-history contiguity model as a SINGLE predicate,
@@ -45,7 +47,7 @@ export const SYSTEM_PEOPLE_SHEET_KIND = 'people_directory'
  * VISIBILITY ONLY — NOT a trust signal. It grants nothing and is never consulted by `isSystemSheet`; a forged
  * sentinel can only make a sheet disappear from its creator's list (same as before #5825).
  *
- * Scope is the People kind only, deliberately narrower than `isSystemSheetKind`: the approval / e-learning
+ * Scope is the People kind and private learning results, narrower than `isSystemSheetKind`: the approval / e-learning
  * projection sheets (`approval_projection`, `elearning_projection`) are read-models that authorized users are
  * meant to SEE in listings (admin-only / org-scoped fences decide who), so they must not be hidden here.
  *
@@ -56,7 +58,9 @@ export function isHiddenSystemSheet(
   row: { system_kind?: unknown; description?: unknown } | null | undefined,
 ): boolean {
   if (!row) return false
-  return row.system_kind === SYSTEM_PEOPLE_SHEET_KIND || isSystemPeopleSheetDescription(row.description)
+  return row.system_kind === SYSTEM_PEOPLE_SHEET_KIND
+    || row.system_kind === ASSIGNMENT_RESULTS_SYSTEM_KIND
+    || isSystemPeopleSheetDescription(row.description)
 }
 
 /**
@@ -79,6 +83,7 @@ export const SYSTEM_SHEET_KINDS = [
   'people_directory',
   'approval_projection',
   'elearning_projection',
+  ASSIGNMENT_RESULTS_SYSTEM_KIND,
   STOCK_PREP_OVERVIEW_SHEET_KIND,
 ] as const
 

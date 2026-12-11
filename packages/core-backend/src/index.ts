@@ -1,3 +1,4 @@
+import { isAssignmentResultsStorageId } from './multitable/assignment-results-identity-protection'
 /**
  * MetaSheet Backend Core
  * 后端核心服务器入口
@@ -2749,6 +2750,7 @@ export class MetaSheetServer {
               return overviewIds.has(sheetId)
             },
             assertSheetScope: async ({ sheetId, pluginName }) => {
+              if (isAssignmentResultsStorageId(sheetId)) throw new Error('ASSIGNMENT_RESULTS_SHEET_SCOPE_FORBIDDEN')
               const txQuery: MultitableProvisioningQueryFn = async (sql, params) => {
                 const result = await poolManager.get().query(sql, params)
                 return {

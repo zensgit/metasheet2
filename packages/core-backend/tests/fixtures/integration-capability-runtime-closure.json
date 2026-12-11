@@ -49,6 +49,7 @@
     "packages/core-backend/src/routes/elearning-analytics.ts",
     "packages/core-backend/src/routes/elearning-app-installation.ts",
     "packages/core-backend/src/routes/elearning-assessment-admin.ts",
+    "packages/core-backend/src/routes/elearning-assignment-results.ts",
     "packages/core-backend/src/routes/elearning-content.ts",
     "packages/core-backend/src/routes/elearning-credit.ts",
     "packages/core-backend/src/routes/elearning-enrollment.ts",

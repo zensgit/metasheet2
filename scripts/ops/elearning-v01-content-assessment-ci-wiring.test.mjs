@@ -30,6 +30,12 @@ const MANUAL_GRADING_READ_FILE =
   'tests/integration/elearning-manual-grading-read.db.test.ts'
 const STEP_ID = 'elearning-v01-content-assessment-schema-gate'
 const MEDIA_DB_STEP_ID = 'elearning-v01-media-quota-real-db'
+const ASSIGNMENT_RESULTS_STEP_ID = 'elearning-assignment-results-export-realdb'
+const ASSIGNMENT_RESULTS_DB_FILES = [
+  'tests/integration/elearning-assignment-results-source.db.test.ts',
+  'tests/integration/elearning-assignment-results-snapshot.db.test.ts',
+  'tests/integration/elearning-assignment-results-http.db.test.ts',
+]
 const VITEST_CFG = join(repoRoot, 'packages/core-backend/vitest.config.ts')
 const WORKFLOW = join(repoRoot, '.github/workflows/plugin-tests.yml')
 const INTEGRATION_DIR = join(repoRoot, 'packages/core-backend/tests/integration')
@@ -288,9 +294,11 @@ test('every on-disk elearning real-DB suite is excluded and a whole-file arg of 
   const wf = readFileSync(WORKFLOW, 'utf8')
   const schemaWired = realDbStepWholeFileArgs(wf, STEP_ID)
   const mediaWired = realDbStepWholeFileArgs(wf, MEDIA_DB_STEP_ID)
+  const assignmentResultsWired = realDbStepWholeFileArgs(wf, ASSIGNMENT_RESULTS_STEP_ID)
+  assert.deepEqual(assignmentResultsWired, ASSIGNMENT_RESULTS_DB_FILES)
   const approvalWired = realDbStepWholeFileArgs(wf, REAL_DB_STEP_IDS.approval)
   const multitableWired = realDbStepWholeFileArgs(wf, REAL_DB_STEP_IDS.multitable)
-  const union = new Set([...schemaWired, ...mediaWired])
+  const union = new Set([...schemaWired, ...mediaWired, ...assignmentResultsWired])
   const startPg = wf.indexOf('- name: Start Postgres')
   const migrateAt = wf.indexOf('pnpm --filter @metasheet/core-backend db:migrate')
   assert.ok(startPg >= 0, 'workflow must contain Start Postgres')
@@ -307,12 +315,12 @@ test('every on-disk elearning real-DB suite is excluded and a whole-file arg of 
     assert.equal(
       union.has(file),
       true,
-      `${file} must be a whole-file arg of the schema/service or quota/reconciler real-DB step`,
+      `${file} must be a whole-file arg of a learning real-DB step`,
     )
     const inSchema = schemaWired.includes(file) ? 1 : 0
     const inMedia = mediaWired.includes(file) ? 1 : 0
     assert.equal(
-      inSchema + inMedia,
+      inSchema + inMedia + Number(assignmentResultsWired.includes(file)),
       1,
       `${file} must appear in exactly one elearning post-migrate real-DB step`,
     )

@@ -119,6 +119,12 @@ function getCapabilitiesPayload(env, caller) {
       && isExactTrue(source[CAPABILITY_FLAGS[key]])
       && callerAllowsCapability(caller, key)
   }
+  const codes = hydratedPermissionCodes(caller)
+  if (isCapabilityEnabled('content', source) && isCapabilityEnabled('assignment', source)
+      && isExactTrue(source.ELEARNING_ASSIGNMENT_RESULTS_EXPORT_ENABLED)
+      && (isGlobalAdmin(caller) || hasPermissionCode(codes, 'elearning:admin') || hasPermissionCode(codes, 'elearning:write'))) {
+    capabilities.assignmentResultsExport = true
+  }
   return { enabled, capabilities }
 }
 

@@ -39,6 +39,8 @@ import {
 import {
   RECORD_LINK_TARGET_AUTH_STAGES,
   resolveRecordLinkTargetAuthOnQuery,
+  resolveBaseReadableForUserOnQuery,
+  resolveSheetCapabilitiesForUserOnQuery,
 } from '../../src/services/approval-record-link-txn-auth'
 
 /**
@@ -331,6 +333,29 @@ describe('listApprovalRecordLinkOptions — values-free DATABASE_UNAVAILABLE', (
     }
     // missing-base must NOT skip admin/permission (the old early-return oracle).
     expect(stageLists[0]).toEqual([...RECORD_LINK_TARGET_AUTH_STAGES])
+  })
+})
+
+describe('private learning results in the approval link picker', () => {
+  it('refuses the native target to platform administrators and reads zero result records', async () => {
+    const baseId = 'base_el_res_' + 'c'.repeat(32)
+    const sheetId = 'sht_el_res_' + 'c'.repeat(32)
+    const userId = 'synthetic-learning-admin'
+    const read = authorizedDualGateQuery((sql) => {
+      if (sql.includes('SELECT 1 FROM user_roles')) return { rows: [{ exists: 1 }] }
+      if (sql.includes('FROM meta_sheets') && sql.includes('deleted_at')) return { rows: [{ id: sheetId, base_id: baseId }] }
+      return null
+    })
+    pgState.query.mockReset()
+    pgState.query.mockImplementation(read)
+    expect(await listApprovalRecordLinkOptions({ userId, baseId, sheetId })).toEqual(APPROVAL_RECORD_LINK_TARGET_UNAVAILABLE)
+    expect(pgState.query.mock.calls.some(([sql]) => /FROM meta_records\b/.test(sql))).toBe(false)
+    expect(await resolveBaseReadableForUserOnQuery(read, userId, baseId)).toBe(false)
+    const scope = await resolveSheetCapabilitiesForUserOnQuery(read, sheetId, userId, undefined, {
+      isAdminRole: true, permissions: ['multitable:admin'],
+    })
+    expect(scope.capabilities.canRead).toBe(false)
+    expect(scope.capabilities.canEditRecord).toBe(false)
   })
 })
 
