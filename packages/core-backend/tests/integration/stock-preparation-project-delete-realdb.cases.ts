@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { loadBatch as loadActiveRowHandoff } from '../../src/multitable/stock-preparation-row-handoff'
 import { createRequire } from 'node:module'
 import express from 'express'
 import request from 'supertest'
@@ -242,6 +243,57 @@ export function defineStockPreparationProjectDeleteRealDbCases() {
       })
     })
 
+    test('permanent authorized cleanup seals row handoff results and cancels queued personal notices', async () => {
+      const scope = newScope('retained-handoff')
+      const own = await fixture.dedicated(scope)
+      const batch = randomUUID(), event = randomUUID()
+      const records = own.ids
+      await q(`INSERT INTO stock_prep_row_handoffs(id,tenant_id,project_no,sheet_id,view_id,creator,steps,step_index,status)
+        VALUES($1,$2,$3,$4,'view',$5,'[{"key":"prep_entry","handlerUserIds":[]},{"key":"process","handlerUserIds":[]}]',1,'completed')`,
+      [batch,scope.tenantId,scope.projectNo,own.sheetId,actor])
+      await q(`INSERT INTO stock_prep_row_handoff_items(batch_id,sheet_id,record_id,position,is_manual,outcomes)
+        SELECT $1,$2,record_id,position,true,'{"process":{"status":"saved","result":"synthetic-result"}}' FROM unnest($3::text[]) WITH ORDINALITY selected(record_id,position)`,
+      [batch,own.sheetId,records])
+      await q(`INSERT INTO stock_prep_row_handoff_events(operation_id,batch_id,record_id,actor_id,action,step_key,fingerprint,result,changes)
+        VALUES($1,$2,$3,$4,'save','process','fixture','synthetic-result','{"before":{"notes":"first"},"after":{"notes":"approved"}}')`,
+      [event,batch,records[0],actor])
+      await q(`INSERT INTO stock_prep_row_handoff_notices(operation_id,recipient,step_key) VALUES($1,$2,'process')`,[event,actor])
+      const read = async () => (await q('SELECT project_sealed_by,status FROM stock_prep_row_handoffs WHERE id=$1',[batch])).rows[0]
+      try {
+        await expect(q('DELETE FROM meta_records WHERE id=$1',[records[0]])).rejects.toMatchObject({code:'SPH01'})
+        const challenge = await fixture.service.preview(scope)
+        expect(await read()).toMatchObject({project_sealed_by:null,status:'completed'})
+        await expect(fixture.service.confirm({...params(scope,challenge),actor:'unrelated-'+randomUUID()})).rejects.toMatchObject({status:403})
+        expect(await read()).toMatchObject({project_sealed_by:null})
+        // A real concurrent handling transaction owns a batch row. Cleanup refuses while it is in use.
+        await poolManager.get().transaction(async ({query}) => {
+          await query('SELECT id FROM stock_prep_row_handoffs WHERE id=$1 FOR UPDATE',[batch])
+          await expect(fixture.service.confirm(params(scope,challenge))).rejects.toMatchObject(busy)
+        })
+        await q("UPDATE stock_prep_row_handoff_notices SET status='sending' WHERE operation_id=$1",[event])
+        await expect(fixture.service.confirm(params(scope,challenge))).rejects.toMatchObject(busy)
+        expect((await q('SELECT id FROM meta_records WHERE id=ANY($1::text[])',[records])).rows).toHaveLength(records.length)
+        await q("UPDATE stock_prep_row_handoff_notices SET status='pending' WHERE operation_id=$1",[event])
+        const fresh = await fixture.service.preview(scope)
+        await fixture.service.confirm(params(scope,fresh))
+        expect((await q('SELECT id FROM meta_sheets WHERE id=$1',[own.sheetId])).rows).toEqual([])
+        expect(await read()).toMatchObject({project_sealed_by:actor,status:'completed'})
+        // Even a recreated, identically named sheet cannot use the previous incarnation's deep link.
+        await expect(loadActiveRowHandoff(q, own.sheetId,scope.tenantId,batch)).rejects.toMatchObject({status:404})
+        expect((await q('SELECT status FROM stock_prep_row_handoff_notices WHERE operation_id=$1',[event])).rows).toEqual([{status:'cancelled'}])
+        const frozen = (await q('SELECT record_id,outcomes,project_sealed_at FROM stock_prep_row_handoff_items WHERE batch_id=$1 ORDER BY position',[batch])).rows
+        expect(frozen.map(r=>r.record_id)).toEqual(records)
+        expect(frozen.every(r=>r.project_sealed_at && r.outcomes.process.result==='synthetic-result')).toBe(true)
+        expect((await q('SELECT result,changes FROM stock_prep_row_handoff_events WHERE operation_id=$1',[event])).rows)
+          .toEqual([{result:'synthetic-result',changes:{before:{notes:'first'},after:{notes:'approved'}}}])
+      } finally {
+        await q('DELETE FROM stock_prep_row_handoff_notices WHERE operation_id=$1',[event])
+        await q('DELETE FROM stock_prep_row_handoff_events WHERE batch_id=$1',[batch])
+        await q('DELETE FROM stock_prep_row_handoff_items WHERE batch_id=$1',[batch])
+        await q('DELETE FROM stock_prep_row_handoffs WHERE id=$1',[batch])
+      }
+    },180_000)
+
     test.each(['pull only', 'registration only', 'both'])('clears precisely the %s project and retains both controls', async mode => {
       const local = tenant()
       const target = project(local, 'synthetic-target')
@@ -258,7 +310,8 @@ export function defineStockPreparationProjectDeleteRealDbCases() {
         const ids = [...sheet.ids, ...shared.map(row => row.recordId)]
         controlFacts.push({ control, sheet, shared, ids, before: await snapshot(control, sheet.sheetId, ids) })
       }
-      const api = request(genericApp())
+      pinned.setApp(genericApp())
+      const api = request(pinned.url())
       const oldLabel = 'synthetic-old-notes-field'
       const viewOf = (sheetId: string) => api.get('/api/multitable/view').query({ sheetId })
       const contextOf = (sheetId: string) => api.get('/api/multitable/context').query({ sheetId })

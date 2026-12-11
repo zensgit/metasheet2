@@ -143,7 +143,7 @@ export async function loadBatch(
 ): Promise<HandoffBatch> {
   const row = (
     await q(
-      `SELECT * FROM stock_prep_row_handoffs WHERE id=$1 AND sheet_id=$2 AND tenant_id=$3${lock ? ' FOR UPDATE' : ''}`,
+      `SELECT * FROM stock_prep_row_handoffs WHERE id=$1 AND sheet_id=$2 AND tenant_id=$3 AND project_sealed_at IS NULL${lock ? ' FOR UPDATE' : ''}`,
       [id, sheet, tenant],
     )
   ).rows[0] as HandoffBatch | undefined
@@ -177,7 +177,7 @@ export async function createBatch(
   const inserted = await q(
     `INSERT INTO stock_prep_row_handoff_items(batch_id,sheet_id,record_id,position,is_manual)
     SELECT $1,$2,id,position,manual FROM unnest($3::text[],$4::boolean[]) WITH ORDINALITY t(id,manual,position)
-    ON CONFLICT (sheet_id,record_id) WHERE status <> 'withdrawn' DO NOTHING RETURNING record_id`,
+    ON CONFLICT (sheet_id,record_id) WHERE status <> 'withdrawn' AND project_sealed_at IS NULL DO NOTHING RETURNING record_id`,
     [id, target.sheet, target.records.map((row) => row.id), target.records.map((row) => row.manual)],
   )
   if (inserted.rows.length !== target.records.length) conflict('所选物料中有已交接或作废的记录')
@@ -378,7 +378,7 @@ export async function recoverHandoffNotices(q: QueryFn, deliver = deliverHandoff
     await q(`SELECT DISTINCT ON (n.operation_id) n.operation_id,h.* FROM stock_prep_row_handoff_notices n
     JOIN stock_prep_row_handoff_events e ON e.operation_id=n.operation_id
     JOIN stock_prep_row_handoffs h ON h.id=e.batch_id
-    WHERE n.status='pending' AND n.changed_at < now()-interval '15 seconds'
+    WHERE h.project_sealed_at IS NULL AND n.status='pending' AND n.changed_at < now()-interval '15 seconds'
     ORDER BY n.operation_id LIMIT 20`)
   ).rows as (HandoffBatch & { operation_id: string })[]
   for (const batch of pending) await deliver(q, batch.operation_id, batch)
