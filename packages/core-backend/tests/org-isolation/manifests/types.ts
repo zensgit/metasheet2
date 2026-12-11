@@ -9,7 +9,8 @@ export type TableClass =
 
 export interface TableClassEntry {
   class: TableClass
-  /** The slice that owns the write guard for this table (`MO-…`), `AOI`, `none` for infrastructure, or `TBD`. */
+  /** The slice that owns the write guard for this table (`MO-…`), `AOI`, `none` for infrastructure, `existing` when
+   *  today's code already isolates it (pinned by MO-S2a / MO-H0 cases), or `TBD`. */
   owner: string
   /** O-direct: the organization column (`org_id`, or `tenant_id` where that is the table's word). */
   orgColumn?: string
@@ -24,7 +25,9 @@ export interface TableClassEntry {
 export type ReferenceRule = 'P' | 'X' | 'org-column' | 'none' | 'AOI' | 'unclassified'
 
 export interface ReferenceColumnEntry {
-  /** What the column points to: a table, `organization`, `external` (an outside system's id), `AOI`, or `unclassified`. */
+  /** What the column points to: a table, `organization`, `external` (an outside system's id), `none` (not a reference:
+   *  own key, opaque token, constant), `handle:<kind>` (a string handle with no table), `polymorphic:<tables or kinds>`,
+   *  `AOI`, or `unclassified`. */
   target: string
   rule: ReferenceRule
   /** Who refuses a cross-organization value (slice), as for tables. */
@@ -38,8 +41,9 @@ export interface ReferenceColumnEntry {
 }
 
 export interface PersistedReferenceEntry {
-  /** `none` = holds no reference to organization data; a list = the JSON paths that do; `AOI`; or `unclassified`. */
-  refs: 'none' | 'AOI' | 'unclassified' | string[]
+  /** `none` = holds no reference to organization data; a list = the JSON paths that do; `open` = untyped,
+   *  caller-defined payload where any id may be a reference (its owner scans or types it); `AOI`; or `unclassified`. */
+  refs: 'none' | 'open' | 'AOI' | 'unclassified' | string[]
   owner: string
   /** The type the column's writer builds (repo-relative file + type name); its declaration is pinned by `writerDigest` (E11). */
   writer?: { file: string; type: string }

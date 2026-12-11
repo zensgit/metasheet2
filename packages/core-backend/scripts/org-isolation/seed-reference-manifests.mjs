@@ -30,7 +30,9 @@ for (const fk of facts.fks) for (const [i, column] of fk.columns.entries()) {
   if (!fkOf.has(key)) fkOf.set(key, { target: fk.target, targetColumn: fk.targetColumns[i], constraint: fk.name })
 }
 
-const aoiOwned = t => Boolean(TABLE_BUCKETS[t]) && TABLE_BUCKETS[t] !== 'shared_hook'
+// Attendance-owned: every attendance table of the AOI classification, including its shared ledgers (leave balances,
+// accruals); the approval tables it hooks into (bucket shared_hook, not attendance_*) stay with the MO slices.
+const aoiOwned = t => Boolean(TABLE_BUCKETS[t]) && (TABLE_BUCKETS[t] !== 'shared_hook' || t.startsWith('attendance_'))
 
 // ---- table classes ------------------------------------------------------------------------------------------
 const RBAC = new Set(['permissions', 'role_permissions', 'roles', 'user_roles', 'user_permissions', 'user_namespace_admissions'])
@@ -124,16 +126,16 @@ function readExisting(file, name) {
   if (!fs.existsSync(full)) return {}
   const text = fs.readFileSync(full, 'utf8')
   const start = text.indexOf(`export const ${name}`)
-  // One row per line, written by writeManifest below: `  "key": {field: value, ...},` -> JSON.
+  // One row per line, written by writeManifest below: `  "key": {...JSON...},`.
   const rows = {}
   for (const line of text.slice(start).split('\n')) {
     const m = line.match(/^  ("[^"]+"): (\{.*\}),$/)
-    if (m) rows[JSON.parse(m[1])] = JSON.parse(m[2].replace(/([{,]\s*)([a-zA-Z]+): /g, '$1"$2": '))
+    if (m) rows[JSON.parse(m[1])] = JSON.parse(m[2])
   }
   return rows
 }
 function writeManifest(file, name, type, header, data) {
-  const lines = Object.keys(data).sort().map(key => `  ${JSON.stringify(key)}: ${JSON.stringify(data[key]).replace(/"([a-zA-Z]+)":/g, '$1: ').replace(/,(?=[a-zA-Z]+: )/g, ', ')},`)
+  const lines = Object.keys(data).sort().map(key => `  ${JSON.stringify(key)}: ${JSON.stringify(data[key])},`)
   fs.writeFileSync(path.join(manifestDir, file), `${header}\nimport type { ${type} } from './types'\n\nexport const ${name}: Readonly<Record<string, ${type}>> = {\n${lines.join('\n')}\n}\n`)
 }
 const header = what => `// MO-S2b ${what} — closed world: generated rows are refreshed by scripts/org-isolation/seed-reference-manifests.mjs,\n// reviewed rows are kept as written. \`unclassified\` / owner \`TBD\` rows are refused by the manifest tests.`
