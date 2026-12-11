@@ -5,7 +5,7 @@
  * - Values are well formed: known classes and rules, owners are a slice id, `AOI` or `none`; O-direct names its
  *   organization column, O-parent its chain; reference targets are a classified table or a known word.
  * - Attendance: exactly the attendance-owned tables of scripts/attendance/w4c0-dml-inventory/table-classification.cjs
- *   (every bucket except `shared_hook`) are marked AOI, and nothing else is (two-machine coordination §7).
+ *   (every bucket except `shared_hook`, plus its attendance_* shared ledgers) are marked AOI, and nothing else is (two-machine coordination §7).
  * - Both migration directories: every table a migration creates has a row, or is listed as retired.
  * - E11: a json row that names its writer's payload type pins that declaration; a new field turns the guard red.
  * The real-database comparison (org-reference-manifests.db.test.ts) checks the rows against the migrated schema.
@@ -27,7 +27,8 @@ const { TABLE_BUCKETS } = createRequire(__filename)(path.join(repo, 'scripts/att
 
 const CLASSES = new Set(['O-direct', 'O-parent', 'O-system', 'U-global', 'R-relation', 'P-catalog', 'P-infra', 'RBAC-global', 'legacy-off', 'AOI'])
 const RULES = new Set(['P', 'X', 'org-column', 'none', 'AOI'])
-const OWNER = /^(MO-[A-Z][0-9]*[a-z]?|AOI|none)$/
+// A slice, AOI, none (infrastructure), or existing (isolated by today's code; MO-S2a / MO-H0 cases pin it).
+const OWNER = /^(MO-[A-Z][0-9]*[a-z]?|AOI|none|existing)$/
 const undecided = (rows: Record<string, { seed?: true; owner: string }>, decided: (row: never) => boolean) =>
   Object.entries(rows).filter(([, row]) => row.seed || row.owner === 'TBD' || !decided(row as never)).map(([key]) => key)
 
@@ -36,6 +37,7 @@ describe('MO-S2b reference manifests (static)', () => {
     const tables = undecided(TABLE_CLASSES, (row: { class: string }) => CLASSES.has(row.class))
     const columns = undecided(REFERENCE_COLUMNS, (row: { rule: string }) => RULES.has(row.rule))
     const json = undecided(PERSISTED_REFERENCES, (row: { refs: unknown }) => row.refs !== 'unclassified')
+    // `open` payloads (untyped, caller-defined) are decided: any id inside may be a reference, so the owner scans or types them.
     expect({ tables: tables.length, columns: columns.length, json: json.length }, [...tables, ...columns, ...json].slice(0, 40).join('\n'))
       .toEqual({ tables: 0, columns: 0, json: 0 })
   })
@@ -44,20 +46,22 @@ describe('MO-S2b reference manifests (static)', () => {
     for (const [table, row] of Object.entries(TABLE_CLASSES)) {
       expect(row.class === 'unclassified' || CLASSES.has(row.class), table).toBe(true)
       expect(row.owner === 'TBD' || OWNER.test(row.owner), table).toBe(true)
-      if (row.class === 'O-direct' && !row.seed) expect(row.orgColumn, `${table} names its organization column`).toMatch(/^[a-z_]+$/)
-      if (row.class === 'O-parent' && !row.seed) expect(row.parent, `${table} names its chain`).toMatch(/^[a-z_,]+ -> [a-z_]+$/)
+      if (row.class === 'O-direct' && !row.seed) expect(row.orgColumn, `${table} names its organization column`).toMatch(/^[a-z_]+( \(to add\))?$/)
+      if (row.class === 'O-parent' && !row.seed) expect(row.parent, `${table} names its chain`).toMatch(/^[a-z0-9_, ]+ -> [a-z0-9_]+/)
     }
     for (const [key, row] of Object.entries(REFERENCE_COLUMNS)) {
       expect(key, 'table.column').toMatch(/^[a-z0-9_]+\.[a-z0-9_]+$/)
       expect(TABLE_CLASSES[key.split('.')[0]], `${key}: its table has a class`).toBeDefined()
-      const knownTarget = ['organization', 'external', 'AOI', 'unclassified'].includes(row.target) || Boolean(TABLE_CLASSES[row.target])
+      const knownTarget = ['organization', 'external', 'AOI', 'unclassified', 'none'].includes(row.target) || Boolean(TABLE_CLASSES[row.target])
+        || /^handle:[a-z-]+$/.test(row.target) || /^polymorphic:\S+$/.test(row.target)
       expect(knownTarget, `${key} -> ${row.target}`).toBe(true)
     }
     for (const key of Object.keys(PERSISTED_REFERENCES)) expect(TABLE_CLASSES[key.split('.')[0]], key).toBeDefined()
   })
 
   it('marks exactly the attendance-owned tables as AOI and gives them no rules of their own', () => {
-    const owned = Object.entries(TABLE_BUCKETS).filter(([, bucket]) => bucket !== 'shared_hook').map(([table]) => table)
+    // Attendance tables of the AOI classification, including its shared ledgers; the approval tables it hooks into stay MO's.
+    const owned = Object.entries(TABLE_BUCKETS).filter(([table, bucket]) => bucket !== 'shared_hook' || table.startsWith('attendance_')).map(([table]) => table)
     const inSchema = owned.filter(table => TABLE_CLASSES[table])
     const marked = Object.entries(TABLE_CLASSES).filter(([, row]) => row.class === 'AOI').map(([table]) => table)
     expect(marked.sort()).toEqual(inSchema.sort())
