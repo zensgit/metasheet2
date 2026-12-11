@@ -37,7 +37,9 @@ const creates = [
 // recorder. The real core org derivation reads the scripted SQL connection through the plugin port.
 type Row = Record<string, unknown>
 type Delta = { routeFamily: string; outcome: string; count: number; categories: Record<string, string> }
-type Scenario = 'refuse' | 'commit' | 'retry' | 'pre-exit' | 'replay' | 'no-claim' | 'selector' | 'masked-claim' | 'session-dispatch'
+type Scenario =
+  | 'refuse' | 'commit' | 'retry' | 'retry-fails-before-body' | 'pre-exit' | 'replay'
+  | 'no-claim' | 'selector' | 'masked-claim' | 'session-dispatch' | 'equal-assignments'
 async function exercise(create: typeof creates[number], scenario: Scenario, assigneeOrgs: readonly string[] = []) {
   vi.stubEnv('RBAC_BYPASS', 'true')
   const legacyProfile = scenario === 'no-claim' || scenario === 'selector' || scenario === 'masked-claim'
@@ -57,8 +59,11 @@ async function exercise(create: typeof creates[number], scenario: Scenario, assi
     if (sql === shadow.MEMBERSHIP_SQL) return [{ org_id: params[0] === assignee ? other : claim }]
     if (sql === 'SAVEPOINT w4c5_idle_probe') throw Object.assign(new Error('idle'), { code: '25P01' })
     if (sql.startsWith('BEGIN')) attempts++
-    if (sql === 'COMMIT' && scenario === 'retry' && attempts === 1) {
+    if (sql === 'COMMIT' && (scenario === 'retry' || scenario === 'retry-fails-before-body') && attempts === 1) {
       throw Object.assign(new Error('retry'), { code: '40001' })
+    }
+    if (sql.startsWith("SELECT set_config('statement_timeout'") && scenario === 'retry-fails-before-body' && attempts === 2) {
+      throw Object.assign(new Error('second attempt failed before the adapter'), { code: '57P01' })
     }
     if (sql === 'COMMIT' || sql === 'ROLLBACK') endings.push(sql)
     if (sql === 'SELECT name, role FROM users WHERE id = $1') return [{ name: actor, role: 'member' }]
@@ -154,12 +159,16 @@ async function exercise(create: typeof creates[number], scenario: Scenario, assi
     status(code: number) { this.statusCode = code; return this },
     json(body: unknown) { this.body = body; return this },
   }
+  const body = scenario === 'replay' ? { ...create.body, operationId: destination } : create.body
   await routes.get(family)!({
     // A legacy profile org lets the T0 scheduler reach its additional Lock-11 handoff check.
     user: { id: actor, ...(legacyProfile ? { orgId: other } : {}) },
     authenticatedTenantId: scenario === 'no-claim' ? undefined : claim,
-    body: scenario === 'replay' ? { ...create.body, operationId: destination } : create.body,
-    headers: {}, params: {}, query: scenario === 'selector' ? { orgId: other } : {}, get: () => undefined,
+    body: scenario === 'equal-assignments' ? { ...body, counterpartyAssignmentId: source } : body,
+    headers: {},
+    params: {},
+    query: scenario === 'selector' || scenario === 'equal-assignments' ? { orgId: other } : {},
+    get: () => undefined,
   }, res)
   await recorder.whenIdleForTesting()
   const deltas: Delta[] = recorder.snapshotForTesting().deltas
@@ -210,6 +219,26 @@ describe('registered creation routes record Lock-11 exactly once', () => {
     const pass = create.route === 'requests' ? [actor, actor, actor] : [create.subject]
     expect(result.membershipSubjects).toEqual([...pass, ...pass])
     expect(result.categories).toMatchObject({ derivation: 'different', txn: 'commit' })
+  })
+
+  it('dispatch clears the first derivation when its retry fails before the adapter', async () => {
+    const result = await exercise(creates[1], 'retry-fails-before-body')
+    expect(result.res.statusCode).toBe(500)
+    expect(result.attempts).toBe(2)
+    expect(result.endings).toEqual(['ROLLBACK', 'ROLLBACK'])
+    expect(result.membershipSubjects).toEqual([assignee])
+    expect(result.categories).toMatchObject({ derivation: 'unreached', txn: 'rollback' })
+  })
+
+  it('shift-swap counts an equal-assignment refusal with a foreign selector before execute', async () => {
+    const result = await exercise(creates[2], 'equal-assignments')
+    expect(result.res).toMatchObject({ statusCode: 422, body: { error: { code: 'SHIFT_SWAP_ASSIGNMENTS_MUST_DIFFER' } } })
+    expect(result.attempts).toBe(0)
+    expect(result.membershipSubjects).toEqual([])
+    expect(result.categories).toMatchObject({
+      selector: 'mismatch', legacy: 'different', proposed: 'not_found',
+      derivation: 'unreached', txn: 'refused_pre_txn',
+    })
   })
 
   it.each(creates)('$route counts a verified actor refused by the session leg before execute', async create => {
