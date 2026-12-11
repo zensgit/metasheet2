@@ -138,7 +138,7 @@ function sendAttendanceSessionOrgError(res, status, code, message) {
 /**
  * The session leg on its own (steps 1-5 above). Answers and returns null on every refusal.
  */
-function resolveAttendanceSessionOrgSessionLegV1(req, res) {
+function resolveAttendanceSessionOrgSessionLegV1(req, res, claimOnly = false) {
   const userId = readAttendanceAuthenticatedUserIdV1(req)
   if (!userId) {
     sendAttendanceSessionOrgError(res, 401, 'UNAUTHORIZED', 'User ID not found')
@@ -149,10 +149,12 @@ function resolveAttendanceSessionOrgSessionLegV1(req, res) {
     sendAttendanceSessionOrgError(res, 403, SESSION_ORG_REQUIRED_CODE, SESSION_ORG_REQUIRED_MESSAGE)
     return null
   }
-  const selectors = readAttendanceSessionOrgSelectorsV1(req)
-  if (selectors.values.some((value) => value !== orgId)) {
-    sendAttendanceSessionOrgError(res, 404, SESSION_ORG_MISMATCH_CODE, SESSION_ORG_MISMATCH_MESSAGE)
-    return null
+  if (!claimOnly) {
+    const selectors = readAttendanceSessionOrgSelectorsV1(req)
+    if (selectors.values.some((value) => value !== orgId)) {
+      sendAttendanceSessionOrgError(res, 404, SESSION_ORG_MISMATCH_CODE, SESSION_ORG_MISMATCH_MESSAGE)
+      return null
+    }
   }
   return { userId, orgId, source: 'claim' }
 }
@@ -194,7 +196,8 @@ function createAttendanceSessionOrgResolverV1({ enforce, buildComplete, legacyKi
     const legacy = registry.get(kind)
     if (!legacy) throw new Error('Attendance session-org kind is not registered')
     if (!enforce) return legacy(req, res)
-    return resolveAttendanceSessionOrgSessionLegV1(req, res)
+    // These two self reads retain their own selector contracts. Only the org source changes.
+    return resolveAttendanceSessionOrgSessionLegV1(req, res, kind === 'leaveBalanceSelf' || kind === 'rulesSelf')
   }
 }
 
