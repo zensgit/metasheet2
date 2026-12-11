@@ -7601,7 +7601,7 @@ export async function admitDirectoryAccountUser(
     const passwordValidation = validatePassword(generatedPassword)
     if (!passwordValidation.valid) {
       // #6259: typed so the admit-user route answers 400 PASSWORD_POLICY_FAILED; message unchanged.
-      throw new PasswordPolicyError(passwordValidation.errors)
+      throw new PasswordPolicyError(passwordValidation.errors, passwordValidation.reasons)
     }
     passwordHash = await bcrypt.hash(generatedPassword, getBcryptSaltRounds())
   }

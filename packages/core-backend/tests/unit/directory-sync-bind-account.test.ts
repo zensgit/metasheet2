@@ -1067,6 +1067,7 @@ describe('bindDirectoryAccount', () => {
       // First failed rule, exactly what the untyped Error carried before #6259.
       message: 'Password must be at least 8 characters long',
       code: 'PASSWORD_POLICY_FAILED',
+      reasons: ['too_short', 'no_uppercase', 'no_digit'],
       errors: [
         'Password must be at least 8 characters long',
         'Password must contain at least one uppercase letter',

@@ -2846,10 +2846,10 @@ describe('adminDirectoryRouter', () => {
     expect(auditMocks.auditLog).not.toHaveBeenCalled()
   })
 
-  it('answers a password-policy failure with 400 PASSWORD_POLICY_FAILED and the policy strings', async () => {
+  it('answers a password-policy failure with 400 PASSWORD_POLICY_FAILED, policy strings and reason codes', async () => {
     directoryMocks.admitDirectoryAccountUser.mockRejectedValue(new PasswordPolicyError([
       'Password contains a common weak pattern',
-    ]))
+    ], ['weak_pattern']))
 
     const response = await invokeRoute('post', '/accounts/:accountId/admit-user', {
       params: { accountId: 'ac000000-0000-4000-8000-000000000001' },
@@ -2863,7 +2863,7 @@ describe('adminDirectoryRouter', () => {
       error: {
         code: 'PASSWORD_POLICY_FAILED',
         message: 'Password contains a common weak pattern',
-        details: { details: ['Password contains a common weak pattern'] },
+        details: { details: ['Password contains a common weak pattern'], reasons: ['weak_pattern'] },
       },
     })
   })

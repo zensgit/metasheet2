@@ -136,6 +136,7 @@ describe('LoginView', () => {
     await flushUi()
 
     expect(window.localStorage.getItem('metasheet_locale')).toBe('zh-CN')
+    expect(container.querySelector<HTMLInputElement>('input[autocomplete="username"]')?.placeholder).toBe('邮箱、手机号或登录名')
   })
 
   it('hydrates from the login response and skips a separate auth/me probe', async () => {
