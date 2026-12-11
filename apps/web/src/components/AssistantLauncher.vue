@@ -19,6 +19,11 @@
 <script lang="ts">
 import type { InjectionKey, Ref } from 'vue'
 
+export const assistantBrand = {
+  name: ['小维', 'Xiaowei'],
+  launcher: ['问小维', 'Ask Xiaowei'],
+} as const
+
 export const assistantLauncherTargetKey: InjectionKey<Readonly<Ref<HTMLElement | null>>> = Symbol('assistantLauncherTarget')
 </script>
 

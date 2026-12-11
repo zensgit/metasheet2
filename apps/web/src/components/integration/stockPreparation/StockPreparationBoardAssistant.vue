@@ -1,7 +1,7 @@
 <template>
   <AssistantLauncher
     ref="assistantTrigger"
-    :label="t('问备料助理', 'Ask the stock preparation assistant')"
+    :label="t(...assistantBrand.launcher)"
     :aria-expanded="open"
     :aria-controls="panelId"
     data-testid="open-stock-prep-assistant"
@@ -10,7 +10,7 @@
   <AssistantSidePanel
     v-if="open"
     :id="panelId"
-    :title="t('备料助理', 'Stock preparation assistant')"
+    :title="t(...assistantBrand.name)"
     :scope="`${t('项目', 'Project')} ${projectNo}`"
     :close-label="t('关闭', 'Close')"
     :return-focus="assistantTrigger?.button"
@@ -123,7 +123,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
-import AssistantLauncher from '../../AssistantLauncher.vue'
+import AssistantLauncher, { assistantBrand } from '../../AssistantLauncher.vue'
 import AssistantSidePanel from '../../AssistantSidePanel.vue'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useLocale } from '../../../composables/useLocale'

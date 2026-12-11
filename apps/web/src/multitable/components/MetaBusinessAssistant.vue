@@ -2,7 +2,7 @@
   <AssistantLauncher
     v-if="capability?.enabled || capability?.canManage"
     ref="assistantTrigger"
-    :label="tr('业务助手', 'Business assistant')"
+    :label="tr(...assistantBrand.launcher)"
     data-action="open-business-assistant"
     :aria-expanded="open"
     :disabled="writing"
@@ -12,7 +12,7 @@
   <AssistantSidePanel
     v-if="open"
     :id="panelId"
-    :title="tr('业务助手', 'Business assistant')"
+    :title="tr(...assistantBrand.name)"
     :scope="scopeLabel"
     :close-label="tr('关闭', 'Close')"
     :close-disabled="writing"
@@ -66,7 +66,7 @@
         </div>
       </form>
       <p v-else-if="capability && !busy" class="assistant__notice" role="status">
-        {{ capability.mode === 'disabled' ? tr('本表已禁用业务助手。', 'This table has disabled the business assistant.') : tr('当前部署未启用业务助手。', 'The business assistant is off for this deployment.') }}
+        {{ capability.mode === 'disabled' ? tr('本表已禁用小维。', 'Xiaowei is disabled for this table.') : tr('当前部署未启用小维。', 'Xiaowei is disabled for this deployment.') }}
       </p>
 
       <div v-if="output.kind === 'clarify'" class="assistant__output" role="status">
@@ -206,7 +206,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref, useId, watch } from 'vue'
 import { ElIcon } from 'element-plus'
-import AssistantLauncher from '../../components/AssistantLauncher.vue'
+import AssistantLauncher, { assistantBrand } from '../../components/AssistantLauncher.vue'
 import AssistantSidePanel from '../../components/AssistantSidePanel.vue'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../../composables/authPrincipal'
 import { commitAssistantTable, previewAssistantTable } from '../api/businessAssistantDrafts'

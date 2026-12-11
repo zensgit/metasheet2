@@ -46,7 +46,7 @@ describe('project board assistant', () => {
     const { root, ask } = await openPanel()
     const dialog = root.querySelector('[data-testid="stock-prep-assistant"]')
     expect(dialog?.getAttribute('role')).toBe('dialog')
-    expect(dialog?.querySelector('h2')?.textContent).toBe('备料助理')
+    expect(dialog?.querySelector('h2')?.textContent).toBe('小维')
     expect(dialog?.querySelector('header p')?.textContent).toBe('项目 P1')
     expect(read).not.toHaveBeenCalled()
     const question = BOARD_QUESTIONS.find(q => q.id === 'active_rows')!.zh

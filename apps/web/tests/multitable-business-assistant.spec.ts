@@ -188,7 +188,7 @@ describe('multitable business assistant', () => {
     await click(container, '[data-testid="assistant-toggle-policy"]')
     expect(client.setBusinessAssistantPolicy).toHaveBeenCalledWith('sheet-a', 'disabled')
     expect(container.querySelector(question)).toBeNull()
-    expect(container.querySelector(panel)?.textContent).toContain('This table has disabled')
+    expect(container.querySelector(panel)?.textContent).toContain('Xiaowei is disabled for this table.')
   })
 
   it('explains only returned AI field descriptors and keeps the existing cell confirmation flow', async () => {
