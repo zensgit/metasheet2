@@ -21693,8 +21693,43 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         if (checksFamily || parsed.data.parentRef || sheet.stableParentOptions && namesManualRowParentPair(sheet.derived, submittedFieldIds)) {
           await acquireCanonicalSheetFence(txQuery, sheetId)
         }
+        await assertSheetLiveForUpdate(txQuery, sheetId)
+        const current = await requireRecordReadable(req, txQuery, sheetId, recordId)
+        if ('status' in current || !current.capabilities.canEditRecord || !current.access.userId) {
+          throw new ManualParentIdentityError(403, '无权修改本次关联物料。')
+        }
+        const { access, capabilities, sheetScope } = current
+        if (!ensureRecordWriteAllowed(capabilities, sheetScope, access, recordRow.created_by, 'edit')) {
+          throw new ManualParentIdentityError(403, '无权修改此物料。')
+        }
+        const context = await buildRecordPatchContext(req, txQuery, sheetId, access, capabilities)
+        if (!context) throw new ManualParentIdentityError(409, '物料字段已变更，请刷新后重试。')
+        // The native writer already holds the original response mask. Reject a narrower read scope
+        // before it can echo a field which became hidden while this request waited on the fence.
+        if ([...patchContext.readableEchoFieldIds].some(fid => !context.readableEchoFieldIds.has(fid))) {
+          throw new ManualParentIdentityError(403, '物料字段的读取权限已变更，请刷新后重试。')
+        }
+        const fields = context.fields
+        const fieldScopeMap = await loadFieldPermissionScopeMap(txQuery, sheetId, access.userId)
+        const permissions = deriveFieldPermissions(filterVisiblePropertyFields(liftManualRowExemptLocks(fields, sheet)), capabilities, {
+          hiddenFieldIds: [], fieldScopeMap,
+        })
+        const touched = [...new Set([...familyChanges.values()].flatMap(row => Object.keys(row)))]
+        if (touched.some(fid => context.fieldById.get(fid)?.type !== patchContext.fieldById.get(fid)?.type)) {
+          throw new ManualParentIdentityError(409, '物料字段类型已变更，请刷新后重试。')
+        }
+        const compared = manualRowEditFieldIdsComparedWithUnreadableCell(
+          sheet.derived, submittedFieldIds, fid => !context.fieldById.has(fid) || context.readableEchoFieldIds.has(fid),
+        )
+        if (manualRowWriteGatedFieldIds(sheet, touched).some(fid => !context.fieldById.has(fid) || isFieldWriteForbidden(permissions[fid])) ||
+          compared.length || (family && (!context.readableEchoFieldIds.has(componentCode) || touched.some(fid => !context.readableEchoFieldIds.has(fid))))) {
+          throw new ManualParentIdentityError(403, '无权修改本次关联物料的字段。')
+        }
         if (checksFamily) assertSameManualParentFamily(family, await readManualParentFamily(txQuery, sheetId, selector))
         if (family) {
+          if (!ensureRecordWriteAllowed(capabilities, sheetScope, access, family.created_by, 'edit')) {
+            throw new ManualParentIdentityError(403, '无权修改此父组件。')
+          }
           const scope = await loadManualRowParentReadScope(req, txQuery, sheetId, fields, access, capabilities)
           if ([...familyChanges.keys()].some(id => scope.deniedRecordIds.includes(id))) {
             throw new ManualParentIdentityError(403, '无权修改本次关联物料。')

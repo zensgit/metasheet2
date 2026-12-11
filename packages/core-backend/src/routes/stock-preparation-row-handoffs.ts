@@ -1,7 +1,8 @@
-import { Router, type Request, type Response } from 'express'
+import { Router, type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
 import type { QueryFn, RecordWriteService } from '../multitable/record-write-service'
+import { assertSheetLiveForUpdate, SheetNotLiveError } from '../multitable/sheet-liveness'
 import {
   ensureRecordWriteAllowed,
   loadRecordPermissionScopeMap,
@@ -95,8 +96,12 @@ async function scope(req: Request, q: QueryFn) {
   const sheet = req.params.sheetId
   const auth = await resolveSheetReadableCapabilities(req, q, sheet)
   if (!auth.access.userId) throw new HandoffRefusal(401, 'UNAUTHORIZED', '请先登录')
-  if (!auth.capabilities.canRead) denied()
-  if (auth.sheetLiveness !== 'live') missing()
+  if (!auth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN', '没有办理此交接的权限')
+  if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(sheet, auth.sheetLiveness)
+  return governedScope(sheet, q, auth, auth.access.userId)
+}
+
+async function governedScope(sheet: string, q: QueryFn, auth: Awaited<ReturnType<typeof resolveSheetReadableCapabilities>>, actor: string) {
   if (!stockPrepProjectSheetsEnabledForManualRows()) return null
   const host = await readManualRowsHostRegistry(q, sheet)
   if (!isManualRowsProjectSheetHost(host)) return null
@@ -108,7 +113,6 @@ async function scope(req: Request, q: QueryFn) {
   )
     return null
   const tenant = String(target.row.tenantId)
-  const actor = auth.access.userId
   if (auth.access.authenticatedTenantId && auth.access.authenticatedTenantId !== tenant) denied()
   if (
     !(
@@ -345,13 +349,35 @@ async function detail(req: Request, q: QueryFn, deps: Dependencies, s: Scope, id
 
 export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
   const router = Router()
-  const base = '/sheets/:sheetId/stock-prep-handoffs'
+  function failure(res: Response, err: unknown) {
+    if (err instanceof SheetNotLiveError)
+      return res.status(404).json({ ok: false, error: { code: err.code, message: err.message } })
+    if (err instanceof HandoffRefusal)
+      return res.status(err.status).json({ ok: false, error: { code: err.code, message: err.message } })
+    const mapped = deps.writeError(res, err)
+    if (mapped) return mapped
+    console.error('[stock-prep-row-handoff]', (err as { code?: string })?.code ?? (err as Error)?.name)
+    return res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: '暂时无法处理备料交接' } })
+  }
+  const authorize = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const pool = poolManager.get()
+      const q: QueryFn = pool.query.bind(pool)
+      const sheet = req.params.sheetId
+      const auth = await resolveSheetReadableCapabilities(req, q, sheet)
+      if (!auth.access.userId) throw new HandoffRefusal(401, 'UNAUTHORIZED', '请先登录')
+      if (!auth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN', '没有办理此交接的权限')
+      if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(sheet, auth.sheetLiveness)
+      res.locals.stockPrepHandoffScope = await governedScope(sheet, q, auth, auth.access.userId)
+      next()
+    } catch (err) { return failure(res, err) }
+  }
   type Mode = 'list' | 'detail' | 'create' | 'change' | 'complete'
   const route = (mode: Mode) => async (req: Request, res: Response) => {
     try {
       const pool = poolManager.get()
       const q: QueryFn = pool.query.bind(pool)
-      const s = await scope(req, q)
+      const s: Scope | null = res.locals.stockPrepHandoffScope
       if (!s) return mode === 'list' ? res.json({ ok: true, data: initialList }) : missing()
       if (mode === 'list' || mode === 'create') {
         const config = (deps.config ?? deploymentHandoffConfig)()
@@ -393,7 +419,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
       const transaction = async (tx: QueryFn) => {
         // The permanent project-delete host holds this same registered sheet FOR UPDATE. A handoff
         // that waits behind deletion must resolve the registry again before touching its old ledger.
-        if (!(await tx('SELECT id FROM meta_sheets WHERE id=$1 AND deleted_at IS NULL FOR KEY SHARE', [s.sheet])).rows.length) missing()
+        await assertSheetLiveForUpdate(tx, s.sheet)
         const authorized = await scope(req, tx)
         if (!authorized?.operate || authorized.tenant !== s.tenant || authorized.project !== s.project)
           denied()
@@ -543,20 +569,13 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
       await (deps.notify ?? deliverHandoffNotices)(q, op.id, batch)
       return res.json({ ok: true, data: await readDetail(batchId) })
     } catch (err) {
-      if (err instanceof HandoffRefusal)
-        return res.status(err.status).json({ ok: false, error: { code: err.code, message: err.message } })
-      const mapped = deps.writeError(res, err)
-      if (mapped) return mapped
-      console.error('[stock-prep-row-handoff]', (err as { code?: string })?.code ?? (err as Error)?.name)
-      return res
-        .status(500)
-        .json({ ok: false, error: { code: 'INTERNAL_ERROR', message: '暂时无法处理备料交接' } })
+      return failure(res, err)
     }
   }
-  router.get(base, route('list'))
-  router.post(base, route('create'))
-  router.get(base + '/:batchId', route('detail'))
-  router.post(base + '/:batchId/rows/:recordId', route('change'))
-  router.post(base + '/:batchId/complete', route('complete'))
+  router.get('/sheets/:sheetId/stock-prep-handoffs', authorize, route('list'))
+  router.post('/sheets/:sheetId/stock-prep-handoffs', authorize, route('create'))
+  router.get('/sheets/:sheetId/stock-prep-handoffs/:batchId', authorize, route('detail'))
+  router.post('/sheets/:sheetId/stock-prep-handoffs/:batchId/rows/:recordId', authorize, route('change'))
+  router.post('/sheets/:sheetId/stock-prep-handoffs/:batchId/complete', authorize, route('complete'))
   return router
 }
