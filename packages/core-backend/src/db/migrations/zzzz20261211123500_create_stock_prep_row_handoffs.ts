@@ -29,11 +29,25 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       changed_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(operation_id,recipient)
     );
     CREATE INDEX stock_prep_handoff_pending_notices ON stock_prep_row_handoff_notices(changed_at) WHERE status IN ('pending','sending');
-    CREATE FUNCTION guard_stock_prep_handoff_record() RETURNS trigger LANGUAGE plpgsql AS $$
+  `.execute(db)
+  await installStockPrepHandoffRecordGuard(db, false)
+  await sql`
+    CREATE TRIGGER protect_stock_prep_handoff_record BEFORE UPDATE OF data OR DELETE ON meta_records
+      FOR EACH ROW EXECUTE FUNCTION guard_stock_prep_handoff_record();
+  `.execute(db)
+}
+
+export async function installStockPrepHandoffRecordGuard(db: Kysely<unknown>, projectRetention: boolean): Promise<void> {
+  const released = projectRetention ? sql`AND i.project_sealed_at IS NULL` : sql``
+  const verifiedPurge = projectRetention ? sql`
+    IF current_setting('metasheet.stock_prep_purge_sheet', true) = OLD.sheet_id THEN RETURN OLD; END IF;
+  ` : sql``
+  await sql`
+    CREATE OR REPLACE FUNCTION guard_stock_prep_handoff_record() RETURNS trigger LANGUAGE plpgsql AS $$
     DECLARE selected_manual boolean;
     BEGIN
       SELECT i.is_manual INTO selected_manual FROM stock_prep_row_handoff_items i
-        WHERE i.sheet_id = OLD.sheet_id AND i.record_id = OLD.id AND i.status <> 'withdrawn';
+        WHERE i.sheet_id = OLD.sheet_id AND i.record_id = OLD.id AND i.status <> 'withdrawn' ${released};
       IF FOUND THEN
         IF TG_OP = 'DELETE' THEN
           RAISE EXCEPTION USING ERRCODE = 'SPH01', MESSAGE = 'This row belongs to a stock-preparation handoff';
@@ -52,6 +66,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
         END IF;
       END IF;
       IF TG_OP = 'DELETE' THEN
+        ${verifiedPurge}
         IF EXISTS (SELECT 1 FROM multitable_record_approval_submissions
                     WHERE sheet_id=OLD.sheet_id AND record_id=OLD.id AND status IN ('creating','pending','approved'))
           AND EXISTS (SELECT 1 FROM plugin_multitable_object_registry WHERE sheet_id=OLD.sheet_id
@@ -62,8 +77,6 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       END IF;
       RETURN NEW;
     END $$;
-    CREATE TRIGGER protect_stock_prep_handoff_record BEFORE UPDATE OF data OR DELETE ON meta_records
-      FOR EACH ROW EXECUTE FUNCTION guard_stock_prep_handoff_record();
   `.execute(db)
 }
 

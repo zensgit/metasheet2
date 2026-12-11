@@ -360,7 +360,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
         if (mode === 'list') {
           const stored = (
             await q(
-              'SELECT * FROM stock_prep_row_handoffs WHERE sheet_id=$1 AND tenant_id=$2 ORDER BY created_at DESC',
+              'SELECT * FROM stock_prep_row_handoffs WHERE sheet_id=$1 AND tenant_id=$2 AND project_sealed_at IS NULL ORDER BY created_at DESC',
               [s.sheet, s.tenant],
             )
           ).rows as HandoffBatch[]
@@ -391,6 +391,9 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
       const op = operation(body.operationId, s.actor, mode, s.tenant, s.sheet, id, req.params.recordId, body)
       let batchId = id
       const transaction = async (tx: QueryFn) => {
+        // The permanent project-delete host holds this same registered sheet FOR UPDATE. A handoff
+        // that waits behind deletion must resolve the registry again before touching its old ledger.
+        if (!(await tx('SELECT id FROM meta_sheets WHERE id=$1 AND deleted_at IS NULL FOR KEY SHARE', [s.sheet])).rows.length) missing()
         const authorized = await scope(req, tx)
         if (!authorized?.operate || authorized.tenant !== s.tenant || authorized.project !== s.project)
           denied()
