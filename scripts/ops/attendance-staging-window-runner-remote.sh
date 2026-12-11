@@ -45,7 +45,8 @@
 #                    STAGING_OWNER_EXCLUDED_MIGRATIONS list (attendance-window-runner-pipeline.lib.sh)
 #                    as MIGRATION_EXCLUDE, subtract it from the in-play set, and prove before
 #                    and after each migration step that those migrations are unapplied and
-#                    their tables absent (owner 2026-09-29: A-3 off staging until approved).
+#                    their tables absent. The staging exclusion list is currently empty;
+#                    adding or removing an entry is an owner-ruled change.
 #   migrate        — backup + clone-rehearsal + apply, per
 #                    docs/operations/staging-migration-alignment-runbook.md and
 #                    docs/development/staging-migration-alignment-runbook-verification-20260519.md.

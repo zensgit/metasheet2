@@ -346,6 +346,7 @@ import {
 
 const { isZh } = useLocale()
 const {
+  draft: draftSession,
   visible: sessionOrgVisible,
   orgs: sessionOrgIds,
   selectedOrgId: sessionOrgSelectedId,
@@ -589,7 +590,8 @@ function buildAssignmentPayload(courseVersionId: string): ElearningDirectAssignm
 }
 
 async function ensureV01Ready(): Promise<void> {
-  const capabilities = await getElearningCapabilities()
+  const capabilities = await getElearningCapabilities(draftSession.fetch)
+  if (!draftSession.isCurrent()) return
   contentEnabled.value = isElearningContentReady(capabilities)
   assignmentEnabled.value = capabilities.enabled === true
     && capabilities.capabilities.assignment === true
@@ -613,14 +615,16 @@ async function ensureV01Ready(): Promise<void> {
 
 async function runAssign(): Promise<boolean> {
   const payload = frozenAssignment.value
-  if (!payload) return false
+  if (!payload || !draftSession.isCurrent()) return false
   try {
-    await assignElearningDirect(payload)
+    await assignElearningDirect(payload, draftSession.fetch)
+    if (!draftSession.isCurrent()) return false
     assigned.value = true
     statusTone.value = 'info'
     status.value = elearningLabel('admin.assignSuccess', isZh.value)
     return true
   } catch (error) {
+    if (!draftSession.isCurrent()) return false
     assigned.value = false
     statusTone.value = 'partial'
     status.value = elearningAssignIncomplete(formatError(error), isZh.value)
@@ -629,7 +633,7 @@ async function runAssign(): Promise<boolean> {
 }
 
 async function submitPublishAndAssign(): Promise<void> {
-  if (busy.value || published.value || !ready.value) return
+  if (busy.value || published.value || !ready.value || !draftSession.isCurrent()) return
   status.value = ''
   operationStage.value = null
   const invalid = validateForm()
@@ -643,7 +647,8 @@ async function submitPublishAndAssign(): Promise<void> {
   busy.value = true
   operationStage.value = 'uploading'
   try {
-    const media = await uploadElearningMedia(selected)
+    const media = await uploadElearningMedia(selected, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     operationStage.value = 'publishing'
     const result = await publishElearningCourse({
       requestId: requestId.value,
@@ -658,12 +663,14 @@ async function submitPublishAndAssign(): Promise<void> {
         correctOptionIds: [...question.correctOptionIds],
         points: question.points,
       })),
-    })
+    }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     published.value = result
     frozenAssignment.value = Object.freeze(buildAssignmentPayload(result.courseVersionId))
     operationStage.value = 'assigning'
     await runAssign()
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     statusTone.value = 'error'
     status.value = formatError(error)
   } finally {
@@ -674,7 +681,7 @@ async function submitPublishAndAssign(): Promise<void> {
 
 async function retryAssign(): Promise<void> {
   const current = published.value
-  if (!current || assigned.value || busy.value || !ready.value || frozenAssignment.value == null) return
+  if (!current || assigned.value || busy.value || !ready.value || frozenAssignment.value == null || !draftSession.isCurrent()) return
   status.value = ''
   busy.value = true
   operationStage.value = 'assigning'
@@ -692,6 +699,7 @@ onMounted(() => {
   busy.value = true
   void ensureV01Ready()
     .catch((error) => {
+      if (!draftSession.isCurrent()) return
       ready.value = false
       mediaEnabled.value = null
       statusTone.value = 'error'

@@ -95,6 +95,7 @@
 // "selected" line. The paste field stays as a fallback for callers that already hold an id
 // (or whose role cannot use the search endpoint).
 import { computed, onBeforeUnmount, ref } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { ElearningApiError } from '../services/elearning'
 import {
   ELEARNING_ASSIGNEE_SEARCH_MAX_QUERY_LENGTH,
@@ -107,6 +108,7 @@ import {
   elearningLabel,
 } from './elearningLabels'
 
+const draftSession = useElearningDraft()
 const props = withDefaults(defineProps<{
   modelValue: string
   label: string
@@ -172,11 +174,13 @@ async function runSearch(): Promise<void> {
   }
   searchState.value = 'loading'
   try {
-    const found = await searchElearningAssignees(term)
+    const found = await searchElearningAssignees(term, undefined, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     if (seq !== searchSeq) return
     results.value = found
     searchState.value = found.length === 0 ? 'empty' : 'idle'
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     if (seq !== searchSeq) return
     results.value = []
     searchState.value = error instanceof ElearningApiError && (error.status === 401 || error.status === 403)

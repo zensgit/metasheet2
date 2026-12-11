@@ -9,7 +9,9 @@ import { authService, type User } from '../../src/auth/AuthService'
 import { jwtAuthMiddleware } from '../../src/auth/jwt-middleware'
 import { db } from '../../src/db/db'
 import * as orgProfilesMigration from '../../src/db/migrations/zzzz20261205140000_create_org_profiles'
+import * as logosMigration from '../../src/db/migrations/zzzz20261208120000_create_org_profile_logos'
 import { orgProfileRouter } from '../../src/routes/org-profile'
+import { LOGO_PNG, LOGO_JPEG } from '../fixtures/org-profile-logo'
 import { usePinnedServer } from '../utils/pinned-server'
 
 /**
@@ -92,7 +94,7 @@ function tokenFor(userId: string, role: string, tenantId?: string): string {
 }
 
 /** `prefix` '' reaches the router directly; '/gated' reaches it behind the global session gate. */
-function call(method: 'get' | 'put', path: string, token: string, options: { headers?: Record<string, string>; body?: unknown; prefix?: string } = {}) {
+function call(method: 'get' | 'put' | 'delete', path: string, token: string, options: { headers?: Record<string, string>; body?: unknown; prefix?: string } = {}) {
   let pending = request(pinned.url())[method](`${options.prefix ?? ''}${path}`).set('Authorization', `Bearer ${token}`)
   for (const [name, value] of Object.entries(options.headers ?? {})) pending = pending.set(name, value)
   return options.body === undefined ? pending : pending.send(options.body as object)
@@ -261,12 +263,12 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
     const member = await call('get', '/api/org-profiles/mine', tokenFor(MEMBER, 'user', ORG_A))
     expect(member.status).toBe(200)
     expect(member.headers['cache-control']).toBe('private, no-store')
-    expect(member.body.data).toEqual({ currentOrgId: ORG_A, items: [{ orgId: ORG_A, name: null, shortName: null }] })
+    expect(member.body.data).toEqual({ currentOrgId: ORG_A, items: [{ orgId: ORG_A, name: null, shortName: null, logo: null }] })
 
     const admin = await call('get', '/api/org-profiles/mine', tokenFor(ADMIN, 'admin', ORG_B))
     expect(admin.body.data).toEqual({
       currentOrgId: ORG_B,
-      items: [{ orgId: ORG_A, name: null, shortName: null }, { orgId: ORG_B, name: null, shortName: null }],
+      items: [{ orgId: ORG_A, name: null, shortName: null, logo: null }, { orgId: ORG_B, name: null, shortName: null, logo: null }],
     })
     expect(JSON.stringify([member.body, admin.body])).not.toContain('Gamma')
   })
@@ -279,7 +281,7 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
     expect(own.status).toBe(200)
     expect(own.body.data).toEqual({
       currentOrgId: ORG_G,
-      items: [{ orgId: ORG_G, name: 'Org Gamma Ltd', shortName: 'Gamma' }],
+      items: [{ orgId: ORG_G, name: 'Org Gamma Ltd', shortName: 'Gamma', logo: null }],
     })
 
     const other = await call('get', '/api/org-profiles/mine', tokenFor(MEMBER, 'user', ORG_A), {
@@ -289,7 +291,7 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
     expect(other.status).toBe(200)
     expect(other.body.data).toEqual({
       currentOrgId: ORG_A,
-      items: [{ orgId: ORG_A, name: null, shortName: null }],
+      items: [{ orgId: ORG_A, name: null, shortName: null, logo: null }],
     })
   })
 
@@ -369,7 +371,7 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
   it('W1 offers the same organization\'s DingTalk enterprise name, trimmed; W2 creates, updates, refuses a stale version and leaves an unchanged profile alone', async () => {
     const token = tokenFor(ADMIN, 'admin', ORG_A)
     const empty = await call('get', '/api/admin/org-profile', token)
-    expect(empty.body.data).toEqual({ orgId: ORG_A, name: null, shortName: null, version: 0, suggestedName: 'Org Alpha Corp' })
+    expect(empty.body.data).toEqual({ orgId: ORG_A, name: null, shortName: null, version: 0, suggestedName: 'Org Alpha Corp', logo: null })
 
     const created = await call('put', '/api/admin/org-profile', token, { body: { name: ' Org Alpha Ltd ', shortName: 'Alpha', expectedVersion: 0 } })
     expect(created.status).toBe(200)
@@ -399,8 +401,8 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
 
     const mine = await call('get', '/api/org-profiles/mine', token)
     expect(mine.body.data.items).toEqual([
-      { orgId: ORG_A, name: 'Org Alpha Holdings', shortName: null },
-      { orgId: ORG_B, name: null, shortName: null },
+      { orgId: ORG_A, name: 'Org Alpha Holdings', shortName: null, logo: null },
+      { orgId: ORG_B, name: null, shortName: null, logo: null },
     ])
   })
 
@@ -547,9 +549,67 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
       const token = tokenFor(ADMIN, 'admin', ORG_B)
       expect((await call('get', '/api/admin/org-profile', token)).status).toBe(409)
       const mine = await call('get', '/api/org-profiles/mine', token)
-      expect(mine.body.data).toEqual({ currentOrgId: null, items: [{ orgId: ORG_A, name: expect.any(String), shortName: null }] })
+      expect(mine.body.data).toEqual({ currentOrgId: null, items: [{ orgId: ORG_A, name: expect.any(String), shortName: null, logo: null }] })
     } finally {
       await setMembership(ADMIN, ORG_B, true)
+    }
+  })
+
+  it('uploads and removes the session organization logo, reads only member logos, and audits only changed fields', async () => {
+    const path = '/api/admin/org-profile/logo'
+    const token = tokenFor(ADMIN, 'admin', ORG_A)
+    const expectedVersion = Number((await storedProfile(ORG_A)).version)
+    const save = (base64: string, version: number) => call('put', path, token, {
+      prefix: '/gated', headers: { 'x-tenant-id': ORG_B }, body: { base64, expectedVersion: version },
+    })
+    const saved = await save(LOGO_PNG, expectedVersion)
+    expect(saved.status).toBe(200)
+    expect(saved.body.data).toEqual({ orgId: ORG_A, logo: 'data:image/png;base64,' + LOGO_PNG, version: expectedVersion + 1 })
+    expect((await save(LOGO_PNG, expectedVersion + 1)).body.data.version).toBe(expectedVersion + 1)
+    expect((await save(LOGO_JPEG, expectedVersion)).status).toBe(409)
+    const second = await save(LOGO_JPEG, expectedVersion + 1)
+    expect(second.body.data).toEqual({ orgId: ORG_A, logo: 'data:image/jpeg;base64,' + LOGO_JPEG, version: expectedVersion + 2 })
+    expect((await raw.query('SELECT content_type, width, height, bytes, updated_by FROM org_profile_logos WHERE org_id = $1', [ORG_A])).rows).toEqual([
+      { content_type: 'image/jpeg', width: 16, height: 16, bytes: Buffer.from(LOGO_JPEG, 'base64'), updated_by: ADMIN },
+    ])
+    const mine = await call('get', '/api/org-profiles/mine', tokenFor(MEMBER, 'user', ORG_A), { prefix: '/gated' })
+    expect(mine.body.data.items).toHaveLength(1)
+    expect(mine.body.data.items[0].logo).toBe(second.body.data.logo)
+    const other = await call('get', '/api/org-profiles/mine', tokenFor(OTHER, 'user', ORG_G), { prefix: '/gated' })
+    expect(other.body.data.items.map((row: { logo: string | null }) => row.logo)).toEqual([null])
+    const beta = await call('get', '/api/admin/org-profile', tokenFor(ADMIN, 'admin', ORG_B))
+    expect(beta.body.data.logo).toBeNull()
+    const removed = await call('delete', path, token, { body: { expectedVersion: expectedVersion + 2 } })
+    expect(removed.body.data).toEqual({ orgId: ORG_A, logo: null, version: expectedVersion + 3 })
+    expect((await call('delete', path, token, { body: { expectedVersion: expectedVersion + 3 } })).body.data).toEqual(removed.body.data)
+    const audits = await raw.query(
+      `SELECT action_details FROM audit_logs WHERE resource_type = 'org-profile' AND resource_id = $1
+        AND action_details->'fields' = '["logo"]'::jsonb ORDER BY id`, [ORG_A],
+    )
+    expect(audits.rows.map(row => row.action_details)).toEqual([1, 2, 3].map(offset => ({
+      adminUserId: ADMIN, orgId: ORG_A, fields: ['logo'], version: expectedVersion + offset,
+    })))
+  })
+
+  it('serializes a logo change against a simultaneous name change with the same shared version', async () => {
+    const expectedVersion = Number((await storedProfile(ORG_A)).version)
+    const token = tokenFor(ADMIN, 'admin', ORG_A)
+    const side = await sideTransaction()
+    try {
+      await side.client.query('SELECT 1 FROM org_profiles WHERE org_id = $1 FOR UPDATE', [ORG_A])
+      const writes = [
+        call('put', '/api/admin/org-profile', token, { body: { name: 'Synthetic Renamed Org', shortName: null, expectedVersion } }),
+        call('put', '/api/admin/org-profile/logo', token, { body: { base64: LOGO_PNG, expectedVersion } }),
+      ].map(pending => pending.then(res => res))
+      await waitForLockWaits('org_profiles', 2)
+      await side.end()
+      const [rename, upload] = await Promise.all(writes)
+      expect([rename.status, upload.status].sort()).toEqual([200, 409])
+      const current = (await call('get', '/api/admin/org-profile', token)).body.data
+      expect(current.version).toBe(expectedVersion + 1)
+      expect(current.logo).toBe(upload.status === 200 ? 'data:image/png;base64,' + LOGO_PNG : null)
+    } finally {
+      await side.end()
     }
   })
 
@@ -571,6 +631,24 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
         { org_id: ORG_G, name: 'Scoped Org Ltd', short_name: 'Scoped', version: 2 },
       ])
       await expectTableShapeAndChecks(scoped)
+      await logosMigration.up(scopedDb)
+      const insertLogo = (orgId: string, type: string, bytes: Buffer, width: number) => scoped.query(
+        'INSERT INTO org_profile_logos (org_id, content_type, bytes, sha256, width, height, updated_by) VALUES ($1,$2,$3,$4,$5,16,$6)',
+        [orgId, type, bytes, 'a'.repeat(64), width, ADMIN],
+      )
+      const bytes = Buffer.from(LOGO_PNG, 'base64')
+      await expect(insertLogo(ORG_A, 'image/png', bytes, 16)).rejects.toMatchObject({ code: '23503' })
+      await expect(insertLogo(ORG_G, 'image/gif', bytes, 16)).rejects.toMatchObject({ code: '23514' })
+      await expect(insertLogo(ORG_G, 'image/png', Buffer.alloc(65537), 16)).rejects.toMatchObject({ code: '23514' })
+      await expect(insertLogo(ORG_G, 'image/png', bytes, 513)).rejects.toMatchObject({ code: '23514' })
+      await insertLogo(ORG_G, 'image/png', bytes, 16)
+      await logosMigration.up(scopedDb)
+      expect((await scoped.query('SELECT bytes FROM org_profile_logos')).rows).toEqual([{ bytes }])
+      await scoped.query('DELETE FROM org_profiles WHERE org_id = $1', [ORG_G])
+      expect((await scoped.query('SELECT org_id FROM org_profile_logos')).rows).toEqual([])
+      await logosMigration.down(scopedDb)
+      await logosMigration.up(scopedDb)
+      await logosMigration.down(scopedDb)
       await orgProfilesMigration.down(scopedDb)
       expect(await where()).toBeNull()
       await orgProfilesMigration.up(scopedDb)
