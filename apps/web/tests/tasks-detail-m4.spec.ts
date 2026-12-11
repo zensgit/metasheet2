@@ -2540,6 +2540,127 @@ describe('package 1b — the names on the task', () => {
   const thread = (...items: Array<Record<string, unknown>>) => () => jsonResponse(200, { items, total: items.length })
   const authorTexts = (el: HTMLElement) => shownAll(el, 'tasks-detail-comment-author').map((node) => node.textContent?.trim())
 
+  it('disambiguates two assignees while keeping inactive and task access marks on their ids', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, body()))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: 'Shared name', status: 'active' },
+      u2: { name: 'Shared name', status: 'inactive' },
+    } }))
+    h_.peopleResolveReply.mockImplementation(() => jsonResponse(200, {
+      items: [{ id: 'u2', name: 'Shared name', detail: '', canUseTasks: false }], truncated: false,
+    }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u2')))
+    const el = await mountAt('/tasks/t1')
+    expect(assigneeTexts(el)).toEqual(['Shared name · u1', 'Shared name · u2', 'u3'])
+    const rows = shownAll(el, 'tasks-detail-assignee')
+    expect(rows.map((row) => row.querySelector('[data-testid="tasks-detail-person-inactive"]') !== null)).toEqual([false, true, false])
+    expect(rows.map((row) => row.querySelector('[data-testid="tasks-detail-person-no-access"]') !== null)).toEqual([false, true, false])
+    expect(authorTexts(el)).toEqual(['Shared name · u2'])
+    expect(shownAll(el, 'tasks-detail-comment-author-inactive')).toHaveLength(1)
+    expect(must(el, 'tasks-detail-comment-author').getAttribute('data-author-id')).toBe('u2')
+  })
+
+  it('disambiguates an assignee and a follower and removes the follower by id', async () => {
+    let followers = ['u5']
+    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), followers }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: 'Shared name', status: 'active' },
+      u5: { name: 'Shared name', status: 'active' },
+    } }))
+    h_.apiFetch.mockImplementation((path: string, init?: FetchInit) => {
+      if (init?.method !== 'DELETE' || path !== '/api/tasks/t1/followers/u5') return fakeFetch(path, init)
+      followers = []
+      return jsonResponse(200, { id: 't1', followers })
+    })
+    const el = await mountAt('/tasks/t1')
+    expect(assigneeTexts(el)).toEqual(['Shared name · u1', 'u2', 'u3'])
+    expect(must(el, 'tasks-detail-follower').querySelector('span')?.textContent).toBe('Shared name · u5')
+    await click(el, 'tasks-detail-follower-remove')
+    expect(requests('DELETE', '/api/tasks/t1/followers/u5')).toHaveLength(1)
+    expect(assigneeTexts(el)).toEqual(['Shared name', 'u2', 'u3'])
+  })
+
+  it('counts a repeated person once and keeps unnamed people as ids without counting an undisplayed creator', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), createdBy: 'u9', followers: ['u1', 'u5'] }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: 'Unique name', status: 'active' },
+      u2: { name: '', status: 'active' },
+      u5: { name: 'u3', status: 'active' },
+      u9: { name: 'Unique name', status: 'active' },
+    } }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u1'), commentRow('c2', 'u1'), commentRow('c3', 'u2')))
+    const el = await mountAt('/tasks/t1')
+    expect(assigneeTexts(el)).toEqual(['Unique name', 'u2', 'u3'])
+    expect(shownAll(el, 'tasks-detail-follower').map((row) => row.querySelector('span')?.textContent)).toEqual(['Unique name', 'u3'])
+    expect(authorTexts(el)).toEqual(['Unique name', 'Unique name', 'u2'])
+  })
+
+  it('updates both labels when a comment author lookup reveals a shared name', async () => {
+    const lookup = deferred<Response>()
+    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), canEdit: false }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: 'Shared name', status: 'active' },
+    } }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u8', { body: null, deleted: true })))
+    h_.peopleResolveReply.mockImplementation(() => lookup.promise)
+    const el = await mountAt('/tasks/t1')
+    expect(assigneeTexts(el)).toEqual(['Shared name', 'u2', 'u3'])
+    expect(authorTexts(el)).toEqual(['u8'])
+    lookup.resolve(jsonResponse(200, { items: [{ id: 'u8', name: 'Shared name', detail: '', canUseTasks: true }], truncated: false }))
+    await flush()
+    expect(assigneeTexts(el)).toEqual(['Shared name · u1', 'u2', 'u3'])
+    expect(authorTexts(el)).toEqual(['Shared name · u8'])
+  })
+
+  it('counts only visible comment authors while a comment is being edited', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), assignees: [{ userId: 'u2', completedAt: null }] }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: 'Shared name', status: 'active' },
+      u2: { name: 'Shared name', status: 'active' },
+    } }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u1')))
+    const el = await mountAt('/tasks/t1')
+    expect(assigneeTexts(el)).toEqual(['Shared name · u2'])
+    expect(authorTexts(el)).toEqual(['Shared name · u1'])
+    await click(el, 'tasks-detail-comment-edit')
+    expect(authorTexts(el)).toEqual([])
+    expect(assigneeTexts(el)).toEqual(['Shared name'])
+    await click(el, 'tasks-detail-comment-edit-cancel')
+    expect(assigneeTexts(el)).toEqual(['Shared name · u2'])
+    expect(authorTexts(el)).toEqual(['Shared name · u1'])
+  })
+
+  it('adds ids to both shared names when task people arrive after a directory name is shown', async () => {
+    const late = deferred<Response>()
+    h_.detailReply.mockImplementation(() => jsonResponse(200, body()))
+    h_.peopleReply.mockImplementation(() => late.promise)
+    h_.peopleResolveReply.mockImplementation(() => jsonResponse(200, {
+      items: [{ id: 'u1', name: 'Shared name', detail: '', canUseTasks: true }], truncated: false,
+    }))
+    const el = await mountAt('/tasks/t1')
+    expect(assigneeTexts(el)).toEqual(['Shared name', 'u2', 'u3'])
+    expect(shownAll(el, 'tasks-detail-follower').map((row) => row.querySelector('span')?.textContent)).toEqual(['u5'])
+    late.resolve(jsonResponse(200, { people: { u5: { name: 'Shared name', status: 'active' } } }))
+    await flush()
+    expect(shownAll(el, 'tasks-detail-follower').map((row) => row.querySelector('span')?.textContent)).toEqual(['Shared name · u5'])
+    expect(assigneeTexts(el)).toEqual(['Shared name · u1', 'u2', 'u3'])
+  })
+
+  it('still counts an author while one comment is edited and another is shown', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), assignees: [{ userId: 'u2', completedAt: null }] }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: 'Shared name', status: 'active' },
+      u2: { name: 'Shared name', status: 'active' },
+    } }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u1'), commentRow('c2', 'u1')))
+    const el = await mountAt('/tasks/t1')
+    expect(assigneeTexts(el)).toEqual(['Shared name · u2'])
+    expect(authorTexts(el)).toEqual(['Shared name · u1', 'Shared name · u1'])
+    await click(el, 'tasks-detail-comment-edit')
+    expect(authorTexts(el)).toEqual(['Shared name · u1'])
+    expect(assigneeTexts(el)).toEqual(['Shared name · u2'])
+  })
+
   function resolvedIdBatches(): string[][] {
     return h_.peopleResolveReply.mock.calls.map(([query]) => new URLSearchParams(query as string).get('ids')?.split(',') ?? [])
   }
@@ -2613,13 +2734,13 @@ describe('package 1b — the names on the task', () => {
   it("edit and delete still go by the author's id: shown on the viewer's own comment, not on another's with the same name", async () => {
     h_.detailReply.mockImplementation(() => jsonResponse(200, body()))
     h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
-      u1: { name: '张三', status: 'active' },
-      u2: { name: '张三', status: 'active' },
+      u1: { name: 'Shared name', status: 'active' },
+      u2: { name: 'Shared name', status: 'active' },
     } }))
     h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u1'), commentRow('c2', 'u2')))
     const el = await mountAt('/tasks/t1')
     const commentRows = shownAll(el, 'tasks-detail-comment')
-    expect(commentRows.map((row) => row.querySelector('[data-testid="tasks-detail-comment-author"]')?.textContent?.trim())).toEqual(['张三', '张三'])
+    expect(commentRows.map((row) => row.querySelector('[data-testid="tasks-detail-comment-author"]')?.textContent?.trim())).toEqual(['Shared name · u1', 'Shared name · u2'])
     expect(commentRows.map((row) => row.querySelector('[data-testid="tasks-detail-comment-edit"]') !== null)).toEqual([true, false])
     expect(commentRows.map((row) => row.querySelector('[data-testid="tasks-detail-comment-delete"]') !== null)).toEqual([true, false])
   })
