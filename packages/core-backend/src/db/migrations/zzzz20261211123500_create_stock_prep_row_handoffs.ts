@@ -82,6 +82,14 @@ export async function installStockPrepHandoffRecordGuard(db: Kysely<unknown>, pr
 
 export async function down(db: Kysely<unknown>): Promise<void> {
   await sql`
+    DO $$ BEGIN
+      IF to_regclass('stock_prep_row_handoffs') IS NOT NULL THEN
+        LOCK TABLE stock_prep_row_handoffs IN ACCESS EXCLUSIVE MODE;
+        IF EXISTS (SELECT 1 FROM stock_prep_row_handoffs) THEN
+          RAISE EXCEPTION USING ERRCODE='55000', MESSAGE='Stock-preparation handoff history must be preserved before downgrade';
+        END IF;
+      END IF;
+    END $$;
     DROP TRIGGER IF EXISTS protect_stock_prep_handoff_record ON meta_records;
     DROP FUNCTION IF EXISTS guard_stock_prep_handoff_record();
     DROP TABLE IF EXISTS stock_prep_row_handoff_notices,stock_prep_row_handoff_events,
