@@ -83,6 +83,7 @@ describe('user access site ledger', () => {
       ['directory/deprovision-evidence-api.ts', 2],
       ['directory/directory-sync.ts', 4],
       ['directory/local-directory-org.ts', 1],
+      ['directory/member-comparison.ts', 1],
       ['rbac/authorization-input-lock.ts', 1],
       ['routes/admin-user-batch.ts', 2],
       ['routes/admin-users.ts', 6],
@@ -218,6 +219,34 @@ describe('authorization fact writers and the registry of authorization input wri
     )
     expect(writtenBy('single-member-intake.ts')).toEqual(['directory_accounts'])
     expect(writtenBy('directory-preview-members.ts')).toEqual([])
+  })
+
+  it('every administrator DingTalk grant upsert declares and locks the same users before its strict-connection check', () => {
+    const calls: Array<{ file: string; users: string }> = []
+    for (const file of Object.keys(scan.sites).sort()) {
+      const source = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8')
+      for (const call of source.matchAll(/await upsertDingTalkGrants\(client, (\[userId\]|userIds),/g)) {
+        const users = call[1]
+        const at = call.index!
+        const startsAt = source.lastIndexOf('transaction(async (client) => {', at)
+        expect(startsAt, file).toBeGreaterThanOrEqual(0)
+        const transaction = source.slice(startsAt, at)
+        const declaration = transaction.indexOf('await declareUsersForAccessGraphWrite(client, ' + users)
+        const lock = transaction.indexOf('await lockUsersForAccessGraphWrite(client, ' + users + ')')
+        const identity = transaction.indexOf('await assertUsersCanEnableDingTalkGrant(client, ' + users + ')')
+        const guard = transaction.indexOf('await guardAdminLegacyGrantSwitch' + (users === 'userIds' ? 'Set' : '') + '(client,')
+        expect(declaration, file).toBeGreaterThanOrEqual(0)
+        expect(lock, file).toBeGreaterThan(declaration)
+        expect(identity, file).toBeGreaterThan(lock)
+        expect(guard, file).toBeGreaterThan(identity)
+        calls.push({ file, users })
+      }
+    }
+    expect(calls).toEqual([
+      { file: 'packages/core-backend/src/directory/member-comparison.ts', users: '[userId]' },
+      { file: 'packages/core-backend/src/routes/admin-users.ts', users: '[userId]' },
+      { file: 'packages/core-backend/src/routes/admin-users.ts', users: 'userIds' },
+    ])
   })
 
   it('a file with a fact write site and no declaration is never registered as a reader', () => {
@@ -423,7 +452,7 @@ describe('a declaration is the first lock of its transaction', () => {
       return { file, declarations: found.length, registered: entry.sites.declaration, late: found.filter((one) => !one.opened || one.earlier !== null) }
     })
     expect(seen.filter((one) => one.declarations !== one.registered || one.late.length > 0)).toEqual([])
-    expect(seen.reduce((sum, one) => sum + one.declarations, 0)).toBe(39)
+    expect(seen.reduce((sum, one) => sum + one.declarations, 0)).toBe(40)
   })
 
   it('POSITIVE CONTROL — a declaration after a row lock, a lock helper, a table lock, an advisory lock or a write is found; after settings it is not', () => {
