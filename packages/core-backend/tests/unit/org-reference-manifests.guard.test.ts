@@ -7,12 +7,15 @@
  * - Attendance: exactly the attendance-owned tables of scripts/attendance/w4c0-dml-inventory/table-classification.cjs
  *   (every bucket except `shared_hook`) are marked AOI, and nothing else is (two-machine coordination §7).
  * - Both migration directories: every table a migration creates has a row, or is listed as retired.
+ * - E11: a json row that names its writer's payload type pins that declaration; a new field turns the guard red.
  * The real-database comparison (org-reference-manifests.db.test.ts) checks the rows against the migrated schema.
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import os from 'node:os'
 import { describe, expect, it } from 'vitest'
+import { checkPayloadWriters, payloadTypeDigest } from '../org-isolation/payload-digest'
 import { PERSISTED_REFERENCES } from '../org-isolation/manifests/persisted-references'
 import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
 import { RETIRED_TABLES } from '../org-isolation/manifests/retired-tables'
@@ -78,5 +81,24 @@ describe('MO-S2b reference manifests (static)', () => {
     expect(missing).toEqual([])
     const staleRetired = RETIRED_TABLES.filter(table => TABLE_CLASSES[table] || !created.has(table))
     expect(staleRetired).toEqual([])
+  })
+
+  it('E11: every json row that names its writer still matches the pinned payload declaration', () => {
+    expect(checkPayloadWriters(repo, PERSISTED_REFERENCES)).toEqual([])
+  })
+
+  it('E11 acceptance: adding a reference field to a registered payload type turns the check red', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mo-s2b-e11-'))
+    const file = 'payload.ts'
+    const write = (body: string) => fs.writeFileSync(path.join(root, file), `export interface ButtonConfig {\n${body}\n}\n`)
+    write('  label: string\n  recipients: Array<{ userId: string }>')
+    const writer = { file, type: 'ButtonConfig' }
+    const rows = { 'meta_buttons.config': { writer, writerDigest: payloadTypeDigest(root, writer)! } }
+    expect(checkPayloadWriters(root, rows)).toEqual([])
+    write('  // comments and layout do not matter\n  label: string\n\n  recipients: Array<{ userId: string }>')
+    expect(checkPayloadWriters(root, rows)).toEqual([])
+    write('  label: string\n  recipients: Array<{ userId: string }>\n  targetSheetId?: string')
+    expect(checkPayloadWriters(root, rows)).toMatchObject([{ key: 'meta_buttons.config', expected: rows['meta_buttons.config'].writerDigest }])
+    fs.rmSync(root, { recursive: true, force: true })
   })
 })
