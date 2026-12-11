@@ -27,7 +27,7 @@
  * Time assertions compare database clock values with database clock values only (the test machine
  * and the database may disagree by seconds).
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import * as path from 'node:path'
 import net from 'node:net'
 import http from 'node:http'
@@ -236,18 +236,22 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
   // A recorder of the test's own, over the test pool. `afterCommit` runs after a COMMIT went through
-  // and may throw, as a lost acknowledgement would. `hooks` slow the wait for a connection (checkoutMs,
-  // before connect) or a statement's answer (afterStatementMs, by its index in the callback), and report
-  // the backend each transaction runs on (onConnect).
+  // and may throw, as a lost acknowledgement would. Hooks can delay checkout or a statement's answer,
+  // supply the recorder's local clock, and report the backend each transaction runs on.
   const localRecorder = (
     afterCommit: () => void = () => undefined,
     poolHeadroom: () => unknown = () => ({ total: 0, idle: 0, waiting: 0, max: 10 }),
-    hooks: { checkoutMs?: number; afterStatementMs?: (index: number) => number; onConnect?: (backendPid: number) => void } = {},
+    hooks: {
+      beforeCheckout?: () => Promise<void>
+      afterStatement?: (index: number) => Promise<void> | undefined
+      now?: () => number
+      onConnect?: (backendPid: number) => void
+    } = {},
   ) => {
     const db = {
       poolHeadroom,
       async transaction(callback: (trx: { query: (text: string, params?: unknown[]) => Promise<unknown[]> }) => Promise<unknown>) {
-        if (hooks.checkoutMs) await pause(hooks.checkoutMs)
+        if (hooks.beforeCheckout) await hooks.beforeCheckout()
         const client = await pool!.connect()
         hooks.onConnect?.(Number((client as unknown as { processID: number }).processID))
         let committed = false
@@ -257,9 +261,8 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
           const result = await callback({
             query: async (text, params) => {
               const rows = (await client.query(text, params as unknown[])).rows
-              const slow = hooks.afterStatementMs ? hooks.afterStatementMs(statements) : 0
+              if (hooks.afterStatement) await hooks.afterStatement(statements)
               statements += 1
-              if (slow > 0) await pause(slow)
               return rows
             },
           })
@@ -275,7 +278,7 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
         }
       },
     }
-    const local = shadow.createAttendanceSessionOrgShadowRecorderV1({ db, logger: { warn: () => undefined } })
+    const local = shadow.createAttendanceSessionOrgShadowRecorderV1({ db, logger: { warn: () => undefined }, now: hooks.now })
     localRunIds.push(local.runId)
     return local
   }
@@ -372,7 +375,8 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
 
   it('the server runs one recorder, and its first beat (sent at activation, not after an interval) left a run marker', async () => {
     const active = recorder()
-    const [run] = await runRows([active.runId])
+    // Activation dispatches the write asynchronously. Observe its commit well before the 60 s timer.
+    const [run] = await vi.waitFor(() => runRows([active.runId]), { timeout: 5_000, interval: 25 })
     expect(run.flushCount).toBeGreaterThanOrEqual(1)
     expect(run.firstFlushAtMs).toBeGreaterThanOrEqual(run.startedAtMs)
     expect(run.lastFlushAtMs).toBeGreaterThanOrEqual(run.firstFlushAtMs)
@@ -698,8 +702,19 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
   it('I3: a first beat delayed by a slow checkout: its start gap includes the wait; a slow statement after the first does not enter it, a slow first statement does', async () => {
     const checkoutMs = 1_200
     const slowMs = 800
-    const startGap = async (afterStatementMs?: (index: number) => number) => {
-      const local = localRecorder(undefined, undefined, { checkoutMs, afterStatementMs })
+    const startGap = async (slowStatement?: number) => {
+      // Keep the actual waits and PostgreSQL transaction. Charge each completed delay to the
+      // recorder's clock exactly once, independently of OS timer jitter and wall-clock rounding.
+      let localMs = Date.now()
+      const delay = async (ms: number) => {
+        await pause(ms)
+        localMs += ms
+      }
+      const local = localRecorder(undefined, undefined, {
+        now: () => localMs,
+        beforeCheckout: () => delay(checkoutMs),
+        afterStatement: (index) => index === slowStatement ? delay(slowMs) : undefined,
+      })
       try {
         expect(await local.flush()).toEqual({ ok: true })
         const [run] = await runRows([local.runId])
@@ -708,16 +723,10 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
         await local.stop({ flush: false })
       }
     }
-    const checkoutOnly = await startGap()
-    expect(checkoutOnly).toBeGreaterThanOrEqual(checkoutMs)
-    expect(checkoutOnly).toBeLessThan(checkoutMs + 500)
+    expect(await startGap()).toBe(checkoutMs)
     // index 0 is the first SET, index 1 the second
-    const slowSecond = await startGap((index) => (index === 1 ? slowMs : 0))
-    expect(slowSecond).toBeGreaterThanOrEqual(checkoutMs)
-    expect(slowSecond).toBeLessThan(checkoutMs + 500) // not checkoutMs + slowMs
-    const slowFirst = await startGap((index) => (index === 0 ? slowMs : 0))
-    expect(slowFirst).toBeGreaterThanOrEqual(checkoutMs + slowMs) // the slack, on the side of a larger charge
-    expect(slowFirst).toBeLessThan(checkoutMs + slowMs + 500)
+    expect(await startGap(1)).toBe(checkoutMs)
+    expect(await startGap(0)).toBe(checkoutMs + slowMs)
   })
 
   it('I3: started_at is never later than the activation, even when the heartbeat statement waits for a lock', async () => {
