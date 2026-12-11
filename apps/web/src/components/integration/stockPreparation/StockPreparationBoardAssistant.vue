@@ -168,7 +168,7 @@ import {
 import { readBomReviewCandidates, type BomReview } from '../../../services/integration/stockPreparation/bomReviewAssistant'
 import StockPreparationSharedView from './StockPreparationSharedView.vue'
 import StockPreparationFollowUpTable from './StockPreparationFollowUpTable.vue'
-import type { AssistantFollowUpSource } from '../../../multitable/api/businessAssistantDrafts'
+import type { AssistantPurchaseFollowUpSource } from '../../../multitable/api/businessAssistantDrafts'
 import { readChangeExplanation, type ChangeExplanation } from '../../../services/integration/stockPreparation/changeAssistant'
 
 const props = defineProps<{ projectNo: string; scope: IntegrationScope; target?: StockPreparationFillTarget | null; canReadPlan?: boolean }>()
@@ -189,7 +189,7 @@ const changes = shallowRef<{ intent: ChangeQuestionId; data: ChangeExplanation; 
 const procurement = shallowRef<ProcurementState | null>(null)
 const followUpTable = ref<InstanceType<typeof StockPreparationFollowUpTable> | null>(null)
 const sharedView = ref<InstanceType<typeof StockPreparationSharedView> | null>(null)
-const followUpSource = computed<AssistantFollowUpSource | null>(() => {
+const followUpSource = computed<AssistantPurchaseFollowUpSource | null>(() => {
   const state = procurement.value
   if (state?.data.kind !== 'answer') return null
   const { sheetId, viewId, value } = state.data.choice

@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { compareMetaSortValue, evaluateMetaFilterCondition } from '../routes/univer-meta'
 import type { MultitableCapabilities, ResolvedRequestAccess } from './access'
 import { authorizeBase, createStructure, EmptyTableError, type EmptyTablePlatform } from './business-assistant-empty-table'
-import { assistantProcurementSourceSchema, AssistantProcurementSourceUnavailable, resolveAssistantProcurementSource, type AssistantProcurementDisclosure, type AssistantProcurementSource } from './business-assistant-procurement-source'
+import { assistantFollowUpSourceSchema, AssistantProcurementSourceUnavailable, resolveAssistantProcurementSource, type AssistantProcurementDisclosure, type AssistantFollowUpSource } from './business-assistant-procurement-source'
 import { isCleanDisplayName } from './display-name-hygiene'
 import { deriveFieldPermissions, deriveViewPermissions, deriveRecordPermissions, type FieldLike } from './permission-derivation'
 import { deriveRecordRowActions, loadFieldPermissionScopeMap, loadRecordPermissionScopeMap, loadViewPermissionScopeMap, resolveSheetCapabilitiesForAccess } from './permission-service'
@@ -29,7 +29,7 @@ const targetFilter = z.object({
 const targetSort = z.object({ rules: z.array(z.object({ fieldId: id, desc: z.boolean().optional() }).strict()).max(3).optional() }).strict()
 const ungrouped = z.object({ fieldId: z.union([z.literal(''), z.null()]).optional(), fieldIds: z.array(z.never()).optional() }).strict()
 export const followUpDraftSchema = z.object({
-  baseId: id, name: z.string().trim().min(1).max(100).refine(isCleanDisplayName), source: z.lazy(() => assistantProcurementSourceSchema),
+  baseId: id, name: z.string().trim().min(1).max(100).refine(isCleanDisplayName), source: z.lazy(() => assistantFollowUpSourceSchema),
 }).strict()
 export const followUpPatchSchema = z.object({
   viewId: id, version: z.number().int().positive().safe(),
@@ -77,7 +77,10 @@ export async function commitFollowUp(query: Query, platform: EmptyTablePlatform,
   if (row.sheet_id && row.view_id) {
     const target = await targetAccess(query, session, row.sheet_id, row.view_id)
     if (row.base_id !== target.config.base_id) unavailable()
-    await resolveAssistantProcurementSource(query, session, target.config.source, [], target.config.disclosure)
+    const isPosition = target.config.source.intent === 'bom_occurrence'
+    const replaySource = await resolveAssistantProcurementSource(query, session, target.config.source,
+      isPosition ? target.config.disclosure.recordIdentities.map(([id]) => id) : [], target.config.disclosure)
+    if (isPosition && replaySource.records.length !== 1) unavailable()
     return { baseId: row.base_id, sheetId: row.sheet_id, viewId: row.view_id, replayed: true }
   }
   if (row.expired) throw new EmptyTableError(410, 'DRAFT_EXPIRED', 'Preview the scope again')
@@ -85,7 +88,7 @@ export async function commitFollowUp(query: Query, platform: EmptyTablePlatform,
   if (!draft || draft.baseId !== row.base_id) unavailable()
   const base = await authorizeBase(query, draft.baseId, session, true)
   if (base.stamp !== draft.targetStamp) throw new EmptyTableError(409, 'DRAFT_TARGET_CHANGED', 'The target changed. Preview again.')
-  const scope = await resolveAssistantProcurementSource(query, session, assistantProcurementSourceSchema.parse(draft.source))
+  const scope = await resolveAssistantProcurementSource(query, session, assistantFollowUpSourceSchema.parse(draft.source))
   const unchanged = scope.records.length === draft.selection.length && scope.records.every((record, index) =>
     record.id === draft.selection[index].id && record.version === draft.selection[index].version)
   if (!unchanged || scope.stamp !== draft.sourceStamp) throw new EmptyTableError(409, 'DRAFT_SOURCE_CHANGED', 'The source changed. Preview again.')
@@ -113,7 +116,7 @@ export async function commitFollowUp(query: Query, platform: EmptyTablePlatform,
 }
 
 type Config = {
-  base_id: string; actor_id: string; source: AssistantProcurementSource; disclosure: AssistantProcurementDisclosure & { targetFieldIdentities?: Record<string, string> }
+  base_id: string; actor_id: string; source: AssistantFollowUpSource; disclosure: AssistantProcurementDisclosure & { targetFieldIdentities?: Record<string, string> }
   field_ids: Record<WorkKey, string>; hidden_field_ids: string[]; system_kind: string | null; description: string | null
   row_level_read_permissions_enabled: boolean; conditional_read_rules: unknown
   filter_info: unknown; sort_info: unknown; group_info: unknown; grid_export_closure: string | null

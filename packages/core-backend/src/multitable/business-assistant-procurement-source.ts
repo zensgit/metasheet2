@@ -17,6 +17,7 @@ import {
 import { applyPersonalViewOverlay, fetchPersonalViewConfigsForViews, isPersonalViewsEnabled } from './personal-view-config'
 import { getObjectSheetId, getObjectViewId } from './provisioning'
 import { readManualRowsHostRegistry } from './stock-preparation-manual-rows-gate'
+import { findBomOccurrenceTarget, matchesBomOccurrence, resolveRegisteredOccurrence } from './stock-preparation-bom-occurrence'
 import { resolveProcurementFieldBindings } from './stock-preparation-procurement-bindings'
 import { STOCK_PREPARATION_PROJECT_SHEET_PLUGIN } from './stock-preparation-project-sheet-schema-clamp'
 
@@ -27,7 +28,13 @@ export const assistantProcurementSourceSchema = z.object({
   intent: z.enum(['unanswered_purchases', 'unfinished_purchases']),
 }).strict()
 export type AssistantProcurementSource = z.infer<typeof assistantProcurementSourceSchema>
+export const assistantFollowUpSourceSchema = z.union([assistantProcurementSourceSchema, z.object({
+  sheetId: objectId, viewId: objectId, projectNo: z.string().trim().min(1).max(200),
+  intent: z.literal('bom_occurrence'), reviewKey: z.string().regex(/^[0-9a-f]{32}$/),
+}).strict()])
+export type AssistantFollowUpSource = z.infer<typeof assistantFollowUpSourceSchema>
 export type AssistantProcurementDisclosure = {
+  occurrenceStamp?: string
   fieldIds: string[]
   fieldIdentities: Array<[string, string]>
   personalActorId: string | null
@@ -48,10 +55,10 @@ const digest = (data: unknown) => createHash('sha256').update(JSON.stringify(dat
 const label = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null
 
 export async function resolveAssistantProcurementContext(
-  query: QueryFn, session: ResolvedRequestAccess, source: AssistantProcurementSource,
+  query: QueryFn, session: ResolvedRequestAccess, source: AssistantFollowUpSource,
   original?: AssistantProcurementDisclosure,
 ) {
-  const { sheetId, viewId, projectNo, intent, purchaseOption } = source
+  const { sheetId, viewId, projectNo, intent } = source
   const tenant = session.authenticatedTenantId
   if (!isBusinessAssistantEnabled() || !tenant || !await assistantSessionAuthorityCurrent(query, session)) unavailable()
   if (original?.personalActorId && original.personalActorId !== session.userId) unavailable()
@@ -85,14 +92,22 @@ export async function resolveAssistantProcurementContext(
   const display = deriveFieldPermissions(fields, capabilities, { hiddenFieldIds: view.hiddenFieldIds ?? [], fieldScopeMap: scope })
   const changedShortcuts = await changedAssistantShortcutFieldIds(query, sheetId)
   const readable = new Set(fields.filter(field => !changedShortcuts.has(field.id) && security[field.id]?.visible && storedScalars.has(field.type) && field.property?.aiShortcut === undefined).map(field => field.id))
-  const bindings = await resolveProcurementFieldBindings(query, sheetId, fields, readable)
-  const required = [bindings.projectNo, bindings.active, bindings.makeOrBuy, bindings.procurementReply]
+  const occurrenceRead = source.intent === 'bom_occurrence'
+  const declaration = occurrenceRead ? findBomOccurrenceTarget(source.reviewKey) : null
+  const occurrence = declaration ? await resolveRegisteredOccurrence(query, session, declaration) : null
+  if (occurrenceRead && (!occurrence || occurrence.sheetId !== sheetId || occurrence.viewId !== viewId || occurrence.projectNo !== projectNo)) unavailable()
+  const bindings = await resolveProcurementFieldBindings(query, sheetId, fields, readable, occurrenceRead ? 'bomOccurrence' : 'procurement')
+  const required = occurrenceRead
+    ? [bindings.projectNo, bindings.active, bindings.componentCode, bindings.componentSourceId, bindings.parentSourceId, bindings.path,
+      bindings.sourceVersion, bindings.lastPlmRefreshRunId, bindings.idempotencyKey, ...(occurrence?.lastPlmRefreshAt ? [bindings.lastPlmRefreshAt] : [])]
+    : [bindings.projectNo, bindings.active, bindings.makeOrBuy, bindings.procurementReply]
   if (intent === 'unfinished_purchases') required.push(bindings.procurementDone, bindings.procurementReplyDate)
-  if (required.some(id => !id || (id !== bindings.active && !display[id]?.visible))) unavailable()
+  const visible = occurrenceRead ? [bindings.projectNo, bindings.componentCode] : required.filter(id => id !== bindings.active)
+  if (required.some(id => !id) || visible.some(id => !id || !display[id]?.visible)) unavailable()
   const fieldMap = new Map(fields.map(f => [f.id, f]))
   const options = fieldMap.get(bindings.makeOrBuy!)?.options?.map(option => option.value) ?? []
-  if (options.some(value => typeof value !== 'string' || !value.trim()) || new Set(options).size !== options.length
-    || !options.includes(purchaseOption)) unavailable()
+  if (!occurrenceRead && (options.some(value => typeof value !== 'string' || !value.trim()) || new Set(options).size !== options.length
+    || !options.includes(source.purchaseOption))) unavailable()
   const filter = parseMetaFilterInfo(view.filterInfo)
   const sort = parseMetaSortRules(view.sortInfo)
   const deps = [...new Set([
@@ -120,20 +135,26 @@ export async function resolveAssistantProcurementContext(
   const disclosure: AssistantProcurementDisclosure = {
     fieldIds: deps, fieldIdentities: deps.map(id => [id, births.get(id)!]), personalActorId: overlay ? session.userId : null, targetIdentity, recordIdentities: [],
   }
+  if (occurrence) {
+    // A zero-write retry may finish under a new execution ID while confirming exactly the same source evidence.
+    disclosure.occurrenceStamp = digest({ ...occurrence, executionId: undefined })
+    if (original && original.occurrenceStamp !== disclosure.occurrenceStamp) unavailable()
+  }
   const stamp = digest([tenant, source, object, sheet.baseId, view.filterInfo, view.sortInfo, view.hiddenFieldIds, bindings, options, disclosure])
-  return { sheet, capabilities, view, filter, sort, fieldMap, display, bindings, options, disclosure, stamp }
+  return { sheet, capabilities, view, filter, sort, fieldMap, display, bindings, options, disclosure, stamp, occurrence }
 }
 
 export async function resolveAssistantProcurementSource(
-  query: QueryFn, session: ResolvedRequestAccess, source: AssistantProcurementSource,
+  query: QueryFn, session: ResolvedRequestAccess, source: AssistantFollowUpSource,
   recordIds?: readonly string[], original?: AssistantProcurementDisclosure,
 ) {
   if (recordIds && (recordIds.length > pageSize || !original)) unavailable()
-  const { sheetId, projectNo, intent, purchaseOption } = source
-  const { sheet, capabilities, filter, sort, fieldMap, display, bindings, disclosure, stamp } =
+  const { sheetId, projectNo, intent } = source
+  const { sheet, capabilities, filter, sort, fieldMap, display, bindings, disclosure, stamp, occurrence } =
     await resolveAssistantProcurementContext(query, session, source, original)
-  const result = recordIds
-    ? await query('SELECT id, version, data, created_at, EXTRACT(EPOCH FROM created_at)::text AS birth FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[]) ORDER BY created_at, id', [sheetId, recordIds])
+  const selected = occurrence ? [occurrence.recordId].filter(id => !recordIds || recordIds.includes(id)) : recordIds
+  const result = selected
+    ? await query('SELECT id, version, data, created_at, EXTRACT(EPOCH FROM created_at)::text AS birth FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[]) ORDER BY created_at, id', [sheetId, selected])
     : await query('SELECT id, version, data, created_at, EXTRACT(EPOCH FROM created_at)::text AS birth FROM meta_records WHERE sheet_id = $1 ORDER BY created_at, id LIMIT $2', [sheetId, scanLimit + 1])
   if (result.rows.length > scanLimit) unavailable()
   const now = Date.now()
@@ -164,17 +185,21 @@ export async function resolveAssistantProcurementSource(
     if (deny.has(row.id) || label(row.data[bindings.projectNo!]) !== projectNo) return []
     // After creation the task can survive a reply. The record still has to be readable in the
     // original project and the viewer's current view, including all dependencies of its original selection.
-    if (!recordIds) {
+    if (occurrence) {
+      const key = row.data[bindings.idempotencyKey!]
+      if (typeof key !== 'string' || !key || key.startsWith('manual:') || !matchesBomOccurrence(occurrence, row, bindings)) return []
+    } else if (!recordIds && source.intent !== 'bom_occurrence') {
       const reply = row.data[bindings.procurementReply!]
-      if (row.data[bindings.active!] === false || row.data[bindings.makeOrBuy!] !== purchaseOption
+      if (row.data[bindings.active!] === false || row.data[bindings.makeOrBuy!] !== source.purchaseOption
         || (reply != null && typeof reply !== 'string')) return []
       if (intent === 'unfinished_purchases' ? row.data[bindings.procurementDone!] !== false : !!label(reply)) return []
     }
     const name = bindings.componentName && display[bindings.componentName]?.visible ? label(row.data[bindings.componentName]) : null
     const code = bindings.componentCode && display[bindings.componentCode]?.visible ? label(row.data[bindings.componentCode]) : null
+    if (occurrence && !code) return []
     if (!row.birth) unavailable()
     disclosure.recordIdentities.push([row.id, row.birth])
-    return [{ id: row.id, version: Number(row.version), label: name ?? code }]
+    return [{ id: row.id, version: Number(row.version), label: occurrence ? code : name ?? code }]
   })
   return { baseId: sheet.baseId, stamp: digest([stamp, disclosure.recordIdentities]), records, disclosure, canExport: capabilities.canExport === true }
 }

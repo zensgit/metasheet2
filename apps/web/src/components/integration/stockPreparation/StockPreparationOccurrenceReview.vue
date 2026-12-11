@@ -6,6 +6,11 @@
       <p>{{ t('项目', 'Project') }} {{ result.projectNo }} · {{ t('子件图号', 'Child drawing number') }} {{ result.code }}</p>
       <p>{{ t('已核对登记的备料位置与拉取批次。打开原记录可查看备料状态和采购回复。', 'The registered stock position and pull batch match. Open the original record to check stock status and purchasing replies.') }}</p>
       <button type="button" @click="read('record')">{{ t('打开对应备料行', 'Open linked stock row') }}</button>
+      <p v-if="tableAccessChanged" role="alert">{{ t('无法生成复核表。请检查当前来源读取权限和目标 Base 的建表权限。', 'The review table could not be created. Check source access and permission to create a table in the destination Base.') }}</p>
+      <StockPreparationFollowUpTable
+        :source="{ intent: 'bom_occurrence', projectNo: result.projectNo, sheetId: result.sheetId, viewId: result.viewId, reviewKey }"
+        :match-count="1" :is-zh="locale === 'zh-CN'" @access-changed="recheckTableAccess" @created="openCreated"
+      />
       <button type="button" @click="read('project')">{{ t('打开项目看板', 'Open project board') }}</button>
     </template>
     <template v-else>
@@ -24,18 +29,31 @@ import { multitableClient } from '../../../multitable/api/client'
 import { readStockPreparationProjectBoard } from '../../../services/integration/stockPreparation/projectBoard'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 
+import StockPreparationFollowUpTable from './StockPreparationFollowUpTable.vue'
+
+function openCreated(target: {sheetId: string; viewId: string}) {
+  const base = import.meta.env.BASE_URL.replace(/\/+$/, '')
+  window.location.assign(`${base}/multitable/${encodeURIComponent(target.sheetId)}/${encodeURIComponent(target.viewId)}`)
+}
+
 const props = defineProps<{ reviewKey: string; scope: IntegrationScope }>()
 const emit = defineEmits<{ 'open-project': [projectNo: string] }>()
 const { locale } = useLocale()
 const t = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 const result = shallowRef<Awaited<ReturnType<typeof multitableClient.readBomOccurrence>> | null>(null)
 const busy = ref(false)
+const tableAccessChanged = ref(false)
 let generation = 0
 
 function clear() {
   generation++
   result.value = null
+  tableAccessChanged.value = false
   busy.value = false
+}
+function recheckTableAccess() {
+  void read()
+  tableAccessChanged.value = true
 }
 async function read(action?: 'record' | 'project') {
   const prior = result.value

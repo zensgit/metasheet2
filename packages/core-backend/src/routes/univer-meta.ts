@@ -239,7 +239,7 @@ import {
   viewerFilterFieldsPermitted,
 } from '../multitable/viewer-filter'
 import { assistantSessionAuthorityCurrent, assistantSessionUser, findAssistantFollowUpGrid, isBusinessAssistantEnabled, readBusinessAssistantMode } from '../multitable/business-assistant-policy'
-import { findBomOccurrenceTarget, matchesBomOccurrence, readLatestBomOccurrenceReceipt } from '../multitable/stock-preparation-bom-occurrence'
+import { findBomOccurrenceTarget, matchesBomOccurrence, readLatestBomOccurrenceReceipt, resolveRegisteredOccurrence } from '../multitable/stock-preparation-bom-occurrence'
 import { isRegisteredProcurementGrid, resolveProcurementFieldBindings } from '../multitable/stock-preparation-procurement-bindings'
 import { isApiTokenBearer } from '../multitable/oapi-read-allowlist'
 import { managedFieldDeleteRefusalBody, resolveManagedFieldDeleteRefusal } from '../multitable/managed-field-delete-guard'
@@ -18338,20 +18338,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       if (assistant) {
         if (declaration) {
-          const canReadBoard = access.isAdminRole || access.permissions.some(code => ['role:admin', 'integration:admin', 'stock-prep:admin'].includes(code))
-            || (access.permissions.includes('stock-prep:operate') && access.permissions.includes('stock-prep:read'))
-          if (!canReadBoard) return sendForbidden(res)
-          const registered = await pool.query(
-            `SELECT 1 FROM integration_stock_prep_project_target t JOIN plugin_multitable_object_registry r
-               ON r.sheet_id=t.sheet_id AND r.object_id=t.object_id AND r.plugin_name='plugin-integration-core'
-             JOIN user_orgs o ON o.org_id=t.tenant_id AND o.user_id=$4 AND o.is_active
-             WHERE t.sheet_id=$1 AND t.project_no=$2 AND t.tenant_id=$3 AND t.status='active'`,
-            [sheetId, declaration.projectNo, declaration.tenantId, access.userId])
-          if (!registered.rows.length) return sendForbidden(res)
-          if ('sourceContentDigest' in declaration) {
-            occurrence = await readLatestBomOccurrenceReceipt(pool.query.bind(pool), declaration)
-            if (!occurrence) return sendForbidden(res)
-          }
+          occurrence = await resolveRegisteredOccurrence(pool.query.bind(pool), access, declaration)
+          if (!occurrence) return sendForbidden(res)
         }
         if (!await assistantSessionAuthorityCurrent(pool.query.bind(pool), access)) return sendForbidden(res)
         if (!viewConfig || viewConfig.id !== viewIdParam) return sendSheetNotLive(res, 'absent')

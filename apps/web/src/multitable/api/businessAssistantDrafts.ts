@@ -65,12 +65,20 @@ export function commitAssistantTable(draft: AssistantTableDraft, isCurrent: () =
   return postDraftAction(`${draftsPath}/${encodeURIComponent(draft.draftId)}/commit`, { version: draft.version }, isCurrent)
 }
 
-export interface AssistantFollowUpSource {
+export interface AssistantPurchaseFollowUpSource {
   sheetId: string
   viewId: string
   projectNo: string
   purchaseOption: string
   intent: 'unanswered_purchases' | 'unfinished_purchases'
+}
+
+export type AssistantFollowUpSource = AssistantPurchaseFollowUpSource | {
+  sheetId: string
+  viewId: string
+  projectNo: string
+  intent: 'bom_occurrence'
+  reviewKey: string
 }
 
 export interface AssistantFollowUpDraft {
@@ -91,8 +99,9 @@ const followUpPath = '/api/multitable/business-assistant/follow-up-drafts'
 export function previewAssistantFollowUp(
   baseId: string, name: string, source: AssistantFollowUpSource, isCurrent: () => boolean,
 ): Promise<AssistantFollowUpDraft> {
-  const { projectNo, sheetId, viewId, intent, purchaseOption } = source
-  return postDraftAction(followUpPath, { baseId, name, source: { projectNo, sheetId, viewId, intent, purchaseOption } }, isCurrent)
+  const { projectNo, sheetId, viewId, intent } = source
+  const selection = source.intent === 'bom_occurrence' ? { reviewKey: source.reviewKey } : { purchaseOption: source.purchaseOption }
+  return postDraftAction(followUpPath, { baseId, name, source: { projectNo, sheetId, viewId, intent, ...selection } }, isCurrent)
 }
 
 export function commitAssistantFollowUp(draft: AssistantFollowUpDraft, isCurrent: () => boolean): Promise<AssistantFollowUpResult> {
@@ -114,7 +123,7 @@ export interface AssistantSharedViewDraft {
 }
 const sharedViewPath = '/api/multitable/business-assistant/shared-view-drafts'
 
-export function previewAssistantSharedView(name: string, source: AssistantFollowUpSource, isCurrent: () => boolean): Promise<AssistantSharedViewDraft> {
+export function previewAssistantSharedView(name: string, source: AssistantPurchaseFollowUpSource, isCurrent: () => boolean): Promise<AssistantSharedViewDraft> {
   const { projectNo, sheetId, viewId, intent, purchaseOption } = source
   return postDraftAction(sharedViewPath, { name, source: { projectNo, sheetId, viewId, intent, purchaseOption } }, isCurrent)
 }

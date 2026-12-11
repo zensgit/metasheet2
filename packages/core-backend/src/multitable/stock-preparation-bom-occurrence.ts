@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { ResolvedRequestAccess } from './access'
 
 /** Operator-attested cross-system mapping, pinned to one target row and pull. */
 export interface BomOccurrenceTarget {
@@ -57,6 +58,22 @@ export function findBomOccurrenceTarget(key: unknown): BomOccurrenceTarget | Bom
 }
 
 type ReceiptQuery = (sql: string, params: unknown[]) => Promise<{ rows: unknown[] }>
+export async function resolveRegisteredOccurrence(query: ReceiptQuery, session: ResolvedRequestAccess,
+  declaration: NonNullable<ReturnType<typeof findBomOccurrenceTarget>>): Promise<BomOccurrenceTarget | null> {
+  if (process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED !== 'true' || session.authenticatedTenantId !== declaration.tenantId) return null
+  const canReadBoard = session.isAdminRole || session.permissions.some(code => ['role:admin', 'integration:admin', 'stock-prep:admin'].includes(code))
+    || (session.permissions.includes('stock-prep:operate') && session.permissions.includes('stock-prep:read'))
+  if (!canReadBoard) return null
+  const registered = await query(
+    `SELECT 1 FROM integration_stock_prep_project_target t JOIN plugin_multitable_object_registry r
+       ON r.sheet_id=t.sheet_id AND r.object_id=t.object_id AND r.plugin_name='plugin-integration-core'
+     JOIN user_orgs o ON o.org_id=t.tenant_id AND o.user_id=$4 AND o.is_active
+     WHERE t.sheet_id=$1 AND t.project_no=$2 AND t.tenant_id=$3 AND t.status='active'`,
+    [declaration.sheetId, declaration.projectNo, declaration.tenantId, session.userId])
+  if (!registered.rows.length) return null
+  return 'sourceContentDigest' in declaration ? readLatestBomOccurrenceReceipt(query, declaration) : declaration
+}
+
 export async function readLatestBomOccurrenceReceipt(query: ReceiptQuery, rule: BomSourceRule): Promise<BomOccurrenceTarget | null> {
   const result = await query(
     `SELECT id, status, lane, fencing_epoch, bom_review_receipts -> $4::text AS receipt

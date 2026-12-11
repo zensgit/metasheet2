@@ -71,7 +71,7 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
     server = app.listen(0, '127.0.0.1')
     await once(server, 'listening')
     for (const [user, permissions] of [
-      [actor, ['multitable:write', 'multitable:manage-schema', 'multitable:base:read']],
+      [actor, ['multitable:write', 'multitable:manage-schema', 'multitable:base:read', 'stock-prep:operate', 'stock-prep:read']],
       [reader, ['multitable:read', 'multitable:base:read']],
       [editor, ['multitable:write', 'multitable:base:read']],
     ] as const) {
@@ -123,6 +123,63 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
       await q('DELETE FROM users WHERE id IN ($1,$2,$3)', [actor,reader,editor])
     }
     vi.unstubAllEnvs()
+  })
+
+  it('creates a review for one verified BOM position and rechecks source access before commit, replay and disclosure', async () => {
+    const { getObjectFieldId } = await import('../../src/multitable/provisioning')
+    const project = org + ':integration-core', object = 'plm_stock_preparation_main'
+    const projectNo = '项目甲', reviewKey = randomBytes(16).toString('hex')
+    const field = (logical: string) => getObjectFieldId(project, object, logical)
+    await q("INSERT INTO user_roles(user_id,role_id) VALUES($1,'stock-prep_frontline')",[actor])
+    await q("INSERT INTO user_namespace_admissions(user_id,namespace,enabled,source) VALUES($1,'stock-prep',true,'platform_admin')",[actor])
+    const sourceFields = { componentCode: 'SAME-BOLT', componentSourceId: 'bolt', parentSourceId: 'root',
+      path: '["root","bolt"]', sourceVersion: '1', lastPlmRefreshRunId: 'batch', idempotencyKey: 'left-key' }
+    const { componentCode, idempotencyKey, ...identity } = sourceFields
+    const binding = { ...identity, key: reviewKey, tenantId: org, projectNo, sheetId, viewId, recordId: first }
+    vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED','true')
+    vi.stubEnv('QIAN_STOCK_REVIEW_TARGETS', JSON.stringify([binding]))
+    const source = { intent: 'bom_occurrence', projectNo, sheetId, viewId, reviewKey }
+    const draft = (token = auth(actor), input = source) => request(server).post(prefix).set('Authorization',token)
+      .send({ baseId: target, name: '位置复核', source: input })
+    const deny = () => q("INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level) VALUES($1,$2,'user',$3,'none')",[sheetId,first,actor])
+    const allow = () => q('DELETE FROM record_permissions WHERE sheet_id=$1 AND record_id=$2 AND subject_id=$3',[sheetId,first,actor])
+    await q("INSERT INTO integration_stock_prep_project_target(id,tenant_id,project_no,sheet_id,object_id,status,created_by) VALUES($1,$2,$3,$4,$5,'active',$6)",
+      [suffix,org,projectNo,sheetId,object,actor])
+    try {
+      for (const logical of Object.keys(sourceFields)) {
+        await q("INSERT INTO meta_fields(id,sheet_id,name,type,property) VALUES($1,$2,$1,'string',$3::jsonb) ON CONFLICT(id) DO NOTHING",
+          [field(logical),sheetId,JSON.stringify({ stockPreparation:{ownership:'plm_system'} })])
+      }
+      for (const record of [first,second]) {
+        const cells = { ...sourceFields, idempotencyKey: record === first ? idempotencyKey : 'right-key' }
+        await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1',[record,JSON.stringify(Object.fromEntries(Object.entries(cells).map(([k,v])=>[field(k),v])))])
+      }
+      expect((await draft(auth(reader))).status).not.toBe(201)
+      expect((await draft(auth(actor), { ...source, projectNo:'another' })).status).toBe(404)
+      const previewed = await draft()
+      expect(previewed.status, JSON.stringify(previewed.body)).toBe(201)
+      expect(previewed.body.data.items).toEqual([{label: componentCode}])
+      await deny()
+      expect((await commit(previewed.body.data.draftId)).status).toBe(409)
+      await allow()
+      const replies = await Promise.all([commit(previewed.body.data.draftId), commit(previewed.body.data.draftId)])
+      expect(replies.map(reply=>reply.status).sort()).toEqual([200,201])
+      const table = replies[0].body.data
+      expect(replies[1].body.data.sheetId).toBe(table.sheetId)
+      const items = (await list(table)).body.data.items
+      expect(items.map((item: {label:string})=>item.label)).toEqual([componentCode])
+      expect((await origin(table,items[0].id)).body.data.recordId).toBe(first)
+      expect((await list(table,auth(reader))).body.data.items).toEqual([])
+      await deny()
+      expect((await list(table)).body.data.items).toEqual([])
+      expect((await commit(previewed.body.data.draftId)).status).toBe(404)
+    } finally {
+      await allow()
+      await q("DELETE FROM user_roles WHERE user_id=$1 AND role_id='stock-prep_frontline'",[actor])
+      await q("DELETE FROM user_namespace_admissions WHERE user_id=$1 AND namespace='stock-prep'",[actor])
+      await q('DELETE FROM integration_stock_prep_project_target WHERE id=$1',[suffix])
+      vi.stubEnv('QIAN_STOCK_REVIEW_TARGETS','[]')
+    }
   })
 
   it('freezes scope, binds actor and signed tenant, commits once and keeps source work out of generic records', async () => {

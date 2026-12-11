@@ -1,6 +1,6 @@
 <template>
   <div class="follow-up-table" data-test="procurement-follow-up-table">
-    <button v-if="!open" type="button" @click="start">{{ t('把这些做成跟进表', 'Create a follow-up table from these matches') }}</button>
+    <button v-if="!open" type="button" @click="start">{{ forOccurrence ? t('生成备料复核表', 'Create a stock review table') : t('把这些做成跟进表', 'Create a follow-up table from these matches') }}</button>
     <template v-else>
       <form @submit.prevent="preview">
         <label>
@@ -17,7 +17,8 @@
         <button type="submit" :disabled="busy !== null || !baseId || !name || !!draft">{{ t('预览跟进表', 'Preview follow-up table') }}</button>
         <button type="button" :disabled="busy === 'commit'" @click="close">{{ t('取消', 'Cancel') }}</button>
       </form>
-      <p>{{ t('范围限于本次读取的前 200 个项目行位置。未判定项和此范围外的记录不进入跟进表。', 'The scope covers the first 200 project row positions in this read. Undetermined items and records outside this window are excluded.') }}</p>
+      <p v-if="forOccurrence">{{ t('本表只跟进当前核实的一个 BOM 安装位置。', 'This table tracks the one verified BOM position.') }}</p>
+      <p v-else>{{ t('范围限于本次读取的前 200 个项目行位置。未判定项和此范围外的记录不进入跟进表。', 'The scope covers the first 200 project row positions in this read. Undetermined items and records outside this window are excluded.') }}</p>
       <p v-if="busy === 'bases'">{{ t('正在读取可选择的 Base…', 'Loading available Bases…') }}</p>
       <p v-if="busy === 'preview'">{{ t('正在重新核对命中范围…', 'Rechecking which records match…') }}</p>
       <p v-if="busy === 'commit'">{{ t('正在创建跟进表…', 'Creating the follow-up table…') }}</p>
@@ -41,7 +42,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { multitableClient } from '../../../multitable/api/client'
 import { commitAssistantFollowUp, previewAssistantFollowUp, type AssistantFollowUpDraft, type AssistantFollowUpSource } from '../../../multitable/api/businessAssistantDrafts'
@@ -53,6 +54,7 @@ const emit = defineEmits<{
   'access-changed': []
 }>()
 const t = (zh: string, en: string) => props.isZh ? zh : en
+const forOccurrence = computed(() => props.source.intent === 'bom_occurrence')
 const open = ref(false)
 const busy = ref<'bases' | 'preview' | 'commit' | null>(null)
 const bases = ref<Array<{ id: string; name: string }>>([])
@@ -73,7 +75,7 @@ function close() {
   message.value = ''
 }
 
-watch(() => [props.source.projectNo, props.source.sheetId, props.source.viewId, props.source.intent, props.source.purchaseOption], close, { flush: 'sync' })
+watch(() => [props.source.projectNo, props.source.sheetId, props.source.viewId, props.source.intent, props.source.intent === 'bom_occurrence' ? props.source.reviewKey : props.source.purchaseOption], close, { flush: 'sync' })
 watch([baseId, name], () => {
   draft.value = null
   message.value = ''
@@ -113,7 +115,7 @@ function start() {
   open.value = true
   const now = new Date()
   const today = now.toLocaleDateString(props.isZh ? 'zh-CN' : 'en-US')
-  name.value = t(`采购跟进 ${today}`, `Purchase follow-up ${today}`)
+  name.value = forOccurrence.value ? t(`备料复核 ${today}`, `Stock review ${today}`) : t(`采购跟进 ${today}`, `Purchase follow-up ${today}`)
   void perform('bases', async isCurrent => {
     const { bases: available } = await multitableClient.listBases({ force: true })
     if (!isCurrent()) return
@@ -129,7 +131,7 @@ function preview() {
     if (!isCurrent()) return
     if (!result.draftId || result.version !== 1 || result.baseId !== baseId.value || result.name !== name.value
       || !['source_and_target', 'actor_only'].includes(result.audience)
-      || !Number.isSafeInteger(result.recordCount) || result.recordCount < 1 || result.recordCount > PROCUREMENT_PAGE_SIZE
+      || !Number.isSafeInteger(result.recordCount) || result.recordCount < 1 || result.recordCount > (forOccurrence.value ? 1 : PROCUREMENT_PAGE_SIZE)
       || !Array.isArray(result.items) || result.items.length !== result.recordCount
       || !result.items.every(item => item && (item.label === null || typeof item.label === 'string'))) {
       throw new Error('Invalid follow-up preview')

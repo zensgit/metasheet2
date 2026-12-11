@@ -24,10 +24,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { readAuthSessionSignature } from '../../../composables/authPrincipal'
-import { commitAssistantSharedView, previewAssistantSharedView, type AssistantFollowUpSource, type AssistantSharedViewDraft } from '../../../multitable/api/businessAssistantDrafts'
+import { commitAssistantSharedView, previewAssistantSharedView, type AssistantPurchaseFollowUpSource, type AssistantSharedViewDraft } from '../../../multitable/api/businessAssistantDrafts'
 import { PROCUREMENT_FIELDS } from '../../../services/integration/stockPreparation/procurementAssistant'
 
-const props = defineProps<{ source: AssistantFollowUpSource; isZh: boolean }>()
+const props = defineProps<{ source: AssistantPurchaseFollowUpSource; isZh: boolean }>()
 const emit = defineEmits<{ saved: [target: { sheetId: string; viewId: string }]; 'access-changed': [] }>()
 const t = (zh: string, en: string) => props.isZh ? zh : en
 const open = ref(false)
@@ -41,7 +41,7 @@ type Rule = AssistantSharedViewDraft['conditions'][number]
 const fieldName = (key: Rule['field']) => t(PROCUREMENT_FIELDS[key][0], PROCUREMENT_FIELDS[key][1])
 const displayValue = (v: Rule['value']) => v === true ? t('真', 'true') : v === false ? t('假', 'false') : v
 
-function matchesRequestedConditions(conditions: Rule[], source: AssistantFollowUpSource) {
+function matchesRequestedConditions(conditions: Rule[], source: AssistantPurchaseFollowUpSource) {
   const expected: Rule[] = [
     { field: 'projectNo', operator: 'is', value: source.projectNo },
     { field: 'makeOrBuy', operator: 'is', value: source.purchaseOption },
