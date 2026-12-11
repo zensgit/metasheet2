@@ -14,6 +14,7 @@ const {
   STOCK_PREPARATION_MAIN_TABLE_TEMPLATE,
   normalizeStockPreparationTemplate,
 } = require('./stock-preparation-templates.cjs')
+const { planReparentedPrepFields } = require('./stock-preparation-reparented-prep-fields.cjs')
 const { isTenantExtensionField } = require('./stock-preparation-extension-namespace.cjs')
 // 父组件图号 / 父组件名称 for the WORKING SHEET. The expansion row carries the parent only as an
 // OBJ_ID (`parentSourceId`), so the readable parent columns have to be resolved by an in-batch
@@ -1726,8 +1727,23 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
     }
   }
 
+  const reparented = input.preserveReparentedPrepFields === true && !governed && !carryPolicy && strategy.addMissing
+    ? planReparentedPrepFields({
+        existingRows,
+        expandedRows,
+        existingByKey: existing.keyed,
+        expandedByKey: expanded.keyed,
+        resolvedByKey: resolvedExpanded.keyed,
+        canCarryFrom: (row) => !isForeignExistingRow(row) && (row[EXISTING_ROW_RECORD_REF]?.version ?? 0) > 0,
+      })
+    : null
+  // Key holds by the raw position, including a duplicate group before its keys are resolved.
+  for (const [key, type] of reparented?.holds ?? []) {
+    manualConfirm(decisions, counts, { idempotencyKey: key, type, source: 'reparented_prep_fields' })
+  }
+
   for (const [key, rows] of resolvedExpanded.keyed.entries()) {
-    if (duplicateExpandedKeys.has(key) || duplicateExistingKeys.has(key)) continue
+    if (duplicateExpandedKeys.has(key) || duplicateExistingKeys.has(key) || reparented?.holds.has(baseIdempotencyKeyOf(key))) continue
     // The ONE place the working sheet's row is composed. Everything below — the add record, the
     // refresh comparison that decides UPDATE vs SKIP, and the update patch — sees the same
     // derived parent columns, which is also why a re-pull BACKFILLS them onto rows written
@@ -1763,7 +1779,10 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       // stays as computed and the suspension dominates (no token), as for every content hold.
       if (governed) governed.noteMissingReviewedRow(row, key)
       if (strategy.addMissing) {
-        addDecision(decisions, counts, makeAddDecision(row, runId, plannedAt, plmFields, humanFields))
+        const add = makeAddDecision(row, runId, plannedAt, plmFields, humanFields)
+        const predecessor = reparented?.sources.get(key)
+        if (predecessor) add.prepFieldsFromKey = predecessor
+        addDecision(decisions, counts, add)
         if (carryPolicy) {
           // planCarry BEFORE anything can write (adjudication §3.1): one closed
           // decision per candidate ADD, mapped to plan artifacts — never a
@@ -1881,7 +1900,11 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       })
       continue
     }
-    addDecision(decisions, counts, makeInactiveDecision(existingRow, runId, plannedAt, humanFields))
+    if (reparented?.protectedKeys.has(key)) continue
+    const inactive = makeInactiveDecision(existingRow, runId, plannedAt, humanFields)
+    const successor = reparented?.successors.get(key)
+    if (successor) inactive.prepFieldsSuccessorKey = successor
+    addDecision(decisions, counts, inactive)
   }
 
   // The key is ADDED ONLY when the caller supplied installed properties, so a

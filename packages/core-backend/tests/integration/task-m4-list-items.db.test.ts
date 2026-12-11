@@ -776,7 +776,7 @@ describe('read', () => {
     for (const offset of ['0', '2']) {
       const page = await app().get(`/api/task-lists/${listId}/items`).query({ limit: '2', offset }).set(auth(reader.bearer))
       expect(page.status).toBe(200)
-      expect(Object.keys(page.body).sort()).toEqual(['items', 'total'])
+      expect(Object.keys(page.body).sort()).toEqual(['items', 'nextCursor', 'total'])
       expect(page.body.total).toBe(4)
       seen.push(...page.body.items.map((item: { id: string }) => item.id))
     }
@@ -797,7 +797,7 @@ describe('read', () => {
       expect(personal.body.items.find((item: { id: string }) => item.id === row.id)).toEqual(row)
     }
     const past = await app().get(`/api/task-lists/${listId}/items`).query({ offset: '4' }).set(auth(reader.bearer))
-    expect(past.body).toEqual({ items: [], total: 4 })
+    expect(past.body).toEqual({ items: [], total: 4, nextCursor: null })
     const otherPage = await app().get(`/api/task-lists/${other}/items`).set(auth(owner.bearer))
     expect(otherPage.body.items.map((item: { id: string }) => item.id).sort()).toEqual([tasks[0], tasks[5]].sort())
     // The deleted task's item row stays (R13); the removal route cannot reach it.
@@ -1151,4 +1151,51 @@ describe('write instants', () => {
     expect(removed.result.status).toBe(200)
     expect(await removeStamps(listId, taskId, removed.holderAt)).toEqual({ later: true, task_event: true })
   }, 60000)
+})
+
+describe('named list cursor paging', () => {
+  it('pages equal and microsecond timestamps without skipping after membership removal', async () => {
+    const stamp = stampOf()
+    const orgId = orgOf('cursor', stamp)
+    const me = await actor('cursor', stamp, orgId)
+    const ids: string[] = []
+    for (let i = 0; i < 4; i += 1) ids.push((await createTask({ orgId, creatorId: me.userId, title: 'List task', assignees: [], completionMode: 'all' })).id)
+    const listId = await seedList(orgId, me.userId, [[me.userId, 'owner']], { taskIds: ids })
+    const outside = await createTask({ orgId, creatorId: me.userId, title: 'Outside list', assignees: [], completionMode: 'all' })
+    const db = poolManager.get()
+    await db.query(`UPDATE tasks SET updated_at = '2026-12-10T00:00:00Z'::timestamptz WHERE id = $1`, [outside.id])
+    await db.query(`UPDATE tasks SET updated_at = '2026-12-11T00:00:00.123456Z'::timestamptz WHERE id = ANY($1::text[])`, [ids])
+    await db.query(`UPDATE tasks SET updated_at = '2026-12-11T00:00:00.123455Z'::timestamptz WHERE id = $1`, [ids[0]])
+    const ordered = await db.query('SELECT id FROM tasks WHERE id = ANY($1::text[]) ORDER BY updated_at DESC, id DESC', [ids])
+    const expected = ordered.rows.map((row) => row.id)
+    const path = `/api/task-lists/${listId}/items`
+    const seen: string[] = []
+    let cursor: string | null = null
+    for (let page = 0; page < 4; page += 1) {
+      const response = await app().get(path).query({ limit: '1', ...(cursor ? { cursor } : {}) }).set(auth(me.bearer))
+      expect(response.status).toBe(200)
+      expect(response.body.total).toBe(page === 0 ? 4 : 3)
+      expect(response.body.items).toHaveLength(1)
+      seen.push(response.body.items[0].id)
+      cursor = response.body.nextCursor
+      if (page < 3) expect(typeof cursor).toBe('string')
+      else expect(cursor).toBeNull()
+      if (page === 0) await db.query('DELETE FROM task_list_items WHERE list_id = $1 AND task_id = $2', [listId, seen[0]])
+    }
+    expect(seen).toEqual(expected)
+    expect(new Set(seen).size).toBe(4)
+    for (const [offset, hasMore] of [[0, true], [2, false], [3, false]] as const) {
+      const response = await app().get(path).query({ limit: '1', offset: String(offset) }).set(auth(me.bearer))
+      expect(response.status).toBe(200)
+      expect(response.body.nextCursor === null).toBe(!hasMore)
+    }
+    const valid = Buffer.from(JSON.stringify(['2026-12-11T00:00:00.000001Z', ids[0]])).toString('base64url')
+    for (const query of [{ cursor: '!' }, { cursor: valid, offset: '0' }]) {
+      const response = await app().get(path).query(query).set(auth(me.bearer))
+      expect(response.status).toBe(422)
+      expect(response.body).toEqual({ error: { code: 'INVALID_CURSOR' } })
+      const hidden = await app().get('/api/task-lists/missing/items').query(query).set(auth(me.bearer))
+      expect(hidden.status).toBe(404)
+    }
+  })
 })

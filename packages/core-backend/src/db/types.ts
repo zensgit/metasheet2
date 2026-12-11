@@ -24,6 +24,7 @@ export interface Database {
   users: UsersTable
   user_orgs: UserOrgsTable
   org_profiles: OrgProfilesTable
+  org_profile_logos: OrgProfileLogosTable
   cells: CellsTable
   formulas: FormulasTable
   spreadsheets: SpreadsheetsTable
@@ -794,6 +795,17 @@ export interface OrgProfilesTable {
   created_at: CreatedAt
   updated_at: UpdatedAt
   updated_by: string | null
+}
+
+export interface OrgProfileLogosTable {
+  org_id: string
+  content_type: 'image/png' | 'image/jpeg'
+  bytes: Buffer
+  sha256: string
+  width: number
+  height: number
+  updated_at: UpdatedAt
+  updated_by: string
 }
 
 export interface TablesTable {

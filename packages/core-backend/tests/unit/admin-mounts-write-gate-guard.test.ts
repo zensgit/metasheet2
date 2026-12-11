@@ -174,6 +174,8 @@ vi.mock('../../src/auth/directory-web-login', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'directory-web-login'))
 vi.mock('../../src/directory/directory-sync', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'directory-sync'))
+vi.mock('../../src/directory/account-owner-review', async (importOriginal) =>
+  probe.wrap(await importOriginal<Record<string, unknown>>(), 'account-owner-review'))
 vi.mock('../../src/directory/directory-sync-scheduler', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'directory-sync-scheduler'))
 vi.mock('../../src/directory/directory-sync-alert-delivery', async (importOriginal) =>
@@ -375,8 +377,7 @@ const MOUNTS: Record<MountKey, MountSpec> = {
     routeFile: 'routes/canary-routes.ts',
     build: buildCanaryRouter,
   },
-  // 根挂载，路由自带绝对路径：写路由只有 `PUT /api/admin/org-profile`；`GET /api/org-profiles/mine`
-  // 不在 `/api/admin` 前缀下，`GET /api/admin/org-profile` 是读，二者都不在本文件范围。
+  // 根挂载，企业档案和 Logo 的写路由自带 /api/admin 前缀。
   'org-profile': {
     mountPath: '/',
     source: 'this.app.use(orgProfileRouter())',
@@ -487,6 +488,17 @@ function helperFirstStatement(text: string, helper: string): string | null {
   return first ?? null
 }
 
+/** A shared answering() handler can be passed by name as the last Express argument. */
+function registeredAnsweringFirstStatement(region: string, source: string, handler: string): string | null {
+  const name = escapeRegExp(handler)
+  if (!new RegExp(`,\\s*${name}\\s*\\)\\s*$`).test(region)) return null
+  const declaration = new RegExp(
+    `^[ \\t]*const ${name} = answering\\('[^'\\n]+', async \\(req, res\\) => \\{\\s*([^\\n]+)`, 'gm',
+  )
+  const definitions = [...source.matchAll(declaration)]
+  return definitions.length === 1 ? definitions[0][1].trim() : null
+}
+
 /**
  * 解析 `gate`：`routes/<file>.ts <分支>[ / <分支>]`，分支 = `门函数` 或 `helper -> 门函数`；
  * 全角括号 `（…）` 里是说明文字，不参与解析。
@@ -503,7 +515,7 @@ function parseGate(gate: string): { file: string; branches: string[][] } | null 
 }
 
 // ---------------------------------------------------------------------------
-// 登记表（84 条）——`reg` = 注册文件，`gate` = 注册文件 + 门函数名链；均由「fixture 自检」对源码自证
+// 登记表（87 条）——`reg` = 注册文件，`gate` = 注册文件 + 门函数名链；均由「fixture 自检」对源码自证
 // ---------------------------------------------------------------------------
 
 interface WriteRouteEntry {
@@ -515,8 +527,8 @@ interface WriteRouteEntry {
   readonly reg: string
   /**
    * `routes/<file>.ts <分支>[ / <分支>]`，分支 = `门函数` 或 `helper -> 门函数`，全角括号里是说明。
-   * 自检：每条分支的第一环在这条注册的处理器区间里被调用；`helper -> 门函数` 的门函数是 helper 的第一条
-   * 语句；最后一环 = `FAMILY_GATE[family]`。
+   * 自检沿注册区间里的调用或末位具名 answering 处理器，核对 helper 首句调用的门函数。
+   * 最后一环 = `FAMILY_GATE[family]`。
    */
   readonly gate: string
   readonly family: GateFamily
@@ -567,7 +579,7 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'admin-users', method: 'post', path: '/api/admin/users/:id/activate', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-users', method: 'post', path: '/api/admin/login-aliases/backfill', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
 
-  // --- routes/admin-directory.ts（23 条） ---
+  // --- routes/admin-directory.ts（24 条） ---
   { mount: 'admin-directory', method: 'post', path: '/dingtalk/work-notification/test', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'put', path: '/dingtalk/work-notification', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/dingtalk/work-notification/verify', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
@@ -581,6 +593,7 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'admin-directory', method: 'post', path: '/integrations/test', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/sync', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/sync/preview', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/runs/:runId/ownership-conflicts/:accountId/retain', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/accounts/:accountId/bind', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/accounts/:accountId/admit-user', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/accounts/batch-bind', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
@@ -631,8 +644,10 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'canary', method: 'post', path: '/promote/:topic', reg: 'routes/canary-routes.ts', gate: 'routes/canary-routes.ts requireAdminRole（中间件首位）', family: 'middleware' },
   { mount: 'canary', method: 'post', path: '/rollback/:topic', reg: 'routes/canary-routes.ts', gate: 'routes/canary-routes.ts requireAdminRole（中间件首位）', family: 'middleware' },
 
-  // --- routes/org-profile.ts（1 条；门是处理器第一条语句，处理器包在固定 503 的 answering 里） ---
+  // --- routes/org-profile.ts（3 条；处理器的首句检查平台管理员，answering 将依赖错误映射为 503） ---
   { mount: 'org-profile', method: 'put', path: '/api/admin/org-profile', reg: 'routes/org-profile.ts', gate: 'routes/org-profile.ts ensurePlatformAdmin', family: P },
+  { mount: 'org-profile', method: 'put', path: '/api/admin/org-profile/logo', reg: 'routes/org-profile.ts', gate: 'routes/org-profile.ts writeLogo -> ensurePlatformAdmin', family: P },
+  { mount: 'org-profile', method: 'delete', path: '/api/admin/org-profile/logo', reg: 'routes/org-profile.ts', gate: 'routes/org-profile.ts writeLogo -> ensurePlatformAdmin', family: P },
 
   // --- routes/permissions.ts 的 /api/admin 切片（1 条；真实事务 writer 判权） ---
   // 旧模板入口在事务写入器里以当前 RBAC admin membership 判定，而非请求 claim。
@@ -684,10 +699,10 @@ const NON_ADMIN_USER: Record<string, unknown> = Object.freeze({
 })
 
 /**
- * 路径参数 fixture。`admin-directory` 的四个 id 形参用 uuid 形状：门之后的处理器会（或将会）对畸形 id
+ * 路径参数 fixture。`admin-directory` 的五个 id 形参用 uuid 形状：门之后的处理器会（或将会）对畸形 id
  * 答 400，非管理员用例不受影响（门在前），但只有 uuid 形状的值才能让管理员侧的控制组量到 400 之后的逻辑。
  */
-const UUID_SHAPED_PARAMS = ['eventId', 'integrationId', 'accountId', 'alertId'] as const
+const UUID_SHAPED_PARAMS = ['eventId', 'integrationId', 'accountId', 'alertId', 'runId'] as const
 
 const PARAM_VALUES: Readonly<Record<string, string>> = {
   templateId: 'tpl-1',
@@ -697,6 +712,7 @@ const PARAM_VALUES: Readonly<Record<string, string>> = {
   inviteId: 'inv-1',
   id: 'u-target',
   sessionId: 'sess-1',
+  runId: '55555555-5555-4555-8555-555555555555',
   integrationId: '22222222-2222-4222-8222-222222222222',
   accountId: '33333333-3333-4333-8333-333333333333',
   alertId: '44444444-4444-4444-8444-444444444444',
@@ -908,12 +924,12 @@ describe('/api/admin 挂载点写路由守卫 — fixture 自检', () => {
     }
   })
 
-  it('登记表条数与分族口径固定：84 条 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
-    expect(REGISTRY).toHaveLength(84)
+  it('登记表条数与分族口径固定：87 条 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
+    expect(REGISTRY).toHaveLength(87)
     expect(REGISTRY.filter((e) => e.family === 'delegation')).toHaveLength(2)
     expect(REGISTRY.filter((e) => e.family === 'middleware')).toHaveLength(4)
     expect(REGISTRY.filter((e) => e.family === 'inline')).toHaveLength(1)
-    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(75)
+    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(78)
     expect(REGISTRY.filter((e) => e.family === 'operation')).toHaveLength(2)
     // 每条都必须带来源：reg = 该挂载点的注册文件；gate 可解析，且每条分支链的最后一环是本族的门函数
     for (const entry of REGISTRY) {
@@ -983,11 +999,12 @@ describe('/api/admin 挂载点写路由守卫 — fixture 自检', () => {
       const region = registrationRegion(text, offsets[0])
       const gateText = readSource(gate.file)
       for (const branch of gate.branches) {
-        if (!new RegExp(`\\b${escapeRegExp(branch[0])}\\(`).test(region)) {
+        const namedFirst = branch.length > 1 ? registeredAnsweringFirstStatement(region, gateText, branch[0]) : null
+        if (namedFirst === null && !new RegExp(`\\b${escapeRegExp(branch[0])}\\(`).test(region)) {
           problems.push(`${label(entry)}: 处理器区间里没有调用 ${branch[0]}(...)`)
         }
         for (let index = 1; index < branch.length; index += 1) {
-          const first = helperFirstStatement(gateText, branch[index - 1])
+          const first = index === 1 && namedFirst !== null ? namedFirst : helperFirstStatement(gateText, branch[index - 1])
           if (first === null || !new RegExp(`\\b${escapeRegExp(branch[index])}\\(`).test(first)) {
             problems.push(
               `${label(entry)}: ${gate.file} 里 ${branch[index - 1]} 的第一条语句不是 ${branch[index]}(...)：${first ?? '找不到定义'}`,
@@ -1120,15 +1137,21 @@ describe('(A) RBAC 判据不可用（isAdmin 抛错）时 fail-closed', () => {
   it('org-profile（ensurePlatformAdmin，处理器包在 answering 里）-> 固定 503 ORG_PROFILE_UNAVAILABLE，不回显、下游零调用', async () => {
     rbac.isAdmin.mockRejectedValue(new Error('rbac unavailable'))
     const entries = REGISTRY.filter((candidate) => candidate.mount === 'org-profile')
-    expect(entries.map(label)).toEqual(['PUT /api/admin/org-profile [org-profile/platform]'])
+    expect(entries.map(label)).toEqual([
+      'PUT /api/admin/org-profile [org-profile/platform]',
+      'PUT /api/admin/org-profile/logo [org-profile/platform]',
+      'DELETE /api/admin/org-profile/logo [org-profile/platform]',
+    ])
     for (const entry of entries) {
-      const response = await send(entry, NON_ADMIN_USER, { name: 'Org Alpha', shortName: null, expectedVersion: 0 })
+      rbac.isAdmin.mockClear()
+      const response = await send(entry, NON_ADMIN_USER)
       expect(response.status, label(entry)).toBe(503)
       expect(response.body).toEqual({
         ok: false,
         error: { code: 'ORG_PROFILE_UNAVAILABLE', message: 'Organization profile is temporarily unavailable', details: undefined },
       })
       expect(JSON.stringify(response.body)).not.toContain('rbac unavailable')
+      expect(rbac.isAdmin).toHaveBeenCalledTimes(1)
       expect(rbac.isAdmin).toHaveBeenCalledWith('u-non-admin')
       expectDeniedEffects('platform', effectReport())
     }

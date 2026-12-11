@@ -860,6 +860,63 @@ export function defineStockPreparationProjectWriteLockRealDbCases(): void {
     }
     const countRows = async (sheetId: string) => Number((await q('SELECT COUNT(*)::int AS n FROM meta_records WHERE sheet_id = $1', [sheetId])).rows[0].n)
 
+    test('R88 replacement commits both rows together and rolls back failed retirement or creation', async () => {
+      const sb = await sandboxSheet('r88replace')
+      const records = sb.multitable.records
+      try {
+        const lock = createStockPreparationProjectWriteLock({ db: dbOn(clientA) })
+        const activeField: string = sb.target.fieldIdMap.active
+        const oldRow = await records.createRecord({ sheetId: sb.sheetId, data: { [activeField]: true } })
+        const unrelated = scope('r88replace-other')
+        await lock.withProjectWriteLease(unrelated, { purpose: 'small_apply', runId: 'r88-other' }, async (guard: any) => {
+          await expect(records.replaceStockPreparationRecord!({
+            sheetId: sb.sheetId,
+            predecessorId: oldRow.id,
+            expectedVersion: oldRow.version,
+            predecessorChanges: { [activeField]: false },
+            data: { [activeField]: true },
+            writeFence: guard.hostWriteFence(),
+          })).rejects.toMatchObject({ code: 'PLUGIN_WRITE_FENCE_NOT_ALLOWED' })
+        })
+        await lock.withProjectWriteLease(sb.key, { purpose: 'small_apply', runId: 'r88-replace' }, async (guard: any) => {
+          const replace = (overrides: Partial<Parameters<NonNullable<typeof records.replaceStockPreparationRecord>>[0]> = {}) =>
+            records.replaceStockPreparationRecord!({
+              sheetId: sb.sheetId,
+              predecessorId: oldRow.id,
+              expectedVersion: oldRow.version,
+              predecessorChanges: { [activeField]: false },
+              data: { [activeField]: true },
+              writeFence: guard.hostWriteFence(),
+              ...overrides,
+            })
+          const assertOnlyOriginal = async () => {
+            expect(await countRows(sb.sheetId)).toBe(1)
+            expect(await records.getRecord({ sheetId: sb.sheetId, recordId: oldRow.id })).toMatchObject({
+              version: oldRow.version, data: { [activeField]: true },
+            })
+          }
+          await expect(replace({ expectedVersion: oldRow.version + 1 })).rejects.toMatchObject({ code: 'VERSION_CONFLICT' })
+          await assertOnlyOriginal()
+          await expect(replace({ predecessorChanges: { fld_r88_invalid: false } })).rejects.toThrow('Unknown fieldId')
+          await assertOnlyOriginal()
+          await expect(replace({ data: { fld_r88_invalid: true } })).rejects.toThrow('Unknown fieldId')
+          await assertOnlyOriginal()
+
+          const successor = await replace()
+          const versions = (await q(
+            'SELECT id, data, xmin::text AS tx FROM meta_records WHERE sheet_id = $1',
+            [sb.sheetId],
+          )).rows
+          expect(versions).toHaveLength(2)
+          expect(versions.find((row) => row.id === oldRow.id)?.data[activeField]).toBe(false)
+          expect(versions.find((row) => row.id === successor.id)?.data[activeField]).toBe(true)
+          expect(new Set(versions.map((row) => row.tx)).size).toBe(1)
+        })
+      } finally {
+        await dropSheet(sb.sheetId)
+      }
+    }, 60000)
+
     // THE FREEZE CASE (coordinator's spec): the plan is two ADDs; A is frozen between its LAST pre-write CAS and its
     // LAST create (in the records wrapper, after fenceBeforeWrite, before the real host call); the lease lapses; B
     // takes over and writes; A resumes into the real host records API.

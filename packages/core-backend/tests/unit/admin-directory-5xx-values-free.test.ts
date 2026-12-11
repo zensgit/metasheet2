@@ -106,6 +106,13 @@ const pgMocks = vi.hoisted(() => ({
   transaction: vi.fn(),
 }))
 
+const ownerReviewMocks = vi.hoisted(() => ({
+  listDirectoryAccountOwnerConflicts: vi.fn(),
+  retainDirectoryAccountOwner: vi.fn(),
+}))
+vi.mock('../../src/directory/account-owner-review', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/directory/account-owner-review')>(), ...ownerReviewMocks,
+}))
 const connectionMocks = vi.hoisted(() => ({ previewDirectoryConnectionDisable: vi.fn(), disableDirectoryConnection: vi.fn() }))
 vi.mock('../../src/directory/connection-disable', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/directory/connection-disable')>(), ...connectionMocks,
@@ -409,6 +416,18 @@ const CATCH_SITES: Site[] = [
     outcome: helper('DIRECTORY_RUN_FAILED', 'Failed to load sync run'),
   },
   {
+    owner: 'GET /integrations/:integrationId/runs/:runId/ownership-conflicts',
+    calls: [{ method: 'get', path: '/integrations/:integrationId/runs/:runId/ownership-conflicts', params: { ...INTEGRATION, runId: RUN_ID } }],
+    fail: rejectWith(ownerReviewMocks.listDirectoryAccountOwnerConflicts),
+    outcome: helper('DIRECTORY_OWNER_REVIEW_FAILED', 'Failed to load directory ownership conflicts'),
+  },
+  {
+    owner: 'POST /integrations/:integrationId/runs/:runId/ownership-conflicts/:accountId/retain',
+    calls: [{ method: 'post', path: '/integrations/:integrationId/runs/:runId/ownership-conflicts/:accountId/retain', params: { ...INTEGRATION, ...ACCOUNT, runId: RUN_ID } }],
+    fail: rejectWith(ownerReviewMocks.retainDirectoryAccountOwner),
+    outcome: helper('DIRECTORY_OWNER_REVIEW_FAILED', 'Failed to retain directory account ownership'),
+  },
+  {
     owner: 'GET /integrations/:integrationId/schedule',
     calls: [{ method: 'get', path: '/integrations/:integrationId/schedule', params: INTEGRATION }],
     fail: rejectWith(syncMocks.getDirectorySyncScheduleSnapshot),
@@ -707,7 +726,7 @@ function collectStrings(value: unknown, out: string[] = []): string[] {
 const loggedTexts = (): string => collectStrings(warnSpy.mock.calls).join('\n')
 
 beforeEach(() => {
-  for (const group of [connectionMocks, syncMocks, webLoginMocks, alertDeliveryMocks, workNotificationMocks, workNotificationVerifyMocks, approvalCardMocks, evidenceMocks, schedulerMocks, auditMocks]) {
+  for (const group of [ownerReviewMocks, connectionMocks, syncMocks, webLoginMocks, alertDeliveryMocks, workNotificationMocks, workNotificationVerifyMocks, approvalCardMocks, evidenceMocks, schedulerMocks, auditMocks]) {
     for (const fn of Object.values(group)) fn.mockReset()
   }
   workNotificationVerifyMocks.buildDingTalkWorkNotificationVerifyAuditMeta.mockReturnValue({})
@@ -758,7 +777,7 @@ describe('routes/admin-directory.ts — every catch clause is enumerated (#6163 
     expect(clauses.filter((c) => !c.binding).map((c) => c.owner)).toEqual(BARE_CATCH_SITES.map((s) => s.owner))
     // The plain-text count, so a clause the AST walk could misread still has to be listed.
     expect(ROUTE_SOURCE.split('catch (').length - 1).toBe(CATCH_SITES.length)
-    expect(CATCH_SITES.length).toBe(40)
+    expect(CATCH_SITES.length).toBe(42)
   })
 
   it('every sendDirectoryFailure call in the route is a helper site of the table, with its code and literal fallback', () => {

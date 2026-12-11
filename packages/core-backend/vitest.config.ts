@@ -531,6 +531,10 @@ export default defineConfig({
       'tests/integration/realtime-authority-read.db.test.ts',
       'tests/integration/realtime-revalidation.db.test.ts',
       'tests/integration/realtime-yjs-startup-wiring.db.test.ts',
+      // The stop of the whole server with client connections open: one server process per case on a
+      // real PostgreSQL, started by the file itself. Excluded from the no-DB job so describe.skip cannot
+      // report it green.
+      'tests/integration/server-stop-open-connections.db.test.ts',
       // Realtime document control row: the migration and the conditional writes on a real PostgreSQL;
       // excluded from the no-DB job so describe.skip cannot report them green.
       'tests/integration/yjs-control-migration.db.test.ts',

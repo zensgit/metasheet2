@@ -1,6 +1,7 @@
 import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
 import { apiFetch } from '../utils/api'
-import { onAuthPrincipalChange, readStoredToken } from './authPrincipal'
+import { finishSessionOrgSwitch, reserveSessionOrgSwitch } from '../utils/explicitSessionOrg'
+import { onAuthPrincipalChange, readAuthSessionSignature, readStoredToken } from './authPrincipal'
 import { useAuth } from './useAuth'
 
 // Adapted from #5145's explicit list/switch flow. No default-login filtering,
@@ -24,13 +25,19 @@ export function useSessionOrg() {
 
   async function loadSessionOrgs() {
     const token = readStoredToken()
+    const signature = readAuthSessionSignature()
     const started = generation
     const request = ++listRequest
-    const current = () => started === generation && token === readStoredToken() && request === listRequest
+    const current = () => started === generation && signature === readAuthSessionSignature() && request === listRequest
     loading.value = true
     errorMessage.value = ''
     try {
-      if (!token) return
+      if (!token || signature === 'invalid') {
+        orgs.value = []
+        currentOrgId.value = null
+        if (token) errorMessage.value = 'SESSION_ORGS_UNAVAILABLE'
+        return
+      }
       const response = await apiFetch('/api/auth/session-orgs', { suppressUnauthorizedRedirect: true })
       const payload = await response.json()
       if (!current()) return
@@ -52,26 +59,43 @@ export function useSessionOrg() {
     const chosen = orgId.trim()
     const token = readStoredToken()
     if (!chosen || !token || switching.value) return false
+    const signature = readAuthSessionSignature()
+    if (signature === 'invalid') {
+      errorMessage.value = 'SESSION_ORG_SWITCH_REFUSED'
+      return false
+    }
     const started = generation
-    const current = () => started === generation && token === readStoredToken()
+    const current = () => started === generation && signature === readAuthSessionSignature()
     switching.value = true
     errorMessage.value = ''
     try {
-      const response = await apiFetch('/api/auth/session-org', {
-        method: 'POST', body: JSON.stringify({ orgId: chosen }), suppressUnauthorizedRedirect: true,
-      })
-      const payload = await response.json()
-      if (!current()) return false
-      const data = payload?.data
-      const memberships = orgs.value
-      if (!response.ok || payload?.success !== true || data?.currentOrgId !== chosen
-        || typeof data?.token !== 'string'
-        || !auth.setExplicitSessionOrg(data.token, chosen, token)) {
-        throw new Error('SESSION_ORG_SWITCH_REFUSED')
+      const intent = await reserveSessionOrgSwitch(current)
+      if (!intent || !current()) return false
+      let nextToken: string | null = null
+      try {
+        const response = await apiFetch('/api/auth/session-org', {
+          method: 'POST', body: JSON.stringify({ orgId: chosen }), suppressUnauthorizedRedirect: true,
+        })
+        const payload = await response.json()
+        if (response.ok && payload?.success === true && payload.data?.currentOrgId === chosen
+          && typeof payload.data.token === 'string') nextToken = payload.data.token
+      } catch {
+        // A refusal or network failure belongs only to the still-current choice.
       }
-      orgs.value = memberships
-      currentOrgId.value = chosen
-      return true
+      let publishedSignature: string | null = null
+      const published = await finishSessionOrgSwitch(intent, () => {
+        if (!current()) return false
+        const memberships = orgs.value
+        if (!nextToken || !auth.setExplicitSessionOrg(nextToken, chosen, token)) {
+          errorMessage.value = 'SESSION_ORG_SWITCH_REFUSED'
+          return false
+        }
+        orgs.value = memberships
+        currentOrgId.value = chosen
+        publishedSignature = readAuthSessionSignature()
+        return true
+      })
+      return published && publishedSignature !== 'invalid' && publishedSignature === readAuthSessionSignature()
     } catch {
       if (current()) errorMessage.value = 'SESSION_ORG_SWITCH_REFUSED'
       return false

@@ -222,6 +222,7 @@
               :field-errors="editorState.fieldErrors"
               :server-updated="editorState.serverUpdated"
               :pending="detailActionPending"
+              :reminder-reloaded="editorState.reminderReloaded"
               @update:draft="onEditorDraftUpdate"
               @submit="onPatchTask"
               @discard="onEditorDiscard"
@@ -434,7 +435,7 @@
                   </template>
                   <template v-else>
                     <span data-testid="tasks-detail-comment-body">{{ comment.deleted ? t.commentDeleted : comment.body }}</span>
-                    <!-- Scoped name, else the directory name, else the id. Edit and delete go by the id. -->
+                    <!-- Scoped name, else the directory name, else the id; shared names get a · id suffix to distinguish people. Edit and delete go by the id. -->
                     <span data-testid="tasks-detail-comment-author" :data-author-id="comment.authorId">{{ personName(comment.authorId) }}</span>
                     <span
                       v-if="isDeactivatedPerson(comment.authorId)"
@@ -722,7 +723,7 @@
                  can succeed and change nothing (the detail turns such a click off and says why). -->
             <!-- Keep the loaded rows visible while another page is requested. -->
             <p
-              v-if="listResult.kind === 'ok' && listResult.truncated && listResult.total !== null"
+              v-if="listResult.kind === 'ok' && listResult.truncated && listResult.total !== null && listResult.items.length < listResult.total"
               class="tasks-view__message"
               data-testid="tasks-list-truncated"
             >{{ fmt.listTruncated(listResult.items.length, listResult.total) }}</p>
@@ -917,7 +918,7 @@ import {
   checkTaskTitle,
   createEditorState,
   initDraft,
-  rebaseDraft,
+  rebaseDraftWithReminderStatus,
   usableViewerTimeZone,
   type CreateDueCode,
   type EditorErrorSlot,
@@ -990,7 +991,7 @@ function clearSearchTimer(): void {
 type ListRenderState =
   | { kind: 'loading' }
   // More task pages remain; personal sorting stays off until they have loaded.
-  | { kind: 'ok'; items: TaskListItem[]; truncated: boolean; total: number | null; nextOffset: number }
+  | { kind: 'ok'; items: TaskListItem[]; truncated: boolean; total: number | null; nextOffset: number; nextCursor?: string | null }
   | { kind: 'empty' }
   // `invalidSearch`: the server refused the search text (only text the box cannot rule out itself,
   // such as a paste that normalizes to more than the limit), so the viewer can act on it unlike a
@@ -1316,7 +1317,7 @@ let listGeneration = 0
 let listPageToken = 0
 
 /** Every page uses the current view, status and title search. */
-function readList(page?: { offset: number }): ReturnType<typeof listTasks> {
+function readList(page?: { offset: number } | { cursor: string }): ReturnType<typeof listTasks> {
   const q = activeSearch.value
   return q === ''
     ? listTasks(currentView.value, page, currentStatus.value)
@@ -1341,7 +1342,7 @@ async function loadList(): Promise<void> {
     listResult.value =
       result.items.length === 0
         ? { kind: 'empty' }
-        : { kind: 'ok', items: result.items, truncated: result.total !== undefined && result.items.length < result.total, total: result.total ?? null, nextOffset: result.items.length }
+        : { kind: 'ok', items: result.items, truncated: result.nextCursor !== undefined ? result.nextCursor !== null : result.total !== undefined && result.items.length < result.total, total: result.total ?? null, nextOffset: result.items.length, nextCursor: result.nextCursor }
     return
   }
   if (result.kind === 'org_missing') {
@@ -1371,7 +1372,7 @@ async function reloadListQuietly(): Promise<void> {
     listResult.value =
       result.items.length === 0
         ? { kind: 'empty' }
-        : { kind: 'ok', items: result.items, truncated: result.total !== undefined && result.items.length < result.total, total: result.total ?? null, nextOffset: result.items.length }
+        : { kind: 'ok', items: result.items, truncated: result.nextCursor !== undefined ? result.nextCursor !== null : result.total !== undefined && result.items.length < result.total, total: result.total ?? null, nextOffset: result.items.length, nextCursor: result.nextCursor }
     return
   }
   if (result.kind === 'org_missing') {
@@ -1389,7 +1390,7 @@ async function loadMoreTasks(): Promise<void> {
   loadMoreFailed.value = false
   try {
     if (!peopleIdentityHolds()) return
-    const result = await readList({ offset: state.nextOffset })
+    const result = await readList(typeof state.nextCursor === 'string' ? { cursor: state.nextCursor } : { offset: state.nextOffset })
     if (mine !== listGeneration || !peopleIdentityHolds()) return
     if (result.kind === 'org_missing') {
       orgMissingFromAction.value = true
@@ -1399,11 +1400,15 @@ async function loadMoreTasks(): Promise<void> {
       loadMoreFailed.value = true
       return
     }
+    if (typeof state.nextCursor === 'string' && result.nextCursor === undefined) {
+      await loadList()
+      return
+    }
     const itemsById = new Map(state.items.map((item) => [item.id, item]))
     for (const item of result.items) itemsById.set(item.id, item)
     const items = [...itemsById.values()]
     const total = result.total ?? state.total
-    const truncated = total !== null && items.length < total
+    const truncated = result.nextCursor !== undefined ? result.nextCursor !== null : total !== null && items.length < total
     if (result.items.length === 0 && truncated) {
       await loadList()
       return
@@ -1414,6 +1419,7 @@ async function loadMoreTasks(): Promise<void> {
       truncated,
       total,
       nextOffset: state.nextOffset + result.items.length,
+      nextCursor: result.nextCursor,
     }
   } catch {
     if (mine !== listGeneration || !peopleIdentityHolds()) return
@@ -1460,8 +1466,36 @@ async function loadTaskPeople(id: string): Promise<void> {
   taskPeopleReady.value = true
 }
 
+function personBaseName(userId: string): string {
+  return taskPeople.value?.get(userId)?.name || memberPeople.nameOf(userId)
+}
+
+// Count distinct assignees, followers and authors of comments currently shown so shared names use name · id, as in the list members dialog; the creator is not shown on this page.
+// An edited comment contributes no author because its author label is hidden, but another visible comment by that author still counts.
+const personNameCounts = computed(() => {
+  const counts = new Map<string, number>()
+  const detail = detailResult.value
+  if (detail.kind !== 'ok') return counts
+  const userIds = new Set([
+    ...detail.task.assignees.map((assignee) => assignee.userId),
+    ...(followersState.value ?? []),
+  ])
+  if (commentsResult.value.kind === 'ok') {
+    for (const comment of commentsResult.value.items) {
+      if (comment.id !== editingCommentId.value) userIds.add(comment.authorId)
+    }
+  }
+  for (const userId of userIds) {
+    const name = personBaseName(userId)
+    if (name) counts.set(name, (counts.get(name) ?? 0) + 1)
+  }
+  return counts
+})
+
 function personName(userId: string): string {
-  return taskPeople.value?.get(userId)?.name || memberPeople.nameOf(userId) || userId
+  const name = personBaseName(userId)
+  if (!name) return userId
+  return (personNameCounts.value.get(name) ?? 0) > 1 ? `${name} · ${userId}` : name
 }
 
 function isDeactivatedPerson(userId: string): boolean {
@@ -2345,15 +2379,17 @@ async function onDeleteConfirm(): Promise<void> {
 // ---------------------------------------------------------------------------------------------
 
 /** The editor state: `EditorState` plus the canonical values the draft was taken from (`base`,
- *  what `rebaseDraft` and `dirty` compare against) and a `form` slot for a code that names no
+ *  what `rebaseDraftWithReminderStatus` and `dirty` compare against) and a `form` slot for a code that names no
  *  field. */
 interface DetailEditorState extends EditorState {
   fieldErrors: Partial<Record<EditorErrorSlot, string>>
   base: TaskDraft | null
+  /** A reload replaced an explicit keep of the previous reminder. Cleared on discard, a new task, save, a clean draft, or a fresh reminder choice. */
+  reminderReloaded: boolean
 }
 
 function createDetailEditorState(): DetailEditorState {
-  return { ...createEditorState(), base: null }
+  return { ...createEditorState(), base: null, reminderReloaded: false }
 }
 
 const editorState = ref<DetailEditorState>(createDetailEditorState())
@@ -2371,7 +2407,7 @@ const editorAvailable = computed(() => {
 // any code after an `await loadDetail(...)` runs — and the editor's own handlers below see the
 // state this produced.
 // - a clean draft (or none yet) takes the reloaded values;
-// - a dirty draft is carried across (`rebaseDraft`, `[fe-19]`); after the editor's own 409 reload
+// - a dirty draft is carried across (`rebaseDraftWithReminderStatus`, `[fe-19]`); after the editor's own 409 reload
 //   the phase becomes `conflict`, after any other reload the viewer is told the server changed;
 // - `pending` / `reloading` are the editor's own phases; the PATCH-ok path resets the state to a
 //   clean one before it reloads, so that reload just re-initializes the draft.
@@ -2389,16 +2425,19 @@ watch(
         dirty: false,
         serverUpdated: false,
         phase: state.phase === 'reloading' ? 'conflict' : state.phase,
+        reminderReloaded: false,
       }
       return
     }
-    const draft = rebaseDraft(state.base, state.draft, fresh)
+    const { draft, reminderSuperseded } = rebaseDraftWithReminderStatus(state.base, state.draft, fresh)
     const dirty = buildTaskPatch(next.task, draft) !== null
+    // The note stays across later reloads until the draft is clean or the viewer chooses again.
+    const reminderReloaded = dirty && (reminderSuperseded || state.reminderReloaded)
     if (state.phase === 'reloading') {
-      editorState.value = { ...state, draft, base: fresh, dirty, phase: 'conflict', serverUpdated: false }
+      editorState.value = { ...state, draft, base: fresh, dirty, phase: 'conflict', serverUpdated: false, reminderReloaded }
       return
     }
-    editorState.value = { ...state, draft, base: fresh, dirty, serverUpdated: dirty }
+    editorState.value = { ...state, draft, base: fresh, dirty, serverUpdated: dirty, reminderReloaded }
   },
   { flush: 'sync' },
 )
@@ -2406,7 +2445,14 @@ watch(
 function onEditorDraftUpdate(next: TaskDraft): void {
   const state = editorState.value
   if (state.base === null) return
-  editorState.value = { ...state, draft: next, dirty: buildTaskPatch(state.base, next) !== null, fieldErrors: {} }
+  const dirty = buildTaskPatch(state.base, next) !== null
+  editorState.value = {
+    ...state,
+    draft: next,
+    dirty,
+    fieldErrors: {},
+    reminderReloaded: state.reminderReloaded && dirty && !next.remindTouched,
+  }
 }
 
 /** "Discard my changes": the draft goes back to the task's current values. */

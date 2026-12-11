@@ -161,9 +161,9 @@ export type GetTaskResult =
 type BaseResultKind = 'org_missing' | 'forbidden' | 'not_found' | 'error'
 
 export type ListTasksResult =
-  /** `total` (M4, PR-3a S3) is present when the body carries it as a non-negative integer and
-   *  absent otherwise; a body with a malformed `total` is an `error`. */
-  | { kind: 'ok'; items: TaskListItem[]; total?: number }
+  /** `total` is an optional non-negative integer; a malformed value is an error.
+   *  `nextCursor` continues paging, null ends it, and absence means offset paging. */
+  | { kind: 'ok'; items: TaskListItem[]; total?: number; nextCursor?: string | null }
   | { kind: 'predicate_error' }
   | { kind: BaseResultKind; status?: number }
 
@@ -287,6 +287,8 @@ export function resolveViewerTimeZone(): string {
 /** G2-core: the closed set of `GET /api/tasks?status=` (open | done | all). */
 export type TaskStatusFilter = 'open' | 'done' | 'all'
 
+export type TaskPage = { offset: number; cursor?: never } | { cursor: string; offset?: never }
+
 /** `GET /api/tasks?view=…`. Without `page` the request string is the M2 one; with it, the M4
  *  page parameters are appended (`limit` fixed at `TASK_PAGE_LIMIT`). The views call it without
  *  `page`; `total` is parsed but not used (`[fe-10]`). G2-core: `status`, when given, is sent as
@@ -295,11 +297,11 @@ export type TaskStatusFilter = 'open' | 'done' | 'all'
  *  default for an absent status. Title search: `q`, when given and not empty, is sent as `&q=` after
  *  the status (and before the page); without it the request string is unchanged. Encoding is inside
  *  the `try`: text that cannot be encoded (a lone surrogate) reads as a failed request, not a throw. */
-export async function listTasks(view: TaskView, page?: { offset: number }, status?: TaskStatusFilter, q?: string): Promise<ListTasksResult> {
+export async function listTasks(view: TaskView, page?: TaskPage, status?: TaskStatusFilter, q?: string): Promise<ListTasksResult> {
   const statusQuery = status === undefined ? '' : `&status=${encodeURIComponent(status)}`
-  const query = page === undefined ? '' : `&limit=${TASK_PAGE_LIMIT}&offset=${page.offset}`
   let response: Response
   try {
+    const query = page === undefined ? '' : `&${taskPageQuery(page)}`
     const searchQuery = q === undefined || q === '' ? '' : `&q=${encodeURIComponent(q)}`
     response = await apiFetch(`/api/tasks?view=${encodeURIComponent(view)}${statusQuery}${searchQuery}${query}`)
   } catch {
@@ -324,9 +326,11 @@ export async function listTasks(view: TaskView, page?: { offset: number }, statu
 
   if (!Array.isArray(record.items) || !record.items.every(isTaskListItem)) return { kind: 'error', status: response.status }
   const items = record.items
-  if (record.total === undefined) return { kind: 'ok', items }
+  if (record.nextCursor !== undefined && (!isNullableString(record.nextCursor) || record.nextCursor === '')) return { kind: 'error', status: response.status }
+  const cursor = record.nextCursor === undefined ? {} : { nextCursor: record.nextCursor }
+  if (record.total === undefined) return { kind: 'ok', items, ...cursor }
   if (!isNonNegativeInteger(record.total)) return { kind: 'error', status: response.status }
-  return { kind: 'ok', items, total: record.total }
+  return { kind: 'ok', items, total: record.total, ...cursor }
 }
 
 function isNullableString(value: unknown): value is string | null {
@@ -1194,21 +1198,23 @@ export async function deleteTask(id: string): Promise<DeleteTaskResult> {
 // RULED(2026-10-07): [R15] — the page size every M4 collection endpoint is read with (the
 // server's upper bound) and the offset form.
 export const TASK_PAGE_LIMIT = 100
-/** Upper bound on pages one "read every page" call makes; past it the result has
- *  `items.length < total`. The value follows `COMMENTS_MAX_PAGES` (`[fe-13]`). */
+/** Bounds requests in one read-all call, including a restart. A remaining cursor or,
+ *  in offset mode, fewer items than total signals an incomplete read. */
 export const TASK_MAX_PAGES = 20
 
 /** Result of every M4 collection read. `org_missing` is the degraded body; a 404 is
  *  `not_found` (the list-scoped reads fold a missing org into it as well). */
 export type CollectionResult<T> =
-  | { kind: 'ok'; items: T[]; total: number }
+  /** `total` is the collection count. For task items, `nextCursor` continues paging,
+   *  null ends it, and absence means offset paging; other collections omit it. */
+  | { kind: 'ok'; items: T[]; total: number; nextCursor?: string | null }
   | { kind: 'org_missing' }
   | { kind: 'forbidden' }
   | { kind: 'not_found' }
   | { kind: 'error'; status?: number }
 
 /** One page of a collection endpoint. */
-async function readCollection<T>(path: string, isItem: (value: unknown) => value is T): Promise<CollectionResult<T>> {
+async function readCollection<T>(path: string, isItem: (value: unknown) => value is T, withCursor = false): Promise<CollectionResult<T>> {
   let response: Response
   try {
     response = await apiFetch(path)
@@ -1228,24 +1234,43 @@ async function readCollection<T>(path: string, isItem: (value: unknown) => value
   }
   if (!Array.isArray(record.items) || !record.items.every(isItem)) return { kind: 'error', status: response.status }
   if (!isNonNegativeInteger(record.total)) return { kind: 'error', status: response.status }
+  if (withCursor && record.nextCursor !== undefined) {
+    if (!isNullableString(record.nextCursor) || record.nextCursor === '') return { kind: 'error', status: response.status }
+    return { kind: 'ok', items: record.items, total: record.total, nextCursor: record.nextCursor }
+  }
   return { kind: 'ok', items: record.items, total: record.total }
 }
 
 /** Reads page after page (the `listComments` loop): the offset advances by rows read, a row seen
- *  twice is kept once by key, an empty page or `rowsRead >= total` ends the read, `isSuperseded`
- *  ends it early, `TASK_MAX_PAGES` bounds it. Any page failing fails the whole read. */
+ *  twice is kept once by key. An empty page ends the read; otherwise cursor mode stops at a null
+ *  `nextCursor`, and offset mode stops at `rowsRead >= total`. `isSuperseded` ends it early,
+ *  `TASK_MAX_PAGES` bounds it. Any page failing fails the whole read. */
 async function collectPages<T>(
-  fetchPage: (offset: number) => Promise<CollectionResult<T>>,
+  fetchPage: (offset: number, cursor?: string) => Promise<CollectionResult<T>>,
   keyOf: (item: T) => string,
-  options: { isSuperseded?: () => boolean } = {},
+  options: { isSuperseded?: () => boolean; withCursor?: boolean; cursor?: string } = {},
 ): Promise<CollectionResult<T>> {
   const items: T[] = []
   const seen = new Set<string>()
   let rowsRead = 0
   let total = 0
+  let nextCursor: string | null | undefined = options.cursor
+  let withCursor = options.withCursor
   for (let page = 0; page < TASK_MAX_PAGES; page += 1) {
-    const result = await fetchPage(rowsRead)
+    const cursor = withCursor ? nextCursor ?? undefined : undefined
+    const result = await fetchPage(rowsRead, cursor)
     if (result.kind !== 'ok') return result
+    if (cursor !== undefined && result.nextCursor === undefined) {
+      // An older server repeats its first page when it ignores a cursor.
+      items.length = 0
+      seen.clear()
+      rowsRead = 0
+      total = result.total
+      nextCursor = undefined
+      withCursor = false
+      if (options.isSuperseded?.()) break
+      continue
+    }
     rowsRead += result.items.length
     for (const item of result.items) {
       const key = keyOf(item)
@@ -1254,15 +1279,22 @@ async function collectPages<T>(
       items.push(item)
     }
     total = result.total
-    if (result.items.length === 0 || rowsRead >= total) break
+    if (withCursor) nextCursor = result.nextCursor
+    if (result.items.length === 0 || (withCursor && nextCursor !== undefined ? nextCursor === null : rowsRead >= total)) break
     if (options.isSuperseded?.()) break
   }
-  return { kind: 'ok', items, total: Math.max(total, rowsRead) }
+  return { kind: 'ok', items, total: Math.max(total, rowsRead),
+    ...(withCursor && nextCursor !== undefined ? { nextCursor } : {}),
+  }
 }
 
 /** Options of every "read every page" function. */
 export interface ReadAllOptions {
   isSuperseded?: () => boolean
+}
+
+function taskPageQuery(page: TaskPage): string {
+  return page.cursor === undefined ? pageQuery(page.offset) : `limit=${TASK_PAGE_LIMIT}&cursor=${encodeURIComponent(page.cursor)}`
 }
 
 function pageQuery(offset: number): string {
@@ -1737,14 +1769,14 @@ function isTaskListItem(value: unknown): value is TaskListItem {
   return isNullableString(record.due_date) && isNullableString(record.due_time) && isNullableString(record.time_zone)
 }
 
-/** `GET /api/task-lists/:id/items`, every page. Past `TASK_MAX_PAGES` the result has
- *  `items.length < total`. */
-export async function listTaskListItems(id: string, options: ReadAllOptions = {}): Promise<CollectionResult<TaskListItem>> {
+/** Reads every page of named list items. At the page bound, a remaining cursor or,
+ *  in offset mode, fewer items than total signals an incomplete read. */
+export async function listTaskListItems(id: string, options: ReadAllOptions & { cursor?: string } = {}): Promise<CollectionResult<TaskListItem>> {
   if (!isPathSafeSegment(id)) return { kind: 'not_found' }
   return collectPages(
-    (offset) => readCollection(`${listPath(id, '/items')}?${pageQuery(offset)}`, isTaskListItem),
+    (offset, cursor) => readCollection(`${listPath(id, '/items')}?${taskPageQuery(cursor === undefined ? { offset } : { cursor })}`, isTaskListItem, true),
     (item) => item.id,
-    options,
+    { ...options, withCursor: true },
   )
 }
 

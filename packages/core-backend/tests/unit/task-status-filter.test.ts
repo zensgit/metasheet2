@@ -26,6 +26,7 @@ const state = vi.hoisted(() => ({
 vi.mock('../../src/db/pg', () => {
   async function record(sql: string, params?: unknown[]) {
     state.calls.push({ sql, params })
+    if (sql.includes(' FROM task_lists WHERE ')) return { rows: [{ id: 'list', created_by: 'usr_g2', my_role: 'owner' }] }
     if (sql.startsWith('SELECT count(*)')) return { rows: [{ n: state.count }] }
     return { rows: [] }
   }
@@ -95,7 +96,7 @@ describe('G2-core service: list and total share one status condition', () => {
       expect(snapshotReads()).toHaveLength(2)
       const base = buildTaskScopeCondition({ view, actorParam: ME, orgParam: ORG })
       const [list, count] = snapshotReads()
-      expect(list.sql).toContain('AS subtask_progress FROM tasks WHERE')
+      expect(list.sql).toContain('AS subtask_progress, ')
       expect(list.sql).toContain('child.created_by = $1')
       expect(whereOf(list.sql)).toBe(`${base.sql}${CLAUSE[status]}`)
       expect(whereOf(count.sql)).toBe(`${base.sql}${CLAUSE[status]}`)
@@ -166,7 +167,7 @@ describe('G2-core route: GET /api/tasks?status=', () => {
     state.count = '7'
     const res = await request(pinned.url()).get('/api/tasks').query({ view: 'created', status })
     expect(res.status).toBe(200)
-    expect(res.body).toEqual({ items: [], total: 7 })
+    expect(res.body).toEqual({ items: [], total: 7, nextCursor: null })
     for (const call of snapshotReads()) expect(whereOf(call.sql).endsWith(CLAUSE[status])).toBe(true)
   })
 
@@ -222,7 +223,7 @@ describe('search service: list and total share one title clause', () => {
     expect(whereOf(list.sql)).toBe(`${base.sql}${SEARCH(3)}`)
     expect(whereOf(count.sql)).toBe(`${base.sql}${SEARCH(3)}`)
     expect(list.sql).toContain('LIMIT $4 OFFSET $5')
-    expect(list.params).toEqual([ME, ORG, '%alpha%', 10, 20])
+    expect(list.params).toEqual([ME, ORG, '%alpha%', 11, 20])
     expect(count.params).toEqual([ME, ORG, '%alpha%'])
     // The scope builder emits the parent predicate once. The child read scopes its own rows.
     expect(whereOf(list.sql).split('org_id')).toHaveLength(base.sql.split('org_id').length)
@@ -240,7 +241,7 @@ describe('search service: list and total share one title clause', () => {
     await listTasksPage({ orgId: ORG, actorId: ME, view: 'any_role', status: 'open', q: undefined })
     expect(state.calls.slice(0, 3)).toEqual(state.calls.slice(3))
     expect(state.calls[1].sql).not.toContain('ILIKE')
-    expect(state.calls[1].params).toEqual([ME, ORG, 100, 0])
+    expect(state.calls[1].params).toEqual([ME, ORG, 101, 0])
   })
 
   it.each([
@@ -256,7 +257,7 @@ describe('search service: list and total share one title clause', () => {
   ])('search|svc|%s: the value reaches the statement only as an escaped bind', async (_label, q, pattern) => {
     await listTasksPage({ orgId: ORG, actorId: ME, view: 'assigned', q })
     const [list, count] = snapshotReads()
-    expect(list.params).toEqual([ME, ORG, pattern, 100, 0])
+    expect(list.params).toEqual([ME, ORG, pattern, 101, 0])
     expect(count.params).toEqual([ME, ORG, pattern])
     for (const { sql } of [list, count]) expect(sql).not.toContain(q.trim() || q)
   })
@@ -297,11 +298,11 @@ describe('search route: GET /api/tasks?q=', () => {
     state.count = '3'
     const res = await request(pinned.url()).get('/api/tasks').query({ view: 'created', status: 'open', q: ' alpha ', limit: '2', offset: '4' })
     expect(res.status).toBe(200)
-    expect(res.body).toEqual({ items: [], total: 3 })
+    expect(res.body).toEqual({ items: [], total: 3, nextCursor: null })
     const reads = snapshotReads()
     const base = buildTaskScopeCondition({ view: 'created', actorParam: ME, orgParam: ORG })
     for (const call of reads) expect(whereOf(call.sql)).toBe(`${base.sql}${CLAUSE.open}${SEARCH(3)}`)
-    expect(reads[0].params).toEqual([ME, ORG, '%alpha%', 2, 4])
+    expect(reads[0].params).toEqual([ME, ORG, '%alpha%', 3, 4])
     expect(reads[1].params).toEqual([ME, ORG, '%alpha%'])
   })
 
@@ -349,5 +350,37 @@ describe('search route: GET /api/tasks?q=', () => {
       expect(withQ, path).toEqual(state.calls)
       expect(withQ.length, path).toBeGreaterThan(0)
     }
+  })
+})
+
+describe.each([
+  { path: '/api/tasks', params: [ME, ORG] },
+  { path: '/api/task-lists/list/items', params: ['list', ORG, ME] },
+])('cursor route $path', ({ path, params }) => {
+  const updatedAt = '2026-12-11T00:00:00.000001Z'
+  const cursor = Buffer.from(JSON.stringify([updatedAt, 'task'])).toString('base64url')
+
+  it.each([
+    ['a malformed', '!'],
+    ['an overlong', Buffer.from(JSON.stringify([updatedAt, 'x'.repeat(351)])).toString('base64url')],
+  ])('refuses %s cursor with INVALID_CURSOR', async (_label, value) => {
+    const response = await request(pinned.url()).get(path).query({ cursor: value })
+    expect(response.status).toBe(422)
+    expect(response.body).toEqual({ error: { code: 'INVALID_CURSOR' } })
+    expect(state.calls.some(({ sql }) => sql.includes(' FROM tasks WHERE '))).toBe(false)
+  })
+
+  it('passes a valid cursor to the list keyset condition', async () => {
+    const response = await request(pinned.url()).get(path).query({ cursor, limit: '2' })
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({ items: [], total: 0, nextCursor: null })
+    const list = state.calls.find(({ sql }) => sql.startsWith('SELECT ') && sql.includes(' AS cursor_updated_at FROM tasks WHERE '))!
+    const n = params.length + 1
+    expect(list.sql).toContain(`AND (tasks.updated_at, tasks.id) < ($${n}::timestamptz, $${n + 1}::text) ORDER BY tasks.updated_at DESC, tasks.id DESC LIMIT $${n + 2}`)
+    expect(list.sql).not.toContain(' OFFSET ')
+    expect(list.params).toEqual([...params, updatedAt, 'task', 3])
+    const count = state.calls.find(({ sql }) => sql.startsWith('SELECT count(*)'))!
+    expect(count.sql).not.toContain('(tasks.updated_at, tasks.id) <')
+    expect(count.params).toEqual(path === '/api/tasks' ? params : params.slice(0, 2))
   })
 })
