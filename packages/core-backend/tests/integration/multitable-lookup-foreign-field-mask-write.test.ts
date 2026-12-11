@@ -21,6 +21,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { usePinnedServer } from '../utils/pinned-server'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 
@@ -91,6 +92,8 @@ async function seedMainRecord(recordId: string, seededFormula: number) {
 }
 
 describeIfDatabase('multitable formula-over-lookup foreign-field mask — write corruption (B1, real DB)', () => {
+  const singlePatchServer = usePinnedServer()
+
   beforeAll(async () => {
     app = buildApp(ALLOW_USER)
 
@@ -216,11 +219,13 @@ describeIfDatabase('multitable formula-over-lookup foreign-field mask — write 
   ])('single-record PATCH $label', async ({ key, userId, data, seed, expected }) => {
     const recordId = `rec_fw_single_${key}_${TS}`
     await seedMainRecord(recordId, seed)
-    const res = await request(buildApp(userId)).patch(`/api/multitable/records/${recordId}`).send({
+    singlePatchServer.setApp(buildApp(userId))
+    const res = await request(singlePatchServer.url()).patch(`/api/multitable/records/${recordId}`).send({
       sheetId: MS,
       expectedVersion: 1,
       data,
     })
+    expect(res.type).toBe('application/json')
     expect(res.status, res.body.error?.code).toBe(200)
     expect(await readVersion(recordId)).toBe(2)
     expect(await readFormula(recordId)).toBe(expected)
