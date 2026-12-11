@@ -112,7 +112,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     it('reports ready with every blocker at zero, and the guard accepts shadow -> enforcing', async () => {
       const report = await readDirectorySourcesReadinessSnapshot(handler => withClient(handler))
       expect(report).toMatchObject({
-        rule: { rule: 'directory_sources', mode: 'shadow', revision: 1 }, ready: true,
+        mode: 'shadow', ready: true,
         blockers: { enterpriseInSeveralOrganizations: 0, emptyEnterpriseKey: 0, severalSyncConnections: 0, accountsSplitAcrossConnections: 0 },
       })
       await inTransaction(async client => {
@@ -264,6 +264,19 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     })
   })
 
+  describe('readiness counts', () => {
+    it('counts an organization with several enterprises once, even under two providers', async () => {
+      const org = `o-${uid()}`
+      await inTransaction(async client => {
+        const before = (await readDirectorySourcesReadinessSnapshotOn(client)).organizationsWithSeveralEnterprises
+        for (const [provider, corp] of [['dingtalk', 'corp-p1a'], ['dingtalk', 'corp-p1b'], ['feishu', 'corp-p2a'], ['feishu', 'corp-p2b']]) {
+          await connection(org, corp, { provider, client })
+        }
+        expect((await readDirectorySourcesReadinessSnapshotOn(client)).organizationsWithSeveralEnterprises - before).toBe(1)
+      })
+    })
+  })
+
   describe('named two-session cases', () => {
     it('unbind and a manual sync start: whichever commits first wins, the other is refused', async () => {
       const org = `o-${uid()}`
@@ -345,7 +358,7 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
   describe('backfill through the migration (seven shapes) and when down is refused', () => {
     it('lists sources and reports with the real queries', async () => {
       const listed = await listDirectorySourcesSnapshot(handler => withClient(handler))
-      expect(listed.rule).toMatchObject({ rule: 'directory_sources', mode: 'shadow' })
+      expect(listed.mode).toBe('shadow')
       expect(listed.items.length).toBeGreaterThan(10)
       expect(listed.items.every(item => typeof item.integrationCount === 'number')).toBe(true)
     })
@@ -366,6 +379,45 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
         })
       }
       await pool.query(`UPDATE directory_integrations SET status = 'active' WHERE id = $1`, [id])
+    })
+
+    it('refuses down when an object it does not own lives in its schema or depends on its tables', async () => {
+      const cases: Array<[string, string]> = [
+        ['a function in schema mo', `CREATE FUNCTION mo.not_this_slice() RETURNS integer LANGUAGE sql AS 'SELECT 1'`],
+        ['a view on the sources', 'CREATE VIEW not_this_slice_sources AS SELECT org_id FROM org_directory_sources'],
+      ]
+      for (const [name, setup] of cases) {
+        await inTransaction(async c => {
+          await c.query(setup)
+          await expect(migration.down(kysely(c)), name).rejects.toMatchObject({ code: '2BP01' })
+        })
+      }
+    })
+
+    it('holds connection writes of an older image during the backfill: a connection created meanwhile gets its source', async () => {
+      // Start from the schema an older image sees: this slice rolled back (committed).
+      const reset = await client()
+      try { await reset.query('BEGIN'); await migration.down(kysely(reset)); await reset.query('COMMIT') } finally { await reset.end() }
+      const org = `o-${uid()}`
+      const [a, b] = [await client(), await client()]
+      try {
+        await a.query('BEGIN')
+        const steps = migration.MO_A1A_UP_STATEMENTS
+        const backfill = steps.findIndex(statement => statement.trimStart().startsWith('INSERT INTO org_directory_sources'))
+        expect(backfill).toBeGreaterThan(0)
+        for (const statement of steps.slice(0, backfill + 1)) await a.query(statement)
+        // The older image creates a connection after the sources were derived and before the foreign keys exist.
+        const created = b.query(`INSERT INTO directory_integrations (org_id, provider, name, corp_id) VALUES ($1, 'dingtalk', $2, 'corp-online')`, [org, `online-${uid()}`])
+          .then(() => null, (e: PgError) => e)
+        await expectWaiting(b)
+        for (const statement of steps.slice(backfill + 1)) await a.query(statement)
+        await a.query('COMMIT')
+        expect(await created).toBeNull()
+      } finally {
+        await a.query('ROLLBACK').catch(() => undefined)
+        await a.end(); await b.end()
+      }
+      expect((await sources(org)).map(s => [s.tenant_key, s.state, s.created_by])).toEqual([['corp-online', 'bound', 'system:auto']])
     })
 
     it('re-derives the sources of the seven shapes on up, never aborting', async () => {

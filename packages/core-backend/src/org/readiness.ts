@@ -4,9 +4,10 @@
  * Read-only and counts only: what turning `directory_sources` from `shadow` to `enforcing` would refuse today.
  * The four blockers are the same queries the switch guard runs (`mo.mo_oir_sources_guard`, B.2), so a report with
  * every blocker at zero is exactly a report the guard lets through. Nothing here names a person, an account or an
- * enterprise; later slices add their own sections next to this one.
+ * enterprise, an actor or a timestamp: the response type below is the whole allowed shape (the switch's mode, booleans
+ * and counts), and the route tests assert its exact keys. Later slices add their own sections next to this one.
  */
-import { readIsolationRule, type IsolationRuleState, type IsolationRulesQuery } from './isolation-rules'
+import { readIsolationRule, type IsolationRulesQuery } from './isolation-rules'
 
 export interface DirectorySourcesBlockers {
   /** Source rows whose enterprise is already held by another organization (claim number above 0). */
@@ -20,13 +21,14 @@ export interface DirectorySourcesBlockers {
 }
 
 export interface DirectorySourcesReadiness {
-  rule: IsolationRuleState | null
+  /** The persisted `directory_sources` switch mode (`shadow` / `enforcing`), or null before its row exists. */
+  mode: string | null
   /** True when every blocker is zero: the switch guard would accept `shadow -> enforcing`. */
   ready: boolean
   blockers: DirectorySourcesBlockers
-  /** What enforcing mode would have refused so far, per rule (the shadow log). */
-  shadowLog: Array<{ rule: string; count: number; lastNotedAt: string | null }>
-  /** Organizations holding more than one bound enterprise of one provider (today's union semantics). */
+  /** What enforcing mode would have refused so far: a count per rule of the shadow log. */
+  shadowLog: Array<{ rule: string; count: number }>
+  /** Organizations holding more than one bound enterprise of some provider (today's union semantics), each counted once. */
   organizationsWithSeveralEnterprises: number
   /** Enterprise transfers not yet applied or cancelled (`failed` can be scanned again); counted only, no production adapter exists. */
   unfinishedEnterpriseTransfers: number
@@ -49,7 +51,7 @@ const BLOCKER_SQL = `SELECT
     AS owner_split`
 
 const SUMMARY_SQL = `SELECT
-  (SELECT count(*) FROM (SELECT 1 FROM org_directory_sources WHERE state = 'bound'
+  (SELECT count(DISTINCT org_id) FROM (SELECT org_id FROM org_directory_sources WHERE state = 'bound'
       GROUP BY org_id, provider HAVING count(*) > 1) m) AS several_enterprises,
   (SELECT count(*) FROM provider_org_transfers WHERE status NOT IN ('applied', 'cancelled')) AS unfinished_transfers,
   (SELECT count(*) FROM org_directory_sources WHERE first_synced_at IS NULL) AS never_synced,
@@ -57,8 +59,7 @@ const SUMMARY_SQL = `SELECT
   (SELECT count(*) FROM org_directory_sources WHERE state = 'bound') AS bound,
   (SELECT count(*) FROM org_directory_sources WHERE state = 'unbound') AS unbound`
 
-const SHADOW_SQL = `SELECT rule, count(*) AS count, max(noted_at) AS last_noted_at
-  FROM org_directory_source_shadow_log GROUP BY rule ORDER BY rule`
+const SHADOW_SQL = `SELECT rule, count(*) AS count FROM org_directory_source_shadow_log GROUP BY rule ORDER BY rule`
 
 const n = (value: unknown): number => Number(value ?? 0)
 
@@ -75,14 +76,10 @@ export async function readDirectorySourcesReadiness(query: IsolationRulesQuery):
     accountsSplitAcrossConnections: n(b.owner_split),
   }
   return {
-    rule,
+    mode: rule?.mode ?? null,
     ready: Object.values(blockers).every(count => count === 0),
     blockers,
-    shadowLog: shadow.map(row => ({
-      rule: String(row.rule),
-      count: n(row.count),
-      lastNotedAt: row.last_noted_at instanceof Date ? row.last_noted_at.toISOString() : row.last_noted_at == null ? null : String(row.last_noted_at),
-    })),
+    shadowLog: shadow.map(row => ({ rule: String(row.rule), count: n(row.count) })),
     organizationsWithSeveralEnterprises: n(s.several_enterprises),
     unfinishedEnterpriseTransfers: n(s.unfinished_transfers),
     neverSyncedSources: n(s.never_synced),
@@ -143,9 +140,9 @@ export function readDirectorySourcesReadinessSnapshot(transaction: ReadTransacti
 }
 
 /** The source rows and the switch in one read-only snapshot (route entry point). */
-export function listDirectorySourcesSnapshot(transaction: ReadTransaction): Promise<{ rule: IsolationRuleState | null; items: DirectorySourceRow[] }> {
+export function listDirectorySourcesSnapshot(transaction: ReadTransaction): Promise<{ mode: string | null; items: DirectorySourceRow[] }> {
   return inReadOnlySnapshot(transaction, async query => ({
-    rule: await readIsolationRule(query, 'directory_sources'),
+    mode: (await readIsolationRule(query, 'directory_sources'))?.mode ?? null,
     items: await listDirectorySources(query),
   }))
 }

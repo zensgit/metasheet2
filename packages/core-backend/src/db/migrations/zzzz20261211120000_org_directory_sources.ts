@@ -290,6 +290,10 @@ END $$`,
   // Backfill, in the migration transaction and before the foreign keys exist. It never aborts: an enterprise
   // found in two organizations gets claim numbers 0, 1, ... in order of first appearance, and is reported instead
   // of refused.
+  // Hold the three directory tables still for the backfill: an image that creates a connection (or an account, or a
+  // run) while the sources are derived would otherwise commit a row the backfill never saw, and the foreign keys added
+  // below would fail the migration. Readers carry on; writers wait for this transaction and then meet the triggers.
+  `LOCK TABLE directory_integrations, directory_accounts, directory_sync_runs IN SHARE ROW EXCLUSIVE MODE`,
   `ALTER TABLE directory_sync_runs
     ADD COLUMN source_org_id text,
     ADD COLUMN source_provider text,
@@ -508,8 +512,18 @@ const DOWN: readonly string[] = [
   `DROP TABLE org_directory_sources`,
   // The switch table refuses row removal by trigger; the table itself goes with this slice.
   `DROP TABLE org_isolation_rules`,
-  `DROP SCHEMA mo CASCADE`,
+  // Exactly this slice's functions, then the schema without CASCADE: an object this slice does not know about (in
+  // `mo`, or depending on the tables above) makes the rollback fail instead of being dropped with it.
+  `DROP FUNCTION mo.mo_oir_sources_guard(), mo.mo_di_sync_owner(uuid, text, text, text),
+    mo.mo_di_source_reclaim(text, text, text), mo.mo_di_source_ensure(text, text, text, uuid),
+    mo.mo_ods_history_kept(), mo.mo_ods_guard(), mo.mo_ods_insert_guard(),
+    mo.mo_ods_admit(uuid, text, text, smallint, smallint), mo.mo_ods_note(text, text, text, text, uuid, text),
+    mo.mo_oir_guard(), mo.mo_refuse_row_removal(), mo.mo_multi_org_latched(), mo.mo_rule_mode(text)`,
+  `DROP SCHEMA mo`,
 ]
+
+/** The `up` statements in order; tests run them one by one to interleave a second session at a chosen point. */
+export const MO_A1A_UP_STATEMENTS: readonly string[] = UP
 
 export async function up(db: Kysely<unknown>): Promise<void> {
   for (const statement of UP) await sql.raw(statement).execute(db)
