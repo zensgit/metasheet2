@@ -42,6 +42,22 @@ describe('todo center api client', () => {
     })
   })
 
+  it.each([
+    {},
+    { dueDate: '2031-01-03', dueTime: null },
+    { dueDate: '2031-01-03', dueTime: '09:30:00' },
+    { dueDate: null, dueTime: null },
+    { dueDate: 42, dueTime: false, dueAt: 42, workflowKey: false },
+  ])('passes optional date fields through unchanged: %j', async (fields) => {
+    const body = {
+      items: [{ source: 'task', id: 'task-1', title: 'Task', href: '/tasks/task-1', updatedAt: '2031-01-01T00:00:00.000Z', ...fields }],
+      sources: { task: 'ok' },
+    }
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => body })
+
+    expect(await getTodoItems()).toEqual(body)
+  })
+
   it('getTodoCount calls GET /api/todo/count and returns the count + sources verbatim', async () => {
     fetchMock.mockResolvedValueOnce({
       ok: true,

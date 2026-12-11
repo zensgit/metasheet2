@@ -168,6 +168,22 @@ describe('todo center task source under the production wiring', () => {
     expect(badge.body).toEqual({ count: 0 })
   })
 
+  it('todo-source|returns an all-day stored date and null time through both pending endpoints', async () => {
+    const reader = await actor('reader11', ['tasks:read'], true)
+    const taskId = await assignedTask([reader.userId], { dueDate: '2031-01-03', timeZone: 'Asia/Shanghai' })
+
+    for (const path of [ITEMS, PENDING]) {
+      const response = await get(path, reader.bearer).set('x-viewer-time-zone', 'Pacific/Auckland')
+      expect(response.status).toBe(200)
+      expect(response.body.items).toEqual([expect.objectContaining({
+        id: taskId,
+        dueDate: '2031-01-03',
+        dueTime: null,
+        dueAt: '2031-01-03T15:59:59.999Z',
+      })])
+    }
+  })
+
   it('todo-source|the badge setting does not change the center count', async () => {
     const writer = await actor('writer2', ['tasks:read', 'tasks:write'], true)
     await assignedTask([writer.userId], { dueDate: nextWeek(), timeZone: 'Asia/Shanghai' })
