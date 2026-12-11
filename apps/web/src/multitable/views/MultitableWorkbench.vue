@@ -521,7 +521,7 @@
       <MetaRecordInspector
         ref="recordInspectorRef"
         :class="{ 'meta-record-drawer--overlay': isInspectorOverlay }"
-        :visible="inspectorOpen && !!selectedRecordId" :record="selectedRecordResolved" :fields="scopedAllFields"
+        :visible="inspectorOpen && !!selectedRecordId && !recordViewDenied" :record="selectedRecordResolved" :fields="scopedAllFields"
         :inspector-field-layout="inspectorFieldLayout"
         :fetch-record="fetchLinkedRecordFn"
         :opener-el="inspectorOpenerEl"
@@ -2104,6 +2104,21 @@ const activeViewType = computed(() => {
   const forcedMode = normalizeForcedViewMode(props.mode)
   if (forcedMode) return forcedMode
   return workbench.activeView.value?.type ?? 'grid'
+})
+const recordViewDenied = computed(() =>
+  viewLoadError.value?.kind === 'denied' && !showDashboardView.value && activeViewType.value !== 'form',
+)
+let inspectorDenialGeneration = 0
+watch(recordViewDenied, (denied) => {
+  if (!denied) return
+  inspectorDenialGeneration += 1
+  // Discard the separately loaded copy too, so retry cannot reveal it while loading.
+  inspectorOpen.value = false
+  selectedRecordId.value = null
+  showComments.value = false
+  resetCommentInteractionState()
+  inspectorOpenerEl.value = null
+  clearDeepLinkedRecordState()
 })
 const canCreateBasesAndSheets = computed(() => {
   const access = auth.getAccessSnapshot()
@@ -6568,6 +6583,8 @@ async function onBulkEditApply(payload: { mode: 'set' | 'clear'; fieldId: string
 // selected in an open inspector), so this is a no-op re-assertion there, not a surprise reopen of a
 // panel the user had deliberately closed for some OTHER record.
 async function resolveDeepLink(recordId: string, options?: { openComments?: boolean; highlightCommentId?: string | null; markReadCommentId?: string | null; targetFieldId?: string | null }) {
+  if (recordViewDenied.value) return
+  const denialGeneration = inspectorDenialGeneration
   // `open: true` is merged into whatever `selectRecord` opts this call already builds — NOT set on
   // `inspectorOpen` directly here — so a declined discard-changes prompt inside `selectRecord`'s own
   // guard cancels the open too (see that function's own comment; same fix as `openRecord`).
@@ -6584,6 +6601,7 @@ async function resolveDeepLink(recordId: string, options?: { openComments?: bool
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
+    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     // When the record shown is itself deep-linked, the drawer shows another record from here on: commit its focused
     // control first (selectRecord then finds none in the drawer, so the focus comes back from here).
     const moves = recordId !== selectedRecordId.value

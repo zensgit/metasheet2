@@ -1530,6 +1530,7 @@ describe('useMultitableGrid view read failures', () => {
 
   it.each([
     { error: httpError(403), kind: 'denied' },
+    { error: httpError(401), kind: 'failed' },
     { error: httpError(500), kind: 'failed' },
     { error: new TypeError('Network error'), kind: 'failed' },
   ])('reports a first read failure as $kind and keeps the existing error', async ({ error, kind }) => {

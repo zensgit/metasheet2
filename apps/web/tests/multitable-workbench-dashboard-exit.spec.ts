@@ -300,7 +300,14 @@ vi.mock('../src/multitable/components/MetaSheetViewRail.vue', () => ({ default: 
 vi.mock('../src/multitable/components/MetaToolbar.vue', () => ({ default: stubComponent('MetaToolbar') }))
 vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({ default: stubComponent('MetaGridTable') }))
 vi.mock('../src/multitable/components/MetaFormView.vue', () => ({ default: stubComponent('MetaFormView') }))
-vi.mock('../src/multitable/components/MetaRecordInspector.vue', () => ({ default: stubComponent('MetaRecordInspector') }))
+vi.mock('../src/multitable/components/MetaRecordInspector.vue', () => ({
+  default: defineComponent({
+    props: { visible: Boolean, record: Object },
+    setup(props) {
+      return () => props.visible ? h('div', { 'data-stub-MetaRecordInspector': props.record?.id ?? '' }) : null
+    },
+  }),
+}))
 vi.mock('../src/multitable/components/MetaCommentsDrawer.vue', () => ({ default: stubComponent('MetaCommentsDrawer') }))
 vi.mock('../src/multitable/components/MetaLinkPicker.vue', () => ({ default: stubComponent('MetaLinkPicker') }))
 vi.mock('../src/multitable/components/MetaFieldManager.vue', () => ({ default: stubMetaFieldManagerDirty() }))
@@ -512,11 +519,12 @@ describe('MultitableWorkbench dashboard exit (A2)', () => {
     vi.clearAllMocks()
   })
 
-  function mountWorkbench(): HTMLDivElement {
+  function mountWorkbench(recordId?: string): HTMLDivElement {
     const Host = defineComponent({
       setup() {
         return () => h(MultitableWorkbench as Component, {
           ref: (el: any) => { workbenchInstance = el },
+          recordId,
         })
       },
     })
@@ -872,6 +880,47 @@ describe('MultitableWorkbench dashboard exit (A2)', () => {
       expect(failureBlock(root)?.textContent).toContain(workbenchLabel('viewLoad.denied', false))
       expect(failureBlock(root)?.textContent).not.toContain(workbenchLabel('viewLoad.staleRows', false))
       expect(isGridShown(root)).toBe(false)
+    })
+
+    it('drops an independently loaded drawer after denial and keeps it closed during retry', async () => {
+      const loadError = ref<GridLoadError | null>(null)
+      gridMock.loadError = loadError
+      gridMock.rows.value = rows
+      workbenchMock.client.getRecord.mockResolvedValue({
+        record: { id: 'off-page-record', version: 1, data: {} },
+      })
+      const root = mountWorkbench('off-page-record')
+      await flushUi()
+      const inspector = () => root.querySelector('[data-stub-MetaRecordInspector]')
+      expect(inspector()?.getAttribute('data-stub-MetaRecordInspector')).toBe('off-page-record')
+      loadError.value = { kind: 'failed' }
+      await flushUi()
+      expect(inspector()?.getAttribute('data-stub-MetaRecordInspector')).toBe('off-page-record')
+      loadError.value = { kind: 'denied' }
+      gridMock.rows.value = []
+      await flushUi()
+      expect(inspector()).toBeNull()
+      loadError.value = null
+      gridMock.loading.value = true
+      await flushUi()
+      expect(inspector()).toBeNull()
+    })
+
+    it('ignores a drawer read already in flight at the time of denial', async () => {
+      const loadError = ref<GridLoadError | null>(null)
+      gridMock.loadError = loadError
+      let finishRead!: (value: { record: { id: string; version: number; data: Record<string, unknown> } }) => void
+      workbenchMock.client.getRecord.mockReturnValue(new Promise((resolve) => { finishRead = resolve }))
+      const root = mountWorkbench('off-page-record')
+      await flushUi()
+      expect(workbenchMock.client.getRecord).toHaveBeenCalledTimes(1)
+      loadError.value = { kind: 'denied' }
+      await flushUi()
+      loadError.value = null
+      gridMock.loading.value = true
+      finishRead({ record: { id: 'off-page-record', version: 1, data: {} } })
+      await flushUi()
+      expect(root.querySelector('[data-stub-MetaRecordInspector]')).toBeNull()
     })
 
     it.each(['denied', 'failed'] as const)('retries the current page from a %s result', async (kind) => {

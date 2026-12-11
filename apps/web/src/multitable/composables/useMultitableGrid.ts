@@ -671,6 +671,7 @@ export function useMultitableGrid(opts: {
   const rowActions = ref<MetaRowActions | null>(null)
   const rowActionOverrides = ref<Record<string, MetaRowActions>>({})
   const loading = ref(false)
+  const loadError = ref<GridLoadError | null>(null)
   // A1 infinite-scroll: a SEPARATE in-flight flag for append fetches (loadMore). It must NOT reuse
   // `loading` — `loading` drives the full-screen grid spinner and is set by every full reload, while an
   // append is a quiet background fetch that should not blank the grid. Used to dedup rapid scroll events.
@@ -679,7 +680,6 @@ export function useMultitableGrid(opts: {
   // never silent. Cleared on every reset (a reset starts a fresh accumulation from page 1).
   const accumulationCapped = ref(false)
   const error = ref<string | null>(null)
-  const loadError = ref<GridLoadError | null>(null)
   function captureWriteGuard() {
     const identity = readGridWriteIdentity()
     const matchesRows = sameGridWriteIdentity(identity, rowsIdentity)
