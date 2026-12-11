@@ -8095,6 +8095,12 @@
                   {{ approvalFlowLoading ? tr('Loading...', '加载中...') : tr('Reload flows', '重载流程') }}
                 </button>
               </div>
+              <p class="attendance__field-hint">
+                {{ tr(
+                  'Before enabling a makeup approval flow, check its organization, request type and approver. Employees in other attendance groups in the same organization can also match it.',
+                  '启用补卡审批流前，请核对组织、申请类型和审批人。同一组织中其他考勤组的同类申请也可能进入该流程。',
+                ) }}
+              </p>
               <div class="attendance__admin-grid">
                 <label class="attendance__field" for="attendance-approval-name">
                   <span>{{ tr('Name', '名称') }}</span>
@@ -8626,7 +8632,10 @@
                 <div>
                   <h4>{{ tr('Comprehensive hours preview', '综合工时预览') }}</h4>
                   <small class="attendance__field-hint">
-                    {{ tr('Read-only cap check. Nothing is saved or blocked.', '只读对比工时上限，不保存，也不拦截排班。') }}
+                    {{ tr(
+                      'Select employees and a period, then run the read-only preview. To enforce daily, weekly or monthly limits when saving a schedule, set the limits in minutes under Shift compliance, select Block on save, then click Save shift compliance.',
+                      '选择员工和统计周期后运行只读预览。要在保存排班时执行日、周或月上限，请在「排班合规」填写对应的分钟数，选择「保存时阻断」，再点击「保存排班合规」。',
+                    ) }}
                   </small>
                 </div>
               </div>
@@ -8685,6 +8694,12 @@
                     <option value="planned">{{ tr('Planned minutes', '计划工时') }}</option>
                     <option value="actual">{{ tr('Actual minutes', '实际工时') }}</option>
                   </select>
+                  <small class="attendance__field-hint">
+                    {{ tr(
+                      'Use planned hours to check the effective schedule. Use actual hours to check the work time recorded in attendance reports.',
+                      '核对生效排班时选「计划工时」，核对考勤报表已记录的工作时间时选「实际工时」。',
+                    ) }}
+                  </small>
                 </label>
                 <label class="attendance__field" for="attendance-comprehensive-hours-cap-hours">
                   <span>{{ tr('Cap hours', '上限小时') }}</span>
@@ -8696,6 +8711,12 @@
                     step="0.5"
                     data-attendance-comprehensive-hours-cap-hours
                   />
+                  <small class="attendance__field-hint">
+                    {{ tr(
+                      'Compare each employee’s total with the cap in minutes shown in the results table. A total that exactly matches that number of minutes is within the cap.',
+                      '以结果表中的分钟上限逐人比较。工时恰好等于该分钟数时为正常。',
+                    ) }}
+                  </small>
                 </label>
                 <label class="attendance__field" for="attendance-comprehensive-hours-enforcement">
                   <span>{{ tr('Policy mode', '策略模式') }}</span>
