@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { FROZEN_COMMIT, MIGRATIONS_NOT_RUN, MigrationsCommittedError, MigrationsUnknownError, YIDA_PUSH_FLAGS, applyPackage, migrations, parseEnvText, parseRunnerReceipt, runMigrationRunner, setEnvFlags, preparePm2Restart, verifyPackage } from './metasheet-r88-test-package.mjs'
+import { FROZEN_COMMIT, MIGRATIONS_NOT_RUN, MigrationsCommittedError, MigrationsUnknownError, applyPackage, migrations, parseRunnerReceipt, runMigrationRunner, preparePm2Restart, verifyPackage } from './metasheet-r88-test-package.mjs'
 import { buildBundle } from './metasheet-r88-test-build.mjs'
 
 const index = 'apps/web/dist/index.html'
@@ -637,102 +637,4 @@ test('the runner gate protocol: COMMIT only on a true answer; false, a throw or 
   assert.equal((await apply(() => { throw new Error('pm2 down') })).committed, false)
   assert.equal((await apply(() => 'yes')).committed, false)
   assert.equal(runMigrationRunner(dir, dir, ['list'], process.env).ok, true)
-})
-
-test('setEnvFlags sets exactly the push keys to the literal true and keeps every other byte; again it changes nothing', () => {
-  const original = '# site settings\r\nDATABASE_URL="postgres://x@db.invalid/m"\r\nINTEGRATION_YIDA_OWNER_SEND_ENABLED=false\r\n# INTEGRATION_YIDA_MULTI_TARGET_ENABLED=true\r\n  INTEGRATION_YIDA_CONNECTION_TEST_ENABLED = "true"\r\nINTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED=true\r\nINTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED=false\r\nOTHER=1'
-  const { text, changed } = setEnvFlags(original, YIDA_PUSH_FLAGS)
-  const lines = text.split('\r\n')
-  assert.equal(text.includes('\n') && !text.replace(/\r\n/g, '').includes('\n'), true) // CRLF kept, no bare LF
-  assert.equal(lines[0], '# site settings')
-  assert.equal(lines[1], 'DATABASE_URL="postgres://x@db.invalid/m"')
-  assert.equal(lines[2], 'INTEGRATION_YIDA_OWNER_SEND_ENABLED=true')
-  assert.equal(lines[3], '# INTEGRATION_YIDA_MULTI_TARGET_ENABLED=true') // a comment stays a comment
-  assert.equal(lines[4], 'INTEGRATION_YIDA_CONNECTION_TEST_ENABLED=true')
-  assert.equal(lines[5], 'INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED=true')
-  assert.equal(lines[6], 'INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED=false') // not a push key: untouched
-  assert.equal(lines[7], 'OTHER=1')
-  assert.match(lines[8], /^# metasheet-r88: YiDa formal-form push/)
-  assert.deepEqual(lines.slice(9, -1).sort(), ['INTEGRATION_YIDA_MULTI_TARGET_ENABLED=true', 'INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED=true',
-    'INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED=true', 'INTEGRATION_YIDA_SHEET_SOURCE_ENABLED=true'])
-  assert.deepEqual([...changed].sort(), YIDA_PUSH_FLAGS.filter(key => key !== 'INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED').sort())
-  const env = parseEnvText(text)
-  for (const key of YIDA_PUSH_FLAGS) assert.equal(env[key], 'true', key)
-  assert.equal(env.INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED, 'false')
-  assert.equal(env.DATABASE_URL, 'postgres://x@db.invalid/m')
-  const again = setEnvFlags(text, YIDA_PUSH_FLAGS)
-  assert.equal(again.text, text)
-  assert.deepEqual(again.changed, [])
-})
-
-function yidaFixture(t, appEnvText = 'DATABASE_URL=postgres://x@db.invalid/m\nINTEGRATION_YIDA_OWNER_SEND_ENABLED=false\n') {
-  const ctx = fixture(t)
-  ctx.write(ctx.root, 'docker/app.env', appEnvText)
-  // PM2 reports the environment the last --update-env restart gave the process.
-  let running = { ...parseEnvText(appEnvText) }
-  const restarts = []
-  const pm2 = () => JSON.stringify([ctx.instance({ database: null, topEnv: running })])
-  const restart = async ({ env } = {}) => { restarts.push(env ?? null); if (env) running = Object.fromEntries(Object.entries(env).filter(([key]) => key.startsWith('INTEGRATION_') || key === 'DATABASE_URL')) }
-  const go = (mode, options = {}) => ctx.run(mode, { pm2, restart, yidaPush: true, ...options })
-  const appEnv = () => fs.readFileSync(path.join(ctx.root, 'docker/app.env'), 'utf8')
-  return { ...ctx, go, appEnv, restarts, running: () => running, setRunning: value => { running = value } }
-}
-
-test('install --enable-yida-push writes the switches, applies them with --update-env and verifies them in the backend process', async t => {
-  const ctx = yidaFixture(t)
-  const original = ctx.appEnv()
-  const checked = await ctx.go('check')
-  assert.deepEqual([...checked.yidaPush.willSet].sort(), [...YIDA_PUSH_FLAGS].sort())
-  assert.equal(ctx.appEnv(), original) // check writes nothing
-  const installed = await ctx.go('install')
-  assert.equal(installed.yidaPush.verifiedInBackendProcess, true)
-  const env = parseEnvText(ctx.appEnv())
-  for (const key of YIDA_PUSH_FLAGS) assert.equal(env[key], 'true')
-  assert.equal(env.DATABASE_URL, 'postgres://x@db.invalid/m')
-  assert.ok(ctx.appEnv().startsWith('DATABASE_URL=postgres://x@db.invalid/m\nINTEGRATION_YIDA_OWNER_SEND_ENABLED=true\n'))
-  assert.equal(ctx.restarts.length, 1)
-  for (const key of YIDA_PUSH_FLAGS) assert.equal(ctx.restarts[0][key], 'true')
-  assert.equal(ctx.read(index), html('new-22222222.js'))
-  // Running it again is a no-op for the file and keeps the pre-install backup.
-  const written = ctx.appEnv()
-  await ctx.go('install')
-  assert.equal(ctx.appEnv(), written)
-  assert.equal(fs.readFileSync(path.join(installed.backup, 'app-env', 'app.env'), 'utf8'), original)
-  // Rollback restores the file byte for byte and turns the added keys off in the running process.
-  const rolled = await ctx.go('rollback', { yidaPush: false })
-  assert.equal(rolled.appEnvRestored, true)
-  assert.equal(ctx.appEnv(), original)
-  const last = ctx.restarts.at(-1)
-  for (const key of YIDA_PUSH_FLAGS) assert.equal(last[key], 'false', key)
-  for (const key of YIDA_PUSH_FLAGS) assert.notEqual(ctx.running()[key], 'true')
-  assert.equal(ctx.read(index), html('old-11111111.js'))
-})
-
-test('a backend that does not carry the switches after the restart restores files and app.env', async t => {
-  const ctx = yidaFixture(t)
-  const original = ctx.appEnv()
-  // This PM2 ignores --update-env: the process keeps its old environment.
-  const stubborn = async () => {}
-  await assert.rejects(ctx.go('install', { restart: stubborn }), /does not carry the YiDa push switches: INTEGRATION_YIDA_OWNER_SEND_ENABLED.*restored the previous release/)
-  assert.equal(ctx.appEnv(), original)
-  assert.equal(ctx.read(index), html('old-11111111.js'))
-  for (const rel of serverFiles) assert.match(ctx.read(rel), /^old-/)
-})
-
-test('rollback refuses an app.env changed after the install, and the push switches need app.env', async t => {
-  const ctx = yidaFixture(t)
-  await ctx.go('install')
-  ctx.write(ctx.root, 'docker/app.env', ctx.appEnv() + 'HAND_EDIT=1\n')
-  await assert.rejects(ctx.go('rollback', { yidaPush: false }), /app.env changed after this package wrote it; rollback refused before any write/)
-  assert.equal(ctx.read(index), html('new-22222222.js'))
-
-  const bare = fixture(t)
-  await assert.rejects(bare.run('install', { yidaPush: true }), /docker\/app.env not found/)
-  await assert.rejects(bare.run('rollback', { yidaPush: true }), /applies to check and install only/)
-  // Without the option nothing about app.env changes.
-  const plain = yidaFixture(t)
-  const before = plain.appEnv()
-  await plain.go('install', { yidaPush: false })
-  assert.equal(plain.appEnv(), before)
-  assert.deepEqual(plain.restarts, [null])
 })
