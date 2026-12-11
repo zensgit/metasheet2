@@ -8,7 +8,7 @@ import { FormulaEngine, type CellValue, type FormulaContext } from '../formula/e
 import type { MultitableField } from './field-codecs'
 import type { MultitableRecordsQueryFn } from './records'
 import { isWriterFenceEnabled, SheetWriterBlockedError } from './canonical-sheet-fence'
-import { applyFencedDerivedDataMerge, type DerivedMergeQueryFn } from './derived-write-fence'
+import { applyFencedDerivedDataMerge, PatchDerivedMergeSkipped, type PatchDerivedSchema, type DerivedMergeQueryFn } from './derived-write-fence'
 import { DerivedMergeTargetRetypedError } from './field-schema-fence-recheck'
 import { Logger } from '../core/logger'
 
@@ -259,6 +259,7 @@ export class MultitableFormulaEngine {
     recordId: string,
     fields: MultitableField[],
     onlyFormulaFieldIds?: ReadonlySet<string>,
+    patchSchema?: PatchDerivedSchema,
   ): Promise<Record<string, unknown> | null> {
     try {
       const recordRes = await query(
@@ -271,7 +272,7 @@ export class MultitableFormulaEngine {
       const data: Record<string, unknown> =
         typeof row.data === 'string' ? JSON.parse(row.data) : (row.data ?? {})
 
-      return await this.recalculateRecordFromData(query, sheetId, recordId, data, fields, onlyFormulaFieldIds)
+      return await this.recalculateRecordFromData(query, sheetId, recordId, data, fields, onlyFormulaFieldIds, patchSchema)
     } catch (error) {
       // The typed fenced-write failure must cross this wrapper too (bulk recompute enters here).
       if (error instanceof FormulaFencedWriteError) throw error
@@ -302,6 +303,7 @@ export class MultitableFormulaEngine {
     data: Record<string, unknown>,
     fields: MultitableField[],
     onlyFormulaFieldIds?: ReadonlySet<string>,
+    patchSchema?: PatchDerivedSchema,
   ): Promise<Record<string, unknown> | null> {
     try {
       // Resolve each formula field's expression. Field-defined formulas store the
@@ -324,13 +326,14 @@ export class MultitableFormulaEngine {
         if (hasExpressionKey) {
           const fromProperty = property!.expression
           expression = typeof fromProperty === 'string' && fromProperty.trim().length > 0 ? fromProperty : null
-        } else if (typeof data[field.id] === 'string' && (data[field.id] as string).startsWith('=')) {
+        } else if (!patchSchema && typeof data[field.id] === 'string' && (data[field.id] as string).startsWith('=')) {
+          // A guarded write binds field definitions. Only legacy callers evaluate row-embedded expressions.
           expression = data[field.id] as string
         }
         return expression ? [{ field, expression }] : []
       })
 
-      if (formulaTargets.length === 0) return data
+      if (formulaTargets.length === 0) return patchSchema ? null : data
 
       const updates: Record<string, unknown> = {}
       for (const { field, expression } of formulaTargets) {
@@ -375,8 +378,10 @@ export class MultitableFormulaEngine {
           sheetId,
           recordId,
           updates,
+          patchSchema,
         )
       } catch (error) {
+        if (error instanceof PatchDerivedMergeSkipped) return null
         if (error instanceof SheetWriterBlockedError) {
           logger.error(
             error instanceof DerivedMergeTargetRetypedError
@@ -391,7 +396,7 @@ export class MultitableFormulaEngine {
         }
         throw error
       }
-      return { ...data, ...updates }
+      return patchSchema ? updates : { ...data, ...updates }
     } catch (error) {
       // The typed fenced-write failure MUST cross this boundary (see the fenced-txn catch above) — it is
       // the one failure class the caller may not treat as "no materialization, carry on".

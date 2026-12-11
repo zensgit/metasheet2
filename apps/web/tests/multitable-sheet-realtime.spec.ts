@@ -187,6 +187,50 @@ describe('useMultitableSheetRealtime', () => {
     expect(emitMock).toHaveBeenCalledWith('join-sheet', 'sheet_finance')
   })
 
+  it('refetches an actorless dependent row in the editing user’s sheet', async () => {
+    const reloadCurrentSheetPage = vi.fn().mockResolvedValue(undefined)
+    const mergeRemoteRecord = vi.fn().mockResolvedValue(true)
+
+    app = createApp(defineComponent({
+      setup() {
+        useMultitableSheetRealtime({
+          sheetId: ref('sheet_ops'),
+          selectedRecordId: ref(null),
+          visibleRecordIds: ref(['rec_edited', 'rec_dependent']),
+          structuralFieldIds: ref<string[]>([]),
+          reloadCurrentSheetPage,
+          mergeRemoteRecord,
+        })
+        return () => h('div')
+      },
+    }))
+    app.mount(container!)
+    await flushUi(6)
+
+    const onSheetOp = handlers.get('sheet:op')!
+    onSheetOp({
+      data: {
+        spreadsheetId: 'sheet_ops',
+        kind: 'record-updated',
+        actorId: 'user_self',
+        recordIds: ['rec_edited'],
+        fieldIds: ['fld_title'],
+      },
+    })
+    onSheetOp({
+      data: {
+        spreadsheetId: 'sheet_ops',
+        kind: 'record-updated',
+        recordIds: ['rec_dependent'],
+        fieldIds: ['fld_formula'],
+      },
+    })
+    await flushUi(6)
+
+    expect(mergeRemoteRecord.mock.calls).toEqual([['rec_dependent']])
+    expect(reloadCurrentSheetPage).not.toHaveBeenCalled()
+  })
+
   it('ignores legacy value patches and refetches the changed record', async () => {
     const reloadCurrentSheetPage = vi.fn().mockResolvedValue(undefined)
     const applyRemoteRecordPatch = vi.fn().mockResolvedValue(false)
