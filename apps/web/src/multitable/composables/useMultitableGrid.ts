@@ -39,6 +39,8 @@ export type FilterOperator =
   | 'isEmpty' | 'isNotEmpty'
   | 'greater' | 'greaterEqual' | 'less' | 'lessEqual'
 
+export type GridLoadError = { kind: 'denied' | 'failed' }
+
 export type FilterConjunction = 'and' | 'or'
 
 export interface FilterRule {
@@ -677,6 +679,7 @@ export function useMultitableGrid(opts: {
   // never silent. Cleared on every reset (a reset starts a fresh accumulation from page 1).
   const accumulationCapped = ref(false)
   const error = ref<string | null>(null)
+  const loadError = ref<GridLoadError | null>(null)
   function captureWriteGuard() {
     const identity = readGridWriteIdentity()
     const matchesRows = sameGridWriteIdentity(identity, rowsIdentity)
@@ -876,6 +879,7 @@ export function useMultitableGrid(opts: {
     const limit = size ?? pageSize.value
     loading.value = true
     error.value = null
+    loadError.value = null
     try {
       // Persist dirty sort/filter before loading — but ONLY state that was loaded from `vid` itself. Anything
       // else is either the previous view's (create-view path: selectView + an explicit loadViewData run before
@@ -951,6 +955,19 @@ export function useMultitableGrid(opts: {
     } catch (e: any) {
       if (requestId !== latestLoadRequestId) return
       error.value = e.message ?? fallback('grid.errorLoadViewData')
+      const kind = e?.status === 403 ? 'denied' : 'failed'
+      loadError.value = { kind }
+      // Keep cached rows for a temporary failure within their original view.
+      const keepRows = loadedRangeContextId === contextId && kind === 'failed'
+      if (!keepRows) {
+        rows.value = []
+        linkSummaries.value = {}
+        personSummaries.value = {}
+        attachmentSummaries.value = {}
+        rowActionOverrides.value = {}
+        page.value = { offset: 0, limit: pageSize.value, total: 0, hasMore: false }
+        accumulationCapped.value = false
+      }
       // This reset superseded any append in flight (whose own `finally` therefore leaves the flag alone) and will
       // not land to clear it: clear it here, or scrolling stays blocked until some later reset succeeds.
       loadingMore.value = false
@@ -2316,6 +2333,7 @@ export function useMultitableGrid(opts: {
       offsetBeforeViewerFilter = 0
       clearEditHistory()
       dismissConflict()
+      loadError.value = null
       if (opts.sheetId.value) loadViewData(0)
     },
     { immediate: true },
@@ -2323,7 +2341,7 @@ export function useMultitableGrid(opts: {
 
   return {
     // State
-    fields, rows, linkSummaries, personSummaries, attachmentSummaries, fieldPermissions, viewPermission, capabilityOrigin, rowActions, rowActionOverrides, loading, error, conflict, lastBatchId, page, hiddenFieldIds, fieldOrder, visibleFields, readOnlyFieldIds,
+    fields, rows, linkSummaries, personSummaries, attachmentSummaries, fieldPermissions, viewPermission, capabilityOrigin, rowActions, rowActionOverrides, loading, error, loadError, conflict, lastBatchId, page, hiddenFieldIds, fieldOrder, visibleFields, readOnlyFieldIds,
     pendingCellWriteCount,
     // A1 infinite-scroll accumulation state
     loadingMore, accumulationCapped,

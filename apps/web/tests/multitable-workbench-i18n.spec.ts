@@ -26,6 +26,7 @@ import {
 const ALL_KEYS: WorkbenchLabelKey[] = [
   'conflict.fieldFallback',
   'conflict.title', 'conflict.reload', 'conflict.retry', 'conflict.dismiss',
+  'viewLoad.denied', 'viewLoad.failed', 'viewLoad.staleRows', 'viewLoad.retry',
   'toolbar.commentInbox', 'toolbar.fields', 'toolbar.access', 'toolbar.views',
   'toolbar.workflow', 'toolbar.automations', 'toolbar.templates',
   'toolbar.dashboard', 'toolbar.shareForm', 'toolbar.apiWebhooks',

@@ -331,6 +331,21 @@
           </div>
           <MtButton size="sm" data-testid="workbench-viewer-filter-clear" @click="onClearViewerFilter">{{ bomRelationsLabel('banner.clear', isZh) }}</MtButton>
         </div>
+        <div
+          v-if="viewLoadError && !showDashboardView && activeViewType !== 'form'"
+          class="mt-workbench__conflict"
+          role="alert"
+          data-testid="workbench-view-load-error"
+          :data-load-error-kind="viewLoadError.kind"
+        >
+          <div class="mt-workbench__conflict-copy">
+            <strong>{{ wb(viewLoadError.kind === 'denied' ? 'viewLoad.denied' : 'viewLoad.failed', isZh) }}</strong>
+            <span v-if="grid.rows.value.length">{{ wb('viewLoad.staleRows', isZh) }}</span>
+          </div>
+          <MtButton class="mt-workbench__conflict-btn" data-testid="workbench-view-load-error-retry" @click="grid.reloadCurrentPage()">
+            {{ wb('viewLoad.retry', isZh) }}
+          </MtButton>
+        </div>
         <MetaDashboardView
           v-if="showDashboardView"
           :sheet-id="workbench.activeSheetId.value"
@@ -359,6 +374,7 @@
           @submit="onFormSubmit" @open-link-picker="openLinkPicker" @open-person-picker="openPersonPicker" @update:dirty="formDirty = $event"
           @comment-field="onToggleFieldComments"
         />
+        <template v-else-if="viewLoadError && grid.rows.value.length === 0"></template>
         <MetaKanbanView
           v-else-if="activeViewType === 'kanban'"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
@@ -1682,6 +1698,7 @@ watch(isRailDrawerOpen, (open) => {
 })
 
 const showDashboardView = ref(false)
+const viewLoadError = computed(() => grid.loadError?.value ?? null)
 const showTemplateLibrary = ref(false)
 const TemplateCenterRouteName = AppRouteNames.MULTITABLE_TEMPLATES
 // F7「把当前数据表存为模板」对话框状态。字段清单直接用 workbench.fields(已经在手上,零新请求),
