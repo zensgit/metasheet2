@@ -713,9 +713,10 @@ export function useMultitableGrid(opts: {
   const pendingCellWriteCount = computed(() => pendingCellPatches.value)
   // Cell writes go out one at a time per record (`patchCell`), while it has one in flight.
   const recordWriteQueues = new Map<string, RecordWriteQueue>()
-  const rangeContextId = ref(0)
+  let rangeContextId = 0
   let loadedRangeContextId = -1
   const manualRowsOnly = ref(false)
+  const manualFilterResetCount = ref(0)
 
   // Pagination
   const page = ref<MetaPage>({ offset: 0, limit: initialPageSize, total: 0, hasMore: false })
@@ -723,8 +724,11 @@ export function useMultitableGrid(opts: {
   const totalPages = computed(() => Math.max(1, Math.ceil(page.value.total / pageSize.value)))
   // Invalidate immediately, including an away/back roundtrip hidden by Vue's batched watcher.
   watch([opts.sheetId, opts.viewId], () => {
-    rangeContextId.value++
-    if (manualRowsOnly.value) resetManualRowsScope(false)
+    rangeContextId++
+    if (manualRowsOnly.value) {
+      resetManualRowsScope(false)
+      manualFilterResetCount.value++
+    }
   }, { flush: 'sync' })
 
   // Field visibility
@@ -868,8 +872,10 @@ export function useMultitableGrid(opts: {
     const vid = opts.viewId.value
     if (!sid) return
     const requestId = ++latestLoadRequestId
-    const contextId = rangeContextId.value
-    const manualRowsFilter = manualRowsOnly.value || undefined
+    const contextId = rangeContextId
+    const onlyManual = manualRowsOnly.value
+    const isCurrentRequest = () => requestId === latestLoadRequestId && sid === opts.sheetId.value
+      && vid === opts.viewId.value && onlyManual === manualRowsOnly.value
     if (opts.resolvePageSize && pageSizeResolvedFor !== sid) {
       pageSizeResolvedFor = sid
       const resolved = clampGridPageSize(opts.resolvePageSize(sid) ?? DEFAULT_PAGE_SIZE)
@@ -902,7 +908,7 @@ export function useMultitableGrid(opts: {
       // (Both are awaited: an own write with nothing to send resolves at once, and must not cut the wait short.)
       if (writesAhead) await settleWithin(Promise.all([writesAhead, ownWrite]), SORT_FILTER_WRITE_WAIT_MS)
       else if (ownWrite) await ownWrite
-      if (requestId !== latestLoadRequestId || contextId !== rangeContextId.value) return
+      if (!isCurrentRequest()) return
       const loadIdentity = readGridWriteIdentity()
       const data = await client.loadView({
         sheetId: sid,
@@ -912,9 +918,9 @@ export function useMultitableGrid(opts: {
         includeLinkSummaries: true,
         search: searchQuery.value || undefined,
         viewerFilter: viewerFilterParam.value,
-        manualRowsOnly: manualRowsFilter,
+        manualRowsOnly: onlyManual || undefined,
       })
-      if (requestId !== latestLoadRequestId || contextId !== rangeContextId.value) return
+      if (!isCurrentRequest()) return
       const serverPage = data.page
       const serverRows = data.rows ?? []
       if (serverPage && !serverRows.length && offset > 0 && offset >= serverPage.total) {
@@ -954,9 +960,9 @@ export function useMultitableGrid(opts: {
       // compare against, nothing may be persisted.
       if (data.view) syncFromView(data.view, vid || undefined)
       else resetViewState()
-      loadedRangeContextId = contextId
+      if (contextId === rangeContextId) loadedRangeContextId = contextId
     } catch (e: any) {
-      if (requestId !== latestLoadRequestId || contextId !== rangeContextId.value) return
+      if (!isCurrentRequest()) return
       error.value = e.message ?? fallback('grid.errorLoadViewData')
       // This reset superseded any append in flight (whose own `finally` therefore leaves the flag alone) and will
       // not land to clear it: clear it here, or scrolling stays blocked until some later reset succeeds.
@@ -999,31 +1005,33 @@ export function useMultitableGrid(opts: {
   // clean reset-to-page-1 rather than a broken middle-window — no per-call-site change needed.
   async function loadMore() {
     const sid = opts.sheetId.value
+    const vid = opts.viewId.value
     if (!sid) return
     // Dedup rapid scroll (already appending) + don't race a full reset (loading) + nothing more to fetch.
-    if (loadingMore.value || loading.value || !canLoadMore.value || loadedRangeContextId !== rangeContextId.value) return
+    if (loadingMore.value || loading.value || !canLoadMore.value) return
 
     const requestId = ++latestLoadRequestId
-    const contextId = rangeContextId.value
     const appendToken = appendGeneration
+    const onlyManual = manualRowsOnly.value
     loadingMore.value = true
     const startCount = rows.value.length
     try {
       const data = await client.loadView({
         sheetId: sid,
-        viewId: opts.viewId.value || undefined,
+        viewId: vid || undefined,
         limit: pageSize.value,
         offset: startCount,
         includeLinkSummaries: true,
         search: searchQuery.value || undefined,
         viewerFilter: viewerFilterParam.value,
-        manualRowsOnly: manualRowsOnly.value || undefined,
+        manualRowsOnly: onlyManual || undefined,
       })
       // A reset (filter/sort/search/view/sheet change, or a mutation reload) bumped the id while we were
       // in flight → DROP this page. Appending it would mix stale, cross-filter rows onto the fresh set,
       // breaking the "masked/filtered/sorted per fetch" contract. The reset already replaced rows.
       // A grouping change since (appendGeneration) drops it too: grouped page 1 is one page, not two.
-      if (requestId !== latestLoadRequestId || appendToken !== appendGeneration || contextId !== rangeContextId.value) return
+      if (requestId !== latestLoadRequestId || appendToken !== appendGeneration
+        || sid !== opts.sheetId.value || vid !== opts.viewId.value || onlyManual !== manualRowsOnly.value) return
       const serverPage = data.page
       const serverRows = data.rows ?? []
 
@@ -1349,7 +1357,7 @@ export function useMultitableGrid(opts: {
     // Only into the view this grouping was loaded from (#6075 round 2): while the view's load is in flight or has
     // failed, `next` is built on the reset (or another view's) levels and would replace the view's own grouping.
     if (viewStateLoadedFor !== vid) return
-    const contextId = rangeContextId.value
+    const contextId = rangeContextId
     // Queued behind the view's other writes in flight (enqueueSortFilterWrite): overlapping edits must reach the
     // server in the order they were made, or an older one committing last leaves stored != screen. Reads of this
     // view (loadViewData) wait for the queue, so a page-1 reload sees the last of them.
@@ -1360,12 +1368,12 @@ export function useMultitableGrid(opts: {
     } catch (e) {
       if ((e as { code?: string })?.code === 'SESSION_CHANGED') return
     }
-    if (contextId !== rangeContextId.value) return
+    if (contextId !== rangeContextId) return
     // Reload page 1 unless it is already held — and also when a load is still in flight: that read may have gone
     // out before this write and would sync the old grouping back when it lands; a newer read supersedes it.
     if (changed && (loading.value || !(page.value.offset === 0 && rows.value.length <= pageSize.value))) {
       await loadViewData(0)
-      if (contextId !== rangeContextId.value) return
+      if (contextId !== rangeContextId) return
     }
     groupFieldIds.value = newestGroupEdit
   }
@@ -1619,7 +1627,7 @@ export function useMultitableGrid(opts: {
     }
     const sheetId = opts.sheetId.value || undefined
     const viewId = opts.viewId.value || undefined
-    const contextId = rangeContextId.value
+    const contextId = rangeContextId
     let nextLinkSummaries: LinkedRecordSummary[] | undefined
     activeGridWrites++
     pendingCellPatches.value++
@@ -1736,7 +1744,7 @@ export function useMultitableGrid(opts: {
       // cleared (its route refuses it), which is left out of the stack instead of becoming an undo that cannot work.
       // Not after a move to another sheet or view, whose history starts empty.
       if (sameGridWriteIdentity(writeIdentity, rowsIdentity)
-        && contextId === rangeContextId.value && !(manualWrite?.required && isClearingCellValue(write.oldValue))) {
+        && contextId === rangeContextId && !(manualWrite?.required && isClearingCellValue(write.oldValue))) {
         editHistory.value = editHistory.value.slice(0, historyIndex.value + 1)
         editHistory.value.push({
           recordId, fieldId, oldValue: write.oldValue, newValue: value, version: expectedVersion,
@@ -1765,7 +1773,7 @@ export function useMultitableGrid(opts: {
       // is, and the banner's retry works. After a move to another sheet it is not, once that sheet's rows have landed
       // (before that the old sheet's rows are still shown, and the conflict is raised there).
       if (sameGridWriteIdentity(writeIdentity, rowsIdentity)
-        && e?.code === 'VERSION_CONFLICT' && (contextId === rangeContextId.value || rows.value.some((r) => r.id === recordId))) {
+        && e?.code === 'VERSION_CONFLICT' && (contextId === rangeContextId || rows.value.some((r) => r.id === recordId))) {
         conflict.value = {
           recordId,
           fieldId,
@@ -1929,7 +1937,7 @@ export function useMultitableGrid(opts: {
       const sheetId = opts.sheetId.value
       const viewId = opts.viewId.value
       const loadRequestId = latestLoadRequestId
-      const contextId = rangeContextId.value
+      const contextId = rangeContextId
       if (!sheetId || !viewId || !changes.length || changes.length > 1000) {
         throw new Error('RANGE_INVALID')
       }
@@ -1989,7 +1997,7 @@ export function useMultitableGrid(opts: {
       }
       // A navigation or reload can replace rows while the atomic server write is pending.
       if (opts.sheetId.value === sheetId && opts.viewId.value === viewId
-        && latestLoadRequestId === loadRequestId && rangeContextId.value === contextId) {
+        && latestLoadRequestId === loadRequestId && rangeContextId === contextId) {
         // Realtime may already have installed a newer revision for part of this batch.
         const liveVersions = new Map(rows.value.map(row => [row.id, row.version]))
         const superseded = new Set((result.updated ?? [])
@@ -2032,7 +2040,7 @@ export function useMultitableGrid(opts: {
           !superseded.has(change.recordId) && !scalarTypes.has(fieldsById.get(change.fieldId)!.type),
         ).map(change => change.recordId))]
         const sameContext = () => opts.sheetId.value === sheetId && opts.viewId.value === viewId
-          && latestLoadRequestId === loadRequestId && rangeContextId.value === contextId
+          && latestLoadRequestId === loadRequestId && rangeContextId === contextId
         let next = 0
         let refreshFailed = false
         await Promise.all(Array.from({ length: Math.min(4, refreshIds.length) }, async () => {
@@ -2326,8 +2334,14 @@ export function useMultitableGrid(opts: {
   // --- Watch sheet/view changes ---
 
   watch(
-    rangeContextId,
-    () => {
+    [opts.sheetId, opts.viewId, manualFilterResetCount],
+    ([sheetId, viewId], [previousSheetId, previousViewId]) => {
+      if (sheetId === previousSheetId && viewId === previousViewId) {
+        // A same-tick roundtrip only needs a read when it cleared manual-only mode. Keep this view's history.
+        if (sortFilterDirty.value) discardUnappliedSortFilterEdits()
+        if (sheetId) void loadViewData(0)
+        return
+      }
       // Drop the previous view's sort/filter when the view changes (客户反馈 2026-09-24 #5): until the load's
       // syncFromView lands — or forever, if the load fails — the toolbar and header arrows would otherwise show
       // the OLD view's rules. This watcher is pre-flush, so a caller that switches the view and calls
