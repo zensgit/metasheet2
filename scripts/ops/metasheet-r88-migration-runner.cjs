@@ -4,9 +4,11 @@
 // (env or file provider) -> connection-config -> PoolManager -> db.
 //
 //   list                                          target fingerprint, server clock, pending names
-//   apply <target> <names> <pid> [secret-hash]    run exactly the approved names; roll back unless
-//                                                 the confirmed backend process <pid> is still alive
-//                                                 right before COMMIT
+//   apply <target> <names> <pid> [secret-hash]    run exactly the approved names; right before
+//                                                 COMMIT it asks the installer (GATE line on stdout,
+//                                                 one answer line on stdin) whether PM2 still runs
+//                                                 the confirmed instance, and rolls back unless the
+//                                                 answer is COMMIT and process <pid> is alive
 //   confirm <target> <pid> [secret-hash]          the backend process <pid> itself is connected to
 //                                                 this database right now
 //
@@ -73,6 +75,35 @@ function backendSockets(pid) {
     const [la, lp] = split(fields[2])
     const [ra, rp] = split(fields[3])
     return { la, lp, ra, rp }
+  })
+}
+
+const GATE_PREFIX = '@@metasheet-r88-gate@@'
+function askGate(pid) {
+  return new Promise(resolve => {
+    let buffer = ''
+    let settled = false
+    const done = answer => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      process.stdin.removeListener('data', onData)
+      process.stdin.removeListener('end', onEnd)
+      process.stdin.pause()
+      resolve(answer)
+    }
+    const onData = chunk => {
+      buffer += chunk
+      const at = buffer.indexOf('\n')
+      if (at !== -1) done(buffer.slice(0, at).trim() === 'COMMIT')
+    }
+    const onEnd = () => done(false)
+    const timer = setTimeout(() => done(false), 120000)
+    process.stdin.setEncoding('utf8')
+    process.stdin.on('data', onData)
+    process.stdin.on('end', onEnd)
+    process.stdin.on('error', onEnd)
+    process.stdout.write('\n' + GATE_PREFIX + pid + '\n')
   })
 }
 
@@ -206,6 +237,14 @@ async function main() {
           // the process serving now was never confirmed: roll the whole run back.
           if (!processAlive(backendPid)) {
             refusal = 'The confirmed backend process ' + backendPid + ' is gone (PM2 replaced or restarted it); the run was rolled back'
+            migrated.length = 0
+            throw new Error('REFUSED')
+          }
+          // A replaced instance can leave the old process alive for a while: the installer re-reads
+          // PM2 (process id, restart count, online) now, with the migration lock held, and only an
+          // explicit COMMIT lets the transaction commit. No answer, EOF or anything else rolls back.
+          if (!(await askGate(backendPid))) {
+            refusal = 'PM2 no longer runs the confirmed backend instance (or the installer did not confirm it) right before COMMIT; the run was rolled back'
             migrated.length = 0
             throw new Error('REFUSED')
           }

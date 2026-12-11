@@ -5,7 +5,7 @@ import { createConnection, createServer } from 'node:net'
 import { get } from 'node:http'
 import { once } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { validateWebDist } from './web-dist-retain-assets.mjs'
 
@@ -492,11 +492,44 @@ export function parseRunnerReceipt(stdout, status) {
   return valid ? receipt : unknown('The migration runner result is malformed (exit ' + status + ')')
 }
 
-function runMigrationRunner(bundle, root, args, env) {
-  // stderr goes straight to the operator's console; only the prefixed stdout line is read.
-  const result = spawnSync(process.execPath, [path.join(bundle, runnerFile), ...args],
-    { cwd: root, env, encoding: 'utf8', timeout: 15 * 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] })
-  return parseRunnerReceipt(result.stdout, result.status)
+const gatePrefix = '@@metasheet-r88-gate@@'
+
+// list / confirm run synchronously. apply runs with a gate: right before COMMIT the runner prints a
+// GATE line and waits; gate() answers (COMMIT only when it returns true, anything else rolls back).
+export function runMigrationRunner(bundle, root, args, env, { gate } = {}) {
+  const command = [path.join(bundle, runnerFile), ...args]
+  if (!gate) {
+    // stderr goes straight to the operator's console; only the prefixed stdout line is read.
+    const result = spawnSync(process.execPath, command,
+      { cwd: root, env, encoding: 'utf8', timeout: 15 * 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] })
+    return parseRunnerReceipt(result.stdout, result.status)
+  }
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, command, { cwd: root, env, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] })
+    let stdout = ''
+    let answered = false
+    const timer = setTimeout(() => child.kill(), 15 * 60000)
+    child.stdin.on('error', () => {})
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', chunk => {
+      stdout += chunk
+      if (!answered && stdout.split(/\r?\n/).some(line => line.startsWith(gatePrefix))) {
+        answered = true
+        let commit = false
+        try {
+          commit = gate() === true
+        } catch {
+          commit = false
+        }
+        child.stdin.end(commit ? 'COMMIT\n' : 'ABORT\n')
+      }
+    })
+    child.on('close', status => {
+      clearTimeout(timer)
+      if (!answered) child.stdin.destroy()
+      resolve(parseRunnerReceipt(stdout, status))
+    })
+  })
 }
 
 const sameNames = (a, b) => a.length === b.length && [...a].sort().every((name, i) => name === [...b].sort()[i])
@@ -525,8 +558,8 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
   // Every runner call uses this package's payload (backend build and SQL migrations), before and
   // after installing, so the migration set never depends on what an installation still carries.
   const modules = [path.join(root, 'packages', 'core-backend', 'node_modules'), path.join(root, 'node_modules')]
-  const run = (args, env) => runner(bundle, root, args, { ...env, METASHEET_R88_DIST_ROOT: path.resolve(payload),
-    NODE_PATH: [...modules, env.NODE_PATH].filter(Boolean).join(path.delimiter) })
+  const run = (args, env, extra) => runner(bundle, root, args, { ...env, METASHEET_R88_DIST_ROOT: path.resolve(payload),
+    NODE_PATH: [...modules, env.NODE_PATH].filter(Boolean).join(path.delimiter) }, extra)
   if (preflight) {
     // Read-only, before installing, against the database the running backend uses.
     if (approved !== null) throw new Error('--preflight only lists')
@@ -643,7 +676,15 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
     // The runner re-checks target and list inside the database migration lock, runs nothing else, and
     // rolls back unless the confirmed process is still alive right before COMMIT.
     const args = ['apply', target, [...approved].sort().join(','), String(seen.instance.pid), ...(secretBytes ? [secretBytes] : [])]
-    const ran = run(args, seen.instance.processEnv)
+    // Right before COMMIT (migration lock held) PM2 must still run exactly the confirmed instance.
+    const gate = () => {
+      try {
+        return sameInstance(seen.instance, readPm2Instance(root, pm2))
+      } catch {
+        return false
+      }
+    }
+    const ran = await run(args, seen.instance.processEnv, { gate })
     // A committed receipt must come from the approved target; otherwise its outcome is not ours to report.
     if (ran.committed === true && ran.target !== target) {
       ran.committed = 'unknown'
