@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as db from '../../src/db/pg'
 import { query } from '../../src/db/pg'
 import { resolveDirectoryAdapter } from '../../src/directory/directory-adapter-registry'
 import {
@@ -188,20 +189,31 @@ describe.skipIf(!process.env.DATABASE_URL)('department member comparison and rev
     expect((await f.apply('create', (await f.read()).members)).items[0].status).toBe('changed')
     const selected = (await f.read()).members
     expect(selected[0].action).toBe('grant')
-    await query('INSERT INTO directory_connection_login_scope(connection_id,command_id) VALUES($1,$2)', [
-      f.target,
-      randomUUID(),
-    ])
-    expect((await f.read()).members[0]).toMatchObject({ linked: true, grantEnabled: false, action: null })
-    expect((await f.apply('grant', selected)).items[0].status).toBe('skipped')
-    expect(
-      (
-        await query(
-          'SELECT 1 FROM user_external_auth_grants g JOIN user_orgs m ON m.user_id=g.local_user_id WHERE m.org_id=$1 AND g.enabled',
-          [f.org],
-        )
-      ).rows,
-    ).toHaveLength(0)
+    // Scope transitions are deliberately irreversible. Read our fixture through one
+    // transaction and roll it back so later ordinary-login suites see their true scope.
+    const client = await db.pool!.connect()
+    await client.query('BEGIN')
+    const read = vi.spyOn(db, 'query').mockImplementation(client.query.bind(client))
+    try {
+      await query('INSERT INTO directory_connection_login_scope(connection_id,command_id) VALUES($1,$2)', [
+        f.target,
+        randomUUID(),
+      ])
+      expect((await f.read()).members[0]).toMatchObject({ linked: true, grantEnabled: false, action: null })
+      expect((await f.apply('grant', selected)).items[0].status).toBe('skipped')
+      expect(
+        (
+          await query(
+            'SELECT 1 FROM user_external_auth_grants g JOIN user_orgs m ON m.user_id=g.local_user_id WHERE m.org_id=$1 AND g.enabled',
+            [f.org],
+          )
+        ).rows,
+      ).toHaveLength(0)
+    } finally {
+      read.mockRestore()
+      await client.query('ROLLBACK')
+      client.release()
+    }
   })
   it('allows browsing provider scope before verification and keeps local details and mutations unavailable', async () => {
     const f = await fixture()
