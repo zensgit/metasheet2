@@ -468,6 +468,10 @@ function assertParallelWorkflow(doc) {
         const sessionOrgShadowAddition = '  tests/integration/attendance-session-org-shadow.db.test.ts \\\n'
         assert.equal(step.run.split(sessionOrgShadowAddition).length - 1, 1, 'Session-org shadow v2 DB suite must run exactly once')
         assert.ok(step.run.includes(sessionOrgShadowPredecessor + sessionOrgShadowAddition), 'Keep the session-org shadow v2 suite right after the shadow v1 suite')
+        const selfServiceAddition = '  tests/integration/attendance-self-service-session-org.db.test.ts \\\n'
+        assert.equal(step.run.split(selfServiceAddition).length - 1, 1, 'Self-service session-org DB suite must run exactly once')
+        assert.ok(step.run.includes(sessionOrgShadowAddition + selfServiceAddition), 'Keep the self-service suite right after shadow v2')
+        step.run = step.run.replace(selfServiceAddition, '')
         step.run = step.run.replace(sessionOrgShadowAddition, '')
       }
       if (suite !== 'unit' && step.name === 'Upload install log on failure') {
@@ -668,34 +672,41 @@ test('attendance template wiring rejects omissions, duplicates, wrong lanes and 
   }
 })
 
-test('session-org shadow v2 wiring rejects omissions, duplicates, relocation, wrong lanes and unknown additions', () => {
-  const line = '  tests/integration/attendance-session-org-shadow.db.test.ts \\\n'
-  const anchor = '  tests/integration/attendance-punch-org-resolution.db.test.ts \\\n'
-  const doc = parseYamlDocument(workflow)
-  const attendanceStep = candidate => candidate.jobs['attendance-db'].steps.find(entry => entry.id === 'attendance-real-db-integration')
-  const otherLane = candidate => candidate.jobs['runtime-db'].steps.find(entry => entry.run)
-  assert.equal(attendanceStep(doc).run.split(line).length - 1, 1)
-  assert.equal(attendanceStep(doc).run.split(anchor).length - 1, 1)
-  assert.doesNotThrow(() => assertParallelWorkflow(doc))
-  const mutations = [
-    candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, '') },
-    candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, line + line) },
-    candidate => {
-      // Still exactly once in the step, but no longer right after the shadow v1 suite.
-      const step = attendanceStep(candidate)
-      step.run = step.run.replace(line, '').replace(anchor, line + anchor)
-      assert.equal(step.run.split(line).length - 1, 1)
-    },
-    candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, ''); otherLane(candidate).run += line },
-    candidate => { otherLane(candidate).run += line },
-    candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, line + '  tests/integration/unknown-new-suite.db.test.ts \\\n') },
-  ]
-  for (const mutate of mutations) {
-    const candidate = structuredClone(doc)
-    mutate(candidate)
-    assert.throws(() => assertParallelWorkflow(candidate))
-  }
-})
+for (const file of [
+  'tests/integration/attendance-session-org-shadow.db.test.ts',
+  'tests/integration/attendance-self-service-session-org.db.test.ts',
+]) {
+  test(`${file} wiring rejects omissions, duplicates, relocation, wrong lanes and unknown additions`, () => {
+    const exclusion = readFileSync(new URL('../../packages/core-backend/vitest.config.ts', import.meta.url), 'utf8')
+    assert.ok(isQuotedInTestExclude(exclusion, file), file)
+    const line = `  ${file} \\\n`
+    const anchor = '  tests/integration/attendance-punch-org-resolution.db.test.ts \\\n'
+    const doc = parseYamlDocument(workflow)
+    const attendanceStep = candidate => candidate.jobs['attendance-db'].steps.find(entry => entry.id === 'attendance-real-db-integration')
+    const otherLane = candidate => candidate.jobs['runtime-db'].steps.find(entry => entry.run)
+    assert.equal(attendanceStep(doc).run.split(line).length - 1, 1)
+    assert.equal(attendanceStep(doc).run.split(anchor).length - 1, 1)
+    assert.doesNotThrow(() => assertParallelWorkflow(doc))
+    const mutations = [
+      candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, '') },
+      candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, line + line) },
+      candidate => {
+        // Move the entry ahead of its required predecessor.
+        const step = attendanceStep(candidate)
+        step.run = step.run.replace(line, '').replace(anchor, line + anchor)
+        assert.equal(step.run.split(line).length - 1, 1)
+      },
+      candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, ''); otherLane(candidate).run += line },
+      candidate => { otherLane(candidate).run += line },
+      candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, line + '  tests/integration/unknown-new-suite.db.test.ts \\\n') },
+    ]
+    for (const mutate of mutations) {
+      const candidate = structuredClone(doc)
+      mutate(candidate)
+      assert.throws(() => assertParallelWorkflow(candidate))
+    }
+  })
+}
 
 test('the grant database suites are excluded from the default job and run whole-file in the required database job', () => {
   const doc = parseYamlDocument(workflow)

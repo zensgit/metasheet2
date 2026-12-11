@@ -1068,11 +1068,8 @@ describe('AOI ratchet: trades between comments and code', () => {
     lines.findIndex((line) => line.trim().startsWith('//') && has(line))
 
   it('O2 trade: deleting a comment mention and adding a real getOrgId(req) raises the code cells and seal.goes', () => {
-    const lines = indexText.split('\n')
-    const commentIndex = lineCommentWith(lines, (line) => line.includes('getOrgId('))
-    expect(commentIndex).toBeGreaterThan(0)
-    lines[commentIndex] = '        const tradedOrgId = getOrgId(req)'
-    expect(evaluateOverlay({ [IX]: lines.join('\n') }).problems).toEqual([
+    const problems = tradeProblems(appendIx('// getOrgId(req)'), appendIx('const tradedOrgId = getOrgId(req)'))
+    expect(problems).toEqual([
       rise('ix', 'plugin', 'getOrgId('),
       rise('ix', 'plugin', 'getOrgId'),
       rise('ix', 'forms', 'helper-call'),
@@ -1225,8 +1222,10 @@ describe('AOI ratchet (a): seal.goes only goes down; new seal targets need a sou
 
   it('raising the count of an existing stays entry is an addition', () => {
     const base = clone(pins)
-    base.seal.stays = [...base.seal.stays, { ...moved, count: 17 }]
-    const problems = ratchet.compareWithBase({ basePins: base, headPins: withMoved(), measured: ratchet.measure(repoRoot, pins.tokens), sealGoes: pins.seal.goes })
+    const head = clone(pins)
+    base.seal.stays = [...base.seal.stays, { ...moved, count: 1 }]
+    head.seal.stays = [...head.seal.stays, { ...moved, count: 2 }]
+    const problems = ratchet.compareWithBase({ basePins: base, headPins: head, measured: ratchet.measure(repoRoot, pins.tokens), sealGoes: pins.seal.goes })
     expect(problems).toEqual([`seal stays entry added without a seal waiver: ix plugins/plugin-attendance/index.cjs "${routeRead}"`])
   }, HEAVY)
 

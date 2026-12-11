@@ -14,8 +14,8 @@ const coreRedemptionPath = fileURLToPath(new URL('../../src/services/ApprovalPro
 const source = readFileSync(indexPath, 'utf8')
 
 type Status =
-  | { status: 'wrapped'; slice: 'AOI-0' }
-  | { status: 'pending'; slice: 'AOI-1' | 'AOI-5' }
+  | { status: 'wrapped'; slice: 'AOI-0' | 'AOI-1' }
+  | { status: 'pending'; slice: 'AOI-5' }
   | { status: 'not_wrapped'; because: string }
 
 // key = `${entry}|${kind}|${routeVariant}`; kind/variant '-' when the call passes a prepared object
@@ -35,14 +35,14 @@ const EXPECTED: Record<string, Status & { route: string }> = {
     status: 'not_wrapped',
     because: 'T0: the named org is the route org (SESS) and operator and subject must be its members; no T1r row fetch; a stamp reached here counts as no_slot',
   },
-  "execute|request_create|'generic'": { route: 'POST /api/attendance/requests', status: 'pending', slice: 'AOI-1' },
-  "execute|request_create|'schedule_dispatch'": { route: 'POST /api/attendance/schedule-dispatch-requests', status: 'pending', slice: 'AOI-1' },
+  "execute|request_create|'generic'": { route: 'POST /api/attendance/requests', status: 'wrapped', slice: 'AOI-1' },
+  "execute|request_create|'schedule_dispatch'": { route: 'POST /api/attendance/schedule-dispatch-requests', status: 'wrapped', slice: 'AOI-1' },
   "execute|request_cancel|'schedule_dispatch_cancel'": {
     route: 'POST /api/attendance/schedule-dispatch-requests/:id/cancel',
     status: 'not_wrapped',
     because: 'T1 route: the route org goes to the adapter and the row fetch filters AND org_id, so the row org is the route org; the route-level classification already sees it',
   },
-  "execute|request_create|'shift_swap'": { route: 'POST /api/attendance/shift-swap-requests', status: 'pending', slice: 'AOI-1' },
+  "execute|request_create|'shift_swap'": { route: 'POST /api/attendance/shift-swap-requests', status: 'wrapped', slice: 'AOI-1' },
   "execute|request_decision|decision === 'accepted' ? 'shift_swap_accept' : 'shift_swap_reject'": {
     route: 'POST /api/attendance/shift-swap-requests/:id/accept|reject',
     status: 'not_wrapped',
@@ -128,36 +128,46 @@ describe('AOI-0 call-site list: request boundary entries in the attendance plugi
         expect(site.enclosingCall, `${site.key} at index.cjs:${site.line} is listed ${expected.status}`).not.toBe('runAttendanceSessionOrgShadowSlotV1')
       }
     }
-    // AOI-0 wraps the decision site only; the other five wrapped sites come with AOI-1 / AOI-5
-    expect(Object.values(EXPECTED).filter((entry) => entry.status === 'wrapped')).toHaveLength(1)
-    expect(Object.values(EXPECTED).filter((entry) => entry.status === 'pending')).toHaveLength(5)
+    // AOI-0 decision, AOI-1 creation (three sites), AOI-5 edit/cancel (pending).
+    expect(Object.values(EXPECTED).filter((entry) => entry.status === 'wrapped')).toHaveLength(4)
+    expect(Object.values(EXPECTED).filter((entry) => entry.status === 'pending')).toHaveLength(2)
     expect(Object.values(EXPECTED).filter((entry) => entry.status === 'not_wrapped')).toHaveLength(6)
   })
 
-  it('the one slot runner in the plugin is the decision site, and it carries the row expectation and the route template', () => {
+  it('the four slots cover the decision row and the three Lock-11 creation routes', () => {
     const runners = source.match(/runAttendanceSessionOrgShadowSlotV1\(/g) ?? []
-    expect(runners).toHaveLength(1)
-    const at = source.indexOf('runAttendanceSessionOrgShadowSlotV1(')
-    const call = source.slice(at, at + 900)
-    expect(call).toContain('attendanceSessionOrgShadowRecorder')
-    expect(call).toContain('routeFamily: `POST /api/attendance/requests/:id/${action}`')
-    expect(call).toContain('expects: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_ROW')
-    expect(call).toMatch(/\(\) => w4RequestOperationBoundary\.execute\(\{\s*kind: 'request_decision'/)
+    expect(runners).toHaveLength(4)
+    const decisionHandlerAt = source.indexOf('async function resolveRequest(req,')
+    expect(decisionHandlerAt).toBeGreaterThan(-1)
+    const decisionAt = source.indexOf('runAttendanceSessionOrgShadowSlotV1(', decisionHandlerAt)
+    const decision = source.slice(decisionAt, decisionAt + 900)
+    expect(decision).toContain('routeFamily: `POST /api/attendance/requests/:id/${action}`')
+    expect(decision).toContain('expects: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_ROW')
+    expect(decision).toMatch(/\(\) => w4RequestOperationBoundary\.execute\(\{\s*kind: 'request_decision'/)
+    const createAt = source.indexOf('function armCreateSessionOrgShadow(')
+    expect(source.slice(createAt, createAt + 600)).toContain('expects: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_DERIVATION')
+    for (const route of ['requests', 'schedule-dispatch-requests', 'shift-swap-requests']) {
+      const key = `'POST /api/attendance/${route}'`
+      const registration = source.indexOf(`'/api/attendance/${route}',\n`, createAt)
+      const handler = source.slice(registration, source.indexOf('context.api.http.addRoute(', registration))
+      expect(handler).toContain(key)
+      expect(handler).toContain('armCreateSessionOrgShadow(')
+    }
   })
 
-  it('the observation points are exactly: row in the decision and cancel adapters, derivation in the shared stamp function, route in punch', () => {
+  it('row observations stay in the decision and cancel adapters, derivation in the stamp and route observation in the shared route wrapper', () => {
     expect(source.match(/observeAttendanceSessionOrgShadowRowV1\(/g)).toHaveLength(2)
     expect(source.match(/observeAttendanceSessionOrgShadowDerivationV1\(/g)).toHaveLength(1)
     expect(source.match(/observeAttendanceSessionOrgShadowRouteV1\(/g)).toHaveLength(1)
     const derivationAt = source.indexOf('observeAttendanceSessionOrgShadowDerivationV1(')
     const stampFunctionAt = source.lastIndexOf('function deriveAttendanceApprovalOrgStampV1(', derivationAt)
     expect(stampFunctionAt).toBeGreaterThan(-1)
-    // no other function starts between the stamp function and its observation
     expect(source.slice(stampFunctionAt + 10, derivationAt)).not.toMatch(/\n\s*(async\s+)?function\s/)
-    const punchAt = source.indexOf("'/api/attendance/punch',")
-    const routeObservationAt = source.indexOf('observeAttendanceSessionOrgShadowRouteV1(')
-    expect(routeObservationAt).toBeGreaterThan(punchAt)
-    expect(source.slice(punchAt, routeObservationAt)).not.toContain('context.api.http.addRoute(')
+    const observationAt = source.indexOf('observeAttendanceSessionOrgShadowRouteV1(')
+    const resolverAt = source.lastIndexOf('function resolveSelfServiceRoute(', observationAt)
+    expect(resolverAt).toBeGreaterThan(-1)
+    expect(source.slice(resolverAt + 10, observationAt)).not.toMatch(/\n\s*(async\s+)?function\s/)
+    expect(source).toContain("resolveSelfServiceRoute(req, res, 'POST /api/attendance/punch', 'punch')")
   })
 
   it('the boundary handed to the core (cancel-round redemption) is the shadow-wrapped one: no-session calls are counted, not sampled', () => {
