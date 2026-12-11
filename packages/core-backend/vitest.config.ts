@@ -1959,6 +1959,7 @@ export default defineConfig({
       // real-DB step, where DATABASE_URL is set and the in-suite sentinel fails-not-skips.
       'tests/integration/stock-preparation-fieldperm-write-gate-realdb.test.ts',
       'tests/integration/stock-preparation-row-handoffs.db.test.ts',
+      'tests/integration/stock-preparation-row-handoff-migration.db.test.ts',
       // multitable-view-config.api.test.ts uses an in-file MOCK pool (no live DB) and
       // self-contains its RBAC mocking — it runs under the default config + setup.ts, so
       // it stays IN the standard `test` job (runs on every PR, Node 18 + 20). Excluding it

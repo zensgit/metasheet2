@@ -2276,6 +2276,7 @@ jobs:
             tests/integration/stock-prep-w2-scoped-repair-realdb.test.ts \
             tests/integration/stock-preparation-fieldperm-write-gate-realdb.test.ts \
             tests/integration/stock-preparation-row-handoffs.db.test.ts \
+            tests/integration/stock-preparation-row-handoff-migration.db.test.ts \
             tests/integration/stock-preparation-prep-line-export-tenant-wall-realdb.test.ts \
             tests/integration/multitable-lock12-partialsuccess-shared-batch-realdb.test.ts \
             tests/integration/multitable-permmatrix-b3-mgmt-403-matrix-realdb.test.ts \

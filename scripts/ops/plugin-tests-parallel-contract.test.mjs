@@ -439,9 +439,11 @@ function assertParallelWorkflow(doc) {
       if (suite === 'multitable-db' && step.id === 'multitable-real-db-integration') {
         const reviewedPredecessor = '  tests/integration/stock-preparation-fieldperm-write-gate-realdb.test.ts \\\n'
         const reviewedSuite = '  tests/integration/stock-preparation-row-handoffs.db.test.ts \\\n'
+        const migrationSuite = '  tests/integration/stock-preparation-row-handoff-migration.db.test.ts \\\n'
         assert.equal(step.run.split(reviewedSuite).length - 1, 1, 'Run stock-preparation-row-handoffs.db.test.ts once')
-        assert.ok(step.run.includes(reviewedPredecessor + reviewedSuite), 'Keep the suite next to its prerequisite in the real database lane')
-        step.run = step.run.replace(reviewedSuite, '')
+        assert.equal(step.run.split(migrationSuite).length - 1, 1, 'Run the handoff rollback case once')
+        assert.ok(step.run.includes(reviewedPredecessor + reviewedSuite + migrationSuite), 'Keep both handoff suites together in the migrated database lane')
+        step.run = step.run.replace(reviewedSuite, '').replace(migrationSuite, '')
         // R-69 1b-ii (job lease): explicit additive suite — preserve the frozen original command byte-for-byte.
         const predecessor = '  tests/integration/multitable-automation-outbound-intent-realdb.test.ts \\\n'
         const leaseAddition = '  tests/integration/multitable-automation-job-lease-realdb.test.ts \\\n'
