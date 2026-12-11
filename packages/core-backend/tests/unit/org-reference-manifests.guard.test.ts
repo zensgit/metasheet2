@@ -17,6 +17,7 @@ import os from 'node:os'
 import { describe, expect, it } from 'vitest'
 import { checkPayloadWriters, payloadTypeDigest, payloadWriterDigest } from '../org-isolation/payload-digest'
 import { OWNERSHIP_RESOLVERS } from '../org-isolation/ownership'
+import { aoiAlignmentProblems, migrationRegistrationProblems, tablesCreatedIn } from '../org-isolation/manifest-checks'
 import { PERSISTED_REFERENCES } from '../org-isolation/manifests/persisted-references'
 import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
 import { RETIRED_TABLES } from '../org-isolation/manifests/retired-tables'
@@ -26,6 +27,7 @@ const backend = path.resolve(__dirname, '../..')
 const repo = path.resolve(backend, '../..')
 const { TABLE_BUCKETS } = createRequire(__filename)(path.join(repo, 'scripts/attendance/w4c0-dml-inventory/table-classification.cjs')) as { TABLE_BUCKETS: Record<string, string> }
 
+const MANIFESTS = { classes: TABLE_CLASSES, columns: REFERENCE_COLUMNS, json: PERSISTED_REFERENCES }
 const CLASSES = new Set(['O-direct', 'O-parent', 'O-system', 'U-global', 'R-relation', 'P-catalog', 'P-infra', 'RBAC-global', 'legacy-off', 'AOI'])
 const RULES = new Set(['P', 'X', 'org-column', 'none', 'AOI'])
 // A slice, AOI, none (infrastructure), or existing (isolated by today's code; MO-S2a / MO-H0 cases pin it).
@@ -61,35 +63,49 @@ describe('MO-S2b reference manifests (static)', () => {
   })
 
   it('marks exactly the attendance-owned tables as AOI and gives them no rules of their own', () => {
-    // Attendance tables of the AOI classification, including its shared ledgers; the approval tables it hooks into stay MO's.
-    const owned = Object.entries(TABLE_BUCKETS).filter(([table, bucket]) => bucket !== 'shared_hook' || table.startsWith('attendance_')).map(([table]) => table)
-    const inSchema = owned.filter(table => TABLE_CLASSES[table])
-    // AOI decides its own tables (coordination §7): a table AOI owns but has not classified yet is marked `aoiPending`
-    // here and carries no MO rule; once AOI's classification lists it, the pending flag is stale and this goes red.
-    const pending = Object.entries(TABLE_CLASSES).filter(([, row]) => row.aoiPending).map(([table]) => table)
-    expect(pending.filter(table => TABLE_BUCKETS[table]), 'stale aoiPending').toEqual([])
-    const marked = Object.entries(TABLE_CLASSES).filter(([, row]) => row.class === 'AOI').map(([table]) => table)
-    expect(marked.sort()).toEqual([...inSchema, ...pending].sort())
-    for (const table of marked) expect(TABLE_CLASSES[table].owner, table).toBe('AOI')
-    for (const [key, row] of Object.entries(REFERENCE_COLUMNS)) if (marked.includes(key.split('.')[0])) expect(row, key).toMatchObject({ rule: 'AOI', owner: 'AOI' })
-    for (const [key, row] of Object.entries(PERSISTED_REFERENCES)) if (marked.includes(key.split('.')[0])) expect(row, key).toMatchObject({ refs: 'AOI', owner: 'AOI' })
+    expect(aoiAlignmentProblems(MANIFESTS, TABLE_BUCKETS)).toEqual([])
+  })
+
+  it('reports each kind of attendance misalignment (negative cases)', () => {
+    const attendance = Object.keys(TABLE_CLASSES).find(table => TABLE_CLASSES[table].class === 'AOI' && table.startsWith('attendance_'))!
+    const column = Object.keys(REFERENCE_COLUMNS).find(key => key.startsWith(`${attendance}.`))!
+    const json = Object.keys(PERSISTED_REFERENCES).find(key => TABLE_CLASSES[key.split('.')[0]]?.class === 'AOI')!
+    const other = Object.keys(TABLE_CLASSES).find(table => TABLE_CLASSES[table].class === 'O-direct')!
+    const with_ = (patch: Partial<{ classes: object; columns: object; json: object }>) => ({
+      classes: { ...TABLE_CLASSES, ...(patch.classes ?? {}) }, columns: { ...REFERENCE_COLUMNS, ...(patch.columns ?? {}) }, json: { ...PERSISTED_REFERENCES, ...(patch.json ?? {}) },
+    }) as never
+    expect(aoiAlignmentProblems(with_({ classes: { [attendance]: { class: 'AOI', owner: 'MO-H1' } } }), TABLE_BUCKETS)).toContain(`${attendance}: AOI table owned by MO-H1`)
+    expect(aoiAlignmentProblems(with_({ columns: { [column]: { ...REFERENCE_COLUMNS[column], owner: 'MO-H1' } } }), TABLE_BUCKETS).join('\n')).toContain(`${column}: AOI column`)
+    expect(aoiAlignmentProblems(with_({ json: { [json]: { ...PERSISTED_REFERENCES[json], owner: 'MO-H1' } } }), TABLE_BUCKETS).join('\n')).toContain(`${json}: AOI json column`)
+    expect(aoiAlignmentProblems(with_({ classes: { [other]: { class: 'AOI', owner: 'AOI' } } }), TABLE_BUCKETS)).toContain(`${other}: marked AOI but not attendance-owned`)
+    expect(aoiAlignmentProblems(with_({ classes: { [attendance]: { class: 'O-direct', owner: 'AOI', orgColumn: 'org_id' } } }), TABLE_BUCKETS)).toContain(`${attendance}: attendance-owned but not marked AOI`)
   })
 
   it('registers every table either migration directory creates, or lists it as retired', () => {
-    const created = new Set<string>()
-    for (const dir of ['src/db/migrations', 'migrations']) {
-      for (const file of fs.readdirSync(path.join(backend, dir))) {
-        const full = path.join(backend, dir, file)
-        if (fs.statSync(full).isDirectory()) continue
-        const text = fs.readFileSync(full, 'utf8')
-        for (const m of text.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?"?([a-z_][a-z0-9_]*)"?\s*\(/gi)) created.add(m[1].toLowerCase())
-        for (const m of text.matchAll(/\.createTable\(\s*['"`]([a-z_][a-z0-9_]*)['"`]/g)) created.add(m[1])
-      }
-    }
-    const missing = [...created].filter(table => !TABLE_CLASSES[table] && !RETIRED_TABLES.includes(table)).sort()
-    expect(missing).toEqual([])
-    const staleRetired = RETIRED_TABLES.filter(table => TABLE_CLASSES[table] || !created.has(table))
-    expect(staleRetired).toEqual([])
+    const created = tablesCreatedIn(['src/db/migrations', 'migrations'].map(dir => path.join(backend, dir)))
+    expect(created.size).toBeGreaterThan(500)
+    expect(migrationRegistrationProblems(created, TABLE_CLASSES, RETIRED_TABLES)).toEqual({ missing: [], staleRetired: [] })
+  })
+
+  it('finds an unregistered table in a migration that is not in any snapshot (negative case)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mo-s2b-migrations-'))
+    try {
+      fs.writeFileSync(path.join(dir, 'zzzz29991231000000_fixture.ts'), [
+        "await sql`CREATE TABLE IF NOT EXISTS mo_s2b_fixture_sql (id text PRIMARY KEY)`.execute(db)",
+        "await db.schema.createTable('mo_s2b_fixture_kysely').addColumn('id', 'text').execute()",
+      ].join('\n'))
+      const created = tablesCreatedIn([dir])
+      expect(migrationRegistrationProblems(created, TABLE_CLASSES, RETIRED_TABLES).missing).toEqual(['mo_s2b_fixture_kysely', 'mo_s2b_fixture_sql'])
+      expect(migrationRegistrationProblems(created, TABLE_CLASSES, ['mo_s2b_fixture_sql', 'never_created']).staleRetired).toEqual(['never_created'])
+    } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('E11: a bound writer whose type no longer exists is reported (negative case)', () => {
+    const [key, row] = Object.entries(PERSISTED_REFERENCES).find(([, r]) => r.writer?.kind === 'type')!
+    const broken = { [key]: { ...row, writer: { ...row.writer!, symbol: 'NoSuchPayloadTypeAnywhere' } } }
+    expect(checkPayloadWriters(repo, broken)).toEqual([{ key, expected: row.writerDigest, actual: null }])
+    const missingFile = { [key]: { ...row, writer: { ...row.writer!, file: 'packages/core-backend/src/no-such-file.ts' } } }
+    expect(checkPayloadWriters(repo, missingFile)).toEqual([{ key, expected: row.writerDigest, actual: null }])
   })
 
   it('E11: every json row that names its writer still matches the pinned payload declaration', () => {
