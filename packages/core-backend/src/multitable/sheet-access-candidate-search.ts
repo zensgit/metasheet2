@@ -58,15 +58,16 @@ export async function searchSheetAccessCandidates(
 ) {
   // authenticatedTenantId is stamped during JWT verification, before the legacy tenant header fallback.
   const actorId = req.user?.id?.toString().trim()
+  const literalParams = { q: params.q, limit: params.limit }
   const key = isSheetAccessCandidatePinyinEnabled() && capabilities.canManageSheetAccess
     ? directoryPinyinKey(params.q) : null
   if (!key || !actorId || !req.authenticatedTenantId
     || process.env.RBAC_TOKEN_TRUST === 'true' || process.env.RBAC_TOKEN_TRUST === '1') {
-    return listSheetPermissionCandidates(db.query.bind(db), sheetId, params)
+    return listSheetPermissionCandidates(db.query.bind(db), sheetId, literalParams)
   }
   return db.transaction(async ({ query }) => {
     await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-    const literal = await listSheetPermissionCandidates(query, sheetId, params)
+    const literal = await listSheetPermissionCandidates(query, sheetId, literalParams)
     const session = await readMultitablePinyinSession(req, actorId, query)
     if (!session) return literal
     const access = await loadDatabaseFreshRecoveryAccess(query, actorId)
