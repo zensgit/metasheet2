@@ -2617,6 +2617,7 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
       template: action.template,
       conflictStrategy: action.conflictStrategy,
       expandedRows: expansion.rows,
+      ...(action.source.readPlan.bomDetail?.relationshipIdField ? { relationshipProjectNo: parameters.projectNo } : {}),
       existingRows,
       rowErrors: expansion.rowErrors,
       runId: runId || `table-action:${action.actionId}`,

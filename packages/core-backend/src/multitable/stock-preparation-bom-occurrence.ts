@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 /** Operator-attested cross-system mapping, pinned to one target row and pull. */
 export interface BomOccurrenceTarget {
   key: string
@@ -13,21 +15,32 @@ export interface BomOccurrenceTarget {
   lastPlmRefreshRunId: string
   lastPlmRefreshAt?: string
   executionId?: string
+  idempotencyKey?: string
 }
 
 const identityFields = ['componentSourceId', 'parentSourceId', 'path', 'sourceVersion', 'lastPlmRefreshRunId'] as const
 
-type BomSourceRule = Omit<BomOccurrenceTarget, 'recordId' | 'lastPlmRefreshRunId' | 'lastPlmRefreshAt' | 'executionId'> & { sourceContentDigest: string; externalSystemId: string }
+type BomSourceRule = Omit<BomOccurrenceTarget, 'recordId' | 'lastPlmRefreshRunId' | 'lastPlmRefreshAt' | 'executionId' | 'idempotencyKey'> & { sourceContentDigest: string; externalSystemId: string; sourceLineId?: string; sourceLineConfig?: string }
 export function findBomOccurrenceTarget(key: unknown): BomOccurrenceTarget | BomSourceRule | null {
   if (typeof key !== 'string' || !/^[0-9a-f]{32}$/.test(key)) return null
   try {
     const entries: unknown = JSON.parse(process.env.QIAN_STOCK_REVIEW_TARGETS || '[]')
     if (!Array.isArray(entries)) return null
-    const matches = entries.filter(e => e && e.key === key)
+    const matches = entries.filter(entry => {
+      if (!entry || typeof entry.key !== 'string' || !/^[0-9a-f]{32}$/.test(entry.key)) return false
+      if (!('sourceLineId' in entry || 'sourceLineConfig' in entry)) return entry.key === key
+      if (typeof entry.sourceLineId !== 'string' || typeof entry.sourceLineConfig !== 'string') return false
+      const payload = ['qian/bom-position/v1', entry.key, entry.sourceLineId, entry.sourceLineConfig]
+      return createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 32) === key
+    })
     if (matches.length !== 1) return null
     const target = matches[0]
+    if (entries.filter(entry => entry?.key === target.key).length !== 1) return null
     const auto = 'sourceContentDigest' in target
-    if ('executionId' in target || 'lastPlmRefreshAt' in target) return null
+    if ('executionId' in target || 'lastPlmRefreshAt' in target || 'idempotencyKey' in target) return null
+    if ('sourceLineId' in target || 'sourceLineConfig' in target) {
+      if (!auto || ![target.sourceLineId, target.sourceLineConfig].every(value => typeof value === 'string' && value.trim())) return null
+    }
     if (auto && (typeof target.sourceContentDigest !== 'string' || !/^[0-9a-f]{32}$/.test(target.sourceContentDigest)
       || typeof target.externalSystemId !== 'string' || !target.externalSystemId.trim() || 'recordId' in target || 'lastPlmRefreshRunId' in target)) return null
     const fields = ['tenantId', 'projectNo', 'sheetId', 'viewId', 'componentSourceId', 'parentSourceId', 'path', 'sourceVersion']
@@ -36,7 +49,7 @@ export function findBomOccurrenceTarget(key: unknown): BomOccurrenceTarget | Bom
       if (typeof target[field] !== 'string' || !target[field].trim()) return null
     }
     if (auto) {
-      const sourceFields = fields.filter(field => field !== 'viewId').concat('externalSystemId', 'sourceContentDigest')
+      const sourceFields = fields.filter(field => field !== 'viewId').concat('externalSystemId', 'sourceContentDigest', 'sourceLineId', 'sourceLineConfig')
       if (entries.some(entry => entry && entry !== target && sourceFields.every(field => entry[field] === target[field]))) return null
     }
     return target
@@ -52,19 +65,22 @@ export async function readLatestBomOccurrenceReceipt(query: ReceiptQuery, rule: 
                    AND status='active' AND pilot_enabled_at IS NOT NULL)
      ORDER BY fencing_epoch DESC LIMIT 2`, [rule.tenantId, rule.sheetId, rule.projectNo, rule.key])
   const [latest, previous] = result.rows as Array<{id: string; status: string; lane: string; fencing_epoch: number;
-    receipt?: {externalSystemId?: string; sourceContentDigest?: string; recordId?: string; runId?: string; writtenAt?: string} }>
+    receipt?: {sourceLineId?: string; sourceLineConfig?: string; idempotencyKey?: string; externalSystemId?: string; sourceContentDigest?: string; recordId?: string; runId?: string; writtenAt?: string} }>
   if (!latest || latest.fencing_epoch === previous?.fencing_epoch || latest.status !== 'succeeded' || latest.lane !== 'small_apply') return null
   const receipt = latest.receipt
   if (!receipt || receipt.sourceContentDigest !== rule.sourceContentDigest || receipt.externalSystemId !== rule.externalSystemId
     || typeof receipt.recordId !== 'string' || !receipt.recordId.trim()
     || typeof receipt.runId !== 'string' || !receipt.runId.trim()
     || typeof receipt.writtenAt !== 'string' || !receipt.writtenAt.trim()) return null
-  return { ...rule, executionId: latest.id, recordId: receipt.recordId, lastPlmRefreshRunId: receipt.runId, lastPlmRefreshAt: receipt.writtenAt }
+  if (rule.sourceLineId !== receipt.sourceLineId || rule.sourceLineConfig !== receipt.sourceLineConfig) return null
+  if (rule.sourceLineId && (typeof receipt.idempotencyKey !== 'string' || !receipt.idempotencyKey)) return null
+  return { ...rule, ...(rule.sourceLineId ? { idempotencyKey: receipt.idempotencyKey } : {}), executionId: latest.id, recordId: receipt.recordId, lastPlmRefreshRunId: receipt.runId, lastPlmRefreshAt: receipt.writtenAt }
 }
 
 export function matchesBomOccurrence(target: BomOccurrenceTarget, row: {id: string; data: Record<string, unknown>},
-  bindings: Partial<Record<typeof identityFields[number] | 'active' | 'projectNo' | 'lastPlmRefreshAt', string>>): boolean {
+  bindings: Partial<Record<typeof identityFields[number] | 'active' | 'projectNo' | 'lastPlmRefreshAt' | 'idempotencyKey', string>>): boolean {
   if (row.id !== target.recordId || !bindings.active || row.data[bindings.active] !== true) return false
+  if (target.idempotencyKey && (!bindings.idempotencyKey || row.data[bindings.idempotencyKey] !== target.idempotencyKey)) return false
   if (target.lastPlmRefreshAt && (!bindings.lastPlmRefreshAt || row.data[bindings.lastPlmRefreshAt] !== target.lastPlmRefreshAt)) return false
   return (['projectNo', ...identityFields] as const).every(key => {
     const id = bindings[key]

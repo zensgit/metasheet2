@@ -26,6 +26,7 @@ const bomReviewShape = {
 
 const occurrenceShape = {
   ...bomReviewShape,
+  idempotencyKey: ['string', 'plm_system'],
   componentSourceId: requiredShape.componentSourceId,
   parentSourceId: ['string', 'plm_system'],
   sourceVersion: ['string', 'plm_system'],

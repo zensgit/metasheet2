@@ -8,6 +8,10 @@ const locus = row => JSON.stringify(locusFields.map(field =>
   field === 'sourceVersion' && Number.isFinite(row[field]) ? String(row[field]) : row[field]))
 const present = value => typeof value === 'string' && value.trim().length > 0
 
+function occurrenceLocus(row, id, config) {
+  return JSON.stringify([locus(row), id ?? null, config ?? null])
+}
+
 function uniqueIndex(rows, identity) {
   const out = new Map()
   for (const row of rows) {
@@ -25,24 +29,26 @@ function bomReviewRules(configured, scope, externalSystemId, sourceContentDigest
   const candidates = rules.filter(rule => rule && rule.tenantId === scope.tenantId && rule.projectNo === scope.projectNo
     && rule.sheetId === scope.sheetId && rule.sourceContentDigest === sourceContentDigest && rule.externalSystemId === externalSystemId
     && typeof rule.key === 'string' && /^[0-9a-f]{32}$/.test(rule.key) && !('recordId' in rule) && !('lastPlmRefreshRunId' in rule)
-    && !('executionId' in rule) && !('lastPlmRefreshAt' in rule)
+    && !('executionId' in rule) && !('lastPlmRefreshAt' in rule) && !('idempotencyKey' in rule)
+    && ((!('sourceLineId' in rule) && !('sourceLineConfig' in rule)) || (present(rule.sourceLineId) && present(rule.sourceLineConfig)))
     && present(rule.viewId) && locusFields.every(field => present(rule[field])))
   const byKey = uniqueIndex(rules.filter(r => r && typeof r.key === 'string'), r => r.key)
-  const byLocus = uniqueIndex(candidates, locus)
-  return candidates.filter(rule => byKey.get(rule.key) && byLocus.get(locus(rule)))
+  const ruleLocus = rule => occurrenceLocus(rule, rule.sourceLineId, rule.sourceLineConfig)
+  const byLocus = uniqueIndex(candidates, ruleLocus)
+  return candidates.filter(rule => byKey.get(rule.key) && byLocus.get(ruleLocus(rule)))
 }
 
 function bomReviewReceipts({ rules, dryRun, applyResult, recordRef }) {
   if (!rules.length || applyResult.status !== 'succeeded' || !dryRun.refresh?.complete
     || dryRun.expansion.summary?.duplicateSiblingsCollapsed > 0) return undefined
-  const expanded = uniqueIndex(dryRun.expansion.rows, locus)
+  const expanded = uniqueIndex(dryRun.expansion.rows, row => occurrenceLocus(row, row.sourceRelationship?.id, row.sourceRelationship?.config))
   const uniqueExpandedKeys = uniqueIndex(dryRun.expansion.rows, r => r.idempotencyKey)
   const decisions = uniqueIndex(dryRun.plan.decisions.map((decision, index) => ({ decision, index })), e => e.decision.idempotencyKey)
   const prior = uniqueIndex(dryRun.existingRows, r => r.idempotencyKey)
   const receipts = {}
   for (const rule of rules) {
     const identity = locus(rule)
-    const row = expanded.get(identity)
+    const row = expanded.get(occurrenceLocus(rule, rule.sourceLineId, rule.sourceLineConfig))
     if (!row || row.active !== true
       || !present(row.idempotencyKey) || uniqueExpandedKeys.get(row.idempotencyKey) !== row) continue
     if (prior.get(row.idempotencyKey) === null) continue
@@ -67,9 +73,12 @@ function bomReviewReceipts({ rules, dryRun, applyResult, recordRef }) {
       recordId = result.recordId
     }
     if (!present(recordId) || !written || written.active !== true || locus(written) !== identity
+      || (row.sourceRelationship && written.idempotencyKey !== row.idempotencyKey)
       || !present(written.lastPlmRefreshRunId) || !present(written.lastPlmRefreshAt)) continue
     receipts[rule.key] = { recordId, runId: written.lastPlmRefreshRunId, writtenAt: written.lastPlmRefreshAt,
-      sourceContentDigest: rule.sourceContentDigest, externalSystemId: rule.externalSystemId }
+      sourceContentDigest: rule.sourceContentDigest, externalSystemId: rule.externalSystemId,
+      ...(row.sourceRelationship ? { sourceLineId: row.sourceRelationship.id, sourceLineConfig: row.sourceRelationship.config,
+        idempotencyKey: row.idempotencyKey } : {}) }
   }
   return Object.keys(receipts).length ? receipts : undefined
 }

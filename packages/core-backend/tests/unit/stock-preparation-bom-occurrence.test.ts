@@ -31,6 +31,19 @@ describe('registered BOM occurrence', () => {
     }
   })
 
+  it('binds the navigation reference to the source relationship verified by PLM', () => {
+    const { recordId, lastPlmRefreshRunId, ...scope } = target
+    const rule = { ...scope, sourceContentDigest: 'b'.repeat(32), externalSystemId: 'plm', sourceLineId: '左侧', sourceLineConfig: 'line-1' }
+    const fromPlm = '909ea16eaae0f260a954bfae5d154d74'
+    vi.stubEnv('QIAN_STOCK_REVIEW_TARGETS', JSON.stringify([rule]))
+    expect(findBomOccurrenceTarget(fromPlm)).toEqual(rule)
+    expect(findBomOccurrenceTarget(target.key)).toBeNull()
+    for (const change of [{ sourceLineId: '右侧' }, { sourceLineConfig: 'line-2' }, { recordId, lastPlmRefreshRunId }]) {
+      vi.stubEnv('QIAN_STOCK_REVIEW_TARGETS', JSON.stringify([{ ...rule, ...change }]))
+      expect(findBomOccurrenceTarget(fromPlm)).toBeNull()
+    }
+  })
+
   it('checks the exact published row, all source fields, active state and pull batch', () => {
     expect(matchesBomOccurrence(target, row, ids)).toBe(true)
     expect(matchesBomOccurrence(target, {...row, id:'right'}, ids)).toBe(false)

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import type { Server } from 'node:http'
 import express from 'express'
@@ -306,12 +306,12 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and 
     const target = { key, tenantId: 'default', projectNo: 'P01', sheetId, viewId: gridId, recordId: publicRow,
       componentSourceId: 'legacy-part', parentSourceId: 'legacy-parent', path: 'root/part', sourceVersion: 'S2', lastPlmRefreshRunId: 'R2' }
     const writtenAt = '2026-10-26T01:00:00.000Z'
-    const evidence = { lastPlmRefreshAt: writtenAt, active: true, componentCode: 'C01', componentSourceId: target.componentSourceId,
+    const evidence = { idempotencyKey: 'position-key-left', lastPlmRefreshAt: writtenAt, active: true, componentCode: 'C01', componentSourceId: target.componentSourceId,
       parentSourceId: target.parentSourceId, path: target.path, sourceVersion: target.sourceVersion, lastPlmRefreshRunId: target.lastPlmRefreshRunId }
     const fields = Object.entries(evidence).map(([logical, value]) => [getObjectFieldId(projectId, objectId, logical), value] as const)
     const targetId = randomUUID()
-    const read = (tenantId = 'default', userId = manager) => request(server).get('/api/multitable/view')
-      .query({ assistant: 'true', assistantDetail: 'bomOccurrence', reviewKey: key })
+    const read = (tenantId = 'default', userId = manager, reviewKey = key) => request(server).get('/api/multitable/view')
+      .query({ assistant: 'true', assistantDetail: 'bomOccurrence', reviewKey })
       .set('Authorization', 'Bearer ' + jwt.sign({ userId, tenantId }, signingKey, { expiresIn: '5m' }))
     const originalTargets = process.env.QIAN_STOCK_REVIEW_TARGETS
     const originalFlag = process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED
@@ -355,6 +355,23 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and 
         process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify([{ ...rule, ...change }])
         expect((await read()).status).toBe(403)
       }
+      process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify([rule])
+      const positioned = { ...rule, sourceLineId: 'frozen-left', sourceLineConfig: 'cfg-left' }
+      const reference = createHash('sha256').update(JSON.stringify(['qian/bom-position/v1', key,
+        positioned.sourceLineId, positioned.sourceLineConfig])).digest('hex').slice(0, 32)
+      const positionReceipt = { ...receipt, idempotencyKey: evidence.idempotencyKey,
+        sourceLineId: positioned.sourceLineId, sourceLineConfig: positioned.sourceLineConfig }
+      const replaceReceipt = (value: typeof receipt) => q('UPDATE integration_stock_prep_refresh_execution SET bom_review_receipts=$2::jsonb WHERE id=$1',
+        [targetId, JSON.stringify({ [key]: value })])
+      process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify([positioned])
+      await replaceReceipt(positionReceipt)
+      expect((await read('default', manager, reference)).body.data).toEqual(allowed.body.data)
+      expect((await read('default', outsider, reference)).status).toBe(403)
+      expect((await read()).status).toBe(403)
+      const otherPosition = { ...positionReceipt, idempotencyKey: 'position-key-right' }
+      await replaceReceipt(otherPosition)
+      expect((await read('default', manager, reference)).status).toBe(403)
+      await replaceReceipt(receipt)
       process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify([rule])
       await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1',[recordId,JSON.stringify({
         [getObjectFieldId(projectId,objectId,'lastPlmRefreshAt')]:'2026-10-27T01:00:00.000Z',
