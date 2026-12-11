@@ -15555,6 +15555,9 @@ function requireStockPreparationAudit() {
           tenantClaimVerified: scope.tenantClaimVerified,
         },
       })
+      if (process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED === 'true') {
+        res.setHeader('X-Stock-Prep-Board-Assistant', '1')
+      }
       return sendOk(res, outcome.board)
     },
 

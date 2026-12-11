@@ -927,6 +927,18 @@ describe('项目备料页 — the operator project board', () => {
     expect(admitted['stock-prep:pull'], 'pull alone confers nothing').toBe(false)
   })
 
+  it('offers board questions only after an opted-in board response', async () => {
+    routeApi()
+    expect((await mountBoard()).querySelector('.board-assistant')).toBeNull()
+    remount()
+    routeApi({
+      board: () => new Response(JSON.stringify({ ok: true, data: boardPayload() }), {
+        headers: { 'X-Stock-Prep-Board-Assistant': '1' },
+      }),
+    })
+    expect((await mountBoard()).querySelector('.board-assistant')).not.toBeNull()
+  })
+
   // ---- B-02 the handoff button is optional ---------------------------------------------------
 
   it('B-02: no 通知下一步 control when the handoff route is absent, not wired, or unconfigured', async () => {

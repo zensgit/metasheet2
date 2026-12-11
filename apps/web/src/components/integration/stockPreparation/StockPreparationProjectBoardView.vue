@@ -467,6 +467,12 @@
     </section>
 
     <template v-if="board">
+      <StockPreparationBoardAssistant
+        v-if="board.assistantEnabled && board.projectNo === openedProjectNo"
+        :key="openedProjectNo"
+        :project-no="openedProjectNo"
+        :scope="scope"
+      />
       <!-- ── 2. 状态条 ──────────────────────────────────────────────────────────────────────────
            Everything an operator needs to know before deciding what to press, in one line each. No
            row values: a name, a number, counts, a step key and two timestamps. -->
@@ -800,6 +806,7 @@
 </template>
 
 <script setup lang="ts">
+import StockPreparationBoardAssistant from './StockPreparationBoardAssistant.vue'
 // 项目备料页 — THE PAGE THAT STRINGS THE FOUR STEPS TOGETHER.
 //
 // WHAT THIS COMPONENT IS, AND WHAT IT DELIBERATELY IS NOT.

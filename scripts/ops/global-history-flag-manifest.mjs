@@ -48,6 +48,16 @@
 /** @type {FlagSpec[]} */
 export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
   {
+    key: 'STOCK_PREP_BOARD_ASSISTANT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Offer fixed project-board questions on successful authorized board reads.',
+    source: 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationOperatorProjectBoard',
+  },
+  {
     key: 'STOCK_PREPARATION_PROJECT_DELETE_ENABLED',
     type: 'boolean',
     activationValue: 'true',

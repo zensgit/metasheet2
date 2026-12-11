@@ -520,6 +520,8 @@ function createResponse() {
   return {
     statusCode: 200,
     body: undefined,
+    headers: {},
+    setHeader(key, value) { this.headers[key] = value },
     status(code) { this.statusCode = code; return this },
     json(body) { this.body = body; return this },
   }
@@ -1781,7 +1783,29 @@ async function aThrowingPullBatchStanzaReaderNeverFailsTheBoard() {
   }
 }
 
+async function assistantCapabilityIsOptIn() {
+  const env = 'STOCK_PREP_BOARD_ASSISTANT_ENABLED'
+  const previous = process.env[env]
+  const header = 'X-Stock-Prep-Board-Assistant'
+  try {
+    const { routes } = mount()
+    for (const value of ['false', 'TRUE', 'true']) {
+      process.env[env] = value
+      const hit = await callBoard(routes, { user: OPERATOR_A, projectNo: PROJECT_A_NO })
+      assert.equal(hit.statusCode, 200)
+      assert.equal(hit.headers[header], value === 'true' ? '1' : undefined)
+    }
+    const miss = await callBoard(routes, { user: OPERATOR_A, projectNo: PROJECT_B_NO })
+    assert.equal(miss.statusCode, 404)
+    assert.equal(miss.headers[header], undefined)
+  } finally {
+    if (previous === undefined) delete process.env[env]
+    else process.env[env] = previous
+  }
+}
+
 async function main() {
+  await assistantCapabilityIsOptIn()
   await onlyTheOperatorTierReachesTheBoard()
   await anotherTenantsProjectIsIndistinguishableFromNoProject()
   await theBoardAnswersWithHandlesCountsAndTheProjectsOwnNameOnly()
