@@ -572,6 +572,7 @@ describe('RecordService', () => {
           { sheetId: 'other', recordId: 'second', affectedFieldIds: ['lookup', 'total'] },
           { sheetId: 'other', recordId: 'first', affectedFieldIds: ['total'] },
           { sheetId: input.sheetId, recordId: input.recordId, affectedFieldIds: ['self'] },
+          { sheetId: input.sheetId, recordId: 'self-linked', affectedFieldIds: ['self'] },
           { sheetId: 'unaffected', recordId: 'third', affectedFieldIds: [] },
         ],
       }))
@@ -592,12 +593,12 @@ describe('RecordService', () => {
       expect(postCommit.mock.calls).toEqual([
         [context],
         [{ ...context, sheetId: 'other', recordIds: ['first', 'second'], committedOwners: [] }],
-        [context],
+        [{ ...context, recordIds: [input.recordId, 'self-linked'] }],
       ])
       expect(mockPublish.mock.calls).toEqual([
         [ownEvent],
         [{ spreadsheetId: 'other', source: 'multitable', kind: 'record-updated', recordIds: ['first', 'second'], fieldIds: ['lookup', 'total'] }],
-        [{ spreadsheetId: input.sheetId, actorId: input.access.userId, source: 'multitable', kind: 'record-updated', recordIds: [input.recordId], fieldIds: ['self'] }],
+        [{ spreadsheetId: input.sheetId, source: 'multitable', kind: 'record-updated', recordIds: [input.recordId, 'self-linked'], fieldIds: ['self'] }],
       ])
     })
 

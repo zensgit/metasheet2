@@ -2125,10 +2125,10 @@ export class RecordService {
         patch: formulaIds.length ? { ...patch, ...derived.formulaData } : patch,
       }],
     })
+    // The single-record response omits dependants, so the editor's tabs also need to refetch them.
     for (const [relatedSheetId, group] of affectedBySheet) {
       publishMultitableSheetRealtime({
         spreadsheetId: relatedSheetId,
-        ...(relatedSheetId === sheetId ? { actorId } : {}),
         source: 'multitable',
         kind: 'record-updated',
         recordIds: [...group.recordIds],

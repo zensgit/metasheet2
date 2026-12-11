@@ -120,6 +120,8 @@ const lookupField = testField('fld_lookup', 'Lookup', 'lookup', {
 function derivedRecordFixture(options: {
   routeFields?: readonly ReturnType<typeof testField>[]
   serviceFields?: readonly ReturnType<typeof testField>[]
+  afterCommitFields?: readonly ReturnType<typeof testField>[]
+  denyForeignRate?: boolean
   beforeServiceFieldReads?: number
   data?: Record<string, unknown>
   dependencies?: Array<[formulaFieldId: string, inputFieldId: string]>
@@ -140,6 +142,9 @@ function derivedRecordFixture(options: {
     const [arg] = params ?? []
     if (sql.includes('FROM spreadsheet_permissions')) return { rows: [] }
     if (sql.includes('field_permissions')) {
+      if (options.denyForeignRate && params?.[1] === 'sheet_reference') {
+        return { rows: [{ field_id: 'fld_rate', visible: false, read_only: false }] }
+      }
       const hidden = options.hiddenFormula === 'always' || (options.hiddenFormula === 'after-write' && row.version > 7)
       return { rows: hidden && params?.[1] === 'sheet_ops' ? [{ field_id: 'fld_total', visible: false, read_only: false }] : [] }
     }
@@ -155,6 +160,7 @@ function derivedRecordFixture(options: {
     }
     if (sql.includes('SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1')) {
       if (arg === 'sheet_reference') return { rows: [testField('fld_rate', 'Rate', 'number')] }
+      if (row.version > 7 && options.afterCommitFields) return { rows: [...options.afterCommitFields] }
       sourceFieldReads += 1
       const fields = sourceFieldReads <= (options.beforeServiceFieldReads ?? 1) ? routeFields : serviceFields
       return { rows: [...fields] }
@@ -835,6 +841,35 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
       recordPatches: [{ recordId: 'rec_1', version: 8, patch: { fld_a: 5 } }],
     })]])
     expect(errors).not.toHaveBeenCalled()
+  })
+
+  test.each(['write', 'live'] as const)('preserves the stored formula when the %s schema reads a denied lookup', async (deniedSchema) => {
+    const link = testField('fld_link', 'Link', 'link', { foreignSheetId: 'sheet_reference' })
+    const formula = testField('fld_total', 'Total', 'formula', { expression: '={fld_lookup}+{fld_a}' })
+    const calculationFields = [...numberFields, link, lookupField, formula]
+    const benignFields = [...numberFields, link, lookupField, totalField]
+    const fixture = derivedRecordFixture({
+      routeFields: benignFields,
+      serviceFields: deniedSchema === 'write' ? calculationFields : benignFields,
+      beforeServiceFieldReads: 2,
+      afterCommitFields: deniedSchema === 'live' ? calculationFields : benignFields,
+      dependencies: [['fld_total', 'fld_a']],
+      denyForeignRate: true,
+    })
+    const { app, realtimePublishSpy } = await createApp({
+      tokenPerms: ['multitable:read', 'multitable:write'],
+      queryHandler: fixture.queryHandler,
+    })
+
+    const response = await patchDerivedRecord(app, { fld_a: 5 })
+
+    expect(fixture.dependencyRead).toHaveBeenCalledOnce()
+    expect(fixture.derivedSave).not.toHaveBeenCalled()
+    expect(response.body.data.record.data).toEqual({ fld_a: 5, fld_b: 3, fld_link: [] })
+    expect(realtimePublishSpy.mock.calls).toEqual([[expect.objectContaining({
+      fieldIds: ['fld_a'],
+      recordPatches: [{ recordId: 'rec_1', version: 8, patch: { fld_a: 5 } }],
+    })]])
   })
 
   test('returns the committed edit when recalculation fails after commit', async () => {

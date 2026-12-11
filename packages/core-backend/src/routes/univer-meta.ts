@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { legacyGrantAllowsPublicForm } from '../auth/dingtalk-legacy-resource-scope'
 import type { Request, Response } from 'express'
 import { randomUUID, createHash } from 'crypto'
@@ -3293,6 +3294,11 @@ async function maskDerivedMirrorFieldIds(
   }
 }
 
+type FormulaRecalcOptions = {
+  requireComplete?: boolean
+  bindPatchSchema?: boolean
+}
+
 /**
  * Recalculate `formula` fields for just-updated records when a changed field has
  * a dependent formula in this sheet (per `formula_dependencies`). Delegates the
@@ -3333,7 +3339,7 @@ async function recalculateFormulaFields(
   // unchanged — the SAME taint discipline applies byte-for-byte to both callers.
   explicitFormulaFieldIds?: Set<string>,
   authorityAccess?: ResolvedRequestAccess,
-  requireComplete = false,
+  { requireComplete = false, bindPatchSchema = false }: FormulaRecalcOptions = {},
 ): Promise<Array<{ recordId: string; data: Record<string, unknown> }>> {
   if (updatedRecordIds.length === 0) return []
   if (!explicitFormulaFieldIds && changedFieldIds.length === 0) return []
@@ -3394,7 +3400,7 @@ async function recalculateFormulaFields(
   // whose deps (transitively) reach a lookup/rollup masked for THIS writer, leaving the previously
   // stored AUTHORIZED value untouched — symmetric to the export/aggregate/read taint sinks. An
   // authorized writer (nothing masked) gets an empty tainted set → recompute is unchanged.
-  const taintedForWriter = await resolveTaintedFormulaFieldIds(req, query, sheetId, dependentFormulaFieldIds, authorityAccess)
+  const taintedForWriter = await resolveTaintedFormulaFieldIds(req, query, sheetId, dependentFormulaFieldIds, authorityAccess, bindPatchSchema ? fields : undefined)
   if (requireComplete && taintedForWriter.size > 0) throw new Error('RECOVERY_DERIVED_AUTHORITY_UNAVAILABLE')
   for (const id of taintedForWriter) dependentFormulaFieldIds.delete(id)
   if (dependentFormulaFieldIds.size === 0) return []
@@ -3672,9 +3678,10 @@ async function recalcPatchedRecordDerived(
 ) {
   // Field definitions can change after the route checks the patch. Hydrate and calculate
   // from the fields the service used for the write, even when the route saw no formula.
+  const patchOptions = { bindPatchSchema: true }
   const needsReadability = fields.some((f) => f.type === 'formula' || f.type === 'lookup' || f.type === 'rollup' || f.type === 'attachment')
   const readability = needsReadability
-    ? await resolveRecordPatchReadability(req, query, sheetId, fields, access, capabilities)
+    ? await resolveRecordPatchReadability(req, query, sheetId, fields, access, capabilities, fields)
     : undefined
   let hydrated: Map<string, Record<string, unknown>> | undefined
   if (readability && (readability.attachmentFields.length > 0 || readability.readableEchoFields.some((f) => f.type === 'lookup' || f.type === 'rollup'))) {
@@ -3695,8 +3702,10 @@ async function recalcPatchedRecordDerived(
     hydrated = new Map(rows.map((row) => [row.id, row.data]))
   }
 
-  const related = await computeDependentLookupRollupRecords(req, query, sheetId, [recordId], changedFieldIds)
-  const formulaRecords = await recalculateFormulaFields(req, query, sheetId, fields, [recordId], changedFieldIds, hydrated)
+  const related = await computeDependentLookupRollupRecords(req, query, sheetId, [recordId], changedFieldIds, undefined, patchOptions)
+  const formulaRecords = await recalculateFormulaFields(
+    req, query, sheetId, fields, [recordId], changedFieldIds, hydrated, undefined, undefined, patchOptions,
+  )
   // A realtime formula value must be readable under both field snapshots.
   const readableEchoFieldIds = new Set([...preflightReadableIds].filter((id) => readability?.readableEchoFieldIds.has(id)))
   const record = formulaRecords.find((entry) => entry.recordId === recordId)
@@ -3812,10 +3821,29 @@ async function resolveTaintedFormulaFieldIds(
   sheetId: string,
   candidateFormulaFieldIds: Set<string>,
   authorityAccess?: ResolvedRequestAccess,
+  calculationFields?: UniverMetaField[],
 ): Promise<Set<string>> {
   if (candidateFormulaFieldIds.size === 0) return new Set()
 
-  const fields = (await loadFieldsForSheetShared(query, sheetId)) as UniverMetaField[]
+  const currentFields = (await loadFieldsForSheetShared(query, sheetId)) as UniverMetaField[]
+  const tainted = await classifyFormulaTaint(req, query, sheetId, candidateFormulaFieldIds, authorityAccess, currentFields)
+  // Single PATCH evaluates the write snapshot. Both expressions must pass the actor’s
+  // taint check before the calculation or its stored echo can be used.
+  if (calculationFields && !isDeepStrictEqual(currentFields, calculationFields)) {
+    const snapshotTaint = await classifyFormulaTaint(req, query, sheetId, candidateFormulaFieldIds, authorityAccess, calculationFields)
+    for (const id of snapshotTaint) tainted.add(id)
+  }
+  return tainted
+}
+
+async function classifyFormulaTaint(
+  req: Request | undefined,
+  query: QueryFn,
+  sheetId: string,
+  candidateFormulaFieldIds: Set<string>,
+  authorityAccess: ResolvedRequestAccess | undefined,
+  fields: UniverMetaField[],
+): Promise<Set<string>> {
   // Map each lookup/rollup field id → its parsed config (the foreign target it reads).
   const computedConfigById = new Map<string, LookupFieldConfig | RollupFieldConfig>()
   const linkConfigById = new Map<string, LinkFieldConfig>()
@@ -3979,6 +4007,7 @@ async function maskStoredRecordFieldIds(
   fields: Array<{ id: string; type: string }> | undefined,
   baseAllowedFieldIds: Set<string>,
   authorityAccess?: ResolvedRequestAccess,
+  calculationFields?: UniverMetaField[],
 ): Promise<Set<string>> {
   const candidateFormulaIds = fields
     ? new Set(
@@ -3987,8 +4016,7 @@ async function maskStoredRecordFieldIds(
           .map((field) => field.id),
       )
     : new Set(baseAllowedFieldIds)
-  const tainted = await resolveTaintedFormulaFieldIds(req, query, sheetId, candidateFormulaIds, authorityAccess)
-  if (tainted.size === 0) return new Set(baseAllowedFieldIds)
+  const tainted = await resolveTaintedFormulaFieldIds(req, query, sheetId, candidateFormulaIds, authorityAccess, calculationFields)
   const masked = new Set(baseAllowedFieldIds)
   for (const id of tainted) masked.delete(id)
   return masked
@@ -4297,7 +4325,7 @@ async function computeDependentLookupRollupRecords(
   updatedRecordIds: string[],
   changedFieldIds: string[],
   authorityAccess?: ResolvedRequestAccess,
-  requireComplete = false,
+  { requireComplete = false, bindPatchSchema = false }: FormulaRecalcOptions = {},
 ): Promise<RelatedComputedRecord[]> {
   if (updatedRecordIds.length === 0) return []
 
@@ -4478,7 +4506,7 @@ async function computeDependentLookupRollupRecords(
         hydratedDataByRecord,
         undefined,
         authorityAccess,
-        requireComplete,
+        { requireComplete, bindPatchSchema },
       )
       formulaDataByRecord = new Map(formulaRecords.map((record) => [record.recordId, record.data]))
     }
@@ -4492,7 +4520,7 @@ async function computeDependentLookupRollupRecords(
     if (relAggAffectedByRecord.size > 0) {
       const candidateRel = new Set<string>()
       for (const s of relAggAffectedByRecord.values()) for (const id of s) candidateRel.add(id)
-      const taintedRel = await resolveTaintedFormulaFieldIds(req, query, sheetId, candidateRel, authorityAccess)
+      const taintedRel = await resolveTaintedFormulaFieldIds(req, query, sheetId, candidateRel, authorityAccess, bindPatchSchema ? fields : undefined)
       if (requireComplete && taintedRel.size > 0) throw new Error('RECOVERY_DERIVED_AUTHORITY_UNAVAILABLE')
       for (const [recordId, fieldIds] of relAggAffectedByRecord) {
         const recData = rows.find((r) => r.id === recordId)?.data ?? (await loadRecordDataById(query, sheetId, recordId))
@@ -5344,9 +5372,9 @@ export function createRecoveryComputedHelpers(authorityAccess: ResolvedRequestAc
     applyLookupRollup: (query, sheetId, fields, rows, links, values) =>
       applyLookupRollup(undefined, query, sheetId, fields, rows, links, values, authorityAccess),
     computeDependentLookupRollupRecords: (query, sheetId, ids, changed) =>
-      computeDependentLookupRollupRecords(undefined, query, sheetId, ids, changed, authorityAccess, requireComplete),
+      computeDependentLookupRollupRecords(undefined, query, sheetId, ids, changed, authorityAccess, { requireComplete }),
     recalculateFormulaFields: (query, sheetId, fields, ids, changed, hydrated) =>
-      recalculateFormulaFields(undefined, query, sheetId, fields, ids, changed, hydrated, undefined, authorityAccess, requireComplete),
+      recalculateFormulaFields(undefined, query, sheetId, fields, ids, changed, hydrated, undefined, authorityAccess, { requireComplete }),
   }
 }
 
@@ -5426,6 +5454,7 @@ async function resolveRecordPatchReadability(
   fields: UniverMetaField[],
   access: ResolvedRequestAccess,
   capabilities: MultitableCapabilities,
+  calculationFields?: UniverMetaField[],
 ) {
   const visiblePropertyFields = filterVisiblePropertyFields(fields)
   const echoFieldScopeMap = access.userId
@@ -5447,6 +5476,8 @@ async function resolveRecordPatchReadability(
     sheetId,
     echoVisibleFields,
     new Set(echoVisibleFields.map((field) => field.id)),
+    undefined,
+    calculationFields,
   )
   const readableEchoFields = echoVisibleFields.filter((field) => readableEchoFieldIds.has(field.id))
   const attachmentFields = readableEchoFields.filter((field) => field.type === 'attachment')
@@ -19870,6 +19901,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         sheetId,
         readableEchoFields,
         new Set(readableEchoFields.map((field) => field.id)),
+        undefined,
+        fields,
       )
 
       const relationalLinkFields = fields

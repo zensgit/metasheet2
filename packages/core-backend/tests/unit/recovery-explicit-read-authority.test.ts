@@ -95,13 +95,17 @@ describe('recovery snapshot wiring through canonical formula masking', () => {
   test.each([
     ['hasFullTableReadAccess', 'maskStoredRecordFieldIds', 5, 'access'],
     ['maskStoredRecordFieldIds', 'resolveTaintedFormulaFieldIds', 4, 'authorityAccess'],
-    ['resolveTaintedFormulaFieldIds', 'resolveForeignFieldReadability', 4, 'authorityAccess'],
+    ['classifyFormulaTaint', 'resolveForeignFieldReadability', 4, 'authorityAccess'],
     ['resolveForeignFieldReadability', 'resolveSheetCapabilitiesForAccess', 2, 'access'],
     ['resolveForeignFieldReadability', 'resolveBaseReadableForAccess', 2, 'access'],
   ] as const)('%s forwards the exact snapshot to %s', (caller, callee, position, argument) => {
     const calls = callsIn(bodyOf(caller), callee)
     expect(calls).toHaveLength(1)
     expect(calls[0].arguments[position]?.getText(source)).toBe(argument)
+  })
+  test('both live and calculation schema classification receive the supplied authority', () => {
+    const calls = callsIn(bodyOf('resolveTaintedFormulaFieldIds'), 'classifyFormulaTaint')
+    expect(calls.map((call) => call.arguments[4]?.getText(source))).toEqual(['authorityAccess', 'authorityAccess'])
   })
   test('full-read does not manufacture a request or resolve cached claims', () => {
     const body = bodyOf('hasFullTableReadAccess')
