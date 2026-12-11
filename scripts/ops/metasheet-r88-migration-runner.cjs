@@ -5,11 +5,13 @@
 //
 //   list                                          target fingerprint, server clock, pending names
 //   apply <target> <name,name,...> [secret-hash]  run exactly the approved names
-//   confirm <target> <since> [secret-hash]        the backend restarted after <since> (server
-//                                                 clock) has opened sessions on this database
+//   confirm <target> <pid> [secret-hash]          the backend process <pid> itself is connected to
+//                                                 this database right now
 //
-// METASHEET_R88_DIST_ROOT, when set, is a package payload whose compiled backend is used instead of
-// the installed one (read-only preflight before installing; dependencies resolve via NODE_PATH).
+// METASHEET_R88_DIST_ROOT is the package payload: its compiled backend and its SQL migration folders
+// are used in every mode, before and after installing, so the migration set always comes from this
+// package (dependencies resolve from the installation via NODE_PATH). The working directory stays
+// the installation root, where the backend resolves SECRET_FILE_PATH.
 //
 // Which database does the running backend use? Its pool is built once at start from what its
 // SecretManager returns for DATABASE_URL. With the env provider that is the process environment,
@@ -34,7 +36,8 @@ const { createHash } = require('node:crypto')
 
 const RESULT_PREFIX = '@@metasheet-r88-migrations@@'
 const KYSELY_LOCK_ID = '3853314791062309107' // kysely dist/cjs/dialect/postgres/postgres-adapter.js
-const root = process.env.METASHEET_R88_DIST_ROOT || process.cwd()
+const root = process.env.METASHEET_R88_DIST_ROOT
+if (!root) throw new Error('METASHEET_R88_DIST_ROOT (the package payload) is required')
 const dbDir = path.join(root, 'packages', 'core-backend', 'dist', 'src', 'db')
 // 'before' -> 'committing' (body done, COMMIT sent) -> 'committed' (COMMIT returned)
 let stage = 'before'
@@ -42,6 +45,33 @@ const migrated = []
 
 function emit(result) {
   process.stdout.write('\n' + RESULT_PREFIX + JSON.stringify(result) + '\n')
+}
+
+const { spawnSync } = require('node:child_process')
+const normalize = address => String(address || '').replace(/^\[|\]$/g, '').replace(/^::ffff:/i, '').toLowerCase()
+
+// Established TCP connections owned by the process: [{ la, lp, ra, rp }].
+function backendSockets(pid) {
+  if (process.platform === 'win32') {
+    const command = "$ErrorActionPreference = 'Stop'; Get-NetTCPConnection -State Established -OwningProcess " + pid +
+      " | ForEach-Object { '{0} {1} {2} {3}' -f $_.LocalAddress, $_.LocalPort, $_.RemoteAddress, $_.RemotePort }"
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')],
+      { encoding: 'utf8', timeout: 20000, windowsHide: true })
+    if (result.status !== 0) return []
+    return result.stdout.trim().split(/\r?\n/).filter(Boolean).map(line => {
+      const [la, lp, ra, rp] = line.trim().split(/\s+/)
+      return { la: normalize(la), lp: Number(lp), ra: normalize(ra), rp: Number(rp) }
+    })
+  }
+  const result = spawnSync('ss', ['-Htnp', 'state', 'established'], { encoding: 'utf8', timeout: 20000 })
+  if (result.status !== 0) return []
+  const split = endpoint => { const at = endpoint.lastIndexOf(':'); return [normalize(endpoint.slice(0, at)), Number(endpoint.slice(at + 1))] }
+  return result.stdout.split('\n').filter(line => new RegExp('\\bpid=' + pid + ',').test(line)).map(line => {
+    const fields = line.trim().split(/\s+/)
+    const [la, lp] = split(fields[2])
+    const [ra, rp] = split(fields[3])
+    return { la, lp, ra, rp }
+  })
 }
 
 // Mirrors SecretManager#createProvider: only SECRET_PROVIDER=file with a path reads a file.
@@ -59,10 +89,9 @@ const SECRET_CHANGED = 'The secret file is not the one the backend was restarted
 
 async function main() {
   const [mode, expectedTarget, third, expectedSecret] = process.argv.slice(2)
-  if (!['list', 'apply', 'confirm'].includes(mode)) throw new Error('usage: list | apply <target> <names> [secret-hash] | confirm <target> <since> [secret-hash]')
-  if (mode !== 'list' && process.env.METASHEET_R88_DIST_ROOT) throw new Error('the preflight payload is for list only')
+  if (!['list', 'apply', 'confirm'].includes(mode)) throw new Error('usage: list | apply <target> <names> [secret-hash] | confirm <target> <pid> [secret-hash]')
   const approvedList = mode === 'apply' ? third : ''
-  const since = mode === 'confirm' ? third : ''
+  const backendPid = mode === 'confirm' ? Number(third) : 0
   const fileSecret = fileProviderInUse()
   const secretSource = fileSecret ? 'file' : 'env'
   const bound = mode === 'apply' || mode === 'confirm'
@@ -93,29 +122,30 @@ async function main() {
       const rows = async query => (await query.execute(session)).rows
       const [server] = await rows(sql`SELECT current_database() AS d, host(inet_server_addr()) AS a, inet_server_port() AS p`)
       const target = createHash('sha256').update(JSON.stringify([connectionString, server.d, server.a, server.p])).digest('hex').slice(0, 16)
-      const serverNow = async () => (await rows(sql`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS t`))[0].t
 
       if (mode === 'confirm') {
         if (target !== expectedTarget) {
           emit({ ok: false, phase: 'confirm', target, reason: 'The backend configuration now resolves a different database than the approved target' })
           return
         }
-        if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(since || '')) throw new Error('confirm needs the server time taken before the restart')
-        // A backend process that started after <since> and connected here leaves sessions whose
-        // backend_start is later than <since> on THIS database. Ports are not used: forwarding and
-        // proxies rewrite them. Sessions of this role are fully visible to it.
-        const appName = process.env.APP_NAME || 'metasheet-backend'
+        if (!Number.isSafeInteger(backendPid) || backendPid <= 0) throw new Error('confirm needs the backend process id')
+        // Proof bound to the process: a TCP connection the OS reports for <pid> must be a session of
+        // this database, this role, with the same client address and port, to this server. With
+        // port forwarding or a proxy in between the ports differ, and nothing is confirmed.
         let sessions = 0
-        for (let attempt = 0; attempt < 20 && !sessions; attempt++) {
+        for (let attempt = 0; attempt < 40 && !sessions; attempt++) {
           if (attempt) await new Promise(resolve => setTimeout(resolve, 3000))
+          if (!server.a) break
+          const sockets = backendSockets(backendPid).filter(k => k.rp === Number(server.p) && k.ra === normalize(server.a))
+          if (!sockets.length) continue
           await rows(sql`SELECT pg_stat_clear_snapshot()`)
-          const [row] = await rows(sql`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database()
-            AND pid <> pg_backend_pid() AND application_name = ${appName} AND backend_start > ${since}::timestamptz`)
-          sessions = row.n
+          const live = await rows(sql`SELECT host(client_addr) AS a, client_port AS p FROM pg_stat_activity
+            WHERE datname = current_database() AND usename = current_user AND pid <> pg_backend_pid() AND client_port IS NOT NULL`)
+          sessions = live.filter(s => sockets.some(k => k.lp === Number(s.p) && k.la === normalize(s.a))).length
         }
         emit(sessions
           ? { ok: true, phase: 'confirm', target, sessions }
-          : { ok: false, phase: 'confirm', target, reason: 'No backend session opened after the restart on the approved database; the restarted backend is not confirmed on it' })
+          : { ok: false, phase: 'confirm', target, reason: 'No connection of backend process ' + backendPid + ' matches a session of this role on the approved database (a port forward or proxy in between also prevents the match); not confirmed' })
         return
       }
 
@@ -123,7 +153,13 @@ async function main() {
       const ledger = async executor => new Set((await sql`SELECT name FROM kysely_migration`.execute(executor)).rows.map(r => r.name))
       const pendingOf = executed => Object.keys(all).filter(name => !executed.has(name)).sort()
       if (mode === 'list') {
-        emit({ ok: true, target, secretSource, serverNow: await serverNow(), pending: pendingOf(await ledger(session)) })
+        const executed = await ledger(session)
+        const unknown = [...executed].filter(name => !all[name]).sort()
+        if (unknown.length) {
+          emit({ ok: false, phase: 'list', target, reason: 'The ledger holds migrations this package does not know; stopped: ' + unknown.join(', ') })
+          return
+        }
+        emit({ ok: true, target, secretSource, migrations: Object.keys(all).length, pending: pendingOf(executed) })
         return
       }
 
@@ -164,7 +200,7 @@ async function main() {
         return
       }
       const after = pendingOf(await ledger(session))
-      emit({ ok: after.length === 0, phase: 'committed', committed: true, target, migrated, pendingAfter: after, committedAt: await serverNow() })
+      emit({ ok: after.length === 0, phase: 'committed', committed: true, target, migrated, pendingAfter: after })
     })
   } finally {
     await db.destroy().catch(() => {})

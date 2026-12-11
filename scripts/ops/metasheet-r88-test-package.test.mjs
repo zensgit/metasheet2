@@ -319,8 +319,11 @@ test('migrations --apply is bound to the listed target and the exact approved li
   assert.equal(ctx.calls.filter(call => call.args[0] === 'apply').length, 0)
 
   const applied = await ctx.go({ approved: [...t5].reverse(), target })
+  assert.deepEqual(ctx.calls.map(call => call.args[0]).slice(-4), ['list', 'confirm', 'apply', 'confirm'])
+  assert.deepEqual(ctx.calls.at(-3).args, ['confirm', target, '4242'])
   assert.deepEqual(ctx.calls.at(-2).args, ['apply', target, [...t5].sort().join(',')])
-  assert.deepEqual(ctx.calls.at(-1).args, ['confirm', target, since])
+  assert.deepEqual(ctx.calls.at(-1).args, ['confirm', target, '4242'])
+  assert.equal(ctx.calls.at(-1).env.METASHEET_R88_DIST_ROOT, path.join(ctx.bundle, 'payload'))
   assert.deepEqual(applied.migrated, t5)
   assert.equal(applied.committed, true)
   assert.equal(applied.restarted, true)
@@ -378,7 +381,7 @@ test('a missing receipt reports the commit state as unknown with a read-only led
       return true
     })
     assert.equal(ctx.restarts.count, 0)
-    assert.deepEqual(ctx.calls.map(call => call.args[0]), ['list', 'apply', 'list'])
+    assert.deepEqual(ctx.calls.map(call => call.args[0]), ['list', 'confirm', 'apply', 'list'])
   }
   const blind = migrationFixture(t, { applied: { ok: false, phase: 'receipt', committed: 'unknown', reason: 'no result' },
     afterApply: { ok: false, phase: 'runner', committed: false, reason: 'ledger unreachable' } })
@@ -444,9 +447,9 @@ test('a file secret is supported: apply restarts the backend on the current file
   assert.equal(applied.restarted, true)
   assert.equal(ctx.restarts.count, 2) // once on the current file before migrating, once after committing
   assert.deepEqual(ctx.calls.map(call => call.args[0]), ['list', 'list', 'list', 'confirm', 'apply', 'confirm'])
-  assert.deepEqual(ctx.calls.at(-3).args, ['confirm', target, since, ctx.sha()])
+  assert.deepEqual(ctx.calls.at(-3).args, ['confirm', target, '4242', ctx.sha()])
   assert.deepEqual(ctx.calls.at(-2).args, ['apply', target, [...t5].sort().join(','), ctx.sha()])
-  assert.deepEqual(ctx.calls.at(-1).args, ['confirm', target, since, ctx.sha()])
+  assert.deepEqual(ctx.calls.at(-1).args, ['confirm', target, '4242', ctx.sha()])
   assert.equal(applied.backendConfirmed, true)
   assert.equal(ctx.calls.at(-1).env.SECRET_FILE_PATH, 'secrets.json')
 })
@@ -467,35 +470,51 @@ test('with a file secret nothing is migrated when the file moves away, changes a
   for (const ctx of [moved, changed, down]) assert.equal(ctx.calls.filter(call => call.args[0] === 'apply').length, 0)
 })
 
-test('the restarted backend must show sessions on the approved database, before migrating (file) and after committing', async t => {
-  const notThere = { ok: false, phase: 'confirm', target, reason: 'No backend session opened after the restart on the approved database; the restarted backend is not confirmed on it' }
-  const pre = fileSecretFixture(t, { confirms: [notThere] })
-  await pre.run('install')
-  await assert.rejects(pre.go({ approved: t5, target }), /restarted backend is not confirmed on the approved database; nothing was migrated: No backend session/)
-  assert.equal(pre.calls.filter(call => call.args[0] === 'apply').length, 0)
-
-  for (const ctx of [migrationFixture(t, { confirms: [notThere] }), fileSecretFixture(t, { confirms: [{ ok: true, phase: 'confirm', target, sessions: 1 }, notThere] })]) {
+test('the backend process must be confirmed on the approved database before migrating and after committing', async t => {
+  const notThere = { ok: false, phase: 'confirm', target, reason: 'No connection of backend process 4242 matches a session of this role on the approved database (a port forward or proxy in between also prevents the match); not confirmed' }
+  // Before migrating, for both secret sources: nothing is migrated.
+  for (const ctx of [migrationFixture(t, { confirms: [notThere] }), fileSecretFixture(t, { confirms: [notThere] })]) {
+    await ctx.run('install')
+    await assert.rejects(ctx.go({ approved: t5, target }), /running backend is not confirmed on the approved database; nothing was migrated: No connection of backend process 4242/)
+    assert.equal(ctx.calls.filter(call => call.args[0] === 'apply').length, 0)
+  }
+  // After committing: the committed list is kept and reported (exit 3 path).
+  for (const ctx of [migrationFixture(t, { confirms: [{ ok: true, phase: 'confirm', target, sessions: 1 }, notThere] }),
+    fileSecretFixture(t, { confirms: [{ ok: true, phase: 'confirm', target, sessions: 1 }, notThere] })]) {
     await ctx.run('install')
     await assert.rejects(ctx.go({ approved: t5, target }), error => {
       assert.ok(error instanceof MigrationsCommittedError)
       assert.match(error.message, /Migrations committed; the database is NOT rolled back\..*restarted backend is not confirmed on the approved database/)
       assert.equal(error.result.backendConfirmed, false)
+      assert.equal(error.result.restarted, true)
       assert.deepEqual(error.result.migrated, t5)
       return true
     })
   }
-
-  // A confirmation that names another target does not count.
-  const elsewhere = migrationFixture(t, { confirms: [{ ok: true, phase: 'confirm', target: 'ffffffffffffffff', sessions: 3 }] })
+  // A confirmation naming another target does not count.
+  const elsewhere = migrationFixture(t, { confirms: [{ ok: true, phase: 'confirm', target, sessions: 1 }, { ok: true, phase: 'confirm', target: 'ffffffffffffffff', sessions: 3 }] })
   await elsewhere.run('install')
   await assert.rejects(elsewhere.go({ approved: t5, target }), error => error instanceof MigrationsCommittedError && error.result.backendConfirmed === false)
-
   // The secret file changing after the run means the post-commit confirmation cannot be bound.
   const drift = fileSecretFixture(t, { onRestart: count => { if (count === 2) drift.write(drift.root, 'secrets.json', '{"DATABASE_URL":"postgres://other@db.invalid/x"}') } })
   await drift.run('install')
   await assert.rejects(drift.go({ approved: t5, target }), error =>
     error instanceof MigrationsCommittedError && /not confirmed on the approved database: the secret file changed after the migration started/.test(error.message))
   assert.equal(drift.calls.at(-1).args[0], 'apply')
+})
+
+test('any failure after the commit keeps the committed list, also when PM2 goes offline before the check', async t => {
+  let offline = false
+  const ctx = migrationFixture(t, { onRestart: () => { offline = true } })
+  await ctx.run('install')
+  const pm2 = () => JSON.stringify([ctx.instance(offline ? { status: 'stopped' } : {})])
+  await assert.rejects(ctx.go({ approved: t5, target, pm2 }), error => {
+    assert.ok(error instanceof MigrationsCommittedError)
+    assert.match(error.message, /Migrations committed; the database is NOT rolled back\. Committed: .*must be online/)
+    assert.deepEqual(error.result.migrated, t5)
+    assert.equal(error.result.committed, true)
+    return true
+  })
 })
 
 test('preflight lists read-only before installing, from the package backend and the installation dependencies', async t => {
@@ -505,12 +524,18 @@ test('preflight lists read-only before installing, from the package backend and 
   assert.equal(result.target, target)
   assert.equal(result.secretSource, 'env')
   assert.deepEqual(result.pending, t5)
-  const [call] = ctx.calls
+  assert.equal(result.backendConnectionConfirmed, true)
+  const [call, probe] = ctx.calls
   assert.deepEqual(call.args, ['list'])
+  assert.deepEqual(probe.args, ['confirm', target, '4242'])
   assert.equal(call.env.METASHEET_R88_DIST_ROOT, path.join(ctx.bundle, 'payload'))
   assert.equal(call.env.NODE_PATH.split(path.delimiter)[0], path.join(fs.realpathSync.native(ctx.root), 'packages', 'core-backend', 'node_modules'))
   assert.equal(call.env.DATABASE_URL, dbUrl)
   assert.equal(fs.existsSync(path.join(ctx.root, 'output')), false)
   await assert.rejects(ctx.go({ preflight: true, approved: t5, target }), /--preflight only lists/)
+  const forwarded = migrationFixture(t, { confirms: [{ ok: false, phase: 'confirm', target, reason: 'No connection of backend process 4242 matches a session' }] })
+  const seen = await forwarded.go({ preflight: true })
+  assert.equal(seen.backendConnectionConfirmed, false)
+  assert.match(seen.backendConnectionReason, /No connection of backend process 4242/)
   await assert.rejects(ctx.go({ preflight: true, pm2: () => JSON.stringify([ctx.instance({ status: 'stopped' })]) }), /must be online/)
 })

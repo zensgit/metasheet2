@@ -2,7 +2,7 @@
 
 包内应用内容取自冻结提交 `b4e7855108d9dbdb431c9992d7c4c944d2da9d92`（2026-12-11 01:36 合入的 #7165，当时的 main）。打包期间及之后 main 上的新合并**不在**本包里，本包以这个冻结提交为准。本包只用于测试，不是客户正式版本。
 
-- 发布标签：`onprem-r88-test-20261211-v7`（Pre-release）。**取代 `onprem-r88-test-20261211` 及 `-v2` 到 `-v6`，这六版都不要装。** 应用内容（`payload/`、`manifest.json`）七版逐字相同，只换安装器与本说明。v2–v6 修了回退、离线安装、只执行批准名单、单会话执行、回执与核账、文件型密钥路径（PR #7174 第 1–5 轮审阅）；v7 每次重启后都在批准的库上核对新进程建立的会话（迁移前与提交后），并新增不装包的只读预检，审批改为「预检 → 一次批准安装与迁移 → 窗口内执行」（第 6 轮）
+- 发布标签：`onprem-r88-test-20261211-v8`（Pre-release）。**取代 `onprem-r88-test-20261211` 及 `-v2` 到 `-v7`，这七版都不要装。** 应用内容仍只来自冻结提交；v8 的 `payload/` 比 v1–v7 多 82 个 SQL 迁移文件（`packages/core-backend/migrations` 的 80 个和 `src/db/migrations` 的 2 个，与冻结提交和 R87 现场内容相同），其余逐字相同。v2–v7 修了回退、离线安装、只执行批准名单、单会话执行、回执与核账、文件型密钥路径、只读预检（PR #7174 第 1–6 轮审阅）；v8 改为按进程号绑定的连接证明、预检与安装后使用本包同一份迁移清单、提交后任何确认失败都按「已提交」报告（第 7 轮）
 - 适用对象：222 现场当前的 R87（部署清单 `r87-396b652651`，即提交 `396b65265`）；也可以装在 R87 测试包 v2（`f3e57be4b`）的测试机上
 - 与 222 现场基线 `396b65265` 相比：116 个提交
 - 依赖：与 `396b65265`、`f3e57be4b` 相比 `package.json` / `pnpm-lock.yaml` 均无变化，不需要重装 node_modules
@@ -33,7 +33,7 @@
 - 协同编辑：#7151 第二阶段（仅在 `ENABLE_YJS_COLLAB=true` 时启用，现场默认关）
 - 运维与文档：#7138 #7170 #7171
 
-完整明细以 `manifest.json` 里 2089 个文件的哈希为准；应用内容只来自上面这一个冻结提交。
+完整明细以 `manifest.json` 里 2171 个文件的哈希为准；应用内容只来自上面这一个冻结提交。
 
 ## 二、数据库迁移（`install` 不跑，先看这一节）
 
@@ -75,7 +75,8 @@ node .\metasheet-r88-test-package.mjs migrations <安装根目录> --preflight
 
 - `secretSource`：后端的 `DATABASE_URL` 从哪来。`env` 表示进程环境（222 预期是这种：部署操作单从 `pm2 env 0` 取 `DATABASE_URL`，现场模板里没有 `SECRET_PROVIDER`）；`file` 表示 `SECRET_PROVIDER=file` 加 `SECRET_FILE_PATH`。**这一项是安装前必须确认的**，结果原样报回。
 - `target`：目标库指纹，由解析出的连接和服务端库名、地址、端口算出的 16 位摘要，不含连接值。
-- `pending`：待执行迁移名。名单里出现本包 7 个以外的名字就停。
+- `pending`：待执行迁移名。名单里出现本包 7 个以外的名字就停。迁移清单固定取自本包（后端编译产物加包内的 SQL 迁移，`migrations` 给出总数），安装前后完全相同；账本里有本包不认识的已执行迁移名时直接停。
+- `backendConnectionConfirmed`：能否把运行中的后端进程绑定到这个库（见 ③ 第 4 步的进程连接核对）。**必须是 `true`**。是 `false` 时（`backendConnectionReason` 给原因，常见是后端与数据库之间有端口转发、Docker 端口映射或连接代理，或 PM2 没有进程号），本包在这台机器上无法执行迁移：**不要装**，把输出报回研发。
 
 可以再用下面的只读 SQL 交叉核对一次，`applied` 为 `f` 的就是没执行的：
 
@@ -124,7 +125,7 @@ FROM unnest(ARRAY[
 
    通过后，迁移执行器在**同一个数据库会话**里依次：开事务 → 取与 Kysely 迁移器相同的迁移锁 → 读迁移账本，待执行名单必须仍与批准名单完全相同 → 按名字顺序逐个执行获批迁移并写账本 → 提交。名单外的迁移不会被执行，名单对不上整批不做；全程只占一条数据库连接，`DB_POOL_MAX=1` 也能执行。
 
-   提交后重启后端，并**核对重启后的后端确实连在批准的库上**：重启前取该库的服务器时间，重启后要求这个库里出现后端（同一数据库角色、同一 `application_name`）在那之后才建立的会话。旧进程已退出，它的会话随之断开，所以这些会话只能来自新起的进程。按会话起始时间判断、不靠端口，有端口转发或连接代理时同样成立。冻结后端没有自报连接指纹的接口，所以采用这种数据库侧的证明。
+   **进程连接核对**（迁移前一次、提交后重启完成时再一次）：取 PM2 当前的后端进程号，用操作系统的连接表（Windows `Get-NetTCPConnection`，Linux `ss`）列出**这个进程自己**持有的、连到数据库服务器的 TCP 连接，再在批准的库里找对应会话：库名相同、数据库角色与本次解析出的相同、客户端地址和端口与该进程的连接一一相同。至少对上一条才算确认；最多等约 2 分钟，等后端有活动连接。只按进程号和实际连接判断，不按进程名，所以同名的其它进程或其它角色的会话都不算。冻结后端没有自报连接指纹的接口，这是能做到的、与进程绑定的证明。它要求后端直连数据库：中间有端口转发或代理时端口对不上，一律不确认（预检时已经能看出来）。迁移前核对不过：不写库。提交后核对不过：按「已提交、后端未确认」报告（退出码 3）。
 
    `secretSource` 为 `file` 时，执行前在同一把锁内还要多做几步，任何一步不符都不写库（看文件内容，不看修改时间）：
 
@@ -132,7 +133,7 @@ FROM unnest(ARRAY[
    2. 再列一次，当前文件必须仍解析到批准的 `target` 和名单，否则**不重启**、直接停；
    3. 重启后端，确认新进程 `/health` 正常；
    4. 文件内容必须与重启前完全相同；
-   5. 用上面的会话核对确认新进程连在批准的库上；
+   5. 用上面的进程连接核对确认新进程连在批准的库上；
    6. 执行器连库前、建好连接后各核一次文件内容。
 
    所以 `file` 型执行一次会重启后端两次：迁移前一次、提交后一次。
@@ -153,7 +154,7 @@ FROM unnest(ARRAY[
 | 成功 | `"committed":true`、`"migrated":[…]`、`"restarted":true`、`"backendConfirmed":true`，退出码 0 | 已迁移 | 第六节验证 |
 | 迁移没提交 | `Migrations not committed; the database is unchanged by this run: …`（`file` 型迁移前的检查不通过时是 `… nothing was migrated …`），退出码 1 | **没有变化** | 记下报错里的迁移名和原因（不要贴连接串），**不要重跑、不要手工建表**，找研发 |
 | 提交状态未知 | `Commit state unknown: …`，同时输出 `"committed":"unknown"` 和 `"ledger"`，退出码 4 | 看 `ledger`：有 `executed` / `notExecuted` 时以它为准；是 `error` 时**仍然未知** | 执行器回执缺失、截断、格式不对，或回执里的目标库不是批准的那个。安装器会先确认后端仍指向批准的目标库，才只读核对账本里获批的名字。**不要重启、不要重跑**，把输出报回 |
-| 已提交、服务待恢复 | `Migrations committed; the database is NOT rolled back. … Backend restart failed …`，`"restarted":false`，退出码 3 | **已迁移，不会回滚** | 不要重跑迁移、不要做迁移的 down；按 `pm2 logs metasheet-backend --lines 100` 恢复后端，把已提交清单报回 |
+| 已提交、服务待恢复 | `Migrations committed; the database is NOT rolled back. … Backend restart failed …`，`"restarted":false`，退出码 3（提交之后的任何异常，包括核对前 PM2 变成离线，都走退出码 3 并给出已提交清单，不会报成「库没有变化」） | **已迁移，不会回滚** | 不要重跑迁移、不要做迁移的 down；按 `pm2 logs metasheet-backend --lines 100` 恢复后端，把已提交清单报回 |
 | 已提交、后端未确认在批准库上 | `Migrations committed; … The restarted backend is not confirmed on the approved database …`，`"backendConfirmed":false`，退出码 3 | **已迁移，不会回滚** | 后端可能连到了别的库：先确认后端当前用哪个库再对外服务；不要重跑迁移，报回 |
 
 ## 三、本包不做的事
@@ -166,14 +167,14 @@ FROM unnest(ARRAY[
 
 ```
 manifest.json                     冻结提交与每个载荷文件的 SHA-256
-payload/                          2089 个应用文件（前端 dist、后端 dist、插件、运维脚本）
+payload/                          2171 个应用文件（前端 dist、后端 dist、SQL 迁移、插件、运维脚本）
 metasheet-r88-test-package.mjs    安装器（verify / check / install / rollback / migrations）
 metasheet-r88-migration-runner.cjs  迁移执行器（由 migrations 调用，不单独运行）
 web-dist-retain-assets.mjs        安装器依赖的前端产物校验
 r88-test-install-and-verify.zh-CN.md  本说明
 ```
 
-安装器只动安装根目录下的这几处：`apps/web/dist`、`packages/core-backend/dist`、`packages/openapi/dist-sdk/index.d.ts`、`plugins/plugin-integration-core`、`plugins/plugin-attendance` 的 `index.cjs`/`package.json`/`plugin.json`/`app.manifest.json`/`lib`，以及 5 个运维脚本。
+安装器只动安装根目录下的这几处：`apps/web/dist`、`packages/core-backend/dist`、`packages/core-backend/migrations`（SQL 迁移，内容与现场相同）、`packages/core-backend/src/db/migrations` 下 2 个 SQL 文件、`packages/openapi/dist-sdk/index.d.ts`、`plugins/plugin-integration-core`、`plugins/plugin-attendance` 的 `index.cjs`/`package.json`/`plugin.json`/`app.manifest.json`/`lib`，以及 5 个运维脚本。
 
 ## 五、安装
 
@@ -185,8 +186,8 @@ r88-test-install-and-verify.zh-CN.md  本说明
 4. 核对 ZIP 的 SHA-256，再解压到**安装根目录之外**的新目录，例如 `D:\pkg\r88-test`。**不要**解压进安装根目录。
 
 ```powershell
-Get-FileHash .\metasheet-r88-test-20261211-v7.zip -Algorithm SHA256
-# 与 metasheet-r88-test-20261211-v7.zip.sha256 中的值逐字比对
+Get-FileHash .\metasheet-r88-test-20261211-v8.zip -Algorithm SHA256
+# 与 metasheet-r88-test-20261211-v8.zip.sha256 中的值逐字比对
 ```
 
 ### 5.2 步骤
@@ -199,7 +200,7 @@ Get-FileHash .\metasheet-r88-test-20261211-v7.zip -Algorithm SHA256
 node .\metasheet-r88-test-package.mjs verify
 ```
 
-期望输出含 `"verified":true`、`"files":2089`、`"frozenCommit":"b4e7855108d9dbdb431c9992d7c4c944d2da9d92"`。
+期望输出含 `"verified":true`、`"files":2171`、`"frozenCommit":"b4e7855108d9dbdb431c9992d7c4c944d2da9d92"`。
 
 2）安装前检查（只读，不写任何文件）：
 

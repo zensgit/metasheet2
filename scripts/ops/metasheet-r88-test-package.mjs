@@ -33,6 +33,10 @@ const backendEntry = 'packages/core-backend/dist/src/index.js'
 export const payloadRoots = [
   webDist,
   'packages/core-backend/dist',
+  // SQL migrations the backend's provider reads next to its build: part of the migration set.
+  'packages/core-backend/migrations',
+  'packages/core-backend/src/db/migrations/20250925_create_view_tables.sql',
+  'packages/core-backend/src/db/migrations/20250926_create_audit_tables.sql',
   'packages/openapi/dist-sdk/index.d.ts',
   'plugins/plugin-integration-core/index.cjs',
   'plugins/plugin-integration-core/package.json',
@@ -518,23 +522,35 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local health port')
   root = fs.realpathSync.native(root)
   const { files, payload } = readPackage(bundle)
+  // Every runner call uses this package's payload (backend build and SQL migrations), before and
+  // after installing, so the migration set never depends on what an installation still carries.
+  const modules = [path.join(root, 'packages', 'core-backend', 'node_modules'), path.join(root, 'node_modules')]
+  const run = (args, env) => runner(bundle, root, args, { ...env, METASHEET_R88_DIST_ROOT: path.resolve(payload),
+    NODE_PATH: [...modules, env.NODE_PATH].filter(Boolean).join(path.delimiter) })
   if (preflight) {
-    // Read-only, before installing: the package's own compiled backend (verified above) lists the
-    // pending migrations against the database the running backend uses; its dependencies resolve
-    // from the installation (package.json and pnpm-lock.yaml are unchanged since R87).
+    // Read-only, before installing, against the database the running backend uses.
     if (approved !== null) throw new Error('--preflight only lists')
     const instance = readPm2Instance(root, pm2)
     if (!instance.processEnv) throw new Error('PM2 reports conflicting environment values for the backend; the target database cannot be confirmed')
     if (!instance.online) throw new Error('The PM2 backend must be online so the database it uses can be confirmed; stopped')
-    const modules = [path.join(root, 'packages', 'core-backend', 'node_modules'), path.join(root, 'node_modules')]
-    const env = { ...instance.processEnv, METASHEET_R88_DIST_ROOT: path.resolve(payload),
-      NODE_PATH: [...modules, instance.processEnv.NODE_PATH].filter(Boolean).join(path.delimiter) }
-    const seen = runner(bundle, root, ['list'], env)
+    const seen = run(['list'], instance.processEnv)
     if (!seen.ok || !Array.isArray(seen.pending) || typeof seen.target !== 'string') throw new Error(seen.reason || 'Unable to list pending migrations')
     const outside = seen.pending.filter(name => !MIGRATIONS_NOT_RUN.includes(name))
     if (outside.length) throw new Error('Pending migrations outside this package scope; stopped: ' + outside.join(', '))
     const file = instance.processEnv.SECRET_PROVIDER === 'file' && instance.processEnv.SECRET_FILE_PATH
-    return { root, preflight: true, target: seen.target, secretSource: file ? 'file' : 'env', pending: seen.pending, packageScope: MIGRATIONS_NOT_RUN }
+    // Read-only too: can the running backend process be tied to that database at this site? If not
+    // (no process id, or a port forward / proxy between backend and database), --apply will refuse.
+    let probe = { ok: false, reason: 'PM2 reports no process id for the backend' }
+    if (Number.isSafeInteger(instance.pid) && instance.pid > 0) {
+      let secret = null
+      if (file) {
+        try { secret = createHash('sha256').update(fs.readFileSync(path.resolve(root, instance.processEnv.SECRET_FILE_PATH))).digest('hex') } catch { secret = null }
+      }
+      probe = run(['confirm', seen.target, String(instance.pid), ...(secret ? [secret] : [])], instance.processEnv)
+      if (probe.ok && probe.target !== seen.target) probe = { ok: false, reason: 'confirmation named another database' }
+    }
+    return { root, preflight: true, target: seen.target, secretSource: file ? 'file' : 'env', migrations: seen.migrations, pending: seen.pending, packageScope: MIGRATIONS_NOT_RUN,
+      backendConnectionConfirmed: probe.ok === true, ...(probe.ok ? {} : { backendConnectionReason: probe.reason || 'confirmation failed' }) }
   }
   for (const rel of runnerDependencies) {
     const live = path.join(root, rel)
@@ -560,7 +576,7 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
   }
   const list = () => {
     const instance = backend()
-    return runner(bundle, root, ['list'], instance.processEnv)
+    return run(['list'], instance.processEnv)
   }
   const listed = list()
   if (!listed.ok || listed.committed !== false && listed.committed !== undefined || !Array.isArray(listed.pending) || typeof listed.target !== 'string') {
@@ -571,7 +587,7 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
   const secretFile = secretFileOf(backend().processEnv)
   // With a file secret the running backend may still hold what the file said at its start: apply
   // restarts it on the current file first (under the lock), so the listing alone binds nothing.
-  const result = { root, target: listed.target, pending: listed.pending, packageScope: MIGRATIONS_NOT_RUN,
+  const result = { root, target: listed.target, migrations: listed.migrations, pending: listed.pending, packageScope: MIGRATIONS_NOT_RUN,
     secretSource: secretFile ? 'file' : 'env', ...(secretFile ? { applyRestartsBackendFirst: true } : {}) }
   if (approved === null) return { ...result, listed: true }
 
@@ -585,11 +601,12 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
     const restart = prepareRestart(root, port)
     const args = ['apply', target, [...approved].sort().join(',')]
     let secretBytes = null
-    // Sessions on the approved database opened after <since> (server clock) by the backend's role and
-    // application name; the restarted process's predecessor is gone by then, so its sessions are too.
-    const confirm = (since, secret) => {
-      if (typeof since !== 'string') return { ok: false, reason: 'no server time from before the restart' }
-      const seen = runner(bundle, root, ['confirm', target, since, ...(secret ? [secret] : [])], backend().processEnv)
+    // The backend process PM2 runs now must itself hold a connection that is a session of the approved
+    // database (matched by the runner through the OS socket table of that PID).
+    const confirm = secret => {
+      const instance = backend()
+      if (!Number.isSafeInteger(instance.pid) || instance.pid <= 0) return { ok: false, reason: 'PM2 reports no process id for the backend' }
+      const seen = run(['confirm', target, String(instance.pid), ...(secret ? [secret] : [])], instance.processEnv)
       return seen.ok && seen.target === target ? seen : { ok: false, reason: seen.reason || 'confirmation failed' }
     }
     if (secretFile) {
@@ -609,14 +626,15 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
       if (secretHash(secretFile) !== before) throw new Error('The secret file changed while the backend restarted; nothing was migrated; stopped')
       if (secretFileOf(backend().processEnv) !== secretFile) throw new Error('The backend secret configuration changed; nothing was migrated; stopped')
       // The restarted process itself must have connected to the approved database.
-      const seen = confirm(again.serverNow, before)
-      if (!seen.ok) throw new Error('The restarted backend is not confirmed on the approved database; nothing was migrated: ' + (seen.reason || 'unknown'))
       args.push(before)
       secretBytes = before
     }
+    // Before migrating (both secret sources): the running backend process is on the approved database.
+    const seen = confirm(secretBytes)
+    if (!seen.ok) throw new Error('The running backend is not confirmed on the approved database; nothing was migrated: ' + (seen.reason || 'unknown'))
     // The runner re-checks target and list inside the database migration lock and runs nothing else.
     const instance = backend()
-    const ran = runner(bundle, root, args, instance.processEnv)
+    const ran = run(args, instance.processEnv)
     // A committed receipt must come from the approved target; otherwise its outcome is not ours to report.
     if (ran.committed === true && ran.target !== target) {
       ran.committed = 'unknown'
@@ -649,20 +667,20 @@ export async function migrations({ bundle, root, port = 8900, approved = null, t
       throw new MigrationsCommittedError('Migrations committed but did not match the approved list exactly; the database is NOT rolled back. Committed: ' +
         (migrated.join(', ') || '(none)') + '; pending after: ' + ((ran.pendingAfter ?? []).join(', ') || '(none)'), committed)
     }
+    // From here on the migrations are committed: every failure keeps and reports the committed list.
+    let restarted = false
     try {
       await restart()
+      restarted = true
+      // The restarted backend must be on the approved database, whatever its configuration says now.
+      const after = secretBytes && secretHash(secretFile) !== secretBytes
+        ? { ok: false, reason: 'the secret file changed after the migration started' }
+        : confirm(secretBytes)
+      if (!after.ok) throw new Error('The restarted backend is not confirmed on the approved database: ' + (after.reason || 'unknown'))
     } catch (error) {
-      throw new MigrationsCommittedError('Migrations committed; the database is NOT rolled back. Committed: ' + migrated.join(', ') +
-        '. Backend restart failed: ' + error.message + '. Recover the backend service; do not re-run or roll back the migrations', committed)
-    }
-    // The restarted backend must be on the approved database, whatever its configuration says now.
-    const after = secretBytes && secretHash(secretFile) !== secretBytes
-      ? { ok: false, reason: 'the secret file changed after the migration started' }
-      : confirm(ran.committedAt, secretBytes)
-    if (!after.ok) {
-      throw new MigrationsCommittedError('Migrations committed; the database is NOT rolled back. Committed: ' + migrated.join(', ') +
-        '. The restarted backend is not confirmed on the approved database: ' + (after.reason || 'unknown') + '. Check which database the backend uses before serving; do not re-run or roll back the migrations',
-      { ...committed, restarted: true, backendConfirmed: false })
+      throw new MigrationsCommittedError('Migrations committed; the database is NOT rolled back. Committed: ' + migrated.join(', ') + '. ' +
+        (restarted ? error.message + '. Check which database the backend uses before serving' : 'Backend restart failed: ' + error.message + '. Recover the backend service') +
+        '; do not re-run or roll back the migrations', { ...committed, restarted, backendConfirmed: false })
     }
     return { ...committed, pendingAfter: 0, restarted: true, backendConfirmed: true }
   } finally {
