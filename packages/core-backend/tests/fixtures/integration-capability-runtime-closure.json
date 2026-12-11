@@ -93,6 +93,7 @@
     "packages/core-backend/src/routes/snapshots.ts",
     "packages/core-backend/src/routes/spreadsheet-permissions.ts",
     "packages/core-backend/src/routes/spreadsheets.ts",
+    "packages/core-backend/src/routes/stock-preparation-row-handoffs.ts",
     "packages/core-backend/src/routes/tasks-http.ts",
     "packages/core-backend/src/routes/tasks-lists.ts",
     "packages/core-backend/src/routes/tasks-settings.ts",
@@ -796,6 +797,14 @@
       "kind": "dynamic-import",
       "sourceHash": "55b6e25c298e3f13f965c2f1deec4b9101e1f11d094d98ed1dab3fb5ab030cad",
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
+    },
+    {
+      "from": "packages/core-backend/src/multitable/stock-preparation-row-handoff.ts",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "7c6ddbe85c527fcd3d7a04edd640c3fcdfb5a8cb2237a1fc353d4cbae48276cb",
+      "review": "deploymentHandoffConfig loads the integration plugin's stock-preparation-handoff.cjs validator. Both candidates use a constant repository-relative module name under the source or compiled layout. The request supplies no part of the module path."
     },
     {
       "from": "packages/core-backend/src/util/resolve-plugin-attendance-lib.ts",
