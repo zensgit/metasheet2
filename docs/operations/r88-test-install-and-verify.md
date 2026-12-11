@@ -2,7 +2,7 @@
 
 包内应用内容取自冻结提交 `b4e7855108d9dbdb431c9992d7c4c944d2da9d92`（2026-12-11 01:36 合入的 #7165，当时的 main）。打包期间及之后 main 上的新合并**不在**本包里，本包以这个冻结提交为准。本包只用于测试，不是客户正式版本。
 
-- 发布标签：`onprem-r88-test-20261211-v10`（Pre-release）。**取代 `onprem-r88-test-20261211` 及 `-v2` 到 `-v9`，这九版都不要装。** 应用内容仍只来自冻结提交；`payload/` 与 v8、v9 逐字相同（v1–v7 的 2089 个文件，加 81 个 SQL 迁移和 1 份说明，均与冻结提交和 R87 基线一致）。v2–v9 修了回退、离线安装、只执行批准名单、单会话执行、回执与核账、文件型密钥、只读预检、进程连接核对、同一迁移清单、进程号与重启计数绑定（PR #7174 第 1–8 轮审阅）；v10 把 PM2 实例核对延伸到事务提交前那一刻（第 9 轮），并按 owner 2026-12-11 的决定（R-108）新增 `--enable-yida-push`：装包时一并打开宜搭正式表单推送所需的 7 个开关（见第九节）
+- 发布标签：`onprem-r88-test-20261211-v11`（Pre-release）。**取代 `onprem-r88-test-20261211` 及 `-v2` 到 `-v10`，这十版都不要装。** 应用内容仍只来自冻结提交；`payload/` 与 v8–v10 逐字相同（v1–v7 的 2089 个文件，加 81 个 SQL 迁移和 1 份说明，均与冻结提交和 R87 基线一致）。v2–v10 修了回退、离线安装、只执行批准名单、单会话执行、回执与核账、文件型密钥、只读预检、进程连接核对、同一迁移清单、进程号与重启计数绑定、提交前核对 PM2 实例（PR #7174 第 1–9 轮审阅）。v10 曾加的「安装时自动打开宜搭开关」已按 owner 2026-12-11 的决定（R-108）撤回：v11 安装器只装包和迁移；宜搭正式表单推送在装完、迁移完成后经 Harold 批准由现场手动打开，见第九节
 - 适用对象：222 现场当前的 R87（部署清单 `r87-396b652651`，即提交 `396b65265`）；也可以装在 R87 测试包 v2（`f3e57be4b`）的测试机上
 - 与 222 现场基线 `396b65265` 相比：116 个提交
 - 依赖：与 `396b65265`、`f3e57be4b` 相比 `package.json` / `pnpm-lock.yaml` 均无变化，不需要重装 node_modules
@@ -162,8 +162,8 @@ FROM unnest(ARRAY[
 ## 三、本包不做的事
 
 - **跨批次人工字段的历史行恢复不在包内、不会自动执行。** #7165 只保证以后改拉上级 BOM 时沿用已填值；在此之前已经被停用、值没带过去的行，重拉也**不会**自动回填。恢复是现场操作，按 PR #7165「已受影响行的恢复」一节：先在经批准的只读窗口，用旧、新批次行标识、父子路径、图号、版本、材质、用量及修订历史核对配对，记录新有效行的记录版本；另获生产写入授权后，通过现有填写入口只补填确认遗漏且仍为空的值，提交前核对版本，版本变了或冲突就停下重新对照。**需 Harold 批准后人工执行**，本包和安装器都不碰这些数据。
-- 不带 `--enable-yida-push` 时不改任何开关。带上它时**只**改第九节列出的 7 个宜搭推送开关；项目删除、协同编辑、宜搭发料确认回写、对账读取等其它开关一律保持现场原值。
-- **安装器不往宜搭发送任何记录。** 打开开关只是让界面可以绑表和发送；每一条发送都要在界面里由 owner 逐行确认、申请授权、单独提交。
+- 不改任何开关：宜搭、项目删除、协同编辑等开关都保持现场原值。宜搭正式表单推送装完后按第九节手动打开。
+- **安装器不往宜搭发送任何记录。**
 - 冻结提交之后 main 上的合并不在本包里。
 
 ## 四、包内文件
@@ -205,26 +205,24 @@ node .\metasheet-r88-test-package.mjs verify
 
 期望输出含 `"verified":true`、`"files":2171`、`"frozenCommit":"b4e7855108d9dbdb431c9992d7c4c944d2da9d92"`。
 
-2）安装前检查（只读，不写任何文件）。222 按 owner 决定（R-108）随安装打开宜搭正式表单推送，第 2–4 步都带 `--enable-yida-push`；其它机器不带：
+2）安装前检查（只读，不写任何文件）：
 
 ```powershell
-node .\metasheet-r88-test-package.mjs check <安装根目录> 8900 --enable-yida-push
+node .\metasheet-r88-test-package.mjs check <安装根目录> 8900
 ```
-
-带上它时输出多一段 `yidaPush`：`appEnv`（要改的文件，`<安装根目录>\docker\app.env`）、`willSet`（这次会改成 `true` 的键）、`alreadyTrue`（已经是 `true` 的键）。`docker\app.env` 不存在会直接停。
 
 期望：`"pm2":{"id":…,"pid":…,"online":true}`；`currentIndex` 与 `packagedIndex` 不同（说明前端入口确实会更新）。`online` 取自 PM2 的 `pm2_env.status`，与 `pm2 describe metasheet-backend` 的 `status` 一致；为 `false` 时 `install`（含 `--dry-run`）会直接拒绝，先让后端在 PM2 里恢复 `online` 再装。
 
 3）演练（不落盘）：
 
 ```powershell
-node .\metasheet-r88-test-package.mjs install <安装根目录> 8900 --enable-yida-push --dry-run
+node .\metasheet-r88-test-package.mjs install <安装根目录> 8900 --dry-run
 ```
 
 4）正式安装：
 
 ```powershell
-node .\metasheet-r88-test-package.mjs install <安装根目录> 8900 --enable-yida-push
+node .\metasheet-r88-test-package.mjs install <安装根目录> 8900
 ```
 
 安装器按这个顺序做，任何一步不合预期就停：
@@ -234,11 +232,10 @@ node .\metasheet-r88-test-package.mjs install <安装根目录> 8900 --enable-yi
 3. 把将被覆盖的文件完整备份到 `<安装根目录>\output\r88-test-backup\<包摘要>\`（含 `backup.json`，记录原哈希或“原本不存在”）；
 4. 先铺新的前端静态资源（同名不同内容会拒绝，旧资源保留，老页面不白屏）；
 5. 覆盖后端、插件、运维脚本；
-6. 带 `--enable-yida-push` 时：先把 `docker\app.env` 原样备份到 `<备份目录>\app-env\`（只在第一次改它时备份，之后重装不覆盖），再按第九节改写这 7 个键（只增改这 7 个键，其余行、注释、换行风格不动；已经是 `true` 的不动，重复执行不再改），写入用临时文件加改名，不会留下半个文件；
-7. 重启同一个实例：不带选项时 `pm2 restart`；带 `--enable-yida-push` 时与 222 的启动脚本 `attendance-onprem-start-pm2.ps1` 一样，把 `docker\app.env` 读进 PM2 命令的环境后 `pm2 restart <id> --update-env`。等到**新进程 PID** 且 `restart_time` 增加，并确认该进程本机 `/health` 返回 2xx；带选项时再从 PM2 读这个新进程的环境，7 个键必须都是字面值 `true`，否则按失败处理；
-8. 最后一步才替换 `apps/web/dist/index.html`（前端入口）。
+6. `pm2 restart` 同一个实例，等到**新进程 PID** 且 `restart_time` 增加，并确认该进程本机 `/health` 返回 2xx；
+7. 最后一步才替换 `apps/web/dist/index.html`（前端入口）。
 
-第 5–8 步之间失败时，安装器从备份恢复后端/插件/脚本（带选项时也恢复安装前的 `docker\app.env`，并在重启时把这 7 个键里原文件没有的显式置为 `false`），重启并确认健康，然后报 `restored the previous release`，退出码非 0。
+第 5–7 步之间失败时，安装器从备份恢复后端/插件/脚本、重启并确认健康，然后报 `restored the previous release`，退出码非 0。
 
 5）装完立即按第二节 2.3 ③ 的第 3–4 步核对名单、执行已批准的迁移（`--apply` 会自己重启、确认健康并核对后端连在批准的库上；结果按 2.3 ④ 处理）。
 
@@ -250,7 +247,7 @@ node .\metasheet-r88-test-package.mjs install <安装根目录> 8900 --enable-yi
 4. 前端入口：`<安装根目录>\apps\web\dist\index.html` 引用的 `assets/index-*.js` 与 `check` 输出的 `packagedIndex` 对应。浏览器 Ctrl+F5 强制刷新。
 5. 功能抽查（只看界面，不做生产写入）：
    - 多维表首页能列出多维表（验证 `created_by` 迁移）；顶栏有分组菜单、账号菜单和「最近」，换账号后「最近」不串（#7117 #7119 #7122）。
-   - 宜搭配置：组织 ID 可以不填；「保存连接」不再 404（#7081 #7163）。带 `--enable-yida-push` 装的，再按第九节 9.2 核对 7 个开关在后端进程里都是 `true`；绑表与首推按 9.3、9.4，首推前先请 Harold 确认。
+   - 宜搭配置：组织 ID 可以不填；「保存连接」不再 404（#7081 #7163）。宜搭开关在验证通过后按第九节手动打开（需 Harold 批准）。
    - 任务列表、任务详情切换账号后不残留上一个账号的数据（#7101）。
    - 考勤导出时区、夜班预览（#7047）。
    - 跨批次沿用（#7165）：只在合成/测试项目上验，先拉子组件、填材料类型等人工字段并保存，再改拉上级组件，已填值应仍在填写视图里。**不要在正式项目上重拉验证。**
@@ -262,7 +259,7 @@ node .\metasheet-r88-test-package.mjs install <安装根目录> 8900 --enable-yi
 node .\metasheet-r88-test-package.mjs rollback <安装根目录> 8900
 ```
 
-回退做什么：持锁后、写任何文件之前逐个核对（装包时改过 `docker\app.env` 的，它也必须仍是安装器写的内容或装前原样，被人改过就拒绝）：当前文件必须仍是本包铺的（或已经是装前原样），有一个被改过、删掉就整体拒绝，报出文件名，什么都不写（`--dry-run` 也做同样核对）→ 从备份恢复后端/插件/脚本和 `index.html`；装包时改过 `docker\app.env` 的，逐字节恢复安装前的文件，并用 `--update-env` 重启，把原文件里没有的推送开关显式置为 `false`（PM2 的 `--update-env` 是合并，文件里删掉的键不会自动从进程环境消失，已实测）→ 重启并确认新进程 `/health` 正常。新铺的 `assets/*` 留着（不被引用，无害）。
+回退做什么：持锁后、写任何文件之前逐个核对：当前文件必须仍是本包铺的（或已经是装前原样），有一个被改过、删掉就整体拒绝，报出文件名，什么都不写（`--dry-run` 也做同样核对）→ 从备份恢复后端/插件/脚本和 `index.html` → 重启并确认新进程 `/health` 正常。新铺的 `assets/*` 留着（不被引用，无害）。
 
 **数据库不回退。** 已执行的迁移只加表、加列，回到 R87 的代码不读这些新表新列，照常运行。**不要**执行任何迁移的 down（其中 `create_meta_record_yjs_control` 的 down 会清空协同文档表）。
 
@@ -279,69 +276,105 @@ node .\metasheet-r88-test-package.mjs rollback <安装根目录> 8900
 - 装完多维表首页报错：先看第六节第 3 条，多半是迁移还没执行。
 - 装完页面白屏：用 `rollback` 先回到原版本，再带上 `install` 输出与 `pm2 logs` 报回来。
 
-## 九、宜搭正式表单推送（`--enable-yida-push`，R-108）
+## 九、装完后手动打开宜搭正式表单推送（Harold 批准后，R-108）
 
-owner 2026-12-11 决定随 R88 安装一并打开宜搭正式表单推送（决策登记册 R-108）。这只打开功能；**安装器不发送任何记录**，每一条发送仍由 owner 在界面里逐行确认、申请授权、单独提交。
+owner 2026-12-11 决定：宜搭正式表单推送在 R88 装完、迁移完成之后，**经 Harold 批准，由现场手动打开**（决策登记册 R-108）。安装器不读写这些开关，也不往宜搭发送任何记录；每一条发送都由 owner 在界面里逐行确认、申请授权、单独提交。
 
-### 9.1 打开的 7 个开关（字面值 `true`）
+### 9.1 要打开的 7 个开关（字面值 `true`）
 
 | 开关 | 打开后能做什么 |
 | --- | --- |
-| `INTEGRATION_YIDA_OWNER_SEND_ENABLED` | 发送总开关：owner 在界面里做「保存草稿 → 预览 → 确认并申请单次授权 → 提交此授权一次」，单行手动创建宜搭记录。关着时草稿、预览、授权、提交都被拒绝。它不是授权本身：仍要锚点 owner + 在岗集成管理员、一次授权一次尝试、永久的创建去重。 |
-| `INTEGRATION_YIDA_MULTI_TARGET_ENABLED` | 允许登记 1 号槽之外的目标（2 号槽起），用来绑报工、发料确认、项目号三张正式表单；每个槽各自封存凭据，**永久占用、不能改删换**（R-71：最多 6 个）。草稿可以从多维表或视图读取（按 owner 本人的读取与导出权限，最多扫描 2000 条、生成 100 行）。 |
-| `INTEGRATION_YIDA_SHEET_SOURCE_ENABLED` | 1 号槽也能按多维表行建草稿。多目标打开时它不改变任何行为；打开是为了 1 号槽（物料表测试副本）也按表格行推。 |
-| `INTEGRATION_YIDA_CONNECTION_TEST_ENABLED` | 「测试连接」：用填入的 appKey/appSecret 换一次令牌（只读，不存）。绑新表必需。 |
+| `INTEGRATION_YIDA_OWNER_SEND_ENABLED` | 发送总开关：owner 在界面里依次「保存草稿 → 预览 → 确认并申请单次授权 → 提交此授权一次」，单行手动创建宜搭记录。关着时草稿、预览、授权、提交都会被拒绝。它不等于授权：仍要锚点 owner + 在岗集成管理员，一次授权只尝试一次，且有永久的创建去重。 |
+| `INTEGRATION_YIDA_MULTI_TARGET_ENABLED` | 允许登记 1 号槽之外的目标（2 号槽起），用来绑报工、发料确认、项目号三张正式表单。每个槽各自封存凭据，**永久占用，不能改、删、换**（R-71：最多 6 个）。草稿可以从多维表或视图读取（按 owner 本人的读取与导出权限，最多扫描 2000 条、生成 100 行）。 |
+| `INTEGRATION_YIDA_SHEET_SOURCE_ENABLED` | 1 号槽也能按多维表行建草稿。多目标打开时它不改变任何行为；打开它是为了让 1 号槽（物料表测试副本）也按表格行推。 |
+| `INTEGRATION_YIDA_CONNECTION_TEST_ENABLED` | 「测试连接」：用填入的 appKey/appSecret 换一次令牌（只读，不保存）。绑新表必需。 |
 | `INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED` | 测试连接时顺带读一次该表单的字段定义，字段映射两边都能下拉选。 |
-| `INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED` | 「保存并命名这条连接」：同一宜搭应用的其它表单只填表单 ID（formUuid），凭据由服务器加密保管；可更换、撤销。 |
-| `INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED` | 宜搭配置面板自动保存未填完的内容，刷新后可续填（不含任何凭据）。 |
+| `INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED` | 「保存并命名这条连接」：同一宜搭应用的其它表单只填表单 ID（formUuid），凭据由服务器加密保管；可以更换、撤销。 |
+| `INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED` | 宜搭配置面板自动保存没填完的内容，刷新后可以续填（不含任何凭据）。 |
 
 **不打开**（不属于推送，保持现场原值，需要时另批）：
 
 | 开关 | 是什么 | 为什么不开 |
 | --- | --- | --- |
-| `INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED` 与清单 `INTEGRATION_YIDA_ISSUE_CONFIRM_TARGET_REFS` | 发料确认表的创建被宜搭确认后，把发料确认日期写回本地备料表 | 这是写客户生产表，与推送无关；按 `runbook-yida-issue-confirm-writeback-switch-20261108.md` 逐目标另批 |
-| `INTEGRATION_YIDA_RECONCILE_READ_ENABLED` | 切换前对账：只读分页查询一个目标里的旧记录，登记为已存在 | 这是切换对账用的读取，不是推送；需要时按项目逐次另批 |
-| `INTEGRATION_YIDA_UNBOUND_TEST_TARGET_REFS` | 允许 2 号槽起的测试副本接收粘贴的（不绑表格行的）数据 | 正式表单只收绑定表格行的数据，不需要它 |
+| `INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED` 和清单 `INTEGRATION_YIDA_ISSUE_CONFIRM_TARGET_REFS` | 发料确认表的创建被宜搭确认后，把发料确认日期写回本地备料表 | 这是写客户生产表，与推送无关；按 `runbook-yida-issue-confirm-writeback-switch-20261108.md` 逐个目标另批 |
+| `INTEGRATION_YIDA_RECONCILE_READ_ENABLED` | 切换前对账：只读分页查询一个目标里的旧记录，并登记为已存在 | 这是切换对账用的读取，不是推送；需要时按项目逐次另批 |
+| `INTEGRATION_YIDA_UNBOUND_TEST_TARGET_REFS` | 允许 2 号槽起的测试副本接收粘贴的（不绑表格行的）数据 | 正式表单只收绑定了表格行的数据，用不到它 |
 
-### 9.2 怎么确认开关真的生效
+### 9.2 怎么打开（现场操作员，Harold 批准之后）
 
-安装输出里 `yidaPush.verifiedInBackendProcess` 为 `true`，表示重启后的后端进程环境里 7 个键都是 `true`（安装器从 PM2 读的就是这个进程的环境）。也可以手动看：
+前提：R88 已装好，第二节的迁移已执行（`migrations <安装根目录>` 的 `pending` 为 `[]`），第六节验证通过。
 
-```powershell
-pm2 env <id> | Select-String 'INTEGRATION_YIDA_'
-```
+1. 先备份配置文件：
 
-### 9.3 在界面上绑三张正式表单（owner 本人，锚点账号）
+   ```powershell
+   Copy-Item .\docker\app.env .\docker\app.env.before-yida-push
+   ```
 
-规则（R-71）：一个部署最多 6 个宜搭目标。1 号槽是物料表（报工）的测试副本；项目号表、发料确认表的两张测试副本，与报工、发料确认、项目号三张正式表单，占 2–6 号槽，按 owner 确认的先后入槽。**槽位永久，保存后不能改、删、换表单。** 每张正式表单第一次发送之前，先用它的测试副本发一次。
+2. 用记事本打开 `<安装根目录>\docker\app.env`，确保下面 7 个键**每个只有一行**、值是小写的 `true`、不加引号、不加空格。已有这个键的，改那一行；没有的，加到文件末尾。按原编码（UTF-8）保存，不要动其它行。
 
-每张表单在项目备料页「宜搭表单配置（不发送）」里走四步：
+   ```
+   INTEGRATION_YIDA_OWNER_SEND_ENABLED=true
+   INTEGRATION_YIDA_MULTI_TARGET_ENABLED=true
+   INTEGRATION_YIDA_SHEET_SOURCE_ENABLED=true
+   INTEGRATION_YIDA_CONNECTION_TEST_ENABLED=true
+   INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED=true
+   INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED=true
+   INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED=true
+   ```
 
-1. **表单信息与测试连接**：同一宜搭应用已保存过连接的，选「使用已保存连接」，只填这张表单的 formUuid（表单 ID）；否则填 appType、formUuid、appKey、appSecret、systemToken、userId（组织 ID 选填）。点「测试连接」，通过后自动读出这张表单的字段。需要复用时点「保存并命名这条连接」。
-2. **字段映射**：左边选备料字段，右边选宜搭字段。按表单类型对照仓库里的模板 `docs/development/takeover-beiliao-20260821/yida-legacy-templates/`：
+3. 只重启后端，并让它读到新配置：在安装根目录运行现场的启动脚本（它把 `docker\app.env` 读进环境，再执行 `pm2 restart metasheet-backend --update-env`）：
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\ops\attendance-onprem-start-pm2.ps1
+   ```
+
+   不要只敲 `pm2 restart metasheet-backend`：不带 `--update-env` 的重启不会读新配置。
+
+4. 核对后端进程真的读到了（应看到 7 行，值都是 `true`）：
+
+   ```powershell
+   pm2 env (pm2 id metasheet-backend | ConvertFrom-Json)[0] | Select-String '^INTEGRATION_YIDA_'
+   curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:8900/health
+   ```
+
+   第二行应输出 `200`。界面上：锚点账号退出后重新登录，按 Ctrl+F5 强制刷新，项目备料页的宜搭区应出现「打开单行 CREATE 确认（服务器已开通）」。
+
+### 9.3 怎么改回去
+
+1. 把 `docker\app.env` 里要关的键改成 `=false`，**不要删行**。启动脚本只读文件里写着的键；PM2 的 `--update-env` 又是合并环境，删掉的键会保留旧值，删行关不掉。要全部恢复原样，也可以用第 1 步的备份覆盖回去，再把原文件里没有的这几个键补上 `=false`。
+2. 按 9.2 第 3 步重启，再按第 4 步核对：这几行应显示 `false`。
+
+### 9.4 在界面上绑三张正式表单（owner 本人，锚点账号）
+
+规则（R-71）：
+- 一个部署最多 6 个宜搭目标。
+- 1 号槽是物料表（报工）的测试副本。2–6 号槽放项目号表、发料确认表的两张测试副本，以及报工、发料确认、项目号三张正式表单，按 owner 确认的先后入槽。
+- **槽位永久，保存后不能改、删、换表单。**
+- 每张正式表单第一次发送之前，先用它的测试副本发一次。
+
+每张表单都在项目备料页「宜搭表单配置（不发送）」里走四步：
+
+1. **表单信息与测试连接**：同一宜搭应用已经保存过连接的，选「使用已保存连接」，只填这张表单的 formUuid（表单 ID）；否则填 appType、formUuid、appKey、appSecret、systemToken、userId（组织 ID 选填）。点「测试连接」，通过后会自动读出这张表单的字段。需要复用时，点「保存并命名这条连接」。
+2. **字段映射**：左边选备料字段，右边选宜搭字段。按表单类型对照仓库里的模板（`docs/development/takeover-beiliao-20260821/yida-legacy-templates/`）：
    - 报工（物料表）用 `material.json`：七项身份字段（项目号、图号、名称、规格、材质、版本、父组件）必须映射；
    - 发料确认用 `issue-confirm.json`：来源行标识、项目号；
    - 项目号用 `project-registry.json`：项目号。
 
    逐项核对组件 ID 与宜搭表单一致。
 3. **预演**：看预演结果与宜搭表单字段一一对应。
-4. **保存启用**：核对主要字段，勾选「我已对照宜搭表单逐项确认以上组件 ID」，点「确认并保存启用」。这一步永久占用一个槽位。
+4. **保存启用**：核对主要字段，勾选「我已对照宜搭表单逐项确认以上组件 ID」，点「确认并保存启用」。这一步会永久占用一个槽位。
 
 三张都绑好后，在单行发送面板里点「读取目标列表」，应能看到各自的目标（应用 + 表单）。
 
-### 9.4 第一条往正式表单真推（**先请 Harold 再确认一次**）
+### 9.5 第一条往正式表单真推（**每张表先请 Harold 当次确认**）
 
-每张正式表单的第一条发送，都要 Harold 当次再确认一次才做；并按 R-71 先用这张表单的测试副本发一条、核对通过。确认后，由 owner 本人：
+每张正式表单的第一条发送，都要先请 Harold 当次确认才能做；并按 R-71 先用这张表单的测试副本发一条、核对通过。确认后，由 owner 本人操作：
 
 1. 在单行发送面板选这张正式表单的目标，数据来源选对应的多维表（或视图），点「保存服务端草稿（不发送）」。
 2. 核对所选那一行和目标，勾选「我已核对目标与此行内容，知悉只尝试一次及结果未知不可重试的风险」，点「确认并申请单次授权（尚未发送）」。
-3. 15 分钟内点「提交此授权一次」。提交后 30 秒内不刷新、不离开、不点别的。
+3. 在 15 分钟内点「提交此授权一次」。提交后 30 秒内不刷新、不离开、不点别的。
 4. 到宜搭里按业务键人工核对：
    - **恰有一条**新记录：成功；
-   - 没有：未成功，**不重试**，按授权号查看持久记录后报研发；
-   - 多于一条：停，报 Harold。
-5. 结果不是 `acknowledged`（发送中或结果未知）时，这一行不再创建，先到宜搭核对，再按 `runbook-yida-first-send-20261104.md` S3 处理。
-
-### 9.5 关掉
-
-改 `docker\app.env`，把要关的键改成 `=false`。不要删行：启动脚本只读文件里写着的键，PM2 又是合并环境，删行关不掉。改完按现场启动脚本重启。也可以在装包后用 `rollback` 整体回到装前。
+   - 没有新记录：未成功，**不重试**，按授权号查看持久记录后报研发；
+   - 多于一条：停下，报 Harold。
+5. 结果不是 `acknowledged`（发送中或结果未知）时，这一行不再创建：先到宜搭核对，再按 `runbook-yida-first-send-20261104.md` S3 处理。
