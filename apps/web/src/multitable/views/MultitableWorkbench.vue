@@ -280,6 +280,9 @@
       :search-text="searchText" :total-rows="grid.page.value.total" :row-density="rowDensity"
       :can-reset-to-shared="canResetToShared"
       :manual-row-create="manualRowsCreateAvailable" @add-manual-row="openManualRowDialog"
+      :manual-sibling-shortcut="manualShortcutsAvailable"
+      :manual-child-shortcut="manualShortcutsAvailable && !!manualRowComponentFieldIds"
+      @copy-manual-sibling="onManualSiblingCopy" @add-manual-child="onAddManualChild"
       @apply-sort-filter="grid.applySortFilter" @add-record="onAddRecord" @undo="grid.undo" @redo="grid.redo"
       @set-group-fields="onSetGroupFields" @export-csv="onExportCsv" @export-xlsx="onExportXlsx" @import="onOpenImportModal" @update:search-text="onSearchTextUpdate"
       @print="onPrint" @set-row-density="onSetRowDensity" @auto-fit-columns="onAutoFitColumns"
@@ -459,13 +462,16 @@
           :row-action-overrides="grid.rowActionOverrides.value"
           :manual-row-record-ids="manualRowRecordIdsInGrid" :manual-row-field-ids="manualRowEditableFieldIds"
           :manual-row-create="manualRowsCreateAvailable"
+          :manual-row-filter-available="manualRowsFilterAvailable"
+          :manual-rows-only="manualRowsOnly"
+          :manual-row-filter-error="manualRowsOnly && Boolean(grid.error.value)"
           :commit-range="grid.patchRange"
-          :range-context-key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value])"
+          :range-context-key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value, manualRowsOnly])"
           :link-summaries="grid.linkSummaries.value" :person-summaries="grid.personSummaries.value" :attachment-summaries="grid.attachmentSummaries.value"
           :enable-multi-select="gridAllowsAnyDelete || effectiveRowActions.canEdit"
           :group-fields="grid.groupFields.value"
           :search-text="searchText" :row-density="rowDensity"
-          :can-load-more="gridCanLoadMore" :infinite-scroll="gridIsFlatPath"
+          :can-load-more="gridCanLoadMore" :infinite-scroll="gridUsesInfiniteScroll"
           :page-size="grid.pageSize?.value" :page-size-options="GRID_PAGE_SIZE_OPTIONS" @set-page-size="onSetGridPageSize"
           :total-rows="grid.page.value.total"
           :upload-fn="uploadAttachmentFn"
@@ -488,6 +494,7 @@
           @bulk-delete="onBulkDelete" @bulk-edit="onBulkEditRequest" @bulk-restore="onBulkRestoreRequest" @reorder-field="onReorderField"
           @create-record="onAddRecord"
           @create-manual-row="openManualRowDialog"
+          @toggle-manual-row-filter="onToggleManualRowsFilter"
           @duplicate-record="onDuplicateRecord"
           @set-frozen="onSetFrozen"
           @set-frozen-rows="onSetFrozenRows"
@@ -612,6 +619,7 @@
       :error="manualRowDialog.error"
       :field-errors="manualRowDialog.fieldErrors"
       :parent-field-ids="manualRowParentFieldIds"
+      :destination="manualRowDialog.parent?.destination"
       :own-code-field-id="manualRowCodeFieldId"
       :search-parent-options="searchManualRowParentOptions"
       @submit="onManualRowDialogSubmit"
@@ -917,6 +925,7 @@ import type {
   MetaCommentMentionSearchResult,
   MetaCommentMentionSuggestion,
   MetaCommentsScope,
+  MetaManualRowParentFieldIds,
   MetaFieldPermission,
   MetaField,
   MetaFieldCreateType,
@@ -935,11 +944,13 @@ import type {
 } from '../types'
 import type { MultitableRole } from '../composables/useMultitableCapabilities'
 import type { SortRule, FilterConjunction, ManualCellWrite } from '../composables/useMultitableGrid'
-import { manualRowLabel } from '../utils/manual-row-labels'
+import { manualRowDestinationText, manualRowLabel } from '../utils/manual-row-labels'
 import { confirmManualRowParentDependents } from '../utils/manual-row-parent-dependents'
 import {
+  isManualRowSelfParent,
   isManualSupplementMarked,
   manualRowCodeChangeNeedsDependentsCheck,
+  manualRowDestination,
   manualRowParentCellText,
   manualRowsCreateEnabled,
   manualRowsCreateRefusalKey,
@@ -948,6 +959,7 @@ import {
   readManualRowsBlock,
   resolveManualRowDialogPlan,
   resolveManualRowEditableFieldIds,
+  type ManualRowDestination,
 } from '../utils/manual-rows'
 import MetaManualRowDialog from '../components/MetaManualRowDialog.vue'
 import MetaManualRowParentDialog from '../components/MetaManualRowParentDialog.vue'
@@ -2088,6 +2100,18 @@ const activeViewType = computed(() => {
   if (forcedMode) return forcedMode
   return workbench.activeView.value?.type ?? 'grid'
 })
+const manualRowsFilterAvailable = computed(() => (
+  activeViewType.value === 'grid' && !capabilitiesStale.value && capabilitySource.value?.stockPreparationManualRowsFilter === true
+))
+const manualRowsOnly = computed(() => grid.manualRowsOnly?.value === true)
+watch(manualRowsFilterAvailable, (available) => {
+  if (!available && manualRowsOnly.value) void grid.setManualRowsOnly(false)
+})
+function onToggleManualRowsFilter() {
+  if (!manualRowsFilterAvailable.value) return
+  onGridSelectionChange([])
+  void grid.setManualRowsOnly(!manualRowsOnly.value)
+}
 const canCreateBasesAndSheets = computed(() => {
   const access = auth.getAccessSnapshot()
   return access.isAdmin || hasGrantedPermission(access.permissions, 'multitable:write')
@@ -2323,11 +2347,12 @@ const pageStartIndex = computed(() => grid.page.value.offset)
 // instead of replacing per page — so the windowing in MetaGridTable engages once the set climbs past its
 // threshold. The grouped path keeps the classic footer pager (uniform-row windowing doesn't apply there,
 // and accumulation isn't wired for grouped subtotals), so it must NOT enable infinite scroll.
-const gridIsFlatPath = computed(() => grid.groupFields.value.length === 0)
+// Manual-only mode keeps the pager so every matching page is reachable, even above the scroll accumulation cap.
+const gridUsesInfiniteScroll = computed(() => grid.groupFields.value.length === 0 && !manualRowsOnly.value)
 // Prop fed to MetaGridTable's load-more trigger: ask for a next page only on the flat path AND while the
 // composable says one exists (page.hasMore && !capped). The grid additionally re-checks flat/expanded
 // internally before emitting, so this is belt-and-suspenders.
-const gridCanLoadMore = computed(() => gridIsFlatPath.value && grid.canLoadMore.value)
+const gridCanLoadMore = computed(() => gridUsesInfiniteScroll.value && grid.canLoadMore.value)
 // Rows-per-page select (MetaGridTable footer): store the choice for this user + sheet, then reload page 1 at it.
 function onSetGridPageSize(size: number) {
   const next = clampGridPageSize(size)
@@ -3501,7 +3526,13 @@ const manualRowDialogPlan = computed(() => resolveManualRowDialogPlan(
   effectiveFieldPermissions.value,
   new Set([...(grid.hiddenFieldIds.value ?? []), ...(workbench.activeView.value?.hiddenFieldIds ?? [])]),
 ))
-const manualRowDialog = ref<{ visible: boolean; submitting: boolean; error: string | null; fieldErrors: Record<string, string> }>({
+const manualRowDialog = ref<{
+  visible: boolean
+  submitting: boolean
+  error: string | null
+  fieldErrors: Record<string, string>
+  parent?: { sheetId: string; recordId: string; destination: ManualRowDestination }
+}>({
   visible: false, submitting: false, error: null, fieldErrors: {},
 })
 
@@ -3523,6 +3554,16 @@ function closeManualRowDialog(): void {
 async function onManualRowDialogSubmit(data: Record<string, unknown>): Promise<void> {
   const sheetId = workbench.activeSheetId.value
   if (!sheetId || !manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
+  if (manualRowDialog.value.submitting) return
+  const parent = manualRowDialog.value.parent
+  if (parent) {
+    const current = selectedManualDestination(manualRowComponentFieldIds.value)
+    if (!current || parent.sheetId !== sheetId || parent.recordId !== selectedRecordId.value
+      || current.code !== parent.destination.code || current.name !== parent.destination.name) {
+      manualRowDialog.value.error = manualRowLabel('parent.selectComponent', isZh.value)
+      return
+    }
+  }
   manualRowDialog.value = { ...manualRowDialog.value, submitting: true, error: null, fieldErrors: {} }
   try {
     const { record } = await workbench.client.createManualRow(sheetId, data)
@@ -3543,18 +3584,29 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>): Promise<v
 
 // 复制为新行 (ADR §3.3): any row of the sheet is a source; the server picks the columns (whitelist) and stamps the new
 // row's own key, 项目号 and 有效. Asks first — like 复制, it adds a row to this sheet.
-async function onManualCopyRecord(recordId?: string | null): Promise<void> {
+const manualCopyPending = ref(false)
+async function onManualCopyRecord(recordId?: string | null, expectedParent?: ManualRowDestination): Promise<void> {
   const sourceId = recordId ?? selectedRecordId.value
   if (!sourceId) return
   if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
-  if (!window.confirm(manualRowLabel('confirm.copy', isZh.value))) return
+  if (manualCopyPending.value) return
+  const question = manualRowLabel('confirm.copy', isZh.value)
+  if (!window.confirm(expectedParent ? `${manualRowDestinationText(expectedParent, isZh.value)}\n${question}` : question)) return
+  manualCopyPending.value = true
   try {
-    const { record } = await workbench.client.copyAsManualRow(sourceId, { sheetId: workbench.activeSheetId.value || undefined })
+    const { record } = await workbench.client.copyAsManualRow(sourceId, {
+      sheetId: workbench.activeSheetId.value || undefined,
+      ...(expectedParent ? { expectedParent } : {}),
+    })
     showSuccess(manualRowLabel('toast.copied', isZh.value))
     await grid.loadViewData(grid.page.value.offset)
     if (record?.id) await resolveDeepLink(record.id)
   } catch (error: any) {
-    showError(error?.message ?? manualRowLabel('toast.copyFailed', isZh.value))
+    showError(error?.code === 'STALE_MANUAL_ROW_PARENT'
+      ? manualRowLabel('parent.selectChild', isZh.value)
+      : error?.message ?? manualRowLabel('toast.copyFailed', isZh.value))
+  } finally {
+    manualCopyPending.value = false
   }
 }
 
@@ -3571,6 +3623,42 @@ const manualRowParentFieldIds = computed(() => (capabilitiesStale.value ? null :
 // the drawer offers no 「修改父组件」 — PATCH …/manual-fields would refuse that actor's change of the pair (403).
 const manualRowCodeFieldId = computed(() =>
   (manualRowParentFieldIds.value ? manualRowsBlock.value?.componentCodeFieldId ?? null : null))
+const manualShortcutRow = computed(() => selectedRecordId.value ? pageRowFor(selectedRecordId.value) : null)
+const manualShortcutsAvailable = computed(() => manualRowsCreateAvailable.value && activeViewType.value === 'grid'
+  && !!manualShortcutRow.value && !!manualRowParentFieldIds.value)
+const manualRowComponentFieldIds = computed(() => {
+  const code = manualRowCodeFieldId.value
+  const name = manualRowsBlock.value?.componentNameFieldId
+  return code && name ? { code, name } : null
+})
+
+function selectedManualDestination(ids: MetaManualRowParentFieldIds | null): ManualRowDestination | null {
+  const row = manualShortcutRow.value
+  if (!manualShortcutsAvailable.value || !row || !ids) return null
+  if (effectiveFieldPermissions.value[ids.name]?.visible === false || effectiveFieldPermissions.value[ids.code]?.visible === false) return null
+  return manualRowDestination(row.data, ids)
+}
+
+function onAddManualChild(): void {
+  if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
+  const destination = selectedManualDestination(manualRowComponentFieldIds.value)
+  const recordId = selectedRecordId.value
+  const sheetId = workbench.activeSheetId.value
+  if (!destination || !recordId || !sheetId) return showError(manualRowLabel('parent.selectComponent', isZh.value))
+  openManualRowDialog()
+  manualRowDialog.value.parent = { sheetId, recordId, destination }
+}
+
+async function onManualSiblingCopy(): Promise<void> {
+  if (!manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
+  const row = manualShortcutRow.value
+  const parent = selectedManualDestination(manualRowParentFieldIds.value)
+  if (!row || !parent || (manualRowCodeFieldId.value && isManualRowSelfParent(parent.code, row.data[manualRowCodeFieldId.value]))) {
+    return showError(manualRowLabel('parent.selectChild', isZh.value))
+  }
+  await onManualCopyRecord(row.id, parent)
+}
+
 // The 图号 change warning (ADR §12.7 ①) protects OTHER rows, so it is asked of anyone who edits a manual row's 图号 —
 // also an actor who may not write the pair (no `parentFieldIds`, hence no `componentCodeFieldId`). For them the same
 // physical column comes from the BOM-relations block of the sheet (sent only to an actor who can read it). Without
@@ -4361,7 +4449,7 @@ function openLinkPicker(field: MetaField) {
   linkPickerVisible.value = true
 }
 function onGridLinkPicker(ctx: { recordId: string; field: MetaField }) {
-  pickerSessions.openGrid('link')
+  if (!pickerSessions.openGrid('link')) return
   const row = grid.rows.value.find((r) => r.id === ctx.recordId)
   linkPickerField.value = ctx.field
   linkPickerRecordId.value = ctx.recordId
@@ -4417,7 +4505,7 @@ function openPersonPicker(field: MetaField) {
   personPickerVisible.value = true
 }
 function onGridPersonPicker(ctx: { recordId: string; field: MetaField }) {
-  pickerSessions.openGrid('person')
+  if (!pickerSessions.openGrid('person')) return
   const row = grid.rows.value.find((r) => r.id === ctx.recordId)
   personPickerField.value = ctx.field
   personPickerRecordId.value = ctx.recordId
@@ -4701,7 +4789,13 @@ async function loadAggregates() {
     return
   }
   try {
-    const r = await workbench.client.aggregateView({ sheetId, viewId: viewId || undefined, search: searchText.value || undefined, viewerFilter: grid.viewerFilterParam?.value })
+    const r = await workbench.client.aggregateView({
+      sheetId,
+      viewId: viewId || undefined,
+      search: searchText.value || undefined,
+      viewerFilter: grid.viewerFilterParam?.value,
+      manualRowsOnly: manualRowsOnly.value || undefined,
+    })
     if (seq !== aggregateReqSeq) return // a newer request superseded this one
     aggregateValues.value = r.aggregates ?? {}
     aggregateGroups.value = r.groups ?? []
@@ -4714,8 +4808,15 @@ async function loadAggregates() {
   }
 }
 watch(
-  [() => workbench.activeViewId.value, () => workbench.activeSheetId.value, () => JSON.stringify(activeAggregationConfig.value), () => searchText.value, () => grid.viewerFilterParam?.value],
-  () => { void loadAggregates() },
+  [manualRowsOnly, () => workbench.activeViewId.value, () => workbench.activeSheetId.value, () => JSON.stringify(activeAggregationConfig.value), () => searchText.value, () => grid.viewerFilterParam?.value],
+  ([onlyManual], [previousOnlyManual]) => {
+    if (onlyManual !== previousOnlyManual) {
+      aggregateValues.value = {}
+      aggregateGroups.value = []
+      aggregateTooLarge.value = false
+    }
+    void loadAggregates()
+  },
   { immediate: true },
 )
 
@@ -4734,7 +4835,14 @@ async function loadScaleStats() {
     return
   }
   try {
-    const r = await workbench.client.aggregateView({ sheetId, viewId: viewId || undefined, search: searchText.value || undefined, viewerFilter: grid.viewerFilterParam?.value, statsFields })
+    const r = await workbench.client.aggregateView({
+      sheetId,
+      viewId: viewId || undefined,
+      search: searchText.value || undefined,
+      viewerFilter: grid.viewerFilterParam?.value,
+      manualRowsOnly: manualRowsOnly.value || undefined,
+      statsFields,
+    })
     if (seq !== scaleStatsReqSeq) return // a newer request superseded this one
     scaleServerStats.value = r.stats ?? {}
   } catch {
@@ -4763,6 +4871,7 @@ const scaleStatsKey = () => JSON.stringify([
   grid.filterGroups.value,
   searchText.value,
   grid.viewerFilterParam?.value ?? null,
+  manualRowsOnly.value,
   autoScaleStatsFieldIds.value,
 ])
 let lastScaleStatsKey = ''
@@ -4770,13 +4879,19 @@ watch(
   // Triggers = idle-safe signals only. Filter APPLY is captured by the grid.loading edge (every apply goes
   // through loadViewData); draft filter mutations are deliberately absent so they cannot trigger/dedup-advance.
   [
+    manualRowsOnly,
     () => grid.loading.value,
     () => workbench.activeSheetId.value,
     () => workbench.activeViewId.value,
     () => searchText.value,
     () => autoScaleStatsFieldIds.value.join(','),
   ],
-  () => {
+  ([onlyManual], [previousOnlyManual]) => {
+    if (onlyManual !== previousOnlyManual) {
+      scaleStatsReqSeq++
+      scaleServerStats.value = {}
+      lastScaleStatsKey = ''
+    }
     // Pure decision (unit-tested in multitable-cf-scale): skip while loading, skip on unchanged key,
     // otherwise fetch + adopt the new key. The key reads the live (possibly-draft) filter refs, but this
     // handler only runs on idle-safe triggers, so a draft edit can neither fetch nor advance lastScaleStatsKey.

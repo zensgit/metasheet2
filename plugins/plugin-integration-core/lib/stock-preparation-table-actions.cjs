@@ -1550,6 +1550,15 @@ async function createTargetScopedRecordsApi(recordsApi, target, options = {}) {
   }
   if (readOnly) return scopedApi
 
+  if (typeof api.replaceStockPreparationRecord === 'function') {
+    scopedApi.replaceStockPreparationRecord = async (input = {}) => {
+      const scoped = withTargetSheet(input)
+      if (mode === 'pre_mapped') return api.replaceStockPreparationRecord(scoped)
+      scoped.data = toPhysicalKeys(scoped.data, fieldIds, objectId, 'data')
+      scoped.predecessorChanges = toPhysicalKeys(scoped.predecessorChanges, fieldIds, objectId, 'predecessorChanges')
+      return toLogicalRecord(await api.replaceStockPreparationRecord(scoped), inverse)
+    }
+  }
   scopedApi.createRecord = async function createRecord(input = {}) {
     const scoped = withTargetSheet(input)
     if (mode === 'pre_mapped') return api.createRecord(scoped)
@@ -1748,7 +1757,11 @@ function canonicalHashOrderDuplicateResolution(resolution) {
   return out
 }
 
-function buildRevision({ action, parameters, expansion, existingRows, conflictPolicyReview, plan }) {
+function buildRevision({ action, parameters, expansion, existingRows, conflictPolicyReview, plan, archive = false }) {
+  // The human transfer affects the write authorization, but is outside immutable snapshot content.
+  const prepFieldTransfers = archive ? [] : (plan?.decisions ?? []).flatMap((decision) => decision.prepFieldsSuccessorKey
+    ? [[decision.idempotencyKey, decision.prepFieldsSuccessorKey]]
+    : [])
   return hashJson({
     actionId: action.actionId,
     parameters,
@@ -1825,6 +1838,7 @@ function buildRevision({ action, parameters, expansion, existingRows, conflictPo
           counts: plan.counts,
           valid: plan.valid === true,
           conflictTypes: plan.summary && plan.summary.conflictTypes,
+          ...(prepFieldTransfers.length > 0 ? { prepFieldTransfers: canonicalHashOrder(prepFieldTransfers, () => '') } : {}),
           // X4-c: same, for `resolvedPolicies` / `heldPolicies` inside the summary.
           duplicateExpandedKeyResolution: canonicalHashOrderDuplicateResolution(
             plan.summary && plan.summary.duplicateExpandedKeyResolution,
@@ -1944,6 +1958,7 @@ function buildArchiveRevision({ action, parameters, dryRun }) {
       .map((row) => withoutPeopleOwnedColumns(row, humanFieldIds, declaredExtensionFieldIds)),
     conflictPolicyReview: dryRun.conflictPolicyReview,
     plan: dryRun.plan,
+    archive: true,
   })
 }
 
@@ -2592,6 +2607,7 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
   // PR-8: a confirmed change plan is bound to the source content digest of the computation that opened its holds, and
   // the planner compares it with THIS one); the same value rides the result below.
   const sourceContentRevision = buildSourceContentRevision({ action, parameters, expansion })
+  const complete = isCompleteComputation(expansion, { hasGlobalErrors })
   // PR-3a: BOTH planner calls (the first plan and the re-plan after the ledger readback) carry the projection
   // for a governed project (P3-G10), and a straddling consult maps to a retryable 409 (P3-G9).
   const planConflicts = mapContinuationStraddle(planStockPreparationConflicts)
@@ -2616,9 +2632,9 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
       // `if (explicit && ...)`), so the logical id passes through instead of failing — there the
       // backstop is the planner's other gate, `pickFields`' pack-aware writable band.
       extensionFieldIds: action.extensionFieldIds,
-      // W4 carry: threaded from the deploy-time action config (undefined when the
-      // config never opted in — the planner is then byte-identical to pre-wiring).
+      // Explicit W4 action policies and governed continuation keep their own carry semantics.
       carryPolicy: action.carryPolicy,
+      preserveReparentedPrepFields: complete,
       // PR-3a (O-16 + AMB-1) + PR-8 (`changePlan`, review fix N3 `expectedContent`): exactly the 11-key continuation input,
       // governed only; absent otherwise.
       ...(refresh && refresh.governed ? { continuation: continuationInputFor(refresh, { action, expansion, sourceContentDigest: stockPreparationSourceContentDigest(sourceContentRevision) }) } : {}),
@@ -2649,8 +2665,6 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
     }
   }
   const revision = buildRevision({ action, parameters, expansion, existingRows, conflictPolicyReview, plan })
-  // PR-3a (AMB-2, TD-24): only a COMPLETE computation reconciles; a governed incomplete one never mints.
-  const complete = isCompleteComputation(expansion, { hasGlobalErrors })
   // 人工补充行 B1 (ADR §5.1 / §5.3): the manual rows the read took out, compared with THIS plan's ADD decisions only.
   // Computed AFTER the revision and outside the plan, so nothing hashed moves; null for a sheet without a prefix row.
   const manualSupplement = summarizeManualSupplement({ existingRows, addRecords: addRecordsOfPlan(plan) })

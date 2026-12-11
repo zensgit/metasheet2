@@ -180,7 +180,7 @@ export function tasksRouter(): Router | null {
       // ASSUMPTION(task-m4): [own-10] the page is parsed before the view is checked, so an
       // invalid page is 422 even when the view is also invalid; a missing org still degrades first
       // ([own-19]).
-      const page = parseTaskPage({ limit: req.query.limit, offset: req.query.offset })
+      const page = parseTaskPage({ limit: req.query.limit, offset: req.query.offset, cursor: req.query.cursor })
       const view = typeof req.query.view === 'string' ? req.query.view : 'assigned'
       // RULED(2026-10-09): G2-core `status` = open | done | all, orthogonal to the view; list and
       // total get the same value. ASSUMPTION(task-g2): absent = `all` (the service default); a

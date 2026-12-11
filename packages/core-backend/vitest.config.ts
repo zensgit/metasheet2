@@ -532,6 +532,10 @@ export default defineConfig({
       'tests/integration/realtime-authority-read.db.test.ts',
       'tests/integration/realtime-revalidation.db.test.ts',
       'tests/integration/realtime-yjs-startup-wiring.db.test.ts',
+      // The stop of the whole server with client connections open: one server process per case on a
+      // real PostgreSQL, started by the file itself. Excluded from the no-DB job so describe.skip cannot
+      // report it green.
+      'tests/integration/server-stop-open-connections.db.test.ts',
       // Realtime document control row: the migration and the conditional writes on a real PostgreSQL;
       // excluded from the no-DB job so describe.skip cannot report them green.
       'tests/integration/yjs-control-migration.db.test.ts',
@@ -1341,6 +1345,14 @@ export default defineConfig({
       // meaningless without real PostgreSQL.
       // Two-point wired: excluded here, whole-file run in plugin-tests.yml.
       'tests/integration/attendance-org-resolution-shadow.db.test.ts',
+      // AOI-0 shadow v2 carrier (attendance org isolation): the decision route's AsyncLocalStorage
+      // slot end to end (row org against the session org, on commit and on rollback, a forced
+      // serialization retry counted once), the core cancel-round entry reaching the cancel adapter
+      // without a session, and the run-marker heartbeat across processes killed without
+      // deactivate. Boots a real MetaSheetServer; meaningless without real PostgreSQL.
+      // Two-point wired: excluded here, whole-file run in plugin-tests.yml.
+      'tests/integration/attendance-session-org-shadow.db.test.ts',
+      'tests/integration/attendance-self-service-session-org.db.test.ts',
       // #4556 W7-1b: OD-W7-10(a)'s four-cell matrix at the recompute route.
       // Seeds prior COMPLETED calculations with specific `context_snapshot.selector`
       // values against real CHECK constraints and deferred triggers, walks the

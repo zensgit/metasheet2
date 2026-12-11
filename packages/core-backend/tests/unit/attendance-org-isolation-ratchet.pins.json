@@ -1,0 +1,562 @@
+{
+  "schema": 4,
+  "source": "ADR census-and-adr v3.1 §1.2 and §3.4 (attendance org isolation), pinned by slice AOI-0",
+  "rules": [
+    "Schema 4 (AOI-0 round 3, ruling I1): every scanned file is parsed with the TypeScript compiler API and every cell counts syntax-node occurrences, not lines. Comments are never counted, nor is the text inside a string or template. A parse diagnostic, an unresolvable relative or absolute require/import target, a non-literal require/import, an unknown tracked file kind in the plugin or typescript failing to load fails the ratchet. The claim and its residuals are in the header of scripts/ops/attendance-org-isolation-ratchet.mjs. The unit test asserts every cell equals the source exactly, so a change in any count must change this file in the same pull request: run `node scripts/ops/attendance-org-isolation-ratchet.mjs pin` and review the diff.",
+    "Token cells (`plugin`, `core`, `coreExtra`) give each ADR token a syntax-node meaning by its spelling: a word is an identifier containing it or a string literal equal to it; `name(` is a call (or function declaration) whose callee name ends with it; a dotted token is a member read whose chain ends with those names (`?.` needs an optional link, `.` accepts either, a leading `.` needs a receiver); a quoted token or a header name is a string literal equal to it (header names in any case); `orgId ??` is a `??` whose left name ends with orgId.",
+    "Plugin groups: ix = index.cjs; lib = every scanned file under lib/, recursively; rest = every other scanned file (engine/, and any require/import target outside the plugin directory). The plugin file list is `git ls-files` of the plugin (a force-added file under a nested node_modules is scanned) plus the transitive require/import targets of its scripts; tracked JSON must parse and counts nothing; any other tracked file must be a require/import target or a waived exclusion. Nothing leaves the scan except the paths in `exclusions`, and adding one is a waivable compare violation (cell `exclusions|<path>`, from `absent`, to `present`).",
+    "Cells only go down. The compare command (workflow attendance-org-isolation-ratchet.yml) measures HEAD against this file at the merge base; a cell rising, a token, form or helper leaving a list or a file joining the discovery set is red unless `waivers` holds {cell, from, to, lines, reason} for exactly that change. Waivers are reviewed.",
+    "coreExtra is an AOI-0 addition: the ADR mutation \"add a getOrgId(req) line in any of the three groups\" names core, but the ADR core token list has no getOrgId(. The six plugin tokens after the 23 ADR tokens (AOI-0 round 2) are the request-org helpers named as functions in seal.stays.",
+    "forms and coreForms (AOI-0 round 3): request-org-member (a property access, or an element access with a literal key, naming an org word on a request-shaped receiver), request-org-binding (an org-word key at any depth of an object binding pattern with a request-shaped initializer), org-header-read (`.get`/`.header`/`.getHeader` with an org header literal in any case, an element access with one, or one as a destructuring key), helper-call (a call of a name in tokens.helperCalls) and attendanceOrgId (an identifier containing it, any case). Request-shaped: rooted at `req` or `request`, or a chain with a segment body, query, params, headers or data, looking through parentheses, `!`, `as`, `satisfies`, `await`, `||`/`??` and `?:`. discoveryForms joins the discovery predicate; attendanceOrgId is a cell only (ADR §1.2 defers it from discovery).",
+    "Seal (AOI-10): the seal lines must then be exactly seal.stays plus seal.future, so every count in seal.goes must be 0. A seal line is a line holding a seal token node, matched strictly (`.` needs a plain link, `?.` an optional one, the leading link is free); its `text` is the whole trimmed source line and its function the innermost named function around the token node. seal.goes counts lines and never rises against the merge base (no waiver). A seal.stays entry that is new against the merge base needs a `sealWaivers` entry {file, text, reason}: text is the exact trimmed source line of a seal line, reason at least 30 characters.",
+    "schema: compare refuses (fails closed) when the pin file at the merge base has a different schema, because counts are not comparable across schemas."
+  ],
+  "tokens": {
+    "plugin": [
+      "getOrgId(",
+      "resolveAttendanceGroupRouteActorContext",
+      "resolvePunchOrgIdV1",
+      "req.query.orgId",
+      "req.query?.orgId",
+      "req.body?.orgId",
+      ".data.orgId",
+      "x-org-id",
+      "DEFAULT_ORG_ID",
+      "loadDefaultRule",
+      "getAuthenticatedOrgId(",
+      "resolveAuthenticatedAttendanceOrg(",
+      "extractRequestedPunchOrgIdV1",
+      "authenticatedTenantId",
+      "getAttendanceRulesMeOrgId",
+      "x-tenant-id",
+      "'default'",
+      "body?.orgId",
+      "query?.orgId",
+      "body.orgId",
+      "query.orgId",
+      ".tenantId",
+      "getOrgId",
+      "attendanceImportOrgSelectorValues",
+      "resolveAttendanceFixedScheduleRouteActorContext",
+      "resolveHolidayWritePayload",
+      "readAttendanceSessionOrgSelectorsV1",
+      "resolveAttendanceFixedScheduleSelfRouteIdentity",
+      "resolveAttendanceRecordReadIdentity"
+    ],
+    "core": [
+      "x-org-id",
+      "authenticatedTenantId",
+      "x-tenant-id",
+      "'default'",
+      "resolveAttendanceOnboardingOrgId",
+      "DEFAULT_ATTENDANCE_ORG_ID",
+      "resolveCalendarSlaOrgId",
+      "'global_default_rule'",
+      "orgId ??",
+      "body.orgId",
+      "query.orgId",
+      "workspaceId",
+      "body?.orgId",
+      "query?.orgId",
+      ".data.orgId"
+    ],
+    "coreExtra": [
+      "getOrgId("
+    ],
+    "discovery": [
+      "x-org-id",
+      "orgId ??",
+      "'default'",
+      "query.orgId",
+      "body.orgId",
+      "authenticatedTenantId",
+      "x-tenant-id",
+      "workspaceId",
+      "DEFAULT_ORG_ID",
+      "DEFAULT_ATTENDANCE_ORG_ID",
+      "body?.orgId",
+      "query?.orgId",
+      ".data.orgId"
+    ],
+    "forms": [
+      "request-org-member",
+      "request-org-binding",
+      "org-header-read",
+      "helper-call",
+      "attendanceOrgId"
+    ],
+    "discoveryForms": [
+      "request-org-member",
+      "request-org-binding",
+      "org-header-read",
+      "helper-call"
+    ],
+    "helperCalls": [
+      "getOrgId",
+      "getAuthenticatedOrgId",
+      "resolveAuthenticatedAttendanceOrg",
+      "resolvePunchOrgIdV1",
+      "extractRequestedPunchOrgIdV1",
+      "resolveAttendanceGroupRouteActorContext",
+      "getAttendanceRulesMeOrgId",
+      "attendanceImportOrgSelectorValues",
+      "resolveAttendanceFixedScheduleRouteActorContext",
+      "resolveHolidayWritePayload",
+      "readAttendanceSessionOrgSelectorsV1",
+      "resolveAttendanceFixedScheduleSelfRouteIdentity",
+      "resolveAttendanceRecordReadIdentity"
+    ]
+  },
+  "exclusions": [],
+  "plugin": {
+    "ix": {
+      "getOrgId(": 70,
+      "resolveAttendanceGroupRouteActorContext": 49,
+      "resolvePunchOrgIdV1": 2,
+      "req.query.orgId": 38,
+      "req.query?.orgId": 4,
+      "req.body?.orgId": 4,
+      ".data.orgId": 2,
+      "x-org-id": 4,
+      "DEFAULT_ORG_ID": 100,
+      "loadDefaultRule": 18,
+      "getAuthenticatedOrgId(": 7,
+      "resolveAuthenticatedAttendanceOrg(": 6,
+      "extractRequestedPunchOrgIdV1": 3,
+      "authenticatedTenantId": 1,
+      "getAttendanceRulesMeOrgId": 2,
+      "x-tenant-id": 0,
+      "'default'": 1,
+      "body?.orgId": 4,
+      "query?.orgId": 4,
+      "body.orgId": 4,
+      "query.orgId": 38,
+      ".tenantId": 1,
+      "getOrgId": 75,
+      "attendanceImportOrgSelectorValues": 2,
+      "resolveAttendanceFixedScheduleRouteActorContext": 8,
+      "resolveHolidayWritePayload": 3,
+      "readAttendanceSessionOrgSelectorsV1": 0,
+      "resolveAttendanceFixedScheduleSelfRouteIdentity": 2,
+      "resolveAttendanceRecordReadIdentity": 3
+    },
+    "lib": {
+      "getOrgId(": 1,
+      "resolveAttendanceGroupRouteActorContext": 0,
+      "resolvePunchOrgIdV1": 2,
+      "req.query.orgId": 3,
+      "req.query?.orgId": 3,
+      "req.body?.orgId": 3,
+      ".data.orgId": 0,
+      "x-org-id": 4,
+      "DEFAULT_ORG_ID": 5,
+      "loadDefaultRule": 2,
+      "getAuthenticatedOrgId(": 0,
+      "resolveAuthenticatedAttendanceOrg(": 0,
+      "extractRequestedPunchOrgIdV1": 5,
+      "authenticatedTenantId": 3,
+      "getAttendanceRulesMeOrgId": 0,
+      "x-tenant-id": 1,
+      "'default'": 3,
+      "body?.orgId": 4,
+      "query?.orgId": 4,
+      "body.orgId": 4,
+      "query.orgId": 4,
+      ".tenantId": 0,
+      "getOrgId": 1,
+      "attendanceImportOrgSelectorValues": 0,
+      "resolveAttendanceFixedScheduleRouteActorContext": 0,
+      "resolveHolidayWritePayload": 0,
+      "readAttendanceSessionOrgSelectorsV1": 5,
+      "resolveAttendanceFixedScheduleSelfRouteIdentity": 2,
+      "resolveAttendanceRecordReadIdentity": 2
+    },
+    "rest": {
+      "getOrgId(": 0,
+      "resolveAttendanceGroupRouteActorContext": 0,
+      "resolvePunchOrgIdV1": 0,
+      "req.query.orgId": 0,
+      "req.query?.orgId": 0,
+      "req.body?.orgId": 0,
+      ".data.orgId": 0,
+      "x-org-id": 0,
+      "DEFAULT_ORG_ID": 0,
+      "loadDefaultRule": 0,
+      "getAuthenticatedOrgId(": 0,
+      "resolveAuthenticatedAttendanceOrg(": 0,
+      "extractRequestedPunchOrgIdV1": 0,
+      "authenticatedTenantId": 0,
+      "getAttendanceRulesMeOrgId": 0,
+      "x-tenant-id": 0,
+      "'default'": 0,
+      "body?.orgId": 0,
+      "query?.orgId": 0,
+      "body.orgId": 0,
+      "query.orgId": 0,
+      ".tenantId": 0,
+      "getOrgId": 0,
+      "attendanceImportOrgSelectorValues": 0,
+      "resolveAttendanceFixedScheduleRouteActorContext": 0,
+      "resolveHolidayWritePayload": 0,
+      "readAttendanceSessionOrgSelectorsV1": 0,
+      "resolveAttendanceFixedScheduleSelfRouteIdentity": 0,
+      "resolveAttendanceRecordReadIdentity": 0
+    }
+  },
+  "forms": {
+    "ix": {
+      "request-org-member": 47,
+      "request-org-binding": 0,
+      "org-header-read": 4,
+      "helper-call": 143,
+      "attendanceOrgId": 0
+    },
+    "lib": {
+      "request-org-member": 13,
+      "request-org-binding": 0,
+      "org-header-read": 5,
+      "helper-call": 5,
+      "attendanceOrgId": 0
+    },
+    "rest": {
+      "request-org-member": 0,
+      "request-org-binding": 0,
+      "org-header-read": 0,
+      "helper-call": 0,
+      "attendanceOrgId": 0
+    }
+  },
+  "core": {
+    "attendance/attendance-multitable-cleaning-authority.ts": {
+      "authenticatedTenantId": 1
+    },
+    "attendance/w4c0-identity.ts": {
+      "'default'": 3
+    },
+    "attendance/w4c0-operation-registry.ts": {},
+    "attendance/w4c2-live-scheduled-boundary.ts": {},
+    "attendance/w4c3a-import-rollback-boundary.ts": {},
+    "attendance/w4c3b-central-approval-hooks.ts": {},
+    "attendance/w7-resolver/w7-composite-lock-order.ts": {},
+    "auth/AuthService.ts": {},
+    "routes/admin-directory-routing-policy.ts": {
+      "'default'": 1
+    },
+    "routes/admin-users.ts": {
+      "x-org-id": 1,
+      "authenticatedTenantId": 1,
+      "'default'": 1,
+      "resolveAttendanceOnboardingOrgId": 2,
+      "DEFAULT_ATTENDANCE_ORG_ID": 2,
+      "orgId ??": 1,
+      "body.orgId": 2,
+      "query.orgId": 1,
+      "workspaceId": 1,
+      "body?.orgId": 1,
+      "query?.orgId": 1
+    },
+    "routes/attendance-admin.ts": {
+      "x-org-id": 1,
+      "authenticatedTenantId": 1,
+      "orgId ??": 1,
+      "body.orgId": 2,
+      "query.orgId": 9,
+      "workspaceId": 1
+    },
+    "services/ApprovalProductService.ts": {
+      "'default'": 4,
+      "resolveCalendarSlaOrgId": 8,
+      "orgId ??": 1
+    },
+    "services/ApprovalTemplateGroupService.ts": {},
+    "services/AttendanceCalculationGroupMembership.ts": {
+      "orgId ??": 1
+    },
+    "services/AttendanceDecisionTrace.ts": {
+      "'default'": 1,
+      "'global_default_rule'": 2
+    },
+    "services/AttendanceSetupReadinessAggregate.ts": {
+      "'default'": 3
+    },
+    "types/approval-product.ts": {},
+    "types/plugin.ts": {
+      "workspaceId": 6
+    }
+  },
+  "coreExtra": {
+    "attendance/attendance-multitable-cleaning-authority.ts": {},
+    "attendance/w4c0-identity.ts": {},
+    "attendance/w4c0-operation-registry.ts": {},
+    "attendance/w4c2-live-scheduled-boundary.ts": {},
+    "attendance/w4c3a-import-rollback-boundary.ts": {},
+    "attendance/w4c3b-central-approval-hooks.ts": {},
+    "attendance/w7-resolver/w7-composite-lock-order.ts": {},
+    "auth/AuthService.ts": {},
+    "routes/admin-directory-routing-policy.ts": {},
+    "routes/admin-users.ts": {},
+    "routes/attendance-admin.ts": {},
+    "services/ApprovalProductService.ts": {},
+    "services/ApprovalTemplateGroupService.ts": {},
+    "services/AttendanceCalculationGroupMembership.ts": {},
+    "services/AttendanceDecisionTrace.ts": {},
+    "services/AttendanceSetupReadinessAggregate.ts": {},
+    "types/approval-product.ts": {},
+    "types/plugin.ts": {}
+  },
+  "coreForms": {
+    "attendance/attendance-multitable-cleaning-authority.ts": {},
+    "attendance/w4c0-identity.ts": {
+      "attendanceOrgId": 14
+    },
+    "attendance/w4c0-operation-registry.ts": {
+      "request-org-member": 3,
+      "attendanceOrgId": 8
+    },
+    "attendance/w4c2-live-scheduled-boundary.ts": {
+      "request-org-member": 2,
+      "attendanceOrgId": 7
+    },
+    "attendance/w4c3a-import-rollback-boundary.ts": {
+      "request-org-member": 24,
+      "attendanceOrgId": 2
+    },
+    "attendance/w4c3b-central-approval-hooks.ts": {
+      "request-org-member": 3
+    },
+    "attendance/w7-resolver/w7-composite-lock-order.ts": {},
+    "auth/AuthService.ts": {},
+    "routes/admin-directory-routing-policy.ts": {},
+    "routes/admin-users.ts": {
+      "request-org-member": 5,
+      "org-header-read": 1,
+      "attendanceOrgId": 19
+    },
+    "routes/attendance-admin.ts": {
+      "request-org-member": 12,
+      "org-header-read": 1
+    },
+    "services/ApprovalProductService.ts": {
+      "request-org-member": 3
+    },
+    "services/ApprovalTemplateGroupService.ts": {},
+    "services/AttendanceCalculationGroupMembership.ts": {},
+    "services/AttendanceDecisionTrace.ts": {},
+    "services/AttendanceSetupReadinessAggregate.ts": {},
+    "types/approval-product.ts": {},
+    "types/plugin.ts": {}
+  },
+  "discovery": [
+    "attendance/attendance-multitable-cleaning-authority.ts",
+    "attendance/w4c0-identity.ts",
+    "attendance/w4c0-operation-registry.ts",
+    "attendance/w4c2-live-scheduled-boundary.ts",
+    "attendance/w4c3a-import-rollback-boundary.ts",
+    "attendance/w4c3b-central-approval-hooks.ts",
+    "attendance/w7-resolver/w7-composite-lock-order.ts",
+    "auth/AuthService.ts",
+    "routes/admin-directory-routing-policy.ts",
+    "routes/admin-users.ts",
+    "routes/attendance-admin.ts",
+    "services/ApprovalProductService.ts",
+    "services/ApprovalTemplateGroupService.ts",
+    "services/AttendanceCalculationGroupMembership.ts",
+    "services/AttendanceDecisionTrace.ts",
+    "services/AttendanceSetupReadinessAggregate.ts",
+    "types/approval-product.ts",
+    "types/plugin.ts"
+  ],
+  "seal": {
+    "tokens": [
+      "body?.orgId",
+      "query?.orgId",
+      "body.orgId",
+      "query.orgId",
+      ".tenantId",
+      "getOrgId"
+    ],
+    "stays": [
+      {
+        "group": "ix",
+        "file": "plugins/plugin-attendance/index.cjs",
+        "function": "getOrgId",
+        "text": "function getOrgId(req) {",
+        "tokens": [
+          "getOrgId"
+        ],
+        "why": "legacy value function: the resolver's legacy leg keeps calling it while enforcement is off, so its definition stays; at seal only this definition and one legacy-leg registration name getOrgId"
+      },
+      {
+        "group": "ix",
+        "file": "plugins/plugin-attendance/index.cjs",
+        "function": "getOrgId",
+        "text": "const raw = req.body?.orgId ?? req.query?.orgId ?? user?.orgId ?? user?.workspaceId ?? header",
+        "tokens": [
+          "body?.orgId",
+          "query?.orgId"
+        ],
+        "why": "legacy value function: the resolver's legacy leg keeps calling it while enforcement is off, so its definition stays"
+      },
+      {
+        "group": "ix",
+        "file": "plugins/plugin-attendance/index.cjs",
+        "function": "attendanceImportOrgSelectorValues",
+        "text": "return [req.body?.orgId, req.query?.orgId, req.headers?.['x-org-id']]",
+        "tokens": [
+          "body?.orgId",
+          "query?.orgId"
+        ],
+        "why": "legacy value function: the resolver's legacy leg keeps calling it while enforcement is off, so its definition stays (import routes' selector values)"
+      },
+      {
+        "group": "ix",
+        "file": "plugins/plugin-attendance/index.cjs",
+        "function": "resolveAttendanceGroupRouteActorContext",
+        "text": "const selectorValues = [req.body?.orgId, req.query?.orgId, req.headers['x-org-id']]",
+        "tokens": [
+          "body?.orgId",
+          "query?.orgId"
+        ],
+        "why": "legacy value function: the resolver's legacy leg keeps calling it while enforcement is off, so its definition stays (the group routes' actor context)"
+      },
+      {
+        "group": "ix",
+        "file": "plugins/plugin-attendance/index.cjs",
+        "function": "getAttendanceRulesMeOrgId",
+        "text": "for (const value of [user.orgId, user.workspaceId, user.tenantId]) {",
+        "tokens": [
+          ".tenantId"
+        ],
+        "why": "legacy value function: the resolver's legacy leg keeps calling it while enforcement is off, so its definition stays (rules/me)"
+      },
+      {
+        "group": "ix",
+        "file": "plugins/plugin-attendance/index.cjs",
+        "function": "resolveAttendanceFixedScheduleRouteActorContext",
+        "text": "const orgSelectors = [req.body?.orgId, req.query?.orgId, req.headers['x-org-id']]",
+        "tokens": [
+          "body?.orgId",
+          "query?.orgId"
+        ],
+        "why": "legacy value function: the resolver's legacy leg keeps calling it while enforcement is off, so its definition stays (fixed-schedule routes)"
+      },
+      {
+        "group": "ix",
+        "file": "plugins/plugin-attendance/index.cjs",
+        "route": "POST /api/attendance/auto-absence/run",
+        "text": "orgId: targetOrgId,",
+        "tokens": [
+          "getOrgId"
+        ],
+        "why": "the identifier targetOrgId contains the substring getOrgId; not a call (ADR §1.2: bare getOrgId never reaches zero). The line sits in the route's anonymous handler, so the entry is anchored to the route registration by method and path (round-3 follow-up, Fix 2)"
+      },
+      {
+        "group": "ix",
+        "file": "plugins/plugin-attendance/index.cjs",
+        "route": "POST /api/attendance/auto-absence/scheduled-runs/:runId/abandon",
+        "text": "orgId: targetOrgId,",
+        "tokens": [
+          "getOrgId"
+        ],
+        "why": "the identifier targetOrgId contains the substring getOrgId; not a call (ADR §1.2: bare getOrgId never reaches zero). The line sits in the route's anonymous handler, so the entry is anchored to the route registration by method and path (round-3 follow-up, Fix 2)"
+      },
+      {
+        "group": "lib",
+        "file": "plugins/plugin-attendance/lib/attendance-session-org.cjs",
+        "function": "readAttendanceSessionOrgSelectorsV1",
+        "text": "const supplied = [req?.body?.orgId, req?.query?.orgId, req?.headers?.['x-org-id']]",
+        "tokens": [
+          "body?.orgId",
+          "query?.orgId"
+        ],
+        "why": "the new resolver's own selector read (ADR §1.2: counted in the seal target)"
+      },
+      {
+        "group": "lib",
+        "file": "plugins/plugin-attendance/lib/attendance-punch-org-resolution.cjs",
+        "function": "extractRequestedPunchOrgIdV1",
+        "text": "normalizeOrgIdentifierV1(req?.body?.orgId)",
+        "tokens": [
+          "body?.orgId"
+        ],
+        "why": "legacy value function: the resolver's legacy leg keeps calling it while enforcement is off, so its definition stays (punch)"
+      },
+      {
+        "group": "lib",
+        "file": "plugins/plugin-attendance/lib/attendance-punch-org-resolution.cjs",
+        "function": "extractRequestedPunchOrgIdV1",
+        "text": "?? normalizeOrgIdentifierV1(req?.query?.orgId)",
+        "tokens": [
+          "query?.orgId"
+        ],
+        "why": "legacy value function: the resolver's legacy leg keeps calling it while enforcement is off, so its definition stays (punch)"
+      },
+      {
+        "group": "lib",
+        "file": "plugins/plugin-attendance/lib/attendance-fixed-schedule-self-route-identity.cjs",
+        "function": "resolveAttendanceFixedScheduleSelfRouteIdentity",
+        "text": "|| hasSelector(body?.orgId)",
+        "tokens": [
+          "body?.orgId"
+        ],
+        "why": "legacy value function: the resolver's legacy leg keeps calling it while enforcement is off, so its definition stays (fixed-schedule self routes)"
+      },
+      {
+        "group": "lib",
+        "file": "plugins/plugin-attendance/lib/attendance-fixed-schedule-self-route-identity.cjs",
+        "function": "resolveAttendanceFixedScheduleSelfRouteIdentity",
+        "text": "|| hasSelector(query?.orgId)",
+        "tokens": [
+          "query?.orgId"
+        ],
+        "why": "legacy value function: the resolver's legacy leg keeps calling it while enforcement is off, so its definition stays (fixed-schedule self routes)"
+      },
+      {
+        "group": "lib",
+        "file": "plugins/plugin-attendance/lib/attendance-record-read-identity.cjs",
+        "function": "resolveAttendanceRecordReadIdentity",
+        "text": "const selectors = [req.body?.orgId, req.query?.orgId, req.headers?.['x-org-id'], req.headers?.['x-tenant-id'],",
+        "tokens": [
+          "body?.orgId",
+          "query?.orgId"
+        ],
+        "why": "legacy value function: the resolver's legacy leg keeps calling it while enforcement is off, so its definition stays (record reads)"
+      }
+    ],
+    "future": [
+      {
+        "group": "ix",
+        "token": "getOrgId",
+        "what": "one legacy-leg registration line naming getOrgId, added when the first route moves to the resolver (AOI-1)"
+      }
+    ],
+    "goes": {
+      "ix": {
+        "body?.orgId": 0,
+        "query?.orgId": 0,
+        "body.orgId": 0,
+        "query.orgId": 17,
+        ".tenantId": 0,
+        "getOrgId": 70
+      },
+      "lib": {
+        "body?.orgId": 0,
+        "query?.orgId": 0,
+        "body.orgId": 0,
+        "query.orgId": 0,
+        ".tenantId": 0,
+        "getOrgId": 1
+      },
+      "rest": {
+        "body?.orgId": 0,
+        "query?.orgId": 0,
+        "body.orgId": 0,
+        "query.orgId": 0,
+        ".tenantId": 0,
+        "getOrgId": 0
+      }
+    }
+  },
+  "waivers": [],
+  "sealWaivers": []
+}

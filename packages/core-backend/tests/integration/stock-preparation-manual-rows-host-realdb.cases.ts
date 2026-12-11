@@ -506,6 +506,7 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
         parentFieldIds: pair(main),
         // …and, only beside it, the row's own 图号 column for an actor who may read it (the web's self-parent pre-check).
         componentCodeFieldId: phys(main, 'componentCode'),
+        componentNameFieldId: phys(main, 'componentName'),
       })
       await setSwitch(main, 'disabled')
       try {
@@ -902,6 +903,82 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
         await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = false WHERE id = $1', [stack.sheetId])
       }
       expect((await dependents(manualParent)).body.data).toEqual({ count: 2 })
+    })
+
+    test('manualRowsOnly selects authorized manual rows across pages and totals the same set for a reader', async () => {
+      const reader = { id: `u_manual_filter_${TOKEN}`, roles: ['member'], perms: ['multitable:read'] }
+      actor = reader
+      const { sheetId } = picker
+      const key = phys(picker, 'idempotencyKey')
+      const parentCode = phys(picker, 'parentComponentCode')
+      const view = async (params: Record<string, string | number> = {}) => {
+        const res = await http().get('/api/multitable/view').query({ sheetId, manualRowsOnly: 'true', limit: 2, ...params })
+        expect(res.status, JSON.stringify(res.body)).toBe(200)
+        return res.body.data
+      }
+      const footer = async (params: Record<string, string> = {}) => {
+        const res = await http().get(`/api/multitable/sheets/${sheetId}/view-aggregate`).query({ manualRowsOnly: 'true', ...params })
+        expect(res.status, JSON.stringify(res.body)).toBe(200)
+        return res.body.data
+      }
+      const wrongKey = `rec_filter_wrong_${TOKEN}`
+      const noCreator = `rec_filter_nocreator_${TOKEN}`
+      const viewId = `view_manual_filter_${TOKEN}`
+      const quantity = phys(picker, 'totalQuantity')
+      try {
+        await insertRow(picker, wrongKey, { idempotencyKey: `manual:v1:${pickerIds.manualChild1}` }, reader.id)
+        await insertRow(picker, noCreator, { idempotencyKey: `manual:v1:${noCreator}` }, '\u2003')
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = true WHERE id = $1', [sheetId])
+        await q("INSERT INTO record_permissions (sheet_id, record_id, subject_type, subject_id, access_level) VALUES ($1, $2, 'user', $3, 'none')", [sheetId, pickerIds.manualChild1, reader.id])
+        await q("INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only) VALUES ($1, $2, 'user', $3, false, true)", [sheetId, key, reader.id])
+        const ctx = await http().get('/api/multitable/context').query({ sheetId })
+        expect(ctx.body.data.capabilities).toMatchObject({ canCreateRecord: false, stockPreparationManualRowsFilter: true })
+        expect(ctx.body.data.capabilities.stockPreparationManualRows).toBeUndefined()
+        const mixed = await view({ manualRowsOnly: 'false' })
+        expect(mixed.rows.map((r: { id: string }) => r.id)).toContain(pickerIds.asm)
+        const first = await view()
+        const second = await view({ offset: 2 })
+        expect(first.page).toMatchObject({ total: 4, hasMore: true })
+        expect(second.page).toMatchObject({ total: 4, hasMore: false })
+        const ids = [...first.rows, ...second.rows].map((r: { id: string }) => r.id)
+        expect(ids).toEqual([`rec_mrp1_pk_m1_${TOKEN}`, pickerIds.manualParent, pickerIds.manualChild2, `rec_mrp1_pk_nc_${TOKEN}`])
+        for (const page of [first, second]) {
+          for (const record of page.rows) {
+            expect(record.data).not.toHaveProperty(key)
+            expect(page.meta.permissions.rowActionOverrides[record.id]).toMatchObject({ manualSupplement: true, canEdit: false })
+          }
+        }
+        expect((await view({ offset: 8 })).page.total).toBe(4)
+        expect((await footer()).total).toBe(4)
+        const searched = await view({ search: 'MAN-C', offset: 1 })
+        expect(searched.rows).toEqual([])
+        expect(searched.page.total).toBe(1)
+        expect((await view({ search: 'not present in this sheet' })).page.total).toBe(0)
+        expect((await footer({ search: 'not present in this sheet' })).total).toBe(0)
+        const viewerFilter = JSON.stringify({ conditions: [{ fieldId: parentCode, operator: 'is', value: 'MAN-P' }] })
+        const children = await view({ viewerFilter })
+        expect(children.rows.map((r: { id: string }) => r.id)).toEqual([pickerIds.manualChild2])
+        expect(children.rows[0].data[parentCode]).toBe('MAN-P')
+        expect((await footer({ viewerFilter })).total).toBe(1)
+        await q(
+          'INSERT INTO meta_views (id, sheet_id, name, type, filter_info, group_info, config) VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb)',
+          [viewId, sheetId, 'Manual children', 'grid', JSON.stringify({ conjunction: 'and', conditions: JSON.parse(viewerFilter).conditions }),
+            JSON.stringify({ fieldId: parentCode }), JSON.stringify({ aggregations: { [quantity]: 'sum' } })],
+        )
+        expect((await view({ viewId })).page.total).toBe(1)
+        const subtotals = await footer({ viewId, statsFields: quantity })
+        expect(subtotals.total).toBe(1)
+        expect(subtotals.groups).toMatchObject([{ key: 'MAN-P', count: 1 }])
+        expect(subtotals.aggregates[quantity]).toEqual({ fn: 'sum', value: 1 })
+        expect(subtotals.stats[quantity]).toEqual({ min: 1, max: 1, count: 1 })
+      } finally {
+        actor = WRITER
+        await q('DELETE FROM meta_views WHERE id = $1', [viewId])
+        await q('DELETE FROM field_permissions WHERE sheet_id = $1 AND subject_id = $2', [sheetId, reader.id])
+        await q('DELETE FROM record_permissions WHERE sheet_id = $1 AND subject_id = $2', [sheetId, reader.id])
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = false WHERE id = $1', [sheetId])
+        await q('DELETE FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])', [sheetId, [wrongKey, noCreator]])
+      }
     })
 
     test('MR3-RD-10 /context parentFieldIds: sent to an actor who may write both columns, withheld when a per-subject rule makes one read-only; the routes refuse that actor', async () => {

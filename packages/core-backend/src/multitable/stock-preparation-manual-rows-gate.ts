@@ -566,6 +566,8 @@ export type ManualRowsContextBlock = {
    * only — never a value.
    */
   componentCodeFieldId?: string
+  /** Readable own name used with the drawing number when adding a child under the selected row. */
+  componentNameFieldId?: string
 }
 
 function explicitlyRequired(property: unknown): boolean {
@@ -647,8 +649,7 @@ export async function loadManualRowParentPairVerdict(
  * without the callback the key is never sent. No statement beyond the two registry reads the block already cost.
  *
  * `actorCanReadField`: the route's answer to "may THIS actor read this column?" (layer-2 ∧ layer-3). It is asked about
- * ONE column, the row's own 图号, and only once `parentFieldIds` is being sent: `componentCodeFieldId` accompanies the
- * pair when the column exists on the sheet and the answer is yes. Without the callback the key is never sent.
+ * the row's own drawing number and, for the add-child shortcut, its own name. Both accompany a writable parent pair.
  */
 export async function resolveManualRowsContextBlock(
   query: ManualRowsQueryFn,
@@ -671,7 +672,12 @@ export async function resolveManualRowsContextBlock(
     block.parentFieldIds = { code: derived.parent.code, name: derived.parent.name }
     // The row's own 图号, beside the pair and never without it: the column must exist, and the actor must be able to read it.
     const componentCodeExists = fields.some((field) => field?.id === derived.componentCode)
-    if (componentCodeExists && actorCanReadField?.(derived.componentCode) === true) block.componentCodeFieldId = derived.componentCode
+    if (componentCodeExists && actorCanReadField?.(derived.componentCode) === true) {
+      block.componentCodeFieldId = derived.componentCode
+      if (block.state === 'allowed' && fields.some((field) => field.id === derived.componentName) && actorCanReadField(derived.componentName)) {
+        block.componentNameFieldId = derived.componentName
+      }
+    }
   }
   return block
 }

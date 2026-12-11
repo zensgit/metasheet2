@@ -175,6 +175,18 @@ describe('attendance comprehensive working-hours control helpers', () => {
     })
   })
 
+  it.each([
+    { minutes: 480, status: 'ok', excessMinutes: 0 },
+    { minutes: 481, status: 'violation', excessMinutes: 1 },
+  ])('compares $minutes planned minutes with a 480-minute blocking cap', ({ minutes, status, excessMinutes }) => {
+    expect(helpers.buildAttendanceComprehensiveHoursComparison({
+      metric: 'planned',
+      plannedMinutes: minutes,
+      capMinutes: 480,
+      enforcement: 'block',
+    })).toMatchObject({ minutes, status, excessMinutes })
+  })
+
   it('builds warning vs violation comparisons from the same cap math', () => {
     expect(helpers.buildAttendanceComprehensiveHoursComparison({
       userId: 'user-a',

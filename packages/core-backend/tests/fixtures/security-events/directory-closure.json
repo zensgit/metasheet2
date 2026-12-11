@@ -931,6 +931,27 @@
       "c0808edd9375fc8b7c66bd984c4df7e80bef269852451416ec6a936680ba09e6"
     ],
     [
+      "scripts/ops/attendance-org-isolation-ratchet.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/attendance-org-isolation-ratchet.mjs",
+      "createRequire",
+      "loader-reference",
+      "moduleRequire",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "scripts/ops/attendance-org-isolation-ratchet.mjs",
+      "createRequire",
+      "loader-reference",
+      "resolveWithNode",
+      "9634fd132070cf2ff789898d82b87c2f26acedc2ba65d9d53c365d9caad266ae"
+    ],
+    [
       "scripts/ops/attendance-selfservice-fixture-verify.mts",
       "createRequire",
       "loader-reference",
@@ -6223,10 +6244,10 @@
     },
     {
       "file": "packages/core-backend/src/routes/org-profile.ts",
-      "symbol": "orgProfileRouter",
+      "symbol": "finishWrite",
       "category": "audit-call",
       "ordinal": 1,
-      "sha256": "6897d76e447372ed9af9e9cda3bbc3860ba93bd377bfd07e2076c235f4f16ce2",
+      "sha256": "64770e6bc2676141e83a51826d1bda8c512f821a36dd5bac8fd82b033a5bedd3",
       "coverage": "pending_other_source"
     },
     {
@@ -7487,6 +7508,14 @@
     },
     {
       "file": "packages/core-backend/src/services/CollabService.ts",
+      "symbol": "closeTransportsForShutdown",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "a5978cdc112fe36fe76309d90230bafcc96fb25074e58defeacf75ac11cbd1ec",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/CollabService.ts",
       "symbol": "broadcast",
       "category": "warning-or-error",
       "ordinal": 1,
@@ -7763,6 +7792,14 @@
       "category": "warning-or-error",
       "ordinal": 1,
       "sha256": "c1543b28962881daf6dad0d5ab7d777532bc14852040d4e6f35b569ce6963b94",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/MetricsStreamService.ts",
+      "symbol": "closeTransportsForShutdown",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "a5978cdc112fe36fe76309d90230bafcc96fb25074e58defeacf75ac11cbd1ec",
       "coverage": "pending_other_source"
     },
     {

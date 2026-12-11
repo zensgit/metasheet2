@@ -94,7 +94,21 @@ describe('attendance org resolution shadow — env tri-state parser', () => {
     expect(() => parseAttendanceOrgResolutionShadowModeV1('enforce')).toThrow(
       /ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1/,
     )
-    expect(() => parseAttendanceOrgResolutionShadowModeV1('enforce')).toThrow(/enforce/)
+  })
+
+  it('AOI-0 (ADR §3.4): the parse error never repeats the configured value — it reaches plugin status and logs', () => {
+    for (const value of ['zz-sentinel-9f3', ' shadow-x ', 'SHADOW', 'enforce-now']) {
+      let message = ''
+      try {
+        parseAttendanceOrgResolutionShadowModeV1(value)
+      } catch (error) {
+        message = (error as Error).message
+      }
+      expect(message, JSON.stringify(value)).toContain('ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1')
+      expect(message, JSON.stringify(value)).not.toContain(value)
+      expect(message, JSON.stringify(value)).not.toContain(value.trim())
+      expect(message, JSON.stringify(value)).not.toContain(JSON.stringify(value))
+    }
   })
 
   it('an unrecognised value throws the same way "enforce" does — enum-strict, no silent fallback to "off"', () => {

@@ -27,6 +27,7 @@ approval-center
 approval-center-detail-pane-controller
 approval-center-master-detail
 approval-center-notify-badges
+approval-center-remind-notify-summary
 approval-civil-date-tz-probe
 approval-comments-client
 approval-comments-panel
@@ -241,6 +242,7 @@ employeeCardOAuthFlow
 featureFlags.plm.spec.ts
 featureFlagsApprovalAttachments
 featureFlagsApprovalMobile
+ForcePasswordChangeView.spec.ts
 formViewValidation
 fwb-rule-authoring
 fwb-rule-authoring-helpers
@@ -379,6 +381,7 @@ multitable-grid
 multitable-grid-cell-edit-commit-round2.spec.ts
 multitable-grid-cell-edit-commit.spec.ts
 multitable-grid-expand-record
+multitable-grid-manual-row-filter.spec.ts
 multitable-hierarchy-view
 multitable-history-center-ai-shortcut-label
 multitable-history-center-inline-diff
@@ -499,6 +502,10 @@ newTodoPill
 notificationApi.spec.ts
 notificationLabels.spec.ts
 notificationPreferences.spec.ts
+org-logo-editor.spec.ts
+org-logo-image.spec.ts
+org-profile-view.spec.ts
+orgProfileAdmin.spec.ts
 pageShell
 parallelBranchRunsView
 permission-match-parity
@@ -529,8 +536,10 @@ SessionOrgSwitcher.spec.ts
 shared-comments-stub-client
 shell-attendance-nav.spec.ts
 shell-nav-menu.spec.ts
+shell-org-chip.spec.ts
 shell-recent-menu.spec.ts
 shell-topbar-groups.spec.ts
+shellOrgChipState.spec.ts
 shellRecentOpens.spec.ts
 statusTag
 StockPreparationCodeHelp
@@ -656,6 +665,7 @@ tests/elearning-practice-admin.spec.ts
 tests/elearning-practice-client.spec.ts
 tests/elearning-practice-learner.spec.ts
 tests/elearning-routes.spec.ts
+tests/elearning-session-fetch-callsites.spec.ts
 tests/elearning-title-admin.spec.ts
 tests/gateway-diagnostics.spec.ts
 tests/network-unavailable-copy.spec.ts

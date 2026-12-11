@@ -2811,6 +2811,7 @@ jobs:
             tests/integration/realtime-authority-read.db.test.ts \
             tests/integration/realtime-revalidation.db.test.ts \
             tests/integration/realtime-yjs-startup-wiring.db.test.ts \
+            tests/integration/server-stop-open-connections.db.test.ts \
             tests/integration/security-events-schema.db.test.ts \
             tests/integration/security-events-directory.db.test.ts \
             tests/integration/yjs-control-migration.db.test.ts \
@@ -3189,6 +3190,8 @@ jobs:
             tests/integration/attendance-soak-diff-families.db.test.ts \
             tests/integration/attendance-punch-org-resolution.db.test.ts \
             tests/integration/attendance-org-resolution-shadow.db.test.ts \
+            tests/integration/attendance-session-org-shadow.db.test.ts \
+            tests/integration/attendance-self-service-session-org.db.test.ts \
             tests/integration/scratch-database-drain.db.test.ts \
             --reporter=dot
           # Global calendar policy validates every organization's live sources. Its

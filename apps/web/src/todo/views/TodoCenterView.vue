@@ -76,16 +76,11 @@
                   data-testid="todo-center-item-subtype"
                   data-subtype="cancel-round"
                 >{{ cancelRoundSubtypeLabel() }}</span>
-                <!-- F-5 closure (real-browser-acceptance-20260920.md): every item now surfaces its
-                     own `updatedAt` (always present, per `PendingItem`) and `dueAt` (optional —
-                     rendered only when the source supplies one; today no registered source does,
-                     see `approval-pending-source.ts`, so this span is dormant-but-ready, not
-                     dead: the template branch, testid and formatter are exercised by
-                     `TodoCenterView.spec.ts`'s dueAt case even though no live approval item hits
-                     it yet). Values are hard fields off the wire, not derived — no new judgment. -->
+                <!-- Show the supplied update time and optional due information. All-day tasks
+                     use their stored date so the viewer's time zone cannot shift the day. -->
                 <span class="todo-center__item-meta" data-testid="todo-center-item-meta">
                   <span data-testid="todo-center-item-updated-at">{{ updatedAtLabel(item.updatedAt) }}</span>
-                  <span v-if="item.dueAt" data-testid="todo-center-item-due-at">{{ dueAtLabel(item.dueAt) }}</span>
+                  <span v-if="hasDueLabel(item)" data-testid="todo-center-item-due-at">{{ dueAtLabel(item) }}</span>
                 </span>
               </span>
               <!-- 判据 C′: an item the viewer cannot currently act on renders visibly differently
@@ -202,9 +197,8 @@
 // template) plus a `console.error` so the condition is discoverable — never a link that quietly
 // does nothing on click.
 // H-4 (B-3 polish, 2026-09-22, closes real-browser-acceptance-20260920.md findings F-5/F-6):
-//   * F-5 — each item now renders `updatedAt` (always) and `dueAt` (when the source supplies one;
-//     no registered source does today) instead of only the bare title. See `updatedAtLabel`/
-//     `dueAtLabel` below.
+// Each item shows its update time and any supplied due timestamp. All-day tasks show their
+// stored due date instead, preserving the calendar day across viewer time zones.
 //   * F-6 — the C′ "view-only" pill's CODE predates this slice (already shipped and unit-tested,
 //     see the mutation-guarded case in `TodoCenterView.spec.ts`); this slice's job was only to
 //     exercise it in a REAL browser, which needed a real seat that is active-and-counted but not
@@ -282,11 +276,20 @@ function updatedAtLabel(value: string): string {
   return isZh.value ? `更新于 ${stamp}` : `Updated ${stamp}`
 }
 
-function dueAtLabel(value: string): string {
-  // No `if (stamp === '') return ''` guard here (unlike `updatedAtLabel`): this function's only
-  // call site is inside `v-if="item.dueAt"` (template, ':73'), so `value` is always truthy and
-  // therefore never `undefined`/`null` — the two inputs `formatItemTimestamp` returns '' for.
-  const stamp = formatItemTimestamp(value, isZh.value ? 'zh-CN' : 'en-US')
+function isAllDayTaskItem(item: PendingItem): boolean {
+  return Boolean(item.source === 'task' && item.dueDate && !item.dueTime)
+}
+
+function hasDueLabel(item: PendingItem): boolean {
+  return Boolean(item.dueAt) || isAllDayTaskItem(item)
+}
+
+function dueAtLabel(item: PendingItem): string {
+  let stamp = item.dueDate
+  if (!isAllDayTaskItem(item)) {
+    if (!item.dueAt) return ''
+    stamp = formatItemTimestamp(item.dueAt, isZh.value ? 'zh-CN' : 'en-US')
+  }
   return isZh.value ? `截止 ${stamp}` : `Due ${stamp}`
 }
 

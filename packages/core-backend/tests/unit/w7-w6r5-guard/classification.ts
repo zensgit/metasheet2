@@ -215,6 +215,13 @@ export const ATTENDANCE_W7_CALCULATION_PATH_FILES_V1: readonly string[] = Object
   'plugins/plugin-attendance/lib/attendance-record-read-identity.cjs',
   'plugins/plugin-attendance/lib/attendance-report-managed-content-drift.cjs',
   'plugins/plugin-attendance/lib/attendance-report-cleaning-proposal.cjs',
+  // AOI-0 (attendance org isolation): shadow v2 recorder and the shared session-org resolver.
+  // Classified `calculation_path` for the same reason as attendance-org-resolution-shadow.cjs:
+  // both are `require`d from index.cjs, the recorder observes inside the request write boundary's
+  // transactions and reads org membership state, so both ban legs apply. Neither writes a
+  // calculation; the recorder writes only its own out-of-band shadow tables.
+  'plugins/plugin-attendance/lib/attendance-session-org-shadow.cjs',
+  'plugins/plugin-attendance/lib/attendance-session-org.cjs',
   'plugins/plugin-attendance/lib/attendance-shift-service.cjs',
   'plugins/plugin-attendance/lib/attendance-work-date-adapters.cjs',
   'plugins/plugin-attendance/lib/attendance-work-date-resolver.cjs',

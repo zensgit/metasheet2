@@ -73,10 +73,32 @@ const { lockAttendanceTimezoneOrg, AttendanceTimezonePolicyError } = require('./
 const { createBusinessTripRequestAdapter } = require('./lib/attendance-business-trip-request-adapter.cjs')
 const {
   parseAttendanceOrgResolutionShadowModeV1,
-  recordShadowOrgResolutionV1,
-  startShadowMetricsLoggingV1,
   SHADOW_MODE_SHADOW,
 } = require('./lib/attendance-org-resolution-shadow.cjs')
+// Attendance org isolation AOI-0 (ADR census-and-adr v3.1 §2.1, §3.4): the switches, the
+// build-complete constant and its activation guard. The constant is read through the module object
+// at activation, never destructured, so the guard sees the value the module exports.
+const attendanceSessionOrgModule = require('./lib/attendance-session-org.cjs')
+const {
+  readAttendanceSessionOrgEnforceFlagV1,
+  readAttendanceJobOrgFanoutFlagV1,
+  createAttendanceSessionOrgResolverV1,
+  formatAttendanceSessionOrgStatusLineV1,
+} = attendanceSessionOrgModule
+// AOI-0 shadow v2 (§3.5). Every entry point returns at once when the recorder is null (mode off).
+const {
+  EXPECTS_ROW: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_ROW,
+  EXPECTS_DERIVATION: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_DERIVATION,
+  createAttendanceSessionOrgShadowRecorderV1,
+  runAttendanceSessionOrgShadowSlotV1,
+  runAttendanceSessionOrgShadowRequestScopeV1,
+  armAttendanceSessionOrgShadowRequestV1,
+  observeAttendanceSessionOrgShadowRouteV1,
+  observeAttendanceSessionOrgShadowRowV1,
+  observeAttendanceSessionOrgShadowDerivationV1,
+  attendanceRequestBoundaryConfigForSessionOrgShadowV1,
+  wrapAttendanceRequestBoundaryForSessionOrgShadowV1,
+} = require('./lib/attendance-session-org-shadow.cjs')
 const {
   DEFAULT_ATTRIBUTION_TAIL_MINUTES,
   MAX_ATTRIBUTION_TAIL_MINUTES,
@@ -631,15 +653,16 @@ let autoAbsenceSchedule = null
 let lastAutoAbsenceKey = ''
 let autoHolidaySyncSchedule = null
 let importUploadCleanupInterval = null
-// Owner-review P2 follow-up on #5064/#5073: periodic metrics logging for the org-resolution
-// shadow recorder (attempted/written/abandoned/dropped/failed — see
-// lib/attendance-org-resolution-shadow.cjs). Non-null only while shadow mode is active.
+// AOI-0 shadow v2 recorder (lib/attendance-session-org-shadow.cjs). Non-null only while shadow
+// mode (ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1=shadow) is active; in mode off it stays null, so
+// no observation point classifies, times or queries anything. It replaces the #5064/#5073
+// recorder and its metrics logger, whose table shadow v2 no longer writes.
 // `activatePluginInstance` does NOT call `deactivate()` before re-running `activate()` on a
 // reload — including when that re-run's own `activate()` throws (e.g. a misconfigured env
 // value) — so this is stopped unconditionally, BEFORE the env parse that can throw, at the top
 // of `activate()` (see that call site's own P3-1 comment), and again in `deactivate()`, so a
 // throwing reactivation can never leak the prior activation's interval.
-let attendanceOrgResolutionShadowMetricsLogStop = null
+let attendanceSessionOrgShadowRecorder = null
 let autoShiftAutoWriteSchedulerUnregister = null
 let attendanceReportDigestSchedulerUnregister = null
 let reportSyncScheduledTriggerSchedulerUnregister = null
@@ -14744,6 +14767,17 @@ async function deriveAttendanceApprovalOrgStampV1(client, orgDerivation) {
     subjectUserId: orgDerivation.subjectUserId,
     requestNamedOrgId: orgDerivation.requestNamedOrgId ?? null,
   })
+  // AOI-0 Lock-11 observation point (ADR §3.5, v3.1 M4): in this shared function, so every
+  // stamping variant and both pre-checks are seen. It writes the derived org, or the refusal
+  // reason, into the request's slot (last write wins); memory only, never throws; with mode off
+  // the recorder is null and it returns at once.
+  observeAttendanceSessionOrgShadowDerivationV1(attendanceSessionOrgShadowRecorder, {
+    orgId: result.ok === true ? result.orgId : null,
+    rejected: result.ok === true
+      ? null
+      : result.reason === 'selector_not_permitted' ? 'selector_not_permitted' : 'unresolved',
+    subjectUserId: orgDerivation.subjectUserId,
+  })
   if (result.ok === true) {
     return result.orgId
   }
@@ -25582,13 +25616,15 @@ module.exports = {
     // leak the PRIOR activation's interval forever (it would never be stopped, since neither
     // this activate() nor a deactivate() ever reaches the stop call again). Stopping first,
     // unconditionally, closes that gap regardless of whether the parse below succeeds.
-    if (attendanceOrgResolutionShadowMetricsLogStop) {
-      attendanceOrgResolutionShadowMetricsLogStop()
-      attendanceOrgResolutionShadowMetricsLogStop = null
+    if (attendanceSessionOrgShadowRecorder) {
+      // Best effort, never awaited: activation must not wait on (or fail because of) the
+      // previous activation's last flush.
+      void attendanceSessionOrgShadowRecorder.stop({ flush: true })
+      attendanceSessionOrgShadowRecorder = null
     }
-    // Shadow audit of the self-service punch route's org resolution — see
-    // lib/attendance-org-resolution-shadow.cjs's module doc comment for the full tri-state
-    // contract. Parsed ONCE, here, at plugin startup: an unsupported value (including the
+    // Shadow audit of the self-service org resolution — see lib/attendance-session-org-shadow.cjs
+    // for shadow v2 and lib/attendance-org-resolution-shadow.cjs for the tri-state parser.
+    // Parsed ONCE, here, at plugin startup: an unsupported value (including the
     // reserved, not-yet-implemented 'enforce') throws — fails the WHOLE plugin closed rather
     // than silently defaulting this one feature to 'off'. Read early, before anything else in
     // this function can register a route or open a connection, so a misconfigured value never
@@ -25596,8 +25632,68 @@ module.exports = {
     const attendanceOrgResolutionShadowMode = parseAttendanceOrgResolutionShadowModeV1(
       process.env.ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1,
     )
+    // AOI-0 activation guard (ADR §3.4), beside the shadow parse and before any route is
+    // registered: the enforcement switch on while this build is not sealed refuses the whole
+    // plugin, exactly as the reserved shadow value does. Both switches are read once, here.
+    const attendanceSessionOrgEnforce = readAttendanceSessionOrgEnforceFlagV1()
+    const attendanceSessionOrgBuildComplete =
+      attendanceSessionOrgModule.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE === true
+    function legacySelfService(req) {
+      return { orgId: getOrgId(req), userId: getUserId(req) }
+    }
+    const resolveAttendanceSessionOrgV1 = createAttendanceSessionOrgResolverV1({
+      enforce: attendanceSessionOrgEnforce,
+      buildComplete: attendanceSessionOrgBuildComplete,
+      legacyKinds: {
+        selfService(req, res) {
+          const actor = legacySelfService(req)
+          if (actor.userId) return actor
+          res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
+          return null
+        },
+        requestList: req => ({ ...legacySelfService(req), tripOrgId: getAuthenticatedOrgId(req) }),
+        async tripAction(req, res) {
+          const trip = await resolveBusinessTripActionScope(req, res, normalizeUuidString(req.params.id))
+          if (!trip) return null
+          if (!trip.orgId) return legacySelfService(req)
+          return { orgId: trip.orgId, userId: getUserId(req), businessTrip: true }
+        },
+        async punch(req, res) {
+          const legacy = legacySelfService(req)
+          const result = await resolvePunchOrgIdV1(db, req, legacy.orgId)
+          if (result.ok) return { orgId: result.orgId, userId: legacy.userId }
+          res.status(result.status).json({ ok: false, error: { code: result.code } })
+          return null
+        },
+        leaveBalanceSelf: req => ({ orgId: getAuthenticatedOrgId(req) ?? DEFAULT_ORG_ID, userId: getUserId(req) }),
+        rulesSelf: req => ({ orgId: getAttendanceRulesMeOrgId(req), userId: getUserId(req) }),
+      },
+    })
+
+    // Slotted create handlers record their own outcome. Other self-service families count once
+    // here, after resolution, using the org actually chosen (or the refusal) on this request.
+    async function resolveSelfServiceRoute(req, res, routeFamily, kind = 'selfService') {
+      const scope = await resolveAttendanceSessionOrgV1(req, res, kind)
+      if (attendanceSessionOrgShadowRecorder) {
+        const userId = attendanceSessionOrgEnforce ? getAuthenticatedUserId(req) : getUserId(req)
+        if (!userId) return scope
+        observeAttendanceSessionOrgShadowRouteV1(attendanceSessionOrgShadowRecorder, {
+          routeFamily, req, userId, legacyOrgId: scope?.orgId, legacyRejected: !scope,
+          ignoreSelectorMismatch: kind === 'leaveBalanceSelf',
+        })
+      }
+      return scope
+    }
+
+    function resolveAttendanceRequestNamedOrgId(req, orgId) {
+      return attendanceSessionOrgEnforce ? orgId : extractRequestedPunchOrgIdV1(req)
+    }
+
+    const attendanceJobOrgFanout = readAttendanceJobOrgFanoutFlagV1()
     if (attendanceOrgResolutionShadowMode === SHADOW_MODE_SHADOW) {
-      attendanceOrgResolutionShadowMetricsLogStop = startShadowMetricsLoggingV1(logger)
+      // Built now so the routes below can observe; started (first beat, timer) only once this
+      // activation has succeeded, at the end of activate().
+      attendanceSessionOrgShadowRecorder = createAttendanceSessionOrgShadowRecorderV1({ db, logger })
     }
     const { hasAttendanceAdminAccess, hasAttendanceImportAccess, withAnyPermission, withPermission, canAccessOtherUsers } = createRbacHelpers(db, logger)
     const withAttendanceImportPermission = (handler) => withAnyPermission(
@@ -26554,13 +26650,13 @@ module.exports = {
       }
     }
 
-    async function resolveAttendanceSchedulerScopeActor(req, res) {
+    async function resolveAttendanceSchedulerScopeActor(req, res, resolvedOrgId) {
       const userId = getUserId(req)
       if (!userId) {
         res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
         return null
       }
-      const orgId = getOrgId(req)
+      const orgId = resolvedOrgId ?? getOrgId(req)
       try {
         const fullAdmin = await hasAttendanceAdminAccess(userId)
         return { userId, orgId, fullAdmin }
@@ -31027,36 +31123,9 @@ module.exports = {
           return
         }
 
-        // Membership-derived org resolution (this route only — see
-        // lib/attendance-punch-org-resolution.cjs's module doc comment for the
-        // full rule). `getOrgId(req)` is still computed here, unchanged, so it
-        // can be returned verbatim whenever the request names no org, without
-        // this route re-deriving that helper's own precedence chain.
-        const punchOrgResolution = await resolvePunchOrgIdV1(db, req, getOrgId(req))
-        if (!punchOrgResolution.ok) {
-          res.status(punchOrgResolution.status).json({ ok: false, error: { code: punchOrgResolution.code } })
-          return
-        }
-        const orgId = punchOrgResolution.orgId
-        // Shadow audit (env ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1=shadow only — see
-        // lib/attendance-org-resolution-shadow.cjs). The mode check is deliberately the ONLY
-        // gate: when the flag is unset/'off' this call is never reached, so that posture issues
-        // zero extra queries, not "a no-op inside the module".
-        //
-        // Owner-review P2 (#5064 follow-up): scheduled fire-and-forget — the response never
-        // waits on this. `recordShadowOrgResolutionV1` is itself non-fatal (try/catch +
-        // warn-log internally, plus its own RECORD_TIMEOUT_MS safety backstop and in-flight
-        // cap — see the module doc comment), so it is designed to never reject; the `.catch`
-        // here is belt-and-braces in case an unexpected synchronous throw or rejected promise
-        // ever slips through anyway, so it can never surface as an unhandled rejection.
-        if (attendanceOrgResolutionShadowMode === SHADOW_MODE_SHADOW) {
-          void recordShadowOrgResolutionV1(
-            db,
-            req,
-            { userId, orgLegacy: orgId, route: '/api/attendance/punch' },
-            logger,
-          ).catch(() => {})
-        }
+        const scope = await resolveSelfServiceRoute(req, res, 'POST /api/attendance/punch', 'punch')
+        if (!scope) return
+        const { orgId } = scope
         const rawOccurredAt = null
         const occurredAt = getOnlinePunchServerInstant()
         const operationId = typeof parsed.data.operationId === 'string' ? parsed.data.operationId : null
@@ -31067,7 +31136,7 @@ module.exports = {
             timezone: parsed.data.timezone ?? null, source: parsed.data.source ?? null,
             location: parsed.data.location ?? null, meta: parsed.data.meta ?? null,
             photoFileId: typeof parsed.data.photoFileId === 'string' ? parsed.data.photoFileId.trim() || null : null,
-            requestNamedOrgId: extractRequestedPunchOrgIdV1(req),
+            requestNamedOrgId: resolveAttendanceRequestNamedOrgId(req, orgId),
           })),
         }
         async function refusePreparedPunch(status, body) {
@@ -31335,7 +31404,7 @@ module.exports = {
                     requirePhoto: outdoorPolicy.requirePhoto === true,
                     approvalFlowId: typeof outdoorPolicy.approvalFlowId === 'string' ? outdoorPolicy.approvalFlowId : '',
                   },
-                  requestNamedOrgId: extractRequestedPunchOrgIdV1(req),
+                  requestNamedOrgId: resolveAttendanceRequestNamedOrgId(req, orgId),
                 },
               }
               const outcome = onlineInput
@@ -31512,7 +31581,9 @@ module.exports = {
           return
         }
 
-        const orgId = getOrgId(req)
+        const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/punch/events')
+        if (!scope) return
+        const { orgId } = scope
         const targetUserId = parsed.data.userId ?? requesterId
         if (targetUserId !== requesterId) {
           const allowed = await canAccessOtherUsers(requesterId)
@@ -36250,6 +36321,11 @@ module.exports = {
         )
         if (requestRows.length === 0) throw new HttpError(404, 'NOT_FOUND', 'Request not found')
         const requestRow = requestRows[0]
+        // AOI-0 T1r observation point (§3.5). No route opens a slot around this adapter yet (the
+        // cancel and delete routes are wrapped in AOI-5), so in shadow mode every reach is counted
+        // as reached-without-a-slot by operation kind and route variant, including the core's
+        // cancel-round redemption, which has no session. Memory only; null recorder = no-op.
+        observeAttendanceSessionOrgShadowRowV1(attendanceSessionOrgShadowRecorder, requestRow.org_id)
         if (
           (operation.routeVariant === 'schedule_dispatch_cancel' && requestRow.request_type !== 'schedule_dispatch')
           || (operation.routeVariant === 'shift_swap_cancel' && requestRow.request_type !== 'shift_swap')
@@ -36880,6 +36956,8 @@ module.exports = {
         )
         if (requestRows.length === 0) throw new HttpError(404, 'NOT_FOUND', 'Request not found')
         const requestRow = requestRows[0]
+        // AOI-0 T1r observation point (§3.5): memory only, never throws; null recorder = no-op.
+        observeAttendanceSessionOrgShadowRowV1(attendanceSessionOrgShadowRecorder, requestRow.org_id)
         const orgId = requestRow.org_id ?? DEFAULT_ORG_ID
         const legacyAuthorization = await resolveRequestLegacyAuthorization(trx, requestRow)
         const decisionAccess = await resolveRequestDecisionActorAccess(
@@ -36961,18 +37039,28 @@ module.exports = {
       },
     }
 
-    w4RequestOperationBoundary =
+    // AOI-0 shadow v2 (§3.5): in shadow mode the boundary's two entries run inside an operation
+    // frame (kind x route variant), so an observation point reached without a slot — a route not
+    // wrapped yet, or the core's cancel-round redemption below — is counted by both; and the
+    // request's slot is cleared at the start of every transaction attempt, by the core's attempt hook
+    // (before the attempt's BEGIN, so also for an attempt that fails before its body) and by every
+    // adapter's prepareIdentity (first in the body), so a retried request is classified on its final
+    // attempt only. With mode off the config is exactly `{ adapters }` with the adapters object
+    // itself, and the boundary wrapper returns its argument, unchanged.
+    w4RequestOperationBoundary = wrapAttendanceRequestBoundaryForSessionOrgShadowV1(
       attendanceW4SegmentCalculationPort
       && typeof attendanceW4SegmentCalculationPort.createRequestOperationBoundary === 'function'
-        ? attendanceW4SegmentCalculationPort.createRequestOperationBoundary({
-            adapters: {
+        ? attendanceW4SegmentCalculationPort.createRequestOperationBoundary(
+            attendanceRequestBoundaryConfigForSessionOrgShadowV1({
               request_create: requestCreateAdapter,
               request_pending_edit: requestPendingEditAdapter,
               request_decision: requestDecisionAdapter,
               request_cancel: requestCancelAdapter,
-            },
-          })
-        : null
+            }, attendanceSessionOrgShadowRecorder),
+          )
+        : null,
+      attendanceSessionOrgShadowRecorder,
+    )
 
     // Approval-change-request lock §3 C-1 — hand the SAME boundary to the approval side's
     // cancel-round redemption. Not a second boundary and not a cancel-only shim: the object bound
@@ -37869,10 +37957,35 @@ module.exports = {
       } catch (error) { respondBusinessTripError(res,error) }
     }))
 
+    function withCreateSessionOrgShadowScope(handler) {
+      return (req, res) => runAttendanceSessionOrgShadowRequestScopeV1(
+        attendanceSessionOrgShadowRecorder, () => handler(req, res),
+      )
+    }
+
+    function armCreateSessionOrgShadow(routeFamily, req, userId, legacy = null) {
+      const shadowContext = {
+        routeFamily, req, userId,
+        legacy,
+        expects: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_DERIVATION,
+      }
+      armAttendanceSessionOrgShadowRequestV1(attendanceSessionOrgShadowRecorder, shadowContext)
+      return shadowContext
+    }
+
+    function resolveCreateActor(req, res, routeFamily) {
+      const actor = resolveAttendanceSessionOrgV1(req, res, 'selfService')
+      if (!actor && attendanceSessionOrgShadowRecorder) {
+        const userId = getAuthenticatedUserId(req)
+        if (userId) armCreateSessionOrgShadow(routeFamily, req, userId)
+      }
+      return actor
+    }
+
     context.api.http.addRoute(
       'POST',
       '/api/attendance/requests',
-      withPermission('attendance:write', async (req, res) => {
+      withPermission('attendance:write', withCreateSessionOrgShadowScope(async (req, res) => {
         const parsed = requestWriteSchema.safeParse(req.body)
         if (!parsed.success) {
           res.status(400).json(
@@ -37885,13 +37998,11 @@ module.exports = {
         }
         if (respondIfInvalidRequestUuidReferences(res, parsed.data)) return
 
-        const userId = getUserId(req)
-        if (!userId) {
-          res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
-          return
-        }
-
-        const orgId = getOrgId(req)
+        const routeFamily = 'POST /api/attendance/requests'
+        const actor = resolveCreateActor(req, res, routeFamily)
+        if (!actor) return
+        const { orgId, userId } = actor
+        const shadowContext = armCreateSessionOrgShadow(routeFamily, req, userId)
         if (!w4RequestOperationBoundary) {
           res.status(503).json({
             ok: false,
@@ -37901,21 +38012,24 @@ module.exports = {
         }
         try {
           const operationId = resolveRequestOperationId(parsed.data)
-          const outcome = await w4RequestOperationBoundary.execute({
-            kind: 'request_create',
-            operationId,
-            correlationId: requestCorrelationId(req, operationId, 'request-create'),
-            routeVariant: 'generic',
-            routeInput: {
-              actorId: userId,
-              tokenSubjectUserId: getAuthenticatedTokenSubjectUserId(req) ?? userId,
-              requesterName: getUserLabel(req, userId),
-              orgId,
-              requestId: null,
-              requestBody: parsed.data,
-              requestNamedOrgId: extractRequestedPunchOrgIdV1(req),
-            },
-          })
+          const outcome = await runAttendanceSessionOrgShadowSlotV1(
+            attendanceSessionOrgShadowRecorder, shadowContext,
+            () => w4RequestOperationBoundary.execute({
+              kind: 'request_create',
+              operationId,
+              correlationId: requestCorrelationId(req, operationId, 'request-create'),
+              routeVariant: 'generic',
+              routeInput: {
+                actorId: userId,
+                tokenSubjectUserId: getAuthenticatedTokenSubjectUserId(req) ?? userId,
+                requesterName: getUserLabel(req, userId),
+                orgId,
+                requestId: null,
+                requestBody: parsed.data,
+                requestNamedOrgId: resolveAttendanceRequestNamedOrgId(req, orgId),
+              },
+            }),
+          )
           if (outcome.kind === 'legacy' || outcome.kind === 'legacy_compat') {
             const request = outcome.response?.data?.request
             emitEvent('attendance.requested', {
@@ -37947,7 +38061,7 @@ module.exports = {
           res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to create request' } })
         }
         return
-      })
+      }))
     )
 
     context.api.http.addRoute(
@@ -37956,7 +38070,6 @@ module.exports = {
       withPermission('attendance:read', async (req, res) => {
         const schema = z.object({
           userId: z.string().optional(),
-          orgId: z.string().optional(),
           status: z.string().optional(),
           from: z.string().optional(),
           to: z.string().optional(),
@@ -37964,7 +38077,6 @@ module.exports = {
 
         const parsed = schema.safeParse({
           userId: typeof req.query.userId === 'string' ? req.query.userId : undefined,
-          orgId: typeof req.query.orgId === 'string' ? req.query.orgId : undefined,
           status: typeof req.query.status === 'string' ? req.query.status : undefined,
           from: typeof req.query.from === 'string' ? req.query.from : undefined,
           to: typeof req.query.to === 'string' ? req.query.to : undefined,
@@ -37981,6 +38093,9 @@ module.exports = {
           return
         }
 
+        const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/requests', 'requestList')
+        if (!scope) return
+        const { orgId } = scope
         const targetUserId = parsed.data.userId ?? requesterId
         if (targetUserId !== requesterId) {
           const allowed = await canAccessOtherUsers(requesterId)
@@ -37991,7 +38106,6 @@ module.exports = {
         }
 
 	        const { page, pageSize, offset } = parsePagination(req.query)
-	        const orgId = getOrgId(req)
 	        const dateRange = resolveAttendanceDateRange(parsed.data.from, parsed.data.to)
 	        if (!dateRange.ok) {
 	          res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: dateRange.message } })
@@ -38000,7 +38114,8 @@ module.exports = {
 	        const { from, to } = dateRange
 
         try {
-          const params = [targetUserId, orgId, from, to, getAuthenticatedOrgId(req), getAuthenticatedUserId(req)]
+          const tripOrgId = attendanceSessionOrgEnforce ? orgId : scope.tripOrgId
+          const params = [targetUserId, orgId, from, to, tripOrgId, getAuthenticatedUserId(req)]
           const tripScopeFilter = `AND (request_type <> 'business_trip' OR (org_id = $5 AND EXISTS (
             SELECT 1 FROM users u JOIN user_orgs uo ON uo.user_id = u.id
             WHERE u.id = $6 AND u.is_active = true AND uo.is_active = true
@@ -38062,10 +38177,10 @@ module.exports = {
         }
 
         try {
-          const tripScope = await resolveBusinessTripActionScope(req, res, requestId)
+          const tripScope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/requests/:id', 'tripAction')
           if (!tripScope) return
-          const orgId = tripScope.orgId ?? getOrgId(req)
-          if (tripScope.orgId) await attendanceBusinessTripService.member(db, orgId, getAuthenticatedUserId(req))
+          const { orgId } = tripScope
+          if (tripScope.businessTrip) await attendanceBusinessTripService.member(db, orgId, getAuthenticatedUserId(req))
           const rows = await db.query(
             'SELECT * FROM attendance_requests WHERE id = $1 AND org_id = $2',
             [requestId, orgId]
@@ -38073,6 +38188,9 @@ module.exports = {
           if (rows.length === 0) {
             res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Request not found' } })
             return
+          }
+          if (attendanceSessionOrgEnforce && rows[0].request_type === 'business_trip') {
+            await attendanceBusinessTripService.member(db, orgId, tripScope.userId)
           }
           await ensureAttendanceRequestAccess(rows[0], requesterId, 'view request')
 	          const requests = await applyScheduleDispatchMetadataLabelsToRequests(
@@ -38253,9 +38371,9 @@ module.exports = {
             return
           }
           try {
-            const tripScope = await resolveBusinessTripActionScope(req,res,requestId)
+            const tripScope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/requests/:id/cancel-round', 'tripAction')
             if (!tripScope) return
-            const request = await loadCancelRoundRequestForViewer(requestId, tripScope.orgId || getOrgId(req), viewerId)
+            const request = await loadCancelRoundRequestForViewer(requestId, tripScope.orgId, viewerId)
             if (!request) {
               respondCancelRoundRequestNotFound(res)
               return
@@ -38306,9 +38424,9 @@ module.exports = {
             ? parsed.data.reason.trim()
             : null
           try {
-            const tripScope = await resolveBusinessTripActionScope(req,res,requestId)
+            const tripScope = await resolveSelfServiceRoute(req, res, 'POST /api/attendance/requests/:id/cancel-round', 'tripAction')
             if (!tripScope) return
-            const request = await loadCancelRoundRequestForViewer(requestId, tripScope.orgId || getOrgId(req), viewerId)
+            const request = await loadCancelRoundRequestForViewer(requestId, tripScope.orgId, viewerId)
             if (!request) {
               respondCancelRoundRequestNotFound(res)
               return
@@ -38423,9 +38541,9 @@ module.exports = {
             return
           }
           try {
-            const tripScope = await resolveBusinessTripActionScope(req,res,requestId)
+            const tripScope = await resolveSelfServiceRoute(req, res, 'POST /api/attendance/requests/:id/cancel-round/actions', 'tripAction')
             if (!tripScope) return
-            const request = await loadCancelRoundRequestRow(requestId, tripScope.orgId || getOrgId(req))
+            const request = await loadCancelRoundRequestRow(requestId, tripScope.orgId)
             if (!request) {
               respondCancelRoundRequestNotFound(res)
               return
@@ -38491,9 +38609,9 @@ module.exports = {
             return
           }
           try {
-            const tripScope = await resolveBusinessTripActionScope(req,res,requestId)
+            const tripScope = await resolveSelfServiceRoute(req, res, 'POST /api/attendance/requests/:id/cancel-round/withdraw', 'tripAction')
             if (!tripScope) return
-            const request = await loadCancelRoundRequestForViewer(requestId, tripScope.orgId || getOrgId(req), viewerId)
+            const request = await loadCancelRoundRequestForViewer(requestId, tripScope.orgId, viewerId)
             if (!request) {
               respondCancelRoundRequestNotFound(res)
               return
@@ -38575,6 +38693,8 @@ module.exports = {
             res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
             return
           }
+          const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/cancel-rounds/pending')
+          if (!scope) return
           const { pageSize, offset } = parsePagination(req.query)
           try {
             const seated = await cancelRoundEntryPort.listSeatedPendingRounds(viewerId)
@@ -38596,7 +38716,7 @@ module.exports = {
                   WHERE ar.org_id = $1
                     AND ar.approval_instance_id = ANY($2::text[])
                   ORDER BY ar.id`,
-                [getOrgId(req), documentIds]
+                [scope.orgId, documentIds]
               )
               for (const row of rows) {
                 const request = toCancelRoundRequest(row)
@@ -38644,7 +38764,7 @@ module.exports = {
     context.api.http.addRoute(
       'POST',
       '/api/attendance/schedule-dispatch-requests',
-      async (req, res) => {
+      withCreateSessionOrgShadowScope(async (req, res) => {
         const actorAccess = await resolveAttendanceGroupRouteSchedulerScopeActor(req, res)
         if (!actorAccess) return
         const parsed = scheduleDispatchCreateSchema.safeParse(req.body ?? {})
@@ -38663,6 +38783,20 @@ module.exports = {
           }
           throw error
         }
+        const shadowContext = armCreateSessionOrgShadow(
+          'POST /api/attendance/schedule-dispatch-requests', req, actorAccess.userId,
+          { orgId, mustMatchClaim: true },
+        )
+        if (attendanceSessionOrgEnforce) {
+          // The scheduler's group guard authorizes its own org. The Lock-11 stamp must agree
+          // with that scope and the verified claim, including on legacy-shaped users.
+          const session = resolveAttendanceSessionOrgV1(req, res, 'selfService')
+          if (!session) return
+          if (orgId !== session.orgId) {
+            res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Group not found' } })
+            return
+          }
+        }
         if (!await enforceShiftEditWindow(res, [input.startDate, input.endDate])) return
         if (!w4RequestOperationBoundary) {
           res.status(503).json({
@@ -38674,30 +38808,33 @@ module.exports = {
 
         try {
           const operationId = resolveRequestOperationId(parsed.data)
-          const outcome = await w4RequestOperationBoundary.execute({
-            kind: 'request_create',
-            operationId,
-            correlationId: requestCorrelationId(req, operationId, 'schedule-dispatch-create'),
-            routeVariant: 'schedule_dispatch',
-            routeInput: {
-              actorId: actorAccess.userId,
-              tokenSubjectUserId: getAuthenticatedTokenSubjectUserId(req) ?? actorAccess.userId,
-              actorFullAdmin: actorAccess.fullAdmin === true,
-              requesterName: getUserLabel(req, input.userId),
-              orgId,
-              input: {
-                userId: input.userId,
-                targetScheduleGroupId: input.targetScheduleGroupId,
-                targetShiftId: input.targetShiftId,
-                startDate: input.startDate,
-                endDate: input.endDate,
-                slotIndex: input.slotIndex ?? null,
-                reason: input.reason ?? null,
-                approvalFlowId: input.approvalFlowId ?? null,
+          const outcome = await runAttendanceSessionOrgShadowSlotV1(
+            attendanceSessionOrgShadowRecorder, shadowContext,
+            () => w4RequestOperationBoundary.execute({
+              kind: 'request_create',
+              operationId,
+              correlationId: requestCorrelationId(req, operationId, 'schedule-dispatch-create'),
+              routeVariant: 'schedule_dispatch',
+              routeInput: {
+                actorId: actorAccess.userId,
+                tokenSubjectUserId: getAuthenticatedTokenSubjectUserId(req) ?? actorAccess.userId,
+                actorFullAdmin: actorAccess.fullAdmin === true,
+                requesterName: getUserLabel(req, input.userId),
+                orgId,
+                input: {
+                  userId: input.userId,
+                  targetScheduleGroupId: input.targetScheduleGroupId,
+                  targetShiftId: input.targetShiftId,
+                  startDate: input.startDate,
+                  endDate: input.endDate,
+                  slotIndex: input.slotIndex ?? null,
+                  reason: input.reason ?? null,
+                  approvalFlowId: input.approvalFlowId ?? null,
+                },
+                requestNamedOrgId: resolveAttendanceRequestNamedOrgId(req, orgId),
               },
-              requestNamedOrgId: extractRequestedPunchOrgIdV1(req),
-            },
-          })
+            }),
+          )
           if (outcome.kind === 'legacy' || outcome.kind === 'legacy_compat') {
             const request = outcome.response?.data?.request
             emitEvent('attendance.scheduleDispatch.requested', {
@@ -38724,7 +38861,7 @@ module.exports = {
           logger.error('Attendance schedule-dispatch request creation failed', error)
           res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to create schedule-dispatch request' } })
         }
-      }
+      })
     )
 
     context.api.http.addRoute(
@@ -38822,13 +38959,15 @@ module.exports = {
       'GET',
       '/api/attendance/schedule-dispatch-requests/:id',
       async (req, res) => {
-        const orgId = getOrgId(req)
         const requestId = normalizeUuidString(req.params.id)
         if (!requestId) {
           respondInvalidUuid(res)
           return
         }
-        const actorAccess = await resolveAttendanceSchedulerScopeActor(req, res)
+        const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/schedule-dispatch-requests/:id')
+        if (!scope) return
+        const { orgId } = scope
+        const actorAccess = await resolveAttendanceSchedulerScopeActor(req, res, orgId)
         if (!actorAccess) return
         try {
           const detail = await loadScheduleDispatchDetail(db, orgId, requestId)
@@ -38863,13 +39002,15 @@ module.exports = {
       'POST',
       '/api/attendance/schedule-dispatch-requests/:id/cancel',
       async (req, res) => {
-        const orgId = getOrgId(req)
         const requestId = normalizeUuidString(req.params.id)
         if (!requestId) {
           respondInvalidUuid(res)
           return
         }
-        const actorAccess = await resolveAttendanceSchedulerScopeActor(req, res)
+        const scope = await resolveSelfServiceRoute(req, res, 'POST /api/attendance/schedule-dispatch-requests/:id/cancel')
+        if (!scope) return
+        const { orgId } = scope
+        const actorAccess = await resolveAttendanceSchedulerScopeActor(req, res, orgId)
         if (!actorAccess) return
         const parsed = requestCancellationActionSchema.safeParse(req.body ?? {})
         if (!parsed.success) {
@@ -38926,7 +39067,7 @@ module.exports = {
     context.api.http.addRoute(
       'POST',
       '/api/attendance/shift-swap-requests',
-      withPermission('attendance:write', async (req, res) => {
+      withPermission('attendance:write', withCreateSessionOrgShadowScope(async (req, res) => {
         const parsed = shiftSwapCreateSchema.safeParse(req.body ?? {})
         if (!parsed.success) {
           res.status(400).json(
@@ -38937,12 +39078,11 @@ module.exports = {
           )
           return
         }
-        const actorUserId = getUserId(req)
-        if (!actorUserId) {
-          res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
-          return
-        }
-        const orgId = getOrgId(req)
+        const routeFamily = 'POST /api/attendance/shift-swap-requests'
+        const actor = resolveCreateActor(req, res, routeFamily)
+        if (!actor) return
+        const { orgId, userId: actorUserId } = actor
+        const shadowContext = armCreateSessionOrgShadow(routeFamily, req, actorUserId, { orgId })
         let requesterAssignmentId
         let counterpartyAssignmentId
         let approvalFlowId
@@ -38997,23 +39137,26 @@ module.exports = {
 
         try {
           const operationId = resolveRequestOperationId(parsed.data)
-          const outcome = await w4RequestOperationBoundary.execute({
-            kind: 'request_create',
-            operationId,
-            correlationId: requestCorrelationId(req, operationId, 'shift-swap-create'),
-            routeVariant: 'shift_swap',
-            routeInput: {
-              actorId: actorUserId,
-              tokenSubjectUserId: getAuthenticatedTokenSubjectUserId(req) ?? actorUserId,
-              requesterName: getUserLabel(req, '') || null,
-              orgId,
-              requesterAssignmentId,
-              counterpartyAssignmentId,
-              approvalFlowId: approvalFlowId ?? null,
-              reason: reason ?? null,
-              requestNamedOrgId: extractRequestedPunchOrgIdV1(req),
-            },
-          })
+          const outcome = await runAttendanceSessionOrgShadowSlotV1(
+            attendanceSessionOrgShadowRecorder, shadowContext,
+            () => w4RequestOperationBoundary.execute({
+              kind: 'request_create',
+              operationId,
+              correlationId: requestCorrelationId(req, operationId, 'shift-swap-create'),
+              routeVariant: 'shift_swap',
+              routeInput: {
+                actorId: actorUserId,
+                tokenSubjectUserId: getAuthenticatedTokenSubjectUserId(req) ?? actorUserId,
+                requesterName: getUserLabel(req, '') || null,
+                orgId,
+                requesterAssignmentId,
+                counterpartyAssignmentId,
+                approvalFlowId: approvalFlowId ?? null,
+                reason: reason ?? null,
+                requestNamedOrgId: resolveAttendanceRequestNamedOrgId(req, orgId),
+              },
+            }),
+          )
           if (outcome.kind === 'legacy' || outcome.kind === 'legacy_compat') {
             const request = outcome.response?.data?.request
             emitEvent('attendance.shiftSwap.requested', {
@@ -39047,7 +39190,7 @@ module.exports = {
           logger.error('Attendance shift-swap request creation failed', error)
           res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to create shift-swap request' } })
         }
-      })
+      }))
     )
 
     context.api.http.addRoute(
@@ -39059,7 +39202,9 @@ module.exports = {
           res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
           return
         }
-        const orgId = getOrgId(req)
+        const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/shift-swap-requests')
+        if (!scope) return
+        const { orgId } = scope
         const { page, pageSize, offset } = parsePagination(req.query)
         const targetUserId = typeof req.query.userId === 'string' && req.query.userId.trim() ? req.query.userId.trim() : requesterId
         if (targetUserId !== requesterId) {
@@ -39116,7 +39261,9 @@ module.exports = {
           res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
           return
         }
-        const orgId = getOrgId(req)
+        const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/shift-swap-requests/:id')
+        if (!scope) return
+        const { orgId } = scope
         const requestId = normalizeUuidString(req.params.id)
         if (!requestId) {
           respondInvalidUuid(res)
@@ -39164,7 +39311,12 @@ module.exports = {
         res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
         return
       }
-      const orgId = getOrgId(req)
+      const routeFamily = decision === 'accepted'
+        ? 'POST /api/attendance/shift-swap-requests/:id/accept'
+        : 'POST /api/attendance/shift-swap-requests/:id/reject'
+      const scope = await resolveSelfServiceRoute(req, res, routeFamily)
+      if (!scope) return
+      const { orgId } = scope
       const requestId = normalizeUuidString(req.params.id)
       if (!requestId) {
         respondInvalidUuid(res)
@@ -39244,7 +39396,9 @@ module.exports = {
           res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
           return
         }
-        const orgId = getOrgId(req)
+        const scope = await resolveSelfServiceRoute(req, res, 'POST /api/attendance/shift-swap-requests/:id/cancel')
+        if (!scope) return
+        const { orgId } = scope
         const requestId = normalizeUuidString(req.params.id)
         if (!requestId) {
           respondInvalidUuid(res)
@@ -40274,6 +40428,16 @@ module.exports = {
         )
         return
       }
+      // AOI-0 shadow v2 (§3.5): past the org decision point with an authenticated caller and a valid
+      // payload. If this request now ends without reaching execute() (scope refusal, boundary
+      // unavailable, a throw), the registration's request scope records it once as refused before its
+      // transaction. Memory only; with mode off the recorder is null and this returns at once.
+      armAttendanceSessionOrgShadowRequestV1(attendanceSessionOrgShadowRecorder, {
+        routeFamily: `POST /api/attendance/requests/:id/${action}`,
+        req,
+        userId: requesterId,
+        expects: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_ROW,
+      })
       if (!w4RequestOperationBoundary) {
         res.status(503).json({
           ok: false,
@@ -40286,23 +40450,35 @@ module.exports = {
         const tripScope = await resolveBusinessTripActionScope(req,res,requestId)
         if (!tripScope) return
         operationId = resolveRequestOperationId(parsed.data)
-        const outcome = await w4RequestOperationBoundary.execute({
-          kind: 'request_decision',
-          operationId,
-          correlationId: requestCorrelationId(req, operationId, `request-${action}`),
-          routeVariant: null,
-          routeInput: {
-            actorId: requesterId,
-            tokenSubjectUserId: getAuthenticatedTokenSubjectUserId(req) ?? requesterId,
-            actorName: getUserLabel(req, requesterId),
-            orgId: tripScope.orgId,
-            requestId,
-            action,
-            requestBody: parsed.data,
-            ipAddress: req.ip ?? null,
-            userAgent: req.get('user-agent') ?? null,
+        // AOI-0 shadow v2 slot (§3.5): the decision adapter's row fetch writes the row org into
+        // the slot; the request is recorded once, with commit or rollback, when execute ends.
+        // With mode off this is exactly the execute call.
+        const outcome = await runAttendanceSessionOrgShadowSlotV1(
+          attendanceSessionOrgShadowRecorder,
+          {
+            routeFamily: `POST /api/attendance/requests/:id/${action}`,
+            req,
+            userId: requesterId,
+            expects: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_ROW,
           },
-        })
+          () => w4RequestOperationBoundary.execute({
+            kind: 'request_decision',
+            operationId,
+            correlationId: requestCorrelationId(req, operationId, `request-${action}`),
+            routeVariant: null,
+            routeInput: {
+              actorId: requesterId,
+              tokenSubjectUserId: getAuthenticatedTokenSubjectUserId(req) ?? requesterId,
+              actorName: getUserLabel(req, requesterId),
+              orgId: tripScope.orgId,
+              requestId,
+              action,
+              requestBody: parsed.data,
+              ipAddress: req.ip ?? null,
+              userAgent: req.get('user-agent') ?? null,
+            },
+          }),
+        )
         if (outcome.kind === 'legacy' || outcome.kind === 'legacy_compat') {
           const result = outcome.response?.data
           emitEvent('attendance.resolved', {
@@ -40415,16 +40591,24 @@ module.exports = {
       }
     }
 
+    // AOI-0 shadow v2 (§3.5): the request scope that records a pre-execute exit once (see the arm call
+    // in resolveRequest). With mode off it is exactly the handler call.
     context.api.http.addRoute(
       'POST',
       '/api/attendance/requests/:id/approve',
-      async (req, res) => resolveRequest(req, res, 'approve')
+      async (req, res) => runAttendanceSessionOrgShadowRequestScopeV1(
+        attendanceSessionOrgShadowRecorder,
+        () => resolveRequest(req, res, 'approve'),
+      )
     )
 
     context.api.http.addRoute(
       'POST',
       '/api/attendance/requests/:id/reject',
-      async (req, res) => resolveRequest(req, res, 'reject')
+      async (req, res) => runAttendanceSessionOrgShadowRequestScopeV1(
+        attendanceSessionOrgShadowRecorder,
+        () => resolveRequest(req, res, 'reject'),
+      )
     )
 
     context.api.http.addRoute(
@@ -52624,17 +52808,10 @@ module.exports = {
           res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
           return
         }
-        // Self-service reads the caller's OWN org, resolved with NO request-supplied source: getAuthenticatedOrgId
-        // only reads req.user.orgId / req.user.workspaceId / the token-derived req.authenticatedTenantId — it never
-        // consults body/query/header, so a ?orgId param or an x-org-id header is silently ignored (not rejected)
-        // and cannot point /me at another org, in EITHER branch below (token-claim or the 'default' fallback).
-        // This is a real behavior correction for a caller whose session has exactly one active org membership:
-        // AuthService.resolveSessionTenantId mints that org as the session's tenantId at login, which lands on
-        // req.authenticatedTenantId — a value the prior expression never read, so that caller previously read
-        // the (for them, empty) 'default' org instead of the org their own balance lots are written under (an
-        // admin balance write there is itself membership-gated: USER_NOT_IN_ORG otherwise). A caller with no
-        // resolvable org claim (zero memberships, or an ambiguous 2+) is unaffected — 'default' as before.
-        const orgId = getAuthenticatedOrgId(req) ?? DEFAULT_ORG_ID
+        // Self-service balance ignores all request selectors on both legs.
+        const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/leave-balances/me', 'leaveBalanceSelf')
+        if (!scope) return
+        const { orgId } = scope
         const leaveTypeCode = parsed.data.leaveTypeCode ?? 'annual'
         const eventLimit = parsed.data.eventLimit ?? 50
         try {
@@ -52687,7 +52864,9 @@ module.exports = {
           return
         }
 
-        const orgId = getAttendanceRulesMeOrgId(req)
+        const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/rules/me', 'rulesSelf')
+        if (!scope) return
+        const { orgId } = scope
         try {
           const occurredAt = getOnlinePunchServerInstant()
           const data = await db.transaction(async trx => {
@@ -53173,6 +53352,17 @@ module.exports = {
 	    }
 
     logger.info('Attendance plugin activated')
+    // AOI-0 (ADR §3.3, §3.4): one values-free status line once activation has succeeded — closed
+    // words only, never an environment value.
+    logger.info(formatAttendanceSessionOrgStatusLineV1({
+      shadowMode: attendanceOrgResolutionShadowMode,
+      enforce: attendanceSessionOrgEnforce,
+      buildComplete: attendanceSessionOrgBuildComplete,
+      fanout: attendanceJobOrgFanout,
+    }))
+    // AOI-0 shadow v2: the first heartbeat goes out now (not awaited, never thrown), then the
+    // flush timer takes over. Started only here, so an activation that threw above leaves no run.
+    if (attendanceSessionOrgShadowRecorder) attendanceSessionOrgShadowRecorder.start()
   },
 
 	  async deactivate() {
@@ -53181,10 +53371,6 @@ module.exports = {
 	    clearHolidaySyncSchedule()
 	    if (importUploadCleanupInterval) clearInterval(importUploadCleanupInterval)
 	    importUploadCleanupInterval = null
-	    if (attendanceOrgResolutionShadowMetricsLogStop) {
-	      attendanceOrgResolutionShadowMetricsLogStop()
-	      attendanceOrgResolutionShadowMetricsLogStop = null
-	    }
 	    if (autoShiftAutoWriteSchedulerUnregister) {
 	      autoShiftAutoWriteSchedulerUnregister()
 	      autoShiftAutoWriteSchedulerUnregister = null
@@ -53210,6 +53396,20 @@ module.exports = {
 	    if (annualLeaveAccrualSchedulerUnregister) {
 	      annualLeaveAccrualSchedulerUnregister()
 	      annualLeaveAccrualSchedulerUnregister = null
+	    }
+	    if (attendanceSessionOrgShadowRecorder) {
+	      // AOI-0 shadow v2: one best-effort flush, last (ADR §3.5: no criterion relies on it). The
+	      // host does not await deactivate on shutdown, and this wait is bounded so a database that
+	      // does not answer cannot hold a by-name deactivation.
+	      const stopping = attendanceSessionOrgShadowRecorder.stop({ flush: true })
+	      attendanceSessionOrgShadowRecorder = null
+	      await Promise.race([
+	        stopping,
+	        new Promise((resolve) => {
+	          const bound = setTimeout(resolve, 5000)
+	          if (bound && typeof bound.unref === 'function') bound.unref()
+	        }),
+	      ])
 	    }
 	  }
 }

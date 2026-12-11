@@ -70,7 +70,13 @@ export function readManualRowsBlock(capabilities: unknown): MetaManualRowsBlock 
   if (parentFieldIds) {
     read.parentFieldIds = parentFieldIds
     const componentCodeFieldId = readComponentCodeFieldId(block.componentCodeFieldId, parentFieldIds)
-    if (componentCodeFieldId) read.componentCodeFieldId = componentCodeFieldId
+    if (componentCodeFieldId) {
+      read.componentCodeFieldId = componentCodeFieldId
+      const nameId = block.componentNameFieldId
+      if (typeof nameId === 'string' && nameId.trim() && ![parentFieldIds.code, parentFieldIds.name, componentCodeFieldId].includes(nameId)) {
+        read.componentNameFieldId = nameId
+      }
+    }
   }
   return read
 }
@@ -254,6 +260,16 @@ export function comparableManualRowCode(value: unknown): string | null {
 export function isManualRowSelfParent(parentCode: unknown, ownCode: unknown): boolean {
   const parent = comparableManualRowCode(parentCode)
   return parent !== null && parent === comparableManualRowCode(ownCode)
+}
+
+export type ManualRowDestination = Pick<MetaManualRowParentOption, 'code' | 'name'>
+
+/** A selected row's stored pair. Preserve the exact group keys used by the host, including whitespace in a name. */
+export function manualRowDestination(data: Record<string, unknown>, ids: MetaManualRowParentFieldIds): ManualRowDestination | null {
+  const code = data[ids.code]
+  const name = data[ids.name] ?? null
+  if (typeof code !== 'string' || !code.trim() || (name !== null && typeof name !== 'string')) return null
+  return { code, name }
 }
 
 export type ManualRowParentOptionGroups = {

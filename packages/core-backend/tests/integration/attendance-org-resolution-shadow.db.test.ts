@@ -1,125 +1,44 @@
 /**
- * Route-level coverage for the SHADOW audit of the self-service punch route's org resolution
- * (plugins/plugin-attendance/lib/attendance-org-resolution-shadow.cjs, wired into
- * POST /api/attendance/punch in plugins/plugin-attendance/index.cjs). Boots ONE real
- * MetaSheetServer with the real plugin and drives the real route end to end against real
- * PostgreSQL — this proves the ROUTE actually calls the shadow recorder under the right env
- * posture and never under the wrong one, not just that the decision logic is correct in
- * isolation (that is covered, without a database, by
- * tests/unit/attendance-org-resolution-shadow.test.ts).
+ * Route-level coverage, against real PostgreSQL, for the punch route under the attendance
+ * self-service org shadow — since AOI-0 (ADR census-and-adr v3.1 §3.5) the shadow v2 recorder in
+ * plugins/plugin-attendance/lib/attendance-session-org-shadow.cjs. The v1 per-request audit table
+ * (attendance_org_resolution_shadow) is no longer written; this file keeps its name, its harness and
+ * its switch-transition cases, and now asserts the v2 tables.
  *
- * `ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1` is read ONCE, inside `activate()`, at plugin
- * ACTIVATION time — not at server boot. A second `MetaSheetServer` boot in the same process is
- * NOT how this suite gets a second posture: `MetaSheetServer.stop()` closes the module-level
- * shared `pool` (packages/core-backend/src/db/pg.ts, imported by every server instance in the
- * process), so a second `new Server().start()` after a first `.stop()` fails outright — this
- * codebase has no precedent of >1 `new Server(` per test file for exactly that reason. Instead,
- * this suite uses the SAME mechanism a real operator would: the admin plugin-reload API
- * (`POST /api/admin/plugins/plugin-attendance/enable`, `requireAdminRole()`-gated, wired to
- * `activatePluginByName` in packages/core-backend/src/index.ts). That call re-runs the SAME
- * `activate(context)` this plugin already ran at boot — reading `process.env` fresh — after
- * `cleanupPluginRuntimeRegistrations` tears down the previous activation's routes. One server,
- * one shared pool, three activations (off at boot, then shadow, then enforce).
+ * One real MetaSheetServer boots with the real plugin. `ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1`
+ * and `ATTENDANCE_SESSION_ORG_ENFORCE_V1` are read once, inside activate(), so the cases switch them
+ * through the admin plugin reload API, the mechanism an operator uses, instead of a second boot.
  *
- * Cases (each uses its own user so no case's punch can trip another case's min-punch-interval
- * guard, and cleanup is exact per case):
- *   (a)  Activation 1 — env UNSET (default 'off'), the posture the plugin boots with: member of
- *        the default org, no orgId in body -> punch 200, ZERO rows in
- *        attendance_org_resolution_shadow. The off-gate is at the ROUTE'S CALL SITE
- *        (plugins/plugin-attendance/index.cjs, `if (attendanceOrgResolutionShadowMode ===
- *        SHADOW_MODE_SHADOW)`), not an internal early-return inside the module, so "zero rows"
- *        here is also proof of "zero membership queries issued by this module" — the module is
- *        never invoked at all on this posture. (Instrumenting the shared `db.query` call count
- *        directly is not available from outside the real server process this suite boots, so
- *        the row count plus this code-level guarantee is the evidence, per this line's own
- *        "otherwise assert zero rows + document" fallback.)
- *   ---  env switched to 'shadow', plugin reactivated via the admin API (asserted `active`) ---
- *   (b)  sole membership 'default', no orgId, no tenant claim -> punch 200, one row:
- *        org_legacy='default', org_claim=null, org_chosen='default', rule='legacy_default',
- *        agree=true.
- *   (c)  memberships {default, X}, TOKEN CLAIM 'default' (minted via dev-token's own
- *        `tenantId=default` param, re-verified server-side against this user's real 'default'
- *        membership row by AuthService.resolveSessionTenantId), no orgId -> punch 200, one row:
- *        org_legacy='default', org_claim='default', org_chosen=X,
- *        rule='sole_non_default_membership', agree=false. THE DISCRIMINATING ROW — the
- *        'default'-claim loop the design lock calls out: a claim of the legacy sentinel must
- *        NOT beat a real non-default membership.
- *   (d)  sole membership X, body.orgId=X (member, matches the existing
- *        attendance-punch-org-resolution.cjs check) -> punch 200, one row: org_legacy=X,
- *        org_chosen=X, rule='request', agree=true.
- *   (P2-1) THE ORG_LEGACY PROVENANCE CASE (gate #5064 must-fix): sole membership orgY, request
- *        `x-org-id: orgY` header AND body `{orgId: ""}` (EMPTY STRING, not absent) -> punch 200.
- *        `getOrgId(req)` (the route's OWN legacy helper) and `extractRequestedPunchOrgIdV1`
- *        (what the route's actual org resolution — and this module's `request_org_supplied` —
- *        goes through) diverge on exactly this shape: `getOrgId` reads RAW values through `??`,
- *        so an empty-string `body.orgId` is already non-null/non-undefined and short-circuits
- *        the chain there, NEVER reaching the header, resolving to `'default'`;
- *        `extractRequestedPunchOrgIdV1` normalizes each source FIRST (empty string -> `null`)
- *        and THEN chains with `??`, so it correctly falls through to the header and resolves to
- *        `orgY`. The route's real DML write goes through the second (correct) path, so
- *        `attendance_records.org_id` for this punch is `orgY` — independently queried as the
- *        ground truth. This case asserts `attendance_org_resolution_shadow.org_legacy` matches
- *        THAT ground truth exactly, not merely that the row is internally self-consistent
- *        (`org_chosen`/`agree` mirror whatever `org_legacy` was handed under rule `request`
- *        regardless of whether it is right, so they cannot catch this class of bug — only a
- *        cross-check against the independently-written `attendance_records` row can).
- *   (LB) LOAD-BEARING (owner-review P2): a REAL Postgres-side delay (BEFORE INSERT trigger +
- *        pg_sleep, not a JS mock) on the recorder's own INSERT -> the punch response completes
- *        in well under the delay, proving the call site does not `await` the recorder. After
- *        `whenIdleForTestingV1()` settles, the (delayed) row lands with the expected fields.
- *   (ST) STATEMENT-TIMEOUT (owner-review P2 follow-up): the same real-delay mechanism, this
- *        time longer than SHADOW_STATEMENT_TIMEOUT_MS but shorter than RECORD_TIMEOUT_MS ->
- *        Postgres itself cancels the stuck statement (a real `query_canceled`, not a JS-side
- *        abandonment) — the punch is unaffected, no row ever lands, and the metrics delta shows
- *        `failed` incrementing (not `abandoned`) — proof the DB-side statement_timeout fired
- *        first, not RECORD_TIMEOUT_MS's JS-side observability backstop (#5073 round-2 gate
- *        P2-2: RECORD_TIMEOUT_MS never cancels anything — see the module's own doc comment).
- *   (e)  the shadow INSERT itself fails (the table is renamed away for the duration of this one
- *        punch, then renamed back in a finally, AFTER `whenIdleForTestingV1()` — the recorder is
- *        fire-and-forget now, so renaming the table back too early could race a still-pending
- *        INSERT and let it land against the real table after all) -> punch STILL 200 — the
- *        audit write is non-fatal by construction.
- *   ---  env switched to 'enforce', plugin reactivated via the admin API ---
- *   (f)  `parseAttendanceOrgResolutionShadowModeV1` throws inside `activate()`;
- *        `activatePluginInstance` catches plugin-activation throws and records `status:
- *        'failed'` rather than rejecting the reactivation call — so this case asserts on the
- *        `/enable` call's OWN response body (`runtime.status === 'failed'`, `runtime.error`
- *        naming the offending env var) AND that POST /api/attendance/punch — never re-mounted,
- *        since this activation attempt aborted before this plugin's
- *        `context.api.http.addRoute` calls ran, and the PRIOR (shadow) activation's routes were
- *        already torn down by `cleanupPluginRuntimeRegistrations` before this attempt — returns
- *        exactly `404` (Express's own unmounted-route response; pinned to the actual value, not
- *        `not.toBe(200)`), using a FRESH user that has never punched anywhere in this file, so
- *        the 404 cannot be a business-logic rejection (e.g. a repeat-punch/interval guard)
- *        wearing a "not 200" disguise — a fresh user hitting the SAME unmounted route also gets
- *        404, so the assertion is not vacuous.
- *
- * Mutations this suite must catch (see the PR's mutation self-check):
- *   - make `agree` always true in the module -> (c) reds (expects agree=false).
- *   - skip the `orgClaim !== 'default'` guard in rule 2 -> (c) reds (expects rule
- *     'sole_non_default_membership', not 'claim').
- *   - remove the env gate at the route call site -> (a) reds (expects zero rows).
- *   - the call site's `orgLegacy: orgId` mutated to `orgLegacy: getOrgId(req)` -> (P2-1) reds
- *     (org_legacy would read 'default' while attendance_records.org_id is orgY).
- *   - restore `await` at the call site (drop the fire-and-forget `void ... .catch(() => {})`)
- *     -> (LB) reds (elapsedMs would be >= the trigger's sleep duration instead of well under
- *     it).
- *   - remove the module's `SET LOCAL statement_timeout` statement -> (ST) reds (the delta would
- *     show `abandoned` incrementing instead of `failed`, since nothing would cancel the
- *     statement before RECORD_TIMEOUT_MS's JS-side observability backstop fires).
- *   - un-hoist the stop-before-start block in index.cjs's activate() back below the env parse
- *     -> (P3-1) reds (the metrics-logging interval would still be active after a throwing
- *     shadow->enforce reactivation, instead of stopped).
- *
- * Shared-DB discipline: every fixture id is a file-namespaced random UUID.
+ * Cases, in order:
+ *   (a) every switch off: punch answers as before and nothing touches a shadow table, old or new;
+ *   shadow mode: one recorder; the membership matrix for callers with no claim (0, 1, 2 memberships,
+ *       a deactivated membership, only 'default') and one with a claim, asserting target_source and
+ *       the membership buckets of each sample; the old table stays empty;
+ *   (SEL) a claim with a selector naming an org the caller does not belong to: today's resolution
+ *       refuses (legacy=rejected), enforcement would answer 404 (proposed=not_found);
+ *   (EQ) a claim equal to the org today's resolution picks: trivial, counted, no sample;
+ *   (P2-1) blank body.orgId plus an x-org-id header equal to the claim: today's resolution reads
+ *       past the blank body to the header and writes the record under that org (the ground truth,
+ *       read from attendance_records), so the request is trivial. The route's own getOrgId(req)
+ *       would stop at the blank body and answer 'default'; handing that to the shadow makes this
+ *       case non-trivial (the mutation it pins);
+ *   (LB) the punch response does not wait for the sample write; a beat while the sample is held
+ *       reports it in flight (samples_in_flight, samples_in_flight_keys), and started equals settled
+ *       plus in flight, exactly, before and after it settles (round 2, H8);
+ *   (ST) a stuck sample statement is cancelled by PostgreSQL at the statement timeout and counted
+ *       as failed;
+ *   tables absent: activation still succeeds, in mode off and in shadow mode, and punch still answers;
+ *   enforcement switch on while the build is not sealed: the reload fails closed without echoing a
+ *       value, the prior recorder is stopped (stop-before-start), and the routes are gone (404);
+ *   an unsupported shadow value fails closed without echoing it.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import * as path from 'node:path'
-import net from 'net'
-import http from 'http'
+import net from 'node:net'
+import http from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
-import { randomUUID } from 'crypto'
+import { randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import type { MetaSheetServer } from '../../src/index'
 
@@ -128,48 +47,29 @@ const describeDb = dbUrl ? describe : describe.skip
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.join(HERE, '../../../../')
 const ATTENDANCE_PLUGIN_DIR = path.join(REPO_ROOT, 'plugins', 'plugin-attendance')
-const SHADOW_TABLE = 'attendance_org_resolution_shadow'
+const OLD_TABLE = 'attendance_org_resolution_shadow'
+const COUNTERS = 'attendance_session_org_shadow_counters'
+const SAMPLES = 'attendance_session_org_shadow_samples'
+const RUNS = 'attendance_session_org_shadow_runs'
+const NEW_TABLES = [COUNTERS, SAMPLES, RUNS]
 const SHADOW_ENV_VAR = 'ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1'
+const ENFORCE_ENV_VAR = 'ATTENDANCE_SESSION_ORG_ENFORCE_V1'
+const FANOUT_ENV_VAR = 'ATTENDANCE_JOB_ORG_FANOUT_V1'
+const PUNCH = 'POST /api/attendance/punch'
 
-// The plugin (a .cjs file, loaded in-process by the real MetaSheetServer this suite boots) and
-// this test file resolve the SAME absolute path here, so Node's CJS require cache hands back
-// the exact same module instance the route actually calls — whenIdleForTestingV1() and the
-// metrics snapshot below reflect the REAL recorder's in-flight/metrics state, not a separate
-// copy of the module.
+// Same absolute path as the plugin's own require: the module instance the route calls.
 const requireCjs = createRequire(import.meta.url)
-const shadowModule = requireCjs(path.join(ATTENDANCE_PLUGIN_DIR, 'lib', 'attendance-org-resolution-shadow.cjs')) as {
-  whenIdleForTestingV1: () => Promise<void>
-  getShadowMetricsSnapshotForTestingV1: () => { attempted: number; written: number; abandoned: number; dropped: number; failed: number }
-  getShadowMetricsLoggingActiveCountForTestingV1: () => number
-  SHADOW_STATEMENT_TIMEOUT_MS: number
-  RECORD_TIMEOUT_MS: number
-}
-const {
-  whenIdleForTestingV1,
-  getShadowMetricsSnapshotForTestingV1,
-  getShadowMetricsLoggingActiveCountForTestingV1,
-  SHADOW_STATEMENT_TIMEOUT_MS,
-  RECORD_TIMEOUT_MS,
-} = shadowModule
+const shadow = requireCjs(path.join(ATTENDANCE_PLUGIN_DIR, 'lib', 'attendance-session-org-shadow.cjs')) as any
 
 type HttpResponse = { status: number; body?: any; raw: string }
-function requestJson(
-  url: string,
-  options: { method?: string; headers?: Record<string, string>; body?: string } = {},
-): Promise<HttpResponse> {
+function requestJson(url: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<HttpResponse> {
   return new Promise((resolve, reject) => {
     const target = new URL(url)
     const req = http.request(
-      {
-        method: options.method || 'GET',
-        hostname: target.hostname,
-        port: target.port,
-        path: `${target.pathname}${target.search}`,
-        headers: options.headers,
-      },
+      { method: options.method || 'GET', hostname: target.hostname, port: target.port, path: `${target.pathname}${target.search}`, headers: options.headers },
       (res) => {
         let data = ''
-        res.on('data', (c) => { data += c })
+        res.on('data', (chunk) => { data += chunk })
         res.on('end', () => {
           let body: unknown
           try { body = data ? JSON.parse(data) : undefined } catch { body = undefined }
@@ -183,60 +83,37 @@ function requestJson(
   })
 }
 
-describeDb('POST /api/attendance/punch — org resolution shadow audit', () => {
+describeDb('POST /api/attendance/punch — session-org shadow v2 (real PostgreSQL)', () => {
   let server: MetaSheetServer | undefined
   let pool: Pool | undefined
   let baseUrl = ''
-  let priorRbacBypass: string | undefined
-  let priorSkipPlugins: string | undefined
-  let priorShadowEnv: string | undefined
+  const prior: Record<string, string | undefined> = {}
 
   const orgX = randomUUID()
-  const orgY = randomUUID() // (P2-1) org_legacy provenance case
+  const orgY = randomUUID()
+  const tag = randomUUID().slice(0, 8)
 
-  const adminUser = randomUUID() // reactivates the plugin via the admin API between phases
-  const userA = randomUUID() // (a) sole membership 'default', no orgId — env off
-  const userB = randomUUID() // (b) sole membership 'default', no claim, no orgId
-  const userC = randomUUID() // (c) memberships {default, X}, claim 'default', no orgId — THE discriminating row
-  const userD = randomUUID() // (d) sole membership X, body.orgId=X
-  const userP2 = randomUUID() // (P2-1) sole membership orgY, body.orgId="" + x-org-id header
-  const userE = randomUUID() // (e) insert failure is non-fatal
-  const userLB = randomUUID() // (LB) LOAD-BEARING: response completes while the recorder's own INSERT is still delayed
-  const userST = randomUUID() // (ST) SET LOCAL statement_timeout genuinely cancels a stuck recorder statement server-side
-  const userF = randomUUID() // (f) FRESH — never punches; proves the 404 isn't a business-logic rejection
+  const adminUser = randomUUID()
+  const userOff = randomUUID() // (a) every switch off
+  const userNone = randomUUID() // no membership, no claim
+  const userOne = randomUUID() // one membership (orgX), no claim
+  const userTwo = randomUUID() // two memberships (orgX, orgY), no claim
+  const userDeactivated = randomUUID() // orgX active + orgY deactivated, no claim
+  const userDefaultOnly = randomUUID() // only 'default', no claim
+  const userClaim = randomUUID() // one membership (orgX) with the claim orgX
+  const userLB = randomUUID()
+  const userST = randomUUID()
+  const userAbsent = randomUUID()
+  const userAbsentOff = randomUUID() // mode off while the new tables are absent
+  const userF = randomUUID() // never punched before the 404 case
+  const userSelector = randomUUID() // (SEL) member of orgX, claim orgX, selector orgY
+  const userEqual = randomUUID() // (EQ) member of orgX, claim orgX, selector orgX
+  const userP2 = randomUUID() // (P2-1) sole membership orgY, claim orgY, body.orgId '' + x-org-id orgY
 
-  const allUserIds = [adminUser, userA, userB, userC, userD, userP2, userE, userLB, userST, userF]
+  const allUserIds = [adminUser, userOff, userNone, userOne, userTwo, userDeactivated, userDefaultOnly, userClaim, userLB, userST, userAbsent, userAbsentOff, userF, userSelector, userEqual, userP2]
   const defaultRuleIds = [randomUUID(), randomUUID()]
   const seededLegacyDefaultRuleIds: string[] = []
-
-  // (LB) / (ST): a BEFORE INSERT trigger on the shadow table, scoped to ONE user_id via a WHEN
-  // clause, that sleeps before letting the row through — a REAL Postgres-side delay, not a JS
-  // mock. This is what proves (LB) the punch response never awaits the recorder's own INSERT,
-  // and (ST) that SHADOW_STATEMENT_TIMEOUT_MS is a genuine server-side statement_timeout (the
-  // statement is CANCELLED by Postgres itself once exceeded — pg_sleep(n) only asks Postgres to
-  // sleep for n seconds; statement_timeout still cuts it off early at the configured bound).
-  const installDelayTrigger = async (userId: string, fnName: string, triggerName: string, sleepSeconds: number) => {
-    await pool!.query(`
-      CREATE OR REPLACE FUNCTION ${fnName}() RETURNS TRIGGER AS $$
-      BEGIN
-        PERFORM pg_sleep(${sleepSeconds});
-        RETURN NEW;
-      END;
-      $$ LANGUAGE plpgsql;
-    `)
-    await pool!.query(`
-      CREATE TRIGGER ${triggerName}
-      BEFORE INSERT ON ${SHADOW_TABLE}
-      FOR EACH ROW
-      WHEN (NEW.user_id = '${userId}')
-      EXECUTE FUNCTION ${fnName}();
-    `)
-  }
-
-  const removeDelayTrigger = async (fnName: string, triggerName: string) => {
-    await pool!.query(`DROP TRIGGER IF EXISTS ${triggerName} ON ${SHADOW_TABLE}`).catch(() => undefined)
-    await pool!.query(`DROP FUNCTION IF EXISTS ${fnName}()`).catch(() => undefined)
-  }
+  const delay = { fn: `aoi0_sample_delay_fn_${tag}`, trigger: `aoi0_sample_delay_trg_${tag}` }
 
   const mintToken = async (userId: string, tenantId?: string): Promise<string> => {
     const tenantParam = tenantId ? `&tenantId=${encodeURIComponent(tenantId)}` : ''
@@ -246,48 +123,19 @@ describeDb('POST /api/attendance/punch — org resolution shadow audit', () => {
     return (res.body as { token?: string } | undefined)?.token ?? ''
   }
 
-  const punch = async (userId: string, opts: { orgId?: string; tenantId?: string; xOrgIdHeader?: string } = {}) =>
+  const punch = async (userId: string, tenantId?: string, opts: { orgId?: string; xOrgIdHeader?: string } = {}) =>
     requestJson(`${baseUrl}/api/attendance/punch`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${await mintToken(userId, opts.tenantId)}`,
+        Authorization: `Bearer ${await mintToken(userId, tenantId)}`,
         'Content-Type': 'application/json',
-        // Only added when explicitly requested — `undefined` here must NOT become the literal
-        // string 'undefined' via the header-object surface.
+        // only when asked: an absent header must not become the string 'undefined'
         ...(opts.xOrgIdHeader !== undefined ? { 'x-org-id': opts.xOrgIdHeader } : {}),
       },
-      body: JSON.stringify({
-        eventType: 'check_in',
-        operationId: randomUUID(),
-        // `!== undefined` (not truthy) so a caller can force a LITERAL EMPTY STRING through —
-        // case (P2-1) needs body.orgId==="" specifically, which `opts.orgId ? ... : ...` would
-        // silently drop.
-        ...(opts.orgId !== undefined ? { orgId: opts.orgId } : {}),
-      }),
+      // `!== undefined`, so (P2-1) can send a literal empty string
+      body: JSON.stringify({ eventType: 'check_in', operationId: randomUUID(), ...(opts.orgId !== undefined ? { orgId: opts.orgId } : {}) }),
     })
 
-  const shadowRowFor = async (userId: string): Promise<Record<string, unknown> | undefined> => {
-    const result = await pool!.query(
-      `SELECT user_id, route, org_legacy, org_claim, request_org_supplied, membership_count,
-              non_default_membership_count, org_chosen, agree, rule
-       FROM ${SHADOW_TABLE} WHERE user_id = $1`,
-      [userId],
-    )
-    return result.rows[0]
-  }
-
-  const shadowRowCountFor = async (userId: string): Promise<number> =>
-    Number((await pool!.query(`SELECT COUNT(*)::int AS n FROM ${SHADOW_TABLE} WHERE user_id = $1`, [userId])).rows[0]?.n ?? 0)
-
-  // Ground truth for (P2-1): the org the punch route ACTUALLY wrote the record under —
-  // completely independent of the shadow module/table, since this reads what the pre-existing
-  // (unmutated-by-this-PR) attendance-punch-org-resolution.cjs + DML write path produced.
-  const attendanceRecordOrgIdFor = async (userId: string): Promise<string | undefined> =>
-    (await pool!.query(`SELECT org_id FROM attendance_records WHERE user_id = $1`, [userId])).rows[0]?.org_id
-
-  // Re-runs plugin-attendance's activate() with whatever ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1
-  // is set to right now, via the same admin reload path a real operator would use — see the file
-  // header for why this replaces a second server boot.
   const reactivateAttendancePlugin = async (): Promise<HttpResponse> => {
     const token = await mintToken(adminUser)
     return requestJson(`${baseUrl}/api/admin/plugins/plugin-attendance/enable`, {
@@ -296,28 +144,72 @@ describeDb('POST /api/attendance/punch — org resolution shadow audit', () => {
     })
   }
 
+  const tableRowCounts = async (): Promise<Record<string, number>> => {
+    const out: Record<string, number> = {}
+    for (const table of [OLD_TABLE, ...NEW_TABLES]) {
+      out[table] = Number((await pool!.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n)
+    }
+    return out
+  }
+  const oldRowsFor = async (userIds: string[]) =>
+    Number((await pool!.query(`SELECT count(*)::int AS n FROM ${OLD_TABLE} WHERE user_id = ANY($1::text[])`, [userIds])).rows[0].n)
+  const sampleRowsFor = async (userId: string) =>
+    (await pool!.query(`SELECT * FROM ${SAMPLES} WHERE route_family = $1 AND user_id = $2`, [PUNCH, userId])).rows
+  const punchTotals = async (): Promise<Map<string, number>> => {
+    const result = await pool!.query(`SELECT outcome, SUM(count)::int AS n FROM ${COUNTERS} WHERE route_family = $1 GROUP BY outcome`, [PUNCH])
+    return new Map(result.rows.map((row: { outcome: string; n: number }) => [row.outcome, Number(row.n)]))
+  }
+  const delta = (before: Map<string, number>, after: Map<string, number>) => {
+    const out: Record<string, number> = {}
+    for (const key of new Set([...before.keys(), ...after.keys()])) {
+      const change = (after.get(key) ?? 0) - (before.get(key) ?? 0)
+      if (change !== 0) out[key] = change
+    }
+    return out
+  }
+  const activeRecorder = () => {
+    const active = shadow.getActiveSessionOrgShadowRecordersForTestingV1()
+    expect(active).toHaveLength(1)
+    return active[0]
+  }
+  const settle = async () => {
+    const recorder = activeRecorder()
+    await recorder.whenIdleForTesting()
+    return recorder.flush()
+  }
+  const installSampleDelay = async (userId: string, sleepSeconds: number) => {
+    await pool!.query(`
+      CREATE OR REPLACE FUNCTION ${delay.fn}() RETURNS TRIGGER AS $$
+      BEGIN
+        PERFORM pg_sleep(${sleepSeconds});
+        RETURN NEW;
+      END;
+      $$ LANGUAGE plpgsql`)
+    await pool!.query(`
+      CREATE TRIGGER ${delay.trigger} BEFORE INSERT ON ${SAMPLES}
+      FOR EACH ROW WHEN (NEW.user_id = '${userId}') EXECUTE FUNCTION ${delay.fn}()`)
+  }
+  const removeSampleDelay = async () => {
+    await pool!.query(`DROP TRIGGER IF EXISTS ${delay.trigger} ON ${SAMPLES}`).catch(() => undefined)
+    await pool!.query(`DROP FUNCTION IF EXISTS ${delay.fn}()`).catch(() => undefined)
+  }
+
   beforeAll(async () => {
     const canListen: boolean = await new Promise((resolve) => {
-      const s = net.createServer()
-      s.once('error', () => resolve(false))
-      s.listen(0, '127.0.0.1', () => s.close(() => resolve(true)))
+      const probe = net.createServer()
+      probe.once('error', () => resolve(false))
+      probe.listen(0, '127.0.0.1', () => probe.close(() => resolve(true)))
     })
     if (!canListen || !dbUrl) throw new Error('suite needs loopback + DATABASE_URL')
 
-    priorRbacBypass = process.env.RBAC_BYPASS
-    priorSkipPlugins = process.env.SKIP_PLUGINS
-    priorShadowEnv = process.env[SHADOW_ENV_VAR]
-    delete process.env[SHADOW_ENV_VAR] // boot with the default 'off' posture — case (a)
+    for (const name of [SHADOW_ENV_VAR, ENFORCE_ENV_VAR, FANOUT_ENV_VAR, 'RBAC_BYPASS', 'SKIP_PLUGINS', 'DATABASE_URL']) prior[name] = process.env[name]
+    for (const name of [SHADOW_ENV_VAR, ENFORCE_ENV_VAR, FANOUT_ENV_VAR]) delete process.env[name] // boot with every switch off
     process.env.DATABASE_URL = dbUrl
     process.env.RBAC_BYPASS = 'true'
     process.env.SKIP_PLUGINS = 'false'
 
     const { MetaSheetServer: Server } = await import('../../src/index')
-    server = new Server({
-      port: 0,
-      host: '127.0.0.1',
-      pluginDirs: [ATTENDANCE_PLUGIN_DIR],
-    })
+    server = new Server({ port: 0, host: '127.0.0.1', pluginDirs: [ATTENDANCE_PLUGIN_DIR] })
     await server.start()
     const address = server.getAddress()
     if (!address || typeof address === 'string') throw new Error('no TCP address')
@@ -340,11 +232,7 @@ describeDb('POST /api/attendance/punch — org resolution shadow audit', () => {
        RETURNING id`,
       [randomUUID()],
     )
-    seededLegacyDefaultRuleIds.push(...legacyDefault.rows.map(row => row.id))
-    const legacyDefaults = await pool.query<{ timezone: string }>(
-      "SELECT timezone FROM attendance_rules WHERE org_id = 'default' AND is_default = true",
-    )
-    expect(legacyDefaults.rows).toEqual([{ timezone: 'UTC' }])
+    seededLegacyDefaultRuleIds.push(...legacyDefault.rows.map((row) => row.id))
     for (const userId of allUserIds) {
       await pool.query(
         `INSERT INTO users (id, email, username, name, password_hash, role, permissions, is_active, is_admin, created_at, updated_at)
@@ -353,248 +241,256 @@ describeDb('POST /api/attendance/punch — org resolution shadow audit', () => {
         [userId, `${userId}@org-resolution-shadow.test`],
       )
     }
-    // Real RBAC admin row (packages/core-backend/src/rbac/service.ts's `isAdmin`, the check
-    // behind requireAdminRole()) — distinct from RBAC_BYPASS, which only short-circuits
-    // plugin-attendance's OWN attendance:* permission helper, not this core admin route.
+    // Real RBAC admin row for the core admin reload route (RBAC_BYPASS only short-circuits the
+    // plugin's own attendance:* helper).
     await pool.query(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin') ON CONFLICT DO NOTHING`, [adminUser])
 
-    const addMembership = (userId: string, orgId: string) =>
-      pool!.query(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true) ON CONFLICT DO NOTHING`, [userId, orgId])
-    await addMembership(userA, 'default')
-    await addMembership(userB, 'default')
-    await addMembership(userC, 'default')
-    await addMembership(userC, orgX)
-    await addMembership(userD, orgX)
-    await addMembership(userP2, orgY)
-    await addMembership(userE, 'default')
-    await addMembership(userLB, 'default')
-    await addMembership(userST, 'default')
-    await addMembership(userF, 'default')
+    const membership = (userId: string, orgId: string, active = true) =>
+      pool!.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [userId, orgId, active])
+    await membership(userOff, 'default')
+    await membership(userOne, orgX)
+    await membership(userTwo, orgX)
+    await membership(userTwo, orgY)
+    await membership(userDeactivated, orgX)
+    await membership(userDeactivated, orgY, false)
+    await membership(userDefaultOnly, 'default')
+    await membership(userClaim, orgX)
+    for (const userId of [userLB, userST, userAbsent, userAbsentOff, userF]) await membership(userId, 'default')
+    await membership(userSelector, orgX)
+    await membership(userEqual, orgX)
+    await membership(userP2, orgY)
   }, 180_000)
 
   afterAll(async () => {
-    // Belt-and-braces: (LB)/(ST) already remove their own trigger/function in a `finally`, but
-    // clean up here too in case a test failed before reaching it.
-    await removeDelayTrigger('shadow_lb_delay_fn', 'shadow_lb_delay_trigger').catch(() => undefined)
-    await removeDelayTrigger('shadow_st_delay_fn', 'shadow_st_delay_trigger').catch(() => undefined)
-    await pool?.query(`DELETE FROM ${SHADOW_TABLE} WHERE user_id = ANY($1::text[])`, [allUserIds]).catch(() => undefined)
+    await removeSampleDelay()
+    for (const table of NEW_TABLES) {
+      await pool?.query(`ALTER TABLE IF EXISTS ${table}_aoi0_away RENAME TO ${table}`).catch(() => undefined)
+    }
+    await pool?.query(`DELETE FROM ${SAMPLES} WHERE user_id = ANY($1::text[])`, [allUserIds]).catch(() => undefined)
     for (const table of ['attendance_record_segments', 'attendance_record_calculations', 'attendance_records', 'attendance_events']) {
       await pool?.query(`DELETE FROM ${table} WHERE user_id = ANY($1::text[])`, [allUserIds]).catch(() => undefined)
     }
-    await pool?.query(`DELETE FROM user_orgs WHERE user_id = ANY($1::text[])`, [allUserIds]).catch(() => undefined)
-    await pool?.query(`DELETE FROM user_roles WHERE user_id = $1`, [adminUser]).catch(() => undefined)
-    await pool?.query(`DELETE FROM users WHERE id = ANY($1::text[])`, [allUserIds]).catch(() => undefined)
+    await pool?.query('DELETE FROM user_orgs WHERE user_id = ANY($1::text[])', [allUserIds]).catch(() => undefined)
+    await pool?.query('DELETE FROM user_roles WHERE user_id = $1', [adminUser]).catch(() => undefined)
+    await pool?.query('DELETE FROM users WHERE id = ANY($1::text[])', [allUserIds]).catch(() => undefined)
     await pool?.query('DELETE FROM attendance_rules WHERE id = ANY($1::uuid[])', [...defaultRuleIds, ...seededLegacyDefaultRuleIds]).catch(() => undefined)
     await pool?.end()
     await server?.stop?.()
-    if (priorRbacBypass === undefined) delete process.env.RBAC_BYPASS
-    else process.env.RBAC_BYPASS = priorRbacBypass
-    if (priorSkipPlugins === undefined) delete process.env.SKIP_PLUGINS
-    else process.env.SKIP_PLUGINS = priorSkipPlugins
-    if (priorShadowEnv === undefined) delete process.env[SHADOW_ENV_VAR]
-    else process.env[SHADOW_ENV_VAR] = priorShadowEnv
+    for (const [name, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
   }, 60_000)
 
-  it('(a) env unset (boot posture) -> punch succeeds exactly as before, and writes ZERO shadow audit rows', async () => {
-    expect(await shadowRowCountFor(userA)).toBe(0)
-    const res = await punch(userA)
-    expect(res.status).toBe(200)
-    expect(await shadowRowCountFor(userA)).toBe(0)
+  it('(a) every switch off: punch answers as before and no shadow table, old or new, gains a row; no recorder runs', async () => {
+    const before = await tableRowCounts()
+    const res = await punch(userOff)
+    expect(res.status, res.raw.slice(0, 200)).toBe(200)
+    expect(shadow.getActiveSessionOrgShadowRecordersForTestingV1()).toEqual([])
+    expect(await tableRowCounts()).toEqual(before)
   })
 
-  it("switches the plugin to env=shadow via the admin reload API (a real operator's mechanism, not a second server boot)", async () => {
+  it('switches the plugin to shadow mode via the admin reload API; one recorder runs', async () => {
     process.env[SHADOW_ENV_VAR] = 'shadow'
     const res = await reactivateAttendancePlugin()
     expect(res.status).toBe(200)
     expect(res.body?.runtime?.status).toBe('active')
+    activeRecorder()
   })
 
-  it('(b) sole membership "default", no claim, no orgId -> 200, one row: legacy_default, agree=true', async () => {
-    const res = await punch(userB)
-    expect(res.status).toBe(200)
-    // The recorder is fire-and-forget (owner-review P2) — the response can return before the
-    // audit row lands. Settle deterministically instead of racing the background INSERT.
-    await whenIdleForTestingV1()
-    const row = await shadowRowFor(userB)
-    expect(row).toMatchObject({
-      user_id: userB,
-      route: '/api/attendance/punch',
-      org_legacy: 'default',
-      org_claim: null,
-      request_org_supplied: false,
-      membership_count: 1,
-      non_default_membership_count: 0,
-      org_chosen: 'default',
-      agree: true,
-      rule: 'legacy_default',
+  it('membership matrix: target_source and buckets for 0, 1, 2 memberships, a deactivated one, only default, and a claim', async () => {
+    await settle()
+    const before = await punchTotals()
+    // Today's answer, unchanged by shadow mode. No case names an org, so the punch org is
+    // getOrgId(req), which never reads the session claim and falls back to 'default'; the W4 write
+    // boundary then requires an active membership in that org (requireActiveMembership in
+    // src/attendance/w4c0-authorization.ts). Only the caller whose single membership is 'default'
+    // writes; every other caller, the one with a claim included, is refused there. The shadow
+    // observation runs before that refusal, so every case still leaves exactly one sample.
+    const refused = { status: 403, code: 'ATTENDANCE_WRITE_NOT_AUTHORIZED' }
+    const written = { status: 200, code: undefined }
+    const cases: Array<[string, string, string | undefined, Record<string, string>, { status: number; code?: string }]> = [
+      ['zero memberships', userNone, undefined, { target_source: 'none', membership_bucket: '0', non_shared_membership_bucket: '0' }, refused],
+      ['one membership', userOne, undefined, { target_source: 'fallback', membership_bucket: '1', non_shared_membership_bucket: '1' }, refused],
+      ['two memberships', userTwo, undefined, { target_source: 'none', membership_bucket: '2+', non_shared_membership_bucket: '2+' }, refused],
+      ['one active + one deactivated', userDeactivated, undefined, { target_source: 'fallback', membership_bucket: '1', non_shared_membership_bucket: '1' }, refused],
+      ["only 'default'", userDefaultOnly, undefined, { target_source: 'fallback', membership_bucket: '1', non_shared_membership_bucket: '0' }, written],
+      ['claim', userClaim, orgX, { target_source: 'claim', membership_bucket: '1', non_shared_membership_bucket: '1' }, refused],
+    ]
+    for (const [label, userId, claim, , answer] of cases) {
+      const res = await punch(userId, claim)
+      const code = (res.body as { error?: { code?: string } } | undefined)?.error?.code
+      expect({ status: res.status, code }, `${label}: ${res.raw.slice(0, 200)}`).toEqual(answer)
+    }
+    expect(await settle()).toEqual({ ok: true })
+    for (const [label, userId, claim, expected] of cases) {
+      const rows = await sampleRowsFor(userId)
+      expect(rows, label).toHaveLength(1)
+      expect(rows[0], label).toMatchObject(expected)
+      expect(rows[0].categories, label).toMatchObject(claim
+        ? { claim: 'present', selector: 'absent', legacy: 'different', proposed: 'pass' }
+        : { claim: 'absent', selector: 'absent', legacy: 'no_claim', proposed: 'session_org_required' })
+      expect(JSON.stringify(rows[0]), label).not.toContain(orgX)
+      expect(JSON.stringify(rows[0]), label).not.toContain(orgY)
+    }
+    expect(delta(before, await punchTotals())).toEqual({ attempted: 6, started: 6, written: 6 })
+    expect(await oldRowsFor(cases.map(([, userId]) => userId))).toBe(0)
+  })
+
+  it('(SEL) a claim with a selector naming a non-member org: legacy=rejected, proposed=not_found, answered as today', async () => {
+    await settle()
+    const before = await punchTotals()
+    const res = await punch(userSelector, orgX, { orgId: orgY })
+    expect({ status: res.status, code: res.body?.error?.code }, res.raw.slice(0, 200)).toEqual({ status: 403, code: 'ATTENDANCE_PUNCH_ORG_NOT_PERMITTED' })
+    expect(await settle()).toEqual({ ok: true })
+    expect(delta(before, await punchTotals())).toEqual({ attempted: 1, started: 1, written: 1 })
+    const rows = await sampleRowsFor(userSelector)
+    expect(rows).toHaveLength(1)
+    expect(rows[0].categories).toEqual({
+      claim: 'present', selector: 'mismatch', legacy: 'rejected', proposed: 'not_found', row: 'na', derivation: 'na', txn: 'na',
     })
+    expect(JSON.stringify(rows[0])).not.toContain(orgX)
+    expect(JSON.stringify(rows[0])).not.toContain(orgY)
   })
 
-  it("(c) THE DISCRIMINATING ROW — memberships {default, X}, token claim 'default', no orgId -> 200, org_chosen=X, rule=sole_non_default_membership, agree=false", async () => {
-    const res = await punch(userC, { tenantId: 'default' })
-    expect(res.status).toBe(200)
-    await whenIdleForTestingV1()
-    const row = await shadowRowFor(userC)
-    expect(row).toMatchObject({
-      user_id: userC,
-      route: '/api/attendance/punch',
-      org_legacy: 'default',
-      org_claim: 'default',
-      request_org_supplied: false,
-      membership_count: 2,
-      non_default_membership_count: 1,
-      org_chosen: orgX,
-      agree: false,
-      rule: 'sole_non_default_membership',
-    })
+  it('(EQ) a claim equal to the org today\'s resolution picks is trivial: counted, no sample', async () => {
+    await settle()
+    const before = await punchTotals()
+    const res = await punch(userEqual, orgX, { orgId: orgX })
+    expect(res.status, res.raw.slice(0, 200)).toBe(200)
+    expect(await settle()).toEqual({ ok: true })
+    expect(delta(before, await punchTotals())).toEqual({ attempted: 1, trivial: 1 })
+    expect(await sampleRowsFor(userEqual)).toHaveLength(0)
+    expect((await pool!.query('SELECT org_id FROM attendance_records WHERE user_id = $1', [userEqual])).rows.map((row) => row.org_id)).toEqual([orgX])
   })
 
-  it('(d) sole membership X, body.orgId=X -> 200, org_legacy=X, org_chosen=X, rule=request, agree=true', async () => {
-    const res = await punch(userD, { orgId: orgX })
-    expect(res.status).toBe(200)
-    await whenIdleForTestingV1()
-    const row = await shadowRowFor(userD)
-    expect(row).toMatchObject({
-      user_id: userD,
-      route: '/api/attendance/punch',
-      org_legacy: orgX,
-      request_org_supplied: true,
-      org_chosen: orgX,
-      agree: true,
-      rule: 'request',
-    })
+  it('(P2-1) blank body.orgId plus x-org-id equal to the claim: written under that org (ground truth) and trivial', async () => {
+    await settle()
+    const before = await punchTotals()
+    const res = await punch(userP2, orgY, { orgId: '', xOrgIdHeader: orgY })
+    expect(res.status, res.raw.slice(0, 200)).toBe(200)
+    expect(await settle()).toEqual({ ok: true })
+    // ground truth, independent of the shadow tables: the org the punch was actually written under
+    expect((await pool!.query('SELECT org_id FROM attendance_records WHERE user_id = $1', [userP2])).rows.map((row) => row.org_id)).toEqual([orgY])
+    expect(delta(before, await punchTotals())).toEqual({ attempted: 1, trivial: 1 })
+    expect(await sampleRowsFor(userP2)).toHaveLength(0)
   })
 
-  it("(P2-1) org_legacy PROVENANCE — sole membership orgY, body.orgId='' (empty string) + x-org-id: orgY -> punch 200, actually written under orgY (ground truth), and org_legacy MATCHES that ground truth exactly (not 'default')", async () => {
-    const res = await punch(userP2, { orgId: '', xOrgIdHeader: orgY })
-    expect(res.status).toBe(200)
-    await whenIdleForTestingV1()
-
-    // Ground truth, independent of the shadow table entirely.
-    const actualOrgId = await attendanceRecordOrgIdFor(userP2)
-    expect(actualOrgId).toBe(orgY)
-
-    const row = await shadowRowFor(userP2)
-    // The load-bearing assertion: org_legacy must equal the INDEPENDENTLY-queried actual org,
-    // not merely be internally self-consistent with org_chosen/agree (see the file header for
-    // why those two cannot catch this bug on their own).
-    expect(row?.org_legacy).toBe(actualOrgId)
-    expect(row).toMatchObject({
-      user_id: userP2,
-      route: '/api/attendance/punch',
-      org_legacy: orgY,
-      request_org_supplied: true,
-      org_chosen: orgY,
-      agree: true,
-      rule: 'request',
-    })
-  })
-
-  it('(LOAD-BEARING) the punch response completes while the recorder\'s own INSERT is still delayed — proves the call site does not await it', async () => {
-    // A real Postgres-side delay (BEFORE INSERT trigger + pg_sleep), not a JS mock — see
-    // installDelayTrigger's own comment. sleepSeconds is well under both
-    // SHADOW_STATEMENT_TIMEOUT_MS and RECORD_TIMEOUT_MS, so this is a plain "still working"
-    // delay, not a cancellation/timeout case (that is (ST) below).
-    const fnName = 'shadow_lb_delay_fn'
-    const triggerName = 'shadow_lb_delay_trigger'
-    const lbSleepSeconds = 2
-    await installDelayTrigger(userLB, fnName, triggerName, lbSleepSeconds)
+  it('(LB) the punch response does not wait for the sample write; a beat meanwhile reports it in flight', async () => {
+    await settle()
+    const before = await punchTotals()
+    const recorder = activeRecorder()
+    const runRow = async () => (await pool!.query(
+      `SELECT samples_in_flight::int AS n, samples_in_flight_keys AS keys, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS today
+         FROM ${RUNS} WHERE run_id = $1`,
+      [recorder.runId],
+    )).rows[0]
+    await installSampleDelay(userLB, 2)
     try {
-      const start = Date.now()
       const res = await punch(userLB)
-      const elapsedMs = Date.now() - start
       expect(res.status).toBe(200)
-      // The response must not have waited for the trigger delay — this is the exact assertion
-      // a restored `await recordShadowOrgResolutionV1(...)` at the call site would break
-      // (elapsedMs would be >= ~lbSleepSeconds*1000 instead). SHADOW_STATEMENT_TIMEOUT_MS is
-      // this suite's own margin reference: comfortably below it AND below the sleep itself.
-      expect(elapsedMs).toBeLessThan(Math.min(lbSleepSeconds * 1000, SHADOW_STATEMENT_TIMEOUT_MS) - 500)
-
-      // At this exact point the INSERT is (most likely) still sleeping inside the trigger —
-      // not asserted as a hard requirement (a slow CI runner could theoretically let it land
-      // between the response and this line), but the settle-then-assert pair below is the
-      // load-bearing proof regardless of that timing wobble.
-      await whenIdleForTestingV1()
+      expect(recorder.snapshotForTesting().inFlight).toBe(1)
+      expect(await sampleRowsFor(userLB)).toHaveLength(0)
+      // a beat while the sample is held: started is durable, the sample is reported in flight
+      expect(await recorder.flush()).toEqual({ ok: true })
+      const during = await runRow()
+      expect(during.n).toBe(1)
+      expect(during.keys).toEqual([{ day: during.today, route_family: PUNCH, count: 1 }])
+      const heldTotals = await punchTotals()
+      expect(delta(before, heldTotals)).toEqual({ attempted: 1, started: 1 })
+      const heldTally = shadow.tallyAttendanceSessionOrgShadowCountersV1(
+        Object.entries(delta(before, heldTotals)).map(([outcome, count]) => ({ outcome, count })),
+        shadow.inFlightOfAttendanceSessionOrgShadowRunsV1([{ samples_in_flight_keys: during.keys }], during.today, PUNCH),
+      )
+      expect(heldTally).toMatchObject({ started: 1, settled: 0, inFlight: 1, startedEqualsSettledPlusInFlight: true })
+      await recorder.whenIdleForTesting()
+      expect(await sampleRowsFor(userLB)).toHaveLength(1)
     } finally {
-      await removeDelayTrigger(fnName, triggerName)
+      await removeSampleDelay()
     }
-    const row = await shadowRowFor(userLB)
-    expect(row).toMatchObject({
-      user_id: userLB,
-      org_legacy: 'default',
-      org_chosen: 'default',
-      agree: true,
-      rule: 'legacy_default',
-    })
+    expect(await settle()).toEqual({ ok: true })
+    const after = await runRow()
+    expect(after.n).toBe(0)
+    expect(after.keys).toEqual([])
+    const settledDelta = delta(before, await punchTotals())
+    expect(settledDelta).toEqual({ attempted: 1, started: 1, written: 1 })
+    expect(shadow.tallyAttendanceSessionOrgShadowCountersV1(Object.entries(settledDelta).map(([outcome, count]) => ({ outcome, count })), 0))
+      .toMatchObject({ started: 1, settled: 1, inFlight: 0, startedEqualsSettledPlusInFlight: true })
   })
 
-  it('(STATEMENT-TIMEOUT) a recorder statement stuck past SHADOW_STATEMENT_TIMEOUT_MS is CANCELLED SERVER-SIDE by Postgres — a real query_canceled, not this module\'s JS-side observability race — and lands in the failed (not abandoned) metrics bucket', async () => {
-    // stSleepSeconds exceeds SHADOW_STATEMENT_TIMEOUT_MS but stays under RECORD_TIMEOUT_MS —
-    // Postgres's own statement_timeout must cancel the statement well before the JS race's
-    // backstop would. If SET LOCAL statement_timeout were removed (mutation), nothing would
-    // cancel the sleep before the JS race hits RECORD_TIMEOUT_MS, flipping the outcome from
-    // 'failed' to 'abandoned' — this is exactly what makes this test mutation-sensitive.
-    const fnName = 'shadow_st_delay_fn'
-    const triggerName = 'shadow_st_delay_trigger'
-    const stSleepSeconds = Math.ceil(RECORD_TIMEOUT_MS / 1000) + 1
-    await installDelayTrigger(userST, fnName, triggerName, stSleepSeconds)
-    const before = getShadowMetricsSnapshotForTestingV1()
+  it('(ST) a sample statement stuck past the statement timeout is cancelled by PostgreSQL and counted as failed', async () => {
+    expect(shadow.STATEMENT_TIMEOUT_MS).toBeLessThan(shadow.SAMPLE_WATCH_MS)
+    await settle()
+    const before = await punchTotals()
+    await installSampleDelay(userST, Math.ceil(shadow.STATEMENT_TIMEOUT_MS / 1000) + 3)
     try {
+      const started = Date.now()
       const res = await punch(userST)
-      expect(res.status).toBe(200) // the punch itself is entirely unaffected
-      await whenIdleForTestingV1()
-    } finally {
-      await removeDelayTrigger(fnName, triggerName)
-    }
-    const after = getShadowMetricsSnapshotForTestingV1()
-    // The statement was cancelled (a real Postgres error, caught by performShadowRecordV1's own
-    // try/catch) — the JS-side race never even fired (RECORD_TIMEOUT_MS is strictly greater
-    // than SHADOW_STATEMENT_TIMEOUT_MS) — so this lands in `failed`, not `abandoned`.
-    expect(after.failed - before.failed).toBe(1)
-    expect(after.abandoned - before.abandoned).toBe(0)
-    // No row was ever committed — Postgres cancelled the INSERT statement before it could land.
-    expect(await shadowRowCountFor(userST)).toBe(0)
-  })
-
-  it('(e) the shadow INSERT fails (table renamed away for this one punch) -> punch STILL 200, non-fatal by construction', async () => {
-    const hiddenName = `${SHADOW_TABLE}_hidden_e_${randomUUID().replace(/-/g, '')}`
-    await pool!.query(`ALTER TABLE ${SHADOW_TABLE} RENAME TO ${hiddenName}`)
-    try {
-      const res = await punch(userE)
       expect(res.status).toBe(200)
-      // The recorder is fire-and-forget — the table must stay renamed until its (failed)
-      // attempt has actually run, or renaming it back below could race a still-pending INSERT
-      // and let it land against the real table after all.
-      await whenIdleForTestingV1()
+      await activeRecorder().whenIdleForTesting()
+      expect(Date.now() - started).toBeLessThan(shadow.STATEMENT_TIMEOUT_MS + 3000)
     } finally {
-      await pool!.query(`ALTER TABLE ${hiddenName} RENAME TO ${SHADOW_TABLE}`)
+      await removeSampleDelay()
     }
-    // Restored: no row could have been written for userE (the table didn't exist under its
-    // real name for the duration of the punch), and the table is provably usable again.
-    expect(await shadowRowFor(userE)).toBeUndefined()
+    await settle()
+    expect(delta(before, await punchTotals())).toEqual({ attempted: 1, started: 1, failed: 1 })
+    expect(await sampleRowsFor(userST)).toHaveLength(0)
+  }, 30_000)
+
+  it('with the new tables absent, activation succeeds in mode off (nothing reads them) and in shadow mode, and punch still answers', async () => {
+    for (const table of NEW_TABLES) await pool!.query(`ALTER TABLE ${table} RENAME TO ${table}_aoi0_away`)
+    try {
+      process.env[SHADOW_ENV_VAR] = 'off'
+      const off = await reactivateAttendancePlugin()
+      expect(off.body?.runtime?.status).toBe('active')
+      expect(shadow.getActiveSessionOrgShadowRecordersForTestingV1()).toEqual([])
+      expect((await punch(userAbsentOff)).status).toBe(200)
+
+      process.env[SHADOW_ENV_VAR] = 'shadow'
+      const res = await reactivateAttendancePlugin()
+      expect(res.body?.runtime?.status).toBe('active')
+      const punched = await punch(userAbsent)
+      expect(punched.status).toBe(200)
+      expect(await settle()).toEqual({ ok: false })
+    } finally {
+      process.env[SHADOW_ENV_VAR] = 'shadow'
+      for (const table of NEW_TABLES) await pool!.query(`ALTER TABLE ${table}_aoi0_away RENAME TO ${table}`)
+    }
+    const res = await reactivateAttendancePlugin()
+    expect(res.body?.runtime?.status).toBe('active')
+    expect(await oldRowsFor([userAbsent, userAbsentOff])).toBe(0)
   })
 
-  it('switches the plugin to env=enforce via the admin reload API -> the reload itself reports status=failed', async () => {
-    process.env[SHADOW_ENV_VAR] = 'enforce'
+  it('enforcement switch on while the build is not sealed: the reload fails closed without echoing a value', async () => {
+    activeRecorder()
+    process.env[ENFORCE_ENV_VAR] = 'true'
     const res = await reactivateAttendancePlugin()
     expect(res.status).toBe(200)
     expect(res.body?.runtime?.status).toBe('failed')
-    expect(res.body?.runtime?.error).toMatch(/ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1/)
-    expect(res.body?.runtime?.error).toMatch(/enforce/)
+    const error = String(res.body?.runtime?.error ?? '')
+    expect(error).toContain(ENFORCE_ENV_VAR)
+    expect(error).not.toMatch(new RegExp(`${ENFORCE_ENV_VAR}\\s*=`))
   })
 
-  it('(P3-1 / #5073 round-2 gate) the PRIOR (shadow) activation\'s metrics-logging interval is stopped even though THIS reactivation attempt threw — activatePluginInstance never calls deactivate() on a failed activate(), so this only holds because index.cjs stops the interval BEFORE the throwing env parse, not after', async () => {
-    // The 'switches to env=enforce' case immediately above already drove exactly this
-    // transition (shadow, an active interval -> enforce, activate() throws). This asserts the
-    // real, in-process observable: activatePluginInstance's catch path never runs this plugin's
-    // deactivate(), so the ONLY way this can be 0 is if activate() itself stopped the prior
-    // interval before the parse that threw (see index.cjs's activate(), the P3-1 comment
-    // directly above the stop-before-start block).
-    expect(getShadowMetricsLoggingActiveCountForTestingV1()).toBe(0)
+  it('(P3-1) the prior shadow activation\'s recorder was stopped before the refused reactivation threw', () => {
+    expect(shadow.getActiveSessionOrgShadowRecordersForTestingV1()).toEqual([])
   })
 
-  it('(f) POST /api/attendance/punch is no longer mounted once activation failed closed -> exactly 404, using a FRESH user so this cannot be a business-logic rejection wearing a "not 200" disguise', async () => {
+  it('(f) once activation failed closed, POST /api/attendance/punch is no longer mounted: 404 for a fresh user', async () => {
     const res = await punch(userF)
     expect(res.status).toBe(404)
+  })
+
+  it('an unsupported shadow value fails closed and is not echoed; restoring the switches brings the plugin back', async () => {
+    delete process.env[ENFORCE_ENV_VAR]
+    const sentinel = `zz-sentinel-${tag}`
+    process.env[SHADOW_ENV_VAR] = sentinel
+    const failed = await reactivateAttendancePlugin()
+    expect(failed.body?.runtime?.status).toBe('failed')
+    expect(String(failed.body?.runtime?.error ?? '')).toContain(SHADOW_ENV_VAR)
+    expect(JSON.stringify(failed.body)).not.toContain(sentinel)
+    process.env[SHADOW_ENV_VAR] = 'shadow'
+    const restored = await reactivateAttendancePlugin()
+    expect(restored.body?.runtime?.status).toBe('active')
   })
 })

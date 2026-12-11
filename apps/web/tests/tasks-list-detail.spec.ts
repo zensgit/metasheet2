@@ -675,6 +675,20 @@ describe('list page — items', () => {
     expect(text(el, 'tasks-list-detail-items-truncated')).toBe('清单中的任务较多，未全部显示')
   })
 
+  it('follows item cursors and hides the truncation notice when the cursor ends', async () => {
+    h_.itemsReply.mockImplementation((_id: string, query: string) => {
+      const cursor = new URLSearchParams(query).get('cursor')
+      return jsonResponse(200, cursor === 'after-first'
+        ? { items: [item('b', 'Second')], total: 99, nextCursor: null }
+        : { items: [item('a', 'First')], total: 1, nextCursor: 'after-first' })
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await flush(100)
+    expect(itemReads()).toBe(2)
+    expect(shownAll(el, 'tasks-list-detail-item')).toHaveLength(2)
+    expect(shown(el, 'tasks-list-detail-items-truncated')).toBeNull()
+  })
+
   it('a complete read shows no truncation notice', async () => {
     const el = await mountAt('/task-lists/tl_1')
     expect(shown(el, 'tasks-list-detail-items-truncated')).toBeNull()
