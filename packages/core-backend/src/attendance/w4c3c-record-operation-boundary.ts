@@ -156,6 +156,8 @@ export interface AttendanceRecordOperationPreparedV1<TState = unknown> {
   readonly targetWorkDate: string
   readonly subjectScope: AttendanceWriteSubjectScopeV1
   readonly commandPayload: Readonly<Record<string, unknown>>
+  /** Session orgs are case-sensitive text keys. The HTTP adapter opts into exact W4 identity. */
+  readonly requireExactOrgKey?: true
   /** Attendance adapter-owned decision; never copied from the HTTP body. */
   readonly attendanceCleaningReplay?: 'allow-new' | 'require-completed'
   readonly state: TState
@@ -295,6 +297,7 @@ function preparedIdentityCongruent(
   prepared: AttendanceRecordOperationPreparedV1,
 ): boolean {
   return identity.orgId === prepared.orgId
+    && identity.requireExactOrgKey === prepared.requireExactOrgKey
     && identity.actorId === prepared.actorId
     && identity.actorPosture === prepared.actorPosture
     && identity.tokenSubjectUserId === prepared.tokenSubjectUserId
@@ -358,13 +361,16 @@ export function createAttendanceRecordOperationBoundaryV1(
             || typeof adapter.prepareLockedAttendanceCleaningReplay !== 'function'
           )) fail('W4C3C_ATTENDANCE_CLEANING_REPLAY_INVALID')
 
-          let canonicalOrg = true
+          let orgKey: ReturnType<typeof parseCanonicalAttendanceRolloutOrgKeyV1> | null = null
           try {
-            parseCanonicalAttendanceRolloutOrgKeyV1(identityPrepared.orgId)
+            orgKey = parseCanonicalAttendanceRolloutOrgKeyV1(identityPrepared.orgId)
           } catch {
-            canonicalOrg = false
+            // Non-W4 orgs may still perform a legacy write with no operation ID.
           }
-          if (!canonicalOrg) {
+          if (identityPrepared.requireExactOrgKey && orgKey !== null && orgKey !== identityPrepared.orgId) {
+            fail('W4C3C_RECORD_ORG_OUTSIDE_W4_DOMAIN')
+          }
+          if (orgKey === null) {
             if (input.operationId !== null) fail('W4C3C_RECORD_ORG_OUTSIDE_W4_DOMAIN')
             const result = await adapter.execute(shapedTrx, identityPrepared, Object.freeze({
               ...operation,
@@ -374,7 +380,6 @@ export function createAttendanceRecordOperationBoundaryV1(
           }
 
           if (input.operationId === null) {
-            const orgKey = parseCanonicalAttendanceRolloutOrgKeyV1(identityPrepared.orgId)
             await acquireAttendanceCalculationRolloutLock(trx, orgKey, 'shared')
             const posture = await resolveSegmentCalculationPosture(trx, orgKey)
             if (posture.writePosture === 'blocked') {

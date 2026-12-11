@@ -261,9 +261,11 @@ function createAttendanceCleaningFingerprintReader(deps) {
 }
 
 function createAttendanceCleaningApplyHandler(deps) {
-  const requestSchema = z.object({ expectedVersion: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict()
+  const legacySchema = z.object({ expectedVersion: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict()
+  // The route already checked every selector. Keep the command closed to all other extra fields.
+  const requestSchema = deps.sessionOrgEnforced ? legacySchema.extend({ orgId: z.unknown() }) : legacySchema
   const reject = (res, status, code) => res.status(status).json({ ok: false, error: { code, message: code } })
-  return async (req, res) => {
+  return async (req, res, orgId) => {
     const parsed = requestSchema.safeParse(req.body)
     const projectionRecordId = req.params?.recordId
     if (!parsed.success || typeof projectionRecordId !== 'string'
@@ -286,7 +288,7 @@ function createAttendanceCleaningApplyHandler(deps) {
       if (!authority?.readSeed || !authority?.readCompleted || !boundary?.executeAttendanceCleaning) {
         return reject(res, 503, 'ATTENDANCE_CLEANING_UNAVAILABLE')
       }
-      const input = { orgId: deps.getOrgId(req), actorId, tokenSubjectUserId,
+      const input = { orgId, actorId, tokenSubjectUserId,
         projectionRecordId, expectedVersion: parsed.data.expectedVersion }
       const seed = await authority.readSeed(input)
       const proposal = buildAttendanceCleaningProposal({ cleaning_requested: seed.requested, cleaning_reason: seed.reason })

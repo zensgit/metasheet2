@@ -164,10 +164,10 @@ describe('AOI-0 call-site list: request boundary entries in the attendance plugi
     expect(stampFunctionAt).toBeGreaterThan(-1)
     expect(source.slice(stampFunctionAt + 10, derivationAt)).not.toMatch(/\n\s*(async\s+)?function\s/)
     const observationAt = source.indexOf('observeAttendanceSessionOrgShadowRouteV1(')
-    const resolverAt = source.lastIndexOf('function resolveSelfServiceRoute(', observationAt)
+    const resolverAt = source.lastIndexOf('function resolveAttendanceRouteScope(', observationAt)
     expect(resolverAt).toBeGreaterThan(-1)
     expect(source.slice(resolverAt + 10, observationAt)).not.toMatch(/\n\s*(async\s+)?function\s/)
-    expect(source).toContain("resolveSelfServiceRoute(req, res, 'POST /api/attendance/punch', 'punch')")
+    expect(source).toContain("resolveAttendanceRouteScope(req, res, 'POST /api/attendance/punch', 'punch')")
   })
 
   it('the boundary handed to the core (cancel-round redemption) is the shadow-wrapped one: no-session calls are counted, not sampled', () => {
