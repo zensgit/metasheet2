@@ -5,6 +5,10 @@ import {
   createAttendanceRequestOperationBoundaryV1,
   type AttendanceRequestOperationBoundaryDepsV1,
 } from '../../src/attendance/w4c3b-request-operation-boundary'
+import {
+  ApprovalOrgUnresolvedError,
+  deriveApprovalInstanceOrgIdWithSelector,
+} from '../../src/services/approval-instance-org-derivation'
 
 const require = createRequire(import.meta.url)
 const plugin = require('../../../../plugins/plugin-attendance/index.cjs')
@@ -30,13 +34,14 @@ const creates = [
 ] as const
 
 // Real registered handlers, request boundary, plugin adapters, Lock-11 observation point and
-// recorder. Only the database connection and the core membership port are scripted.
+// recorder. The real core org derivation reads the scripted SQL connection through the plugin port.
 type Row = Record<string, unknown>
 type Delta = { routeFamily: string; outcome: string; count: number; categories: Record<string, string> }
-type Scenario = 'refuse' | 'commit' | 'retry' | 'pre-exit' | 'replay' | 'no-claim' | 'selector' | 'masked-claim'
-async function exercise(create: typeof creates[number], scenario: Scenario) {
+type Scenario = 'refuse' | 'commit' | 'retry' | 'pre-exit' | 'replay' | 'no-claim' | 'selector' | 'masked-claim' | 'session-dispatch'
+async function exercise(create: typeof creates[number], scenario: Scenario, assigneeOrgs: readonly string[] = []) {
   vi.stubEnv('RBAC_BYPASS', 'true')
-  const enforce = scenario === 'no-claim' || scenario === 'selector' || scenario === 'masked-claim'
+  const legacyProfile = scenario === 'no-claim' || scenario === 'selector' || scenario === 'masked-claim'
+  const enforce = legacyProfile || scenario === 'session-dispatch'
   if (enforce) sessionOrg.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
   vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', enforce ? 'true' : 'false')
   vi.stubEnv('ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1', 'shadow')
@@ -45,6 +50,7 @@ async function exercise(create: typeof creates[number], scenario: Scenario) {
   let attempts = 0
   const endings: string[] = []
   const membershipSubjects: string[] = []
+  const stamps: Array<{ table: string; org: unknown }> = []
   const sqlRows = async (sql: string, params: unknown[] = []): Promise<Row[]> => {
     if (sql === shadow.HEARTBEAT_SQL) return [{ db_now_ms: Date.now() }]
     if (sql === shadow.INSERT_SAMPLE_SQL) return [{ inserted: true }]
@@ -74,7 +80,23 @@ async function exercise(create: typeof creates[number], scenario: Scenario) {
     if (sql.includes('SELECT d.*') && sql.includes('d.request_id = $2')) return [{ request_id: params[1] }]
     return []
   }
-  const client = { query: async (sql: string, params?: unknown[]) => ({ rows: await sqlRows(sql, params) }) }
+  const client = {
+    async query(sql: string, params: unknown[] = []) {
+      // These are the business transaction's membership reads. Recorder reads use db.transaction.
+      if (sql.includes('FROM user_orgs') && sql.includes('is_active = TRUE')) {
+        let memberships: readonly string[]
+        if (scenario === 'session-dispatch') memberships = params[0] === assignee ? assigneeOrgs : [claim]
+        else if (scenario === 'refuse') memberships = []
+        else memberships = [scenario === 'retry' && attempts === 1 ? claim : other]
+        if (sql.includes('org_id = $2')) memberships = memberships.filter(org => org === params[1])
+        return { rows: memberships.map(org_id => ({ org_id })) }
+      }
+      if (sql.includes('INSERT INTO approval_instances')) stamps.push({ table: 'approval', org: params[16] })
+      if (sql.includes('INSERT INTO attendance_requests')) stamps.push({ table: 'request', org: params[2] })
+      if (sql.includes('INSERT INTO attendance_schedule_dispatch_requests')) stamps.push({ table: 'dispatch', org: params[1] })
+      return { rows: await sqlRows(sql, params) }
+    },
+  }
   const services = {
     attendanceW4SegmentCalculation: {
       resolveOrgSegmentCalculationPosture: async () => ({ effectiveState: 'legacy', referenceSegments: false }),
@@ -82,12 +104,22 @@ async function exercise(create: typeof creates[number], scenario: Scenario) {
       validateIanaTimezone: validateAttendanceIanaTimezoneV1,
       resolveTimezoneSegmentReferencePosture: async () => ({ referenceSegments: false }),
       acquireTimezoneRuntimeLocks: async () => {},
-      deriveApprovalInstanceOrgIdForAttendanceSubjectV1: async (input: { subjectUserId: string; requestNamedOrgId: string | null }) => {
-        expect(input.requestNamedOrgId).toBeNull()
+      deriveApprovalInstanceOrgIdForAttendanceSubjectV1: async (input: {
+        trxQuery: (sql: string, params?: unknown[]) => Promise<unknown[]>
+        subjectUserId: string
+        requestNamedOrgId: string | null
+      }) => {
         membershipSubjects.push(input.subjectUserId)
-        if (scenario === 'refuse') return { ok: false, reason: 'unresolved' }
-        // The failed first COMMIT's derivation is different from the successful retry's.
-        return { ok: true, orgId: scenario === 'retry' && attempts === 1 ? claim : other }
+        try {
+          const orgId = await deriveApprovalInstanceOrgIdWithSelector(
+            async (sql, params) => ({ rows: await input.trxQuery(sql, params) }),
+            input.subjectUserId, input.requestNamedOrgId,
+          )
+          return { ok: true, orgId }
+        } catch (error) {
+          if (error instanceof ApprovalOrgUnresolvedError) return { ok: false, reason: error.reason }
+          throw error
+        }
       },
       createRequestOperationBoundary: scenario === 'pre-exit' ? undefined
         : (config: Omit<AttendanceRequestOperationBoundaryDepsV1, 'acquireConnection'>) => {
@@ -124,7 +156,7 @@ async function exercise(create: typeof creates[number], scenario: Scenario) {
   }
   await routes.get(family)!({
     // A legacy profile org lets the T0 scheduler reach its additional Lock-11 handoff check.
-    user: { id: actor, ...(enforce ? { orgId: other } : {}) },
+    user: { id: actor, ...(legacyProfile ? { orgId: other } : {}) },
     authenticatedTenantId: scenario === 'no-claim' ? undefined : claim,
     body: scenario === 'replay' ? { ...create.body, operationId: destination } : create.body,
     headers: {}, params: {}, query: scenario === 'selector' ? { orgId: other } : {}, get: () => undefined,
@@ -134,9 +166,9 @@ async function exercise(create: typeof creates[number], scenario: Scenario) {
   expect(deltas.filter(row => row.routeFamily === 'no_slot')).toEqual([])
   const observed = deltas.filter(row => row.routeFamily === family)
   expect(observed.filter(row => row.outcome === 'attempted').map(row => row.count)).toEqual([1])
-  const classified = observed.filter(row => row.outcome === 'started')
+  const classified = observed.filter(row => row.outcome === 'started' || row.outcome === 'trivial')
   expect(classified.map(row => row.count)).toEqual([1])
-  return { res, attempts, endings, membershipSubjects, categories: classified[0].categories }
+  return { res, stamps, attempts, endings, membershipSubjects, categories: classified[0].categories }
 }
 
 afterEach(async () => {
@@ -213,5 +245,27 @@ describe('registered creation routes record Lock-11 exactly once', () => {
     expect(result.res.statusCode).toBe(503)
     expect(result.membershipSubjects).toEqual([])
     expect(result.categories).toMatchObject({ derivation: 'unreached', txn: 'refused_pre_txn' })
+  })
+})
+
+describe('unnamed dispatch runs the subject membership check in the verified session org', () => {
+  it('refuses an assignee whose only membership is outside the session org before any stamp', async () => {
+    const result = await exercise(creates[1], 'session-dispatch', [other])
+    expect(result.res.statusCode).toBe(422)
+    expect(result.res.body).toMatchObject({ error: { code: 'APPROVAL_ORG_SELECTOR_NOT_PERMITTED' } })
+    expect(result.membershipSubjects).toEqual([assignee])
+    expect(result.stamps).toEqual([])
+    expect(result.endings).toEqual(['ROLLBACK'])
+  })
+
+  it('creates the approval, request and dispatch detail in the session org for a multi-org assignee', async () => {
+    const result = await exercise(creates[1], 'session-dispatch', [other, claim])
+    expect(result.res.statusCode).toBe(201)
+    expect(result.res.body).toMatchObject({ data: { request: { org_id: claim, user_id: assignee } } })
+    expect(result.membershipSubjects).toEqual([assignee])
+    expect(result.stamps).toEqual([
+      { table: 'approval', org: claim }, { table: 'request', org: claim }, { table: 'dispatch', org: claim },
+    ])
+    expect(result.endings).toEqual(['COMMIT'])
   })
 })

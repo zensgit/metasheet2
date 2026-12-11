@@ -137,7 +137,9 @@ describe('AOI-0 call-site list: request boundary entries in the attendance plugi
   it('the four slots cover the decision row and the three Lock-11 creation routes', () => {
     const runners = source.match(/runAttendanceSessionOrgShadowSlotV1\(/g) ?? []
     expect(runners).toHaveLength(4)
-    const decisionAt = source.lastIndexOf('runAttendanceSessionOrgShadowSlotV1(', source.indexOf("kind: 'request_decision'", source.indexOf('async function resolveRequest(req,')))
+    const decisionHandlerAt = source.indexOf('async function resolveRequest(req,')
+    expect(decisionHandlerAt).toBeGreaterThan(-1)
+    const decisionAt = source.indexOf('runAttendanceSessionOrgShadowSlotV1(', decisionHandlerAt)
     const decision = source.slice(decisionAt, decisionAt + 900)
     expect(decision).toContain('routeFamily: `POST /api/attendance/requests/:id/${action}`')
     expect(decision).toContain('expects: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_ROW')
