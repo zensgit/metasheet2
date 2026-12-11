@@ -47,6 +47,9 @@ vi.mock('../../src/auth/directory-web-login', async (original) => ({
   ...await original<typeof import('../../src/auth/directory-web-login')>(), ...webSelection,
 }))
 
+const memberComparison = vi.hoisted(() => ({ readDirectoryMemberComparison: vi.fn(), applyDirectoryMemberBatch: vi.fn() }))
+vi.mock('../../src/directory/member-comparison', () => memberComparison)
+
 const intake = vi.hoisted(() => vi.fn())
 vi.mock('../../src/directory/single-member-intake', () => ({ claimDingTalkDirectoryMember: intake }))
 
@@ -3486,10 +3489,10 @@ describe('adminDirectoryRouter', () => {
       return called
     }
 
-    it('is not vacuous: 30 routes carry scoped ids, including 24 integration paths', () => {
+    it('is not vacuous: 32 routes carry scoped ids, including 26 integration paths', () => {
       const routes = paramRoutes()
-      expect(routes).toHaveLength(30)
-      expect(routes.filter((r) => r.params.includes('integrationId'))).toHaveLength(24)
+      expect(routes).toHaveLength(32)
+      expect(routes.filter((r) => r.params.includes('integrationId'))).toHaveLength(26)
       expect(routes.filter((r) => r.params.includes('accountId'))).toHaveLength(6)
       expect(routes.filter((r) => r.params.includes('runId'))).toHaveLength(3)
       expect(routes.filter((r) => r.params.includes('alertId'))).toHaveLength(1)
@@ -3568,6 +3571,31 @@ describe('adminDirectoryRouter', () => {
 
       expect(response.statusCode).toBe(200)
       expect(directoryMocks.getDirectoryAccountSummary).toHaveBeenCalledWith(upper)
+    })
+  })
+
+  describe('member comparison and batch', () => {
+    const params = { integrationId: '11111111-1111-4111-8111-111111111111' }
+    const admin = { id: 'operator', role: 'admin' }
+    beforeEach(() => { memberComparison.readDirectoryMemberComparison.mockReset(); memberComparison.applyDirectoryMemberBatch.mockReset() })
+    it('reads only the server-selected tenant and applies the exact confirmed body', async () => {
+      memberComparison.readDirectoryMemberComparison.mockResolvedValue({ members: [] })
+      const listed = await invokeRoute('get', '/integrations/:integrationId/member-comparison', { params, user: admin, authenticatedTenantId: 'session-org', query: { orgId: 'elsewhere' } })
+      expect(listed.statusCode).toBe(200)
+      expect(memberComparison.readDirectoryMemberComparison).toHaveBeenCalledWith(params.integrationId, 'session-org')
+      const body = { action: 'create', members: [{ externalUserId: 'member', selectionKey: '0'.repeat(64) }] }
+      memberComparison.applyDirectoryMemberBatch.mockResolvedValue({ items: [] })
+      const applied = await invokeRoute('post', '/integrations/:integrationId/member-batch', { params, user: admin, authenticatedTenantId: 'session-org', body })
+      expect(applied.statusCode).toBe(200)
+      expect(memberComparison.applyDirectoryMemberBatch).toHaveBeenCalledWith(params.integrationId, 'session-org', 'operator', body)
+    })
+    it('rejects an ordinary user before reading the provider or changing any member', async () => {
+      const ordinary = { id: 'reader', role: 'user' }
+      const options = { params, user: ordinary }
+      expect((await invokeRoute('get', '/integrations/:integrationId/member-comparison', options)).statusCode).toBe(403)
+      expect((await invokeRoute('post', '/integrations/:integrationId/member-batch', options)).statusCode).toBe(403)
+      expect(memberComparison.readDirectoryMemberComparison).not.toHaveBeenCalled()
+      expect(memberComparison.applyDirectoryMemberBatch).not.toHaveBeenCalled()
     })
   })
 

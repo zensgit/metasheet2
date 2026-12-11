@@ -7581,6 +7581,7 @@ export async function bindDirectoryAccount(
 export async function admitDirectoryAccountUser(
   directoryAccountId: string,
   input: DirectoryAccountManualAdmissionInput,
+  beforeCreate?: (client: import('../auth/user-access-transaction').UserAccessTransactionClient) => Promise<void>,
 ): Promise<DirectoryAccountManualAdmissionResult> {
   const normalizedAccountId = normalizeText(directoryAccountId)
   const normalizedAdminUserId = normalizeText(input.adminUserId)
@@ -7640,6 +7641,7 @@ export async function admitDirectoryAccountUser(
     // The prior holder, read before the transaction, is declared before any lock. The admitted user
     // is created inside the transaction and has no key before it exists.
     if (previousLinkedUser?.local_user_id) await declareUsersForAccessGraphWrite(client, [previousLinkedUser.local_user_id])
+    if (beforeCreate) await beforeCreate(client)
     const created = await createDirectoryAdmittedUserInTransaction(client, {
       account,
       adminUserId: normalizedAdminUserId,

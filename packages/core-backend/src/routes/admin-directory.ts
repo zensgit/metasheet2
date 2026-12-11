@@ -37,6 +37,7 @@ import {
   updateDirectoryIntegration,
   updateDirectoryIntegrationIdentity,
 } from '../directory/directory-sync'
+import { applyDirectoryMemberBatch, readDirectoryMemberComparison } from '../directory/member-comparison'
 import { claimDingTalkDirectoryMember } from '../directory/single-member-intake'
 import { getDirectoryInactiveLinkedMetric, getDirectoryManagerBindingCoverage } from '../directory/directory-sync-alert-delivery'
 import {
@@ -998,6 +999,26 @@ export function adminDirectoryRouter(): Router {
         return
       }
       sendDirectoryFailure(res, error, 'DIRECTORY_SYNC_PREVIEW_FAILED', 'Failed to preview directory sync')
+    }
+  })
+
+  router.get('/integrations/:integrationId/member-comparison', async (req: Request, res: Response) => {
+    const actor = await ensurePlatformAdmin(req, res)
+    if (!actor || !validateIdParam(req, res, 'integrationId')) return
+    try {
+      jsonOk(res, await readDirectoryMemberComparison(req.params.integrationId, req.authenticatedTenantId || 'default'))
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_MEMBER_COMPARISON_FAILED', 'Failed to compare directory members')
+    }
+  })
+
+  router.post('/integrations/:integrationId/member-batch', async (req: Request, res: Response) => {
+    const actor = await ensurePlatformAdmin(req, res)
+    if (!actor || !validateIdParam(req, res, 'integrationId')) return
+    try {
+      jsonOk(res, await applyDirectoryMemberBatch(req.params.integrationId, req.authenticatedTenantId || 'default', actor, req.body))
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_MEMBER_BATCH_FAILED', 'Failed to process directory member selection')
     }
   })
 

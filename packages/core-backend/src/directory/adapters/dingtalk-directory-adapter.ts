@@ -376,11 +376,17 @@ export async function fetchAllUsers(
           // runs on first sight — a user in two departments is fetched once).
           if (apiCalls) apiCalls.userDetailCalls += 1
           const detail = await getDingTalkUserDetail(accessToken, summary.userId, { baseUrl: config.baseUrl })
+          if (detail.userId !== summary.userId || (summary.unionId && detail.unionId && detail.unionId !== summary.unionId)) {
+            throw new DingTalkIncompleteResponseError('DingTalk member identity changed during the directory read', {})
+          }
           users.set(summary.userId, {
             ...detail,
             departmentIds: mergeDepartmentIds(detail.departmentIds, summary.departmentIds),
           })
           continue
+        }
+        if (summary.unionId && existing.unionId && existing.unionId !== summary.unionId) {
+          throw new DingTalkIncompleteResponseError('DingTalk member identity changed during the directory read', {})
         }
         users.set(summary.userId, {
           ...existing,

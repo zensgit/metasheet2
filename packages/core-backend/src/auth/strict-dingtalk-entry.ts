@@ -512,7 +512,7 @@ async function existingGrantRemainsEligible(caller: QueryCaller, row: GrantRow):
 
 export async function currentStrictGrantUsable(
   caller: QueryCaller,
-  input: { userId: string; exceptConnectionId?: string | null },
+  input: { userId: string; exceptConnectionId?: string | null; connectionId?: string },
 ): Promise<boolean> {
   const userId = requireUserId(input.userId)
   const except = input.exceptConnectionId == null || input.exceptConnectionId === ''
@@ -528,8 +528,9 @@ export async function currentStrictGrantUsable(
         AND grant_row.enabled = true
         AND grant_row.revoked_at IS NULL
         AND ($2::uuid IS NULL OR grant_row.connection_id <> $2::uuid)
+        AND ($3::uuid IS NULL OR grant_row.connection_id = $3::uuid)
       ORDER BY grant_row.id`,
-    [userId, except],
+    [userId, except, input.connectionId === undefined ? null : selectorText(input.connectionId)],
   )
   const seen = new Set<string>()
   for (const row of found) {

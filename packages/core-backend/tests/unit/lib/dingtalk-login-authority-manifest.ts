@@ -81,6 +81,9 @@ export const loginAuthorityManifest: Record<string, string[]> = {
     "renewOrdinarySession > createUserSession",
     "switchOrdinarySessionOrg > renewOrdinarySession",
   ],
+  "packages/core-backend/src/auth/admin-dingtalk-grants.ts": [
+    "upsertDingTalkGrants > insert user_external_auth_grants",
+  ],
   "packages/core-backend/src/auth/admin-grant-browser-context.ts": [
     "adminGrantBrowserStatements > dynamic insert into [bindings]",
     "adminGrantBrowserStatements > dynamic insert into [revocations]",
@@ -338,6 +341,10 @@ export const loginAuthorityManifest: Record<string, string[]> = {
   "packages/core-backend/src/rbac/authorization-input-writers.ts": [
     "module > applyRecyclePurge",
   ],
+  "packages/core-backend/src/directory/member-comparison.ts": [
+    "applyDirectoryMemberBatch > guardAdminLegacyGrantSwitch",
+    "applyDirectoryMemberBatch > upsertDingTalkGrants",
+  ],
   "packages/core-backend/src/routes/admin-directory.ts": [
     "adminDirectoryRouter > post /deprovision-events/:eventId/compensate-orphan-deny",
     "adminDirectoryRouter > post /deprovision-events/:eventId/force-reactivate",
@@ -364,7 +371,6 @@ export const loginAuthorityManifest: Record<string, string[]> = {
     "post /api/admin/users/activate/bulk > activatePendingUser",
     "post /api/admin/users/dingtalk-grants/bulk > guardAdminLegacyGrantSwitchSet",
     "post /api/admin/users/dingtalk-grants/bulk > upsertDingTalkGrants",
-    "upsertDingTalkGrants > insert user_external_auth_grants",
   ],
   "packages/core-backend/src/routes/api-tokens.ts": [
     "apiTokensRouter > createToken",

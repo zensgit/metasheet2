@@ -7,6 +7,7 @@ import {
 } from '../integrations/dingtalk/client'
 import { fetchAllDepartments } from './adapters/dingtalk-directory-adapter'
 import { getNextDirectoryUserCursor } from './directory-user-pagination'
+import type { DirectoryMemberRecord, DirectoryDepartmentRecord } from './directory-adapter'
 import { readDirectoryIdentityStatus } from './integration-identity'
 import {
   buildDepartmentPathMap,
@@ -23,6 +24,12 @@ interface ClaimInput {
   externalUserId: string
   actorId: string
   orgId: string
+  // Only the server-side comparison service supplies this just-read full directory census.
+  batchSelection?: {
+    revision: string
+    departments: Map<string, DirectoryDepartmentRecord>
+    member: DirectoryMemberRecord & { unionId: string }
+  }
 }
 interface Connection {
   id: string
@@ -95,7 +102,7 @@ async function readVisibleMember(target: Connection, externalUserId: string) {
 async function ensureDepartmentPaths(
   client: Client,
   integrationId: string,
-  { member, departments }: Awaited<ReturnType<typeof readVisibleMember>>,
+  { member, departments }: { member: DirectoryMemberRecord; departments: Map<string, DirectoryDepartmentRecord> },
 ) {
   const required = new Set<string>()
   for (const id of member.departmentIds) {
@@ -133,6 +140,7 @@ export async function claimDingTalkDirectoryMember({
   externalUserId,
   orgId,
   actorId,
+  batchSelection,
 }: ClaimInput): Promise<{ accountId: string; status: 'claimed' | 'already_present' }> {
   const initial = await query<Connection>(
     `${CONNECTION} WHERE id=$1 AND org_id=$2 AND provider='dingtalk' AND status='active'`,
@@ -146,7 +154,11 @@ export async function claimDingTalkDirectoryMember({
     target.corp_id && readDirectoryIdentityStatus({ corpId: target.corp_id, config: target.config }) === 'verified',
     'Confirm the target application and enterprise before member intake',
   )
-  const visible = await readVisibleMember(target, externalUserId)
+  if (batchSelection) {
+    requireEligible(batchSelection.revision === target.revision && batchSelection.member.userId === externalUserId,
+      'Connection or member changed since the batch selection')
+  }
+  const visible = batchSelection ?? await readVisibleMember(target, externalUserId)
   const { member } = visible
   const ids = [target.corp_id, externalUserId, member.unionId, member.openId?.trim() || null]
   const discovery = await query<Account>(OWNER, ids)
@@ -183,6 +195,7 @@ export async function claimDingTalkDirectoryMember({
       return { accountId: account.id, status: 'already_present' } as const
     requireEligible(account?.id === discovery.rows[0]?.id, 'Directory owner changed during intake')
     if (account) {
+      requireEligible(!batchSelection, 'Historical directory owners require individual review')
       requireEligible(
         sourceId !== integrationId &&
           account.integration_id === sourceId &&
