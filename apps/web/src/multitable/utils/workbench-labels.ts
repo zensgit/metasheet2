@@ -15,6 +15,7 @@ export type WorkbenchLabelKey =
   | 'conflict.fieldFallback'
   // §3.1 conflict banner
   | 'conflict.title' | 'conflict.reload' | 'conflict.retry' | 'conflict.dismiss'
+  | 'viewLoad.denied' | 'viewLoad.failed' | 'viewLoad.staleRows' | 'viewLoad.retry'
   // §3.2 toolbar
   | 'toolbar.commentInbox' | 'toolbar.fields' | 'toolbar.access' | 'toolbar.views'
   | 'toolbar.workflow' | 'toolbar.automations' | 'toolbar.templates'
@@ -128,6 +129,10 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
   'conflict.reload': { en: 'Reload latest', zh: '重新加载最新' },
   'conflict.retry': { en: 'Retry change', zh: '重试本次修改' },
   'conflict.dismiss': { en: 'Dismiss', zh: '忽略' },
+  'viewLoad.denied': { en: 'You do not have permission to view this view.', zh: '你没有权限查看此视图。' },
+  'viewLoad.failed': { en: 'This view could not be loaded.', zh: '此视图加载失败。' },
+  'viewLoad.staleRows': { en: 'The rows shown are from the last successful load.', zh: '当前显示的是上次成功加载的数据。' },
+  'viewLoad.retry': { en: 'Retry', zh: '重试' },
 
   'toolbar.commentInbox': { en: 'Comment Inbox', zh: '评论收件箱' },
   'toolbar.fields': { en: 'Fields', zh: '字段' },

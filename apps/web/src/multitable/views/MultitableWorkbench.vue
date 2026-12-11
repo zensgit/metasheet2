@@ -331,6 +331,21 @@
           </div>
           <MtButton size="sm" data-testid="workbench-viewer-filter-clear" @click="onClearViewerFilter">{{ bomRelationsLabel('banner.clear', isZh) }}</MtButton>
         </div>
+        <div
+          v-if="viewLoadError && !showDashboardView && activeViewType !== 'form'"
+          class="mt-workbench__conflict"
+          role="alert"
+          data-testid="workbench-view-load-error"
+          :data-load-error-kind="viewLoadError.kind"
+        >
+          <div class="mt-workbench__conflict-copy">
+            <strong>{{ wb(viewLoadError.kind === 'denied' ? 'viewLoad.denied' : 'viewLoad.failed', isZh) }}</strong>
+            <span v-if="grid.rows.value.length">{{ wb('viewLoad.staleRows', isZh) }}</span>
+          </div>
+          <MtButton class="mt-workbench__conflict-btn" data-testid="workbench-view-load-error-retry" @click="grid.reloadCurrentPage()">
+            {{ wb('viewLoad.retry', isZh) }}
+          </MtButton>
+        </div>
         <MetaDashboardView
           v-if="showDashboardView"
           :sheet-id="workbench.activeSheetId.value"
@@ -359,6 +374,7 @@
           @submit="onFormSubmit" @open-link-picker="openLinkPicker" @open-person-picker="openPersonPicker" @update:dirty="formDirty = $event"
           @comment-field="onToggleFieldComments"
         />
+        <template v-else-if="viewLoadError && grid.rows.value.length === 0"></template>
         <MetaKanbanView
           v-else-if="activeViewType === 'kanban'"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
@@ -505,7 +521,7 @@
       <MetaRecordInspector
         ref="recordInspectorRef"
         :class="{ 'meta-record-drawer--overlay': isInspectorOverlay }"
-        :visible="inspectorOpen && !!selectedRecordId" :record="selectedRecordResolved" :fields="scopedAllFields"
+        :visible="inspectorOpen && !!selectedRecordId && !recordViewDenied" :record="selectedRecordResolved" :fields="scopedAllFields"
         :inspector-field-layout="inspectorFieldLayout"
         :fetch-record="fetchLinkedRecordFn"
         :opener-el="inspectorOpenerEl"
@@ -1682,6 +1698,7 @@ watch(isRailDrawerOpen, (open) => {
 })
 
 const showDashboardView = ref(false)
+const viewLoadError = computed(() => grid.loadError?.value ?? null)
 const showTemplateLibrary = ref(false)
 const TemplateCenterRouteName = AppRouteNames.MULTITABLE_TEMPLATES
 // F7「把当前数据表存为模板」对话框状态。字段清单直接用 workbench.fields(已经在手上,零新请求),
@@ -2087,6 +2104,21 @@ const activeViewType = computed(() => {
   const forcedMode = normalizeForcedViewMode(props.mode)
   if (forcedMode) return forcedMode
   return workbench.activeView.value?.type ?? 'grid'
+})
+const recordViewDenied = computed(() =>
+  viewLoadError.value?.kind === 'denied' && !showDashboardView.value && activeViewType.value !== 'form',
+)
+let inspectorDenialGeneration = 0
+watch(recordViewDenied, (denied) => {
+  if (!denied) return
+  inspectorDenialGeneration += 1
+  // Discard the separately loaded copy too, so retry cannot reveal it while loading.
+  inspectorOpen.value = false
+  selectedRecordId.value = null
+  showComments.value = false
+  resetCommentInteractionState()
+  inspectorOpenerEl.value = null
+  clearDeepLinkedRecordState()
 })
 const canCreateBasesAndSheets = computed(() => {
   const access = auth.getAccessSnapshot()
@@ -3191,6 +3223,7 @@ async function searchCommentMentions(query: string): Promise<MetaCommentMentionS
 // the grid (plain click/arrow navigation, `openComments` absent) is UNCHANGED — it still only moves
 // the cursor (see `onSelectRecord` below), never this branch.
 async function selectRecord(recordId: string, opts?: { openComments?: boolean; open?: boolean; opener?: HTMLElement | null; highlightCommentId?: string | null; markReadCommentId?: string | null; targetFieldId?: string | null; discardConfirmed?: boolean }) {
+  if (recordViewDenied.value) return
   // Every move to another record (the drawer's previous / next, a duplicate, a new record, a deep link, the browser's
   // back / forward) commits the drawer's focused control first, and gives it the focus back after the move, or after
   // a declined discard prompt (the control still shows this record).
@@ -6551,6 +6584,8 @@ async function onBulkEditApply(payload: { mode: 'set' | 'clear'; fieldId: string
 // selected in an open inspector), so this is a no-op re-assertion there, not a surprise reopen of a
 // panel the user had deliberately closed for some OTHER record.
 async function resolveDeepLink(recordId: string, options?: { openComments?: boolean; highlightCommentId?: string | null; markReadCommentId?: string | null; targetFieldId?: string | null }) {
+  if (recordViewDenied.value) return
+  const denialGeneration = inspectorDenialGeneration
   // `open: true` is merged into whatever `selectRecord` opts this call already builds — NOT set on
   // `inspectorOpen` directly here — so a declined discard-changes prompt inside `selectRecord`'s own
   // guard cancels the open too (see that function's own comment; same fix as `openRecord`).
@@ -6567,6 +6602,7 @@ async function resolveDeepLink(recordId: string, options?: { openComments?: bool
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
+    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     // When the record shown is itself deep-linked, the drawer shows another record from here on: commit its focused
     // control first (selectRecord then finds none in the drawer, so the focus comes back from here).
     const moves = recordId !== selectedRecordId.value
@@ -6591,6 +6627,7 @@ async function resolveDeepLink(recordId: string, options?: { openComments?: bool
     void restoreDrawerFocus?.()
     await selected
   } catch (e: any) {
+    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     showError(fmtRecordNotFound(recordId, isZh.value))
   }
 }
