@@ -445,7 +445,7 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
       expect([foreign.status, foreign.raw]).toEqual([missing.status, missing.raw])
     })
 
-    it('refuses a foreign balance adjustment and hides the existing lots and events', async () => {
+    it('reads session-org balance history after a transfer and refuses a foreign adjustment', async () => {
       const payload = { userId: otherDelegate.userId, deltaMinutes: 60, reason: 'fixture adjustment' }
       const path = 'annual-leave-manual-adjustment'
       const grant = await send(other, 'POST', path, payload)
@@ -454,6 +454,17 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
       const foreignBalance = await balance(other, otherDelegate.userId)
       expect(foreignBalance.status).toBe(200)
       expect(foreignBalance.body.data.summary.remainingMinutes).toBeGreaterThanOrEqual(60)
+      const foreignOnly = await balance(actor, otherDelegate.userId)
+      expect(foreignOnly.status).toBe(200)
+      expect(foreignOnly.body.data).toMatchObject({ activeLots: [], recentEvents: [], summary: {
+        grantedMinutes: 0, remainingMinutes: 0, exhaustedMinutes: 0, expiredMinutes: 0,
+      } })
+      const absentId = randomUUID()
+      const absentBalance = await balance(actor, absentId)
+      expect(absentBalance.status).toBe(200)
+      expect(foreignOnly.raw).toBe(absentBalance.raw.replace(
+        JSON.stringify(absentId), JSON.stringify(otherDelegate.userId),
+      ))
       // Old lots and ledger entries survive a transfer. The positive control records them
       // through the normal admin operation before that membership becomes inactive.
       await pool.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1,$2,true)', [otherDelegate.userId, actor.orgId])
@@ -465,15 +476,8 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
       expect(prior.body.data.activeLots).toHaveLength(1)
       expect(prior.body.data.recentEvents).toHaveLength(1)
       await pool.query('UPDATE user_orgs SET is_active=false WHERE user_id=$1 AND org_id=$2', [otherDelegate.userId, actor.orgId])
-      const empty = await balance(actor, otherDelegate.userId)
-      expect(empty.status).toBe(200)
-      expect(empty.body.data).toMatchObject({ activeLots: [], recentEvents: [], summary: {
-        grantedMinutes: 0, remainingMinutes: 0, exhaustedMinutes: 0, expiredMinutes: 0,
-      } })
-      const absentId = randomUUID()
-      const absentBalance = await balance(actor, absentId)
-      expect(absentBalance.status).toBe(200)
-      expect(absentBalance.body).toEqual({ ...empty.body, data: { ...empty.body.data, userId: absentId } })
+      const history = await balance(actor, otherDelegate.userId)
+      expect([history.status, history.raw]).toEqual([prior.status, prior.raw])
       const state = async () => Promise.all([
         pool.query('SELECT * FROM attendance_leave_manual_adjustments ORDER BY id'),
         pool.query('SELECT * FROM attendance_leave_balances ORDER BY id'),

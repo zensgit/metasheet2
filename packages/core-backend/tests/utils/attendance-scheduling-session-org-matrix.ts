@@ -97,8 +97,6 @@ export async function runMatrix(mode: MatrixMode, pluginDir: string): Promise<Ou
     if (sql.startsWith('SELECT EXISTS(SELECT 1 FROM attendance_shift_assignments')) return [{ present: false }]
     const table = sql.match(/(?:FROM|INTO|UPDATE) (\w+)/)?.[1]
     const where = sql.split(' WHERE ')[1] ?? ''
-    const member = rows.some(row => row.table === 'user_orgs' && row.org_id === params[0] && row.user_id === params[1])
-    if (sql.includes('AND EXISTS (SELECT 1 FROM user_orgs') && !member) return []
     const selected = rows.filter(row => row.table === table && ['org_id', 'user_id', 'id'].every(column => {
       const bind = where.match(new RegExp('\\b' + column + '\\s*=\\s*\\$(\\d+)'))?.[1]
       return !bind || row[column] === params[Number(bind) - 1]

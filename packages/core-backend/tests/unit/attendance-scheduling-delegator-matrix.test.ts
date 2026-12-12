@@ -77,6 +77,25 @@ describe('AOI-3b auto-shift matching and compliance', () => {
   beforeAll(async () => { harness = await startDelegatorHarness('enforce', pluginDir) })
   afterAll(async () => { await harness.close() })
 
+  it.each([
+    { label: 'preview', route: 'P49435', actor: 'admin', revokeAfterGate: false, transactions: [false] },
+    { label: 'admin apply', route: 'P49502', actor: 'admin', revokeAfterGate: false, transactions: [true] },
+    { label: 'delegated dispatch and apply', route: 'P49502', actor: 'scope-a', revokeAfterGate: true, transactions: [false, true] },
+  ] as const)('$label uses the expected active membership SQL', async ({ route, actor, revokeAfterGate, transactions }) => {
+    const result = await harness.invoke(route, actor, 'absent', 'matching', { revokeAfterGate })
+    const readSql = 'SELECT uo.user_id FROM user_orgs uo JOIN users u ON u.id = uo.user_id'
+      + ' WHERE uo.org_id = $1 AND uo.user_id = ANY($2::text[]) AND uo.is_active = true AND u.is_active = true'
+    expect(result.status).toBe(200)
+    expect(result.calls.filter(call => call.inTransaction !== undefined).map(call => ({
+      ...call,
+      sql: call.sql.trim().replace(/\s+/g, ' '),
+    }))).toEqual(transactions.map(inTransaction => ({
+      inTransaction,
+      sql: inTransaction ? readSql + ' FOR SHARE OF uo, u' : readSql,
+      binds: [ORG_A, [TARGET]],
+    })))
+  })
+
   it.each(['P49435', 'P49502'])('%s returns the same bytes for foreign and missing targets and persists neither', async id => {
     const foreign = await harness.invoke(id, 'admin', 'absent', 'matching', { targetOnlyInB: true })
     const missing = await harness.invoke(id, 'admin', 'absent', 'matching', { missingUser: true })

@@ -15,14 +15,13 @@ const activeUsersSql = `SELECT uo.user_id
    WHERE uo.org_id = $1
      AND uo.user_id = ANY($2::text[])
      AND uo.is_active = true
-     AND u.is_active = true
-   FOR SHARE OF uo, u`
+     AND u.is_active = true`
 
 function matchedSuccess(id: string, key: Variant) {
   const run = base(id, key)
   if (id === 'P49435' || id === 'P49502') {
     const org = key === 'mixedCaseClaim' ? MIXED_CASE_SESSION : key === 'defaultClaim' ? 'default' : SESSION
-    const guard: Call = [activeUsersSql, [org, ['balance-target']]]
+    const guard: Call = [id === 'P49502' ? activeUsersSql + '\n   FOR SHARE OF uo, u' : activeUsersSql, [org, ['balance-target']]]
     const active = !['defaultClaim', 'missingUser', 'foreignUser'].includes(key)
     if (id === 'P49435') {
       // First call reads settings, second loads org shifts. Inactive targets
@@ -34,13 +33,6 @@ function matchedSuccess(id: string, key: Variant) {
       expect(lock, 'per-user assignment lock in base').toBeGreaterThan(0)
       if (active) run.calls.splice(lock, 0, guard)
       else run.calls.splice(lock, run.calls.length - lock - 1, guard) // keep COMMIT
-    }
-  }
-  if (id === 'P52481') {
-    const membership = ' AND EXISTS (SELECT 1 FROM user_orgs uo JOIN users u ON u.id = uo.user_id WHERE uo.org_id = $1 AND uo.user_id = $2 AND uo.is_active = true AND u.is_active = true)'
-    for (const call of run.calls) {
-      call[0] = call[0].replace('b.leave_type_code = $3', 'b.leave_type_code = $3' + membership)
-        .replace("AND status = 'active'", "AND status = 'active'" + membership)
     }
   }
   if (id === 'P52696') {
@@ -190,15 +182,28 @@ describe('AOI-3b scheduling and annual leave org matrix', () => {
         expect(enforce[id].missingRow?.run).toStrictEqual(missing)
       })
     }
-    if (keys.includes('foreignUser')) {
+    if (id === 'P52481') {
+      it('reads session-org balance history for a transferred user', () => {
+        const history = base(id, 'foreignUser')
+        expect(JSON.parse(history.bytes).data).toMatchObject({
+          summary: { grantedMinutes: 45, remainingMinutes: 45 },
+          activeLots: [{ remaining_minutes: 45 }],
+          recentEvents: [{ event_type: 'grant', delta_minutes: 45 }],
+        })
+        expect(enforce[id].foreignUser?.run).toStrictEqual(history)
+        const missing = base(id, 'missingUser')
+        expect(JSON.parse(missing.bytes).data).toMatchObject({
+          summary: { grantedMinutes: 0, remainingMinutes: 0 },
+          activeLots: [],
+          recentEvents: [],
+        })
+        expect(enforce[id].missingUser?.run).toStrictEqual(missing)
+      })
+    } else if (keys.includes('foreignUser')) {
       it('gives a foreign user the missing-user response with zero writes', () => {
         const missing = matchedSuccess(id, 'missingUser')
         expect(missing.status).toBe(id === 'P52640' ? 404 : 200)
         expect(missing.bytes).not.toBe(base(id, 'matching').bytes)
-        if (id === 'P52481') {
-          expect(JSON.parse(base(id, 'foreignUser').bytes).data.summary.remainingMinutes).toBe(45)
-          expect(JSON.parse(missing.bytes).data.summary.remainingMinutes).toBe(0)
-        }
         expect(missing.calls.some(([name]) => /^(INSERT|UPDATE|DELETE)\b/.test(name))).toBe(false)
         expect(enforce[id].foreignUser?.run).toStrictEqual(missing)
         expect(enforce[id].missingUser?.run).toStrictEqual(missing)

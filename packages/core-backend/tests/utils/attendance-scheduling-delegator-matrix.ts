@@ -20,7 +20,7 @@ export type OrgCase = keyof typeof orgCases
 export const keys = Object.keys(orgCases) as OrgCase[]
 export type Mode = 'off' | 'enforce'
 type Data = Record<string, unknown>
-type Call = { sql: string; binds: unknown[] }
+type Call = { sql: string; binds: unknown[]; inTransaction?: boolean }
 type Output = { ok: boolean; data?: Data; error?: { code: string } }
 type Handler = (req: unknown, res: unknown, next: () => void) => Promise<void>
 
@@ -62,15 +62,17 @@ export async function startDelegatorHarness(mode: Mode, pluginDir: string) {
   let scenario: Scenario = {}
   let assignmentInserted = false
 
-  async function query(sql: string, binds: unknown[] = []): Promise<Data[]> {
+  async function query(sql: string, binds: unknown[] = [], inTransaction = false): Promise<Data[]> {
     const { revokeAfterGate, missingUser, targetOnlyInB, staleEvidence, replay, groupOnlyInB, punchesOnlyInB, rotationRule, cap = 1200 } = scenario
-    calls.push({ sql, binds })
+    const call: Call = { sql, binds }
+    calls.push(call)
     if (sql.startsWith('SELECT 1 FROM user_roles WHERE')) return []
     if (sql.startsWith('SELECT 1 FROM user_permissions WHERE')) {
       permissionReads++
       return (binds[1] === 'attendance:admin' && (actor === 'admin' || (revokeAfterGate && permissionReads === 1))) ? [{}] : []
     }
     if (sql.includes('SELECT uo.user_id') && sql.includes('uo.user_id = ANY($2::text[])')) {
+      call.inTransaction = inTransaction
       const requested = binds[1]
       const orgMatches = !targetOnlyInB || binds[0] === ORG_B || !sql.includes('uo.org_id = $1')
       return !missingUser && orgMatches && Array.isArray(requested) && requested.includes(TARGET)
@@ -142,7 +144,11 @@ export async function startDelegatorHarness(mode: Mode, pluginDir: string) {
 
   await plugin.activate({
     api: {
-      database: { query, transaction: (work: (trx: { query: typeof query }) => Promise<unknown>) => work({ query }) },
+      database: {
+        query,
+        transaction: (work: (trx: { query: typeof query }) => Promise<unknown>) =>
+          work({ query: (sql, binds) => query(sql, binds, true) }),
+      },
       events: { emit: (...args: unknown[]) => events.push(args) },
       http: { addRoute(method: string, path: string, handler: Handler) { handlers.set(method + ' ' + path, handler) } },
     },

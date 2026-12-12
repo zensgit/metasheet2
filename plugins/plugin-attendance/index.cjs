@@ -17172,11 +17172,12 @@ function scoreAutoShiftCandidate(shift, events, options) {
   }
 }
 
-// Scheduling evidence can outlive a transfer. For an apply, the existing
-// roster query locks active memberships until the assignment transaction commits.
-async function loadActiveAutoShiftTargetUserIds(db, orgId, userIds) {
+// Scheduling evidence can outlive a transfer. Apply holds the membership lock
+// through commit. Preview and the dispatch pre-check only read membership.
+async function loadActiveAutoShiftTargetUserIds(db, orgId, userIds, { lockMembership = false } = {}) {
   if (!userIds.length) return new Set()
-  const rows = await db.query(ACTIVE_ORG_MEMBER_USER_IDS_SQL, [orgId, userIds])
+  const sql = lockMembership ? LOCK_ACTIVE_ORG_MEMBER_USER_IDS_SQL : ACTIVE_ORG_MEMBER_USER_IDS_SQL
+  const rows = await db.query(sql, [orgId, userIds])
   return new Set(rows.map(row => row.user_id))
 }
 
@@ -17309,7 +17310,7 @@ async function applyAutoShiftMatchingItems(db, {
     // candidate's reference guard consumes this explicit boolean.
     const autoMatchReferenceSegments = await resolveReferenceSegmentsPostureForWrite(trx, orgId)
     const activeUserIds = enforceSessionOrg
-      ? await loadActiveAutoShiftTargetUserIds(trx, orgId, [...new Set(items.map(item => item.userId))].sort())
+      ? await loadActiveAutoShiftTargetUserIds(trx, orgId, [...new Set(items.map(item => item.userId))].sort(), { lockMembership: true })
       : null
     for (const item of items) {
       if (activeUserIds && !activeUserIds.has(item.userId)) {
@@ -20510,7 +20511,8 @@ const ACTIVE_ORG_MEMBER_USER_IDS_SQL = `SELECT uo.user_id
    WHERE uo.org_id = $1
      AND uo.user_id = ANY($2::text[])
      AND uo.is_active = true
-     AND u.is_active = true
+     AND u.is_active = true`
+const LOCK_ACTIVE_ORG_MEMBER_USER_IDS_SQL = `${ACTIVE_ORG_MEMBER_USER_IDS_SQL}
    FOR SHARE OF uo, u`
 
 async function assertActiveOrgMemberUserIds(client, orgId, userIds, options) {
@@ -20525,7 +20527,7 @@ async function assertActiveOrgMemberUserIds(client, orgId, userIds, options) {
   if (!requested.length) {
     throw new HttpError(400, 'VALIDATION_ERROR', 'userId is required')
   }
-  const rows = await client.query(ACTIVE_ORG_MEMBER_USER_IDS_SQL, [orgId, requested])
+  const rows = await client.query(LOCK_ACTIVE_ORG_MEMBER_USER_IDS_SQL, [orgId, requested])
   const active = new Set(rows.map((row) => String(row.user_id)))
   const rejected = requested.filter((userId) => !active.has(userId))
   if (rejected.length) {
@@ -52884,12 +52886,7 @@ module.exports = {
     // self-read (subject forced to the token). org/user-scoped; returns the EXPLAINABLE shape: summary
     // (granted/remaining/exhausted/expired) + active lots + recent ledger events. Conservation (no revoke in this
     // chain): granted = remaining + exhausted + expired. Events are joined to lots only for the type filter.
-    async function readAnnualLeaveBalanceForUser(orgId, userId, leaveTypeCode, eventLimit, requireActiveMember = false) {
-      // A transferred user's old lots may still exist in this org. Apply the
-      // membership predicate to each read, including the event joins.
-      const activeTarget = requireActiveMember
-        ? ' AND EXISTS (SELECT 1 FROM user_orgs uo JOIN users u ON u.id = uo.user_id WHERE uo.org_id = $1 AND uo.user_id = $2 AND uo.is_active = true AND u.is_active = true)'
-        : ''
+    async function readAnnualLeaveBalanceForUser(orgId, userId, leaveTypeCode, eventLimit) {
       const summaryRows = await db.query(
         `SELECT
            COALESCE(SUM(CASE WHEN e.event_type = 'grant'  THEN e.delta_minutes  ELSE 0 END), 0) AS granted,
@@ -52897,13 +52894,13 @@ module.exports = {
            COALESCE(SUM(CASE WHEN e.event_type = 'expire' THEN -e.delta_minutes ELSE 0 END), 0) AS expired
          FROM attendance_leave_balance_events e
          JOIN attendance_leave_balances b ON b.id = e.balance_id AND b.org_id = e.org_id AND b.user_id = e.user_id
-         WHERE e.org_id = $1 AND e.user_id = $2 AND b.leave_type_code = $3${activeTarget}`,
+         WHERE e.org_id = $1 AND e.user_id = $2 AND b.leave_type_code = $3`,
         [orgId, userId, leaveTypeCode]
       )
       const remainingRows = await db.query(
         `SELECT COALESCE(SUM(remaining_minutes), 0) AS remaining
          FROM attendance_leave_balances
-         WHERE org_id = $1 AND user_id = $2 AND leave_type_code = $3 AND status = 'active'${activeTarget}`,
+         WHERE org_id = $1 AND user_id = $2 AND leave_type_code = $3 AND status = 'active'`,
         [orgId, userId, leaveTypeCode]
       )
       // W5-0 (OD-W5-9=(a), design-lock 2026-07-22 §2/§7): project `overtime_source` — the column has
@@ -52914,7 +52911,7 @@ module.exports = {
       const activeLots = await db.query(
         `SELECT id, leave_type_code, amount_minutes, remaining_minutes, source_type, source_id, status, granted_at, expires_at, overtime_source
          FROM attendance_leave_balances
-         WHERE org_id = $1 AND user_id = $2 AND leave_type_code = $3 AND status = 'active'${activeTarget}
+         WHERE org_id = $1 AND user_id = $2 AND leave_type_code = $3 AND status = 'active'
          ORDER BY expires_at ASC NULLS LAST, granted_at ASC, id ASC`,
         [orgId, userId, leaveTypeCode]
       )
@@ -52922,7 +52919,7 @@ module.exports = {
         `SELECT e.event_type, e.delta_minutes, e.source_type, e.source_id, e.balance_id, e.occurred_at
          FROM attendance_leave_balance_events e
          JOIN attendance_leave_balances b ON b.id = e.balance_id AND b.org_id = e.org_id AND b.user_id = e.user_id
-         WHERE e.org_id = $1 AND e.user_id = $2 AND b.leave_type_code = $3${activeTarget}
+         WHERE e.org_id = $1 AND e.user_id = $2 AND b.leave_type_code = $3
          ORDER BY e.occurred_at DESC, e.id DESC
          LIMIT $4`,
         [orgId, userId, leaveTypeCode, eventLimit]
@@ -52967,7 +52964,7 @@ module.exports = {
         const leaveTypeCode = parsed.data.leaveTypeCode ?? 'annual'
         const eventLimit = parsed.data.eventLimit ?? 50
         try {
-          const data = await readAnnualLeaveBalanceForUser(orgId, userId, leaveTypeCode, eventLimit, attendanceSessionOrgEnforce)
+          const data = await readAnnualLeaveBalanceForUser(orgId, userId, leaveTypeCode, eventLimit)
           res.json({ ok: true, data })
         } catch (error) {
           if (isDatabaseSchemaError(error)) {
