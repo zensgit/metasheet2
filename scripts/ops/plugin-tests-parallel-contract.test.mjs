@@ -173,6 +173,8 @@ const grantDbFiles = [
   'tests/integration/yjs-document-store.db.test.ts',
   'tests/integration/yjs-two-processes.db.test.ts',
   'tests/integration/user-access-protocol.db.test.ts',
+  // MO-S2b reference manifests vs the migrated schema (own scratch database, all migrations).
+  'tests/integration/org-reference-manifests.db.test.ts',
 ]
 
 function assertParallelWorkflow(doc) {
