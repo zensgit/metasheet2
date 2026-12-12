@@ -12,7 +12,7 @@ MetaSheet 和元图 PLM 的助理统一命名为“小千 / Qian”，寓意是�
 |---|---|---|
 | 备料员 | 知道当前项目拉了多少有效行、卡在哪一步、哪些事项要人确认 | 带来源和读取时间的项目摘要，以及现有处理页面入口 |
 | 采购员 | 找出有效外购行中的未回复项，区分已有回复但未完成的项 | 可核对的清单；有视图管理权时可保存筛选视图 |
-| 项目负责人 | 核对一次变化是否影响已有人工意见，把要查的事项分给同事 | 固定本次范围的独立跟进表，保留来源入口，另设负责人、状态、复核意见 |
+| 项目负责人 | 核对一次变化是否影响已有人工意见，把要查的事项分给同事 | 固定本次范围的独立跟进表，保留来源入口，另设负责人、状态、复核意见和跟进截止日 |
 | 普通表设计者 | 描述一张需要的业务表，预览字段和视图，然后创建 | 已有 Base 中的一张空表；可选 AI 摘要列按现有字段权限配置 |
 
 首版以单项目、单源表、单张新表为单位。跨项目排名需要跨项目可比的指标和授权；库存缺口需要库存、占用和需求数据；采购建议还需要订单、收货和单位规则。界面遇到这些问题应指出缺哪个数据源或口径。跨系统查询和写回不进入首版验收。
@@ -183,7 +183,7 @@ A1 的运营开关为 `STOCK_PREP_BOARD_ASSISTANT_ENABLED`，仅字面值 `true`
 
 ### 跟进表、共享视图与 AI 摘要列
 
-**固定一批事项。** 在“哪些外购项还没回复”的结果下输入“把这些做成今天的跟进表”，选择目标 Base 并核对预览。提交时重新计算原筛选、选项、命中行的身份与版本，发生变化就要求重新预览。新表包含状态、负责人和复核意见。事项与原记录的对应关系保存在受保护的服务端存储，普通网格、链接预览和普通导出没有对应的源业务行。打开跟进表、修改工作字段、查看证据或下载受控 CSV 时都以当前用户检查目标及来源。源个人筛选固定到创建该清单的人。原行收到回复后仍可跟进，原行删除后重用同一个 ID 也无法打开旧入口。[来源核验](../../packages/core-backend/src/multitable/business-assistant-procurement-source.ts) · [跟进表事务与读取](../../packages/core-backend/src/multitable/business-assistant-follow-up.ts) · [受控工作台](../../apps/web/src/multitable/components/MetaBusinessAssistantFollowUp.vue)
+**固定一批事项。** 在“哪些外购项还没回复”的结果下输入“把这些做成今天的跟进表”，选择目标 Base 并核对预览。提交时重新计算原筛选、选项、命中行的身份与版本，发生变化就要求重新预览。新表包含状态、负责人、复核意见和可选的跟进截止日。事项与原记录的对应关系保存在受保护的服务端存储，普通网格、链接预览和普通导出没有对应的源业务行。打开跟进表、修改工作字段、查看证据或下载受控 CSV 时都以当前用户检查目标及来源。源个人筛选固定到创建该清单的人。原行收到回复后仍可跟进，原行删除后重用同一个 ID 也无法打开旧入口。[来源核验](../../packages/core-backend/src/multitable/business-assistant-procurement-source.ts) · [跟进表事务与读取](../../packages/core-backend/src/multitable/business-assistant-follow-up.ts) · [受控工作台](../../apps/web/src/multitable/components/MetaBusinessAssistantFollowUp.vue)
 
 **持续查看最新采购项。** 有视图管理权的用户可以在原表保存共享网格。预览向用户列出将对表读者公开的项目号、外购选项、有效状态以及未回复或未完成条件。原个人过滤、既有受限视图和受限制的筛选字段不能通过此操作公开。无行拒绝且允许发布时，新视图实时执行自己的筛选条件；已有记录的回复变化会改变视图成员。读者失去必要筛选字段的读权，网格会拒绝读取。公开后新增行级拒读规则时，普通成员也无法通过这个网格的原生分页总数推测受限行。独立跟进表则固定当时获准选择的事项。登记项目表的普通编辑继续受结构保护。[共享视图发布](../../packages/core-backend/src/multitable/business-assistant-shared-view.ts)
 
@@ -195,7 +195,7 @@ A1 的运营开关为 `STOCK_PREP_BOARD_ASSISTANT_ENABLED`，仅字面值 `true`
 
 项目页和工作台共用可关闭的侧栏，显示当前项目或表与视图。项目追问“只看外购”沿用上次已核对的选项和查询范围，重新读取业务数据。“上一批”可能指现场拉取或归档快照，界面要求用户明确。归档只有类别汇总证据时只回答类别与版本。缺少需求、库存占用或订单证据时，首版不能判断应否重复采购。[共用侧栏](../../apps/web/src/components/AssistantSidePanel.vue) · [备料问数](../../apps/web/src/components/integration/stockPreparation/StockPreparationBoardAssistant.vue)
 
-Astra Ultra 对最终实现复审后，来源筛选列、来源记录和目标工作列都绑定 PostgreSQL 原始创建时间。身份缺失、列或记录被删除后用同 ID 重建，都不能让旧证据或旧意见再次显示。目标个人过滤、共享过滤、字段读写限制和来源导出限制都应用于受控清单。当前受控网格支持三个工作字段上的简单筛选和排序，复杂分组要求使用其他视图。共享视图确认会短时锁定权限表以验证公开范围，等待超限会返回可重试冲突。[真实数据库跟进表验收](../../packages/core-backend/tests/integration/business-assistant-follow-up-realdb.test.ts) · [来源身份验收](../../packages/core-backend/tests/integration/business-assistant-procurement-source-realdb.test.ts) · [共享视图验收](../../packages/core-backend/tests/integration/business-assistant-shared-view-realdb.test.ts)
+Astra Ultra 对最终实现复审后，来源筛选列、来源记录和目标工作列都绑定 PostgreSQL 原始创建时间。身份缺失、列或记录被删除后用同 ID 重建，都不能让旧证据或旧意见再次显示。目标个人过滤、共享过滤、字段读写限制和来源导出限制都应用于受控清单。受控网格支持工作字段上的简单筛选和排序，复杂分组要求使用其他视图。共享视图确认会短时锁定权限表以验证公开范围，等待超限会返回可重试冲突。[真实数据库跟进表验收](../../packages/core-backend/tests/integration/business-assistant-follow-up-realdb.test.ts) · [来源身份验收](../../packages/core-backend/tests/integration/business-assistant-procurement-source-realdb.test.ts) · [共享视图验收](../../packages/core-backend/tests/integration/business-assistant-shared-view-realdb.test.ts)
 
 本轮验收通过 208 项前端测试、37 项真实 PostgreSQL 集成测试和 153 项后端单元及路由守卫测试。数据库使用 PostgreSQL 16、真实 JWT 和合成账号，前端覆盖侧栏、工作台及备料组件。采购问数和生成跟进表均从最多 200 个当前视图候选位置中核对，并分别报告命中项。现场采购员的手工对照耗时、真实企业模型的质量与延迟、业务负责人对指标的认可，仍需在试点中取得；本地测试结果不替代这些观察。
 
