@@ -3,7 +3,7 @@ import { requireUserAccessBatchCapacity } from '../auth/user-access-capacity'
 import { requireDeclaredForWrite } from '../auth/user-access-lock'
 import { transaction } from '../auth/user-access-transaction'
 import { query } from '../db/pg'
-import { acquireSourceSyncFreezeLock } from './source-sync-freeze-lock'
+import { lockDirectoryIdentitySources } from './identity-source-lock'
 import { declareUsersForAccessGraphWrite, lockUsersForAccessGraphWrite } from './access-graph-mutex'
 import { applyWithDeclaredUsers } from './batch-user-plan'
 import { bumpSubjectAuthorizationVersions } from '../multitable/authz-version-protocol'
@@ -96,10 +96,7 @@ async function lockPair(c: Client, p: Pair, actorId: string): Promise<void> {
     p.sourceIntegrationId !== p.targetIntegrationId,
     'Distinct integrations are required',
   )
-  await c.query("SELECT pg_advisory_xact_lock(hashtext('directory:identity-maintenance'))")
-  // Same order as sync: freeze key before local apply. Both ends prevent a late target sync.
-  for (const id of [p.sourceIntegrationId, p.targetIntegrationId].sort())
-    await acquireSourceSyncFreezeLock(c, id)
+  await lockDirectoryIdentitySources(c, [p.sourceIntegrationId, p.targetIntegrationId])
   const linkedUsers = () => c.query(HANDOVER_LINKED_USERS, [[p.sourceIntegrationId, p.targetIntegrationId]])
   // D21 (Y5a): the subject authorization version rows FIRST (sorted): before any users-row lock, as
   // every access-graph writer and every admission takes them (subject → users), and before the

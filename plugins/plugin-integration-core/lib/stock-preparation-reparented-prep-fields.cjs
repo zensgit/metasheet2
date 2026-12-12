@@ -1,8 +1,40 @@
 'use strict'
 
 const { __internals: { makeIdempotencyKey } } = require('./stock-preparation-bom-expansion.cjs')
+const { __internals: { isCalendarDay } } = require('./stock-preparation-pull-batch.cjs')
 
-const PREP_FIELD_IDS = Object.freeze(['materialType', 'blankType', 'stockPreparationStatus'])
+const PREP_FIELD_TYPES = Object.freeze({
+  materialType: 'select',
+  blankType: 'select',
+  stockPreparationStatus: 'select',
+  demandDate: 'date',
+  leadTimeDays: 'number',
+})
+const PREP_FIELD_IDS = Object.freeze(Object.keys(PREP_FIELD_TYPES))
+
+// Existing date cells can hold floating days, wall clocks, or integration-written instants.
+// Validate their components without interpreting a timezone; the successor retains the original
+// stored spelling. The sheet's date projection determines the effective business day.
+function validStoredDate(value) {
+  if (typeof value !== 'string') return false
+  const text = value.trim().replace(/[０-９：－／．]/g, (ch) => ch.normalize('NFKC'))
+    .replace(/^(\d{4})年(\d{1,2})月(\d{1,2})日\s*/, '$1-$2-$3 ').trim()
+  const parts = /^(\d{4})([-/.])(\d{1,2})\2(\d{1,2})(.*)$/.exec(text)
+  if (!parts) return false
+  const [, year, separator, month, day, time] = parts
+  if (!isCalendarDay(`${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`)) return false
+  if (!time) return true
+  const clock = /^[ T]([01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,9})?)?(Z|[+-](?:[01]\d|2[0-3])(?::?[0-5]\d)?)?$/i.exec(time)
+  if (!clock) return false
+  const [, hour, zone] = clock
+  return !zone || (separator === '-' && month.length === 2 && day.length === 2 && hour.length === 2)
+}
+
+function validPrepValue(field, value) {
+  if (field === 'demandDate') return validStoredDate(value)
+  if (field === 'leadTimeDays') return Number.isSafeInteger(value) && value >= 0
+  return PREP_FIELD_TYPES[field] === 'select' && typeof value === 'string'
+}
 
 function isBlank(value) {
   return value == null || (typeof value === 'string' && value.trim() === '')
@@ -198,7 +230,7 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
       || protectedKeys.has(oldKey)
       || !unchangedBomPath({ source, target, existingByKey, expandedByKey })
       || !unchangedSubtree(source, target)
-      || Object.values(prepValues(source.row)).some((value) => typeof value !== 'string')
+      || Object.entries(prepValues(source.row)).some(([field, value]) => !validPrepValue(field, value))
       || occupied) {
       conflict = 'carry_conflicting_source_content'
     }
@@ -215,4 +247,4 @@ function planReparentedPrepFields({ existingRows, expandedRows, existingByKey, e
   return { sources, successors, holds, protectedKeys }
 }
 
-module.exports = { prepValues, samePrepValues, planReparentedPrepFields }
+module.exports = { PREP_FIELD_TYPES, validPrepValue, prepValues, samePrepValues, planReparentedPrepFields }

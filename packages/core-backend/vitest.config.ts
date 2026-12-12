@@ -384,6 +384,8 @@ export default defineConfig({
       // plugin-tests.yml (both points asserted by t2-source-freeze-ci-wiring.test.mjs).
       'tests/integration/directory-org-transfer-source-freeze.db.test.ts',
       'tests/integration/directory-controlled-handover.db.test.ts',
+      'tests/integration/directory-single-member-intake.db.test.ts',
+      'tests/integration/directory-member-comparison.db.test.ts',
       'tests/integration/dingtalk-login-repair.db.test.ts',
       // Privilege classification for security actions against real Postgres: one-statement grant read on a
       // read-committed transaction, refusal when any source cannot be read, superset of the authorization
@@ -1462,6 +1464,7 @@ export default defineConfig({
       'tests/integration/attendance-live-punch-order.db.test.ts',
       'tests/integration/attendance-online-punch-server-time.db.test.ts',
       'tests/integration/attendance-online-punch-replay.db.test.ts',
+      'tests/integration/attendance-approval-todo.db.test.ts',
       'tests/integration/attendance-schedule-dispatch.test.ts',
       // Real PostgreSQL; whole-file arg of the approval real-DB step, so the no-DB job must not collect it.
       'tests/integration/attendance-self-service-revocation-atomicity.db.test.ts',
@@ -1956,6 +1959,11 @@ export default defineConfig({
       // how it went un-run entirely) and wired as a WHOLE FILE into plugin-tests.yml's multitable
       // real-DB step, where DATABASE_URL is set and the in-suite sentinel fails-not-skips.
       'tests/integration/stock-preparation-fieldperm-write-gate-realdb.test.ts',
+      'tests/integration/stock-preparation-row-handoffs.db.test.ts',
+      // Executes in the migrated multitable DB lane, never as a no-DB skipped suite.
+      'tests/integration/stock-preparation-handoff-flow.db.test.ts',
+      'tests/integration/stock-preparation-row-handoff-migration.db.test.ts',
+      'tests/integration/stock-preparation-request-record-approval.db.test.ts',
       // multitable-view-config.api.test.ts uses an in-file MOCK pool (no live DB) and
       // self-contains its RBAC mocking — it runs under the default config + setup.ts, so
       // it stays IN the standard `test` job (runs on every PR, Node 18 + 20). Excluding it

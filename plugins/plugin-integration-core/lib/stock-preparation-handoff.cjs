@@ -174,10 +174,12 @@ function stringList(value) {
 // The CLOSED key sets of the deploy-time config object. Same discipline as the routes' request-body
 // allowlists: a key the parser does not know is a TYPO until proven otherwise, and the whole reason
 // this config exists is that a typo here means nobody gets told anything.
-const HANDOFF_TOP_LEVEL_KEYS = Object.freeze(['tenantId', 'steps', 'notify', 'terminal'])
-const STEP_KEYS = Object.freeze(['key', 'handlerUserIds'])
+const HANDOFF_TOP_LEVEL_KEYS = Object.freeze(['tenantId', 'steps', 'notify', 'terminal', 'entryFlow', 'completionCc'])
+const STEP_KEYS = Object.freeze(['key', 'handlerUserIds', 'editableFieldKeys'])
 const NOTIFY_KEYS = Object.freeze(['groupDestinationId'])
 const TERMINAL_KEYS = Object.freeze(['groupDestinationIds', 'exportPath'])
+const ENTRY_FLOW_KEYS = Object.freeze(['templateId', 'releaseOn', 'nodeKey', 'formDataMapping'])
+const COMPLETION_CC_KEYS = Object.freeze(['templateId', 'formDataMapping'])
 
 /** Refuse any key outside the closed set, naming the FIELD (never the value it carried). */
 function assertNoUnknownKeys(object, allowed, prefix) {
@@ -204,6 +206,42 @@ function requiredConfigString(value, field) {
     )
   }
   return value.trim()
+}
+
+function parseFlowConfig(value, field, entry) {
+  if (!isPlainObject(value)) {
+    throw new StockPreparationHandoffError(500, 'STOCK_PREPARATION_HANDOFF_CONFIG_INVALID', `${field} must be an object`, { field })
+  }
+  assertNoUnknownKeys(value, entry ? ENTRY_FLOW_KEYS : COMPLETION_CC_KEYS, field)
+  const templateId = requiredConfigString(value.templateId, `${field}.templateId`)
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(templateId)) {
+    throw new StockPreparationHandoffError(500, 'STOCK_PREPARATION_HANDOFF_CONFIG_INVALID', 'templateId must be a UUID', { field: `${field}.templateId` })
+  }
+  const parsed = { templateId }
+  if (entry) {
+    if (!['handler_completed', 'human_approved'].includes(value.releaseOn)) {
+      throw new StockPreparationHandoffError(500, 'STOCK_PREPARATION_HANDOFF_CONFIG_INVALID', 'entryFlow.releaseOn must name a supported release condition', { field: 'entryFlow.releaseOn' })
+    }
+    parsed.releaseOn = value.releaseOn
+    parsed.nodeKey = requiredConfigString(value.nodeKey, 'entryFlow.nodeKey')
+    if (parsed.nodeKey.length > 128) {
+      throw new StockPreparationHandoffError(500, 'STOCK_PREPARATION_HANDOFF_CONFIG_INVALID', 'entryFlow.nodeKey is too long', { field: 'entryFlow.nodeKey' })
+    }
+  }
+  if (value.formDataMapping !== undefined) {
+    if (!isPlainObject(value.formDataMapping) || Object.keys(value.formDataMapping).length > 100) {
+      throw new StockPreparationHandoffError(500, 'STOCK_PREPARATION_HANDOFF_CONFIG_INVALID', 'formDataMapping must be an object with at most 100 fields', { field: `${field}.formDataMapping` })
+    }
+    const mapping = {}
+    for (const [key, expression] of Object.entries(value.formDataMapping)) {
+      if (!key.trim() || key.length > 200 || typeof expression !== 'string' || !expression.trim() || expression.length > 32000) {
+        throw new StockPreparationHandoffError(500, 'STOCK_PREPARATION_HANDOFF_CONFIG_INVALID', 'formDataMapping entries must be non-empty strings', { field: `${field}.formDataMapping` })
+      }
+      mapping[key] = expression
+    }
+    parsed.formDataMapping = Object.freeze(mapping)
+  }
+  return Object.freeze(parsed)
 }
 
 /**
@@ -303,10 +341,17 @@ function parseStockPreparationHandoffConfig(config) {
     if (handlerUserIds.length === 0) {
       throw new StockPreparationHandoffError(500, 'STOCK_PREPARATION_HANDOFF_CONFIG_INVALID', 'each step must name at least one handler', { field: `steps[${index}].handlerUserIds` })
     }
+    const fields = entry.editableFieldKeys
+    if (fields !== undefined && (!Array.isArray(fields) || fields.length > 100 ||
+      fields.some((field) => typeof field !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,127}$/.test(field)) ||
+      new Set(fields).size !== fields.length)) {
+      throw new StockPreparationHandoffError(500, 'STOCK_PREPARATION_HANDOFF_CONFIG_INVALID', 'editableFieldKeys must be distinct logical column ids', { field: `steps[${index}].editableFieldKeys` })
+    }
     steps.push(Object.freeze({
       key,
       order: index,
       handlerUserIds: Object.freeze(handlerUserIds),
+      ...(fields === undefined ? {} : { editableFieldKeys: Object.freeze([...fields]) }),
     }))
   }
 
@@ -333,6 +378,8 @@ function parseStockPreparationHandoffConfig(config) {
   // Per-tenant chains — a map of tenant -> chain — remain the natural successor and are deliberately
   // not built here.
   const boundTenantId = requiredConfigString(raw.tenantId, 'tenantId')
+  const entryFlow = raw.entryFlow === undefined ? undefined : parseFlowConfig(raw.entryFlow, 'entryFlow', true)
+  const completionCc = raw.completionCc === undefined ? undefined : parseFlowConfig(raw.completionCc, 'completionCc', false)
 
   const hasNotify = raw.notify !== undefined && raw.notify !== null
   const hasTerminal = raw.terminal !== undefined && raw.terminal !== null
@@ -394,6 +441,8 @@ function parseStockPreparationHandoffConfig(config) {
     notifyGroupDestinationId,
     terminalGroupDestinationIds: Object.freeze(terminalGroupDestinationIds),
     exportPath,
+    ...(entryFlow ? { entryFlow } : {}),
+    ...(completionCc ? { completionCc } : {}),
   })
 }
 

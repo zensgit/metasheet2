@@ -334,6 +334,13 @@
           </div>
           <MtButton size="sm" data-testid="workbench-viewer-filter-clear" @click="onClearViewerFilter">{{ bomRelationsLabel('banner.clear', isZh) }}</MtButton>
         </div>
+        <StockPrepRowHandoffs
+          v-if="workbench.activeSheetId.value && !showDashboardView && !capabilitiesStale && (canReadRowHandoffs || linkedHandoffId)"
+          :key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
+          :sheet-id="workbench.activeSheetId.value" :initial-batch-id="linkedHandoffId" :client="workbench.client"
+          :selected-ids="handoffSelection" :labels="gridSelectionLabels" :is-zh="isZh"
+          @open-record="openRecord" @changed="grid.loadViewData(grid.page.value.offset)"
+        />
         <MetaDashboardView
           v-if="showDashboardView"
           :sheet-id="workbench.activeSheetId.value"
@@ -463,6 +470,7 @@
           :manual-row-record-ids="manualRowRecordIdsInGrid" :manual-row-field-ids="manualRowEditableFieldIds"
           :manual-row-create="manualRowsCreateAvailable"
           :manual-row-filter-available="manualRowsFilterAvailable"
+          :effective-demand-dates="effectiveDemandDates"
           :manual-rows-only="manualRowsOnly"
           :manual-row-filter-error="manualRowsOnly && Boolean(grid.error.value)"
           :commit-range="grid.patchRange"
@@ -620,6 +628,8 @@
       :field-errors="manualRowDialog.fieldErrors"
       :parent-field-ids="manualRowParentFieldIds"
       :destination="manualRowDialog.parent?.destination"
+      :allow-unnumbered-parents="manualRowsBlock?.allowUnnumberedParents"
+      :number-parent="manualRowsEditGate ? numberManualParent : undefined"
       :own-code-field-id="manualRowCodeFieldId"
       :search-parent-options="searchManualRowParentOptions"
       @submit="onManualRowDialogSubmit"
@@ -628,6 +638,8 @@
     <MetaManualRowParentDialog
       :visible="manualParentDialog.visible"
       :current="manualParentDialog.current"
+      :allow-unnumbered-parents="manualRowsBlock?.allowUnnumberedParents"
+      :number-parent="manualRowsEditGate ? numberManualParent : undefined"
       :own-code="manualParentDialog.ownCode"
       :search="searchManualRowParentOptions"
       :submitting="manualParentDialog.submitting"
@@ -963,6 +975,7 @@ import {
 } from '../utils/manual-rows'
 import MetaManualRowDialog from '../components/MetaManualRowDialog.vue'
 import MetaManualRowParentDialog from '../components/MetaManualRowParentDialog.vue'
+import type { MetaManualParentRef } from '../types'
 import {
   bomRelationsLabel,
   bomRelationsSourceValue,
@@ -971,6 +984,7 @@ import {
   type BomRelationKind,
 } from '../utils/bom-relations'
 import { useMultitableWorkbench } from '../composables/useMultitableWorkbench'
+import { useStockPrepDemandDates } from '../composables/useStockPrepDemandDates'
 import { useMultitableGrid } from '../composables/useMultitableGrid'
 import { CELL_WRITE_SUPERSEDED } from '../utils/cell-write'
 import { fieldAnchoredPatchMessage, resolvePatchFailureRoute } from '../utils/patch-failure-routing'
@@ -992,6 +1006,7 @@ import { subscribeToMultitableCommentSheetRealtime } from '../realtime/comments-
 import MetaSheetViewRail from '../components/MetaSheetViewRail.vue'
 import MetaToolbar from '../components/MetaToolbar.vue'
 import MetaGridTable from '../components/MetaGridTable.vue'
+import StockPrepRowHandoffs from '../components/StockPrepRowHandoffs.vue'
 import MetaExportDialog, { type ExportConfirmPayload } from '../components/MetaExportDialog.vue'
 import MetaCopySheetDialog from '../components/MetaCopySheetDialog.vue'
 import { copySheetLabel, copySheetSuccessToast } from '../utils/meta-copy-sheet-labels'
@@ -1174,7 +1189,9 @@ onBeforeUnmount(() => {
   stopDispatchSendChecks()
   dispatchBinding.dispose()
 })
+const demandDateSessionEpoch = ref(0)
 const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBaseSession(() => {
+  demandDateSessionEpoch.value += 1
   bases.value = []
   installingTemplateId.value = null
   void loadBases({ force: true })
@@ -2100,6 +2117,11 @@ const activeViewType = computed(() => {
   if (forcedMode) return forcedMode
   return workbench.activeView.value?.type ?? 'grid'
 })
+const linkedHandoffId = computed(() => {
+  const value = router?.currentRoute?.value?.query?.stockPrepHandoff
+  return typeof value === 'string' ? value : ''
+})
+const canReadRowHandoffs = computed(() => capabilitySource.value?.stockPreparationRowHandoffs === true)
 const manualRowsFilterAvailable = computed(() => (
   activeViewType.value === 'grid' && !capabilitiesStale.value && capabilitySource.value?.stockPreparationManualRowsFilter === true
 ))
@@ -2234,6 +2256,27 @@ const twoLayerVisibleFields = computed(() => filterPropertyVisibleFields(scopedA
 const scopedGridFields = computed(() =>
   grid.visibleFields.value.filter((field) => effectiveFieldPermissions.value[field.id]?.visible !== false),
 )
+const effectiveDemandDates = useStockPrepDemandDates(() => {
+  const sheetId = workbench.activeSheetId.value
+  const viewId = workbench.activeViewId.value
+  if (!sheetId || !manualRowsFilterAvailable.value || !caps.canRead.value || grid.loading.value || grid.error.value
+    || workbench.loading.value || workbench.error.value || grid.viewPermission?.value?.canAccess === false
+    || (viewId && effectiveViewPermissions.value[viewId]?.canAccess === false)) return null
+  return {
+    sheetId,
+    viewId,
+    sessionEpoch: demandDateSessionEpoch.value,
+    capabilities: workbench.capabilities.value,
+    lastBatchId: grid.lastBatchId.value,
+    visibleFields: scopedGridFields.value.map(field => field.id),
+    fieldVisibility: Object.entries(effectiveFieldPermissions.value).map(([id, permission]) => [id, permission.visible]),
+    // Updating a parent date or a child's lead time changes other rows without bumping their versions.
+    // Refresh the complete displayed set whenever a loaded record's committed version advances.
+    versions: grid.rows.value.map(row => row.version),
+    recordIds: grid.rows.value.map(row => row.id),
+  }
+}, captureBaseSession, (sheetId, ids, signal) => workbench.client.getStockPrepDemandDates(sheetId, ids, signal))
+
 // Record inspector v3 (design 2026-09-05, PR-B1 §1.3 "Sections"): the details tab's two-section field
 // layout. §1 `ordered` = view order ∩ layer-2 ∩ layer-3 — `scopedGridFields` is `grid.visibleFields`
 // (the active view's resolved `fieldOrder`, fail-soft on stale ids, minus the view's hidden ids and
@@ -3551,7 +3594,7 @@ function closeManualRowDialog(): void {
   manualRowDialog.value = { visible: false, submitting: false, error: null, fieldErrors: {} }
 }
 
-async function onManualRowDialogSubmit(data: Record<string, unknown>): Promise<void> {
+async function onManualRowDialogSubmit(data: Record<string, unknown>, parentRef?: MetaManualParentRef): Promise<void> {
   const sheetId = workbench.activeSheetId.value
   if (!sheetId || !manualRowsCreateAvailable.value) return manualRowsUnavailableToast()
   if (manualRowDialog.value.submitting) return
@@ -3566,7 +3609,7 @@ async function onManualRowDialogSubmit(data: Record<string, unknown>): Promise<v
   }
   manualRowDialog.value = { ...manualRowDialog.value, submitting: true, error: null, fieldErrors: {} }
   try {
-    const { record } = await workbench.client.createManualRow(sheetId, data)
+    const { record } = parentRef ? await workbench.client.createManualRow(sheetId, data, parentRef) : await workbench.client.createManualRow(sheetId, data)
     manualRowDialog.value = { visible: false, submitting: false, error: null, fieldErrors: {} }
     showSuccess(manualRowLabel('toast.created', isZh.value))
     await grid.loadViewData(grid.page.value.offset)
@@ -3636,7 +3679,18 @@ function selectedManualDestination(ids: MetaManualRowParentFieldIds | null): Man
   const row = manualShortcutRow.value
   if (!manualShortcutsAvailable.value || !row || !ids) return null
   if (effectiveFieldPermissions.value[ids.name]?.visible === false || effectiveFieldPermissions.value[ids.code]?.visible === false) return null
-  return manualRowDestination(row.data, ids)
+  const existing = manualRowDestination(row.data, ids)
+  if (existing) {
+    if (ids === manualRowComponentFieldIds.value && isManualRowRecord(row.id) && manualRowsBlock.value?.stableParentOptions && existing.name?.trim()) {
+      return { ...existing, recordId: row.id }
+    }
+    return existing
+  }
+  if (!isManualRowRecord(row.id) || !manualRowsBlock.value?.stableParentOptions) return null
+  const name = row.data[ids.name]
+  if (typeof name !== 'string' || !name.trim() || String(row.data[ids.code] ?? '').trim()) return null
+  if (ids === manualRowComponentFieldIds.value) return manualRowsBlock.value.allowUnnumberedParents ? { code: '', name, recordId: row.id } : null
+  return { code: '', name }
 }
 
 function onAddManualChild(): void {
@@ -3665,6 +3719,19 @@ async function onManualSiblingCopy(): Promise<void> {
 // either id no warning is asked; the edit itself is the server's to judge.
 const manualRowDependentsCodeFieldId = computed(() =>
   manualRowCodeFieldId.value ?? bomRelationsBlock.value?.componentCodeFieldId ?? null)
+
+async function numberManualParent(parent: ManualRowDestination, code: string): Promise<void> {
+  const ids = manualRowParentFieldIds.value
+  const sheetId = workbench.activeSheetId.value
+  if (!sheetId || !ids || !parent.parentId || !parent.childRecordId || !parent.name || !manualRowsEditGate.value) {
+    throw new Error(manualRowLabel('parent.edit.failed', isZh.value))
+  }
+  await workbench.client.patchManualRowFields(parent.childRecordId, {
+    sheetId, numberParentId: parent.parentId,
+    data: { [ids.code]: code, [ids.name]: parent.name },
+  })
+  await grid.loadViewData(grid.page.value.offset)
+}
 
 function searchManualRowParentOptions(q: string): Promise<unknown> {
   const sheetId = workbench.activeSheetId.value
@@ -3710,7 +3777,7 @@ function closeManualParentDialog(): void {
 
 // Both columns through PATCH …/manual-fields with the row's version, after the drawer's own saves of the row (their
 // versions first); then the row is read again. Not in the grid's undo history (ADR §12.7 ④).
-async function onManualParentDialogSubmit(values: { code: string | null; name: string | null }): Promise<void> {
+async function onManualParentDialogSubmit(values: { code: string | null; name: string | null }, parentRef?: MetaManualParentRef): Promise<void> {
   const ids = manualRowParentFieldIds.value
   const recordId = manualParentDialog.value.recordId
   if (!ids || !recordId || manualParentDialog.value.submitting) return
@@ -3722,6 +3789,7 @@ async function onManualParentDialogSubmit(values: { code: string | null; name: s
       sheetId: workbench.activeSheetId.value || undefined,
       ...(typeof record?.version === 'number' ? { expectedVersion: record.version } : {}),
       data: { [ids.code]: values.code, [ids.name]: values.name },
+      ...(parentRef ? { parentRef } : {}),
     })
     manualParentDialog.value = { ...manualParentDialog.value, visible: false, submitting: false, error: null, recordId: null }
     showSuccess(manualRowLabel('parent.edit.saved', isZh.value))
@@ -6150,7 +6218,12 @@ const exportDialogVisible = ref(false)
 const exportInitialFormat = ref<'csv' | 'xlsx'>('xlsx')
 // Selected row ids surfaced from the grid's existing multi-select (selection-change).
 const exportSelectedRecordIds = ref<Set<string>>(new Set())
+const handoffSelection = ref<string[]>([])
+// The grid clears its checkboxes when the page is replaced. A handoff already submitted
+// keeps its server-side list; a new one must reflect the boxes currently checked.
+watch(() => grid.rows.value, () => { handoffSelection.value = [] })
 function onGridSelectionChange(recordIds: string[]) {
+  handoffSelection.value = [...recordIds]
   exportSelectedRecordIds.value = new Set(recordIds)
   captureSelectionLabels(recordIds) // capture batch-restore titles while the rows are still loaded (off-page resolution)
 }

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, defineComponent, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import { useLocale } from '../src/composables/useLocale'
 import { manualRowLabel } from '../src/multitable/utils/manual-row-labels'
+import type { GridDemandDates } from '../src/multitable/composables/useStockPrepDemandDates'
 import type { ManualCellWrite } from '../src/multitable/composables/useMultitableGrid'
 import { MultitableApiClient } from '../src/multitable/api/client'
 
@@ -172,6 +173,10 @@ function createWorkbenchMock(viewType: string, capabilities: Record<string, unkn
   const views = ref([{ id: 'view_wb', sheetId: 'sheet_wb', name: 'Main', type: viewType, hiddenFieldIds: [] as string[] }])
   return {
     client: {
+      getStockPrepDemandDates: vi.fn(async (_sheetId: string, recordIds: string[], _signal: AbortSignal) => ({
+        available: true, manualDateFieldId: F.notes,
+        dates: recordIds.map(recordId => ({ recordId, effectiveDemandDate: '2026-12-15', status: 'calculated', valid: true })),
+      })),
       listBases: vi.fn().mockResolvedValue({ bases: [{ id: 'base_wb', name: 'Base' }] }),
       loadContext: vi.fn().mockResolvedValue({ base: { id: 'base_wb' }, sheet: null, sheets: [], views: [], capabilities: {} }),
       loadFormContext: vi.fn(), getRecord: vi.fn(), createSheet: vi.fn(), createBase: vi.fn(), renameSheet: vi.fn(),
@@ -1586,6 +1591,44 @@ describe('manual sibling and child shortcuts on a selected grid row', () => {
     expect(document.body.querySelector('[data-manual-parent-mode="none"]:checked')).not.toBeNull()
   })
 
+  it('submits the selected drawingless manual material by record id only when its sheet opted in', async () => {
+    const toolbar = await start(withBlock({ ...block, allowUnnumberedParents: true, stableParentOptions: true }))
+    const select = captured.MetaGridTable!.onSelectRecord as (id: string) => void
+    select('rec_wb_manual')
+    await flushUi()
+    button(toolbar, 'toolbar-add-manual-child')!.click()
+    await flushUi()
+    expect(document.body.querySelector('[data-testid="manual-row-destination"]')?.textContent).toContain('Synthetic part')
+    fill(F.name, '子件')
+    fill(F.total, '1')
+    workbenchMock.client.createManualRow.mockResolvedValue({ record: null })
+    save()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledWith('sheet_wb',
+      { [F.name]: '子件', [F.total]: 1, [pair.code]: '', [pair.name]: 'Synthetic part' },
+      { kind: 'record', id: 'rec_wb_manual' })
+  })
+
+  it('submits a new parent without a drawing number only after receiving its name', async () => {
+    await start(withBlock({ ...block, allowUnnumberedParents: true, stableParentOptions: true }))
+    await openFromToolbarEntry()
+    fill(F.name, '物料一')
+    fill(F.total, '2')
+    document.body.querySelector<HTMLInputElement>('[data-manual-parent-mode="new"]')!.click()
+    await flushUi()
+    save()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).not.toHaveBeenCalled()
+    const parentName = document.body.querySelector<HTMLInputElement>('[data-testid="manual-parent-new-name"]')!
+    parentName.value = '共同显示名称'
+    parentName.dispatchEvent(new Event('input', { bubbles: true }))
+    workbenchMock.client.createManualRow.mockResolvedValue({ record: null })
+    save()
+    await flushUi()
+    expect(workbenchMock.client.createManualRow).toHaveBeenCalledWith('sheet_wb',
+      { [F.name]: '物料一', [F.total]: 2, [pair.code]: '', [pair.name]: '共同显示名称' }, { kind: 'new' })
+  })
+
   it('asks to reselect if a source has only a parent name or a component lacks a drawing number', async () => {
     const confirm = vi.spyOn(window, 'confirm')
     const toolbar = await start(withBlock(block), ' ', '')
@@ -1679,5 +1722,41 @@ describe('Workbench manual rows filter', () => {
     expect(gridMock.setManualRowsOnly).toHaveBeenLastCalledWith(false)
     expect(captured.MetaGridTable!['manual-row-filter-available']).toBe(false)
     expect(workbenchMock.client.aggregateView).toHaveBeenLastCalledWith(expect.objectContaining({ manualRowsOnly: undefined }))
+  })
+})
+
+describe('Workbench stock-prep effective demand dates', () => {
+  it('loads only for a registered project reader and invalidates dates on edits, paging and access loss', async () => {
+    const reader = { ...WRITER_CAPS, canCreateRecord: false, canEditRecord: false }
+    await mount('grid', reader)
+    const readDates = workbenchMock.client.getStockPrepDemandDates
+    const projection = () => captured.MetaGridTable!['effective-demand-dates'] as GridDemandDates | null
+    expect(readDates).not.toHaveBeenCalled()
+    workbenchMock.capabilities.value = { ...reader, stockPreparationManualRowsFilter: true }
+    await flushUi()
+    expect(readDates).toHaveBeenLastCalledWith('sheet_wb', ['rec_wb_manual', 'rec_wb_plm'], expect.any(AbortSignal))
+    expect(projection()!.byRecord.size).toBe(2)
+
+    const readsBeforeEdit = readDates.mock.calls.length
+    readDates.mockResolvedValueOnce({
+      available: true, manualDateFieldId: F.notes,
+      dates: [{ recordId: 'rec_wb_plm', effectiveDemandDate: '2026-12-17', status: 'calculated', valid: true }],
+    })
+    gridMock.rows.value[0].version += 1
+    await flushUi()
+    expect(readDates.mock.calls.length).toBe(readsBeforeEdit + 1)
+    expect(projection()!.byRecord.get('rec_wb_plm')?.effectiveDemandDate).toBe('2026-12-17')
+
+    gridMock.rows.value = [gridMock.rows.value[1]]
+    await flushUi()
+    expect([...projection()!.byRecord.keys()]).toEqual(['rec_wb_plm'])
+    workbenchMock.viewPermissions.value = { view_wb: { canAccess: false } }
+    await flushUi()
+    expect(projection()).toBeNull()
+
+    workbenchMock.capabilities.value = reader
+    workbenchMock.activeSheetId.value = 'ordinary-sheet'
+    await flushUi()
+    expect(readDates.mock.calls.map((call: unknown[]) => call[0])).not.toContain('ordinary-sheet')
   })
 })

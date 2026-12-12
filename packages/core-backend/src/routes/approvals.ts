@@ -18,6 +18,7 @@ import { rbacGuard, rbacGuardAny } from '../rbac/rbac'
 // picker seam (see the route's own doc comment). Reuses the SAME `ensurePlatformAdmin` the
 // mirrored `scope-templates/:templateId/member-groups/:action` route uses.
 import { ensurePlatformAdmin } from './admin-users'
+import { readHandlerVersion } from '../services/approval-handler-version'
 import { REFUND_WORKFLOW_KEY, type AfterSalesApprovalBridgeService } from '../services/AfterSalesApprovalBridgeService'
 import {
   APPROVAL_LIST_SCOPE_NO_MATCH,
@@ -28,6 +29,7 @@ import {
   rejectIfCancelRound,
 } from '../services/ApprovalBridgeService'
 import {
+  ATTENDANCE_APPROVAL_WORKFLOW_KEY,
   assertAttendanceCentralMutationFailClosed,
   attendanceCentralApprovalErrorToServiceFields,
   isCancelRoundInstance,
@@ -55,6 +57,7 @@ import {
 import { insertRecordSubscriptionNotifications } from '../multitable/record-subscription-service'
 import {
   canReadApprovalInstance,
+  canAccessBoundHandoffOrg,
   isOrgPinEnabled,
   viewerActiveOrgIds,
   viewerRolesFailClosed,
@@ -70,6 +73,7 @@ import {
   isApprovalMineOutcomeBadgeEnabled,
 } from '../services/approval-notify-badge-flags'
 import { countApprovalPendingForViewer } from '../services/approval-pending-query'
+import { loadAttendanceApprovalRequestIds } from '../services/attendance-approval-request-links'
 import { APPROVAL_PENDING_SOURCE_NAME } from '../services/approval-pending-source'
 import {
   assignmentMatchesActor,
@@ -4297,6 +4301,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // so the service applies the masked write on a `handle` (or rejects a malformed payload / a
       // non-handle action) by key PRESENCE (`'fieldWrites' in request`). Absent ⇒ never forwarded.
       const hasFieldWrites = req.body != null && Object.prototype.hasOwnProperty.call(req.body, 'fieldWrites')
+      const handlerVersion = action === 'handle' ? readHandlerVersion(req.body) : undefined
       // Lock-9 §5.5 — forward `attachmentIds` by key PRESENCE ONLY, unconditionally (no flag check
       // here): the route never inspects the flag, it only forwards what the client sent. The
       // service's misplaced-rider guard (dispatchAction, `request.action !== 'comment'`) is ITSELF
@@ -4407,6 +4412,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
               // Lock-3 §3 / Lock-7 L7-C: present ONLY when the client sent the key, so the service
               // applies the masked write (or refuses a malformed payload) by key presence.
               ...(hasFieldWrites ? { fieldWrites: req.body.fieldWrites } : {}),
+              ...(handlerVersion !== undefined ? { handlerVersion } : {}),
               // Lock-9 §5.5: present ONLY when the client sent the key; the service validates shape
               // and ignores it entirely while the attachments flag is OFF (G-12(b)).
               ...(hasAttachmentIds ? { attachmentIds: req.body.attachmentIds } : {}),
@@ -4514,6 +4520,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         }
 
         const instance = instanceResult.rows[0]
+        if (!(await canAccessBoundHandoffOrg(client, instance, userId, true))) {
+          await client.query('ROLLBACK')
+          return res.status(404).json(approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'))
+        }
         if (instance.version !== requestedVersion) {
           await client.query('ROLLBACK')
           return res.status(409).json(approvalVersionConflictResponse(instance.version))
@@ -4841,6 +4851,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         }
 
         const instance = instanceResult.rows[0]
+        if (!(await canAccessBoundHandoffOrg(client, instance, userId, true))) {
+          await client.query('ROLLBACK')
+          return res.status(404).json(approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'))
+        }
         if (instance.version !== requestedVersion) {
           await client.query('ROLLBACK')
           return res.status(409).json(approvalVersionConflictResponse(instance.version))
@@ -5147,6 +5161,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         )
       }
 
+      if (approval.workflowKey === ATTENDANCE_APPROVAL_WORKFLOW_KEY && pool) {
+        const requestIds = await loadAttendanceApprovalRequestIds(pool, [approval])
+        return res.json({ ...approval, attendanceRequestId: requestIds.get(approval.id) ?? null })
+      }
       res.json(approval)
     } catch (error) {
       handleApprovalsError(

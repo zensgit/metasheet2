@@ -134,6 +134,7 @@ function findAccountsSection(container: HTMLElement): HTMLElement {
 
 function createIntegration(overrides: Record<string, unknown> = {}) {
   return {
+    provider: 'dingtalk',
     id: 'dir-1',
     name: 'DingTalk CN',
     corpId: 'dingcorp',
@@ -4298,6 +4299,12 @@ describe('DirectoryManagementView', () => {
     toggleButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await flushUi(2)
 
+    const bindingInputs = container!.querySelectorAll<HTMLInputElement>('input[placeholder="例如 user-123 或 alpha@example.com"]')
+    expect(bindingInputs).toHaveLength(2)
+    for (const input of bindingInputs) {
+      expect(input.labels?.[0]?.textContent?.trim()).toBe('绑定到本地用户 ID / 邮箱 / 登录名 / 手机号')
+    }
+
     // Same account expanded => the review-queue form AND the account-list form are both rendered.
     const forms = Array.from(container!.querySelectorAll('.directory-admin__review-admission'))
       .filter((form) => form.textContent?.includes('创建本地用户') || form.querySelector('input[placeholder="例如 liqing"]'))
@@ -4341,16 +4348,29 @@ describe('DirectoryManagementView', () => {
     expect(container?.textContent).not.toContain('最近创建并绑定结果')
   })
 
-  it('keeps the server message for an admission error without the login-name rule code (#6259)', async () => {
-    mockDirectoryLoadWithPendingAccount('account-en-fallback', false)
-    apiFetchMock.mockResolvedValueOnce(createJsonResponse({
-      ok: false,
+  it.each([
+    {
+      scenario: 'keeps the server message without a login-name rule code',
+      username: 'li qing',
+      error: { code: 'INVALID_USERNAME', message: LOGIN_NAME_RULE_EN },
+      expected: LOGIN_NAME_RULE_EN,
+    },
+    {
+      scenario: 'shows the password rules in Chinese for a password-policy error',
+      username: 'liqing',
       error: {
-        // Same code but no details.rule: localisation is keyed by the rule code, never by prose.
-        code: 'INVALID_USERNAME',
-        message: LOGIN_NAME_RULE_EN,
+        code: 'PASSWORD_POLICY_FAILED',
+        message: 'Password must be at least 8 characters long',
+        details: {
+          details: ['Password must be at least 8 characters long', 'Password must contain at least one number'],
+          reasons: ['too_short', 'no_digit'],
+        },
       },
-    }, 400))
+      expected: '密码不符合要求：至少 8 位；要有数字',
+    },
+  ])('$scenario on directory admission (#6259)', async ({ username, error, expected }) => {
+    mockDirectoryLoadWithPendingAccount('account-rule-error', false)
+    apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: false, error }, 400))
 
     app = createApp(DirectoryManagementView)
     registerRouterLink(app)
@@ -4365,7 +4385,7 @@ describe('DirectoryManagementView', () => {
 
     const usernameInput = accountCard.querySelector('input[placeholder="例如 liqing"]') as HTMLInputElement | null
     expect(usernameInput).toBeTruthy()
-    usernameInput!.value = 'li qing'
+    usernameInput!.value = username
     usernameInput!.dispatchEvent(new Event('input', { bubbles: true }))
     await flushUi(2)
 
@@ -4374,11 +4394,11 @@ describe('DirectoryManagementView', () => {
     await flushUi(12)
 
     expect(apiFetchMock).toHaveBeenCalledWith(
-      '/api/admin/directory/accounts/account-en-fallback/admit-user',
+      '/api/admin/directory/accounts/account-rule-error/admit-user',
       expect.objectContaining({ method: 'POST' }),
     )
     const status = container!.querySelector('.directory-admin__status.directory-admin__status--error')
-    expect(status?.textContent?.trim()).toBe(LOGIN_NAME_RULE_EN)
+    expect(status?.textContent?.trim()).toBe(expected)
     expect(container?.textContent).not.toContain(LOGIN_NAME_RULE_ZH)
   })
 
@@ -12670,6 +12690,149 @@ describe('DirectoryManagementView', () => {
       admissionDepartmentIds: ['100'],
     }
 
+    async function openMemberIntakePreview(overrides: Record<string, unknown> = {}, selectedMember: Record<string, unknown> = {}) {
+      const integration = createIntegration({ config: { ...createIntegration().config, identityStatus: 'verified' }, ...overrides })
+      const integrations = [integration, createIntegration({ id: 'dir-2', name: '其他连接' })]
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: integrations } }))
+      mockIntegrationDetails()
+      mountView()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('#directory-tab-sync')!.click()
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({
+        sampledNewAccounts: [
+          { externalUserId: 'member-a', name: '同名成员', bindingState: 'unbound' },
+          { externalUserId: 'member-b', name: '同名成员', bindingState: 'unbound', ...selectedMember },
+        ],
+      })))
+      findButton('预览同步')!.click()
+      await flushUi()
+      return integrations
+    }
+
+    it.each(['claimed', 'already_present'])('confirms exactly one selected preview member and handles %s', async (status) => {
+      const integrations = await openMemberIntakePreview({}, { departmentNames: ['演示培训部'], bindingState: 'unbound', localAccountLabel: null })
+      const rows = syncPreviewSection().querySelectorAll('li')
+      expect(rows).toHaveLength(2)
+      const button = rows[1].querySelector('button')!
+      vi.mocked(ElMessageBox.confirm).mockRejectedValueOnce('cancel')
+      button.click()
+      await flushUi()
+      const intakePath = '/api/admin/directory/integrations/dir-1/single-member-intake'
+      expect(apiFetchMock.mock.calls.filter(([url]) => url === intakePath)).toHaveLength(0)
+      expect(ElMessageBox.confirm).toHaveBeenCalledWith(
+        expect.stringMatching(/同名成员.*member-b.*DingTalk CN[\s\S]*演示培训部[\s\S]*未绑定[\s\S]*接入后选择/), '确认接入此成员',
+        expect.objectContaining({ confirmButtonText: '确认接入', cancelButtonText: '取消' }),
+      )
+
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: true, data: { status, accountId: 'account-b' } }))
+        .mockResolvedValueOnce(createJsonResponse({ ok: true, data: { items: integrations } }))
+        .mockResolvedValueOnce(createJsonResponse(createAccountListPayload([
+          createAccount({ id: 'account-b', externalUserId: 'member-b', name: '同名成员' }),
+        ])))
+        .mockResolvedValueOnce(createJsonResponse(createReviewItemsPayload([])))
+      button.click()
+      button.click()
+      await flushUi(16)
+      expect(apiFetchMock.mock.calls.filter(([url]) => url === intakePath)).toEqual([
+        [intakePath, { method: 'POST', body: JSON.stringify({ externalUserId: 'member-b' }) }],
+      ])
+      expect(container!.textContent).toContain(status === 'claimed' ? '成员已接入' : '该成员已在目录中')
+      expect(container!.querySelector('#directory-tab-accounts')?.getAttribute('aria-selected')).toBe('true')
+      expect(container!.querySelector('.directory-admin__account--focused')?.textContent).toContain('member-b')
+      expect(apiFetchMock.mock.calls.some(([url]) => String(url).endsWith('/accounts?page=1&pageSize=25&q=member-b'))).toBe(true)
+      expect(container!.textContent).toContain('钉钉登录授权需另行核对')
+      expect(findButton('接入此成员')).toBeUndefined()
+    })
+
+    it.each([
+      ['linked', '演示账号乙', '已绑定'],
+      ['manual_unbound', null, '管理员已解绑'],
+      ['needs_review', null, '归属待核验'],
+      [undefined, null, '尚无绑定核验结果'],
+    ])('keeps protected identities visible for review and disables intake for %s', async (bindingState, localAccountLabel, label) => {
+      await openMemberIntakePreview({}, { departmentNames: ['演示培训部'], bindingState, localAccountLabel })
+      const row = syncPreviewSection().querySelectorAll('li')[1]
+      expect(row.textContent).toContain(label)
+      expect(row.textContent).toContain('演示培训部')
+      if (localAccountLabel) expect(row.textContent).toContain(localAccountLabel)
+      const button = row.querySelector('button')!
+      expect(button.disabled).toBe(true)
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await flushUi()
+      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+      expect(apiFetchMock.mock.calls.some(([url]) => String(url).includes('single-member-intake'))).toBe(false)
+    })
+
+    it.each(['unverified', 'mismatch', undefined])('requires verified enterprise and application identity before intake for %s', async (identityStatus) => {
+      await openMemberIntakePreview({ config: { ...createIntegration().config, identityStatus } })
+      const section = syncPreviewSection()
+      expect(section.textContent).toContain('请先在「设置」中完成企业与应用归属核验')
+      const button = section.querySelectorAll('li')[0].querySelector('button')!
+      expect(button.disabled).toBe(true)
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      await flushUi()
+      expect(ElMessageBox.confirm).not.toHaveBeenCalled()
+    })
+
+    it('does not expose member intake for other providers', async () => {
+      await openMemberIntakePreview({ provider: 'wecom' })
+      expect(syncPreviewSection().textContent).toContain('member-a')
+      expect(findButton('接入此成员')).toBeUndefined()
+    })
+
+    it('displays a safe refusal for a preview member that cannot be claimed', async () => {
+      await openMemberIntakePreview()
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: false, error: { message: 'private remote detail' } }, 409))
+      findButton('接入此成员')!.click()
+      await flushUi()
+      expect(container!.textContent).toContain('当前无法接入，请重新预览并核对成员的目录归属')
+      expect(container!.textContent).not.toContain('private remote detail')
+      expect(container!.textContent).not.toContain('成员已接入')
+    })
+
+    it.each(['confirmation', 'request'])('ignores the old integration after switching during %s', async (stage) => {
+      await openMemberIntakePreview()
+      let finish!: () => void
+      if (stage === 'confirmation') {
+        vi.mocked(ElMessageBox.confirm).mockReturnValueOnce(new Promise(resolve => { finish = () => resolve('confirm') }))
+      } else {
+        apiFetchMock.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(createJsonResponse({
+          ok: true, data: { accountId: 'account-a', status: 'claimed' },
+        })) }))
+      }
+      findButton('接入此成员')!.click()
+      await flushUi()
+      mockIntegrationDetails()
+      findIntegrationButton('其他连接')!.click()
+      await flushUi()
+      const callsAtSwitch = apiFetchMock.mock.calls.length
+      finish()
+      await flushUi()
+      expect(apiFetchMock.mock.calls).toHaveLength(callsAtSwitch)
+      expect(container!.textContent).not.toContain('成员已接入')
+    })
+
+    it('distinguishes an existing owner from a new account and disables intake for a protected member', async () => {
+      mockInitialLoad(createIntegration({ config: { ...createIntegration().config, identityStatus: 'verified' } }))
+      mountView()
+      await flushUi()
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse(createPreviewPayload({
+        wouldCreateAccounts: 1,
+        existingOwnerAccountCount: 1,
+        sampledOwnedAccounts: [{ externalUserId: 'held', name: '需核验的成员', bindingState: 'needs_review', departmentNames: ['测试部'] }],
+        sampledNewAccounts: [{ externalUserId: 'new', name: '可接入的成员', bindingState: 'unbound', departmentNames: ['测试部'] }],
+      })))
+      findButton('预览同步')!.click()
+      await flushUi()
+      const card = syncPreviewSection()
+      expect(card.textContent).toContain('预计新增目录账号记录 1')
+      const [added, owned] = card.querySelectorAll('li')
+      expect(added.textContent).toContain('可接入的成员')
+      expect(added.querySelector('button')!.disabled).toBe(false)
+      expect(owned.textContent).toContain('已归属其他连接')
+      expect(owned.querySelector('button')!.disabled).toBe(true)
+    })
+
     it('reports partial success and keeps a reviewed member in its original connection only after confirmation', async () => {
       const run = createBackgroundRun('completed', { stats: { accountsSynced: 1, ownershipConflictCount: 1 } })
       const conflictsPath = '/api/admin/directory/integrations/dir-1/runs/run-bg-1/ownership-conflicts'
@@ -12776,13 +12939,14 @@ describe('DirectoryManagementView', () => {
         expect.objectContaining({ method: 'POST' }),
       )
       expect(container?.textContent).toContain('同步预览（dry-run）')
-      expect(container?.textContent).toContain('只读预演：按同步的方式拉取钉钉通讯录，按本次拉取估算，不写入任何数据。')
+      expect(container?.textContent).toContain('预览会读取钉钉当前可见的部门和成员。尚未收录的成员可能已有旧连接记录，接入时将核对归属。')
       expect(container?.textContent).toContain('已归属其他连接 1 人')
       expect(container?.textContent).toContain('预计新增目录账号记录 3')
       expect(container?.textContent).toContain('预计停用目录账号记录 2')
       expect(container?.textContent).toContain('预计停用记录中，已绑定本地用户：1 条')
       expect(container?.textContent).toContain('自动准入候选（不是新增目录记录的子集）：2 人（不保证新建本地用户或开通扫码）· 缺少邮箱跳过 1 人 · 命中排除部门 1 人')
-      expect(container?.textContent).toContain('新成员甲 (ext-new-1) 等 3 人')
+      expect(container?.textContent).toContain('可核对成员：显示 1 人')
+      expect(container?.textContent).toContain('新成员甲 (ext-new-1)')
       expect(container?.textContent).toContain('离职乙 (ext-gone-1，已绑定本地用户) 等 2 人')
       expect(container?.textContent).toContain('同步预览已生成（未写入任何数据）')
       const previewText = normalizedText(syncPreviewSection())
@@ -12820,7 +12984,7 @@ describe('DirectoryManagementView', () => {
       const hints = Array.from(section.querySelectorAll('article .directory-admin__hint')).map(normalizedText)
       expect(hints).toHaveLength(3)
       expect(hints[0]).toBe('自动准入候选（不是新增目录记录的子集）：已关闭')
-      expect(hints[1]?.startsWith('预计新增目录账号记录：')).toBe(true)
+      expect(hints[1]?.startsWith('可核对成员：')).toBe(true)
       expect(hints[1]).toContain('新成员甲')
       expect(hints[2]?.startsWith('预计停用目录账号记录：')).toBe(true)
       expect(hints[2]).toContain('离职乙')
@@ -12858,7 +13022,7 @@ describe('DirectoryManagementView', () => {
       const hints = Array.from(section.querySelectorAll('article .directory-admin__hint')).map(normalizedText)
       expect(hints).toHaveLength(3)
       expect(hints[0]).toBe('自动准入候选（不是新增目录记录的子集）：1 人（不保证新建本地用户或开通扫码）· 缺少邮箱跳过 0 人 · 命中排除部门 3 人')
-      expect(hints[1]?.startsWith('预计新增目录账号记录：')).toBe(true)
+      expect(hints[1]?.startsWith('可核对成员：')).toBe(true)
       expect(hints[1]).toContain('新成员甲')
       expect(hints[2]?.startsWith('预计停用目录账号记录：')).toBe(true)
       expect(hints[2]).toContain('离职乙')

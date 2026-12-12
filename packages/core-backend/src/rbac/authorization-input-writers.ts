@@ -116,6 +116,7 @@ export const AUTHORIZATION_INPUT_WRITERS: readonly AuthorizationInputWriterEntry
   entry({ id: 'P-03', file: `${SRC}/directory/directory-sync.ts`, symbol: 'syncProjectedDepartmentMemberGroupsInTransaction', intent: null, class: 'P', statements: [st('platform_member_groups', 'INSERT'), st('platform_member_groups', 'UPDATE')], actor: 'n/a', slice: 'none' }),
   entry({ id: 'P-04', file: `${SRC}/directory/local-directory-org.ts`, symbol: 'callback:withLocalAnchorTransaction', intent: null, class: 'P', statements: [st('directory_departments', 'INSERT'), st('directory_departments', 'UPDATE', 2)], actor: 'human', slice: 'none' }),
   entry({ id: 'P-05', file: `${SRC}/routes/admin-users.ts`, symbol: 'callback:r.post', intent: null, class: 'P', statements: [st('platform_member_groups', 'INSERT')], actor: 'human', slice: 'none' }),
+  entry({ id: 'P-06', file: `${SRC}/directory/single-member-intake.ts`, symbol: 'ensureDepartmentPaths', intent: null, class: 'P', statements: [st('directory_departments', 'INSERT')], actor: 'human', slice: 'none' }),
   entry({ id: 'D-01', file: `${SRC}/auth/admin-grant-local-credential.ts`, symbol: 'adminGrantCredentialStatements', intent: null, class: 'D', statements: [], dynamic: { form: 'template_substitution', count: 1 }, actor: 'human', slice: 'none' }),
 ])
 

@@ -117,6 +117,7 @@
         </section>
 
         <div id="directory-panel-organization" v-show="activeDirectoryTab === 'organization'" role="tabpanel" aria-labelledby="directory-tab-organization">
+          <DirectoryMemberComparison />
           <DirectoryOrgMirrorSection />
         </div>
 
@@ -165,6 +166,7 @@ import DirectoryAccountsSection from '../components/directory/DirectoryAccountsS
 import DirectoryDeprovisionEvidencePanel from '../components/directory/DirectoryDeprovisionEvidencePanel.vue'
 import DirectoryIntegrationForm from '../components/directory/DirectoryIntegrationForm.vue'
 import DirectoryIntegrationList from '../components/directory/DirectoryIntegrationList.vue'
+import DirectoryMemberComparison from '../components/directory/DirectoryMemberComparison.vue'
 import DirectoryOrgMirrorSection from '../components/directory/DirectoryOrgMirrorSection.vue'
 import DirectoryOperationResults from '../components/directory/DirectoryOperationResults.vue'
 import DirectoryReviewQueueSection from '../components/directory/DirectoryReviewQueueSection.vue'

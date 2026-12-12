@@ -482,9 +482,13 @@ export interface ApprovalGraph {
   edges: ApprovalEdge[]
 }
 
+export type HandlerDedup = 'none' | 'adjacent' | 'historical'
+
 export interface RuntimePolicy {
   allowRevoke: boolean
   revokeBeforeNodeKeys?: string[]
+  /** Handler-node deduplication is independent of approval-node autoApproval. Absent means none. */
+  handlerDedup?: HandlerDedup
   /**
    * L6-P1 carrier fix landed this as an opaque pass-through (`unknown`) — the authoring editor did
    * not yet render a template-level control. P3-B / Lock-6 L6-A (docs/development/approval-lock6-
@@ -576,6 +580,10 @@ export interface ApprovalAssignmentDTO {
 
 export interface UnifiedApprovalDTO {
   id: string
+  stockPreparationHandoffId?: string
+  stockPreparationFlowId?: string
+  /** Stored request association on attendance approval detail reads. */
+  attendanceRequestId?: string | null
   sourceSystem: string
   externalApprovalId: string | null
   workflowKey: string | null
@@ -595,11 +603,17 @@ export interface UnifiedApprovalDTO {
   // Frozen form schema from the instance's pinned template version (detail `columns` included),
   // so the detail view renders rows from the FROZEN schema, not the live template.
   formSchema?: FormSchema | null
+  /** Whether the current handler node requires a completion comment. */
+  handlerOpinionRequired?: boolean
+  /** Version read for the current handler, sent back with a completion request. */
+  version?: number
+  /** Field access for the viewer's active seats. An empty map uses the editable field default. */
+  fieldAccess?: Record<string, NodeFieldAccess>
   currentNodeKey?: string | null
   /**
    * Lock-3 §2.2 — the current node's TYPE (mirrors backend). The member 待办 center reads this to
-   * withhold the approve/reject action surface on a 办理 (handler) task (it is not an approval task;
-   * the member 办理 UI is P5). Absent ≡ not-a-handler (safe default keeps ordinary tasks actionable).
+   * show the handler action instead of approve/reject on a 办理 task.
+   * Absent ≡ not-a-handler (safe default keeps ordinary tasks actionable).
    */
   currentNodeType?: ApprovalNodeType | null
   /**
@@ -704,6 +718,10 @@ export interface CreateApprovalRequest {
 export interface ApprovalActionRequest {
   action: ApprovalActionType
   comment?: string
+  /** Values for editable approval form fields submitted by a handler. */
+  fieldWrites?: Record<string, unknown>
+  /** Handler completion must apply to the version shown when its form was opened. */
+  expectedVersion?: number
   targetUserId?: string
   targetNodeKey?: string
   /** P1-B add_sign — approver user IDs to pull into the current node as co-signers. */

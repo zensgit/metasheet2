@@ -1,3 +1,4 @@
+import { canAccessBoundHandoffOrg, canReadApprovalInstance } from './approval-instance-readability'
 import { acquireBusinessTripRequestPrefixV1 } from '../attendance/attendance-business-trip-locks'
 import crypto from 'crypto'
 import { pool } from '../db/pg'
@@ -90,6 +91,9 @@ import {
   type ApprovalGraphAssignment,
   type ApprovalGraphAssignmentResolver,
   type ApprovalGraphAutoApprovalEvent,
+  type ApprovalGraphAutomaticEvent,
+  type ApprovalGraphAutoHandlerEvent,
+  type HandlerSubmission,
   type ApprovalGraphResolution,
   type ParallelInstanceState,
   canonicalizeRecordLinkFormData,
@@ -104,6 +108,7 @@ import {
   isEmptyValue,
 } from './ApprovalGraphExecutor'
 import { collectActiveNodeKeys, collectHiddenFieldIds, fieldAccessAtNodes, resolveFieldAccessAtNodes } from './approval-form-redaction'
+import { collectRoutingDriverFieldIds } from './approval-routing-fields'
 import { fieldDerivedAssigneeSourceKey, isSystemSentinelActor, resolveApprovalAssignees, resolveFormUserValues } from './ApprovalAssigneeResolver'
 import { isPriorNodeApproverHistoryDedupExempt } from './approval-prior-node-dedup-exemption'
 import {
@@ -140,7 +145,6 @@ import {
   extractRequesterRoleLiterals,
   formulaReferencesRequesterAttribute,
   parseApprovalConditionFormula,
-  extractApprovalConditionFormulaFieldIds,
 } from './ApprovalConditionFormula'
 import { resolveApprovalRequesterOrgRelations, ApprovalRoutingPolicyError, MAX_MANAGER_CHAIN_LEVELS, type ApprovalRequesterOrgRelations } from './ApprovalDirectoryOrg'
 import { APPROVAL_ROUTING_POLICY_REQUIRED_CODE, POLICY_REQUIRED_MESSAGE } from '../directory/pull-source-rule'
@@ -829,6 +833,14 @@ type ApprovalHistoryEntry = {
   reason?: ApprovalAutoApprovalReason | string
 }
 
+interface HandlerDedupContext {
+  mode: 'adjacent' | 'historical'
+  previousNodeKey?: string
+  /** Reused seats retain the genuine submission as their source. */
+  history: Array<{ nodeKey: string; source: HandlerSubmission }>
+  blockedNodeKeys: Set<string>
+}
+
 type AutoApprovalEvaluation = {
   assignment: ApprovalGraphAssignment
   event: ApprovalGraphAutoApprovalEvent
@@ -897,6 +909,18 @@ type AdminJumpEventPayload = {
   fromVersion: number
   toVersion: number
   publishedDefinitionId: string
+}
+
+/** Trusted domain hooks run on the very transaction which creates the platform instance.
+ * They are supplied by server code, never read from the HTTP create request. */
+export interface ApprovalCreateTransactionBinding {
+  readonly stockPreparationHandoffId: string
+  readonly stockPreparationFlowId: string
+  lock(query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>): Promise<void>
+  bind(
+    query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>,
+    created: { instanceId: string; orgId: string; templateVersionId: string; publishedDefinitionId: string },
+  ): Promise<void>
 }
 
 type ApprovalDbClient = {
@@ -2978,54 +3002,6 @@ function validateNodeFieldPermissionsAgainstFormSchema(
  * survive on approval / handler / condition nodes, so it has
  * everything it needs.
  */
-/**
- * Lock-7 OD-L7-8 — the set of TOP-LEVEL form field ids that DRIVE routing: any field referenced by a
- * `form_field_user` assignee source (on an approval/handler node), by a `ConditionRule.fieldId`, or by
- * a condition-formula operand. Editing such a field mid-flight re-routes the graph (the executor +
- * assignment resolver are rebuilt from the instance's CURRENT form_snapshot at every dispatch,
- * `:6059-6065` / `:6270-6276`), so an approver editing it is choosing their own downstream reviewer /
- * branch.
- *
- * SHARED by BOTH the publish pin (which rejects a driver marked `editable`, an authoring-time check)
- * AND the runtime write guard in `applyHandlerFieldWrites` (which refuses a WRITE to any driver field
- * INDEPENDENT of the matrix — because OD-L7-9's absent≡editable otherwise leaves a driver simply
- * OMITTED from a handler's matrix default-editable and therefore writable). Factored so the two can
- * never drift.
- */
-function collectRoutingDriverFieldIds(
-  nodes: ReadonlyArray<{ type: ApprovalNodeType; config: unknown }>,
-): Set<string> {
-  const driverFieldIds = new Set<string>()
-  for (const node of nodes) {
-    const config = node.config as {
-      assigneeSources?: ApprovalAssigneeSource[]
-      branches?: ConditionBranch[]
-    }
-    if (node.type === 'approval' || node.type === 'handler') {
-      for (const source of config.assigneeSources ?? []) {
-        // form_field_user is the shipped driver kind. Lock-2's field-derived kinds
-        // (manager_at_level etc.) are conditionally drivers too, but Lock-2 is not on main and
-        // OD-L7-8 cites them without re-adjudicating — deferred to when Lock-2 lands.
-        if (source.kind === 'form_field_user' && typeof source.fieldId === 'string' && source.fieldId) {
-          driverFieldIds.add(source.fieldId)
-        }
-      }
-    }
-    if (node.type === 'condition') {
-      for (const branch of config.branches ?? []) {
-        for (const rule of branch.rules ?? []) {
-          if (typeof rule.fieldId === 'string' && rule.fieldId) driverFieldIds.add(rule.fieldId)
-        }
-        if (branch.formula?.expression) {
-          for (const fieldId of extractApprovalConditionFormulaFieldIds(branch.formula.expression)) {
-            driverFieldIds.add(fieldId)
-          }
-        }
-      }
-    }
-  }
-  return driverFieldIds
-}
 
 function validateFieldEditEnforcementPins(
   approvalGraph: ApprovalGraph,
@@ -4916,8 +4892,15 @@ export function toUnifiedApprovalDTO(
         .map((entry) => entry.currentNodeKey as string)
     : undefined
 
+  const handoffId = row.metadata?.stockPreparationHandoffId
+  const flowId = row.metadata?.stockPreparationFlowId
+  const boundId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
+
   return {
     id: row.id,
+    ...(row.source_system === 'platform' && typeof handoffId === 'string' && boundId.test(handoffId)
+      && typeof flowId === 'string' && boundId.test(flowId)
+      ? { stockPreparationHandoffId: handoffId, stockPreparationFlowId: flowId } : {}),
     sourceSystem: row.source_system,
     externalApprovalId: row.external_approval_id,
     workflowKey: row.workflow_key,
@@ -5258,7 +5241,7 @@ function assertRuntimePolicy(
   value: unknown,
   context: ValidationContext = REQUEST_VALIDATION_CONTEXT,
 ): RuntimePolicy {
-  const policy = value as { allowRevoke?: unknown; revokeBeforeNodeKeys?: unknown; autoApproval?: unknown } | null
+  const policy = value as { allowRevoke?: unknown; revokeBeforeNodeKeys?: unknown; autoApproval?: unknown; handlerDedup?: unknown } | null
   if (typeof value !== 'object' || value === null || typeof policy?.allowRevoke !== 'boolean') {
     failValidation(context, 'policy.allowRevoke is required')
   }
@@ -5269,6 +5252,14 @@ function assertRuntimePolicy(
   ) {
     failValidation(context, 'policy.revokeBeforeNodeKeys must be a string array')
   }
+  let handlerDedup: RuntimePolicy['handlerDedup']
+  if (policy.handlerDedup !== undefined) {
+    const mode = policy.handlerDedup
+    if (mode !== 'none' && mode !== 'adjacent' && mode !== 'historical') {
+      failValidation(context, "policy.handlerDedup must be 'none', 'adjacent' or 'historical'")
+    }
+    handlerDedup = mode
+  }
   const autoApproval = normalizeAutoApprovalPolicy(policy.autoApproval, context, 'policy.autoApproval')
   return {
     allowRevoke: policy.allowRevoke,
@@ -5276,6 +5267,7 @@ function assertRuntimePolicy(
       ? policy.revokeBeforeNodeKeys.map((item) => item.trim())
       : undefined,
     ...(autoApproval ? { autoApproval } : {}),
+    ...(handlerDedup ? { handlerDedup } : {}),
   }
 }
 
@@ -5313,6 +5305,7 @@ function buildRuntimeGraph(approvalGraph: ApprovalGraph, policy: RuntimePolicy):
       allowRevoke: policy.allowRevoke,
       ...(policy.revokeBeforeNodeKeys ? { revokeBeforeNodeKeys: [...policy.revokeBeforeNodeKeys] } : {}),
       ...(policy.autoApproval ? { autoApproval: { ...policy.autoApproval } } : {}),
+      ...(policy.handlerDedup ? { handlerDedup: policy.handlerDedup } : {}),
     },
   })
 }
@@ -5873,6 +5866,61 @@ export function runtimeGraphUsesRequesterAttribute(runtimeGraph: ApprovalGraph, 
   })
 }
 
+function requiredHandlerFields(graph: RuntimeGraph, nodeKey: string): Set<string> {
+  return new Set([...resolveFieldAccessAtNodes(graph, [nodeKey])]
+    .filter(([, access]) => access === 'required')
+    .map(([fieldId]) => fieldId))
+}
+
+// Check visibility before AND after writes so hiding a required field in the same submit cannot satisfy it.
+function firstEmptyRequiredHandlerField(
+  required: Set<string>,
+  schema: FormSchema,
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): string | undefined {
+  const visibleBefore = getVisibleFormFieldIds(schema, before)
+  const visibleAfter = before === after ? visibleBefore : getVisibleFormFieldIds(schema, after)
+  return schema.fields.find((field) => required.has(field.id)
+    && (visibleBefore.has(field.id) || visibleAfter.has(field.id))
+    && isEmptyValue(after[field.id]))?.id
+}
+
+function evaluateHandlerDedup(
+  context: HandlerDedupContext,
+  executor: ApprovalGraphExecutor,
+  nodeKey: string,
+  assignments: ApprovalGraphAssignment[],
+): ApprovalGraphAutoHandlerEvent[] {
+  if (context.blockedNodeKeys.has(nodeKey)) return []
+  const opinionRequired = executor.getHandlerNodeConfig(nodeKey).opinionRequired
+  const handlerMode = executor.getHandlerMode(nodeKey)
+  const matches: ApprovalGraphAutoHandlerEvent[] = []
+  for (const assignment of assignments) {
+    if (assignment.assignmentType !== 'user') continue
+    // For a chain A → A → A, even the third seat cites A's original manual submission.
+    const match = findLatestHistoryEntry(context.history, (entry) =>
+      entry.source.actorId === assignment.assigneeId && entry.source.nodeKey !== nodeKey
+      && (context.mode === 'adjacent' ? entry.nodeKey === context.previousNodeKey : entry.nodeKey === entry.source.nodeKey)
+      && (!opinionRequired || entry.source.hasOpinion))
+    if (!match) continue
+    matches.push({
+      action: 'handle',
+      nodeKey,
+      sourceStep: assignment.sourceStep,
+      handlerMode,
+      reason: context.mode === 'adjacent' ? 'handler-dedup-adjacent' : 'handler-dedup-historical',
+      source: match.source,
+      aggregateComplete: false,
+    })
+    if (handlerMode === 'any') break
+  }
+  if (matches.length && (handlerMode === 'any' || matches.length === assignments.length)) {
+    matches[matches.length - 1].aggregateComplete = true
+  }
+  return matches
+}
+
 function getEffectiveAutoApprovalPolicy(
   runtimeGraph: RuntimeGraph,
   nodeKey: string,
@@ -5887,8 +5935,9 @@ function getEffectiveAutoApprovalPolicy(
     : null
 }
 
-function runtimeGraphHasAutoApprovalPolicy(runtimeGraph: RuntimeGraph): boolean {
-  return hasEnabledAutoApprovalRule(runtimeGraph.policy.autoApproval)
+function runtimeGraphHasAutomaticPolicy(runtimeGraph: RuntimeGraph): boolean {
+  return runtimeGraph.policy.handlerDedup === 'adjacent' || runtimeGraph.policy.handlerDedup === 'historical'
+    || hasEnabledAutoApprovalRule(runtimeGraph.policy.autoApproval)
     || runtimeGraph.nodes.some((node) => {
       if (node.type !== 'approval' || !isRecord(node.config)) return false
       return hasEnabledAutoApprovalRule(node.config.autoApprovalPolicy as AutoApprovalPolicy | undefined)
@@ -5899,10 +5948,7 @@ function getAutoApprovalActorMode(policy: AutoApprovalPolicy): AutoApprovalActor
   return policy.actorMode ?? 'system'
 }
 
-function findLatestApprovalHistory(
-  history: ApprovalHistoryEntry[],
-  predicate: (entry: ApprovalHistoryEntry) => boolean,
-): ApprovalHistoryEntry | null {
+function findLatestHistoryEntry<T>(history: T[], predicate: (entry: T) => boolean): T | null {
   for (let index = history.length - 1; index >= 0; index -= 1) {
     const entry = history[index]
     if (predicate(entry)) return entry
@@ -5970,12 +6016,8 @@ function evaluateAutoApprovalAssignment(
 ): AutoApprovalEvaluation | null {
   if (assignment.assignmentType !== 'user') return null
 
-  // Lock-3 §2.4 — HANDLER nodes are EXEMPT from auto-approval / dedup: no handler node is ever
-  // auto-completed, and a requester who is themself a handler (提交人本人) must keep their handler
-  // seat rather than have merge-with-requester dispose of it. Return BEFORE reading the effective
-  // policy (a TEMPLATE-level policy applies to every node) and BEFORE `getApprovalMode`, which would
-  // throw for a handler key — so a handler + a template-level auto-approval policy never crashes the
-  // cascade. `getEffectiveAutoApprovalPolicy` already returns node-`source` only for `approval` nodes.
+  // Only handlerDedup can reuse a genuine submission at a handler. The approval policy and its
+  // decision history apply exclusively to approval seats.
   const node = runtimeGraph.nodes.find((entry) => entry.key === assignment.nodeKey)
   if (node?.type === 'handler') return null
 
@@ -5996,7 +6038,7 @@ function evaluateAutoApprovalAssignment(
   if (isPriorNodeApproverHistoryDedupExempt(assignment.metadata)) return null
 
   if (effectivePolicy.policy.mergeAdjacentApprover) {
-    const adjacent = findLatestApprovalHistory(
+    const adjacent = findLatestHistoryEntry(
       history,
       (entry) => entry.nodeKey !== assignment.nodeKey,
     )
@@ -6018,7 +6060,7 @@ function evaluateAutoApprovalAssignment(
   }
 
   if (effectivePolicy.policy.dedupeHistoricalApprover) {
-    const historical = findLatestApprovalHistory(
+    const historical = findLatestHistoryEntry(
       history,
       (entry) => entry.nodeKey !== assignment.nodeKey && entry.actorId === assignment.assigneeId,
     )
@@ -6074,7 +6116,8 @@ function actorNameForAutoApprovalEvent(event: ApprovalGraphAutoApprovalEvent): s
     : actorIdForAutoApprovalEvent(event)
 }
 
-function appendAutoApprovalHistory(history: ApprovalHistoryEntry[], event: ApprovalGraphAutoApprovalEvent): void {
+function appendAutoApprovalHistory(history: ApprovalHistoryEntry[], event: ApprovalGraphAutomaticEvent): void {
+  if ('action' in event) return
   const originalApprover = isRecord(event.metadata?.originalApprover)
     ? event.metadata.originalApprover
     : null
@@ -6260,6 +6303,97 @@ export class ApprovalProductService {
     return entries.filter((entry): entry is ApprovalHistoryEntry => Boolean(entry))
   }
 
+  // An advance which stops at a fork must make its pending branch seats claimable on the next request.
+  private async persistParallelFrontier(
+    client: { query: typeof pool.query },
+    id: string,
+    resolution: ApprovalGraphResolution,
+    wasInParallel = false,
+  ): Promise<void> {
+    const resolutionEntersParallel =
+      resolution.parallelState !== undefined
+      && resolution.currentNodeKey === resolution.parallelState.parallelNodeKey
+    if (resolutionEntersParallel && resolution.parallelState) {
+      await client.query(
+        `UPDATE approval_instances
+         SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('parallelBranchStates', $2::jsonb),
+             updated_at = now()
+         WHERE id = $1`,
+        [id, JSON.stringify(buildPersistableParallelState(resolution.parallelState))],
+      )
+    } else if (wasInParallel) {
+      await client.query(
+        `UPDATE approval_instances
+         SET metadata = COALESCE(metadata, '{}'::jsonb) - 'parallelBranchStates',
+             updated_at = now()
+         WHERE id = $1`,
+        [id],
+      )
+    }
+  }
+
+  private async loadHandlerDedupContext(
+    client: { query: typeof pool.query },
+    instance: { id: string; template_version_id: string | null },
+    graph: RuntimeGraph,
+    form: Record<string, unknown>,
+    submission?: HandlerSubmission,
+    edited = false,
+  ): Promise<HandlerDedupContext | undefined> {
+    const mode = graph.policy.handlerDedup
+    if (mode !== 'adjacent' && mode !== 'historical') return undefined
+    const history: HandlerDedupContext['history'] = []
+    if (!edited) {
+      // The handle which made the latest edit already saw the new content. Keep that row while
+      // dropping earlier submissions. Returns and backward jumps start a new eligible round.
+      const rows = await client.query<{
+        id: string; actor_id: string; comment: string | null; metadata: Record<string, unknown>
+      }>(
+        `SELECT id, actor_id, comment, metadata
+           FROM approval_records
+          WHERE instance_id = $1 AND action = 'handle'
+            AND id >= COALESCE((SELECT MAX(audit_record_id) FROM approval_form_field_revisions WHERE instance_id = $1), 0)
+            AND to_version >= COALESCE((SELECT MAX(to_version) FROM approval_records WHERE instance_id = $1
+              AND (action = 'return' OR (action = 'jump' AND metadata->>'backwardReentry' = 'true'))), 0)
+          ORDER BY id`,
+        [instance.id],
+      )
+      const genuine = new Map<string, HandlerSubmission>()
+      for (const row of rows.rows) {
+        const nodeKey = row.metadata?.nodeKey
+        if (typeof nodeKey !== 'string') continue
+        if (row.metadata.autoHandled === true) {
+          const matched = toNullableRecord(row.metadata.matchedAgainst)
+          const source = genuine.get(String(matched?.recordId))
+          if (source && source.nodeKey === matched?.nodeKey) history.push({ nodeKey, source })
+        } else {
+          const source = { nodeKey, actorId: row.actor_id, hasOpinion: Boolean(row.comment?.trim()), recordId: String(row.id) }
+          genuine.set(source.recordId, source)
+          history.push({ nodeKey, source })
+        }
+      }
+    }
+    if (submission) history.push({ nodeKey: submission.nodeKey, source: submission })
+    if (!history.length) return undefined
+
+    // Use the frozen schema which a real handle uses for required-field visibility. An instance
+    // missing that schema keeps the manual seat and its existing fail-closed submission behavior.
+    const requiredNodes = graph.nodes.filter((node) => node.type === 'handler')
+      .map((node) => ({ nodeKey: node.key, required: requiredHandlerFields(graph, node.key) }))
+      .filter(({ required }) => required.size)
+    const blockedNodeKeys = new Set<string>()
+    if (requiredNodes.length) {
+      const result = await client.query<{ form_schema: FormSchema }>(
+        'SELECT form_schema FROM approval_template_versions WHERE id = $1', [instance.template_version_id],
+      )
+      const schema = result.rows[0]?.form_schema
+      for (const { nodeKey, required } of requiredNodes) {
+        if (!schema || firstEmptyRequiredHandlerField(required, schema, form, form)) blockedNodeKeys.add(nodeKey)
+      }
+    }
+    return { mode, history, previousNodeKey: submission?.nodeKey, blockedNodeKeys }
+  }
+
   private applyAutoApprovalCascade(
     instanceId: string,
     runtimeGraph: RuntimeGraph,
@@ -6267,6 +6401,7 @@ export class ApprovalProductService {
     initialResolution: ApprovalGraphResolution,
     requesterId: string | null,
     history: ApprovalHistoryEntry[],
+    handlerDedup?: HandlerDedupContext,
   ): ApprovalGraphResolution {
     let resolution: ApprovalGraphResolution = {
       ...initialResolution,
@@ -6274,7 +6409,8 @@ export class ApprovalProductService {
       assignments: [...initialResolution.assignments],
     }
     let autoSteps = resolution.autoApprovalEvents.length
-    const reasonChain: ApprovalAutoApprovalReason[] = []
+    const reasonChain: string[] = []
+    if (handlerDedup && initialResolution.autoApprovalEvents.length) handlerDedup.previousNodeKey = undefined
     for (const event of resolution.autoApprovalEvents) {
       reasonChain.push(event.reason)
       appendAutoApprovalHistory(history, event)
@@ -6284,6 +6420,7 @@ export class ApprovalProductService {
     while (resolution.status === 'pending' && resolution.assignments.length > 0) {
       const candidateNodeKeys = Array.from(new Set(resolution.assignments.map((assignment) => assignment.nodeKey)))
       if (resolution.parallelState && resolution.currentNodeKey === resolution.parallelState.parallelNodeKey) {
+        if (handlerDedup) handlerDedup.previousNodeKey = undefined
         const parallelStep = this.applyParallelAutoApprovalStep(
           runtimeGraph,
           executor,
@@ -6312,8 +6449,40 @@ export class ApprovalProductService {
 
       const currentNode = runtimeGraph.nodes.find((node) => node.key === nodeKey)
       if (currentNode?.type === 'handler') {
-        return resolution
+        if (!handlerDedup) return resolution
+        const matches = evaluateHandlerDedup(handlerDedup, executor, nodeKey, resolution.assignments)
+        if (!matches.length) return resolution
+        autoSteps += matches.length
+        reasonChain.push(...matches.map((event) => event.reason))
+        const complete = matches[matches.length - 1].aggregateComplete
+        const matchedUsers = new Set(matches.map((event) => event.source.actorId))
+        for (const event of matches) handlerDedup.history.push({ nodeKey, source: event.source })
+        const next = complete ? executor.resolveAfterHandle(nodeKey) : undefined
+        if (next) {
+          autoSteps += next.autoApprovalEvents.length
+          reasonChain.push(...next.autoApprovalEvents.map((event) => event.reason))
+          for (const event of next.autoApprovalEvents) appendAutoApprovalHistory(history, event)
+        }
+        if (autoSteps > APPROVAL_MAX_AUTO_STEPS) {
+          throw new ServiceError('Approval automatic step limit exceeded', 500, 'APPROVAL_AUTO_STEP_LIMIT_EXCEEDED',
+            { instanceId, autoSteps, lastNodeKey: nodeKey, reasonChain })
+        }
+        if (!next) {
+          return {
+            ...resolution,
+            assignments: resolution.assignments.filter((seat) => seat.assignmentType !== 'user' || !matchedUsers.has(seat.assigneeId)),
+            autoApprovalEvents: [...resolution.autoApprovalEvents, ...matches],
+          }
+        }
+        handlerDedup.previousNodeKey = next.autoApprovalEvents.length ? undefined : nodeKey
+        resolution = {
+          ...next,
+          ccEvents: [...resolution.ccEvents, ...next.ccEvents],
+          autoApprovalEvents: [...resolution.autoApprovalEvents, ...matches, ...next.autoApprovalEvents],
+        }
+        continue
       }
+      if (handlerDedup) handlerDedup.previousNodeKey = undefined
 
       const approvalMode = executor.getApprovalMode(nodeKey)
       const evaluationCandidates = approvalMode === 'sequential'
@@ -6420,6 +6589,7 @@ export class ApprovalProductService {
       }
       resolution = {
         ...nextResolution,
+        ccEvents: [...resolution.ccEvents, ...nextResolution.ccEvents],
         autoApprovalEvents: [
           ...resolution.autoApprovalEvents,
           ...nextResolution.autoApprovalEvents,
@@ -6437,7 +6607,7 @@ export class ApprovalProductService {
     requesterId: string | null,
     history: ApprovalHistoryEntry[],
     autoSteps: number,
-    reasonChain: ApprovalAutoApprovalReason[],
+    reasonChain: string[],
     instanceId: string,
     blockedAutoAssignmentKeys: Set<string>,
   ): { changed: boolean; resolution: ApprovalGraphResolution; autoSteps: number } {
@@ -8729,7 +8899,11 @@ export class ApprovalProductService {
     return { route, totalSteps: executor.totalSteps, truncated }
   }
 
-  async createApproval(request: CreateApprovalRequest, actor: CreateApprovalActor): Promise<UnifiedApprovalDTO> {
+  async createApproval(
+    request: CreateApprovalRequest,
+    actor: CreateApprovalActor,
+    binding?: ApprovalCreateTransactionBinding,
+  ): Promise<UnifiedApprovalDTO> {
     if (!pool) throw new Error('Database not available')
     // RP-1: prefix extracted verbatim into assembleCreationContext (shared with previewApprovalRoute).
     const {
@@ -8745,12 +8919,16 @@ export class ApprovalProductService {
       await this.assembleCreationContext(request, actor)
     const instanceId = crypto.randomUUID()
     const initialResolution = executor.resolveInitialState()
-    const initial = runtimeGraphHasAutoApprovalPolicy(runtimeGraph)
+    const initial = runtimeGraphHasAutomaticPolicy(runtimeGraph)
       ? this.applyAutoApprovalCascade(instanceId, runtimeGraph, executor, initialResolution, actor.userId, [])
       : initialResolution
     const requestNo = await this.allocateRequestNo()
 
     const instanceMetadata: Record<string, unknown> = { templateKey: bundle.template.key }
+    if (binding) {
+      instanceMetadata.stockPreparationHandoffId = binding.stockPreparationHandoffId
+      instanceMetadata.stockPreparationFlowId = binding.stockPreparationFlowId
+    }
     if (designatedFallbackEligibilitySnapshot) {
       instanceMetadata.designatedFallbackEligibility = designatedFallbackEligibilitySnapshot
     }
@@ -8765,6 +8943,7 @@ export class ApprovalProductService {
     try {
       client = await pool.connect()
       await client.query('BEGIN')
+      if (binding) await binding.lock((sql, params) => client!.query(sql, params))
 
       // FWB-0 Layer 2 P1-4: final write-boundary revalidation on the TRANSACTION client
       // immediately before insert. Locks every authority source the subsequent re-read
@@ -8977,6 +9156,12 @@ export class ApprovalProductService {
       // P1#2e REPLACE (family 1) — flag-ON in-txn task_created enqueue at the END of the txn (after every
       // assignment write + same-txn cascade). Flag OFF ⇒ no-op. Legacy post-commit emit stays below.
       await this.enqueueApprovalTaskCreatedEventsInTxn(client, instanceId, createdTaskEvents)
+      if (binding) {
+        await binding.bind((sql, params) => client!.query(sql, params), {
+          instanceId, orgId: approvalOrgId, templateVersionId: bundle.version.id,
+          publishedDefinitionId: bundle.publishedDefinition.id,
+        })
+      }
       await client.query('COMMIT')
     } catch (error) {
       await rollbackQuietly(client)
@@ -10402,7 +10587,7 @@ export class ApprovalProductService {
         [id],
       )
       const instance = instanceResult.rows[0]
-      if (!instance) {
+      if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
         throw new ServiceError('Approval not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
       }
       // P17/P26: admin jump mutates assignments — attendance fails closed before DML.
@@ -10528,7 +10713,7 @@ export class ApprovalProductService {
       const requesterId = requesterSnapshot?.id
       // Admin jump enters the target through the same node-entry path as create/advance,
       // so PR2 auto-approval policies intentionally compose after the jump.
-      const resolution = runtimeGraphHasAutoApprovalPolicy(runtimeGraph)
+      const resolution = runtimeGraphHasAutomaticPolicy(runtimeGraph)
         ? this.applyAutoApprovalCascade(
             id,
             runtimeGraph,
@@ -10536,6 +10721,7 @@ export class ApprovalProductService {
             jumpResolution,
             typeof requesterId === 'string' ? requesterId : null,
             await this.loadApprovalHistory(client, id),
+            await this.loadHandlerDedupContext(client, instance, runtimeGraph, formSnapshot),
           )
         : jumpResolution
       const nextVersion = instance.version + 1
@@ -10563,6 +10749,7 @@ export class ApprovalProductService {
           resolution.totalSteps,
         ],
       )
+      await this.persistParallelFrontier(client, id, resolution)
       // ACTIVATION (nodeEntryEpoch §4·A): admin jump lands the instance on a (re)activated node.
       const jumpEntryEpoch = await this.bumpNodeActivationSeq(client, id)
       const createdTaskEvents = await this.insertAssignments(client, id, resolution.assignments, jumpEntryEpoch)
@@ -10725,7 +10912,7 @@ export class ApprovalProductService {
           [instanceId],
         )
         const instance = instanceResult.rows[0]
-        if (!instance) {
+        if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
           await client.query('ROLLBACK')
           skip(instanceId, 'not-found')
           continue
@@ -11622,7 +11809,7 @@ export class ApprovalProductService {
       // same reason the manual return branch seeds `[]` instead of reading `loadApprovalHistory`
       // (that call's `action:'jump'` row has not committed yet, so the durable to_version floor
       // below cannot yet exclude what it surfaces). A forward jump keeps composing normally.
-      const resolution = runtimeGraphHasAutoApprovalPolicy(runtimeGraph)
+      const resolution = runtimeGraphHasAutomaticPolicy(runtimeGraph)
         ? this.applyAutoApprovalCascade(
             id,
             runtimeGraph,
@@ -11630,6 +11817,7 @@ export class ApprovalProductService {
             jumpResolution,
             typeof requesterId === 'string' ? requesterId : null,
             isBackwardReentryJump ? [] : await this.loadApprovalHistory(client, id),
+            isBackwardReentryJump ? undefined : await this.loadHandlerDedupContext(client, instance, runtimeGraph, formSnapshot),
           )
         : jumpResolution
       if (resolution.status !== 'pending' && !nodeTimeoutTerminalEffectsEnabled()) {
@@ -11667,6 +11855,7 @@ export class ApprovalProductService {
           resolution.totalSteps,
         ],
       )
+      await this.persistParallelFrontier(client, id, resolution)
       // ACTIVATION (nodeEntryEpoch §4·A): timeout-jump re-activates the jump target node.
       const timeoutJumpEntryEpoch = await this.bumpNodeActivationSeq(client, id)
       const createdTaskEvents = await this.insertAssignments(client, id, resolution.assignments, timeoutJumpEntryEpoch)
@@ -11817,7 +12006,7 @@ export class ApprovalProductService {
         [id],
       )
       const instance = instanceResult.rows[0]
-      if (!instance) {
+      if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
         throw new ServiceError('Approval not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
       }
       // Settlement coordination: the handed-over mode exists for cancel-round instances only (r6.1
@@ -11854,8 +12043,6 @@ export class ApprovalProductService {
       // This is the half that makes the legacy doors' published `version` precondition REAL again
       // after they hand their own row lock back (see `ApprovalActionRequest.expectedVersion`): the
       // check below and the write at the end of this method are one transaction under one lock.
-      // Callers that do not set the rider (the `/actions` route, the card wrapper, the after-sales
-      // bridge) are unaffected — `undefined` skips the branch entirely.
       if (request.expectedVersion !== undefined && instance.version !== request.expectedVersion) {
         throw new ServiceError(
           'Approval instance version mismatch',
@@ -11965,6 +12152,15 @@ export class ApprovalProductService {
       const actorCanAct = actorAssignments.length > 0
       const nextVersion = instance.version + 1
 
+      // A previous handler may repeat a submit after their seat has closed. Only someone who
+      // can see this instance may learn its new version. The cancel-round gate already ran.
+      if (request.action === 'handle' && request.handlerVersion !== undefined
+        && request.handlerVersion !== instance.version
+        && (actorCanAct || await canReadApprovalInstance(client, actor.userId, id))) {
+        throw new ServiceError('Approval instance version mismatch', 409, 'APPROVAL_VERSION_CONFLICT', {
+          currentVersion: instance.version,
+        })
+      }
       if (request.action !== 'revoke' && !actorCanAct) {
         throw new ServiceError('Approval assignment not found for actor', 403, 'APPROVAL_ASSIGNMENT_REQUIRED')
       }
@@ -12752,10 +12948,8 @@ export class ApprovalProductService {
         // whether the frozen-schema SELECT below must run even when THIS submit carries no
         // `fieldWrites` key at all — closing the one-key bypass (G-10c) without charging a legacy
         // template (no `required` entry, no `fieldWrites` key) an extra read (G-13 byte-identity).
-        const requiredFieldIdsAtNode = [...resolveFieldAccessAtNodes(runtimeGraph, [currentNodeKey])]
-          .filter(([, access]) => access === 'required')
-          .map(([fieldId]) => fieldId)
-        if (hasFieldWrites || requiredFieldIdsAtNode.length > 0) {
+        const requiredFieldIdsAtNode = requiredHandlerFields(runtimeGraph, currentNodeKey)
+        if (hasFieldWrites || requiredFieldIdsAtNode.size > 0) {
           const schemaResult = await client.query<{ form_schema: Record<string, unknown> }>(
             `SELECT form_schema FROM approval_template_versions WHERE id = $1`,
             [instance.template_version_id],
@@ -12780,39 +12974,19 @@ export class ApprovalProductService {
           // deactivation and the partial-handle branch below, so it fires on EVERY handle submit,
           // including a partial 会签 one (OD-L7B-13) — the obligation binds the submit, not the node's
           // completion.
-          if (requiredFieldIdsAtNode.length > 0) {
-            const requiredFieldIdSet = new Set(requiredFieldIdsAtNode)
-            // NIT-2 / G-9c — `applyHandlerFieldWrites` returns `{ changedFieldIds, revisions }`, no
-            // merged object (the merge itself is a server-side jsonb `||` inside its own UPDATE), so
-            // the effective snapshot is RECONSTRUCTED here rather than re-read inside this transaction.
-            const effectiveFormSnapshot: Record<string, unknown> = { ...formSnapshot }
-            for (const revision of handlerFieldWrite.revisions) {
-              effectiveFormSnapshot[revision.fieldId] = revision.after
+          const effectiveFormSnapshot = { ...formSnapshot }
+          for (const revision of handlerFieldWrite.revisions) effectiveFormSnapshot[revision.fieldId] = revision.after
+          if (requiredFieldIdsAtNode.size) {
+            const fieldId = firstEmptyRequiredHandlerField(requiredFieldIdsAtNode, frozenFormSchema, formSnapshot, effectiveFormSnapshot)
+            if (fieldId) {
+              throw new ServiceError('Required field is empty at this node', 422, 'APPROVAL_HANDLER_REQUIRED_FIELD_EMPTY',
+                { nodeKey: currentNodeKey, fieldId })
             }
-            // OD-L7B-12 — the UNION of pre-write and post-write visibility. A candidate invisible on
-            // BOTH is skipped (an author-configured, never-satisfied visibilityRule must not deadlock
-            // the node — G-12); a candidate visible on EITHER stays enforced, so the actor cannot
-            // discharge the obligation by writing its own driver to hide the field in the same submit
-            // (G-12b) — nor does making a previously-hidden field visible with this submit excuse it.
-            const preWriteVisibleFieldIds = getVisibleFormFieldIds(frozenFormSchema, formSnapshot)
-            const postWriteVisibleFieldIds = getVisibleFormFieldIds(frozenFormSchema, effectiveFormSnapshot)
-            // Declaration order (deterministic, mirrors pin 3's deterministic node key): the FIRST
-            // empty candidate in formSchema.fields order is the one named in the error.
-            for (const field of frozenFormSchema.fields) {
-              if (!requiredFieldIdSet.has(field.id)) continue
-              if (!preWriteVisibleFieldIds.has(field.id) && !postWriteVisibleFieldIds.has(field.id)) continue
-              // OD-L7B-5 — emptiness is `isEmptyValue` VERBATIM (holes and all, §0.2); a value already
-              // filled by the requester at create satisfies it, since the check reads the EFFECTIVE
-              // (post-write) snapshot regardless of who wrote it.
-              if (isEmptyValue(effectiveFormSnapshot[field.id])) {
-                throw new ServiceError(
-                  'Required field is empty at this node',
-                  422,
-                  'APPROVAL_HANDLER_REQUIRED_FIELD_EMPTY',
-                  { nodeKey: currentNodeKey, fieldId: field.id },
-                )
-              }
-            }
+          }
+          // The executor and its assignment resolver both hold this snapshot. Dispatch downstream
+          // seats on the just-submitted form, the same version used by their required-field checks.
+          if (runtimeGraph.policy.handlerDedup === 'adjacent' || runtimeGraph.policy.handlerDedup === 'historical') {
+            Object.assign(formSnapshot, effectiveFormSnapshot)
           }
         }
         // Deactivate the actor's own seat first (会签/或签 both consume it).
@@ -12879,11 +13053,10 @@ export class ApprovalProductService {
           }
         }
 
-        // Advance PAST the handler node. A handler carries no auto-approval policy of its own, but the
-        // NEXT node it advances into may be an approval node with one — run the same cascade the approve
-        // arm does so an empty-assignee/merge on the next node resolves identically.
+        // Advance through the shared cascade. Approval decisions and handler submissions supply
+        // separate evidence for the corresponding policy on each downstream seat.
         let resolution = executor.resolveAfterHandle(currentNodeKey)
-        if (runtimeGraphHasAutoApprovalPolicy(runtimeGraph)) {
+        if (runtimeGraphHasAutomaticPolicy(runtimeGraph)) {
           const requesterId = requesterSnapshot?.id
           resolution = this.applyAutoApprovalCascade(
             id,
@@ -12898,6 +13071,9 @@ export class ApprovalProductService {
             // drop the whole history. Prior-transaction edits are handled inside loadApprovalHistory
             // (it excludes approvals whose audit ordinal precedes the latest content-edit revision).
             handlerFieldWrite.changedFieldIds.length > 0 ? [] : await this.loadApprovalHistory(client, id),
+            await this.loadHandlerDedupContext(client, instance, runtimeGraph, formSnapshot, {
+              nodeKey: currentNodeKey, actorId: actor.userId, hasOpinion: Boolean(request.comment?.trim()),
+            }, handlerFieldWrite.changedFieldIds.length > 0),
           )
         }
         await client.query(
@@ -12918,6 +13094,7 @@ export class ApprovalProductService {
             resolution.totalSteps,
           ],
         )
+        await this.persistParallelFrontier(client, id, resolution)
         // ACTIVATION (nodeEntryEpoch §4·A): completing the handler activates the NEXT node — a new epoch.
         const advanceEntryEpoch = await this.bumpNodeActivationSeq(client, id)
         const createdTaskEvents = await this.insertAssignments(client, id, resolution.assignments, advanceEntryEpoch)
@@ -12944,7 +13121,7 @@ export class ApprovalProductService {
         if (handlerFieldWrite.revisions.length > 0) {
           await this.insertFormFieldRevisions(client, id, currentNodeKey, actor.userId, handlerNodeEpoch, completionAuditId, handlerFieldWrite.revisions)
         }
-        await this.insertAutoApprovalEvents(client, id, nextVersion, resolution.status, resolution.autoApprovalEvents, advanceEntryEpoch)
+        await this.insertAutoApprovalEvents(client, id, nextVersion, resolution.status, resolution.autoApprovalEvents, advanceEntryEpoch, completionAuditId)
         await this.insertCcEvents(client, id, nextVersion, resolution.status, resolution.ccEvents)
         const completionEvent = resolution.status === 'approved'
           ? this.buildCompletionEvent(
@@ -13023,7 +13200,7 @@ export class ApprovalProductService {
         // produces are still chained correctly: `applyAutoApprovalCascade` appends each event into this
         // same array as it evaluates, and `insertAutoApprovalEvents` below persists them with the SAME
         // `toVersion` as the `action:'return'` row, so later evaluations see them via the floor query.
-        const resolution = runtimeGraphHasAutoApprovalPolicy(runtimeGraph)
+        const resolution = runtimeGraphHasAutomaticPolicy(runtimeGraph)
           ? this.applyAutoApprovalCascade(
               id,
               runtimeGraph,
@@ -13492,7 +13669,7 @@ export class ApprovalProductService {
         : isInParallelRegion && parallelState && actorBranchNodeKey
           ? executor.resolveAfterApproveInParallel(actorBranchNodeKey, parallelState)
           : executor.resolveAfterApprove(currentNodeKey)
-      if (!afterSign && runtimeGraphHasAutoApprovalPolicy(runtimeGraph)) {
+      if (!afterSign && runtimeGraphHasAutomaticPolicy(runtimeGraph)) {
         const approvalHistory = await this.loadApprovalHistory(client, id)
         approvalHistory.push({
           nodeKey: currentNodeKey,
@@ -13506,6 +13683,7 @@ export class ApprovalProductService {
           resolution,
           typeof requesterId === 'string' ? requesterId : null,
           approvalHistory,
+          await this.loadHandlerDedupContext(client, instance, runtimeGraph, formSnapshot),
         )
       }
 
@@ -13550,34 +13728,7 @@ export class ApprovalProductService {
         }
       }
 
-      // Manage parallel branch state in `approval_instances.metadata`:
-      //   - If the resolution's `currentNodeKey` equals a parallel fork node
-      //     (either the same one we were already inside, or a brand-new
-      //     parallel region reached after a linear stage), persist / refresh
-      //     `parallelBranchStates` so subsequent dispatches can re-derive
-      //     branch nodes.
-      //   - Otherwise, strip any prior `parallelBranchStates` so the
-      //     instance returns to linear semantics.
-      const resolutionEntersParallel =
-        resolution.parallelState !== undefined
-        && resolution.currentNodeKey === resolution.parallelState.parallelNodeKey
-      if (resolutionEntersParallel && resolution.parallelState) {
-        await client.query(
-          `UPDATE approval_instances
-           SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('parallelBranchStates', $2::jsonb),
-               updated_at = now()
-           WHERE id = $1`,
-          [id, JSON.stringify(buildPersistableParallelState(resolution.parallelState))],
-        )
-      } else if (isInParallelRegion) {
-        await client.query(
-          `UPDATE approval_instances
-           SET metadata = COALESCE(metadata, '{}'::jsonb) - 'parallelBranchStates',
-               updated_at = now()
-           WHERE id = $1`,
-          [id],
-        )
-      }
+      await this.persistParallelFrontier(client, id, resolution, isInParallelRegion)
 
       // ─── Lock §14.3 outlet #5′ (new anchor; registered as #5′) ─────────────────────────────────
       // Lock §3 C-2 「挂点位置」 + §14.2 判据 IV. This is census outlet #5 — `dispatchAction`'s
@@ -13916,6 +14067,9 @@ export class ApprovalProductService {
       // A handed-over transaction is rolled back (and its connection released) by the port alone.
       if (handover) client = null
       await rollbackQuietly(client)
+      if ((error as { code?: unknown })?.code === 'SPF01') {
+        throw new ServiceError('Approval participant is outside the project organization', 403, 'HANDOFF_FLOW_RECIPIENT_UNAVAILABLE')
+      }
       // Values-free mapping for the ONE new error surface this restructure opens. Scoped to the
       // branch that created it: only a `required` dispatch runs under SERIALIZABLE and holds the
       // org advisory lock, so only it can newly raise 40001 (serialization failure) or 40P01
@@ -14090,7 +14244,7 @@ export class ApprovalProductService {
       [id],
     )
     const row = result.rows[0]
-    if (!row) return null
+    if (!row || !(await canAccessBoundHandoffOrg(pool,row,viewerUserId))) return null
 
     const assignmentsResult = await pool.query<ApprovalAssignmentRow>(
       `SELECT * FROM approval_assignments WHERE instance_id = $1 ORDER BY created_at ASC`,
@@ -14969,10 +15123,38 @@ export class ApprovalProductService {
     instanceId: string,
     version: number,
     status: string,
-    autoApprovalEvents: ApprovalGraphAutoApprovalEvent[],
+    autoApprovalEvents: ApprovalGraphAutomaticEvent[],
     entryEpoch: number | null,
+    currentHandleRecordId?: string,
   ): Promise<void> {
     for (const event of autoApprovalEvents) {
+      if ('action' in event) {
+        // Only the initiating manual handle can be in flight. Its audit row is inserted first.
+        const recordId = event.source.recordId ?? currentHandleRecordId
+        if (!recordId) throw new Error('Missing manual handler submission record')
+        await this.insertApprovalRecord(client, instanceId, {
+          action: 'handle',
+          actorId: 'system:auto-approval',
+          actorName: 'System Auto Handling',
+          comment: null,
+          fromStatus: status,
+          toStatus: status,
+          fromVersion: version,
+          toVersion: version,
+          metadata: {
+            nodeKey: event.nodeKey,
+            sourceStep: event.sourceStep,
+            handlerMode: event.handlerMode,
+            aggregateComplete: event.aggregateComplete,
+            autoHandled: true,
+            reason: event.reason,
+            originalHandler: { type: 'user', id: event.source.actorId },
+            matchedAgainst: { nodeKey: event.source.nodeKey, recordId },
+            ...(entryEpoch !== null ? { nodeEntryEpoch: entryEpoch } : {}),
+          },
+        })
+        continue
+      }
       const skipped = event.metadata?.skipped === true
       // The legacy audit action enum has no "skipped automation" value; keep
       // these informational warnings distinct through metadata.skipReason.

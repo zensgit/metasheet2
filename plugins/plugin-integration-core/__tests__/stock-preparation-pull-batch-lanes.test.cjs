@@ -388,7 +388,10 @@ test('a reparented prepared row keeps its values and first batch when the pull r
       assert.equal(first.applied.statusCode, 200, JSON.stringify(first.applied.body))
       assert.equal(first.applied.body.data.pullBatch.batchNo, 1)
       const old = (await sheetRows(h)).find((row) => row.data[h.physical('componentSourceId')] === 'PART-SYN')
-      const prepCells = { [h.physical('materialType')]: 'synthetic-metal', [h.physical('blankType')]: 'synthetic-bar' }
+      const prepCells = {
+        [h.physical('materialType')]: 'synthetic-metal', [h.physical('blankType')]: 'synthetic-bar',
+        [h.physical('demandDate')]: '2028-02-29', [h.physical('leadTimeDays')]: 0,
+      }
 
       // Add versioned PATCH behaviour to this mount's host fake so a subsequent query sees committed cells.
       const queryRecords = h.records.queryRecords

@@ -505,6 +505,33 @@ test('MS-07 the write: one one-key patch on the key column, read back, lock / st
   } finally { h.restore() }
 })
 
+test('MS-07b drawingless parents are an independent opt-in per project that only its admin can set', async () => {
+  const h = mount()
+  try {
+    const { objectId } = seed(h)
+    const other = seed(h, { projectNo: OTHER_PROJECT })
+    const set = (user, policy) => setSwitch(h, user, policy, { body: { confirmProjectNo: PROJECT, policy, setting: 'unnumberedParents' } })
+    assert.equal((await read(h, WORKBENCH_ADMIN)).body.data.allowUnnumberedParents, undefined)
+    assert.equal((await set(WORKBENCH_ADMIN, 'disabled')).body.data.written, false)
+    assert.equal(keyField(h, objectId).property.stockPreparationUnnumberedParents, undefined)
+    assert.equal((await set(PULLER, 'allowed')).statusCode, 403)
+    const enabled = await set(WORKBENCH_ADMIN, 'allowed')
+    assert.equal(enabled.statusCode, 200, JSON.stringify(enabled.body))
+    assert.equal(enabled.body.data.allowUnnumberedParents, true)
+    assert.equal(keyField(h, objectId).property.stockPreparationManualRows, undefined)
+    assert.equal(keyField(h, other.objectId).property.stockPreparationUnnumberedParents, undefined)
+    assert.equal((await set(WORKBENCH_ADMIN, 'allowed')).body.data.written, false)
+    await setSwitch(h, WORKBENCH_ADMIN, 'disabled')
+    assert.equal((await read(h, WORKBENCH_ADMIN)).body.data.allowUnnumberedParents, true)
+    assert.equal((await set(WORKBENCH_ADMIN, 'disabled')).body.data.allowUnnumberedParents, undefined)
+    assert.equal(keyField(h, objectId).property.stockPreparationUnnumberedParents, false)
+    assert.equal((await set(WORKBENCH_ADMIN, 'disabled')).body.data.written, false)
+    assert.equal(keyField(h, objectId).property.stockPreparationManualRows, 'disabled')
+  } finally {
+    h.restore()
+  }
+})
+
 test('MS-08 the read-back: a host that drops or flips the lock, drops the stanza, ignores the value, stores another or cannot be read back → the landed write is audited unconfirmed, then 500 SWITCH_UNCONFIRMED naming the check', async () => {
   // Each double MERGES the patch the way the host does (per key), then misbehaves in exactly one way.
   const cases = [

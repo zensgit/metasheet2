@@ -406,6 +406,7 @@ function manualRowsKeyColumnState(field) {
     policy: stored || MANUAL_ROWS_POLICY_ALLOWED,
     source: stored === null ? 'default' : 'set',
     stored,
+    ...(property.stockPreparationUnnumberedParents === true ? { allowUnnumberedParents: true } : {}),
     locked: property[HUMAN_WRITE_LOCK_PROPERTY_KEY] === HUMAN_WRITE_LOCK_PLM_SYSTEM,
     keyStanza: Boolean(stanza) && stanza.key === true,
   }
@@ -454,7 +455,7 @@ function manualRowsSwitchUnconfirmedError(check) {
  * Refusals (nothing written): 400 POLICY_INVALID; 501 HOST_UNSUPPORTED; 409 KEY_COLUMN_MISSING (the sheet has no key
  * column to carry the switch). A patch the host refuses propagates as the host's error.
  */
-async function setManualRowsPolicy({ provisioning, projectId, objectId, policy } = {}) {
+async function setManualRowsPolicy({ provisioning, projectId, objectId, policy, setting } = {}) {
   if (!MANUAL_ROWS_POLICIES.includes(policy)) {
     throw new StockPreparationManualRowsError(400, 'STOCK_PREP_MANUAL_ROWS_POLICY_INVALID', "policy must be 'allowed' or 'disabled'", { field: 'policy' })
   }
@@ -464,12 +465,14 @@ async function setManualRowsPolicy({ provisioning, projectId, objectId, policy }
   if (!before.present) {
     throw new StockPreparationManualRowsError(409, 'STOCK_PREP_MANUAL_ROWS_KEY_COLUMN_MISSING', 'this project sheet has no unique-key column to carry the manual-rows switch; nothing was written', {})
   }
-  if (before.stored === policy) return { before, after: before, written: false, unconfirmed: null }
+  const parentSetting = setting === 'unnumberedParents'
+  const enabled = policy === MANUAL_ROWS_POLICY_ALLOWED
+  if (parentSetting ? Boolean(before.allowUnnumberedParents) === enabled : before.stored === policy) return { before, after: before, written: false, unconfirmed: null }
   await port.patchObjectFieldProperty({
     projectId,
     objectId,
     fieldId: MANUAL_ROWS_KEY_FIELD_ID,
-    propertyPatch: { [MANUAL_ROWS_POLICY_PROPERTY_KEY]: policy },
+    propertyPatch: parentSetting ? { stockPreparationUnnumberedParents: enabled } : { [MANUAL_ROWS_POLICY_PROPERTY_KEY]: policy },
   })
   let after
   try {
@@ -478,7 +481,7 @@ async function setManualRowsPolicy({ provisioning, projectId, objectId, policy }
     return { before, after: null, written: true, unconfirmed: 'readback' }
   }
   let unconfirmed = null
-  if (!after.present || after.stored !== policy) unconfirmed = 'policy'
+  if (!after.present || (parentSetting ? Boolean(after.allowUnnumberedParents) !== enabled : after.stored !== policy)) unconfirmed = 'policy'
   else if (after.locked !== before.locked) unconfirmed = 'lock'
   else if (after.keyStanza !== before.keyStanza) unconfirmed = 'key_stanza'
   return { before, after, written: true, unconfirmed }

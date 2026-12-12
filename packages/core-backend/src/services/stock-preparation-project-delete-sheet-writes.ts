@@ -16,7 +16,7 @@ export interface ProjectDeleteSheetWrites {
   deleteDedicatedSheet(): Promise<number>
 }
 
-function refuse(reason: 'UNAVAILABLE' | 'AMBIGUOUS' | 'STALE'): never {
+function refuse(reason: 'UNAVAILABLE' | 'AMBIGUOUS' | 'STALE' | 'BUSY'): never {
   const code = 'STOCK_PREPARATION_PROJECT_DELETE_' + reason
   throw Object.assign(new Error(code), { status: reason === 'UNAVAILABLE' ? 503 : 409, code })
 }
@@ -33,7 +33,7 @@ const permissionSql = {
 // Created only by the host after live administrator/membership authorization. Bind the writer to
 // the existing transaction and its verified selection. Each method has a fixed table + predicate.
 export async function prepareProjectDeleteSheetWrites(
-  tx: RowTransaction, tenantId: string, projectNo: string, plan: ProjectDeleteSheetSelection,
+  tx: RowTransaction, tenantId: string, projectNo: string, plan: ProjectDeleteSheetSelection, actor?: string,
 ): Promise<ProjectDeleteSheetWrites> {
   const [session] = await tx.query("SELECT current_setting('session_replication_role') <> 'replica' AS origin")
   if (session?.origin !== true) refuse('UNAVAILABLE')
@@ -71,6 +71,30 @@ export async function prepareProjectDeleteSheetWrites(
       if (rows.length !== 1) refuse('AMBIGUOUS')
     }
     await bumpSheetPermissionVersions(client, [...affected])
+    if (dedicated) {
+      if (!actor) refuse('UNAVAILABLE')
+      // The platform admin, active org, exact registry binding and dedicated sheet lock have all
+      // been proven. Keep the immutable selected rows, per-step state, previous values and audit.
+      const batches = await tx.query(`SELECT id FROM public.stock_prep_row_handoffs
+        WHERE sheet_id=$1 AND tenant_id=$2 AND project_no=$3 AND project_sealed_at IS NULL ORDER BY id FOR UPDATE NOWAIT`,
+        [dedicated, tenantId, projectNo])
+      if (batches.length) {
+        const ids = batches.map(row => row.id)
+        const notices = await tx.query(`SELECT n.status FROM public.stock_prep_row_handoff_notices n
+          JOIN public.stock_prep_row_handoff_events e ON e.operation_id=n.operation_id
+          WHERE e.batch_id=ANY($1::uuid[]) AND n.status IN ('pending','sending')
+          ORDER BY n.operation_id,n.recipient FOR UPDATE OF n NOWAIT`,[ids])
+        if (notices.some(n => n.status === 'sending')) refuse('BUSY')
+        await tx.query(`UPDATE public.stock_prep_row_handoff_notices n SET status='cancelled',changed_at=now()
+          FROM public.stock_prep_row_handoff_events e WHERE n.operation_id=e.operation_id
+          AND e.batch_id=ANY($1::uuid[]) AND n.status='pending'`,[ids])
+        await tx.query('UPDATE public.stock_prep_row_handoff_items SET project_sealed_at=now() WHERE batch_id=ANY($1::uuid[])',[ids])
+        await tx.query('UPDATE public.stock_prep_row_handoffs SET project_sealed_at=now(), project_sealed_by=$2 WHERE id=ANY($1::uuid[])',[ids,actor])
+      }
+      // A submitted approval also guards ordinary deletes, independently of the handoff. Restrict
+      // its exception to DELETE on this exact host-authorized dedicated sheet for this transaction.
+      await tx.query("SELECT set_config('metasheet.stock_prep_purge_sheet',$1,true)",[dedicated])
+    }
   }
   return {
     async deleteDependency(table) {

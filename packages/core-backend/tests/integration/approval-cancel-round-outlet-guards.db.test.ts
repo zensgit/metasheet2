@@ -359,6 +359,15 @@ describeIfDatabase('cancel-round outlet guards (§14.3 #2/#4/#6/#7/#7′/#8): a 
         `SELECT version, status FROM approval_instances WHERE id = $1`,
         [cancelRoundInstanceId],
       )
+      if (action === 'handle') {
+        const stale = await jsonRequest(baseUrl, `/api/approvals/${cancelRoundInstanceId}/actions`, approverToken, {
+          method: 'POST', body: { action, expectedVersion: before.rows[0].version + 1 },
+        })
+        expect(stale.status).toBe(409)
+        const refusal = await stale.json()
+        expect(refusal).toMatchObject({ error: { code: 'CANCEL_ROUND_OUTLET_FORBIDDEN' } })
+        expect(refusal).not.toHaveProperty('error.details.currentVersion')
+      }
       await expect(
         service.dispatchAction(
           cancelRoundInstanceId,

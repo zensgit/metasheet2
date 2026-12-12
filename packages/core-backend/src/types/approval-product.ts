@@ -755,10 +755,13 @@ export interface ApprovalGraph {
   edges: ApprovalEdge[]
 }
 
+export type HandlerDedupPolicy = 'none' | 'adjacent' | 'historical'
+
 export interface RuntimePolicy {
   allowRevoke: boolean
   revokeBeforeNodeKeys?: string[]
   autoApproval?: AutoApprovalPolicy
+  handlerDedup?: HandlerDedupPolicy
 }
 
 export interface AutoApprovalPolicy {
@@ -978,6 +981,7 @@ export interface ApprovalAssignmentDTO {
 
 export interface UnifiedApprovalDTO {
   id: string
+  attendanceRequestId?: string | null
   sourceSystem: string
   externalApprovalId: string | null
   workflowKey: string | null
@@ -1149,10 +1153,11 @@ export interface ApprovalActionRequest {
    * version the write lands on. Passing it here makes it a real precondition again: the check and
    * the write happen in ONE transaction under ONE lock, the way the doors' inline DML used to.
    *
-   * Absent ⇒ no version check at all (`/actions`, the DingTalk card wrapper and the after-sales
-   * bridge have no version concept and never set it) — byte-identical to today for them.
+   * Callers that omit this precondition retain their existing behavior.
    */
   expectedVersion?: number
+  /** Version displayed by the handler form, checked under the instance lock after action eligibility. */
+  handlerVersion?: number
 }
 
 export interface ApprovalTemplateListItemDTO {

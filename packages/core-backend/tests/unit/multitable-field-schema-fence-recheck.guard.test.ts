@@ -115,6 +115,7 @@ const W4C0_REASON =
  * of sites under that key. Verdicts follow ADR §3.11 (必接 / 免检 / 非数据写入者).
  */
 const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
+  NONWRITER('routes/univer-meta.ts :: manualRowRecheck :: <no in-tree call>', '1', 'preWriteGuard passed by value to RecordWriteService.patchRecords. It rechecks the selected family and updates only its identity and links. The service rechecks all touched fields under its fence and performs the record writes (row 1).'),
   // ── 必接 (rows 1–7, row 13 non-scoped) ─────────────────────────────────────────────────────────────
   MUST('multitable/record-write-service.ts :: RecordWriteService.patchRecords :: enterLinkWriterFencePlan', '1', '`fieldById` loaded + validated before the fence (bulk / AI / OAPI batch / record-version restore).'),
   MUST('multitable/record-write-service.ts :: RecordWriteService.patchRecords :: fenceWriterEntry', '1', 'same transaction, the non-link branch of the fence if/else.'),

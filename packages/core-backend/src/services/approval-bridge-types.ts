@@ -15,6 +15,9 @@ import type { EffectiveNodeOperations } from './approval-effective-node-operatio
 
 export interface UnifiedApprovalDTO {
   id: string
+  stockPreparationHandoffId?: string
+  stockPreparationFlowId?: string
+  attendanceRequestId?: string | null
   sourceSystem: string
   externalApprovalId: string | null
   workflowKey: string | null
@@ -52,6 +55,10 @@ export interface UnifiedApprovalDTO {
    * enforcement is server-side.
    */
   fieldAccess?: Record<string, NodeFieldAccess> | null
+  /** Whether the current handler node requires a completion comment. */
+  handlerOpinionRequired?: boolean
+  /** Version paired with the viewer's current handler form. */
+  version?: number
   /**
    * Lock-5 §2.3 / gate A-2 — the ACTOR-SCOPED effective per-node operation policy for THIS viewer
    * at their claimed seat(s). Present ONLY on the DETAIL read (`getApproval`) — the list DTO stays

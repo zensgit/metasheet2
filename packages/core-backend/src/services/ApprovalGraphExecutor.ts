@@ -65,6 +65,26 @@ export interface ApprovalGraphAutoApprovalEvent {
   metadata?: Record<string, unknown>
 }
 
+export interface HandlerSubmission {
+  nodeKey: string
+  actorId: string
+  hasOpinion: boolean
+  /** The current manual submission receives its audit ID after resolution, in the same transaction. */
+  recordId?: string
+}
+
+export interface ApprovalGraphAutoHandlerEvent {
+  action: 'handle'
+  nodeKey: string
+  sourceStep: number
+  reason: 'handler-dedup-adjacent' | 'handler-dedup-historical'
+  handlerMode: HandlerMode
+  aggregateComplete: boolean
+  source: HandlerSubmission
+}
+
+export type ApprovalGraphAutomaticEvent = ApprovalGraphAutoApprovalEvent | ApprovalGraphAutoHandlerEvent
+
 /**
  * Per-branch runtime state tracked in `approval_instances.metadata.parallelBranchStates`
  * while an instance is inside a parallel-gateway region.
@@ -115,7 +135,7 @@ export interface ApprovalGraphResolution {
   totalSteps: number
   assignments: ApprovalGraphAssignment[]
   ccEvents: ApprovalCcEvent[]
-  autoApprovalEvents: ApprovalGraphAutoApprovalEvent[]
+  autoApprovalEvents: ApprovalGraphAutomaticEvent[]
   /**
    * Aggregation mode of the node that was just resolved away from (by `resolveAfterApprove`).
    * `null` for `resolveInitialState`, `resolveReturnToNode`, and non-approval advancement paths.
@@ -1435,9 +1455,8 @@ export class ApprovalGraphExecutor {
         }
       }
 
-      // Lock-3 §2.2 R-4: a handler PAUSES the instance exactly as an approval node does — resolve its
-      // roster from the FROZEN snapshot (same `assignmentResolver`), insert assignments, wait. It differs
-      // in what may then happen (submit-only; §2.2 is in the route dispatch). NO auto-pass arm: a handler
+      // Resolve the handler roster from the frozen snapshot. The service applies handlerDedup to
+      // these seats before inserting the pending assignments. A handler
       // carries no empty-assignee/fallback key (§1.2), so an empty RESOLUTION at dispatch is the shipped
       // APPROVAL_ASSIGNEE_EMPTY 400 — never a silent skip of 财务打款/盖章. `source_step` uses the SEPARATE
       // handler ordinal (§1.4 / OD-L3-5b); the display `currentStep` is approval steps completed so far

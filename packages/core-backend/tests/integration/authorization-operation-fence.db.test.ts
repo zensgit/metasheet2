@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { CompiledQuery, Kysely, PostgresDialect } from 'kysely'
 import { Client, Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { AUTHORIZATION_INPUT_STATEMENTS, withAuthorizationInputTransaction } from '../../src/rbac/authorization-input-lock'
 import type { AuthorizationInputTransactionRunner } from '../../src/rbac/authorization-input-lock'
 import { AUTHORIZATION_OPERATION_FENCE_TABLES, assertAuthorizationOperationReadReady, assertAuthorizationOperationSchema } from '../../src/admin/authorization-operation-fence'
+import { installStockPrepHandoffRecordGuard } from '../../src/db/migrations/zzzz20261211123500_create_stock_prep_row_handoffs'
 
 const url = process.env.PERMISSION_COMMAND_FENCE_DATABASE_URL
 if (url) {
@@ -172,7 +174,53 @@ suite('authorization operation table fence on a migrated synthetic database', ()
     } finally { await other.query('ROLLBACK') }
   })
 
+  it('accepts the migrated handoff guard, the original guard and the preceding schema', async () => {
+    const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: url }) }) })
+    const rollback = new Error('rollback fixture')
+    try {
+      await expect(db.transaction().execute(async tx => {
+        const query = (statement: string, values?: unknown[]) => tx.executeQuery<Record<string, unknown>>(CompiledQuery.raw(statement, values))
+        await query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+        await assertAuthorizationOperationSchema(query)
+        await query('SET LOCAL search_path TO public')
+        await installStockPrepHandoffRecordGuard(tx, false)
+        await query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+        await assertAuthorizationOperationSchema(query)
+        await query('DROP FUNCTION public.guard_stock_prep_handoff_record() CASCADE')
+        await assertAuthorizationOperationSchema(query)
+        throw rollback
+      })).rejects.toBe(rollback)
+    } finally { await db.destroy() }
+  })
+
+  it('accepts the exact handoff recipient functions and the preceding schema without either function', async () => {
+    const query = (sql: string, params?: unknown[]) => other.query(sql, params)
+    await other.query('BEGIN')
+    try {
+      await other.query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+      const installed = await other.query(`SELECT proname FROM pg_proc WHERE pronamespace='public'::regnamespace
+        AND proname IN ('check_stock_prep_handoff_approval_recipient','stock_prep_handoff_recipient_in_org') ORDER BY proname`)
+      expect(installed.rows.map(row => row.proname)).toEqual([
+        'check_stock_prep_handoff_approval_recipient', 'stock_prep_handoff_recipient_in_org',
+      ])
+      await assertAuthorizationOperationSchema(query)
+      await other.query('DROP FUNCTION public.check_stock_prep_handoff_approval_recipient() CASCADE')
+      await other.query('DROP FUNCTION public.stock_prep_handoff_recipient_in_org(text,text,text)')
+      await assertAuthorizationOperationSchema(query)
+    } finally { await other.query('ROLLBACK') }
+  })
+
   for (const { name, ddl } of [
+    { name: 'missing handoff recipient predicate', ddl: 'DROP FUNCTION public.stock_prep_handoff_recipient_in_org(text,text,text)' },
+    { name: 'missing handoff recipient trigger function', ddl: 'DROP FUNCTION public.check_stock_prep_handoff_approval_recipient() CASCADE' },
+    { name: 'changed handoff recipient function body', ddl: `CREATE OR REPLACE FUNCTION public.check_stock_prep_handoff_approval_recipient()
+        RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$` },
+    { name: 'changed handoff recipient function execution settings', ddl: 'ALTER FUNCTION public.stock_prep_handoff_recipient_in_org(text,text,text) SET search_path TO public' },
+    { name: 'extra handoff recipient function overload', ddl: "CREATE FUNCTION public.stock_prep_handoff_recipient_in_org(integer) RETURNS boolean LANGUAGE sql AS 'SELECT true'" },
+    { name: 'changed handoff guard body', ddl: `CREATE OR REPLACE FUNCTION public.guard_stock_prep_handoff_record()
+        RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic drift'; END $$` },
+    { name: 'changed handoff guard execution settings', ddl: 'ALTER FUNCTION public.guard_stock_prep_handoff_record() SET search_path TO public' },
+    { name: 'extra handoff guard overload', ddl: "CREATE FUNCTION public.guard_stock_prep_handoff_record(integer) RETURNS integer LANGUAGE sql AS 'SELECT 0'" },
     { name: 'partial directory ownership review foreign keys', ddl: `ALTER TABLE public.directory_account_owner_reviews
         DROP CONSTRAINT directory_account_owner_reviews_source_integration_id_fkey` },
     { name: 'changed directory ownership review deletion behavior', ddl: `ALTER TABLE public.directory_account_owner_reviews

@@ -1396,12 +1396,18 @@ async function fillChildAssembly(fixture) {
   await fixture.records.recordsApi.patchRecord({
     sheetId: bolts.sheetId,
     recordId: bolts.id,
-    changes: { materialType: 'synthetic-metal', blankType: 'synthetic-bar', stockPreparationStatus: 'synthetic-ready', notes: 'synthetic note' },
+    changes: {
+      materialType: 'synthetic-metal', blankType: 'synthetic-bar', stockPreparationStatus: 'synthetic-ready',
+      demandDate: '2028-02-29', leadTimeDays: 4, notes: 'synthetic note',
+    },
   })
   await fixture.records.recordsApi.patchRecord({
     sheetId: nuts.sheetId,
     recordId: nuts.id,
-    changes: { materialType: 'synthetic-metal', blankType: 'synthetic-sheet', stockPreparationStatus: null },
+    changes: {
+      materialType: 'synthetic-metal', blankType: 'synthetic-sheet', stockPreparationStatus: null,
+      leadTimeDays: 0, demandDate: null,
+    },
   })
   return { bolts, nuts }
 }
@@ -1423,6 +1429,9 @@ async function testReparentedPullPreservesPrepValuesInFillView() {
   const dryRun = await fixture.preview()
   assert.equal(dryRun.status, 'ready')
   assert.equal(JSON.stringify(dryRun.evidence).includes('synthetic-metal'), false)
+  assert.equal(JSON.stringify(dryRun.evidence).includes('2028-02-29'), false)
+  assert.equal(bolts.data.active, true)
+  assert.equal(fixture.records.rows.length, 3)
   const result = await fixture.apply(dryRun)
   assert.equal(result.apply.counts.created, 5)
   assert.equal(result.apply.counts.inactive, 3)
@@ -1439,24 +1448,31 @@ async function testReparentedPullPreservesPrepValuesInFillView() {
   assert.equal(newBolts.data.materialType, 'synthetic-metal')
   assert.equal(newBolts.data.blankType, 'synthetic-bar')
   assert.equal(newBolts.data.stockPreparationStatus, 'synthetic-ready')
+  assert.equal(newBolts.data.demandDate, '2028-02-29')
+  assert.equal(newBolts.data.leadTimeDays, 4)
   assert.equal(newBolts.data.notes, undefined)
   const newNuts = activeRows.find((row) => row.data.componentSourceId === 'PART-C')
   assert.notEqual(newNuts.id, nuts.id)
   assert.equal(newNuts.data.materialType, 'synthetic-metal')
   assert.equal(newNuts.data.blankType, 'synthetic-sheet')
   assert.equal(newNuts.data.stockPreparationStatus ?? null, null)
+  assert.equal(newNuts.data.demandDate, undefined)
+  assert.equal(newNuts.data.leadTimeDays, 0)
   const newPart = activeRows.find((row) => row.data.componentSourceId === 'PART-D')
   assert.equal(newPart.data.materialType, undefined)
 
   await fixture.records.recordsApi.patchRecord({
     sheetId: newBolts.sheetId,
     recordId: newBolts.id,
-    changes: { materialType: 'synthetic-edited-after-pull' },
+    changes: { materialType: 'synthetic-edited-after-pull', leadTimeDays: 2, demandDate: '2028-03-06' },
   })
   const replay = await fixture.apply(await fixture.preview())
   assert.equal(replay.apply.counts.created, 0)
   assert.equal(replay.apply.counts.inactive, 0)
-  assert.equal((await visible()).find((row) => row.id === newBolts.id).data.materialType, 'synthetic-edited-after-pull')
+  const afterReplay = (await visible()).find((row) => row.id === newBolts.id)
+  assert.equal(afterReplay.data.materialType, 'synthetic-edited-after-pull')
+  assert.equal(afterReplay.data.leadTimeDays, 2)
+  assert.equal(afterReplay.data.demandDate, '2028-03-06')
 }
 
 async function testReparentedPullHoldsMultipleNewPositions() {
@@ -1472,6 +1488,50 @@ async function testReparentedPullHoldsMultipleNewPositions() {
   assert.equal(result.apply.counts.held, 2)
   assert.equal(bolts.data.active, true)
   assert.equal(fixture.records.rows.filter((row) => row.data.componentSourceId === 'PART-B').length, 1)
+}
+
+async function testReparentedPullChecksStoredDatesAndLeads() {
+  for (const demandDate of ['2028-02-29T16:00:00.000Z', '2028-02-29 16:00:00+00', '2028/2/29', '２０２８年２月２９日']) {
+    const fixture = createReparentedPullFixture()
+    const { bolts } = await fillChildAssembly(fixture)
+    await fixture.records.recordsApi.patchRecord({ sheetId: bolts.sheetId, recordId: bolts.id, changes: { demandDate } })
+    fixture.pullFromUpperAssembly()
+    await fixture.apply(await fixture.preview())
+    const successor = fixture.records.rows.find((row) => row.id !== bolts.id && row.data.componentSourceId === 'PART-B')
+    assert.equal(successor.data.demandDate, demandDate)
+  }
+
+  for (const invalid of [
+    { demandDate: '2027-02-29' }, { demandDate: '2028-02-29Z' }, { demandDate: '2028-02-29T25:00:00Z' },
+    { demandDate: 123 }, { demandDate: '²⁰²⁸-02-29' }, { leadTimeDays: -1 }, { leadTimeDays: 0.5 }, { leadTimeDays: '4' },
+  ]) {
+    const fixture = createReparentedPullFixture()
+    const { bolts } = await fillChildAssembly(fixture)
+    await fixture.records.recordsApi.patchRecord({ sheetId: bolts.sheetId, recordId: bolts.id, changes: invalid })
+    fixture.pullFromUpperAssembly()
+    const dryRun = await fixture.preview()
+    assert.equal(dryRun.status, 'manual_confirm_required')
+    assert.ok(dryRun.evidence.plan.conflictTypes.includes('carry_conflicting_source_content'))
+    await fixture.apply(dryRun, { acceptManualConfirmHold: true })
+    assert.equal(bolts.data.active, true)
+    assert.deepEqual(fixture.records.rows.filter((r) => r.data.componentSourceId === 'PART-B').map((r) => r.id), [bolts.id])
+  }
+}
+
+async function testDirectParentChangeDoesNotGuessDateInputsByPartId() {
+  const fixture = createReparentedPullFixture((data) => {
+    data.DN_PDM_BomDetailsInfo.find((row) => row.part_id === 'PART-B').bom_pid = 'BOM-D'
+    data.DN_PDM_BomHeadInfo.push({ part_id: 'PART-D', bom_id: 'BOM-D', SysVer: 'V1', bom_able: true })
+  })
+  const { bolts } = await fillChildAssembly(fixture)
+  fixture.pullFromUpperAssembly()
+  const dryRun = await fixture.preview()
+  await fixture.apply(dryRun, { acceptManualConfirmHold: true })
+  const successor = fixture.records.rows.find((row) => row.id !== bolts.id && row.data.componentSourceId === 'PART-B')
+  assert.deepEqual(JSON.parse(successor.data.path), ['PART-UP', 'PART-D', 'PART-B'])
+  assert.equal(successor.data.leadTimeDays, undefined)
+  assert.equal(successor.data.demandDate, undefined)
+  assert.equal(bolts.data.demandDate, '2028-02-29')
 }
 
 async function testReparentedPullHoldsChangedDrawing() {
@@ -1682,7 +1742,7 @@ async function testReparentedPullHoldsConcurrentPrepEdit() {
   const patchRecord = fixture.records.recordsApi.patchRecord
   fixture.records.recordsApi.patchRecord = async (input) => {
     if (input.recordId === bolts.id && input.changes.active === false) {
-      await patchRecord({ sheetId: bolts.sheetId, recordId: bolts.id, changes: { materialType: 'synthetic-edited-during-pull' } })
+      await patchRecord({ sheetId: bolts.sheetId, recordId: bolts.id, changes: { materialType: 'synthetic-edited-during-pull', demandDate: '2028-03-01', leadTimeDays: 6 } })
     }
     return patchRecord(input)
   }
@@ -1700,6 +1760,28 @@ async function testReparentedPullHoldsConcurrentPrepEdit() {
   assert.equal(bolts.data.active, false)
   const newBolts = fixture.records.rows.find((row) => row.id !== bolts.id && row.data.componentSourceId === 'PART-B')
   assert.equal(newBolts.data.materialType, 'synthetic-edited-during-pull')
+  assert.equal(newBolts.data.demandDate, '2028-03-01')
+  assert.equal(newBolts.data.leadTimeDays, 6)
+}
+
+async function testReparentedPullRechecksDateInputsBeforeReplacement() {
+  for (const change of [{ demandDate: '2028-03-01' }, { leadTimeDays: 5 }]) {
+    const fixture = createReparentedPullFixture()
+    const { bolts } = await fillChildAssembly(fixture)
+    fixture.pullFromUpperAssembly()
+    const dryRun = await fixture.preview()
+    const queryRecords = fixture.records.recordsApi.queryRecords
+    fixture.records.recordsApi.queryRecords = async (input) => {
+      const result = await queryRecords(input)
+      // A host reporting a changed cell with the same version must still be refused.
+      if (input.filters?.idempotencyKey === bolts.data.idempotencyKey) Object.assign(result[0].data, change)
+      return result
+    }
+    await assert.rejects(() => fixture.apply(dryRun),
+      (e) => e.code === 'STOCK_PREP_CHANGE_PLAN_STALE' && e.details.reason === 'prep_predecessor_changed')
+    assert.equal(bolts.data.active, true)
+    assert.deepEqual(fixture.records.rows.filter((r) => r.data.componentSourceId === 'PART-B').map((r) => r.id), [bolts.id])
+  }
 }
 
 async function testExistingInactiveRowsRequireSeparateRepair() {
@@ -1733,8 +1815,11 @@ async function main() {
   await testReparentedPullRollsBackWhenRetirementFails()
   await testReparentedPullHoldsMultipleNewPositions()
   await testReparentedPullHoldsChangedDrawing()
+  await testReparentedPullChecksStoredDatesAndLeads()
+  await testDirectParentChangeDoesNotGuessDateInputsByPartId()
   await testReparentedPullRetryAfterFailedCreate()
   await testReparentedPullHoldsConcurrentPrepEdit()
+  await testReparentedPullRechecksDateInputsBeforeReplacement()
   await testReparentedPullPreservesPrepValuesInFillView()
   await testRegistryListsConfiguredMetadataWithoutTargetSecrets()
   await testDryRunRequiresAllowlistedParametersAndStoresToken()

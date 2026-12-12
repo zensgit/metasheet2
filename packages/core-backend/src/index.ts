@@ -442,6 +442,8 @@ import './services/notification-adapter-bootstrap'
 import { meNotificationPreferencesRouter } from './routes/me-notification-preferences'
 import { adminDirectoryOrgTransfersRouter } from './routes/admin-directory-org-transfers'
 import { configureUserAccessBatchCapacity } from './auth/user-access-capacity'
+import { startHandoffNoticeRecovery } from './multitable/stock-preparation-row-handoff'
+import { stockPrepProjectSheetsEnabledForManualRows } from './multitable/stock-preparation-manual-rows-gate'
 import { startDirectorySyncScheduler, stopDirectorySyncScheduler } from './directory/directory-sync-scheduler'
 import { canaryRoutes } from './routes/canary-routes'
 import { CanaryRouter } from './canary/CanaryRouter'
@@ -690,6 +692,8 @@ export class MetaSheetServer {
   // the durable boot asserts THIS bit.
   private automationServiceReady = false
   private apiGateway?: APIGateway
+  private stopHandoffNoticeRecovery?: () => Promise<void>
+  private stopHandoffFlowRecovery?: () => Promise<void>
   private yjsCleanupTimer?: NodeJS.Timeout
   /** The orderly stop of the realtime record documents; set where they are started. */
   private stopYjsDocuments?: () => Promise<'done' | 'out-of-time' | 'failed'>
@@ -4187,6 +4191,10 @@ export class MetaSheetServer {
     // completion listeners remain attached, so a terminal event emitted by already-admitted work is not lost.
     const approvalProducerDrains: Array<Promise<unknown>> = []
     approvalProducerDrains.push(this.observeShutdownTask(this.closeHttpServerForShutdown()))
+    if (this.stopHandoffFlowRecovery) {
+      approvalProducerDrains.push(this.observeShutdownTask(this.stopHandoffFlowRecovery()))
+      this.stopHandoffFlowRecovery = undefined
+    }
     // Right after the listener closed: fence new requests, then end the remaining client connections
     // once the documents have drained, within the connection cap. Clear timers on every exit.
     const clientConnections = this.closeClientConnectionsForShutdown(yjsDocumentsStopping)
@@ -4383,6 +4391,8 @@ export class MetaSheetServer {
         }
       })())
     }
+
+    if (this.stopHandoffNoticeRecovery) shutdownTasks.push(this.stopHandoffNoticeRecovery())
 
     shutdownTasks.push((async () => {
       try {
@@ -4808,6 +4818,16 @@ export class MetaSheetServer {
           // a throwing logger must not turn into an unhandled rejection
         }
       })
+
+    if (stockPrepProjectSheetsEnabledForManualRows()) {
+      const noticePool = poolManager.get()
+      this.stopHandoffNoticeRecovery = startHandoffNoticeRecovery(noticePool.query.bind(noticePool), err =>
+        this.logger.warn('Stock-preparation handoff delivery recovery failed', { code: (err as {code?:string})?.code }))
+      const { startHandoffFlowRecovery } = await import('./multitable/stock-preparation-handoff-flow')
+      const { createStockPreparationHandoffFlowDependencies } = await import('./routes/stock-preparation-row-handoffs')
+      this.stopHandoffFlowRecovery = startHandoffFlowRecovery(createStockPreparationHandoffFlowDependencies(), err =>
+        this.logger.warn('Stock-preparation handoff flow recovery failed', { code: (err as {code?:string})?.code }))
+    }
 
     // COMPOSITION ROOT of batch runs: first-stage limit approved by the owner on December 9.
     configureUserAccessBatchCapacity(3000)

@@ -2885,6 +2885,7 @@ describe('UserManagementView', () => {
 
     const searchInput = container!.querySelector('input[type="search"]')
     expect(searchInput).toBeInstanceOf(HTMLInputElement)
+    expect(searchInput?.getAttribute('placeholder')).toBe('搜索邮箱、登录名、手机号、姓名、员工号、部门或用户 ID')
     expect((searchInput as HTMLInputElement).value).toBe('')
   })
 
@@ -6571,6 +6572,387 @@ describe('UserManagementView authorization handlers', () => {
     const created = postCalls().find((call) => call.url === '/api/admin/users')
     expect(created?.body.admissionNamespaces).toEqual(['stock-prep'])
     expect(created?.body.roleId).toBe('missing-role')
+  })
+
+  function attendanceEmployeePreset(admissionNamespaces: string[], permissions = ['attendance:read', 'attendance:write']) {
+    return {
+      id: 'attendance-employee',
+      name: '考勤员工',
+      description: '适用于日常打卡与补卡申请。',
+      productMode: 'attendance',
+      role: 'user',
+      roleId: 'attendance_employee',
+      permissions,
+      admissionNamespaces,
+      homePath: '/attendance',
+      welcomeTitle: '欢迎',
+      checklist: [],
+    }
+  }
+
+  async function chooseCreatePreset(root: HTMLElement, label: string, presetId: string): Promise<void> {
+    const nameInput = Array.from(root.querySelectorAll<HTMLInputElement>('.user-admin__panel--create input')).find((input) => input.placeholder === '姓名')
+    if (!nameInput) throw new Error('name input missing')
+    nameInput.value = '林岚'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    const preset = Array.from(root.querySelectorAll('select')).find((select) => select.innerHTML.includes(label))
+    if (!(preset instanceof HTMLSelectElement)) throw new Error('preset select missing')
+    preset.value = presetId
+    preset.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+  }
+
+  it('shows 考勤 as a checkable plugin for the attendance employee preset when the catalog list is empty', async () => {
+    install({
+      presets: [attendanceEmployeePreset([])],
+      roleItems: [{
+        id: 'attendance_employee',
+        name: 'Attendance Employee',
+        memberCount: 0,
+        permissions: ['attendance:read', 'attendance:write'],
+        updatedAt: '2026-11-01T00:00:00.000Z',
+        admissionNamespaces: [],
+      }],
+    })
+    const root = await mount()
+    await chooseCreatePreset(root, '考勤员工', 'attendance-employee')
+    const offer = root.querySelector('[data-testid="create-admission-namespaces"]')
+    expect(offer?.textContent).toContain('考勤')
+    expect(offer?.textContent).toContain('可查看本人考勤、上下班打卡和申请补卡。')
+    expect(offer?.textContent).not.toContain('没有可勾选的插件使用')
+    const box = Array.from(offer?.querySelectorAll('input') ?? []).find((input) => input.parentElement?.textContent?.includes('考勤'))
+    if (!(box instanceof HTMLInputElement)) throw new Error('attendance checkbox missing')
+    expect(box.checked).toBe(true)
+    findButtonByText(root, '创建用户').click()
+    await confirmAdminAuthorization(root)
+    await waitForCondition(() => postCalls().some((call) => call.url === '/api/admin/users'))
+    expect(postCalls().find((call) => call.url === '/api/admin/users')?.body.admissionNamespaces).toEqual(['attendance'])
+  })
+
+  it.each([true, false])('applies only the chosen self-service permissions to a plain invite (enabled=%s)', async enabled => {
+    install({
+      presets: [attendanceEmployeePreset(['attendance'])],
+      roleItems: [{ id: 'attendance_employee', name: '员工', permissions: ['attendance:read', 'attendance:write'], admissionNamespaces: ['attendance'] }],
+    })
+    const root = await mount()
+    await chooseCreatePreset(root, '考勤员工', '')
+    const selector = '[data-testid="create-admission-namespaces"] input'
+    const box = root.querySelector<HTMLInputElement>(selector)!
+    expect(box.checked).toBe(true)
+    if (!enabled) { box.click(); await flushUi() }
+    findButtonByText(root, '创建用户').click()
+    await waitForCondition(() => Boolean(root.querySelector('[data-testid="admin-authorization-dialog"]')))
+    expect(root.querySelector('[data-testid="admin-authorization-dialog"]')?.textContent).toContain(
+      enabled ? 'attendance' : '不会开通插件使用',
+    )
+    await confirmAdminAuthorization(root)
+    await waitForCondition(() => postCalls().some(call => call.url === '/api/admin/users'))
+    const body = postCalls().find(call => call.url === '/api/admin/users')!.body
+    expect(body.admissionNamespaces).toEqual(enabled ? ['attendance'] : [])
+    expect(body.presetId).toBe(enabled ? 'attendance-employee' : undefined)
+    expect(body.roleId).toBe(enabled ? 'attendance_employee' : undefined)
+    await waitForCondition(() => root.querySelector('[data-testid="created-attendance-result"]')?.textContent?.includes('员工考勤未开通') === true)
+    // The common fixture returns a successful account creation and no active namespace.
+    expect(root.querySelector('[data-testid="created-attendance-result"]')?.textContent).toContain('员工考勤未开通')
+    expect(root.querySelector<HTMLInputElement>(selector)?.checked).toBe(true)
+  })
+
+  it('keeps employee attendance unavailable when this administrator cannot read the attendance setup', async () => {
+    install({
+      presets: [attendanceEmployeePreset(['attendance'])],
+      roleItems: [{ id: 'attendance_employee', name: '员工', permissions: ['attendance:read', 'attendance:write'], admissionNamespaces: ['attendance'] }],
+    })
+    const original = apiFetchMock.getMockImplementation()!
+    apiFetchMock.mockImplementation(async (input, init) => {
+      if (String(input).startsWith('/api/attendance/groups?')) return createJsonResponse({ ok: false }, 403)
+      return original(input, init)
+    })
+    const root = await mount()
+    const input = root.querySelector<HTMLInputElement>('[data-testid="create-admission-namespaces"] input')!
+    expect(input.disabled).toBe(true)
+    expect(input.checked).toBe(false)
+    expect(root.textContent).toContain('暂不能在本次邀请中开通员工考勤')
+  })
+
+  it('does not preselect a broadened employee role for an ordinary invitation', async () => {
+    install({
+      presets: [attendanceEmployeePreset(['attendance'])],
+      roleItems: [{ id: 'attendance_employee', name: '员工', permissions: ['attendance:read', 'attendance:write', 'attendance:approve'], admissionNamespaces: ['attendance'] }],
+    })
+    const root = await mount()
+    expect(root.querySelector('[data-testid="create-admission-namespaces"] input')).toBeNull()
+  })
+
+  it('keeps the reported attendance plugin visible and does not invent extra namespaces', async () => {
+    install({
+      presets: [attendanceEmployeePreset(['attendance'])],
+      roleItems: [{
+        id: 'attendance_employee',
+        name: 'Attendance Employee',
+        memberCount: 0,
+        permissions: ['attendance:read', 'attendance:write'],
+        updatedAt: '2026-11-01T00:00:00.000Z',
+        admissionNamespaces: ['attendance'],
+      }],
+    })
+    const root = await mount()
+    await chooseCreatePreset(root, '考勤员工', 'attendance-employee')
+    const offer = root.querySelector('[data-testid="create-admission-namespaces"]')
+    expect(offer?.textContent).toContain('考勤')
+    expect(offer?.textContent).not.toContain('目录没有列出插件范围')
+    expect(offer?.querySelectorAll('input')).toHaveLength(1)
+  })
+
+  it('explains where to fix attendance when the preset cannot offer the plugin', async () => {
+    install({
+      presets: [attendanceEmployeePreset([], ['multitable:read'])],
+      roleItems: [{
+        id: 'attendance_employee',
+        name: 'Attendance Employee',
+        memberCount: 0,
+        permissions: ['multitable:read'],
+        updatedAt: '2026-11-01T00:00:00.000Z',
+        admissionNamespaces: [],
+      }],
+    })
+    const root = await mount()
+    await chooseCreatePreset(root, '考勤员工', 'attendance-employee')
+    const blocked = root.querySelector('[data-testid="attendance-plugin-offer-blocked"]')
+    expect(blocked?.textContent).toContain('没有可勾选的考勤插件')
+    expect(blocked?.textContent).toContain('考勤读取和考勤写入')
+    expect(blocked?.querySelector('a')?.getAttribute('href')).toBe('/admin/roles')
+    expect(root.querySelector('[data-testid="create-admission-namespaces"]')?.textContent).not.toContain('没有可勾选的插件使用')
+    expect(root.querySelector('[data-testid="create-admission-namespaces"] input')).toBeNull()
+  })
+
+  function attendanceEnableImpact() {
+    const permission = (code: string, effective: boolean) => ({
+      code,
+      sources: [
+        { kind: 'direct', id: null },
+        { kind: 'legacy', id: null },
+        { kind: 'role', id: 'attendance_employee' },
+      ],
+      effective,
+    })
+    return {
+      sourceChanges: [],
+      admissionChanges: [{ namespace: 'attendance', before: false, after: true, cause: 'explicit' }],
+      scopeCleanup: [],
+      effectiveBefore: [permission('attendance:read', false), permission('attendance:write', false)],
+      effectiveAfter: [permission('attendance:read', true), permission('attendance:write', true)],
+      retainedOtherGrants: [],
+      warnings: [],
+    }
+  }
+
+  it('previews and confirms attendance for one employee without changing another member', async () => {
+    const admissions: Record<string, Array<{ namespace: string; enabled: boolean; effective: boolean; hasRole: boolean; updatedAt: string | null }>> = {
+      'user-1': [{ namespace: 'attendance', enabled: false, effective: false, hasRole: true, updatedAt: null }],
+      'user-2': [{ namespace: 'attendance', enabled: false, effective: false, hasRole: true, updatedAt: null }],
+    }
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : {}
+      if (url.pathname === '/api/admin/roles') {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            items: [{
+              id: 'attendance_employee',
+              name: 'Attendance Employee',
+              memberCount: 1,
+              permissions: ['attendance:read', 'attendance:write'],
+              updatedAt: '2026-11-01T00:00:00.000Z',
+              admissionNamespaces: ['attendance'],
+            }],
+          },
+        })
+      }
+      if (url.pathname === '/api/admin/access-presets') {
+        return createJsonResponse({ ok: true, data: { items: [] }, capabilities: { explicitNamespaceAdmission: true } })
+      }
+      if (url.pathname === '/api/admin/users' && method === 'GET') {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            items: [
+              { id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true, is_admin: false },
+              { id: 'user-2', email: 'bravo@example.com', name: 'Bravo', role: 'user', is_active: true, is_admin: false },
+            ],
+            total: 2,
+          },
+        })
+      }
+      const accessMatch = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/access$/)
+      if (accessMatch) {
+        const userId = decodeURIComponent(accessMatch[1] ?? '')
+        return createJsonResponse({
+          ok: true,
+          data: {
+            user: { id: userId, name: userId === 'user-1' ? 'Alpha' : 'Bravo', role: 'user', is_active: true, is_admin: false },
+            roles: ['attendance_employee'],
+            permissions: ['attendance:read', 'attendance:write'],
+            isAdmin: false,
+          },
+        })
+      }
+      const admissionMatch = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/member-admission$/)
+      if (admissionMatch) {
+        const userId = decodeURIComponent(admissionMatch[1] ?? '')
+        return createJsonResponse({
+          ok: true,
+          data: {
+            userId,
+            accountEnabled: true,
+            platformAdminEnabled: false,
+            attendanceAdminEnabled: false,
+            businessRoleIds: [],
+            directoryMemberships: [],
+            dingtalk: { grant: { enabled: false } },
+            namespaceAdmissions: admissions[userId] ?? [],
+          },
+        })
+      }
+      if (url.pathname === '/api/admin/authorization-operations/preview' && method === 'POST') {
+        return createJsonResponse({ expectedVersion: 'opaque-v1:' + 'a'.repeat(64), impact: attendanceEnableImpact() })
+      }
+      if (url.pathname === '/api/admin/authorization-operations' && method === 'POST') {
+        const targetUserId = typeof body.targetUserId === 'string' ? body.targetUserId : ''
+        const rows = admissions[targetUserId]
+        const change = Array.isArray(body.admissionChanges) ? body.admissionChanges[0] as { namespace?: string; enabled?: boolean } : undefined
+        const row = rows?.find((item) => item.namespace === change?.namespace)
+        if (row && change) {
+          row.enabled = change.enabled === true
+          row.effective = row.enabled && row.hasRole
+        }
+        return createJsonResponse({
+          status: 'committed',
+          clientOperationId: body.clientOperationId,
+          receipt: {
+            targetUserId,
+            action: body.action,
+            impact: attendanceEnableImpact(),
+            resultVersion: 'opaque-v1:' + 'b'.repeat(64),
+          },
+        })
+      }
+      if (url.pathname.endsWith('/dingtalk-access')) {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            provider: 'dingtalk',
+            requireGrant: false,
+            grant: { exists: false, enabled: false, grantedBy: null, createdAt: null, updatedAt: null },
+            identity: { exists: false, corpId: null, unionId: null, openId: null, hasUnionId: false, hasOpenId: false, lastLoginAt: null, createdAt: null, updatedAt: null },
+          },
+        })
+      }
+      if (method === 'GET') return createJsonResponse({ ok: true, data: { items: [] } })
+      return createJsonResponse({ ok: false, error: { message: 'unexpected' } }, 500)
+    })
+    const root = await mount()
+    await openListedUser(root, 'Alpha')
+    const card = root.querySelector('.user-admin__role-card--namespace')
+    expect(card?.textContent).toContain('考勤')
+    expect(card?.textContent).toContain('已分配角色')
+    expect(card?.textContent).toContain('插件使用未开通')
+    expect(card?.textContent).toContain('当前不可用')
+    findButtonByText(card as HTMLElement, '开通插件使用').click()
+    await confirmAdminAuthorization(root)
+    await waitForCondition(() => root.textContent?.includes('已开通 attendance 插件使用') ?? false)
+    expect(root.textContent).toContain('当前实际可用')
+    const commits = postCalls().filter((call) => call.url === '/api/admin/authorization-operations')
+    expect(commits).toHaveLength(1)
+    expect(commits[0]?.body.targetUserId).toBe('user-1')
+    expect(commits[0]?.body.admissionChanges).toEqual([{ namespace: 'attendance', enabled: true }])
+    expect(admissions['user-2']?.[0]?.enabled).toBe(false)
+    expect(admissions['user-2']?.[0]?.effective).toBe(false)
+  })
+
+  it('shows the preview failure code and does not submit attendance enablement', async () => {
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = new URL(String(input), 'http://localhost')
+      const method = (init?.method || 'GET').toUpperCase()
+      if (url.pathname === '/api/admin/roles') {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            items: [{
+              id: 'attendance_employee',
+              name: 'Attendance Employee',
+              memberCount: 1,
+              permissions: ['attendance:read', 'attendance:write'],
+              updatedAt: '2026-11-01T00:00:00.000Z',
+              admissionNamespaces: ['attendance'],
+            }],
+          },
+        })
+      }
+      if (url.pathname === '/api/admin/access-presets') {
+        return createJsonResponse({ ok: true, data: { items: [] }, capabilities: { explicitNamespaceAdmission: true } })
+      }
+      if (url.pathname === '/api/admin/users' && method === 'GET') {
+        return createJsonResponse({
+          ok: true,
+          data: { items: [{ id: 'user-1', email: 'alpha@example.com', name: 'Alpha', role: 'user', is_active: true, is_admin: false }], total: 1 },
+        })
+      }
+      const accessMatch = url.pathname.match(/^\/api\/admin\/users\/([^/]+)\/access$/)
+      if (accessMatch) {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            user: { id: 'user-1', name: 'Alpha', role: 'user', is_active: true, is_admin: false },
+            roles: ['attendance_employee'],
+            permissions: ['attendance:read', 'attendance:write'],
+            isAdmin: false,
+          },
+        })
+      }
+      if (url.pathname.endsWith('/member-admission')) {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            userId: 'user-1',
+            accountEnabled: true,
+            platformAdminEnabled: false,
+            attendanceAdminEnabled: false,
+            businessRoleIds: [],
+            directoryMemberships: [],
+            dingtalk: { grant: { enabled: false } },
+            namespaceAdmissions: [{ namespace: 'attendance', enabled: false, effective: false, hasRole: true, updatedAt: null }],
+          },
+        })
+      }
+      if (url.pathname === '/api/admin/authorization-operations/preview' && method === 'POST') {
+        return createJsonResponse({ ok: false, error: { code: 'AUTHORIZATION_OPERATION_FENCE_UNAVAILABLE', message: 'Authorization operation input fence is unavailable' } }, 503)
+      }
+      if (url.pathname.endsWith('/dingtalk-access')) {
+        return createJsonResponse({
+          ok: true,
+          data: {
+            provider: 'dingtalk',
+            requireGrant: false,
+            grant: { exists: false, enabled: false, grantedBy: null, createdAt: null, updatedAt: null },
+            identity: { exists: false, corpId: null, unionId: null, openId: null, hasUnionId: false, hasOpenId: false, lastLoginAt: null, createdAt: null, updatedAt: null },
+          },
+        })
+      }
+      if (method === 'GET') return createJsonResponse({ ok: true, data: { items: [] } })
+      return createJsonResponse({ ok: false, error: { message: 'unexpected' } }, 500)
+    })
+    const root = await mount()
+    await openListedUser(root, 'Alpha')
+    const card = root.querySelector('.user-admin__role-card--namespace')
+    if (!(card instanceof HTMLElement)) throw new Error('attendance card missing')
+    findButtonByText(card, '开通插件使用').click()
+    await waitForCondition(() => root.textContent?.includes('数据库结构没有通过授权操作校验') ?? false)
+    const confirm = root.querySelector('[data-testid="admin-authorization-confirm"]')
+    expect(confirm instanceof HTMLButtonElement && confirm.disabled).toBe(true)
+    expect(postCalls().some((call) => call.url === '/api/admin/authorization-operations')).toBe(false)
+    expect(root.textContent).toContain('本次没有提交。')
   })
 
   it('blocks create until explicit namespace capability is loaded and does not replay a 409 role write', async () => {

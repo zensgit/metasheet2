@@ -1710,6 +1710,7 @@ exec npx vitest run \
   approval-condition-summary \
   approval-date-picker-values \
   approval-detail-field \
+  approval-detail-handler \
   approval-detail-record-table \
   approval-e2e-lifecycle \
   approval-e2e-permissions \
@@ -1868,6 +1869,7 @@ exec npx vitest run \
   DirectoryDeprovisionEvidencePanel.spec.ts \
   DirectoryIntegrationIdentityPanel.spec.ts \
   directoryManagementView \
+  directoryMemberComparison \
   employeeCardOAuthFlow \
   featureFlagsApprovalMobile \
   ForcePasswordChangeView.spec.ts \
@@ -2158,6 +2160,7 @@ exec npx vitest run \
   shellOrgChipState.spec.ts \
   shellRecentOpens.spec.ts \
   statusTag \
+  stock-prep-flow-context.spec.ts \
   StockPreparationCodeHelp \
   stockPreparationConfirmationQueue \
   StockPreparationDashboardView \

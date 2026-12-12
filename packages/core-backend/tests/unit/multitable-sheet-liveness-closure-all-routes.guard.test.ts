@@ -1074,6 +1074,29 @@ const COMMENT_ID_ROUTES = [
 ]
 
 const COVERED: Record<string, CoveredFile> = {
+  'routes/stock-preparation-row-handoffs.ts': {
+    minHandlers: 5,
+    minInScope: 5,
+    exempt: {
+      'GET /stock-prep-flow-context/:instanceId': {
+        reason: 'INSTANCE-ADDRESSED read: first admits the native approval, then resolves the original sheet only '
+          + 'from its live server-owned handoff binding. Inside the read transaction, explicit capability denial '
+          + 'and SheetNotLiveError precede every material/field read. The generic sheet-address scanner cannot '
+          + 'propagate the nested transaction callback; pin that complete sequence here.',
+        stillTrue: (h) => {
+          const code = h.code.replace(/\s+/g, ' ')
+          const admission = code.indexOf('canReadApprovalInstance(')
+          const binding = code.indexOf('WHERE f.instance_id=$1 AND h.project_sealed_at IS NULL')
+          const capability = code.indexOf('resolveSheetCapabilitiesForAccess(query, linked.sheet_id, access)')
+          const denial = code.indexOf("if (!auth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN'")
+          const liveness = code.indexOf("if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(linked.sheet_id, auth.sheetLiveness)")
+          const read = code.indexOf('loadItems(query, linked.id)')
+          return admission >= 0 && binding > admission && capability > binding && denial > capability
+            && liveness > denial && read > liveness
+        },
+      },
+    },
+  },
   'routes/api-tokens.ts': {
     minHandlers: 15,
     minInScope: 7,
