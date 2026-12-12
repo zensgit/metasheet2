@@ -2222,6 +2222,7 @@ const EXPECTED_ATTENDANCE_SUITES = Object.freeze([
   'tests/integration/attendance-plugin.test.ts',
   'tests/integration/attendance-punch-org-resolution.db.test.ts',
   'tests/integration/attendance-report-cleaning-proposal.db.test.ts',
+  'tests/integration/attendance-report-session-org.db.test.ts',
   'tests/integration/attendance-result-edit.test.ts',
   'tests/integration/attendance-role-template-runtime.db.test.ts',
   'tests/integration/attendance-role-writers-transaction.db.test.ts',

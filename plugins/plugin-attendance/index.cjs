@@ -25651,6 +25651,7 @@ module.exports = {
           res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
           return null
         },
+        report: legacySelfService,
         requestList: req => ({ ...legacySelfService(req), tripOrgId: getAuthenticatedOrgId(req) }),
         async tripAction(req, res) {
           const trip = await resolveBusinessTripActionScope(req, res, normalizeUuidString(req.params.id))
@@ -25670,9 +25671,9 @@ module.exports = {
       },
     })
 
-    // Slotted create handlers record their own outcome. Other self-service families count once
+    // Slotted create handlers record their own outcome. Ordinary route families count once
     // here, after resolution, using the org actually chosen (or the refusal) on this request.
-    async function resolveSelfServiceRoute(req, res, routeFamily, kind = 'selfService') {
+    async function resolveAttendanceRouteScope(req, res, routeFamily, kind = 'selfService') {
       const scope = await resolveAttendanceSessionOrgV1(req, res, kind)
       if (attendanceSessionOrgShadowRecorder) {
         const userId = attendanceSessionOrgEnforce ? getAuthenticatedUserId(req) : getUserId(req)
@@ -25683,6 +25684,11 @@ module.exports = {
         })
       }
       return scope
+    }
+
+    async function resolveAttendanceReportOrgV1(req, res, routeFamily) {
+      const scope = await resolveAttendanceRouteScope(req, res, routeFamily, 'report')
+      return scope?.orgId ?? null
     }
 
     function resolveAttendanceRequestNamedOrgId(req, orgId) {
@@ -26728,8 +26734,8 @@ module.exports = {
       }
     }
 
-    async function loadAttendanceSchedulerScopesForAction(req, res, { action, actorAccess } = {}) {
-      const access = actorAccess ?? await resolveAttendanceSchedulerScopeActor(req, res)
+    async function loadAttendanceSchedulerScopesForAction(req, res, { action, actorAccess, orgId } = {}) {
+      const access = actorAccess ?? await resolveAttendanceSchedulerScopeActor(req, res, orgId)
       if (!access) return null
       if (access.fullAdmin) return { access, scopes: [] }
 
@@ -31123,7 +31129,7 @@ module.exports = {
           return
         }
 
-        const scope = await resolveSelfServiceRoute(req, res, 'POST /api/attendance/punch', 'punch')
+        const scope = await resolveAttendanceRouteScope(req, res, 'POST /api/attendance/punch', 'punch')
         if (!scope) return
         const { orgId } = scope
         const rawOccurredAt = null
@@ -31581,7 +31587,7 @@ module.exports = {
           return
         }
 
-        const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/punch/events')
+        const scope = await resolveAttendanceRouteScope(req, res, 'GET /api/attendance/punch/events')
         if (!scope) return
         const { orgId } = scope
         const targetUserId = parsed.data.userId ?? requesterId
@@ -31928,16 +31934,16 @@ module.exports = {
 	      'GET',
 	      '/api/attendance/manual-missed-punch-reminders/candidates',
 	      async (req, res) => {
+	        const orgId = await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/manual-missed-punch-reminders/candidates')
+	        if (!orgId) return
 	        const schema = z.object({
 	          userId: z.string().optional(),
-	          orgId: z.string().optional(),
 	          from: z.string().min(1),
 	          to: z.string().min(1),
 	        })
 
 	        const parsed = schema.safeParse({
 	          userId: typeof req.query.userId === 'string' ? req.query.userId : undefined,
-	          orgId: typeof req.query.orgId === 'string' ? req.query.orgId : undefined,
 	          from: typeof req.query.from === 'string' ? req.query.from : undefined,
 	          to: typeof req.query.to === 'string' ? req.query.to : undefined,
 	        })
@@ -31947,7 +31953,6 @@ module.exports = {
 	          return
 	        }
 
-	        const orgId = getOrgId(req)
 	        const { page, pageSize, offset } = parsePagination(req.query)
 	        const dateRange = resolveAttendanceDateRange(parsed.data.from, parsed.data.to)
 	        if (!dateRange.ok) {
@@ -31955,7 +31960,7 @@ module.exports = {
 	          return
 	        }
 	        const { from, to } = dateRange
-	        const access = await loadAttendanceSchedulerScopesForAction(req, res, { action: 'remind' })
+	        const access = await loadAttendanceSchedulerScopesForAction(req, res, { action: 'remind', orgId })
 	        if (!access) return
 	        if (!access.access.fullAdmin && access.scopes.length === 0) {
 	          respondAttendanceSchedulerScopeForbidden(res)
@@ -32019,7 +32024,11 @@ module.exports = {
 	      'POST',
 	      '/api/attendance/manual-missed-punch-reminders/enqueue',
 	      async (req, res) => {
+	        const orgId = await resolveAttendanceReportOrgV1(req, res, 'POST /api/attendance/manual-missed-punch-reminders/enqueue')
+	        if (!orgId) return
 	        const schema = z.object({
+	          // Enforcement has already checked this selector. Legacy keeps the strict payload.
+	          ...(attendanceSessionOrgEnforce ? { orgId: z.unknown().optional() } : {}),
 	          recordIds: z.array(z.string().min(1)).min(1).max(50),
 	          message: z.string().min(1).max(500),
 	          idempotencyKey: z.string().min(1).max(200),
@@ -32041,13 +32050,12 @@ module.exports = {
 	        }
 	        const recordIds = sortedUnique(normalizedRecordIds)
 
-	        const orgId = getOrgId(req)
 	        const actorId = getUserId(req)
 	        if (!actorId) {
 	          res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
 	          return
 	        }
-	        const access = await loadAttendanceSchedulerScopesForAction(req, res, { action: 'remind' })
+	        const access = await loadAttendanceSchedulerScopesForAction(req, res, { action: 'remind', orgId })
 	        if (!access) return
 	        if (!access.access.fullAdmin && access.scopes.length === 0) {
 	          respondAttendanceSchedulerScopeForbidden(res)
@@ -32252,9 +32260,10 @@ module.exports = {
 	      'GET',
 	      '/api/attendance/anomalies',
 	      withPermission('attendance:read', async (req, res) => {
+	        const orgId = await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/anomalies')
+	        if (!orgId) return
 	        const schema = z.object({
 		          userId: z.string().optional(),
-	          orgId: z.string().optional(),
 	          from: z.string().optional(),
 	          to: z.string().optional(),
 	          filter: z.enum(['all', 'owed_punch']).optional(),
@@ -32262,7 +32271,6 @@ module.exports = {
 
 	        const parsed = schema.safeParse({
 	          userId: typeof req.query.userId === 'string' ? req.query.userId : undefined,
-	          orgId: typeof req.query.orgId === 'string' ? req.query.orgId : undefined,
 	          from: typeof req.query.from === 'string' ? req.query.from : undefined,
 	          to: typeof req.query.to === 'string' ? req.query.to : undefined,
 	          filter: typeof req.query.filter === 'string' ? req.query.filter : undefined,
@@ -32279,7 +32287,6 @@ module.exports = {
 	          return
 	        }
 
-	        const orgId = getOrgId(req)
 	        const targetUserId = parsed.data.userId ?? requesterId
 	        if (targetUserId !== requesterId) {
 	          const allowed = await canAccessOtherUsers(requesterId)
@@ -32351,6 +32358,11 @@ module.exports = {
 	            const port = attendanceW4SegmentCalculationPort
 	            if (!port || typeof port.resolveOrgSegmentCalculationPosture !== 'function') {
 	              throw new HttpError(503, 'W4_WRITE_BOUNDARY_UNAVAILABLE', 'Canonical attendance write boundary unavailable')
+	            }
+	            // W4 rollout keys are lowercase. A differently cased session org has
+	            // no posture of its own in W4, even when the lowercase UUID exists.
+	            if (attendanceSessionOrgEnforce && orgId !== orgId.toLowerCase()) {
+	              return { effectiveState: 'legacy', referenceSegments: false }
 	            }
 	            return port.resolveOrgSegmentCalculationPosture(trx, orgId)
 	          })
@@ -32539,20 +32551,28 @@ module.exports = {
 	      })
 	    )
 
+      const applyAttendanceCleaning = createAttendanceCleaningApplyHandler({
+        getUserId, getTokenSubject: getAuthenticatedTokenSubjectUserId,
+        sessionOrgEnforced: attendanceSessionOrgEnforce,
+        loadSettings: () => loadSettings(db, { failClosed: true }),
+        getAuthority: () => context.services?.attendanceMultitableCleaningAuthority,
+        getBoundary: () => w4CleaningRecordOperationBoundary,
+      })
       context.api.http.addRoute('POST', '/api/attendance/report-records/:recordId/cleaning-apply',
-        withPermission('attendance:admin', createAttendanceCleaningApplyHandler({
-          getUserId, getOrgId, getTokenSubject: getAuthenticatedTokenSubjectUserId,
-          loadSettings: () => loadSettings(db, { failClosed: true }),
-          getAuthority: () => context.services?.attendanceMultitableCleaningAuthority,
-          getBoundary: () => w4CleaningRecordOperationBoundary,
-        })))
+        withPermission('attendance:admin', async (req, res) => {
+          const orgId = await resolveAttendanceReportOrgV1(req, res, 'POST /api/attendance/report-records/:recordId/cleaning-apply')
+          if (!orgId) return
+          return applyAttendanceCleaning(req, res, orgId)
+        }))
 
 	    context.api.http.addRoute(
 	      'POST',
 	      '/api/attendance/anomaly-result-edits',
 	      withPermission('attendance:admin', async (req, res) => {
+	        const orgId = await resolveAttendanceReportOrgV1(req, res, 'POST /api/attendance/anomaly-result-edits')
+	        if (!orgId) return
 	        const schema = z.object({
-	          orgId: z.string().optional(),
+	          orgId: attendanceSessionOrgEnforce ? z.unknown() : z.string().optional(),
 	          recordId: z.string().uuid(),
 	          targetStatus: z.enum(['normal', 'late', 'early_leave', 'late_early', 'partial', 'absent', 'adjusted']),
 	          reason: z.string().max(500).optional(),
@@ -32580,7 +32600,6 @@ module.exports = {
 	          res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
 	          return
 	        }
-	        const orgId = getOrgId(req)
 
 	        // idempotencyKey REQUIRED, trim 1..200; the server NEVER generates one. Missing/blank/oversized → 400,
 	        // writes nothing.
@@ -32684,6 +32703,8 @@ module.exports = {
 	      'POST',
 	      '/api/attendance/records/:id/recompute',
 	      withPermission('attendance:admin', async (req, res) => {
+	        const orgId = await resolveAttendanceReportOrgV1(req, res, 'POST /api/attendance/records/:id/recompute')
+	        if (!orgId) return
 	        const schema = z.object({
 		          policy: z.enum(['frozen_prior', 'current_policy']).default('frozen_prior'),
 		          // Required stable caller UUID — no server random fallback (lock §4.1).
@@ -32718,9 +32739,9 @@ module.exports = {
 	          const outcome = await w4RecordOperationBoundary.execute({
 	            kind: 'recompute',
 	            operationId,
-	            correlationId: `recompute:${getOrgId(req)}:${recordId}:${parsed.data.policy}`,
+	            correlationId: `recompute:${orgId}:${recordId}:${parsed.data.policy}`,
 	            routeInput: {
-	              orgId: getOrgId(req),
+	              orgId,
 	              actorId: actorUserId,
 	              tokenSubjectUserId: getAuthenticatedTokenSubjectUserId(req) ?? actorUserId,
 		              recordId,
@@ -32747,6 +32768,8 @@ module.exports = {
 	      'POST',
 	      '/api/attendance/records/:id/ops-retirement',
 	      withPermission('attendance:admin', async (req, res) => {
+	        const orgId = await resolveAttendanceReportOrgV1(req, res, 'POST /api/attendance/records/:id/ops-retirement')
+	        if (!orgId) return
 	        const schema = z.object({
 	          reason: z.string().min(1).max(2000),
 	          ticket: z.string().min(1).max(128),
@@ -32782,9 +32805,9 @@ module.exports = {
 	          const outcome = await w4RecordOperationBoundary.execute({
 	            kind: 'ops_retirement',
 	            operationId,
-	            correlationId: `ops-retirement:${getOrgId(req)}:${recordId}:${parsed.data.ticket}`,
+	            correlationId: `ops-retirement:${orgId}:${recordId}:${parsed.data.ticket}`,
 	            routeInput: {
-	              orgId: getOrgId(req),
+	              orgId,
 	              actorId: actorUserId,
 	              tokenSubjectUserId: getAuthenticatedTokenSubjectUserId(req) ?? actorUserId,
 	              actorPosture: 'attendance_admin',
@@ -32812,16 +32835,16 @@ module.exports = {
 	      'GET',
 	      '/api/attendance/summary',
 	      withPermission('attendance:read', async (req, res) => {
+        const orgId = await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/summary')
+        if (!orgId) return
         const schema = z.object({
           userId: z.string().optional(),
-          orgId: z.string().optional(),
           from: z.string().optional(),
           to: z.string().optional(),
         })
 
         const parsed = schema.safeParse({
           userId: typeof req.query.userId === 'string' ? req.query.userId : undefined,
-          orgId: typeof req.query.orgId === 'string' ? req.query.orgId : undefined,
           from: typeof req.query.from === 'string' ? req.query.from : undefined,
           to: typeof req.query.to === 'string' ? req.query.to : undefined,
         })
@@ -32846,7 +32869,6 @@ module.exports = {
           }
         }
 
-	        const orgId = getOrgId(req)
 	        const dateRange = resolveAttendanceDateRange(parsed.data.from, parsed.data.to)
 	        if (!dateRange.ok) {
 	          res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: dateRange.message } })
@@ -32880,16 +32902,16 @@ module.exports = {
       'GET',
       '/api/attendance/reports/requests',
       withPermission('attendance:read', async (req, res) => {
+        const orgId = await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/reports/requests')
+        if (!orgId) return
         const schema = z.object({
           userId: z.string().optional(),
-          orgId: z.string().optional(),
           from: z.string().optional(),
           to: z.string().optional(),
         })
 
         const parsed = schema.safeParse({
           userId: typeof req.query.userId === 'string' ? req.query.userId : undefined,
-          orgId: typeof req.query.orgId === 'string' ? req.query.orgId : undefined,
           from: typeof req.query.from === 'string' ? req.query.from : undefined,
           to: typeof req.query.to === 'string' ? req.query.to : undefined,
         })
@@ -32914,7 +32936,6 @@ module.exports = {
           }
         }
 
-	        const orgId = getOrgId(req)
 	        const dateRange = resolveAttendanceDateRange(parsed.data.from, parsed.data.to)
 	        if (!dateRange.ok) {
 	          res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: dateRange.message } })
@@ -37325,6 +37346,7 @@ module.exports = {
 	          routeInput.overrideMetrics,
 	        )
 	        return Object.freeze({
+	          ...(attendanceSessionOrgEnforce ? { requireExactOrgKey: true } : {}),
 	          orgId,
 	          actorId: String(routeInput.actorId),
 	          actorPosture,
@@ -37570,6 +37592,7 @@ module.exports = {
         }
         const policy = routeInput.policy === 'current_policy' ? 'current_policy' : 'frozen_prior'
 	        return Object.freeze({
+          ...(attendanceSessionOrgEnforce ? { requireExactOrgKey: true } : {}),
           orgId,
           actorId: String(routeInput.actorId),
           actorPosture,
@@ -37812,6 +37835,7 @@ module.exports = {
         const record = await loadW4c3cRecordSubjectForOperation(trx, orgId, recordId)
         if (!record) throw new HttpError(404, 'ATTENDANCE_RECORD_NOT_FOUND', 'attendance record not found')
 	        return Object.freeze({
+          ...(attendanceSessionOrgEnforce ? { requireExactOrgKey: true } : {}),
           orgId,
           actorId: String(routeInput.actorId),
           actorPosture,
@@ -38093,7 +38117,7 @@ module.exports = {
           return
         }
 
-        const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/requests', 'requestList')
+        const scope = await resolveAttendanceRouteScope(req, res, 'GET /api/attendance/requests', 'requestList')
         if (!scope) return
         const { orgId } = scope
         const targetUserId = parsed.data.userId ?? requesterId
@@ -38177,7 +38201,7 @@ module.exports = {
         }
 
         try {
-          const tripScope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/requests/:id', 'tripAction')
+          const tripScope = await resolveAttendanceRouteScope(req, res, 'GET /api/attendance/requests/:id', 'tripAction')
           if (!tripScope) return
           const { orgId } = tripScope
           if (tripScope.businessTrip) await attendanceBusinessTripService.member(db, orgId, getAuthenticatedUserId(req))
@@ -38371,7 +38395,7 @@ module.exports = {
             return
           }
           try {
-            const tripScope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/requests/:id/cancel-round', 'tripAction')
+            const tripScope = await resolveAttendanceRouteScope(req, res, 'GET /api/attendance/requests/:id/cancel-round', 'tripAction')
             if (!tripScope) return
             const request = await loadCancelRoundRequestForViewer(requestId, tripScope.orgId, viewerId)
             if (!request) {
@@ -38424,7 +38448,7 @@ module.exports = {
             ? parsed.data.reason.trim()
             : null
           try {
-            const tripScope = await resolveSelfServiceRoute(req, res, 'POST /api/attendance/requests/:id/cancel-round', 'tripAction')
+            const tripScope = await resolveAttendanceRouteScope(req, res, 'POST /api/attendance/requests/:id/cancel-round', 'tripAction')
             if (!tripScope) return
             const request = await loadCancelRoundRequestForViewer(requestId, tripScope.orgId, viewerId)
             if (!request) {
@@ -38541,7 +38565,7 @@ module.exports = {
             return
           }
           try {
-            const tripScope = await resolveSelfServiceRoute(req, res, 'POST /api/attendance/requests/:id/cancel-round/actions', 'tripAction')
+            const tripScope = await resolveAttendanceRouteScope(req, res, 'POST /api/attendance/requests/:id/cancel-round/actions', 'tripAction')
             if (!tripScope) return
             const request = await loadCancelRoundRequestRow(requestId, tripScope.orgId)
             if (!request) {
@@ -38609,7 +38633,7 @@ module.exports = {
             return
           }
           try {
-            const tripScope = await resolveSelfServiceRoute(req, res, 'POST /api/attendance/requests/:id/cancel-round/withdraw', 'tripAction')
+            const tripScope = await resolveAttendanceRouteScope(req, res, 'POST /api/attendance/requests/:id/cancel-round/withdraw', 'tripAction')
             if (!tripScope) return
             const request = await loadCancelRoundRequestForViewer(requestId, tripScope.orgId, viewerId)
             if (!request) {
@@ -38693,7 +38717,7 @@ module.exports = {
             res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
             return
           }
-          const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/cancel-rounds/pending')
+          const scope = await resolveAttendanceRouteScope(req, res, 'GET /api/attendance/cancel-rounds/pending')
           if (!scope) return
           const { pageSize, offset } = parsePagination(req.query)
           try {
@@ -38964,7 +38988,7 @@ module.exports = {
           respondInvalidUuid(res)
           return
         }
-        const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/schedule-dispatch-requests/:id')
+        const scope = await resolveAttendanceRouteScope(req, res, 'GET /api/attendance/schedule-dispatch-requests/:id')
         if (!scope) return
         const { orgId } = scope
         const actorAccess = await resolveAttendanceSchedulerScopeActor(req, res, orgId)
@@ -39007,7 +39031,7 @@ module.exports = {
           respondInvalidUuid(res)
           return
         }
-        const scope = await resolveSelfServiceRoute(req, res, 'POST /api/attendance/schedule-dispatch-requests/:id/cancel')
+        const scope = await resolveAttendanceRouteScope(req, res, 'POST /api/attendance/schedule-dispatch-requests/:id/cancel')
         if (!scope) return
         const { orgId } = scope
         const actorAccess = await resolveAttendanceSchedulerScopeActor(req, res, orgId)
@@ -39202,7 +39226,7 @@ module.exports = {
           res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
           return
         }
-        const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/shift-swap-requests')
+        const scope = await resolveAttendanceRouteScope(req, res, 'GET /api/attendance/shift-swap-requests')
         if (!scope) return
         const { orgId } = scope
         const { page, pageSize, offset } = parsePagination(req.query)
@@ -39261,7 +39285,7 @@ module.exports = {
           res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
           return
         }
-        const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/shift-swap-requests/:id')
+        const scope = await resolveAttendanceRouteScope(req, res, 'GET /api/attendance/shift-swap-requests/:id')
         if (!scope) return
         const { orgId } = scope
         const requestId = normalizeUuidString(req.params.id)
@@ -39314,7 +39338,7 @@ module.exports = {
       const routeFamily = decision === 'accepted'
         ? 'POST /api/attendance/shift-swap-requests/:id/accept'
         : 'POST /api/attendance/shift-swap-requests/:id/reject'
-      const scope = await resolveSelfServiceRoute(req, res, routeFamily)
+      const scope = await resolveAttendanceRouteScope(req, res, routeFamily)
       if (!scope) return
       const { orgId } = scope
       const requestId = normalizeUuidString(req.params.id)
@@ -39396,7 +39420,7 @@ module.exports = {
           res.status(401).json({ ok: false, error: { code: 'UNAUTHORIZED', message: 'User ID not found' } })
           return
         }
-        const scope = await resolveSelfServiceRoute(req, res, 'POST /api/attendance/shift-swap-requests/:id/cancel')
+        const scope = await resolveAttendanceRouteScope(req, res, 'POST /api/attendance/shift-swap-requests/:id/cancel')
         if (!scope) return
         const { orgId } = scope
         const requestId = normalizeUuidString(req.params.id)
@@ -46889,14 +46913,14 @@ module.exports = {
       'GET',
       '/api/attendance/payroll-cycles/:id/summary',
       withPermission('attendance:read', async (req, res) => {
+        const orgId = await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/payroll-cycles/:id/summary')
+        if (!orgId) return
         const schema = z.object({
           userId: z.string().optional(),
-          orgId: z.string().optional(),
         })
 
         const parsed = schema.safeParse({
           userId: typeof req.query.userId === 'string' ? req.query.userId : undefined,
-          orgId: typeof req.query.orgId === 'string' ? req.query.orgId : undefined,
         })
 
         if (!parsed.success) {
@@ -46919,7 +46943,6 @@ module.exports = {
           }
         }
 
-        const orgId = getOrgId(req)
         const cycleId = normalizeUuidString(req.params.id)
         if (!cycleId) {
           respondInvalidUuid(res)
@@ -47034,15 +47057,13 @@ module.exports = {
       }
     }
 
-    const handlePayrollCycleSummaryExport = async (req, res) => {
+    const handlePayrollCycleSummaryExport = async (req, res, orgId) => {
         const schema = z.object({
           userId: z.string().optional(),
-          orgId: z.string().optional(),
         })
 
         const parsed = schema.safeParse({
           userId: typeof req.query.userId === 'string' ? req.query.userId : undefined,
-          orgId: typeof req.query.orgId === 'string' ? req.query.orgId : undefined,
         })
 
         if (!parsed.success) {
@@ -47065,7 +47086,6 @@ module.exports = {
           }
         }
 
-        const orgId = getOrgId(req)
         const cycleId = normalizeUuidString(req.params.id)
         if (!cycleId) {
           respondInvalidUuid(res)
@@ -47114,13 +47134,21 @@ module.exports = {
     context.api.http.addRoute(
       'GET',
       '/api/attendance/payroll-cycles/:id/summary/export',
-      withPermission('attendance:read', handlePayrollCycleSummaryExport)
+      withPermission('attendance:read', async (req, res) => {
+        const orgId = await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/payroll-cycles/:id/summary/export')
+        if (!orgId) return
+        return handlePayrollCycleSummaryExport(req, res, orgId)
+      })
     )
 
     context.api.http.addRoute(
       'GET',
       '/api/attendance/payroll-cycles/:id/export',
-      withPermission('attendance:read', handlePayrollCycleSummaryExport)
+      withPermission('attendance:read', async (req, res) => {
+        const orgId = await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/payroll-cycles/:id/export')
+        if (!orgId) return
+        return handlePayrollCycleSummaryExport(req, res, orgId)
+      })
     )
 
     context.api.http.addRoute(
@@ -48945,7 +48973,8 @@ module.exports = {
       'GET',
       '/api/attendance/notification-deliveries',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/notification-deliveries')
+        if (!orgId) return
         const { page, pageSize, offset } = parsePagination(req.query, { defaultPageSize: 50, maxPageSize: 200 })
         const rawStatus = typeof req.query.status === 'string' ? req.query.status.trim() : ''
         const status = rawStatus && rawStatus !== 'all' ? normalizeAttendanceNotificationDeliveryStatus(rawStatus) : null
@@ -52108,7 +52137,8 @@ module.exports = {
       'GET',
       '/api/attendance/report-fields',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/report-fields')
+        if (!orgId) return
         const formulaOptions = await getAttendanceFormulaRuntimeOptions(db)
         const data = await buildAttendanceReportFieldCatalogResponse(context, orgId, logger, {
           provision: false,
@@ -52128,7 +52158,8 @@ module.exports = {
       'POST',
       '/api/attendance/report-fields/sync',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceReportOrgV1(req, res, 'POST /api/attendance/report-fields/sync')
+        if (!orgId) return
         const formulaOptions = await getAttendanceFormulaRuntimeOptions(db)
         const data = await buildAttendanceReportFieldCatalogResponse(context, orgId, logger, {
           provision: true,
@@ -52151,7 +52182,8 @@ module.exports = {
       '/api/attendance/report-sync-jobs',
       withPermission('attendance:admin', async (req, res) => {
         try {
-          const orgId = getOrgId(req)
+          const orgId = await resolveAttendanceReportOrgV1(req, res, 'POST /api/attendance/report-sync-jobs')
+          if (!orgId) return
           const created = await createAttendanceReportSyncJob(db, orgId, getUserId(req), req.body ?? {})
           if (!created.ok) {
             res.status(created.status || 400).json({
@@ -52184,7 +52216,8 @@ module.exports = {
       '/api/attendance/report-sync-jobs',
       withPermission('attendance:admin', async (req, res) => {
         try {
-          const orgId = getOrgId(req)
+          const orgId = await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/report-sync-jobs')
+          if (!orgId) return
           const listed = await listAttendanceReportSyncJobs(db, orgId, req.query ?? {})
           if (!listed.ok) {
             res.status(listed.status || 400).json({
@@ -52210,7 +52243,8 @@ module.exports = {
       '/api/attendance/report-sync-jobs/:id/run-next-page',
       withPermission('attendance:admin', async (req, res) => {
         try {
-          const orgId = getOrgId(req)
+          const orgId = await resolveAttendanceReportOrgV1(req, res, 'POST /api/attendance/report-sync-jobs/:id/run-next-page')
+          if (!orgId) return
           const result = await runAttendanceReportSyncJobNextPage(context, db, orgId, logger, req.params.id)
           if (!result.ok) {
             res.status(result.status || 400).json({
@@ -52244,7 +52278,8 @@ module.exports = {
       '/api/attendance/report-sync-jobs/:id/cancel',
       withPermission('attendance:admin', async (req, res) => {
         try {
-          const orgId = getOrgId(req)
+          const orgId = await resolveAttendanceReportOrgV1(req, res, 'POST /api/attendance/report-sync-jobs/:id/cancel')
+          if (!orgId) return
           const canceled = await cancelAttendanceReportSyncJob(db, orgId, req.params.id)
           if (!canceled.ok) {
             res.status(canceled.status || 400).json({
@@ -52276,7 +52311,8 @@ module.exports = {
       '/api/attendance/report-sync-jobs/:id',
       withPermission('attendance:admin', async (req, res) => {
         try {
-          const orgId = getOrgId(req)
+          const orgId = await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/report-sync-jobs/:id')
+          if (!orgId) return
           const loaded = await loadAttendanceReportSyncJob(db, orgId, req.params.id)
           if (!loaded.ok) {
             res.status(loaded.status || 400).json({
@@ -52301,7 +52337,8 @@ module.exports = {
       'POST',
       '/api/attendance/report-records/sync',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceReportOrgV1(req, res, 'POST /api/attendance/report-records/sync')
+        if (!orgId) return
         const parsed = z.object({
           from: z.string().min(1),
           to: z.string().min(1),
@@ -52401,7 +52438,8 @@ module.exports = {
       'POST',
       '/api/attendance/report-period-summaries/sync',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceReportOrgV1(req, res, 'POST /api/attendance/report-period-summaries/sync')
+        if (!orgId) return
         const parsed = z.object({
           from: z.string().min(1).optional(),
           to: z.string().min(1).optional(),
@@ -52532,6 +52570,8 @@ module.exports = {
       'POST',
       '/api/attendance/report-fields/formula/preview',
       withPermission('attendance:admin', async (req, res) => {
+        const orgId = await resolveAttendanceReportOrgV1(req, res, 'POST /api/attendance/report-fields/formula/preview')
+        if (!orgId) return
         const parsed = z.object({
           expression: z.string().min(1).max(4000),
           formulaScope: z.enum(ATTENDANCE_REPORT_FIELD_FORMULA_SCOPE_OPTIONS).optional(),
@@ -52542,7 +52582,6 @@ module.exports = {
           return
         }
 
-        const orgId = getOrgId(req)
         const formulaOptions = await getAttendanceFormulaRuntimeOptions(db)
         const catalog = await buildAttendanceReportFieldCatalogResponse(context, orgId, logger, {
           provision: false,
@@ -52566,6 +52605,8 @@ module.exports = {
       'PATCH',
       '/api/attendance/report-fields/:code/formula',
       withPermission('attendance:admin', async (req, res) => {
+        const orgId = await resolveAttendanceReportOrgV1(req, res, 'PATCH /api/attendance/report-fields/:code/formula')
+        if (!orgId) return
         const parsed = z.object({
           name: z.string().min(1).max(120).optional(),
           category: z.string().min(1).max(80).optional(),
@@ -52587,7 +52628,6 @@ module.exports = {
         }
 
         try {
-          const orgId = getOrgId(req)
           const formulaOptions = await getAttendanceFormulaRuntimeOptions(db)
           const data = await saveAttendanceReportFormulaField(
             context,
@@ -52809,7 +52849,7 @@ module.exports = {
           return
         }
         // Self-service balance ignores all request selectors on both legs.
-        const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/leave-balances/me', 'leaveBalanceSelf')
+        const scope = await resolveAttendanceRouteScope(req, res, 'GET /api/attendance/leave-balances/me', 'leaveBalanceSelf')
         if (!scope) return
         const { orgId } = scope
         const leaveTypeCode = parsed.data.leaveTypeCode ?? 'annual'
@@ -52864,7 +52904,7 @@ module.exports = {
           return
         }
 
-        const scope = await resolveSelfServiceRoute(req, res, 'GET /api/attendance/rules/me', 'rulesSelf')
+        const scope = await resolveAttendanceRouteScope(req, res, 'GET /api/attendance/rules/me', 'rulesSelf')
         if (!scope) return
         const { orgId } = scope
         try {

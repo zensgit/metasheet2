@@ -112,7 +112,7 @@ test('fixed-schedule shared config handler preserves seven downstream assignment
   const source = fs.readFileSync(path.join(rootDir, relPath), 'utf8')
   const handlerDeclaration = '    async function saveAttendanceGroupFixedScheduleConfig(req, res) {'
   const handlerStart = source.indexOf(handlerDeclaration)
-  const payrollStart = source.indexOf('    const handlePayrollCycleSummaryExport = async (req, res) => {')
+  const payrollStart = source.indexOf('    const handlePayrollCycleSummaryExport = async (req, res, orgId) => {')
   const handlerEnd = source.indexOf('\n    }\n', handlerStart) + '\n    }'.length
   assert.ok(handlerStart >= 0 && handlerEnd > handlerStart && payrollStart > handlerEnd)
   const raw = scanFileForDmlSites(relPath, source)

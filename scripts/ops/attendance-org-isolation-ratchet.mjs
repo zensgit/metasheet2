@@ -218,6 +218,33 @@ export const REQUEST_SEGMENTS = ['body', 'query', 'params', 'headers', 'data']
 export const HEADER_METHODS = ['get', 'header', 'getHeader']
 // HTTP methods of a route registration (SEAL anchors): `router.get('/p', ...)` or `addRoute` given `'GET', '/p', ...`.
 export const ROUTE_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'all']
+// Method and path pairs in the S2 census. Extend this set when another slice adopts the report resolver.
+const REPORT_RESOLVER_ROUTES = new Set([
+  'GET /api/attendance/anomalies',
+  'GET /api/attendance/manual-missed-punch-reminders/candidates',
+  'GET /api/attendance/notification-deliveries',
+  'GET /api/attendance/payroll-cycles/:id/export',
+  'GET /api/attendance/payroll-cycles/:id/summary',
+  'GET /api/attendance/payroll-cycles/:id/summary/export',
+  'GET /api/attendance/report-fields',
+  'GET /api/attendance/report-sync-jobs',
+  'GET /api/attendance/report-sync-jobs/:id',
+  'GET /api/attendance/reports/requests',
+  'GET /api/attendance/summary',
+  'PATCH /api/attendance/report-fields/:code/formula',
+  'POST /api/attendance/anomaly-result-edits',
+  'POST /api/attendance/manual-missed-punch-reminders/enqueue',
+  'POST /api/attendance/records/:id/ops-retirement',
+  'POST /api/attendance/records/:id/recompute',
+  'POST /api/attendance/report-fields/formula/preview',
+  'POST /api/attendance/report-fields/sync',
+  'POST /api/attendance/report-period-summaries/sync',
+  'POST /api/attendance/report-records/:recordId/cleaning-apply',
+  'POST /api/attendance/report-records/sync',
+  'POST /api/attendance/report-sync-jobs',
+  'POST /api/attendance/report-sync-jobs/:id/cancel',
+  'POST /api/attendance/report-sync-jobs/:id/run-next-page',
+])
 const ORG_WORDS_LC = new Set(ORG_WORDS.map((word) => word.toLowerCase()))
 const SCRIPT_EXTENSION = /\.(?:c|m)?js$/
 const OBSOLETE_PIN_KEYS = ['pluginComments', 'coreComments', 'coreExtraComments', 'lexer']
@@ -482,6 +509,7 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
   const sealHits = new Map(SEAL_TOKENS.map((token) => [token, []]))
   const forms = Object.fromEntries(Object.keys(FORMS).map((form) => [form, []]))
   const specifiers = []
+  const reportRoutes = new Set()
   const helperSet = new Set(helperCalls)
   const functionStack = []
   // The SEAL anchors around the node being visited, innermost last: { fn } for a named function,
@@ -714,6 +742,10 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
       }
       const named = calleeName(node.expression)
       if (named) {
+        if (named.name === 'resolveAttendanceReportOrgV1') {
+          const route = anchorStack.at(-1)?.route
+          if (route) reportRoutes.add(route)
+        }
         const line = lineOf(named.node)
         for (const entry of calls) if (named.name.endsWith(entry.name)) hit(entry.token, line)
         let helper = helperSet.has(named.name) ? named.name : null
@@ -776,7 +808,7 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
     if (pushedAnchor) anchorStack.pop()
   }
   visit(sourceFile)
-  return { tokenHits, sealHits, forms, specifiers }
+  return { tokenHits, sealHits, forms, specifiers, reportRoutes }
 }
 
 // name -> (facts) => occurrences. Order is the pin order.
@@ -1642,6 +1674,14 @@ export function evaluate({ source, headPins, base }) {
   if (headPins.schema !== PIN_SCHEMA) problems.push(`the HEAD pin file has schema ${schemaLabel(headPins.schema)}; this ratchet reads schema ${PIN_SCHEMA}`)
   const exclusions = headPins.exclusions ?? []
   const measured = measure(source, headPins.tokens, exclusions)
+  // Read counts cannot catch a resolver replaced by a constant or moved to a different route.
+  const spec = { tokens: allTokens(headPins.tokens), helperCalls: headPins.tokens.helperCalls }
+  const { reportRoutes } = analyzeFile(createSource(source), PLUGIN_INDEX, 'js', spec)
+  const missingRoutes = [...REPORT_RESOLVER_ROUTES].filter((route) => !reportRoutes.has(route))
+  const extraRoutes = [...reportRoutes].filter((route) => !REPORT_RESOLVER_ROUTES.has(route)).sort()
+  if (missingRoutes.length || extraRoutes.length) {
+    problems.push(`AOI-2 report resolver route set changed. Missing pairs [${missingRoutes.join(', ')}]. Extra pairs [${extraRoutes.join(', ')}]. A later slice reusing resolveAttendanceReportOrgV1 must extend REPORT_RESOLVER_ROUTES in the same commit.`)
+  }
   const seal = measureSeal(source, headPins.seal, exclusions, headPins.tokens)
   const stale = diffPins(headPins, measured, seal.goes)
   problems.push(...seal.problems, ...stale.map((line) => `pin file out of date: ${line}`))

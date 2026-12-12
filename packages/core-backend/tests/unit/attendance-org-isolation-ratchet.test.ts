@@ -158,6 +158,26 @@ describe('AOI ratchet: pins equal the source, cell by cell', () => {
   })
 })
 
+describe('AOI-2 report resolver route set', () => {
+  it('rejects moving the resolver from a census route to a different registration', () => {
+    const oldCall = "await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/report-fields')"
+    const settingsHandler = "      '/api/attendance/settings',\n      withPermission('attendance:admin', async (_req, res) => {"
+    expect(indexText).toContain(oldCall)
+    expect(indexText).toContain(settingsHandler)
+
+    const moved = indexText
+      .replace(oldCall, "'fixture-org'")
+      .replace(settingsHandler, settingsHandler
+        + "\n        await resolveAttendanceReportOrgV1(_req, res, 'GET /api/attendance/settings')")
+
+    expect(evaluateCommitted({ [IX]: moved }).problems).toEqual([
+      'AOI-2 report resolver route set changed. Missing pairs [GET /api/attendance/report-fields]. '
+      + 'Extra pairs [GET /api/attendance/settings]. '
+      + 'A later slice reusing resolveAttendanceReportOrgV1 must extend REPORT_RESOLVER_ROUTES in the same commit.',
+    ])
+  }, HEAVY)
+})
+
 describe('AOI ratchet I1(a): the plugin file set is git ls-files plus require/import targets', () => {
   it('the listed plugin files are exactly the tracked files of the plugin; scripts are scanned in their groups, JSON is checked', () => {
     const tracked = execFileSync('git', ['ls-files', '--', 'plugins/plugin-attendance'], { cwd: repoRoot, encoding: 'utf8', env: cleanEnv() })
