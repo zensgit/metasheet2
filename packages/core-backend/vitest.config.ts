@@ -1960,6 +1960,7 @@ export default defineConfig({
       'tests/integration/stock-preparation-fieldperm-write-gate-realdb.test.ts',
       'tests/integration/stock-preparation-row-handoffs.db.test.ts',
       'tests/integration/stock-preparation-row-handoff-migration.db.test.ts',
+      'tests/integration/stock-preparation-request-record-approval.db.test.ts',
       // multitable-view-config.api.test.ts uses an in-file MOCK pool (no live DB) and
       // self-contains its RBAC mocking — it runs under the default config + setup.ts, so
       // it stays IN the standard `test` job (runs on every PR, Node 18 + 20). Excluding it
