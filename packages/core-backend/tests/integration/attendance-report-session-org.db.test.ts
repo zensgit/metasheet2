@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { Client } from 'pg'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as cleaningAuthority from '../../src/attendance/attendance-multitable-cleaning-authority'
-import { getObjectFieldId } from '../../src/multitable/provisioning'
+import { getObjectFieldId, getObjectSheetId } from '../../src/multitable/provisioning'
 import { attachOwnedPoolTerminationHandler } from '../helpers/scratch-database'
 import {
   createP11ScratchDatabase, dropP11ScratchDatabase, migrateP11ScratchDatabase, p11MainPool,
@@ -314,6 +314,57 @@ describe('AOI-2 record writes through HTTP and PostgreSQL', () => {
       expect(legacy.edits).toEqual([expect.objectContaining({ org_id: other.orgId, record_id: foreign.recordId })])
       expect([legacy.calculations, legacy.operations, legacy.events]).toEqual([[], [], []])
       expect(await snapshot(own)).toEqual(after)
+    } finally {
+      await activate(true)
+    }
+  }, 60_000)
+
+  it('P52128 syncs a member into A and writes the foreign name only with enforcement off', async () => {
+    const own = await fixture.user(false)
+    const ownName = 'Org A Member'
+    const foreignName = 'Org B Member'
+    await pool.query('UPDATE users SET name = $2 WHERE id = $1', [own.userId, ownName])
+    await pool.query('UPDATE users SET name = $2 WHERE id = $1', [memberB.userId, foreignName])
+
+    const sync = (userId: string) => fixture.request('/api/attendance/report-period-summaries/sync', memberA.token, {
+      orgId: memberA.orgId, userId, from: '2026-01-05', to: '2026-01-05',
+    })
+    const projectId = memberA.orgId + ':attendance'
+    const objectId = 'attendance_report_period_summaries'
+    const sheetId = getObjectSheetId(projectId, objectId)
+    const userField = getObjectFieldId(projectId, objectId, 'user_id')
+    const nameField = getObjectFieldId(projectId, objectId, 'employee_name')
+    const readSheet = async () => (await pool.query<{ data: Record<string, unknown>; version: number }>(
+      'SELECT data, version FROM meta_records WHERE sheet_id = $1 ORDER BY id', [sheetId],
+    )).rows
+
+    const accepted = await sync(own.userId)
+    expect(accepted.status, accepted.body.error?.code).toBe(200)
+    expect(accepted.body.data).toMatchObject({ synced: 1, created: 1, failed: 0 })
+    const before = await readSheet()
+    expect(before).toContainEqual(expect.objectContaining({
+      data: expect.objectContaining({ [userField]: own.userId, [nameField]: ownName }),
+    }))
+
+    const foreign = await sync(memberB.userId)
+    const absent = await sync(randomUUID())
+    expect(foreign.status).toBe(200)
+    expect(foreign.body.data).toMatchObject({ synced: 0, created: 0, failedUsers: [] })
+    expect(foreign.raw).not.toContain(foreignName)
+    expect({ status: foreign.status, raw: foreign.raw }).toEqual({ status: absent.status, raw: absent.raw })
+    const after = await readSheet()
+    expect(after).toEqual(before)
+    expect(after.some(row => row.data[userField] === memberB.userId)).toBe(false)
+    expect(JSON.stringify(after)).not.toContain(foreignName)
+
+    try {
+      await activate(false)
+      const legacy = await sync(memberB.userId)
+      expect(legacy.status, legacy.body.error?.code).toBe(200)
+      expect(legacy.body.data).toMatchObject({ synced: 1, created: 1, failed: 0 })
+      expect(await readSheet()).toContainEqual(expect.objectContaining({
+        data: expect.objectContaining({ [userField]: memberB.userId, [nameField]: foreignName }),
+      }))
     } finally {
       await activate(true)
     }
