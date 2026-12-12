@@ -8,6 +8,8 @@
 
 **审批和复核统一使用系统的审批中心。** 业务表提供本次记录或清单，多维表可以按业务事件自动发起。审批中心负责待办、决定和历史。需要让收件人在中心查到完工知会时，可用独立的「完工知会」模板，在流程画布配置「开始 → 抄送 → 结束」，收件人在「抄送我的」看详情。只需发送消息的环节可以直接用表的通知规则。[发起审批配置](../../../apps/web/src/multitable/components/MetaAutomationRuleEditor.vue#L754) · [抄送我的](../../../apps/web/src/views/approval/ApprovalCenterView.vue#L439)
 
+**办理节点。** 审批流程画布可以配置「办理人」节点。后端支持向指定人员分派、提交办理意见和填写获准的审批表单字段。审批中心当前可显示办理待办，普通用户的「提交办理」操作界面仍待接入。R87 的逐行填写和完成确认目前使用备料工作台。客户若要求在审批中心提交办理，可复用现有办理接口接详情页和表单字段。需要从中心直接写入选中物料时，还要接备料工作台的批次和行权限。[画布入口](../../../apps/web/src/approvals/components/ApprovalFlowCanvas.vue#L394) · [办理待办与界面](../../../apps/web/src/views/approval/ApprovalCenterView.vue#L1028) · [实库提交用例](../../../packages/core-backend/tests/integration/approval-handler-node.db.test.ts#L549)
+
 | 客户流程 | 当前配置与交付边界 |
 |---|---|
 | 业务办完后告知 | 多维表的自动化监听「状态」字段变为「已完成」，向规则里选定的表成员发站内通知。每张表可以选自己的状态字段和收件人，办理完成后直接执行规则。R87 项目接力也支持在项目完结时向已配置的群发送交接消息。[状态触发配置](../../../apps/web/src/multitable/components/MetaAutomationRuleEditor.vue#L74) · [站内收件人](../../../apps/web/src/multitable/components/MetaAutomationRuleEditor.vue#L601) · [项目完结消息](../../../plugins/plugin-integration-core/lib/stock-preparation-handoff.cjs#L604) |
