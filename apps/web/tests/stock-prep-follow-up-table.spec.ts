@@ -13,7 +13,7 @@ vi.mock('../src/services/integration/stockPreparation/procurementAssistant', asy
   ...await importOriginal<typeof import('../src/services/integration/stockPreparation/procurementAssistant')>(), readProcurementFollowUp: vi.fn(),
 }))
 vi.mock('../src/multitable/api/businessAssistantDrafts', () => ({ previewAssistantFollowUp: vi.fn(), commitAssistantFollowUp: vi.fn(), previewAssistantSharedView: vi.fn(), commitAssistantSharedView: vi.fn() }))
-vi.mock('../src/multitable/api/client', () => ({ multitableClient: { listBases: vi.fn() } }))
+vi.mock('../src/multitable/api/client', () => ({ multitableClient: { listBases: vi.fn(), interpretStockPreparationAssistant: vi.fn() } }))
 
 const target = { sheetId: 'source', viewId: 'fill' }
 const source = { ...target, projectNo: 'P1', purchaseOption: 'option-buy', intent: 'unanswered_purchases' } as const
@@ -36,7 +36,7 @@ async function mount() {
   const project = ref('P1')
   const opened = vi.fn()
   const root = document.createElement('div')
-  const app = createApp({ setup: () => () => h(Assistant, { scope: {}, projectNo: project.value, onOpenMultitable: opened }) })
+  const app = createApp({ setup: () => () => h(Assistant, { target, scope: {}, projectNo: project.value, onOpenMultitable: opened }) })
   app.mount(root)
   dispose = () => app.unmount()
   root.querySelector<HTMLButtonElement>('[data-testid="open-stock-prep-assistant"]')!.click()
@@ -69,7 +69,7 @@ async function mount() {
 
 beforeEach(() => {
   vi.resetAllMocks()
-  board.mockResolvedValue({ projectNo: 'P1', assistantEnabled: true, fillTarget: target, pullTargetReady: true } as StockPreparationProjectBoard)
+  board.mockResolvedValue({ projectNo: 'P1', tenantId: 'test', assistantEnabled: true, fillTarget: target, pullTargetReady: true } as StockPreparationProjectBoard)
   query.mockResolvedValue({ ...answer, rows: [...answer.rows] })
   list.mockResolvedValue({ bases: [{ id: 'base-1', name: 'Base A' }, { id: 'base-2', name: 'Base B' }] })
   preview.mockResolvedValue({
@@ -81,6 +81,40 @@ beforeEach(() => {
 afterEach(() => dispose?.())
 
 describe('project-board follow-up table', () => {
+  it.each(['只看外购', 'Save a shared filtered view!', '把这些做成今天的跟进表。'])(
+    'keeps "%s" local after a project switch and asks for a new purchase query',
+    async command => {
+      const panel = await mount()
+      panel.ask('查未回复')
+      await vi.waitFor(() => expect(panel.root.textContent).toContain('合成部件'))
+      panel.project.value = 'P2'
+      await nextTick()
+      panel.ask(command)
+      await nextTick()
+      expect(panel.root.textContent).toContain('请先查询当前项目的未回复或未完成采购项')
+      expect(panel.root.textContent).not.toContain('合成部件')
+      expect(board).toHaveBeenCalledOnce()
+      expect(multitableClient.interpretStockPreparationAssistant).not.toHaveBeenCalled()
+      expect(list).not.toHaveBeenCalled()
+      expect(previewAssistantSharedView).not.toHaveBeenCalled()
+    },
+  )
+
+  it('keeps dictionary choices visible while explaining the missing purchase selection', async () => {
+    query.mockResolvedValueOnce({ kind: 'choose', source: choice, options: ['采购', '自制'] })
+    const panel = await mount()
+    panel.ask('查未回复')
+    await vi.waitFor(() => expect(panel.button('采购')).toBeTruthy())
+    panel.ask('Create a follow-up table from these matches')
+    await nextTick()
+    expect(panel.root.textContent).toContain('请先选择代表外购的选项')
+    expect(board).toHaveBeenCalledOnce()
+    expect(list).not.toHaveBeenCalled()
+    panel.button('采购')!.click()
+    await vi.waitFor(() => expect(panel.root.textContent).toContain('合成部件'))
+    expect(panel.root.textContent).not.toContain('请先选择代表外购的选项')
+  })
+
   it('requires a Base choice, previews only the query definition and navigates after confirming the server draft', async () => {
     const panel = await mount()
     await panel.start()
@@ -149,6 +183,9 @@ describe('project-board follow-up table', () => {
     panel.ask('哪些外购项还没回复？')
     await vi.waitFor(() => expect(panel.root.textContent).toContain('没有可生成跟进表的确定命中项'))
     panel.ask('把这些做成跟进表')
+    await nextTick()
+    expect(panel.root.textContent).toContain('只有确定命中的采购项才能生成跟进表')
+    expect(panel.root.textContent).toContain('待判断部件')
     expect(panel.button('把这些做成跟进表')).toBeUndefined()
     expect(preview).not.toHaveBeenCalled()
     expect(list).not.toHaveBeenCalled()
@@ -238,7 +275,17 @@ describe('project-board shared procurement grid', () => {
     panel.ask('哪些外购项还没回复？')
     await vi.waitFor(() => expect(panel.root.textContent).toContain('合成部件'))
     expect(panel.button('保存共享筛选视图')).toBeUndefined()
+    panel.ask('保存共享筛选视图')
+    await nextTick()
+    expect(panel.root.textContent).toContain('保存共享筛选视图需要视图配置权限')
+    expect(panel.root.textContent).toContain('合成部件')
+    expect(multitableClient.interpretStockPreparationAssistant).not.toHaveBeenCalled()
+    expect(board).toHaveBeenCalledOnce()
     expect(previewShared).not.toHaveBeenCalled()
+    expect(commitShared).not.toHaveBeenCalled()
+    panel.ask('把这些做成跟进表')
+    await vi.waitFor(() => expect(list).toHaveBeenCalledOnce())
+    expect(panel.root.textContent).not.toContain('保存共享筛选视图需要视图配置权限')
   })
 
   it('shows the audience and all four rules, then retries the same draft and opens the saved live grid', async () => {

@@ -27,7 +27,7 @@ async function openHarness(page: Page) {
   const calls: Request[] = []
   const unmocked: string[] = []
   const errors: string[] = []
-  const state = { authorized: true, revokeAfterJob: false, jobAvailable: true }
+  const state = { authorized: true, revokeAfterJob: false, jobAvailable: true, modelAvailable: true }
   page.on('pageerror', error => errors.push(error.message))
 
   // Limit interception to the API root. Vite also serves modules such as /src/multitable/api/client.ts.
@@ -44,7 +44,9 @@ async function openHarness(page: Page) {
       case `GET ${board(qianProjects.second)}`:
         return reply(qianBoard(qianProjects.second), { 'X-Stock-Prep-Board-Assistant': '1' })
       case `POST ${interpret}`:
-        return reply({ available: true, intent: 'warehouse_status' })
+        return reply(state.modelAvailable
+          ? { available: true, intent: 'warehouse_status' }
+          : { available: false, intent: 'clarify' })
       case `GET ${policy}`:
         return reply({ enabled: state.authorized, mode: state.authorized ? 'inherit' : 'disabled', canManage: false })
       case `GET ${view}`:
@@ -85,6 +87,10 @@ const languageCases = [
     launcher: '问小千',
     heading: '小千',
     inputLabel: '当前项目的问题',
+    followUp: '把这些做成今天的跟进表。',
+    missingContext: '请先查询当前项目的未回复或未完成采购项。',
+    modelUnavailable: '暂时无法解析输入的问题。你仍可选择下方的常用问题查询。',
+    fixedQuestion: '当前项目轮到哪个部门？',
     warehouseQuestion: '现在仓库还有多少工作没处理呀',
     confirm: '按这个问题查询',
     warehouseAnswer: /仓库完成 1 行、未完成 1 行、状态未知 1 行/,
@@ -104,6 +110,10 @@ const languageCases = [
     launcher: 'Ask Qian',
     heading: 'Qian',
     inputLabel: 'Question about this project',
+    followUp: 'Create a follow-up table from these matches',
+    missingContext: 'First, ask which purchases in this project are awaiting a reply or are unfinished.',
+    modelUnavailable: 'Free-text questions are temporarily unavailable. Choose a question below to continue.',
+    fixedQuestion: 'Which department has the current project handoff?',
     warehouseQuestion: 'What remains for the warehouse on my project?',
     confirm: 'Run this question',
     warehouseAnswer: /warehouse work is complete for 1 rows, incomplete for 1, and unknown for 1/,
@@ -122,6 +132,32 @@ const languageCases = [
 for (const labels of languageCases) {
   test.describe(`Qian ${labels.locale} at ${labels.viewport.width}px`, () => {
     test.use({ locale: labels.locale, viewport: labels.viewport })
+
+    test('keeps follow-ups local and offers fixed questions during a model outage', async ({ page }, testInfo) => {
+      const api = await openHarness(page)
+      api.state.modelAvailable = false
+      await page.getByRole('button', { name: labels.launcher, exact: true }).click()
+      const panel = page.getByRole('dialog', { name: labels.heading, exact: true })
+      const input = panel.getByRole('textbox', { name: labels.inputLabel, exact: true })
+      await ask(input, labels.followUp)
+      await expect(panel.getByText(labels.missingContext, { exact: true })).toBeVisible()
+      expect(api.calls).toHaveLength(0)
+      await ask(input, labels.warehouseQuestion)
+      const unavailable = panel.getByText(labels.modelUnavailable, { exact: true })
+      await expect(unavailable).toBeInViewport({ ratio: 1 })
+      await expect(panel.getByText(labels.missingContext)).toHaveCount(0)
+      await expect(panel.getByRole('button', { name: labels.confirm, exact: true })).toHaveCount(0)
+      await page.screenshot({ path: testInfo.outputPath('qian-offline.png'), fullPage: true })
+      if (labels.viewport.width < 400) await page.setViewportSize({ width: labels.viewport.width, height: 480 })
+      await panel.getByRole('button', { name: labels.fixedQuestion, exact: true }).click()
+      await expect(panel.getByText(labels.handoffAnswer, { exact: true })).toBeInViewport({ ratio: 1 })
+      await expect(unavailable).toHaveCount(0)
+      expect(api.calls.map(requestKey)).toEqual([
+        `GET ${board(qianProjects.first)}`, `POST ${interpret}`,
+        `GET ${board(qianProjects.first)}`, `GET ${policy}`, `GET ${handoff}`, `GET ${policy}`,
+      ])
+      expectNoUnmockedRoutes(api)
+    })
 
     test('confirms a natural question, then reads scoped warehouse, handoff and saved BOM facts', async ({ page }, testInfo) => {
       const api = await openHarness(page)

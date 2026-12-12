@@ -3,12 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Assistant from '../src/components/integration/stockPreparation/StockPreparationBoardAssistant.vue'
 import { multitableClient } from '../src/multitable/api/client'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
+import { readChangeExplanation } from '../src/services/integration/stockPreparation/changeAssistant'
 import { readOperationsAnswer } from '../src/services/integration/stockPreparation/operationsAssistant'
 import { readStockPreparationProjectBoard, type StockPreparationProjectBoard } from '../src/services/integration/stockPreparation/projectBoard'
 
 vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ locale: ref('en-US') }) }))
 vi.mock('../src/multitable/api/client', () => ({ multitableClient: { interpretStockPreparationAssistant: vi.fn() } }))
 vi.mock('../src/services/integration/stockPreparation/projectBoard', () => ({ readStockPreparationProjectBoard: vi.fn() }))
+vi.mock('../src/services/integration/stockPreparation/changeAssistant', () => ({ readChangeExplanation: vi.fn() }))
 vi.mock('../src/services/integration/stockPreparation/operationsAssistant', () => ({ readOperationsAnswer: vi.fn() }))
 
 const target = { sheetId: 'source-sheet', viewId: 'fill-view' }
@@ -73,15 +75,96 @@ describe('project-scoped natural questions', () => {
     expect(operations).not.toHaveBeenCalled()
   })
 
-  it.each(['offline', 'unknown'] as const)('keeps fixed questions usable when interpretation is %s', async mode => {
-    interpret.mockResolvedValue({ available: mode !== 'offline', intent: 'unsupported_action' as never })
+  it('keeps board read failures distinct from unavailable interpretation', async () => {
+    read.mockRejectedValueOnce(new Error('internal board failure'))
+    const panel = await mount()
+    panel.ask('How is the warehouse doing?')
+    await vi.waitFor(() => expect(panel.root.textContent).toContain('The assistant result for this project is unavailable.'))
+    expect(panel.root.textContent).not.toContain('internal board failure')
+    expect(interpret).not.toHaveBeenCalled()
+  })
+
+  it.each(['offline', 'failed', 'clarify', 'unknown'] as const)('keeps fixed questions usable when interpretation is %s', async mode => {
+    if (mode === 'failed') interpret.mockRejectedValue(new Error('internal failure details'))
+    else interpret.mockResolvedValue({ available: mode !== 'offline', intent: mode === 'unknown' ? 'unsupported_action' as never : 'clarify' })
     const panel = await mount()
     panel.ask('Show me the interesting things')
-    await vi.waitFor(() => expect(panel.root.textContent).toContain('Choose a question above'))
+    const offline = mode === 'offline' || mode === 'failed'
+    await vi.waitFor(() => expect(panel.root.textContent).toContain('Choose a question below'))
+    expect(panel.root.textContent).not.toContain('internal failure details')
+    expect(panel.root.textContent?.includes('temporarily unavailable')).toBe(offline)
     expect(panel.button('Run this question')).toBeUndefined()
     panel.ask('How many active stock-preparation rows are there?')
     await vi.waitFor(() => expect(panel.root.textContent).toContain('7 active stock-preparation rows'))
     expect(interpret).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['sheet', { fillTarget: { ...target, sheetId: 'other' } }],
+    ['view', { fillTarget: { ...target, viewId: 'other' } }],
+    ['tenant', { tenantId: 'other' }],
+    ['readiness', { pullTargetReady: false }],
+  ] as const)('refuses an interpretation after a change in %s on the same project', async (_field, change) => {
+    const panel = await mount()
+    panel.ask('How is the warehouse doing?')
+    await vi.waitFor(() => expect(panel.button('Run this question')).toBeTruthy())
+    read.mockResolvedValueOnce({ ...board, ...change })
+    panel.button('Run this question')!.click()
+    await vi.waitFor(() => expect(panel.root.textContent).toContain('unavailable'))
+    expect(panel.button('Run this question')).toBeUndefined()
+    expect(operations).not.toHaveBeenCalled()
+    expect(interpret).toHaveBeenCalledOnce()
+  })
+
+  it('discards a late confirmed answer after the question was edited and restored', async () => {
+    let finish!: (value: Awaited<ReturnType<typeof readOperationsAnswer>>) => void
+    operations.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const panel = await mount()
+    const original = 'How is the warehouse doing?'
+    panel.ask(original)
+    await vi.waitFor(() => expect(panel.button('Run this question')).toBeTruthy())
+    panel.button('Run this question')!.click()
+    await vi.waitFor(() => expect(operations).toHaveBeenCalledOnce())
+    panel.setQuestion('Whose turn is it?')
+    panel.setQuestion(original)
+    finish({ kind: 'answer', source: { zh: '旧来源', en: 'Old source' }, lines: [{ zh: '旧结果', en: 'Old result' }] })
+    await vi.waitFor(() => expect(panel.button('Ask')?.disabled).toBe(false))
+    expect(panel.root.querySelector('[role=status]')?.textContent?.trim()).toBe('')
+    expect(operations.mock.calls[0][3]()).toBe(false)
+  })
+
+  it('drops a late drawing prompt after a direct question is edited and allows a fresh query', async () => {
+    let finish!: (value: StockPreparationProjectBoard) => void
+    read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const panel = await mount()
+    panel.ask('Review a BOM change')
+    panel.setQuestion('How many active rows are there?')
+    finish(board)
+    await vi.waitFor(() => expect(panel.button('Ask')?.disabled).toBe(false))
+    expect(panel.button('Find candidate rows')).toBeUndefined()
+    panel.ask('How many active rows are there?')
+    await vi.waitFor(() => expect(panel.root.textContent).toContain('7 active stock-preparation rows'))
+    expect(interpret).not.toHaveBeenCalled()
+  })
+
+  it('stops opening a record when the question changes during its fresh board check', async () => {
+    const changes = vi.mocked(readChangeExplanation)
+    changes.mockResolvedValueOnce({
+      source: { zh: '变更', en: 'Changes' }, lines: [],
+      evidence: [{ id: 'synthetic-row', label: 'Synthetic part', manual: false }],
+    })
+    const panel = await mount()
+    panel.ask('What changed in the live stock-preparation project?')
+    await vi.waitFor(() => expect(panel.button('Synthetic part')).toBeTruthy())
+    let finish!: (value: StockPreparationProjectBoard) => void
+    read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    panel.button('Synthetic part')!.click()
+    await nextTick()
+    panel.setQuestion('Whose turn is it?')
+    finish(board)
+    await vi.waitFor(() => expect(panel.button('Ask')?.disabled).toBe(false))
+    expect(changes).toHaveBeenCalledOnce()
+    expect(panel.root.querySelector('[role=status]')?.textContent?.trim()).toBe('')
   })
 
   it('rechecks current access after the interpretation is confirmed', async () => {
