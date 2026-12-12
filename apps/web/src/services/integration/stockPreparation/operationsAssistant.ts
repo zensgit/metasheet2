@@ -10,6 +10,7 @@ import { missingComponentsOf, STOCK_PREPARATION_PULL_BOM_ACTION_ID } from './pro
 
 const PAGE_SIZE = 200
 const text = (zh: string, en: string): StockPrepPlainText => ({ zh, en })
+const englishCount = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
 const unavailable = () => ({ kind: 'unavailable' as const })
 const plainObject = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value))
 const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
@@ -68,11 +69,11 @@ async function missingAnswer(board: StockPreparationProjectBoard, scope: Integra
   const bounded = list.truncated || expansion.largeBom === true || expansion.valid !== false || expansion.status !== 'failed'
     || !Array.isArray(expansion.errorTypes) || expansion.errorTypes.some(kind => kind !== 'missing_component')
   lines.push(bounded
-    ? text(`本次展示 ${list.items.length} 项可核对的缺件。清单或展开范围受限，不能据此判断项目完整缺件数。`, `This read shows ${list.items.length} verifiable missing components. The list or expansion is bounded, so it does not establish the complete project count.`)
-    : text(`该次试算发现 ${list.distinctCount} 种缺失零件。`, `That preview found ${list.distinctCount} distinct missing components.`))
+    ? text(`本次展示 ${list.items.length} 项可核对的缺件。清单或展开范围受限，不能据此判断项目完整缺件数。`, `This read shows ${englishCount(list.items.length, 'verifiable missing component')}. The list or expansion is bounded, so it does not establish the complete project count.`)
+    : text(`该次试算发现 ${list.distinctCount} 种缺失零件。`, `That preview found ${englishCount(list.distinctCount, 'distinct missing component')}.`))
   for (const item of list.items) {
     const suffix = item.path ? ` · ${item.path}` : ''
-    lines.push(text(`${item.componentSourceId} · 出现 ${item.occurrenceCount} 次${suffix}`, `${item.componentSourceId} · ${item.occurrenceCount} occurrences${suffix}`))
+    lines.push(text(`${item.componentSourceId} · 出现 ${item.occurrenceCount} 次${suffix}`, `${item.componentSourceId} · ${englishCount(item.occurrenceCount, 'occurrence')}${suffix}`))
   }
   return { kind: 'answer', source, lines }
 }
@@ -132,8 +133,8 @@ async function warehouseAnswer(board: StockPreparationProjectBoard, isCurrent: (
     else unknown++
   }
   return { kind: 'answer', source: text('当前用户的备料填写视图', 'Your current stock-preparation view'), lines: [
-    text(`本次可见有效行中，仓库完成 ${completed} 行、未完成 ${pending} 行、状态未知 ${unknown} 行。`, `Among the visible active rows in this read, warehouse work is complete for ${completed} rows, incomplete for ${pending}, and unknown for ${unknown}.`),
-    ...(activeUnknown ? [text(`当前窗口另有 ${activeUnknown} 行的有效状态无法核实，未计入上述仓库完成统计。`, `Another ${activeUnknown} rows in this window have an unverifiable active state and are excluded from the warehouse completion counts.`)] : []),
+    text(`本次可见有效行中，仓库完成 ${completed} 行、未完成 ${pending} 行、状态未知 ${unknown} 行。`, `Of the visible active rows, ${englishCount(completed, 'row')} ${completed === 1 ? 'is' : 'are'} marked complete by the warehouse, ${pending} incomplete, and ${unknown} unknown.`),
+    ...(activeUnknown ? [text(`当前窗口另有 ${activeUnknown} 行的有效状态无法核实，未计入上述仓库完成统计。`, `We excluded ${englishCount(activeUnknown, 'row')} because we could not verify the active status.`)] : []),
     text(`范围限于当前视图首个读取窗口，最多 ${PAGE_SIZE} 行。此结果不能证明全项目仓库已完成。`, `The scope is the first read window in your current view, up to ${PAGE_SIZE} rows. This result does not establish warehouse completion for the entire project.`),
   ], action: 'project' }
 }
