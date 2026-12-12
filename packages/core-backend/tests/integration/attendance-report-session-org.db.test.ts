@@ -370,6 +370,76 @@ describe('AOI-2 record writes through HTTP and PostgreSQL', () => {
     }
   }, 60_000)
 
+  it('P51877/P51936 filter stored period-job targets when the page runs', async () => {
+    // A fresh org gives this case its own sheet, including when the direct-sync case ran first.
+    const admin = await member(randomUUID(), false)
+    const foreignName = 'Org B Queued Member'
+    await pool.query('UPDATE users SET name = $2 WHERE id = $1', [memberB.userId, foreignName])
+    const route = '/api/attendance/report-sync-jobs'
+    const createJob = async (targetId: string) => {
+      const userSelection = { userIds: [targetId] }
+      const created = await fixture.request(route, admin.token, {
+        orgId: admin.orgId, kind: 'period_summaries', mode: 'manual_step', userSelection,
+        periodSource: { from: '2026-01-06', to: '2026-01-06' },
+      })
+      expect(created.status, created.body.error?.code).toBe(201)
+      expect(created.body.data).toMatchObject({ orgId: admin.orgId, status: 'queued', userSelection })
+      return { id: created.body.data.id as string, userSelection }
+    }
+    const runPage = async (job: Awaited<ReturnType<typeof createJob>>) => {
+      const result = await fixture.request(`${route}/${job.id}/run-next-page`, admin.token, { orgId: admin.orgId })
+      expect(result.status, result.body.error?.code).toBe(200)
+      expect(result.body.data.job).toMatchObject({ ...job, orgId: admin.orgId, status: 'completed', error: null })
+      return result
+    }
+    const projectId = admin.orgId + ':attendance'
+    const objectId = 'attendance_report_period_summaries'
+    const sheetId = getObjectSheetId(projectId, objectId)
+    const userField = getObjectFieldId(projectId, objectId, 'user_id')
+    const nameField = getObjectFieldId(projectId, objectId, 'employee_name')
+    const readSheet = async () => (await pool.query<{ data: Record<string, unknown> }>(
+      'SELECT data FROM meta_records WHERE sheet_id = $1 ORDER BY id', [sheetId],
+    )).rows
+
+    try {
+      await activate(false)
+      const foreignJob = await createJob(memberB.userId)
+      const missingJob = await createJob(randomUUID())
+      await activate(true)
+      const foreign = await runPage(foreignJob)
+      const missing = await runPage(missingJob)
+      expect(foreign.body.data.pageResult).toMatchObject({ usersScanned: 0, synced: 0, created: 0, failedUsers: [] })
+      expect(foreign.raw).not.toContain(foreignName)
+      const emptyPage = JSON.stringify(foreign.body.data.pageResult)
+      expect(foreign.raw).toContain('"pageResult":' + emptyPage)
+      expect(missing.raw).toContain('"pageResult":' + emptyPage)
+
+      // Compare the entire wire body, substituting only independently generated job identity,
+      // the submitted selector and timestamps. Cursor, totals, lastResult and pageResult stay in the comparison.
+      const job = foreign.body.data.job
+      const other = missing.body.data.job
+      const expectedJob = {
+        ...job, ...missingJob,
+        createdAt: other.createdAt, startedAt: other.startedAt, finishedAt: other.finishedAt, updatedAt: other.updatedAt,
+      }
+      expect(missing.raw).toBe(foreign.raw.replace(JSON.stringify(job), JSON.stringify(expectedJob)))
+      expect(await readSheet()).toEqual([])
+
+      const memberPage = await runPage(await createJob(admin.userId))
+      expect(memberPage.body.data.pageResult).toMatchObject({ usersScanned: 1, created: 1, failed: 0 })
+      expect(await readSheet()).toEqual([{ data: expect.objectContaining({ [userField]: admin.userId }) }])
+
+      await activate(false)
+      const legacy = await runPage(await createJob(memberB.userId))
+      expect(legacy.body.data.pageResult).toMatchObject({ usersScanned: 1, created: 1, failed: 0 })
+      expect(await readSheet()).toContainEqual({
+        data: expect.objectContaining({ [userField]: memberB.userId, [nameField]: foreignName }),
+      })
+    } finally {
+      await activate(true)
+    }
+  }, 60_000)
+
   describe('switch off after reactivation', () => {
     beforeAll(async () => {
       await activate(false)
