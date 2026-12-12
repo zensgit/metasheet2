@@ -1,4 +1,5 @@
 // Run with node from any directory. The frozen base must be in local git history.
+// Pass --scheduling for AOI-3b (default AOI-3a).
 // Only the archived plugin is executed. Vitest supplies the same clock and module
 // interception as the matrix. CI consumes the resulting fixture without git access.
 import { execFileSync } from 'node:child_process'
@@ -6,13 +7,16 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, 
 import { dirname, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const base = 'cf08f704945c392f808fe41e1b308c1c2128a2bd'
+const scheduling = process.argv.includes('--scheduling')
+const name = scheduling ? 'scheduling' : 'admin-config'
+const origin = scheduling ? 'aoi3a' : 'aoi2'
+const base = scheduling ? '2676436b57ef45f8403d0594362aba569325d975' : 'cf08f704945c392f808fe41e1b308c1c2128a2bd'
 const here = dirname(fileURLToPath(import.meta.url))
 const backend = resolve(here, '../../..')
 const root = resolve(backend, '../..')
 const tempRoot = join(backend, 'tmp')
 mkdirSync(tempRoot, { recursive: true })
-const scratch = mkdtempSync(join(tempRoot, 'admin-config-org-oracle-'))
+const scratch = mkdtempSync(join(tempRoot, name + '-org-oracle-'))
 try {
   const plugin = 'plugins/plugin-attendance'
   const archive = join(scratch, 'base.tar')
@@ -25,9 +29,10 @@ try {
   writeFileSync(driver, `
 import { writeFileSync } from 'node:fs'
 import { it, vi } from 'vitest'
-import { DAY, routes, runMatrix } from '../../tests/utils/attendance-admin-config-session-org-matrix'
+import { DAY } from '../../tests/utils/attendance-session-org-matrix-harness'
+import { routes, runMatrix } from '../../tests/utils/attendance-${name}-session-org-matrix'
 
-it('captures the frozen AOI-2 admin-config route outputs', async () => {
+it('captures the frozen ${origin} ${name} route outputs', async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   try {
     vi.setSystemTime(new Date(DAY + 'T03:04:05.000Z'))
@@ -63,7 +68,7 @@ it('captures the frozen AOI-2 admin-config route outputs', async () => {
   for (const [name, table] of Object.entries(tables)) {
     sections.push('  "' + name + '": [\n    ' + [...table.keys()].join(',\n    ') + '\n  ]')
   }
-  const fixture = 'admin-config-session-org-aoi2.json'
+  const fixture = name + '-session-org-' + origin + '.json'
   writeFileSync(join(scratch, fixture), '{\n' + sections.join(',\n') + '\n}\n')
   renameSync(join(scratch, fixture), join(here, fixture))
 } finally {
