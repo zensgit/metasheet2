@@ -151,6 +151,9 @@ export async function runMatrix(mode: 'off' | 'shadow' | 'enforce', pluginDir: s
       return [{ id: 'actor' }]
     }
     if (sql.includes('FROM user_orgs uo') && params[0] === rowOrg) {
+      if (sql.includes('u.name AS user_name') && Array.isArray(params[1]) && params[1].includes('actor')) {
+        return [{ org_id: rowOrg, user_id: 'actor' }]
+      }
       return sql.includes('COUNT(*)') ? [{ total: 1 }] : [{ user_id: 'actor' }]
     }
     if (sql.includes('SELECT ar.id AS canonical_record_id') && params[1] === rowOrg) {

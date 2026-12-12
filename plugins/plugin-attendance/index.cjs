@@ -3012,7 +3012,7 @@ async function loadAttendanceReportRecordsSyncUserPage(db, orgId, from, to, opti
       userSelection: 'allUsers',
     }
   } catch (error) {
-    if (!isDatabaseSchemaError(error)) throw error
+    if (options.requireActiveMembers || !isDatabaseSchemaError(error)) throw error
     const countRows = await db.query(
       `SELECT COUNT(*)::int AS total
        FROM (
@@ -4324,13 +4324,38 @@ async function loadAttendancePeriodSummaryEmployeeInfo(db, orgId, userId, from, 
      LIMIT 1`,
     [userId, orgId, from, to],
   )
-  const row = rows[0] ?? {}
+  return attendancePeriodSummaryEmployeeFromRow(rows[0] ?? {}, userId)
+}
+
+function attendancePeriodSummaryEmployeeFromRow(row, userId) {
   const metaRow = { meta: normalizeMetadata(row.meta) }
   return {
     employeeName: firstNonEmptyValue(row.user_name, row.username, userId),
     department: firstNonEmptyValue(readAttendanceRecordMeta(metaRow, ['department', '部门'])),
     attendanceGroup: firstNonEmptyValue(readAttendanceRecordMeta(metaRow, ['attendanceGroup', 'attendance_group', '考勤组'])),
   }
+}
+
+// AOI-2T. Read the name and latest in-org metadata in the same snapshot that admits the target.
+async function loadActiveAttendancePeriodSummaryEmployees(db, orgId, userIds, period) {
+  const employees = new Map()
+  if (!userIds.length) return employees
+  const rows = await db.query(
+    `SELECT uo.org_id, uo.user_id, u.name AS user_name, u.username,
+            (SELECT ar.meta FROM attendance_current_records ar
+              WHERE ar.org_id = uo.org_id AND ar.user_id = uo.user_id
+                AND ar.work_date BETWEEN $3 AND $4
+              ORDER BY ar.work_date DESC LIMIT 1) AS meta
+       FROM user_orgs uo
+       JOIN users u ON u.id = uo.user_id
+      WHERE uo.org_id = $1 AND uo.user_id = ANY($2::text[])
+        AND uo.is_active = true AND u.is_active = true`,
+    [orgId, userIds, period.from, period.to],
+  )
+  for (const row of rows) {
+    if (row.org_id === orgId) employees.set(row.user_id, attendancePeriodSummaryEmployeeFromRow(row, row.user_id))
+  }
+  return employees
 }
 
 async function resolveAttendanceReportPeriodSyncPeriod(db, orgId, params = {}) {
@@ -4499,7 +4524,7 @@ async function syncAttendanceReportPeriodSummary(context, db, orgId, logger, par
       summaryWithSubtype,
       summaryFormulaFields,
     )
-    const employee = await loadAttendancePeriodSummaryEmployeeInfo(db, orgId, userId, period.from, period.to)
+    const employee = params.employee ?? await loadAttendancePeriodSummaryEmployeeInfo(db, orgId, userId, period.from, period.to)
     const rowKey = attendanceReportPeriodSummaryRowKey(orgId, userId, period)
     const logical = {
       [ATTENDANCE_REPORT_PERIOD_SUMMARIES_FIELDS.rowKey]: rowKey,
@@ -4643,7 +4668,23 @@ async function syncAttendanceReportPeriodSummariesForUsers(context, db, orgId, l
     : await loadAttendanceReportRecordsSyncUserPage(db, orgId, period.from, period.to, {
       page: params?.page,
       pageSize: params?.pageSize,
+      requireActiveMembers: params?.requireActiveMembers,
     })
+
+  const employees = params?.requireActiveMembers
+    ? await loadActiveAttendancePeriodSummaryEmployees(db, orgId, selection.userIds, period)
+    : null
+  if (employees) {
+    selection.userIds = selection.userIds.filter(userId => employees.has(userId))
+    if (selection.userSelection === 'explicit') {
+      selection.totalUsers = selection.userIds.length
+      selection.pageSize = selection.userIds.length
+    }
+  }
+  const syncUser = userId => syncAttendanceReportPeriodSummary(context, db, orgId, logger, {
+    period, userId, employee: employees?.get(userId),
+  })
+  if (params?.singleUser && selection.userIds.length === 1) return syncUser(selection.userIds[0])
 
   const aggregate = createAttendanceReportRecordsSyncEmptyResult({
     totalUsers: selection.totalUsers,
@@ -4661,7 +4702,7 @@ async function syncAttendanceReportPeriodSummariesForUsers(context, db, orgId, l
   for (const userId of selection.userIds) {
     aggregate.usersScanned += 1
     try {
-      const result = await syncAttendanceReportPeriodSummary(context, db, orgId, logger, { period, userId })
+      const result = await syncUser(userId)
       if (result.degraded) {
         return {
           ...aggregate,
@@ -52502,18 +52543,15 @@ module.exports = {
             return
           }
           const period = resolvedPeriod.period
-          const result = explicitUserIds.length === 1 && parsed.data.allUsers !== true && !Array.isArray(parsed.data.userIds)
-            ? await syncAttendanceReportPeriodSummary(context, db, orgId, logger, {
-              period,
-              userId: explicitUserIds[0],
-            })
-            : await syncAttendanceReportPeriodSummariesForUsers(context, db, orgId, logger, {
-              period,
-              userIds: explicitUserIds,
-              allUsers: parsed.data.allUsers,
-              page: parsed.data.page,
-              pageSize: parsed.data.pageSize,
-            })
+          const result = await syncAttendanceReportPeriodSummariesForUsers(context, db, orgId, logger, {
+            period,
+            userIds: explicitUserIds,
+            allUsers: parsed.data.allUsers,
+            page: parsed.data.page,
+            pageSize: parsed.data.pageSize,
+            singleUser: explicitUserIds.length === 1 && !Array.isArray(parsed.data.userIds),
+            requireActiveMembers: attendanceSessionOrgEnforce,
+          })
           if (result.degraded) {
             res.json({
               ok: true,
