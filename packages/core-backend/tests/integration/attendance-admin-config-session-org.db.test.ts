@@ -198,6 +198,64 @@ describe('AOI-3a admin config through HTTP and PostgreSQL', () => {
     for (const row of persisted) expect(row).toMatchObject({ org_id: actor.orgId, template_id: ownTemplate })
   }, 60_000)
 
+  it('closes a cycle with only the session org’s minutes for a shared user', async () => {
+    const { userId } = await fixture.user(false)
+    await pool.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [userId, other.orgId])
+
+    const workDate = '2034-02-10'
+    const overtimeDate = '2034-02-11'
+    for (const [orgId, workMinutes, holidayMinutes, compTimeMinutes] of [
+      [actor.orgId, 480, 75, 120],
+      [other.orgId, 360, 220, 300],
+    ] as const) {
+      await pool.query(
+        `INSERT INTO attendance_records (org_id, user_id, work_date, work_minutes, status, is_workday)
+         VALUES ($1, $2, $3, $4, 'normal', true)`,
+        [orgId, userId, workDate, workMinutes],
+      )
+      // Statutory holiday overtime is must-pay regardless of the shared bank policy.
+      await pool.query(
+        `INSERT INTO attendance_requests (org_id, user_id, work_date, request_type, status, metadata)
+         VALUES ($1, $2, $3, 'overtime', 'approved', $4::jsonb)`,
+        [orgId, userId, overtimeDate, JSON.stringify({
+          minutes: holidayMinutes,
+          overtimeSegmentation: {
+            version: 1,
+            engine: 'attendance_overtime_segmentation_v1',
+            workDate: overtimeDate,
+            dayType: 'holiday',
+            segments: { workdayMinutes: 0, restdayMinutes: 0, holidayMinutes },
+            totalMinutes: holidayMinutes,
+            compTimeGrantMinutes: 0,
+          },
+        })],
+      )
+      await pool.query(
+        `INSERT INTO attendance_leave_balances
+           (org_id, user_id, leave_type_code, amount_minutes, remaining_minutes, source_type, source_key, status, overtime_source)
+         VALUES ($1, $2, 'comp_time', $3, $3, 'overtime_conversion', $4, 'active', 'workday')`,
+        [orgId, userId, compTimeMinutes, 'settlement-fixture:' + userId],
+      )
+    }
+
+    const cycleId = await create(actor, 'payroll-cycles', { startDate: '2034-02-01', endDate: '2034-02-28', status: 'open' })
+    const settlements = async () => (await pool.query(
+      `SELECT org_id, user_id, source, convertible_minutes, must_pay_minutes
+         FROM attendance_payroll_cycle_settlements
+        WHERE cycle_id = $1 ORDER BY source`,
+      [cycleId],
+    )).rows
+    expect(await settlements()).toEqual([])
+
+    const closed = await send(actor, 'PUT', 'payroll-cycles/' + cycleId, { status: 'closed' })
+    expect(closed.status, closed.body.error?.code).toBe(200)
+    expect(closed.body.data).toMatchObject({ id: cycleId, orgId: actor.orgId, status: 'closed' })
+    expect(await settlements()).toEqual([
+      { org_id: actor.orgId, user_id: userId, source: 'statutory_holiday', convertible_minutes: 0, must_pay_minutes: 75 },
+      { org_id: actor.orgId, user_id: userId, source: 'workday', convertible_minutes: 120, must_pay_minutes: 0 },
+    ])
+  })
+
   it('switch off preserves a switcher-selected save and a selector-free default-org delete', async () => {
     const activate = async (enforce: boolean) => {
       vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', String(enforce))
