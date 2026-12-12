@@ -9,16 +9,36 @@
         <MtButton
           v-if="canExport && items.length"
           size="sm"
-          :disabled="busy || draft !== null"
+          :disabled="busy || draft !== null || !visibleItems.length"
           data-testid="follow-up-export"
           @click="exportItems"
         >{{ tr('导出当前事项 CSV', 'Export current items as CSV') }}</MtButton>
       </div>
     </header>
+    <div v-if="filters.length > 1" class="follow-up__filters" role="group" :aria-label="tr('筛选跟进事项', 'Filter follow-up items')">
+      <MtButton
+        v-for="filter in filters"
+        :key="filter.key"
+        size="sm"
+        :variant="selected === filter.key ? 'primary' : 'ghost'"
+        :aria-pressed="selected === filter.key"
+        :disabled="busy || draft !== null"
+        :data-testid="`follow-up-filter-${filter.key}`"
+        @click="selectFilter(filter.key)"
+      >
+        {{ filter.name }} <span class="follow-up__count" :class="{ 'is-late': filter.key === 'overdue' && filter.count && selected !== filter.key }">{{ filter.count }}</span>
+      </MtButton>
+      <span v-if="hasDueDates" class="follow-up__day">
+        {{ tr('今天', 'Today') }} {{ today }} · {{ businessTimezoneLabel(getBusinessTimezone(), isZh) }}
+      </span>
+    </div>
     <p v-if="error" role="alert" class="follow-up__error">{{ error }}</p>
     <p v-if="busy && !items.length" role="status">{{ tr('正在检查权限并读取事项…', 'Checking access and loading items…') }}</p>
     <p v-else-if="loaded && !items.length">{{ tr('当前没有可访问的跟进事项。', 'There are no follow-up items you can access here.') }}</p>
-    <div v-if="items.length" class="follow-up__table-wrap">
+    <p v-else-if="loaded && !visibleItems.length" role="status">
+      {{ tr('当前筛选下没有事项。', 'No items match this filter.') }}
+    </p>
+    <div v-if="visibleItems.length" class="follow-up__table-wrap">
       <table>
         <thead>
           <tr>
@@ -26,11 +46,12 @@
             <th scope="col">{{ tr('状态', 'Status') }}</th>
             <th scope="col">{{ tr('负责人', 'Owner') }}</th>
             <th scope="col">{{ tr('复核意见', 'Review notes') }}</th>
+            <th v-if="hasDueDates" scope="col">{{ tr('跟进截止日', 'Follow-up due date') }}</th>
             <th scope="col">{{ tr('操作', 'Actions') }}</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="item in items" :key="item.id">
+          <tr v-for="item in visibleItems" :key="item.id">
             <td class="follow-up__source">
               <span v-if="item.label">{{ item.label }}</span>
               <MtButton
@@ -41,7 +62,7 @@
                 @click="openEvidence(item)"
               >{{ tr('查看来源记录', 'Open source record') }}</MtButton>
             </td>
-            <td>
+            <td :data-column="tr('状态', 'Status')">
               <select
                 v-if="draft?.item.id === item.id && draft.fields.status !== undefined"
                 v-model="draft.fields.status"
@@ -53,7 +74,7 @@
               </select>
               <span v-else>{{ item.status ? statusLabel(item.status) : '—' }}</span>
             </td>
-            <td>
+            <td :data-column="tr('负责人', 'Owner')">
               <input
                 v-if="draft?.item.id === item.id && draft.fields.owner !== undefined"
                 v-model="draft.fields.owner"
@@ -64,7 +85,7 @@
               >
               <span v-else>{{ item.owner === undefined ? '—' : item.owner }}</span>
             </td>
-            <td>
+            <td :data-column="tr('复核意见', 'Review notes')">
               <textarea
                 v-if="draft?.item.id === item.id && draft.fields.note !== undefined"
                 v-model="draft.fields.note"
@@ -75,6 +96,38 @@
                 data-testid="follow-up-note"
               />
               <span v-else class="follow-up__note">{{ item.note === undefined ? '—' : item.note }}</span>
+            </td>
+            <td v-if="hasDueDates" class="follow-up__date" :data-column="tr('跟进截止日', 'Follow-up due date')">
+              <template v-if="draft?.item.id === item.id && draft.fields.dueDate !== undefined">
+                <input
+                  ref="dateInputs"
+                  type="date"
+                  min="0001-01-01"
+                  max="9999-12-31"
+                  :value="draft.fields.dueDate ?? ''"
+                  :aria-label="tr('跟进截止日', 'Follow-up due date')"
+                  :disabled="busy"
+                  data-testid="follow-up-due-date"
+                  @input="changeDueDate"
+                >
+                <MtButton
+                  v-if="draft.fields.dueDate"
+                  size="sm"
+                  :disabled="busy"
+                  data-testid="follow-up-clear-date"
+                  @click="draft.fields.dueDate = null"
+                >{{ tr('清除日期', 'Clear date') }}</MtButton>
+              </template>
+              <template v-else>
+                <time v-if="item.dueDate" :datetime="item.dueDate">{{ item.dueDate }}</time>
+                <span v-else>{{ item.dueDate === null ? tr('未设置', 'Unset') : '—' }}</span>
+                <span v-if="followUpReminder(item, today) === 'overdue'" class="follow-up__badge is-late" data-testid="follow-up-overdue">
+                  {{ tr('已逾期', 'Overdue') }}
+                </span>
+                <span v-else-if="followUpReminder(item, today) === 'today'" class="follow-up__badge" data-testid="follow-up-today">
+                  {{ tr('今日到期', 'Due today') }}
+                </span>
+              </template>
             </td>
             <td>
               <div v-if="draft?.item.id === item.id" class="follow-up__actions">
@@ -101,7 +154,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onScopeDispose, ref, watch } from 'vue'
+import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../../composables/authPrincipal'
 import { sanitizeCsvRow } from '../../utils/csvFormulaCell'
 import {
@@ -115,6 +168,9 @@ import {
   type FollowUpStatus,
 } from '../api/businessAssistantFollowUp'
 import { MtButton } from '../ui'
+import { useBusinessToday } from '../composables/useBusinessToday'
+import { businessTimezoneLabel, getBusinessTimezone } from '../utils/business-timezone'
+import { followUpReminder, matchesFollowUpFilter, type FollowUpFilter } from '../utils/follow-up-reminders'
 
 const props = defineProps<{
   sheetId: string
@@ -134,7 +190,31 @@ const error = ref('')
 const draft = ref<Draft | null>(null)
 const ownerLimit = 100
 const noteLimit = 2000
-const fieldKeys = ['status', 'owner', 'note'] as const
+const fieldKeys = ['status', 'owner', 'note', 'dueDate'] as const
+const dateInputs = ref<HTMLInputElement[]>([])
+const today = useBusinessToday()
+const selected = ref<FollowUpFilter>('all')
+const hasDueDates = computed(() => items.value.some(item => item.dueDate !== undefined))
+const filters = computed(() => {
+  const choices: { key: FollowUpFilter; name: string }[] = [{ key: 'all', name: tr('全部', 'All') }]
+  if (items.value.some(item => item.status !== undefined)) {
+    choices.push({ key: 'open', name: tr('待办', 'Open') })
+  }
+  if (items.value.some(item => item.status !== undefined && item.dueDate !== undefined)) {
+    choices.push(
+      { key: 'overdue', name: tr('已逾期', 'Overdue') },
+      { key: 'today', name: tr('今日到期', 'Due today') },
+      { key: 'undated', name: tr('未设截止日', 'No due date') },
+    )
+  }
+  return choices.map(choice => ({
+    ...choice,
+    count: items.value.filter(item => matchesFollowUpFilter(item, choice.key, today.value)).length,
+  }))
+})
+const visibleItems = computed(() => items.value.filter(item =>
+  item.id === draft.value?.item.id || matchesFollowUpFilter(item, selected.value, today.value),
+))
 const statusLabels: Record<FollowUpStatus, string> = {
   待处理: 'Pending',
   跟进中: 'In progress',
@@ -173,6 +253,7 @@ async function readItems(scope: Scope) {
   if (list.viewId !== scope.viewId || !Array.isArray(list.items)) throw new Error('Invalid follow-up list')
   items.value = list.items
   draft.value = null
+  if (!filters.value.some(filter => filter.key === selected.value)) selected.value = 'all'
   canExport.value = list.canExport === true
   loaded.value = true
 }
@@ -185,11 +266,16 @@ function refresh() {
   void run(readItems, revision)
 }
 
+function changeContext() {
+  selected.value = 'all'
+  refresh()
+}
+
 function syncSession() {
   const current = readAuthSessionSignature()
   if (current === signature) return false
   signature = current
-  refresh()
+  changeContext()
   return true
 }
 
@@ -228,6 +314,17 @@ function reload() {
   refresh()
 }
 
+function selectFilter(filter: FollowUpFilter) {
+  if (syncSession() || busy.value || draft.value) return
+  selected.value = filter
+}
+
+function changeDueDate(event: Event) {
+  if (!draft.value || draft.value.fields.dueDate === undefined) return
+  const input = event.target as HTMLInputElement
+  if (input.validity.valid) draft.value.fields.dueDate = input.value || null
+}
+
 function beginEdit(item: FollowUpItem) {
   if (syncSession() || busy.value || draft.value) return
   error.value = ''
@@ -235,6 +332,7 @@ function beginEdit(item: FollowUpItem) {
   if (item.editableFields.includes('status') && item.status !== undefined) fields.status = item.status
   if (item.editableFields.includes('owner') && item.owner !== undefined) fields.owner = item.owner
   if (item.editableFields.includes('note') && item.note !== undefined) fields.note = item.note
+  if (item.editableFields.includes('dueDate') && item.dueDate !== undefined) fields.dueDate = item.dueDate
   if (Object.keys(fields).length) draft.value = { item, fields }
 }
 
@@ -251,7 +349,8 @@ function revalidateDraft({ item, fields }: Draft): Draft | null {
   // Recheck unchanged controls, too. An editor may contain values that are no longer readable.
   for (const key of fieldKeys) {
     if (fields[key] === undefined) continue
-    if (!current.editableFields.includes(key) || typeof current[key] !== 'string' || current[key] !== item[key]) return null
+    const readable = typeof current[key] === 'string' || (key === 'dueDate' && current[key] === null)
+    if (!current.editableFields.includes(key) || !readable || current[key] !== item[key]) return null
   }
   return { item: current, fields }
 }
@@ -291,6 +390,7 @@ async function saveAndReload(scope: Scope, editing: Draft, changed: FollowUpFiel
 
 function saveChanges() {
   if (syncSession() || !draft.value || busy.value) return
+  if (dateInputs.value.some(input => !input.reportValidity())) return
   const editing = draft.value
   const { item, fields } = editing
   const changed = Object.fromEntries(fieldKeys
@@ -314,20 +414,25 @@ function openEvidence(item: FollowUpItem) {
 }
 
 function exportItems() {
-  if (syncSession() || !canExport.value || !items.value.length || draft.value || busy.value) return
-  const visibleIds = new Set(items.value.map((item) => item.id))
+  if (syncSession() || !canExport.value || !visibleItems.value.length || draft.value || busy.value) return
+  const visibleIds = new Set(visibleItems.value.map(item => item.id))
   void run(async (scope) => {
     const fresh = await loadFollowUpItems(scope, 'export')
     if (!scope.isCurrent()) return
     if (fresh.viewId !== scope.viewId || fresh.canExport !== true || !Array.isArray(fresh.items)) throw new Error('Invalid follow-up export')
-    const visible = fresh.items.filter((item) => visibleIds.has(item.id))
+    const visible = fresh.items.filter(item =>
+      visibleIds.has(item.id) && matchesFollowUpFilter(item, selected.value, today.value),
+    )
     const definitions = [
       { key: 'label', name: tr('来源', 'Source') },
       { key: 'status', name: tr('状态', 'Status') },
       { key: 'owner', name: tr('负责人', 'Owner') },
       { key: 'note', name: tr('复核意见', 'Review notes') },
+      { key: 'dueDate', name: tr('跟进截止日', 'Follow-up due date') },
     ] as const
-    const columns = definitions.filter(({ key }) => visible.some((item) => item[key] != null))
+    const columns = definitions.filter(({ key }) => visible.some(item =>
+      key === 'dueDate' ? item.dueDate !== undefined : item[key] != null,
+    ))
     if (columns.length) {
       const lines = [
         sanitizeCsvRow(columns.map(({ name }) => name)),
@@ -352,7 +457,7 @@ function checkOnFocus() {
   if (!syncSession() && !busy.value && !draft.value) refresh()
 }
 
-watch(() => [props.sheetId, props.viewId], refresh)
+watch(() => [props.sheetId, props.viewId], changeContext)
 const unsubscribe = onAuthSessionSwitch(syncSession)
 onMounted(() => {
   window.addEventListener('storage', syncSession)
@@ -369,6 +474,7 @@ onScopeDispose(() => {
 
 <style scoped>
 .follow-up {
+  container-type: inline-size;
   min-width: 0;
   flex: 1;
   overflow: auto;
@@ -376,7 +482,7 @@ onScopeDispose(() => {
   color: var(--ms-text-1);
   font-size: 13px;
 }
-.follow-up__header, .follow-up__actions {
+.follow-up__header, .follow-up__actions, .follow-up__filters {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -384,6 +490,20 @@ onScopeDispose(() => {
 }
 .follow-up__header { justify-content: space-between; margin-bottom: var(--ms-space-3); }
 .follow-up__header h2 { margin: 0; font-size: 16px; }
+.follow-up__filters { margin-bottom: var(--ms-space-3); }
+.follow-up__count { margin-left: var(--ms-space-1); font-variant-numeric: tabular-nums; font-weight: 600; }
+.follow-up__day { margin-left: auto; color: var(--ms-text-2); font-size: 12px; }
+.follow-up__date { min-width: 110px; font-variant-numeric: tabular-nums; }
+.follow-up__date time { white-space: nowrap; }
+.follow-up__date input[type="date"] { display: block; min-width: 145px; }
+.follow-up__badge {
+  display: block;
+  margin-top: var(--ms-space-1);
+  color: var(--ms-color-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.follow-up .is-late { color: var(--ms-color-danger); }
 .follow-up__error { color: var(--ms-color-danger); }
 .follow-up__table-wrap { overflow-x: auto; }
 .follow-up table { width: 100%; border-collapse: collapse; }
@@ -408,5 +528,35 @@ onScopeDispose(() => {
   color: var(--ms-text-1);
   background: var(--ms-bg-card);
   font: inherit;
+}
+/* Keep both the reminder and its action in reach when the assistant occupies a narrow pane. */
+@container (max-width: 640px) {
+  .follow-up__day { flex-basis: 100%; }
+  .follow-up table, .follow-up tbody, .follow-up tr { display: block; }
+  .follow-up thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .follow-up tbody tr {
+    border: 1px solid var(--ms-border-light);
+    border-radius: var(--ms-radius-sm);
+    margin-bottom: var(--ms-space-3);
+    overflow: hidden;
+  }
+  .follow-up td {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--ms-space-2);
+    padding: var(--ms-space-2) var(--ms-space-3);
+    border-bottom: 0;
+  }
+  .follow-up td[data-column]::before {
+    content: attr(data-column);
+    flex: 0 0 6em;
+    color: var(--ms-text-2);
+  }
+  .follow-up td > :is(span, input, textarea) { min-width: 0; flex: 1 1 8em; }
+  .follow-up td.follow-up__source { align-items: center; background: var(--ms-bg-page); }
+  .follow-up__source span { margin-bottom: 0; font-weight: 600; }
+  .follow-up td > span.follow-up__badge { flex-basis: auto; margin-top: 0; }
+  .follow-up td:last-child { justify-content: flex-end; }
 }
 </style>

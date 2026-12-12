@@ -26,6 +26,7 @@
       <template v-if="draft">
         <strong>{{ draft.baseName }} / {{ draft.name }}</strong>
         <p>{{ t('服务器本次核定', 'Verified for this draft') }} · {{ draft.recordCount }} {{ t('项', 'items') }}</p>
+        <p>{{ t('建表后可逐项设置跟进截止日。未完成的事项会在表内标出今日到期或已逾期。', 'Set a due date for each item after creation. The table marks open items that are due today or overdue.') }}</p>
         <p v-if="draft.recordCount !== matchCount">{{ t(`上次查询命中 ${matchCount} 项，请核对本次预览。`, `The earlier query matched ${matchCount} items. Review this refreshed preview.`) }}</p>
         <p>{{ draft.audience === 'actor_only'
           ? t('受众：本次来源使用个人视图，只有发起人能查看受控跟进事项，查看时会复核源与目标权限。', 'Audience: these items come from a personal view. Only the initiator can open them, with source and destination access checked again.')

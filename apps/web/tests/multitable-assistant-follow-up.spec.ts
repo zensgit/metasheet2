@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive } from 'vue'
 import MetaBusinessAssistantFollowUp from '../src/multitable/components/MetaBusinessAssistantFollowUp.vue'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
+import { resetBusinessTimezone, setBusinessTimezone } from '../src/multitable/utils/business-timezone'
 import type { FollowUpItem } from '../src/multitable/api/businessAssistantFollowUp'
 
 const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }))
@@ -81,7 +82,228 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup.splice(0).forEach((dispose) => dispose())
+  vi.useRealTimers()
+  resetBusinessTimezone()
   localStorage.clear()
+})
+
+describe('follow-up deadlines and the active work list', () => {
+  const dateItem: FollowUpItem = { ...workItem, dueDate: null, editableFields: [...workItem.editableFields, 'dueDate'] }
+  const lateItem: FollowUpItem = { ...dateItem, dueDate: '2026-12-12', status: '跟进中' }
+  const dateInput = (container: HTMLElement) => container.querySelector<HTMLInputElement>('[data-testid="follow-up-due-date"]')
+  const counter = (container: HTMLElement, key: string) =>
+    container.querySelector(`[data-testid="follow-up-filter-${key}"] .follow-up__count`)?.textContent
+  function fillDate(container: HTMLElement, value: string) {
+    const input = dateInput(container)!
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-12T16:00:00Z'))
+  })
+
+  it('counts only readable work in this view, excluding completed items from every reminder', async () => {
+    apiFetch.mockResolvedValueOnce(response(projection([
+      lateItem,
+      { ...dateItem, id: 'today', label: 'Due at close', dueDate: '2026-12-13' },
+      { ...dateItem, id: 'later', label: 'Next week', dueDate: '2026-12-19' },
+      { ...dateItem, id: 'unset', label: 'Needs a date' },
+      { ...lateItem, id: 'closed', label: 'Finished', status: '已完成' },
+      { ...lateItem, id: 'unknown', label: 'Hidden status', status: undefined, editableFields: [] },
+      { ...sourceItem, id: 'hidden', label: 'Hidden date' },
+    ])))
+    const { container, props } = mountPanel()
+    props.isZh = true
+    await flush()
+    expect(container.textContent).toContain('今天 2026-12-13 · 北京时间')
+    expect(['all', 'open', 'overdue', 'today', 'undated'].map(key => counter(container, key))).toEqual(['7', '5', '1', '1', '1'])
+    expect(container.querySelectorAll('[data-testid="follow-up-overdue"]')).toHaveLength(1)
+    expect(container.querySelectorAll('[data-testid="follow-up-today"]')).toHaveLength(1)
+    await click(container, 'filter-open')
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(5)
+    expect(container.textContent).not.toContain('Finished')
+    expect(container.textContent).not.toContain('Hidden status')
+    await click(container, 'filter-overdue')
+    expect(container.querySelector('tbody')?.textContent).toContain('Parts request')
+    await click(container, 'filter-today')
+    expect(container.querySelector('tbody')?.textContent).toContain('Due at close')
+    await click(container, 'filter-undated')
+    expect(container.querySelector('tbody')?.textContent).toContain('Needs a date')
+    expect(container.querySelector('tbody')?.textContent).not.toContain('Hidden date')
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('hides date controls on legacy tables and suppresses inferred reminders when status is hidden', async () => {
+    apiFetch.mockResolvedValueOnce(response(projection([workItem])))
+      .mockResolvedValueOnce(response(projection([{ ...lateItem, status: undefined, editableFields: ['note'] }])))
+    const { container } = mountPanel()
+    await flush()
+    expect(counter(container, 'open')).toBe('1')
+    expect(counter(container, 'overdue')).toBeUndefined()
+    expect(container.querySelectorAll('th')).toHaveLength(5)
+    await click(container, 'filter-open')
+    await click(container, 'refresh')
+    expect(counter(container, 'open')).toBeUndefined()
+    expect(container.textContent).toContain('2026-12-12')
+    expect(container.textContent).not.toContain('Overdue')
+    await click(container, 'edit')
+    expect(dateInput(container)).toBeNull()
+  })
+
+  it('sets and clears a date with minimal versioned patches and refreshes the selected list', async () => {
+    apiFetch.mockResolvedValueOnce(response(projection([dateItem])))
+      .mockResolvedValueOnce(response({ id: dateItem.id, version: 4 }))
+      .mockResolvedValueOnce(response(projection([{ ...dateItem, dueDate: '2026-12-12', version: 4 }])))
+      .mockResolvedValueOnce(response({ id: dateItem.id, version: 5 }))
+      .mockResolvedValueOnce(response(projection([{ ...dateItem, version: 5 }])))
+    const { container } = mountPanel()
+    await flush()
+    await click(container, 'filter-undated')
+    await click(container, 'edit')
+    expect(dateInput(container)?.value).toBe('')
+    fillDate(container, '2026-12-12')
+    await click(container, 'filter-all')
+    expect(container.querySelector('[aria-pressed="true"]')?.textContent).toContain('No due date')
+    await click(container, 'save')
+    expect(JSON.parse(apiFetch.mock.calls[1][1].body)).toEqual({ viewId: 'follow-up-grid', version: 3, dueDate: '2026-12-12' })
+    expect(container.textContent).toContain('No items match')
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="follow-up-export"]')?.disabled).toBe(true)
+    await click(container, 'filter-overdue')
+    await click(container, 'edit')
+    expect(dateInput(container)?.value).toBe('2026-12-12')
+    await click(container, 'clear-date')
+    expect(dateInput(container)?.value).toBe('')
+    await click(container, 'save')
+    expect(JSON.parse(apiFetch.mock.calls[3][1].body)).toEqual({ viewId: 'follow-up-grid', version: 4, dueDate: null })
+    expect(counter(container, 'overdue')).toBe('0')
+    expect(counter(container, 'undated')).toBe('1')
+  })
+
+  it('does not turn an invalid date input into a request to clear a saved deadline', async () => {
+    apiFetch.mockResolvedValueOnce(response(projection([lateItem])))
+    const { container } = mountPanel()
+    await flush()
+    await click(container, 'edit')
+    fillDate(container, '10000-03-01')
+    expect(dateInput(container)?.validity.rangeOverflow).toBe(true)
+    await click(container, 'save')
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+    expect(dateInput(container)).not.toBeNull()
+    await click(container, 'cancel')
+    expect(container.textContent).toContain('2026-12-12')
+  })
+
+  it('resets the scope of a selected reminder after a change of view', async () => {
+    apiFetch.mockResolvedValueOnce(response(projection([lateItem])))
+      .mockResolvedValueOnce(response(projection([dateItem], true, 'another-view')))
+    const { props, container } = mountPanel()
+    await flush()
+    await click(container, 'filter-overdue')
+    props.viewId = 'another-view'
+    await flush()
+    expect(container.querySelector('[aria-pressed="true"]')?.textContent).toContain('All')
+    expect(container.textContent).not.toContain('2026-12-12')
+    expect(counter(container, 'overdue')).toBe('0')
+  })
+
+  it('drops a completed item from the overdue list without clearing its original deadline', async () => {
+    apiFetch.mockResolvedValueOnce(response(projection([lateItem])))
+      .mockResolvedValueOnce(response({ id: lateItem.id, version: 4 }))
+      .mockResolvedValueOnce(response(projection([{ ...lateItem, status: '已完成', version: 4 }])))
+    const { container } = mountPanel()
+    await flush()
+    await click(container, 'filter-overdue')
+    await click(container, 'edit')
+    const status = container.querySelector<HTMLSelectElement>('select')!
+    status.value = '已完成'
+    status.dispatchEvent(new Event('change', { bubbles: true }))
+    await click(container, 'save')
+    expect(JSON.parse(apiFetch.mock.calls[1][1].body)).toEqual({ viewId: 'follow-up-grid', version: 3, status: '已完成' })
+    expect(counter(container, 'open')).toBe('0')
+    expect(container.querySelector('tbody')).toBeNull()
+    await click(container, 'filter-all')
+    expect(container.textContent).toContain('2026-12-12')
+    expect(container.querySelector('[data-testid="follow-up-overdue"]')).toBeNull()
+  })
+
+  it('recalculates at business midnight without dismissing an active editor or posting data', async () => {
+    vi.useRealTimers()
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-12T15:59:59Z'))
+    apiFetch.mockResolvedValueOnce(response(projection([lateItem])))
+    const { container } = mountPanel()
+    await flush()
+    expect(counter(container, 'today')).toBe('1')
+    await click(container, 'filter-today')
+    await click(container, 'edit')
+    editNote(container, 'Midnight draft')
+    vi.advanceTimersByTime(1000)
+    await flush()
+    expect(counter(container, 'overdue')).toBe('1')
+    expect(counter(container, 'today')).toBe('0')
+    expect(container.querySelector('textarea')?.value).toBe('Midnight draft')
+    await click(container, 'cancel')
+    expect(container.querySelector('tbody')).toBeNull()
+    setBusinessTimezone('America/Los_Angeles')
+    await flush()
+    expect(counter(container, 'today')).toBe('1')
+    expect(container.querySelector('tbody')?.textContent).toContain('Due today')
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['a readable null', dateItem, true],
+    ['a hidden date', workItem, false],
+    ['a read-only date', { ...dateItem, editableFields: workItem.editableFields }, false],
+    ['a modified date', { ...dateItem, dueDate: '2026-12-10' }, false],
+  ] as const)('rechecks %s before restoring a lost-save date draft', async (_, refreshed, restore) => {
+    apiFetch.mockResolvedValueOnce(response(projection([dateItem])))
+      .mockRejectedValueOnce(interrupted())
+      .mockResolvedValueOnce(response(projection([refreshed])))
+    const { container } = mountPanel()
+    await flush()
+    await click(container, 'edit')
+    fillDate(container, '2028-02-29')
+    await click(container, 'save')
+    expect(dateInput(container)?.value).toBe(restore ? '2028-02-29' : undefined)
+    expect(apiFetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps the authorized date column blank in the undated export', async () => {
+    apiFetch.mockImplementation(() => Promise.resolve(response(projection([dateItem]))))
+    const { props, container } = mountPanel()
+    await flush()
+    await click(container, 'filter-undated')
+    await click(container, 'export')
+    expect(await blobText(props.download.mock.calls[0][0])).toBe(
+      'Source,Status,Owner,Review notes,Follow-up due date\r\nParts request,Pending,Buyer,Review plan,\r\n',
+    )
+  })
+
+  it('exports only displayed overdue rows that still qualify under fresh export permissions', async () => {
+    const change = { ...lateItem, id: 'change', label: 'Just completed' }
+    const hidden = { ...lateItem, id: 'hidden', label: 'No longer readable' }
+    const newlyLate = { ...dateItem, id: 'new', label: 'Newly overdue' }
+    apiFetch.mockResolvedValueOnce(response(projection([lateItem, change, hidden, newlyLate])))
+      .mockResolvedValueOnce(response(projection([
+        { ...lateItem, dueDate: '2026-12-11' },
+        { ...change, status: '已完成' },
+        { ...hidden, dueDate: undefined },
+        { ...newlyLate, dueDate: '2026-12-10' },
+      ])))
+      .mockResolvedValueOnce(response(projection([workItem])))
+    const { props, container } = mountPanel()
+    await flush()
+    await click(container, 'filter-overdue')
+    await click(container, 'export')
+    expect(await blobText(props.download.mock.calls[0][0])).toBe(
+      'Source,Status,Owner,Review notes,Follow-up due date\r\nParts request,In progress,Buyer,Review plan,2026-12-11\r\n',
+    )
+    expect(counter(container, 'overdue')).toBeUndefined()
+    expect(container.textContent).not.toContain('2026-12-11')
+  })
 })
 
 describe('authorized follow-up items', () => {

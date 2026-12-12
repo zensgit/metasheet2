@@ -123,6 +123,7 @@ describe('project-board follow-up table', () => {
     expect(preview).toHaveBeenCalledWith('base-2', '今日采购跟进', source, expect.any(Function))
     expect(commit).not.toHaveBeenCalled()
     expect(panel.root.textContent).toContain('上次查询命中 1 项')
+    expect(panel.root.textContent).toContain('建表后可逐项设置跟进截止日')
     expect(panel.root.textContent).toContain('来源视图和对应源行的读取权限')
     expect(panel.root.textContent).toContain('未判定项和此范围外的记录不进入')
     expect(panel.root.querySelectorAll('.follow-up-table ol li')).toHaveLength(2)

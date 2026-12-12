@@ -3,9 +3,12 @@ import { once } from 'node:events'
 import type { Server } from 'node:http'
 import express from 'express'
 import jwt from 'jsonwebtoken'
+import { Kysely, PostgresDialect, sql } from 'kysely'
+import { Pool } from 'pg'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { poolManager as MainPool } from '../../src/integration/db/connection-pool'
+import { down as removeDates, up as addDates } from '../../src/db/migrations/zzzz20261213090000_business_assistant_follow_up_due_date'
 
 const suffix = randomUUID().slice(0, 8)
 const org = 'b2-' + suffix
@@ -48,6 +51,14 @@ async function makeTable(): Promise<Result> {
   const c = await commit(await makeDraft())
   expect(c.status, JSON.stringify(c.body)).toBe(201)
   return c.body.data
+}
+
+async function dueFieldId(table: Result): Promise<string> {
+  const { rows } = await q(`SELECT f.id, f.name, f.type FROM business_assistant_follow_up_tables t
+    JOIN meta_fields f ON f.sheet_id=t.sheet_id AND f.id=(t.field_ids->>'dueDate')
+    WHERE t.sheet_id=$1`, [table.sheetId])
+  expect(rows).toEqual([{ id: expect.any(String), name: '跟进截止日', type: 'date' }])
+  return rows[0].id
 }
 
 describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up through JWT and PostgreSQL', () => {
@@ -396,11 +407,11 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
     expect(exported.status).toBe(200)
     const xlsx = await import('xlsx')
     const workbook = xlsx.read(exported.body, { type: 'buffer' })
-    expect(xlsx.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { header: 1 })).toEqual([['状态','负责人','复核意见']])
+    expect(xlsx.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { header: 1 })).toEqual([['状态','负责人','复核意见','跟进截止日']])
     expect((await list(r,auth(reader, alternateOrg))).status).toBe(404)
     const result = await list(r,auth(reader))
     expect(result.status, JSON.stringify(result.body)).toBe(200)
-    expect(result.body.data.items[0]).toMatchObject({ owner:'', note:'', status:'待处理', editableFields:[] })
+    expect(result.body.data.items[0]).toMatchObject({ owner:'', note:'', status:'待处理', dueDate:null, editableFields:[] })
     expect((await list(r,auth(reader),true)).body.data).toMatchObject({ canExport:true })
     const item = result.body.data.items[0]
     expect((await patch(r,item.id,{version:1,note:'无权'},auth(reader))).status).toBe(403)
@@ -497,6 +508,147 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
     } finally { await q('UPDATE meta_sheets SET business_assistant_disabled=false WHERE id=$1',[sheetId]) }
   })
 
+  it('allows rollback before use and refuses to strand a four-field receipt or discard an existing date', async () => {
+    const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 })
+    const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool }) })
+    try {
+      await db.connection().execute(async conn => {
+        // Resolve the actual migration statements only against this connection's temporary tables.
+        await sql`SET search_path TO pg_temp`.execute(conn)
+        await sql`CREATE TEMP TABLE business_assistant_follow_up_tables (field_ids jsonb)`.execute(conn)
+        await sql`CREATE TEMP TABLE business_assistant_follow_up_items (position integer)`.execute(conn)
+        await sql`INSERT INTO business_assistant_follow_up_items VALUES (1)`.execute(conn)
+        await addDates(conn)
+        expect((await sql`SELECT due_date FROM business_assistant_follow_up_items`.execute(conn)).rows).toEqual([{ due_date: null }])
+        await removeDates(conn)
+        await addDates(conn)
+        await sql`INSERT INTO business_assistant_follow_up_tables VALUES ('{"dueDate":"column"}')`.execute(conn)
+        await expect(removeDates(conn)).rejects.toThrow('BUSINESS_ASSISTANT_FOLLOW_UP_DUE_DATE_IN_USE')
+        await sql`DELETE FROM business_assistant_follow_up_tables`.execute(conn)
+        await sql`UPDATE business_assistant_follow_up_items SET due_date = DATE '2028-02-29'`.execute(conn)
+        await expect(removeDates(conn)).rejects.toThrow('BUSINESS_ASSISTANT_FOLLOW_UP_DUE_DATE_IN_USE')
+        expect((await sql`SELECT due_date::text FROM business_assistant_follow_up_items`.execute(conn)).rows).toEqual([{ due_date: '2028-02-29' }])
+      })
+    } finally {
+      await db.destroy()
+    }
+  })
+
+  it('validates calendar days, preserves omitted due dates and clears only with a current version', async () => {
+    const r = await makeTable()
+    const [item, other] = (await list(r, auth(editor))).body.data.items
+    expect(item.dueDate).toBeNull()
+    expect(item.editableFields).toContain('dueDate')
+    const source = () => q('SELECT version,data FROM meta_records WHERE id=$1', [first]).then(result => result.rows)
+    const before = await source()
+    const edit = (version: number, fields: Record<string, unknown>) =>
+      patch(r, item.id, { version, ...fields }, auth(editor))
+    for (const dueDate of ['', '0000-01-01', '2026-02-29', '2024-04-31', '2024-2-9', '2024-02-29T00:00:00Z', ' 2024-02-29', 20240229]) {
+      const invalid = await edit(1, { dueDate, note: '不可部分保存' })
+      expect(invalid.status, String(dueDate)).toBe(400)
+      expect(invalid.body.error.code).toBe('VALIDATION_ERROR')
+    }
+    const dueDate = '2024-02-29'
+    expect((await edit(1, { dueDate })).body.data).toEqual({ id: item.id, version: 2 })
+    expect((await edit(1, { dueDate: null })).body.error.code).toBe('VERSION_CONFLICT')
+    expect((await edit(2, { status: '跟进中' })).status).toBe(200)
+    expect((await list(r, auth(reader), true)).body.data.items).toMatchObject([
+      { id: item.id, version: 3, dueDate, note: '', status: '跟进中' },
+      { id: other.id, version: 1, dueDate: null },
+    ])
+    expect((await edit(3, { dueDate: null })).status).toBe(200)
+    expect((await list(r)).body.data.items[0]).toMatchObject({ id: item.id, version: 4, dueDate: null })
+    expect(await source()).toEqual(before)
+  })
+
+  it('rechecks due date visibility and write permission on list, export and mixed edits', async () => {
+    const r = await makeTable()
+    const fieldId = await dueFieldId(r)
+    const [item] = (await list(r, auth(editor))).body.data.items
+    const dueDate = '2027-01-03'
+    expect((await patch(r, item.id, { version: 1, dueDate }, auth(editor))).status).toBe(200)
+    await q(`INSERT INTO field_permissions (sheet_id,field_id,subject_type,subject_id,visible,read_only)
+      VALUES ($1,$2,'user',$3,true,true)`, [r.sheetId, fieldId, editor])
+    const readOnly = (await list(r, auth(editor))).body.data.items[0]
+    expect(readOnly.dueDate).toBe(dueDate)
+    expect(readOnly.editableFields).toEqual(['status', 'owner', 'note'])
+    expect((await patch(r, item.id, { version: 2, dueDate: null, note: '拒绝' }, auth(editor))).status).toBe(403)
+    await q('UPDATE field_permissions SET visible=false WHERE sheet_id=$1 AND field_id=$2 AND subject_id=$3',
+      [r.sheetId, fieldId, editor])
+    for (const exporting of [false, true]) {
+      const result = await list(r, auth(editor), exporting)
+      expect(result.status).toBe(200)
+      expect(result.body.data.items).toHaveLength(2)
+      expect(JSON.stringify(result.body)).not.toContain('dueDate')
+      expect(JSON.stringify(result.body)).not.toContain(dueDate)
+    }
+    expect((await patch(r, item.id, { version: 2, dueDate: '2027-01-04' }, auth(editor))).status).toBe(403)
+    expect((await patch(r, item.id, { version: 2, status: '已完成' }, auth(editor))).status).toBe(200)
+    expect((await list(r)).body.data.items[0]).toMatchObject({ version: 3, dueDate, status: '已完成', note: '' })
+    await q('UPDATE meta_views SET hidden_field_ids=$2::jsonb WHERE id=$1', [r.viewId, JSON.stringify([fieldId])])
+    expect((await list(r)).body.data.items[0]).not.toHaveProperty('dueDate')
+    expect((await patch(r, item.id, { version: 3, dueDate: null })).status).toBe(403)
+  })
+
+  it('only exports target work cells visible in both the personal and the shared view', async () => {
+    const r = await makeTable()
+    const { dueDate, note } = (await q('SELECT field_ids FROM business_assistant_follow_up_tables WHERE sheet_id=$1', [r.sheetId])).rows[0].field_ids
+    const [item] = (await list(r)).body.data.items
+    expect((await patch(r, item.id, { version: 1, dueDate: '2027-05-01', note: '受限意见' })).status).toBe(200)
+    await q('UPDATE meta_views SET hidden_field_ids=$2::jsonb WHERE id=$1', [r.viewId, JSON.stringify([dueDate])])
+    await q('INSERT INTO meta_view_personal_configs (view_id,user_id,config) VALUES ($1,$2,$3::jsonb)',
+      [r.viewId, editor, JSON.stringify({ hiddenFieldIds: [note] })])
+    const display = (await list(r, auth(editor))).body.data.items[0]
+    expect(display.dueDate).toBe('2027-05-01')
+    expect(display).not.toHaveProperty('note')
+    const exported = (await list(r, auth(editor), true)).body.data.items[0]
+    expect(exported).toMatchObject({ status: '待处理', editableFields: ['status', 'owner'] })
+    expect(exported).not.toHaveProperty('dueDate')
+    expect(exported).not.toHaveProperty('note')
+  })
+
+  it('enforces due date view filters without letting unsupported conditions match every row', async () => {
+    const r = await makeTable()
+    const fieldId = await dueFieldId(r)
+    const [dated, undated] = (await list(r)).body.data.items
+    const dueDate = '2027-06-01'
+    expect((await patch(r, dated.id, { version: 1, dueDate })).status).toBe(200)
+    const filter = (operator: string, value?: string) => q('UPDATE meta_views SET filter_info=$2::jsonb WHERE id=$1',
+      [r.viewId, JSON.stringify({ conditions: [{ fieldId, operator, value }] })])
+    await filter('is', dueDate)
+    expect((await list(r)).body.data.items).toMatchObject([{ id: dated.id, dueDate }])
+    expect((await origin(r, undated.id)).status).toBe(404)
+    await filter('isEmpty')
+    expect((await list(r, auth(reader), true)).body.data.items).toMatchObject([{ id: undated.id, dueDate: null }])
+    expect((await patch(r, dated.id, { version: 2, dueDate: null })).status).toBe(404)
+    await filter('contains', '06')
+    expect((await list(r)).status).toBe(404)
+    await filter('isNot', '2027-02-29')
+    expect((await list(r, auth(reader), true)).status).toBe(404)
+  })
+
+  it('keeps legacy three-column receipts usable without implicitly granting due date access', async () => {
+    const draftId = await makeDraft()
+    const r: Result = (await commit(draftId)).body.data
+    const fieldId = await dueFieldId(r)
+    await q("UPDATE business_assistant_follow_up_tables SET field_ids=field_ids-'dueDate' WHERE sheet_id=$1", [r.sheetId])
+    // A damaged four-column receipt is not a valid legacy receipt.
+    expect((await list(r)).status).toBe(404)
+    await q(`UPDATE business_assistant_follow_up_tables SET
+      disclosure=jsonb_set(disclosure,'{targetFieldIdentities}',(disclosure->'targetFieldIdentities')-$2::text)
+      WHERE sheet_id=$1`, [r.sheetId, fieldId])
+    await q('DELETE FROM meta_fields WHERE sheet_id=$1 AND id=$2', [r.sheetId, fieldId])
+    expect((await commit(draftId)).body.data).toMatchObject({ sheetId: r.sheetId, replayed: true })
+    const [legacy] = (await list(r)).body.data.items
+    expect(legacy).not.toHaveProperty('dueDate')
+    expect(legacy.editableFields).toEqual(['status', 'owner', 'note'])
+    expect((await patch(r, legacy.id, { version: 1, dueDate: '2027-01-03' })).status).toBe(403)
+    expect((await patch(r, legacy.id, { version: 1, note: '原表可用' })).status).toBe(200)
+    const exported = (await list(r, auth(reader), true)).body.data.items[0]
+    expect(exported.note).toBe('原表可用')
+    expect(exported).not.toHaveProperty('dueDate')
+  })
+
   it('applies target visibility, field write locks and conditional rules before returning work cells', async () => {
     const r = await makeTable()
     const fieldIds = (await q('SELECT field_ids FROM business_assistant_follow_up_tables WHERE sheet_id=$1',[r.sheetId])).rows[0].field_ids
@@ -506,7 +658,7 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
       VALUES ($1,$2,'user',$3,false,true),($1,$4,'user',$3,true,true)`,[r.sheetId,fieldIds.note,editor,fieldIds.owner])
     const items = (await list(r,auth(editor))).body.data.items
     expect(items[0]).not.toHaveProperty('note')
-    expect(items[0].editableFields).toEqual(['status'])
+    expect(items[0].editableFields).toEqual(['status', 'dueDate'])
     expect((await patch(r,item.id,{version:2,owner:'拒绝'},auth(editor))).status).toBe(403)
     const maskedExport = await list(r,auth(editor),true)
     expect(maskedExport.status).toBe(200)
@@ -522,7 +674,7 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
     expect((await origin(r,item.id,auth(editor))).status).toBe(404)
   })
 
-  it('refuses item values and existence if a work column is replaced or its original identity is missing', async () => {
+  it.each(['note', 'dueDate'])('refuses item values and existence if the %s column is replaced or its original identity is missing', async key => {
     const r = await makeTable()
     const [item] = (await list(r)).body.data.items
     await patch(r, item.id, { version: 1, note: '原始工作意见' })
@@ -530,7 +682,7 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
     await q("UPDATE business_assistant_follow_up_tables SET disclosure=disclosure-'targetFieldIdentities' WHERE sheet_id=$1", [r.sheetId])
     expect((await list(r)).status).toBe(404)
     await q('UPDATE business_assistant_follow_up_tables SET disclosure=$2::jsonb WHERE sheet_id=$1', [r.sheetId, JSON.stringify(config.disclosure)])
-    const id = config.field_ids.note
+    const id = config.field_ids[key]
     const previous = (await q('DELETE FROM meta_fields WHERE id=$1 RETURNING name,type,property', [id])).rows[0]
     await q('INSERT INTO meta_fields(id,sheet_id,name,type,property) VALUES($1,$2,$3,$4,$5::jsonb)', [id,r.sheetId,previous.name,previous.type,JSON.stringify(previous.property)])
     for (const response of [await list(r), await list(r, auth(actor), true), await origin(r, item.id), await patch(r, item.id, { version: 2, owner: '复核' })]) {

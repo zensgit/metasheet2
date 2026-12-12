@@ -3,12 +3,14 @@ import { notifyMultitableBeforeSend } from './beforeSend'
 
 export const followUpStatuses = ['待处理', '跟进中', '已完成'] as const
 export type FollowUpStatus = typeof followUpStatuses[number]
-export type FollowUpField = 'status' | 'owner' | 'note'
+export type FollowUpField = 'status' | 'owner' | 'note' | 'dueDate'
 
 export interface FollowUpFields {
   status?: FollowUpStatus
   owner?: string
   note?: string
+  // An explicit null is an unset date. Omitted fields are outside the current projection.
+  dueDate?: string | null
 }
 
 export interface FollowUpItem extends FollowUpFields {

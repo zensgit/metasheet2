@@ -157,12 +157,15 @@ class RuntimeGuards(unittest.TestCase):
                   "sourceRevocations": 1, "receiptReplacements": 1, "stalePendingDrafts": 1,
                   "boardAnswers": 2, "purchaserViewCounts": 2, "restrictedViewCounts": 1,
                   "purchaseGridRows": 3, "purchaseMatches": 1, "purchaseTables": 1,
-                  "purchaseEditsPersisted": 1, "purchaseSources": 1, "purchaseRowsUnchanged": 3}
+                  "purchaseEditsPersisted": 1, "purchaseOverdueRows": 1,
+                  "purchaseSources": 1, "purchaseRowsUnchanged": 3}
         report = {"ok": True, "receiptBoundary": runtime.BOUNDARY, "restrictedPreviewStatus": 403,
                   "replacementSimulation": True, "counts": counts}
         self.assertEqual(runtime.verified_browser_counts(report), counts)
         for key in ("purchaseGridRows", "purchaseMatches", "purchaseTables",
-                    "purchaseEditsPersisted", "purchaseSources", "purchaseRowsUnchanged"):
+                    "purchaseEditsPersisted", "purchaseOverdueRows", "purchaseSources", "purchaseRowsUnchanged"):
+            with self.subTest(key=key, missing=True), self.assertRaises(runtime.Refused):
+                runtime.verified_browser_counts({**report, "counts": {k: v for k, v in counts.items() if k != key}})
             for invalid in [0, True, counts[key] + 1]:
                 with self.subTest(key=key, invalid=invalid), self.assertRaises(runtime.Refused):
                     runtime.verified_browser_counts({**report, "counts": {**counts, key: invalid}})

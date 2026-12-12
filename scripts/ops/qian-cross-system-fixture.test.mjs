@@ -128,8 +128,9 @@ test('purchase edit permits one exact save from the newly created table and orig
   const item = { id, version: 1 }
   const permit = purchaseEditPermit(frame, endpoints, table, item)
   const url = endpoints.web + permit.path
-  const body = { viewId: table.viewId, version: 1, status: '跟进中', owner: 'Synthetic purchaser',
+  const undated = { viewId: table.viewId, version: 1, status: '跟进中', owner: 'Synthetic purchaser',
     note: '核对到货日期\n等待供应商答复' }
+  const body = { ...undated, dueDate: '2025-02-28' }
   const req = { frame: () => frame, method: () => 'PATCH', url: () => url, postDataJSON: () => body }
   assert.equal(allowBrowserRequest(new URL(url), 'PATCH', endpoints), false)
   for (const invalid of [
@@ -137,7 +138,9 @@ test('purchase edit permits one exact save from the newly created table and orig
     { url: () => url + '?viewId=other' }, { url: () => url.replace('sheet_', 'sheet_other') },
     { url: () => url.slice(0, -1) + '2' }, { postDataJSON: () => { throw new Error('malformed') } },
     ...[{ viewId: 'other' }, { version: 2 }, { status: '已完成' }, { note: 'other' }, { owner: 'other' },
-      { extra: 'field' }].map(change => ({ postDataJSON: () => ({ ...body, ...change }) })),
+      { dueDate: null }, { dueDate: '2025-03-01' }, { extra: 'field' },
+    ].map(change => ({ postDataJSON: () => ({ ...body, ...change }) })),
+    { postDataJSON: () => undated },
   ]) assert.equal(permit.consume({ ...req, ...invalid }), false)
   assert.equal(permit.consume(req), true)
   assert.equal(permit.consume(req), false)

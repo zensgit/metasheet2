@@ -21,7 +21,9 @@ const draftPath = '/api/multitable/business-assistant/follow-up-drafts'
 const sourcePathPattern = /^\/api\/multitable\/sheets\/[^/]+\/business-assistant\/follow-up\/items\/[^/]+\/source$/
 const reviewResponses = new WeakMap()
 const pendingEdits = new WeakMap()
-const workFields = { status: '跟进中', owner: 'Synthetic purchaser', note: '核对到货日期\n等待供应商答复' }
+const workFields = {
+  status: '跟进中', owner: 'Synthetic purchaser', note: '核对到货日期\n等待供应商答复', dueDate: '2025-02-28',
+}
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const reviewLabel = /复核对应备料行|Review linked stock row/
 const panelId = 'stock-prep-occurrence-review'
@@ -367,12 +369,26 @@ async function checkPurchaseEdit(page, endpoints, table, expect) {
     return data.items[0]
   }
   const item = await read()
-  requireCheck(item.status === '待处理' && item.owner === '' && item.note === ''
+  requireCheck(item.status === '待处理' && item.owner === '' && item.note === '' && item.dueDate === null
     && Object.keys(workFields).every(key => item.editableFields?.includes(key)), 'PURCHASE_ITEM_NOT_EDITABLE')
+  const overdue = follow.getByTestId('follow-up-filter-overdue')
+  const all = follow.getByTestId('follow-up-filter-all')
+  const rows = follow.locator('tbody tr')
+  await step('PURCHASE_UNDATED_FILTER_MISMATCH', async () => {
+    await expect(rows).toHaveCount(1)
+    await expect(rows.getByTestId('follow-up-overdue')).toHaveCount(0)
+    await overdue.click()
+    await expect(overdue).toHaveAttribute('aria-pressed', 'true')
+    await expect(rows).toHaveCount(0)
+    await all.click()
+    await expect(all).toHaveAttribute('aria-pressed', 'true')
+    await expect(rows).toHaveCount(1)
+  })
   await step('PURCHASE_EDITOR_UNAVAILABLE', () => follow.getByTestId('follow-up-edit').click())
   await follow.getByTestId('follow-up-status').selectOption(workFields.status)
   await follow.getByTestId('follow-up-owner').fill(workFields.owner)
   await follow.getByTestId('follow-up-note').fill(workFields.note)
+  await follow.getByTestId('follow-up-due-date').fill(workFields.dueDate)
   const permit = purchaseEditPermit(page.mainFrame(), endpoints, table, item)
   pendingEdits.set(page.context(), permit)
   try {
@@ -388,15 +404,39 @@ async function checkPurchaseEdit(page, endpoints, table, expect) {
   }
   await step('PURCHASE_EDITOR_NOT_CLOSED', () => expect(follow.getByTestId('follow-up-edit')).toBeVisible())
   await page.reload()
-  const cells = follow.locator('tbody tr td')
-  await expect(cells).toHaveCount(5)
+  const cells = rows.locator('td')
+  await expect(cells).toHaveCount(6)
   await expect(cells.nth(1)).toHaveText(workFields.status)
   await expect(cells.nth(2)).toHaveText(workFields.owner)
   await expect(cells.nth(3)).toHaveText(workFields.note)
   const saved = await read()
   requireCheck(saved.id === item.id && saved.version === 2
     && Object.entries(workFields).every(([key, value]) => saved[key] === value), 'PURCHASE_EDIT_NOT_PERSISTED')
-  return permit.path + '/source'
+  const purchaseOverdueRows = await step('PURCHASE_OVERDUE_FILTER_MISMATCH', async () => {
+    await expect(cells.nth(4)).toContainText(workFields.dueDate)
+    await expect(rows.getByTestId('follow-up-overdue')).toBeVisible()
+    await overdue.click()
+    await expect(overdue).toHaveAttribute('aria-pressed', 'true')
+    await expect(all).toHaveAttribute('aria-pressed', 'false')
+    await expect(rows).toHaveCount(1)
+    await expect(rows.getByTestId('follow-up-overdue')).toContainText('逾期')
+    return rows.count()
+  })
+  await step('PURCHASE_COMPACT_REMINDER_CLIPPED', async () => {
+    const desktop = page.viewportSize()
+    try {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await expect(page.locator('.mt-workbench__rail--collapsed')).toBeVisible()
+      await expect(rows.getByTestId('follow-up-overdue')).toBeInViewport({ ratio: 1 })
+      await expect(rows.getByTestId('follow-up-edit')).toBeInViewport({ ratio: 1 })
+      await expect.poll(() => follow.locator('.follow-up__table-wrap').evaluate(el =>
+        el.scrollWidth <= el.clientWidth,
+      )).toBe(true)
+    } finally {
+      await page.setViewportSize(desktop)
+    }
+  })
+  return { path: permit.path + '/source', purchaseOverdueRows }
 }
 
 async function verifyPurchase(page, endpoints, stock, expect) {
@@ -439,7 +479,7 @@ async function verifyPurchase(page, endpoints, stock, expect) {
   const follow = page.getByTestId('assistant-follow-up')
   await step('PURCHASE_TABLE_UI_MISMATCH', () =>
     expect(follow.locator('.follow-up__source > span')).toHaveText([label]))
-  const path = await step('PURCHASE_EDIT_FAILED', () => checkPurchaseEdit(page, endpoints, table, expect))
+  const { path, purchaseOverdueRows } = await step('PURCHASE_EDIT_FAILED', () => checkPurchaseEdit(page, endpoints, table, expect))
   const [evidence] = await step('PURCHASE_SOURCE_REQUEST_MISSING', () => Promise.all([
     serverResponse(page, 'GET', path),
     follow.getByTestId('follow-up-source').click(),
@@ -452,7 +492,7 @@ async function verifyPurchase(page, endpoints, stock, expect) {
   const after = await purchaseSnapshot(page, stock)
   requireCheck(isDeepStrictEqual(before, after), 'PURCHASE_SOURCE_CHANGED')
   return { purchaseGridRows: before.size, purchaseMatches: draft.recordCount, purchaseTables: 1,
-    purchaseEditsPersisted: 1, purchaseSources: 1, purchaseRowsUnchanged: after.size }
+    purchaseEditsPersisted: 1, purchaseOverdueRows, purchaseSources: 1, purchaseRowsUnchanged: after.size }
 }
 
 async function verifyInspector(page, field, expected, expect) {

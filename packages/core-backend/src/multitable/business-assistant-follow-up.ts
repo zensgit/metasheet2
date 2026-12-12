@@ -14,10 +14,14 @@ import { isHiddenSystemSheet } from './system-sheet-predicate'
 
 const id = z.string().trim().min(1).max(50)
 const statusValues = ['待处理', '跟进中', '已完成'] as const
-const workKeys = ['status', 'owner', 'note'] as const
+// Only tables created with a dedicated date column can disclose or edit a deadline.
+const workFieldIds = z.object({ status: id, owner: id, note: id, dueDate: id.optional() }).strict()
+const workKeys = workFieldIds.keyof().options
 type WorkKey = typeof workKeys[number]
-const workTypes = { status: 'select', owner: 'string', note: 'longText' } as const
-// Private work records have exactly three scalar cells. A target view that needs another
+const workTypes = { status: 'select', owner: 'string', note: 'longText', dueDate: 'date' } as const
+// PostgreSQL has no year zero. Dates stay calendar strings without a timezone conversion.
+const calendarDay = z.string().date().refine(day => !day.startsWith('0000-'))
+// Private work records have only the bound scalar cells. A target view that needs another
 // field, a nested filter, or grouped rendering cannot safely be presented as this flat list.
 const targetFilter = z.object({
   conjunction: z.enum(['and', 'or']).optional(),
@@ -26,7 +30,7 @@ const targetFilter = z.object({
     value: z.string().optional(),
   }).strict()).max(30).optional(),
 }).strict()
-const targetSort = z.object({ rules: z.array(z.object({ fieldId: id, desc: z.boolean().optional() }).strict()).max(3).optional() }).strict()
+const targetSort = z.object({ rules: z.array(z.object({ fieldId: id, desc: z.boolean().optional() }).strict()).max(workKeys.length).optional() }).strict()
 const ungrouped = z.object({ fieldId: z.union([z.literal(''), z.null()]).optional(), fieldIds: z.array(z.never()).optional() }).strict()
 export const followUpDraftSchema = z.object({
   baseId: id, name: z.string().trim().min(1).max(100).refine(isCleanDisplayName), source: z.lazy(() => assistantFollowUpSourceSchema),
@@ -36,6 +40,7 @@ export const followUpPatchSchema = z.object({
   status: z.enum(statusValues).optional(),
   owner: z.string().trim().max(100).refine(s => !s.includes('\0')).optional(),
   note: z.string().max(2000).refine(s => !s.includes('\0')).optional(),
+  dueDate: calendarDay.nullable().optional(),
 }).strict().refine(v => workKeys.some(key => v[key] !== undefined))
 type DraftInput = z.infer<typeof followUpDraftSchema>
 type Patch = z.infer<typeof followUpPatchSchema>
@@ -75,7 +80,7 @@ export async function commitFollowUp(query: Query, platform: EmptyTablePlatform,
   if (!row) unavailable()
   if (version !== 1) throw new EmptyTableError(409, 'DRAFT_VERSION_CHANGED', 'Preview the current version')
   if (row.sheet_id && row.view_id) {
-    const target = await targetAccess(query, session, row.sheet_id, row.view_id)
+    const target = await targetAccess(query, session, row.sheet_id, row.view_id, false)
     if (row.base_id !== target.config.base_id) unavailable()
     const isPosition = target.config.source.intent === 'bom_occurrence'
     const replaySource = await resolveAssistantProcurementSource(query, session, target.config.source,
@@ -95,9 +100,15 @@ export async function commitFollowUp(query: Query, platform: EmptyTablePlatform,
   if (!unchanged || !sameSource) throw new EmptyTableError(409, 'DRAFT_SOURCE_CHANGED', 'The source changed. Preview again.')
   const result = await createStructure(query, platform, {
     kind: 'emptyTable', baseId: draft.baseId, name: draft.name,
-    fields: [{ name: '状态', type: 'select', options: [...statusValues] }, { name: '负责人', type: 'string' }, { name: '复核意见', type: 'longText' }],
+    fields: [
+      { name: '状态', type: 'select', options: [...statusValues] }, { name: '负责人', type: 'string' },
+      { name: '复核意见', type: 'longText' }, { name: '跟进截止日', type: 'date' },
+    ],
   }, session.userId, draftId)
-  const fields = { status: result.fieldIds.get('状态'), owner: result.fieldIds.get('负责人'), note: result.fieldIds.get('复核意见') }
+  const fields = {
+    status: result.fieldIds.get('状态'), owner: result.fieldIds.get('负责人'),
+    note: result.fieldIds.get('复核意见'), dueDate: result.fieldIds.get('跟进截止日'),
+  }
   const createdFields = (await query(
     'SELECT id, EXTRACT(EPOCH FROM created_at)::text AS birth FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[])',
     [result.sheetId, Object.values(fields)],
@@ -118,13 +129,13 @@ export async function commitFollowUp(query: Query, platform: EmptyTablePlatform,
 
 type Config = {
   base_id: string; actor_id: string; source: AssistantFollowUpSource; disclosure: AssistantProcurementDisclosure & { targetFieldIdentities?: Record<string, string> }
-  field_ids: Record<WorkKey, string>; hidden_field_ids: string[]; system_kind: string | null; description: string | null
+  field_ids: unknown; hidden_field_ids: string[]; system_kind: string | null; description: string | null
   row_level_read_permissions_enabled: boolean; conditional_read_rules: unknown
   filter_info: unknown; sort_info: unknown; group_info: unknown; grid_export_closure: string | null
 }
-type Item = { id: string; source_record_id: string; version: number } & Record<WorkKey, string>
+type Item = { id: string; source_record_id: string; version: number; dueDate: string | null } & Record<Exclude<WorkKey, 'dueDate'>, string>
 
-async function targetAccess(query: Query, session: ResolvedRequestAccess, sheetId: string, viewId: string) {
+async function targetAccess(query: Query, session: ResolvedRequestAccess, sheetId: string, viewId: string, exporting: boolean) {
   const config = (await query(`SELECT s.base_id,t.actor_id,t.source,t.disclosure,t.field_ids,v.hidden_field_ids,
       s.system_kind,s.description,s.row_level_read_permissions_enabled,s.conditional_read_rules,
       v.filter_info,v.sort_info,v.group_info,s.grid_export_closure
@@ -132,16 +143,27 @@ async function targetAccess(query: Query, session: ResolvedRequestAccess, sheetI
     WHERE t.tenant_id=$1 AND s.id=$2 AND v.id=$3 AND v.type='grid' AND s.deleted_at IS NULL AND NOT s.business_assistant_disabled
     FOR SHARE OF s,v,t`, [tenantOf(session), sheetId, viewId])).rows[0] as Config | undefined
   if (!config || isHiddenSystemSheet(config)) unavailable()
+  const ids = workFieldIds.safeParse(config.field_ids)
+  if (!ids.success) unavailable()
+  const bindings = workKeys.flatMap(key => {
+    const fieldId = ids.data[key]
+    return fieldId ? [{ key, fieldId }] : []
+  })
+  const identities = config.disclosure?.targetFieldIdentities
+  if (!identities || Object.keys(identities).length !== bindings.length) unavailable()
   const { fresh } = await authorizeBase(query, config.base_id, session, false)
   const viewScope = await loadViewPermissionScopeMap(query, [viewId], session.userId)
   const fieldScope = await loadFieldPermissionScopeMap(query, sheetId, session.userId)
   const fields = (await query('SELECT id,type,property,EXTRACT(EPOCH FROM created_at)::text AS birth FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[]) FOR SHARE',
-    [sheetId, Object.values(config.field_ids)])).rows as Array<FieldLike & { birth: string }>
+    [sheetId, Object.values(ids.data)])).rows as Array<FieldLike & { birth: string }>
   // Working values belong to the original columns. Never reinterpret old notes or conditional
   // memberships under a replaced column, or a receipt that cannot establish the original column.
-  if (fields.length !== workKeys.length || fields.some(field => !field.birth || config.disclosure.targetFieldIdentities?.[field.id] !== field.birth)) unavailable()
+  if (fields.length !== bindings.length || fields.some(field => !field.birth || identities[field.id] !== field.birth)) unavailable()
   const overlay = isPersonalViewsEnabled() ? (await fetchPersonalViewConfigsForViews(query, [viewId], session.userId)).get(viewId) : undefined
-  const hiddenFieldIds = overlay?.hiddenFieldIds ?? config.hidden_field_ids
+  // A personal view may reveal a shared-hidden column on screen. Export needs both projections.
+  const hiddenFieldIds = exporting
+    ? [...(config.hidden_field_ids ?? []), ...(overlay?.hiddenFieldIds ?? [])]
+    : overlay?.hiddenFieldIds ?? config.hidden_field_ids
   const rights: Array<{ access: ResolvedRequestAccess; capabilities: MultitableCapabilities;
     fields: ReturnType<typeof deriveFieldPermissions>; rowAction: ReturnType<typeof deriveRecordRowActions> }> = []
   for (const access of [session, { ...fresh, authenticatedTenantId: session.authenticatedTenantId }]) {
@@ -151,21 +173,28 @@ async function targetAccess(query: Query, session: ResolvedRequestAccess, sheetI
       rowAction: deriveRecordRowActions(capabilities, sheetScope, access, config.actor_id) })
   }
   const fieldById = Object.fromEntries(fields.map(field => [field.id, field]))
-  const visible = workKeys.filter(k => fieldById[config.field_ids[k]]?.type === workTypes[k] && rights.every(right => right.fields[config.field_ids[k]]?.visible))
-  const statusOptions = fieldById[config.field_ids.status]?.property?.options
+  const visible = bindings.filter(({ key, fieldId }) => fieldById[fieldId]?.type === workTypes[key] && rights.every(right => right.fields[fieldId]?.visible))
+  const statusOptions = fieldById[ids.data.status]?.property?.options
   const statusChoicesAvailable = Array.isArray(statusOptions) && statusValues.every(value =>
     statusOptions.some(option => option === value || option?.value === value))
-  const editable = visible.filter(k => (k !== 'status' || statusChoicesAvailable)
-    && rights.every(right => right.rowAction.canEdit && right.fields[config.field_ids[k]]?.readOnly === false))
+  const editable = visible.filter(({ key, fieldId }) => (key !== 'status' || statusChoicesAvailable)
+    && rights.every(right => right.rowAction.canEdit && right.fields[fieldId]?.readOnly === false)).map(({ key }) => key)
   const conditional = parseConditionalRules(config.conditional_read_rules)
   const filter = targetFilter.safeParse(overlay?.filterInfo ?? config.filter_info ?? {})
   const sort = targetSort.safeParse(overlay?.sortInfo ?? config.sort_info ?? {})
   if (!filter.success || !sort.success || !ungrouped.safeParse(overlay?.groupInfo ?? config.group_info ?? {}).success) unavailable()
-  const workById = new Map(visible.map(key => [config.field_ids[key], key]))
+  const workById = new Map(visible.map(({ fieldId, key }) => [fieldId, key]))
   const conditions = filter.data.conditions ?? []
   const sorts = sort.data.rules ?? []
-  if (conditions.some(c => !workById.has(c.fieldId) || (c.value === undefined && !['isEmpty','isNotEmpty'].includes(c.operator)))
-    || sorts.some(s => !workById.has(s.fieldId))) unavailable()
+  for (const condition of conditions) {
+    const key = workById.get(condition.fieldId)
+    if (!key) unavailable()
+    if (['isEmpty', 'isNotEmpty'].includes(condition.operator)) continue
+    if (condition.value === undefined) unavailable()
+    // Unsupported text operators on date fields are otherwise treated as a match-all.
+    if (key === 'dueDate' && (!['is', 'isNot'].includes(condition.operator) || !calendarDay.safeParse(condition.value).success)) unavailable()
+  }
+  if (sorts.some(s => !workById.has(s.fieldId))) unavailable()
   const matchesView = (item: Item) => {
     const matches = conditions.map(condition => {
       const key = workById.get(condition.fieldId)!
@@ -181,13 +210,14 @@ async function targetAccess(query: Query, session: ResolvedRequestAccess, sheetI
     }
     return 0 // stable: the SQL already sorted ties in frozen selection order.
   }
-  return { config, rights, visible, editable, conditional, fieldById, matchesView, compareItems,
+  return { config, rights, bindings, visible, editable, conditional, fieldById, matchesView, compareItems,
     canExport: !config.grid_export_closure && rights.every(right => right.capabilities.canExport) }
 }
 
 async function scopedItems(query: Query, session: ResolvedRequestAccess, sheetId: string, viewId: string, itemId?: string, exporting = false) {
-  const target = await targetAccess(query, session, sheetId, viewId)
-  const items = (await query(`SELECT id,source_record_id,version,status,owner,note FROM business_assistant_follow_up_items
+  const target = await targetAccess(query, session, sheetId, viewId, exporting)
+  const items = (await query(`SELECT id,source_record_id,version,status,owner,note,to_char(due_date::timestamp,'YYYY-MM-DD') AS "dueDate"
+    FROM business_assistant_follow_up_items
     WHERE sheet_id=$1 AND ($2::uuid IS NULL OR id=$2) ORDER BY position`, [sheetId, itemId ?? null])).rows as Item[]
   let source: Awaited<ReturnType<typeof resolveAssistantProcurementSource>>
   try {
@@ -201,7 +231,7 @@ async function scopedItems(query: Query, session: ResolvedRequestAccess, sheetId
   const scopes = await loadRecordPermissionScopeMap(query, sheetId, items.map(item => item.id), session.userId)
   const rows = items.sort(target.compareItems).flatMap(item => {
     if (!labels.has(item.source_record_id) || !target.matchesView(item)) return []
-    const data = Object.fromEntries(workKeys.map(k => [target.config.field_ids[k], item[k]]))
+    const data = Object.fromEntries(target.bindings.map(({ key, fieldId }) => [fieldId, item[key]]))
     const rowRights = target.rights.map(right => {
       const deny = !right.access.isAdminRole && target.config.row_level_read_permissions_enabled
       return { deny, permissions: deriveRecordPermissions(item.id, right.capabilities, scopes, deny) }
@@ -211,7 +241,7 @@ async function scopedItems(query: Query, session: ResolvedRequestAccess, sheetId
     const editableFields = rowRights.every(right => right.permissions.canEdit) ? target.editable : []
     return [{ sourceId: item.source_record_id, data: {
       id: item.id, version: item.version, label: labels.get(item.source_record_id) ?? null, editableFields,
-      ...Object.fromEntries(target.visible.map(key => [key, item[key]])),
+      ...Object.fromEntries(target.visible.map(({ key }) => [key, item[key]])),
     } }]
   })
   return { target, sourceBaseId: source.baseId, canExport: source.canExport && target.canExport, items: rows }
@@ -237,9 +267,11 @@ export async function patchFollowUpItem(query: Query, session: ResolvedRequestAc
   const changes = workKeys.filter(key => patch[key] !== undefined)
   if (changes.some(key => !item.editableFields.includes(key))) throw new EmptyTableError(403, 'FORBIDDEN', 'This work field is not editable')
   const update = await query(`UPDATE business_assistant_follow_up_items SET status=coalesce($4,status),
-    owner=coalesce($5,owner),note=coalesce($6,note),version=version+1
+    owner=coalesce($5,owner),note=coalesce($6,note),
+    due_date=CASE WHEN $7::boolean THEN $8::date ELSE due_date END,version=version+1
     WHERE sheet_id=$1 AND id=$2 AND version=$3 RETURNING id,version`,
-  [sheetId, itemId, patch.version, patch.status ?? null, patch.owner ?? null, patch.note ?? null])
+  [sheetId, itemId, patch.version, patch.status ?? null, patch.owner ?? null, patch.note ?? null,
+    patch.dueDate !== undefined, patch.dueDate ?? null])
   if (!update.rows.length) throw new EmptyTableError(409, 'VERSION_CONFLICT', 'The item changed. Read it again.')
   return update.rows[0] as { id: string; version: number }
 }
