@@ -179,6 +179,38 @@ describe('AOI-2 report resolver route set', () => {
 })
 
 describe('AOI-3a admin config resolver route set', () => {
+  const registration = '    context.api.http.addRoute' + '('
+  const aliases = ['approval-flows', 'leave-types', 'overtime-rules', 'payroll-cycles', 'payroll-templates']
+    .map(path => `POST /api/attendance/${path}/:id/update`)
+
+  it.each([
+    {
+      key: 'GET /api/attendance/payroll-cycles/:id', method: 'GET', path: 'payroll-cycles/:id',
+      sql: "await db.query('SELECT * FROM attendance_payroll_cycles WHERE id = $1', [req.params.id])",
+      before: `${registration}\n      'GET',\n      '/api/attendance/payroll-cycles/:id',`,
+    },
+    {
+      key: 'POST /api/attendance/leave-types/:id/update', method: 'POST', path: 'leave-types/:id/update',
+      sql: "await db.query('UPDATE attendance_leave_types SET name = $2 WHERE id = $1 RETURNING *', [req.params.id, req.body.name])",
+      before: "    addAttendanceIdUpdateRoute(context,\n      'PUT',\n      '/api/attendance/leave-types/:id',",
+    },
+  ])('rejects an earlier duplicate for $key', ({ key, method, path, sql, before }) => {
+    expect(indexText).toContain(before)
+    const duplicate = `${registration}
+      '${method}',
+      '/api/attendance/${path}',
+      withPermission('attendance:admin', async (req, res) => {
+        const rows = ${sql}
+        res.json({ ok: true, data: rows[0] })
+      })
+    )
+
+`
+    expect(evaluateCommitted({ [IX]: indexText.replace(before, duplicate + before) }).problems).toEqual([
+      `AOI-3a admin config mount registered 2 times: ${key}.`,
+    ])
+  }, HEAVY)
+
   it('rejects losing both shared update mounts even if an extra route calls the resolver', () => {
     const update = "await resolveAttendanceAdminConfigOrgV1(req, res, 'PUT /api/attendance/leave-types/:id')"
     const settings = "      '/api/attendance/settings',\n      withPermission('attendance:admin', async (_req, res) => {"
@@ -196,9 +228,23 @@ describe('AOI-3a admin config resolver route set', () => {
     const forwarded = "('POST', path + '/update', handler)"
     expect(indexText).toContain(forwarded)
     const changed = indexText.replace(forwarded, "('POST', path + '/update', otherHandler)")
-    const aliases = ['approval-flows', 'leave-types', 'overtime-rules', 'payroll-cycles', 'payroll-templates']
-      .map(path => `POST /api/attendance/${path}/:id/update`)
     expect(evaluateCommitted({ [IX]: changed }).problems).toEqual([
+      `AOI-3a admin config resolver route set changed. Missing pairs [${aliases.join(', ')}]. Extra pairs [].`,
+    ])
+  }, HEAVY)
+
+  it.each([
+    ['conditional forwarding', `    if (path !== '/api/attendance/leave-types/:id') {
+      ${registration.trimStart()}'POST', path + '/update', handler)
+    }`],
+    ['handler reassignment', `    if (path === '/api/attendance/overtime-rules/:id') {
+      handler = async (_req, res) => res.json({ ok: true, data: null })
+    }
+${registration}'POST', path + '/update', handler)`],
+  ])('rejects crediting the POST alias after %s', (_mutation, replacement) => {
+    const forwarded = `${registration}'POST', path + '/update', handler)`
+    expect(indexText).toContain(forwarded)
+    expect(evaluateCommitted({ [IX]: indexText.replace(forwarded, replacement) }).problems).toEqual([
       `AOI-3a admin config resolver route set changed. Missing pairs [${aliases.join(', ')}]. Extra pairs [].`,
     ])
   }, HEAVY)
