@@ -34,6 +34,10 @@
       </div>
       <div role="status" aria-live="polite">
         <p v-if="busy">{{ t('正在读取项目看板…', 'Reading the project board…') }}</p>
+        <template v-else-if="suggestion">
+          <p>{{ t('请确认要查询当前项目的这个问题：', 'Confirm this question about the current project:') }} {{ t(suggestion.item.zh, suggestion.item.en) }}</p>
+          <button type="button" @click="acceptInterpretation">{{ t('按这个问题查询', 'Run this question') }}</button>
+        </template>
         <p v-else-if="notice === 'batch'">
           {{ t('“上一批”指归档快照还是现场拉取？请选择上方对应的变化问题。', 'Does the previous batch mean an archived snapshot or a live pull? Choose the corresponding change question above.') }}
         </p>
@@ -41,6 +45,14 @@
           {{ t('请选择上方的问题，查询项目看板或核对采购跟进记录。', 'Choose a question above to read the project board or check purchase follow-ups.') }}
         </p>
         <p v-else-if="notice === 'unavailable'">{{ t('当前无法读取此项目的助理结果。', 'The assistant result for this project is unavailable.') }}</p>
+        <template v-else-if="operations">
+          <p v-for="(entry, index) in operations.data.lines" :key="index">{{ t(entry.zh, entry.en) }}</p>
+          <small>{{ t('来源', 'Source') }} · {{ t(operations.data.source.zh, operations.data.source.en) }} · {{ projectNo }}
+            · {{ t('读取于', 'Read at') }} {{ operations.readAt.toLocaleTimeString(locale) }}</small>
+          <button v-if="operations.data.action === 'preview' && canReadPlan" class="board-assistant__preview" type="button" @click="openOperationsPreview">
+            {{ t('查看项目拉取预览入口', 'Open the project pull preview entry') }}
+          </button>
+        </template>
         <template v-else-if="review">
           <p>{{ t('对照 PLM 冻结基线中的变化行，输入子件在备料表使用的图号。', 'Check the changed line in the frozen PLM comparison and enter the child drawing number used on this sheet.') }}</p>
           <form class="board-assistant__form" @submit.prevent="ask('bom_review_candidates', undefined, undefined, drawing.trim())">
@@ -166,17 +178,21 @@ import {
 } from '../../../services/integration/stockPreparation/procurementAssistant'
 
 import { readBomReviewCandidates, type BomReview } from '../../../services/integration/stockPreparation/bomReviewAssistant'
+import { multitableClient } from '../../../multitable/api/client'
+import { readOperationsAnswer } from '../../../services/integration/stockPreparation/operationsAssistant'
 import StockPreparationSharedView from './StockPreparationSharedView.vue'
 import StockPreparationFollowUpTable from './StockPreparationFollowUpTable.vue'
 import type { AssistantPurchaseFollowUpSource } from '../../../multitable/api/businessAssistantDrafts'
 import { readChangeExplanation, type ChangeExplanation } from '../../../services/integration/stockPreparation/changeAssistant'
 
 const props = defineProps<{ projectNo: string; scope: IntegrationScope; target?: StockPreparationFillTarget | null; canReadPlan?: boolean }>()
-const emit = defineEmits<{ 'open-multitable': [target: StockPreparationFillTarget] }>()
+const emit = defineEmits<{ 'open-multitable': [target: StockPreparationFillTarget]; 'open-preview': [projectNo: string] }>()
 const { locale } = useLocale()
 const t = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 const label = (pair: readonly [string, string]) => t(pair[0], pair[1])
 type Question = typeof BOARD_QUESTIONS[number]
+const suggestion = shallowRef<{ item: Question; question: string } | null>(null)
+const operations = shallowRef<{ data: Extract<Awaited<ReturnType<typeof readOperationsAnswer>>, { kind: 'answer' }>; readAt: Date } | null>(null)
 const panelId = useId()
 const assistantTrigger = ref<InstanceType<typeof AssistantLauncher> | null>(null)
 const open = ref(false)
@@ -211,6 +227,8 @@ let generation = 0
 
 function reset() {
   generation++
+  operations.value = null
+  suggestion.value = null
   review.value = null
   drawing.value = ''
   reviewTarget = null
@@ -224,6 +242,7 @@ function reset() {
 }
 
 watch(() => [props.projectNo, props.scope.tenantId, props.scope.workspaceId, props.target?.sheetId, props.target?.viewId, props.canReadPlan], reset, { flush: 'sync' })
+watch(question, () => { suggestion.value = null }, { flush: 'sync' })
 const stopSessionWatch = onAuthSessionSwitch(reset)
 onBeforeUnmount(() => { stopSessionWatch(); reset() })
 
@@ -248,6 +267,7 @@ function onDraftAccessChanged() {
 }
 
 function submit() {
+  if (busy.value) return
   const text = question.value.trim().toLowerCase().replace(/[。.!！?？]$/, '')
   const prior = procurement.value
   if (prior?.data.kind === 'answer') {
@@ -273,10 +293,50 @@ function submit() {
     const submitted = question.value
     reset()
     question.value = submitted
-    notice.value = ['上一批', '上一批呢', 'previous batch'].includes(text) ? 'batch' : 'unsupported'
+    if (['上一批', '上一批呢', 'previous batch'].includes(text)) notice.value = 'batch'
+    else if (props.target?.sheetId && props.target.viewId) void interpretQuestion(submitted)
+    else notice.value = 'unsupported'
     return
   }
   void ask(intent)
+}
+
+async function interpretQuestion(submitted: string) {
+  const current = ++generation
+  const session = readAuthSessionSignature()
+  const target = props.target
+  const isCurrent = () => current === generation && session === readAuthSessionSignature() && question.value === submitted
+  busy.value = true
+  try {
+    const board = await readStockPreparationProjectBoard({ ...props.scope, projectNo: props.projectNo }, { cache: 'no-store' })
+    if (!isCurrent()) return
+    if (!target || board.assistantEnabled !== true || board.projectNo !== props.projectNo || !board.pullTargetReady
+      || board.fillTarget?.sheetId !== target.sheetId || board.fillTarget?.viewId !== target.viewId) {
+      notice.value = 'unavailable'
+      return
+    }
+    const result = await multitableClient.interpretStockPreparationAssistant(target.sheetId, submitted)
+    if (!isCurrent()) return
+    const item = result.available === true ? BOARD_QUESTIONS.find(item => item.id === result.intent) : undefined
+    if (item) suggestion.value = { item, question: submitted }
+    else notice.value = 'unsupported'
+  } catch {
+    if (isCurrent()) notice.value = 'unsupported'
+  } finally {
+    if (current === generation) busy.value = false
+  }
+}
+
+function acceptInterpretation() {
+  const selected = suggestion.value
+  if (!selected || selected.question !== question.value) return
+  void ask(selected.item.id)
+}
+
+function openOperationsPreview() {
+  if (operations.value?.data.action !== 'preview') return
+  emit('open-preview', props.projectNo)
+  close()
 }
 
 function confirmOption(value: string) {
@@ -306,6 +366,8 @@ async function ask(intent: Question['id'], choice?: PurchaseChoice, evidenceId?:
   const projectNo = props.projectNo
   const isCurrent = () => current === generation && session === readAuthSessionSignature()
   evidenceChanged.value = false
+  operations.value = null
+  suggestion.value = null
   changes.value = null
   procurement.value = null
   result.value = null
@@ -316,6 +378,13 @@ async function ask(intent: Question['id'], choice?: PurchaseChoice, evidenceId?:
     if (!isCurrent()) return
     if (board?.assistantEnabled !== true || board.projectNo !== projectNo) {
       notice.value = 'unavailable'
+      return
+    }
+    if (intent === 'missing_components' || intent === 'handoff_status' || intent === 'warehouse_status') {
+      const data = await readOperationsAnswer(intent, board, props.scope, isCurrent)
+      if (!isCurrent()) return
+      if (data.kind === 'unavailable') notice.value = 'unavailable'
+      else operations.value = { data, readAt: new Date() }
       return
     }
     if (intent === 'bom_review_candidates') {
@@ -385,4 +454,5 @@ async function ask(intent: Question['id'], choice?: PurchaseChoice, evidenceId?:
 .board-assistant label { display: grid; gap: .25rem; flex: 1 1 14rem; }
 .board-assistant input, .board-assistant button { font: inherit; padding: .35rem .6rem; }
 .board-assistant small { color: var(--text-secondary, #475569); }
+.board-assistant__preview { display: block; margin-top: .5rem; }
 </style>

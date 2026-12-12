@@ -42,8 +42,12 @@ describe('board question resolution', () => {
       'archive_batches',
       'unanswered_purchases',
       'unfinished_purchases',
+      'bom_review_candidates',
       'live_changes',
       'archive_changes',
+      'missing_components',
+      'handoff_status',
+      'warehouse_status',
     ])
     for (const question of BOARD_QUESTIONS) {
       expect(resolveBoardQuestion(question.zh)).toBe(question.id)
@@ -58,6 +62,12 @@ describe('board question resolution', () => {
     ['How many items need confirmation?', 'pending_decisions'],
     ['归档批次有多少？', 'archive_batches'],
     ['How many snapshot batches have been archived?', 'archive_batches'],
+    ['缺哪些件？', 'missing_components'],
+    ['Which BOM parts are missing?', 'missing_components'],
+    ['轮到谁？', 'handoff_status'],
+    ['Whose turn is it?', 'handoff_status'],
+    ['仓库处理完了吗？', 'warehouse_status'],
+    ['Is warehouse work complete?', 'warehouse_status'],
   ])('matches only the complete registered alias %s', (text, id) => {
     expect(resolveBoardQuestion(text)).toBe(id)
   })

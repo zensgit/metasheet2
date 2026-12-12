@@ -316,7 +316,7 @@ export interface MetaViewMeta {
     'projectNo' | 'active' | 'componentCode' | 'componentName' | 'parentComponentCode' | 'path', string
   >>
   stockPreparationProcurementFields?: Partial<Record<
-    'projectNo' | 'active' | 'makeOrBuy' | 'procurementReply' | 'procurementDone' | 'procurementReplyDate'
+    'projectNo' | 'active' | 'makeOrBuy' | 'procurementReply' | 'procurementDone' | 'procurementReplyDate' | 'warehouseDone'
     | 'componentSourceId' | 'componentCode' | 'componentName', string
   >>
   warnings?: string[]

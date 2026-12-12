@@ -20,6 +20,10 @@ import { resolveAiProviderReadiness } from '../services/ai-provider-readiness'
 const path = '/sheets/:sheetId/business-assistant'
 const modeInput = z.object({ mode: z.enum(['inherit', 'disabled']) }).strict()
 const questionInput = z.object({ question: z.string().trim().min(1).max(1000) }).strict()
+const stockPreparationIntents = [
+  'active_rows', 'pending_decisions', 'archive_batches', 'unanswered_purchases', 'unfinished_purchases',
+  'bom_review_candidates', 'live_changes', 'archive_changes', 'missing_components', 'handoff_status', 'warehouse_status',
+] as const
 
 function fail(res: Response, status: number, code: string) {
   return res.status(status).json({ ok: false, error: { code, message: code } })
@@ -114,6 +118,7 @@ export function createBusinessAssistantRoutes(): Router {
       if (!policy) return
       if (!policy.enabled) return fail(res, 403, 'BUSINESS_ASSISTANT_DISABLED')
       const structureRequested = req.path.replace(/\/$/, '').endsWith('/table-structure')
+      const stockPreparationRequested = req.path.replace(/\/$/, '').endsWith('/stock-preparation-interpret')
       const question = input.data.question
       const zhTemplate = /^(创建|生成|新建)(一张|一个)?采购跟进表[。！？?]?$/.test(question)
       const enTemplate = /^create (a |an )?procurement (tracking|follow-up) table[.!?]?$/i.test(question)
@@ -135,6 +140,13 @@ export function createBusinessAssistantRoutes(): Router {
         'Suggest an empty table structure in the language of the request. Output exactly one JSON object, or null when unsupported.',
         'Use only name, fields (up to 12 items), and optional kanbanField. Each field has name and type from string,longText,number,date,boolean,select.',
         'A select field must include options as unique strings. kanbanField must name a select field. Never include records, links, instructions, IDs or permissions.',
+      ] : stockPreparationRequested ? [
+        `Classify a question about the current stock-preparation project. Output exactly one token from ${stockPreparationIntents.join(', ')}, or clarify.`,
+        'active_rows: active stock row count; pending_decisions: unresolved confirmations; archive_batches: number of archived batches.',
+        'unanswered_purchases: purchased items with no reply; unfinished_purchases: purchases marked unfinished; bom_review_candidates: stock rows to review after a BOM change.',
+        'live_changes: changes in the current refresh; archive_changes: changes between archived snapshots.',
+        'missing_components: BOM references absent from the part library; handoff_status: the current project handoff step; warehouse_status: warehouse completion marks on visible stock rows.',
+        'For inventory shortages, procurement decisions, cross-project requests, writes, compound questions, extra filters or ambiguous previous batches, output clarify.',
       ] : [
         'Classify the user question. Output exactly one token: view_count, blank_table, or clarify.',
         'view_count: count of visible records in the current view. blank_table: design a new table structure.',
@@ -150,11 +162,13 @@ export function createBusinessAssistantRoutes(): Router {
       const available = result.kind === 'charged' && result.result.status === 'succeeded'
       const suggestion = available && result.kind === 'charged' ? result.result.text?.trim() : undefined
       if (structureRequested) return res.json({ ok: true, data: { structure: parseSuggestedTable(suggestion) } })
-      const intent = suggestion === 'view_count' || suggestion === 'blank_table' ? suggestion : 'clarify'
+      const allowed: readonly string[] = stockPreparationRequested ? stockPreparationIntents : ['view_count', 'blank_table']
+      const intent = suggestion && allowed.includes(suggestion) ? suggestion : 'clarify'
       return res.json({ ok: true, data: { available, intent } })
     } catch (e) { return handleFailure(res, e) }
   }
   router.post('/sheets/:sheetId/business-assistant/interpret', requireSession, burst, suggest)
+  router.post('/sheets/:sheetId/business-assistant/stock-preparation-interpret', requireSession, burst, suggest)
   router.post('/sheets/:sheetId/business-assistant/table-structure', requireSession, burst, suggest)
   return router
 }

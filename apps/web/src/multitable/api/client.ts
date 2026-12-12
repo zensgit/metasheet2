@@ -1,4 +1,5 @@
 import type { AssistantTableInput } from './businessAssistantDrafts'
+import type { BoardQuestionId } from '../../services/integration/stockPreparation/boardAssistant'
 /**
  * MultitableApiClient — typed wrapper for all /api/multitable/* endpoints.
  * Uses apiFetch from project utils; accepts optional fetchFn for tests.
@@ -3299,6 +3300,13 @@ export class MultitableApiClient implements CommentsApiClient {
 
   async interpretBusinessAssistant(sheetId: string, question: string): Promise<BusinessAssistantInterpretation> {
     const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/interpret`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
+    })
+    return this.parseJson(res)
+  }
+
+  async interpretStockPreparationAssistant(sheetId: string, question: string): Promise<{ available: boolean; intent: BoardQuestionId | 'clarify' }> {
+    const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/stock-preparation-interpret`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
     })
     return this.parseJson(res)

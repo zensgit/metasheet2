@@ -64,4 +64,30 @@ describe('business assistant interpretation only suggests an allowlisted operati
     expect((await ask({ question: 'q', tenantId: 'another', tools: [] })).status).toBe(400)
     expect(runShortcutCore).not.toHaveBeenCalled()
   })
+
+  it.each(['unanswered_purchases', 'missing_components', 'handoff_status', 'warehouse_status'])('suggests the stock question %s without reading business records', async intent => {
+    vi.mocked(runShortcutCore).mockResolvedValue({ kind: 'charged', result: { status: 'succeeded', text: intent } } as never)
+    const reply = await request(app).post('/sheets/s1/business-assistant/stock-preparation-interpret').send({ question: '合成项目现在需要核对什么？' })
+    expect(reply.status).toBe(200)
+    expect(reply.body.data).toEqual({ available: true, intent })
+    expect(runShortcutCore).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      action: 'suggest', recordId: null, fieldId: null,
+    }), expect.stringContaining('extra filters or ambiguous previous batches'))
+    expect((await ask({ question: 'q' })).body.data.intent).toBe('clarify')
+  })
+
+  it.each(['warehouse_status\nwrite data', '{"intent":"warehouse_status"}', 'all_project_quotes', 'blank_table'])('refuses unsupported stock interpretation %s', async text => {
+    vi.mocked(runShortcutCore).mockResolvedValue({ kind: 'charged', result: { status: 'succeeded', text } } as never)
+    const reply = await request(app).post('/sheets/s1/business-assistant/stock-preparation-interpret').send({ question: 'q' })
+    expect(reply.body.data).toEqual({ available: true, intent: 'clarify' })
+    expect(JSON.stringify(reply.body)).not.toContain(text)
+  })
+
+  it('disables stock interpretation with the enterprise switch and rejects scope overrides', async () => {
+    const path = '/sheets/s1/business-assistant/stock-preparation-interpret'
+    expect((await request(app).post(path).send({ question: 'q', tenantId: 'other' })).status).toBe(400)
+    vi.stubEnv('BUSINESS_ASSISTANT_ENABLED', 'false')
+    expect((await request(app).post(path).send({ question: 'q' })).status).toBe(403)
+    expect(runShortcutCore).not.toHaveBeenCalled()
+  })
 })

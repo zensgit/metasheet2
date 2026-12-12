@@ -475,6 +475,7 @@
         :target="board.fillTarget"
         :can-read-plan="canOpenRefreshQueue"
         @open-multitable="onHomeOpenMultitable"
+        @open-preview="focusAssistantPreview"
       />
       <!-- ── 2. 状态条 ──────────────────────────────────────────────────────────────────────────
            Everything an operator needs to know before deciding what to press, in one line each. No
@@ -1113,6 +1114,13 @@ const memoryOnlyProjectNos = computed<string[]>(() => {
 const syncReport = ref<StockPreparationProjectSyncReport | null>(null)
 const syncBusy = ref(false)
 const syncPanelEl = ref<InstanceType<typeof StockPreparationProjectSyncPanel> | null>(null)
+
+function focusAssistantPreview(projectNo: string): void {
+  if (projectNo !== openedProjectNo.value) return
+  const panel = syncPanelEl.value?.$el as HTMLElement | undefined
+  panel?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+  panel?.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-run"]')?.focus()
+}
 
 // ---------------------------------------------------------------------------
 // P1-2 (§6.2 P1-2, 线框 C/D) — Panel 2: 就地展开 embedded 队列 + 进度条.

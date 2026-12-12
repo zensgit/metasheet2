@@ -41,13 +41,33 @@ export const BOARD_QUESTIONS = [
     zh: '最近两次归档快照有什么变化？',
     en: 'What changed between the latest archived snapshots?',
   },
+  {
+    id: 'missing_components',
+    zh: '哪些 BOM 零件缺失，阻塞了拉取？',
+    en: 'Which missing BOM components block the pull?',
+  },
+  {
+    id: 'handoff_status',
+    zh: '当前项目轮到哪个部门？',
+    en: 'Which department has the current project handoff?',
+  },
+  {
+    id: 'warehouse_status',
+    zh: '仓库完成了吗？',
+    en: 'Has warehouse work been completed?',
+  },
 ] as const satisfies readonly { id: string; zh: string; en: string }[]
 
-type BoardQuestionId = typeof BOARD_QUESTIONS[number]['id']
+export type BoardQuestionId = typeof BOARD_QUESTIONS[number]['id']
 
 export type ProcurementQuestionId = Extract<BoardQuestionId, 'unanswered_purchases' | 'unfinished_purchases'>
 export type ChangeQuestionId = Extract<BoardQuestionId, 'live_changes' | 'archive_changes'>
-export type ProjectSummaryQuestionId = Exclude<BoardQuestionId, ProcurementQuestionId | ChangeQuestionId | 'bom_review_candidates'>
+export type OperationsQuestionId = Extract<BoardQuestionId, 'missing_components' | 'handoff_status' | 'warehouse_status'>
+export type ProjectSummaryQuestionId = Exclude<BoardQuestionId, ProcurementQuestionId | ChangeQuestionId | OperationsQuestionId | 'bom_review_candidates'>
+
+export function isOperationsQuestion(id: BoardQuestionId): id is OperationsQuestionId {
+  return id === 'missing_components' || id === 'handoff_status' || id === 'warehouse_status'
+}
 
 export function isChangeQuestion(id: BoardQuestionId): id is ChangeQuestionId {
   return id === 'live_changes' || id === 'archive_changes'
@@ -76,6 +96,9 @@ const EXTRA_ALIASES: Record<BoardQuestionId, readonly string[]> = {
   archive_changes: ['上次归档变了什么', '有哪些归档变化'],
   unanswered_purchases: ['查未回复', '哪些采购项还没回复', '哪些外购项未回复', '哪些外购项还没有采购回复'],
   unfinished_purchases: ['哪些外购项未完成', '哪些采购尚未完成'],
+  missing_components: ['缺哪些件', 'BOM 缺哪些件', '哪些零件找不到', 'Which components are missing', 'Which BOM parts are missing'],
+  handoff_status: ['轮到谁', '现在轮到谁', '项目轮到哪个部门', 'Who is next', 'Whose turn is it'],
+  warehouse_status: ['仓库完成情况', '仓库处理完了吗', '仓库还有多少没完成', 'Is warehouse work complete', 'What is the warehouse completion status'],
   archive_batches: [
     '有多少归档批次',
     '归档批次有多少',

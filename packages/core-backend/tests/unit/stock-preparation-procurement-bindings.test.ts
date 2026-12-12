@@ -33,6 +33,16 @@ describe('stock preparation purchase field bindings', () => {
       new Set([parent.id, reply.id]), 'bomReview')).toEqual({ parentComponentCode: parent.id })
   })
 
+  it('binds warehouse completion only to a readable stored human-owned boolean', async () => {
+    const done = field('warehouseDone', 'boolean', 'human_preserved')
+    const allowed = new Set([done.id])
+    expect(await resolveProcurementFieldBindings(registry, 'sheet', [done], allowed)).toEqual({ warehouseDone: done.id })
+    expect(await resolveProcurementFieldBindings(registry, 'sheet', [done], new Set())).toEqual({})
+    for (const invalid of [field('warehouseDone', 'formula', 'human_preserved'), field('warehouseDone', 'boolean', 'plm_system')]) {
+      expect(await resolveProcurementFieldBindings(registry, 'sheet', [invalid], allowed)).toEqual({})
+    }
+  })
+
   it('refuses an unrelated plugin, an absent registry row or unreadable registry', async () => {
     const fields = [field('active', 'boolean', 'plm_system')]
     const allowed = new Set(fields.map(f => f.id))

@@ -13,6 +13,7 @@ const requiredShape = {
   procurementReply: ['string', 'human_preserved'],
   procurementDone: ['boolean', 'human_preserved'],
   procurementReplyDate: ['date', 'human_preserved'],
+  warehouseDone: ['boolean', 'human_preserved'],
 } as const
 
 const bomReviewShape = {
