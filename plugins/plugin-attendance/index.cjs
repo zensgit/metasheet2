@@ -16681,7 +16681,7 @@ async function loadShiftAssignmentMapForUsersRange(db, orgId, userIds, fromDate,
   return byUser
 }
 
-async function loadRotationAssignmentMapForUsersRange(db, orgId, userIds, fromDate, toDate) {
+async function loadRotationAssignmentMapForUsersRange(db, orgId, userIds, fromDate, toDate, requireSameOrgRule = false) {
   const targetOrg = orgId || DEFAULT_ORG_ID
   if (!Array.isArray(userIds) || userIds.length === 0) {
     return { assignmentsByUser: new Map(), shiftsById: new Map() }
@@ -16694,7 +16694,7 @@ async function loadRotationAssignmentMapForUsersRange(db, orgId, userIds, fromDa
             r.name AS rotation_name, r.timezone AS rotation_timezone, r.shift_sequence AS rotation_shift_sequence,
             r.is_active AS rotation_is_active
      FROM attendance_rotation_assignments a
-     JOIN attendance_rotation_rules r ON r.id = a.rotation_rule_id
+     JOIN attendance_rotation_rules r ON r.id = a.rotation_rule_id${requireSameOrgRule ? ' AND r.org_id = a.org_id' : ''}
      WHERE a.org_id = $1
        AND a.user_id = ANY($2::text[])
        AND a.is_active = true
@@ -17172,10 +17172,23 @@ function scoreAutoShiftCandidate(shift, events, options) {
   }
 }
 
+// Scheduling evidence can outlive a transfer. Apply holds the membership lock
+// through commit. Preview and the dispatch pre-check only read membership.
+async function loadActiveAutoShiftTargetUserIds(db, orgId, userIds, { lockMembership = false } = {}) {
+  if (!userIds.length) return new Set()
+  const sql = lockMembership ? LOCK_ACTIVE_ORG_MEMBER_USER_IDS_SQL : ACTIVE_ORG_MEMBER_USER_IDS_SQL
+  const rows = await db.query(sql, [orgId, userIds])
+  return new Set(rows.map(row => row.user_id))
+}
+
 async function buildAutoShiftMatchingPreview(db, input) {
   const orgId = input.orgId || DEFAULT_ORG_ID
   const dates = enumerateAttendanceDateKeys(input.from, input.to)
   const userIds = await loadAutoShiftTargetUserIds(db, orgId, input)
+  const activeUserIds = input.enforceSessionOrg
+    ? await loadActiveAutoShiftTargetUserIds(db, orgId, userIds)
+    : null
+  const explicitTargets = activeUserIds && new Set(normalizeStringArray(input.userIds))
   const maxToleranceMinutes = input.maxToleranceMinutes ?? DEFAULT_SETTINGS.autoShiftMatching.maxToleranceMinutes
   const minConfidence = input.minConfidenceToApply ?? DEFAULT_SETTINGS.autoShiftMatching.minConfidenceToApply
   const candidateShifts = await loadAutoShiftCandidateShifts(db, orgId)
@@ -17183,6 +17196,13 @@ async function buildAutoShiftMatchingPreview(db, input) {
   const skipped = []
 
   for (const userId of userIds) {
+    if (activeUserIds && !activeUserIds.has(userId)) {
+      // Echo only caller-supplied IDs. Group expansion must not disclose a former member.
+      if (explicitTargets.has(userId)) {
+        for (const workDate of dates) skipped.push({ userId, workDate, reason: 'not_scheduled_shift_group' })
+      }
+      continue
+    }
     const groupTypes = await loadAutoShiftUserGroupTypes(db, orgId, userId)
     const allScheduledShift = groupTypes.length > 0 && groupTypes.every((type) => type === 'scheduled_shift')
     for (const workDate of dates) {
@@ -17269,6 +17289,7 @@ async function applyAutoShiftMatchingItems(db, {
   enforceEditWindow,
   resolveActorAccess,
   assertDispatchAllowed,
+  enforceSessionOrg = false,
 }) {
   const windowAccess = await enforceEditWindow(items.map((item) => item.workDate))
   if (!windowAccess) return null
@@ -17288,7 +17309,14 @@ async function applyAutoShiftMatchingItems(db, {
     // (org is constant across items), hoisted above the per-item loop; every matched
     // candidate's reference guard consumes this explicit boolean.
     const autoMatchReferenceSegments = await resolveReferenceSegmentsPostureForWrite(trx, orgId)
+    const activeUserIds = enforceSessionOrg
+      ? await loadActiveAutoShiftTargetUserIds(trx, orgId, [...new Set(items.map(item => item.userId))].sort(), { lockMembership: true })
+      : null
     for (const item of items) {
+      if (activeUserIds && !activeUserIds.has(item.userId)) {
+        skipped.push(mapAutoShiftApplySkipped(item, 'not_scheduled_shift_group'))
+        continue
+      }
       await acquireAttendanceScheduleAssignmentLock(trx, orgId, item.userId)
       const producerKey = buildAutoShiftMatchProducerKey(item.userId, item.workDate)
       const alreadyRows = await trx.query(
@@ -17385,6 +17413,7 @@ async function applyAutoShiftMatchingItems(db, {
         userId: item.userId,
         fromDate: item.workDate,
         toDate: item.workDate,
+        enforceSessionOrg,
       })
       applied.push({
         userId: item.userId,
@@ -19745,10 +19774,28 @@ function attendanceDistinctPeriodStarts(from, to, startFn) {
 // does NOT reuse resolveWorkContextFromPrefetch/calculateAttendancePlannedMinutesFromWorkContext:
 // those are effective-calendar primitives and may zero an explicit assignment on a holiday/policy
 // rest day. This cap measures the explicit load the admin is trying to save.
-async function projectExplicitScheduledMinutesByUser(db, orgId, userId, from, to) {
+async function projectExplicitScheduledMinutesByUser(db, orgId, userId, from, to, enforceSessionOrg) {
   const workDates = enumerateAttendanceCalendarDateRange(from, to)
-  const defaultRule = await loadDefaultRule(db, orgId)
-  const { prefetched } = await buildWorkContextPrefetch(db, { orgId, userIds: [userId], workDates, defaultRule })
+  let prefetched
+  if (enforceSessionOrg) {
+    // This projection consumes only explicit assignments and the multi-shift setting.
+    // Fetch neither global profile data nor a fallback calendar rule for this path.
+    const [shifts, rotations, settings] = await Promise.all([
+      loadShiftAssignmentMapForUsersRange(db, orgId, [userId], from, to),
+      loadRotationAssignmentMapForUsersRange(db, orgId, [userId], from, to, true),
+      getSettings(db),
+    ])
+    prefetched = {
+      shiftAssignmentsByUser: shifts,
+      rotationAssignmentsByUser: rotations.assignmentsByUser,
+      rotationShiftsById: rotations.shiftsById,
+      multiShiftDay: normalizeMultiShiftDaySetting(settings?.multiShiftDay),
+    }
+  } else {
+    const defaultRule = await loadDefaultRule(db, orgId)
+    const context = await buildWorkContextPrefetch(db, { orgId, userIds: [userId], workDates, defaultRule })
+    prefetched = context.prefetched
+  }
   const items = []
   let total = 0
   for (const date of workDates) {
@@ -19791,7 +19838,7 @@ async function projectExplicitScheduledMinutesByUser(db, orgId, userId, from, to
 //   - monthly → any calendar month the window touches has an explicit-load total > monthlyMaxMinutes
 // No-op (no regression) when a cap is unset; nothing runs unless enforcement === 'block' (warn is
 // persisted-but-inert in v1). Throws ShiftComplianceCapExceeded on the first cap exceeded → rollback.
-async function enforceShiftComplianceCap(db, { orgId, userId, fromDate, toDate }) {
+async function enforceShiftComplianceCap(db, { orgId, userId, fromDate, toDate, enforceSessionOrg }) {
   const settings = await getSettings(db)
   const compliance = settings?.shiftCompliance
   if (compliance?.enforcement !== 'block' || !userId) return
@@ -19812,7 +19859,7 @@ async function enforceShiftComplianceCap(db, { orgId, userId, fromDate, toDate }
 
   // DAILY — the worst single explicitly-scheduled day in the affected window.
   if (dailyCap != null) {
-    const { items } = await projectExplicitScheduledMinutesByUser(db, orgId, userId, from, affectedTo)
+    const { items } = await projectExplicitScheduledMinutesByUser(db, orgId, userId, from, affectedTo, enforceSessionOrg)
     for (const day of items) {
       if (day.plannedMinutes > dailyCap) throw exceeded('daily', dailyCap, day.plannedMinutes, day.date, day.date)
     }
@@ -19822,7 +19869,7 @@ async function enforceShiftComplianceCap(db, { orgId, userId, fromDate, toDate }
   if (weeklyCap != null) {
     for (const weekStart of attendanceDistinctPeriodStarts(from, affectedTo, attendanceWeekStartKey)) {
       const weekEnd = addDaysToDateKey(weekStart, 6)
-      const { total } = await projectExplicitScheduledMinutesByUser(db, orgId, userId, weekStart, weekEnd)
+      const { total } = await projectExplicitScheduledMinutesByUser(db, orgId, userId, weekStart, weekEnd, enforceSessionOrg)
       if (total > weeklyCap) throw exceeded('weekly', weeklyCap, total, weekStart, weekEnd)
     }
   }
@@ -19831,7 +19878,7 @@ async function enforceShiftComplianceCap(db, { orgId, userId, fromDate, toDate }
   if (monthlyCap != null) {
     for (const monthStart of attendanceDistinctPeriodStarts(from, affectedTo, attendanceMonthStartKey)) {
       const monthEnd = attendanceMonthEndKey(monthStart)
-      const { total } = await projectExplicitScheduledMinutesByUser(db, orgId, userId, monthStart, monthEnd)
+      const { total } = await projectExplicitScheduledMinutesByUser(db, orgId, userId, monthStart, monthEnd, enforceSessionOrg)
       if (total > monthlyCap) throw exceeded('monthly', monthlyCap, total, monthStart, monthEnd)
     }
   }
@@ -20464,7 +20511,8 @@ const ACTIVE_ORG_MEMBER_USER_IDS_SQL = `SELECT uo.user_id
    WHERE uo.org_id = $1
      AND uo.user_id = ANY($2::text[])
      AND uo.is_active = true
-     AND u.is_active = true
+     AND u.is_active = true`
+const LOCK_ACTIVE_ORG_MEMBER_USER_IDS_SQL = `${ACTIVE_ORG_MEMBER_USER_IDS_SQL}
    FOR SHARE OF uo, u`
 
 async function assertActiveOrgMemberUserIds(client, orgId, userIds, options) {
@@ -20479,7 +20527,7 @@ async function assertActiveOrgMemberUserIds(client, orgId, userIds, options) {
   if (!requested.length) {
     throw new HttpError(400, 'VALIDATION_ERROR', 'userId is required')
   }
-  const rows = await client.query(ACTIVE_ORG_MEMBER_USER_IDS_SQL, [orgId, requested])
+  const rows = await client.query(LOCK_ACTIVE_ORG_MEMBER_USER_IDS_SQL, [orgId, requested])
   const active = new Set(rows.map((row) => String(row.user_id)))
   const rejected = requested.filter((userId) => !active.has(userId))
   if (rejected.length) {
@@ -20612,15 +20660,17 @@ async function applyAnnualLeaveManualAdjustment(trx, { orgId, userId, deltaMinut
 // + run.period_key + run.timezone — NOT today's settings, so flipping carryover now never retroactively re-expires
 // past years. Returns an AUDITABLE summary { scanned, updated, skipped, reasons } and NEVER guesses: any lot whose
 // grant-time snapshot can't be recovered is skipped with a reason code and left NULL (grandfathered). dryRun previews.
-async function backfillAnnualLeaveAccrualExpiry(trx, { orgId, dryRun }) {
+async function backfillAnnualLeaveAccrualExpiry(trx, { orgId, dryRun, enforceSessionOrg }) {
+  // A lot may contain stale provenance. An ID belonging to another org must be
+  // indistinguishable from a missing ID, including in the skip-reason counts.
   const lots = await trx.query(
     `SELECT b.id, b.source_id, b.source_type,
             ri.id AS ri_id, ri.org_id AS ri_org, ri.leave_type_code AS ri_ltc, ri.status AS ri_status, ri.run_id,
             r.id AS r_id, r.org_id AS r_org, r.leave_type_code AS r_ltc, r.dry_run AS r_dry,
             r.policy_version, r.period_key, r.timezone
        FROM attendance_leave_balances b
-       LEFT JOIN attendance_leave_accrual_run_items ri ON ri.id::text = b.source_id
-       LEFT JOIN attendance_leave_accrual_runs r ON r.id = ri.run_id
+       LEFT JOIN attendance_leave_accrual_run_items ri ON ri.id::text = b.source_id${enforceSessionOrg ? ' AND ri.org_id = b.org_id' : ''}
+       LEFT JOIN attendance_leave_accrual_runs r ON r.id = ri.run_id${enforceSessionOrg ? ' AND r.org_id = b.org_id' : ''}
       WHERE b.org_id = $1 AND b.leave_type_code = 'annual' AND b.source_type = 'annual_accrual' AND b.expires_at IS NULL
       ORDER BY b.id ASC`,
     [orgId]
@@ -20652,7 +20702,10 @@ async function backfillAnnualLeaveAccrualExpiry(trx, { orgId, dryRun }) {
     if (dryRun) { summary.updated += 1; continue }                                  // would-update (preview only)
     // count ACTUAL writes via RETURNING: a concurrent runner that set expires_at between our SELECT and this UPDATE
     // makes `WHERE expires_at IS NULL` match 0 rows — that must NOT inflate `updated` (auditable summary).
-    const updatedRows = await trx.query(`UPDATE attendance_leave_balances SET expires_at = $1, updated_at = now() WHERE id = $2 AND expires_at IS NULL RETURNING id`, [expiresAt, lot.id])
+    const updatedRows = await trx.query(
+      `UPDATE attendance_leave_balances SET expires_at = $1, updated_at = now() WHERE id = $2${enforceSessionOrg ? ' AND org_id = $3' : ''} AND expires_at IS NULL RETURNING id`,
+      enforceSessionOrg ? [expiresAt, lot.id, orgId] : [expiresAt, lot.id]
+    )
     if (updatedRows[0]?.id) summary.updated += 1
     else skip('ALREADY_SET')                                                        // concurrently set — not ours to count
   }
@@ -26951,11 +27004,18 @@ module.exports = {
       }
     }
 
-    async function assertAttendanceScheduleAssignmentDispatchAllowed(req, res, { orgId, payload, actorAccess } = {}) {
+    async function assertAttendanceScheduleAssignmentDispatchAllowed(req, res, { orgId, payload, actorAccess, requireActiveTarget } = {}) {
       const access = actorAccess ?? await resolveAttendanceSchedulerScopeActor(req, res)
       if (!access) return null
       if (access.fullAdmin) return access
 
+      if (requireActiveTarget) {
+        const activeTargets = await loadActiveAutoShiftTargetUserIds(db, orgId, [payload.userId])
+        if (!activeTargets.has(payload.userId)) {
+          respondAttendanceSchedulerScopeForbidden(res)
+          return null
+        }
+      }
       const target = await resolveAttendanceScheduleAssignmentScopeTarget(orgId, payload)
       if (target.scheduleGroupIds.length === 0) {
         respondAttendanceSchedulerScopeForbidden(res)
@@ -49115,7 +49175,8 @@ module.exports = {
       'GET',
       '/api/attendance/scheduler-scopes',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'GET /api/attendance/scheduler-scopes')
+        if (!orgId) return
         const { page, pageSize, offset } = parsePagination(req.query)
         const includeInactive = parseBoolean(req.query.includeInactive, false)
         try {
@@ -49155,7 +49216,8 @@ module.exports = {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
           return
         }
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'POST /api/attendance/scheduler-scopes')
+        if (!orgId) return
         const actorId = getUserId(req)
         let input
         try {
@@ -49206,7 +49268,8 @@ module.exports = {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
           return
         }
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'PUT /api/attendance/scheduler-scopes/:id')
+        if (!orgId) return
         const actorId = getUserId(req)
         const scopeId = normalizeUuidString(req.params.id)
         if (!scopeId) {
@@ -49265,7 +49328,8 @@ module.exports = {
       'DELETE',
       '/api/attendance/scheduler-scopes/:id',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'DELETE /api/attendance/scheduler-scopes/:id')
+        if (!orgId) return
         const actorId = getUserId(req)
         const scopeId = normalizeUuidString(req.params.id)
         if (!scopeId) {
@@ -49756,7 +49820,8 @@ module.exports = {
       'GET',
       '/api/attendance/auto-shift-matching/auto-write-runs',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'GET /api/attendance/auto-shift-matching/auto-write-runs')
+        if (!orgId) return
         const { page, pageSize, offset } = parsePagination(req.query, { defaultPageSize: 5, maxPageSize: 20 })
 
         try {
@@ -49823,7 +49888,8 @@ module.exports = {
           return
         }
 
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'POST /api/attendance/auto-shift-matching/preview')
+        if (!orgId) return
         const dateRange = resolveAttendanceDateRange(parsed.data.from, parsed.data.to ?? parsed.data.from, 0)
         if (!dateRange.ok) {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: dateRange.message } })
@@ -49861,6 +49927,7 @@ module.exports = {
 
           const preview = await buildAutoShiftMatchingPreview(db, {
             orgId,
+            enforceSessionOrg: attendanceSessionOrgEnforce,
             from: dateRange.from,
             to: dateRange.to,
             userIds: parsed.data.userIds,
@@ -49890,7 +49957,8 @@ module.exports = {
           return
         }
 
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'POST /api/attendance/auto-shift-matching/apply')
+        if (!orgId) return
         const items = parsed.data.items.map((item) => ({
           userId: item.userId,
           workDate: normalizeDateOnlyStrict(item.workDate),
@@ -49923,14 +49991,16 @@ module.exports = {
           const runId = randomUUID()
           const result = await applyAutoShiftMatchingItems(db, {
             orgId,
+            enforceSessionOrg: attendanceSessionOrgEnforce,
             items,
             runId,
             maxToleranceMinutes: parsed.data.maxToleranceMinutes ?? autoShiftSettings.maxToleranceMinutes,
             minConfidenceToApply: parsed.data.minConfidenceToApply ?? autoShiftSettings.minConfidenceToApply,
             enforceEditWindow: (datesToCheck) => enforceShiftEditWindow(res, datesToCheck),
-            resolveActorAccess: () => resolveAttendanceSchedulerScopeActor(req, res),
+            resolveActorAccess: () => resolveAttendanceSchedulerScopeActor(req, res, orgId),
             assertDispatchAllowed: (item, access) => assertAttendanceScheduleAssignmentDispatchAllowed(req, res, {
               orgId,
+              requireActiveTarget: attendanceSessionOrgEnforce,
               payload: {
                 userId: item.userId,
                 shiftId: item.candidateShiftId,
@@ -52888,7 +52958,8 @@ module.exports = {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
           return
         }
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'GET /api/attendance/leave-balances')
+        if (!orgId) return
         const { userId } = parsed.data
         const leaveTypeCode = parsed.data.leaveTypeCode ?? 'annual'
         const eventLimit = parsed.data.eventLimit ?? 50
@@ -53050,7 +53121,8 @@ module.exports = {
           res.status(400).json({ ok: false, error: { code: 'ANNUAL_LEAVE_ADJUST_DELTA_INVALID', message: 'deltaMinutes must be non-zero' } })
           return
         }
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'POST /api/attendance/annual-leave-manual-adjustment')
+        if (!orgId) return
         const actorId = getUserId(req)
         const createdBy = actorId
         const sourceKey = parsed.data.idempotencyKey
@@ -53086,18 +53158,19 @@ module.exports = {
       withPermission('attendance:admin', async (req, res) => {
         // 年假/法定假 L4b: idempotent backfill of expires_at for pre-L4a annual_accrual lots (NULL expiry), from each
         // lot's accrual-run provenance snapshot (not today's settings). dryRun previews; returns an auditable summary.
-        // orgId is part of the contract (the target org of a mutating admin backfill) — declared explicitly rather
-        // than silently picked up from the raw body by getOrgId. getOrgId still resolves the effective org (body →
-        // query → header → user context → default); declaring it here makes the request shape honest + validated.
+        // Validate the optional body selector before resolving the target organization.
         const schema = z.object({ dryRun: z.boolean().optional(), orgId: z.string().min(1).optional() })
         const parsed = schema.safeParse(req.body ?? {})
         if (!parsed.success) {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
           return
         }
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'POST /api/attendance/annual-leave-expiry-backfill')
+        if (!orgId) return
         try {
-          const summary = await db.transaction(async (trx) => backfillAnnualLeaveAccrualExpiry(trx, { orgId, dryRun: parsed.data.dryRun === true }))
+          const summary = await db.transaction(async (trx) => backfillAnnualLeaveAccrualExpiry(trx, {
+            orgId, dryRun: parsed.data.dryRun === true, enforceSessionOrg: attendanceSessionOrgEnforce,
+          }))
           res.json({ ok: true, data: summary })
         } catch (error) {
           if (isDatabaseSchemaError(error)) {
@@ -53126,7 +53199,8 @@ module.exports = {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
           return
         }
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'POST /api/attendance/annual-leave-accrual/run')
+        if (!orgId) return
         const asOf = parsed.data.asOf || new Date().toISOString().slice(0, 10)
         const dryRun = parsed.data.dryRun ?? false
         try {

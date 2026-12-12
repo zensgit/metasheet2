@@ -245,15 +245,18 @@ const REPORT_RESOLVER_ROUTES = new Set([
   'POST /api/attendance/report-sync-jobs/:id/cancel',
   'POST /api/attendance/report-sync-jobs/:id/run-next-page',
 ])
-// S3a includes five compatibility POST mounts that share their PUT handler.
+// S3 includes the six compatibility POST mounts that share their PUT handler.
 const ADMIN_CONFIG_RESOLVER_ROUTES = new Set([
   'DELETE /api/attendance/approval-flows/:id',
   'DELETE /api/attendance/leave-types/:id',
   'DELETE /api/attendance/overtime-rules/:id',
   'DELETE /api/attendance/payroll-cycles/:id',
   'DELETE /api/attendance/payroll-templates/:id',
+  'DELETE /api/attendance/scheduler-scopes/:id',
   'GET /api/attendance/approval-flows/:id',
+  'GET /api/attendance/auto-shift-matching/auto-write-runs',
   'GET /api/attendance/holidays/:id',
+  'GET /api/attendance/leave-balances',
   'GET /api/attendance/leave-types',
   'GET /api/attendance/leave-types/:id',
   'GET /api/attendance/overtime-rules',
@@ -262,9 +265,15 @@ const ADMIN_CONFIG_RESOLVER_ROUTES = new Set([
   'GET /api/attendance/payroll-cycles/:id',
   'GET /api/attendance/payroll-templates',
   'GET /api/attendance/payroll-templates/:id',
+  'GET /api/attendance/scheduler-scopes',
   'GET /api/attendance/shifts/:id',
+  'POST /api/attendance/annual-leave-accrual/run',
+  'POST /api/attendance/annual-leave-expiry-backfill',
+  'POST /api/attendance/annual-leave-manual-adjustment',
   'POST /api/attendance/approval-flows',
   'POST /api/attendance/approval-flows/:id/update',
+  'POST /api/attendance/auto-shift-matching/apply',
+  'POST /api/attendance/auto-shift-matching/preview',
   'POST /api/attendance/leave-types',
   'POST /api/attendance/leave-types/:id/update',
   'POST /api/attendance/overtime-rules',
@@ -274,11 +283,14 @@ const ADMIN_CONFIG_RESOLVER_ROUTES = new Set([
   'POST /api/attendance/payroll-cycles/generate',
   'POST /api/attendance/payroll-templates',
   'POST /api/attendance/payroll-templates/:id/update',
+  'POST /api/attendance/scheduler-scopes',
+  'POST /api/attendance/scheduler-scopes/:id/update',
   'PUT /api/attendance/approval-flows/:id',
   'PUT /api/attendance/leave-types/:id',
   'PUT /api/attendance/overtime-rules/:id',
   'PUT /api/attendance/payroll-cycles/:id',
   'PUT /api/attendance/payroll-templates/:id',
+  'PUT /api/attendance/scheduler-scopes/:id',
 ])
 // Normalize literal mount counts while keeping the resolver census keyed by its declared paths.
 const adminConfigMountKey = (route) => route.toLowerCase().replace(/:[\w$]+/g, ':').replace(/\/+$/, '')
@@ -1800,11 +1812,11 @@ export function evaluate({ source, headPins, base }) {
   const missingAdmin = [...ADMIN_CONFIG_RESOLVER_ROUTES].filter(route => !adminConfigRoutes.has(route))
   const extraAdmin = [...adminConfigRoutes].filter(route => !ADMIN_CONFIG_RESOLVER_ROUTES.has(route)).sort()
   if (missingAdmin.length || extraAdmin.length) {
-    problems.push(`AOI-3a admin config resolver route set changed. Missing pairs [${missingAdmin.join(', ')}]. Extra pairs [${extraAdmin.join(', ')}].`)
+    problems.push(`AOI-3 admin config resolver route set changed. Missing pairs [${missingAdmin.join(', ')}]. Extra pairs [${extraAdmin.join(', ')}].`)
   }
   for (const route of ADMIN_CONFIG_RESOLVER_ROUTES) {
     const count = adminConfigMountCounts.get(adminConfigMountKey(route)) ?? 0
-    if (count !== 1) problems.push(`AOI-3a admin config mount registered ${count} times: ${route}.`)
+    if (count !== 1) problems.push(`AOI-3 admin config mount registered ${count} times: ${route}.`)
   }
   const seal = measureSeal(source, headPins.seal, exclusions, headPins.tokens)
   const stale = diffPins(headPins, measured, seal.goes)

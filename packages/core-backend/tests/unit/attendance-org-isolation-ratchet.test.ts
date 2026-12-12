@@ -178,9 +178,9 @@ describe('AOI-2 report resolver route set', () => {
   }, HEAVY)
 })
 
-describe('AOI-3a admin config resolver route set', () => {
+describe('AOI-3 admin config resolver route set', () => {
   const registration = '    context.api.http.addRoute' + '('
-  const aliases = ['approval-flows', 'leave-types', 'overtime-rules', 'payroll-cycles', 'payroll-templates']
+  const aliases = ['approval-flows', 'leave-types', 'overtime-rules', 'payroll-cycles', 'payroll-templates', 'scheduler-scopes']
     .map(path => `POST /api/attendance/${path}/:id/update`)
 
   it.each([
@@ -193,6 +193,11 @@ describe('AOI-3a admin config resolver route set', () => {
       key: 'POST /api/attendance/leave-types/:id/update', method: 'POST', path: 'leave-types/:id/update',
       sql: "await db.query('UPDATE attendance_leave_types SET name = $2 WHERE id = $1 RETURNING *', [req.params.id, req.body.name])",
       before: "    addAttendanceIdUpdateRoute(context,\n      'PUT',\n      '/api/attendance/leave-types/:id',",
+    },
+    {
+      key: 'POST /api/attendance/scheduler-scopes/:id/update', method: 'POST', path: 'Scheduler-Scopes/:scopeId/update/',
+      sql: "await db.query('SELECT 1')",
+      before: "    addAttendanceIdUpdateRoute(context,\n      'PUT',\n      '/api/attendance/scheduler-scopes/:id',",
     },
   ])('rejects an earlier duplicate at $method /api/attendance/$path', ({ key, method, path, sql, before }) => {
     expect(indexText).toContain(before)
@@ -207,7 +212,7 @@ describe('AOI-3a admin config resolver route set', () => {
 
 `
     expect(evaluateCommitted({ [IX]: indexText.replace(before, duplicate + before) }).problems).toEqual([
-      `AOI-3a admin config mount registered 2 times: ${key}.`,
+      `AOI-3 admin config mount registered 2 times: ${key}.`,
     ])
   }, HEAVY)
 
@@ -219,7 +224,7 @@ describe('AOI-3a admin config resolver route set', () => {
     const moved = indexText.replace(update, "'fixture-org'").replace(settings, settings
       + "\n        await resolveAttendanceAdminConfigOrgV1(_req, res, 'GET /api/attendance/settings')")
     expect(evaluateCommitted({ [IX]: moved }).problems).toEqual([
-      'AOI-3a admin config resolver route set changed. Missing pairs [POST /api/attendance/leave-types/:id/update, '
+      'AOI-3 admin config resolver route set changed. Missing pairs [POST /api/attendance/leave-types/:id/update, '
       + 'PUT /api/attendance/leave-types/:id]. Extra pairs [GET /api/attendance/settings].',
     ])
   }, HEAVY)
@@ -229,7 +234,7 @@ describe('AOI-3a admin config resolver route set', () => {
     expect(indexText).toContain(forwarded)
     const changed = indexText.replace(forwarded, "('POST', path + '/update', otherHandler)")
     expect(evaluateCommitted({ [IX]: changed }).problems).toEqual([
-      `AOI-3a admin config resolver route set changed. Missing pairs [${aliases.join(', ')}]. Extra pairs [].`,
+      `AOI-3 admin config resolver route set changed. Missing pairs [${aliases.join(', ')}]. Extra pairs [].`,
     ])
   }, HEAVY)
 
@@ -245,7 +250,7 @@ ${registration}'POST', path + '/update', handler)`],
     const forwarded = `${registration}'POST', path + '/update', handler)`
     expect(indexText).toContain(forwarded)
     expect(evaluateCommitted({ [IX]: indexText.replace(forwarded, replacement) }).problems).toEqual([
-      `AOI-3a admin config resolver route set changed. Missing pairs [${aliases.join(', ')}]. Extra pairs [].`,
+      `AOI-3 admin config resolver route set changed. Missing pairs [${aliases.join(', ')}]. Extra pairs [].`,
     ])
   }, HEAVY)
 
@@ -261,7 +266,7 @@ ${registration}'POST', path + '/update', handler)`],
     )
     const mounts = [...aliases, ...aliases.map(path => path.replace('POST', 'PUT').replace(/\/update$/, ''))]
     expect(evaluateCommitted(overwritten).problems).toEqual([
-      `AOI-3a admin config resolver route set changed. Missing pairs [${mounts.join(', ')}]. Extra pairs [].`,
+      `AOI-3 admin config resolver route set changed. Missing pairs [${mounts.join(', ')}]. Extra pairs [].`,
     ])
   }, HEAVY)
 })

@@ -1,38 +1,12 @@
-import { readFileSync } from 'node:fs'
+import { readOrgMatrixOracle, mismatch, needsClaim, needsPrincipal, selectorTuples } from '../utils/attendance-session-org-matrix-oracle'
 import { resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { byId, cases, DAY, MIXED_CASE_SESSION, PROFILE, routes, runMatrix, SESSION, SETTLEMENT_USER, TEMPLATE_ID } from '../utils/attendance-admin-config-session-org-matrix'
-import type { Outputs, Run, Variant } from '../utils/attendance-admin-config-session-org-matrix'
+import type { Outputs, Variant } from '../utils/attendance-admin-config-session-org-matrix'
 
 // The oracle is the output of these registered handlers from the AOI-2 git archive.
 // Statements, complete port calls and responses are interned losslessly.
-type Fixture = {
-  base: string
-  routes: Record<string, { route: string; cases: Record<Variant, number> }>
-  statements: string[]
-  calls: [number, ...unknown[]][]
-  bodies: string[]
-  results: { status: number; headers: Record<string, string>; body: number; calls: number[] }[]
-}
-const fixture: Fixture = JSON.parse(readFileSync(resolve(__dirname, '../fixtures/attendance/admin-config-session-org-aoi2.json'), 'utf8'))
-function base(id: string, key: Variant): Run {
-  const entry = fixture.results[fixture.routes[id].cases[key]]
-  return {
-    status: entry.status, headers: entry.headers,
-    bytes: fixture.bodies[entry.body],
-    calls: entry.calls.map(index => {
-      const [statement, ...args] = fixture.calls[index]
-      return [fixture.statements[statement], ...args]
-    }),
-  }
-}
-function refusal(status: number, code: string, message: string): Run {
-  return { status, bytes: JSON.stringify({ ok: false, error: { code, message } }), headers: {}, calls: [] }
-}
-const mismatch = refusal(404, 'NOT_FOUND', 'Organization not found')
-const needsClaim = refusal(403, 'SESSION_ORG_REQUIRED', 'An authenticated session organization is required')
-const needsPrincipal = refusal(401, 'UNAUTHORIZED', 'User ID not found')
-
+const { fixture, base } = readOrgMatrixOracle<Variant>(resolve(__dirname, '../fixtures/attendance/admin-config-session-org-aoi2.json'))
 let off: Outputs, upper: Outputs, shadow: Outputs, enforce: Outputs
 beforeAll(async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
@@ -49,32 +23,13 @@ afterAll(() => { vi.useRealTimers() })
 // principal nor header cannot be sampled. All other tuples describe the org decision,
 // including those whose payload is later rejected by the legacy handler.
 const tuples: Record<Variant, readonly string[] | null> = {
+  ...selectorTuples,
   foreignTemplate: ['present', 'equal', 'equal', 'pass'],
   retainedForeignTemplate: ['present', 'equal', 'equal', 'pass'],
   missingTemplate: ['present', 'equal', 'equal', 'pass'],
   defaultTemplate: ['present', 'equal', 'equal', 'pass'],
   closedMatching: ['present', 'equal', 'equal', 'pass'],
   closedUnnamed: ['present', 'absent', 'different', 'pass'],
-  plain: ['present', 'absent', 'different', 'pass'],
-  unnamed: ['present', 'absent', 'different', 'pass'],
-  selector: ['present', 'mismatch', 'different', 'not_found'],
-  claimless: ['absent', 'absent', 'no_claim', 'session_org_required'],
-  headerPrincipal: ['present', 'absent', 'different', 'pass'],
-  noPrincipal: null,
-  headerSelector: ['present', 'mismatch', 'different', 'not_found'],
-  bodySelector: ['present', 'mismatch', 'different', 'not_found'],
-  numericSelector: ['present', 'mismatch', 'different', 'not_found'],
-  arraySelector: ['present', 'mismatch', 'different', 'not_found'],
-  blankSelector: ['present', 'blank', 'different', 'pass'],
-  blankBody: ['present', 'blank', 'different', 'pass'],
-  defaultClaim: ['present', 'absent', 'equal', 'pass'],
-  matching: ['present', 'equal', 'equal', 'pass'],
-  matchingBody: ['present', 'equal', 'equal', 'pass'],
-  bodyNumber: ['present', 'mismatch', 'different', 'not_found'],
-  bodyArray: ['present', 'equal', 'different', 'pass'],
-  bodyObject: ['present', 'mismatch', 'different', 'not_found'],
-  bodyNull: ['present', 'absent', 'different', 'pass'],
-  mixedCaseClaim: ['present', 'equal', 'equal', 'pass'],
   foreignRow: ['present', 'absent', 'different', 'pass'],
   missingRow: ['present', 'equal', 'equal', 'pass'],
   invalidForeign: ['present', 'mismatch', 'different', 'not_found'],
