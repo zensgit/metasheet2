@@ -1,0 +1,398 @@
+# R88 测试包 — 安装与验证说明
+
+包内应用内容取自冻结提交 `b4e7855108d9dbdb431c9992d7c4c944d2da9d92`（2026-12-11 01:36 合入的 #7165，当时的 main）。打包期间及之后 main 上的新合并**不在**本包里，本包以这个冻结提交为准。本包只用于测试，不是客户正式版本。
+
+- 发布标签：`onprem-r88-test-20261211-v11`（Pre-release）。**取代 `onprem-r88-test-20261211` 及 `-v2` 到 `-v10`，这十版都不要装。** 应用内容仍只来自冻结提交；`payload/` 与 v8–v10 逐字相同（v1–v7 的 2089 个文件，加 81 个 SQL 迁移和 1 份说明，均与冻结提交和 R87 基线一致）。v2–v10 修了回退、离线安装、只执行批准名单、单会话执行、回执与核账、文件型密钥、只读预检、进程连接核对、同一迁移清单、进程号与重启计数绑定、提交前核对 PM2 实例（PR #7174 第 1–9 轮审阅）。v10 曾加的「安装时自动打开宜搭开关」已按 owner 2026-12-11 的决定（R-108）撤回：v11 安装器只装包和迁移；宜搭正式表单推送在装完、迁移完成后经 Harold 批准由现场手动打开，见第九节
+- 适用对象：222 现场当前的 R87（部署清单 `r87-396b652651`，即提交 `396b65265`）；也可以装在 R87 测试包 v2（`f3e57be4b`）的测试机上
+- 与 222 现场基线 `396b65265` 相比：116 个提交
+- 依赖：与 `396b65265`、`f3e57be4b` 相比 `package.json` / `pnpm-lock.yaml` 均无变化，不需要重装 node_modules
+- **数据库：有 5 个新迁移，`install` 不跑迁移。** 不执行迁移时多维表首页会报错。**装包前先做第二节 2.3 的只读预检**（`migrations --preflight`，不装包），Harold 按预检结果一次批准安装与迁移后，在同一窗口装包并用 `migrations --apply` 执行
+
+## 一、本包包含什么
+
+点名要带上的修复，均已在冻结提交上核对过（`git merge-base --is-ancestor`）：
+
+| 合并 PR | 内容 | 222 现场 `396b65265` 里已有吗 |
+| --- | --- | --- |
+| #7081 | 宜搭组织 ID 选填 | 已有（本包第一次正式带上） |
+| #7115 | 组织企业档案（表与读取/管理接口） | 已有（同上） |
+| #7117 / #7118 | 顶栏分组菜单、账号菜单、考勤菜单 | 已有（同上） |
+| #7119 / #7122 | 顶栏「最近」菜单、按登录用户记最近打开的多维表 | 新 |
+| #7101 | 任务视图跟随当前账号，分页带总数 | 新 |
+| #7047 | 考勤班次日期、夜班预览、时区导出、跨月加班 | 新 |
+| #7126 | 安装器 PM2 在线判断以 `pm2_env.status` 为准（本包安装器已含） | 新 |
+| #7163 | 宜搭「保存连接」走所有者发送根路由，修 404（#7066） | 新 |
+| #7165 | 改拉上级 BOM 时沿用已填的备料人工字段（跨批次） | 新 |
+
+同一区间里一起进来的其它合并（不必单独验，看到新行为属于预期）：
+
+- 任务：#7135 #7136 #7140 #7142 #7147 #7148 #7149 #7152 #7153 #7154 #7157（截止时间提醒、逾期显示、子任务完成度、切换账号后的草稿与读者）
+- 多维表：#7146 首页模板折叠、排列与收藏；#7150 点卡片直接打开
+- 考勤：#7144 补卡引导与报表口径说明
+- 目录与登录：#7145 管理员复用目录应用开通钉钉扫码登录；#6642 停用钉钉连接但保留本地访问；#7169 旧连接成员冲突隔离与逐人核验
+- 协同编辑：#7151 第二阶段（仅在 `ENABLE_YJS_COLLAB=true` 时启用，现场默认关）
+- 运维与文档：#7138 #7170 #7171
+
+完整明细以 `manifest.json` 里 2171 个文件的哈希为准；应用内容只来自上面这一个冻结提交。
+
+## 二、数据库迁移（`install` 不跑，先看这一节）
+
+`install` 和 R87 一样只铺文件、重启，**不调用 `migrate.js`**。迁移另由 `migrations` 子命令在批准后执行（2.3）。
+
+### 2.1 本包新增的 5 个迁移（`396b65265` → `b4e785510`）
+
+| 迁移 | 来源 | 做什么 | 不执行会怎样 |
+| --- | --- | --- | --- |
+| `zzzz20261122190000_create_meta_record_yjs_control` | #7151 | 建 `meta_record_yjs_control`，给 `meta_record_yjs_states` / `meta_record_yjs_updates` 加 `epoch`、`seq` 列 | 只在打开协同编辑开关时用到；现场开关关着，不影响 |
+| `zzzz20261122210000_create_yjs_instance_heartbeats` | #7151 | 建 `yjs_instance_heartbeats` 与索引 | 同上 |
+| `zzzz20261209100000_multitable_base_creator` | #7146 | `meta_bases` 加 `created_by` 列 | **多维表首页列表（`GET /bases`）和新建多维表会报错** |
+| `zzzz20261209120000_directory_web_login` | #7145 | 建 `directory_web_login` | 登录页的钉钉扫码探测和账号的钉钉绑定状态会报错；口令登录不受影响 |
+| `zzzz20261210120000_directory_account_owner_reviews` | #7169 | 建 `directory_account_owner_reviews` | 目录同步遇到旧连接成员冲突时写核验记录会失败 |
+
+5 个都是加表、加列、加索引，**不删数据、不改已有数据**。迁移名里的日期（11-22）早于 `396b65265` 里最新的迁移，这是正常的：Kysely 只按名字记账，没执行过的都会执行。
+
+### 2.2 还没核实的 2 个（222 回执里已执行 7 个之外）
+
+222 现场代码 `396b65265` 本来就带 #7081、#7115 的迁移，但 12-10 回执只确认了另外 7 个，这 2 个是否执行过**未知**：
+
+- `zzzz20261205100000_allow_integration_yida_saved_connection_without_organization`（#7081）：没执行时，宜搭「保存并命名连接」不填组织 ID 会被数据库拒绝
+- `zzzz20261205140000_create_org_profiles`（#7115）：没执行时企业档案接口报错，备料不用
+
+### 2.3 现场怎么做：先只读预检，再分两步批准
+
+整个流程分四步：**① 安装前只读预检 → ② Harold 批准「安装 + 迁移」窗口（含 `target` 与名单）→ ③ 窗口内装包并执行迁移 → ④ 验证**。没有先装后批的环节；预检不需要装包。
+
+**① 安装前只读预检（必做，不装包、不写库、不重启）**
+
+在解压后的包目录里执行（后端须在 PM2 里 `online`）：
+
+```powershell
+node .\metasheet-r88-test-package.mjs verify
+node .\metasheet-r88-test-package.mjs migrations <安装根目录> --preflight
+```
+
+`--preflight` 用**本包自带的后端编译代码**（`verify` 已校验过哈希）和安装目录里现有的依赖（与 R87 相比 `package.json` / `pnpm-lock.yaml` 没有变化），按运行中后端的进程环境解析数据库连接，只读地列出本包相对该库的待执行迁移。它输出：
+
+- `secretSource`：后端的 `DATABASE_URL` 从哪来。`env` 表示进程环境（222 预期是这种：部署操作单从 `pm2 env 0` 取 `DATABASE_URL`，现场模板里没有 `SECRET_PROVIDER`）；`file` 表示 `SECRET_PROVIDER=file` 加 `SECRET_FILE_PATH`。**这一项是安装前必须确认的**，结果原样报回。
+- `target`：目标库指纹，由解析出的连接和服务端库名、地址、端口算出的 16 位摘要，不含连接值。
+- `pending`：待执行迁移名。名单里出现本包 7 个以外的名字就停。迁移清单固定取自本包（后端编译产物加包内的 SQL 迁移，`migrations` 给出总数），安装前后完全相同；账本里有本包不认识的已执行迁移名时直接停。
+- `backendConnectionConfirmed`：能否把运行中的后端进程绑定到这个库（见 ③ 第 4 步的进程连接核对）。**必须是 `true`**。是 `false` 时（`backendConnectionReason` 给原因，常见是后端与数据库之间有端口转发、Docker 端口映射或连接代理，或 PM2 没有进程号），本包在这台机器上无法执行迁移：**不要装**，把输出报回研发。
+
+可以再用下面的只读 SQL 交叉核对一次，`applied` 为 `f` 的就是没执行的：
+
+```sql
+SELECT n AS migration, EXISTS (SELECT 1 FROM kysely_migration k WHERE k.name = n) AS applied
+FROM unnest(ARRAY[
+    'zzzz20261205100000_allow_integration_yida_saved_connection_without_organization',
+    'zzzz20261205140000_create_org_profiles',
+    'zzzz20261122190000_create_meta_record_yjs_control',
+    'zzzz20261122210000_create_yjs_instance_heartbeats',
+    'zzzz20261209100000_multitable_base_creator',
+    'zzzz20261209120000_directory_web_login',
+    'zzzz20261210120000_directory_account_owner_reviews'
+  ]) AS n;
+```
+
+预期：后 5 个是 `f`；前 2 个以实际结果为准。`pending` 应正好等于 `f` 的那些。把 `secretSource`、`target`、`pending` 报回。
+
+**② 批准（Harold）**
+
+一次批两件事，写在同一条批准里：
+
+1. **安装窗口**：时间段（避开 06:00 任务前后）、装 R88、窗口内允许重启后端；
+2. **迁移执行**：预检的 `target` 和要执行的迁移名（即 `pending`）。
+
+只批安装、不批迁移的话，**不要装**（R87 继续用）。原因见下面「对服务的影响」。
+
+**③ 窗口内执行（按顺序，中间不要停太久）**
+
+1. 备份数据库。
+2. 按第五节装包（`check` → `install --dry-run` → `install`）。`install` 会重启后端一次。
+3. 装完后再列一次（只读）：
+
+   ```powershell
+   node .\metasheet-r88-test-package.mjs migrations <安装根目录>
+   ```
+
+   `target` 和 `pending` 必须与预检**完全相同**，否则停下报回，不执行迁移。这一步会确认安装目录里的后端（`migrate.js`、连接与密钥相关的编译文件）就是本包铺的；取 PM2 里运行中进程的环境（PM2 记录的两处环境值互相矛盾就停）；通过后端自己的 `SecretManager` → 连接配置 → 连接池解析连接。
+4. 执行已批准的迁移：
+
+   ```powershell
+   node .\metasheet-r88-test-package.mjs migrations <安装根目录> 8900 --target <target> --apply <名1>,<名2>,...
+   ```
+
+   执行前，以下任何一项不成立都**不写库**：后端现在解析出的库与 `--target` 不同；当时的待执行名单与 `--apply` 不**完全相同**（一个不多一个不少，顺序无所谓）。
+
+   通过后，迁移执行器在**同一个数据库会话**里依次：开事务 → 取与 Kysely 迁移器相同的迁移锁 → 读迁移账本，待执行名单必须仍与批准名单完全相同 → 按名字顺序逐个执行获批迁移并写账本 → 提交。名单外的迁移不会被执行，名单对不上整批不做；全程只占一条数据库连接，`DB_POOL_MAX=1` 也能执行。
+
+   **进程连接核对**（迁移前一次、提交后重启完成时再一次）：取 PM2 当前的后端进程号，用操作系统的连接表（Windows `Get-NetTCPConnection`，Linux `ss`）列出**这个进程自己**持有的、连到数据库服务器的 TCP 连接，再在批准的库里找对应会话：库名相同、数据库角色与本次解析出的相同、客户端地址和端口与该进程的连接一一相同。至少对上一条才算确认；最多等约 2 分钟，等后端有活动连接。只按进程号和实际连接判断，不按进程名，所以同名的其它进程或其它角色的会话都不算。冻结后端没有自报连接指纹的接口，这是能做到的、与进程绑定的证明。它要求后端直连数据库：中间有端口转发或代理时端口对不上，一律不确认（预检时已经能看出来）。迁移前核对不过：不写库。提交后核对不过：按「已提交、后端未确认」报告（退出码 3）。
+
+   **绑定到已确认的那个进程**：每次核对前后各读一次 PM2，进程号、重启计数、在线状态任何一项变了，这次核对就不算。迁移前核对通过后、写入前再读一次 PM2：变了就对新进程重新核对一次，新进程也必须通过，且之后不能再变，否则不写库。执行器拿到的是已确认的进程号，在提交前的最后一刻（迁移锁仍持有、事务未提交）先检查该进程是否还在，再停下来请安装器现读一次 PM2：进程号、重启计数、在线状态必须与确认时完全相同，安装器回答 `COMMIT` 才提交。PM2 已切换实例（哪怕旧进程还活着）、安装器读不到 PM2、没有应答或应答不是 `COMMIT`，都整批回滚、库不变。提交后的核对同样绑定：核对期间 PM2 换了进程，按退出码 3 报告，`backendConfirmed` 为 `false`，并保留已提交清单。
+
+   `secretSource` 为 `file` 时，执行前在同一把锁内还要多做几步，任何一步不符都不写库（看文件内容，不看修改时间）：
+
+   1. 记下密钥文件内容的 SHA-256；
+   2. 再列一次，当前文件必须仍解析到批准的 `target` 和名单，否则**不重启**、直接停；
+   3. 重启后端，确认新进程 `/health` 正常；
+   4. 文件内容必须与重启前完全相同；
+   5. 用上面的进程连接核对确认新进程连在批准的库上；
+   6. 执行器连库前、建好连接后各核一次文件内容。
+
+   所以 `file` 型执行一次会重启后端两次：迁移前一次、提交后一次。
+5. 第六节验证。
+
+不要直接在安装目录里跑 `node packages\core-backend\dist\src\db\migrate.js`：它不带 PM2 的环境，而且会执行目标库里**全部**待执行迁移。
+
+**对服务的影响**
+
+- 重启：`install` 一次；`env` 型 `--apply` 提交后一次；`file` 型迁移前、提交后各一次。每次都要等新进程 `/health` 正常才算完成。
+- 从 `install` 完成到 `--apply` 成功之间：多维表首页列表、新建多维表、钉钉扫码登录探测会报错；口令登录、备料工作台、宜搭配置等其它功能照常。所以第 2–4 步要连续做。
+- 迁移没提交（退出码 1）时库没有变化：要么找研发后在同一窗口重试，要么用第七节 `rollback` 回到 R87，R87 不读新表新列。
+
+**④ 结果怎么看（`--apply` 的输出与退出码）**
+
+| 结果 | 输出 / 退出码 | 数据库 | 下一步 |
+| --- | --- | --- | --- |
+| 成功 | `"committed":true`、`"migrated":[…]`、`"restarted":true`、`"backendConfirmed":true`，退出码 0 | 已迁移 | 第六节验证 |
+| 迁移没提交 | `Migrations not committed; the database is unchanged by this run: …`（`file` 型迁移前的检查不通过时是 `… nothing was migrated …`），退出码 1 | **没有变化** | 记下报错里的迁移名和原因（不要贴连接串），**不要重跑、不要手工建表**，找研发 |
+| 提交状态未知 | `Commit state unknown: …`，同时输出 `"committed":"unknown"` 和 `"ledger"`，退出码 4 | 看 `ledger`：有 `executed` / `notExecuted` 时以它为准；是 `error` 时**仍然未知** | 执行器回执缺失、截断、格式不对，或回执里的目标库不是批准的那个。安装器会先确认后端仍指向批准的目标库，才只读核对账本里获批的名字。**不要重启、不要重跑**，把输出报回 |
+| 已提交、服务待恢复 | `Migrations committed; the database is NOT rolled back. … Backend restart failed …`，`"restarted":false`，退出码 3（提交之后的任何异常，包括核对前 PM2 变成离线，都走退出码 3 并给出已提交清单，不会报成「库没有变化」） | **已迁移，不会回滚** | 不要重跑迁移、不要做迁移的 down；按 `pm2 logs metasheet-backend --lines 100` 恢复后端，把已提交清单报回 |
+| 已提交、后端未确认在批准库上 | `Migrations committed; … The restarted backend is not confirmed on the approved database …`，`"backendConfirmed":false`，退出码 3 | **已迁移，不会回滚** | 后端可能连到了别的库：先确认后端当前用哪个库再对外服务；不要重跑迁移，报回 |
+
+## 三、本包不做的事
+
+- **跨批次人工字段的历史行恢复不在包内、不会自动执行。** #7165 只保证以后改拉上级 BOM 时沿用已填值；在此之前已经被停用、值没带过去的行，重拉也**不会**自动回填。恢复是现场操作，按 PR #7165「已受影响行的恢复」一节：先在经批准的只读窗口，用旧、新批次行标识、父子路径、图号、版本、材质、用量及修订历史核对配对，记录新有效行的记录版本；另获生产写入授权后，通过现有填写入口只补填确认遗漏且仍为空的值，提交前核对版本，版本变了或冲突就停下重新对照。**需 Harold 批准后人工执行**，本包和安装器都不碰这些数据。
+- 不改任何开关：宜搭、项目删除、协同编辑等开关都保持现场原值。宜搭正式表单推送装完后按第九节手动打开。
+- **安装器不往宜搭发送任何记录。**
+- 冻结提交之后 main 上的合并不在本包里。
+
+## 四、包内文件
+
+```
+manifest.json                     冻结提交与每个载荷文件的 SHA-256
+payload/                          2171 个应用文件（前端 dist、后端 dist、SQL 迁移、插件、运维脚本）
+metasheet-r88-test-package.mjs    安装器（verify / check / install / rollback / migrations）
+metasheet-r88-migration-runner.cjs  迁移执行器（由 migrations 调用，不单独运行）
+web-dist-retain-assets.mjs        安装器依赖的前端产物校验
+r88-test-install-and-verify.zh-CN.md  本说明
+```
+
+安装器只动安装根目录下的这几处：`apps/web/dist`、`packages/core-backend/dist`、`packages/core-backend/migrations`（SQL 迁移，内容与现场相同）、`packages/core-backend/src/db/migrations` 下 2 个 SQL 文件、`packages/openapi/dist-sdk/index.d.ts`、`plugins/plugin-integration-core`、`plugins/plugin-attendance` 的 `index.cjs`/`package.json`/`plugin.json`/`app.manifest.json`/`lib`，以及 5 个运维脚本。
+
+## 五、安装
+
+### 5.1 准备
+
+1. Node.js ≥ 18（安装机已跑后端，通常已满足）。
+2. PM2 里后端实例名必须是 `metasheet-backend`，且其工作目录 = 安装根目录、入口脚本 = `<安装根目录>/packages/core-backend/dist/src/index.js`。安装器会自己核对，不一致直接拒绝。
+3. 先做第二节 2.3 的 ① 只读预检，并已按 ② 获批（安装与迁移一起批）。
+4. 核对 ZIP 的 SHA-256，再解压到**安装根目录之外**的新目录，例如 `D:\pkg\r88-test`。**不要**解压进安装根目录。
+
+```powershell
+Get-FileHash .\metasheet-r88-test-20261211-v8.zip -Algorithm SHA256
+# 与 metasheet-r88-test-20261211-v8.zip.sha256 中的值逐字比对
+```
+
+### 5.2 步骤
+
+以下命令都在解压后的目录里执行，`<安装根目录>` 换成实际路径（例如 `D:\metasheet`）。
+
+1）离线自检（不碰安装目录）：
+
+```powershell
+node .\metasheet-r88-test-package.mjs verify
+```
+
+期望输出含 `"verified":true`、`"files":2171`、`"frozenCommit":"b4e7855108d9dbdb431c9992d7c4c944d2da9d92"`。
+
+2）安装前检查（只读，不写任何文件）：
+
+```powershell
+node .\metasheet-r88-test-package.mjs check <安装根目录> 8900
+```
+
+期望：`"pm2":{"id":…,"pid":…,"online":true}`；`currentIndex` 与 `packagedIndex` 不同（说明前端入口确实会更新）。`online` 取自 PM2 的 `pm2_env.status`，与 `pm2 describe metasheet-backend` 的 `status` 一致；为 `false` 时 `install`（含 `--dry-run`）会直接拒绝，先让后端在 PM2 里恢复 `online` 再装。
+
+3）演练（不落盘）：
+
+```powershell
+node .\metasheet-r88-test-package.mjs install <安装根目录> 8900 --dry-run
+```
+
+4）正式安装：
+
+```powershell
+node .\metasheet-r88-test-package.mjs install <安装根目录> 8900
+```
+
+安装器按这个顺序做，任何一步不合预期就停：
+
+1. 重新校验包体哈希；
+2. 核对 PM2 实例的工作目录与入口脚本；持锁后、写任何文件之前再读一次 PM2，实例变了或不是 `online` 就停；
+3. 把将被覆盖的文件完整备份到 `<安装根目录>\output\r88-test-backup\<包摘要>\`（含 `backup.json`，记录原哈希或“原本不存在”）；
+4. 先铺新的前端静态资源（同名不同内容会拒绝，旧资源保留，老页面不白屏）；
+5. 覆盖后端、插件、运维脚本；
+6. `pm2 restart` 同一个实例，等到**新进程 PID** 且 `restart_time` 增加，并确认该进程本机 `/health` 返回 2xx；
+7. 最后一步才替换 `apps/web/dist/index.html`（前端入口）。
+
+第 5–7 步之间失败时，安装器从备份恢复后端/插件/脚本、重启并确认健康，然后报 `restored the previous release`，退出码非 0。
+
+5）装完立即按第二节 2.3 ③ 的第 3–4 步核对名单、执行已批准的迁移（`--apply` 会自己重启、确认健康并核对后端连在批准的库上；结果按 2.3 ④ 处理）。
+
+## 六、装完验证
+
+1. 进程：`pm2 jlist` 里 `metasheet-backend` 的 `pid` 变了、`restart_time` 比装前大。
+2. 健康：`curl.exe http://127.0.0.1:8900/health` 返回 200。
+3. 迁移：再跑一次 `node .\metasheet-r88-test-package.mjs migrations <安装根目录>`，`pending` 为 `[]`（或第二节核查 SQL 7 行全 `t`）。
+4. 前端入口：`<安装根目录>\apps\web\dist\index.html` 引用的 `assets/index-*.js` 与 `check` 输出的 `packagedIndex` 对应。浏览器 Ctrl+F5 强制刷新。
+5. 功能抽查（只看界面，不做生产写入）：
+   - 多维表首页能列出多维表（验证 `created_by` 迁移）；顶栏有分组菜单、账号菜单和「最近」，换账号后「最近」不串（#7117 #7119 #7122）。
+   - 宜搭配置：组织 ID 可以不填；「保存连接」不再 404（#7081 #7163）。宜搭开关在验证通过后按第九节手动打开（需 Harold 批准）。
+   - 任务列表、任务详情切换账号后不残留上一个账号的数据（#7101）。
+   - 考勤导出时区、夜班预览（#7047）。
+   - 跨批次沿用（#7165）：只在合成/测试项目上验，先拉子组件、填材料类型等人工字段并保存，再改拉上级组件，已填值应仍在填写视图里。**不要在正式项目上重拉验证。**
+6. 回读 `output\r88-test-backup\<摘要>\backup.json` 确认备份存在，别删。
+
+## 七、回退
+
+```powershell
+node .\metasheet-r88-test-package.mjs rollback <安装根目录> 8900
+```
+
+回退做什么：持锁后、写任何文件之前逐个核对：当前文件必须仍是本包铺的（或已经是装前原样），有一个被改过、删掉就整体拒绝，报出文件名，什么都不写（`--dry-run` 也做同样核对）→ 从备份恢复后端/插件/脚本和 `index.html` → 重启并确认新进程 `/health` 正常。新铺的 `assets/*` 留着（不被引用，无害）。
+
+**数据库不回退。** 已执行的迁移只加表、加列，回到 R87 的代码不读这些新表新列，照常运行。**不要**执行任何迁移的 down（其中 `create_meta_record_yjs_control` 的 down 会清空协同文档表）。
+
+## 八、出问题怎么办
+
+- `PM2 backend does not match the installation directory and entry script`：安装根目录选错，或这台机的后端不是从该目录启动的。用 `pm2 describe metasheet-backend` 核对 `script path` 与 `exec cwd`，不要绕过该检查。
+- `Existing web asset collides with the package`：目标目录里有一个同名但内容不同的前端资源文件，安装器拒绝覆盖。先确认没有人工改动，再删除该文件后重试。
+- `Could not confirm /health from the restarted PM2 backend`：后端没起来或健康检查不是本实例回的。看 `pm2 logs metasheet-backend --lines 100`，修复后重新 `install`（已恢复的上一个版本可继续用）。
+- `PM2 backend is not online; install refused before any write`：后端在 PM2 里不是 `online`，没有写任何文件。先恢复后端再装。
+- `Installed file changed after this package was installed; rollback refused before any write: <文件>`：装完后这个文件被改过或删掉了，回退没有写任何文件。先弄清是谁改的、要不要保留，找研发，不要手工绕过。
+- `migrations` 报 `resolves a different database than the approved listing` / `target database cannot be confirmed` / `resolves no DATABASE_URL`：后端现在用的库与批准时列出的不是同一个，或确认不了后端用哪个库，没有写库。停下找研发，重新列名单、重新批准。
+- `migrations` 报 `no longer resolves the approved target` / `secret file changed` / `not the one the backend was restarted with`（文件型密钥）：密钥文件指向的库与批准时不同，或在执行过程中被改动，没有写库。确认文件是对的之后重新列名单、重新批准。报 `restart before migrating failed; nothing was migrated`：迁移前的重启没成功，没有写库，先按 `pm2 logs metasheet-backend --lines 100` 恢复后端。
+- `migrations` 报 `outside this package scope` 或 `do not match the approved list`：库里的待执行迁移与本包或批准名单不一致，没有写库。把输出里的名字报回来，等重新批准。
+- 装完多维表首页报错：先看第六节第 3 条，多半是迁移还没执行。
+- 装完页面白屏：用 `rollback` 先回到原版本，再带上 `install` 输出与 `pm2 logs` 报回来。
+
+## 九、装完后手动打开宜搭正式表单推送（Harold 批准后，R-108）
+
+owner 2026-12-11 决定：宜搭正式表单推送在 R88 装完、迁移完成之后，**经 Harold 批准，由现场手动打开**（决策登记册 R-108）。安装器不读写这些开关，也不往宜搭发送任何记录；每一条发送都由 owner 在界面里逐行确认、申请授权、单独提交。
+
+### 9.1 要打开的 7 个开关（字面值 `true`）
+
+| 开关 | 打开后能做什么 |
+| --- | --- |
+| `INTEGRATION_YIDA_OWNER_SEND_ENABLED` | 发送总开关：owner 在界面里依次「保存草稿 → 预览 → 确认并申请单次授权 → 提交此授权一次」，单行手动创建宜搭记录。关着时草稿、预览、授权、提交都会被拒绝。它不等于授权：仍要锚点 owner + 在岗集成管理员，一次授权只尝试一次，且有永久的创建去重。 |
+| `INTEGRATION_YIDA_MULTI_TARGET_ENABLED` | 允许登记 1 号槽之外的目标（2 号槽起），用来绑报工、发料确认、项目号三张正式表单。每个槽各自封存凭据，**永久占用，不能改、删、换**（R-71：最多 6 个）。草稿可以从多维表或视图读取（按 owner 本人的读取与导出权限，最多扫描 2000 条、生成 100 行）。 |
+| `INTEGRATION_YIDA_SHEET_SOURCE_ENABLED` | 1 号槽也能按多维表行建草稿。多目标打开时它不改变任何行为；打开它是为了让 1 号槽（物料表测试副本）也按表格行推。 |
+| `INTEGRATION_YIDA_CONNECTION_TEST_ENABLED` | 「测试连接」：用填入的 appKey/appSecret 换一次令牌（只读，不保存）。绑新表必需。 |
+| `INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED` | 测试连接时顺带读一次该表单的字段定义，字段映射两边都能下拉选。 |
+| `INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED` | 「保存并命名这条连接」：同一宜搭应用的其它表单只填表单 ID（formUuid），凭据由服务器加密保管；可以更换、撤销。 |
+| `INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED` | 宜搭配置面板自动保存没填完的内容，刷新后可以续填（不含任何凭据）。 |
+
+**不打开**（不属于推送，保持现场原值，需要时另批）：
+
+| 开关 | 是什么 | 为什么不开 |
+| --- | --- | --- |
+| `INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED` 和清单 `INTEGRATION_YIDA_ISSUE_CONFIRM_TARGET_REFS` | 发料确认表的创建被宜搭确认后，把发料确认日期写回本地备料表 | 这是写客户生产表，与推送无关；按 `runbook-yida-issue-confirm-writeback-switch-20261108.md` 逐个目标另批 |
+| `INTEGRATION_YIDA_RECONCILE_READ_ENABLED` | 切换前对账：只读分页查询一个目标里的旧记录，并登记为已存在 | 这是切换对账用的读取，不是推送；需要时按项目逐次另批 |
+| `INTEGRATION_YIDA_UNBOUND_TEST_TARGET_REFS` | 允许 2 号槽起的测试副本接收粘贴的（不绑表格行的）数据 | 正式表单只收绑定了表格行的数据，用不到它 |
+
+### 9.2 怎么打开（现场操作员，Harold 批准之后）
+
+前提：R88 已装好，第二节的迁移已执行（`migrations <安装根目录>` 的 `pending` 为 `[]`），第六节验证通过。
+
+1. 先备份配置文件：
+
+   ```powershell
+   Copy-Item .\docker\app.env .\docker\app.env.before-yida-push
+   ```
+
+2. 用记事本打开 `<安装根目录>\docker\app.env`，确保下面 7 个键**每个只有一行**、值是小写的 `true`、不加引号、不加空格。已有这个键的，改那一行；没有的，加到文件末尾。按原编码（UTF-8）保存，不要动其它行。
+
+   ```
+   INTEGRATION_YIDA_OWNER_SEND_ENABLED=true
+   INTEGRATION_YIDA_MULTI_TARGET_ENABLED=true
+   INTEGRATION_YIDA_SHEET_SOURCE_ENABLED=true
+   INTEGRATION_YIDA_CONNECTION_TEST_ENABLED=true
+   INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED=true
+   INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED=true
+   INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED=true
+   ```
+
+3. 只重启后端，并让它读到新配置：在安装根目录运行现场的启动脚本（它把 `docker\app.env` 读进环境，再执行 `pm2 restart metasheet-backend --update-env`）：
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\ops\attendance-onprem-start-pm2.ps1
+   ```
+
+   不要只敲 `pm2 restart metasheet-backend`：不带 `--update-env` 的重启不会读新配置。
+
+4. 核对后端进程真的读到了（应看到 7 行，值都是 `true`）：
+
+   ```powershell
+   pm2 env (pm2 id metasheet-backend | ConvertFrom-Json)[0] | Select-String '^INTEGRATION_YIDA_'
+   curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:8900/health
+   ```
+
+   第二行应输出 `200`。界面上：锚点账号退出后重新登录，按 Ctrl+F5 强制刷新，项目备料页的宜搭区应出现「打开单行 CREATE 确认（服务器已开通）」。
+
+### 9.3 怎么改回去
+
+1. 把 `docker\app.env` 里要关的键改成 `=false`，**不要删行**。启动脚本只读文件里写着的键；PM2 的 `--update-env` 又是合并环境，删掉的键会保留旧值，删行关不掉。要全部恢复原样，也可以用第 1 步的备份覆盖回去，再把原文件里没有的这几个键补上 `=false`。
+2. 按 9.2 第 3 步重启，再按第 4 步核对：这几行应显示 `false`。
+
+### 9.4 在界面上绑三张正式表单（owner 本人，锚点账号）
+
+规则（R-71）：
+- 一个部署最多 6 个宜搭目标。
+- 1 号槽是物料表（报工）的测试副本。2–6 号槽放项目号表、发料确认表的两张测试副本，以及报工、发料确认、项目号三张正式表单，按 owner 确认的先后入槽。
+- **槽位永久，保存后不能改、删、换表单。**
+- 每张正式表单第一次发送之前，先用它的测试副本发一次。
+
+每张表单都在项目备料页「宜搭表单配置（不发送）」里走四步：
+
+1. **表单信息与测试连接**：同一宜搭应用已经保存过连接的，选「使用已保存连接」，只填这张表单的 formUuid（表单 ID）；否则填 appType、formUuid、appKey、appSecret、systemToken、userId（组织 ID 选填）。点「测试连接」，通过后会自动读出这张表单的字段。需要复用时，点「保存并命名这条连接」。
+2. **字段映射**：左边选备料字段，右边选宜搭字段。按表单类型对照仓库里的模板（`docs/development/takeover-beiliao-20260821/yida-legacy-templates/`）：
+   - 报工（物料表）用 `material.json`：七项身份字段（项目号、图号、名称、规格、材质、版本、父组件）必须映射；
+   - 发料确认用 `issue-confirm.json`：来源行标识、项目号；
+   - 项目号用 `project-registry.json`：项目号。
+
+   逐项核对组件 ID 与宜搭表单一致。
+3. **预演**：看预演结果与宜搭表单字段一一对应。
+4. **保存启用**：核对主要字段，勾选「我已对照宜搭表单逐项确认以上组件 ID」，点「确认并保存启用」。这一步会永久占用一个槽位。
+
+三张都绑好后，在单行发送面板里点「读取目标列表」，应能看到各自的目标（应用 + 表单）。
+
+### 9.5 第一条往正式表单真推（**每张表先请 Harold 当次确认**）
+
+每张正式表单的第一条发送，都要先请 Harold 当次确认才能做；并按 R-71 先用这张表单的测试副本发一条、核对通过。确认后，由 owner 本人操作：
+
+1. 在单行发送面板选这张正式表单的目标，数据来源选对应的多维表（或视图），点「保存服务端草稿（不发送）」。
+2. 核对所选那一行和目标，勾选「我已核对目标与此行内容，知悉只尝试一次及结果未知不可重试的风险」，点「确认并申请单次授权（尚未发送）」。
+3. 在 15 分钟内点「提交此授权一次」。提交后 30 秒内不刷新、不离开、不点别的。
+4. 到宜搭里按业务键人工核对：
+   - **恰有一条**新记录：成功；
+   - 没有新记录：未成功，**不重试**，按授权号查看持久记录后报研发；
+   - 多于一条：停下，报 Harold。
+5. 结果不是 `acknowledged`（发送中或结果未知）时，这一行不再创建：先到宜搭核对，再按 `runbook-yida-first-send-20261104.md` S3 处理。
+
+### 9.6 下一版（R89 起）：安装器 `--enable-yida-push` 一并打开（R88 v11 包不含）
+
+owner 2026-12-11 14:59 决定：安装时自动打开这 7 个开关，修好第 10 轮复审的两项 P2 后放进 R88 之后的下一版，不挡 R88。R88 仍按 9.2 手动开。下一版起，经 Harold 批准，可以在第五节的 `check` / `install` 后面加 `--enable-yida-push`，由安装器代替 9.2 的第 1–4 步：
+
+```powershell
+node .\metasheet-r88-test-package.mjs check   <安装根目录> 8900 --enable-yida-push
+node .\metasheet-r88-test-package.mjs install <安装根目录> 8900 --enable-yida-push
+```
+
+安装器的做法：
+
+- **只改这 7 个键。** `docker\app.env` 里只改写或补上这 7 行（字面值 `true`），其余每一行、每个字节（含注释、其它开关和换行符）都不动；再装一次不改任何东西。重启后端时，带给 PM2 的只有运行实例自己原有的环境加这 7 个键：操作员终端里的变量、`app.env` 里其它键（包括数据库连接）都不会进入后端。重启后核对：除这 7 个键外运行环境与装前完全一致，这 7 个键在后端进程里都是 `true`，否则自动回退。
+- **先备份、后改。** 改 `app.env` 之前，先把原文件原样复制到 `output\r88-test-backup\<包摘要>\app-env\app.env`，并写好记录 `app-env.json`（原文件哈希、要写入内容的哈希、这 7 个键装前在运行实例里的值），落盘后读回校验。任何一步失败，安装停止并报「nothing on site was changed」，现场文件、配置和运行中的后端都没有被动过。
+- **回退恢复原样。** `rollback`（或安装中途失败的自动回退）把 `app.env` 逐字节恢复为装前文件，并把这 7 个键恢复为运行实例装前的值。装前就没有的键，PM2 删不掉，会被设为 `false`（等于关闭）。装后若有人手改过 `app.env`，回退在动手前拒绝。
+- `check` 只报告将改哪些键（`willSet`）和这 7 个键现在的运行值（`runningNow`），不写任何东西。PM2 读不到运行实例的环境时，安装器在动手前拒绝。
+
+开关打开以后照旧：安装器不往宜搭发送任何记录；三张正式表单按 9.4 绑定；每张表的第一条真推按 9.5，先请 Harold 当次确认。
