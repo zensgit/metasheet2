@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "synthetic": true,
+  "testedBaseline": {
+    "metasheet": "385a6e8f9d396006082c96e222f9510d0ecf9c7d",
+    "plm": "2687a5b45c508509a0c2c75633fccea30f00b77d"
+  },
+  "result": {
+    "ok": true,
+    "stage": "browser",
+    "code": "PASSED",
+    "servicesStopped": true,
+    "counts": {
+      "frozenComparisons": 2,
+      "positionLinks": 2,
+      "singleItemPreviews": 2,
+      "reviewTables": 2,
+      "reviewedSources": 2,
+      "restrictedComparisons": 1,
+      "restrictedPositionReads": 1,
+      "restrictedPreviews": 1,
+      "sourceRevocations": 1,
+      "receiptReplacements": 1,
+      "stalePendingDrafts": 1
+    },
+    "restrictedPreviewStatus": 403,
+    "receiptBoundary": "PRESEEDED_SMALL_APPLY_RECEIPT_SOURCE_PULL_NOT_RUN",
+    "customerSourceAccess": false,
+    "enterpriseModelCovered": false,
+    "sourcePullExecuted": false
+  },
+  "focusedToolTests": {
+    "nodeGuards": 7,
+    "runtimeGuards": 14,
+    "realSqliteSeedTests": 7
+  },
+  "sourceSha256": {
+    "scripts/ops/qian-cross-system-browser.mjs": "83f5653d6d5c5db8af22b892670b4ae2a717128ddf34b13ba410de73e9fdc7c9",
+    "scripts/ops/qian-cross-system-environment.mjs": "e98fad3f234f9f7f4f7891a747ecaaede018b3e9f50126581d0ea59d69bf40e5",
+    "scripts/ops/qian-cross-system-environment.test.mjs": "7c667a2c769d766c626392235a5719067babafbd83d353cdf16d03264dd35595",
+    "scripts/ops/qian-cross-system-fixture.mjs": "cf08db84e18cab80f69e3230eeeb8b3932f93007d01ac975ef3c5990b8e65be8",
+    "scripts/ops/qian-cross-system-fixture.test.mjs": "e5fdbf4a90c3c82196c412ac3ca6f807d6995dcfbd41ef390f32d3976714a3f3",
+    "scripts/ops/qian-cross-system-runtime.py": "00b9dfab83f914243fc8447b6f5c132915ea2711ae57046a3bab0e09f6bef486",
+    "scripts/ops/seed_qian_plm_review_fixture.py": "c6c1e59d4c7ce53afc58b92397ee239b40a3ca6334ba4257d0ec030adb7e5096",
+    "scripts/ops/test_qian_cross_system_runtime.py": "173603b8b97748224f85aca22cb0d65d34d6567379e89458e55e48a5c3156fb4",
+    "scripts/ops/test_seed_qian_plm_review_fixture.py": "bb34ea609b62469774dcab4415d3f065ac1080e3d37eaa9fc14c1cb7c13b509f"
+  }
+}
