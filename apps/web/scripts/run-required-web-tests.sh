@@ -2246,6 +2246,16 @@ exec npx vitest run \
   templateGalleryFilter \
   tests/adminAuditView.spec.ts \
   tests/authorizationAuditFeed.spec.ts \
+  tests/multitable-assistant-follow-up.spec.ts \
+  tests/multitable-business-assistant.spec.ts \
+  tests/stock-prep-board-assistant-answers.spec.ts \
+  tests/stock-prep-board-assistant-interpret.spec.ts \
+  tests/stock-prep-change-assistant.spec.ts \
+  tests/stock-prep-follow-up-client.spec.ts \
+  tests/stock-prep-follow-up-table.spec.ts \
+  tests/stock-prep-occurrence-review.spec.ts \
+  tests/stock-prep-operations-assistant.spec.ts \
+  tests/stock-prep-procurement-assistant.spec.ts \
   todoApi \
   TodoCenterView \
   todoCountsRealtime \

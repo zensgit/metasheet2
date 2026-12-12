@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import type { Server } from 'node:http'
 import express from 'express'
@@ -179,6 +179,116 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
       await q("DELETE FROM user_namespace_admissions WHERE user_id=$1 AND namespace='stock-prep'",[actor])
       await q('DELETE FROM integration_stock_prep_project_target WHERE id=$1',[suffix])
       vi.stubEnv('QIAN_STOCK_REVIEW_TARGETS','[]')
+    }
+  })
+
+  it('keeps an automatic position review through a zero-write retry but rejects changed relationship or batch evidence', async () => {
+    const { getObjectFieldId } = await import('../../src/multitable/provisioning')
+    const project = org + ':integration-core', object = 'plm_stock_preparation_main'
+    const field = (logical: string) => getObjectFieldId(project, object, logical)
+    const registrationId = randomUUID(), executionId = randomUUID(), retryId = randomUUID()
+    const rule = {
+      key: randomBytes(16).toString('hex'), tenantId: org, projectNo: '项目甲', sheetId, viewId,
+      componentSourceId: 'bolt', parentSourceId: 'root', path: '["root","bolt"]', sourceVersion: '1',
+      sourceContentDigest: 'a'.repeat(32), externalSystemId: 'synthetic-plm',
+      sourceLineId: '冻结左侧', sourceLineConfig: 'left-position',
+    }
+    const reviewKey = createHash('sha256').update(JSON.stringify([
+      'qian/bom-position/v1', rule.key, rule.sourceLineId, rule.sourceLineConfig,
+    ])).digest('hex').slice(0, 32)
+    const writtenAt = '2026-12-11T12:00:00.000Z'
+    const receipt = {
+      recordId: first, runId: 'original-pull', writtenAt, idempotencyKey: 'left-position-key',
+      sourceContentDigest: rule.sourceContentDigest, externalSystemId: rule.externalSystemId,
+      sourceLineId: rule.sourceLineId, sourceLineConfig: rule.sourceLineConfig,
+    }
+    const evidence = {
+      componentCode: 'SAME-BOLT', componentSourceId: rule.componentSourceId, parentSourceId: rule.parentSourceId,
+      path: rule.path, sourceVersion: rule.sourceVersion, lastPlmRefreshRunId: receipt.runId,
+      lastPlmRefreshAt: writtenAt, idempotencyKey: receipt.idempotencyKey,
+    }
+    const original = (await q('SELECT data,version FROM meta_records WHERE id=$1', [first])).rows[0]
+    const createdFields: string[] = []
+    const draft = () => request(server).post(prefix).set('Authorization', auth(actor)).send({
+      baseId: target, name: '自动回执位置复核', source: { intent: 'bom_occurrence', projectNo: rule.projectNo, sheetId, viewId, reviewKey },
+    })
+    const replaceReceipt = (value: typeof receipt) => q(
+      'UPDATE integration_stock_prep_refresh_execution SET bom_review_receipts=$2::jsonb WHERE id=$1',
+      [retryId, JSON.stringify({ [rule.key]: value })],
+    )
+    const insertExecution = (id: string, epoch: number, written: number) => q(`INSERT INTO integration_stock_prep_refresh_execution
+      (id,tenant_id,sheet_id,project_no,write_scope_key,lane,lease_run_id,lease_id,fencing_epoch,generation,generation_token,
+       token_revision,plan_digest,planned_counts,refresh_binding,status,started_by,finished_at,written,attempted_writes,bom_review_receipts)
+      VALUES($1,$2,$3,$4,$3,'small_apply',$1,$1,$5,1,'generation','revision','digest','{}','{}','succeeded',$6,now(),$7,$7,$8::jsonb)`,
+    [id, org, sheetId, rule.projectNo, epoch, actor, written, JSON.stringify({ [rule.key]: receipt })])
+    vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED', 'true')
+    vi.stubEnv('QIAN_STOCK_REVIEW_TARGETS', JSON.stringify([rule]))
+    try {
+      await q("INSERT INTO user_roles(user_id,role_id) VALUES($1,'stock-prep_frontline')", [actor])
+      await q("INSERT INTO user_namespace_admissions(user_id,namespace,enabled,source) VALUES($1,'stock-prep',true,'platform_admin')", [actor])
+      await q(`INSERT INTO integration_stock_prep_project_target
+        (id,tenant_id,project_no,sheet_id,object_id,status,created_by,pilot_enabled_at,pilot_readiness_version)
+        VALUES($1,$2,$3,$4,$5,'active',$6,now(),1)`, [registrationId, org, rule.projectNo, sheetId, object, actor])
+      for (const logical of Object.keys(evidence)) {
+        const inserted = await q(`INSERT INTO meta_fields(id,sheet_id,name,type,property)
+          VALUES($1,$2,$1,$3,$4::jsonb) ON CONFLICT(id) DO NOTHING RETURNING id`,
+        [field(logical), sheetId, logical === 'lastPlmRefreshAt' ? 'date' : 'string', JSON.stringify({ stockPreparation: { ownership: 'plm_system' } })])
+        createdFields.push(...inserted.rows.map(row => row.id))
+      }
+      await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1',
+        [first, JSON.stringify(Object.fromEntries(Object.entries(evidence).map(([logical, value]) => [field(logical), value])))])
+      await insertExecution(executionId, 1, 1)
+      const previewed = await draft()
+      expect(previewed.status, JSON.stringify(previewed.body)).toBe(201)
+      expect(previewed.body.data.items).toEqual([{ label: evidence.componentCode }])
+      const created = await commit(previewed.body.data.draftId)
+      expect(created.status, JSON.stringify(created.body)).toBe(201)
+      const table: Result = created.body.data
+      const initial = await list(table)
+      expect(initial.status).toBe(200)
+      expect(initial.body.data.items).toHaveLength(1)
+      const itemId = initial.body.data.items[0].id
+      expect((await patch(table, itemId, { version: 1, note: '保留零写重试前的复核意见' })).status).toBe(200)
+      const pending = await draft()
+      expect(pending.status).toBe(201)
+
+      // The new execution confirms the same row and original write batch without changing its cells or version.
+      await insertExecution(retryId, 2, 0)
+      const retried = await list(table)
+      expect(retried.status, JSON.stringify(retried.body)).toBe(200)
+      expect(retried.body.data.items).toEqual([expect.objectContaining({ id: itemId, label: evidence.componentCode, note: '保留零写重试前的复核意见' })])
+      expect((await origin(table, itemId)).body.data.recordId).toBe(first)
+      const replayed = await commit(previewed.body.data.draftId)
+      expect(replayed.status, JSON.stringify(replayed.body)).toBe(200)
+      expect(replayed.body.data).toMatchObject({ ...table, replayed: true })
+
+      for (const change of [{ sourceLineId: '冻结右侧' }, { sourceLineConfig: 'right-position' }]) {
+        await replaceReceipt({ ...receipt, ...change })
+        expect((await list(table)).body.data.items).toEqual([])
+        expect((await origin(table, itemId)).status).toBe(404)
+        expect((await commit(previewed.body.data.draftId)).status).toBe(404)
+      }
+      await replaceReceipt(receipt)
+      expect((await list(table)).body.data.items).toHaveLength(1)
+
+      // Even a valid new pull of the same position must not silently replace the frozen review's source batch.
+      const nextReceipt = { ...receipt, runId: 'next-pull', writtenAt: '2026-12-12T12:00:00.000Z' }
+      await replaceReceipt(nextReceipt)
+      await q('UPDATE meta_records SET data=data || $2::jsonb,version=version+1 WHERE id=$1',
+        [first, JSON.stringify({ [field('lastPlmRefreshRunId')]: nextReceipt.runId, [field('lastPlmRefreshAt')]: nextReceipt.writtenAt })])
+      expect((await draft()).status).toBe(201)
+      expect((await commit(pending.body.data.draftId)).status).toBe(409)
+      expect((await list(table)).body.data.items).toEqual([])
+      expect((await origin(table, itemId)).status).toBe(404)
+      expect((await commit(previewed.body.data.draftId)).status).toBe(404)
+    } finally {
+      await q('DELETE FROM integration_stock_prep_refresh_execution WHERE id IN ($1,$2)', [executionId, retryId])
+      await q('DELETE FROM integration_stock_prep_project_target WHERE id=$1', [registrationId])
+      await q('UPDATE meta_records SET data=$2::jsonb,version=$3 WHERE id=$1', [first, JSON.stringify(original.data), original.version])
+      await q('DELETE FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheetId, createdFields])
+      await q("DELETE FROM user_roles WHERE user_id=$1 AND role_id='stock-prep_frontline'", [actor])
+      await q("DELETE FROM user_namespace_admissions WHERE user_id=$1 AND namespace='stock-prep'", [actor])
+      vi.stubEnv('QIAN_STOCK_REVIEW_TARGETS', '[]')
     }
   })
 
