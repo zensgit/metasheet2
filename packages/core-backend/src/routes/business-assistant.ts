@@ -119,6 +119,9 @@ export function createBusinessAssistantRoutes(): Router {
       if (!policy.enabled) return fail(res, 403, 'BUSINESS_ASSISTANT_DISABLED')
       const structureRequested = req.path.replace(/\/$/, '').endsWith('/table-structure')
       const stockPreparationRequested = req.path.replace(/\/$/, '').endsWith('/stock-preparation-interpret')
+      if (stockPreparationRequested && process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED !== 'true') {
+        return fail(res, 403, 'STOCK_PREP_BOARD_ASSISTANT_DISABLED')
+      }
       const question = input.data.question
       const zhTemplate = /^(创建|生成|新建)(一张|一个)?采购跟进表[。！？?]?$/.test(question)
       const enTemplate = /^create (a |an )?procurement (tracking|follow-up) table[.!?]?$/i.test(question)

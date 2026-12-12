@@ -18,12 +18,18 @@ vi.mock('../../src/multitable/recovery-authorization-stability', () => ({
 }))
 
 describe('business assistant interpretation only suggests an allowlisted operation', () => {
-  const app = express()
-  app.use(express.json())
-  app.use((req, _res, next) => { Object.assign(req, { user: { id: 'member', perms: ['multitable:read'] } }); next() })
-  app.use(createBusinessAssistantRoutes())
+  let app: ReturnType<typeof express>
   const ask = (body: unknown) => request(app).post('/sheets/s1/business-assistant/interpret').send(body as object)
-  beforeEach(() => { vi.stubEnv('BUSINESS_ASSISTANT_ENABLED', 'true'); vi.clearAllMocks() })
+  beforeEach(() => {
+    vi.stubEnv('BUSINESS_ASSISTANT_ENABLED', 'true')
+    vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED', 'true')
+    vi.clearAllMocks()
+    // Each case owns its HTTP server and rate-limit window, as it owns its provider response.
+    app = express()
+    app.use(express.json())
+    app.use((req, _res, next) => { Object.assign(req, { user: { id: 'member', perms: ['multitable:read'] } }); next() })
+    app.use(createBusinessAssistantRoutes())
+  })
   afterEach(() => vi.unstubAllEnvs())
 
   it.each([
@@ -89,5 +95,17 @@ describe('business assistant interpretation only suggests an allowlisted operati
     vi.stubEnv('BUSINESS_ASSISTANT_ENABLED', 'false')
     expect((await request(app).post(path).send({ question: 'q' })).status).toBe(403)
     expect(runShortcutCore).not.toHaveBeenCalled()
+  })
+
+  it.each(['false', 'TRUE', '1', ''])('does not call a model when the board capability is %s', async flag => {
+    vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED', flag)
+    const reply = await request(app).post('/sheets/s1/business-assistant/stock-preparation-interpret').send({ question: 'q' })
+    expect(reply.status).toBe(403)
+    expect(reply.body.error.code).toBe('STOCK_PREP_BOARD_ASSISTANT_DISABLED')
+    expect(runShortcutCore).not.toHaveBeenCalled()
+    vi.mocked(runShortcutCore).mockResolvedValue({ kind: 'charged', result: { status: 'succeeded', text: 'view_count' } } as never)
+    expect((await ask({ question: 'q' })).body.data).toEqual({ available: true, intent: 'view_count' })
+    expect((await request(app).post('/sheets/s1/business-assistant/table-structure').send({ question: '创建采购跟进表' })).status).toBe(200)
+    expect(runShortcutCore).toHaveBeenCalledOnce()
   })
 })

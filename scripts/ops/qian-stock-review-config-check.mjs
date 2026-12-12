@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { pathToFileURL } from 'node:url'
+import { realpathSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 // Offline readiness check for the automatic, source-position-bound review path.
 // Its report deliberately contains no configuration values or file paths.
@@ -18,7 +19,17 @@ const limitations = [
 ]
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const present = value => typeof value === 'string' && value.trim().length > 0
+const exactIdentity = value => present(value) && value === value.trim()
 const token = field => field.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase()
+
+function expandedPath(entry) {
+  try {
+    const tokens = JSON.parse(entry.path)
+    return Array.isArray(tokens) && tokens.length >= 2 && tokens.every(exactIdentity)
+      && new Set(tokens).size === tokens.length && JSON.stringify(tokens) === entry.path
+      && tokens.at(-2) === entry.parentSourceId && tokens.at(-1) === entry.componentSourceId
+  } catch { return false }
+}
 
 export function positionKey(key, lineId, lineConfig) {
   return createHash('sha256').update(JSON.stringify(['qian/bom-position/v1', key, lineId, lineConfig])).digest('hex').slice(0, 32)
@@ -43,11 +54,14 @@ export function checkReviewConfigs(plmBindings, stockTargets) {
         else keys.set(entry.key, index)
       }
       if (source === 'plm') {
+        for (const field of ['line_id', 'line_config']) if (!exactIdentity(entry[field])) add(`INVALID_${token(field)}`, source, index)
         if (Object.keys(entry).some(field => !plmFields.includes(field) && field !== 'bind_source_position')) add('UNKNOWN_PLM_FIELD', source, index)
         if (!['before', 'after'].includes(entry.side)) add('INVALID_SIDE', source, index)
         if (entry.before === entry.after) add('IDENTICAL_BASELINES', source, index)
         if (entry.bind_source_position !== true) add('POSITION_BINDING_REQUIRED', source, index)
       } else {
+        for (const field of ['sourceLineId', 'sourceLineConfig']) if (!exactIdentity(entry[field])) add(`INVALID_${token(field)}`, source, index)
+        if (!expandedPath(entry)) add('INVALID_EXPANDED_PATH', source, index)
         if (present(entry.sourceContentDigest) && !keyPattern.test(entry.sourceContentDigest)) add('INVALID_SOURCE_CONTENT_DIGEST', source, index)
         if (forbiddenStockFields.some(field => Object.hasOwn(entry, field))) add('AUTOMATIC_RECEIPT_FIELDS_REQUIRED', source, index)
       }
@@ -123,7 +137,7 @@ function invalidArguments() {
   return { ok: false, counts: { plmBindings: 0, stockTargets: 0, matched: 0 }, errors: [{ code: 'INVALID_ARGUMENTS' }], limitations: [...limitations] }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const report = await checkConfigFiles(process.argv.slice(2))
   process.stdout.write(JSON.stringify(report) + '\n')
   process.exitCode = report.ok ? 0 : 1

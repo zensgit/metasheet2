@@ -91,7 +91,8 @@ export async function commitFollowUp(query: Query, platform: EmptyTablePlatform,
   const scope = await resolveAssistantProcurementSource(query, session, assistantFollowUpSourceSchema.parse(draft.source))
   const unchanged = scope.records.length === draft.selection.length && scope.records.every((record, index) =>
     record.id === draft.selection[index].id && record.version === draft.selection[index].version)
-  if (!unchanged || scope.stamp !== draft.sourceStamp) throw new EmptyTableError(409, 'DRAFT_SOURCE_CHANGED', 'The source changed. Preview again.')
+  const sameSource = scope.stamp === draft.sourceStamp || (scope.legacyStamp !== undefined && scope.legacyStamp === draft.sourceStamp)
+  if (!unchanged || !sameSource) throw new EmptyTableError(409, 'DRAFT_SOURCE_CHANGED', 'The source changed. Preview again.')
   const result = await createStructure(query, platform, {
     kind: 'emptyTable', baseId: draft.baseId, name: draft.name,
     fields: [{ name: '状态', type: 'select', options: [...statusValues] }, { name: '负责人', type: 'string' }, { name: '复核意见', type: 'longText' }],

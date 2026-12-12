@@ -209,8 +209,9 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
     }
     const original = (await q('SELECT data,version FROM meta_records WHERE id=$1', [first])).rows[0]
     const createdFields: string[] = []
+    const source = { sheetId, viewId, projectNo: rule.projectNo, intent: 'bom_occurrence' as const, reviewKey }
     const draft = () => request(server).post(prefix).set('Authorization', auth(actor)).send({
-      baseId: target, name: '自动回执位置复核', source: { intent: 'bom_occurrence', projectNo: rule.projectNo, sheetId, viewId, reviewKey },
+      baseId: target, name: '自动回执位置复核', source,
     })
     const replaceReceipt = (value: typeof receipt) => q(
       'UPDATE integration_stock_prep_refresh_execution SET bom_review_receipts=$2::jsonb WHERE id=$1',
@@ -252,6 +253,43 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
       const pending = await draft()
       expect(pending.status).toBe(201)
 
+      // Construct the stored pre-v2 formats using the original property order and source hash recipe.
+      const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+      const legacyOccurrence = hash({
+        ...rule, idempotencyKey: receipt.idempotencyKey, recordId: first,
+        lastPlmRefreshRunId: receipt.runId, lastPlmRefreshAt: writtenAt,
+      })
+      const { resolveAssistantProcurementContext } = await import('../../src/multitable/business-assistant-procurement-source')
+      const session = { userId: actor, isAdminRole: false, authenticatedTenantId: org, permissions: ['multitable:write', 'stock-prep:operate', 'stock-prep:read'] }
+      const context = await resolveAssistantProcurementContext(q, session, source)
+      const stored = (await q('SELECT disclosure FROM business_assistant_follow_up_tables WHERE sheet_id=$1', [table.sheetId])).rows[0].disclosure
+      expect(stored.occurrenceStamp).toMatch(/^v2:[0-9a-f]{64}$/)
+      const legacyContext = hash([org, source, object, base, context.view.filterInfo, context.view.sortInfo,
+        context.view.hiddenFieldIds, context.bindings, [], { ...context.disclosure, occurrenceStamp: legacyOccurrence }])
+      const oldDraft = await draft()
+      expect(oldDraft.status).toBe(201)
+      const legacyDraftStamp = hash([legacyContext, stored.recordIdentities])
+      await q("UPDATE business_assistant_follow_up_drafts SET definition=jsonb_set(definition,'{sourceStamp}',to_jsonb($2::text)) WHERE id=$1",
+        [oldDraft.body.data.draftId, legacyDraftStamp])
+      const upgraded = await commit(oldDraft.body.data.draftId)
+      expect(upgraded.status, JSON.stringify(upgraded.body)).toBe(201)
+      const oldTable: Result = upgraded.body.data
+      // Simulate an already-created table at upgrade, whose disclosure contains only the unversioned digest.
+      await q("UPDATE business_assistant_follow_up_tables SET disclosure=jsonb_set(disclosure,'{occurrenceStamp}',to_jsonb($2::text)) WHERE sheet_id=$1",
+        [oldTable.sheetId, legacyOccurrence])
+      const legacyItems = (await list(oldTable)).body.data.items
+      expect(legacyItems).toHaveLength(1)
+      expect((await origin(oldTable, legacyItems[0].id)).body.data.recordId).toBe(first)
+      expect((await commit(oldDraft.body.data.draftId)).status).toBe(200)
+
+      const stableDraft = await draft()
+      expect(stableDraft.status).toBe(201)
+      const reordered = Object.fromEntries(Object.entries(rule).reverse())
+      vi.stubEnv('QIAN_STOCK_REVIEW_TARGETS', JSON.stringify([{ ...reordered, operatorComment: 'synthetic annotation' }]))
+      expect((await commit(stableDraft.body.data.draftId)).status).toBe(201)
+      expect((await list(oldTable)).body.data.items).toEqual([])
+      expect((await origin(oldTable, legacyItems[0].id)).status).toBe(404)
+
       // The new execution confirms the same row and original write batch without changing its cells or version.
       await insertExecution(retryId, 2, 0)
       const retried = await list(table)
@@ -270,6 +308,8 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
       }
       await replaceReceipt(receipt)
       expect((await list(table)).body.data.items).toHaveLength(1)
+      vi.stubEnv('QIAN_STOCK_REVIEW_TARGETS', JSON.stringify([rule]))
+      expect((await list(oldTable)).body.data.items).toHaveLength(1)
 
       // Even a valid new pull of the same position must not silently replace the frozen review's source batch.
       const nextReceipt = { ...receipt, runId: 'next-pull', writtenAt: '2026-12-12T12:00:00.000Z' }
@@ -281,6 +321,8 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
       expect((await list(table)).body.data.items).toEqual([])
       expect((await origin(table, itemId)).status).toBe(404)
       expect((await commit(previewed.body.data.draftId)).status).toBe(404)
+      expect((await list(oldTable)).body.data.items).toEqual([])
+      expect((await commit(oldDraft.body.data.draftId)).status).toBe(404)
     } finally {
       await q('DELETE FROM integration_stock_prep_refresh_execution WHERE id IN ($1,$2)', [executionId, retryId])
       await q('DELETE FROM integration_stock_prep_project_target WHERE id=$1', [registrationId])

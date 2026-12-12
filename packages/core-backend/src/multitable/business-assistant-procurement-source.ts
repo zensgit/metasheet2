@@ -135,13 +135,26 @@ export async function resolveAssistantProcurementContext(
   const disclosure: AssistantProcurementDisclosure = {
     fieldIds: deps, fieldIdentities: deps.map(id => [id, births.get(id)!]), personalActorId: overlay ? session.userId : null, targetIdentity, recordIdentities: [],
   }
-  if (occurrence) {
-    // A zero-write retry may finish under a new execution ID while confirming exactly the same source evidence.
-    disclosure.occurrenceStamp = digest({ ...occurrence, executionId: undefined })
-    if (original && original.occurrenceStamp !== disclosure.occurrenceStamp) unavailable()
+  const stampInputs = [tenant, source, object, sheet.baseId, view.filterInfo, view.sortInfo, view.hiddenFieldIds, bindings, options]
+  let legacyContextStamp: string | undefined
+  if (occurrence && declaration) {
+    // Hash the identity and the attested write. A retry can confirm them under a new execution ID.
+    const receiptSource = 'sourceContentDigest' in declaration
+      ? [declaration.externalSystemId, declaration.sourceContentDigest, declaration.sourceLineId, declaration.sourceLineConfig]
+      : null
+    disclosure.occurrenceStamp = 'v2:' + digest([
+      occurrence.key, occurrence.tenantId, occurrence.projectNo, occurrence.sheetId, occurrence.viewId,
+      occurrence.recordId, occurrence.componentSourceId, occurrence.parentSourceId, occurrence.path, occurrence.sourceVersion,
+      occurrence.lastPlmRefreshRunId, occurrence.lastPlmRefreshAt, occurrence.idempotencyKey, receiptSource,
+    ])
+    // Old tables and pending drafts retained only a digest of the original JSON property order.
+    // Recreate those exact bytes; current authorization, field births and source batch still apply.
+    const legacyOccurrenceStamp = digest({ ...occurrence, executionId: undefined })
+    if (original && original.occurrenceStamp !== disclosure.occurrenceStamp && original.occurrenceStamp !== legacyOccurrenceStamp) unavailable()
+    legacyContextStamp = digest([...stampInputs, { ...disclosure, occurrenceStamp: legacyOccurrenceStamp }])
   }
-  const stamp = digest([tenant, source, object, sheet.baseId, view.filterInfo, view.sortInfo, view.hiddenFieldIds, bindings, options, disclosure])
-  return { sheet, capabilities, view, filter, sort, fieldMap, display, bindings, options, disclosure, stamp, occurrence }
+  const stamp = digest([...stampInputs, disclosure])
+  return { sheet, capabilities, view, filter, sort, fieldMap, display, bindings, options, disclosure, stamp, legacyContextStamp, occurrence }
 }
 
 export async function resolveAssistantProcurementSource(
@@ -150,7 +163,7 @@ export async function resolveAssistantProcurementSource(
 ) {
   if (recordIds && (recordIds.length > pageSize || !original)) unavailable()
   const { sheetId, projectNo, intent } = source
-  const { sheet, capabilities, filter, sort, fieldMap, display, bindings, disclosure, stamp, occurrence } =
+  const { sheet, capabilities, filter, sort, fieldMap, display, bindings, disclosure, stamp, legacyContextStamp, occurrence } =
     await resolveAssistantProcurementContext(query, session, source, original)
   const selected = occurrence ? [occurrence.recordId].filter(id => !recordIds || recordIds.includes(id)) : recordIds
   const result = selected
@@ -201,5 +214,10 @@ export async function resolveAssistantProcurementSource(
     disclosure.recordIdentities.push([row.id, row.birth])
     return [{ id: row.id, version: Number(row.version), label: occurrence ? code : name ?? code }]
   })
-  return { baseId: sheet.baseId, stamp: digest([stamp, disclosure.recordIdentities]), records, disclosure, canExport: capabilities.canExport === true }
+  const sourceStamp = digest([stamp, disclosure.recordIdentities])
+  return {
+    baseId: sheet.baseId, stamp: occurrence ? 'v2:' + sourceStamp : sourceStamp,
+    legacyStamp: legacyContextStamp && digest([legacyContextStamp, disclosure.recordIdentities]),
+    records, disclosure, canExport: capabilities.canExport === true,
+  }
 }

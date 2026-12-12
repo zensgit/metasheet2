@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -61,6 +61,32 @@ test('rejects invalid direction, source binding and automatic receipt shape', ()
     Object.assign(stock[0], change)
     assert.equal(checkReviewConfigs(plm, stock).ok, false)
   }
+})
+
+test('rejects relationship identities the real expander cannot accept', () => {
+  for (const [plmField, stockField] of [['line_id', 'sourceLineId'], ['line_config', 'sourceLineConfig']]) {
+    for (const value of [' left', 'left ', '\tleft']) {
+      const { plm, stock } = fixture()
+      plm[0][plmField] = stock[0][stockField] = value
+      assert.equal(checkReviewConfigs(plm, stock).ok, false)
+    }
+  }
+})
+
+test('requires the exact canonical expanded path for the declared parent and component', () => {
+  for (const value of ['not-an-expander-path', '{}', '[]', '[1,2]', '["sql-assembly", "sql-bolt"]',
+    '["different-parent","sql-bolt"]', '["sql-assembly","different-child"]', '["root","root","sql-assembly","sql-bolt"]']) {
+    const { plm, stock } = fixture()
+    stock[0].path = value
+    const report = checkReviewConfigs(plm, stock)
+    assert.equal(report.ok, false, 'invalid expanded path must be refused')
+    assert.ok(codes(report).includes('INVALID_EXPANDED_PATH'))
+  }
+  const { plm, stock } = fixture()
+  stock[0].parentSourceId = '左侧装配'
+  stock[0].componentSourceId = '螺栓'
+  stock[0].path = JSON.stringify(['根装配', stock[0].parentSourceId, stock[0].componentSourceId])
+  assert.equal(checkReviewConfigs(plm, stock).ok, true)
 })
 
 test('rejects missing counterparts, tenant and relationship mismatches', () => {
@@ -131,5 +157,23 @@ test('reads explicit JSON files, returns failing exit status and never reports i
     const missing = await checkConfigFiles(['--plm-bindings', path.join(dir, 'private-missing-a'), '--stock-targets', path.join(dir, 'private-missing-b')])
     assert.equal(missing.errors.length, 2)
     assert.equal(JSON.stringify(missing).includes(dir), false)
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test('executes and fails closed when invoked through a symbolic link', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'qian-config-link-'))
+  try {
+    const link = path.join(dir, 'check.mjs')
+    await symlink(script, link)
+    const noArgs = spawnSync(process.execPath, [link], { encoding: 'utf8' })
+    assert.equal(noArgs.status, 1)
+    assert.ok(codes(JSON.parse(noArgs.stdout)).includes('INVALID_ARGUMENTS'))
+    const { plm, stock } = fixture()
+    const first = path.join(dir, 'plm.json'), second = path.join(dir, 'stock.json')
+    await writeFile(first, JSON.stringify(plm))
+    await writeFile(second, JSON.stringify(stock))
+    const good = spawnSync(process.execPath, [link, '--plm-bindings', first, '--stock-targets', second], { encoding: 'utf8' })
+    assert.equal(good.status, 0)
+    assert.equal(JSON.parse(good.stdout).ok, true)
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
