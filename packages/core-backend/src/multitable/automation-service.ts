@@ -6026,14 +6026,14 @@ export class AutomationService {
       .where(sql<string>`trigger_config->>'templateId'`, '=', templateId)
     if (instanceId) {
       // The marker is committed with the native instance. Reading it first keeps ordinary
-      // deployments independent of the optional stock-preparation tables. A marked instance
-      // with a missing or mismatched binding must yield no rules.
+      // deployments independent of the optional stock-preparation tables. A binding's FK
+      // requires a live instance row. If the row is absent, ordinary template routing lets
+      // the executor record the outcome (including FWB's instance_not_found refusal).
       const marker = (await this.queryFn(
         "SELECT metadata ? 'stockPreparationFlowId' AS bound,metadata->>'stockPreparationFlowId' AS flow_id FROM approval_instances WHERE id=$1",
         [instanceId],
       )).rows[0] as { bound: boolean; flow_id: string | null } | undefined
-      if (!marker) return []
-      if (marker.bound) {
+      if (marker?.bound) {
         select = select.where(sql<boolean>`EXISTS (SELECT 1 FROM stock_prep_row_handoff_flows f
           JOIN stock_prep_row_handoffs b ON b.id=f.batch_id AND b.project_sealed_at IS NULL
           JOIN user_orgs o ON o.org_id=b.tenant_id AND o.user_id=automation_rules.created_by AND o.is_active

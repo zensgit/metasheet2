@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { db } from '../../src/db/db'
@@ -502,15 +503,19 @@ suite('stock-preparation selected batch to native approval instance', () => {
       { templateId: gate.config.templateId, formData: {} },
       { userId: requester, roles: ['user'], permissions: ['approvals:write'] },
     )
-    await q(
-      "UPDATE approval_instances SET metadata=metadata||jsonb_build_object('stockPreparationFlowId',$2::text) WHERE id=$1",
-      [broken.id, randomUUID()],
-    )
+    const setFlowMarker = `UPDATE approval_instances
+      SET metadata=metadata||jsonb_build_object('stockPreparationFlowId',$2::text) WHERE id=$1`
+    // This marked instance has no binding of its own.
+    await q(setFlowMarker, [broken.id, gate.id])
     const secondSheet = sheetId + '-second'
+    const missingInstance = randomUUID()
     const ruleIds: string[] = []
     const service = new AutomationService(eventBus, db!, (sql, params) =>
       poolManager.get().query(sql, params),
     )
+    const queries = vi.spyOn(pg.Client.prototype, 'query')
+    const queriedStockTables = () =>
+      queries.mock.calls.some(([query]) => /\bstock_prep_/i.test(typeof query === 'string' ? query : query.text))
     try {
       await q('INSERT INTO meta_sheets(id,name,base_id) VALUES($1,$1,$2)', [secondSheet, sheetId])
       for (const trigger of ['approval.completed', 'approval.task_created']) {
@@ -534,11 +539,22 @@ suite('stock-preparation selected batch to native approval instance', () => {
             ? service.loadEnabledApprovalCompletedRules.bind(service)
             : service.loadEnabledApprovalTaskCreatedRules.bind(service)
         expect(await load(gate.config.templateId, broken.id)).toEqual([])
+        queries.mockClear()
         expect((await load(gate.config.templateId, gate.instanceId)).map((rule) => rule.id)).toEqual([ids[0]])
-        expect((await load(gate.config.templateId, ordinary.id)).map((rule) => rule.id).sort()).toEqual(
-          [...ids].sort(),
-        )
+        expect(queriedStockTables()).toBe(true)
+        queries.mockClear()
+        for (const instanceId of [ordinary.id, missingInstance]) {
+          expect((await load(gate.config.templateId, instanceId)).map((rule) => rule.id).sort()).toEqual(
+            [...ids].sort(),
+          )
+        }
+        expect(queriedStockTables()).toBe(false)
       }
+      // A binding for this instance exists, but its ID disagrees with the marker.
+      await q(setFlowMarker, [gate.instanceId, randomUUID()])
+      expect(await service.loadEnabledApprovalCompletedRules(gate.config.templateId, gate.instanceId)).toEqual([])
+      expect(await service.loadEnabledApprovalTaskCreatedRules(gate.config.templateId, gate.instanceId)).toEqual([])
+      await q(setFlowMarker, [gate.instanceId, gate.id])
       await q('UPDATE stock_prep_row_handoffs SET project_sealed_at=now() WHERE id=$1', [gate.selected.id])
       expect(
         await service.loadEnabledApprovalCompletedRules(gate.config.templateId, gate.instanceId),
@@ -547,6 +563,7 @@ suite('stock-preparation selected batch to native approval instance', () => {
         await service.loadEnabledApprovalTaskCreatedRules(gate.config.templateId, gate.instanceId),
       ).toEqual([])
     } finally {
+      queries.mockRestore()
       await q('DELETE FROM automation_rules WHERE id=ANY($1::text[])', [ruleIds])
       await q('DELETE FROM meta_sheets WHERE id=$1', [secondSheet])
     }
