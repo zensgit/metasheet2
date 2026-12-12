@@ -160,14 +160,70 @@ async function readWriterProof(q, stock, fixture, expectedExecutions, expectedWr
   })
   const writtenPositions = new Set(positions.map(position => position.recordId))
   requireCheck(writtenPositions.size === 2, 'WRITER_POSITION_RECEIPTS_NOT_DISTINCT')
-  const root = records.find(row => !writtenPositions.has(row.id))?.data
+  const rootRecord = records.find(row => !writtenPositions.has(row.id))
+  const root = rootRecord?.data
   const binding = fixture.bindings[0]
   requireCheck(root?.[fields.componentSourceId] === binding.parentSourceId
     && !root[fields.parentSourceId] && root[fields.path] === JSON.stringify([binding.parentSourceId])
     && root[fields.active] === true && root[fields.projectNo] === stock.projectNo
     && root[fields.componentCode] === 'QIAN-SYNTHETIC-ROOT'
     && root[fields.rawQuantity] === 1 && root[fields.totalQuantity] === 1, 'WRITER_ROOT_ROW_MISMATCH')
-  return { latest, positions, records }
+  return { latest, positions, records, purchaseRootRecordId: rootRecord.id }
+}
+
+// Only after the real writer and zero-write retry have proved the three records.
+// Add human cells and the restricted-reader ACL together. No machine cell or receipt is seeded.
+export async function seedBrowserPurchaseFixture(q, stock, fixture, retry) {
+  const { runKey, target, db } = fixture
+  const { makeOrBuy, procurementReply, componentCode } = target.fieldIdMap
+  const { sheetId } = stock
+  const left = retry.positions.find(row => row.name === 'left')?.recordId
+  const right = retry.positions.find(row => row.name === 'right')?.recordId
+  const root = retry.purchaseRootRecordId
+  requireCheck(stock.synthetic === true && stock.receiptBoundary === receiptBoundary
+    && /^[0-9a-f]{16}$/.test(runKey) && stock.projectNo === `QIAN-SYN-${runKey}`
+    && stock.baseId === `base_qian_g4_${runKey}` && sheetId === target.sheetId
+    && /^qian_g4_[0-9a-f]{12,32}$/.test(db.database)
+    && retry.positions.length === 2 && new Set([left, right, root]).size === 3
+    && [left, right, root].every(id => writerRecordId.test(id) && retry.records.some(row => row.id === id))
+    && retry.records.find(row => row.id === root).data[componentCode] === 'QIAN-SYNTHETIC-ROOT',
+  'SYNTHETIC_PURCHASE_SCOPE_REQUIRED')
+
+  await q('BEGIN')
+  try {
+    await q('SELECT pg_advisory_xact_lock($1)', [61739041])
+    const { rows } = await q(`SELECT id, version, data FROM meta_records
+      WHERE sheet_id=$1 AND current_database()=$2 ORDER BY id FOR UPDATE`, [sheetId, db.database])
+    requireCheck(rows.length === 3 && isDeepStrictEqual(rows, retry.records)
+      && rows.every(({ data }) => [makeOrBuy, procurementReply].every(id => data[id] == null || data[id] === '')),
+    'SYNTHETIC_PURCHASE_ROWS_CHANGED')
+
+    const initial = { stockPreparation: { ownership: 'human_preserved' } }
+    const dictionary = {
+      stockPreparation: { ...initial.stockPreparation, optionSource: { type: 'config_info', key: 'make_or_buy' } },
+      options: [{ value: '外购' }, { value: '自制' }],
+    }
+    const updated = await q(`UPDATE meta_fields SET property=$3::jsonb
+      WHERE sheet_id=$1 AND id=$2 AND type='select' AND property=$4::jsonb`,
+    [sheetId, makeOrBuy, JSON.stringify(dictionary), JSON.stringify(initial)])
+    requireCheck(updated.rowCount === 1, 'SYNTHETIC_PURCHASE_DICTIONARY_MISMATCH')
+    for (const row of rows) {
+      const patch = { [makeOrBuy]: row.id === right ? '自制' : '外购' }
+      if (row.id !== root) patch[procurementReply] = row.id === left ? 'Synthetic left reply' : 'Synthetic right reply'
+      const changed = await q(`UPDATE meta_records SET data=data || $4::jsonb, version=version+1
+        WHERE sheet_id=$1 AND id=$2 AND version=$3 RETURNING data`,
+      [sheetId, row.id, row.version, JSON.stringify(patch)])
+      requireCheck(changed.rowCount === 1 && isDeepStrictEqual(changed.rows[0].data, { ...row.data, ...patch }),
+        'SYNTHETIC_PURCHASE_ROW_MISMATCH')
+    }
+    const denied = await q(`INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level)
+      VALUES ($1,$2,'user',$3,'none')`, [sheetId, right, `qian-g4-restricted-${runKey}`])
+    requireCheck(denied.rowCount === 1, 'SYNTHETIC_BROWSER_ACL_SETUP_FAILED')
+    await q('COMMIT')
+  } catch (error) {
+    await q('ROLLBACK').catch(() => {})
+    throw error
+  }
 }
 
 async function main(argv) {
@@ -223,25 +279,8 @@ async function main(argv) {
       && isDeepStrictEqual(first.records, retry.records) && isDeepStrictEqual(first.positions, retry.positions),
     'WRITER_ZERO_WRITE_RETRY_MISMATCH')
 
-    // Only the browser fixture's human-readable markers and restricted-reader ACL are added here.
-    // Every machine cell, record identity, execution and initial receipt came from the apply.
     stage = 'SYNTHETIC_BROWSER_ACL_SETUP_FAILED'
-    await q('BEGIN')
-    try {
-      for (const position of retry.positions) {
-        const field = fixture.target.fieldIdMap.procurementReply
-        await q('UPDATE meta_records SET data=jsonb_set(data,ARRAY[$3],to_jsonb($4::text)),version=version+1 WHERE id=$1 AND sheet_id=$2',
-          [position.recordId, stock.sheetId, field, `Synthetic ${position.name} reply`])
-        if (position.name === 'right') {
-          await q(`INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level)
-            VALUES ($1,$2,'user',$3,'none')`, [stock.sheetId, position.recordId, `qian-g4-restricted-${fixture.runKey}`])
-        }
-      }
-      await q('COMMIT')
-    } catch (error) {
-      await q('ROLLBACK').catch(() => {})
-      throw error
-    }
+    await seedBrowserPurchaseFixture(q, stock, fixture, retry)
 
     stage = 'SYNTHETIC_BROWSER_MANIFEST_WRITE_FAILED'
     const { purchaser, restricted } = stock.accounts
@@ -251,7 +290,7 @@ async function main(argv) {
       await output.writeFile(JSON.stringify({
         version: stock.version, synthetic: true, receiptBoundary, tenantId: stock.tenantId, projectNo: stock.projectNo,
         sheetId: stock.sheetId, viewId: stock.viewId, baseId: stock.baseId, drawingNumber: stock.drawingNumber,
-        positions: retry.positions, accounts: { purchaser, restricted },
+        positions: retry.positions, purchaseRootRecordId: retry.purchaseRootRecordId, accounts: { purchaser, restricted },
         writerEvidence: { firstExecutionId: first.latest.id, retryExecutionId: retry.latest.id },
         runtime: { DATABASE_URL: stock.runtime.DATABASE_URL, QIAN_STOCK_REVIEW_TARGETS: stock.runtime.QIAN_STOCK_REVIEW_TARGETS },
       }, null, 2) + '\n')

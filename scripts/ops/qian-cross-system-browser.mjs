@@ -20,6 +20,9 @@ const require = createRequire(import.meta.url)
 const draftPath = '/api/multitable/business-assistant/follow-up-drafts'
 const sourcePathPattern = /^\/api\/multitable\/sheets\/[^/]+\/business-assistant\/follow-up\/items\/[^/]+\/source$/
 const reviewResponses = new WeakMap()
+const pendingEdits = new WeakMap()
+const workFields = { status: '跟进中', owner: 'Synthetic purchaser', note: '核对到货日期\n等待供应商答复' }
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const reviewLabel = /复核对应备料行|Review linked stock row/
 const panelId = 'stock-prep-occurrence-review'
 const createLabel = /生成备料复核表|Create a stock review table/
@@ -50,7 +53,8 @@ function validateFixtures(plm, stock) {
     && Array.isArray(stock.positions) && stock.positions.length === 2
     && plm.positions.every(position => stock.positions.some(row => row?.name === position.name
       && row.destinationKey === position.destinationKey && writerRecordId.test(row.recordId)))
-    && new Set(stock.positions.map(row => row.recordId)).size === 2
+    && writerRecordId.test(stock.purchaseRootRecordId)
+    && new Set([stock.purchaseRootRecordId, ...stock.positions.map(row => row.recordId)]).size === 3
     && writerExecutionId.test(stock.writerEvidence?.firstExecutionId) && writerExecutionId.test(stock.writerEvidence?.retryExecutionId)
     && stock.writerEvidence.firstExecutionId !== stock.writerEvidence.retryExecutionId, 'FIXTURE_MANIFEST_MISMATCH')
   for (const account of [plm.accounts?.purchaser, plm.accounts?.restrictedEngineer, stock.accounts?.purchaser, stock.accounts?.restricted]) {
@@ -69,6 +73,31 @@ export function allowBrowserRequest(url, method, endpoints) {
     || /^\/api\/multitable\/business-assistant\/follow-up-drafts\/[^/]+\/commit$/.test(url.pathname)
 }
 
+// The normal browser policy denies every PATCH. A save can consume this exact
+// request once, on the frame that created the synthetic follow-up table.
+export function purchaseEditPermit(frame, endpoints, table, item) {
+  requireCheck(table.sheetId?.startsWith('sheet_') && uuid.test(table.sheetId.slice(6))
+    && table.viewId?.startsWith('view_') && uuid.test(table.viewId.slice(5))
+    && uuid.test(item.id) && item.version === 1, 'PURCHASE_EDIT_SCOPE_REQUIRED')
+  const path = `/api/multitable/sheets/${table.sheetId}/business-assistant/follow-up/items/${item.id}`
+  const body = { viewId: table.viewId, version: item.version, ...workFields }
+  let used = false
+  return {
+    path,
+    consume(request) {
+      if (used || request.method() !== 'PATCH' || request.frame() !== frame
+        || ![endpoints.web + path, endpoints.api + path].includes(request.url())) return false
+      try {
+        if (!isDeepStrictEqual(request.postDataJSON(), body)) return false
+      } catch {
+        return false
+      }
+      used = true
+      return true
+    },
+  }
+}
+
 function reviewData(page, response, code) {
   const data = reviewResponses.get(page.context())?.get(response.request())?.data
   requireCheck(data, code)
@@ -85,7 +114,7 @@ async function newSession(browser, locale, endpoints, observations) {
   await context.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
-    if (!allowBrowserRequest(url, request.method(), endpoints)) {
+    if (!allowBrowserRequest(url, request.method(), endpoints) && !pendingEdits.get(context)?.consume(request)) {
       observations.blocked++
       await route.abort()
       return
@@ -289,6 +318,153 @@ async function step(code, operation) {
   }
 }
 
+async function confirmTable(page, web, form, draft, stock) {
+  const [created] = await step('REVIEW_CONFIRM_REQUEST_MISSING', () => Promise.all([
+    serverResponse(page, 'POST', `${draftPath}/${draft.draftId}/commit`),
+    form.getByRole('button', { name: confirmLabel }).click(),
+  ]))
+  requireStatus(created.status(), [201], 'REVIEW_TABLE_NOT_CREATED')
+  const table = reviewData(page, created, 'REVIEW_TABLE_RESPONSE_MISSING')
+  requireCheck(table?.baseId === stock.baseId && table.sheetId && table.viewId && table.sheetId !== stock.sheetId, 'REVIEW_TABLE_TARGET_MISMATCH')
+  await step('REVIEW_TABLE_NAVIGATION_FAILED', () =>
+    page.waitForURL(url => url.origin === web && url.pathname === `/multitable/${table.sheetId}/${table.viewId}`))
+  return table
+}
+
+// Use the ordinary grid as an independent reference. Never send the returned
+// cells, notes or identifiers to the runtime report.
+async function purchaseSnapshot(page, stock) {
+  const params = new URLSearchParams({ sheetId: stock.sheetId, viewId: stock.viewId, limit: '200', offset: '0' })
+  const { status, data } = await stockRequest(page, '/api/multitable/view?' + params)
+  requireCheck(status === 200 && data?.id === stock.sheetId && data.view?.id === stock.viewId
+    && data.rows?.length === 3 && !data.meta?.warnings?.length
+    && data.rows.every(row => Number.isSafeInteger(row.version) && row.version > 0), 'PURCHASE_GRID_UNAVAILABLE')
+  const field = name => {
+    const matches = data.fields.filter(f => f.name === name)
+    requireCheck(matches.length === 1 && matches[0].id, 'PURCHASE_GRID_FIELD_MISSING')
+    return matches[0].id
+  }
+  const option = field('自制/外购')
+  const reply = field('采购回复')
+  const code = field('图号')
+  const matches = data.rows.filter(row => row.data[option] === '外购' && !row.data[reply])
+  requireCheck(matches.length === 1 && matches[0].id === stock.purchaseRootRecordId
+    && matches[0].data[code] === 'QIAN-SYNTHETIC-ROOT', 'PURCHASE_GRID_MATCH_MISMATCH')
+  for (const position of stock.positions) {
+    const cells = data.rows.find(row => row.id === position.recordId)?.data
+    requireCheck(cells?.[option] === (position.name === 'left' ? '外购' : '自制')
+      && cells[reply] === `Synthetic ${position.name} reply`, 'PURCHASE_GRID_REPLY_MISMATCH')
+  }
+  return new Map(data.rows.map(row => [row.id, { version: row.version, data: row.data }]))
+}
+
+async function checkPurchaseEdit(page, endpoints, table, expect) {
+  const follow = page.getByTestId('assistant-follow-up')
+  const listPath = `/api/multitable/sheets/${table.sheetId}/business-assistant/follow-up?viewId=${table.viewId}`
+  const read = async () => {
+    const { status, data } = await stockRequest(page, listPath)
+    requireCheck(status === 200 && data?.viewId === table.viewId && data.items?.length === 1, 'PURCHASE_LIST_MISMATCH')
+    return data.items[0]
+  }
+  const item = await read()
+  requireCheck(item.status === '待处理' && item.owner === '' && item.note === ''
+    && Object.keys(workFields).every(key => item.editableFields?.includes(key)), 'PURCHASE_ITEM_NOT_EDITABLE')
+  await step('PURCHASE_EDITOR_UNAVAILABLE', () => follow.getByTestId('follow-up-edit').click())
+  await follow.getByTestId('follow-up-status').selectOption(workFields.status)
+  await follow.getByTestId('follow-up-owner').fill(workFields.owner)
+  await follow.getByTestId('follow-up-note').fill(workFields.note)
+  const permit = purchaseEditPermit(page.mainFrame(), endpoints, table, item)
+  pendingEdits.set(page.context(), permit)
+  try {
+    const [save] = await step('PURCHASE_SAVE_REQUEST_MISSING', () => Promise.all([
+      serverResponse(page, 'PATCH', permit.path),
+      follow.getByTestId('follow-up-save').click(),
+    ]))
+    requireStatus(save.status(), [200], 'PURCHASE_EDIT_REJECTED')
+    const result = await save.json()
+    requireCheck(result.ok && result.data?.version === 2 && result.data.id === item.id, 'PURCHASE_EDIT_NOT_CONFIRMED')
+  } finally {
+    pendingEdits.delete(page.context())
+  }
+  await step('PURCHASE_EDITOR_NOT_CLOSED', () => expect(follow.getByTestId('follow-up-edit')).toBeVisible())
+  await page.reload()
+  const cells = follow.locator('tbody tr td')
+  await expect(cells).toHaveCount(5)
+  await expect(cells.nth(1)).toHaveText(workFields.status)
+  await expect(cells.nth(2)).toHaveText(workFields.owner)
+  await expect(cells.nth(3)).toHaveText(workFields.note)
+  const saved = await read()
+  requireCheck(saved.id === item.id && saved.version === 2
+    && Object.entries(workFields).every(([key, value]) => saved[key] === value), 'PURCHASE_EDIT_NOT_PERSISTED')
+  return permit.path + '/source'
+}
+
+async function verifyPurchase(page, endpoints, stock, expect) {
+  const before = await step('PURCHASE_GRID_READ_FAILED', () => purchaseSnapshot(page, stock))
+  const project = new URLSearchParams({ tab: 'project-board', projectNo: stock.projectNo })
+  await page.goto(endpoints.web + '/stock-prep?' + project)
+  await page.getByTestId('open-stock-prep-assistant').click()
+  const panel = page.getByTestId('stock-prep-assistant')
+  const ask = async text => {
+    await panel.getByRole('textbox', { name: '当前项目的问题', exact: true }).fill(text)
+    await panel.getByRole('button', { name: '查询', exact: true }).click()
+  }
+  const label = 'Synthetic · QIAN-SYNTHETIC-ROOT'
+  const name = 'Synthetic Qian purchase follow-up'
+  const form = panel.locator('.follow-up-table')
+  await step('PURCHASE_QUERY_MISMATCH', async () => {
+    await ask('查未回复')
+    await expect(panel).toContainText('本项目的哪个选项代表外购？')
+    await ask('只看外购')
+    const answer = panel.locator('.board-assistant__answer')
+    await expect(answer).toContainText(/本次核对\s*3\s*行有效记录，命中\s*1\s*行。/)
+    await expect(answer.locator('section li button')).toHaveText([label])
+    await ask('把这些做成今天的跟进表')
+    await form.locator('select').selectOption(stock.baseId)
+    await form.locator('input').fill(name)
+  })
+  const [preview] = await step('PURCHASE_PREVIEW_MISSING', () => Promise.all([
+    serverResponse(page, 'POST', draftPath),
+    form.getByRole('button', { name: '预览跟进表' }).click(),
+  ]))
+  requireStatus(preview.status(), [201], 'PURCHASE_PREVIEW_REJECTED')
+  const source = preview.request().postDataJSON().source
+  const draft = reviewData(page, preview, 'PURCHASE_PREVIEW_RESPONSE_MISSING')
+  requireCheck(source.intent === 'unanswered_purchases' && source.purchaseOption === '外购'
+    && source.projectNo === stock.projectNo && source.viewId === stock.viewId && source.sheetId === stock.sheetId
+    && draft.name === name && draft.baseId === stock.baseId && draft.recordCount === 1
+    && draft.items?.length === 1 && draft.items[0].label === label, 'PURCHASE_PREVIEW_MISMATCH')
+  await step('PURCHASE_PREVIEW_UI_MISMATCH', () => expect(form.locator('details li')).toHaveText([label]))
+  const table = await confirmTable(page, endpoints.web, form, draft, stock)
+  const follow = page.getByTestId('assistant-follow-up')
+  await step('PURCHASE_TABLE_UI_MISMATCH', () =>
+    expect(follow.locator('.follow-up__source > span')).toHaveText([label]))
+  const path = await step('PURCHASE_EDIT_FAILED', () => checkPurchaseEdit(page, endpoints, table, expect))
+  const [evidence] = await step('PURCHASE_SOURCE_REQUEST_MISSING', () => Promise.all([
+    serverResponse(page, 'GET', path),
+    follow.getByTestId('follow-up-source').click(),
+  ]))
+  const original = reviewData(page, evidence, 'PURCHASE_SOURCE_RESPONSE_MISSING')
+  requireCheck(new URL(evidence.url()).searchParams.get('viewId') === table.viewId
+    && original.baseId === stock.baseId && original.sheetId === stock.sheetId && original.viewId === stock.viewId
+    && original.recordId === stock.purchaseRootRecordId, 'PURCHASE_SOURCE_MISMATCH')
+  await verifyInspector(page, '图号', 'QIAN-SYNTHETIC-ROOT', expect)
+  const after = await purchaseSnapshot(page, stock)
+  requireCheck(isDeepStrictEqual(before, after), 'PURCHASE_SOURCE_CHANGED')
+  return { purchaseGridRows: before.size, purchaseMatches: draft.recordCount, purchaseTables: 1,
+    purchaseEditsPersisted: 1, purchaseSources: 1, purchaseRowsUnchanged: after.size }
+}
+
+async function verifyInspector(page, field, expected, expect) {
+  await step('REVIEW_SOURCE_INSPECTOR_MISMATCH', async () => {
+    await expect(page.getByTestId('record-inspector-copy-link')).toBeVisible()
+    const value = page.locator('.meta-record-drawer__field')
+      .filter({ has: page.getByText(field, { exact: true }) }).locator('.meta-record-drawer__value')
+    await expect.poll(() => value.evaluate(node => node.querySelector('input')?.value ?? node.textContent?.trim()))
+      .toBe(expected)
+  })
+}
+
 async function purchaserReview(page, web, stock, position, expect) {
   const panel = page.getByTestId(panelId)
   await step('STOCK_POSITION_UNAVAILABLE', async () => {
@@ -305,16 +481,7 @@ async function purchaserReview(page, web, stock, position, expect) {
   requireCheck(draft?.recordCount === 1 && draft?.items?.length === 1 && draft.items[0].label === stock.drawingNumber,
     'REVIEW_PREVIEW_ITEM_MISMATCH')
   await step('REVIEW_PREVIEW_UI_MISMATCH', () => expect(form.locator('details li')).toHaveText([stock.drawingNumber]))
-  const [created] = await step('REVIEW_CONFIRM_REQUEST_MISSING', () => Promise.all([
-    serverResponse(page, 'POST', `${draftPath}/${draft.draftId}/commit`),
-    form.getByRole('button', { name: confirmLabel }).click(),
-  ]))
-  requireStatus(created.status(), [201], 'REVIEW_TABLE_NOT_CREATED')
-  const table = reviewData(page, created, 'REVIEW_TABLE_RESPONSE_MISSING')
-  requireCheck(table?.sheetId && table?.viewId && table.sheetId !== stock.sheetId, 'REVIEW_TABLE_TARGET_MISMATCH')
-  await step('REVIEW_TABLE_NAVIGATION_FAILED', () =>
-    page.waitForURL(url => url.origin === web && url.pathname === `/multitable/${table.sheetId}/${table.viewId}`))
-
+  const table = await confirmTable(page, web, form, draft, stock)
   const followUp = page.getByTestId('assistant-follow-up')
   await step('REVIEW_TABLE_UI_MISMATCH', async () => {
     await expect(followUp).toContainText(stock.drawingNumber)
@@ -328,13 +495,7 @@ async function purchaserReview(page, web, stock, position, expect) {
   const original = reviewData(page, source, 'REVIEW_SOURCE_RESPONSE_MISSING')
   requireCheck(original?.baseId === stock.baseId && original?.sheetId === stock.sheetId
     && original?.viewId === stock.viewId && original?.recordId === position.recordId, 'REVIEW_SOURCE_POSITION_MISMATCH')
-  await step('REVIEW_SOURCE_INSPECTOR_MISMATCH', async () => {
-    await expect(page.getByTestId('record-inspector-copy-link')).toBeVisible()
-    const reply = page.locator('.meta-record-drawer__field')
-      .filter({ has: page.getByText('采购回复', { exact: true }) }).locator('.meta-record-drawer__value')
-    await expect.poll(() => reply.evaluate(node => node.querySelector('input')?.value ?? node.textContent?.trim()))
-      .toBe(`Synthetic ${position.name} reply`)
-  })
+  await verifyInspector(page, '采购回复', `Synthetic ${position.name} reply`, expect)
   const sourceUrl = new URL(source.url())
   return { table, draftId: draft.draftId, position, sourcePath: sourceUrl.pathname + sourceUrl.search }
 }
@@ -497,6 +658,16 @@ async function main(argv) {
         await context.unrouteAll({ behavior: 'wait' })
         await context.close()
       }
+    }
+
+    stage = 'PURCHASE_REVIEW_FAILED'
+    const purchase = await newSession(browser, 'zh-CN', endpoints, observations)
+    try {
+      const page = await stockLogin(purchase, endpoints.web, stock.accounts.purchaser)
+      Object.assign(assistantChecks, await verifyPurchase(page, endpoints, stock, expect))
+    } finally {
+      await purchase.unrouteAll({ behavior: 'wait' })
+      await purchase.close()
     }
 
     stage = 'RESTRICTED_REVIEW_FAILED'

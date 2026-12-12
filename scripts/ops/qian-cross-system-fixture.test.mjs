@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import { allowBrowserRequest, localOrigin } from './qian-cross-system-browser.mjs'
+import { allowBrowserRequest, localOrigin, purchaseEditPermit } from './qian-cross-system-browser.mjs'
 import { fixtureMutationIdentity, localDatabase, readArgs, readPrivateJson, validatePlmManifest } from './qian-cross-system-fixture.mjs'
 import { positionKey } from './qian-stock-review-config-check.mjs'
 import { deriveTargetBinding } from './stock-preparation-derive-target-binding.mjs'
@@ -117,6 +117,33 @@ test('browser accepts only explicit loopback origins and limits mutations to log
   assert.equal(check('/api/multitable/view', 'GET', 'http://192.0.2.1:39001'), false)
 })
 
+
+test('purchase edit permits one exact save from the newly created table and originating frame', () => {
+  const endpoints = { api: 'http://127.0.0.1:39003', web: 'http://127.0.0.1:39002', plm: 'http://127.0.0.1:39001' }
+  const frame = {}
+  const id = '11111111-1111-4111-8111-111111111111'
+  const table = { sheetId: 'sheet_' + id, viewId: 'view_' + id }
+  const item = { id, version: 1 }
+  const permit = purchaseEditPermit(frame, endpoints, table, item)
+  const url = endpoints.web + permit.path
+  const body = { viewId: table.viewId, version: 1, status: '跟进中', owner: 'Synthetic purchaser',
+    note: '核对到货日期\n等待供应商答复' }
+  const req = { frame: () => frame, method: () => 'PATCH', url: () => url, postDataJSON: () => body }
+  assert.equal(allowBrowserRequest(new URL(url), 'PATCH', endpoints), false)
+  for (const invalid of [
+    { frame: () => ({}) }, { method: () => 'POST' }, { url: () => endpoints.plm + permit.path },
+    { url: () => url + '?viewId=other' }, { url: () => url.replace('sheet_', 'sheet_other') },
+    { url: () => url.slice(0, -1) + '2' }, { postDataJSON: () => { throw new Error('malformed') } },
+    ...[{ viewId: 'other' }, { version: 2 }, { status: '已完成' }, { note: 'other' }, { owner: 'other' },
+      { extra: 'field' }].map(change => ({ postDataJSON: () => ({ ...body, ...change }) })),
+  ]) assert.equal(permit.consume({ ...req, ...invalid }), false)
+  assert.equal(permit.consume(req), true)
+  assert.equal(permit.consume(req), false)
+  for (const [target, row] of [
+    [{ ...table, sheetId: 'sheet_original' }, item], [{ ...table, viewId: 'unverified' }, item],
+    [table, { ...item, version: 2 }], [table, { ...item, id: '../other' }],
+  ]) assert.throws(() => purchaseEditPermit(frame, endpoints, target, row), { code: 'PURCHASE_EDIT_SCOPE_REQUIRED' })
+})
 
 test('the declared SQL fixture pins both source relationships through the production expansion digest', async () => {
   const tenantId = 'synthetic-tenant'

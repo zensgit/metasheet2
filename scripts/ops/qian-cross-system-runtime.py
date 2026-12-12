@@ -199,7 +199,9 @@ def verified_browser_counts(report) -> dict[str, int]:
     expected = {"frozenComparisons": 2, "positionLinks": 2, "singleItemPreviews": 2, "reviewTables": 2, "reviewedSources": 2,
                 "restrictedComparisons": 1, "restrictedPositionReads": 1, "restrictedPreviews": 1,
                 "sourceRevocations": 1, "receiptReplacements": 1, "stalePendingDrafts": 1,
-                "boardAnswers": 2, "purchaserViewCounts": 2, "restrictedViewCounts": 1}
+                "boardAnswers": 2, "purchaserViewCounts": 2, "restrictedViewCounts": 1,
+                "purchaseGridRows": 3, "purchaseMatches": 1, "purchaseTables": 1,
+                "purchaseEditsPersisted": 1, "purchaseSources": 1, "purchaseRowsUnchanged": 3}
     if not isinstance(report, dict):
         raise Refused("BROWSER_REPORT_INVALID")
     counts = report.get("counts")
