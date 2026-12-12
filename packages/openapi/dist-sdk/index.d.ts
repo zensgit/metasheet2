@@ -15112,6 +15112,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/multitable/sheets/{sheetId}/stock-prep-effective-demand-dates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read effective demand dates for selected project rows
+         * @description Calculates dates from the committed project tree. Parents can be on another page. Rows hidden from the caller are omitted and cannot supply dates.
+         */
+        post: operations["readStockPreparationEffectiveDemandDates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/multitable/sheets/{sheetId}/stock-prep-handoffs": {
         parameters: {
             query?: never;
@@ -29407,6 +29427,77 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["NotificationError"];
                 };
+            };
+        };
+    };
+    readStockPreparationEffectiveDemandDates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    recordIds: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Read-only date projection. An unavailable projection returns a null field ID and an empty list. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            available: boolean;
+                            manualDateFieldId: string | null;
+                            dates: {
+                                recordId: string;
+                                /** Format: date */
+                                effectiveDemandDate: string | null;
+                                /** @enum {string} */
+                                status: "manual" | "calculated" | "needs_review";
+                                valid: boolean;
+                            }[];
+                        };
+                    };
+                };
+            };
+            /** @description Invalid row selection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sheet or project access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sheet is unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
