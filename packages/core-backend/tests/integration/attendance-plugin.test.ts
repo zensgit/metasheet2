@@ -22,7 +22,7 @@ const require = createRequire(import.meta.url)
 type AttendancePluginTestModule = {
   __attendanceAutoShiftForTests?: {
     AUTO_SHIFT_AUTO_WRITE_SYSTEM_ROLE_TAG: string
-    runAttendanceAutoShiftAutoWriteOnce(db: unknown, options?: Record<string, unknown>): Promise<any>
+    runAttendanceAutoShiftAutoWriteOnce(db: unknown, options: Record<string, unknown> & { enforceSessionOrg: boolean }): Promise<any>
   }
   // Resets the plugin's module-level settings cache (60s TTL). Exposed by the plugin for test isolation.
   resetAttendanceSettingsCacheForTests?: () => void
@@ -11389,6 +11389,7 @@ attendanceIntegrationDescribe(
       if (!runner) throw new Error('auto-shift test runner missing')
       return runner(createPluginDbForTest(pool), {
         orgId,
+        enforceSessionOrg: false,
         now: new Date(`${now}T12:00:00.000Z`),
         logger: { warn: () => undefined, error: () => undefined, info: () => undefined },
         emitEvent: () => undefined,
