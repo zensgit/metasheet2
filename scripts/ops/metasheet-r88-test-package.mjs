@@ -1,0 +1,787 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import { createConnection, createServer } from 'node:net'
+import { get } from 'node:http'
+import { once } from 'node:events'
+import { createHash, randomUUID } from 'node:crypto'
+import { spawn, spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { validateWebDist } from './web-dist-retain-assets.mjs'
+
+// App content is frozen at FROZEN_COMMIT (main on 2026-12-11). The installer ships
+// beside that payload and only ever moves files inside an existing on-prem install.
+export const FROZEN_COMMIT = 'b4e7855108d9dbdb431c9992d7c4c944d2da9d92'
+// The installer never runs migrate.js. These are the migrations the frozen backend reads that the
+// 222 baseline (396b65265) may not have applied yet; check and install print them so the operator
+// compares them with kysely_migration before and after an approved migration run.
+export const MIGRATIONS_NOT_RUN = [
+  'zzzz20261205100000_allow_integration_yida_saved_connection_without_organization',
+  'zzzz20261205140000_create_org_profiles',
+  'zzzz20261122190000_create_meta_record_yjs_control',
+  'zzzz20261122210000_create_yjs_instance_heartbeats',
+  'zzzz20261209100000_multitable_base_creator',
+  'zzzz20261209120000_directory_web_login',
+  'zzzz20261210120000_directory_account_owner_reviews',
+]
+export const webDist = 'apps/web/dist'
+export const index = webDist + '/index.html'
+const assetsPrefix = webDist + '/assets/'
+const backendName = 'metasheet-backend'
+const backendEntry = 'packages/core-backend/dist/src/index.js'
+// The install layout the package is allowed to touch. Anything else is left alone.
+export const payloadRoots = [
+  webDist,
+  'packages/core-backend/dist',
+  // SQL migrations the backend's provider reads next to its build: part of the migration set.
+  'packages/core-backend/migrations',
+  'packages/core-backend/src/db/migrations/20250925_create_view_tables.sql',
+  'packages/core-backend/src/db/migrations/20250926_create_audit_tables.sql',
+  'packages/openapi/dist-sdk/index.d.ts',
+  'plugins/plugin-integration-core/index.cjs',
+  'plugins/plugin-integration-core/package.json',
+  'plugins/plugin-integration-core/plugin.json',
+  'plugins/plugin-integration-core/app.manifest.json',
+  'plugins/plugin-integration-core/lib',
+  'plugins/plugin-attendance/index.cjs',
+  'plugins/plugin-attendance/package.json',
+  'plugins/plugin-attendance/plugin.json',
+  'plugins/plugin-attendance/app.manifest.json',
+  'plugins/plugin-attendance/lib',
+  'scripts/ops/multitable-onprem-network-selfcheck.ps1',
+  'scripts/ops/multitable-onprem-network-selfcheck.sh',
+  'scripts/ops/multitable-onprem-delivery-bundle.mjs',
+  'scripts/ops/global-history-flag-manifest.mjs',
+  'scripts/ops/integration-guard-guarded-paths.mjs',
+]
+const script = fileURLToPath(import.meta.url)
+const windows = process.platform === 'win32'
+const comparable = file => windows ? file.toLowerCase() : file
+const healthHost = '127.0.0.1'
+const offline = 'PM2 backend is not online; install refused before any write'
+
+function regularFile(file) {
+  if (!fs.lstatSync(file).isFile() || comparable(fs.realpathSync.native(file)) !== comparable(path.resolve(file))) {
+    throw new Error('Expected a regular file without a linked parent: ' + file)
+  }
+  return file
+}
+
+export function hashFile(file) {
+  return createHash('sha256').update(fs.readFileSync(regularFile(file))).digest('hex')
+}
+
+function expectedHash(file, expected) {
+  if (hashFile(file) !== expected) throw new Error('File hash mismatch: ' + file)
+}
+
+function collect(root, rel, out = []) {
+  const absolute = path.join(root, rel)
+  const info = fs.lstatSync(absolute)
+  if (info.isSymbolicLink()) throw new Error('Symbolic link/reparse entry refused: ' + rel)
+  if (info.isFile()) {
+    regularFile(absolute)
+    out.push(rel)
+    return out
+  }
+  if (!info.isDirectory()) throw new Error('Non-regular payload entry: ' + rel)
+  for (const entry of fs.readdirSync(absolute, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    collect(root, rel + '/' + entry.name, out)
+  }
+  return out
+}
+
+// Sorted so the manifest and the archive are reproducible from the same tree.
+export function payloadPaths(root) {
+  const paths = []
+  for (const rel of payloadRoots) {
+    try {
+      collect(root, rel, paths)
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+      // An optional root that the frozen tree does not carry is simply skipped.
+    }
+  }
+  return [...new Set(paths)].sort()
+}
+
+export function copyNew(from, to) {
+  fs.mkdirSync(path.dirname(to), { recursive: true })
+  fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL)
+}
+
+// A crash cannot expose a partially copied file at a public or required Node path.
+function publish(from, to, hash, createOnly = false) {
+  const tmp = to + '.' + randomUUID() + '.tmp'
+  fs.mkdirSync(path.dirname(to), { recursive: true })
+  try {
+    fs.copyFileSync(from, tmp, fs.constants.COPYFILE_EXCL)
+    expectedHash(tmp, hash)
+    if (createOnly) fs.linkSync(tmp, to)
+    else fs.renameSync(tmp, to)
+  } finally {
+    if (fs.existsSync(tmp)) fs.unlinkSync(tmp)
+  }
+}
+
+function readPackage(bundle) {
+  const payload = path.join(bundle, 'payload')
+  const manifest = JSON.parse(fs.readFileSync(regularFile(path.join(bundle, 'manifest.json')), 'utf8'))
+  const { version, frozenCommit, files } = manifest
+  const { paths, assets } = payloadFiles(payload)
+  if (version !== 1 || frozenCommit !== FROZEN_COMMIT) throw new Error('Invalid package manifest')
+  if (!files || Object.keys(files).length !== paths.length) throw new Error('Package manifest does not match the payload')
+  for (const rel of paths) {
+    if (!Object.hasOwn(files, rel) || !/^[0-9a-f]{64}$/.test(files[rel])) throw new Error('Invalid manifest entry: ' + rel)
+    expectedHash(path.join(payload, rel), files[rel])
+  }
+  if (!assets.length) throw new Error('Missing packaged web assets')
+  if (!files[index]) throw new Error('Missing packaged index.html')
+  const html = fs.readFileSync(path.join(payload, index), 'utf8')
+  const entry = /<script\b[^>]*\bsrc=["'](?:\.?\/)?assets\/([^"'?#]+)["']/i.exec(html)
+  if (!entry || !assets.includes(assetsPrefix + entry[1])) throw new Error('Missing packaged entry script referenced by index.html')
+  return { files, payload, assets, id: createHash('sha256').update(JSON.stringify(files)).digest('hex').slice(0, 12) }
+}
+
+export function payloadFiles(payload) {
+  const paths = payloadPaths(payload)
+  return {
+    paths,
+    assets: paths.filter(rel => rel.startsWith(assetsPrefix)),
+  }
+}
+
+function runPm2(...args) {
+  const options = { encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }
+  const result = windows
+    ? spawnSync('cmd.exe', ['/d', '/c', 'pm2 ' + args.join(' ')], options)
+    : spawnSync('pm2', args, options)
+  if (result.status !== 0) throw new Error('PM2 ' + args[0] + ' failed for ' + backendName)
+  return result.stdout
+}
+
+function matchesPath(actual, expected) {
+  if (typeof actual !== 'string' || !path.isAbsolute(actual)) return false
+  try {
+    return comparable(fs.realpathSync.native(actual)) === comparable(expected)
+  } catch {
+    return false
+  }
+}
+
+export function readPm2Instance(root, pm2 = runPm2) {
+  let apps
+  try {
+    apps = JSON.parse(pm2('jlist'))
+  } catch {
+    throw new Error('Unable to read PM2 process metadata')
+  }
+  if (!Array.isArray(apps)) throw new Error('Invalid PM2 process metadata')
+  const matches = apps.filter(app => app?.name === backendName)
+  const [app] = matches
+  if (matches.length !== 1 || !Number.isInteger(app.pm_id) || app.pm_id < 0) {
+    throw new Error('Expected exactly one PM2 ' + backendName + ' instance')
+  }
+  const env = app.pm2_env
+  if (!matchesPath(env?.pm_cwd, root) || !matchesPath(env?.pm_exec_path, path.join(root, backendEntry))) {
+    throw new Error('PM2 backend does not match the installation directory and entry script')
+  }
+  if (!Number.isSafeInteger(env.restart_time) || env.restart_time < 0) {
+    throw new Error('Unable to verify the PM2 backend restart count')
+  }
+  const instance = { id: app.pm_id, pid: app.pid, restarts: env.restart_time, online: pm2Status(app) === 'online' }
+  // Kept off the enumerable fields so no result object or log line ever carries its values.
+  Object.defineProperty(instance, 'processEnv', { value: pm2ProcessEnv(env), enumerable: false })
+  return instance
+}
+
+// PM2 starts the process with pm2_env (env keys merged in) and also keeps them under
+// pm2_env.env. When the two disagree on a key we cannot tell which one the backend sees.
+function pm2ProcessEnv(env) {
+  const nested = env.env && typeof env.env === 'object' ? env.env : {}
+  const out = {}
+  for (const source of [nested, env]) {
+    for (const [key, value] of Object.entries(source)) {
+      if (typeof value !== 'string') continue
+      if (Object.hasOwn(out, key) && out[key] !== value) return null
+      out[key] = value
+    }
+  }
+  return out
+}
+
+// `pm2 jlist` reports the process state as pm2_env.status (what `pm2 describe` shows).
+// Once pm2_env carries a status key it is authoritative: null, numbers or objects there
+// read as not online. A top-level status is consulted only when that key is absent.
+function pm2Status(app) {
+  const env = app.pm2_env
+  return Object.hasOwn(env, 'status') ? env.status : app.status
+}
+
+function healthPeerPid(port, localPort) {
+  const options = { encoding: 'utf8', timeout: 8000, windowsHide: true }
+  if (windows) {
+    const command = [
+      "$ErrorActionPreference = 'Stop'",
+      'function IsLoopback([string]$address) {',
+      '  $ip = [Net.IPAddress]::Parse($address)',
+      '  if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }',
+      "  return $ip.Equals([Net.IPAddress]::Loopback)",
+      '}',
+      '$peers = @(Get-NetTCPConnection -State Established -LocalPort ' + port + ' -RemotePort ' + localPort + ' |',
+      '  Where-Object { (IsLoopback $_.LocalAddress) -and (IsLoopback $_.RemoteAddress) })',
+      'if ($peers.Count -eq 1) { $peers[0].OwningProcess }',
+    ].join('\n')
+    const query = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+      Buffer.from(command, 'utf16le').toString('base64')], options)
+    return query.status === 0 && /^\d+$/.test(query.stdout.trim()) ? Number(query.stdout.trim()) : null
+  }
+
+  const query = spawnSync('ss', ['-Htnp', 'state', 'established', 'sport', '=', ':' + port,
+    'dport', '=', ':' + localPort], options)
+  if (query.status !== 0) return null
+  const rows = query.stdout.trim().split('\n')
+  const pids = [...rows[0].matchAll(/\bpid=(\d+)\b/g)]
+  const loopback = /(?:^|\s)(?:127\.0\.0\.1|\[(?:::ffff:)?127\.0\.0\.1\]):\d+(?=\s|$)/g
+  return rows.length === 1 && rows[0].match(loopback)?.length === 2 && pids.length === 1 ? Number(pids[0][1]) : null
+}
+
+async function boundHealth(port, expectedPid) {
+  const signal = AbortSignal.timeout(12000)
+  const socket = createConnection({ host: healthHost, port, signal })
+  try {
+    await once(socket, 'connect')
+    // Identify the process at the other end of this exact connection before sending HTTP.
+    if (healthPeerPid(port, socket.localPort) !== expectedPid) return false
+    return await new Promise(resolve => {
+      const request = get({ host: healthHost, port, path: '/health', signal, createConnection: () => socket }, response => {
+        resolve(response.statusCode >= 200 && response.statusCode < 300)
+        response.destroy()
+      })
+      request.on('error', () => resolve(false))
+    })
+  } catch {
+    return false
+  } finally {
+    socket.destroy()
+  }
+}
+
+export function preparePm2Restart(root, port, {
+  pm2 = runPm2,
+  health = boundHealth,
+  wait = () => new Promise(resolve => setTimeout(resolve, 2000)),
+} = {}) {
+  const { id } = readPm2Instance(root, pm2)
+  function current() {
+    const app = readPm2Instance(root, pm2)
+    if (app.id !== id) throw new Error('PM2 backend instance changed during the update')
+    return app
+  }
+  return async () => {
+    const previous = current()
+    pm2('restart', String(id))
+    for (let attempt = 0; attempt < 30; attempt++) {
+      const app = current()
+      if (app.online && Number.isSafeInteger(app.pid) && app.pid > 0 &&
+        app.pid !== previous.pid && app.restarts > previous.restarts && await health(port, app.pid)) {
+        const after = current()
+        if (after.online && after.pid === app.pid && after.restarts === app.restarts) return
+      }
+      if (attempt < 29) await wait()
+    }
+    throw new Error('Could not confirm /health from the restarted PM2 backend')
+  }
+}
+
+// Windows releases the named pipe even if an interrupted installer never reaches its finally block.
+async function acquireLock(root) {
+  const name = 'metasheet-r88-' + createHash('sha256').update(root.toLowerCase()).digest('hex').slice(0, 24)
+  const address = process.platform === 'win32' ? '\\\\.\\pipe\\' + name : path.join(os.tmpdir(), name + '.sock')
+  const server = createServer(socket => socket.destroy())
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(address, resolve)
+  })
+  return server
+}
+
+function readBackup(backup) {
+  const file = path.join(backup, 'backup.json')
+  const { version, id, files } = JSON.parse(fs.readFileSync(regularFile(file), 'utf8'))
+  if (version !== 1 || typeof id !== 'string' || !files || typeof files !== 'object') {
+    throw new Error('Invalid backup metadata: ' + file)
+  }
+  for (const [rel, hash] of Object.entries(files)) {
+    if (hash === null) continue
+    if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error('Invalid backup entry: ' + rel)
+    if (!fs.existsSync(path.join(backup, rel))) throw new Error('Missing backup file: ' + rel)
+    expectedHash(path.join(backup, rel), hash)
+  }
+  return { id, files }
+}
+
+export function verifyPackage(bundle) {
+  const { files, id } = readPackage(bundle)
+  return { verified: true, frozenCommit: FROZEN_COMMIT, files: Object.keys(files).length, digest: id }
+}
+
+export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = false, prepareRestart = preparePm2Restart, pm2 = runPm2 }) {
+  if (!['check', 'install', 'rollback'].includes(mode)) throw new Error('Unknown package operation')
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local health port')
+  root = fs.realpathSync.native(root)
+  for (const rel of [webDist, 'packages/core-backend/dist']) {
+    if (!fs.statSync(path.join(root, rel)).isDirectory()) throw new Error('Not an on-prem installation root: ' + rel)
+  }
+  const { files, payload, assets, id } = readPackage(bundle)
+  const backups = path.join(root, 'output', 'r88-test-backup')
+  const backup = path.join(backups, id)
+  const touched = [...Object.keys(files).filter(rel => !rel.startsWith(assetsPrefix))].sort()
+
+  function guard(rollback) {
+    if (rollback) {
+      if (!fs.existsSync(backup)) throw new Error('Missing backup for rollback: ' + backup)
+      return readBackup(backup)
+    }
+    validateWebDist(path.join(payload, webDist), path.join(root, webDist))
+    return null
+  }
+
+  const recorded = guard(mode === 'rollback')
+  const instance = readPm2Instance(root, pm2)
+  // Rollback must not overwrite anything changed after this package was installed.
+  if (mode === 'rollback') unchangedSinceInstall(recorded)
+  if (mode === 'install' && !instance.online) throw new Error(offline)
+  if (dryRun || mode === 'check') {
+    return {
+      checked: true,
+      root,
+      backup,
+      pm2: { id: instance.id, pid: instance.pid, online: instance.online },
+      frozenCommit: FROZEN_COMMIT,
+      files: Object.keys(files).length,
+      serverFiles: touched.length,
+      currentIndex: fs.existsSync(path.join(root, index)) ? hashFile(path.join(root, index)) : null,
+      packagedIndex: files[index],
+      previousBackup: fs.existsSync(backup),
+      migrationsNotRunByInstaller: MIGRATIONS_NOT_RUN,
+    }
+  }
+
+  // Each installed file must still be what this package published, or what the backup holds
+  // when a failed install already restored it. Anything else is a later change: stop.
+  function unchangedSinceInstall(snapshot) {
+    for (const rel of Object.keys(snapshot.files)) {
+      const live = path.join(root, rel)
+      const current = fs.existsSync(live) ? hashFile(live) : null
+      if (current !== files[rel] && current !== snapshot.files[rel]) {
+        throw new Error('Installed file changed after this package was installed; rollback refused before any write: ' + rel)
+      }
+    }
+  }
+
+  const lock = await acquireLock(root)
+  try {
+    // Re-read under the lock: the state seen before it may be stale.
+    const locked = readPm2Instance(root, pm2)
+    if (locked.id !== instance.id) throw new Error('PM2 backend instance changed during the update')
+    if (mode === 'install' && !locked.online) throw new Error(offline)
+    const restart = prepareRestart(root, port)
+
+    async function restore() {
+      const snapshot = guard(true) ?? readBackup(backup)
+      for (const rel of Object.keys(snapshot.files)) {
+        const live = path.join(root, rel)
+        const previous = snapshot.files[rel]
+        if (previous === null) {
+          if (fs.existsSync(live)) fs.unlinkSync(live)
+        } else {
+          publish(path.join(backup, rel), live, previous)
+        }
+      }
+      await restart()
+    }
+
+    if (mode === 'rollback') {
+      unchangedSinceInstall(readBackup(backup))
+      await restore()
+      return { mode, backup }
+    }
+
+    // Publish a complete backup before touching the live tree. Keep it across rollback/re-install.
+    if (!fs.existsSync(backup)) {
+      fs.mkdirSync(backups, { recursive: true })
+      if (comparable(fs.realpathSync.native(backups)) !== comparable(backups)) throw new Error('Linked backup directory refused')
+      const temp = backup + '.' + randomUUID()
+      fs.mkdirSync(temp)
+      const previous = {}
+      for (const rel of touched) {
+        const live = path.join(root, rel)
+        if (fs.existsSync(live)) {
+          copyNew(live, path.join(temp, rel))
+          previous[rel] = hashFile(live)
+          expectedHash(path.join(temp, rel), previous[rel])
+        } else {
+          previous[rel] = null
+        }
+      }
+      fs.writeFileSync(path.join(temp, 'backup.json'), JSON.stringify({ version: 1, id, files: previous }, null, 2) + '\n')
+      fs.renameSync(temp, backup)
+    } else {
+      const existing = readBackup(backup)
+      if (existing.id !== id) throw new Error('Backup directory holds a different package digest')
+    }
+    for (const rel of assets) {
+      const to = path.join(root, rel)
+      if (fs.existsSync(to)) {
+        if (hashFile(to) !== files[rel]) throw new Error('Existing web asset collides with the package: ' + rel)
+      } else {
+        publish(path.join(payload, rel), to, files[rel], true)
+      }
+    }
+    try {
+      // Everything except the web entry and the immutable assets; the entry moves after /health.
+      for (const rel of Object.keys(files).filter(rel => rel !== index && !rel.startsWith(assetsPrefix))) {
+        publish(path.join(payload, rel), path.join(root, rel), files[rel])
+      }
+      await restart()
+      // The frontend entry moves last, only after the restarted backend answers /health.
+      expectedHash(path.join(payload, index), files[index])
+      publish(path.join(payload, index), path.join(root, index), files[index])
+    } catch (error) {
+      try { await restore() } catch (recovery) { throw new Error(error.message + '; rollback needs attention: ' + recovery.message) }
+      throw new Error(error.message + '; restored the previous release')
+    }
+    return { mode, backup, pm2: { id: instance.id }, migrationsNotRunByInstaller: MIGRATIONS_NOT_RUN }
+  } finally {
+    await new Promise(resolve => lock.close(resolve))
+  }
+}
+
+export const runnerFile = 'metasheet-r88-migration-runner.cjs'
+const runnerPrefix = '@@metasheet-r88-migrations@@'
+// The compiled backend code the runner connects and migrates through; it must be this package's.
+const runnerDependencies = [
+  'packages/core-backend/dist/src/db/db.js',
+  'packages/core-backend/dist/src/db/migrate.js',
+  'packages/core-backend/dist/src/db/migration-provider.js',
+  'packages/core-backend/dist/src/integration/db/connection-pool.js',
+  'packages/core-backend/dist/src/integration/db/connection-config.js',
+  'packages/core-backend/dist/src/security/SecretManager.js',
+]
+
+// A receipt is trusted only when it is complete and well-formed; anything else is "unknown".
+export function parseRunnerReceipt(stdout, status) {
+  const line = String(stdout ?? '').split(/\r?\n/).reverse().find(text => text.startsWith(runnerPrefix))
+  const unknown = reason => ({ ok: false, phase: 'receipt', committed: 'unknown', reason })
+  // No receipt says nothing about the database: the runner may have died after its COMMIT.
+  if (!line) return unknown('The migration runner returned no result (exit ' + status + ')')
+  let receipt
+  try {
+    receipt = JSON.parse(line.slice(runnerPrefix.length))
+  } catch {
+    return unknown('The migration runner result is unreadable or truncated (exit ' + status + ')')
+  }
+  const names = value => Array.isArray(value) && value.every(name => typeof name === 'string')
+  const valid = receipt && typeof receipt === 'object' && typeof receipt.ok === 'boolean' &&
+    (receipt.committed === undefined || [true, false, 'unknown'].includes(receipt.committed)) &&
+    (receipt.target === undefined || (typeof receipt.target === 'string' && /^[0-9a-f]{16}$/.test(receipt.target))) &&
+    (receipt.pending === undefined || names(receipt.pending)) && (receipt.migrated === undefined || names(receipt.migrated)) &&
+    (receipt.pendingAfter === undefined || names(receipt.pendingAfter)) &&
+    (receipt.committed !== true || (typeof receipt.target === 'string' && names(receipt.migrated)))
+  return valid ? receipt : unknown('The migration runner result is malformed (exit ' + status + ')')
+}
+
+const gatePrefix = '@@metasheet-r88-gate@@'
+
+// list / confirm run synchronously. apply runs with a gate: right before COMMIT the runner prints a
+// GATE line and waits; gate() answers (COMMIT only when it returns true, anything else rolls back).
+export function runMigrationRunner(bundle, root, args, env, { gate } = {}) {
+  const command = [path.join(bundle, runnerFile), ...args]
+  if (!gate) {
+    // stderr goes straight to the operator's console; only the prefixed stdout line is read.
+    const result = spawnSync(process.execPath, command,
+      { cwd: root, env, encoding: 'utf8', timeout: 15 * 60000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'] })
+    return parseRunnerReceipt(result.stdout, result.status)
+  }
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, command, { cwd: root, env, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] })
+    let stdout = ''
+    let answered = false
+    const timer = setTimeout(() => child.kill(), 15 * 60000)
+    child.stdin.on('error', () => {})
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', chunk => {
+      stdout += chunk
+      if (!answered && stdout.split(/\r?\n/).some(line => line.startsWith(gatePrefix))) {
+        answered = true
+        let commit = false
+        try {
+          commit = gate() === true
+        } catch {
+          commit = false
+        }
+        child.stdin.end(commit ? 'COMMIT\n' : 'ABORT\n')
+      }
+    })
+    child.on('close', status => {
+      clearTimeout(timer)
+      if (!answered) child.stdin.destroy()
+      resolve(parseRunnerReceipt(stdout, status))
+    })
+  })
+}
+
+const sameNames = (a, b) => a.length === b.length && [...a].sort().every((name, i) => name === [...b].sort()[i])
+
+export class MigrationsCommittedError extends Error {
+  constructor(message, result) {
+    super(message)
+    this.result = result
+  }
+}
+
+export class MigrationsUnknownError extends Error {
+  constructor(message, result) {
+    super(message)
+    this.result = result
+  }
+}
+
+// Migrations run against the database the running PM2 backend resolves (through its own compiled
+// SecretManager and connection code, with that process's environment), only for an approved list
+// bound to the target fingerprint of the read-only listing. Output carries names and the fingerprint only.
+export async function migrations({ bundle, root, port = 8900, approved = null, target = null, preflight = false, pm2 = runPm2, runner = runMigrationRunner, prepareRestart = preparePm2Restart }) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local health port')
+  root = fs.realpathSync.native(root)
+  const { files, payload } = readPackage(bundle)
+  // Every runner call uses this package's payload (backend build and SQL migrations), before and
+  // after installing, so the migration set never depends on what an installation still carries.
+  const modules = [path.join(root, 'packages', 'core-backend', 'node_modules'), path.join(root, 'node_modules')]
+  const run = (args, env, extra) => runner(bundle, root, args, { ...env, METASHEET_R88_DIST_ROOT: path.resolve(payload),
+    NODE_PATH: [...modules, env.NODE_PATH].filter(Boolean).join(path.delimiter) }, extra)
+  if (preflight) {
+    // Read-only, before installing, against the database the running backend uses.
+    if (approved !== null) throw new Error('--preflight only lists')
+    const instance = readPm2Instance(root, pm2)
+    if (!instance.processEnv) throw new Error('PM2 reports conflicting environment values for the backend; the target database cannot be confirmed')
+    if (!instance.online) throw new Error('The PM2 backend must be online so the database it uses can be confirmed; stopped')
+    const seen = run(['list'], instance.processEnv)
+    if (!seen.ok || !Array.isArray(seen.pending) || typeof seen.target !== 'string') throw new Error(seen.reason || 'Unable to list pending migrations')
+    const outside = seen.pending.filter(name => !MIGRATIONS_NOT_RUN.includes(name))
+    if (outside.length) throw new Error('Pending migrations outside this package scope; stopped: ' + outside.join(', '))
+    const file = instance.processEnv.SECRET_PROVIDER === 'file' && instance.processEnv.SECRET_FILE_PATH
+    // Read-only too: can the running backend process be tied to that database at this site? If not
+    // (no process id, or a port forward / proxy between backend and database), --apply will refuse.
+    let probe = { ok: false, reason: 'PM2 reports no process id for the backend' }
+    if (Number.isSafeInteger(instance.pid) && instance.pid > 0) {
+      let secret = null
+      if (file) {
+        try { secret = createHash('sha256').update(fs.readFileSync(path.resolve(root, instance.processEnv.SECRET_FILE_PATH))).digest('hex') } catch { secret = null }
+      }
+      probe = run(['confirm', seen.target, String(instance.pid), ...(secret ? [secret] : [])], instance.processEnv)
+      if (probe.ok && probe.target !== seen.target) probe = { ok: false, reason: 'confirmation named another database' }
+    }
+    return { root, preflight: true, target: seen.target, secretSource: file ? 'file' : 'env', migrations: seen.migrations, pending: seen.pending, packageScope: MIGRATIONS_NOT_RUN,
+      backendConnectionConfirmed: probe.ok === true, ...(probe.ok ? {} : { backendConnectionReason: probe.reason || 'confirmation failed' }) }
+  }
+  for (const rel of runnerDependencies) {
+    const live = path.join(root, rel)
+    if (!files[rel] || !fs.existsSync(live) || hashFile(live) !== files[rel]) {
+      throw new Error('The installed backend is not the one from this package (' + rel + '); install the package first')
+    }
+  }
+  // The runner resolves the database from the process environment of this running backend.
+  function backend() {
+    const instance = readPm2Instance(root, pm2)
+    if (!instance.processEnv) throw new Error('PM2 reports conflicting environment values for the backend; the target database cannot be confirmed')
+    if (!instance.online) throw new Error('The PM2 backend must be online so the database it uses can be confirmed; stopped')
+    return instance
+  }
+  // Mirrors SecretManager#createProvider (path resolved against the backend's working directory).
+  const secretFileOf = env => env.SECRET_PROVIDER === 'file' && env.SECRET_FILE_PATH ? path.resolve(root, env.SECRET_FILE_PATH) : null
+  const secretHash = file => {
+    try {
+      return createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+    } catch {
+      return null
+    }
+  }
+  const list = () => {
+    const instance = backend()
+    return run(['list'], instance.processEnv)
+  }
+  const listed = list()
+  if (!listed.ok || listed.committed !== false && listed.committed !== undefined || !Array.isArray(listed.pending) || typeof listed.target !== 'string') {
+    throw new Error(listed.reason || 'Unable to list pending migrations')
+  }
+  const outside = listed.pending.filter(name => !MIGRATIONS_NOT_RUN.includes(name))
+  if (outside.length) throw new Error('Pending migrations outside this package scope; stopped: ' + outside.join(', '))
+  const secretFile = secretFileOf(backend().processEnv)
+  // With a file secret the running backend may still hold what the file said at its start: apply
+  // restarts it on the current file first (under the lock), so the listing alone binds nothing.
+  const result = { root, target: listed.target, migrations: listed.migrations, pending: listed.pending, packageScope: MIGRATIONS_NOT_RUN,
+    secretSource: secretFile ? 'file' : 'env', ...(secretFile ? { applyRestartsBackendFirst: true } : {}) }
+  if (approved === null) return { ...result, listed: true }
+
+  if (typeof target !== 'string' || !/^[0-9a-f]{16}$/.test(target)) throw new Error('--apply needs --target <target from the approved listing>')
+  if (listed.target !== target) throw new Error('The backend now resolves a different database than the approved listing; stopped')
+  if (!approved.length || !sameNames(listed.pending, approved)) {
+    throw new Error('Pending migrations do not match the approved list; stopped. Pending: ' + (listed.pending.join(', ') || '(none)'))
+  }
+  const lock = await acquireLock(root)
+  try {
+    const restart = prepareRestart(root, port)
+    let secretBytes = null
+    // The same PM2 instance: same process id, same restart count, still online.
+    const sameInstance = (a, b) => a.id === b.id && a.pid === b.pid && a.restarts === b.restarts && a.online && b.online
+    // The backend process PM2 runs now must itself hold a connection that is a session of the approved
+    // database (matched by the runner through the OS socket table of that PID). PM2 is read before and
+    // after: a process replaced or restarted meanwhile is not the one that was confirmed.
+    const confirm = secret => {
+      const instance = backend()
+      if (!Number.isSafeInteger(instance.pid) || instance.pid <= 0) return { ok: false, reason: 'PM2 reports no process id for the backend' }
+      const seen = run(['confirm', target, String(instance.pid), ...(secret ? [secret] : [])], instance.processEnv)
+      if (!seen.ok || seen.target !== target) return { ok: false, reason: seen.reason || 'confirmation failed' }
+      if (!sameInstance(instance, readPm2Instance(root, pm2))) return { ok: false, reason: 'PM2 replaced or restarted the backend during the confirmation' }
+      return { ...seen, instance }
+    }
+    if (secretFile) {
+      // Bind the backend to the current secret file: the file must resolve the approved target and
+      // list, then keep the same bytes across a confirmed restart of the backend and the run itself.
+      const before = secretHash(secretFile)
+      const again = list()
+      if (!before || !again.ok || again.target !== target || !Array.isArray(again.pending) || !sameNames(again.pending, approved)) {
+        throw new Error('The secret file no longer resolves the approved target and list; nothing was migrated; stopped')
+      }
+      if (secretHash(secretFile) !== before) throw new Error('The secret file changed during the check; nothing was migrated; stopped')
+      try {
+        await restart()
+      } catch (error) {
+        throw new Error('The backend restart before migrating failed; nothing was migrated: ' + error.message)
+      }
+      if (secretHash(secretFile) !== before) throw new Error('The secret file changed while the backend restarted; nothing was migrated; stopped')
+      if (secretFileOf(backend().processEnv) !== secretFile) throw new Error('The backend secret configuration changed; nothing was migrated; stopped')
+      secretBytes = before
+    }
+    // Before migrating (both secret sources): the running backend process is on the approved database.
+    let seen = confirm(secretBytes)
+    if (!seen.ok) throw new Error('The running backend is not confirmed on the approved database; nothing was migrated: ' + (seen.reason || 'unknown'))
+    // Bound to that process: if PM2 replaced or restarted it since, confirm the new one once more.
+    if (!sameInstance(seen.instance, readPm2Instance(root, pm2))) {
+      seen = confirm(secretBytes)
+      if (!seen.ok) throw new Error('The PM2 backend changed after it was confirmed and the new process is not confirmed; nothing was migrated: ' + (seen.reason || 'unknown'))
+      if (!sameInstance(seen.instance, readPm2Instance(root, pm2))) throw new Error('The PM2 backend keeps changing; nothing was migrated; stopped')
+    }
+    // The runner re-checks target and list inside the database migration lock, runs nothing else, and
+    // rolls back unless the confirmed process is still alive right before COMMIT.
+    const args = ['apply', target, [...approved].sort().join(','), String(seen.instance.pid), ...(secretBytes ? [secretBytes] : [])]
+    // Right before COMMIT (migration lock held) PM2 must still run exactly the confirmed instance.
+    const gate = () => {
+      try {
+        return sameInstance(seen.instance, readPm2Instance(root, pm2))
+      } catch {
+        return false
+      }
+    }
+    const ran = await run(args, seen.instance.processEnv, { gate })
+    // A committed receipt must come from the approved target; otherwise its outcome is not ours to report.
+    if (ran.committed === true && ran.target !== target) {
+      ran.committed = 'unknown'
+      ran.reason = 'The receipt names another database than the approved target'
+    }
+    if (ran.committed === 'unknown' || (ran.committed !== true && ran.committed !== false)) {
+      // Never restart or re-run on an unknown outcome. Read the ledger (read-only) of the approved
+      // target only, and report it.
+      let ledger
+      try {
+        const now = list()
+        if (!now.ok || !Array.isArray(now.pending) || typeof now.target !== 'string') ledger = { error: now.reason || 'ledger read failed' }
+        else if (now.target !== target) ledger = { error: 'the backend now resolves another database than the approved target' }
+        else ledger = { target: now.target, executed: approved.filter(name => !now.pending.includes(name)).sort(), notExecuted: approved.filter(name => now.pending.includes(name)).sort() }
+      } catch (error) {
+        ledger = { error: error.message }
+      }
+      const unknown = { ...result, committed: 'unknown', restarted: false, ledger }
+      throw new MigrationsUnknownError('Commit state unknown: ' + (ran.reason || 'no receipt') + '. Read-only ledger check: ' +
+        (ledger.error ? 'failed (' + ledger.error + ')' : 'executed ' + (ledger.executed.join(', ') || '(none)') + '; not executed ' + (ledger.notExecuted.join(', ') || '(none)')) +
+        '. Do not restart or re-run; report this output', unknown)
+    }
+    if (!ran.committed) {
+      throw new Error('Migrations not committed; the database is unchanged by this run: ' + (ran.reason || 'unknown') +
+        (ran.failed?.length ? ' (failed: ' + ran.failed.join(', ') + ')' : ''))
+    }
+    const migrated = ran.migrated ?? []
+    const committed = { ...result, committed: true, migrated, restarted: false }
+    if (!ran.ok) {
+      throw new MigrationsCommittedError('Migrations committed but did not match the approved list exactly; the database is NOT rolled back. Committed: ' +
+        (migrated.join(', ') || '(none)') + '; pending after: ' + ((ran.pendingAfter ?? []).join(', ') || '(none)'), committed)
+    }
+    // From here on the migrations are committed: every failure keeps and reports the committed list.
+    let restarted = false
+    try {
+      await restart()
+      restarted = true
+      // The restarted backend must be on the approved database, whatever its configuration says now.
+      const after = secretBytes && secretHash(secretFile) !== secretBytes
+        ? { ok: false, reason: 'the secret file changed after the migration started' }
+        : confirm(secretBytes)
+      if (!after.ok) throw new Error('The restarted backend is not confirmed on the approved database: ' + (after.reason || 'unknown'))
+    } catch (error) {
+      throw new MigrationsCommittedError('Migrations committed; the database is NOT rolled back. Committed: ' + migrated.join(', ') + '. ' +
+        (restarted ? error.message + '. Check which database the backend uses before serving' : 'Backend restart failed: ' + error.message + '. Recover the backend service') +
+        '; do not re-run or roll back the migrations', { ...committed, restarted, backendConfirmed: false })
+    }
+    return { ...committed, pendingAfter: 0, restarted: true, backendConfirmed: true }
+  } finally {
+    await new Promise(resolve => lock.close(resolve))
+  }
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(script)) {
+  try {
+    const [mode, ...args] = process.argv.slice(2)
+    const dryRun = args.at(-1) === '--dry-run'
+    if (dryRun) args.pop()
+    if (mode === 'verify') {
+      if (args.length !== 0) throw new Error('Usage: verify (no arguments)')
+      console.log(JSON.stringify(verifyPackage(path.dirname(script))))
+    } else if (mode === 'migrations') {
+      if (dryRun) throw new Error('migrations lists by default; --dry-run is not used')
+      const take = flag => {
+        const at = args.indexOf(flag)
+        if (at === -1) return undefined
+        const [, value] = args.splice(at, 2)
+        if (!value || value.startsWith('--')) throw new Error(flag + ' needs a value')
+        return value
+      }
+      const preflight = args.includes('--preflight')
+      if (preflight) args.splice(args.indexOf('--preflight'), 1)
+      const apply = take('--apply')
+      const target = take('--target')
+      if (args.length < 1 || args.length > 2 || (target !== undefined && apply === undefined) || (preflight && apply !== undefined)) {
+        throw new Error('Usage: migrations <installation> [health-port] [--preflight | --apply <name,name,...> --target <target>]')
+      }
+      const approved = apply === undefined ? null : apply.split(',').map(name => name.trim()).filter(Boolean)
+      const result = await migrations({ bundle: path.dirname(script), root: args[0], port: Number(args[1] ?? 8900), approved, target: target ?? null, preflight })
+      console.log(JSON.stringify(result))
+    } else if (!['install', 'check', 'rollback'].includes(mode) || args.length < 1 || args.length > 2) {
+      throw new Error('Usage: verify | check|install|rollback <installation> [health-port] [--dry-run] | migrations <installation> [health-port] [--apply <names> --target <target>]')
+    } else {
+      const result = await applyPackage({ mode, root: args[0], port: Number(args[1] ?? 8900), dryRun, bundle: path.dirname(script) })
+      console.log(JSON.stringify(result))
+    }
+  } catch (error) {
+    console.error('[metasheet-r88-test-package] ' + error.message)
+    if (error instanceof MigrationsCommittedError) {
+      // Committed migrations are reported on stdout as well, with a distinct exit code.
+      console.log(JSON.stringify(error.result))
+      process.exitCode = 3
+    } else if (error instanceof MigrationsUnknownError) {
+      console.log(JSON.stringify(error.result))
+      process.exitCode = 4
+    } else {
+      process.exitCode = 1
+    }
+  }
+}

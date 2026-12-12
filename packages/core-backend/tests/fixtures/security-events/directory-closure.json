@@ -1052,6 +1052,45 @@
       "a67e40c22251231f33cd85e8e4e356eb972b7aa4f105ceee3afbdca0f1613b30"
     ],
     [
+      "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ createCoreBackendMigrationProvider }",
+      "e5158e48e82b8a584d19c3ed7f8e8953dc70fc65ce41363d2d039ff1d8672e7a"
+    ],
+    [
+      "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ db }",
+      "5c8b806bb38fa1d25d200e27d9ff640996df39795d8007f60064dcf7c6ace153"
+    ],
+    [
+      "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ poolManager }",
+      "8494bc3aeca78171268905a461e96387210d4096e446edeb8011addc52d38c01"
+    ],
+    [
+      "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ sql }",
+      "0c7f88d101eed9338c16cc2c261bf563433ae6ef842a3f3316757c4a943630ab"
+    ],
+    [
+      "scripts/ops/metasheet-r88-migration-runner.cjs",
+      "require",
+      "loader-reference",
+      "{ sql }",
+      "7e62694915f0ac0260d03b2ab2ce19f0efc3270c8a2ce7bf0941b0258dae38b3"
+    ],
+    [
       "scripts/ops/multitable-l1-battery.mjs",
       "createRequire",
       "loader-reference",
