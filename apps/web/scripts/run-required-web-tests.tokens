@@ -41,6 +41,7 @@ approval-department-field
 approval-detail-can-decide-current-node
 approval-detail-column-row-key
 approval-detail-field
+approval-detail-handler
 approval-detail-instance-consistency
 approval-detail-record-table
 approval-detail-return-candidates
@@ -551,6 +552,7 @@ StockPreparationDiffSummaryExport
 StockPreparationExceptionQueueView
 StockPreparationGettingStarted
 StockPreparationHandoff
+stock-prep-flow-context.spec.ts
 StockPreparationHomeQueryLabels
 StockPreparationInstallRun
 StockPreparationInstallView

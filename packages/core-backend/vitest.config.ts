@@ -1959,6 +1959,8 @@ export default defineConfig({
       // real-DB step, where DATABASE_URL is set and the in-suite sentinel fails-not-skips.
       'tests/integration/stock-preparation-fieldperm-write-gate-realdb.test.ts',
       'tests/integration/stock-preparation-row-handoffs.db.test.ts',
+      // Executes in the migrated multitable DB lane, never as a no-DB skipped suite.
+      'tests/integration/stock-preparation-handoff-flow.db.test.ts',
       'tests/integration/stock-preparation-row-handoff-migration.db.test.ts',
       'tests/integration/stock-preparation-request-record-approval.db.test.ts',
       // multitable-view-config.api.test.ts uses an in-file MOCK pool (no live DB) and

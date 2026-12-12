@@ -1720,6 +1720,8 @@ exec npx vitest run \
   approval-graph-topology-edit \
   approval-handler-node-authoring \
   approval-handler-node-config \
+  approval-detail-handler \
+  stock-prep-flow-context.spec.ts \
   approval-instant-display \
   approval-leave-preset-boundary-note \
   approval-local-day-range \

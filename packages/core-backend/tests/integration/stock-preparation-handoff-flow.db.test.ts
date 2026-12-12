@@ -23,6 +23,9 @@ import {
 } from '../../src/multitable/stock-preparation-row-handoff'
 import type { ApprovalNode, RuntimePolicy } from '../../src/types/approval-product'
 
+if (process.env.EXPECT_DB === '1' && !process.env.DATABASE_URL) {
+  throw new Error('The stock-preparation handoff flow DB gate requires DATABASE_URL')
+}
 const suite = process.env.DATABASE_URL ? describe.sequential : describe.skip
 
 suite('stock-preparation selected batch to native approval instance', () => {
