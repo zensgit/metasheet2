@@ -1153,10 +1153,11 @@ export interface ApprovalActionRequest {
    * version the write lands on. Passing it here makes it a real precondition again: the check and
    * the write happen in ONE transaction under ONE lock, the way the doors' inline DML used to.
    *
-   * The handler detail UI also sends its read version through `/actions`.
    * Callers that omit this precondition retain their existing behavior.
    */
   expectedVersion?: number
+  /** Version displayed by the handler form, checked under the instance lock after action eligibility. */
+  handlerVersion?: number
 }
 
 export interface ApprovalTemplateListItemDTO {

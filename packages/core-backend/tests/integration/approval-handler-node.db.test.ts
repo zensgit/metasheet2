@@ -822,6 +822,9 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
     expect(Number.isSafeInteger(version)).toBe(true)
     const body = { action: 'handle', comment: 'First task done', expectedVersion: version }
     expect((await act(iid, h1Tok, body)).status).toBe(200)
+    const outsider = await act(iid, otherTok, body)
+    expect(outsider.status).toBe(403)
+    expect(await outsider.json()).not.toHaveProperty('error.details.currentVersion')
     const stale = await act(iid, h1Tok, body)
     expect(stale.status).toBe(409)
     expect(errorCode(await stale.json() as ErrorBody)).toBe('APPROVAL_VERSION_CONFLICT')

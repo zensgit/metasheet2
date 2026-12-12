@@ -45989,7 +45989,10 @@
           },
           "404": {
             "description": "Malformed",
-            "missing or unreadable approval instance": null
+            "missing or unreadable approval instance or source sheet": null
+          },
+          "410": {
+            "description": "Source sheet is deleted"
           }
         }
       }

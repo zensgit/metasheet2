@@ -1,4 +1,4 @@
-import { canAccessBoundHandoffOrg } from './approval-instance-readability'
+import { canAccessBoundHandoffOrg, canReadApprovalInstance } from './approval-instance-readability'
 import { acquireBusinessTripRequestPrefixV1 } from '../attendance/attendance-business-trip-locks'
 import crypto from 'crypto'
 import { pool } from '../db/pg'
@@ -12043,8 +12043,6 @@ export class ApprovalProductService {
       // This is the half that makes the legacy doors' published `version` precondition REAL again
       // after they hand their own row lock back (see `ApprovalActionRequest.expectedVersion`): the
       // check below and the write at the end of this method are one transaction under one lock.
-      // The handler UI also supplies its read version through /actions. Other callers that omit
-      // the precondition retain their existing behavior.
       if (request.expectedVersion !== undefined && instance.version !== request.expectedVersion) {
         throw new ServiceError(
           'Approval instance version mismatch',
@@ -12154,6 +12152,15 @@ export class ApprovalProductService {
       const actorCanAct = actorAssignments.length > 0
       const nextVersion = instance.version + 1
 
+      // A previous handler may repeat a submit after their seat has closed. Only someone who
+      // can see this instance may learn its new version. The cancel-round gate already ran.
+      if (request.action === 'handle' && request.handlerVersion !== undefined
+        && request.handlerVersion !== instance.version
+        && (actorCanAct || await canReadApprovalInstance(client, actor.userId, id))) {
+        throw new ServiceError('Approval instance version mismatch', 409, 'APPROVAL_VERSION_CONFLICT', {
+          currentVersion: instance.version,
+        })
+      }
       if (request.action !== 'revoke' && !actorCanAct) {
         throw new ServiceError('Approval assignment not found for actor', 403, 'APPROVAL_ASSIGNMENT_REQUIRED')
       }

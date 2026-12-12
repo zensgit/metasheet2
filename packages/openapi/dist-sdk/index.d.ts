@@ -30066,6 +30066,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Source sheet is deleted */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     putAdminOrgProfileLogo: {

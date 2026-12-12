@@ -648,6 +648,15 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
       expect(batch.status).toBe('completed')
       expect(batch.flows.completionCc).toMatchObject({ status: 'completed', templateId: ccTemplate })
       expect((await q("SELECT COUNT(*)::int AS count FROM approval_records WHERE instance_id=$1 AND action='cc'", [batch.flows.completionCc.instanceId])).rows).toEqual([{ count: 1 }])
+      await q('UPDATE meta_sheets SET deleted_at=now() WHERE id=$1', [sheet])
+      try {
+        const unavailable = await get(contextPath, x)
+        expect([403, 404, 410]).toContain(unavailable.status)
+        expect(unavailable.body.data).toBeUndefined()
+        expect(JSON.stringify(unavailable.body)).not.toContain(selected[0])
+      } finally {
+        await q('UPDATE meta_sheets SET deleted_at=NULL WHERE id=$1', [sheet])
+      }
 
       writeFileSync(conf, JSON.stringify(config))
       const returnedId = `${sheet}-returned`

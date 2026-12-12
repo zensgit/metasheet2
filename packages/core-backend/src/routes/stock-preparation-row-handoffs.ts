@@ -268,7 +268,8 @@ export function createStockPreparationHandoffFlowDependencies() {
       const access = await loadDatabaseFreshRecoveryAccess(q, flow.actorId)
       if (!access.userId) denied()
       const auth = await resolveSheetCapabilitiesForAccess(q, flow.sheetId, access)
-      if (!auth.capabilities.canRead || auth.sheetLiveness !== 'live') denied()
+      if (!auth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN', '没有读取此交接的权限')
+      if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(flow.sheetId, auth.sheetLiveness)
       const s = await governedScope(flow.sheetId, q, auth, flow.actorId)
       if (!s?.canReadHandoffs || !s.operate || s.tenant !== flow.tenantId || s.project !== flow.projectNo) denied()
       const batch = await loadBatch(q, flow.sheetId, flow.tenantId, flow.batchId)
@@ -281,7 +282,8 @@ export function createStockPreparationHandoffFlowDependencies() {
         const decisionAccess = await loadDatabaseFreshRecoveryAccess(q, flow.evidenceActorId)
         if (!decisionAccess.userId) denied()
         const decisionAuth = await resolveSheetCapabilitiesForAccess(q, flow.sheetId, decisionAccess)
-        if (!decisionAuth.capabilities.canRead || decisionAuth.sheetLiveness !== 'live') denied()
+        if (!decisionAuth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN', '没有读取此交接的权限')
+        if (decisionAuth.sheetLiveness !== 'live') throw new SheetNotLiveError(flow.sheetId, decisionAuth.sheetLiveness)
         const viewer = await governedScope(flow.sheetId, q, decisionAuth, flow.evidenceActorId)
         if (!viewer || viewer.tenant !== flow.tenantId || viewer.project !== flow.projectNo) denied()
         const visible = await inspectRecords(q, viewer, items.map((item) => item.record_id), false)
@@ -719,7 +721,8 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
           WHERE f.instance_id=$1 AND h.project_sealed_at IS NULL`, [req.params.instanceId])).rows[0] as HandoffBatch | undefined
         if (!linked) return null
         const auth = await resolveSheetCapabilitiesForAccess(query, linked.sheet_id, access)
-        if (!auth.capabilities.canRead || auth.sheetLiveness !== 'live') return null
+        if (!auth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN', '没有读取此交接的权限')
+        if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(linked.sheet_id, auth.sheetLiveness)
         const s = await governedScope(linked.sheet_id, query, auth, access.userId)
         if (!s || s.tenant !== linked.tenant_id || s.project !== linked.project_no) return null
         const items = await loadItems(query, linked.id)

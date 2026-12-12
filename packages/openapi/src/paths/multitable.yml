@@ -2342,4 +2342,5 @@ paths:
                     allOf: [{ $ref: '#/components/schemas/StockPrepFlowContext' }]
         '401': { description: Authentication required }
         '403': { description: Approval read permission or project membership denied }
-        '404': { description: Malformed, missing or unreadable approval instance }
+        '404': { description: Malformed, missing or unreadable approval instance or source sheet }
+        '410': { description: Source sheet is deleted }
