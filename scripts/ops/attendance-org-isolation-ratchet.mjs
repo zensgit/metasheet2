@@ -245,6 +245,43 @@ const REPORT_RESOLVER_ROUTES = new Set([
   'POST /api/attendance/report-sync-jobs/:id/cancel',
   'POST /api/attendance/report-sync-jobs/:id/run-next-page',
 ])
+// S3a includes five compatibility POST mounts that share their PUT handler.
+const ADMIN_CONFIG_RESOLVER_ROUTES = new Set([
+  'DELETE /api/attendance/approval-flows/:id',
+  'DELETE /api/attendance/leave-types/:id',
+  'DELETE /api/attendance/overtime-rules/:id',
+  'DELETE /api/attendance/payroll-cycles/:id',
+  'DELETE /api/attendance/payroll-templates/:id',
+  'GET /api/attendance/approval-flows/:id',
+  'GET /api/attendance/holidays/:id',
+  'GET /api/attendance/leave-types',
+  'GET /api/attendance/leave-types/:id',
+  'GET /api/attendance/overtime-rules',
+  'GET /api/attendance/overtime-rules/:id',
+  'GET /api/attendance/payroll-cycles',
+  'GET /api/attendance/payroll-cycles/:id',
+  'GET /api/attendance/payroll-templates',
+  'GET /api/attendance/payroll-templates/:id',
+  'GET /api/attendance/shifts/:id',
+  'POST /api/attendance/approval-flows',
+  'POST /api/attendance/approval-flows/:id/update',
+  'POST /api/attendance/leave-types',
+  'POST /api/attendance/leave-types/:id/update',
+  'POST /api/attendance/overtime-rules',
+  'POST /api/attendance/overtime-rules/:id/update',
+  'POST /api/attendance/payroll-cycles',
+  'POST /api/attendance/payroll-cycles/:id/update',
+  'POST /api/attendance/payroll-cycles/generate',
+  'POST /api/attendance/payroll-templates',
+  'POST /api/attendance/payroll-templates/:id/update',
+  'PUT /api/attendance/approval-flows/:id',
+  'PUT /api/attendance/leave-types/:id',
+  'PUT /api/attendance/overtime-rules/:id',
+  'PUT /api/attendance/payroll-cycles/:id',
+  'PUT /api/attendance/payroll-templates/:id',
+])
+// Normalize literal mount counts while keeping the resolver census keyed by its declared paths.
+const adminConfigMountKey = (route) => route.toLowerCase().replace(/:[\w$]+/g, ':').replace(/\/+$/, '')
 const ORG_WORDS_LC = new Set(ORG_WORDS.map((word) => word.toLowerCase()))
 const SCRIPT_EXTENSION = /\.(?:c|m)?js$/
 const OBSOLETE_PIN_KEYS = ['pluginComments', 'coreComments', 'coreExtraComments', 'lexer']
@@ -510,6 +547,9 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
   const forms = Object.fromEntries(Object.keys(FORMS).map((form) => [form, []]))
   const specifiers = []
   const reportRoutes = new Set()
+  const adminConfigRoutes = new Set()
+  const adminConfigMountCounts = new Map()
+  const adminConfigUpdatePaths = new Set()
   const helperSet = new Set(helperCalls)
   const functionStack = []
   // The SEAL anchors around the node being visited, innermost last: { fn } for a named function,
@@ -648,6 +688,49 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
     const routePath = stringValue(call.arguments[1])
     return routePath !== null && routePath.startsWith('/') ? `${first.toUpperCase()} ${routePath}` : null
   }
+  const attendanceIdUpdatePath = (call) => {
+    const path = stringValue(call.arguments[2])
+    return stringValue(call.arguments[1]) === 'PUT' && path?.endsWith('/:id') ? path : null
+  }
+  const countAdminConfigMount = (route) => {
+    if (route) {
+      const key = adminConfigMountKey(route)
+      adminConfigMountCounts.set(key, (adminConfigMountCounts.get(key) ?? 0) + 1)
+    }
+  }
+  const forwardedUpdateMounts = () => {
+    const helpers = sourceFile.statements.filter(node => ts.isFunctionDeclaration(node)
+      && node.name?.text === 'addAttendanceIdUpdateRoute')
+    if (helpers.length !== 1) return new Set()
+    const statements = helpers[0].body?.statements ?? []
+    const argsOfRegistration = (statement) => {
+      const call = statement && ts.isExpressionStatement(statement) ? statement.expression : null
+      return call && ts.isCallExpression(call) && !call.questionDotToken
+        && chainOf(ts, call.expression).chain.map(link => link.optional ? null : link.name).join('.') === 'context.api.http.addRoute'
+        ? call.arguments : []
+    }
+    const isName = (node, name) => node && ts.isIdentifier(node) && node.text === name
+    const forwarded = new Set()
+    const [put, guard] = statements
+    const putArgs = argsOfRegistration(put)
+    if (putArgs.length !== 3 || !['method', 'path', 'handler'].every((name, i) => isName(putArgs[i], name))) return forwarded
+    forwarded.add('PUT')
+    // This direct forwarding shape leaves no room for an early exit or replacement handler.
+    if (statements.length !== 2 || !ts.isIfStatement(guard) || guard.elseStatement
+      || !ts.isBlock(guard.thenStatement) || guard.thenStatement.statements.length !== 1) return forwarded
+    const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, guard.expression.getText(sourceFile))
+    const tokens = []
+    for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+      tokens.push(token === ts.SyntaxKind.StringLiteral ? JSON.stringify(scanner.getTokenValue()) : scanner.getTokenText())
+    }
+    if (tokens.join(' ') !== 'method === "PUT" && typeof path === "string" && path . endsWith ( "/:id" )') return forwarded
+    const postArgs = argsOfRegistration(guard.thenStatement.statements[0])
+    const [method, path, handler] = postArgs
+    if (postArgs.length === 3 && stringValue(method) === 'POST' && path && ts.isBinaryExpression(path)
+      && isName(path.left, 'path') && path.operatorToken.kind === ts.SyntaxKind.PlusToken
+      && stringValue(path.right) === '/update' && isName(handler, 'handler')) forwarded.add('POST')
+    return forwarded
+  }
   // Destructuring keys: org words count as request-org-binding when the source is request-shaped;
   // org header literals count as org-header-read whatever the source.
   const walkBindingPattern = (pattern, requestShaped) => {
@@ -746,6 +829,31 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
           const route = anchorStack.at(-1)?.route
           if (route) reportRoutes.add(route)
         }
+        if (named.name === 'resolveAttendanceAdminConfigOrgV1') {
+          // The ordinary anchor excludes the dual-registration helper (context is its first argument).
+          for (let parent = node.parent; parent; parent = parent.parent) {
+            if (!ts.isCallExpression(parent)) continue
+            const registration = calleeName(parent.expression)?.name
+            if (registration === 'addRoute') {
+              const route = routeKeyOf(parent)
+              if (route) adminConfigRoutes.add(route)
+              break
+            }
+            if (registration === 'addAttendanceIdUpdateRoute') {
+              const path = attendanceIdUpdatePath(parent)
+              if (path) adminConfigUpdatePaths.add(path)
+              break
+            }
+          }
+        }
+        if (named.name === 'addRoute') countAdminConfigMount(routeKeyOf(node))
+        if (named.name === 'addAttendanceIdUpdateRoute') {
+          const path = attendanceIdUpdatePath(node)
+          if (path) {
+            countAdminConfigMount(`PUT ${path}`)
+            countAdminConfigMount(`POST ${path}/update`)
+          }
+        }
         const line = lineOf(named.node)
         for (const entry of calls) if (named.name.endsWith(entry.name)) hit(entry.token, line)
         let helper = helperSet.has(named.name) ? named.name : null
@@ -808,7 +916,14 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
     if (pushedAnchor) anchorStack.pop()
   }
   visit(sourceFile)
-  return { tokenHits, sealHits, forms, specifiers, reportRoutes }
+  if (adminConfigUpdatePaths.size) {
+    const forwarded = forwardedUpdateMounts()
+    for (const path of adminConfigUpdatePaths) {
+      if (forwarded.has('PUT')) adminConfigRoutes.add(`PUT ${path}`)
+      if (forwarded.has('POST')) adminConfigRoutes.add(`POST ${path}/update`)
+    }
+  }
+  return { tokenHits, sealHits, forms, specifiers, reportRoutes, adminConfigRoutes, adminConfigMountCounts }
 }
 
 // name -> (facts) => occurrences. Order is the pin order.
@@ -1676,11 +1791,20 @@ export function evaluate({ source, headPins, base }) {
   const measured = measure(source, headPins.tokens, exclusions)
   // Read counts cannot catch a resolver replaced by a constant or moved to a different route.
   const spec = { tokens: allTokens(headPins.tokens), helperCalls: headPins.tokens.helperCalls }
-  const { reportRoutes } = analyzeFile(createSource(source), PLUGIN_INDEX, 'js', spec)
+  const { reportRoutes, adminConfigRoutes, adminConfigMountCounts } = analyzeFile(createSource(source), PLUGIN_INDEX, 'js', spec)
   const missingRoutes = [...REPORT_RESOLVER_ROUTES].filter((route) => !reportRoutes.has(route))
   const extraRoutes = [...reportRoutes].filter((route) => !REPORT_RESOLVER_ROUTES.has(route)).sort()
   if (missingRoutes.length || extraRoutes.length) {
     problems.push(`AOI-2 report resolver route set changed. Missing pairs [${missingRoutes.join(', ')}]. Extra pairs [${extraRoutes.join(', ')}]. A later slice reusing resolveAttendanceReportOrgV1 must extend REPORT_RESOLVER_ROUTES in the same commit.`)
+  }
+  const missingAdmin = [...ADMIN_CONFIG_RESOLVER_ROUTES].filter(route => !adminConfigRoutes.has(route))
+  const extraAdmin = [...adminConfigRoutes].filter(route => !ADMIN_CONFIG_RESOLVER_ROUTES.has(route)).sort()
+  if (missingAdmin.length || extraAdmin.length) {
+    problems.push(`AOI-3a admin config resolver route set changed. Missing pairs [${missingAdmin.join(', ')}]. Extra pairs [${extraAdmin.join(', ')}].`)
+  }
+  for (const route of ADMIN_CONFIG_RESOLVER_ROUTES) {
+    const count = adminConfigMountCounts.get(adminConfigMountKey(route)) ?? 0
+    if (count !== 1) problems.push(`AOI-3a admin config mount registered ${count} times: ${route}.`)
   }
   const seal = measureSeal(source, headPins.seal, exclusions, headPins.tokens)
   const stale = diffPins(headPins, measured, seal.goes)

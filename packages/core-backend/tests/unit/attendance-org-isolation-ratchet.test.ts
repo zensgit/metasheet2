@@ -178,6 +178,94 @@ describe('AOI-2 report resolver route set', () => {
   }, HEAVY)
 })
 
+describe('AOI-3a admin config resolver route set', () => {
+  const registration = '    context.api.http.addRoute' + '('
+  const aliases = ['approval-flows', 'leave-types', 'overtime-rules', 'payroll-cycles', 'payroll-templates']
+    .map(path => `POST /api/attendance/${path}/:id/update`)
+
+  it.each([
+    ...['payroll-cycles/:id', 'payroll-cycles/:cycleId', 'Payroll-Cycles/:id', 'payroll-cycles/:id/'].map(path => ({
+      key: 'GET /api/attendance/payroll-cycles/:id', method: 'GET', path,
+      sql: `await db.query('SELECT * FROM attendance_payroll_cycles WHERE id = $1', [req.params.${path.split(':')[1].replace('/', '')}])`,
+      before: `${registration}\n      'GET',\n      '/api/attendance/payroll-cycles/:id',`,
+    })),
+    {
+      key: 'POST /api/attendance/leave-types/:id/update', method: 'POST', path: 'leave-types/:id/update',
+      sql: "await db.query('UPDATE attendance_leave_types SET name = $2 WHERE id = $1 RETURNING *', [req.params.id, req.body.name])",
+      before: "    addAttendanceIdUpdateRoute(context,\n      'PUT',\n      '/api/attendance/leave-types/:id',",
+    },
+  ])('rejects an earlier duplicate at $method /api/attendance/$path', ({ key, method, path, sql, before }) => {
+    expect(indexText).toContain(before)
+    const duplicate = `${registration}
+      '${method}',
+      '/api/attendance/${path}',
+      withPermission('attendance:admin', async (req, res) => {
+        const rows = ${sql}
+        res.json({ ok: true, data: rows[0] })
+      })
+    )
+
+`
+    expect(evaluateCommitted({ [IX]: indexText.replace(before, duplicate + before) }).problems).toEqual([
+      `AOI-3a admin config mount registered 2 times: ${key}.`,
+    ])
+  }, HEAVY)
+
+  it('rejects losing both shared update mounts even if an extra route calls the resolver', () => {
+    const update = "await resolveAttendanceAdminConfigOrgV1(req, res, 'PUT /api/attendance/leave-types/:id')"
+    const settings = "      '/api/attendance/settings',\n      withPermission('attendance:admin', async (_req, res) => {"
+    expect(indexText).toContain(update)
+    expect(indexText).toContain(settings)
+    const moved = indexText.replace(update, "'fixture-org'").replace(settings, settings
+      + "\n        await resolveAttendanceAdminConfigOrgV1(_req, res, 'GET /api/attendance/settings')")
+    expect(evaluateCommitted({ [IX]: moved }).problems).toEqual([
+      'AOI-3a admin config resolver route set changed. Missing pairs [POST /api/attendance/leave-types/:id/update, '
+      + 'PUT /api/attendance/leave-types/:id]. Extra pairs [GET /api/attendance/settings].',
+    ])
+  }, HEAVY)
+
+  it('rejects reporting a POST alias whose registration no longer forwards the PUT handler', () => {
+    const forwarded = "('POST', path + '/update', handler)"
+    expect(indexText).toContain(forwarded)
+    const changed = indexText.replace(forwarded, "('POST', path + '/update', otherHandler)")
+    expect(evaluateCommitted({ [IX]: changed }).problems).toEqual([
+      `AOI-3a admin config resolver route set changed. Missing pairs [${aliases.join(', ')}]. Extra pairs [].`,
+    ])
+  }, HEAVY)
+
+  it.each([
+    ['conditional forwarding', `    if (path !== '/api/attendance/leave-types/:id') {
+      ${registration.trimStart()}'POST', path + '/update', handler)
+    }`],
+    ['handler reassignment', `    if (path === '/api/attendance/overtime-rules/:id') {
+      handler = async (_req, res) => res.json({ ok: true, data: null })
+    }
+${registration}'POST', path + '/update', handler)`],
+  ])('rejects crediting the POST alias after %s', (_mutation, replacement) => {
+    const forwarded = `${registration}'POST', path + '/update', handler)`
+    expect(indexText).toContain(forwarded)
+    expect(evaluateCommitted({ [IX]: indexText.replace(forwarded, replacement) }).problems).toEqual([
+      `AOI-3a admin config resolver route set changed. Missing pairs [${aliases.join(', ')}]. Extra pairs [].`,
+    ])
+  }, HEAVY)
+
+  it('rejects crediting the update helper when a later declaration overrides it', () => {
+    const register = registration.trimStart()
+    const overwritten = appendIx(
+      'function addAttendanceIdUpdateRoute(context, method, path, handler) {',
+      `  ${register}method, path, handler)`,
+      "  if (method === 'PUT' && typeof path === 'string' && path.endsWith('/:id') && path !== '/api/attendance/leave-types/:id') {",
+      `    ${register}'POST', path + '/update', handler)`,
+      '  }',
+      '}',
+    )
+    const mounts = [...aliases, ...aliases.map(path => path.replace('POST', 'PUT').replace(/\/update$/, ''))]
+    expect(evaluateCommitted(overwritten).problems).toEqual([
+      `AOI-3a admin config resolver route set changed. Missing pairs [${mounts.join(', ')}]. Extra pairs [].`,
+    ])
+  }, HEAVY)
+})
+
 describe('AOI ratchet I1(a): the plugin file set is git ls-files plus require/import targets', () => {
   it('the listed plugin files are exactly the tracked files of the plugin; scripts are scanned in their groups, JSON is checked', () => {
     const tracked = execFileSync('git', ['ls-files', '--', 'plugins/plugin-attendance'], { cwd: repoRoot, encoding: 'utf8', env: cleanEnv() })

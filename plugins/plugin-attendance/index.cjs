@@ -25741,6 +25741,11 @@ module.exports = {
       return scope?.orgId ?? null
     }
 
+    async function resolveAttendanceAdminConfigOrgV1(req, res, routeFamily) {
+      const scope = await resolveAttendanceRouteScope(req, res, routeFamily, 'report')
+      return scope?.orgId ?? null
+    }
+
     function resolveAttendanceRequestNamedOrgId(req, orgId) {
       return attendanceSessionOrgEnforce ? orgId : extractRequestedPunchOrgIdV1(req)
     }
@@ -28017,6 +28022,9 @@ module.exports = {
       overwrite: z.boolean().optional(),
     })
 
+    // The resolver has already checked all selector types in enforce mode.
+    // Keep the original string-only field on the legacy path for its validation errors.
+    const adminConfigOrgSelectorSchema = attendanceSessionOrgEnforce ? z.unknown() : z.string().optional()
     const leaveTypeCreateSchema = z.object({
       code: z.string().trim().optional().nullable(),
       name: z.string().min(1),
@@ -28026,7 +28034,7 @@ module.exports = {
       defaultMinutesPerDay: z.number().int().min(0).optional(),
       daily_minutes: z.number().int().min(0).optional(),
       isActive: z.boolean().optional(),
-      orgId: z.string().optional(),
+      orgId: adminConfigOrgSelectorSchema,
     })
     const leaveTypeUpdateSchema = leaveTypeCreateSchema.partial()
 
@@ -28037,7 +28045,7 @@ module.exports = {
       maxMinutesPerDay: z.number().int().min(0).optional(),
       requiresApproval: z.boolean().optional(),
       isActive: z.boolean().optional(),
-      orgId: z.string().optional(),
+      orgId: adminConfigOrgSelectorSchema,
     })
     const overtimeRuleUpdateSchema = overtimeRuleCreateSchema.partial()
 
@@ -31061,7 +31069,7 @@ module.exports = {
       autoGenerate: z.boolean().optional(),
       config: z.record(z.unknown()).optional(),
       isDefault: z.boolean().optional(),
-      orgId: z.string().optional(),
+      orgId: adminConfigOrgSelectorSchema,
     })
     const payrollTemplateUpdateSchema = payrollTemplateCreateSchema.partial()
 
@@ -31073,7 +31081,7 @@ module.exports = {
       anchorDate: z.string().optional(),
       status: z.enum(['open', 'closed', 'archived']).optional(),
       metadata: z.record(z.unknown()).optional(),
-      orgId: z.string().optional(),
+      orgId: adminConfigOrgSelectorSchema,
     })
     const payrollCycleUpdateSchema = payrollCycleCreateSchema.partial()
     const payrollCycleGenerateSchema = z.object({
@@ -31085,7 +31093,7 @@ module.exports = {
       status: z.enum(['open', 'closed', 'archived']).optional(),
       namePrefix: z.string().optional(),
       metadata: z.record(z.unknown()).optional(),
-      orgId: z.string().optional(),
+      orgId: adminConfigOrgSelectorSchema,
     }).superRefine((value, ctx) => {
       const hasAnchorDate = typeof value.anchorDate === 'string' && value.anchorDate.trim().length > 0
       const hasYear = Number.isInteger(value.year)
@@ -31128,7 +31136,7 @@ module.exports = {
       requestType: z.enum(REQUEST_TYPES),
       steps: z.array(approvalStepSchema).optional(),
       isActive: z.boolean().optional(),
-      orgId: z.string().optional(),
+      orgId: adminConfigOrgSelectorSchema,
     })
     const approvalFlowUpdateSchema = approvalFlowCreateSchema.partial()
 
@@ -40701,13 +40709,13 @@ module.exports = {
       'GET',
       '/api/attendance/leave-types',
       withPermission('attendance:read', async (req, res) => {
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'GET /api/attendance/leave-types')
+        if (!orgId) return
         const schema = z.object({
-          orgId: z.string().optional(),
           isActive: z.string().optional(),
         })
 
         const parsed = schema.safeParse({
-          orgId: typeof req.query.orgId === 'string' ? req.query.orgId : undefined,
           isActive: typeof req.query.isActive === 'string' ? req.query.isActive : undefined,
         })
 
@@ -40717,7 +40725,6 @@ module.exports = {
         }
 
         const { page, pageSize, offset } = parsePagination(req.query)
-        const orgId = getOrgId(req)
         const userId = getUserId(req)
         const params = [orgId]
         let activeFilter = ''
@@ -40773,7 +40780,8 @@ module.exports = {
       'GET',
       '/api/attendance/leave-types/:id',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'GET /api/attendance/leave-types/:id')
+        if (!orgId) return
         const leaveTypeId = normalizeUuidString(req.params.id)
         if (!leaveTypeId) {
           respondInvalidUuid(res)
@@ -40805,13 +40813,14 @@ module.exports = {
       'POST',
       '/api/attendance/leave-types',
       withPermission('attendance:admin', async (req, res) => {
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'POST /api/attendance/leave-types')
+        if (!orgId) return
         const parsed = leaveTypeCreateSchema.safeParse(req.body)
         if (!parsed.success) {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
           return
         }
 
-        const orgId = getOrgId(req)
         const payload = {
           code: resolveAttendanceCode({
             explicitCode: parsed.data.code,
@@ -40868,13 +40877,14 @@ module.exports = {
       'PUT',
       '/api/attendance/leave-types/:id',
       withPermission('attendance:admin', async (req, res) => {
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'PUT /api/attendance/leave-types/:id')
+        if (!orgId) return
         const parsed = leaveTypeUpdateSchema.safeParse(req.body ?? {})
         if (!parsed.success) {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
           return
         }
 
-        const orgId = getOrgId(req)
         const leaveTypeId = normalizeUuidString(req.params.id)
         if (!leaveTypeId) {
           respondInvalidUuid(res)
@@ -40954,7 +40964,8 @@ module.exports = {
       'DELETE',
       '/api/attendance/leave-types/:id',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'DELETE /api/attendance/leave-types/:id')
+        if (!orgId) return
         const leaveTypeId = normalizeUuidString(req.params.id)
         if (!leaveTypeId) {
           respondInvalidUuid(res)
@@ -40987,13 +40998,13 @@ module.exports = {
       'GET',
       '/api/attendance/overtime-rules',
       withPermission('attendance:read', async (req, res) => {
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'GET /api/attendance/overtime-rules')
+        if (!orgId) return
         const schema = z.object({
-          orgId: z.string().optional(),
           isActive: z.string().optional(),
         })
 
         const parsed = schema.safeParse({
-          orgId: typeof req.query.orgId === 'string' ? req.query.orgId : undefined,
           isActive: typeof req.query.isActive === 'string' ? req.query.isActive : undefined,
         })
 
@@ -41003,7 +41014,6 @@ module.exports = {
         }
 
         const { page, pageSize, offset } = parsePagination(req.query)
-        const orgId = getOrgId(req)
         const userId = getUserId(req)
         const params = [orgId]
         let activeFilter = ''
@@ -41059,7 +41069,8 @@ module.exports = {
       'GET',
       '/api/attendance/overtime-rules/:id',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'GET /api/attendance/overtime-rules/:id')
+        if (!orgId) return
         const overtimeRuleId = normalizeUuidString(req.params.id)
         if (!overtimeRuleId) {
           respondInvalidUuid(res)
@@ -41088,13 +41099,14 @@ module.exports = {
       'POST',
       '/api/attendance/overtime-rules',
       withPermission('attendance:admin', async (req, res) => {
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'POST /api/attendance/overtime-rules')
+        if (!orgId) return
         const parsed = overtimeRuleCreateSchema.safeParse(req.body)
         if (!parsed.success) {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
           return
         }
 
-        const orgId = getOrgId(req)
         const payload = {
           name: parsed.data.name,
           minMinutes: parsed.data.minMinutes ?? 0,
@@ -41144,13 +41156,14 @@ module.exports = {
       'PUT',
       '/api/attendance/overtime-rules/:id',
       withPermission('attendance:admin', async (req, res) => {
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'PUT /api/attendance/overtime-rules/:id')
+        if (!orgId) return
         const parsed = overtimeRuleUpdateSchema.safeParse(req.body ?? {})
         if (!parsed.success) {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
           return
         }
 
-        const orgId = getOrgId(req)
         const overtimeRuleId = normalizeUuidString(req.params.id)
         if (!overtimeRuleId) {
           respondInvalidUuid(res)
@@ -41222,7 +41235,8 @@ module.exports = {
       'DELETE',
       '/api/attendance/overtime-rules/:id',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'DELETE /api/attendance/overtime-rules/:id')
+        if (!orgId) return
         const overtimeRuleId = normalizeUuidString(req.params.id)
         if (!overtimeRuleId) {
           respondInvalidUuid(res)
@@ -41329,7 +41343,8 @@ module.exports = {
       'GET',
       '/api/attendance/approval-flows/:id',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'GET /api/attendance/approval-flows/:id')
+        if (!orgId) return
         const flowId = normalizeUuidString(req.params.id)
         if (!flowId) {
           respondInvalidUuid(res)
@@ -41358,6 +41373,8 @@ module.exports = {
       'POST',
       '/api/attendance/approval-flows',
       withPermission('attendance:admin', async (req, res) => {
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'POST /api/attendance/approval-flows')
+        if (!orgId) return
         const rawPayload = normalizeApprovalFlowPayload(req.body)
         // S7-1 §7 authoring gate FIRST (before zod): a non-string `kind` (S7-1 F4 NIT) and every other
         // shape violation must surface as a DISTINCT 422 contract code, never a generic zod 400.
@@ -41369,7 +41386,6 @@ module.exports = {
           return
         }
 
-        const orgId = getOrgId(req)
         const steps = normalizeApprovalSteps(parsed.data.steps)
         const payload = {
           name: parsed.data.name,
@@ -41416,6 +41432,8 @@ module.exports = {
       'PUT',
       '/api/attendance/approval-flows/:id',
       withPermission('attendance:admin', async (req, res) => {
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'PUT /api/attendance/approval-flows/:id')
+        if (!orgId) return
         const rawPayload = normalizeApprovalFlowPayload(req.body ?? {})
         // S7-1 §7 authoring gate FIRST (before zod) — same posture as create (non-string kind → 422).
         assertApprovalStepsContract(rawPayload.steps, context)
@@ -41425,7 +41443,6 @@ module.exports = {
           return
         }
 
-        const orgId = getOrgId(req)
         const flowId = normalizeUuidString(req.params.id)
         if (!flowId) {
           respondInvalidUuid(res)
@@ -41492,7 +41509,8 @@ module.exports = {
       'DELETE',
       '/api/attendance/approval-flows/:id',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'DELETE /api/attendance/approval-flows/:id')
+        if (!orgId) return
         const flowId = normalizeUuidString(req.params.id)
         if (!flowId) {
           respondInvalidUuid(res)
@@ -46166,7 +46184,8 @@ module.exports = {
       'GET',
       '/api/attendance/payroll-templates',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'GET /api/attendance/payroll-templates')
+        if (!orgId) return
         const { page, pageSize, offset } = parsePagination(req.query)
 
         try {
@@ -46207,7 +46226,8 @@ module.exports = {
       'GET',
       '/api/attendance/payroll-templates/:id',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'GET /api/attendance/payroll-templates/:id')
+        if (!orgId) return
         const templateId = normalizeUuidString(req.params.id)
         if (!templateId) {
           respondInvalidUuid(res)
@@ -46239,13 +46259,14 @@ module.exports = {
       'POST',
       '/api/attendance/payroll-templates',
       withPermission('attendance:admin', async (req, res) => {
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'POST /api/attendance/payroll-templates')
+        if (!orgId) return
         const parsed = payrollTemplateCreateSchema.safeParse(req.body)
         if (!parsed.success) {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
           return
         }
 
-        const orgId = getOrgId(req)
         let payload
         try {
           payload = {
@@ -46314,13 +46335,14 @@ module.exports = {
       'PUT',
       '/api/attendance/payroll-templates/:id',
       withPermission('attendance:admin', async (req, res) => {
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'PUT /api/attendance/payroll-templates/:id')
+        if (!orgId) return
         const parsed = payrollTemplateUpdateSchema.safeParse(req.body ?? {})
         if (!parsed.success) {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
           return
         }
 
-        const orgId = getOrgId(req)
         const templateId = normalizeUuidString(req.params.id)
         if (!templateId) {
           respondInvalidUuid(res)
@@ -46408,7 +46430,8 @@ module.exports = {
       'DELETE',
       '/api/attendance/payroll-templates/:id',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'DELETE /api/attendance/payroll-templates/:id')
+        if (!orgId) return
         const templateId = normalizeUuidString(req.params.id)
         if (!templateId) {
           respondInvalidUuid(res)
@@ -46441,7 +46464,8 @@ module.exports = {
       'GET',
       '/api/attendance/payroll-cycles',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'GET /api/attendance/payroll-cycles')
+        if (!orgId) return
         const { page, pageSize, offset } = parsePagination(req.query)
         const status = typeof req.query.status === 'string' ? req.query.status : null
         const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : null
@@ -46503,7 +46527,8 @@ module.exports = {
       'GET',
       '/api/attendance/payroll-cycles/:id',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'GET /api/attendance/payroll-cycles/:id')
+        if (!orgId) return
         const payrollCycleId = normalizeUuidString(req.params.id)
         if (!payrollCycleId) {
           respondInvalidUuid(res)
@@ -46536,13 +46561,14 @@ module.exports = {
       'POST',
       '/api/attendance/payroll-cycles',
       withPermission('attendance:admin', async (req, res) => {
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'POST /api/attendance/payroll-cycles')
+        if (!orgId) return
         const parsed = payrollCycleCreateSchema.safeParse(normalizePayrollCyclePayload(req.body ?? {}))
         if (!parsed.success) {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
           return
         }
 
-        const orgId = getOrgId(req)
         let template = null
         let resolvedTemplateId = parsed.data.templateId ?? null
         if (resolvedTemplateId) {
@@ -46652,13 +46678,14 @@ module.exports = {
       'POST',
       '/api/attendance/payroll-cycles/generate',
       withPermission('attendance:admin', async (req, res) => {
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'POST /api/attendance/payroll-cycles/generate')
+        if (!orgId) return
         const parsed = payrollCycleGenerateSchema.safeParse(normalizePayrollCyclePayload(req.body ?? {}))
         if (!parsed.success) {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
           return
         }
 
-        const orgId = getOrgId(req)
         let template = null
         let resolvedTemplateId = parsed.data.templateId ?? null
         if (resolvedTemplateId) {
@@ -46766,13 +46793,14 @@ module.exports = {
       'PUT',
       '/api/attendance/payroll-cycles/:id',
       withPermission('attendance:admin', async (req, res) => {
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'PUT /api/attendance/payroll-cycles/:id')
+        if (!orgId) return
         const parsed = payrollCycleUpdateSchema.safeParse(normalizePayrollCyclePayload(req.body ?? {}))
         if (!parsed.success) {
           res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
           return
         }
 
-        const orgId = getOrgId(req)
         const payrollCycleId = normalizeUuidString(req.params.id)
         if (!payrollCycleId) {
           respondInvalidUuid(res)
@@ -46914,7 +46942,8 @@ module.exports = {
       'DELETE',
       '/api/attendance/payroll-cycles/:id',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'DELETE /api/attendance/payroll-cycles/:id')
+        if (!orgId) return
         const payrollCycleId = normalizeUuidString(req.params.id)
         if (!payrollCycleId) {
           respondInvalidUuid(res)
@@ -49576,7 +49605,8 @@ module.exports = {
       'GET',
       '/api/attendance/shifts/:id',
       withPermission('attendance:admin', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'GET /api/attendance/shifts/:id')
+        if (!orgId) return
         const shiftId = normalizeUuidString(req.params.id)
         if (!shiftId) {
           respondInvalidUuid(res)
@@ -51777,7 +51807,8 @@ module.exports = {
       'GET',
       '/api/attendance/holidays/:id',
       withPermission('attendance:read', async (req, res) => {
-        const orgId = getOrgId(req)
+        const orgId = await resolveAttendanceAdminConfigOrgV1(req, res, 'GET /api/attendance/holidays/:id')
+        if (!orgId) return
         const holidayId = normalizeUuidString(req.params.id)
         if (!holidayId) {
           respondInvalidUuid(res)
