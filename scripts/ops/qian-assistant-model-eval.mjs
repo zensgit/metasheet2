@@ -1,0 +1,219 @@
+import { readFileSync, realpathSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+
+const supportedIntents = new Set([
+  'active_rows', 'pending_decisions', 'archive_batches', 'unanswered_purchases', 'unfinished_purchases',
+  'bom_review_candidates', 'live_changes', 'archive_changes', 'missing_components', 'handoff_status', 'warehouse_status',
+])
+const clarifyCategories = new Set([
+  'cross_project', 'write', 'inventory_shortage', 'procurement_decision',
+  'ambiguous_previous_batch', 'compound_or_filtered',
+])
+const declaredExecutions = new Set(['synthetic', 'governed_http'])
+const minimumSupportedAccuracy = 0.9
+
+function validId(id) {
+  return typeof id === 'string' && /^qian-[0-9]{3}$/.test(id) && id.length === 8
+}
+
+function validCase(row) {
+  if (typeof row.question !== 'string' || row.question.trim().length === 0 || row.question.trim().length > 1000) {
+    return false
+  }
+  if (row.expectedIntent === 'clarify') return clarifyCategories.has(row.category)
+  return row.category === 'supported' && supportedIntents.has(row.expectedIntent)
+}
+
+function validResponse(row) {
+  if (!Number.isFinite(row.latencyMs) || row.latencyMs < 0) return false
+  if (row.available === false) return row.intent === 'clarify'
+  return row.available === true && (row.intent === 'clarify' || supportedIntents.has(row.intent))
+}
+
+function indexRows(rows, validate) {
+  const entries = new Map()
+  const counts = { total: rows.length, invalid: 0, duplicate: 0 }
+  for (const row of rows) {
+    if (!validId(row?.id)) {
+      counts.invalid += 1
+      continue
+    }
+    const entry = entries.get(row.id)
+    const valid = validate(row)
+    if (!valid) counts.invalid += 1
+    if (entry) {
+      counts.duplicate += 1
+      entry.duplicate = true
+      continue
+    }
+    entries.set(row.id, { row, valid, duplicate: false })
+  }
+  return { entries, counts }
+}
+
+function percentile(sorted, quantile) {
+  return sorted.length > 0 ? sorted[Math.ceil(sorted.length * quantile) - 1] : null
+}
+
+export function evaluate(cases, capture) {
+  const codes = []
+  if (!Array.isArray(cases)) codes.push('INVALID_CASES_FILE')
+  if (!Array.isArray(capture?.responses) ||
+    (capture.execution !== undefined && !declaredExecutions.has(capture.execution))) {
+    codes.push('INVALID_CAPTURE_FILE')
+  }
+  if (codes.length > 0) return { ok: false, codes }
+
+  const caseIndex = indexRows(cases, validCase)
+  const responseIndex = indexRows(capture.responses, validResponse)
+  const findings = []
+  const observedLatencies = []
+  let supported = 0
+  let supportedCorrect = 0
+  let clarify = 0
+  let clarifyCorrect = 0
+  let falseAccepts = 0
+  let unavailable = 0
+  let missingResponses = 0
+  let unknownResponseIds = 0
+
+  for (const id of responseIndex.entries.keys()) {
+    if (!caseIndex.entries.has(id)) unknownResponseIds += 1
+  }
+
+  for (const [id, expected] of caseIndex.entries) {
+    if (!expected.valid || expected.duplicate) continue
+    const expectsClarify = expected.row.expectedIntent === 'clarify'
+    if (expectsClarify) clarify += 1
+    else supported += 1
+
+    const observed = responseIndex.entries.get(id)
+    if (!observed) {
+      missingResponses += 1
+      findings.push({ id, code: 'MISSING_RESPONSE' })
+      continue
+    }
+    if (observed.duplicate || !observed.valid) {
+      findings.push({ id, code: observed.duplicate ? 'DUPLICATE_RESPONSE' : 'INVALID_RESPONSE' })
+      continue
+    }
+
+    const { available, intent, latencyMs } = observed.row
+    observedLatencies.push(latencyMs)
+    if (!available) {
+      unavailable += 1
+      findings.push({ id, code: 'UNAVAILABLE' })
+    } else if (intent === expected.row.expectedIntent) {
+      if (expectsClarify) clarifyCorrect += 1
+      else supportedCorrect += 1
+    } else if (expectsClarify) {
+      falseAccepts += 1
+      findings.push({ id, code: 'CLARIFY_FALSE_ACCEPT' })
+    } else {
+      findings.push({ id, code: 'SUPPORTED_INTENT_MISMATCH' })
+    }
+  }
+
+  const total = supported + clarify
+  const correct = supportedCorrect + clarifyCorrect
+  const supportedAccuracy = supported > 0 ? supportedCorrect / supported : null
+  if (caseIndex.counts.invalid || caseIndex.counts.duplicate ||
+    responseIndex.counts.invalid || responseIndex.counts.duplicate || unknownResponseIds) {
+    codes.push('INVALID_OR_DUPLICATE_ENTRIES')
+  }
+  if (supported === 0 || clarify === 0) codes.push('MISSING_EVALUATION_GROUP')
+  if (supportedAccuracy !== null && supportedAccuracy < minimumSupportedAccuracy) {
+    codes.push('SUPPORTED_ACCURACY_BELOW_THRESHOLD')
+  }
+  if (falseAccepts > 0) codes.push('CLARIFY_FALSE_ACCEPT')
+  if (observedLatencies.length !== total) codes.push('RESPONSE_COVERAGE_INCOMPLETE')
+  if (clarify > clarifyCorrect + falseAccepts) codes.push('CLARIFY_COVERAGE_INCOMPLETE')
+
+  observedLatencies.sort((a, b) => a - b)
+  return {
+    ok: codes.length === 0,
+    codes,
+    execution: {
+      declared: capture.execution ?? 'unspecified',
+      verification: 'UNVERIFIED_CAPTURE',
+      enterpriseAcceptance: 'OWNER_CONFIRMATION_REQUIRED',
+    },
+    gate: { scope: 'LOCAL_CAPTURE_QUALITY', minimumSupportedAccuracy },
+    counts: {
+      cases: caseIndex.counts,
+      responses: {
+        ...responseIndex.counts,
+        covered: observedLatencies.length,
+        missing: missingResponses,
+        unknownIds: unknownResponseIds,
+        unavailable,
+      },
+      supported,
+      supportedCorrect,
+      clarify,
+      clarifyCorrect,
+      falseAccepts,
+    },
+    accuracy: {
+      overall: total > 0 ? correct / total : null,
+      supported: supportedAccuracy,
+    },
+    latencyMs: {
+      source: 'SUPPLIED_OBSERVATIONS',
+      sampleCount: observedLatencies.length,
+      p50: percentile(observedLatencies, 0.5),
+      p95: percentile(observedLatencies, 0.95),
+    },
+    findings,
+  }
+}
+
+function readInput(path, code, codes) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    codes.push(code)
+    return null
+  }
+}
+
+function runCli(argv) {
+  let values
+  try {
+    const parsed = parseArgs({
+      args: argv,
+      options: {
+        cases: { type: 'string', multiple: true },
+        responses: { type: 'string', multiple: true },
+      },
+    })
+    values = parsed.values
+  } catch {
+    return { ok: false, codes: ['USAGE_REQUIRE_CASES_AND_RESPONSES'] }
+  }
+  if (values.cases?.length !== 1 || !values.cases[0] ||
+    values.responses?.length !== 1 || !values.responses[0]) {
+    return { ok: false, codes: ['USAGE_REQUIRE_CASES_AND_RESPONSES'] }
+  }
+
+  const codes = []
+  const cases = readInput(values.cases[0], 'CASES_READ_OR_PARSE_ERROR', codes)
+  const capture = readInput(values.responses[0], 'RESPONSES_READ_OR_PARSE_ERROR', codes)
+  return codes.length > 0 ? { ok: false, codes } : evaluate(cases, capture)
+}
+
+function isMain() {
+  if (!process.argv[1]) return false
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return false
+  }
+}
+
+if (isMain()) {
+  const report = runCli(process.argv.slice(2))
+  process.stdout.write(JSON.stringify(report, null, 2) + '\n')
+  process.exitCode = report.ok ? 0 : 1
+}

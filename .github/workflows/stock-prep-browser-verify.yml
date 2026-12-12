@@ -32,8 +32,8 @@ name: Stock-prep Browser Verify
 # lane actually reads is the SAME vacuous green as an empty `testMatch`, one layer up: the PR that
 # breaks an assertion goes green, and the red lands on the next, unrelated stock-prep PR. So the
 # wiring test does not merely check that the hand-written entries below survive — it WALKS the
-# harness's real relative-import closure (apps/web/verification/stock-prep-workbench-harness.ts +
-# stock-prep-fixtures.ts, transitively through `.ts`/`.vue`) and the paths the two specs read off
+# harnesses' real relative-import closure (workbench and Qian, including their fixtures,
+# transitively through `.ts`/`.vue`) and the paths the specs read off
 # disk with `readFileSync`/`existsSync`, and runs this classifier against every one of them. A new
 # import that is not matched here is a failing test, not a comment.
 #
@@ -90,6 +90,21 @@ jobs:
             while IFS= read -r path; do
               case "$path" in
                 apps/web/src/components/integration/stockPreparation/*|\
+                apps/web/src/components/AssistantLauncher.vue|\
+                apps/web/src/components/AssistantSidePanel.vue|\
+                apps/web/src/multitable/api/beforeSend.ts|\
+                apps/web/src/multitable/api/businessAssistantDrafts.ts|\
+                apps/web/src/multitable/api/client.ts|\
+                apps/web/src/multitable/api/recovery-archive-manual.ts|\
+                apps/web/src/multitable/types.ts|\
+                apps/web/src/multitable/utils/business-timezone.ts|\
+                apps/web/src/multitable/utils/conditional-rule-ops.ts|\
+                apps/web/src/multitable/utils/meta-api-error-labels.ts|\
+                apps/web/src/shared/comments/api-client.ts|\
+                apps/web/src/shared/comments/normalize.ts|\
+                apps/web/src/shared/comments/types.ts|\
+                apps/web/src/utils/timezoneCityLabels.ts|\
+                apps/web/src/utils/timezones.ts|\
                 apps/web/src/services/integration/stockPreparation/*|\
                 apps/web/src/services/integration/workbench.ts|\
                 apps/web/src/services/integration/yidaInitialization.ts|\

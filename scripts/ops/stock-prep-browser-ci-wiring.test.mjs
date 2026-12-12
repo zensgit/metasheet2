@@ -30,8 +30,8 @@
 //
 //      Known LIMIT, stated rather than implied: the walker follows literal relative specifiers. A
 //      dynamic `import(someVariable)` would escape it, so the closure is a lower bound. It is not a
-//      lower bound anybody can quietly shrink — the walker starts from the two entry points the
-//      config itself names.
+//      lower bound anybody can quietly shrink — the walker starts from the harnesses and fixtures
+//      this lane owns.
 //
 // Written as a sibling of `approval-browser-ci-wiring.test.mjs`, deliberately in the same shape: two
 // lanes with the same failure modes should be defended by two files a reviewer can diff.
@@ -58,10 +58,11 @@ const sharedConfigPath = join(webRoot, 'playwright.verification.config.ts')
 const JOB_ID = 'browser-verify'
 const JOB_NAME = 'Stock-prep browser verify (chromium)'
 
-/** The two files the playwright config and the harness HTML name as this lane's entry points. */
+/** The harness modules and fixtures that the lane loads directly. */
 const CLOSURE_ENTRY_POINTS = [
   join(verificationRoot, 'stock-prep-workbench-harness.ts'),
   join(verificationRoot, 'stock-prep-fixtures.ts'),
+  join(verificationRoot, 'stock-prep-qian-harness.ts'),
 ]
 
 function walkFiles(root) {
@@ -227,7 +228,8 @@ function harnessImportClosure() {
     if (seen.has(file)) continue
     seen.add(file)
     if (file.endsWith('.css') || file.endsWith('.json')) continue
-    const source = readFileSync(file, 'utf8')
+    // A standalone comment can quote an import relative to a different module.
+    const source = readFileSync(file, 'utf8').replace(/^[\t ]*\/\/[^\n]*/gm, '')
     for (const match of source.matchAll(IMPORT_SPECIFIER)) {
       const specifier = match[1] ?? match[2] ?? match[3]
       if (!specifier || !specifier.startsWith('.')) continue
@@ -351,6 +353,7 @@ test('stock-prep workflow creates a stable PR and merge-queue context with a rea
       'scripts/ops/stock-prep-browser-ci-wiring.test.mjs',
       '.github/workflows/stock-prep-browser-verify.yml',
       'apps/web/verification/stock-prep-workbench-harness.html',
+      'apps/web/verification/stock-prep-qian-harness.html',
       ...stockPrepSpecs.map((spec) => `apps/web/${spec}`),
     ]
     for (const path of mustTrigger) {
@@ -420,6 +423,7 @@ test('the verification sources this lane owns are inside a type-check project', 
   const tsconfig = readFileSync(join(webRoot, 'tsconfig.verification-stock-prep.json'), 'utf8')
   for (const pattern of [
     'verification/stock-prep-workbench-harness.ts',
+    'verification/stock-prep-qian-harness.ts',
     'verification/stock-prep-fixtures.ts',
     'verification/stock-prep-*.spec.ts',
   ]) {
@@ -466,7 +470,7 @@ test('the fixtures refuse an unmocked route instead of falling through to the de
   // values-free: the fixture vocabulary is synthetic, and every spec asserts against THESE strings.
   assert.match(fixtures, /SYN_PROJECT_A = 'SYN-PROJ-0001'/)
 
-  // Both specs must actually consult `unmocked` — a log nobody reads is not a tripwire.
+  // Each spec must actually consult `unmocked` — a log nobody reads is not a tripwire.
   for (const spec of stockPrepSpecs) {
     const source = readFileSync(join(webRoot, spec), 'utf8')
     assert.ok(
