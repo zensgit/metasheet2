@@ -118,7 +118,7 @@ describeIfDatabase('T1-3 approval.completed automation trigger (real DB)', () =>
     await q(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:read') ON CONFLICT DO NOTHING`, [CREATOR])
     // F9b: the notify oracle's recipient must be a sheet member (loadSheetMemberUserIdSet) or the
     // send_notification step fail-closes before its durable write — and the oracle would go silent.
-    await q(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'multitable:read') ON CONFLICT DO NOTHING`, [CREATOR])
+    await q(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'multitable:read'), ($2, 'multitable:read') ON CONFLICT DO NOTHING`, [CREATOR, REQUESTER])
     await q(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:write') ON CONFLICT DO NOTHING`, [REQUESTER])
     // Lock-11 §10 arm (a) fixture delta: REQUESTER needs exactly one active
     // user_orgs membership or the real createApproval/startApproval call below 422s
@@ -268,26 +268,49 @@ describeIfDatabase('T1-3 approval.completed automation trigger (real DB)', () =>
   })
 
   test('Q6 outcomes filter: a rejected-only rule ignores approvals and fires on rejection', async () => {
+    const approvedMessage = 'Q6 approval confirmed'
+    const rejectedMessage = 'Q6 corrections requested'
+    const approvedRule = await svc.createRule(SHEET_ID, {
+      name: 'notify on approval',
+      triggerType: 'approval.completed',
+      triggerConfig: { templateId, outcomes: ['approved'] },
+      actionType: 'send_notification',
+      actionConfig: { userIds: [CREATOR], message: approvedMessage },
+      createdBy: CREATOR,
+    } as never)
+    ruleIds.push(approvedRule.id)
     const rule = await svc.createRule(SHEET_ID, {
       name: 'notify on rejection',
       triggerType: 'approval.completed',
       triggerConfig: { templateId, outcomes: ['rejected'] },
       actionType: 'send_notification',
-      actionConfig: { userIds: [CREATOR], message: 'approval rejected' },
+      actionConfig: { userIds: [REQUESTER], message: rejectedMessage },
       createdBy: CREATOR,
     } as never)
     const ruleId = (rule as { id: string }).id
     ruleIds.push(ruleId)
 
+    const receipts = async () => (await q(
+      `SELECT user_id, message FROM meta_record_subscription_notifications
+        WHERE sheet_id = $1 AND event_type = 'notification.sent' AND message = ANY($2::text[])
+        ORDER BY message`,
+      [SHEET_ID, [approvedMessage, rejectedMessage]],
+    )).rows
     const approvedId = await startApprovalInstance()
     await approvals.dispatchAction(approvedId, { action: 'approve', comment: 'ok' } as never, approverActor())
-    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(await waitForExecutionCount(approvedRule.id, 1)).toBe(1)
+    expect(await receipts()).toEqual([{ user_id: CREATOR, message: approvedMessage }])
     expect(await executionCount(ruleId), 'rejected-only rule must not fire on approve').toBe(0)
 
     const rejectedId = await startApprovalInstance()
     await approvals.dispatchAction(rejectedId, { action: 'reject', comment: 'no' } as never, approverActor())
     const count = await waitForExecutionCount(ruleId, 1)
     expect(count, 'rejected-only rule should fire once on rejection').toBe(1)
+    expect(await executionCount(approvedRule.id), 'approved-only rule must not fire on rejection').toBe(1)
+    expect(await receipts()).toEqual([
+      { user_id: CREATOR, message: approvedMessage },
+      { user_id: REQUESTER, message: rejectedMessage },
+    ])
   })
 
   test('Q2 fire-time re-check: creator who lost approvals:read is denied + skipped', async () => {
