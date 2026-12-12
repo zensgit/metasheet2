@@ -154,12 +154,16 @@ class RuntimeGuards(unittest.TestCase):
     def test_browser_counts_must_come_from_a_successful_bounded_report(self):
         counts = {"frozenComparisons": 2, "positionLinks": 2, "singleItemPreviews": 2, "reviewTables": 2, "reviewedSources": 2,
                   "restrictedComparisons": 1, "restrictedPositionReads": 1, "restrictedPreviews": 1,
-                  "sourceRevocations": 1, "receiptReplacements": 1, "stalePendingDrafts": 1}
+                  "sourceRevocations": 1, "receiptReplacements": 1, "stalePendingDrafts": 1,
+                  "boardAnswers": 2, "purchaserViewCounts": 2, "restrictedViewCounts": 1}
         report = {"ok": True, "receiptBoundary": runtime.BOUNDARY, "restrictedPreviewStatus": 403,
                   "replacementSimulation": True, "counts": counts}
         self.assertEqual(runtime.verified_browser_counts(report), counts)
         self.assertEqual(runtime.verified_browser_counts({**report, "restrictedPreviewStatus": 404}), counts)
         for change in [{"ok": False}, {"receiptBoundary": "unverified"}, {"counts": {}},
+                       {"counts": {**counts, "boardAnswers": 1}}, {"counts": {**counts, "purchaserViewCounts": 0}},
+                       {"counts": {**counts, "restrictedViewCounts": True}},
+                       {"counts": {key: value for key, value in counts.items() if key != "restrictedViewCounts"}},
                        {"counts": {**counts, "positionLinks": True}}, {"counts": {**counts, "positionLinks": 1}},
                        {"counts": {**counts, "sourceRevocations": 2}}, {"counts": {**counts, "extra": 1}},
                        {"restrictedPreviewStatus": 200}, {"restrictedPreviewStatus": 403.0}, {"restrictedPreviewStatus": None},

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { createRequire } from 'node:module'
+import { isDeepStrictEqual } from 'node:util'
 import { cleanChildEnvironment, inCleanChild, isolatedWorkerFlag, runCleanChild } from './qian-cross-system-environment.mjs'
 import {
   QianAcceptanceError,
@@ -125,6 +126,56 @@ async function stockLogin(context, endpoint, account) {
   await page.locator('button[type="submit"]').click()
   await page.waitForFunction(() => Boolean(localStorage.getItem('auth_token')))
   return page
+}
+
+// The PLM handoff opens a different UI from the project board. Exercise the actual
+// launchers separately, with the same session and data used to verify the handoff.
+async function verifyBoardAssistant(page, web, stock, locale, expect) {
+  const zh = locale === 'zh-CN'
+  const path = `/api/integration/stock-preparation/projects/${stock.projectNo}/board`
+  const url = new URL('/stock-prep', web)
+  url.search = new URLSearchParams({ tab: 'project-board', projectNo: stock.projectNo }).toString()
+  await step('BOARD_ASSISTANT_ENTRY_UNAVAILABLE', async () => {
+    await page.goto(url.href)
+    await page.getByTestId('open-stock-prep-assistant').click()
+  })
+  const panel = page.getByTestId('stock-prep-assistant')
+  const [response] = await step('BOARD_ASSISTANT_READ_MISSING', () => Promise.all([
+    serverResponse(page, 'GET', path),
+    panel.getByRole('button', { name: zh ? '当前项目有多少有效备料行？' : 'How many active stock-preparation rows are there?', exact: true }).click(),
+  ]))
+  requireStatus(response.status(), [200], 'BOARD_ASSISTANT_READ_FAILED')
+  const board = (await response.json())?.data
+  requireCheck(board?.tenantId === stock.tenantId && board.projectNo === stock.projectNo && board.pullTargetReady === true
+    && board.activePulledRowCount === 3 && board.pulledRowCountBounded === false
+    && board.fillTarget?.sheetId === stock.sheetId && board.fillTarget.viewId === stock.viewId,
+  'BOARD_ASSISTANT_SOURCE_MISMATCH')
+  await step('BOARD_ASSISTANT_ANSWER_MISMATCH', async () => {
+    await expect(panel.getByRole('status')).toContainText(zh ? '当前项目有 3 行有效备料记录。' : 'This project has 3 active stock-preparation rows.')
+    await expect(panel.getByRole('status')).toContainText(stock.projectNo)
+  })
+}
+
+async function verifyViewAssistant(page, web, stock, locale, expectedRows, expect) {
+  const zh = locale === 'zh-CN'
+  await step('VIEW_ASSISTANT_ENTRY_UNAVAILABLE', async () => {
+    await page.goto(`${web}/multitable/${stock.sheetId}/${stock.viewId}`)
+    await page.locator('[data-action="open-business-assistant"]').click()
+  })
+  const panel = page.getByTestId('business-assistant')
+  const [response] = await step('VIEW_ASSISTANT_COUNT_MISSING', () => Promise.all([
+    page.waitForResponse(entry => {
+      const url = new URL(entry.url())
+      return entry.request().method() === 'GET' && url.pathname === '/api/multitable/view'
+        && url.searchParams.get('assistant') === 'true' && url.searchParams.get('assistantDetail') === 'count'
+        && url.searchParams.get('sheetId') === stock.sheetId && url.searchParams.get('viewId') === stock.viewId
+    }),
+    panel.getByRole('button', { name: zh ? '统计当前视图记录' : 'Count current view records', exact: true }).click(),
+  ]))
+  requireStatus(response.status(), [200], 'VIEW_ASSISTANT_COUNT_FAILED')
+  requireCheck(isDeepStrictEqual(await response.json(), { ok: true, data: { count: expectedRows } }), 'VIEW_ASSISTANT_VISIBILITY_MISMATCH')
+  await step('VIEW_ASSISTANT_ANSWER_MISMATCH', () => expect(panel.getByTestId('assistant-count-result').locator('strong'))
+    .toHaveText(zh ? `「Stock entry」共有 ${expectedRows} 条可读记录` : `${expectedRows} readable records in “Stock entry”`))
 }
 
 async function plmLogin(context, endpoint, manifest, account) {
@@ -288,7 +339,7 @@ async function purchaserReview(page, web, stock, position, expect) {
   return { table, draftId: draft.draftId, position, sourcePath: sourceUrl.pathname + sourceUrl.search }
 }
 
-async function verifyRestrictions(context, endpoints, plm, stock, expect) {
+async function verifyRestrictions(context, endpoints, plm, stock, expect, assistantChecks) {
   const plmPage = await plmLogin(context, endpoints.plm, plm, plm.accounts.restrictedEngineer)
   const comparison = await compare(plmPage, endpoints.plm, plm, 'workspace')
   requireStatus(comparison.status(), [403, 404], 'RESTRICTED_PLM_COMPARISON_WAS_NOT_REFUSED')
@@ -299,6 +350,9 @@ async function verifyRestrictions(context, endpoints, plm, stock, expect) {
   await expect(plmPage.getByRole('link', { name: reviewLabel })).toHaveCount(0)
 
   const page = await stockLogin(context, endpoints.web, stock.accounts.restricted)
+  // The right position is explicitly denied to this account in the original view.
+  await verifyViewAssistant(page, endpoints.web, stock, 'en-US', 2, expect)
+  assistantChecks.restrictedViewCounts++
   const right = stock.positions.find(position => position.name === 'right')
   const [occurrence] = await Promise.all([
     page.waitForResponse(entry => {
@@ -394,6 +448,7 @@ async function verifyStaleEvidence(context, endpoints, stock, accepted) {
 async function main(argv) {
   let stage = 'INVALID_ARGUMENTS'
   const observations = { blocked: 0, proxyFailures: 0 }
+  const assistantChecks = { boardAnswers: 0, purchaserViewCounts: 0, restrictedViewCounts: 0 }
   const acceptedReviews = []
   let browser
   try {
@@ -421,7 +476,12 @@ async function main(argv) {
       const context = await newSession(browser, locale, endpoints, observations)
       try {
         stage = 'PURCHASER_LOGIN_FAILED'
-        await stockLogin(context, endpoints.web, stock.accounts.purchaser)
+        const purchaser = await stockLogin(context, endpoints.web, stock.accounts.purchaser)
+        stage = 'PURCHASER_ASSISTANT_FAILED'
+        await verifyBoardAssistant(purchaser, endpoints.web, stock, locale, expect)
+        assistantChecks.boardAnswers++
+        await verifyViewAssistant(purchaser, endpoints.web, stock, locale, 3, expect)
+        assistantChecks.purchaserViewCounts++
         const plmPage = await plmLogin(context, endpoints.plm, plm, plm.accounts.purchaser)
         stage = 'FROZEN_COMPARISON_FAILED'
         const comparison = await compare(plmPage, endpoints.plm, plm, surface)
@@ -443,7 +503,7 @@ async function main(argv) {
     const restricted = await newSession(browser, 'en-US', endpoints, observations)
     let denial
     try {
-      denial = await verifyRestrictions(restricted, endpoints, plm, stock, expect)
+      denial = await verifyRestrictions(restricted, endpoints, plm, stock, expect, assistantChecks)
     } finally {
       await restricted.unrouteAll({ behavior: 'wait' })
       await restricted.close()
@@ -463,7 +523,7 @@ async function main(argv) {
       ok: true,
       counts: { frozenComparisons: 2, positionLinks: 2, singleItemPreviews: 2, reviewTables: 2, reviewedSources: 2,
         restrictedComparisons: 1, restrictedPositionReads: 1, restrictedPreviews: 1, sourceRevocations: 1,
-        receiptReplacements: 1, stalePendingDrafts: 1 },
+        receiptReplacements: 1, stalePendingDrafts: 1, ...assistantChecks },
       restrictedPreviewStatus: denial.previewStatus,
       replacementSimulation: true,
       receiptBoundary,
