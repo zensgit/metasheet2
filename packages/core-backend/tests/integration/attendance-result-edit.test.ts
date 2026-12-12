@@ -1556,6 +1556,7 @@ describeDb('AE-1 attendance anomaly result edit (real DB, route-level)', () => {
       return { rows: r.rows, rowCount: r.rowCount }
     }
     const worker = new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg: false,
       query,
       channels: [new DeterministicFakeAttendanceDeliveryChannel()],
       workerId: 'ae2-worker-test',

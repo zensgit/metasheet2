@@ -962,8 +962,8 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "85253d07597c144cf13456b361a5e65cbfd101a5138f88d5a4ff3a0fdfd84935",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
+      "sourceHash": "359881ebf5681ea504050e7d92dabf4951afc28553de53357593192070ffaf2d",
+      "review": "The staging smoke uses its existing dynamic loader for the worker, both producers and their shared core policy reader. All four calls supply fixed repo-relative paths."
     },
     {
       "from": "scripts/ops/staging-attendance-report-sync-a2-smoke.mjs",
