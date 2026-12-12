@@ -1,0 +1,169 @@
+{
+  "schema": "qian-staging-pilot/v1",
+  "ok": true,
+  "target": "existing-managed-staging",
+  "codeCommit": "a5a381d7f96803855c66e29994e3808d2504cd59",
+  "priorStagingCommit": "0443fbfcf2b8865621f570c85a551154809cace3",
+  "qianSourceCommit": "eafdb766fdb96d8b73ba8186930426fe4ef10c4b",
+  "associatedPlmCommit": "2687a5b45c508509a0c2c75633fccea30f00b77d",
+  "localIntegratedReleaseBranch": "codex/qian-staging-20261213-a5a381d7",
+  "postDeploymentSmokeAt": "2026-12-12T21:17:52+00:00",
+  "verifiedAfterCleanupAt": "2026-12-12T21:21:43+00:00",
+  "images": {
+    "backend": {
+      "stagingImageId": "sha256:bac7129128427ee086966d43effcee1ae7cddafd539dc8c7a802acff5fe8c2dc",
+      "platform": "linux/amd64",
+      "revision": "a5a381d7f96803855c66e29994e3808d2504cd59"
+    },
+    "web": {
+      "stagingImageId": "sha256:188d391a313ac03a9324c3802cd02e20c386493f335a474d8feac2d8f56e5057",
+      "platform": "linux/amd64",
+      "revision": "a5a381d7f96803855c66e29994e3808d2504cd59"
+    }
+  },
+  "build": {
+    "backendBaseCommit": "0443fbfcf2b8865621f570c85a551154809cace3",
+    "backendOverlayFilesVerified": 8,
+    "webFilesIncludingServerConfigVerified": 175,
+    "manifestSha256": "3a40dd878b73813f4953d560b4cd048dde10904ca9cd07c639a5e8783d04bd25",
+    "initialAssetStatus": 404,
+    "cause": "static directory mode 0700",
+    "correctedDirectoryMode": "0755",
+    "rebuiltWithoutCache": true,
+    "unprivilegedReadVerified": true
+  },
+  "deployment": {
+    "offlineOperatorTests": 16,
+    "verifiedServices": 4,
+    "assistantFlagsPreserved": 2,
+    "sharedDatabaseMigrations": {
+      "pending": 0,
+      "confirmedApplied": 5,
+      "migrations": 0
+    },
+    "postgresAndRedisContainersPreserved": true,
+    "previousBackupDigestVerified": true,
+    "newBackups": 0,
+    "rollbackImagesAndConfigurationRetained": true,
+    "rollbackExecuted": false
+  },
+  "stagingSmoke": {
+    "backendHttpStatus": 200,
+    "webHttpStatus": 200,
+    "staticAssetsVerified": 5,
+    "unauthenticatedHttpStatus": 401,
+    "webProxyAnonymousStatus": 401,
+    "httpFilesHashVerified": 174,
+    "unexpectedRestarts": 0,
+    "anonymousChromium": {
+      "documents": 2,
+      "scripts": 6,
+      "styles": 4,
+      "failedAssets": 0,
+      "uncaughtExceptions": 0,
+      "expectedAuthDenials": 0,
+      "blockedExternal": 0,
+      "blockedOther": 2,
+      "blockedSockets": 0,
+      "blockedWrites": 0,
+      "blockedCredentials": 0,
+      "blockedRedirects": 0,
+      "transportErrors": 0,
+      "publicProbeErrors": 0
+    }
+  },
+  "signedInTrial": {
+    "frontend": "deployed-staging-web",
+    "api": "same-backend-image-in-isolated-container",
+    "database": "disposable-synthetic-postgres",
+    "sharedLoginTested": false,
+    "sandboxFixtureOnly": true,
+    "applicationWritesToSharedDatabase": false,
+    "firstRunProxyFailuresAtShutdown": 2,
+    "finalRunWaitedForNetworkIdle": true,
+    "finalRun": {
+      "locales": [
+        "zh-CN",
+        "en-US"
+      ],
+      "purchaserProjectRows": 3,
+      "purchaserViewRows": 3,
+      "restrictedViewRows": 2,
+      "boardAnswers": 2,
+      "purchaserViewCounts": 2,
+      "restrictedViewCounts": 1,
+      "followUp": {
+        "reviewed": 3,
+        "matches": 1,
+        "previews": 1,
+        "tables": 1,
+        "sources": 1
+      },
+      "blocked": 0,
+      "proxyFailures": 0,
+      "api": 136,
+      "logins": 4,
+      "exceptions": 0,
+      "commentsForbidden": 10
+    },
+    "pull": {
+      "writerRows": 3,
+      "writerPositions": 2,
+      "successfulApplies": 2,
+      "retryWrites": 0,
+      "stableReceipts": 2
+    },
+    "fixture": {
+      "rows": 3,
+      "purchased": 1,
+      "made": 2
+    },
+    "databaseCrossCheck": {
+      "confirmedTrials": 2,
+      "itemsPerTable": 1,
+      "correctSourceLinks": 2,
+      "uncommittedDrafts": 0,
+      "originalRepliesUnchanged": 2
+    },
+    "testServicesAndNetworkRemoved": true,
+    "tunnelsClosed": true
+  },
+  "integratedLocalSyntheticRun": {
+    "ok": true,
+    "stage": "browser",
+    "code": "PASSED",
+    "servicesStopped": true,
+    "counts": {
+      "writerRows": 3,
+      "writerPositions": 2,
+      "successfulApplies": 2,
+      "retryWrites": 0,
+      "stableReceipts": 2,
+      "frozenComparisons": 2,
+      "positionLinks": 2,
+      "singleItemPreviews": 2,
+      "reviewTables": 2,
+      "reviewedSources": 2,
+      "restrictedComparisons": 1,
+      "restrictedPositionReads": 1,
+      "restrictedPreviews": 1,
+      "sourceRevocations": 1,
+      "receiptReplacements": 1,
+      "stalePendingDrafts": 1,
+      "boardAnswers": 2,
+      "purchaserViewCounts": 2,
+      "restrictedViewCounts": 1
+    },
+    "restrictedPreviewStatus": 403,
+    "receiptBoundary": "SYNTHETIC_SQL_SMALL_APPLY_WRITER_RECEIPTS",
+    "customerSourceAccess": false,
+    "enterpriseModelCovered": false,
+    "sourcePullAttempted": true,
+    "sourcePullExecuted": true,
+    "sourcePullVerified": true,
+    "replacementSimulation": true
+  },
+  "customerSourceAccess": false,
+  "enterpriseModelCovered": false,
+  "productionDeployment": false
+}
