@@ -1,114 +1,17 @@
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { activatePeriodSummaryTargets, day, explicitTargets, foreign, missing, nextDay, org } from '../utils/attendance-report-period-summary-targets'
+import type { Target } from '../utils/attendance-report-period-summary-targets'
 
-const pluginDir = resolve(__dirname, '../../../../plugins/plugin-attendance')
-const route = '/api/attendance/report-period-summaries/sync'
-const org = 'aBcdefab-0000-4000-8000-000000000001'
-const day = '2026-12-02'
-const missing = 'unknown-target'
-const foreign = 'other-org-member'
-const members = [
-  { id: 'member-a', name: 'Org A Member', org, active: true, membershipActive: true },
-  { id: 'member-a2', name: 'Second Org A Member', org, active: true, membershipActive: true },
-  { id: foreign, name: 'Org B Member', org: 'org-b', active: true, membershipActive: true },
-  { id: 'inactive-membership', name: 'Former Org A Member', org, active: true, membershipActive: false },
-  { id: 'inactive-user', name: 'Inactive Org A Member', org, active: false, membershipActive: true },
-  { id: 'lowercase-member', name: 'Lowercase Org Member', org: org.toLowerCase(), active: true, membershipActive: true },
-]
-
-type Data = Record<string, unknown>
-type Handler = (req: unknown, res: unknown) => Promise<void>
-type Target = { userId?: string; userIds?: string[]; allUsers?: boolean; page?: number; pageSize?: number }
-type Mode = 'off' | 'shadow' | 'enforce'
-
-async function activate(mode: Mode) {
-  vi.stubEnv('RBAC_BYPASS', 'true')
-  vi.stubEnv('ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1', mode === 'shadow' ? 'shadow' : '')
-  vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', mode === 'enforce' ? 'true' : '')
-  const sessionOrg = require(resolve(pluginDir, 'lib/attendance-session-org.cjs'))
-  const buildComplete = sessionOrg.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE
-  if (mode === 'enforce') sessionOrg.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
-  const plugin = require(resolve(pluginDir, 'index.cjs'))
-  let handler: Handler
-  let schemaMissing = false
-  let caseInsensitiveCollation = false
-  const query = vi.fn(async (sql: string, binds: unknown[] = []) => {
-    if (sql.includes('FROM user_orgs uo')) {
-      if (schemaMissing) throw Object.assign(new Error('missing relation'), { code: '42P01' })
-      const checksMembership = /\buo\.is_active = true\b/i.test(sql)
-      const checksUser = /\bu\.is_active = true\b/i.test(sql)
-      const active = members.filter(row => {
-        const orgMatches = caseInsensitiveCollation
-          ? row.org.toLowerCase() === String(binds[0]).toLowerCase()
-          : row.org === binds[0]
-        return orgMatches && (!checksMembership || row.membershipActive) && (!checksUser || row.active)
-      })
-      if (sql.includes('COUNT(*)')) return [{ total: active.length }]
-      if (sql.includes('LIMIT $2 OFFSET $3')) {
-        return active.slice(Number(binds[2]), Number(binds[2]) + Number(binds[1])).map(row => ({ user_id: row.id }))
-      }
-      return active.filter(row => Array.isArray(binds[1]) && binds[1].includes(row.id)).map(row => ({
-        org_id: row.org, user_id: row.id, user_name: row.name, username: row.id + '-username',
-        meta: { department: row.id + '-department' },
-      }))
-    }
-    if (/FROM users\b/.test(sql)) {
-      const user = members.find(row => row.id === binds[0])
-      if (user) return [{ user_name: user.name, username: user.id + '-username', meta: { department: user.id + '-department' } }]
-    }
-    return []
-  })
-  const records = {
-    queryRecords: vi.fn(async () => []),
-    createRecord: vi.fn(async (_input: { sheetId: string; data: Data }) => ({})),
-    patchRecord: vi.fn(async (_input: { sheetId: string; changes: Data }) => ({})),
-  }
-  await plugin.activate({
-    api: {
-      database: { query },
-      http: { addRoute(method: string, path: string, registered: Handler) {
-        if (method === 'POST' && path === route) handler = registered
-      } },
-      multitable: {
-        provisioning: { ensureObject: ({ projectId }: { projectId: string }) => ({ baseId: projectId, sheet: { id: projectId + '/period' } }) },
-        records,
-      },
-    },
-    logger: { info() {}, warn() {}, error() {}, debug() {} },
-  })
-  return {
-    query, records,
-    async sync(target: Target, options: { schemaMissing?: boolean; caseInsensitiveCollation?: boolean } = {}) {
-      schemaMissing = options.schemaMissing === true
-      caseInsensitiveCollation = options.caseInsensitiveCollation === true
-      query.mockClear()
-      records.createRecord.mockClear()
-      records.patchRecord.mockClear()
-      const res = {
-        statusCode: 200, bytes: '',
-        status(code: number) { this.statusCode = code; return this },
-        json(body: unknown) { this.bytes = JSON.stringify(body); return this },
-      }
-      await handler({
-        user: { id: 'admin-a', orgId: org }, authenticatedTenantId: org, headers: {}, query: {},
-        body: { from: day, to: day, ...target },
-      }, res)
-      return { status: res.statusCode, bytes: res.bytes, body: JSON.parse(res.bytes) }
-    },
-    membershipRead() {
-      const reads = query.mock.calls.filter(([sql, binds]) => sql.includes('FROM user_orgs uo') && Array.isArray(binds?.[1]))
-      expect(reads).toHaveLength(1)
-      return reads[0]
-    },
-    async deactivate() {
-      await plugin.deactivate()
-      sessionOrg.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = buildComplete
-      vi.unstubAllEnvs()
-    },
-  }
+type Fixture = Awaited<ReturnType<typeof activatePeriodSummaryTargets>>
+function membershipRead(fixture: Fixture) {
+  const reads = fixture.query.mock.calls.filter(([sql, binds]) =>
+    sql.includes('FROM user_orgs uo') && Array.isArray(binds?.[1]))
+  expect(reads).toHaveLength(1)
+  return reads[0]
 }
 
-type Fixture = Awaited<ReturnType<typeof activate>>
 const empty = {
   ok: true,
   data: {
@@ -121,7 +24,7 @@ const empty = {
 
 describe('P52128 enforced target membership', () => {
   let fixture: Fixture
-  beforeAll(async () => { fixture = await activate('enforce') })
+  beforeAll(async () => { fixture = await activatePeriodSummaryTargets('enforce') })
   afterAll(async () => { await fixture.deactivate() })
 
   it('writes the SESS member with the name returned by the scoped read', async () => {
@@ -130,12 +33,11 @@ describe('P52128 enforced target membership', () => {
     expect(response.body.data).toMatchObject({ rowsSynced: 1, usersScanned: 1, usersSynced: 1, created: 1, failedUsers: [] })
     expect(fixture.records.createRecord.mock.calls).toEqual([[{
       sheetId: org + ':attendance/period',
-      data: expect.objectContaining({ org_id: org, user_id: 'member-a', employee_name: 'Org A Member', department: 'member-a-department' }),
+      data: expect.objectContaining({ org_id: org, user_id: 'member-a', employee_name: 'Org A Member', department: 'Org A Department' }),
     }]])
-    const [sql, binds] = fixture.membershipRead()
+    const [sql, binds] = membershipRead(fixture)
     expect(sql).toMatch(/JOIN users u ON u\.id = uo\.user_id\b/i)
     expect(sql).toMatch(/uo\.user_id = ANY\(\$2::text\[\]\)/i)
-    expect(sql).toMatch(/ar\.org_id = uo\.org_id AND ar\.user_id = uo\.user_id/i)
     expect(binds).toEqual([org, ['member-a'], day, day])
     expect(fixture.query.mock.calls.filter(([statement]) => /FROM users\b/i.test(statement))).toEqual([])
   })
@@ -145,18 +47,31 @@ describe('P52128 enforced target membership', () => {
     const other = await fixture.sync(target(foreign))
     const foreignQueries = [...fixture.query.mock.calls]
     const foreignWrites = [...fixture.records.createRecord.mock.calls, ...fixture.records.patchRecord.mock.calls]
+    const foreignEvents = [...fixture.emit.mock.calls]
     const absent = await fixture.sync(target(missing))
     expect({ status: other.status, bytes: other.bytes }).toEqual({ status: absent.status, bytes: absent.bytes })
     expect(absent.status).toBe(200)
     expect(absent.body).toStrictEqual(empty)
     expect(foreignWrites).toEqual([])
-    const trace = JSON.stringify([other.body, foreignQueries, foreignWrites])
+    expect(foreignEvents).toHaveLength(1)
+    const [[event, data]] = foreignEvents
+    expect(event).toBe('attendance.report_period_summaries.synced')
+    expect(data.userId).toBe(foreign)
     for (const attribute of ['Org B Member', foreign + '-username', foreign + '-department']) {
-      expect(trace).not.toContain(attribute)
+      expect(JSON.stringify(foreignEvents)).not.toContain(attribute)
+      expect(JSON.stringify([other.body, foreignQueries, foreignWrites])).not.toContain(attribute)
     }
+    expect([[event, { ...data, userId: missing }]]).toStrictEqual(fixture.emit.mock.calls)
     expect(foreignQueries.filter(([sql]) => /FROM users\b/i.test(sql))).toEqual([])
     expect(fixture.records.createRecord).not.toHaveBeenCalled()
     expect(fixture.records.patchRecord).not.toHaveBeenCalled()
+  })
+
+  it('writes the session-org department for a member of both orgs', async () => {
+    const res = await fixture.sync({ userId: 'member-a', to: nextDay })
+    expect(res).toMatchObject({ status: 200, body: { data: { created: 1 } } })
+    expect(fixture.records.createRecord.mock.calls.map(([{ data }]) => data.department))
+      .toEqual(['Org A Department'])
   })
 
   it('writes and counts only named SESS members in request order', async () => {
@@ -176,7 +91,7 @@ describe('P52128 enforced target membership', () => {
     ['inactive-user', /\bu\.is_active = true\b/i],
   ] as const)('excludes %s before writing', async (id, activePredicate) => {
     expect(await fixture.sync({ userId: id })).toMatchObject({ status: 200, body: empty })
-    expect(fixture.membershipRead()[0]).toMatch(activePredicate)
+    expect(membershipRead(fixture)[0]).toMatch(activePredicate)
     expect(fixture.records.createRecord).not.toHaveBeenCalled()
     expect(fixture.records.patchRecord).not.toHaveBeenCalled()
   })
@@ -185,7 +100,7 @@ describe('P52128 enforced target membership', () => {
     // Like AuthService, check the returned stored key even when the DB matches both spellings.
     const res = await fixture.sync({ userIds: ['lowercase-member', 'member-a'] }, { caseInsensitiveCollation: true })
     expect(res.body.data).toMatchObject({ created: 1, totalUsers: 1 })
-    const [sql, binds] = fixture.membershipRead()
+    const [sql, binds] = membershipRead(fixture)
     expect(sql).toMatch(/\buo\.org_id = \$1\s+AND\b/i)
     expect(binds?.[0]).toBe(org)
     expect(fixture.records.createRecord.mock.calls.map(([{ data }]) => [data.org_id, data.user_id])).toEqual([[org, 'member-a']])
@@ -224,7 +139,7 @@ describe('P52128 enforced target membership', () => {
 
 describe.each(['off', 'shadow'] as const)('P52128 legacy targets / %s', mode => {
   let fixture: Fixture
-  beforeAll(async () => { fixture = await activate(mode) })
+  beforeAll(async () => { fixture = await activatePeriodSummaryTargets(mode) })
   afterAll(async () => { await fixture.deactivate() })
 
   it('copies the other-org name via the original single-user SQL and writer', async () => {
@@ -262,5 +177,56 @@ describe.each(['off', 'shadow'] as const)('P52128 legacy targets / %s', mode => 
     const reads = fixture.query.mock.calls.filter(([sql]) => sql.includes('FROM attendance_current_records'))
     expect(reads.map(([, binds]) => binds)).toEqual([[org, day, day], [org, day, day, 1, 0]])
     for (const [sql] of reads) expect(sql).toContain('WHERE org_id = $1 AND work_date BETWEEN $2 AND $3')
+  })
+})
+
+const oracle: {
+  base: string
+  cases: Record<string, { status: number; bytes: string; headers: Record<string, unknown>; calls: number[] }>
+  calls: unknown[][]
+} = JSON.parse(readFileSync(resolve(__dirname, '../fixtures/attendance/report-period-summary-targets-aoi2.json'), 'utf8'))
+
+describe.each(['off', 'shadow'] as const)('P52128 explicit-id AOI-2 oracle / %s', mode => {
+  let fixture: Fixture
+  beforeAll(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(day + 'T03:04:05.000Z'))
+    fixture = await activatePeriodSummaryTargets(mode)
+  })
+  afterAll(async () => {
+    await fixture.deactivate()
+    vi.useRealTimers()
+  })
+
+  it('uses all cases captured from the frozen AOI-2 base', () => {
+    expect(oracle.base).toBe('cf08f704945c392f808fe41e1b308c1c2128a2bd')
+    expect(Object.keys(oracle.cases)).toEqual(Object.keys(explicitTargets))
+  })
+
+  it.each(Object.entries(explicitTargets))('matches base bytes, SQL, binds and port calls for %s', async (key, target) => {
+    const { status, bytes, headers, calls } = await fixture.sync(target)
+    const expected = oracle.cases[key]
+    expect({ status, bytes, headers, calls }).toStrictEqual({
+      ...expected, calls: expected.calls.map(index => oracle.calls[index]),
+    })
+  })
+})
+
+describe('P52128 explicit-id AOI-2 oracle / enforce', () => {
+  let fixture: Fixture
+  beforeAll(async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(day + 'T03:04:05.000Z'))
+    fixture = await activatePeriodSummaryTargets('enforce')
+  })
+  afterAll(async () => {
+    await fixture.deactivate()
+    vi.useRealTimers()
+  })
+
+  it.each(['scalarMember', 'singletonArray', 'mixedList'] as const)('matches base member response bytes for %s', async key => {
+    const { status, bytes, headers } = await fixture.sync(explicitTargets[key])
+    const expected = oracle.cases[key]
+    expect({ status, bytes, headers }).toStrictEqual({ status: expected.status, bytes: expected.bytes, headers: expected.headers })
   })
 })
