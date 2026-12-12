@@ -1,0 +1,214 @@
+{
+  "schema": "qian-staging-purchase/v1",
+  "ok": true,
+  "target": "existing-managed-staging",
+  "codeCommit": "108cd6e80e0a49c22c85eb7de6422701a973cdb8",
+  "priorStagingCommit": "a5a381d7f96803855c66e29994e3808d2504cd59",
+  "qianSourceCommit": "86ba92a48b08bde0255d2305aa891a776a571173",
+  "localIntegratedReleaseBranch": "codex/qian-staging-20261213-108cd6e8",
+  "associatedPlmCommit": "2687a5b45c508509a0c2c75633fccea30f00b77d",
+  "deploymentCompletedAt": "2026-12-12T22:12:17+00:00",
+  "verifiedAfterCleanupAt": "2026-12-12T22:17:08+00:00",
+  "images": {
+    "backend": {
+      "stagingImageId": "sha256:58214996c963699e325a71389e6d4f448e5a3cff159fefd2030d8c623a801ba1",
+      "platform": "linux/amd64",
+      "revision": "108cd6e80e0a49c22c85eb7de6422701a973cdb8"
+    },
+    "web": {
+      "stagingImageId": "sha256:299146081df00ba989b1a60b725487c01b4891d6413aa29b7ace33b1c3dde99b",
+      "platform": "linux/amd64",
+      "revision": "108cd6e80e0a49c22c85eb7de6422701a973cdb8"
+    }
+  },
+  "build": {
+    "backendBaseCommit": "a5a381d7f96803855c66e29994e3808d2504cd59",
+    "backendFilesVerified": 11,
+    "webFilesIncludingServerConfigVerified": 175,
+    "manifestSha256": "751ce28d89473a6a23c87cef56ba12c867f24cbf72cfb06720d8ed1710bfd91d",
+    "uncachedImages": true,
+    "unprivilegedReadVerified": true,
+    "isolatedWebFilesHttp200": 174
+  },
+  "deployment": {
+    "offlineOperatorTests": 18,
+    "verifiedServices": 4,
+    "assistantFlagsPreserved": 2,
+    "sharedDatabase": {
+      "pending": 0,
+      "confirmedApplied": 5,
+      "migrations": 0
+    },
+    "postgresAndRedisContainersPreserved": true,
+    "retainedBackupDigestVerified": true,
+    "newBackups": 0,
+    "rollbackImagesAndConfigurationRetained": true,
+    "rollbackExecuted": false
+  },
+  "stagingSmoke": {
+    "backendHttpStatus": 200,
+    "webHttpStatus": 200,
+    "staticAssetsVerified": 5,
+    "unauthenticatedHttpStatus": 401,
+    "webProxyAnonymousStatus": 401,
+    "httpFilesHashVerified": 174,
+    "unexpectedRestarts": 0,
+    "anonymousChromium": {
+      "documents": 2,
+      "scripts": 6,
+      "styles": 4,
+      "failedAssets": 0,
+      "uncaughtExceptions": 0,
+      "expectedAuthDenials": 0,
+      "blockedExternal": 0,
+      "blockedOther": 2,
+      "blockedSockets": 0,
+      "blockedWrites": 0,
+      "blockedCredentials": 0,
+      "blockedRedirects": 0,
+      "transportErrors": 0,
+      "publicProbeErrors": 0
+    }
+  },
+  "signedInTrial": {
+    "frontend": "deployed-staging-web",
+    "api": "same-backend-image-in-isolated-container",
+    "database": "disposable-synthetic-postgres",
+    "sharedLoginTested": false,
+    "sharedApplicationWrites": false,
+    "firstRun": {
+      "ok": false,
+      "counts": {
+        "revisions": 2,
+        "boardAnswers": 1,
+        "purchaserViewCounts": 1,
+        "restrictedViewCounts": 0,
+        "idleSessions": 1
+      },
+      "observations": {
+        "blocked": 0,
+        "proxyFailures": 1,
+        "exceptions": 0,
+        "staticReads": 63,
+        "api": 49,
+        "logins": 2,
+        "previews": 0,
+        "confirmations": 0,
+        "edits": 0
+      }
+    },
+    "finalRunStaticAssetHashCache": true,
+    "locales": [
+      "zh-CN",
+      "en-US"
+    ],
+    "purchaserProjectRows": 3,
+    "purchaserViewRows": 3,
+    "restrictedViewRows": 2,
+    "finalRun": {
+      "ok": true,
+      "counts": {
+        "revisions": 2,
+        "boardAnswers": 2,
+        "purchaserViewCounts": 2,
+        "restrictedViewCounts": 1,
+        "idleSessions": 4,
+        "purchaseGridRows": 3,
+        "purchaseMatches": 1,
+        "purchaseTables": 1,
+        "purchaseEditsPersisted": 1,
+        "purchaseSources": 1,
+        "purchaseRowsUnchanged": 3
+      },
+      "observations": {
+        "blocked": 0,
+        "proxyFailures": 0,
+        "exceptions": 0,
+        "staticReads": 208,
+        "api": 168,
+        "logins": 4,
+        "previews": 1,
+        "confirmations": 1,
+        "edits": 1
+      }
+    },
+    "pull": {
+      "writerRows": 3,
+      "writerPositions": 2,
+      "successfulApplies": 2,
+      "retryWrites": 0,
+      "stableReceipts": 2
+    },
+    "databaseCrossCheck": {
+      "ok": true,
+      "sourceRows": 3,
+      "originalRepliesUnchanged": 2,
+      "originalRootUnanswered": 1,
+      "confirmedTrials": 1,
+      "uncommittedDrafts": 0,
+      "itemsPerTable": 1,
+      "correctSourceLinks": 1,
+      "workFields": 3,
+      "persistedEdits": 1
+    },
+    "testServicesAndNetworkRemoved": true,
+    "tunnelsClosed": true
+  },
+  "localTrialWorksheet": {
+    "sourceCommit": "1cac4bb1b85650e6469ef7026eb669a52cd107d1",
+    "includedInDeployment": false,
+    "checkedWidths": [
+      1280,
+      375
+    ],
+    "syntheticExampleOnly": true,
+    "buyerManualTrial": false,
+    "focusedTests": 9,
+    "nodeSuiteIncludingRegression": 48,
+    "worksheetSha256": "b84c5395eca91f2555d37c860467b6e6e88686ab105370c042a41430c4f57035"
+  },
+  "integratedLocalSyntheticRun": {
+    "ok": true,
+    "stage": "browser",
+    "code": "PASSED",
+    "servicesStopped": true,
+    "counts": {
+      "writerRows": 3,
+      "writerPositions": 2,
+      "successfulApplies": 2,
+      "retryWrites": 0,
+      "stableReceipts": 2,
+      "frozenComparisons": 2,
+      "positionLinks": 2,
+      "singleItemPreviews": 2,
+      "reviewTables": 2,
+      "reviewedSources": 2,
+      "restrictedComparisons": 1,
+      "restrictedPositionReads": 1,
+      "restrictedPreviews": 1,
+      "sourceRevocations": 1,
+      "receiptReplacements": 1,
+      "stalePendingDrafts": 1,
+      "boardAnswers": 2,
+      "purchaserViewCounts": 2,
+      "restrictedViewCounts": 1,
+      "purchaseGridRows": 3,
+      "purchaseMatches": 1,
+      "purchaseTables": 1,
+      "purchaseEditsPersisted": 1,
+      "purchaseSources": 1,
+      "purchaseRowsUnchanged": 3
+    },
+    "restrictedPreviewStatus": 403,
+    "receiptBoundary": "SYNTHETIC_SQL_SMALL_APPLY_WRITER_RECEIPTS",
+    "customerSourceAccess": false,
+    "enterpriseModelCovered": false,
+    "sourcePullAttempted": true,
+    "sourcePullExecuted": true,
+    "sourcePullVerified": true,
+    "replacementSimulation": true
+  },
+  "customerSourceAccess": false,
+  "enterpriseModelCovered": false,
+  "productionDeployment": false
+}
