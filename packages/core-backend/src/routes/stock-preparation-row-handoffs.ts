@@ -8,8 +8,18 @@ import {
   loadRecordPermissionScopeMap,
   loadRowLevelReadDenyEnabled,
   resolveSheetReadableCapabilities,
+  resolveSheetCapabilitiesForAccess,
 } from '../multitable/permission-service'
+import { loadDatabaseFreshRecoveryAccess } from '../multitable/recovery-authorization-stability'
+import { canReadApprovalInstance } from '../services/approval-instance-readability'
+import {
+  enqueueHandoffFlow,
+  readHandoffFlows,
+  reconcileHandoffFlows,
+  type HandoffFlowContext,
+} from '../multitable/stock-preparation-handoff-flow'
 import { deriveRecordPermissions, isFieldWriteForbidden } from '../multitable/permission-derivation'
+import { hasPermission, resolveRequestAccess } from '../multitable/access'
 import { DEFAULT_OBJECT_VIEW_LOGICAL_ID, getObjectFieldId, getObjectViewId } from '../multitable/provisioning'
 import {
   deriveManualRowsFieldIds,
@@ -45,6 +55,7 @@ import {
   operation,
   readyToComplete,
   rights,
+  releaseHandoffEntry,
   type HandoffBatch,
   type HandoffStep,
   type RowInput,
@@ -68,6 +79,10 @@ const create = z
 const complete = z
   .object({ operationId: z.string().uuid(), expectedVersion: z.number().int().positive() })
   .strict()
+const retryFlow = complete.extend({
+  phase: z.enum(['entry', 'completion_cc']),
+  expectedFlowId: z.string().uuid(),
+}).strict()
 const rowChange = complete
   .extend({
     action: z.enum(['save', 'skip', 'withdraw', 'void', 'correct']),
@@ -219,12 +234,74 @@ async function inspectRecords(q: QueryFn, s: Scope, ids: string[], lock: boolean
     }),
   )
 }
+
+async function admitHandoffSelection(q: QueryFn, s: Scope, ids: string[]) {
+  if (!(await q('SELECT 1 FROM meta_views WHERE sheet_id=$1 AND id=$2', [s.sheet, s.view])).rows.length)
+    conflict('未找到本备料表的正式视图')
+  const selected = await inspectRecords(q, s, ids, true)
+  return ids.map((recordId) => {
+    const record = selected.get(recordId)!
+    if (!record.row || !record.writable) denied()
+    if (!record.available || record.approval) conflict('物料已失效或受审批约束，请核对后交接')
+    return {
+      id: recordId,
+      manual: isManualSupplementRow({
+        objectId: s.objectId,
+        recordId,
+        createdBy: record.row.created_by,
+        key: record.row.data[s.ids.key],
+      }),
+    }
+  })
+}
+
+/** The recovery worker has no HTTP claims: reload the original actor's current database authority. */
+export function createStockPreparationHandoffFlowDependencies() {
+  const pool = poolManager.get()
+  const query: QueryFn = pool.query.bind(pool)
+  return {
+    query,
+    transaction: async (work: (q: QueryFn) => Promise<void>) => {
+      await pool.transaction(({ query: tx }) => work(tx))
+    },
+    authorize: async (q: QueryFn, flow: HandoffFlowContext) => {
+      const access = await loadDatabaseFreshRecoveryAccess(q, flow.actorId)
+      if (!access.userId) denied()
+      const auth = await resolveSheetCapabilitiesForAccess(q, flow.sheetId, access)
+      if (!auth.capabilities.canRead || auth.sheetLiveness !== 'live') denied()
+      const s = await governedScope(flow.sheetId, q, auth, flow.actorId)
+      if (!s?.canReadHandoffs || !s.operate || s.tenant !== flow.tenantId || s.project !== flow.projectNo) denied()
+      const batch = await loadBatch(q, flow.sheetId, flow.tenantId, flow.batchId)
+      const handler = flow.phase === 'entry' ? batch.steps[0] : batch.steps[batch.step_index]
+      if (!handler.handlerUserIds.includes(flow.actorId) || (flow.phase === 'entry' && batch.creator !== flow.actorId)) denied()
+      const items = await loadItems(q, batch.id)
+      if (flow.phase === 'entry' && items.some((item) => item.status !== 'active')) conflict('原始物料已撤回，不能重新放行')
+      await admitHandoffSelection(q, s, items.filter((item) => item.status === 'active').map((item) => item.record_id))
+      if (flow.evidenceActorId) {
+        const decisionAccess = await loadDatabaseFreshRecoveryAccess(q, flow.evidenceActorId)
+        if (!decisionAccess.userId) denied()
+        const decisionAuth = await resolveSheetCapabilitiesForAccess(q, flow.sheetId, decisionAccess)
+        if (!decisionAuth.capabilities.canRead || decisionAuth.sheetLiveness !== 'live') denied()
+        const viewer = await governedScope(flow.sheetId, q, decisionAuth, flow.evidenceActorId)
+        if (!viewer || viewer.tenant !== flow.tenantId || viewer.project !== flow.projectNo) denied()
+        const visible = await inspectRecords(q, viewer, items.map((item) => item.record_id), false)
+        if ([...visible.values()].some((row) => !row.readable || !row.row)) denied()
+      }
+    },
+    release: async (q: QueryFn, flow: HandoffFlowContext) => {
+      const batch = await loadBatch(q, flow.sheetId, flow.tenantId, flow.batchId)
+      await releaseHandoffEntry(q, batch, flow.id, flow.actorId)
+    },
+  }
+}
 async function detail(req: Request, q: QueryFn, deps: Dependencies, s: Scope, id: string) {
   // The stock-preparation read tier admits queue state only. The detail includes business values.
   if (!s.operate) denied()
   const batch = await loadBatch(q, s.sheet, s.tenant, id)
   if (!participant(s, batch)) denied()
   const items = await loadItems(q, id)
+  const flows = await readHandoffFlows(q, id)
+  const waitingForEntry = !!flows.entry && flows.entry.status !== 'released'
   const step = batch.steps[batch.step_index]
   const events = (
     await q(
@@ -272,7 +349,7 @@ async function detail(req: Request, q: QueryFn, deps: Dependencies, s: Scope, id
   const ctx = await deps.context(req, q, s.sheet, s.auth.access, s.auth.capabilities)
   const fields = fieldList(ctx, s, step)
   const fieldNames = new Map(ctx?.readableEchoFields.map((f) => [f.id, f.name]) ?? [])
-  let canComplete = s.operate && step.handlerUserIds.includes(s.actor) && readyToComplete(batch, items)
+  let canComplete = !waitingForEntry && s.operate && step.handlerUserIds.includes(s.actor) && readyToComplete(batch, items)
   const rows = []
   const visible = await inspectRecords(
     q,
@@ -295,6 +372,12 @@ async function detail(req: Request, q: QueryFn, deps: Dependencies, s: Scope, id
       s.operate,
       record.available,
     )
+    if (waitingForEntry) {
+      permission.canHandle = false
+      permission.canCorrect = false
+      permission.canVoid = false
+      permission.canWithdraw = permission.canWithdraw && flows.entry?.status === 'returned'
+    }
     if (item.status === 'active' && (!record.writable || record.approval || !record.available))
       canComplete = false
     const values = (fs: Field[]) =>
@@ -347,7 +430,16 @@ async function detail(req: Request, q: QueryFn, deps: Dependencies, s: Scope, id
         })),
     })
   }
-  return { ...summary(batch), sheetId: s.sheet, version: batch.version, rows, canComplete, notification }
+  const retryable = (flow: typeof flows.entry) => !!flow && ['returned', 'blocked'].includes(flow.status)
+  const flowActors = (await q('SELECT id,actor_id FROM stock_prep_row_handoff_flows WHERE batch_id=$1', [id])).rows as { id: string; actor_id: string }[]
+  const canRetry = (flow: typeof flows.entry) => retryable(flow) &&
+    (flow?.phase !== 'entry' || items.every((item) => item.status === 'active')) &&
+    (s.admin || flowActors.find((row) => row.id === flow!.id)?.actor_id === s.actor)
+  return {
+    ...summary(batch), sheetId: s.sheet, version: batch.version, rows, canComplete, notification, flows,
+    canRetryEntryFlow: canRetry(flows.entry),
+    canRetryCompletionCc: canRetry(flows.completionCc),
+  }
 }
 
 export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
@@ -375,7 +467,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
       next()
     } catch (err) { return failure(res, err) }
   }
-  type Mode = 'list' | 'detail' | 'create' | 'change' | 'complete'
+  type Mode = 'list' | 'detail' | 'create' | 'change' | 'complete' | 'retry-flow'
   const route = (mode: Mode) => async (req: Request, res: Response) => {
     try {
       const pool = poolManager.get()
@@ -413,13 +505,14 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
         })
       if (mode === 'detail') return res.json({ ok: true, data: await readDetail(id) })
       if (!s.operate) denied()
-      const schema = mode === 'create' ? create : mode === 'change' ? rowChange : complete
+      const schema = mode === 'create' ? create : mode === 'change' ? rowChange : mode === 'retry-flow' ? retryFlow : complete
       const parsed = schema.safeParse(req.body)
       if (!parsed.success)
         throw new HandoffRefusal(400, 'VALIDATION_ERROR', '请核对交接操作、行版本和填写内容')
       const body = parsed.data
       const op = operation(body.operationId, s.actor, mode, s.tenant, s.sheet, id, req.params.recordId, body)
       let batchId = id
+      let flowId: string | undefined
       const transaction = async (tx: QueryFn) => {
         // The permanent project-delete host holds this same registered sheet FOR UPDATE. A handoff
         // that waits behind deletion must resolve the registry again before touching its old ledger.
@@ -437,40 +530,46 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
             !config.steps[0].handlerUserIds.includes(s.actor)
           )
             denied()
-          if (
-            !(await tx('SELECT 1 FROM meta_views WHERE sheet_id=$1 AND id=$2', [s.sheet, s.view])).rows.length
-          )
-            conflict('未找到本备料表的正式视图')
           const ids = (body as z.infer<typeof create>).recordIds
-          const records = new Map<string, boolean>()
-          const selected = await inspectRecords(tx, authorized, ids, true)
-          for (const recordId of ids) {
-            const record = selected.get(recordId)!
-            if (!record.row || !record.writable) denied()
-            if (!record.available || record.approval) conflict('物料已失效或受审批约束，请核对后交接')
-            records.set(
-              recordId,
-              isManualSupplementRow({
-                objectId: s.objectId,
-                recordId,
-                createdBy: record.row.created_by,
-                key: record.row.data[s.ids.key],
-              }),
-            )
-          }
+          const records = await admitHandoffSelection(tx, authorized, ids)
           batchId = await createBatch(tx, op, {
             tenant: s.tenant,
             project: s.project,
             sheet: s.sheet,
             view: s.view,
             steps: config.steps,
-            records: ids.map((recordId) => ({ id: recordId, manual: records.get(recordId)! })),
+            records,
+            deferNotices: !!config.entryFlow,
+            completionCc: config.completionCc,
+          })
+          if (config.entryFlow) flowId = await enqueueHandoffFlow(tx, {
+            batchId, actorId: s.actor, phase: 'entry', config: config.entryFlow,
           })
           return
         }
         const batch = await loadBatch(tx, s.sheet, s.tenant, id, true)
         if (!participant(authorized, batch)) denied()
         const items = await loadItems(tx, id)
+        const flows = await readHandoffFlows(tx, id)
+        if (mode === 'retry-flow') {
+          const input = body as z.infer<typeof retryFlow>
+          if (batch.version !== input.expectedVersion) conflict('清单已改变，请刷新后再操作')
+          const prior = input.phase === 'entry' ? flows.entry : flows.completionCc
+          if (!prior || prior.id !== input.expectedFlowId || !['returned', 'blocked'].includes(prior.status))
+            conflict('流程状态已改变，请刷新后再操作')
+          if (input.phase === 'entry' && items.some((item) => item.status !== 'active')) conflict('原始物料已撤回，不能重新送审')
+          const actor = (await tx('SELECT actor_id FROM stock_prep_row_handoff_flows WHERE id=$1', [prior.id])).rows[0] as { actor_id: string } | undefined
+          if (!actor || (!authorized.admin && actor.actor_id !== s.actor)) denied()
+          await admitHandoffSelection(tx, authorized, items.filter((item) => item.status === 'active').map((item) => item.record_id))
+          flowId = await enqueueHandoffFlow(tx, { batchId: id, actorId: actor.actor_id, phase: input.phase, retryOf: prior.id })
+          await tx('UPDATE stock_prep_row_handoffs SET version=version+1 WHERE id=$1', [id])
+          await tx(`INSERT INTO stock_prep_row_handoff_events(operation_id,batch_id,actor_id,fingerprint,action,step_key)
+            VALUES($1,$2,$3,$4,'flow_retry',$5)`, [op.id, id, op.actor, op.fingerprint, batch.steps[batch.step_index].key])
+          return
+        }
+        const waitingForEntry = !!flows.entry && flows.entry.status !== 'released'
+        if (waitingForEntry && !(mode === 'change' && (body as RowInput).action === 'withdraw' && flows.entry?.status === 'returned'))
+          conflict('本次交接正在等待流程放行')
         if (mode === 'complete') {
           if (!batch.steps[batch.step_index].handlerUserIds.includes(s.actor)) denied()
           const activeIds = items.filter((item) => item.status === 'active').map((item) => item.record_id)
@@ -480,6 +579,9 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
             if (r.approval || !r.available) conflict('有物料已失效或受审批约束，请核对后完成')
           }
           await completeBatch(tx, op, batch, items, (body as z.infer<typeof complete>).expectedVersion)
+          if (batch.completion_cc && (!batch.steps[batch.step_index + 1] || !items.some((item) => item.status === 'active'))) {
+            flowId = await enqueueHandoffFlow(tx, { batchId: id, actorId: s.actor, phase: 'completion_cc', config: batch.completion_cc })
+          }
           return
         }
         const item = items.find((i) => i.record_id === req.params.recordId) ?? missing()
@@ -534,7 +636,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
           }
           await tx("SELECT set_config('metasheet.stock_prep_handoff_record',$1,true)", [item.record_id])
         }
-        await changeItem(tx, op, batch, item, input, perm, targetStep, prior)
+        await changeItem(tx, op, batch, item, input, perm, targetStep, prior, !waitingForEntry)
       }
       try {
         const input = body as RowInput
@@ -571,6 +673,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
       }
       const batch = await loadBatch(q, s.sheet, s.tenant, batchId)
       await (deps.notify ?? deliverHandoffNotices)(q, op.id, batch)
+      if (flowId) await reconcileHandoffFlows(createStockPreparationHandoffFlowDependencies(), flowId)
       return res.json({ ok: true, data: await readDetail(batchId) })
     } catch (err) {
       return failure(res, err)
@@ -595,5 +698,46 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
   router.get('/sheets/:sheetId/stock-prep-handoffs/:batchId', authorize, route('detail'))
   router.post('/sheets/:sheetId/stock-prep-handoffs/:batchId/rows/:recordId', authorize, route('change'))
   router.post('/sheets/:sheetId/stock-prep-handoffs/:batchId/complete', authorize, route('complete'))
+  router.post('/sheets/:sheetId/stock-prep-handoffs/:batchId/retry-flow', authorize, route('retry-flow'))
+  router.get('/stock-prep-flow-context/:instanceId', async (req, res) => {
+    try {
+      const pool = poolManager.get()
+      const data = await pool.transaction(async ({ query }) => {
+        await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        const requestAccess = await resolveRequestAccess(req)
+        if (!requestAccess.userId) throw new HandoffRefusal(401, 'UNAUTHORIZED', '请先登录')
+        const access = {
+          ...await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId),
+          authenticatedTenantId: requestAccess.authenticatedTenantId,
+        }
+        if (!access.userId) denied()
+        if (!access.isAdminRole && !hasPermission(access.permissions, 'approvals:read')) denied()
+        if (!z.string().uuid().safeParse(req.params.instanceId).success) missing()
+        if (!(await canReadApprovalInstance({ query }, access.userId, req.params.instanceId))) missing()
+        const linked = (await query(`SELECT h.* FROM stock_prep_row_handoff_flows f
+          JOIN stock_prep_row_handoffs h ON h.id=f.batch_id
+          WHERE f.instance_id=$1 AND h.project_sealed_at IS NULL`, [req.params.instanceId])).rows[0] as HandoffBatch | undefined
+        if (!linked) return null
+        const auth = await resolveSheetCapabilitiesForAccess(query, linked.sheet_id, access)
+        if (!auth.capabilities.canRead || auth.sheetLiveness !== 'live') return null
+        const s = await governedScope(linked.sheet_id, query, auth, access.userId)
+        if (!s || s.tenant !== linked.tenant_id || s.project !== linked.project_no) return null
+        const items = await loadItems(query, linked.id)
+        const visible = await inspectRecords(query, s, items.map((item) => item.record_id), false)
+        const ctx = await deps.context(req, query, s.sheet, auth.access, auth.capabilities)
+        const fields = ctx?.readableEchoFields ?? []
+        return {
+          batchId: linked.id, sheetId: linked.sheet_id, viewId: linked.view_id, projectNo: linked.project_no,
+          fields: fields.map(({ id, name, type }) => ({ id, name, type })),
+          rows: items.flatMap((item) => {
+            const record = visible.get(item.record_id)
+            if (!record?.readable || !record.row) return []
+            return [{ recordId: item.record_id, values: Object.fromEntries(fields.map((field) => [field.id, record.row!.data[field.id] ?? null])) }]
+          }),
+        }
+      })
+      return res.json({ ok: true, data })
+    } catch (err) { return failure(res, err) }
+  })
   return router
 }

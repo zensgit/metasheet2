@@ -22,8 +22,16 @@
       <button :disabled="busy" @click="createRows = null">{{ t('取消', 'Cancel') }}</button>
     </div>
     <div v-if="batch" class="handoffs__detail">
-      <p>{{ batch.projectNo }} · {{ batch.stepKey }} · {{ batch.status === 'completed' ? t('已完成', 'Completed') : t('办理中', 'In progress') }}
+      <p>{{ batch.projectNo }} · {{ batch.stepKey }} · {{ batchStatus }}
         · {{ noticeName[batch.notification.status] }}</p>
+      <div v-for="flow in visibleFlows" :key="flow.id" class="handoffs__flow">
+        <span>{{ flow.phase === 'entry' ? t('交接流程', 'Handoff workflow') : t('完工知会', 'Completion notice') }} · {{ flowStatus[flow.status] }}</span>
+        <a v-if="flow.instanceId" :href="'/approvals/' + encodeURIComponent(flow.instanceId)">{{ t('查看流程及原始物料', 'View workflow and original materials') }}</a>
+        <button v-if="flow.phase === 'entry' ? batch.canRetryEntryFlow : batch.canRetryCompletionCc"
+          :disabled="busy" @click="retryFlow(flow)">{{ t('重试本流程', 'Retry workflow') }}</button>
+        <p v-if="flow.status === 'blocked'">{{ t('流程未能继续，请核对模板与相关人员的当前权限后重试。', 'The workflow could not continue. Check its template and current participant access, then retry.') }}</p>
+        <p v-else-if="flow.status === 'returned' && flow.phase === 'entry'">{{ t('流程已退回，可重新发起，或撤回原物料。', 'The workflow was returned. Retry it or withdraw the original materials.') }}</p>
+      </div>
       <ul>
         <li v-for="row in batch.rows" :key="row.recordId" class="handoffs__row">
           <button v-if="!row.missing" @click="$emit('open-record', row.recordId)">{{ row.displayName || labels[row.recordId] || row.recordId }}</button>
@@ -54,7 +62,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { randomUuid } from '../../utils/uuid'
 import type { MultitableApiClient } from '../api/client'
-import type { HandoffBatch, HandoffList, HandoffRow, HandoffUpdate, RowHandoffAction } from '../api/stock-prep-row-handoffs'
+import type { HandoffBatch, HandoffFlow, HandoffList, HandoffRow, HandoffUpdate, RowHandoffAction } from '../api/stock-prep-row-handoffs'
 import StockPrepRowHandoffEditor from './StockPrepRowHandoffEditor.vue'
 
 const props = defineProps<{
@@ -76,6 +84,11 @@ const actionNames = computed(() => ({ save: t('保存办理结果', 'Save result
 const stepName = computed(() => ({ pending: t('待办理', 'Pending'), saved: t('已办理', 'Saved'), skipped: t('本步无需填写', 'No input needed') }))
 const noticeName = computed(() => ({ pending: t('通知待发送', 'Notification pending'), sent: t('通知已发送', 'Notification sent'),
   failed: t('通知发送失败', 'Notification failed'), not_configured: t('未配置通知', 'Notification not configured') }))
+const flowStatus = computed(() => ({ creating: t('正在发起', 'Starting'), pending: t('等待流程处理', 'Awaiting workflow'),
+  released: t('已放行交接', 'Handoff released'), returned: t('已退回', 'Returned'), blocked: t('需要处理', 'Needs attention'), completed: t('已完成', 'Completed') }))
+const visibleFlows = computed(() => [batch.value?.flows?.entry, batch.value?.flows?.completionCc].filter((flow): flow is HandoffFlow => !!flow))
+const batchStatus = computed(() => batch.value?.status === 'completed' ? t('已完成', 'Completed')
+  : batch.value?.flows?.entry && batch.value.flows.entry.status !== 'released' ? t('等待交接流程', 'Awaiting handoff workflow') : t('办理中', 'In progress'))
 function rowStatus(row: HandoffRow) {
   if (row.status === 'voided') return t('已作废', 'Voided')
   if (row.status === 'withdrawn') return t('已撤回', 'Withdrawn')
@@ -162,6 +175,12 @@ function completeBatch() {
   void write(JSON.stringify(['complete', current.id, current.version]),
     operationId => props.client.completeStockPrepHandoff(props.sheetId, current.id, operationId, current.version))
 }
+function retryFlow(flow: HandoffFlow) {
+  const current = batch.value
+  if (!current || !(flow.phase === 'entry' ? current.canRetryEntryFlow : current.canRetryCompletionCc)) return
+  void write(JSON.stringify(['retry-flow', current.id, current.version, flow.id]),
+    operationId => props.client.retryStockPrepFlow(props.sheetId, current.id, operationId, current.version, flow.phase, flow.id))
+}
 </script>
 
 <style scoped>
@@ -170,4 +189,6 @@ function completeBatch() {
 .handoffs__detail, .handoffs__confirm { max-height: 48vh; overflow: auto; }
 .handoffs__row { padding-block: .4rem; }
 .handoffs__row > button, .handoffs__row > span { margin-inline-end: .5rem; }
+.handoffs__flow { padding: .5rem; border: 1px solid var(--mt-border, #d1d5db); }
+.handoffs__flow > a, .handoffs__flow > button { margin-inline-start: .75rem; }
 </style>

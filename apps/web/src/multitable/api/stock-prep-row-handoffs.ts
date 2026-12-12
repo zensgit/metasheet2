@@ -32,6 +32,29 @@ export interface HandoffBatch extends HandoffSummary {
   rows: HandoffRow[]
   canComplete: boolean
   notification: { status: 'pending' | 'sent' | 'failed' | 'not_configured'; stepKey: string | null }
+  flows?: { entry: HandoffFlow | null; completionCc: HandoffFlow | null }
+  canRetryEntryFlow?: boolean
+  canRetryCompletionCc?: boolean
+}
+export type HandoffFlowPhase = 'entry' | 'completion_cc'
+export interface HandoffFlow {
+  id: string
+  phase: HandoffFlowPhase
+  attemptNo: number
+  templateId: string
+  releaseOn: 'handler_completed' | 'human_approved' | null
+  nodeKey: string | null
+  status: 'creating' | 'pending' | 'released' | 'returned' | 'blocked' | 'completed'
+  instanceId: string | null
+  errorCode: string | null
+}
+export interface HandoffFlowContext {
+  batchId: string
+  sheetId: string
+  viewId: string
+  projectNo: string
+  fields: { id: string; name: string; type: string }[]
+  rows: { recordId: string; values: Record<string, unknown> }[]
 }
 export interface HandoffList {
   available: boolean

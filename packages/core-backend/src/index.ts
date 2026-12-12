@@ -693,6 +693,7 @@ export class MetaSheetServer {
   private automationServiceReady = false
   private apiGateway?: APIGateway
   private stopHandoffNoticeRecovery?: () => Promise<void>
+  private stopHandoffFlowRecovery?: () => Promise<void>
   private yjsCleanupTimer?: NodeJS.Timeout
   /** The orderly stop of the realtime record documents; set where they are started. */
   private stopYjsDocuments?: () => Promise<'done' | 'out-of-time' | 'failed'>
@@ -4190,6 +4191,10 @@ export class MetaSheetServer {
     // completion listeners remain attached, so a terminal event emitted by already-admitted work is not lost.
     const approvalProducerDrains: Array<Promise<unknown>> = []
     approvalProducerDrains.push(this.observeShutdownTask(this.closeHttpServerForShutdown()))
+    if (this.stopHandoffFlowRecovery) {
+      approvalProducerDrains.push(this.observeShutdownTask(this.stopHandoffFlowRecovery()))
+      this.stopHandoffFlowRecovery = undefined
+    }
     // Right after the listener closed: fence new requests, then end the remaining client connections
     // once the documents have drained, within the connection cap. Clear timers on every exit.
     const clientConnections = this.closeClientConnectionsForShutdown(yjsDocumentsStopping)
@@ -4818,6 +4823,10 @@ export class MetaSheetServer {
       const noticePool = poolManager.get()
       this.stopHandoffNoticeRecovery = startHandoffNoticeRecovery(noticePool.query.bind(noticePool), err =>
         this.logger.warn('Stock-preparation handoff delivery recovery failed', { code: (err as {code?:string})?.code }))
+      const { startHandoffFlowRecovery } = await import('./multitable/stock-preparation-handoff-flow')
+      const { createStockPreparationHandoffFlowDependencies } = await import('./routes/stock-preparation-row-handoffs')
+      this.stopHandoffFlowRecovery = startHandoffFlowRecovery(createStockPreparationHandoffFlowDependencies(), err =>
+        this.logger.warn('Stock-preparation handoff flow recovery failed', { code: (err as {code?:string})?.code }))
     }
 
     // COMPOSITION ROOT of batch runs: first-stage limit approved by the owner on December 9.

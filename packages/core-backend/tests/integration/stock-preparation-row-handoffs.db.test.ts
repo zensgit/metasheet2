@@ -13,6 +13,9 @@ import { univerMetaRouter } from '../../src/routes/univer-meta'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { getObjectFieldId, getObjectViewId } from '../../src/multitable/provisioning'
 import { MANUAL_ROW_KEY_V1_PREFIX } from '../../src/multitable/stock-preparation-manual-rows'
+import { ApprovalProductService } from '../../src/services/ApprovalProductService'
+import { reconcileHandoffFlows } from '../../src/multitable/stock-preparation-handoff-flow'
+import { createStockPreparationHandoffFlowDependencies } from '../../src/routes/stock-preparation-row-handoffs'
 
 const suite = process.env.DATABASE_URL ? describe.sequential : describe.skip
 suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () => {
@@ -38,6 +41,8 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     request(server.url()).post(route).set('x-test-actor', actor).send(data)
   const q = (s: string, p: unknown[] = []) => poolManager.get().query(s, p)
   const root = mkdtempSync(join(tmpdir(), 'stock-prep-handoff-test-'))
+  const conf = join(root, 'chain.json')
+  const flowTemplateIds: string[] = []
   const row = (h: any, rid: string) => h.rows.find((r: any) => r.recordId === rid)
   const mutate = (
     id: string,
@@ -54,7 +59,6 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
       ...extra,
     })
   beforeAll(async () => {
-    const conf = join(root, 'chain.json')
     writeFileSync(
       conf,
       JSON.stringify({
@@ -79,6 +83,7 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
         perms: [
           'multitable:read',
           'multitable:write',
+          'approvals:read',
           ...(req.header('x-test-sheet-only') ? [] : ['stock-prep:read']),
           ...(req.header('x-test-readonly') ? [] : ['stock-prep:operate']),
         ],
@@ -94,6 +99,11 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
         [id, id + '@example.invalid'],
       )
       await q('INSERT INTO user_orgs(user_id,org_id,is_active) VALUES($1,$2,true)', [id, tenant])
+      const storedPermissions = id === x
+        ? ['multitable:read', 'approvals:read', 'approvals:act']
+        : ['multitable:read', 'multitable:write', 'stock-prep:read', 'stock-prep:operate', 'approvals:read', 'approvals:write', 'approvals:act']
+      for (const code of storedPermissions)
+        await q('INSERT INTO user_permissions(user_id,permission_code) VALUES($1,$2)', [id, code])
     }
     await q('INSERT INTO meta_bases(id,name) VALUES($1,$1)', [base])
     await q('INSERT INTO meta_sheets(id,base_id,name) VALUES($1,$2,$1)', [sheet, base])
@@ -140,6 +150,7 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     }
   })
   afterAll(async () => {
+    await q('DELETE FROM stock_prep_row_handoff_flows WHERE batch_id IN (SELECT id FROM stock_prep_row_handoffs WHERE sheet_id=$1)', [sheet])
     for (const table of ['notices', 'events', 'items']) {
       const where =
         table === 'notices'
@@ -148,10 +159,16 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
       await q('DELETE FROM stock_prep_row_handoff_' + table + ' WHERE ' + where, [sheet])
     }
     await q('DELETE FROM stock_prep_row_handoffs WHERE sheet_id=$1', [sheet])
+    for (const templateId of flowTemplateIds) {
+      await q('DELETE FROM approval_records WHERE instance_id IN (SELECT id FROM approval_instances WHERE template_id=$1)', [templateId])
+      await q('DELETE FROM approval_instances WHERE template_id=$1', [templateId])
+      await q('DELETE FROM approval_templates WHERE id=$1', [templateId])
+    }
     await q('DELETE FROM multitable_record_approval_submissions WHERE sheet_id=$1', [sheet])
     await q('DELETE FROM integration_stock_prep_project_target WHERE sheet_id=$1', [sheet])
     await q('DELETE FROM meta_bases WHERE id=$1', [base])
     await q('DELETE FROM user_orgs WHERE user_id=ANY($1::text[])', [authors])
+    await q('DELETE FROM user_permissions WHERE user_id=ANY($1::text[])', [authors])
     await q('DELETE FROM users WHERE id=ANY($1::text[])', [authors])
     vi.unstubAllEnvs()
     rmSync(root, { recursive: true, force: true })
@@ -533,5 +550,122 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
       (await q('SELECT status FROM stock_prep_row_handoff_notices WHERE operation_id=$1', [operationId]))
         .rows[0],
     ).toEqual({ status: 'failed' })
+  })
+
+  it('keeps the original rows waiting for a native decision, then releases B and starts the frozen completion CC', async () => {
+    const product = new ApprovalProductService()
+    const makeTemplate = async (suffix: string, type: 'approval' | 'cc') => {
+      const template = await product.createTemplate({
+        key: `handoff-flow-${seed}-${suffix}`,
+        name: `合成交接-${suffix}`,
+        visibilityScope: { type: 'all', ids: [] },
+        formSchema: { fields: [] },
+        approvalGraph: {
+          nodes: [
+            { key: 'start', type: 'start', name: '开始', config: {} },
+            { key: 'work', type, name: '办理', config: type === 'approval'
+              ? { assigneeSources: [{ kind: 'static_user', userIds: [x] }], approvalMode: 'single', emptyAssigneePolicy: 'error' }
+              : { targetType: 'user', targetIds: [x] } },
+            { key: 'end', type: 'end', name: '结束', config: {} },
+          ],
+          edges: [{ key: 'begin', source: 'start', target: 'work' }, { key: 'finish', source: 'work', target: 'end' }],
+        },
+      })
+      flowTemplateIds.push(template.id)
+      await product.publishTemplate(template.id, { policy: { allowRevoke: true } })
+      return template.id
+    }
+    const entryTemplate = await makeTemplate('entry', 'approval')
+    const ccTemplate = await makeTemplate('cc', 'cc')
+    const config = {
+      tenantId: tenant,
+      steps: [
+        { key: 'prep_entry', handlerUserIds: [a] },
+        { key: 'process', handlerUserIds: [b], editableFieldKeys: ['material'] },
+      ],
+      entryFlow: { templateId: entryTemplate, releaseOn: 'human_approved', nodeKey: 'work' },
+      completionCc: { templateId: ccTemplate },
+    }
+    const previousConfig = await import('node:fs/promises').then(fs => fs.readFile(conf, 'utf8'))
+    try {
+      writeFileSync(conf, JSON.stringify(config))
+      const selected = [1, 3, 8].map((n) => `${sheet}-flow-${n}`)
+      for (const id of selected) await q(
+        'INSERT INTO meta_records(id,sheet_id,data,created_by,version) VALUES($1,$2,$3::jsonb,$4,1)',
+        [id, sheet, JSON.stringify({ [fields.material]: id, [fields.active]: true, [fields.idempotencyKey]: MANUAL_ROW_KEY_V1_PREFIX + id }), a],
+      )
+      const createOperation = { operationId: randomUUID(), recordIds: selected }
+      const created = await post(path, a, createOperation).expect(200)
+      let batch = created.body.data
+      expect(batch.rows.map((item: { recordId: string }) => item.recordId)).toEqual(selected)
+      expect(batch.flows.entry).toMatchObject({ status: 'pending', templateId: entryTemplate })
+      expect(batch.rows.every((item: { canHandle: boolean }) => !item.canHandle)).toBe(true)
+      expect((await post(path, a, createOperation).expect(200)).body.data.id).toBe(batch.id)
+      expect((await mutate(batch.id, selected[0], b, 1, 'skip')).status).toBe(409)
+      expect((await q(`SELECT n.recipient FROM stock_prep_row_handoff_notices n
+        JOIN stock_prep_row_handoff_events e ON e.operation_id=n.operation_id WHERE e.batch_id=$1`, [batch.id])).rows).toEqual([])
+
+      const instanceId = batch.flows.entry.instanceId
+      const contextPath = '/api/multitable/stock-prep-flow-context/' + instanceId
+      const context = await get(contextPath, x).set('x-test-readonly', '1').set('x-test-sheet-only', '1').expect(200)
+      expect(context.body.data.rows.map((item: { recordId: string }) => item.recordId)).toEqual(selected)
+      expect(context.body.data).not.toHaveProperty('canHandle')
+      expect(context.body.data.fields.map((field: { id: string }) => field.id)).not.toContain(fields.hidden)
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true WHERE id=$1', [sheet])
+      await q("INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level) VALUES($1,$2,'user',$3,'none')", [sheet, selected[1], x])
+      await q("INSERT INTO field_permissions(sheet_id,field_id,subject_type,subject_id,visible,read_only) VALUES($1,$2,'user',$3,false,false)", [sheet, fields.material, x])
+      try {
+        const masked = (await get(contextPath, x).set('x-test-readonly', '1').set('x-test-sheet-only', '1').expect(200)).body.data
+        expect(masked.rows.map((item: { recordId: string }) => item.recordId)).toEqual([selected[0], selected[2]])
+        expect(masked.fields.map((field: { id: string }) => field.id)).not.toContain(fields.material)
+        expect(masked.rows.every((item: { values: Record<string, unknown> }) => !(fields.material in item.values))).toBe(true)
+      } finally {
+        await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND subject_id=$2', [sheet, x])
+        await q('DELETE FROM field_permissions WHERE sheet_id=$1 AND subject_id=$2', [sheet, x])
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=false WHERE id=$1', [sheet])
+      }
+      await get(contextPath, b).expect(404)
+      await get('/api/multitable/stock-prep-flow-context/not-an-instance', x).expect(404)
+      await product.dispatchAction(instanceId, { action: 'approve', comment: '已核对原始三行' }, { userId: x, roles: [] })
+      await reconcileHandoffFlows(createStockPreparationHandoffFlowDependencies(), batch.flows.entry.id)
+      batch = (await get(path + '/' + batch.id, b).expect(200)).body.data
+      expect(batch.flows.entry.status).toBe('released')
+      expect(batch.rows.every((item: { canHandle: boolean }) => item.canHandle)).toBe(true)
+      expect(batch.rows.map((item: { recordId: string }) => item.recordId)).toEqual(selected)
+      await reconcileHandoffFlows(createStockPreparationHandoffFlowDependencies(), batch.flows.entry.id)
+      expect((await q(`SELECT n.recipient FROM stock_prep_row_handoff_notices n
+        JOIN stock_prep_row_handoff_events e ON e.operation_id=n.operation_id WHERE e.batch_id=$1`, [batch.id])).rows).toEqual([{ recipient: b }])
+
+      for (const id of selected) {
+        const current = row(batch, id)
+        batch = (await mutate(batch.id, id, b, current.version, 'skip').expect(200)).body.data
+      }
+      // A deploy-time edit cannot retarget an existing batch's completion notification.
+      writeFileSync(conf, JSON.stringify({ ...config, completionCc: { templateId: entryTemplate } }))
+      batch = (await post(path + '/' + batch.id + '/complete', b, {
+        operationId: randomUUID(), expectedVersion: batch.version,
+      }).expect(200)).body.data
+      expect(batch.status).toBe('completed')
+      expect(batch.flows.completionCc).toMatchObject({ status: 'completed', templateId: ccTemplate })
+      expect((await q("SELECT COUNT(*)::int AS count FROM approval_records WHERE instance_id=$1 AND action='cc'", [batch.flows.completionCc.instanceId])).rows).toEqual([{ count: 1 }])
+
+      writeFileSync(conf, JSON.stringify(config))
+      const returnedId = `${sheet}-returned`
+      await q('INSERT INTO meta_records(id,sheet_id,data,created_by,version) VALUES($1,$2,$3::jsonb,$4,1)',
+        [returnedId, sheet, JSON.stringify({ [fields.material]: returnedId, [fields.active]: true, [fields.idempotencyKey]: MANUAL_ROW_KEY_V1_PREFIX + returnedId }), a])
+      let returned = (await post(path, a, { operationId: randomUUID(), recordIds: [returnedId] }).expect(200)).body.data
+      await product.dispatchAction(returned.flows.entry.instanceId, { action: 'reject', comment: '退回核对' }, { userId: x, roles: [] })
+      await reconcileHandoffFlows(createStockPreparationHandoffFlowDependencies(), returned.flows.entry.id)
+      returned = (await get(path + '/' + returned.id, a).expect(200)).body.data
+      expect(returned.flows.entry.status).toBe('returned')
+      expect(row(returned, returnedId).canWithdraw).toBe(true)
+      returned = (await mutate(returned.id, returnedId, a, row(returned, returnedId).version, 'withdraw').expect(200)).body.data
+      expect(returned.canRetryEntryFlow).toBe(false)
+      expect((await post(path + '/' + returned.id + '/retry-flow', a, {
+        operationId: randomUUID(), expectedVersion: returned.version, phase: 'entry', expectedFlowId: returned.flows.entry.id,
+      })).status).toBe(409)
+    } finally {
+      writeFileSync(conf, previousConfig)
+    }
   })
 })

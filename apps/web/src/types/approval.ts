@@ -580,6 +580,8 @@ export interface ApprovalAssignmentDTO {
 
 export interface UnifiedApprovalDTO {
   id: string
+  stockPreparationHandoffId?: string
+  stockPreparationFlowId?: string
   /** Stored request association on attendance approval detail reads. */
   attendanceRequestId?: string | null
   sourceSystem: string

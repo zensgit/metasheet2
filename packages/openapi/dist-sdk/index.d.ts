@@ -15201,6 +15201,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}/retry-flow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Explicitly retry the current failed or returned native workflow attempt */
+        post: operations["retryStockPreparationHandoffFlow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/stock-prep-flow-context/{instanceId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the original handoff rows visible to a native workflow participant
+         * @description Requires native approval visibility and current source access. No row write rights are granted. A readable native instance without a live handoff binding returns null.
+         */
+        get: operations["getStockPreparationFlowContext"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/org-profile/logo": {
         parameters: {
             query?: never;
@@ -22245,10 +22282,52 @@ export interface components {
             /** @enum {string} */
             status: "open" | "completed";
         };
+        StockPrepHandoffFlow: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            phase: "entry" | "completion_cc";
+            attemptNo: number;
+            templateId: string;
+            /** @enum {string|null} */
+            releaseOn: "handler_completed" | "human_approved" | null;
+            nodeKey: string | null;
+            /** @enum {string} */
+            status: "creating" | "pending" | "released" | "returned" | "blocked" | "completed";
+            /** Format: uuid */
+            instanceId: string | null;
+            errorCode: string | null;
+        };
+        StockPrepHandoffFlows: {
+            entry: components["schemas"]["StockPrepHandoffFlow"] | null;
+            completionCc: components["schemas"]["StockPrepHandoffFlow"] | null;
+        };
+        /** @description Read-only original selection, intersected with the viewer's current sheet, row and field access. */
+        StockPrepFlowContext: {
+            /** Format: uuid */
+            batchId: string;
+            sheetId: string;
+            viewId: string;
+            projectNo: string;
+            fields: {
+                id: string;
+                name: string;
+                type: string;
+            }[];
+            rows: {
+                recordId: string;
+                values: {
+                    [key: string]: unknown;
+                };
+            }[];
+        };
         StockPrepHandoffDetail: components["schemas"]["StockPrepHandoffSummary"] & {
             sheetId: string;
             version: number;
             canComplete: boolean;
+            flows: components["schemas"]["StockPrepHandoffFlows"];
+            canRetryEntryFlow: boolean;
+            canRetryCompletionCc: boolean;
             notification: {
                 /** @enum {string} */
                 status: "pending" | "sent" | "failed" | "not_configured";
@@ -22758,6 +22837,16 @@ export interface components {
         };
         UnifiedApprovalDTO: {
             id: string;
+            /**
+             * Format: uuid
+             * @description Present only on a native instance bound by the stock-preparation handoff service.
+             */
+            stockPreparationHandoffId?: string;
+            /**
+             * Format: uuid
+             * @description Trusted native workflow binding used to discover the read-only original-row context.
+             */
+            stockPreparationFlowId?: string;
             /**
              * Format: uuid
              * @description Stored request ID on attendance approval detail reads. Null when the associated request cannot be resolved.
@@ -29856,6 +29945,122 @@ export interface operations {
             };
             /** @description Field validation failed */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    retryStockPreparationHandoffFlow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+                batchId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    operationId: string;
+                    expectedVersion: number;
+                    /** @enum {string} */
+                    phase: "entry" | "completion_cc";
+                    /** Format: uuid */
+                    expectedFlowId: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Current row handoff and native workflow state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockPrepHandoffEnvelope"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource missing */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Workflow attempt */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getStockPreparationFlowContext: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current authorized projection of the original selection, or no live binding */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: components["schemas"]["StockPrepFlowContext"] | null;
+                    };
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Approval read permission or project membership denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Malformed */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -155,6 +155,7 @@
             </div>
           </div>
 
+          <StockPrepFlowContext v-if="approval.stockPreparationHandoffId" :key="approval.id" :instance-id="approval.id" :is-zh="isZh" />
           <el-divider />
 
           <div v-if="approval.formSnapshot" class="approval-detail__snapshot">
@@ -1277,6 +1278,7 @@ import AsyncStateBlock from '../../components/status/AsyncStateBlock.vue'
 // (approval-member-identity-coverage-enumeration.spec.ts) triages.
 import ApprovalCommentsPanel from './ApprovalCommentsPanel.vue'
 import ApprovalHandlerFields from './ApprovalHandlerFields.vue'
+import StockPrepFlowContext from './StockPrepFlowContext.vue'
 import { handlerFieldStates, handlerFieldsMissingRequired, handlerFieldWrites } from './handlerFields'
 import { resolveStatusDisplay } from '../../utils/statusDomains'
 

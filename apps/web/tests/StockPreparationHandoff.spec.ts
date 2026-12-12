@@ -870,6 +870,7 @@ describe('material row handoffs', () => {
       listStockPrepHandoffs: vi.fn().mockResolvedValue({ available: true, canCreate: true, batches: [] }),
       getStockPrepHandoff: vi.fn().mockResolvedValue(detail), createStockPrepHandoff: vi.fn().mockResolvedValue(detail),
       updateStockPrepHandoffRow: vi.fn().mockResolvedValue(detail), completeStockPrepHandoff: vi.fn().mockResolvedValue(detail),
+      retryStockPrepFlow: vi.fn().mockResolvedValue(detail),
     }
   }
   async function render(api: ReturnType<typeof client>, initialBatchId = '') {
@@ -920,6 +921,20 @@ describe('material row handoffs', () => {
     expect(root.textContent).toContain('已撤回')
     expect(root.textContent).not.toContain('保存办理结果')
     expect(root.getElementsByTagName('form')).toHaveLength(0)
+  })
+
+  it('shows the bound workflow and retries the exact failed attempt without changing selected rows', async () => {
+    const detail = batch([{ ...row('three'), canHandle: false }])
+    detail.flows = { entry: { id: 'flow-1', phase: 'entry', attemptNo: 1, templateId: 'template', releaseOn: 'human_approved', nodeKey: 'approve', status: 'blocked', instanceId: 'instance-1', errorCode: 'FORBIDDEN' }, completionCc: null }
+    detail.canRetryEntryFlow = true
+    const api = client(detail)
+    await render(api, detail.id)
+    expect(root.textContent).toContain('等待交接流程')
+    expect(root.textContent).not.toContain('保存办理结果')
+    expect(root.querySelector('a')?.getAttribute('href')).toBe('/approvals/instance-1')
+    button('重试本流程').click(); await flush()
+    expect(api.retryStockPrepFlow).toHaveBeenCalledWith('sheet', detail.id, expect.any(String), 3, 'entry', 'flow-1')
+    expect(api.createStockPrepHandoff).not.toHaveBeenCalled()
   })
 
   it('corrects the selected past step and shows the retained result and reason to an authorized reader', async () => {

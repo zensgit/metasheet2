@@ -1,3 +1,4 @@
+import { canAccessBoundHandoffOrg } from './approval-instance-readability'
 import { acquireBusinessTripRequestPrefixV1 } from '../attendance/attendance-business-trip-locks'
 import crypto from 'crypto'
 import { pool } from '../db/pg'
@@ -908,6 +909,16 @@ type AdminJumpEventPayload = {
   fromVersion: number
   toVersion: number
   publishedDefinitionId: string
+}
+
+/** Trusted domain hooks run on the very transaction which creates the platform instance.
+ * They are supplied by server code, never read from the HTTP create request. */
+export interface ApprovalCreateTransactionBinding {
+  lock(query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>): Promise<void>
+  bind(
+    query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>,
+    created: { instanceId: string; orgId: string; templateVersionId: string; publishedDefinitionId: string },
+  ): Promise<void>
 }
 
 type ApprovalDbClient = {
@@ -4879,8 +4890,15 @@ export function toUnifiedApprovalDTO(
         .map((entry) => entry.currentNodeKey as string)
     : undefined
 
+  const handoffId = row.metadata?.stockPreparationHandoffId
+  const flowId = row.metadata?.stockPreparationFlowId
+  const boundId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
+
   return {
     id: row.id,
+    ...(row.source_system === 'platform' && typeof handoffId === 'string' && boundId.test(handoffId)
+      && typeof flowId === 'string' && boundId.test(flowId)
+      ? { stockPreparationHandoffId: handoffId, stockPreparationFlowId: flowId } : {}),
     sourceSystem: row.source_system,
     externalApprovalId: row.external_approval_id,
     workflowKey: row.workflow_key,
@@ -8879,7 +8897,11 @@ export class ApprovalProductService {
     return { route, totalSteps: executor.totalSteps, truncated }
   }
 
-  async createApproval(request: CreateApprovalRequest, actor: CreateApprovalActor): Promise<UnifiedApprovalDTO> {
+  async createApproval(
+    request: CreateApprovalRequest,
+    actor: CreateApprovalActor,
+    binding?: ApprovalCreateTransactionBinding,
+  ): Promise<UnifiedApprovalDTO> {
     if (!pool) throw new Error('Database not available')
     // RP-1: prefix extracted verbatim into assembleCreationContext (shared with previewApprovalRoute).
     const {
@@ -8915,6 +8937,7 @@ export class ApprovalProductService {
     try {
       client = await pool.connect()
       await client.query('BEGIN')
+      if (binding) await binding.lock((sql, params) => client!.query(sql, params))
 
       // FWB-0 Layer 2 P1-4: final write-boundary revalidation on the TRANSACTION client
       // immediately before insert. Locks every authority source the subsequent re-read
@@ -9127,6 +9150,12 @@ export class ApprovalProductService {
       // P1#2e REPLACE (family 1) — flag-ON in-txn task_created enqueue at the END of the txn (after every
       // assignment write + same-txn cascade). Flag OFF ⇒ no-op. Legacy post-commit emit stays below.
       await this.enqueueApprovalTaskCreatedEventsInTxn(client, instanceId, createdTaskEvents)
+      if (binding) {
+        await binding.bind((sql, params) => client!.query(sql, params), {
+          instanceId, orgId: approvalOrgId, templateVersionId: bundle.version.id,
+          publishedDefinitionId: bundle.publishedDefinition.id,
+        })
+      }
       await client.query('COMMIT')
     } catch (error) {
       await rollbackQuietly(client)
@@ -10552,7 +10581,7 @@ export class ApprovalProductService {
         [id],
       )
       const instance = instanceResult.rows[0]
-      if (!instance) {
+      if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
         throw new ServiceError('Approval not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
       }
       // P17/P26: admin jump mutates assignments — attendance fails closed before DML.
@@ -10877,7 +10906,7 @@ export class ApprovalProductService {
           [instanceId],
         )
         const instance = instanceResult.rows[0]
-        if (!instance) {
+        if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
           await client.query('ROLLBACK')
           skip(instanceId, 'not-found')
           continue
@@ -11971,7 +12000,7 @@ export class ApprovalProductService {
         [id],
       )
       const instance = instanceResult.rows[0]
-      if (!instance) {
+      if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
         throw new ServiceError('Approval not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
       }
       // Settlement coordination: the handed-over mode exists for cancel-round instances only (r6.1
@@ -14025,6 +14054,9 @@ export class ApprovalProductService {
       // A handed-over transaction is rolled back (and its connection released) by the port alone.
       if (handover) client = null
       await rollbackQuietly(client)
+      if ((error as { code?: unknown })?.code === 'SPF01') {
+        throw new ServiceError('Approval participant is outside the project organization', 403, 'HANDOFF_FLOW_RECIPIENT_UNAVAILABLE')
+      }
       // Values-free mapping for the ONE new error surface this restructure opens. Scoped to the
       // branch that created it: only a `required` dispatch runs under SERIALIZABLE and holds the
       // org advisory lock, so only it can newly raise 40001 (serialization failure) or 40P01
@@ -14199,7 +14231,7 @@ export class ApprovalProductService {
       [id],
     )
     const row = result.rows[0]
-    if (!row) return null
+    if (!row || !(await canAccessBoundHandoffOrg(pool,row,viewerUserId))) return null
 
     const assignmentsResult = await pool.query<ApprovalAssignmentRow>(
       `SELECT * FROM approval_assignments WHERE instance_id = $1 ORDER BY created_at ASC`,

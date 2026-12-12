@@ -5,9 +5,16 @@ import type { QueryFn } from './record-write-service'
 import { resolvePluginRuntimeConfig } from '../plugin-runtime-config'
 import { createTenantPrincipalDirectoryBoundaryV1 } from '../services/tenant-principal-directory-boundary'
 import { DingTalkTaskDeliveryChannel } from '../services/task-notification-dingtalk'
+import type { HandoffEntryFlow, HandoffCompletionCc } from './stock-preparation-handoff-flow'
 
 export type HandoffStep = { key: string; handlerUserIds: string[]; editableFieldKeys?: string[] }
-export type HandoffConfig = { configured: boolean; tenantId: string | null; steps: HandoffStep[] }
+export type HandoffConfig = {
+  configured: boolean
+  tenantId: string | null
+  steps: HandoffStep[]
+  entryFlow?: HandoffEntryFlow
+  completionCc?: HandoffCompletionCc
+}
 export type HandoffBatch = {
   id: string
   sheet_id: string
@@ -19,6 +26,7 @@ export type HandoffBatch = {
   step_index: number
   version: number
   status: 'open' | 'completed'
+  completion_cc?: HandoffCompletionCc | null
 }
 type Outcome = { status: 'saved' | 'skipped'; result: string | null }
 export type HandoffItem = {
@@ -164,14 +172,17 @@ export async function createBatch(
     view: string
     steps: HandoffStep[]
     records: { id: string; manual: boolean }[]
+    deferNotices?: boolean
+    completionCc?: HandoffCompletionCc
   },
 ): Promise<string> {
   const id = randomUUID()
   const batch = (
     await q(
-      `INSERT INTO stock_prep_row_handoffs(id,tenant_id,project_no,sheet_id,view_id,creator,steps,step_index)
-    VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,1) RETURNING *`,
-      [id, target.tenant, target.project, target.sheet, target.view, op.actor, JSON.stringify(target.steps)],
+      `INSERT INTO stock_prep_row_handoffs(id,tenant_id,project_no,sheet_id,view_id,creator,steps,step_index,completion_cc)
+    VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,1,$8::jsonb) RETURNING *`,
+      [id, target.tenant, target.project, target.sheet, target.view, op.actor, JSON.stringify(target.steps),
+        target.completionCc ? JSON.stringify(target.completionCc) : null],
     )
   ).rows[0] as HandoffBatch
   const inserted = await q(
@@ -182,8 +193,18 @@ export async function createBatch(
   )
   if (inserted.rows.length !== target.records.length) conflict('所选物料中有已交接或作废的记录')
   await recordEvent(q, op, batch, 'create', target.steps[0].key, null)
-  await queueNotices(q, op, target.steps[1].key, target.steps[1].handlerUserIds)
+  if (!target.deferNotices) await queueNotices(q, op, target.steps[1].key, target.steps[1].handlerUserIds)
   return id
+}
+
+/** Called inside the flow's locked release transaction; the flow id is the stable event key. */
+export async function releaseHandoffEntry(q: QueryFn, batch: HandoffBatch, flowId: string, actorId: string) {
+  const op = operation(flowId, actorId, 'entry_release', batch.id)
+  await checkOperation(q, op)
+  await q('UPDATE stock_prep_row_handoffs SET version=version+1 WHERE id=$1', [batch.id])
+  await q("UPDATE stock_prep_row_handoff_items SET version=version+1 WHERE batch_id=$1 AND status='active'", [batch.id])
+  await recordEvent(q, op, batch, 'entry_release', batch.steps[0].key, null)
+  await queueNotices(q, op, batch.steps[1].key, batch.steps[1].handlerUserIds)
 }
 
 export type RowAction = 'save' | 'skip' | 'withdraw' | 'void' | 'correct'
@@ -238,6 +259,7 @@ export async function changeItem(
   permission: ReturnType<typeof rights>,
   targetStep: HandoffStep,
   priorCells: Record<string, unknown> | null,
+  notifyAffected = true,
 ) {
   if (item.version !== input.expectedVersion) conflict('本行办理状态已改变，请刷新后再操作')
   const key = targetStep.key
@@ -275,7 +297,7 @@ export async function changeItem(
     input.reason,
     input.data ? { before: priorCells, after: input.data } : undefined,
   )
-  if (input.action === 'void' || input.action === 'withdraw' || input.action === 'correct') {
+  if (notifyAffected && (input.action === 'void' || input.action === 'withdraw' || input.action === 'correct')) {
     const affected = batch.steps.slice(0, batch.step_index + 1).flatMap((step) => step.handlerUserIds)
     await queueNotices(
       q,

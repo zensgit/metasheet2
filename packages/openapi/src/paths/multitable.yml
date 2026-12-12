@@ -2286,3 +2286,60 @@ paths:
         '404': { description: Resource missing }
         '409': { description: State or version conflict }
         '422': { description: Field validation failed }
+  /api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}/retry-flow:
+    post:
+      parameters:
+        - { in: path, name: sheetId, required: true, schema: { type: string } }
+        - { in: path, name: batchId, required: true, schema: { type: string, format: uuid } }
+      operationId: retryStockPreparationHandoffFlow
+      summary: Explicitly retry the current failed or returned native workflow attempt
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, expectedVersion, phase, expectedFlowId]
+              properties:
+                operationId: { type: string, format: uuid }
+                expectedVersion: { type: integer, minimum: 1 }
+                phase: { type: string, enum: [entry, completion_cc] }
+                expectedFlowId: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Current row handoff and native workflow state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StockPrepHandoffEnvelope' }
+        '400': { description: Invalid request }
+        '401': { description: Authentication required }
+        '403': { description: Access denied }
+        '404': { description: Resource missing }
+        '409': { description: Workflow attempt, original selection or version changed }
+  /api/multitable/stock-prep-flow-context/{instanceId}:
+    get:
+      parameters:
+        - { in: path, name: instanceId, required: true, schema: { type: string, format: uuid } }
+      operationId: getStockPreparationFlowContext
+      summary: Read the original handoff rows visible to a native workflow participant
+      description: Requires native approval visibility and current source access. No row write rights are granted. A readable native instance without a live handoff binding returns null.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Current authorized projection of the original selection, or no live binding
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean }
+                  data:
+                    nullable: true
+                    allOf: [{ $ref: '#/components/schemas/StockPrepFlowContext' }]
+        '401': { description: Authentication required }
+        '403': { description: Approval read permission or project membership denied }
+        '404': { description: Malformed, missing or unreadable approval instance }

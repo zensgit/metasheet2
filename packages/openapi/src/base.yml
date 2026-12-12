@@ -4594,15 +4594,72 @@ components:
         projectNo: { type: string }
         stepKey: { type: string }
         status: { type: string, enum: [open, completed] }
+    StockPrepHandoffFlow:
+      type: object
+      additionalProperties: false
+      required: [id, phase, attemptNo, templateId, releaseOn, nodeKey, status, instanceId, errorCode]
+      properties:
+        id: { type: string, format: uuid }
+        phase: { type: string, enum: [entry, completion_cc] }
+        attemptNo: { type: integer, minimum: 1 }
+        templateId: { type: string }
+        releaseOn: { type: string, nullable: true, enum: [handler_completed, human_approved, null] }
+        nodeKey: { type: string, nullable: true }
+        status: { type: string, enum: [creating, pending, released, returned, blocked, completed] }
+        instanceId: { type: string, format: uuid, nullable: true }
+        errorCode: { type: string, nullable: true }
+    StockPrepHandoffFlows:
+      type: object
+      additionalProperties: false
+      required: [entry, completionCc]
+      properties:
+        entry:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/StockPrepHandoffFlow' }]
+        completionCc:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/StockPrepHandoffFlow' }]
+    StockPrepFlowContext:
+      type: object
+      additionalProperties: false
+      required: [batchId, sheetId, viewId, projectNo, fields, rows]
+      description: Read-only original selection, intersected with the viewer's current sheet, row and field access.
+      properties:
+        batchId: { type: string, format: uuid }
+        sheetId: { type: string }
+        viewId: { type: string }
+        projectNo: { type: string }
+        fields:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, type]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              type: { type: string }
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [recordId, values]
+            properties:
+              recordId: { type: string }
+              values: { type: object, additionalProperties: true }
     StockPrepHandoffDetail:
       allOf:
         - $ref: '#/components/schemas/StockPrepHandoffSummary'
         - type: object
-          required: [sheetId, version, canComplete, notification, rows]
+          required: [sheetId, version, canComplete, notification, rows, flows, canRetryEntryFlow, canRetryCompletionCc]
           properties:
             sheetId: { type: string }
             version: { type: integer, minimum: 1 }
             canComplete: { type: boolean }
+            flows: { $ref: '#/components/schemas/StockPrepHandoffFlows' }
+            canRetryEntryFlow: { type: boolean }
+            canRetryCompletionCc: { type: boolean }
             notification:
               type: object
               required: [status, stepKey]
@@ -5646,6 +5703,14 @@ components:
       properties:
         id:
           type: string
+        stockPreparationHandoffId:
+          type: string
+          format: uuid
+          description: Present only on a native instance bound by the stock-preparation handoff service.
+        stockPreparationFlowId:
+          type: string
+          format: uuid
+          description: Trusted native workflow binding used to discover the read-only original-row context.
         attendanceRequestId:
           type: string
           format: uuid

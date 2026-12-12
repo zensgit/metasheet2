@@ -56,6 +56,7 @@ import {
 import { insertRecordSubscriptionNotifications } from '../multitable/record-subscription-service'
 import {
   canReadApprovalInstance,
+  canAccessBoundHandoffOrg,
   isOrgPinEnabled,
   viewerActiveOrgIds,
   viewerRolesFailClosed,
@@ -4521,6 +4522,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         }
 
         const instance = instanceResult.rows[0]
+        if (!(await canAccessBoundHandoffOrg(client, instance, userId, true))) {
+          await client.query('ROLLBACK')
+          return res.status(404).json(approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'))
+        }
         if (instance.version !== requestedVersion) {
           await client.query('ROLLBACK')
           return res.status(409).json(approvalVersionConflictResponse(instance.version))
@@ -4848,6 +4853,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
         }
 
         const instance = instanceResult.rows[0]
+        if (!(await canAccessBoundHandoffOrg(client, instance, userId, true))) {
+          await client.query('ROLLBACK')
+          return res.status(404).json(approvalErrorResponse('APPROVAL_NOT_FOUND', 'Approval instance not found'))
+        }
         if (instance.version !== requestedVersion) {
           await client.query('ROLLBACK')
           return res.status(409).json(approvalVersionConflictResponse(instance.version))

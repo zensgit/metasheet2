@@ -5,7 +5,7 @@
 import { requireRecoveryArchiveCaptureStatus, requireRecoveryArchiveRequestId,
   type RecoveryArchiveCaptureStatus } from './recovery-archive-manual'
 import { setBusinessTimezone } from '../utils/business-timezone'
-import { handoffPath, type HandoffBatch, type HandoffList, type HandoffUpdate } from './stock-prep-row-handoffs'
+import { handoffPath, type HandoffBatch, type HandoffFlowContext, type HandoffFlowPhase, type HandoffList, type HandoffUpdate } from './stock-prep-row-handoffs'
 export type { RecoveryArchiveCaptureStatus } from './recovery-archive-manual'
 
 import type {
@@ -3880,6 +3880,18 @@ export class MultitableApiClient implements CommentsApiClient {
 
   async completeStockPrepHandoff(sheetId: string, batchId: string, operationId: string, expectedVersion: number): Promise<HandoffBatch> {
     return this.postStockPrepHandoff(handoffPath(sheetId, batchId) + '/complete', { operationId, expectedVersion })
+  }
+
+  async retryStockPrepFlow(sheetId: string, batchId: string, operationId: string, expectedVersion: number, phase: HandoffFlowPhase, expectedFlowId: string): Promise<HandoffBatch> {
+    return this.postStockPrepHandoff(handoffPath(sheetId, batchId) + '/retry-flow', {
+      operationId, expectedVersion, phase, expectedFlowId,
+    })
+  }
+
+  async getStockPrepFlowContext(instanceId: string, signal?: AbortSignal): Promise<HandoffFlowContext | null> {
+    const path = '/api/multitable/stock-prep-flow-context/' + encodeURIComponent(instanceId)
+    const context = await this.parseJson<HandoffFlowContext | { data: null }>(await this.fetch(path, { signal }))
+    return !context || 'data' in context ? null : context
   }
 
   private async postStockPrepHandoff(path: string, body: object): Promise<HandoffBatch> {

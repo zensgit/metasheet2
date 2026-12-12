@@ -8181,6 +8181,171 @@
           }
         }
       },
+      "StockPrepHandoffFlow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "phase",
+          "attemptNo",
+          "templateId",
+          "releaseOn",
+          "nodeKey",
+          "status",
+          "instanceId",
+          "errorCode"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "phase": {
+            "type": "string",
+            "enum": [
+              "entry",
+              "completion_cc"
+            ]
+          },
+          "attemptNo": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "templateId": {
+            "type": "string"
+          },
+          "releaseOn": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "handler_completed",
+              "human_approved",
+              null
+            ]
+          },
+          "nodeKey": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "creating",
+              "pending",
+              "released",
+              "returned",
+              "blocked",
+              "completed"
+            ]
+          },
+          "instanceId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "errorCode": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "StockPrepHandoffFlows": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "entry",
+          "completionCc"
+        ],
+        "properties": {
+          "entry": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StockPrepHandoffFlow"
+              }
+            ]
+          },
+          "completionCc": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StockPrepHandoffFlow"
+              }
+            ]
+          }
+        }
+      },
+      "StockPrepFlowContext": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "batchId",
+          "sheetId",
+          "viewId",
+          "projectNo",
+          "fields",
+          "rows"
+        ],
+        "description": "Read-only original selection, intersected with the viewer's current sheet, row and field access.",
+        "properties": {
+          "batchId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sheetId": {
+            "type": "string"
+          },
+          "viewId": {
+            "type": "string"
+          },
+          "projectNo": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "name",
+                "type"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "recordId",
+                "values"
+              ],
+              "properties": {
+                "recordId": {
+                  "type": "string"
+                },
+                "values": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        }
+      },
       "StockPrepHandoffDetail": {
         "allOf": [
           {
@@ -8193,7 +8358,10 @@
               "version",
               "canComplete",
               "notification",
-              "rows"
+              "rows",
+              "flows",
+              "canRetryEntryFlow",
+              "canRetryCompletionCc"
             ],
             "properties": {
               "sheetId": {
@@ -8204,6 +8372,15 @@
                 "minimum": 1
               },
               "canComplete": {
+                "type": "boolean"
+              },
+              "flows": {
+                "$ref": "#/components/schemas/StockPrepHandoffFlows"
+              },
+              "canRetryEntryFlow": {
+                "type": "boolean"
+              },
+              "canRetryCompletionCc": {
                 "type": "boolean"
               },
               "notification": {
@@ -9995,6 +10172,16 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "stockPreparationHandoffId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Present only on a native instance bound by the stock-preparation handoff service."
+          },
+          "stockPreparationFlowId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Trusted native workflow binding used to discover the read-only original-row context."
           },
           "attendanceRequestId": {
             "type": "string",
@@ -45644,6 +45831,165 @@
           },
           "422": {
             "description": "Field validation failed"
+          }
+        }
+      }
+    },
+    "/api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}/retry-flow": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sheetId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "batchId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "operationId": "retryStockPreparationHandoffFlow",
+        "summary": "Explicitly retry the current failed or returned native workflow attempt",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "operationId",
+                  "expectedVersion",
+                  "phase",
+                  "expectedFlowId"
+                ],
+                "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "phase": {
+                    "type": "string",
+                    "enum": [
+                      "entry",
+                      "completion_cc"
+                    ]
+                  },
+                  "expectedFlowId": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Current row handoff and native workflow state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockPrepHandoffEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Access denied"
+          },
+          "404": {
+            "description": "Resource missing"
+          },
+          "409": {
+            "description": "Workflow attempt",
+            "original selection or version changed": null
+          }
+        }
+      }
+    },
+    "/api/multitable/stock-prep-flow-context/{instanceId}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "instanceId",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "operationId": "getStockPreparationFlowContext",
+        "summary": "Read the original handoff rows visible to a native workflow participant",
+        "description": "Requires native approval visibility and current source access. No row write rights are granted. A readable native instance without a live handoff binding returns null.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current authorized projection of the original selection, or no live binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "data": {
+                      "nullable": true,
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/StockPrepFlowContext"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Approval read permission or project membership denied"
+          },
+          "404": {
+            "description": "Malformed",
+            "missing or unreadable approval instance": null
           }
         }
       }
