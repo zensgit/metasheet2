@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
+import express from 'express'
+import type { Request, Response } from 'express'
 import { expect, vi } from 'vitest'
 
 const require = createRequire(import.meta.url)
@@ -121,6 +123,8 @@ type Recorder = {
 type Cell = { run: Run; deltas: Delta[]; sharesPutHandler: boolean; foreignRowsUnchanged: boolean }
 export type Outputs = Record<string, Partial<Record<Variant, Cell>>>
 type Handler = (req: unknown, res: unknown, next: () => void) => Promise<unknown>
+type RouteMatch = { path: string; handler: Handler }
+type ProbeResponse = Response<unknown, { matched: (route: RouteMatch) => void }>
 
 function settlementInputs(orgId: string, work: number, overtime: number, balance: number): Data[] {
   const owner = { org_id: orgId, user_id: SETTLEMENT_USER }
@@ -277,6 +281,8 @@ export async function runMatrix(mode: 'off' | 'shadow' | 'enforce' | 'upper', pl
   }
   const handlers = new Map<string, Handler>()
   const duplicates: string[] = []
+  // Core mounts in registration order with Express's default case and slash matching.
+  const router = express.Router()
   const plugin = require(resolve(pluginDir, 'index.cjs'))
   const outputs: Outputs = {}
 
@@ -290,6 +296,10 @@ export async function runMatrix(mode: 'off' | 'shadow' | 'enforce' | 'upper', pl
             const key = method.toUpperCase() + ' ' + path
             if (handlers.has(key)) duplicates.push(key)
             else handlers.set(key, handler)
+            const verb = method.toLowerCase() as 'get' | 'post' | 'put' | 'delete' | 'patch'
+            router[verb](path, (_req, res: ProbeResponse) => {
+              res.locals.matched({ path, handler })
+            })
           },
         },
       },
@@ -298,13 +308,28 @@ export async function runMatrix(mode: 'off' | 'shadow' | 'enforce' | 'upper', pl
     })
     const inScope = new Set(routes.map(route => route.method + ' /api/attendance' + route.path))
     expect(duplicates.filter(key => inScope.has(key)), mode + ' duplicate admin config mounts').toEqual([])
+    for (const route of routes) {
+      const path = '/api/attendance' + route.path
+      const key = route.method + ' ' + path
+      const census = handlers.get(key)
+      if (!census) throw new Error('Unregistered ' + route.id)
+      const url = path.replace(/:\w+/g, ID)
+      const first = await new Promise<RouteMatch | undefined>((matched, reject) => {
+        const req = { method: route.method, url } as Request
+        const res = { locals: { matched } } as ProbeResponse
+        router(req, res, error => {
+          if (error) reject(error)
+          else matched(undefined)
+        })
+      })
+      expect(first?.handler, `${mode} ${key} should reach its census handler first (matched ${first?.path ?? 'no route'})`).toBe(census)
+    }
     if (recorder) {
       expect(await recorder.flush()).toMatchObject({ ok: true })
       expect(recorder.snapshotForTesting().calibrated).toBe(true)
     }
     for (const route of routes) {
-      const handler = handlers.get(route.method + ' /api/attendance' + route.path)
-      if (!handler) throw new Error('Unregistered ' + route.id)
+      const handler = handlers.get(route.method + ' /api/attendance' + route.path)!
       const sharesPutHandler = route.path.endsWith('/update')
         && handler === handlers.get('PUT /api/attendance' + route.path.slice(0, -7))
       outputs[route.id] = {}
