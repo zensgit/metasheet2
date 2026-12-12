@@ -49,9 +49,6 @@
           <p v-for="(entry, index) in operations.data.lines" :key="index">{{ t(entry.zh, entry.en) }}</p>
           <small>{{ t('来源', 'Source') }} · {{ t(operations.data.source.zh, operations.data.source.en) }} · {{ projectNo }}
             · {{ t('读取于', 'Read at') }} {{ operations.readAt.toLocaleTimeString(locale) }}</small>
-          <button v-if="operations.data.action === 'preview' && canReadPlan" class="board-assistant__preview" type="button" @click="openOperationsPreview">
-            {{ t('查看项目拉取预览入口', 'Open the project pull preview entry') }}
-          </button>
         </template>
         <template v-else-if="review">
           <p>{{ t('对照 PLM 冻结基线中的变化行，输入子件在备料表使用的图号。', 'Check the changed line in the frozen PLM comparison and enter the child drawing number used on this sheet.') }}</p>
@@ -186,12 +183,12 @@ import type { AssistantPurchaseFollowUpSource } from '../../../multitable/api/bu
 import { readChangeExplanation, type ChangeExplanation } from '../../../services/integration/stockPreparation/changeAssistant'
 
 const props = defineProps<{ projectNo: string; scope: IntegrationScope; target?: StockPreparationFillTarget | null; canReadPlan?: boolean }>()
-const emit = defineEmits<{ 'open-multitable': [target: StockPreparationFillTarget]; 'open-preview': [projectNo: string] }>()
+const emit = defineEmits<{ 'open-multitable': [target: StockPreparationFillTarget] }>()
 const { locale } = useLocale()
 const t = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 const label = (pair: readonly [string, string]) => t(pair[0], pair[1])
 type Question = typeof BOARD_QUESTIONS[number]
-const suggestion = shallowRef<{ item: Question; question: string } | null>(null)
+const suggestion = shallowRef<{ item: Question; question: string; session: string } | null>(null)
 const operations = shallowRef<{ data: Extract<Awaited<ReturnType<typeof readOperationsAnswer>>, { kind: 'answer' }>; readAt: Date } | null>(null)
 const panelId = useId()
 const assistantTrigger = ref<InstanceType<typeof AssistantLauncher> | null>(null)
@@ -224,8 +221,11 @@ const review = shallowRef<BomReview | null>(null)
 const drawing = ref('')
 let reviewTarget: StockPreparationFillTarget | null = null
 let generation = 0
+let questionVersion = 0
+let observedSession = readAuthSessionSignature()
 
 function reset() {
+  observedSession = readAuthSessionSignature()
   generation++
   operations.value = null
   suggestion.value = null
@@ -242,9 +242,26 @@ function reset() {
 }
 
 watch(() => [props.projectNo, props.scope.tenantId, props.scope.workspaceId, props.target?.sheetId, props.target?.viewId, props.canReadPlan], reset, { flush: 'sync' })
-watch(question, () => { suggestion.value = null }, { flush: 'sync' })
+watch(question, () => { questionVersion++; suggestion.value = null }, { flush: 'sync' })
+function sessionChanged() {
+  if (observedSession === readAuthSessionSignature()) return false
+  reset()
+  return true
+}
+const onSessionStorage = () => { sessionChanged() }
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', onSessionStorage)
+  window.addEventListener('focus', onSessionStorage)
+}
 const stopSessionWatch = onAuthSessionSwitch(reset)
-onBeforeUnmount(() => { stopSessionWatch(); reset() })
+onBeforeUnmount(() => {
+  stopSessionWatch()
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('storage', onSessionStorage)
+    window.removeEventListener('focus', onSessionStorage)
+  }
+  reset()
+})
 
 function close() {
   open.value = false
@@ -267,6 +284,7 @@ function onDraftAccessChanged() {
 }
 
 function submit() {
+  if (sessionChanged()) return
   if (busy.value) return
   const text = question.value.trim().toLowerCase().replace(/[。.!！?？]$/, '')
   const prior = procurement.value
@@ -305,7 +323,9 @@ async function interpretQuestion(submitted: string) {
   const current = ++generation
   const session = readAuthSessionSignature()
   const target = props.target
-  const isCurrent = () => current === generation && session === readAuthSessionSignature() && question.value === submitted
+  const submittedVersion = questionVersion
+  const isCurrent = () => current === generation && session === readAuthSessionSignature()
+    && submittedVersion === questionVersion && question.value === submitted
   busy.value = true
   try {
     const board = await readStockPreparationProjectBoard({ ...props.scope, projectNo: props.projectNo }, { cache: 'no-store' })
@@ -318,7 +338,7 @@ async function interpretQuestion(submitted: string) {
     const result = await multitableClient.interpretStockPreparationAssistant(target.sheetId, submitted)
     if (!isCurrent()) return
     const item = result.available === true ? BOARD_QUESTIONS.find(item => item.id === result.intent) : undefined
-    if (item) suggestion.value = { item, question: submitted }
+    if (item) suggestion.value = { item, question: submitted, session }
     else notice.value = 'unsupported'
   } catch {
     if (isCurrent()) notice.value = 'unsupported'
@@ -329,14 +349,10 @@ async function interpretQuestion(submitted: string) {
 
 function acceptInterpretation() {
   const selected = suggestion.value
+  if (sessionChanged()) return
+  if (selected && selected.session !== readAuthSessionSignature()) { reset(); return }
   if (!selected || selected.question !== question.value) return
   void ask(selected.item.id)
-}
-
-function openOperationsPreview() {
-  if (operations.value?.data.action !== 'preview') return
-  emit('open-preview', props.projectNo)
-  close()
 }
 
 function confirmOption(value: string) {
@@ -357,6 +373,7 @@ function navigateToRecord(target: StockPreparationFillTarget, id: string) {
 }
 
 async function ask(intent: Question['id'], choice?: PurchaseChoice, evidenceId?: string, code?: string) {
+  if (sessionChanged()) return
   const priorTarget = reviewTarget
   reviewTarget = null
   review.value = null
@@ -454,5 +471,4 @@ async function ask(intent: Question['id'], choice?: PurchaseChoice, evidenceId?:
 .board-assistant label { display: grid; gap: .25rem; flex: 1 1 14rem; }
 .board-assistant input, .board-assistant button { font: inherit; padding: .35rem .6rem; }
 .board-assistant small { color: var(--text-secondary, #475569); }
-.board-assistant__preview { display: block; margin-top: .5rem; }
 </style>

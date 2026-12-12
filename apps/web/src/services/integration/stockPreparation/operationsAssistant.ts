@@ -19,13 +19,13 @@ export type OperationsAnswer = { kind: 'unavailable' } | {
   kind: 'answer'
   source: StockPrepPlainText
   lines: StockPrepPlainText[]
-  action?: 'preview' | 'project'
+  action?: 'project'
 }
 
 const previewNeeded = (): OperationsAnswer => ({
-  kind: 'answer', source: text('当前账号的 BOM 试算', 'BOM preview for this session'), action: 'preview',
+  kind: 'answer', source: text('当前账号的 BOM 试算', 'BOM preview for this session'),
   lines: [
-    text('当前没有可核对的完整缺件清单。请在项目拉取页运行或查看试算，再查询。', 'No complete missing-component list can currently be verified. Run or review a preview on the project pull page, then ask again.'),
+    text('当前没有可核对的完整缺件清单。请联系拉取人员，在当前项目的正式拉取流程中检查来源；该流程可能写入备料表。', 'No complete missing-component list can currently be verified. Ask a pull operator to check the source in the current project’s pull workflow; that workflow may write to the stock table.'),
     text('此处的缺件指 BOM 引用了零件库中找不到的零件。库存缺口还需要库存、占用和需求数据。', 'Missing components here are BOM references that were not found in the component library. Inventory shortages require stock, allocation and demand data.'),
   ],
 })
@@ -74,7 +74,7 @@ async function missingAnswer(board: StockPreparationProjectBoard, scope: Integra
     const suffix = item.path ? ` · ${item.path}` : ''
     lines.push(text(`${item.componentSourceId} · 出现 ${item.occurrenceCount} 次${suffix}`, `${item.componentSourceId} · ${item.occurrenceCount} occurrences${suffix}`))
   }
-  return { kind: 'answer', source, lines, action: 'preview' }
+  return { kind: 'answer', source, lines }
 }
 
 async function handoffAnswer(board: StockPreparationProjectBoard, scope: IntegrationScope, isCurrent: () => boolean): Promise<OperationsAnswer> {

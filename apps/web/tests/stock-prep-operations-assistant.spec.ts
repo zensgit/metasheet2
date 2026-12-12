@@ -179,15 +179,20 @@ describe('read-only Qian operational questions', () => {
     expect(summary(await readOperationsAnswer('missing_components', board, scope, current))).toContain('当前没有可核对的完整缺件清单')
   })
 
-  it.each(['running', 'failed'])('offers the preview page for a %s job without initiating one', async status => {
+  it.each(['running', 'failed'])('explains a %s job without offering a writable sync as a preview', async status => {
     fetch.mockResolvedValueOnce(response(job({ status })))
-    expect(await readOperationsAnswer('missing_components', board, scope, current)).toMatchObject({ kind: 'answer', action: 'preview' })
+    const answer = await readOperationsAnswer('missing_components', board, scope, current)
+    expect(answer).toMatchObject({ kind: 'answer' })
+    expect(answer).not.toHaveProperty('action')
+    expect(summary(answer)).toContain('该流程可能写入备料表')
     expect(summary(await readOperationsAnswer('missing_components', board, scope, () => false))).not.toContain('BOLT-MISSING')
   })
 
-  it('offers the preview page when no prior job exists and does not treat a denied job as empty', async () => {
+  it('explains a missing report without treating a denied job as empty or offering sync navigation', async () => {
     fetch.mockResolvedValueOnce(response(null, 404))
-    expect(await readOperationsAnswer('missing_components', board, scope, current)).toMatchObject({ kind: 'answer', action: 'preview' })
+    const answer = await readOperationsAnswer('missing_components', board, scope, current)
+    expect(answer).toMatchObject({ kind: 'answer' })
+    expect(answer).not.toHaveProperty('action')
     fetch.mockResolvedValueOnce(response({ restricted: 'do-not-show' }, 403))
     expect(await readOperationsAnswer('missing_components', board, scope, current)).toEqual({ kind: 'unavailable' })
   })

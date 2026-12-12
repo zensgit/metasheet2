@@ -21,9 +21,8 @@ let dispose: (() => void) | undefined
 
 async function mount() {
   const project = ref('P1')
-  const openPreview = vi.fn()
   const root = document.createElement('div')
-  const app = createApp({ render: () => h(Assistant, { projectNo: project.value, scope: {}, target, canReadPlan: true, onOpenPreview: openPreview }) })
+  const app = createApp({ render: () => h(Assistant, { projectNo: project.value, scope: {}, target, canReadPlan: true }) })
   app.mount(root)
   dispose = () => app.unmount()
   root.querySelector<HTMLButtonElement>('[data-testid="open-stock-prep-assistant"]')!.click()
@@ -38,7 +37,7 @@ async function mount() {
     root.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
   }
   const button = (text: string) => [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === text)
-  return { root, project, ask, setQuestion, button, openPreview }
+  return { root, project, ask, setQuestion, button }
 }
 
 beforeEach(() => {
@@ -103,7 +102,7 @@ describe('project-scoped natural questions', () => {
     await vi.waitFor(() => expect(interpret).toHaveBeenCalledOnce())
     panel.setQuestion('Another question')
     finish({ available: true, intent: 'warehouse_status' })
-    await nextTick()
+    await vi.waitFor(() => expect(panel.button('Ask')?.disabled).toBe(false))
     expect(panel.button('Run this question')).toBeUndefined()
     panel.ask('How is the warehouse doing?')
     await vi.waitFor(() => expect(panel.button('Run this question')).toBeTruthy())
@@ -130,15 +129,80 @@ describe('project-scoped natural questions', () => {
     }
   })
 
-  it('opens only the preview entry after an unavailable missing-component report', async () => {
+  it('discards a response when the question was edited and then changed back', async () => {
+    let finish!: (value: Awaited<ReturnType<typeof multitableClient.interpretStockPreparationAssistant>>) => void
+    interpret.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const panel = await mount()
+    const original = 'How is the warehouse doing?'
+    panel.ask(original)
+    await vi.waitFor(() => expect(interpret).toHaveBeenCalledOnce())
+    panel.setQuestion('A different question')
+    panel.setQuestion(original)
+    finish({ available: true, intent: 'warehouse_status' })
+    await vi.waitFor(() => expect(panel.button('Ask')?.disabled).toBe(false))
+    expect(panel.button('Run this question')).toBeUndefined()
+    expect(operations).not.toHaveBeenCalled()
+  })
+
+  it('does not route a missing report to a possibly writable sync control', async () => {
     operations.mockResolvedValue({ kind: 'answer', source: { zh: '试算', en: 'Preview' },
-      lines: [{ zh: '请先试算', en: 'Review a preview first' }], action: 'preview' })
+      lines: [{ zh: '暂无完整报告', en: 'No complete report; use the project pull workflow with a pull operator.' }], action: 'preview' } as never)
     const panel = await mount()
     panel.ask('Which missing BOM components block the pull?')
-    await vi.waitFor(() => expect(panel.button('Open the project pull preview entry')).toBeTruthy())
+    await vi.waitFor(() => expect(panel.root.textContent).toContain('No complete report'))
     expect(interpret).not.toHaveBeenCalled()
-    panel.button('Open the project pull preview entry')!.click()
-    expect(panel.openPreview).toHaveBeenCalledWith('P1')
+    expect(panel.button('Open the project pull preview entry')).toBeUndefined()
     expect(operations).toHaveBeenCalledOnce()
+  })
+
+  it('drops pending suggestions on a token-only storage event without an auth notification', async () => {
+    const panel = await mount()
+    panel.ask('How is the warehouse doing?')
+    await vi.waitFor(() => expect(panel.button('Run this question')).toBeTruthy())
+    const previous = localStorage.getItem('auth_token')
+    try {
+      localStorage.setItem('auth_token', 'synthetic-storage-switch')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token', newValue: 'synthetic-storage-switch' }))
+      await vi.waitFor(() => expect(panel.button('Run this question')).toBeUndefined())
+      expect(operations).not.toHaveBeenCalled()
+      expect(read).toHaveBeenCalledOnce()
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  it('binds confirmation to the session that produced the suggestion even before a storage event', async () => {
+    const panel = await mount()
+    panel.ask('How is the warehouse doing?')
+    await vi.waitFor(() => expect(panel.button('Run this question')).toBeTruthy())
+    const previous = localStorage.getItem('auth_token')
+    try {
+      localStorage.setItem('auth_token', 'synthetic-unannounced-switch')
+      panel.button('Run this question')!.click()
+      await nextTick()
+      expect(read).toHaveBeenCalledOnce()
+      expect(operations).not.toHaveBeenCalled()
+      expect(panel.button('Run this question')).toBeUndefined()
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  it.each(['focus', 'storage'])('removes rendered business details on a token-only %s transition', async event => {
+    const panel = await mount()
+    panel.ask('Has warehouse work been completed?')
+    await vi.waitFor(() => expect(panel.root.textContent).toContain('Verified visible warehouse marks'))
+    const previous = localStorage.getItem('auth_token')
+    try {
+      localStorage.setItem('auth_token', 'synthetic-rendered-switch')
+      window.dispatchEvent(new Event(event))
+      await vi.waitFor(() => expect(panel.root.textContent).not.toContain('Verified visible warehouse marks'))
+      expect(operations).toHaveBeenCalledOnce()
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
   })
 })
