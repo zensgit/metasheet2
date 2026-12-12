@@ -1,0 +1,139 @@
+{
+  "schema": "qian-staging-delivery/v1",
+  "ok": true,
+  "target": "existing-managed-staging",
+  "authorization": "explicit-user-request-in-chat",
+  "deploymentCompletedAt": "2026-12-12T17:57:33.157217+00:00",
+  "evidenceArchivedAt": "2026-12-12T18:02:16.726080+00:00",
+  "codeCommit": "0443fbfcf2b8865621f570c85a551154809cace3",
+  "priorStagingCommit": "eb1651200a3ad7df7b536af9859989319bf50007",
+  "qianSourceCommit": "73564488e51dd9296d55cbc33e8de43c8cc05896",
+  "associatedPlmCommit": "2687a5b45c508509a0c2c75633fccea30f00b77d",
+  "localIntegratedReleaseBranch": "codex/qian-staging-20261212-0443fbfc",
+  "images": {
+    "backend": {
+      "stagingImageId": "sha256:f9466b374bebd8a80af0b49387cfc7b7ffa9ea34fae416b6fca8e606995fb9cb",
+      "originalBuildIndexId": "sha256:c7682ef91ef2872721e9e327fc85dd696a6205e410a7f89c2e1a8cc9bc882501",
+      "platform": "linux/amd64",
+      "revision": "0443fbfcf2b8865621f570c85a551154809cace3"
+    },
+    "web": {
+      "stagingImageId": "sha256:bb360fb2d240c4577c1b575e7f69c984d9da1baf9b3d1d1d91235d280e41bca3",
+      "originalBuildIndexId": "sha256:a70b03a73bf27212c3015b3ea065a132cefe18a414354de22bf205849e4fce3f",
+      "platform": "linux/amd64",
+      "revision": "0443fbfcf2b8865621f570c85a551154809cace3"
+    }
+  },
+  "provenance": {
+    "originalBuildProofSha256": "5c5337c8b3bc953fe3e3a2c48e15826fe61e666fdb581180019a1d638fb54285",
+    "portableProofSha256": "fcef0dcea0d9665658c030ddf361fe5b67cbc5e2a63f17b80a41742ff02341c6",
+    "identityChainSha256": "70c52d1c219d7a0d016e4d4ac51fbf3baace2224fbcff3d1ff3c8df152238436",
+    "archiveSha256": "d87959930ce6aa6f02e9e756ac1dde239b27a104000e719d463373e463c1e3eb",
+    "verifiedImageParts": 53,
+    "originalBuildProofPreserved": true,
+    "independentIdentityChainReviewPassed": true
+  },
+  "migrations": {
+    "confirmedApplied": 5,
+    "names": [
+      "109_add_stock_prep_bom_review_receipts",
+      "zzzz20261211120000_sheet_business_assistant_policy",
+      "zzzz20261211120500_business_assistant_empty_table_drafts",
+      "zzzz20261211121500_business_assistant_follow_up",
+      "zzzz20261211122500_business_assistant_shared_view_drafts"
+    ],
+    "pendingAfterDeployment": 0
+  },
+  "runtime": {
+    "verifiedServices": 4,
+    "assistantFlagsEnabled": 2,
+    "postgresAndRedisContainerIdsPreserved": true,
+    "latestConcurrentConfigurationPreserved": true,
+    "deploymentSnapshotsRefreshed": 1,
+    "verifiedBackupRetainedInPrivateStagingRelease": true,
+    "applicationRollbackAssetsRetained": true
+  },
+  "httpSmoke": {
+    "ok": true,
+    "commit": "0443fbfcf2b8865621f570c85a551154809cace3",
+    "backendHttpStatus": 200,
+    "webHttpStatus": 200,
+    "staticAssetsVerified": 5,
+    "unauthenticatedHttpStatus": 401
+  },
+  "anonymousBrowserSmoke": {
+    "ok": true,
+    "code": "PASSED",
+    "buildVerified": true,
+    "counts": {
+      "documents": 2,
+      "scripts": 6,
+      "styles": 4,
+      "failedAssets": 0,
+      "uncaughtExceptions": 0,
+      "expectedAuthDenials": 0,
+      "blockedExternal": 0,
+      "blockedOther": 2,
+      "blockedSockets": 0,
+      "blockedWrites": 0,
+      "blockedCredentials": 0,
+      "blockedRedirects": 0,
+      "transportErrors": 0,
+      "publicProbeErrors": 0
+    },
+    "commit": "0443fbfcf2b8865621f570c85a551154809cace3"
+  },
+  "candidateSyntheticRuntime": {
+    "ok": true,
+    "stage": "browser",
+    "code": "PASSED",
+    "servicesStopped": true,
+    "counts": {
+      "writerRows": 3,
+      "writerPositions": 2,
+      "successfulApplies": 2,
+      "retryWrites": 0,
+      "stableReceipts": 2,
+      "frozenComparisons": 2,
+      "positionLinks": 2,
+      "singleItemPreviews": 2,
+      "reviewTables": 2,
+      "reviewedSources": 2,
+      "restrictedComparisons": 1,
+      "restrictedPositionReads": 1,
+      "restrictedPreviews": 1,
+      "sourceRevocations": 1,
+      "receiptReplacements": 1,
+      "stalePendingDrafts": 1
+    },
+    "restrictedPreviewStatus": 403,
+    "receiptBoundary": "SYNTHETIC_SQL_SMALL_APPLY_WRITER_RECEIPTS",
+    "customerSourceAccess": false,
+    "enterpriseModelCovered": false,
+    "sourcePullAttempted": true,
+    "sourcePullExecuted": true,
+    "sourcePullVerified": true,
+    "replacementSimulation": true
+  },
+  "localToolChecks": {
+    "portableAndTransferTests": 15,
+    "anonymousBrowserFixtures": 5
+  },
+  "cleanup": {
+    "ok": true,
+    "ownedBuildProfileRemoved": true,
+    "previousDockerContextPreserved": true,
+    "otherProfilesPreserved": true
+  },
+  "remainingBusinessAcceptance": {
+    "customerReadOnlySourceIdentity": "pending-authorized-site-evidence",
+    "approvedEnterpriseModelQuality": "pending-authorized-runtime-evidence",
+    "buyerReconciliation": "pending-buyer-evidence"
+  },
+  "evidencePolicy": {
+    "runtimeEnvironmentValuesIncluded": false,
+    "rawLogsIncluded": false,
+    "customerBusinessValuesIncluded": false,
+    "authenticatedStagingBusinessAcceptanceClaimed": false
+  }
+}
