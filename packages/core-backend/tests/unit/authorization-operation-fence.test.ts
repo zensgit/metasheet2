@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { describe, expect, it } from 'vitest'
-import { AUTHORIZATION_OPERATION_FENCE_LOCK_SQL, AUTHORIZATION_OPERATION_FENCE_TABLES, AUTHORIZATION_OPERATION_SCHEMA_PROFILE, authorizationOperationD21AdditionDigest, authorizationOperationYidaLayoutAdditionDigest, inspectAuthorizationOperationSchema, isSupportedAuthorizationOperationSchema } from '../../src/admin/authorization-operation-fence'
+import { AUTHORIZATION_OPERATION_FENCE_LOCK_SQL, AUTHORIZATION_OPERATION_FENCE_TABLES, AUTHORIZATION_OPERATION_SCHEMA_PROFILE, authorizationOperationD21AdditionDigest, authorizationOperationDirectorySourcesAdditionDigest, authorizationOperationDirectorySourcesAdditionRows, authorizationOperationYidaLayoutAdditionDigest, inspectAuthorizationOperationSchema, isSupportedAuthorizationOperationSchema } from '../../src/admin/authorization-operation-fence'
 
 describe('authorization operation schema profile', () => {
   it('requires the exact known digest and ordinary tables', () => {
@@ -342,5 +342,65 @@ describe.each(manifest.snapshots)('measured PostgreSQL $major authorization cata
   ])('rejects unqualified database %s with valid additions', async (field, value) => {
     const database = { ...snapshot.database, [String(field)]: value }
     expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(database, withStack(snapshot.rows)))).toBe(false)
+  })
+})
+
+// MO-A1a (zzzz20261211120000_org_directory_sources): five columns, three foreign keys, seven triggers and seven
+// public trigger functions on the two fenced directory tables, measured with the production queries on PostgreSQL
+// 14.24 and 16.15 (identical rows; see the fixture README). Absent is accepted (an image that runs before the
+// migration); present must match in full.
+const directorySources: { rows: CatalogRow[][] } = JSON.parse(readFileSync(new URL('directory-sources-addition.json', fixtureRoot), 'utf8'))
+const DIRECTORY_SOURCES_DIGEST = '7980615f841350537c525e91e623501cae74031764b219647f588205f2e36c9d'
+const withDirectorySources = (rows: CatalogRow[][], addition: CatalogRow[][] = directorySources.rows) =>
+  rows.map((section, index) => [...section, ...addition[index]])
+const additionRows = () => directorySources.rows.flatMap((section, index) => section.map((row, position) => ({ index, position, row })))
+
+describe('measured MO-A1a directory-sources addition', () => {
+  it('carries exactly the pinned digest from its columns, foreign keys, triggers and functions', () => {
+    expect(directorySources.rows.map(section => section.length)).toEqual([0, 5, 3, 0, 7, 0, 0, 7])
+    expect(authorizationOperationDirectorySourcesAdditionDigest(directorySources.rows)).toBe(DIRECTORY_SOURCES_DIGEST)
+    // The partition picks exactly these rows out of a full catalog, and nothing of the measured stack.
+    expect(authorizationOperationDirectorySourcesAdditionRows(directorySources.rows)).toEqual(directorySources.rows)
+    expect(authorizationOperationDirectorySourcesAdditionRows(stack.d21.rows).flat()).toEqual([])
+    expect(authorizationOperationDirectorySourcesAdditionRows(stack.yidaLayout.rows).flat()).toEqual([])
+  })
+})
+
+describe.each(manifest.snapshots)('MO-A1a directory-sources addition on the measured PostgreSQL $major catalog', ({ major }) => {
+  const snapshot: CatalogSnapshot = JSON.parse(gunzipSync(readFileSync(new URL(`pg${major}.json.gz`, fixtureRoot))).toString('utf8'))
+
+  it(`accepts the measured addition and keeps the original base profile (PG${major})`, async () => {
+    const result = await inspectCatalog(snapshot.database, withDirectorySources(withStack(snapshot.rows)))
+    expect(result.baseDigest).toBe(snapshot.digests.base)
+    expect(isSupportedAuthorizationOperationSchema(result)).toBe(true)
+    // Absent stays accepted: the image ships before the migration runs.
+    expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(snapshot.database, withStack(snapshot.rows)))).toBe(true)
+  })
+
+  it(`refuses the addition with any one row missing (PG${major})`, async () => {
+    for (const { index, position } of additionRows()) {
+      const partial = directorySources.rows.map((section, s) => s === index ? section.filter((_, p) => p !== position) : section)
+      const result = await inspectCatalog(snapshot.database, withDirectorySources(withStack(snapshot.rows), partial))
+      expect(isSupportedAuthorizationOperationSchema(result), `${index}:${position}`).toBe(false)
+    }
+  })
+
+  it(`refuses the addition with any one row changed (PG${major})`, async () => {
+    for (const { index, position, row } of additionRows()) {
+      const field = 'definition' in row ? 'definition' : 'default_expression' in row ? 'default_expression' : 'type'
+      const changed = structuredClone(directorySources.rows)
+      changed[index][position] = { ...row, [field]: `${String(row[field])} -- drift` }
+      const result = await inspectCatalog(snapshot.database, withDirectorySources(withStack(snapshot.rows), changed))
+      expect(isSupportedAuthorizationOperationSchema(result), `${index}:${position}:${field}`).toBe(false)
+    }
+  })
+
+  it(`refuses an extra row under a registered name (PG${major})`, async () => {
+    const extraTrigger = { ...directorySources.rows[4][0], relname: 'directory_accounts' }
+    const extraFunction = { ...directorySources.rows[7][0], arguments: 'p_extra integer' }
+    for (const [section, row] of [[4, extraTrigger], [7, extraFunction]] as const) {
+      const extra = directorySources.rows.map((rows, s) => s === section ? [...rows, row] : rows)
+      expect(isSupportedAuthorizationOperationSchema(await inspectCatalog(snapshot.database, withDirectorySources(withStack(snapshot.rows), extra))), `extra ${section}`).toBe(false)
+    }
   })
 })

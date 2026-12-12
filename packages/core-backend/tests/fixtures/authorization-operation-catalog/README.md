@@ -37,3 +37,19 @@ order and row order are as returned. The two digests are the constants pinned in
 `YIDA_LAYOUT_CATALOG_ADDITIONS`). The real-database matrix checks the same
 constants on PostgreSQL 14 to 17, which is why one measurement serves all four
 captures; the rows are not a separate live capture of 15, 16 or 17.
+
+## MO-A1a directory-sources addition (`directory-sources-addition.json`)
+
+Migration `zzzz20261211120000_org_directory_sources` (ADR v5 B.0/B.2) adds to the two fenced directory
+tables: five columns (`directory_integrations.source_live`; `directory_sync_runs.source_org_id`,
+`source_provider`, `source_tenant_key`, `source_run_live`), three foreign keys to `org_directory_sources`
+(`di_source_fk`, `di_source_live_fk`, `dsr_source_live_fk`), seven triggers and the seven `public` trigger
+functions they call. Every other function of the slice lives in schema `mo`, outside the profile.
+
+The file holds exactly those catalog rows in production section order (columns, constraints, triggers,
+functions; the other sections are empty), read with the production queries on PostgreSQL 14.24 after the
+full migrations (no exclusions, C collation and ctype, UTF8, public schema CREATE revoked from PUBLIC), the
+way `scripts/ops/permission-authorization-operation-realdb.mjs` builds its databases. The same read on
+PostgreSQL 16.15 returned byte-identical rows. Its digest is `DIRECTORY_SOURCES_CATALOG_ADDITIONS` in
+`src/admin/authorization-operation-fence.ts`: absent is accepted (an image that runs before the
+migration), present must match in full.
