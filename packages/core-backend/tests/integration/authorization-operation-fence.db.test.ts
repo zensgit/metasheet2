@@ -193,7 +193,30 @@ suite('authorization operation table fence on a migrated synthetic database', ()
     } finally { await db.destroy() }
   })
 
+  it('accepts the exact handoff recipient functions and the preceding schema without either function', async () => {
+    const query = (sql: string, params?: unknown[]) => other.query(sql, params)
+    await other.query('BEGIN')
+    try {
+      await other.query('SET LOCAL search_path TO pg_catalog, public, pg_temp')
+      const installed = await other.query(`SELECT proname FROM pg_proc WHERE pronamespace='public'::regnamespace
+        AND proname IN ('check_stock_prep_handoff_approval_recipient','stock_prep_handoff_recipient_in_org') ORDER BY proname`)
+      expect(installed.rows.map(row => row.proname)).toEqual([
+        'check_stock_prep_handoff_approval_recipient', 'stock_prep_handoff_recipient_in_org',
+      ])
+      await assertAuthorizationOperationSchema(query)
+      await other.query('DROP FUNCTION public.check_stock_prep_handoff_approval_recipient() CASCADE')
+      await other.query('DROP FUNCTION public.stock_prep_handoff_recipient_in_org(text,text,text)')
+      await assertAuthorizationOperationSchema(query)
+    } finally { await other.query('ROLLBACK') }
+  })
+
   for (const { name, ddl } of [
+    { name: 'missing handoff recipient predicate', ddl: 'DROP FUNCTION public.stock_prep_handoff_recipient_in_org(text,text,text)' },
+    { name: 'missing handoff recipient trigger function', ddl: 'DROP FUNCTION public.check_stock_prep_handoff_approval_recipient() CASCADE' },
+    { name: 'changed handoff recipient function body', ddl: `CREATE OR REPLACE FUNCTION public.check_stock_prep_handoff_approval_recipient()
+        RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$` },
+    { name: 'changed handoff recipient function execution settings', ddl: 'ALTER FUNCTION public.stock_prep_handoff_recipient_in_org(text,text,text) SET search_path TO public' },
+    { name: 'extra handoff recipient function overload', ddl: "CREATE FUNCTION public.stock_prep_handoff_recipient_in_org(integer) RETURNS boolean LANGUAGE sql AS 'SELECT true'" },
     { name: 'changed handoff guard body', ddl: `CREATE OR REPLACE FUNCTION public.guard_stock_prep_handoff_record()
         RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic drift'; END $$` },
     { name: 'changed handoff guard execution settings', ddl: 'ALTER FUNCTION public.guard_stock_prep_handoff_record() SET search_path TO public' },

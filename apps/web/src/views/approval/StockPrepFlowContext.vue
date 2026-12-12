@@ -12,7 +12,7 @@
         <table>
           <thead><tr><th scope="col">#</th><th v-for="field in context.fields" :key="field.id" scope="col">{{ field.name }}</th></tr></thead>
           <tbody><tr v-for="(row, index) in context.rows" :key="row.recordId">
-            <th scope="row">{{ index + 1 }}</th><td v-for="field in context.fields" :key="field.id">{{ valueText(row.values[field.id]) }}</td>
+            <th scope="row">{{ index + 1 }}</th><td v-for="field in context.fields" :key="field.id">{{ valueText(row.values[field.id], field) }}</td>
           </tr></tbody>
         </table>
       </div>
@@ -26,6 +26,8 @@
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { multitableClient } from '../../multitable/api/client'
 import type { HandoffFlowContext } from '../../multitable/api/stock-prep-row-handoffs'
+import { formatUserFieldValue, userFieldValueIds } from '../../approvals/detailField'
+import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
 
 const props = defineProps<{ instanceId: string; isZh: boolean }>()
 const context = ref<HandoffFlowContext | null>(null)
@@ -34,7 +36,9 @@ const failed = ref(false)
 let revision = 0
 let controller: AbortController | undefined
 const text = (zh: string, en: string) => props.isZh ? zh : en
-function valueText(value: unknown): string {
+const isPersonField = (field: { type: string }) => ['person', 'user', 'createdBy', 'modifiedBy'].includes(field.type)
+function valueText(value: unknown, field: { type: string }): string {
+  if (isPersonField(field)) return formatUserFieldValue(value, getResolvedUserName, props.isZh)
   if (value == null || value === '') return '—'
   if (typeof value === 'boolean') return value ? text('是', 'Yes') : text('否', 'No')
   if (typeof value === 'string' || typeof value === 'number') return String(value)
@@ -51,7 +55,11 @@ async function load() {
   failed.value = false
   try {
     const result = await multitableClient.getStockPrepFlowContext(props.instanceId, controller.signal)
-    if (ownRevision === revision) context.value = result
+    if (ownRevision === revision) {
+      context.value = result
+      const personFields = result?.fields.filter(isPersonField) ?? []
+      ensureUserNamesResolved(result?.rows.flatMap(row => personFields.flatMap(field => userFieldValueIds(row.values[field.id]))) ?? [])
+    }
   } catch {
     if (ownRevision === revision) failed.value = true
   } finally {

@@ -102,6 +102,11 @@ interface RegressionGuard {
 
 const REGRESSION_GUARDS: RegressionGuard[] = [
   {
+    site: 'StockPrepFlowContext.vue — original material person fields',
+    coverage: ['src/views/approval/StockPrepFlowContext.vue', 'stock-prep-flow-context.spec.ts', 'resolves person fields through the directory and never displays unresolved member IDs'],
+    sourceChecks: [{ file: 'src/views/approval/StockPrepFlowContext.vue', mustContain: ['formatUserFieldValue(value, getResolvedUserName', 'ensureUserNamesResolved'] }],
+  },
+  {
     site: 'ApprovalDetailView.vue — 当前处理人 (assignmentDisplayLabel)',
     coverage: ['src/views/approval/ApprovalDetailView.vue', 'approval-e2e-lifecycle.spec.ts', 'resolves to a real name via the directory resolver when metadata.assigneeName is absent'],
     sourceChecks: [{
@@ -344,6 +349,13 @@ function group(disposition: AllowlistEntry['disposition'], reason: string, entri
 }
 
 const ALLOWLIST: AllowlistEntry[] = [
+  ...group('OUT-OF-SCOPE', 'Schema field IDs inside test hooks are structural field identifiers, not member identities', [
+    ['src/views/approval/ApprovalHandlerFields.vue', ':data-testid="`approval-handler-field-${state.field.id}`"'],
+    ['src/views/approval/ApprovalHandlerFields.vue', ':data-testid="`approval-handler-readonly-${state.field.id}`"'],
+  ]),
+  ...group('VALUES-FREE-FIXED', 'Material value renderer routes all person and created/modified-user fields through the directory resolver; unresolved identities use the existing unknown-user label (mounted stock-prep-flow-context test)', [
+    ['src/views/approval/StockPrepFlowContext.vue', 'valueText(row.values[field.id], field)'],
+  ]),
   // ---- VALUES-FREE-FIXED: the pattern IS the fix (an ordinal/resolver-backed fallback, not a leak) ----
   // O-8 / F8-1 (approval member-surface locale): the ordinal is now locale-aware
   // (`成员 N` / `Member N`) — same values-free fix, the entry follows the line.

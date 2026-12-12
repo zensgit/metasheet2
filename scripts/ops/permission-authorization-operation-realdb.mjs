@@ -12,7 +12,7 @@ const delegated = 'authorization-operation-delegated.db.test.ts'
 const storedPause = 'honors a stored pause on preview, commit, replay, and receipt reads with the original token'
 const resumedPreview = 'refuses a stale preview after pausing and re-enabling the same audience'
 export const baseline = Object.freeze([
-  { file: 'authorization-operation-fence.db.test.ts', min: 37, required: [
+  { file: 'authorization-operation-fence.db.test.ts', min: 43, required: [
     'accepts the registered N78 inbound foreign key with the integrated B2 profile',
     'refuses unregistered inbound foreign key without weakening the original profile',
     'refuses renamed N78 foreign key without weakening the original profile',
@@ -23,6 +23,12 @@ export const baseline = Object.freeze([
     'refuses changed handoff guard body without weakening the original profile',
     'refuses changed handoff guard execution settings without weakening the original profile',
     'refuses extra handoff guard overload without weakening the original profile',
+    'accepts the exact handoff recipient functions and the preceding schema without either function',
+    'refuses missing handoff recipient predicate without weakening the original profile',
+    'refuses missing handoff recipient trigger function without weakening the original profile',
+    'refuses changed handoff recipient function body without weakening the original profile',
+    'refuses changed handoff recipient function execution settings without weakening the original profile',
+    'refuses extra handoff recipient function overload without weakening the original profile',
   ], skipped: [] },
   { file: 'authorization-operation-fullschema.db.test.ts', min: 15, required: ['refuses changes to either side of the integrated B2 schema profile', 'previews, commits and replays using the real fence and current migrated schema', 'keeps real host HEAD, encoded receipt and ordinary-actor 403 paths read-only across the auth chain'], skipped: ['bounds slow pre-planning reads and never starts a late write', 'returns unknown while COMMIT is pending, then GET observes the late receipt and released locks', 'rolls back injected post-fence write failure on the same client'] },
   { file: delegated, min: 14, required: ['does not disclose whole-profile warnings to a delegated actor', 'does not union an A audience with a B admission and rejects platform or delegated admin roles', 'rechecks current audience for stored receipt reads and replay', storedPause, resumedPreview], skipped: [] },
