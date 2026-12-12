@@ -178,6 +178,32 @@ describe('AOI-2 report resolver route set', () => {
   }, HEAVY)
 })
 
+describe('AOI-3a admin config resolver route set', () => {
+  it('rejects losing both shared update mounts even if an extra route calls the resolver', () => {
+    const update = "await resolveAttendanceAdminConfigOrgV1(req, res, 'PUT /api/attendance/leave-types/:id')"
+    const settings = "      '/api/attendance/settings',\n      withPermission('attendance:admin', async (_req, res) => {"
+    expect(indexText).toContain(update)
+    expect(indexText).toContain(settings)
+    const moved = indexText.replace(update, "'fixture-org'").replace(settings, settings
+      + "\n        await resolveAttendanceAdminConfigOrgV1(_req, res, 'GET /api/attendance/settings')")
+    expect(evaluateCommitted({ [IX]: moved }).problems).toEqual([
+      'AOI-3a admin config resolver route set changed. Missing pairs [POST /api/attendance/leave-types/:id/update, '
+      + 'PUT /api/attendance/leave-types/:id]. Extra pairs [GET /api/attendance/settings].',
+    ])
+  }, HEAVY)
+
+  it('rejects reporting a POST alias whose registration no longer forwards the PUT handler', () => {
+    const forwarded = "('POST', path + '/update', handler)"
+    expect(indexText).toContain(forwarded)
+    const changed = indexText.replace(forwarded, "('POST', path + '/update', otherHandler)")
+    const aliases = ['approval-flows', 'leave-types', 'overtime-rules', 'payroll-cycles', 'payroll-templates']
+      .map(path => `POST /api/attendance/${path}/:id/update`)
+    expect(evaluateCommitted({ [IX]: changed }).problems).toEqual([
+      `AOI-3a admin config resolver route set changed. Missing pairs [${aliases.join(', ')}]. Extra pairs [].`,
+    ])
+  }, HEAVY)
+})
+
 describe('AOI ratchet I1(a): the plugin file set is git ls-files plus require/import targets', () => {
   it('the listed plugin files are exactly the tracked files of the plugin; scripts are scanned in their groups, JSON is checked', () => {
     const tracked = execFileSync('git', ['ls-files', '--', 'plugins/plugin-attendance'], { cwd: repoRoot, encoding: 'utf8', env: cleanEnv() })
