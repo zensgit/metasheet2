@@ -6,6 +6,8 @@
 
 按客户、业务表和办理环节确认完成信号、告知对象，以及该环节是否需要审批。完成告知和审批可以各自配置，也可以在同一业务流程中使用。审批的时间点由客户确定，既可以安排在办理前，也可以安排在办理结束后做确认。
 
+**审批和复核统一使用系统的审批中心。** 业务表提供本次记录或清单，多维表可以按业务事件自动发起。审批中心负责待办、决定和历史。需要让收件人在中心查到完工知会时，可用独立的「完工知会」模板，在流程画布配置「开始 → 抄送 → 结束」，收件人在「抄送我的」看详情。只需发送消息的环节可以直接用表的通知规则。[发起审批配置](../../../apps/web/src/multitable/components/MetaAutomationRuleEditor.vue#L754) · [抄送我的](../../../apps/web/src/views/approval/ApprovalCenterView.vue#L439)
+
 | 客户流程 | 当前配置与交付边界 |
 |---|---|
 | 业务办完后告知 | 多维表的自动化监听「状态」字段变为「已完成」，向规则里选定的表成员发站内通知。每张表可以选自己的状态字段和收件人，办理完成后直接执行规则。R87 项目接力也支持在项目完结时向已配置的群发送交接消息。[状态触发配置](../../../apps/web/src/multitable/components/MetaAutomationRuleEditor.vue#L74) · [站内收件人](../../../apps/web/src/multitable/components/MetaAutomationRuleEditor.vue#L601) · [项目完结消息](../../../plugins/plugin-integration-core/lib/stock-preparation-handoff.cjs#L604) |
@@ -13,6 +15,8 @@
 | 审批结果决定后续能否办理 | 客户明确要求系统拦截提前办理，并在批准后按原清单放行时，使用第 2–5 节的业务绑定方案。第 8 节从一份三行清单开始验收。 |
 
 **通知验收。** 普通表用一条测试记录更新所监听的状态，核对指定成员的站内通知。再单独更改其他列，应无新的完成通知。现有字段触发器匹配本次更新携带的值，显式再次提交相同完成值也可能触发。客户若要求同一轮业务办理只告知一次，需要使用有去重保证的完工信号或补上按办理轮次去重。R87 选中行交接完成当前步骤时，若有下一岗位和有效行，会为该岗位生成通知。最后一步将清单结单。项目接力的完结群消息按项目接力自身的完成状态触发。[字段事件匹配](../../../packages/core-backend/src/multitable/automation-triggers.ts#L251) · [所选行完成处理](../../../packages/core-backend/src/multitable/stock-preparation-row-handoff.ts#L294)
+
+**审批中心纯抄送验收。** 本机隔离 PostgreSQL 上通过真实审批 API 发布并发起了纯抄送模板。收件人的「抄送我的」接口列出该记录，详情可打开，待办列表没有该记录，非收件人的抄送列表也查不到。流程生成零条人工审批分派。现有引擎仍以 `approved` 结束，界面对应「已通过」。配置时使用独立的知会模板，并将业务放行动作只绑定到对应的正式审批流程。现场还需确认流程画布入口及业务完工触发。[终态实现](../../../packages/core-backend/src/services/ApprovalGraphExecutor.ts#L1571) · [状态标签](../../../apps/web/src/views/approval/approvalCenterLabels.ts#L28)
 
 | 截至本地候选的状态 | 可核对的证据或下一项决定 |
 |---|---|
