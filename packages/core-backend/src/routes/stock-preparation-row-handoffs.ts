@@ -93,13 +93,15 @@ type Field = Context['fields'][number]
 const allowedTypes = new Set(['string', 'longText', 'number', 'boolean', 'date'])
 const initialList = { available: false, canCreate: false, batches: [] }
 
-async function scope(req: Request, q: QueryFn) {
+async function scope(req: Request, q: QueryFn, purpose: 'handoff' | 'dates' = 'handoff') {
   const sheet = req.params.sheetId
   const auth = await resolveSheetReadableCapabilities(req, q, sheet)
   if (!auth.access.userId) throw new HandoffRefusal(401, 'UNAUTHORIZED', '请先登录')
   if (!auth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN', '没有办理此交接的权限')
   if (auth.sheetLiveness !== 'live') throw new SheetNotLiveError(sheet, auth.sheetLiveness)
-  return governedScope(sheet, q, auth, auth.access.userId)
+  const project = await governedScope(sheet, q, auth, auth.access.userId)
+  if (purpose === 'handoff' && project && !project.canReadHandoffs) denied()
+  return project
 }
 
 async function governedScope(sheet: string, q: QueryFn, auth: Awaited<ReturnType<typeof resolveSheetReadableCapabilities>>, actor: string) {
@@ -126,7 +128,6 @@ async function governedScope(sheet: string, q: QueryFn, auth: Awaited<ReturnType
     denied()
   const permits = (code: string) =>
     stockPrepCodeEffective(auth.access.permissions, auth.access.isAdminRole, code)
-  if (!permits(STOCK_PREP_READ_CODE)) denied()
   const projectId = String(host.row.projectId)
   const objectId = String(host.row.objectId)
   return {
@@ -139,6 +140,7 @@ async function governedScope(sheet: string, q: QueryFn, auth: Awaited<ReturnType
     objectId,
     view: getObjectViewId(projectId, objectId, DEFAULT_OBJECT_VIEW_LOGICAL_ID),
     ids: deriveManualRowsFieldIds(projectId, objectId),
+    canReadHandoffs: permits(STOCK_PREP_READ_CODE),
     operate: permits(STOCK_PREP_OPERATE_CODE),
     admin: permits(STOCK_PREP_ADMIN_CODE),
   }
@@ -380,6 +382,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
       const q: QueryFn = pool.query.bind(pool)
       const s: Scope | null = res.locals.stockPrepHandoffScope
       if (!s) return mode === 'list' ? res.json({ ok: true, data: initialList }) : missing()
+      if (!s.canReadHandoffs) denied()
       if (mode === 'list' || mode === 'create') {
         const config = (deps.config ?? deploymentHandoffConfig)()
         const available = config.configured && config.tenantId === s.tenant && config.steps.length >= 2
@@ -579,7 +582,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
     try {
       const data = await poolManager.get().transaction(async ({ query }) => {
         await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-        const s = await scope(req, query)
+        const s = await scope(req, query, 'dates')
         if (!s) return { available: false, manualDateFieldId: null, dates: [] }
         const ctx = await deps.context(req, query, s.sheet, s.auth.access, s.auth.capabilities)
         return readStockPreparationDateProjection(query, s, ctx?.readableEchoFieldIds ?? new Set(), input.data.recordIds)

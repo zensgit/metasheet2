@@ -79,7 +79,7 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
         perms: [
           'multitable:read',
           'multitable:write',
-          'stock-prep:read',
+          ...(req.header('x-test-sheet-only') ? [] : ['stock-prep:read']),
           ...(req.header('x-test-readonly') ? [] : ['stock-prep:operate']),
         ],
       } as typeof req.user
@@ -184,6 +184,11 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     try {
       const projected = (effectiveDemandDate: string) => ({ available: true, manualDateFieldId: dateFields.demandDate,
         dates: [{ recordId: childId, effectiveDemandDate, status: 'calculated', valid: true }] })
+      const sheetOnly = await post('/api/multitable/sheets/' + sheet + '/stock-prep-effective-demand-dates', x, { recordIds: [childId] })
+        .set('x-test-sheet-only', 'true').set('x-test-readonly', 'true')
+      expect(sheetOnly.status).toBe(200)
+      expect(sheetOnly.body.data).toEqual(projected('2026-12-15'))
+      expect((await get(path, x).set('x-test-sheet-only', 'true').set('x-test-readonly', 'true')).status).toBe(403)
       expect(await read()).toEqual(projected('2026-12-15'))
       await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1', [parentId, JSON.stringify({ [dateFields.demandDate]: '2026-12-18' })])
       expect(await read()).toEqual(projected('2026-12-16'))
