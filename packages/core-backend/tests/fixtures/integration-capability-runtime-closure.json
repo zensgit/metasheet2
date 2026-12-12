@@ -962,7 +962,7 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "359881ebf5681ea504050e7d92dabf4951afc28553de53357593192070ffaf2d",
+      "sourceHash": "07176a8542b46f08e856433a485be0e263bd6acb1441d1f1063c8a2fd988aeea",
       "review": "The staging smoke uses its existing dynamic loader for the worker, both producers and their shared core policy reader. All four calls supply fixed repo-relative paths."
     },
     {

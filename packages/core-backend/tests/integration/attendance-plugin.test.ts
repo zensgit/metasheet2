@@ -18694,7 +18694,7 @@ attendanceIntegrationDescribe(
       }
     })
 
-    it('a transfer leaves stale group rows but excludes the moved digest subject and manager', async () => {
+    it('requires exact active org membership for digest managers and excludes a moved subject', async () => {
       if (!baseUrl || !attendanceIntegrationDbUrl) throw new Error('Digest integration fixture unavailable')
       const suffix = randomUUID()
       const org = `digest-a-${suffix}`
@@ -18703,18 +18703,28 @@ attendanceIntegrationDescribe(
       const owner = `owner-${suffix}`
       const movedSubject = `moved-subject-${suffix}`
       const movedManager = `moved-manager-${suffix}`
-      const users = [subject, owner, movedSubject, movedManager]
+      const inactiveMembershipManager = `inactive-membership-manager-${suffix}`
+      const caseVariantManager = `case-variant-manager-${suffix}`
+      const inactiveUserManager = `inactive-user-manager-${suffix}`
+      const excludedManagers = [movedManager, inactiveMembershipManager, caseVariantManager, inactiveUserManager]
+      const users = [subject, owner, movedSubject, ...excludedManagers]
       const token = await digestAdminToken(`digest-admin-${suffix}`)
       if (!token) throw new Error('Digest admin fixture unavailable')
       const pool = new Pool({ connectionString: attendanceIntegrationDbUrl })
       const now = new Date('2026-12-01T12:00:00Z')
       try {
-        for (const id of users) await seedUser(pool, id, org)
+        for (const id of [subject, owner, movedSubject, movedManager]) await seedUser(pool, id, org)
+        await seedUser(pool, inactiveMembershipManager, org, { orgActive: false })
+        await seedUser(pool, caseVariantManager, org.toUpperCase())
+        await seedUser(pool, inactiveUserManager, org, { userActive: false })
         const group = await seedGroup(pool, org, 'Digest group')
         await seedMember(pool, org, group, subject)
         await seedMember(pool, org, group, movedSubject)
         await seedManager(pool, org, group, owner, 'owner')
         await seedManager(pool, org, group, movedManager, 'sub_owner')
+        await seedManager(pool, org, group, inactiveMembershipManager, 'owner')
+        await seedManager(pool, org, group, caseVariantManager, 'sub_owner')
+        await seedManager(pool, org, group, inactiveUserManager, 'sub_owner')
         for (const id of [movedSubject, movedManager]) {
           await seedUser(pool, id, otherOrg)
           await pool.query('DELETE FROM user_orgs WHERE org_id = $1 AND user_id = $2', [org, id])
@@ -18731,19 +18741,26 @@ attendanceIntegrationDescribe(
           ['owner', owner, 'pending'], ['subject', owner, 'pending'], ['subject', subject, 'pending'],
         ])
         expect(JSON.stringify(jobRows)).not.toContain(movedSubject)
-        expect(JSON.stringify(jobRows)).not.toContain(movedManager)
+        expect(jobRows.filter(row => excludedManagers.includes(row.recipient_user_id))).toEqual([])
 
         const repeated = await withEnv('true', () => runDigest(pool, org, now, undefined, true))
         expect(repeated.cadences[0]).toMatchObject({ rowsCreated: 0, rowsExisting: 3, ownerSkipped: 1, subOwnerSkipped: 2 })
         expect(await fetchDeliveries(pool, org)).toEqual(jobRows)
 
         const legacy = await withEnv('true', () => runDigest(pool, org, now, undefined, false))
-        expect(legacy.cadences[0]).toMatchObject({ rowsCreated: 1, rowsExisting: 3, ownerSkipped: 1, subOwnerSkipped: 1 })
+        expect(legacy.cadences[0]).toMatchObject({ rowsCreated: 3, rowsExisting: 3, ownerSkipped: 1, subOwnerSkipped: 1 })
         const legacyRows = await fetchDeliveries(pool, org)
-        expect(legacyRows.filter(row => row.recipient_user_id === movedManager)).toMatchObject([{
-          recipient_role: 'sub_owner', status: 'pending',
-          source_key: expect.stringContaining(`:subject:${subject}:sub_owner:${movedManager}:`),
-        }])
+        for (const [id, role] of [
+          [movedManager, 'sub_owner'],
+          [inactiveMembershipManager, 'owner'],
+          [caseVariantManager, 'sub_owner'],
+        ]) {
+          expect(legacyRows.filter(row => row.recipient_user_id === id)).toMatchObject([{
+            recipient_role: role, status: 'pending',
+            source_key: expect.stringContaining(`:subject:${subject}:${role}:${id}:`),
+          }])
+        }
+        expect(legacyRows.filter(row => row.recipient_user_id === inactiveUserManager)).toEqual([])
         expect(JSON.stringify(legacyRows)).not.toContain(movedSubject)
       } finally {
         await cleanupDigestOrg(pool, org, users)

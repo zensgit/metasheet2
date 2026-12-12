@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'crypto'
 import { Kysely, PostgresDialect } from 'kysely'
 import { Pool } from 'pg'
+import { up as createUserOrgs } from '../../src/db/migrations/zzzz20260114110000_create_user_orgs_table'
+import { up as createUsers } from '../../src/db/migrations/zzzz20260119100000_create_users_table'
 import { up as createAttendanceNotificationDeliveries } from '../../src/db/migrations/zzzz20260611120000_create_attendance_notification_deliveries'
 import { up as addOutcomeUnknownDeliveryStatus } from '../../src/db/migrations/zzzz20260710150000_add_outcome_unknown_delivery_status'
 // markFailed always writes redelivery_safe (PR #4102), so every isolated-schema harness below that
@@ -121,7 +123,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
     if (schemaName && dbUrl) await dropSchema(dbUrl, schemaName)
   })
 
-  it('checks a queued DingTalk delivery against its own org after a manager moves', async () => {
+  it('checks exact active membership in the queued org for DingTalk and WeCom deliveries', async () => {
     const schema = createIsolatedSchemaName()
     await createSchema(dbUrl!, schema)
     const connectionString = withSearchPath(dbUrl!, schema)
@@ -131,41 +133,101 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const result = await testPool.query(sql, binds)
       return { rows: result.rows, rowCount: result.rowCount }
     }
-    const channel = new DeterministicFakeAttendanceDeliveryChannel()
-    const send = vi.spyOn(channel, 'send')
-    const queue = (org: string, key: string) => testPool.query(
-      `INSERT INTO attendance_notification_deliveries
-         (org_id, source_type, source_key, recipient_user_id, recipient_role, channel, next_attempt_at)
-       VALUES ($1, 'unscheduled_reminder', $2, 'manager', 'owner', $3, $4)`,
-      [org, key, channel.name, isolatedDeliveryDueAt],
-    )
+    const directoryRow = { integration_id: 'integration', external_user_id: 'external-user', corp_id: 'corp' }
+    const directoryLookup = vi.fn((_channel: string, _binds?: unknown[]) => undefined)
+    const directoryQuery = (channel: string): AttendanceNotificationDeliveryQuery =>
+      async <T>(_sql: string, binds?: unknown[]) => {
+        directoryLookup(channel, binds)
+        return { rows: [directoryRow] as T[] }
+      }
+    const dingTalkSend = async () => ({ taskId: 'task', raw: {} })
+    const weComSend = async () => ({ errcode: 0, errmsg: 'ok', invalidUserIds: [], raw: {} })
+    const channels = [
+      new DingTalkAttendanceDeliveryChannel({
+        query: directoryQuery('dingtalk_work_notification'),
+        readConfig: async () => ({ appKey: 'test', appSecret: 'test', agentId: '1' }),
+        fetchAccessToken: async () => 'stub-token',
+        sendWorkNotification: dingTalkSend,
+        sendWorkNotificationActionCard: dingTalkSend,
+      }),
+      new WeComAttendanceDeliveryChannel({
+        query: directoryQuery('wecom_work_notification'),
+        readConfig: async () => ({ corpId: 'corp', corpSecret: 'test', agentId: '2' }),
+        fetchAccessToken: async () => 'stub-token',
+        sendTextMessage: weComSend,
+        sendTextCardMessage: weComSend,
+      }),
+    ]
+    const channelSpies = channels.map(channel => ({ name: channel.name, send: vi.spyOn(channel, 'send') }))
+    const org = 'org-a'
+    const otherOrg = 'org-b'
+    const recipients = ['member', 'moved', 'inactive-membership', 'inactive-user', 'case-variant', 'missing-user']
+    async function queue(deliveryOrg: string, key: string, recipient: string): Promise<void> {
+      for (const { name } of channels) {
+        await testPool.query(
+          `INSERT INTO attendance_notification_deliveries
+             (org_id, source_type, source_key, recipient_user_id, recipient_role, channel, next_attempt_at)
+           VALUES ($1, 'unscheduled_reminder', $2, $3, 'owner', $4, $5)`,
+          [deliveryOrg, `${key}:${name}`, recipient, name, isolatedDeliveryDueAt],
+        )
+      }
+    }
     const run = (enforceSessionOrg: boolean) => new AttendanceNotificationDeliveryWorker({
-      enforceSessionOrg, query, channels: [channel], quietHours: null, now: dueWorkerNow,
+      enforceSessionOrg, query, channels, quietHours: null, now: dueWorkerNow,
     }).runBatch()
 
     try {
       await createAttendanceNotificationDeliveries(db)
       await addRedeliverySafe(db)
-      await testPool.query('CREATE TABLE users (id text PRIMARY KEY, is_active boolean NOT NULL)')
-      await testPool.query('CREATE TABLE user_orgs (user_id text, org_id text, is_active boolean NOT NULL, PRIMARY KEY (user_id, org_id))')
-      await testPool.query("INSERT INTO users VALUES ('manager', true)")
-      await testPool.query("INSERT INTO user_orgs VALUES ('manager', 'org-A', true)")
-      await queue('org-A', 'before-move')
-      await testPool.query("UPDATE user_orgs SET org_id = 'org-B' WHERE user_id = 'manager'")
-      expect(await run(true)).toMatchObject({ claimed: 1, skipped: 1, sent: 0 })
-      expect(send).not.toHaveBeenCalled()
+      // Migrate identity tables into the worker's private search path.
+      await createUsers(db)
+      await createUserOrgs(db)
+      await testPool.query(
+        `INSERT INTO users (id, email, password_hash, is_active)
+         SELECT id, id || '@example.test', 'disabled', id <> 'inactive-user'
+           FROM unnest($1::text[]) AS recipient(id)
+          WHERE id <> 'missing-user'`,
+        [recipients],
+      )
+      // The orphan membership forces the lookup to prove that the users row exists.
+      await testPool.query(
+        `INSERT INTO user_orgs (user_id, org_id, is_active)
+         SELECT id, CASE WHEN id = 'case-variant' THEN upper($2::text) ELSE $2::text END,
+                id <> 'inactive-membership'
+           FROM unnest($1::text[]) AS recipient(id)`,
+        [recipients, org],
+      )
+      for (const recipient of recipients) await queue(org, recipient, recipient)
+      await testPool.query("UPDATE user_orgs SET org_id = $1 WHERE user_id = 'moved' AND org_id = $2", [otherOrg, org])
 
-      await queue('org-B', 'after-move')
-      expect(await run(true)).toMatchObject({ claimed: 1, skipped: 0, sent: 1 })
-      await queue('org-A', 'legacy')
-      expect(await run(false)).toMatchObject({ claimed: 1, skipped: 0, sent: 1 })
-      expect(send.mock.calls.map(([message]) => message.orgId)).toEqual(['org-B', 'org-A'])
-      const { rows } = await testPool.query('SELECT source_key, status, last_error FROM attendance_notification_deliveries ORDER BY source_key')
-      expect(rows).toEqual([
-        { source_key: 'after-move', status: 'sent', last_error: null },
-        { source_key: 'before-move', status: 'skipped', last_error: 'recipient_inactive_or_missing' },
-        { source_key: 'legacy', status: 'sent', last_error: null },
-      ])
+      const result = await run(true)
+      const { rows } = await testPool.query(
+        'SELECT channel, recipient_user_id, status, last_error FROM attendance_notification_deliveries WHERE org_id = $1',
+        [org],
+      )
+      expect(rows).toHaveLength(12)
+      for (const { name, send } of channelSpies) {
+        for (const recipient of recipients) {
+          const member = recipient === 'member'
+          expect(rows.find(row => row.channel === name && row.recipient_user_id === recipient), `${name}: ${recipient}`).toMatchObject({
+            status: member ? 'sent' : 'skipped',
+            last_error: member ? null : 'recipient_inactive_or_missing',
+          })
+        }
+        expect(send.mock.calls.map(([message]) => message.recipientUserId), name).toEqual(['member'])
+        expect(directoryLookup.mock.calls.filter(([channel]) => channel === name), name).toEqual([[name, ['member', org]]])
+      }
+      expect(result).toMatchObject({ claimed: 12, skipped: 10, sent: 2 })
+
+      await queue(otherOrg, 'after-move', 'moved')
+      expect(await run(true)).toMatchObject({ claimed: 2, skipped: 0, sent: 2 })
+      await queue(org, 'legacy', 'moved')
+      expect(await run(false)).toMatchObject({ claimed: 2, skipped: 0, sent: 2 })
+      for (const { send } of channelSpies) {
+        expect(send.mock.calls.map(([message]) => [message.recipientUserId, message.orgId])).toEqual([
+          ['member', org], ['moved', otherOrg], ['moved', org],
+        ])
+      }
     } finally {
       await testPool.end()
       await db.destroy()

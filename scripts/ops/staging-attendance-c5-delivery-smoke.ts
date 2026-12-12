@@ -509,7 +509,7 @@ async function cleanup(): Promise<void> {
     await pool.query('DELETE FROM directory_integrations WHERE id = ANY($1::uuid[])', [INTEGRATION_IDS]).catch(() => undefined)
   }
   if (enforceSessionOrg) {
-    await pool.query('DELETE FROM user_orgs WHERE org_id = $1 AND user_id = ANY($2::text[])', [ORG_ID, ALL_USERS])
+    await pool.query('DELETE FROM user_orgs WHERE org_id = $1 AND user_id = ANY($2::text[])', [ORG_ID, ALL_USERS]).catch(() => undefined)
   }
   await pool.query('DELETE FROM user_roles WHERE user_id = ANY($1::text[])', [ALL_USERS]).catch(() => undefined)
   await pool.query('DELETE FROM user_permissions WHERE user_id = ANY($1::text[])', [ALL_USERS]).catch(() => undefined)

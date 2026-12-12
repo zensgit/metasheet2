@@ -820,6 +820,21 @@ test('attendance org isolation: the _V1 read scan finds exactly the three regist
   ])
 })
 
+test('attendance org isolation: core reads only the registered enforce switch at its canonical site', () => {
+  const coreDir = 'packages/core-backend/src'
+  const flags = 'ATTENDANCE_SESSION_ORG_ENFORCE_V1|ATTENDANCE_SESSION_ORG_SHADOW_V2|ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1'
+  const reads = new RegExp(`\\bprocess\\s*\\.\\s*env\\s*(?:\\.\\s*(${flags})(?![\\w$])|\\[\\s*(['"])(${flags})\\2\\s*\\])`, 'g')
+  const hits = []
+  for (const filename of readdirSync(path.join(REPO_ROOT, coreDir), { recursive: true })) {
+    if (!/\.(?:[cm]?[jt]sx?|vue)$/.test(filename)) continue
+    const file = `${coreDir}/${filename.split(path.sep).join('/')}`
+    for (const match of readRepoSource(file).matchAll(reads)) {
+      hits.push([file, match[1] ?? match[3]])
+    }
+  }
+  assert.deepEqual(hits, [[ATTENDANCE_CORE_MEMBERSHIP, 'ATTENDANCE_SESSION_ORG_ENFORCE_V1']])
+})
+
 test('attendance org isolation: enforce and job fan-out switches are exact literal true at their readers', () => {
   for (const [key, reader] of [
     ['ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'readAttendanceSessionOrgEnforceFlagV1'],

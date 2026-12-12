@@ -98,9 +98,10 @@ export const ATTENDANCE_W7_CALCULATION_PATH_FILES_V1: readonly string[] = Object
   'plugins/plugin-attendance/lib/attendance-timezone-policy-store.cjs',
   'plugins/plugin-attendance/lib/attendance-timezone-policy.cjs',
   'packages/core-backend/src/attendance/attendance-multitable-cleaning-authority.ts',
+  // Notification jobs read active org membership and share the core enforcement policy here.
+  'packages/core-backend/src/attendance/notification-membership.ts',
   // Online punch identity and receipt framing feed the live calculation boundary;
   // both W6 aggregate bans apply, with no carve-out.
-  'packages/core-backend/src/attendance/notification-membership.ts',
   'packages/core-backend/src/attendance/online-punch-request.ts',
   'packages/core-backend/src/attendance/w4c0-authorization.ts',
   'packages/core-backend/src/attendance/w4c0-fingerprints.ts',
