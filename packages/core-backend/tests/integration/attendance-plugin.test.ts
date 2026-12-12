@@ -19189,14 +19189,14 @@ attendanceIntegrationDescribe(
 
         // (a) env flag unset (settings default enabled=false too, never PUT in this test) → byte-exact no-op.
         const resEnvOff = await withSchedTriggerEnv(undefined, () =>
-          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now, requireActiveMembers: false }))
         expect(resEnvOff).toEqual({ ran: false, reason: 'disabled', orgs: [] })
         expect(await jobRowCount(pool, org)).toBe(0)
         expect(fake.store).toHaveLength(0)
 
         // (b) env on, but settings.enabled is still at its off default → still ran=false, still zero rows.
         const resSettingsOff = await withSchedTriggerEnv('true', () =>
-          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now, requireActiveMembers: false }))
         expect(resSettingsOff).toEqual({ ran: false, reason: 'disabled', orgs: [] })
         expect(await jobRowCount(pool, org)).toBe(0)
         expect(fake.store).toHaveLength(0)
@@ -19235,7 +19235,7 @@ attendanceIntegrationDescribe(
         // even if the env check were deleted entirely, so this scenario is the one that actually proves
         // the env flag independently gates the runner (not just settings).
         const res = await withSchedTriggerEnv(undefined, () =>
-          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now, requireActiveMembers: false }))
         expect(res).toEqual({ ran: false, reason: 'disabled', orgs: [] })
         expect(await jobRowCount(pool, org)).toBe(0)
         expect(fake.store).toHaveLength(0)
@@ -19271,7 +19271,7 @@ attendanceIntegrationDescribe(
         const logger = { warn() {}, error() {}, info() {} }
 
         const first = await withSchedTriggerEnv('true', () =>
-          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now, requireActiveMembers: false }))
         expect(first.ran).toBe(true)
         expect(first.cadence).toBe('daily')
         const mine = first.orgs.find((o: { orgId: string }) => o.orgId === org)
@@ -19289,7 +19289,7 @@ attendanceIntegrationDescribe(
         // no-op (zero new job rows, zero additional multitable writes) — idempotency via the job's own
         // (org_id, idempotency_key) partial unique index PLUS the writer's dual source-fingerprint compare.
         const second = await withSchedTriggerEnv('true', () =>
-          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now, requireActiveMembers: false }))
         const mineAgain = second.orgs.find((o: { orgId: string }) => o.orgId === org)
         expect(mineAgain).toMatchObject({ claimed: false, reason: 'already_completed', jobId: mine.jobId, idempotencyKey: mine.idempotencyKey })
         expect(await jobRowCount(pool, org)).toBe(1)
@@ -19329,7 +19329,7 @@ attendanceIntegrationDescribe(
         const fake = createFakeReportRecordsMultitable()
         const context = { api: { multitable: { provisioning: fake.provisioning, records: fake.records }, database: pluginDb } }
         const logger = { warn() {}, error() {}, info() {} }
-        const tick = () => withSchedTriggerEnv('true', () => seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+        const tick = () => withSchedTriggerEnv('true', () => seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now, requireActiveMembers: false }))
         const mineOf = (res: { orgs: Array<{ orgId: string }> }) => res.orgs.find((o) => o.orgId === org)
 
         const t1 = mineOf(await tick())

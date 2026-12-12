@@ -3879,6 +3879,9 @@ async function executeAttendanceReportSyncJobPage(context, db, orgId, logger, jo
     }
   }
   if (job.kind === 'period_summaries') {
+    if (typeof options.requireActiveMembers !== 'boolean') {
+      throw new Error('Period summary sync requires an explicit target membership policy')
+    }
     const resolver = options.resolvePeriod || resolveAttendanceReportPeriodSyncPeriod
     const resolvedPeriod = await resolver(db, orgId, job.periodSource)
     if (!resolvedPeriod.ok) return resolvedPeriod
@@ -3888,6 +3891,7 @@ async function executeAttendanceReportSyncJobPage(context, db, orgId, logger, jo
       result: await writer(context, db, orgId, logger, {
         period: resolvedPeriod.period,
         ...userParams,
+        ...(options.requireActiveMembers === true ? { requireActiveMembers: true } : {}),
       }),
     }
   }
@@ -4075,7 +4079,7 @@ async function claimOrCreateAttendanceReportSyncScheduledJob(db, orgId, idempote
 // Per-org worker: exported standalone (in addition to the top-level runAttendanceReportSyncScheduledTriggerOnce)
 // so tests can exercise claim/page/idempotency/throttle against ONE known org without depending on
 // resolveAttendanceReportSyncScheduledTriggerOrgIds's cross-test-shared attendance_rules scan.
-async function runAttendanceReportSyncScheduledTriggerForOrg(context, db, orgId, logger, trigger, now, emitEvent) {
+async function runAttendanceReportSyncScheduledTriggerForOrg(context, db, orgId, logger, trigger, now, emitEvent, runOptions = {}) {
   const rule = await loadDefaultRule(db, orgId)
   const workDate = toWorkDate(now, rule.timezone)
   const idempotencyKey = buildAttendanceReportSyncScheduledTriggerIdempotencyKey(trigger.cadence, workDate, now, rule.timezone)
@@ -4105,7 +4109,10 @@ async function runAttendanceReportSyncScheduledTriggerForOrg(context, db, orgId,
   // lockAttendanceReportSyncJobForRun (inside runAttendanceReportSyncJobNextPage) is the single source of
   // truth for "is this job runnable right now": JOB_TERMINAL (already completed/canceled this period) and
   // JOB_LOCKED (raced by a concurrent tick/leader) are both benign skips here, not errors.
-  const pageRun = await runAttendanceReportSyncJobNextPage(context, db, orgId, logger, claim.job.id, { now })
+  const pageRun = await runAttendanceReportSyncJobNextPage(context, db, orgId, logger, claim.job.id, {
+    now,
+    requireActiveMembers: runOptions.requireActiveMembers,
+  })
   if (!pageRun.ok) {
     const reason = pageRun.code === 'JOB_TERMINAL' ? 'already_completed' : (pageRun.code || 'RUN_FAILED')
     return { orgId, claimed: false, reason, jobId: claim.job.id, workDate, idempotencyKey }
@@ -4147,7 +4154,9 @@ async function runAttendanceReportSyncScheduledTriggerOnce(context, db, logger =
   const orgs = []
   for (const orgId of orgIds) {
     try {
-      orgs.push(await runAttendanceReportSyncScheduledTriggerForOrg(context, db, orgId, logger, trigger, now, options.emitEvent))
+      orgs.push(await runAttendanceReportSyncScheduledTriggerForOrg(context, db, orgId, logger, trigger, now, options.emitEvent, {
+        requireActiveMembers: options.requireActiveMembers,
+      }))
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       logger?.warn?.('attendance report sync scheduled trigger failed for org', { orgId, error: message })
@@ -52286,7 +52295,9 @@ module.exports = {
         try {
           const orgId = await resolveAttendanceReportOrgV1(req, res, 'POST /api/attendance/report-sync-jobs/:id/run-next-page')
           if (!orgId) return
-          const result = await runAttendanceReportSyncJobNextPage(context, db, orgId, logger, req.params.id)
+          const result = await runAttendanceReportSyncJobNextPage(context, db, orgId, logger, req.params.id, {
+            requireActiveMembers: attendanceSessionOrgEnforce,
+          })
           if (!result.ok) {
             res.status(result.status || 400).json({
               ok: false,
@@ -53336,7 +53347,10 @@ module.exports = {
 	      }
 	      reportSyncScheduledTriggerSchedulerUnregister = context.services?.attendanceScheduler?.registerJob?.({
 	        name: 'attendance-report-sync-scheduled',
-	        run: () => runAttendanceReportSyncScheduledTriggerOnce(context, db, logger, { emitEvent }),
+	        run: () => runAttendanceReportSyncScheduledTriggerOnce(context, db, logger, {
+	          emitEvent,
+	          requireActiveMembers: attendanceSessionOrgEnforce,
+	        }),
 	      }) ?? null
 	      // S3 annual-leave accrual scheduled trigger (design-lock
 	      // attendance-annual-leave-accrual-scheduler-s3-design-lock-20260710). Registration is harmless — the
