@@ -6,10 +6,11 @@ import { expect, vi } from 'vitest'
 const require = createRequire(import.meta.url)
 export const SESSION = 'org-session'
 export const MIXED_CASE_SESSION = 'aBcDeF12-1234-4AbC-bCdE-12345aBcDeF6'
-const PROFILE = 'org-profile'
+export const PROFILE = 'org-profile'
 const SELECTOR = 'org-selected'
 export const ID = '11111111-1111-4111-8111-111111111111'
 export const DAY = '2026-12-02'
+export const SETTLEMENT_USER = 'settlement-user'
 
 export const TEMPLATE_ID = '33333333-3333-4333-8333-333333333333'
 type Data = Record<string, unknown>
@@ -62,6 +63,7 @@ const variants = [
 
 export type Variant = typeof variants[number] | 'mixedCaseClaim' | 'foreignRow' | 'missingRow'
   | 'invalidForeign' | 'invalidMatching' | 'foreignTemplate' | 'missingTemplate' | 'defaultTemplate' | 'plain' | 'closedMatching' | 'closedUnnamed'
+  | 'retainedForeignTemplate'
 
 export function byId(route: Route) {
   return route.path.includes('/:id')
@@ -72,6 +74,7 @@ export function cases(route: Route): Variant[] {
   if (byId(route)) result.push('foreignRow', 'missingRow')
   if (route.invalid || byId(route)) result.push('invalidForeign', 'invalidMatching')
   if (route.body?.templateId) result.push('foreignTemplate', 'missingTemplate', 'defaultTemplate', 'closedMatching', 'closedUnnamed')
+  if (route.id === 'P46419' || route.id === 'P46419-post') result.push('retainedForeignTemplate')
   return result
 }
 
@@ -80,12 +83,12 @@ function request(route: Route, key: Variant) {
   const headers: Data = {}
   const query: Data = {}
   const body = { ...(invalid && route.invalid ? route.invalid : route.body) }
-  if (key === 'defaultTemplate') delete body.templateId
+  if (key === 'defaultTemplate' || key === 'retainedForeignTemplate') delete body.templateId
   if (key === 'closedMatching' || key === 'closedUnnamed') body.status = 'closed'
   if (key === 'headerPrincipal') headers['x-user-id'] = 'actor'
   if (key === 'headerSelector') headers['x-org-id'] = SELECTOR
   if (key === 'selector' || key === 'invalidForeign') query.orgId = SELECTOR
-  if (['matching', 'invalidMatching', 'missingRow', 'foreignTemplate', 'missingTemplate', 'defaultTemplate', 'closedMatching'].includes(key)) query.orgId = SESSION
+  if (['matching', 'invalidMatching', 'missingRow', 'foreignTemplate', 'missingTemplate', 'defaultTemplate', 'closedMatching', 'retainedForeignTemplate'].includes(key)) query.orgId = SESSION
   if (key === 'mixedCaseClaim') query.orgId = MIXED_CASE_SESSION
   if (key === 'numericSelector') query.orgId = 17
   if (key === 'arraySelector') query.orgId = [SESSION, SELECTOR]
@@ -118,6 +121,35 @@ type Recorder = {
 type Cell = { run: Run; deltas: Delta[]; sharesPutHandler: boolean; foreignRowsUnchanged: boolean }
 export type Outputs = Record<string, Partial<Record<Variant, Cell>>>
 type Handler = (req: unknown, res: unknown, next: () => void) => Promise<unknown>
+
+function settlementInputs(orgId: string, work: number, overtime: number, balance: number): Data[] {
+  const owner = { org_id: orgId, user_id: SETTLEMENT_USER }
+  return [
+    { ...owner, table: 'attendance_current_records', work_date: DAY, status: 'normal', work_minutes: work },
+    {
+      ...owner,
+      table: 'attendance_requests',
+      work_date: DAY,
+      request_type: 'overtime',
+      status: 'approved',
+      total_minutes: overtime,
+      segmentation: {
+        version: 1,
+        engine: 'attendance_overtime_segmentation_v1',
+        segments: { workdayMinutes: overtime },
+      },
+    },
+    {
+      ...owner,
+      table: 'attendance_leave_balances',
+      leave_type_code: 'comp_time',
+      status: 'active',
+      overtime_source: 'workday',
+      remaining_minutes: balance,
+    },
+  ]
+}
+
 export async function runMatrix(mode: 'off' | 'shadow' | 'enforce' | 'upper', pluginDir: string): Promise<Outputs> {
   vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', mode === 'enforce' ? 'true' : mode === 'upper' ? 'TRUE' : '')
   vi.stubEnv('ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1', mode === 'shadow' ? 'shadow' : '')
@@ -151,17 +183,54 @@ export async function runMatrix(mode: 'off' | 'shadow' | 'enforce' | 'upper', pl
   }
 
   let rows: Data[] = []
-  // Read the actual predicate positions from the handler SQL. An omitted org predicate
-  // deliberately exposes the foreign fixture row, just as it would in PostgreSQL.
-  async function query(sql: string, params: unknown[] = []) {
-    mark(sql, params)
+  function selectRows(sql: string, params: unknown[]) {
     const table = sql.match(/(?:FROM|INTO|UPDATE) (attendance_\w+)/)?.[1]
-    if (!table) return []
-    const selected = rows.filter(row => row.table === table && ['id', 'org_id'].every(column => {
+    // Read the actual predicate positions. Dropping the org predicate includes the other org's rows.
+    return rows.filter(row => row.table === table && ['id', 'org_id', 'user_id', 'cycle_id'].every(column => {
       const match = sql.match(new RegExp('\\b' + column + ' = \\$([0-9]+)'))
       return !match || row[column] === params[Number(match[1]) - 1]
     }))
+  }
+
+  function inPeriod(row: Data, from: unknown, to: unknown) {
+    return typeof row.work_date === 'string' && row.work_date >= String(from) && row.work_date <= String(to)
+  }
+
+  async function query(sql: string, params: unknown[] = []) {
+    mark(sql, params)
+    if (sql.startsWith('SELECT DISTINCT user_id FROM (')) {
+      const branches = sql.split(/\bUNION\b/)
+      const records = selectRows(branches[0], params).filter(row => inPeriod(row, params[1], params[2]))
+      const requests = selectRows(branches[1], params).filter(row => row.status === 'approved' && inPeriod(row, params[1], params[2]))
+      const balances = selectRows(branches[2], params).filter(row => row.leave_type_code === 'comp_time'
+        && row.status === 'active' && Number(row.remaining_minutes) > 0)
+      return [...new Set([...records, ...requests, ...balances].map(row => row.user_id))].map(user_id => ({ user_id }))
+    }
+    const table = sql.match(/(?:FROM|INTO|UPDATE) (attendance_\w+)/)?.[1]
+    if (!table) return []
+    const selected = selectRows(sql, params)
+    if (table === 'attendance_current_records') {
+      const records = selected.filter(row => inPeriod(row, params[2], params[3]))
+      return [{ total_days: records.length, total_minutes: records.reduce((sum, row) => sum + Number(row.work_minutes), 0) }]
+    }
+    if (table === 'attendance_requests') {
+      return selected.filter(row => row.status === 'approved' && inPeriod(row, params[2], params[3]))
+    }
+    if (table === 'attendance_leave_balances') {
+      const totals = new Map<unknown, number>()
+      for (const row of selected) {
+        if (row.status !== 'active' || row.leave_type_code !== 'comp_time') continue
+        const source = row.overtime_source ?? 'legacy_unsourced'
+        totals.set(source, (totals.get(source) ?? 0) + Number(row.remaining_minutes))
+      }
+      return [...totals].map(([source, remaining]) => ({ source, remaining }))
+    }
     if (sql.includes('COUNT(*)')) return [{ total: selected.length }]
+    if (sql.startsWith('INSERT INTO attendance_payroll_cycle_settlements')) {
+      const [org_id, cycle_id, period_start_date, period_end_date, user_id, source, convertible_minutes, must_pay_minutes, snapshot] = params
+      rows.push({ table, org_id, cycle_id, period_start_date, period_end_date, user_id, source, convertible_minutes, must_pay_minutes, snapshot })
+      return []
+    }
     if (sql.startsWith('INSERT')) {
       const columns = sql.match(/INSERT INTO \w+\s+\(([^)]+)\)/)?.[1].split(', ') ?? []
       const row = Object.fromEntries(columns.map((name, index) => [name, params[index]]))
@@ -207,6 +276,7 @@ export async function runMatrix(mode: 'off' | 'shadow' | 'enforce' | 'upper', pl
     }
   }
   const handlers = new Map<string, Handler>()
+  const duplicates: string[] = []
   const plugin = require(resolve(pluginDir, 'index.cjs'))
   const outputs: Outputs = {}
 
@@ -215,11 +285,19 @@ export async function runMatrix(mode: 'off' | 'shadow' | 'enforce' | 'upper', pl
       api: {
         database: db,
         events: { emit: (name: string, data: unknown) => mark(name, data) },
-        http: { addRoute: (method: string, path: string, handler: Handler) => handlers.set(method + ' ' + path, handler) },
+        http: {
+          addRoute: (method: string, path: string, handler: Handler) => {
+            const key = method.toUpperCase() + ' ' + path
+            if (handlers.has(key)) duplicates.push(key)
+            else handlers.set(key, handler)
+          },
+        },
       },
       services: {},
       logger: { debug() {}, info() {}, warn() {}, error() {} },
     })
+    const inScope = new Set(routes.map(route => route.method + ' /api/attendance' + route.path))
+    expect(duplicates.filter(key => inScope.has(key)), mode + ' duplicate admin config mounts').toEqual([])
     if (recorder) {
       expect(await recorder.flush()).toMatchObject({ ok: true })
       expect(recorder.snapshotForTesting().calibrated).toBe(true)
@@ -236,7 +314,8 @@ export async function runMatrix(mode: 'off' | 'shadow' | 'enforce' | 'upper', pl
         const family = route.path.split('/')[1].replaceAll('-', '_')
         const org = key === 'mixedCaseClaim' ? MIXED_CASE_SESSION : SESSION
         const rowOrg = key === 'foreignRow' ? PROFILE : org
-        const templateOrg = key === 'foreignTemplate' || key === 'foreignRow' ? PROFILE : org
+        const retainedForeignTemplate = key === 'retainedForeignTemplate'
+        const templateOrg = key === 'foreignTemplate' || key === 'foreignRow' || retainedForeignTemplate ? PROFILE : org
         rows = []
         if (key !== 'missingRow') {
           rows.push({
@@ -245,10 +324,14 @@ export async function runMatrix(mode: 'off' | 'shadow' | 'enforce' | 'upper', pl
             min_minutes: 0, rounding_minutes: 15, max_minutes_per_day: 600,
             request_type: 'leave', status: 'open', start_date: DAY, end_date: DAY, holiday_date: DAY,
             timezone: 'UTC', work_start_time: '09:00', work_end_time: '18:00',
+            ...(retainedForeignTemplate ? { template_id: TEMPLATE_ID } : {}),
           })
         }
         if (route.body?.templateId && key !== 'missingTemplate') {
           rows.push({ table: 'attendance_payroll_templates', id: TEMPLATE_ID, org_id: templateOrg, name: 'Template', is_default: true })
+        }
+        if (key === 'closedMatching' || key === 'closedUnnamed') {
+          rows.push(...settlementInputs(SESSION, 480, 120, 45), ...settlementInputs(PROFILE, 240, 480, 300))
         }
         const foreignRowsBefore = JSON.stringify(rows.filter(row => row.org_id === PROFILE))
         const calls: Call[] = []

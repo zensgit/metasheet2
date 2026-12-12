@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { byId, cases, DAY, TEMPLATE_ID, MIXED_CASE_SESSION, routes, runMatrix, SESSION } from '../utils/attendance-admin-config-session-org-matrix'
+import { byId, cases, DAY, MIXED_CASE_SESSION, PROFILE, routes, runMatrix, SESSION, SETTLEMENT_USER, TEMPLATE_ID } from '../utils/attendance-admin-config-session-org-matrix'
 import type { Outputs, Run, Variant } from '../utils/attendance-admin-config-session-org-matrix'
 
 // The oracle is the output of these registered handlers from the AOI-2 git archive.
@@ -50,6 +50,7 @@ afterAll(() => { vi.useRealTimers() })
 // including those whose payload is later rejected by the legacy handler.
 const tuples: Record<Variant, readonly string[] | null> = {
   foreignTemplate: ['present', 'equal', 'equal', 'pass'],
+  retainedForeignTemplate: ['present', 'equal', 'equal', 'pass'],
   missingTemplate: ['present', 'equal', 'equal', 'pass'],
   defaultTemplate: ['present', 'equal', 'equal', 'pass'],
   closedMatching: ['present', 'equal', 'equal', 'pass'],
@@ -184,15 +185,33 @@ describe('AOI-3a admin config matrix', () => {
     }
 
     if (route.body?.templateId) {
-      it('scopes settlement population reads to SESS on close', () => {
+      it('settles only the session org’s overtime and comp-time on close', () => {
         const expected = base(id, 'closedMatching')
         expect(expected.status).toBeGreaterThanOrEqual(200)
         expect(expected.status).toBeLessThan(300)
-        const populations = expected.calls.filter(([sql]) => sql.includes('SELECT DISTINCT user_id FROM ('))
-        expect(populations.map(([, params]) => (params as unknown[])[0]))
-          .toEqual(id === 'P46305' ? [SESSION, SESSION] : [SESSION])
-        expect(enforce[id].closedUnnamed?.run).toStrictEqual(expected)
-        expect(enforce[id].closedMatching?.run).toStrictEqual(expected)
+        const generated = id === 'P46305'
+        const orgs = generated ? [SESSION, SESSION] : [SESSION]
+        const perUser = orgs.map(org => [SETTLEMENT_USER, org])
+        const settlements = [[SESSION, SETTLEMENT_USER, 'workday', 45, 120]]
+        // The next generated period has no work or requests. The active comp-time lot still counts.
+        if (generated) settlements.push([SESSION, SETTLEMENT_USER, 'workday', 45, 0])
+        for (const key of ['closedMatching', 'closedUnnamed'] as const) {
+          const actual = enforce[id][key]!.run
+          const binds = (sqlPart: string) => actual.calls
+            .filter(([sql]) => sql.includes(sqlPart))
+            .map(([, params]) => params as unknown[])
+          expect(binds('INSERT INTO attendance_payroll_cycle_settlements').map(params => [
+            params[0], ...params.slice(4, 8),
+          ]), key + ' settlement rows').toEqual(settlements)
+          expect(binds('SELECT DISTINCT user_id FROM (').map(params => params[0]), key + ' population').toEqual(orgs)
+          expect(binds('::int AS total_days').map(params => params.slice(0, 2)), key + ' summary').toEqual(perUser)
+          expect(binds("metadata->'overtimeSegmentation' AS segmentation").map(params => params.slice(0, 2)),
+            key + ' approved days').toEqual(perUser)
+          expect(binds('SUM(remaining_minutes)').map(params => params.slice(0, 2)), key + ' comp-time')
+            .toEqual(orgs.map(org => [org, SETTLEMENT_USER]))
+          expect(JSON.stringify(actual.calls), key).not.toContain(PROFILE)
+          expect(actual, key).toStrictEqual(expected)
+        }
       })
       it('treats a foreign template reference exactly like a missing template before writing', () => {
         const missing = base(id, 'missingTemplate')
@@ -208,6 +227,16 @@ describe('AOI-3a admin config matrix', () => {
         expect(expected.calls.filter(([sql]) => sql.includes('FROM attendance_payroll_templates')))
           .toEqual([['SELECT * FROM attendance_payroll_templates WHERE org_id = $1 AND is_default = true LIMIT 1', [SESSION]]])
         expect(enforce[id].defaultTemplate?.run).toStrictEqual(expected)
+      })
+    }
+
+    if (cases(route).includes('retainedForeignTemplate')) {
+      it('treats a retained foreign template as missing when the update omits templateId', () => {
+        const missing = base(id, 'missingTemplate')
+        expect(missing.status).toBe(404)
+        expect(JSON.parse(missing.bytes).error).toEqual({ code: 'NOT_FOUND', message: 'Payroll template not found' })
+        expect(base(id, 'retainedForeignTemplate')).toStrictEqual(missing)
+        expect(enforce[id].retainedForeignTemplate?.run).toStrictEqual(missing)
       })
     }
   })
