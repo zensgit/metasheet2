@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createRequire } from 'node:module'
+import { test } from 'node:test'
+import { allowBrowserRequest, localOrigin } from './qian-cross-system-browser.mjs'
+import { fixtureMutationIdentity, localDatabase, readArgs, readPrivateJson, validatePlmManifest } from './qian-cross-system-fixture.mjs'
+import { positionKey } from './qian-stock-review-config-check.mjs'
+
+test('fixture requires a new loopback database name and rejects connection overrides', () => {
+  const database = localDatabase('postgresql://synthetic@127.0.0.1:39541/qian_g4_000000000000')
+  assert.equal(database.database, 'qian_g4_000000000000')
+  assert.equal(database.host, '127.0.0.1')
+  assert.equal(database.port, 39541)
+  for (const value of [
+    'postgresql://synthetic@127.0.0.1:39541/metasheet',
+    'postgresql://synthetic@192.0.2.1:39541/qian_g4_000000000000',
+    'postgresql://synthetic@127.0.0.1:39541/qian_g4_000000000000?host=example.invalid',
+    'postgresql://synthetic@localhost:39541/qian_g4_000000000000',
+  ]) {
+    assert.throws(() => localDatabase(value), { code: 'ISOLATED_DATABASE_REQUIRED' })
+  }
+  assert.throws(() => readArgs(['--output', 'synthetic'], ['--output', '--plm-manifest']), { code: 'INVALID_ARGUMENTS' })
+})
+
+test('explicit fixture credentials and schema override inherited pg settings without pgpass', async () => {
+  const backendRequire = createRequire(new URL('../../packages/core-backend/package.json', import.meta.url))
+  const { Client } = backendRequire('pg')
+  const keys = ['PGPASSWORD', 'PGOPTIONS', 'PGPASSFILE']
+  const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]))
+  try {
+    process.env.PGPASSWORD = 'UNUSED_SYNTHETIC_ENV_PASSWORD'
+    process.env.PGOPTIONS = '-c search_path=unrelated_sentinel'
+    process.env.PGPASSFILE = '/nonexistent-qian-sentinel-pgpass'
+    const client = new Client(localDatabase('postgresql://synthetic@127.0.0.1:39541/qian_g4_000000000000'))
+    assert.equal(typeof client.password, 'function')
+    assert.equal(client.connectionParameters.options, '-c search_path=public')
+    await new Promise(resolve => client._checkPgPass(resolve))
+    assert.equal(client.password, '')
+    assert.equal(client.connectionParameters.password, '')
+  } finally {
+    for (const key of keys) {
+      if (previous[key] === undefined) delete process.env[key]
+      else process.env[key] = previous[key]
+    }
+  }
+})
+
+test('fixture secrets require a regular non-symlink file with mode 0600', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'qian-g4-file-test-'))
+  try {
+    const good = join(directory, 'private.json')
+    const publicFile = join(directory, 'public.json')
+    const link = join(directory, 'link.json')
+    await writeFile(good, '{"synthetic":true}', { mode: 0o600 })
+    await writeFile(publicFile, '{}', { mode: 0o644 })
+    await symlink(good, link)
+    assert.deepEqual(await readPrivateJson(good), { synthetic: true })
+    await assert.rejects(readPrivateJson(publicFile), { code: 'PRIVATE_FILE_REQUIRED' })
+    await assert.rejects(readPrivateJson(link))
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('fixture mutations reject unrelated sheets and arbitrary operations before any database use', () => {
+  for (const operation of [
+    { type: 'delete-record', positionName: 'left' },
+    { type: 'revoke-source', positionName: 'all' },
+    { type: 'replace-receipt', positionName: 'right' },
+  ]) {
+    assert.throws(() => fixtureMutationIdentity({ version: 1, synthetic: true, baseId: 'base_existing' }, operation),
+      { code: 'INVALID_FIXTURE_MUTATION' })
+  }
+})
+
+test('manifest verifies both exact positions instead of accepting a shared component identity', () => {
+  const positions = ['left', 'right'].map((name, index) => {
+    const reviewKey = String(index).repeat(32)
+    const lineId = `synthetic-${name}`
+    const lineConfig = `synthetic-config-${name}`
+    return { name, reviewKey, lineId, lineConfig, childId: 'synthetic-twin', childConfig: 'synthetic-child-config',
+      destinationKey: positionKey(reviewKey, lineId, lineConfig) }
+  })
+  const fixture = {
+    version: 1, synthetic: true, drawingNumber: 'QIAN-SYNTHETIC-BOLT', tenant: 'synthetic', org: 'synthetic',
+    rootItemId: 'synthetic-root', beforeBaselineId: 'synthetic-before', afterBaselineId: 'synthetic-after', positions,
+  }
+  assert.equal(validatePlmManifest(fixture), fixture)
+  assert.throws(() => validatePlmManifest({
+    ...fixture, positions: [positions[0], { ...positions[1], destinationKey: positions[0].destinationKey }],
+  }), { code: 'INVALID_SYNTHETIC_PLM_MANIFEST' })
+})
+
+test('browser accepts only explicit loopback origins and limits mutations to login and review tables', () => {
+  const endpoints = {
+    plm: localOrigin('http://127.0.0.1:39001'),
+    web: localOrigin('http://127.0.0.1:39002'),
+    api: localOrigin('http://127.0.0.1:39003'),
+  }
+  for (const value of ['https://example.invalid', 'http://127.0.0.1:39001/api', 'http://127.0.0.1:39001/?anything=true']) {
+    assert.throws(() => localOrigin(value), { code: 'LOCAL_HTTP_ORIGIN_REQUIRED' })
+  }
+  const check = (path, method, origin = endpoints.api) => allowBrowserRequest(new URL(path, origin), method, endpoints)
+  assert.equal(check('/api/multitable/view', 'GET'), true)
+  assert.equal(check('/api/v1/auth/login', 'POST', endpoints.plm), true)
+  assert.equal(check('/login', 'POST', endpoints.plm), false)
+  assert.equal(check('/api/auth/login', 'POST', endpoints.web), true)
+  assert.equal(check('/api/multitable/business-assistant/follow-up-drafts', 'POST'), true)
+  assert.equal(check('/api/multitable/business-assistant/follow-up-drafts/synthetic/commit', 'POST'), true)
+  assert.equal(check('/api/integration/table-actions/plm.stock-preparation.pull-bom.v1/dry-run', 'POST'), false)
+  assert.equal(check('/api/integration/table-actions/plm.stock-preparation.pull-bom.v1/apply', 'POST'), false)
+  assert.equal(check('/api/multitable/records/synthetic', 'PATCH'), false)
+  assert.equal(check('/api/multitable/view', 'GET', 'http://192.0.2.1:39001'), false)
+})

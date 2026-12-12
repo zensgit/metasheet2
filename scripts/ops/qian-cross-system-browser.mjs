@@ -1,0 +1,473 @@
+#!/usr/bin/env node
+
+import { createRequire } from 'node:module'
+import { cleanChildEnvironment, inCleanChild, isolatedWorkerFlag, runCleanChild } from './qian-cross-system-environment.mjs'
+import {
+  QianAcceptanceError,
+  isMain,
+  mutateSyntheticFixture,
+  readArgs,
+  readPrivateJson,
+  receiptBoundary,
+  requireCheck,
+  validatePlmManifest,
+} from './qian-cross-system-fixture.mjs'
+
+const require = createRequire(import.meta.url)
+const draftPath = '/api/multitable/business-assistant/follow-up-drafts'
+const reviewLabel = /复核对应备料行|Review linked stock row/
+const panelId = 'stock-prep-occurrence-review'
+const createLabel = /生成备料复核表|Create a stock review table/
+const confirmLabel = /确认创建并打开跟进表|Confirm and open follow-up table/
+const recordLabel = /打开对应备料行|Open linked stock row/
+
+export function localOrigin(value) {
+  let url
+  try {
+    url = new URL(value)
+  } catch {
+    throw new QianAcceptanceError('LOCAL_HTTP_ORIGIN_REQUIRED')
+  }
+  requireCheck(url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port
+    && !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash,
+  'LOCAL_HTTP_ORIGIN_REQUIRED')
+  return url.origin
+}
+
+function validateFixtures(plm, stock) {
+  validatePlmManifest(plm)
+  requireCheck(stock?.version === 1 && stock.synthetic === true && stock.receiptBoundary === receiptBoundary
+    && stock.tenantId === plm.tenant && stock.drawingNumber === plm.drawingNumber
+    && /^QIAN-SYN-[0-9a-f]{16}$/.test(stock.projectNo)
+    && /^sheet_[0-9a-f]{24}$/.test(stock.sheetId)
+    && /^view_[0-9a-f]{24}$/.test(stock.viewId)
+    && /^base_qian_g4_[0-9a-f]{16}$/.test(stock.baseId)
+    && Array.isArray(stock.positions) && stock.positions.length === 2
+    && plm.positions.every(position => stock.positions.some(row => row?.name === position.name
+      && row.destinationKey === position.destinationKey && /^qian-g4-[0-9a-f]{16}-(left|right)$/.test(row.recordId)))
+    && new Set(stock.positions.map(row => row.recordId)).size === 2, 'FIXTURE_MANIFEST_MISMATCH')
+  for (const account of [plm.accounts?.purchaser, plm.accounts?.restrictedEngineer, stock.accounts?.purchaser, stock.accounts?.restricted]) {
+    requireCheck([account?.login, account?.password].every(value => typeof value === 'string' && value.length > 0), 'MISSING_FIXTURE_ACCOUNT')
+  }
+}
+
+export function allowBrowserRequest(url, method, endpoints) {
+  if (![endpoints.plm, endpoints.web, endpoints.api].includes(url.origin)) return false
+  if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return true
+  if (url.origin === endpoints.plm) return method === 'POST' && url.pathname === '/api/v1/auth/login'
+  // The authenticated transport probe only echoes the method and touches no records.
+  if (url.pathname === '/api/method-probe') return ['POST', 'DELETE'].includes(method)
+  if (method !== 'POST') return false
+  return url.pathname === '/api/auth/login' || url.pathname === draftPath
+    || /^\/api\/multitable\/business-assistant\/follow-up-drafts\/[^/]+\/commit$/.test(url.pathname)
+}
+
+async function newSession(browser, locale, endpoints, observations) {
+  const context = await browser.newContext({ locale, serviceWorkers: 'block' })
+  context.setDefaultTimeout(15_000)
+  context.setDefaultNavigationTimeout(30_000)
+  await context.routeWebSocket('**/*', socket => socket.close())
+  await context.route('**/*', async route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (!allowBrowserRequest(url, request.method(), endpoints)) {
+      observations.blocked++
+      await route.abort()
+      return
+    }
+    const target = url.origin !== endpoints.plm && url.pathname.startsWith('/api/')
+      ? new URL(url.pathname + url.search, endpoints.api) : url
+    try {
+      const response = await route.fetch({ url: target.href, maxRedirects: 0, timeout: 15_000 })
+      const location = response.headers().location
+      // Chromium can follow a redirect without reinvoking this route handler. The only
+      // expected redirect is the PLM handoff, checked explicitly in openPosition.
+      if (response.status() >= 300 && response.status() < 400 && location) {
+        observations.blocked++
+        await route.abort()
+        return
+      }
+      await route.fulfill({ response })
+    } catch {
+      observations.proxyFailures++
+      await route.abort().catch(() => {})
+    }
+  })
+  return context
+}
+
+async function stockLogin(context, endpoint, account) {
+  const page = await context.newPage()
+  await page.goto(endpoint + '/login')
+  await page.locator('input[autocomplete="username"]').fill(account.login)
+  await page.locator('input[type="password"]').fill(account.password)
+  await page.locator('button[type="submit"]').click()
+  await page.waitForFunction(() => Boolean(localStorage.getItem('auth_token')))
+  return page
+}
+
+async function plmLogin(context, endpoint, manifest, account) {
+  const page = await context.newPage()
+  await page.goto(endpoint + '/login?next=/home')
+  await page.locator('#tenant-id').fill(manifest.tenant)
+  await page.locator('#org-id').fill(manifest.org)
+  await page.locator('#username').fill(account.login)
+  await page.locator('#password').fill(account.password)
+  await Promise.all([
+    page.waitForURL(url => url.origin === endpoint && url.pathname === '/home'),
+    page.locator('button[type="submit"]').click(),
+  ])
+  return page
+}
+
+function homeComparison(endpoint, manifest) {
+  const url = new URL('/home', endpoint)
+  url.search = new URLSearchParams({
+    qian_part: manifest.rootItemId,
+    qian_question: 'compare',
+    before_baseline: manifest.beforeBaselineId,
+    after_baseline: manifest.afterBaselineId,
+  }).toString()
+  return url.href
+}
+
+async function compare(page, endpoint, manifest, surface) {
+  if (surface === 'home') {
+    await page.goto(homeComparison(endpoint, manifest))
+  } else {
+    await page.goto(endpoint + '/workspace')
+    await page.locator('#item-id').fill(manifest.rootItemId)
+    await page.locator('#qian-launcher').click()
+    await page.locator('#qian-versions').click()
+    await page.locator('#qian-before').selectOption(manifest.beforeBaselineId)
+    await page.locator('#qian-after').selectOption(manifest.afterBaselineId)
+    const [response] = await Promise.all([
+      page.waitForResponse(entry => {
+        const url = new URL(entry.url())
+        return url.origin === endpoint && url.pathname === `/api/v1/products/${manifest.rootItemId}`
+          && url.searchParams.get('projection') === 'frozen_bom_comparison'
+          && url.searchParams.get('before_baseline') === manifest.beforeBaselineId
+          && url.searchParams.get('after_baseline') === manifest.afterBaselineId
+          && entry.request().method() === 'GET'
+      }),
+      page.locator('#qian-compare').click(),
+    ])
+    return response
+  }
+}
+
+function stockLink(endpoint, position) {
+  const url = new URL('/stock-prep', endpoint)
+  url.searchParams.set('bomReview', position.destinationKey)
+  return url.href
+}
+
+function serverResponse(page, method, path) {
+  return page.waitForResponse(response => {
+    const { pathname } = new URL(response.url())
+    return response.request().method() === method && (typeof path === 'string' ? pathname === path : path.test(pathname))
+  })
+}
+
+async function openPosition(context, plmPage, endpoints, plmPosition, stockPosition, expect) {
+  const links = plmPage.getByRole('link', { name: reviewLabel })
+  await expect(links).toHaveCount(2)
+  const link = links.filter({ hasText: plmPosition.lineId })
+  await expect(link).toHaveCount(1)
+  const href = new URL(await link.getAttribute('href'), endpoints.plm)
+  requireCheck(href.origin === endpoints.plm && href.searchParams.get('qian_stock_review') === plmPosition.reviewKey,
+    'PLM_POSITION_LINK_MISMATCH')
+  // The browser context supplies its real PLM session, but never auto-follows a Location.
+  const redirect = await context.request.get(href.href, { maxRedirects: 0 })
+  const location = redirect.headers().location
+  requireCheck(redirect.status() === 303 && location, 'PLM_POSITION_HANDOFF_NOT_REDIRECTED')
+  const destination = new URL(location, href)
+  requireCheck(destination.origin === endpoints.web && destination.pathname === '/stock-prep'
+    && !destination.username && !destination.password && !destination.hash
+    && destination.searchParams.get('tab') === 'project-board'
+    && destination.searchParams.get('bomReview') === stockPosition.destinationKey
+    && destination.searchParams.size === 2, 'PLM_POSITION_DESTINATION_MISMATCH')
+  const stockPage = await context.newPage()
+  await stockPage.goto(destination.href)
+  return stockPage
+}
+
+async function prepareTable(page, stock, positionName) {
+  const panel = page.getByTestId(panelId)
+  await panel.getByRole('button', { name: createLabel }).click()
+  const form = panel.locator('.follow-up-table')
+  await form.locator('select').selectOption(stock.baseId)
+  await form.locator('input').fill(`Synthetic Qian position review ${positionName}`)
+  return form
+}
+
+function requireStatus(status, accepted, code) {
+  if (accepted.includes(status)) return
+  const error = new QianAcceptanceError(code)
+  error.status = status
+  throw error
+}
+
+async function step(code, operation) {
+  try {
+    return await operation()
+  } catch (error) {
+    if (error instanceof QianAcceptanceError) throw error
+    throw new QianAcceptanceError(code)
+  }
+}
+
+async function purchaserReview(page, web, stock, position, expect) {
+  const panel = page.getByTestId(panelId)
+  await step('STOCK_POSITION_UNAVAILABLE', async () => {
+    await expect(panel.getByRole('button', { name: recordLabel })).toBeVisible()
+    await expect(panel).toContainText(stock.drawingNumber)
+  })
+  const form = await step('REVIEW_BASE_NOT_SELECTABLE', () => prepareTable(page, stock, position.name))
+  const [preview] = await Promise.all([
+    serverResponse(page, 'POST', draftPath),
+    form.getByRole('button', { name: /预览跟进表|Preview follow-up table/ }).click(),
+  ])
+  requireStatus(preview.status(), [201], 'REVIEW_PREVIEW_NOT_CREATED')
+  const { data: draft } = await preview.json()
+  requireCheck(draft?.recordCount === 1 && draft?.items?.length === 1 && draft.items[0].label === stock.drawingNumber,
+    'REVIEW_PREVIEW_ITEM_MISMATCH')
+  await step('REVIEW_PREVIEW_UI_MISMATCH', () => expect(form.locator('details li')).toHaveText([stock.drawingNumber]))
+  const [created] = await step('REVIEW_CONFIRM_REQUEST_MISSING', () => Promise.all([
+    serverResponse(page, 'POST', `${draftPath}/${draft.draftId}/commit`),
+    form.getByRole('button', { name: confirmLabel }).click(),
+  ]))
+  requireStatus(created.status(), [201], 'REVIEW_TABLE_NOT_CREATED')
+  const { data: table } = await created.json()
+  requireCheck(table?.sheetId && table?.viewId && table.sheetId !== stock.sheetId, 'REVIEW_TABLE_TARGET_MISMATCH')
+  await step('REVIEW_TABLE_NAVIGATION_FAILED', () =>
+    page.waitForURL(url => url.origin === web && url.pathname === `/multitable/${table.sheetId}/${table.viewId}`))
+
+  const followUp = page.getByTestId('assistant-follow-up')
+  await step('REVIEW_TABLE_UI_MISMATCH', async () => {
+    await expect(followUp).toContainText(stock.drawingNumber)
+    await expect(followUp.getByTestId('follow-up-source')).toHaveCount(1)
+  })
+  const [source] = await step('REVIEW_SOURCE_REQUEST_MISSING', () => Promise.all([
+    serverResponse(page, 'GET', /^\/api\/multitable\/sheets\/[^/]+\/business-assistant\/follow-up\/items\/[^/]+\/source$/),
+    followUp.getByTestId('follow-up-source').click(),
+  ]))
+  requireCheck(source.ok(), 'REVIEW_SOURCE_NOT_OPENED')
+  const { data: original } = await source.json()
+  requireCheck(original?.baseId === stock.baseId && original?.sheetId === stock.sheetId
+    && original?.viewId === stock.viewId && original?.recordId === position.recordId, 'REVIEW_SOURCE_POSITION_MISMATCH')
+  await step('REVIEW_SOURCE_INSPECTOR_MISMATCH', async () => {
+    await expect(page.getByTestId('record-inspector-copy-link')).toBeVisible()
+    const reply = page.locator('.meta-record-drawer__field')
+      .filter({ has: page.getByText('采购回复', { exact: true }) }).locator('.meta-record-drawer__value')
+    await expect.poll(() => reply.evaluate(node => node.querySelector('input')?.value ?? node.textContent?.trim()))
+      .toBe(`Synthetic ${position.name} reply`)
+  })
+  const sourceUrl = new URL(source.url())
+  return { table, draftId: draft.draftId, position, sourcePath: sourceUrl.pathname + sourceUrl.search }
+}
+
+async function verifyRestrictions(context, endpoints, plm, stock, expect) {
+  const plmPage = await plmLogin(context, endpoints.plm, plm, plm.accounts.restrictedEngineer)
+  const comparison = await compare(plmPage, endpoints.plm, plm, 'workspace')
+  requireStatus(comparison.status(), [403, 404], 'RESTRICTED_PLM_COMPARISON_WAS_NOT_REFUSED')
+  const comparisonBody = await comparison.text()
+  requireCheck(!plm.positions.some(row => comparisonBody.includes(row.lineId) || comparisonBody.includes(row.reviewKey)),
+    'RESTRICTED_PLM_COMPARISON_LEAKED_POSITION')
+  await expect(plmPage.getByText('Cannot verify both frozen BOMs completely. Check the versions and access.', { exact: true })).toBeVisible()
+  await expect(plmPage.getByRole('link', { name: reviewLabel })).toHaveCount(0)
+
+  const page = await stockLogin(context, endpoints.web, stock.accounts.restricted)
+  const right = stock.positions.find(position => position.name === 'right')
+  const [occurrence] = await Promise.all([
+    page.waitForResponse(entry => {
+      const url = new URL(entry.url())
+      return [endpoints.web, endpoints.api].includes(url.origin) && url.pathname === '/api/multitable/view'
+        && url.searchParams.get('assistantDetail') === 'bomOccurrence'
+        && url.searchParams.get('reviewKey') === right.destinationKey && entry.request().method() === 'GET'
+    }),
+    page.goto(stockLink(endpoints.web, right)),
+  ])
+  requireStatus(occurrence.status(), [403, 404], 'RESTRICTED_STOCK_POSITION_WAS_NOT_REFUSED')
+  const occurrenceBody = await occurrence.text()
+  requireCheck(!occurrenceBody.includes(stock.drawingNumber) && !occurrenceBody.includes(right.recordId),
+    'RESTRICTED_STOCK_POSITION_LEAKED_RECORD')
+  const panel = page.getByTestId(panelId)
+  await expect(panel.getByText(/This stock position could not be verified/)).toBeVisible()
+  await expect(panel.getByRole('button', { name: recordLabel })).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: createLabel })).toHaveCount(0)
+  await expect(panel).not.toContainText(stock.drawingNumber)
+
+  const left = stock.positions.find(position => position.name === 'left')
+  await page.goto(stockLink(endpoints.web, left))
+  await expect(panel.getByRole('button', { name: recordLabel })).toBeVisible()
+  const form = await prepareTable(page, stock, 'restricted')
+  const [preview] = await Promise.all([
+    serverResponse(page, 'POST', draftPath),
+    form.getByRole('button', { name: /预览跟进表|Preview follow-up table/ }).click(),
+  ])
+  requireStatus(preview.status(), [403, 404], 'RESTRICTED_REVIEW_PREVIEW_WAS_NOT_REFUSED')
+  await expect(panel.getByRole('alert')).toContainText('The review table could not be created.')
+  await expect(panel.getByRole('button', { name: confirmLabel })).toHaveCount(0)
+  return { previewStatus: preview.status() }
+}
+
+async function stockRequest(page, path, method = 'GET', body) {
+  return page.evaluate(async ({ path, method, body }) => {
+    const response = await fetch(path, {
+      method,
+      cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + localStorage.getItem('auth_token'), 'Content-Type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    return { status: response.status, data: (await response.json().catch(() => null))?.data }
+  }, { path, method, body })
+}
+
+async function verifyStaleEvidence(context, endpoints, stock, accepted) {
+  const page = await stockLogin(context, endpoints.web, stock.accounts.purchaser)
+  const { table, draftId, position, sourcePath } = accepted
+  const tablePath = `/api/multitable/sheets/${table.sheetId}/business-assistant/follow-up?viewId=${table.viewId}`
+  const replay = id => stockRequest(page, `${draftPath}/${id}/commit`, 'POST', { version: 1 })
+  const preview = name => stockRequest(page, draftPath, 'POST', {
+    name,
+    baseId: stock.baseId,
+    source: { intent: 'bom_occurrence', projectNo: stock.projectNo, sheetId: stock.sheetId, viewId: stock.viewId,
+      reviewKey: position.destinationKey },
+  })
+  const change = type => mutateSyntheticFixture(stock, { type, positionName: position.name })
+
+  async function oldEvidenceHidden() {
+    const list = await stockRequest(page, tablePath)
+    const source = await stockRequest(page, sourcePath)
+    const committed = await replay(draftId)
+    requireCheck(list.status === 200 && list.data?.items?.length === 0, 'STALE_REVIEW_ITEMS_STILL_VISIBLE')
+    requireCheck(source.status === 404, 'STALE_REVIEW_SOURCE_STILL_VISIBLE')
+    requireCheck(committed.status === 404, 'STALE_REVIEW_DRAFT_REPLAY_ACCEPTED')
+  }
+
+  const pending = await preview('Synthetic review pending batch change')
+  requireCheck(pending.status === 201 && pending.data?.recordCount === 1 && pending.data?.draftId,
+    'PENDING_REVIEW_NOT_CREATED')
+  await change('revoke-source')
+  try {
+    await oldEvidenceHidden()
+  } finally {
+    await change('restore-source')
+  }
+  const restored = await stockRequest(page, sourcePath)
+  const restoredList = await stockRequest(page, tablePath)
+  const restoredReplay = await replay(draftId)
+  requireCheck(restored.status === 200 && restored.data?.recordId === position.recordId
+    && restoredList.status === 200 && restoredList.data?.items?.length === 1
+    && restoredReplay.status === 200 && restoredReplay.data?.sheetId === table.sheetId, 'REVIEW_SOURCE_NOT_RESTORED')
+
+  await change('replace-receipt')
+  await oldEvidenceHidden()
+  const stale = await replay(pending.data.draftId)
+  requireCheck(stale.status === 409, 'PENDING_REVIEW_ACCEPTED_CHANGED_BATCH')
+  const fresh = await preview('Synthetic review after batch change')
+  requireCheck(fresh.status === 201 && fresh.data?.recordCount === 1, 'CURRENT_RECEIPT_REVIEW_UNAVAILABLE')
+}
+
+async function main(argv) {
+  let stage = 'INVALID_ARGUMENTS'
+  const observations = { blocked: 0, proxyFailures: 0 }
+  const acceptedReviews = []
+  let browser
+  try {
+    const options = readArgs(argv, ['--plm-url', '--metasheet-url', '--metasheet-api-url', '--plm-manifest', '--metasheet-manifest'])
+    const endpoints = {
+      plm: localOrigin(options.get('--plm-url')),
+      web: localOrigin(options.get('--metasheet-url')),
+      api: localOrigin(options.get('--metasheet-api-url')),
+    }
+    requireCheck(new Set(Object.values(endpoints)).size === 3, 'DISTINCT_FIXTURE_SERVICES_REQUIRED')
+    stage = 'READ_FIXTURE_MANIFESTS_FAILED'
+    const plm = await readPrivateJson(options.get('--plm-manifest'))
+    const stock = await readPrivateJson(options.get('--metasheet-manifest'))
+    validateFixtures(plm, stock)
+
+    stage = 'CHROMIUM_LAUNCH_FAILED'
+    const { chromium, expect: playwrightExpect } = require('@playwright/test')
+    const expect = playwrightExpect.configure({ timeout: 12_000 })
+    browser = await chromium.launch({ headless: true, env: cleanChildEnvironment() })
+
+    for (const { name, surface, locale } of [
+      { name: 'left', surface: 'home', locale: 'zh-CN' },
+      { name: 'right', surface: 'workspace', locale: 'en-US' },
+    ]) {
+      const context = await newSession(browser, locale, endpoints, observations)
+      try {
+        stage = 'PURCHASER_LOGIN_FAILED'
+        await stockLogin(context, endpoints.web, stock.accounts.purchaser)
+        const plmPage = await plmLogin(context, endpoints.plm, plm, plm.accounts.purchaser)
+        stage = 'FROZEN_COMPARISON_FAILED'
+        const comparison = await compare(plmPage, endpoints.plm, plm, surface)
+        if (comparison) requireCheck(comparison.ok(), 'FROZEN_COMPARISON_API_FAILED')
+        await expect(plmPage.getByText(/来源 · PLM 冻结 BOM 基线|Source · Frozen PLM BOM baselines/)).toBeVisible()
+        const position = plm.positions.find(position => position.name === name)
+        const stockPosition = stock.positions.find(position => position.name === name)
+        stage = 'STOCK_POSITION_OPEN_FAILED'
+        const stockPage = await openPosition(context, plmPage, endpoints, position, stockPosition, expect)
+        stage = 'PURCHASER_REVIEW_FAILED'
+        acceptedReviews.push(await purchaserReview(stockPage, endpoints.web, stock, stockPosition, expect))
+      } finally {
+        await context.unrouteAll({ behavior: 'wait' })
+        await context.close()
+      }
+    }
+
+    stage = 'RESTRICTED_REVIEW_FAILED'
+    const restricted = await newSession(browser, 'en-US', endpoints, observations)
+    let denial
+    try {
+      denial = await verifyRestrictions(restricted, endpoints, plm, stock, expect)
+    } finally {
+      await restricted.unrouteAll({ behavior: 'wait' })
+      await restricted.close()
+    }
+    requireCheck(observations.blocked === 0 && observations.proxyFailures === 0, 'UNEXPECTED_FIXTURE_REQUEST')
+
+    stage = 'STALE_EVIDENCE_CHECK_FAILED'
+    const originalPurchaser = await newSession(browser, 'en-US', endpoints, observations)
+    try {
+      await verifyStaleEvidence(originalPurchaser, endpoints, stock, acceptedReviews[0])
+    } finally {
+      await originalPurchaser.unrouteAll({ behavior: 'wait' })
+      await originalPurchaser.close()
+    }
+    requireCheck(observations.blocked === 0 && observations.proxyFailures === 0, 'UNEXPECTED_FIXTURE_REQUEST')
+    return {
+      ok: true,
+      counts: { frozenComparisons: 2, positionLinks: 2, singleItemPreviews: 2, reviewTables: 2, reviewedSources: 2,
+        restrictedComparisons: 1, restrictedPositionReads: 1, restrictedPreviews: 1, sourceRevocations: 1,
+        receiptReplacements: 1, stalePendingDrafts: 1 },
+      restrictedPreviewStatus: denial.previewStatus,
+      receiptBoundary,
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      code: error instanceof QianAcceptanceError ? error.code : stage,
+      ...(error instanceof QianAcceptanceError && Number.isInteger(error.status) ? { httpStatus: error.status } : {}),
+      verifiedPositions: acceptedReviews.length,
+      requests: observations,
+    }
+  } finally {
+    if (browser) await browser.close().catch(() => {})
+  }
+}
+
+if (isMain(import.meta.url)) {
+  const [entry, ...args] = process.argv.slice(2)
+  if (entry !== isolatedWorkerFlag) {
+    const status = runCleanChild(import.meta.url, process.argv.slice(2))
+    if (status === null) process.stdout.write(JSON.stringify({ ok: false, code: 'ISOLATED_NODE_WORKER_FAILED' }) + '\n')
+    process.exitCode = status ?? 1
+  } else {
+    const report = inCleanChild() ? await main(args) : { ok: false, code: 'WORKER_ENVIRONMENT_NOT_ISOLATED' }
+    process.stdout.write(JSON.stringify(report) + '\n')
+    process.exitCode = report.ok ? 0 : 1
+  }
+}
