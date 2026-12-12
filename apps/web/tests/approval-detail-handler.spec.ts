@@ -288,6 +288,33 @@ describe('ApprovalDetailView handler submission', () => {
   }
   async function fillRequired() { await fill('[data-testid="approval-handler-field-note"] textarea', 'Packed and checked'); await fillComment() }
 
+  it.each([
+    ['zh-CN', '自动办理', '系统自动办理', '办理'],
+    ['en-US', 'Automatically handled', 'System automatic handling', 'Handled'],
+  ])('distinguishes automatic and human handling in the %s timeline', async (locale, automaticLabel, systemLabel, manualLabel) => {
+    useLocale().setLocale(locale as 'zh-CN' | 'en-US')
+    getApprovalHistoryMock.mockResolvedValue([
+      ...['handler-dedup-adjacent', 'handler-dedup-historical'].map((reason, index) => ({
+        ...HISTORY[0],
+        id: `automatic_${index}`,
+        action: 'handle',
+        actorId: 'system:auto-approval',
+        actorName: 'system:auto-approval',
+        metadata: { nodeKey: `handle_${index}`, reason },
+      })),
+      { ...HISTORY[0], id: 'manual', action: 'handle', metadata: { nodeKey: 'handle_manual' } },
+    ])
+    await mountView()
+    const headers = Array.from(container.querySelectorAll('.approval-detail__timeline-header'))
+    expect(headers).toHaveLength(3)
+    for (const header of headers.slice(0, 2)) {
+      expect(header.querySelector('strong')?.textContent).toBe(systemLabel)
+      expect(header.querySelector('[data-stub="ElTag"]')?.textContent?.trim()).toBe(automaticLabel)
+    }
+    expect(headers[2]?.querySelector('strong')?.textContent).toBe('前一位')
+    expect(headers[2]?.querySelector('[data-stub="ElTag"]')?.textContent?.trim()).toBe(manualLabel)
+  })
+
   it('offers handling, honors field access, and posts only edited fields', async () => {
     await mountView()
     expect(query('approval-handle-button')).toBeTruthy()

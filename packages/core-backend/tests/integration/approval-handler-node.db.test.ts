@@ -4,6 +4,7 @@ import { MetaSheetServer } from '../../src/index'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { query } from '../../src/db/pg'
 import { ensureApprovalSchemaReady, grantApprovalWriteForIntegrationActor } from '../helpers/approval-schema-bootstrap'
+import type { RuntimePolicy } from '../../src/types/approval-product'
 
 /**
  * Lock-3 (docs/development/approval-lock3-handler-node-20260817.md) handler / 办理节点 — REAL-DB
@@ -65,6 +66,17 @@ const FORM_SCHEMA = { fields: [{ id: 'reason', type: 'text', label: 'r', require
 
 function staticUser(userIds: string[]) {
   return [{ kind: 'static_user', userIds }]
+}
+function linearHandlerGraph(steps: Array<{ key: string; type?: 'handler' | 'approval' | 'cc'; config: Record<string, unknown> }>) {
+  const nodes = [
+    { key: 'start', type: 'start', name: 'start', config: {} },
+    ...steps.map((step) => ({ ...step, type: step.type ?? 'handler', name: step.key })),
+    { key: 'end', type: 'end', name: 'end', config: {} },
+  ]
+  return {
+    nodes,
+    edges: nodes.slice(1).map((node, index) => ({ key: `edge_${index}`, source: nodes[index].key, target: node.key })),
+  }
 }
 // start → handler(mode) → approval(FINAL) → end. The default handler roster is [H1,H2] 会签.
 function handlerThenApprovalGraph(handlerConfig: Record<string, unknown>) {
@@ -145,10 +157,10 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
   let gateTok = ''
   let otherTok = ''
 
-  async function createTemplate(key: string, graph: unknown): Promise<Response> {
+  async function createTemplate(key: string, graph: unknown, formSchema: unknown = FORM_SCHEMA): Promise<Response> {
     return req(base, '/api/approval-templates', reqTok, {
       method: 'POST',
-      body: { key, name: key, formSchema: FORM_SCHEMA, approvalGraph: graph },
+      body: { key, name: key, formSchema, approvalGraph: graph },
     })
   }
   async function createTemplateId(key: string, graph: unknown): Promise<string> {
@@ -156,12 +168,12 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
     expect(created.status, await created.clone().text()).toBe(201)
     return ((await created.json()) as { id: string }).id
   }
-  async function publishTemplate(tid: string): Promise<Response> {
-    return req(base, `/api/approval-templates/${tid}/publish`, reqTok, { method: 'POST', body: { policy: { allowRevoke: true } } })
+  async function publishTemplate(tid: string, policy: RuntimePolicy = { allowRevoke: true }): Promise<Response> {
+    return req(base, `/api/approval-templates/${tid}/publish`, reqTok, { method: 'POST', body: { policy } })
   }
-  async function createPublished(key: string, graph: unknown): Promise<string> {
+  async function createPublished(key: string, graph: unknown, policy: RuntimePolicy = { allowRevoke: true }): Promise<string> {
     const tid = await createTemplateId(key, graph)
-    const published = await publishTemplate(tid)
+    const published = await publishTemplate(tid, policy)
     expect(published.status, await published.clone().text()).toBe(200)
     return tid
   }
@@ -191,12 +203,12 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
     const rows = await pool.query(`SELECT status, current_node_key, total_steps, current_step FROM approval_instances WHERE id = $1`, [iid])
     return rows.rows[0] as { status: string; current_node_key: string | null; total_steps: number; current_step: number }
   }
-  async function records(iid: string, action?: string): Promise<Array<{ action: string; actor_id: string | null; comment: string | null; metadata: Record<string, unknown> | null }>> {
+  async function records(iid: string, action?: string): Promise<Array<{ id: string | number; action: string; actor_id: string | null; comment: string | null; metadata: Record<string, unknown> | null }>> {
     const pool = poolManager.get()
     const rows = action
-      ? await pool.query(`SELECT action, actor_id, comment, metadata FROM approval_records WHERE instance_id = $1 AND action = $2 ORDER BY id ASC`, [iid, action])
-      : await pool.query(`SELECT action, actor_id, comment, metadata FROM approval_records WHERE instance_id = $1 ORDER BY id ASC`, [iid])
-    return rows.rows as Array<{ action: string; actor_id: string | null; comment: string | null; metadata: Record<string, unknown> | null }>
+      ? await pool.query(`SELECT id, action, actor_id, comment, metadata FROM approval_records WHERE instance_id = $1 AND action = $2 ORDER BY id ASC`, [iid, action])
+      : await pool.query(`SELECT id, action, actor_id, comment, metadata FROM approval_records WHERE instance_id = $1 ORDER BY id ASC`, [iid])
+    return rows.rows as Array<{ id: string | number; action: string; actor_id: string | null; comment: string | null; metadata: Record<string, unknown> | null }>
   }
 
   beforeAll(async () => {
@@ -225,6 +237,7 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
       if (tids.length > 0) {
         const iids = (await pool.query(`SELECT id FROM approval_instances WHERE template_id = ANY($1::uuid[])`, [tids])).rows.map((r) => r.id as string)
         if (iids.length > 0) {
+          await pool.query(`DELETE FROM approval_form_field_revisions WHERE instance_id = ANY($1)`, [iids])
           await pool.query(`DELETE FROM approval_records WHERE instance_id = ANY($1)`, [iids])
           await pool.query(`DELETE FROM approval_assignments WHERE instance_id = ANY($1)`, [iids])
           await pool.query(`DELETE FROM approval_instances WHERE id = ANY($1)`, [iids])
@@ -817,6 +830,343 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
     const invalid = await act(iid, h1Tok, { action: 'handle', expectedVersion: '0' })
     expect(invalid.status).toBe(400)
     expect(await records(iid, 'handle')).toHaveLength(1)
+  })
+
+  describe('template handler deduplication', () => {
+    const handler = (key: string, userIds: string[], extra: Record<string, unknown> = {}) => ({
+      key, config: { assigneeSources: staticUser(userIds), ...extra },
+    })
+    const approvalGate = {
+      key: 'approval_gate', type: 'approval' as const,
+      config: { assigneeSources: staticUser([GATE]), approvalMode: 'single', emptyAssigneePolicy: 'error' },
+    }
+
+    it('rejects unknown and non-string policy values before publication', async () => {
+      const graph = linearHandlerGraph([handler('first', [H1])])
+      const tid = await createTemplateId(`${KEYPFX}-dedup-invalid-policy`, graph)
+      for (const handlerDedup of ['all', true, 1, null]) {
+        const invalid = await req(base, `/api/approval-templates/${tid}/publish`, reqTok, {
+          method: 'POST', body: { policy: { allowRevoke: true, handlerDedup } },
+        })
+        expect(invalid.status, await invalid.clone().text()).toBe(400)
+      }
+      const valid = await publishTemplate(tid, { allowRevoke: true, handlerDedup: 'adjacent' })
+      expect(valid.status, await valid.clone().text()).toBe(200)
+    })
+
+    for (const handlerDedup of [undefined, 'none'] as const) {
+      it(`${handlerDedup ?? 'absent'}: repeated handlers retain a fresh manual seat`, async () => {
+        const graph = linearHandlerGraph([handler('first', [H1]), handler('second', [H1])])
+        const tid = await createPublished(`${KEYPFX}-dedup-${handlerDedup ?? 'absent'}`, graph, {
+          allowRevoke: true, ...(handlerDedup ? { handlerDedup } : {}),
+        })
+        const iid = await createInstance(tid)
+        expect((await act(iid, h1Tok, { action: 'handle' })).status).toBe(200)
+        expect(await instanceRow(iid)).toMatchObject({ status: 'pending', current_node_key: 'second' })
+        expect((await activeAssignees(iid)).map((seat) => seat.assignee_id)).toEqual([H1])
+        expect(await records(iid, 'handle')).toHaveLength(1)
+      })
+    }
+
+    it('adjacent: one submission completes A → A → A with attributed automatic handle records and safe retry', async () => {
+      const graph = linearHandlerGraph([handler('first', [H1]), handler('second', [H1]), handler('third', [H1])])
+      const tid = await createPublished(`${KEYPFX}-dedup-adjacent-chain`, graph, { allowRevoke: true, handlerDedup: 'adjacent' })
+      const iid = await createInstance(tid)
+      const detail = await req(base, `/api/approvals/${iid}`, h1Tok)
+      const { version } = await detail.json() as { version: number }
+      const body = { action: 'handle', comment: 'Handled once', expectedVersion: version }
+      const handled = await act(iid, h1Tok, body)
+      expect(handled.status, await handled.clone().text()).toBe(200)
+      expect(await instanceRow(iid)).toMatchObject({ status: 'approved', current_node_key: null, total_steps: 0 })
+      expect(await activeAssignees(iid)).toEqual([])
+      const rows = await records(iid, 'handle')
+      expect(rows).toHaveLength(3)
+      expect(rows[0]).toMatchObject({ actor_id: H1, metadata: { nodeKey: 'first' } })
+      for (const [index, nodeKey] of ['second', 'third'].entries()) {
+        expect(rows[index + 1]).toMatchObject({
+          actor_id: 'system:auto-approval',
+          metadata: {
+            nodeKey,
+            reason: 'handler-dedup-adjacent',
+            originalHandler: { type: 'user', id: H1 },
+            matchedAgainst: { nodeKey: 'first', recordId: String(rows[0].id) },
+          },
+        })
+      }
+      expect(await records(iid, 'approve')).toHaveLength(0)
+      expect((await act(iid, h1Tok, body)).status).toBe(409)
+      expect(await records(iid, 'handle')).toHaveLength(3)
+    })
+
+    for (const handlerDedup of ['adjacent', 'historical'] as const) {
+      it(`${handlerDedup}: A → B → A distinguishes adjacent from historical handling`, async () => {
+        const graph = linearHandlerGraph([handler('first', [H1]), handler('middle', [H2]), handler('last', [H1])])
+        const tid = await createPublished(`${KEYPFX}-dedup-aba-${handlerDedup}`, graph, { allowRevoke: true, handlerDedup })
+        const iid = await createInstance(tid)
+        expect((await act(iid, h1Tok, { action: 'handle' })).status).toBe(200)
+        expect((await act(iid, h2Tok, { action: 'handle' })).status).toBe(200)
+        const rows = await records(iid, 'handle')
+        if (handlerDedup === 'adjacent') {
+          expect(await instanceRow(iid)).toMatchObject({ status: 'pending', current_node_key: 'last' })
+          expect(rows).toHaveLength(2)
+        } else {
+          expect(await instanceRow(iid)).toMatchObject({ status: 'approved', current_node_key: null })
+          expect(rows).toHaveLength(3)
+          expect(rows[2]).toMatchObject({
+            actor_id: 'system:auto-approval',
+            metadata: {
+              reason: 'handler-dedup-historical',
+              originalHandler: { type: 'user', id: H1 },
+              matchedAgainst: { nodeKey: 'first', recordId: String(rows[0].id) },
+            },
+          })
+        }
+      })
+
+      it(`${handlerDedup}: a completed approval breaks handler adjacency without becoming handler evidence`, async () => {
+        const graph = linearHandlerGraph([handler('first', [H1]), approvalGate, handler('last', [H1])])
+        const tid = await createPublished(`${KEYPFX}-dedup-approval-break-${handlerDedup}`, graph, { allowRevoke: true, handlerDedup })
+        const iid = await createInstance(tid)
+        expect((await act(iid, h1Tok, { action: 'handle' })).status).toBe(200)
+        expect((await instanceRow(iid)).current_node_key).toBe('approval_gate')
+        expect((await act(iid, gateTok, { action: 'approve' })).status).toBe(200)
+        expect(await instanceRow(iid)).toMatchObject(handlerDedup === 'adjacent'
+          ? { status: 'pending', current_node_key: 'last' }
+          : { status: 'approved', current_node_key: null })
+        expect(await records(iid, 'approve')).toHaveLength(1)
+        expect(await records(iid, 'handle')).toHaveLength(handlerDedup === 'adjacent' ? 1 : 2)
+      })
+    }
+
+    it('all: only previously handled user seats are removed; the unmatched handler still submits', async () => {
+      const graph = linearHandlerGraph([handler('first', [H1]), handler('team', [H1, H2], { handlerMode: 'all' })])
+      const tid = await createPublished(`${KEYPFX}-dedup-all`, graph, { allowRevoke: true, handlerDedup: 'historical' })
+      const iid = await createInstance(tid)
+      expect((await act(iid, h1Tok, { action: 'handle' })).status).toBe(200)
+      expect(await instanceRow(iid)).toMatchObject({ status: 'pending', current_node_key: 'team' })
+      expect((await activeAssignees(iid)).map((seat) => seat.assignee_id)).toEqual([H2])
+      expect(await records(iid, 'handle')).toHaveLength(2)
+      expect((await act(iid, h2Tok, { action: 'handle' })).status).toBe(200)
+      expect((await instanceRow(iid)).status).toBe('approved')
+      expect((await records(iid, 'handle')).at(-1)).toMatchObject({ actor_id: H2 })
+    })
+
+    it('any: one reused handler completes the node, and an unhandled sibling does not seed later history', async () => {
+      const graph = linearHandlerGraph([
+        handler('first', [H1]), handler('team', [H1, H2], { handlerMode: 'any' }), handler('last', [H2]),
+      ])
+      const tid = await createPublished(`${KEYPFX}-dedup-any`, graph, { allowRevoke: true, handlerDedup: 'historical' })
+      const iid = await createInstance(tid)
+      expect((await act(iid, h1Tok, { action: 'handle' })).status).toBe(200)
+      expect(await instanceRow(iid)).toMatchObject({ status: 'pending', current_node_key: 'last' })
+      expect((await activeAssignees(iid)).map((seat) => [seat.node_key, seat.assignee_id])).toEqual([['last', H2]])
+      expect(await records(iid, 'handle')).toHaveLength(2)
+      expect((await act(iid, h2Tok, { action: 'handle' })).status).toBe(200)
+      expect((await instanceRow(iid)).status).toBe('approved')
+    })
+
+    it('preserves each CC before and after a reused handler exactly once, with later CC waiting for its handler', async () => {
+      const cc = (key: string) => ({ key, type: 'cc' as const, config: { targetType: 'user', targetIds: [OTHER] } })
+      const graph = linearHandlerGraph([
+        handler('first', [H1]), cc('cc_before'), handler('reused', [H1]), cc('cc_after'),
+        handler('last', [H2]), cc('cc_final'),
+      ])
+      const tid = await createPublished(`${KEYPFX}-dedup-cc-continuation`, graph, { allowRevoke: true, handlerDedup: 'adjacent' })
+      const iid = await createInstance(tid)
+      expect(await records(iid, 'cc')).toHaveLength(0)
+      expect((await act(iid, h1Tok, { action: 'handle' })).status).toBe(200)
+      expect((await instanceRow(iid)).current_node_key).toBe('last')
+      expect((await activeAssignees(iid)).map((seat) => seat.assignee_id)).toEqual([H2])
+      const firstCcRows = await records(iid, 'cc')
+      expect(firstCcRows.map((row) => row.metadata?.nodeKey)).toEqual(['cc_before', 'cc_after'])
+      expect(firstCcRows.every((row) => row.metadata?.targetId === OTHER)).toBe(true)
+      expect((await records(iid, 'handle')).map((row) => row.metadata?.nodeKey)).toEqual(['first', 'reused'])
+      expect((await act(iid, h2Tok, { action: 'handle' })).status).toBe(200)
+      expect((await instanceRow(iid)).status).toBe('approved')
+      expect((await records(iid, 'cc')).map((row) => row.metadata?.nodeKey)).toEqual(['cc_before', 'cc_after', 'cc_final'])
+    })
+
+    it('persists a parallel frontier reached after handler reuse so both approval branches can complete', async () => {
+      const graph = {
+        nodes: [
+          { key: 'start', type: 'start', config: {} },
+          { ...handler('first', [H1]), type: 'handler' },
+          { ...handler('reused', [H1]), type: 'handler' },
+          { key: 'fork', type: 'parallel', config: { branches: ['fork-p', 'fork-q'], joinMode: 'all', joinNodeKey: 'end' } },
+          { key: 'branch_p', type: 'approval', config: { assigneeSources: staticUser([GATE]), approvalMode: 'single', emptyAssigneePolicy: 'error' } },
+          { key: 'branch_q', type: 'approval', config: { assigneeSources: staticUser([FINAL]), approvalMode: 'single', emptyAssigneePolicy: 'error' } },
+          { key: 'end', type: 'end', config: {} },
+        ],
+        edges: [
+          { key: 'start-first', source: 'start', target: 'first' },
+          { key: 'first-reused', source: 'first', target: 'reused' },
+          { key: 'reused-fork', source: 'reused', target: 'fork' },
+          { key: 'fork-p', source: 'fork', target: 'branch_p' },
+          { key: 'fork-q', source: 'fork', target: 'branch_q' },
+          { key: 'p-end', source: 'branch_p', target: 'end' },
+          { key: 'q-end', source: 'branch_q', target: 'end' },
+        ],
+      }
+      const tid = await createPublished(`${KEYPFX}-dedup-parallel-continuation`, graph, { allowRevoke: true, handlerDedup: 'adjacent' })
+      const iid = await createInstance(tid)
+      const handled = await act(iid, h1Tok, { action: 'handle' })
+      expect(handled.status, await handled.clone().text()).toBe(200)
+      expect(await instanceRow(iid)).toMatchObject({ status: 'pending', current_node_key: 'fork' })
+      expect((await activeAssignees(iid)).map((seat) => seat.assignee_id).sort()).toEqual([GATE, FINAL].sort())
+      const stored = await poolManager.get().query(`SELECT metadata FROM approval_instances WHERE id = $1`, [iid])
+      expect(stored.rows[0].metadata).toMatchObject({
+        parallelBranchStates: {
+          parallelNodeKey: 'fork', joinNodeKey: 'end', joinMode: 'all',
+          branches: {
+            'fork-p': { currentNodeKey: 'branch_p', complete: false },
+            'fork-q': { currentNodeKey: 'branch_q', complete: false },
+          },
+        },
+      })
+      const firstBranch = await act(iid, gateTok, { action: 'approve' })
+      expect(firstBranch.status, await firstBranch.clone().text()).toBe(200)
+      expect(await instanceRow(iid)).toMatchObject({ status: 'pending', current_node_key: 'fork' })
+      expect((await activeAssignees(iid)).map((seat) => seat.assignee_id)).toEqual([FINAL])
+      const lastBranch = await act(iid, finalTok, { action: 'approve' })
+      expect(lastBranch.status, await lastBranch.clone().text()).toBe(200)
+      expect(await instanceRow(iid)).toMatchObject({ status: 'approved', current_node_key: null })
+      expect(await activeAssignees(iid)).toEqual([])
+      expect(await records(iid, 'handle')).toHaveLength(2)
+      expect(await records(iid, 'approve')).toHaveLength(2)
+    })
+
+    it('a role seat remains manual even when its role id equals a previous handler user id', async () => {
+      const pool = poolManager.get()
+      await pool.query(`INSERT INTO roles (id, name, approval_usable) VALUES ($1, $2, TRUE) ON CONFLICT (id) DO UPDATE SET approval_usable = TRUE`, [H1, 'Handler dedup role'])
+      try {
+        const graph = linearHandlerGraph([
+          handler('first', [H1]), { key: 'role_task', config: { assigneeSources: [{ kind: 'static_role', roleIds: [H1] }] } },
+        ])
+        const tid = await createPublished(`${KEYPFX}-dedup-role`, graph, { allowRevoke: true, handlerDedup: 'historical' })
+        const iid = await createInstance(tid)
+        expect((await act(iid, h1Tok, { action: 'handle' })).status).toBe(200)
+        expect(await instanceRow(iid)).toMatchObject({ status: 'pending', current_node_key: 'role_task' })
+        expect((await activeAssignees(iid)).map((seat) => seat.assignee_id)).toEqual([H1])
+        expect(await records(iid, 'handle')).toHaveLength(1)
+      } finally {
+        await pool.query(`DELETE FROM roles WHERE id = $1`, [H1])
+      }
+    })
+
+    it('a transfer records only the person who actually handled the task as reusable evidence', async () => {
+      const graph = linearHandlerGraph([handler('first', [H1]), handler('second', [H1]), handler('third', [OTHER])])
+      const tid = await createPublished(`${KEYPFX}-dedup-transfer`, graph, { allowRevoke: true, handlerDedup: 'historical' })
+      const iid = await createInstance(tid)
+      expect((await act(iid, h1Tok, { action: 'transfer', targetUserId: OTHER })).status).toBe(200)
+      expect((await act(iid, otherTok, { action: 'handle' })).status).toBe(200)
+      expect((await instanceRow(iid)).current_node_key).toBe('second')
+      expect((await activeAssignees(iid)).map((seat) => seat.assignee_id)).toEqual([H1])
+      expect((await act(iid, h1Tok, { action: 'handle' })).status).toBe(200)
+      expect((await instanceRow(iid)).status).toBe('approved')
+      const rows = await records(iid, 'handle')
+      expect(rows).toHaveLength(3)
+      expect(rows[2].metadata).toMatchObject({ originalHandler: { type: 'user', id: OTHER }, matchedAgainst: { nodeKey: 'first', recordId: String(rows[0].id) } })
+    })
+
+    it('required-at-node fields hold an empty target for manual input but allow already-filled values', async () => {
+      const graph = linearHandlerGraph([
+        handler('first', [H1]), handler('required_task', [H1], { fieldPermissions: [{ fieldId: 'note', access: 'required' }] }),
+      ])
+      const created = await createTemplate(`${KEYPFX}-dedup-required`, graph, {
+        fields: [...FORM_SCHEMA.fields, { id: 'note', type: 'text', label: 'Note' }],
+      })
+      expect(created.status, await created.clone().text()).toBe(201)
+      const tid = ((await created.json()) as { id: string }).id
+      expect((await publishTemplate(tid, { allowRevoke: true, handlerDedup: 'historical' })).status).toBe(200)
+      const empty = await createInstance(tid)
+      expect((await act(empty, h1Tok, { action: 'handle' })).status).toBe(200)
+      expect((await instanceRow(empty)).current_node_key).toBe('required_task')
+      const missing = await act(empty, h1Tok, { action: 'handle' })
+      expect(missing.status).toBe(422)
+      expect(errorCode(await missing.json() as ErrorBody)).toBe('APPROVAL_HANDLER_REQUIRED_FIELD_EMPTY')
+      expect((await act(empty, h1Tok, { action: 'handle', fieldWrites: { note: 'Completed' } })).status).toBe(200)
+      expect((await instanceRow(empty)).status).toBe('approved')
+      const filled = await createInstance(tid, { formData: { reason: 'r', note: 'Already filled' } })
+      expect((await act(filled, h1Tok, { action: 'handle' })).status).toBe(200)
+      expect((await instanceRow(filled)).status).toBe('approved')
+      expect(await records(filled, 'handle')).toHaveLength(2)
+    })
+
+    for (const comment of [undefined, 'Previously supplied opinion']) {
+      it(`opinion-required targets ${comment ? 'reuse a nonempty source opinion' : 'remain manual after a blank source opinion'}`, async () => {
+        const graph = linearHandlerGraph([handler('first', [H1]), handler('opinion_task', [H1], { opinionRequired: true })])
+        const tid = await createPublished(`${KEYPFX}-dedup-opinion-${comment ? 'filled' : 'empty'}`, graph, { allowRevoke: true, handlerDedup: 'historical' })
+        const iid = await createInstance(tid)
+        expect((await act(iid, h1Tok, { action: 'handle', ...(comment ? { comment } : {}) })).status).toBe(200)
+        expect(await instanceRow(iid)).toMatchObject(comment
+          ? { status: 'approved', current_node_key: null }
+          : { status: 'pending', current_node_key: 'opinion_task' })
+        if (!comment) {
+          expect((await act(iid, h1Tok, { action: 'handle' })).status).toBe(422)
+          expect((await act(iid, h1Tok, { action: 'handle', comment: 'Now supplied' })).status).toBe(200)
+        }
+      })
+    }
+
+    it('a later form edit invalidates old handler evidence, while an unchanged form retains it', async () => {
+      const graph = linearHandlerGraph([handler('first', [H1]), handler('editor', [H2]), handler('last', [H1])])
+      const tid = await createPublished(`${KEYPFX}-dedup-form-revision`, graph, { allowRevoke: true, handlerDedup: 'historical' })
+      for (const edited of [false, true]) {
+        const iid = await createInstance(tid)
+        expect((await act(iid, h1Tok, { action: 'handle' })).status).toBe(200)
+        expect((await act(iid, h2Tok, { action: 'handle', ...(edited ? { fieldWrites: { reason: 'Revised form' } } : {}) })).status).toBe(200)
+        expect(await instanceRow(iid)).toMatchObject(edited
+          ? { status: 'pending', current_node_key: 'last' }
+          : { status: 'approved', current_node_key: null })
+      }
+    })
+
+    it('the handler who edits the form can seed deduplication for the new content', async () => {
+      const graph = linearHandlerGraph([handler('editor', [H1]), handler('same_person', [H1])])
+      const tid = await createPublished(`${KEYPFX}-dedup-current-edit`, graph, { allowRevoke: true, handlerDedup: 'adjacent' })
+      const iid = await createInstance(tid)
+      expect((await act(iid, h1Tok, { action: 'handle', fieldWrites: { reason: 'Revised by handler' } })).status).toBe(200)
+      expect((await instanceRow(iid)).status).toBe('approved')
+      expect(await records(iid, 'handle')).toHaveLength(2)
+    })
+
+    it('a source edit remains eligible when its audit row is loaded in a later transaction', async () => {
+      const graph = linearHandlerGraph([
+        handler('editor', [H1]), handler('middle', [H2]), handler('last', [H1]),
+      ])
+      const tid = await createPublished(`${KEYPFX}-dedup-persisted-edit`, graph, { allowRevoke: true, handlerDedup: 'historical' })
+      const iid = await createInstance(tid)
+      expect((await act(iid, h1Tok, { action: 'handle', fieldWrites: { reason: 'Revised by handler' } })).status).toBe(200)
+      expect((await instanceRow(iid)).current_node_key).toBe('middle')
+      expect((await act(iid, h2Tok, { action: 'handle' })).status).toBe(200)
+      expect((await instanceRow(iid)).status).toBe('approved')
+      const rows = await records(iid, 'handle')
+      expect(rows).toHaveLength(3)
+      expect(rows[2].metadata).toMatchObject({ matchedAgainst: { nodeKey: 'editor', recordId: String(rows[0].id) } })
+    })
+
+    it('return starts a fresh handling round before adjacent deduplication resumes', async () => {
+      const graph = linearHandlerGraph([
+        approvalGate, handler('first', [H1]), handler('second', [H1]),
+        { key: 'approval_final', type: 'approval', config: { assigneeSources: staticUser([FINAL]), approvalMode: 'single', emptyAssigneePolicy: 'error' } },
+      ])
+      const tid = await createPublished(`${KEYPFX}-dedup-return`, graph, { allowRevoke: true, handlerDedup: 'historical' })
+      const iid = await createInstance(tid)
+      expect((await act(iid, gateTok, { action: 'approve' })).status).toBe(200)
+      const originalEpoch = Number((await activeAssignees(iid))[0].entry_epoch)
+      expect((await act(iid, h1Tok, { action: 'handle' })).status).toBe(200)
+      expect((await instanceRow(iid)).current_node_key).toBe('approval_final')
+      expect((await act(iid, finalTok, { action: 'return', targetNodeKey: 'approval_gate' })).status).toBe(200)
+      expect((await act(iid, gateTok, { action: 'approve' })).status).toBe(200)
+      expect((await instanceRow(iid)).current_node_key).toBe('first')
+      expect(Number((await activeAssignees(iid))[0].entry_epoch)).toBeGreaterThan(originalEpoch)
+      expect(await records(iid, 'handle')).toHaveLength(2)
+      expect((await act(iid, h1Tok, { action: 'handle' })).status).toBe(200)
+      expect((await instanceRow(iid)).current_node_key).toBe('approval_final')
+      const rows = await records(iid, 'handle')
+      expect(rows).toHaveLength(4)
+      expect(rows[3].metadata).toMatchObject({ matchedAgainst: { nodeKey: 'first', recordId: String(rows[2].id) } })
+    })
   })
 
   // ── Handler as the LAST node — terminal to approved, submit-only (never an 'approve' verb) ────

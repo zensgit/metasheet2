@@ -7292,6 +7292,22 @@ components:
       properties:
         allowRevoke:
           type: boolean
+        handlerDedup:
+          type: string
+          enum:
+            - none
+            - adjacent
+            - historical
+          description: >
+            Template-level handling reuse. Omitted or none requires each task to
+            be
+
+            handled separately. Adjacent reuses a completed handling task by the
+            same
+
+            user on consecutive handling nodes. Historical permits reuse across
+
+            intervening nodes in the current handling history.
         revokeBeforeNodeKeys:
           type: array
           items:

@@ -22602,6 +22602,14 @@ export interface components {
         };
         RuntimePolicy: {
             allowRevoke: boolean;
+            /**
+             * @description Template-level handling reuse. Omitted or none requires each task to be
+             *     handled separately. Adjacent reuses a completed handling task by the same
+             *     user on consecutive handling nodes. Historical permits reuse across
+             *     intervening nodes in the current handling history.
+             * @enum {string}
+             */
+            handlerDedup?: "none" | "adjacent" | "historical";
             revokeBeforeNodeKeys?: string[];
         };
         RuntimeGraph: components["schemas"]["ApprovalGraph"] & {

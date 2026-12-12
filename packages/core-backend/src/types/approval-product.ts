@@ -755,10 +755,13 @@ export interface ApprovalGraph {
   edges: ApprovalEdge[]
 }
 
+export type HandlerDedupPolicy = 'none' | 'adjacent' | 'historical'
+
 export interface RuntimePolicy {
   allowRevoke: boolean
   revokeBeforeNodeKeys?: string[]
   autoApproval?: AutoApprovalPolicy
+  handlerDedup?: HandlerDedupPolicy
 }
 
 export interface AutoApprovalPolicy {

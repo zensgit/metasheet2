@@ -482,9 +482,13 @@ export interface ApprovalGraph {
   edges: ApprovalEdge[]
 }
 
+export type HandlerDedup = 'none' | 'adjacent' | 'historical'
+
 export interface RuntimePolicy {
   allowRevoke: boolean
   revokeBeforeNodeKeys?: string[]
+  /** Handler-node deduplication is independent of approval-node autoApproval. Absent means none. */
+  handlerDedup?: HandlerDedup
   /**
    * L6-P1 carrier fix landed this as an opaque pass-through (`unknown`) — the authoring editor did
    * not yet render a template-level control. P3-B / Lock-6 L6-A (docs/development/approval-lock6-

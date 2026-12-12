@@ -1252,7 +1252,7 @@
 
       <!-- P3-B / Lock-6 L6-A (docs/development/approval-lock6-requester-global-policy-20260817.md §1,
            §2.7) — the fifth wizard step. M7 (master §4 P3-B exit): this step is authorized ONLY because
-           it now carries one REAL, server-enforced control (the template-level dedup tier); it does not
+           it carries server-enforced template-level approval and handler deduplication controls; it does not
            exist as an empty/disabled shell. The tier is an immediate-apply typed control — no separate
            Save/Cancel transaction, matching the D0 grammar the rest of this view already uses (e.g.
            `draft.allowRevoke` above). -->
@@ -1307,6 +1307,33 @@
               data-testid="approval-template-dedup-tier-locked-hint"
             >
               当前已通过接口设置了本控件无法表达的去重组合，已保持只读并原样保留，不会被此处的选择覆盖。
+            </p>
+          </el-form-item>
+          <el-form-item label="办理人去重" class="template-authoring__wide">
+            <el-radio-group
+              v-model="draft.handlerDedup"
+              :disabled="readOnly || isHandlerDedupLocked"
+              data-testid="approval-template-handler-dedup"
+            >
+              <el-radio value="none" data-testid="approval-template-handler-dedup-none">
+                每步分别办理
+              </el-radio>
+              <el-radio value="adjacent" data-testid="approval-template-handler-dedup-adjacent">
+                仅连续节点办理一次
+              </el-radio>
+              <el-radio value="historical" data-testid="approval-template-handler-dedup-historical">
+                同一人仅办理一次
+              </el-radio>
+            </el-radio-group>
+            <p class="template-authoring__hint" data-testid="approval-template-handler-dedup-hint">
+              仅适用于具体人员的办理任务，角色任务仍须逐步办理，与审批人去重独立。连续节点规则遇到审批节点即中断；历史规则可识别同一人在流程后续再次办理的情况。再次办理时仍会检查当前必填字段；需要办理意见时，之前的人工办理必须已填写意见。退回后从退回节点重新计入本轮历史。
+            </p>
+            <p
+              v-if="isHandlerDedupLocked"
+              class="template-authoring__hint template-authoring__hint--warn"
+              data-testid="approval-template-handler-dedup-locked-hint"
+            >
+              当前已设置了本控件无法表达的办理人去重规则，已保持只读并原样保留，不会被此处的选择覆盖。
             </p>
           </el-form-item>
         </el-form>
@@ -1705,6 +1732,7 @@ import {
   type HiddenBlockLiveErrors,
   moveItemToIndex,
   isTemplateDedupTierLocked,
+  isTemplateHandlerDedupLocked,
   // W1-1a (Lock-4 F4-B / F4-C) — shared same-person / designated-fallback helpers + copy.
   EMPTY_ASSIGNEE_DESIGNATED_HINT,
   EMPTY_ASSIGNEE_DESIGNATED_LABEL,
@@ -2037,7 +2065,7 @@ const authoringSections: Array<{
   { id: 'basic', label: '基础信息', description: '名称、可见范围与创建起点' },
   { id: 'fields', label: '字段设计', description: '字段、校验与显隐规则' },
   { id: 'flow', label: '流程设计', description: '审批人、分支与字段权限' },
-  { id: 'more-settings', label: '更多设置', description: '审批人去重等流程策略' },
+  { id: 'more-settings', label: '更多设置', description: '审批人、办理人去重等流程策略' },
   { id: 'review', label: '测试发布', description: '预览、试运行与发布检查' },
 ]
 const activeAuthoringSection = ref<AuthoringSectionId>('basic')
@@ -2130,6 +2158,9 @@ const basicInfoIssueCount = computed<number>(() => basicInfoIssues.value.length)
 // definition every time, not from whatever the radio group last rendered.
 const isAutoApprovalDedupTierLocked = computed<boolean>(() => (
   isTemplateDedupTierLocked(draft.value.originalPolicy?.autoApproval)
+))
+const isHandlerDedupLocked = computed<boolean>(() => (
+  isTemplateHandlerDedupLocked(draft.value.originalPolicy?.handlerDedup)
 ))
 
 function scrollAuthoringTarget(target: HTMLElement | null, focus = false) {

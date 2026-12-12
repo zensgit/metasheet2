@@ -2330,6 +2330,7 @@ function statusTagType(status: string) {
 }
 
 function actionLabel(action: string, metadata?: Record<string, unknown>) {
+  if (isAutomaticHandlerAction(action, metadata)) return t.value.autoHandled
   if (action === 'approve' && metadata?.autoApproved) return t.value.autoPassed
   // 撤销锁 P-2 / lock:131: a cancel round the SYSTEM closed writes a `reject` row whose bounded
   // close-reason token (`cancelRoundCloseReason`, whitelisted onto the history DTO) is what tells it
@@ -2345,7 +2346,12 @@ function actionLabel(action: string, metadata?: Record<string, unknown>) {
   return map[action] ?? action
 }
 
-type HistoryActorFields = { actorId?: string | null; actorName?: string | null; metadata?: Record<string, unknown> | null }
+type HistoryActorFields = { action?: string; actorId?: string | null; actorName?: string | null; metadata?: Record<string, unknown> | null }
+
+function isAutomaticHandlerAction(action?: string, metadata?: Record<string, unknown> | null): boolean {
+  return action === 'handle'
+    && (metadata?.reason === 'handler-dedup-adjacent' || metadata?.reason === 'handler-dedup-historical')
+}
 
 // Test report 2026-10-08 T4cd — the engine's own actor sentinels. Since the platform branch of
 // `/history` started sending its camelCase fields, the stored actor reaches this view as written:
@@ -2369,6 +2375,7 @@ function historySystemActorKind(actorId: string | null | undefined): 'autoApprov
 // rows (`actorName: null`, the UPSTREAM system's user id as `actorId`), and looking such an id up in
 // the local directory could name an unrelated local account. They keep the system fallback.
 function historyActorIdToResolve(item: HistoryActorFields): string | null {
+  if (isAutomaticHandlerAction(item.action, item.metadata)) return null
   const actorId = typeof item.actorId === 'string' ? item.actorId.trim() : ''
   if (!actorId || historySystemActorKind(actorId)) return null
   const storedName = (item.actorName ?? '').trim()
@@ -2382,6 +2389,7 @@ function historyActorIdToResolve(item: HistoryActorFields): string | null {
 // and so does a row whose stored name is missing or blank (see historyActorIdToResolve), which
 // would otherwise render an empty label.
 function historyActorName(item: HistoryActorFields): string {
+  if (isAutomaticHandlerAction(item.action, item.metadata)) return t.value.systemAutoHandling
   if (item.metadata?.autoApproved) return t.value.systemAutoApproval
   if (isCancelRoundSystemActor(item.actorId, item.actorName)) return t.value.system
   const systemKind = historySystemActorKind(item.actorId)
@@ -2401,6 +2409,7 @@ function instanceStatusLabel(detail: UnifiedApprovalDTO): string {
 
 // G-B2-09: initial-letter avatar for timeline actors — display only, token-styled.
 function actorInitial(item: HistoryActorFields): string {
+  if (isAutomaticHandlerAction(item.action, item.metadata)) return t.value.systemInitial
   if (item.metadata?.autoApproved) return t.value.systemInitial
   if (isCancelRoundSystemActor(item.actorId, item.actorName)) return t.value.systemInitial
   // T4cd: every engine sentinel gets the system avatar; an id-only person row takes its initial
@@ -2421,12 +2430,14 @@ function timelineItemType(action: string, toStatus: string): string {
 }
 
 function timelineActionTagType(action: string, metadata?: Record<string, unknown>): string {
+  if (isAutomaticHandlerAction(action, metadata)) return 'info'
   if (action === 'approve' && metadata?.autoApproved) return 'info'
   if (action === 'return') return 'warning'
   return statusTagType(action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'pending')
 }
 
 function timelineIcon(action: string, metadata?: Record<string, unknown>) {
+  if (isAutomaticHandlerAction(action, metadata)) return Bell
   if (action === 'return') return RefreshLeft
   if (action === 'approve' && metadata?.autoApproved) return Bell
   const map: Record<string, any> = {

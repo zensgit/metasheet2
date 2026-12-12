@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, defineComponent, h, inject, nextTick, provide, ref, type App as VueApp, type InjectionKey } from 'vue'
 import TemplateAuthoringView from '../src/views/approval/TemplateAuthoringView.vue'
-import type { ApprovalNodeConfig, ApprovalTemplateDetailDTO, AutoApprovalPolicy } from '../src/types/approval'
+import type { ApprovalNodeConfig, ApprovalTemplateDetailDTO, AutoApprovalPolicy, RuntimePolicy } from '../src/types/approval'
 import { APPROVAL_ROLE_CONFIGURE_SENTINEL } from '../src/types/approval'
 import {
   APPROVAL_STEP_HIDDEN_BLOCK_NEUTRALIZERS,
@@ -4553,6 +4553,74 @@ describe('TemplateAuthoringView', () => {
       // untouched node (publish persists the draft through updateTemplate first).
       const saved = updateTemplateSpy.mock.calls.at(-1)?.[1] as { approvalGraph: { nodes: Array<{ key: string; config: Record<string, unknown> }> } }
       expect(saved.approvalGraph.nodes.find((node) => node.key === 'approval_1')?.config.autoApprovalPolicy).toEqual({ mergeWithRequester: true })
+    })
+  })
+
+  describe('More-settings handler deduplication', () => {
+    it('offers three enabled choices in its own group and publishes the independently selected settings', async () => {
+      await mountView()
+      setInput('approval-template-name', '办理去重配置')
+      ;(container!.querySelector('[data-testid="approval-template-section-more-settings"]') as HTMLButtonElement).click()
+      await flushUi()
+      const group = container!.querySelector('[data-testid="approval-template-handler-dedup"]')!
+      expect(group.closest('[style]')?.getAttribute('style')).not.toContain('display: none')
+      const radios = Array.from(group.querySelectorAll('input[type="radio"]')) as HTMLInputElement[]
+      expect(radios.map((radio) => radio.disabled)).toEqual([false, false, false])
+      expect(group.textContent).toContain('每步分别办理')
+      expect(group.textContent).toContain('仅连续节点办理一次')
+      expect(group.textContent).toContain('同一人仅办理一次')
+      expect((container!.querySelector('[data-testid="approval-template-handler-dedup-none"]') as HTMLInputElement).checked).toBe(true)
+
+      const pick = async (testid: string) => {
+        const input = container!.querySelector(`[data-testid="${testid}"]`) as HTMLInputElement
+        input.checked = true
+        input.dispatchEvent(new Event('change'))
+        await flushUi()
+      }
+      await pick('approval-template-dedup-tier-merge-adjacent')
+      await pick('approval-template-handler-dedup-adjacent')
+      await pick('approval-template-handler-dedup-historical')
+      expect((container!.querySelector('[data-testid="approval-template-dedup-tier-merge-adjacent"]') as HTMLInputElement).checked).toBe(true)
+      ;(container!.querySelector('[data-testid="approval-template-publish-button"]') as HTMLButtonElement).click()
+      await flushUi()
+      ;(container!.querySelector('[data-testid="approval-publish-checklist-confirm"]') as HTMLButtonElement).click()
+      await flushUi()
+      expect(publishTemplateSpy).toHaveBeenCalledWith('tpl_created', {
+        policy: { allowRevoke: true, autoApproval: { mergeAdjacentApprover: true }, handlerDedup: 'historical' },
+      })
+    })
+
+    it.each(['none', 'adjacent', 'historical'] as const)('hydrates the saved %s handler setting', async (handlerDedup) => {
+      setRouteParams({ id: 'tpl_handler_hydrate' })
+      getTemplateSpy.mockResolvedValue(buildTemplate({
+        id: 'tpl_handler_hydrate',
+        policy: { allowRevoke: true, handlerDedup },
+      }))
+      await mountView()
+      const selected = container!.querySelector(`[data-testid="approval-template-handler-dedup-${handlerDedup}"]`) as HTMLInputElement
+      expect(selected.checked).toBe(true)
+      expect(selected.disabled).toBe(false)
+    })
+
+    it('keeps an unknown saved handler setting read-only and preserves it on publish', async () => {
+      setRouteParams({ id: 'tpl_handler_unknown' })
+      const policy = { allowRevoke: true, handlerDedup: 'future-mode' } as unknown as RuntimePolicy
+      getTemplateSpy.mockResolvedValue(buildTemplate({ id: 'tpl_handler_unknown', policy }))
+      updateTemplateSpy.mockImplementation(async (id: string, payload: Record<string, unknown>) => ({
+        ...buildTemplate({ id, policy }),
+        ...payload,
+      }))
+      await mountView()
+      const group = container!.querySelector('[data-testid="approval-template-handler-dedup"]')!
+      const radios = Array.from(group.querySelectorAll('input[type="radio"]')) as HTMLInputElement[]
+      expect(radios.every((radio) => radio.disabled)).toBe(true)
+      expect(container!.querySelector('[data-testid="approval-template-handler-dedup-locked-hint"]')).not.toBeNull()
+      expect((container!.querySelector('[data-testid="approval-template-dedup-tier-none"]') as HTMLInputElement).disabled).toBe(false)
+      ;(container!.querySelector('[data-testid="approval-template-publish-button"]') as HTMLButtonElement).click()
+      await flushUi()
+      ;(container!.querySelector('[data-testid="approval-publish-checklist-confirm"]') as HTMLButtonElement).click()
+      await flushUi()
+      expect(publishTemplateSpy).toHaveBeenCalledWith('tpl_handler_unknown', { policy })
     })
   })
 
