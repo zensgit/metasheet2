@@ -223,7 +223,7 @@ node --test scripts/ops/qian-stock-review-config-check.test.mjs
 | G4 | 在两个系统真实合成会话下复跑冻结基线→指定位置→生成表→查看来源，覆盖受限角色、撤权及换批 | 高，Sol / high 执行，实际 Astra 6.2 / ultra 独立审查隔离、权限与验收证据 | 已补正式 HTTP 合成来源预览与小批执行，真实写入三行并生成两个位置回执；无变化重试零写且回执稳定。双端建表、来源、受限账号、撤权通过；换批负向对照仍为明确标记的夹具模拟 |
 | G5 | 在批准的现成运行时模型上采集合成问题结果和延迟；采购员在相同账号、视图及读取窗口做手工任务对照 | 中，Sol / medium 组织，误路由交 Astra / high 复核 | 待环境、项目号和批准模型标识。已向用户询问，尚未调用企业模型或代替业务人员认可指标 |
 | G6 | 在获授权的只读窗口核对真实来源两列身份、项目、方向与父子位置；检查实际登记、最新成功回执和受限账号 | 高，Astra / high；证据冲突再用 ultra。开发模型只处理代码、合成样例及 values-free 检查结果 | 待相应现场授权和依据。真实客户内容不会自动发送给开发子代理 |
-| G7 | 固定最终版本并归档验收结果；发布代码后取得远端 CI，合并、部署与开关按已有 owner 规则执行 | 中，Sol / medium | 本地代码与验收已归档，冻结验收版本为 `385a6e8f9`；远端 CI、合并及部署仍待各自授权 |
+| G7 | 固定最终版本并归档验收结果；发布代码后取得远端 CI，合并、部署与开关按已有 owner 规则执行 | 中，Sol / medium | 本地代码与验收已归档，最新正式合成拉取验收版本为 `b54b97344`；远端 CI、合并及部署仍待各自授权 |
 
 Astra 6.3 的计划分配不等于已调用。当前会话的可委派列表尚未提供它，本机 CLI 为 `0.176.0-alpha.10`；[官方要求](https://help.openai.com/en/articles/20001275-chatgpt-work-and-codex) ChatGPT 登录的 CLI 至少 `0.177.1`。实际任务已按上表使用可用的 Astra 6.2 Ultra 与 Sol 6.2。6.3 可用后沿同一任务边界切换，不为获取模型而擅自升级应用或改变企业路由。
 
@@ -275,3 +275,5 @@ python3 scripts/ops/qian-cross-system-runtime.py \
 本轮报告使用 `SYNTHETIC_SQL_SMALL_APPLY_WRITER_RECEIPTS`，成功时分别标记 `sourcePullAttempted / sourcePullExecuted / sourcePullVerified: true`。失败时“已尝试但未核验”的执行量保持未知，不能写成未执行。来源换批的负向测试继续由隔离库模拟，单独标记 `replacementSimulation: true`；没有声称已通过真实客户来源变更。此前预置回执报告保留为其冻结版本的历史证据。
 
 全新环境完整运行通过，测试服务已清理。新增 Node 守卫与展开摘要测试 8 项、生命周期守卫 15 项通过；原有 36 项小批执行回归通过。客户来源身份、批准企业模型及采购员手工对账仍需相应现场证据，未因此标记完成。
+
+最终复跑使用原 MetaSheet 分支 `b54b97344` 与原 PLM 工作树 `2687a5b4`，从全新 PostgreSQL 迁移完成全部来源、写入器及浏览器检查，退出码为零且服务停止。对应 [values-free 结果与源码摘要](../../artifacts/qian-goal-20261212/cross-system-source-pull/summary.json) 保存本次真实合成拉取证据；客户来源与企业模型仍未接入。

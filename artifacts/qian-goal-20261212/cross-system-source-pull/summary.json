@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "synthetic": true,
+  "testedBaseline": {
+    "metasheet": "b54b97344375683d255ce78a0145a00f09282aae",
+    "plm": "2687a5b45c508509a0c2c75633fccea30f00b77d"
+  },
+  "result": {
+    "ok": true,
+    "stage": "browser",
+    "code": "PASSED",
+    "servicesStopped": true,
+    "counts": {
+      "writerRows": 3,
+      "writerPositions": 2,
+      "successfulApplies": 2,
+      "retryWrites": 0,
+      "stableReceipts": 2,
+      "frozenComparisons": 2,
+      "positionLinks": 2,
+      "singleItemPreviews": 2,
+      "reviewTables": 2,
+      "reviewedSources": 2,
+      "restrictedComparisons": 1,
+      "restrictedPositionReads": 1,
+      "restrictedPreviews": 1,
+      "sourceRevocations": 1,
+      "receiptReplacements": 1,
+      "stalePendingDrafts": 1
+    },
+    "restrictedPreviewStatus": 403,
+    "receiptBoundary": "SYNTHETIC_SQL_SMALL_APPLY_WRITER_RECEIPTS",
+    "customerSourceAccess": false,
+    "enterpriseModelCovered": false,
+    "sourcePullAttempted": true,
+    "sourcePullExecuted": true,
+    "sourcePullVerified": true,
+    "replacementSimulation": true
+  },
+  "focusedToolTests": {
+    "nodeGuardsAndSourceDigest": 8,
+    "runtimeGuards": 15,
+    "smallLaneRegression": 36
+  },
+  "sourceSha256": {
+    "scripts/ops/qian-cross-system-browser.mjs": "66673426e2a7bc5df13a0ec2c2552216100dd37e571ea7f383d034a25693cda9",
+    "scripts/ops/qian-cross-system-environment.mjs": "e98fad3f234f9f7f4f7891a747ecaaede018b3e9f50126581d0ea59d69bf40e5",
+    "scripts/ops/qian-cross-system-environment.test.mjs": "7c667a2c769d766c626392235a5719067babafbd83d353cdf16d03264dd35595",
+    "scripts/ops/qian-cross-system-fixture.mjs": "c144568b5d863a473ef28c26ba043d35d34dc798e3d5d6806ff0c91b4a3dec33",
+    "scripts/ops/qian-cross-system-fixture.test.mjs": "f2cafa54873c051d30d2e6372cfcd8b2c36c5d23448f5073f778eea13bc7a0f3",
+    "scripts/ops/qian-cross-system-runtime.py": "5edc8567a8d6a7d5b54acc2eee9551c64cff22e8fd3338343756d2659ce6fdc5",
+    "scripts/ops/qian-cross-system-pull.mjs": "cfe538fe752338587813d1609811c0fd04e68b44b991904a87b11b66d1fb95e2",
+    "scripts/ops/qian-cross-system-source.mjs": "883498978e847981a2b81fe3804338b40733a01def145f2eddd6040d8ea8a84b",
+    "scripts/ops/seed_qian_plm_review_fixture.py": "c6c1e59d4c7ce53afc58b92397ee239b40a3ca6334ba4257d0ec030adb7e5096",
+    "scripts/ops/test_qian_cross_system_runtime.py": "83e0d87aa0ff24955992031f833d8573943e4caa198ac5636f24bf3015c50ae7",
+    "scripts/ops/test_seed_qian_plm_review_fixture.py": "bb34ea609b62469774dcab4415d3f065ac1080e3d37eaa9fc14c1cb7c13b509f"
+  }
+}
