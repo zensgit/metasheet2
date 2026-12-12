@@ -544,6 +544,7 @@ shell-topbar-groups.spec.ts
 shellOrgChipState.spec.ts
 shellRecentOpens.spec.ts
 statusTag
+stock-prep-flow-context.spec.ts
 StockPreparationCodeHelp
 stockPreparationConfirmationQueue
 StockPreparationDashboardView
@@ -552,7 +553,6 @@ StockPreparationDiffSummaryExport
 StockPreparationExceptionQueueView
 StockPreparationGettingStarted
 StockPreparationHandoff
-stock-prep-flow-context.spec.ts
 StockPreparationHomeQueryLabels
 StockPreparationInstallRun
 StockPreparationInstallView

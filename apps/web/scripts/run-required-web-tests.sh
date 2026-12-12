@@ -1710,6 +1710,7 @@ exec npx vitest run \
   approval-condition-summary \
   approval-date-picker-values \
   approval-detail-field \
+  approval-detail-handler \
   approval-detail-record-table \
   approval-e2e-lifecycle \
   approval-e2e-permissions \
@@ -1720,8 +1721,6 @@ exec npx vitest run \
   approval-graph-topology-edit \
   approval-handler-node-authoring \
   approval-handler-node-config \
-  approval-detail-handler \
-  stock-prep-flow-context.spec.ts \
   approval-instant-display \
   approval-leave-preset-boundary-note \
   approval-local-day-range \
@@ -2161,6 +2160,7 @@ exec npx vitest run \
   shellOrgChipState.spec.ts \
   shellRecentOpens.spec.ts \
   statusTag \
+  stock-prep-flow-context.spec.ts \
   StockPreparationCodeHelp \
   stockPreparationConfirmationQueue \
   StockPreparationDashboardView \
