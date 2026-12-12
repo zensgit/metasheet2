@@ -37,8 +37,9 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import ts from 'typescript'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { importEdgeViolations } from '../helpers/import-edge-allowlist'
 import { PRIVILEGE_GRANT_SOURCE_TABLES } from '../../src/auth/security-action-privilege'
 import {
@@ -88,6 +89,14 @@ import {
   tally,
 } from '../helpers/authorization-input-scan'
 import type { DynamicTarget, LiteralWrite } from '../helpers/authorization-input-scan'
+
+// Vitest 1.x debounces reporter updates for 10 ms. Give it time to flush results
+// during this CPU-bound suite, before a long sequence of scans starves worker IPC.
+let completedScans = 0
+afterEach(() => {
+  completedScans += 1
+  if (completedScans % 8 === 0) return delay(20)
+})
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..')
 const SRC = 'packages/core-backend/src'
