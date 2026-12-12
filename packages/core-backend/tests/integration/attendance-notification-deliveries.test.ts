@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'crypto'
 import { Kysely, PostgresDialect } from 'kysely'
 import { Pool } from 'pg'
@@ -119,6 +119,58 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
     if (testDb) await testDb.destroy()
     if (pool) await pool.end()
     if (schemaName && dbUrl) await dropSchema(dbUrl, schemaName)
+  })
+
+  it('checks a queued DingTalk delivery against its own org after a manager moves', async () => {
+    const schema = createIsolatedSchemaName()
+    await createSchema(dbUrl!, schema)
+    const connectionString = withSearchPath(dbUrl!, schema)
+    const db = createTestDb(connectionString)
+    const testPool = new Pool({ connectionString })
+    const query: AttendanceNotificationDeliveryQuery = async (sql, binds) => {
+      const result = await testPool.query(sql, binds)
+      return { rows: result.rows, rowCount: result.rowCount }
+    }
+    const channel = new DeterministicFakeAttendanceDeliveryChannel()
+    const send = vi.spyOn(channel, 'send')
+    const queue = (org: string, key: string) => testPool.query(
+      `INSERT INTO attendance_notification_deliveries
+         (org_id, source_type, source_key, recipient_user_id, recipient_role, channel, next_attempt_at)
+       VALUES ($1, 'unscheduled_reminder', $2, 'manager', 'owner', $3, $4)`,
+      [org, key, channel.name, isolatedDeliveryDueAt],
+    )
+    const run = (enforceSessionOrg: boolean) => new AttendanceNotificationDeliveryWorker({
+      enforceSessionOrg, query, channels: [channel], quietHours: null, now: dueWorkerNow,
+    }).runBatch()
+
+    try {
+      await createAttendanceNotificationDeliveries(db)
+      await addRedeliverySafe(db)
+      await testPool.query('CREATE TABLE users (id text PRIMARY KEY, is_active boolean NOT NULL)')
+      await testPool.query('CREATE TABLE user_orgs (user_id text, org_id text, is_active boolean NOT NULL, PRIMARY KEY (user_id, org_id))')
+      await testPool.query("INSERT INTO users VALUES ('manager', true)")
+      await testPool.query("INSERT INTO user_orgs VALUES ('manager', 'org-A', true)")
+      await queue('org-A', 'before-move')
+      await testPool.query("UPDATE user_orgs SET org_id = 'org-B' WHERE user_id = 'manager'")
+      expect(await run(true)).toMatchObject({ claimed: 1, skipped: 1, sent: 0 })
+      expect(send).not.toHaveBeenCalled()
+
+      await queue('org-B', 'after-move')
+      expect(await run(true)).toMatchObject({ claimed: 1, skipped: 0, sent: 1 })
+      await queue('org-A', 'legacy')
+      expect(await run(false)).toMatchObject({ claimed: 1, skipped: 0, sent: 1 })
+      expect(send.mock.calls.map(([message]) => message.orgId)).toEqual(['org-B', 'org-A'])
+      const { rows } = await testPool.query('SELECT source_key, status, last_error FROM attendance_notification_deliveries ORDER BY source_key')
+      expect(rows).toEqual([
+        { source_key: 'after-move', status: 'sent', last_error: null },
+        { source_key: 'before-move', status: 'skipped', last_error: 'recipient_inactive_or_missing' },
+        { source_key: 'legacy', status: 'sent', last_error: null },
+      ])
+    } finally {
+      await testPool.end()
+      await db.destroy()
+      await dropSchema(dbUrl!, schema)
+    }
   })
 
   it('C5-0 notification delivery outbox — source_key uniqueness + status invariants are DB-enforced (latent schema)', async () => {
@@ -296,6 +348,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       })
 
       const worker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [new DeterministicFakeAttendanceDeliveryChannel()],
         now: () => fixedNow,
@@ -416,6 +469,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const deliveryId = insert.rows[0].id
 
       const workerB = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [new DeterministicFakeAttendanceDeliveryChannel()],
         now: () => reclaimNow,
@@ -423,6 +477,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
         workerId: 'worker-b',
       })
       const workerA = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [{
           name: 'dingtalk_work_notification',
@@ -532,6 +587,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       })
 
       const worker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [channel],
         now: () => now,
@@ -686,6 +742,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       })
       await makeOrgDeliveriesDue(publicPool, orgId)
       const worker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [channel],
         now: dueWorkerNow,
@@ -843,6 +900,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       })
       await makeOrgDeliveriesDue(publicPool, orgId)
       const worker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [dingTalkChannel, weComChannel],
         now: dueWorkerNow,
@@ -992,6 +1050,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const cardSink = { text: [] as unknown[], card: [] as unknown[] }
       await makeOrgDeliveriesDue(publicPool, orgId)
       const cardWorker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [buildChannel(cardSink)],
         now: dueWorkerNow,
@@ -1015,6 +1074,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const textSink = { text: [] as unknown[], card: [] as unknown[] }
       await makeOrgDeliveriesDue(publicPool, orgId)
       const textWorker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [buildChannel(textSink)],
         now: dueWorkerNow,
@@ -1037,6 +1097,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const fallbackSink = { text: [] as unknown[], card: [] as unknown[] }
       await makeOrgDeliveriesDue(publicPool, orgId)
       const fallbackWorker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [buildChannel(fallbackSink)],
         now: dueWorkerNow,
@@ -1056,6 +1117,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const flagOffSink = { text: [] as unknown[], card: [] as unknown[] }
       await makeOrgDeliveriesDue(publicPool, orgId)
       const flagOffWorker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [buildChannel(flagOffSink)],
         now: dueWorkerNow,
@@ -1197,6 +1259,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       })
       await makeOrgDeliveriesDue(publicPool, orgId)
       const worker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [channel],
         now: dueWorkerNow,
@@ -1349,6 +1412,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const cardSink = { text: [] as unknown[], card: [] as unknown[] }
       await makeOrgDeliveriesDue(publicPool, orgId)
       const cardWorker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [buildChannel(cardSink)],
         now: dueWorkerNow,
@@ -1372,6 +1436,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const textSink = { text: [] as unknown[], card: [] as unknown[] }
       await makeOrgDeliveriesDue(publicPool, orgId)
       const textWorker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [buildChannel(textSink)],
         now: dueWorkerNow,
@@ -1391,6 +1456,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       const flagOffSink = { text: [] as unknown[], card: [] as unknown[] }
       await makeOrgDeliveriesDue(publicPool, orgId)
       const flagOffWorker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [buildChannel(flagOffSink)],
         now: dueWorkerNow,
@@ -1487,6 +1553,7 @@ describeIfDatabase('Attendance C5 notification delivery outbox', () => {
       }
       const channel = new EmailAttendanceDeliveryChannel({ query, env: smtpEnv, createTransport: () => transport })
       const worker = new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query,
         channels: [channel],
         now: dueWorkerNow,

@@ -18502,10 +18502,11 @@ attendanceIntegrationDescribe(
       )
     }
 
-    async function runDigest(pool: Pool, org: string, now: Date, todayKey?: string): Promise<any> {
+    async function runDigest(pool: Pool, org: string, now: Date, todayKey?: string, enforceSessionOrg = false): Promise<any> {
       const seam = reportDigestSeam()
       expect(seam?.runAttendanceReportDigestOnce).toBeTruthy()
       return seam.runAttendanceReportDigestOnce(createPluginDbForTest(pool), {
+        enforceSessionOrg,
         orgId: org,
         now,
         todayKey,
@@ -18690,6 +18691,63 @@ attendanceIntegrationDescribe(
         await putDigestPolicy(adminToken, digestPolicy({ enabled: false })).catch(() => undefined)
         await cleanupDigestOrg(pool, org, userIds)
         await pool.end().catch(() => undefined)
+      }
+    })
+
+    it('a transfer leaves stale group rows but excludes the moved digest subject and manager', async () => {
+      if (!baseUrl || !attendanceIntegrationDbUrl) throw new Error('Digest integration fixture unavailable')
+      const suffix = randomUUID()
+      const org = `digest-a-${suffix}`
+      const otherOrg = `digest-b-${suffix}`
+      const subject = `subject-${suffix}`
+      const owner = `owner-${suffix}`
+      const movedSubject = `moved-subject-${suffix}`
+      const movedManager = `moved-manager-${suffix}`
+      const users = [subject, owner, movedSubject, movedManager]
+      const token = await digestAdminToken(`digest-admin-${suffix}`)
+      if (!token) throw new Error('Digest admin fixture unavailable')
+      const pool = new Pool({ connectionString: attendanceIntegrationDbUrl })
+      const now = new Date('2026-12-01T12:00:00Z')
+      try {
+        for (const id of users) await seedUser(pool, id, org)
+        const group = await seedGroup(pool, org, 'Digest group')
+        await seedMember(pool, org, group, subject)
+        await seedMember(pool, org, group, movedSubject)
+        await seedManager(pool, org, group, owner, 'owner')
+        await seedManager(pool, org, group, movedManager, 'sub_owner')
+        for (const id of [movedSubject, movedManager]) {
+          await seedUser(pool, id, otherOrg)
+          await pool.query('DELETE FROM user_orgs WHERE org_id = $1 AND user_id = $2', [org, id])
+        }
+        expect(await putDigestPolicy(token, digestPolicy({
+          daily: { enabled: true, recipients: ['self', 'owner', 'sub_owner'] },
+        }))).toBe(200)
+        getAttendancePluginForTest().resetAttendanceSettingsCacheForTests?.()
+
+        const enforced = await withEnv('true', () => runDigest(pool, org, now, undefined, true))
+        expect(enforced.cadences[0]).toMatchObject({ rowsCreated: 3, rowsExisting: 0, ownerSkipped: 1, subOwnerSkipped: 2 })
+        const jobRows = await fetchDeliveries(pool, org)
+        expect(jobRows.map(row => [row.recipient_role, row.recipient_user_id, row.status])).toEqual([
+          ['owner', owner, 'pending'], ['subject', owner, 'pending'], ['subject', subject, 'pending'],
+        ])
+        expect(JSON.stringify(jobRows)).not.toContain(movedSubject)
+        expect(JSON.stringify(jobRows)).not.toContain(movedManager)
+
+        const repeated = await withEnv('true', () => runDigest(pool, org, now, undefined, true))
+        expect(repeated.cadences[0]).toMatchObject({ rowsCreated: 0, rowsExisting: 3, ownerSkipped: 1, subOwnerSkipped: 2 })
+        expect(await fetchDeliveries(pool, org)).toEqual(jobRows)
+
+        const legacy = await withEnv('true', () => runDigest(pool, org, now, undefined, false))
+        expect(legacy.cadences[0]).toMatchObject({ rowsCreated: 1, rowsExisting: 3, ownerSkipped: 1, subOwnerSkipped: 1 })
+        const legacyRows = await fetchDeliveries(pool, org)
+        expect(legacyRows.filter(row => row.recipient_user_id === movedManager)).toMatchObject([{
+          recipient_role: 'sub_owner', status: 'pending',
+          source_key: expect.stringContaining(`:subject:${subject}:sub_owner:${movedManager}:`),
+        }])
+        expect(JSON.stringify(legacyRows)).not.toContain(movedSubject)
+      } finally {
+        await cleanupDigestOrg(pool, org, users)
+        await pool.end()
       }
     })
 
