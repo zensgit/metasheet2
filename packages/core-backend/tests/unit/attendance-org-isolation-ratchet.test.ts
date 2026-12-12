@@ -184,17 +184,17 @@ describe('AOI-3a admin config resolver route set', () => {
     .map(path => `POST /api/attendance/${path}/:id/update`)
 
   it.each([
-    {
-      key: 'GET /api/attendance/payroll-cycles/:id', method: 'GET', path: 'payroll-cycles/:id',
-      sql: "await db.query('SELECT * FROM attendance_payroll_cycles WHERE id = $1', [req.params.id])",
+    ...['payroll-cycles/:id', 'payroll-cycles/:cycleId', 'Payroll-Cycles/:id', 'payroll-cycles/:id/'].map(path => ({
+      key: 'GET /api/attendance/payroll-cycles/:id', method: 'GET', path,
+      sql: `await db.query('SELECT * FROM attendance_payroll_cycles WHERE id = $1', [req.params.${path.split(':')[1].replace('/', '')}])`,
       before: `${registration}\n      'GET',\n      '/api/attendance/payroll-cycles/:id',`,
-    },
+    })),
     {
       key: 'POST /api/attendance/leave-types/:id/update', method: 'POST', path: 'leave-types/:id/update',
       sql: "await db.query('UPDATE attendance_leave_types SET name = $2 WHERE id = $1 RETURNING *', [req.params.id, req.body.name])",
       before: "    addAttendanceIdUpdateRoute(context,\n      'PUT',\n      '/api/attendance/leave-types/:id',",
     },
-  ])('rejects an earlier duplicate for $key', ({ key, method, path, sql, before }) => {
+  ])('rejects an earlier duplicate at $method /api/attendance/$path', ({ key, method, path, sql, before }) => {
     expect(indexText).toContain(before)
     const duplicate = `${registration}
       '${method}',
@@ -246,6 +246,22 @@ ${registration}'POST', path + '/update', handler)`],
     expect(indexText).toContain(forwarded)
     expect(evaluateCommitted({ [IX]: indexText.replace(forwarded, replacement) }).problems).toEqual([
       `AOI-3a admin config resolver route set changed. Missing pairs [${aliases.join(', ')}]. Extra pairs [].`,
+    ])
+  }, HEAVY)
+
+  it('rejects crediting the update helper when a later declaration overrides it', () => {
+    const register = registration.trimStart()
+    const overwritten = appendIx(
+      'function addAttendanceIdUpdateRoute(context, method, path, handler) {',
+      `  ${register}method, path, handler)`,
+      "  if (method === 'PUT' && typeof path === 'string' && path.endsWith('/:id') && path !== '/api/attendance/leave-types/:id') {",
+      `    ${register}'POST', path + '/update', handler)`,
+      '  }',
+      '}',
+    )
+    const mounts = [...aliases, ...aliases.map(path => path.replace('POST', 'PUT').replace(/\/update$/, ''))]
+    expect(evaluateCommitted(overwritten).problems).toEqual([
+      `AOI-3a admin config resolver route set changed. Missing pairs [${mounts.join(', ')}]. Extra pairs [].`,
     ])
   }, HEAVY)
 })

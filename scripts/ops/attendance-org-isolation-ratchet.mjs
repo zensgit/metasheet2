@@ -280,6 +280,8 @@ const ADMIN_CONFIG_RESOLVER_ROUTES = new Set([
   'PUT /api/attendance/payroll-cycles/:id',
   'PUT /api/attendance/payroll-templates/:id',
 ])
+// Normalize literal mount counts while keeping the resolver census keyed by its declared paths.
+const adminConfigMountKey = (route) => route.toLowerCase().replace(/:[\w$]+/g, ':').replace(/\/+$/, '')
 const ORG_WORDS_LC = new Set(ORG_WORDS.map((word) => word.toLowerCase()))
 const SCRIPT_EXTENSION = /\.(?:c|m)?js$/
 const OBSOLETE_PIN_KEYS = ['pluginComments', 'coreComments', 'coreExtraComments', 'lexer']
@@ -692,13 +694,15 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
   }
   const countAdminConfigMount = (route) => {
     if (route) {
-      adminConfigMountCounts.set(route, (adminConfigMountCounts.get(route) ?? 0) + 1)
+      const key = adminConfigMountKey(route)
+      adminConfigMountCounts.set(key, (adminConfigMountCounts.get(key) ?? 0) + 1)
     }
   }
   const forwardedUpdateMounts = () => {
-    const helper = sourceFile.statements.find(node => ts.isFunctionDeclaration(node)
+    const helpers = sourceFile.statements.filter(node => ts.isFunctionDeclaration(node)
       && node.name?.text === 'addAttendanceIdUpdateRoute')
-    const statements = helper?.body?.statements ?? []
+    if (helpers.length !== 1) return new Set()
+    const statements = helpers[0].body?.statements ?? []
     const argsOfRegistration = (statement) => {
       const call = statement && ts.isExpressionStatement(statement) ? statement.expression : null
       return call && ts.isCallExpression(call) && !call.questionDotToken
@@ -1799,7 +1803,7 @@ export function evaluate({ source, headPins, base }) {
     problems.push(`AOI-3a admin config resolver route set changed. Missing pairs [${missingAdmin.join(', ')}]. Extra pairs [${extraAdmin.join(', ')}].`)
   }
   for (const route of ADMIN_CONFIG_RESOLVER_ROUTES) {
-    const count = adminConfigMountCounts.get(route) ?? 0
+    const count = adminConfigMountCounts.get(adminConfigMountKey(route)) ?? 0
     if (count !== 1) problems.push(`AOI-3a admin config mount registered ${count} times: ${route}.`)
   }
   const seal = measureSeal(source, headPins.seal, exclusions, headPins.tokens)
