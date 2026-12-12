@@ -81,7 +81,7 @@
                 <MtButton size="sm" variant="primary" :disabled="busy" data-testid="follow-up-save" @click="saveChanges">
                   {{ tr('保存', 'Save') }}
                 </MtButton>
-                <MtButton size="sm" :disabled="busy" data-testid="follow-up-cancel" @click="draft = null">
+                <MtButton size="sm" :disabled="busy" data-testid="follow-up-cancel" @click="cancelEdit">
                   {{ tr('取消', 'Cancel') }}
                 </MtButton>
               </div>
@@ -125,12 +125,13 @@ const props = defineProps<{
 }>()
 
 type Scope = Parameters<typeof loadFollowUpItems>[0]
+type Draft = { item: FollowUpItem; fields: FollowUpFields }
 const items = ref<FollowUpItem[]>([])
 const canExport = ref(false)
 const loaded = ref(false)
 const busy = ref(false)
 const error = ref('')
-const draft = ref<{ item: FollowUpItem; fields: FollowUpFields } | null>(null)
+const draft = ref<Draft | null>(null)
 const ownerLimit = 100
 const noteLimit = 2000
 const fieldKeys = ['status', 'owner', 'note'] as const
@@ -229,6 +230,7 @@ function reload() {
 
 function beginEdit(item: FollowUpItem) {
   if (syncSession() || busy.value || draft.value) return
+  error.value = ''
   const fields: FollowUpFields = {}
   if (item.editableFields.includes('status') && item.status !== undefined) fields.status = item.status
   if (item.editableFields.includes('owner') && item.owner !== undefined) fields.owner = item.owner
@@ -236,23 +238,69 @@ function beginEdit(item: FollowUpItem) {
   if (Object.keys(fields).length) draft.value = { item, fields }
 }
 
+function cancelEdit() {
+  draft.value = null
+  error.value = ''
+}
+
+function revalidateDraft({ item, fields }: Draft): Draft | null {
+  if (signature === 'invalid' || !item.id || !Number.isSafeInteger(item.version) || item.version < 1) return null
+  const matches = items.value.filter(row => row.id === item.id)
+  const current = matches[0]
+  if (matches.length !== 1 || !current || current.version !== item.version || !Array.isArray(current.editableFields)) return null
+  // Recheck unchanged controls, too. An editor may contain values that are no longer readable.
+  for (const key of fieldKeys) {
+    if (fields[key] === undefined) continue
+    if (!current.editableFields.includes(key) || typeof current[key] !== 'string' || current[key] !== item[key]) return null
+  }
+  return { item: current, fields }
+}
+
+async function saveAndReload(scope: Scope, editing: Draft, changed: FollowUpFields) {
+  const { item } = editing
+  let outcome: 'saved' | 'interrupted' | 'unknown' = 'unknown'
+  try {
+    const receipt = await updateFollowUpItem(scope, item, changed)
+    if (receipt?.id === item.id && receipt.version === item.version + 1) outcome = 'saved'
+  } catch (cause) {
+    const failure = cause as { status?: number; code?: string } | null
+    const status = failure?.status
+    if (failure?.code === 'VERSION_CONFLICT' || (status !== undefined && status >= 400 && status < 500)) throw cause
+    // apiFetch marks transport failures (including connection resets) with status 0.
+    if (status === 0 || (status === undefined && cause instanceof TypeError)) outcome = 'interrupted'
+  }
+  if (!scope.isCurrent()) return
+  clearItems()
+  try {
+    await readItems(scope)
+  } catch {
+    if (!scope.isCurrent()) return
+    error.value = outcome === 'saved'
+      ? tr('更改已保存，但列表刷新失败。请刷新查看，无需再次保存。', 'Changes saved. The list could not be refreshed. Refresh to view your changes without saving again.')
+      : tr('无法确认保存结果。请先刷新列表，核对最新内容。', 'Could not confirm the save. Refresh the list and check the latest changes first.')
+    return
+  }
+  if (!scope.isCurrent() || outcome === 'saved') return
+
+  // The server may have committed the write even if its response was lost. Never replay it.
+  draft.value = outcome === 'interrupted' ? revalidateDraft(editing) : null
+  error.value = draft.value
+    ? tr('未收到保存确认。刷新时事项版本未变，已保留输入。请核对后再决定是否保存。', 'No save confirmation received. The version was unchanged on refresh. Review your edits before deciding whether to save again.')
+    : tr('无法确认保存结果。列表已刷新，请先核对最新内容。', 'Could not confirm the save. Check the refreshed list before making further changes.')
+}
+
 function saveChanges() {
   if (syncSession() || !draft.value || busy.value) return
-  const { item, fields } = draft.value
+  const editing = draft.value
+  const { item, fields } = editing
   const changed = Object.fromEntries(fieldKeys
     .filter((key) => fields[key] !== undefined && fields[key] !== item[key])
     .map((key) => [key, fields[key]]))
   if (!Object.keys(changed).length) {
-    draft.value = null
+    cancelEdit()
     return
   }
-  void run(async (scope) => {
-    await updateFollowUpItem(scope, item, changed)
-    if (scope.isCurrent()) {
-      clearItems()
-      await readItems(scope)
-    }
-  })
+  void run(scope => saveAndReload(scope, editing, changed))
 }
 
 function openEvidence(item: FollowUpItem) {
