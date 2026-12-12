@@ -229,6 +229,7 @@ describe('AOI-3T scheduled auto-write', () => {
     ['missing options', undefined], ['missing policy', {}], ['undefined', { enforceSessionOrg: undefined }],
     ['string', { enforceSessionOrg: 'true' }], ['number', { enforceSessionOrg: 1 }],
   ] as const)('refuses %s before claiming a run', async (_label, options) => {
+    plugin.resetAttendanceSettingsCacheForTests()
     const db = { query: vi.fn() }
     await expect(runOnce(db, options)).rejects.toThrow(/explicit target membership policy/)
     expect(db.query).not.toHaveBeenCalled()

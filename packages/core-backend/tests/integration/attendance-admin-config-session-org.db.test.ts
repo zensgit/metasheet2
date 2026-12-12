@@ -613,21 +613,41 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
     }
   })
 
-  it('the scheduled auto-write job omits a transferred user under enforce and assigns them with policy off', async () => {
+  it('the scheduled auto-write job applies only to active members of the job org under enforce and writes stale targets with policy off', async () => {
     const orgId = 'default'
     const date = '2041-06-13'
     const member = await attendanceMember(orgId, true)
     const moved = await attendanceMember(orgId, false)
+    const inactiveMembership = await attendanceMember(orgId, false)
+    const inactiveUser = await attendanceMember(orgId, false)
+    const caseVariant = await attendanceMember(orgId, false)
+    const excludedIds = [moved.userId, inactiveMembership.userId, inactiveUser.userId, caseVariant.userId]
+    const userIds = [member.userId, ...excludedIds]
     const rule = await send(member, 'PUT', 'rules/default', { timezone: 'UTC', workingDays: [0, 1, 2, 3, 4, 5, 6] })
     expect(rule.status, rule.body.error?.code).toBe(200)
     const group = await scheduledGroup(orgId)
-    await scheduledUser(group, member.userId, date)
-    await scheduledUser(group, moved.userId, date)
+    for (const userId of userIds) await scheduledUser(group, userId, date)
     await pool.query('UPDATE user_orgs SET org_id=$1 WHERE user_id=$2 AND org_id=$3', [other.orgId, moved.userId, orgId])
+    await pool.query('UPDATE user_orgs SET is_active=false WHERE user_id=$1 AND org_id=$2', [inactiveMembership.userId, orgId])
+    await pool.query('UPDATE users SET is_active=false WHERE id=$1', [inactiveUser.userId])
+    await pool.query('UPDATE user_orgs SET org_id=$1 WHERE user_id=$2 AND org_id=$3', ['Default', caseVariant.userId, orgId])
+    const { rows: memberships } = await pool.query(
+      `SELECT m.user_id, m.org_id, m.is_active AS membership_active, u.is_active AS user_active
+       FROM user_orgs m JOIN users u ON u.id = m.user_id
+       WHERE m.user_id = ANY($1::text[])`, [userIds],
+    )
+    expect(memberships).toHaveLength(5)
+    expect(memberships).toEqual(expect.arrayContaining([
+      { user_id: member.userId, org_id: orgId, membership_active: true, user_active: true },
+      { user_id: moved.userId, org_id: other.orgId, membership_active: true, user_active: true },
+      { user_id: inactiveMembership.userId, org_id: orgId, membership_active: false, user_active: true },
+      { user_id: inactiveUser.userId, org_id: orgId, membership_active: true, user_active: false },
+      { user_id: caseVariant.userId, org_id: 'Default', membership_active: true, user_active: true },
+    ]))
     await pool.query(
       `INSERT INTO attendance_scheduler_scopes (org_id, subject_type, subject_ref, actions, scope, is_active)
        VALUES ($1, 'role_tag', 'system:attendance-auto-shift', ARRAY['dispatch']::text[], $2::jsonb, true)`,
-      [orgId, JSON.stringify({ userIds: [member.userId, moved.userId] })],
+      [orgId, JSON.stringify({ userIds })],
     )
     vi.stubEnv('ATTENDANCE_AUTO_SHIFT_MATCHING_ENABLED', 'true')
     vi.stubEnv('ATTENDANCE_AUTO_SHIFT_AUTO_WRITE_ENABLED', 'true')
@@ -659,7 +679,7 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
     )).rows
     const assignments = async () => (await pool.query(
       `SELECT user_id, org_id, shift_id, producer_run_id FROM attendance_shift_assignments
-       WHERE user_id IN ($1,$2)`, [member.userId, moved.userId],
+       WHERE user_id = ANY($1::text[])`, [userIds],
     )).rows
     try {
       const enforced = await tick(true)
@@ -672,16 +692,18 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
 
       const off = await tick(false)
       expect(off).toMatchObject({
-        ran: true, status: 'succeeded', scannedCount: 2, candidateCount: 1, appliedCount: 1, skippedCount: 1, errorCount: 0,
+        ran: true, status: 'succeeded', scannedCount: 5, candidateCount: 4, appliedCount: 4, skippedCount: 1, errorCount: 0,
       })
       const offItems = await items(off.runId)
-      expect(offItems).toHaveLength(2)
+      expect(offItems).toHaveLength(5)
       expect(offItems).toContainEqual({ user_id: member.userId, status: 'skipped', reason: 'already_scheduled' })
-      expect(offItems).toContainEqual({ user_id: moved.userId, status: 'applied', reason: null })
       const after = await assignments()
-      expect(after).toHaveLength(2)
+      expect(after).toHaveLength(5)
       expect(after).toContainEqual(memberAssignment)
-      expect(after).toContainEqual({ user_id: moved.userId, org_id: orgId, shift_id: group.shiftId, producer_run_id: off.runId })
+      for (const userId of excludedIds) {
+        expect(offItems).toContainEqual({ user_id: userId, status: 'applied', reason: null })
+        expect(after).toContainEqual({ user_id: userId, org_id: orgId, shift_id: group.shiftId, producer_run_id: off.runId })
+      }
     } finally {
       register.mockRestore()
       vi.stubEnv('ATTENDANCE_AUTO_SHIFT_AUTO_WRITE_ENABLED', 'false')
