@@ -174,6 +174,8 @@ vi.mock('../../src/auth/directory-web-login', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'directory-web-login'))
 vi.mock('../../src/directory/directory-sync', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'directory-sync'))
+vi.mock('../../src/directory/single-member-intake', async (importOriginal) =>
+  probe.wrap(await importOriginal<Record<string, unknown>>(), 'single-member-intake'))
 vi.mock('../../src/directory/account-owner-review', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'account-owner-review'))
 vi.mock('../../src/directory/directory-sync-scheduler', async (importOriginal) =>
@@ -515,7 +517,7 @@ function parseGate(gate: string): { file: string; branches: string[][] } | null 
 }
 
 // ---------------------------------------------------------------------------
-// 登记表（87 条）——`reg` = 注册文件，`gate` = 注册文件 + 门函数名链；均由「fixture 自检」对源码自证
+// 登记表（88 条）——`reg` = 注册文件，`gate` = 注册文件 + 门函数名链；均由「fixture 自检」对源码自证
 // ---------------------------------------------------------------------------
 
 interface WriteRouteEntry {
@@ -579,7 +581,7 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'admin-users', method: 'post', path: '/api/admin/users/:id/activate', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-users', method: 'post', path: '/api/admin/login-aliases/backfill', reg: 'routes/admin-users.ts', gate: 'routes/admin-users.ts ensurePlatformAdmin', family: P },
 
-  // --- routes/admin-directory.ts（24 条） ---
+  // --- routes/admin-directory.ts（29 条） ---
   { mount: 'admin-directory', method: 'post', path: '/dingtalk/work-notification/test', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'put', path: '/dingtalk/work-notification', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/dingtalk/work-notification/verify', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
@@ -593,6 +595,7 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'admin-directory', method: 'post', path: '/integrations/test', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/sync', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/sync/preview', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/single-member-intake', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/integrations/:integrationId/runs/:runId/ownership-conflicts/:accountId/retain', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/accounts/:accountId/bind', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
   { mount: 'admin-directory', method: 'post', path: '/accounts/:accountId/admit-user', reg: 'routes/admin-directory.ts', gate: 'routes/admin-directory.ts ensurePlatformAdmin', family: P },
@@ -924,12 +927,12 @@ describe('/api/admin 挂载点写路由守卫 — fixture 自检', () => {
     }
   })
 
-  it('登记表条数与分族口径固定：87 条 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
-    expect(REGISTRY).toHaveLength(87)
+  it('登记表条数与分族口径固定：88 条 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
+    expect(REGISTRY).toHaveLength(88)
     expect(REGISTRY.filter((e) => e.family === 'delegation')).toHaveLength(2)
     expect(REGISTRY.filter((e) => e.family === 'middleware')).toHaveLength(4)
     expect(REGISTRY.filter((e) => e.family === 'inline')).toHaveLength(1)
-    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(78)
+    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(79)
     expect(REGISTRY.filter((e) => e.family === 'operation')).toHaveLength(2)
     // 每条都必须带来源：reg = 该挂载点的注册文件；gate 可解析，且每条分支链的最后一环是本族的门函数
     for (const entry of REGISTRY) {
@@ -1203,6 +1206,7 @@ describe('(A) 控制组：同一请求、只改门的输入，结论必须翻面
     readonly mount: MountKey
     readonly path: string
     readonly expectDownstream?: string
+    readonly body?: Record<string, unknown>
   }
   const CONTROLS: readonly Control[] = [
     { mount: 'admin-users', path: '/api/admin/users/batch/create' },
@@ -1213,6 +1217,7 @@ describe('(A) 控制组：同一请求、只改门的输入，结论必须翻面
     { mount: 'admin-users', path: '/api/admin/users/recycle/purge' },
     { mount: 'admin-directory', path: '/integrations/test', expectDownstream: 'directory-sync.testDirectoryIntegration' },
     { mount: 'admin-directory', path: '/integrations/:integrationId/web-login', expectDownstream: 'directory-web-login.saveWebLoginSelection' },
+    { mount: 'admin-directory', path: '/integrations/:integrationId/single-member-intake', body: { externalUserId: 'fixture-member' }, expectDownstream: 'single-member-intake.claimDingTalkDirectoryMember' },
     { mount: 'admin-directory-local', path: '/departments' },
     { mount: 'admin-directory-department-bindings', path: '/sweep' },
     { mount: 'admin-directory-routing-policy', path: '/:purpose' },
@@ -1240,7 +1245,7 @@ describe('(A) 控制组：同一请求、只改门的输入，结论必须翻面
         // The migrated template writer checks a live role row, not isAdmin().
         pg.query.mockImplementation(async (sql: string) => ({ rows: sql.includes('SELECT role_id') ? [{ role_id: 'admin' }] : [] }))
       }
-      const response = await send(entry, NON_ADMIN_USER)
+      const response = await send(entry, NON_ADMIN_USER, control.body)
       expect([401, 403], label(entry)).not.toContain(response.status)
       if (entry.family === 'inline') expect(pg.query.mock.calls.some(call => String(call[0]).includes('SELECT role_id'))).toBe(true)
       if (control.expectDownstream) {

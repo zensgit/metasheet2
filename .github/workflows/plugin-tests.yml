@@ -2755,6 +2755,7 @@ jobs:
             tests/integration/directory-sync-orchestration.db.test.ts \
             tests/integration/directory-org-transfer-source-freeze.db.test.ts \
             tests/integration/directory-controlled-handover.db.test.ts \
+            tests/integration/directory-single-member-intake.db.test.ts \
             tests/integration/dingtalk-login-repair.db.test.ts \
             tests/integration/security-action-privilege.db.test.ts \
             tests/integration/directory-unbind-intent-persistence.db.test.ts \
