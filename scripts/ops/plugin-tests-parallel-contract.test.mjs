@@ -481,6 +481,14 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(reportAddition, '')
         step.run = step.run.replace(selfServiceAddition, '')
         step.run = step.run.replace(sessionOrgShadowAddition, '')
+        // Timezone display browser suite: explicit additive suite. It runs whole-file in the attendance timezone
+        // command right after the multi-timezone browser suite it was split from; the frozen original command is
+        // otherwise preserved byte-for-byte.
+        const timezoneDisplayPredecessor = '  tests/integration/attendance-multitimezone-browser.db.test.ts \\\n'
+        const timezoneDisplayAddition = '  tests/integration/attendance-timezone-display-browser.db.test.ts \\\n'
+        assert.equal(step.run.split(timezoneDisplayAddition).length - 1, 1, 'Timezone display browser DB suite must run exactly once')
+        assert.ok(step.run.includes(timezoneDisplayPredecessor + timezoneDisplayAddition), 'Keep the timezone display browser suite right after the multi-timezone browser suite')
+        step.run = step.run.replace(timezoneDisplayAddition, '')
       }
       if (suite !== 'unit' && step.name === 'Upload install log on failure') {
         assert.equal(step.with.name, `install-log-${nodeMatrix}-${suite}`)
@@ -680,17 +688,18 @@ test('attendance template wiring rejects omissions, duplicates, wrong lanes and 
   }
 })
 
-for (const file of [
-  'tests/integration/attendance-session-org-shadow.db.test.ts',
-  'tests/integration/attendance-self-service-session-org.db.test.ts',
-  'tests/integration/attendance-report-session-org.db.test.ts',
-  'tests/integration/attendance-admin-config-session-org.db.test.ts',
+for (const [file, predecessor] of [
+  ['tests/integration/attendance-session-org-shadow.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-self-service-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-report-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-admin-config-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-timezone-display-browser.db.test.ts', 'tests/integration/attendance-multitimezone-browser.db.test.ts'],
 ]) {
   test(`${file} wiring rejects omissions, duplicates, relocation, wrong lanes and unknown additions`, () => {
     const exclusion = readFileSync(new URL('../../packages/core-backend/vitest.config.ts', import.meta.url), 'utf8')
     assert.ok(isQuotedInTestExclude(exclusion, file), file)
     const line = `  ${file} \\\n`
-    const anchor = '  tests/integration/attendance-punch-org-resolution.db.test.ts \\\n'
+    const anchor = `  ${predecessor} \\\n`
     const doc = parseYamlDocument(workflow)
     const attendanceStep = candidate => candidate.jobs['attendance-db'].steps.find(entry => entry.id === 'attendance-real-db-integration')
     const otherLane = candidate => candidate.jobs['runtime-db'].steps.find(entry => entry.run)
