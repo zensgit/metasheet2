@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { Client } from 'pg'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as cleaningAuthority from '../../src/attendance/attendance-multitable-cleaning-authority'
-import { getObjectFieldId } from '../../src/multitable/provisioning'
+import { getObjectFieldId, getObjectSheetId } from '../../src/multitable/provisioning'
 import { attachOwnedPoolTerminationHandler } from '../helpers/scratch-database'
 import {
   createP11ScratchDatabase, dropP11ScratchDatabase, migrateP11ScratchDatabase, p11MainPool,
@@ -314,6 +314,127 @@ describe('AOI-2 record writes through HTTP and PostgreSQL', () => {
       expect(legacy.edits).toEqual([expect.objectContaining({ org_id: other.orgId, record_id: foreign.recordId })])
       expect([legacy.calculations, legacy.operations, legacy.events]).toEqual([[], [], []])
       expect(await snapshot(own)).toEqual(after)
+    } finally {
+      await activate(true)
+    }
+  }, 60_000)
+
+  it('P52128 syncs a member into A and writes the foreign name only with enforcement off', async () => {
+    const own = await fixture.user(false)
+    const ownName = 'Org A Member'
+    const foreignName = 'Org B Member'
+    await pool.query('UPDATE users SET name = $2 WHERE id = $1', [own.userId, ownName])
+    await pool.query('UPDATE users SET name = $2 WHERE id = $1', [memberB.userId, foreignName])
+
+    const sync = (userId: string) => fixture.request('/api/attendance/report-period-summaries/sync', memberA.token, {
+      orgId: memberA.orgId, userId, from: '2026-01-05', to: '2026-01-05',
+    })
+    const projectId = memberA.orgId + ':attendance'
+    const objectId = 'attendance_report_period_summaries'
+    const sheetId = getObjectSheetId(projectId, objectId)
+    const userField = getObjectFieldId(projectId, objectId, 'user_id')
+    const nameField = getObjectFieldId(projectId, objectId, 'employee_name')
+    const readSheet = async () => (await pool.query<{ data: Record<string, unknown>; version: number }>(
+      'SELECT data, version FROM meta_records WHERE sheet_id = $1 ORDER BY id', [sheetId],
+    )).rows
+
+    const accepted = await sync(own.userId)
+    expect(accepted.status, accepted.body.error?.code).toBe(200)
+    expect(accepted.body.data).toMatchObject({ synced: 1, created: 1, failed: 0 })
+    const before = await readSheet()
+    expect(before).toContainEqual(expect.objectContaining({
+      data: expect.objectContaining({ [userField]: own.userId, [nameField]: ownName }),
+    }))
+
+    const foreign = await sync(memberB.userId)
+    const absent = await sync(randomUUID())
+    expect(foreign.status).toBe(200)
+    expect(foreign.body.data).toMatchObject({ synced: 0, created: 0, failedUsers: [] })
+    expect(foreign.raw).not.toContain(foreignName)
+    expect({ status: foreign.status, raw: foreign.raw }).toEqual({ status: absent.status, raw: absent.raw })
+    const after = await readSheet()
+    expect(after).toEqual(before)
+    expect(after.some(row => row.data[userField] === memberB.userId)).toBe(false)
+    expect(JSON.stringify(after)).not.toContain(foreignName)
+
+    try {
+      await activate(false)
+      const legacy = await sync(memberB.userId)
+      expect(legacy.status, legacy.body.error?.code).toBe(200)
+      expect(legacy.body.data).toMatchObject({ synced: 1, created: 1, failed: 0 })
+      expect(await readSheet()).toContainEqual(expect.objectContaining({
+        data: expect.objectContaining({ [userField]: memberB.userId, [nameField]: foreignName }),
+      }))
+    } finally {
+      await activate(true)
+    }
+  }, 60_000)
+
+  it('P51877/P51936 filter stored period-job targets when the page runs', async () => {
+    // A fresh org gives this case its own sheet, including when the direct-sync case ran first.
+    const admin = await member(randomUUID(), false)
+    const foreignName = 'Org B Queued Member'
+    await pool.query('UPDATE users SET name = $2 WHERE id = $1', [memberB.userId, foreignName])
+    const route = '/api/attendance/report-sync-jobs'
+    const createJob = async (targetId: string) => {
+      const userSelection = { userIds: [targetId] }
+      const created = await fixture.request(route, admin.token, {
+        orgId: admin.orgId, kind: 'period_summaries', mode: 'manual_step', userSelection,
+        periodSource: { from: '2026-01-06', to: '2026-01-06' },
+      })
+      expect(created.status, created.body.error?.code).toBe(201)
+      expect(created.body.data).toMatchObject({ orgId: admin.orgId, status: 'queued', userSelection })
+      return { id: created.body.data.id as string, userSelection }
+    }
+    const runPage = async (job: Awaited<ReturnType<typeof createJob>>) => {
+      const result = await fixture.request(`${route}/${job.id}/run-next-page`, admin.token, { orgId: admin.orgId })
+      expect(result.status, result.body.error?.code).toBe(200)
+      expect(result.body.data.job).toMatchObject({ ...job, orgId: admin.orgId, status: 'completed', error: null })
+      return result
+    }
+    const projectId = admin.orgId + ':attendance'
+    const objectId = 'attendance_report_period_summaries'
+    const sheetId = getObjectSheetId(projectId, objectId)
+    const userField = getObjectFieldId(projectId, objectId, 'user_id')
+    const nameField = getObjectFieldId(projectId, objectId, 'employee_name')
+    const readSheet = async () => (await pool.query<{ data: Record<string, unknown> }>(
+      'SELECT data FROM meta_records WHERE sheet_id = $1 ORDER BY id', [sheetId],
+    )).rows
+
+    try {
+      await activate(false)
+      const foreignJob = await createJob(memberB.userId)
+      const missingJob = await createJob(randomUUID())
+      await activate(true)
+      const foreign = await runPage(foreignJob)
+      const missing = await runPage(missingJob)
+      expect(foreign.body.data.pageResult).toMatchObject({ usersScanned: 0, synced: 0, created: 0, failedUsers: [] })
+      expect(foreign.raw).not.toContain(foreignName)
+      const emptyPage = JSON.stringify(foreign.body.data.pageResult)
+      expect(foreign.raw).toContain('"pageResult":' + emptyPage)
+      expect(missing.raw).toContain('"pageResult":' + emptyPage)
+
+      // Compare the entire wire body, substituting only independently generated job identity,
+      // the submitted selector and timestamps. Cursor, totals, lastResult and pageResult stay in the comparison.
+      const job = foreign.body.data.job
+      const other = missing.body.data.job
+      const expectedJob = {
+        ...job, ...missingJob,
+        createdAt: other.createdAt, startedAt: other.startedAt, finishedAt: other.finishedAt, updatedAt: other.updatedAt,
+      }
+      expect(missing.raw).toBe(foreign.raw.replace(JSON.stringify(job), JSON.stringify(expectedJob)))
+      expect(await readSheet()).toEqual([])
+
+      const memberPage = await runPage(await createJob(admin.userId))
+      expect(memberPage.body.data.pageResult).toMatchObject({ usersScanned: 1, created: 1, failed: 0 })
+      expect(await readSheet()).toEqual([{ data: expect.objectContaining({ [userField]: admin.userId }) }])
+
+      await activate(false)
+      const legacy = await runPage(await createJob(memberB.userId))
+      expect(legacy.body.data.pageResult).toMatchObject({ usersScanned: 1, created: 1, failed: 0 })
+      expect(await readSheet()).toContainEqual({
+        data: expect.objectContaining({ [userField]: memberB.userId, [nameField]: foreignName }),
+      })
     } finally {
       await activate(true)
     }

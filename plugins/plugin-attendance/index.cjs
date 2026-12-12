@@ -3012,7 +3012,7 @@ async function loadAttendanceReportRecordsSyncUserPage(db, orgId, from, to, opti
       userSelection: 'allUsers',
     }
   } catch (error) {
-    if (!isDatabaseSchemaError(error)) throw error
+    if (options.requireActiveMembers || !isDatabaseSchemaError(error)) throw error
     const countRows = await db.query(
       `SELECT COUNT(*)::int AS total
        FROM (
@@ -3879,6 +3879,9 @@ async function executeAttendanceReportSyncJobPage(context, db, orgId, logger, jo
     }
   }
   if (job.kind === 'period_summaries') {
+    if (typeof options.requireActiveMembers !== 'boolean') {
+      throw new Error('Period summary sync requires an explicit target membership policy')
+    }
     const resolver = options.resolvePeriod || resolveAttendanceReportPeriodSyncPeriod
     const resolvedPeriod = await resolver(db, orgId, job.periodSource)
     if (!resolvedPeriod.ok) return resolvedPeriod
@@ -3888,6 +3891,7 @@ async function executeAttendanceReportSyncJobPage(context, db, orgId, logger, jo
       result: await writer(context, db, orgId, logger, {
         period: resolvedPeriod.period,
         ...userParams,
+        ...(options.requireActiveMembers === true ? { requireActiveMembers: true } : {}),
       }),
     }
   }
@@ -4075,7 +4079,7 @@ async function claimOrCreateAttendanceReportSyncScheduledJob(db, orgId, idempote
 // Per-org worker: exported standalone (in addition to the top-level runAttendanceReportSyncScheduledTriggerOnce)
 // so tests can exercise claim/page/idempotency/throttle against ONE known org without depending on
 // resolveAttendanceReportSyncScheduledTriggerOrgIds's cross-test-shared attendance_rules scan.
-async function runAttendanceReportSyncScheduledTriggerForOrg(context, db, orgId, logger, trigger, now, emitEvent) {
+async function runAttendanceReportSyncScheduledTriggerForOrg(context, db, orgId, logger, trigger, now, emitEvent, runOptions = {}) {
   const rule = await loadDefaultRule(db, orgId)
   const workDate = toWorkDate(now, rule.timezone)
   const idempotencyKey = buildAttendanceReportSyncScheduledTriggerIdempotencyKey(trigger.cadence, workDate, now, rule.timezone)
@@ -4105,7 +4109,10 @@ async function runAttendanceReportSyncScheduledTriggerForOrg(context, db, orgId,
   // lockAttendanceReportSyncJobForRun (inside runAttendanceReportSyncJobNextPage) is the single source of
   // truth for "is this job runnable right now": JOB_TERMINAL (already completed/canceled this period) and
   // JOB_LOCKED (raced by a concurrent tick/leader) are both benign skips here, not errors.
-  const pageRun = await runAttendanceReportSyncJobNextPage(context, db, orgId, logger, claim.job.id, { now })
+  const pageRun = await runAttendanceReportSyncJobNextPage(context, db, orgId, logger, claim.job.id, {
+    now,
+    requireActiveMembers: runOptions.requireActiveMembers,
+  })
   if (!pageRun.ok) {
     const reason = pageRun.code === 'JOB_TERMINAL' ? 'already_completed' : (pageRun.code || 'RUN_FAILED')
     return { orgId, claimed: false, reason, jobId: claim.job.id, workDate, idempotencyKey }
@@ -4147,7 +4154,9 @@ async function runAttendanceReportSyncScheduledTriggerOnce(context, db, logger =
   const orgs = []
   for (const orgId of orgIds) {
     try {
-      orgs.push(await runAttendanceReportSyncScheduledTriggerForOrg(context, db, orgId, logger, trigger, now, options.emitEvent))
+      orgs.push(await runAttendanceReportSyncScheduledTriggerForOrg(context, db, orgId, logger, trigger, now, options.emitEvent, {
+        requireActiveMembers: options.requireActiveMembers,
+      }))
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       logger?.warn?.('attendance report sync scheduled trigger failed for org', { orgId, error: message })
@@ -4324,13 +4333,38 @@ async function loadAttendancePeriodSummaryEmployeeInfo(db, orgId, userId, from, 
      LIMIT 1`,
     [userId, orgId, from, to],
   )
-  const row = rows[0] ?? {}
+  return attendancePeriodSummaryEmployeeFromRow(rows[0] ?? {}, userId)
+}
+
+function attendancePeriodSummaryEmployeeFromRow(row, userId) {
   const metaRow = { meta: normalizeMetadata(row.meta) }
   return {
     employeeName: firstNonEmptyValue(row.user_name, row.username, userId),
     department: firstNonEmptyValue(readAttendanceRecordMeta(metaRow, ['department', '部门'])),
     attendanceGroup: firstNonEmptyValue(readAttendanceRecordMeta(metaRow, ['attendanceGroup', 'attendance_group', '考勤组'])),
   }
+}
+
+// AOI-2T. Read the name and latest in-org metadata in the same snapshot that admits the target.
+async function loadActiveAttendancePeriodSummaryEmployees(db, orgId, userIds, period) {
+  const employees = new Map()
+  if (!userIds.length) return employees
+  const rows = await db.query(
+    `SELECT uo.org_id, uo.user_id, u.name AS user_name, u.username,
+            (SELECT ar.meta FROM attendance_current_records ar
+              WHERE ar.org_id = uo.org_id AND ar.user_id = uo.user_id
+                AND ar.work_date BETWEEN $3 AND $4
+              ORDER BY ar.work_date DESC LIMIT 1) AS meta
+       FROM user_orgs uo
+       JOIN users u ON u.id = uo.user_id
+      WHERE uo.org_id = $1 AND uo.user_id = ANY($2::text[])
+        AND uo.is_active = true AND u.is_active = true`,
+    [orgId, userIds, period.from, period.to],
+  )
+  for (const row of rows) {
+    if (row.org_id === orgId) employees.set(row.user_id, attendancePeriodSummaryEmployeeFromRow(row, row.user_id))
+  }
+  return employees
 }
 
 async function resolveAttendanceReportPeriodSyncPeriod(db, orgId, params = {}) {
@@ -4499,7 +4533,7 @@ async function syncAttendanceReportPeriodSummary(context, db, orgId, logger, par
       summaryWithSubtype,
       summaryFormulaFields,
     )
-    const employee = await loadAttendancePeriodSummaryEmployeeInfo(db, orgId, userId, period.from, period.to)
+    const employee = params.employee ?? await loadAttendancePeriodSummaryEmployeeInfo(db, orgId, userId, period.from, period.to)
     const rowKey = attendanceReportPeriodSummaryRowKey(orgId, userId, period)
     const logical = {
       [ATTENDANCE_REPORT_PERIOD_SUMMARIES_FIELDS.rowKey]: rowKey,
@@ -4643,7 +4677,23 @@ async function syncAttendanceReportPeriodSummariesForUsers(context, db, orgId, l
     : await loadAttendanceReportRecordsSyncUserPage(db, orgId, period.from, period.to, {
       page: params?.page,
       pageSize: params?.pageSize,
+      requireActiveMembers: params?.requireActiveMembers,
     })
+
+  const employees = params?.requireActiveMembers
+    ? await loadActiveAttendancePeriodSummaryEmployees(db, orgId, selection.userIds, period)
+    : null
+  if (employees) {
+    selection.userIds = selection.userIds.filter(userId => employees.has(userId))
+    if (selection.userSelection === 'explicit') {
+      selection.totalUsers = selection.userIds.length
+      selection.pageSize = selection.userIds.length
+    }
+  }
+  const syncUser = userId => syncAttendanceReportPeriodSummary(context, db, orgId, logger, {
+    period, userId, employee: employees?.get(userId),
+  })
+  if (params?.singleUser && selection.userIds.length === 1) return syncUser(selection.userIds[0])
 
   const aggregate = createAttendanceReportRecordsSyncEmptyResult({
     totalUsers: selection.totalUsers,
@@ -4661,7 +4711,7 @@ async function syncAttendanceReportPeriodSummariesForUsers(context, db, orgId, l
   for (const userId of selection.userIds) {
     aggregate.usersScanned += 1
     try {
-      const result = await syncAttendanceReportPeriodSummary(context, db, orgId, logger, { period, userId })
+      const result = await syncUser(userId)
       if (result.degraded) {
         return {
           ...aggregate,
@@ -52245,7 +52295,9 @@ module.exports = {
         try {
           const orgId = await resolveAttendanceReportOrgV1(req, res, 'POST /api/attendance/report-sync-jobs/:id/run-next-page')
           if (!orgId) return
-          const result = await runAttendanceReportSyncJobNextPage(context, db, orgId, logger, req.params.id)
+          const result = await runAttendanceReportSyncJobNextPage(context, db, orgId, logger, req.params.id, {
+            requireActiveMembers: attendanceSessionOrgEnforce,
+          })
           if (!result.ok) {
             res.status(result.status || 400).json({
               ok: false,
@@ -52502,18 +52554,15 @@ module.exports = {
             return
           }
           const period = resolvedPeriod.period
-          const result = explicitUserIds.length === 1 && parsed.data.allUsers !== true && !Array.isArray(parsed.data.userIds)
-            ? await syncAttendanceReportPeriodSummary(context, db, orgId, logger, {
-              period,
-              userId: explicitUserIds[0],
-            })
-            : await syncAttendanceReportPeriodSummariesForUsers(context, db, orgId, logger, {
-              period,
-              userIds: explicitUserIds,
-              allUsers: parsed.data.allUsers,
-              page: parsed.data.page,
-              pageSize: parsed.data.pageSize,
-            })
+          const result = await syncAttendanceReportPeriodSummariesForUsers(context, db, orgId, logger, {
+            period,
+            userIds: explicitUserIds,
+            allUsers: parsed.data.allUsers,
+            page: parsed.data.page,
+            pageSize: parsed.data.pageSize,
+            singleUser: explicitUserIds.length === 1 && !Array.isArray(parsed.data.userIds),
+            requireActiveMembers: attendanceSessionOrgEnforce,
+          })
           if (result.degraded) {
             res.json({
               ok: true,
@@ -53298,7 +53347,10 @@ module.exports = {
 	      }
 	      reportSyncScheduledTriggerSchedulerUnregister = context.services?.attendanceScheduler?.registerJob?.({
 	        name: 'attendance-report-sync-scheduled',
-	        run: () => runAttendanceReportSyncScheduledTriggerOnce(context, db, logger, { emitEvent }),
+	        run: () => runAttendanceReportSyncScheduledTriggerOnce(context, db, logger, {
+	          emitEvent,
+	          requireActiveMembers: attendanceSessionOrgEnforce,
+	        }),
 	      }) ?? null
 	      // S3 annual-leave accrual scheduled trigger (design-lock
 	      // attendance-annual-leave-accrual-scheduler-s3-design-lock-20260710). Registration is harmless — the

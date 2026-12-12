@@ -1,0 +1,738 @@
+{
+  "base": "cf08f704945c392f808fe41e1b308c1c2128a2bd",
+  "scenarios": {
+    "manual": {
+      "created": {
+        "result": {
+          "status": 201,
+          "bytes": "{\"ok\":true,\"data\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"orgId\":\"org-a\",\"kind\":\"period_summaries\",\"status\":\"queued\",\"mode\":\"manual_step\",\"createdBy\":\"admin-a\",\"periodSource\":{\"from\":\"2026-12-02\",\"to\":\"2026-12-02\"},\"userSelection\":{\"userIds\":[\"member-b\",\"member-a\",\"unknown-target\"]},\"cursor\":{\"nextPage\":1,\"pageSize\":50,\"hasNextPage\":true},\"totals\":{\"usersScanned\":0,\"usersSynced\":0,\"usersFailed\":0,\"synced\":0,\"rowsSynced\":0,\"created\":0,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0},\"lastResult\":{},\"error\":null,\"idempotencyKey\":null,\"lockedAt\":null,\"startedAt\":null,\"finishedAt\":null,\"createdAt\":\"2026-12-02T03:04:05.000Z\",\"updatedAt\":\"2026-12-02T03:04:05.000Z\"}}",
+          "headers": {}
+        },
+        "row": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "org_id": "org-a",
+          "kind": "period_summaries",
+          "status": "queued",
+          "mode": "manual_step",
+          "created_by": "admin-a",
+          "period_source": {
+            "from": "2026-12-02",
+            "to": "2026-12-02"
+          },
+          "user_selection": {
+            "userIds": [
+              "member-b",
+              "member-a",
+              "unknown-target"
+            ]
+          },
+          "cursor": {
+            "nextPage": 1,
+            "pageSize": 50,
+            "hasNextPage": true
+          },
+          "totals": {
+            "usersScanned": 0,
+            "usersSynced": 0,
+            "usersFailed": 0,
+            "synced": 0,
+            "rowsSynced": 0,
+            "created": 0,
+            "patched": 0,
+            "repaired": 0,
+            "conflicts": 0,
+            "skipped": 0,
+            "failed": 0,
+            "duplicateRowKeys": 0
+          },
+          "last_result": {},
+          "error": null,
+          "idempotency_key": null,
+          "locked_at": null,
+          "started_at": null,
+          "finished_at": null,
+          "created_at": "2026-12-02T03:04:05.000Z",
+          "updated_at": "2026-12-02T03:04:05.000Z"
+        },
+        "calls": [
+          0,
+          1
+        ]
+      },
+      "ran": {
+        "result": {
+          "status": 200,
+          "bytes": "{\"ok\":true,\"data\":{\"job\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"orgId\":\"org-a\",\"kind\":\"period_summaries\",\"status\":\"completed\",\"mode\":\"manual_step\",\"createdBy\":\"admin-a\",\"periodSource\":{\"from\":\"2026-12-02\",\"to\":\"2026-12-02\"},\"userSelection\":{\"userIds\":[\"member-b\",\"member-a\",\"unknown-target\"]},\"cursor\":{\"nextPage\":1,\"pageSize\":50,\"hasNextPage\":false},\"totals\":{\"usersScanned\":3,\"usersSynced\":3,\"usersFailed\":0,\"synced\":3,\"rowsSynced\":3,\"created\":3,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0},\"lastResult\":{\"periodType\":\"date_range\",\"periodKey\":\"range:2026-12-02:2026-12-02\",\"cycleId\":null,\"from\":\"2026-12-02\",\"to\":\"2026-12-02\",\"totalUsers\":3,\"page\":1,\"pageSize\":3,\"hasNextPage\":false,\"usersScanned\":3,\"usersSynced\":3,\"usersFailed\":0,\"synced\":3,\"rowsSynced\":3,\"created\":3,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0,\"fieldFingerprint\":\"dd858f19951cf8e4844483b1312200fe31887e48\",\"syncedAt\":\"2026-12-02T03:04:05.000Z\",\"multitable\":{\"available\":true,\"projectId\":\"org-a:attendance\",\"sheetId\":\"org-a:attendance/attendance_report_period_summaries\",\"viewId\":null}},\"error\":null,\"idempotencyKey\":null,\"lockedAt\":null,\"startedAt\":\"2026-12-02T03:04:05.000Z\",\"finishedAt\":\"2026-12-02T03:04:05.000Z\",\"createdAt\":\"2026-12-02T03:04:05.000Z\",\"updatedAt\":\"2026-12-02T03:04:05.000Z\"},\"pageResult\":{\"synced\":3,\"rowsSynced\":3,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"created\":3,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0,\"usersScanned\":3,\"usersSynced\":3,\"usersFailed\":0,\"failedUsers\":[],\"totalUsers\":3,\"page\":1,\"pageSize\":3,\"hasNextPage\":false,\"userSelection\":\"explicit\",\"periodType\":\"date_range\",\"periodKey\":\"range:2026-12-02:2026-12-02\",\"cycleId\":null,\"from\":\"2026-12-02\",\"to\":\"2026-12-02\",\"fieldFingerprint\":\"dd858f19951cf8e4844483b1312200fe31887e48\",\"syncedAt\":\"2026-12-02T03:04:05.000Z\",\"multitable\":{\"available\":true,\"degraded\":false,\"projectId\":\"org-a:attendance\",\"objectId\":\"attendance_report_period_summaries\",\"baseId\":\"org-a:attendance\",\"sheetId\":\"org-a:attendance/attendance_report_period_summaries\",\"viewId\":null}}}}",
+          "headers": {}
+        },
+        "row": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "org_id": "org-a",
+          "kind": "period_summaries",
+          "status": "completed",
+          "mode": "manual_step",
+          "created_by": "admin-a",
+          "period_source": {
+            "from": "2026-12-02",
+            "to": "2026-12-02"
+          },
+          "user_selection": {
+            "userIds": [
+              "member-b",
+              "member-a",
+              "unknown-target"
+            ]
+          },
+          "cursor": {
+            "nextPage": 1,
+            "pageSize": 50,
+            "hasNextPage": false
+          },
+          "totals": {
+            "usersScanned": 3,
+            "usersSynced": 3,
+            "usersFailed": 0,
+            "synced": 3,
+            "rowsSynced": 3,
+            "created": 3,
+            "patched": 0,
+            "repaired": 0,
+            "conflicts": 0,
+            "skipped": 0,
+            "failed": 0,
+            "duplicateRowKeys": 0
+          },
+          "last_result": {
+            "periodType": "date_range",
+            "periodKey": "range:2026-12-02:2026-12-02",
+            "cycleId": null,
+            "from": "2026-12-02",
+            "to": "2026-12-02",
+            "totalUsers": 3,
+            "page": 1,
+            "pageSize": 3,
+            "hasNextPage": false,
+            "usersScanned": 3,
+            "usersSynced": 3,
+            "usersFailed": 0,
+            "synced": 3,
+            "rowsSynced": 3,
+            "created": 3,
+            "patched": 0,
+            "repaired": 0,
+            "conflicts": 0,
+            "skipped": 0,
+            "failed": 0,
+            "duplicateRowKeys": 0,
+            "fieldFingerprint": "dd858f19951cf8e4844483b1312200fe31887e48",
+            "syncedAt": "2026-12-02T03:04:05.000Z",
+            "multitable": {
+              "available": true,
+              "projectId": "org-a:attendance",
+              "sheetId": "org-a:attendance/attendance_report_period_summaries",
+              "viewId": null
+            }
+          },
+          "error": null,
+          "idempotency_key": null,
+          "locked_at": null,
+          "started_at": "2026-12-02T03:04:05.000Z",
+          "finished_at": "2026-12-02T03:04:05.000Z",
+          "created_at": "2026-12-02T03:04:05.000Z",
+          "updated_at": "2026-12-02T03:04:05.000Z"
+        },
+        "calls": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          4,
+          5,
+          8,
+          9,
+          10,
+          4,
+          5,
+          10,
+          11,
+          12,
+          13,
+          3,
+          4,
+          5,
+          6,
+          7,
+          4,
+          5,
+          8,
+          14,
+          15,
+          4,
+          5,
+          15,
+          16,
+          17,
+          18,
+          3,
+          4,
+          5,
+          6,
+          7,
+          4,
+          5,
+          8,
+          19,
+          20,
+          4,
+          5,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25
+        ]
+      }
+    },
+    "schedulerExisting": {
+      "queued": {
+        "result": {
+          "status": 201,
+          "bytes": "{\"ok\":true,\"data\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"orgId\":\"org-a\",\"kind\":\"period_summaries\",\"status\":\"queued\",\"mode\":\"enqueue\",\"createdBy\":\"admin-a\",\"periodSource\":{\"from\":\"2026-12-02\",\"to\":\"2026-12-02\"},\"userSelection\":{\"userIds\":[\"member-b\",\"member-a\"]},\"cursor\":{\"nextPage\":1,\"pageSize\":50,\"hasNextPage\":true},\"totals\":{\"usersScanned\":0,\"usersSynced\":0,\"usersFailed\":0,\"synced\":0,\"rowsSynced\":0,\"created\":0,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0},\"lastResult\":{},\"error\":null,\"idempotencyKey\":\"scheduled-report-sync:daily_records:2026-12-02\",\"lockedAt\":null,\"startedAt\":null,\"finishedAt\":null,\"createdAt\":\"2026-12-02T03:04:05.000Z\",\"updatedAt\":\"2026-12-02T03:04:05.000Z\"}}",
+          "headers": {}
+        },
+        "row": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "org_id": "org-a",
+          "kind": "period_summaries",
+          "status": "queued",
+          "mode": "enqueue",
+          "created_by": "admin-a",
+          "period_source": {
+            "from": "2026-12-02",
+            "to": "2026-12-02"
+          },
+          "user_selection": {
+            "userIds": [
+              "member-b",
+              "member-a"
+            ]
+          },
+          "cursor": {
+            "nextPage": 1,
+            "pageSize": 50,
+            "hasNextPage": true
+          },
+          "totals": {
+            "usersScanned": 0,
+            "usersSynced": 0,
+            "usersFailed": 0,
+            "synced": 0,
+            "rowsSynced": 0,
+            "created": 0,
+            "patched": 0,
+            "repaired": 0,
+            "conflicts": 0,
+            "skipped": 0,
+            "failed": 0,
+            "duplicateRowKeys": 0
+          },
+          "last_result": {},
+          "error": null,
+          "idempotency_key": "scheduled-report-sync:daily_records:2026-12-02",
+          "locked_at": null,
+          "started_at": null,
+          "finished_at": null,
+          "created_at": "2026-12-02T03:04:05.000Z",
+          "updated_at": "2026-12-02T03:04:05.000Z"
+        },
+        "calls": [
+          26,
+          1
+        ]
+      },
+      "ran": {
+        "result": {
+          "ran": true,
+          "cadence": "daily",
+          "orgs": [
+            {
+              "orgId": "org-a",
+              "claimed": true,
+              "jobId": "11111111-1111-4111-8111-111111111111",
+              "status": "completed",
+              "freshlyCreated": false,
+              "totals": {
+                "usersScanned": 2,
+                "usersSynced": 2,
+                "usersFailed": 0,
+                "synced": 2,
+                "rowsSynced": 2,
+                "created": 2,
+                "patched": 0,
+                "repaired": 0,
+                "conflicts": 0,
+                "skipped": 0,
+                "failed": 0,
+                "duplicateRowKeys": 0
+              },
+              "error": null,
+              "workDate": "2026-12-02",
+              "idempotencyKey": "scheduled-report-sync:daily_records:2026-12-02"
+            }
+          ]
+        },
+        "row": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "org_id": "org-a",
+          "kind": "period_summaries",
+          "status": "completed",
+          "mode": "enqueue",
+          "created_by": "admin-a",
+          "period_source": {
+            "from": "2026-12-02",
+            "to": "2026-12-02"
+          },
+          "user_selection": {
+            "userIds": [
+              "member-b",
+              "member-a"
+            ]
+          },
+          "cursor": {
+            "nextPage": 1,
+            "pageSize": 50,
+            "hasNextPage": false
+          },
+          "totals": {
+            "usersScanned": 2,
+            "usersSynced": 2,
+            "usersFailed": 0,
+            "synced": 2,
+            "rowsSynced": 2,
+            "created": 2,
+            "patched": 0,
+            "repaired": 0,
+            "conflicts": 0,
+            "skipped": 0,
+            "failed": 0,
+            "duplicateRowKeys": 0
+          },
+          "last_result": {
+            "periodType": "date_range",
+            "periodKey": "range:2026-12-02:2026-12-02",
+            "cycleId": null,
+            "from": "2026-12-02",
+            "to": "2026-12-02",
+            "totalUsers": 2,
+            "page": 1,
+            "pageSize": 2,
+            "hasNextPage": false,
+            "usersScanned": 2,
+            "usersSynced": 2,
+            "usersFailed": 0,
+            "synced": 2,
+            "rowsSynced": 2,
+            "created": 2,
+            "patched": 0,
+            "repaired": 0,
+            "conflicts": 0,
+            "skipped": 0,
+            "failed": 0,
+            "duplicateRowKeys": 0,
+            "fieldFingerprint": "dd858f19951cf8e4844483b1312200fe31887e48",
+            "syncedAt": "2026-12-02T03:04:05.000Z",
+            "multitable": {
+              "available": true,
+              "projectId": "org-a:attendance",
+              "sheetId": "org-a:attendance/attendance_report_period_summaries",
+              "viewId": null
+            }
+          },
+          "error": null,
+          "idempotency_key": "scheduled-report-sync:daily_records:2026-12-02",
+          "locked_at": null,
+          "started_at": "2026-12-02T03:04:05.000Z",
+          "finished_at": "2026-12-02T03:04:05.000Z",
+          "created_at": "2026-12-02T03:04:05.000Z",
+          "updated_at": "2026-12-02T03:04:05.000Z"
+        },
+        "calls": [
+          27,
+          28,
+          29,
+          30,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          4,
+          5,
+          8,
+          9,
+          10,
+          4,
+          5,
+          10,
+          11,
+          12,
+          13,
+          3,
+          4,
+          5,
+          6,
+          7,
+          4,
+          5,
+          8,
+          14,
+          15,
+          4,
+          5,
+          15,
+          16,
+          17,
+          18,
+          31,
+          32
+        ]
+      }
+    },
+    "schedulerDaily": {
+      "ran": {
+        "result": {
+          "ran": true,
+          "cadence": "daily",
+          "orgs": [
+            {
+              "orgId": "org-a",
+              "claimed": true,
+              "jobId": "11111111-1111-4111-8111-111111111111",
+              "status": "completed",
+              "freshlyCreated": true,
+              "totals": {
+                "usersScanned": 1,
+                "usersSynced": 1,
+                "usersFailed": 0,
+                "synced": 0,
+                "rowsSynced": 0,
+                "created": 0,
+                "patched": 0,
+                "repaired": 0,
+                "conflicts": 0,
+                "skipped": 0,
+                "failed": 0,
+                "duplicateRowKeys": 0
+              },
+              "error": null,
+              "workDate": "2026-12-02",
+              "idempotencyKey": "scheduled-report-sync:daily_records:2026-12-02"
+            }
+          ]
+        },
+        "row": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "org_id": "org-a",
+          "kind": "daily_records",
+          "status": "completed",
+          "mode": "enqueue",
+          "created_by": "system:attendance-report-sync-scheduled-trigger",
+          "period_source": {
+            "from": "2026-12-02",
+            "to": "2026-12-02"
+          },
+          "user_selection": {
+            "allUsers": true
+          },
+          "cursor": {
+            "nextPage": 1,
+            "pageSize": 100,
+            "hasNextPage": false
+          },
+          "totals": {
+            "usersScanned": 1,
+            "usersSynced": 1,
+            "usersFailed": 0,
+            "synced": 0,
+            "rowsSynced": 0,
+            "created": 0,
+            "patched": 0,
+            "repaired": 0,
+            "conflicts": 0,
+            "skipped": 0,
+            "failed": 0,
+            "duplicateRowKeys": 0
+          },
+          "last_result": {
+            "totalUsers": 1,
+            "page": 1,
+            "pageSize": 100,
+            "hasNextPage": false,
+            "usersScanned": 1,
+            "usersSynced": 1,
+            "usersFailed": 0,
+            "synced": 0,
+            "rowsSynced": 0,
+            "created": 0,
+            "patched": 0,
+            "repaired": 0,
+            "conflicts": 0,
+            "skipped": 0,
+            "failed": 0,
+            "duplicateRowKeys": 0,
+            "fieldFingerprint": "ac21675a0627d74f08f27c8c98c0152c526f9c2f",
+            "syncedAt": "2026-12-02T03:04:05.000Z",
+            "multitable": {
+              "available": true,
+              "projectId": "org-a:attendance",
+              "sheetId": "org-a:attendance/attendance_report_records",
+              "viewId": null
+            }
+          },
+          "error": null,
+          "idempotency_key": "scheduled-report-sync:daily_records:2026-12-02",
+          "locked_at": null,
+          "started_at": "2026-12-02T03:04:05.000Z",
+          "finished_at": "2026-12-02T03:04:05.000Z",
+          "created_at": "2026-12-02T03:04:05.000Z",
+          "updated_at": "2026-12-02T03:04:05.000Z"
+        },
+        "calls": [
+          27,
+          28,
+          29,
+          33,
+          2,
+          34,
+          35,
+          36,
+          4,
+          5,
+          6,
+          7,
+          4,
+          5,
+          6,
+          7,
+          37,
+          4,
+          5,
+          15,
+          38,
+          39,
+          40
+        ]
+      }
+    },
+    "missingSchema": {
+      "created": {
+        "result": {
+          "status": 201,
+          "bytes": "{\"ok\":true,\"data\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"orgId\":\"org-a\",\"kind\":\"period_summaries\",\"status\":\"queued\",\"mode\":\"manual_step\",\"createdBy\":\"admin-a\",\"periodSource\":{\"from\":\"2026-12-02\",\"to\":\"2026-12-02\"},\"userSelection\":{\"allUsers\":true},\"cursor\":{\"nextPage\":1,\"pageSize\":50,\"hasNextPage\":true},\"totals\":{\"usersScanned\":0,\"usersSynced\":0,\"usersFailed\":0,\"synced\":0,\"rowsSynced\":0,\"created\":0,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0},\"lastResult\":{},\"error\":null,\"idempotencyKey\":null,\"lockedAt\":null,\"startedAt\":null,\"finishedAt\":null,\"createdAt\":\"2026-12-02T03:04:05.000Z\",\"updatedAt\":\"2026-12-02T03:04:05.000Z\"}}",
+          "headers": {}
+        },
+        "row": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "org_id": "org-a",
+          "kind": "period_summaries",
+          "status": "queued",
+          "mode": "manual_step",
+          "created_by": "admin-a",
+          "period_source": {
+            "from": "2026-12-02",
+            "to": "2026-12-02"
+          },
+          "user_selection": {
+            "allUsers": true
+          },
+          "cursor": {
+            "nextPage": 1,
+            "pageSize": 50,
+            "hasNextPage": true
+          },
+          "totals": {
+            "usersScanned": 0,
+            "usersSynced": 0,
+            "usersFailed": 0,
+            "synced": 0,
+            "rowsSynced": 0,
+            "created": 0,
+            "patched": 0,
+            "repaired": 0,
+            "conflicts": 0,
+            "skipped": 0,
+            "failed": 0,
+            "duplicateRowKeys": 0
+          },
+          "last_result": {},
+          "error": null,
+          "idempotency_key": null,
+          "locked_at": null,
+          "started_at": null,
+          "finished_at": null,
+          "created_at": "2026-12-02T03:04:05.000Z",
+          "updated_at": "2026-12-02T03:04:05.000Z"
+        },
+        "calls": [
+          41,
+          1
+        ]
+      },
+      "ran": {
+        "result": {
+          "status": 200,
+          "bytes": "{\"ok\":true,\"data\":{\"job\":{\"id\":\"11111111-1111-4111-8111-111111111111\",\"orgId\":\"org-a\",\"kind\":\"period_summaries\",\"status\":\"completed\",\"mode\":\"manual_step\",\"createdBy\":\"admin-a\",\"periodSource\":{\"from\":\"2026-12-02\",\"to\":\"2026-12-02\"},\"userSelection\":{\"allUsers\":true},\"cursor\":{\"nextPage\":1,\"pageSize\":50,\"hasNextPage\":false},\"totals\":{\"usersScanned\":1,\"usersSynced\":1,\"usersFailed\":0,\"synced\":1,\"rowsSynced\":1,\"created\":1,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0},\"lastResult\":{\"periodType\":\"date_range\",\"periodKey\":\"range:2026-12-02:2026-12-02\",\"cycleId\":null,\"from\":\"2026-12-02\",\"to\":\"2026-12-02\",\"totalUsers\":1,\"page\":1,\"pageSize\":50,\"hasNextPage\":false,\"usersScanned\":1,\"usersSynced\":1,\"usersFailed\":0,\"synced\":1,\"rowsSynced\":1,\"created\":1,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0,\"fieldFingerprint\":\"dd858f19951cf8e4844483b1312200fe31887e48\",\"syncedAt\":\"2026-12-02T03:04:05.000Z\",\"multitable\":{\"available\":true,\"projectId\":\"org-a:attendance\",\"sheetId\":\"org-a:attendance/attendance_report_period_summaries\",\"viewId\":null}},\"error\":null,\"idempotencyKey\":null,\"lockedAt\":null,\"startedAt\":\"2026-12-02T03:04:05.000Z\",\"finishedAt\":\"2026-12-02T03:04:05.000Z\",\"createdAt\":\"2026-12-02T03:04:05.000Z\",\"updatedAt\":\"2026-12-02T03:04:05.000Z\"},\"pageResult\":{\"synced\":1,\"rowsSynced\":1,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"created\":1,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0,\"usersScanned\":1,\"usersSynced\":1,\"usersFailed\":0,\"failedUsers\":[],\"totalUsers\":1,\"page\":1,\"pageSize\":50,\"hasNextPage\":false,\"userSelection\":\"attendanceRecordsFallback\",\"periodType\":\"date_range\",\"periodKey\":\"range:2026-12-02:2026-12-02\",\"cycleId\":null,\"from\":\"2026-12-02\",\"to\":\"2026-12-02\",\"fieldFingerprint\":\"dd858f19951cf8e4844483b1312200fe31887e48\",\"syncedAt\":\"2026-12-02T03:04:05.000Z\",\"multitable\":{\"available\":true,\"degraded\":false,\"projectId\":\"org-a:attendance\",\"objectId\":\"attendance_report_period_summaries\",\"baseId\":\"org-a:attendance\",\"sheetId\":\"org-a:attendance/attendance_report_period_summaries\",\"viewId\":null}}}}",
+          "headers": {}
+        },
+        "row": {
+          "id": "11111111-1111-4111-8111-111111111111",
+          "org_id": "org-a",
+          "kind": "period_summaries",
+          "status": "completed",
+          "mode": "manual_step",
+          "created_by": "admin-a",
+          "period_source": {
+            "from": "2026-12-02",
+            "to": "2026-12-02"
+          },
+          "user_selection": {
+            "allUsers": true
+          },
+          "cursor": {
+            "nextPage": 1,
+            "pageSize": 50,
+            "hasNextPage": false
+          },
+          "totals": {
+            "usersScanned": 1,
+            "usersSynced": 1,
+            "usersFailed": 0,
+            "synced": 1,
+            "rowsSynced": 1,
+            "created": 1,
+            "patched": 0,
+            "repaired": 0,
+            "conflicts": 0,
+            "skipped": 0,
+            "failed": 0,
+            "duplicateRowKeys": 0
+          },
+          "last_result": {
+            "periodType": "date_range",
+            "periodKey": "range:2026-12-02:2026-12-02",
+            "cycleId": null,
+            "from": "2026-12-02",
+            "to": "2026-12-02",
+            "totalUsers": 1,
+            "page": 1,
+            "pageSize": 50,
+            "hasNextPage": false,
+            "usersScanned": 1,
+            "usersSynced": 1,
+            "usersFailed": 0,
+            "synced": 1,
+            "rowsSynced": 1,
+            "created": 1,
+            "patched": 0,
+            "repaired": 0,
+            "conflicts": 0,
+            "skipped": 0,
+            "failed": 0,
+            "duplicateRowKeys": 0,
+            "fieldFingerprint": "dd858f19951cf8e4844483b1312200fe31887e48",
+            "syncedAt": "2026-12-02T03:04:05.000Z",
+            "multitable": {
+              "available": true,
+              "projectId": "org-a:attendance",
+              "sheetId": "org-a:attendance/attendance_report_period_summaries",
+              "viewId": null
+            }
+          },
+          "error": null,
+          "idempotency_key": null,
+          "locked_at": null,
+          "started_at": "2026-12-02T03:04:05.000Z",
+          "finished_at": "2026-12-02T03:04:05.000Z",
+          "created_at": "2026-12-02T03:04:05.000Z",
+          "updated_at": "2026-12-02T03:04:05.000Z"
+        },
+        "calls": [
+          2,
+          34,
+          42,
+          43,
+          3,
+          4,
+          5,
+          6,
+          7,
+          4,
+          5,
+          8,
+          9,
+          10,
+          4,
+          5,
+          10,
+          11,
+          12,
+          13,
+          44,
+          45
+        ]
+      }
+    }
+  },
+  "calls": [
+    ["INSERT INTO plugin_attendance_report_sync_jobs\n      (org_id, kind, status, mode, created_by, period_source, user_selection, cursor, totals, last_result, error, idempotency_key)\n     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12)\n     RETURNING *",["org-a","period_summaries","queued","manual_step","admin-a","{\"from\":\"2026-12-02\",\"to\":\"2026-12-02\"}","{\"userIds\":[\"member-b\",\"member-a\",\"unknown-target\"]}","{\"nextPage\":1,\"pageSize\":50,\"hasNextPage\":true}","{\"usersScanned\":0,\"usersSynced\":0,\"usersFailed\":0,\"synced\":0,\"rowsSynced\":0,\"created\":0,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0}","{}",null,null]],
+    ["event","attendance.report_sync_job.created",{"orgId":"org-a","jobId":"11111111-1111-4111-8111-111111111111","kind":"period_summaries","status":"queued","createdAt":"2026-12-02T03:04:05.000Z"}],
+    ["UPDATE plugin_attendance_report_sync_jobs\n     SET status = 'running',\n         locked_at = $3::timestamptz,\n         started_at = COALESCE(started_at, $3::timestamptz),\n         updated_at = $3::timestamptz\n     WHERE id = $1\n       AND org_id = $2\n       AND status NOT IN ('completed', 'canceled')\n       AND (status <> 'running' OR locked_at IS NULL OR locked_at < $4::timestamptz)\n     RETURNING *",["11111111-1111-4111-8111-111111111111","org-a","2026-12-02T03:04:05.000Z","2026-12-02T02:54:05.000Z"]],
+    ["ensureObject",{"projectId":"org-a:attendance","descriptor":{"id":"attendance_report_period_summaries","name":"考勤周期汇总报表（多维表报表层）","description":"考勤插件私有周期汇总报表快照对象：每员工每周期一行（手动 from/to 或薪资周期），供多维表二次公式/视图/筛选/权限。可重建，非事实源；attendance_* 仍是唯一事实源。","fields":[{"id":"row_key","name":"行键","type":"string","order":10,"property":{"validation":{"required":true},"width":280}},{"id":"org_id","name":"组织","type":"string","order":20,"property":{"width":120}},{"id":"user_id","name":"员工ID","type":"string","order":30,"property":{"width":160}},{"id":"employee_name","name":"姓名","type":"string","order":40,"property":{"width":120}},{"id":"department","name":"部门","type":"string","order":50,"property":{"width":140}},{"id":"attendance_group","name":"考勤组","type":"string","order":60,"property":{"width":140}},{"id":"period_type","name":"周期类型","type":"string","order":70,"property":{"width":100}},{"id":"period_key","name":"周期键","type":"string","order":80,"property":{"width":220}},{"id":"cycle_id","name":"薪资周期ID","type":"string","order":90,"property":{"width":160}},{"id":"period_name","name":"周期名称","type":"string","order":100,"property":{"width":160}},{"id":"period_start","name":"周期开始","type":"date","order":110},{"id":"period_end","name":"周期结束","type":"date","order":120},{"id":"field_fingerprint","name":"字段配置指纹","type":"string","order":130,"property":{"width":200}},{"id":"source_fingerprint","name":"源数据指纹","type":"string","order":140,"property":{"width":200}},{"id":"synced_at","name":"同步时间","type":"dateTime","order":150}]}}],
+    ["SELECT id, code, name, is_active\n       FROM attendance_leave_types\n       WHERE org_id = $1 AND is_active = true",["org-a"]],
+    ["SELECT id, name, is_active\n       FROM attendance_overtime_rules\n       WHERE org_id = $1 AND is_active = true",["org-a"]],
+    ["findObjectSheet",{"projectId":"org-a:attendance","objectId":"attendance_report_field_catalog"}],
+    ["queryRecords",{"sheetId":"org-a:attendance/attendance_report_field_catalog","orderBy":{"fieldId":"sort_order","direction":"asc"},"limit":1000}],
+    ["ensureObject",{"projectId":"org-a:attendance","descriptor":{"id":"attendance_report_period_summaries","name":"考勤周期汇总报表（多维表报表层）","description":"考勤插件私有周期汇总报表快照对象：每员工每周期一行（手动 from/to 或薪资周期），供多维表二次公式/视图/筛选/权限。可重建，非事实源；attendance_* 仍是唯一事实源。","fields":[{"id":"row_key","name":"行键","type":"string","order":10,"property":{"validation":{"required":true},"width":280}},{"id":"org_id","name":"组织","type":"string","order":20,"property":{"width":120}},{"id":"user_id","name":"员工ID","type":"string","order":30,"property":{"width":160}},{"id":"employee_name","name":"姓名","type":"string","order":40,"property":{"width":120}},{"id":"department","name":"部门","type":"string","order":50,"property":{"width":140}},{"id":"attendance_group","name":"考勤组","type":"string","order":60,"property":{"width":140}},{"id":"period_type","name":"周期类型","type":"string","order":70,"property":{"width":100}},{"id":"period_key","name":"周期键","type":"string","order":80,"property":{"width":220}},{"id":"cycle_id","name":"薪资周期ID","type":"string","order":90,"property":{"width":160}},{"id":"period_name","name":"周期名称","type":"string","order":100,"property":{"width":160}},{"id":"period_start","name":"周期开始","type":"date","order":110},{"id":"period_end","name":"周期结束","type":"date","order":120},{"id":"field_fingerprint","name":"字段配置指纹","type":"string","order":130,"property":{"width":200}},{"id":"source_fingerprint","name":"源数据指纹","type":"string","order":140,"property":{"width":200}},{"id":"synced_at","name":"同步时间","type":"dateTime","order":150},{"id":"total_days","name":"应出勤天数","type":"number","order":1000},{"id":"total_minutes","name":"总工作分钟","type":"number","order":1001},{"id":"total_late_minutes","name":"总迟到分钟","type":"number","order":1002},{"id":"total_early_leave_minutes","name":"总早退分钟","type":"number","order":1003},{"id":"normal_days","name":"正常天数","type":"number","order":1004},{"id":"late_days","name":"迟到天数","type":"number","order":1005},{"id":"early_leave_days","name":"早退天数","type":"number","order":1006},{"id":"late_early_days","name":"迟到早退天数","type":"number","order":1007},{"id":"partial_days","name":"不完整天数","type":"number","order":1008},{"id":"absent_days","name":"旷工天数","type":"number","order":1009},{"id":"adjusted_days","name":"调整天数","type":"number","order":1010},{"id":"off_days","name":"休息天数","type":"number","order":1011},{"id":"leave_minutes","name":"请假分钟","type":"number","order":1012},{"id":"overtime_minutes","name":"加班分钟","type":"number","order":1013},{"id":"expected_attendance_days","name":"应出勤天数","type":"number","order":1014},{"id":"attendance_days","name":"出勤天数","type":"number","order":1015},{"id":"rest_days","name":"休息天数","type":"number","order":1016},{"id":"work_duration","name":"工作时长","type":"number","order":1017},{"id":"late_count","name":"迟到次数","type":"number","order":1018},{"id":"late_duration","name":"迟到时长","type":"number","order":1019},{"id":"early_leave_count","name":"早退次数","type":"number","order":1020},{"id":"early_leave_duration","name":"早退时长","type":"number","order":1021},{"id":"absenteeism_days","name":"旷工天数","type":"number","order":1022},{"id":"leave_duration","name":"请假时长","type":"number","order":1023},{"id":"overtime_approval_duration","name":"加班审批时长","type":"number","order":1024},{"id":"comprehensive_hours_excess_minutes","name":"综合工时超额（分钟）","type":"number","order":4000},{"id":"comprehensive_hours_cap_minutes","name":"综合工时上限（分钟）","type":"number","order":4001},{"id":"comprehensive_hours_cap_source","name":"综合工时上限来源","type":"string","order":4002},{"id":"comprehensive_hours_cap_effective_key","name":"综合工时上限版本","type":"string","order":4003}]},"overwriteMode":"overwrite"}],
+    ["SELECT\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) THEN 1 ELSE 0 END), 0)::int AS total_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) THEN work_minutes ELSE 0 END), 0)::int AS total_minutes,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) THEN late_minutes ELSE 0 END), 0)::int AS total_late_minutes,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) THEN early_leave_minutes ELSE 0 END), 0)::int AS total_early_leave_minutes,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'normal' THEN 1 ELSE 0 END), 0)::int AS normal_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'late' THEN 1 ELSE 0 END), 0)::int AS late_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'early_leave' THEN 1 ELSE 0 END), 0)::int AS early_leave_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'late_early' THEN 1 ELSE 0 END), 0)::int AS late_early_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'partial' THEN 1 ELSE 0 END), 0)::int AS partial_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'absent' THEN 1 ELSE 0 END), 0)::int AS absent_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'adjusted' THEN 1 ELSE 0 END), 0)::int AS adjusted_days,\n       COALESCE(SUM(CASE WHEN NOT (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) THEN 1 ELSE 0 END), 0)::int AS off_days\n     FROM attendance_current_records\n     WHERE user_id = $1 AND org_id = $2 AND work_date BETWEEN $3 AND $4",["member-b","org-a","2026-12-02","2026-12-02"]],
+    ["SELECT work_date::text AS work_date, request_type,\n            CASE WHEN (metadata->>'minutes') ~ '^[0-9]+$' THEN (metadata->>'minutes')::int ELSE 0 END AS total_minutes,\n            CASE WHEN request_type = 'leave' THEN metadata->'leaveType'->>'code'\n                 ELSE metadata->'overtimeRule'->>'id' END AS subtype_key,\n            metadata->'overtimeSegmentation' AS segmentation\n     FROM attendance_requests\n     WHERE user_id = $1 AND org_id = $2 AND status = 'approved'\n       AND request_type IN ('leave', 'overtime')\n       AND work_date BETWEEN ($3::date - $5::int) AND $4::date\n       AND (work_date >= $3::date OR (request_type = 'overtime' AND metadata ? 'overtimeSegmentation'))",["member-b","org-a","2026-12-02","2026-12-02",1]],
+    ["SELECT u.name AS user_name,\n            u.username AS username,\n            ar.meta AS meta\n     FROM users u\n     LEFT JOIN LATERAL (\n       SELECT meta\n       FROM attendance_current_records\n       WHERE user_id = u.id\n         AND org_id = $2\n         AND work_date BETWEEN $3 AND $4\n       ORDER BY work_date DESC\n       LIMIT 1\n     ) ar ON true\n     WHERE u.id = $1\n     LIMIT 1",["member-b","org-a","2026-12-02","2026-12-02"]],
+    ["queryRecords",{"sheetId":"org-a:attendance/attendance_report_period_summaries","filters":{"row_key":"org-a:member-b:range:2026-12-02:2026-12-02"},"limit":50}],
+    ["createRecord",{"sheetId":"org-a:attendance/attendance_report_period_summaries","data":{"row_key":"org-a:member-b:range:2026-12-02:2026-12-02","org_id":"org-a","user_id":"member-b","employee_name":"Org B Member","department":"","attendance_group":"","period_type":"date_range","period_key":"range:2026-12-02:2026-12-02","cycle_id":null,"period_name":"2026-12-02..2026-12-02","period_start":"2026-12-02","period_end":"2026-12-02","total_days":0,"total_minutes":0,"total_late_minutes":0,"total_early_leave_minutes":0,"normal_days":0,"late_days":0,"early_leave_days":0,"late_early_days":0,"partial_days":0,"absent_days":0,"adjusted_days":0,"off_days":0,"leave_minutes":0,"overtime_minutes":0,"expected_attendance_days":0,"attendance_days":0,"rest_days":0,"work_duration":0,"late_count":0,"late_duration":0,"early_leave_count":0,"early_leave_duration":0,"absenteeism_days":0,"leave_duration":0,"overtime_approval_duration":0,"comprehensive_hours_excess_minutes":null,"comprehensive_hours_cap_minutes":null,"comprehensive_hours_cap_source":null,"comprehensive_hours_cap_effective_key":null,"field_fingerprint":"dd858f19951cf8e4844483b1312200fe31887e48","source_fingerprint":"56cb027cb510a28ba628d16bd5ff5d4f58e8d851","synced_at":"2026-12-02T03:04:05.000Z"}}],
+    ["SELECT\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) THEN 1 ELSE 0 END), 0)::int AS total_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) THEN work_minutes ELSE 0 END), 0)::int AS total_minutes,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) THEN late_minutes ELSE 0 END), 0)::int AS total_late_minutes,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) THEN early_leave_minutes ELSE 0 END), 0)::int AS total_early_leave_minutes,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'normal' THEN 1 ELSE 0 END), 0)::int AS normal_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'late' THEN 1 ELSE 0 END), 0)::int AS late_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'early_leave' THEN 1 ELSE 0 END), 0)::int AS early_leave_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'late_early' THEN 1 ELSE 0 END), 0)::int AS late_early_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'partial' THEN 1 ELSE 0 END), 0)::int AS partial_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'absent' THEN 1 ELSE 0 END), 0)::int AS absent_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'adjusted' THEN 1 ELSE 0 END), 0)::int AS adjusted_days,\n       COALESCE(SUM(CASE WHEN NOT (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) THEN 1 ELSE 0 END), 0)::int AS off_days\n     FROM attendance_current_records\n     WHERE user_id = $1 AND org_id = $2 AND work_date BETWEEN $3 AND $4",["member-a","org-a","2026-12-02","2026-12-02"]],
+    ["SELECT work_date::text AS work_date, request_type,\n            CASE WHEN (metadata->>'minutes') ~ '^[0-9]+$' THEN (metadata->>'minutes')::int ELSE 0 END AS total_minutes,\n            CASE WHEN request_type = 'leave' THEN metadata->'leaveType'->>'code'\n                 ELSE metadata->'overtimeRule'->>'id' END AS subtype_key,\n            metadata->'overtimeSegmentation' AS segmentation\n     FROM attendance_requests\n     WHERE user_id = $1 AND org_id = $2 AND status = 'approved'\n       AND request_type IN ('leave', 'overtime')\n       AND work_date BETWEEN ($3::date - $5::int) AND $4::date\n       AND (work_date >= $3::date OR (request_type = 'overtime' AND metadata ? 'overtimeSegmentation'))",["member-a","org-a","2026-12-02","2026-12-02",1]],
+    ["SELECT u.name AS user_name,\n            u.username AS username,\n            ar.meta AS meta\n     FROM users u\n     LEFT JOIN LATERAL (\n       SELECT meta\n       FROM attendance_current_records\n       WHERE user_id = u.id\n         AND org_id = $2\n         AND work_date BETWEEN $3 AND $4\n       ORDER BY work_date DESC\n       LIMIT 1\n     ) ar ON true\n     WHERE u.id = $1\n     LIMIT 1",["member-a","org-a","2026-12-02","2026-12-02"]],
+    ["queryRecords",{"sheetId":"org-a:attendance/attendance_report_period_summaries","filters":{"row_key":"org-a:member-a:range:2026-12-02:2026-12-02"},"limit":50}],
+    ["createRecord",{"sheetId":"org-a:attendance/attendance_report_period_summaries","data":{"row_key":"org-a:member-a:range:2026-12-02:2026-12-02","org_id":"org-a","user_id":"member-a","employee_name":"Org A Member","department":"","attendance_group":"","period_type":"date_range","period_key":"range:2026-12-02:2026-12-02","cycle_id":null,"period_name":"2026-12-02..2026-12-02","period_start":"2026-12-02","period_end":"2026-12-02","total_days":0,"total_minutes":0,"total_late_minutes":0,"total_early_leave_minutes":0,"normal_days":0,"late_days":0,"early_leave_days":0,"late_early_days":0,"partial_days":0,"absent_days":0,"adjusted_days":0,"off_days":0,"leave_minutes":0,"overtime_minutes":0,"expected_attendance_days":0,"attendance_days":0,"rest_days":0,"work_duration":0,"late_count":0,"late_duration":0,"early_leave_count":0,"early_leave_duration":0,"absenteeism_days":0,"leave_duration":0,"overtime_approval_duration":0,"comprehensive_hours_excess_minutes":null,"comprehensive_hours_cap_minutes":null,"comprehensive_hours_cap_source":null,"comprehensive_hours_cap_effective_key":null,"field_fingerprint":"dd858f19951cf8e4844483b1312200fe31887e48","source_fingerprint":"a18a117f45d8bb3fecc10aeff74d2a2ff55f440e","synced_at":"2026-12-02T03:04:05.000Z"}}],
+    ["SELECT\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) THEN 1 ELSE 0 END), 0)::int AS total_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) THEN work_minutes ELSE 0 END), 0)::int AS total_minutes,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) THEN late_minutes ELSE 0 END), 0)::int AS total_late_minutes,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) THEN early_leave_minutes ELSE 0 END), 0)::int AS total_early_leave_minutes,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'normal' THEN 1 ELSE 0 END), 0)::int AS normal_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'late' THEN 1 ELSE 0 END), 0)::int AS late_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'early_leave' THEN 1 ELSE 0 END), 0)::int AS early_leave_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'late_early' THEN 1 ELSE 0 END), 0)::int AS late_early_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'partial' THEN 1 ELSE 0 END), 0)::int AS partial_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'absent' THEN 1 ELSE 0 END), 0)::int AS absent_days,\n       COALESCE(SUM(CASE WHEN (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) AND status = 'adjusted' THEN 1 ELSE 0 END), 0)::int AS adjusted_days,\n       COALESCE(SUM(CASE WHEN NOT (is_workday = true OR COALESCE(work_minutes, 0) > 0 OR status IN ('normal', 'late', 'early_leave', 'late_early', 'partial', 'adjusted')) THEN 1 ELSE 0 END), 0)::int AS off_days\n     FROM attendance_current_records\n     WHERE user_id = $1 AND org_id = $2 AND work_date BETWEEN $3 AND $4",["unknown-target","org-a","2026-12-02","2026-12-02"]],
+    ["SELECT work_date::text AS work_date, request_type,\n            CASE WHEN (metadata->>'minutes') ~ '^[0-9]+$' THEN (metadata->>'minutes')::int ELSE 0 END AS total_minutes,\n            CASE WHEN request_type = 'leave' THEN metadata->'leaveType'->>'code'\n                 ELSE metadata->'overtimeRule'->>'id' END AS subtype_key,\n            metadata->'overtimeSegmentation' AS segmentation\n     FROM attendance_requests\n     WHERE user_id = $1 AND org_id = $2 AND status = 'approved'\n       AND request_type IN ('leave', 'overtime')\n       AND work_date BETWEEN ($3::date - $5::int) AND $4::date\n       AND (work_date >= $3::date OR (request_type = 'overtime' AND metadata ? 'overtimeSegmentation'))",["unknown-target","org-a","2026-12-02","2026-12-02",1]],
+    ["SELECT u.name AS user_name,\n            u.username AS username,\n            ar.meta AS meta\n     FROM users u\n     LEFT JOIN LATERAL (\n       SELECT meta\n       FROM attendance_current_records\n       WHERE user_id = u.id\n         AND org_id = $2\n         AND work_date BETWEEN $3 AND $4\n       ORDER BY work_date DESC\n       LIMIT 1\n     ) ar ON true\n     WHERE u.id = $1\n     LIMIT 1",["unknown-target","org-a","2026-12-02","2026-12-02"]],
+    ["queryRecords",{"sheetId":"org-a:attendance/attendance_report_period_summaries","filters":{"row_key":"org-a:unknown-target:range:2026-12-02:2026-12-02"},"limit":50}],
+    ["createRecord",{"sheetId":"org-a:attendance/attendance_report_period_summaries","data":{"row_key":"org-a:unknown-target:range:2026-12-02:2026-12-02","org_id":"org-a","user_id":"unknown-target","employee_name":"unknown-target","department":"","attendance_group":"","period_type":"date_range","period_key":"range:2026-12-02:2026-12-02","cycle_id":null,"period_name":"2026-12-02..2026-12-02","period_start":"2026-12-02","period_end":"2026-12-02","total_days":0,"total_minutes":0,"total_late_minutes":0,"total_early_leave_minutes":0,"normal_days":0,"late_days":0,"early_leave_days":0,"late_early_days":0,"partial_days":0,"absent_days":0,"adjusted_days":0,"off_days":0,"leave_minutes":0,"overtime_minutes":0,"expected_attendance_days":0,"attendance_days":0,"rest_days":0,"work_duration":0,"late_count":0,"late_duration":0,"early_leave_count":0,"early_leave_duration":0,"absenteeism_days":0,"leave_duration":0,"overtime_approval_duration":0,"comprehensive_hours_excess_minutes":null,"comprehensive_hours_cap_minutes":null,"comprehensive_hours_cap_source":null,"comprehensive_hours_cap_effective_key":null,"field_fingerprint":"dd858f19951cf8e4844483b1312200fe31887e48","source_fingerprint":"945ea5ba391b5e55d8e5842e6b01a966c51be96b","synced_at":"2026-12-02T03:04:05.000Z"}}],
+    ["UPDATE plugin_attendance_report_sync_jobs\n     SET status = $3,\n         cursor = $4::jsonb,\n         totals = $5::jsonb,\n         last_result = $6::jsonb,\n         error = $7,\n         locked_at = NULL,\n         finished_at = COALESCE($8::timestamptz, finished_at),\n         updated_at = $9::timestamptz\n     WHERE id = $1 AND org_id = $2\n     RETURNING *",["11111111-1111-4111-8111-111111111111","org-a","completed","{\"nextPage\":1,\"pageSize\":50,\"hasNextPage\":false}","{\"usersScanned\":3,\"usersSynced\":3,\"usersFailed\":0,\"synced\":3,\"rowsSynced\":3,\"created\":3,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0}","{\"periodType\":\"date_range\",\"periodKey\":\"range:2026-12-02:2026-12-02\",\"cycleId\":null,\"from\":\"2026-12-02\",\"to\":\"2026-12-02\",\"totalUsers\":3,\"page\":1,\"pageSize\":3,\"hasNextPage\":false,\"usersScanned\":3,\"usersSynced\":3,\"usersFailed\":0,\"synced\":3,\"rowsSynced\":3,\"created\":3,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0,\"fieldFingerprint\":\"dd858f19951cf8e4844483b1312200fe31887e48\",\"syncedAt\":\"2026-12-02T03:04:05.000Z\",\"multitable\":{\"available\":true,\"projectId\":\"org-a:attendance\",\"sheetId\":\"org-a:attendance/attendance_report_period_summaries\",\"viewId\":null}}",null,"2026-12-02T03:04:05.000Z","2026-12-02T03:04:05.000Z"]],
+    ["event","attendance.report_sync_job.page_ran",{"orgId":"org-a","jobId":"11111111-1111-4111-8111-111111111111","kind":"period_summaries","status":"completed","totals":{"usersScanned":3,"usersSynced":3,"usersFailed":0,"synced":3,"rowsSynced":3,"created":3,"patched":0,"repaired":0,"conflicts":0,"skipped":0,"failed":0,"duplicateRowKeys":0},"updatedAt":"2026-12-02T03:04:05.000Z"}],
+    ["INSERT INTO plugin_attendance_report_sync_jobs\n      (org_id, kind, status, mode, created_by, period_source, user_selection, cursor, totals, last_result, error, idempotency_key)\n     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12)\n     RETURNING *",["org-a","period_summaries","queued","enqueue","admin-a","{\"from\":\"2026-12-02\",\"to\":\"2026-12-02\"}","{\"userIds\":[\"member-b\",\"member-a\"]}","{\"nextPage\":1,\"pageSize\":50,\"hasNextPage\":true}","{\"usersScanned\":0,\"usersSynced\":0,\"usersFailed\":0,\"synced\":0,\"rowsSynced\":0,\"created\":0,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0}","{}",null,"scheduled-report-sync:daily_records:2026-12-02"]],
+    ["SELECT DISTINCT org_id FROM attendance_rules ORDER BY org_id",[]],
+    ["SELECT id, name, timezone, work_start_time, work_end_time, late_grace_minutes,\n              early_grace_minutes, severe_late_threshold_minutes, absence_late_threshold_minutes, rounding_minutes, working_days, is_default, org_id\n       FROM attendance_rules\n       WHERE is_default = true AND org_id = $1\n       ORDER BY created_at DESC\n       LIMIT 1",["org-a"]],
+    ["INSERT INTO plugin_attendance_report_sync_jobs\n      (org_id, kind, status, mode, created_by, period_source, user_selection, cursor, totals, last_result, error, idempotency_key)\n     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12)\n     RETURNING *",["org-a","daily_records","queued","enqueue","system:attendance-report-sync-scheduled-trigger","{\"from\":\"2026-12-02\",\"to\":\"2026-12-02\"}","{\"allUsers\":true}","{\"nextPage\":1,\"pageSize\":100,\"hasNextPage\":true}","{\"usersScanned\":0,\"usersSynced\":0,\"usersFailed\":0,\"synced\":0,\"rowsSynced\":0,\"created\":0,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0}","{}",null,"scheduled-report-sync:daily_records:2026-12-02"]],
+    ["SELECT * FROM plugin_attendance_report_sync_jobs\n     WHERE org_id = $1 AND idempotency_key = $2\n     LIMIT 1",["org-a","scheduled-report-sync:daily_records:2026-12-02"]],
+    ["UPDATE plugin_attendance_report_sync_jobs\n     SET status = $3,\n         cursor = $4::jsonb,\n         totals = $5::jsonb,\n         last_result = $6::jsonb,\n         error = $7,\n         locked_at = NULL,\n         finished_at = COALESCE($8::timestamptz, finished_at),\n         updated_at = $9::timestamptz\n     WHERE id = $1 AND org_id = $2\n     RETURNING *",["11111111-1111-4111-8111-111111111111","org-a","completed","{\"nextPage\":1,\"pageSize\":50,\"hasNextPage\":false}","{\"usersScanned\":2,\"usersSynced\":2,\"usersFailed\":0,\"synced\":2,\"rowsSynced\":2,\"created\":2,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0}","{\"periodType\":\"date_range\",\"periodKey\":\"range:2026-12-02:2026-12-02\",\"cycleId\":null,\"from\":\"2026-12-02\",\"to\":\"2026-12-02\",\"totalUsers\":2,\"page\":1,\"pageSize\":2,\"hasNextPage\":false,\"usersScanned\":2,\"usersSynced\":2,\"usersFailed\":0,\"synced\":2,\"rowsSynced\":2,\"created\":2,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0,\"fieldFingerprint\":\"dd858f19951cf8e4844483b1312200fe31887e48\",\"syncedAt\":\"2026-12-02T03:04:05.000Z\",\"multitable\":{\"available\":true,\"projectId\":\"org-a:attendance\",\"sheetId\":\"org-a:attendance/attendance_report_period_summaries\",\"viewId\":null}}",null,"2026-12-02T03:04:05.000Z","2026-12-02T03:04:05.000Z"]],
+    ["event","attendance.report_sync_job.page_ran",{"orgId":"org-a","jobId":"11111111-1111-4111-8111-111111111111","kind":"period_summaries","status":"completed","totals":{"usersScanned":2,"usersSynced":2,"usersFailed":0,"synced":2,"rowsSynced":2,"created":2,"patched":0,"repaired":0,"conflicts":0,"skipped":0,"failed":0,"duplicateRowKeys":0},"updatedAt":"2026-12-02T03:04:05.000Z","source":"scheduled_trigger"}],
+    ["event","attendance.report_sync_job.created",{"orgId":"org-a","jobId":"11111111-1111-4111-8111-111111111111","kind":"daily_records","status":"queued","createdAt":"2026-12-02T03:04:05.000Z","source":"scheduled_trigger"}],
+    ["SELECT COUNT(*)::int AS total\n       FROM user_orgs uo\n       JOIN users u ON u.id = uo.user_id\n       WHERE uo.org_id = $1\n         AND uo.is_active = true\n         AND u.is_active = true",["org-a"]],
+    ["SELECT uo.user_id\n       FROM user_orgs uo\n       JOIN users u ON u.id = uo.user_id\n       WHERE uo.org_id = $1\n         AND uo.is_active = true\n         AND u.is_active = true\n       ORDER BY uo.user_id ASC\n       LIMIT $2 OFFSET $3",["org-a",100,0]],
+    ["ensureObject",{"projectId":"org-a:attendance","descriptor":{"id":"attendance_report_records","name":"考勤报表记录（多维表报表层）","description":"考勤插件私有报表快照对象：考勤算好的统计结果同步至此，供多维表二次公式/视图/筛选/权限。可重建，非事实源；attendance_* 仍是唯一事实源。","fields":[{"id":"row_key","name":"行键","type":"string","order":10,"property":{"validation":{"required":true},"width":240}},{"id":"org_id","name":"组织","type":"string","order":20,"property":{"width":120}},{"id":"user_id","name":"员工ID","type":"string","order":30,"property":{"width":160}},{"id":"employee_name","name":"姓名","type":"string","order":40,"property":{"width":120}},{"id":"department","name":"部门","type":"string","order":50,"property":{"width":140}},{"id":"attendance_group","name":"考勤组","type":"string","order":60,"property":{"width":140}},{"id":"work_date","name":"工作日期","type":"date","order":70},{"id":"field_fingerprint","name":"字段配置指纹","type":"string","order":80,"property":{"width":200}},{"id":"source_fingerprint","name":"源数据指纹","type":"string","order":90,"property":{"width":200}},{"id":"synced_at","name":"同步时间","type":"dateTime","order":100},{"id":"cleaning_requested","name":"申请清洗","type":"checkbox","order":110},{"id":"cleaning_reason","name":"清洗原因","type":"string","order":120,"property":{"width":280}}]}}],
+    ["ensureObject",{"projectId":"org-a:attendance","descriptor":{"id":"attendance_report_records","name":"考勤报表记录（多维表报表层）","description":"考勤插件私有报表快照对象：考勤算好的统计结果同步至此，供多维表二次公式/视图/筛选/权限。可重建，非事实源；attendance_* 仍是唯一事实源。","fields":[{"id":"row_key","name":"行键","type":"string","order":10,"property":{"validation":{"required":true},"width":240}},{"id":"org_id","name":"组织","type":"string","order":20,"property":{"width":120}},{"id":"user_id","name":"员工ID","type":"string","order":30,"property":{"width":160}},{"id":"employee_name","name":"姓名","type":"string","order":40,"property":{"width":120}},{"id":"department","name":"部门","type":"string","order":50,"property":{"width":140}},{"id":"attendance_group","name":"考勤组","type":"string","order":60,"property":{"width":140}},{"id":"work_date","name":"工作日期","type":"date","order":70},{"id":"field_fingerprint","name":"字段配置指纹","type":"string","order":80,"property":{"width":200}},{"id":"source_fingerprint","name":"源数据指纹","type":"string","order":90,"property":{"width":200}},{"id":"synced_at","name":"同步时间","type":"dateTime","order":100},{"id":"cleaning_requested","name":"申请清洗","type":"checkbox","order":110},{"id":"cleaning_reason","name":"清洗原因","type":"string","order":120,"property":{"width":280}},{"id":"employee_no","name":"工号","type":"string","order":1000},{"id":"position","name":"职位","type":"string","order":1001},{"id":"hire_date","name":"入职日期","type":"date","order":1002},{"id":"punch_times","name":"打卡时间","type":"dateTime","order":1003},{"id":"punch_result","name":"打卡结果","type":"string","order":1004},{"id":"punch_in_1","name":"上班1打卡时间","type":"dateTime","order":1005},{"id":"punch_out_1","name":"下班1打卡时间","type":"dateTime","order":1006},{"id":"punch_in_2","name":"上班2打卡时间","type":"dateTime","order":1007},{"id":"punch_out_2","name":"下班2打卡时间","type":"dateTime","order":1008},{"id":"punch_in_3","name":"上班3打卡时间","type":"dateTime","order":1009},{"id":"punch_out_3","name":"下班3打卡时间","type":"dateTime","order":1010},{"id":"punch_result_in_1","name":"上班1打卡结果","type":"string","order":1011},{"id":"punch_result_out_1","name":"下班1打卡结果","type":"string","order":1012},{"id":"punch_result_in_2","name":"上班2打卡结果","type":"string","order":1013},{"id":"punch_result_out_2","name":"下班2打卡结果","type":"string","order":1014},{"id":"punch_result_in_3","name":"上班3打卡结果","type":"string","order":1015},{"id":"punch_result_out_3","name":"下班3打卡结果","type":"string","order":1016},{"id":"approval_forms","name":"关联的审批单","type":"string","order":1017},{"id":"expected_attendance_days","name":"应出勤天数","type":"number","order":1018},{"id":"correction_count","name":"补卡次数","type":"number","order":1019},{"id":"attendance_shift","name":"出勤班次","type":"string","order":1020},{"id":"attendance_days","name":"出勤天数","type":"number","order":1021},{"id":"rest_days","name":"休息天数","type":"number","order":1022},{"id":"work_duration","name":"工作时长","type":"number","order":1023},{"id":"business_trip_duration","name":"出差时长","type":"number","order":1024},{"id":"outing_duration","name":"外出时长","type":"number","order":1025},{"id":"attendance_result","name":"考勤结果","type":"string","order":1026},{"id":"shift","name":"班次","type":"string","order":1027},{"id":"late_count","name":"迟到次数","type":"number","order":1028},{"id":"late_duration","name":"迟到时长","type":"number","order":1029},{"id":"severe_late_count","name":"严重迟到次数","type":"number","order":1030},{"id":"severe_late_duration","name":"严重迟到时长","type":"number","order":1031},{"id":"absence_late_count","name":"旷工迟到次数","type":"number","order":1032},{"id":"early_leave_count","name":"早退次数","type":"number","order":1033},{"id":"early_leave_duration","name":"早退时长","type":"number","order":1034},{"id":"missing_clock_in_count","name":"上班缺卡次数","type":"number","order":1035},{"id":"missing_clock_out_count","name":"下班缺卡次数","type":"number","order":1036},{"id":"absenteeism_days","name":"旷工天数","type":"number","order":1037},{"id":"leave_duration","name":"请假时长","type":"number","order":1038},{"id":"overtime_approval_duration","name":"加班审批时长","type":"number","order":1039},{"id":"workday_overtime_duration","name":"工作日加班时长","type":"number","order":1040},{"id":"restday_overtime_duration","name":"休息日加班时长","type":"number","order":1041},{"id":"holiday_overtime_duration","name":"节假日加班时长","type":"number","order":1042}]},"overwriteMode":"overwrite"}],
+    ["SELECT ar.id AS canonical_record_id, ar.user_id, ar.org_id, ar.work_date, ar.work_date AS report_work_date,\n            ar.timezone, ar.first_in_at, ar.last_out_at,\n            ar.work_minutes, ar.late_minutes, ar.early_leave_minutes, ar.status, ar.is_workday,\n            ar.meta, u.name AS user_name, u.username AS username,\n            u.employee_no AS employee_no, u.department AS department,\n            u.position AS position, u.hire_date AS hire_date\n     FROM attendance_current_records ar\n     LEFT JOIN users u ON u.id = $1\n     WHERE ar.user_id = $1 AND ar.org_id = $2 AND ar.work_date BETWEEN $3 AND $4\n     ORDER BY ar.work_date DESC\n     LIMIT 5000",["member-a","org-a","2026-12-02","2026-12-02"]],
+    ["UPDATE plugin_attendance_report_sync_jobs\n     SET status = $3,\n         cursor = $4::jsonb,\n         totals = $5::jsonb,\n         last_result = $6::jsonb,\n         error = $7,\n         locked_at = NULL,\n         finished_at = COALESCE($8::timestamptz, finished_at),\n         updated_at = $9::timestamptz\n     WHERE id = $1 AND org_id = $2\n     RETURNING *",["11111111-1111-4111-8111-111111111111","org-a","completed","{\"nextPage\":1,\"pageSize\":100,\"hasNextPage\":false}","{\"usersScanned\":1,\"usersSynced\":1,\"usersFailed\":0,\"synced\":0,\"rowsSynced\":0,\"created\":0,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0}","{\"totalUsers\":1,\"page\":1,\"pageSize\":100,\"hasNextPage\":false,\"usersScanned\":1,\"usersSynced\":1,\"usersFailed\":0,\"synced\":0,\"rowsSynced\":0,\"created\":0,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0,\"fieldFingerprint\":\"ac21675a0627d74f08f27c8c98c0152c526f9c2f\",\"syncedAt\":\"2026-12-02T03:04:05.000Z\",\"multitable\":{\"available\":true,\"projectId\":\"org-a:attendance\",\"sheetId\":\"org-a:attendance/attendance_report_records\",\"viewId\":null}}",null,"2026-12-02T03:04:05.000Z","2026-12-02T03:04:05.000Z"]],
+    ["event","attendance.report_sync_job.page_ran",{"orgId":"org-a","jobId":"11111111-1111-4111-8111-111111111111","kind":"daily_records","status":"completed","totals":{"usersScanned":1,"usersSynced":1,"usersFailed":0,"synced":0,"rowsSynced":0,"created":0,"patched":0,"repaired":0,"conflicts":0,"skipped":0,"failed":0,"duplicateRowKeys":0},"updatedAt":"2026-12-02T03:04:05.000Z","source":"scheduled_trigger"}],
+    ["INSERT INTO plugin_attendance_report_sync_jobs\n      (org_id, kind, status, mode, created_by, period_source, user_selection, cursor, totals, last_result, error, idempotency_key)\n     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11, $12)\n     RETURNING *",["org-a","period_summaries","queued","manual_step","admin-a","{\"from\":\"2026-12-02\",\"to\":\"2026-12-02\"}","{\"allUsers\":true}","{\"nextPage\":1,\"pageSize\":50,\"hasNextPage\":true}","{\"usersScanned\":0,\"usersSynced\":0,\"usersFailed\":0,\"synced\":0,\"rowsSynced\":0,\"created\":0,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0}","{}",null,null]],
+    ["SELECT COUNT(*)::int AS total\n       FROM (\n         SELECT DISTINCT user_id\n         FROM attendance_current_records\n         WHERE org_id = $1 AND work_date BETWEEN $2 AND $3\n       ) users_with_records",["org-a","2026-12-02","2026-12-02"]],
+    ["SELECT DISTINCT user_id\n       FROM attendance_current_records\n       WHERE org_id = $1 AND work_date BETWEEN $2 AND $3\n       ORDER BY user_id ASC\n       LIMIT $4 OFFSET $5",["org-a","2026-12-02","2026-12-02",50,0]],
+    ["UPDATE plugin_attendance_report_sync_jobs\n     SET status = $3,\n         cursor = $4::jsonb,\n         totals = $5::jsonb,\n         last_result = $6::jsonb,\n         error = $7,\n         locked_at = NULL,\n         finished_at = COALESCE($8::timestamptz, finished_at),\n         updated_at = $9::timestamptz\n     WHERE id = $1 AND org_id = $2\n     RETURNING *",["11111111-1111-4111-8111-111111111111","org-a","completed","{\"nextPage\":1,\"pageSize\":50,\"hasNextPage\":false}","{\"usersScanned\":1,\"usersSynced\":1,\"usersFailed\":0,\"synced\":1,\"rowsSynced\":1,\"created\":1,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0}","{\"periodType\":\"date_range\",\"periodKey\":\"range:2026-12-02:2026-12-02\",\"cycleId\":null,\"from\":\"2026-12-02\",\"to\":\"2026-12-02\",\"totalUsers\":1,\"page\":1,\"pageSize\":50,\"hasNextPage\":false,\"usersScanned\":1,\"usersSynced\":1,\"usersFailed\":0,\"synced\":1,\"rowsSynced\":1,\"created\":1,\"patched\":0,\"repaired\":0,\"conflicts\":0,\"skipped\":0,\"failed\":0,\"duplicateRowKeys\":0,\"fieldFingerprint\":\"dd858f19951cf8e4844483b1312200fe31887e48\",\"syncedAt\":\"2026-12-02T03:04:05.000Z\",\"multitable\":{\"available\":true,\"projectId\":\"org-a:attendance\",\"sheetId\":\"org-a:attendance/attendance_report_period_summaries\",\"viewId\":null}}",null,"2026-12-02T03:04:05.000Z","2026-12-02T03:04:05.000Z"]],
+    ["event","attendance.report_sync_job.page_ran",{"orgId":"org-a","jobId":"11111111-1111-4111-8111-111111111111","kind":"period_summaries","status":"completed","totals":{"usersScanned":1,"usersSynced":1,"usersFailed":0,"synced":1,"rowsSynced":1,"created":1,"patched":0,"repaired":0,"conflicts":0,"skipped":0,"failed":0,"duplicateRowKeys":0},"updatedAt":"2026-12-02T03:04:05.000Z"}]
+  ]
+}

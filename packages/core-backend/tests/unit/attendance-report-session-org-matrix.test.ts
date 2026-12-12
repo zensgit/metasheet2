@@ -27,6 +27,22 @@ function base(id: string, key: Variant): Run {
     }),
   }
 }
+
+function enforcedSuccess(id: string, key: Variant): Run {
+  const expected = base(id, key)
+  if (id === 'P52128') {
+    // AOI-2T moves the employee lookup on populated allUsers pages to immediately after
+    // selection, and binds the selected IDs to the active SESS membership join.
+    const lookup = expected.calls.findIndex(([sql]) => sql.includes('FROM users u'))
+    if (lookup >= 0) {
+      const [userId, orgId, from, to] = expected.calls.splice(lookup, 1)[0][1] as string[]
+      expected.calls.splice(2, 0, [expect.stringContaining('SELECT uo.org_id, uo.user_id, u.name AS user_name'),
+        [orgId, [userId], from, to]])
+    }
+  }
+  return expected
+}
+
 function refusal(status: number, code: string, message: string): Run {
   return { status, bytes: JSON.stringify({ ok: false, error: { code, message } }), headers: {}, calls: [] }
 }
@@ -116,19 +132,19 @@ describe('AOI-2 S2 matrix', () => {
     it('uses SESS for every bind and port handoff on the success path', () => {
       // The base request explicitly selected SESS. Its calls and result are an
       // independent expectation even for derived keys, catalog sheets and digests.
-      const matched = base(id, 'matching')
+      const matched = enforcedSuccess(id, 'matching')
       expect(matched.status).toBeGreaterThanOrEqual(200)
       expect(matched.status).toBeLessThan(300)
       expect(JSON.stringify(matched.calls)).toContain(SESSION)
       for (const key of ['unnamed', 'matching', 'matchingBody', 'blankSelector', 'blankBody', 'bodyArray', 'bodyNull'] as const) {
         expect(enforce[id][key]?.run, key).toStrictEqual(matched)
       }
-      expect(enforce[id].defaultClaim?.run).toStrictEqual(base(id, 'defaultClaim'))
+      expect(enforce[id].defaultClaim?.run).toStrictEqual(enforcedSuccess(id, 'defaultClaim'))
     })
 
     if (cases(route).includes('mixedCaseClaim')) {
       it('preserves the exact mixed-case session org in SQL and port calls', () => {
-        const matched = base(id, 'mixedCaseClaim')
+        const matched = enforcedSuccess(id, 'mixedCaseClaim')
         expect(matched.status).toBeGreaterThanOrEqual(200)
         expect(matched.status).toBeLessThan(300)
         expect(JSON.stringify(matched.calls)).toContain(MIXED_CASE_SESSION)

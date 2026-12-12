@@ -2280,6 +2280,7 @@ describe('attendance report field catalog multitable foundation', () => {
 
     const first = await helpers.runAttendanceReportSyncJobNextPage({}, db, 'org-1', { warn: vi.fn() }, '44444444-4444-4444-8444-444444444444', {
       dailyWriter,
+      requireActiveMembers: false,
       now: new Date('2026-05-19T01:00:00.000Z'),
     })
     expect(first).toMatchObject({
@@ -2293,6 +2294,7 @@ describe('attendance report field catalog multitable foundation', () => {
 
     const second = await helpers.runAttendanceReportSyncJobNextPage({}, db, 'org-1', { warn: vi.fn() }, '44444444-4444-4444-8444-444444444444', {
       dailyWriter,
+      requireActiveMembers: false,
       now: new Date('2026-05-19T01:01:00.000Z'),
     })
     expect(second).toMatchObject({
@@ -2359,6 +2361,7 @@ describe('attendance report field catalog multitable foundation', () => {
     const result = await helpers.runAttendanceReportSyncJobNextPage({}, db, 'org-1', { warn: vi.fn() }, '44444444-4444-4444-8444-444444444444', {
       resolvePeriod,
       periodWriter,
+      requireActiveMembers: false,
       now: new Date('2026-05-19T02:00:00.000Z'),
     })
 
@@ -2388,6 +2391,7 @@ describe('attendance report field catalog multitable foundation', () => {
 
     const result = await helpers.runAttendanceReportSyncJobNextPage({}, db, 'org-1', { warn: vi.fn() }, '44444444-4444-4444-8444-444444444444', {
       dailyWriter,
+      requireActiveMembers: false,
       now: new Date('2026-05-19T03:00:00.000Z'),
     })
 
@@ -2416,6 +2420,7 @@ describe('attendance report field catalog multitable foundation', () => {
     )).toBe(true)
     const locked = await helpers.runAttendanceReportSyncJobNextPage({}, lockedDb, 'org-1', { warn: vi.fn() }, '44444444-4444-4444-8444-444444444444', {
       dailyWriter: vi.fn(),
+      requireActiveMembers: false,
       now: new Date('2026-05-19T04:01:00.000Z'),
     })
     expect(locked).toMatchObject({ ok: false, status: 409, code: 'JOB_LOCKED' })
@@ -2425,6 +2430,7 @@ describe('attendance report field catalog multitable foundation', () => {
     ])
     const completed = await helpers.runAttendanceReportSyncJobNextPage({}, completedDb, 'org-1', { warn: vi.fn() }, '44444444-4444-4444-8444-444444444444', {
       dailyWriter: vi.fn(),
+      requireActiveMembers: false,
       now: new Date('2026-05-19T04:01:00.000Z'),
     })
     expect(completed).toMatchObject({ ok: false, status: 409, code: 'JOB_TERMINAL' })
