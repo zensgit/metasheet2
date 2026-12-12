@@ -78,13 +78,26 @@ class RuntimeGuards(unittest.TestCase):
         values.update({"DATABASE_URL": "owned-loopback-database", "DB_SSL": "false", "NODE_ENV": "production", "SECRET_PROVIDER": "env",
                        "BUSINESS_ASSISTANT_ENABLED": "true", "STOCK_PREP_BOARD_ASSISTANT_ENABLED": "true",
                        "MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED": "true", "MULTITABLE_AI_ENABLED": "0",
-                       "RBAC_BYPASS": "false", "RBAC_OPTIONAL": "0", "RBAC_TOKEN_TRUST": "false"})
-        manifest = {"synthetic": True, "receiptBoundary": runtime.BOUNDARY, "runtime": values}
-        self.assertEqual(runtime.runtime_environment(manifest, "core", values["DATABASE_URL"], self.parent / "new.sqlite"), values)
-        for change in [{"DATABASE_URL": "other-database"}, {"MULTITABLE_AI_ENABLED": "1"}, {"NODE_OPTIONS": "untrusted"}, {"RBAC_BYPASS": "true"}]:
+                       "RBAC_BYPASS": "false", "RBAC_OPTIONAL": "0", "RBAC_TOKEN_TRUST": "false",
+                       "STOCK_PREP_SANDBOX_MODE": "true",
+                       "STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS": "plm_stock_preparation_sandbox_p_5c6e86e7b21c858cc8674a6e",
+                       "ENCRYPTION_KEY": "a" * 64, "ENCRYPTION_SALT": "b" * 48})
+        manifest = {"synthetic": True, "tenantId": "synthetic-tenant", "projectNo": "QIAN-SYN-0000000000000000",
+                    "receiptBoundary": runtime.BOUNDARY, "runtime": values}
+        self.assertTrue(runtime.runtime_environment(manifest, "core", values["DATABASE_URL"], self.parent / "new.sqlite") == values,
+                        "SYNTHETIC_RUNTIME_REJECTED")
+        for change in [{"DATABASE_URL": "other-database"}, {"MULTITABLE_AI_ENABLED": "1"}, {"NODE_OPTIONS": "untrusted"},
+                       {"RBAC_BYPASS": "true"}, {"STOCK_PREP_SANDBOX_MODE": "false"},
+                       {"STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS": "plm_stock_preparation_main"},
+                       {"STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS": values["STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS"] + ",other"},
+                       {"STOCK_PREP_APPLY_PRODUCTION": "true"}, {"ENCRYPTION_KEY": "caller-key"},
+                       {"ENCRYPTION_SALT": "caller-salt"}]:
             altered = {**manifest, "runtime": {**values, **change}}
             with self.assertRaises(runtime.Refused):
                 runtime.runtime_environment(altered, "core", values["DATABASE_URL"], self.parent / "new.sqlite")
+        for change in [{"tenantId": "other-tenant"}, {"projectNo": "QIAN-SYN-1111111111111111"}, {"synthetic": False}]:
+            with self.assertRaises(runtime.Refused):
+                runtime.runtime_environment({**manifest, **change}, "core", values["DATABASE_URL"], self.parent / "new.sqlite")
 
     def test_cluster_cleanup_requires_private_matching_owner_and_exact_pgdata(self):
         output = self.output()
@@ -142,15 +155,29 @@ class RuntimeGuards(unittest.TestCase):
         counts = {"frozenComparisons": 2, "positionLinks": 2, "singleItemPreviews": 2, "reviewTables": 2, "reviewedSources": 2,
                   "restrictedComparisons": 1, "restrictedPositionReads": 1, "restrictedPreviews": 1,
                   "sourceRevocations": 1, "receiptReplacements": 1, "stalePendingDrafts": 1}
-        report = {"ok": True, "receiptBoundary": runtime.BOUNDARY, "restrictedPreviewStatus": 403, "counts": counts}
+        report = {"ok": True, "receiptBoundary": runtime.BOUNDARY, "restrictedPreviewStatus": 403,
+                  "replacementSimulation": True, "counts": counts}
         self.assertEqual(runtime.verified_browser_counts(report), counts)
         self.assertEqual(runtime.verified_browser_counts({**report, "restrictedPreviewStatus": 404}), counts)
         for change in [{"ok": False}, {"receiptBoundary": "unverified"}, {"counts": {}},
                        {"counts": {**counts, "positionLinks": True}}, {"counts": {**counts, "positionLinks": 1}},
                        {"counts": {**counts, "sourceRevocations": 2}}, {"counts": {**counts, "extra": 1}},
-                       {"restrictedPreviewStatus": 200}, {"restrictedPreviewStatus": 403.0}, {"restrictedPreviewStatus": None}]:
+                       {"restrictedPreviewStatus": 200}, {"restrictedPreviewStatus": 403.0}, {"restrictedPreviewStatus": None},
+                       {"replacementSimulation": False}, {"replacementSimulation": None}]:
             with self.assertRaises(runtime.Refused):
                 runtime.verified_browser_counts({**report, **change})
+
+    def test_writer_evidence_requires_first_apply_and_a_stable_zero_write_retry(self):
+        counts = {"writerRows": 3, "writerPositions": 2, "successfulApplies": 2, "retryWrites": 0, "stableReceipts": 2}
+        report = {"ok": True, "receiptBoundary": runtime.BOUNDARY, "counts": counts}
+        self.assertEqual(runtime.verified_writer_counts(report), counts)
+        for change in [{"ok": False}, {"receiptBoundary": "PRESEEDED_SMALL_APPLY_RECEIPT_SOURCE_PULL_NOT_RUN"},
+                       {"counts": {}}, {"counts": {**counts, "writerRows": 2}},
+                       {"counts": {**counts, "successfulApplies": 1}}, {"counts": {**counts, "retryWrites": 1}},
+                       {"counts": {**counts, "retryWrites": False}}, {"counts": {**counts, "stableReceipts": 1}},
+                       {"counts": {**counts, "extra": 1}}]:
+            with self.assertRaises(runtime.Refused):
+                runtime.verified_writer_counts({**report, **change})
 
     def test_executable_preserves_real_virtualenv_identity_through_a_symlink(self):
         directory = self.parent / "venv"

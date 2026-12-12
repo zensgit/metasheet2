@@ -11,10 +11,14 @@ import {
   receiptBoundary,
   requireCheck,
   validatePlmManifest,
+  writerExecutionId,
+  writerRecordId,
 } from './qian-cross-system-fixture.mjs'
 
 const require = createRequire(import.meta.url)
 const draftPath = '/api/multitable/business-assistant/follow-up-drafts'
+const sourcePathPattern = /^\/api\/multitable\/sheets\/[^/]+\/business-assistant\/follow-up\/items\/[^/]+\/source$/
+const reviewResponses = new WeakMap()
 const reviewLabel = /复核对应备料行|Review linked stock row/
 const panelId = 'stock-prep-occurrence-review'
 const createLabel = /生成备料复核表|Create a stock review table/
@@ -44,8 +48,10 @@ function validateFixtures(plm, stock) {
     && /^base_qian_g4_[0-9a-f]{16}$/.test(stock.baseId)
     && Array.isArray(stock.positions) && stock.positions.length === 2
     && plm.positions.every(position => stock.positions.some(row => row?.name === position.name
-      && row.destinationKey === position.destinationKey && /^qian-g4-[0-9a-f]{16}-(left|right)$/.test(row.recordId)))
-    && new Set(stock.positions.map(row => row.recordId)).size === 2, 'FIXTURE_MANIFEST_MISMATCH')
+      && row.destinationKey === position.destinationKey && writerRecordId.test(row.recordId)))
+    && new Set(stock.positions.map(row => row.recordId)).size === 2
+    && writerExecutionId.test(stock.writerEvidence?.firstExecutionId) && writerExecutionId.test(stock.writerEvidence?.retryExecutionId)
+    && stock.writerEvidence.firstExecutionId !== stock.writerEvidence.retryExecutionId, 'FIXTURE_MANIFEST_MISMATCH')
   for (const account of [plm.accounts?.purchaser, plm.accounts?.restrictedEngineer, stock.accounts?.purchaser, stock.accounts?.restricted]) {
     requireCheck([account?.login, account?.password].every(value => typeof value === 'string' && value.length > 0), 'MISSING_FIXTURE_ACCOUNT')
   }
@@ -62,8 +68,16 @@ export function allowBrowserRequest(url, method, endpoints) {
     || /^\/api\/multitable\/business-assistant\/follow-up-drafts\/[^/]+\/commit$/.test(url.pathname)
 }
 
+function reviewData(page, response, code) {
+  const data = reviewResponses.get(page.context())?.get(response.request())?.data
+  requireCheck(data, code)
+  return data
+}
+
 async function newSession(browser, locale, endpoints, observations) {
   const context = await browser.newContext({ locale, serviceWorkers: 'block' })
+  const proofs = new WeakMap()
+  reviewResponses.set(context, proofs)
   context.setDefaultTimeout(15_000)
   context.setDefaultNavigationTimeout(30_000)
   await context.routeWebSocket('**/*', socket => socket.close())
@@ -86,6 +100,13 @@ async function newSession(browser, locale, endpoints, observations) {
         observations.blocked++
         await route.abort()
         return
+      }
+      // A successful commit navigates immediately. Capture the real API payload before
+      // Chromium discards its response body on that navigation.
+      if (response.ok() && (url.pathname === draftPath || url.pathname.startsWith(draftPath + '/')
+        || sourcePathPattern.test(url.pathname))) {
+        const payload = await response.json().catch(() => null)
+        if (payload) proofs.set(request, payload)
       }
       await route.fulfill({ response })
     } catch {
@@ -224,12 +245,12 @@ async function purchaserReview(page, web, stock, position, expect) {
     await expect(panel).toContainText(stock.drawingNumber)
   })
   const form = await step('REVIEW_BASE_NOT_SELECTABLE', () => prepareTable(page, stock, position.name))
-  const [preview] = await Promise.all([
+  const [preview] = await step('REVIEW_PREVIEW_REQUEST_MISSING', () => Promise.all([
     serverResponse(page, 'POST', draftPath),
     form.getByRole('button', { name: /预览跟进表|Preview follow-up table/ }).click(),
-  ])
+  ]))
   requireStatus(preview.status(), [201], 'REVIEW_PREVIEW_NOT_CREATED')
-  const { data: draft } = await preview.json()
+  const draft = reviewData(page, preview, 'REVIEW_PREVIEW_RESPONSE_MISSING')
   requireCheck(draft?.recordCount === 1 && draft?.items?.length === 1 && draft.items[0].label === stock.drawingNumber,
     'REVIEW_PREVIEW_ITEM_MISMATCH')
   await step('REVIEW_PREVIEW_UI_MISMATCH', () => expect(form.locator('details li')).toHaveText([stock.drawingNumber]))
@@ -238,7 +259,7 @@ async function purchaserReview(page, web, stock, position, expect) {
     form.getByRole('button', { name: confirmLabel }).click(),
   ]))
   requireStatus(created.status(), [201], 'REVIEW_TABLE_NOT_CREATED')
-  const { data: table } = await created.json()
+  const table = reviewData(page, created, 'REVIEW_TABLE_RESPONSE_MISSING')
   requireCheck(table?.sheetId && table?.viewId && table.sheetId !== stock.sheetId, 'REVIEW_TABLE_TARGET_MISMATCH')
   await step('REVIEW_TABLE_NAVIGATION_FAILED', () =>
     page.waitForURL(url => url.origin === web && url.pathname === `/multitable/${table.sheetId}/${table.viewId}`))
@@ -249,11 +270,11 @@ async function purchaserReview(page, web, stock, position, expect) {
     await expect(followUp.getByTestId('follow-up-source')).toHaveCount(1)
   })
   const [source] = await step('REVIEW_SOURCE_REQUEST_MISSING', () => Promise.all([
-    serverResponse(page, 'GET', /^\/api\/multitable\/sheets\/[^/]+\/business-assistant\/follow-up\/items\/[^/]+\/source$/),
+    serverResponse(page, 'GET', sourcePathPattern),
     followUp.getByTestId('follow-up-source').click(),
   ]))
   requireCheck(source.ok(), 'REVIEW_SOURCE_NOT_OPENED')
-  const { data: original } = await source.json()
+  const original = reviewData(page, source, 'REVIEW_SOURCE_RESPONSE_MISSING')
   requireCheck(original?.baseId === stock.baseId && original?.sheetId === stock.sheetId
     && original?.viewId === stock.viewId && original?.recordId === position.recordId, 'REVIEW_SOURCE_POSITION_MISMATCH')
   await step('REVIEW_SOURCE_INSPECTOR_MISMATCH', async () => {
@@ -444,6 +465,7 @@ async function main(argv) {
         restrictedComparisons: 1, restrictedPositionReads: 1, restrictedPreviews: 1, sourceRevocations: 1,
         receiptReplacements: 1, stalePendingDrafts: 1 },
       restrictedPreviewStatus: denial.previewStatus,
+      replacementSimulation: true,
       receiptBoundary,
     }
   } catch (error) {

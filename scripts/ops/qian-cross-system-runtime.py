@@ -3,11 +3,13 @@
 
 Requires existing Node/tsx/Vite/Playwright dependencies, a PLM Python virtualenv,
 and PostgreSQL binaries. Never installs software, reuses a service, reads a caller
-DSN, or runs a source pull. Private fixtures/logs remain in the new output directory.
+DSN, or connects to a customer source. The production small pull reads only this run’s
+synthetic PostgreSQL schema. Private fixtures and logs remain in the new output directory.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,14 +26,15 @@ import time
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
 
-BOUNDARY = "PRESEEDED_SMALL_APPLY_RECEIPT_SOURCE_PULL_NOT_RUN"
+BOUNDARY = "SYNTHETIC_SQL_SMALL_APPLY_WRITER_RECEIPTS"
 EXCLUDES = "008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql"
 PLM_KEYS = {
     "YUANTUS_DATABASE_URL", "YUANTUS_IDENTITY_DATABASE_URL", "YUANTUS_TENANCY_MODE",
     "YUANTUS_SCHEMA_MODE", "YUANTUS_AUTH_MODE", "YUANTUS_JWT_SECRET_KEY",
 }
 CORE_KEYS = {
-    "DATABASE_URL", "DB_SSL", "NODE_ENV", "SECRET_PROVIDER", "JWT_SECRET",
+    "DATABASE_URL", "DB_SSL", "NODE_ENV", "SECRET_PROVIDER", "JWT_SECRET", "ENCRYPTION_KEY", "ENCRYPTION_SALT",
+    "STOCK_PREP_SANDBOX_MODE", "STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS",
     "BUSINESS_ASSISTANT_ENABLED", "STOCK_PREP_BOARD_ASSISTANT_ENABLED",
     "MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED", "MULTITABLE_AI_ENABLED",
     "RBAC_BYPASS", "RBAC_OPTIONAL", "RBAC_TOKEN_TRUST", "QIAN_STOCK_REVIEW_TARGETS",
@@ -146,11 +149,21 @@ def runtime_environment(manifest, kind: str, database: str, sqlite: Path) -> dic
         "BUSINESS_ASSISTANT_ENABLED": "true", "STOCK_PREP_BOARD_ASSISTANT_ENABLED": "true",
         "MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED": "true", "MULTITABLE_AI_ENABLED": "0",
         "RBAC_BYPASS": "false", "RBAC_OPTIONAL": "0", "RBAC_TOKEN_TRUST": "false",
+        "STOCK_PREP_SANDBOX_MODE": "true",
     }
     if any(runtime.get(key) != value for key, value in expected.items()):
         raise Refused("ISOLATED_RUNTIME_REQUIRED")
-    if kind != "plm" and manifest.get("receiptBoundary") != BOUNDARY:
-        raise Refused("PRESEEDED_RECEIPT_BOUNDARY_REQUIRED")
+    if kind == "core":
+        tenant = manifest.get("tenantId")
+        project = manifest.get("projectNo")
+        if (manifest.get("receiptBoundary") != BOUNDARY or not isinstance(tenant, str) or not tenant
+                or not isinstance(project, str) or not re.fullmatch(r"QIAN-SYN-[0-9a-f]{16}", project)):
+            raise Refused("SYNTHETIC_RECEIPT_BOUNDARY_REQUIRED")
+        object_id = "plm_stock_preparation_sandbox_p_" + hashlib.sha256((tenant + ":" + project).encode()).hexdigest()[:24]
+        if (runtime["STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS"] != object_id
+                or not re.fullmatch(r"[0-9a-f]{64}", runtime["ENCRYPTION_KEY"])
+                or not re.fullmatch(r"[0-9a-f]{48}", runtime["ENCRYPTION_SALT"])):
+            raise Refused("SYNTHETIC_APPLY_SCOPE_REQUIRED")
     return dict(runtime)
 
 
@@ -190,12 +203,22 @@ def verified_browser_counts(report) -> dict[str, int]:
         raise Refused("BROWSER_REPORT_INVALID")
     counts = report.get("counts")
     if (report.get("ok") is not True or report.get("receiptBoundary") != BOUNDARY
+            or report.get("replacementSimulation") is not True
             or not isinstance(counts, dict) or counts != expected
             or any(type(value) is not int for value in counts.values())
             or type(report.get("restrictedPreviewStatus")) is not int
             or report["restrictedPreviewStatus"] not in {403, 404}):
         raise Refused("BROWSER_REPORT_INVALID")
     return counts
+
+
+def verified_writer_counts(report) -> dict[str, int]:
+    expected = {"writerRows": 3, "writerPositions": 2, "successfulApplies": 2, "retryWrites": 0, "stableReceipts": 2}
+    if (not isinstance(report, dict) or report.get("ok") is not True or report.get("receiptBoundary") != BOUNDARY
+            or not isinstance(report.get("counts"), dict) or report["counts"] != expected
+            or any(type(value) is not int for value in report["counts"].values())):
+        raise Refused("WRITER_REPORT_INVALID")
+    return report["counts"]
 
 
 class Runtime:
@@ -313,7 +336,7 @@ def run(args) -> int:
     tsx = repo / "packages/core-backend/node_modules/tsx/dist/cli.mjs"
     vite = repo / "apps/web/node_modules/vite/bin/vite.js"
     for path in [tsx, vite, scripts / "seed_qian_plm_review_fixture.py", scripts / "qian-cross-system-fixture.mjs",
-                 scripts / "qian-cross-system-browser.mjs", plm_root / "src/yuantus/api/app.py"]:
+                 scripts / "qian-cross-system-browser.mjs", scripts / "qian-cross-system-pull.mjs", plm_root / "src/yuantus/api/app.py"]:
         if not path.is_file():
             raise Refused("RUNTIME_INPUT_MISSING")
     ports = reserve_ports([args.pg_port, args.plm_port, args.api_port, args.web_port])
@@ -327,6 +350,7 @@ def run(args) -> int:
     env = base_environment(output, node, python, pg_bin)
     runtime = Runtime(output, pg_bin, env, run_id)
     ok, code, stage, counts, restricted_status = False, "RUN_FAILED", "prepare", {}, None
+    pull_attempted = pull_verified = False
     try:
         stage = "postgres"
         emit(stage)
@@ -350,7 +374,8 @@ def run(args) -> int:
         sqlite = plm_dir / "demo.sqlite"
         runtime.command("seed-plm", [str(python), str(scripts / "seed_qian_plm_review_fixture.py"), "--plm-root", str(plm_root),
                                     "--output-dir", str(plm_dir), "--sqlite-path", str(sqlite)])
-        plm_manifest, core_manifest = plm_dir / "manifest.json", output / "metasheet-manifest.json"
+        plm_manifest, core_manifest = plm_dir / "manifest.json", output / "metasheet-seed.json"
+        browser_manifest = output / "metasheet-manifest.json"
         runtime.command("seed-core", [str(node), str(scripts / "qian-cross-system-fixture.mjs"), "--pg-url-file", str(output / "pg-url.private"),
                                      "--plm-manifest", str(plm_manifest), "--output", str(core_manifest)])
         plm, core = private_json(plm_manifest), private_json(core_manifest)
@@ -388,13 +413,21 @@ def run(args) -> int:
         runtime.ready(plm_process, plm_port, "/api/v1/health", name="plm")
         runtime.ready(core_process, api_port, "/health", marker=marker)
         runtime.ready(web_process, web_port, "/", name="web")
+        stage = "small-apply"
+        emit(stage, services=3)
+        pull_attempted = True
+        runtime.command("small-apply", [str(node), str(scripts / "qian-cross-system-pull.mjs"),
+                        "--metasheet-api-url", f"http://127.0.0.1:{api_port}", "--seed-manifest", str(core_manifest),
+                        "--output", str(browser_manifest)], timeout=180)
+        counts = verified_writer_counts(private_json(runtime.logs["small-apply"]))
+        pull_verified = True
         stage = "browser"
         emit(stage, services=3)
         runtime.command("browser", [str(node), str(scripts / "qian-cross-system-browser.mjs"),
                                    "--plm-url", f"http://127.0.0.1:{plm_port}", "--metasheet-url", f"http://127.0.0.1:{web_port}",
-                                   "--metasheet-api-url", f"http://127.0.0.1:{api_port}", "--plm-manifest", str(plm_manifest), "--metasheet-manifest", str(core_manifest)], timeout=300)
+                                   "--metasheet-api-url", f"http://127.0.0.1:{api_port}", "--plm-manifest", str(plm_manifest), "--metasheet-manifest", str(browser_manifest)], timeout=300)
         browser_report = private_json(runtime.logs["browser"])
-        counts = verified_browser_counts(browser_report)
+        counts = {**counts, **verified_browser_counts(browser_report)}
         restricted_status = browser_report["restrictedPreviewStatus"]
         ok, code = True, "PASSED"
     except Refused as error:
@@ -408,7 +441,9 @@ def run(args) -> int:
         cleanup = runtime.cleanup()
         report = {"ok": ok and cleanup, "stage": stage, "code": code if cleanup else "CLEANUP_FAILED",
                   "servicesStopped": cleanup, "counts": counts, "restrictedPreviewStatus": restricted_status, "receiptBoundary": BOUNDARY,
-                  "customerSourceAccess": False, "enterpriseModelCovered": False, "sourcePullExecuted": False}
+                  "customerSourceAccess": False, "enterpriseModelCovered": False, "sourcePullAttempted": pull_attempted,
+                  "sourcePullExecuted": True if pull_verified else None if pull_attempted else False,
+                  "sourcePullVerified": pull_verified, "replacementSimulation": ok}
         private_write(output / "report.json", json.dumps(report) + "\n")
         print(json.dumps(report), flush=True)
     return 0 if report["ok"] else 1

@@ -7,6 +7,8 @@ import { test } from 'node:test'
 import { allowBrowserRequest, localOrigin } from './qian-cross-system-browser.mjs'
 import { fixtureMutationIdentity, localDatabase, readArgs, readPrivateJson, validatePlmManifest } from './qian-cross-system-fixture.mjs'
 import { positionKey } from './qian-stock-review-config-check.mjs'
+import { deriveTargetBinding } from './stock-preparation-derive-target-binding.mjs'
+import { makeSyntheticPull } from './qian-cross-system-source.mjs'
 
 test('fixture requires a new loopback database name and rejects connection overrides', () => {
   const database = localDatabase('postgresql://synthetic@127.0.0.1:39541/qian_g4_000000000000')
@@ -113,4 +115,29 @@ test('browser accepts only explicit loopback origins and limits mutations to log
   assert.equal(check('/api/integration/table-actions/plm.stock-preparation.pull-bom.v1/apply', 'POST'), false)
   assert.equal(check('/api/multitable/records/synthetic', 'PATCH'), false)
   assert.equal(check('/api/multitable/view', 'GET', 'http://192.0.2.1:39001'), false)
+})
+
+
+test('the declared SQL fixture pins both source relationships through the production expansion digest', async () => {
+  const tenantId = 'synthetic-tenant'
+  const runKey = '0123456789abcdef'
+  const projectNo = `QIAN-SYN-${runKey}`
+  const { target } = deriveTargetBinding({ tenantId, objectId: 'plm_stock_preparation_sandbox_synthetic' })
+  const plm = {
+    rootItemId: 'synthetic-root', drawingNumber: 'QIAN-SYNTHETIC-BOLT', afterBaselineId: 'B',
+    positions: ['left', 'right'].map(name => ({ childId: 'same-part', lineId: `line-${name}`, lineConfig: `config-${name}` })),
+  }
+  const args = { plm, projectNo, runKey, target, database: 'qian_g4_0123456789abcdef' }
+  const first = await makeSyntheticPull(args)
+  const retry = await makeSyntheticPull(args)
+  assert.match(first.sourceContentDigest, /^[0-9a-f]{32}$/)
+  assert.equal(first.sourceContentDigest, retry.sourceContentDigest)
+  assert.equal(Object.keys(first.sourceRows).length, 7)
+  assert.equal(first.action.source.readPlan.bomDetail.relationshipIdField, 'LineId')
+  assert.equal(first.action.source.readPlan.bomDetail.relationshipConfigField, 'LineConfig')
+  const [left, right] = plm.positions
+  const shifted = await makeSyntheticPull({ ...args, plm: { ...plm, positions: [{ ...left, lineId: 'moved-left' }, right] } })
+  assert.notEqual(shifted.sourceContentDigest, first.sourceContentDigest)
+  await assert.rejects(makeSyntheticPull({ ...args, plm: { ...plm, positions: [left, { ...right, lineConfig: left.lineConfig }] } }),
+    { message: 'SYNTHETIC_EXPANSION_INVALID' })
 })
