@@ -154,17 +154,26 @@ export async function resolveAssistantProcurementContext(
     legacyContextStamp = digest([...stampInputs, { ...disclosure, occurrenceStamp: legacyOccurrenceStamp }])
   }
   const stamp = digest([...stampInputs, disclosure])
-  return { sheet, capabilities, view, filter, sort, fieldMap, display, bindings, options, disclosure, stamp, legacyContextStamp, occurrence }
+  return {
+    sheet, capabilities, view, filter, sort, fieldMap, display, bindings, options, disclosure, stamp, legacyContextStamp, occurrence,
+    sharedHiddenFieldIds: sharedView.hiddenFieldIds ?? [],
+  }
 }
 
 export async function resolveAssistantProcurementSource(
   query: QueryFn, session: ResolvedRequestAccess, source: AssistantFollowUpSource,
-  recordIds?: readonly string[], original?: AssistantProcurementDisclosure,
+  recordIds?: readonly string[], original?: AssistantProcurementDisclosure, exporting = false,
 ) {
   if (recordIds && (recordIds.length > pageSize || !original)) unavailable()
   const { sheetId, projectNo, intent } = source
-  const { sheet, capabilities, filter, sort, fieldMap, display, bindings, disclosure, stamp, legacyContextStamp, occurrence } =
+  const { sheet, capabilities, filter, sort, fieldMap, display, bindings, disclosure, stamp, legacyContextStamp, occurrence, sharedHiddenFieldIds } =
     await resolveAssistantProcurementContext(query, session, source, original)
+  // Personal views can reveal columns omitted from the shared grid's export.
+  const visibleField = (id?: string) => id && display[id]?.visible === true ? id : null
+  const nameField = occurrence ? null : visibleField(bindings.componentName)
+  const codeField = visibleField(bindings.componentCode)
+  const includeName = nameField && (!exporting || !sharedHiddenFieldIds.includes(nameField))
+  const includeCode = codeField && (!exporting || !sharedHiddenFieldIds.includes(codeField))
   const selected = occurrence ? [occurrence.recordId].filter(id => !recordIds || recordIds.includes(id)) : recordIds
   const result = selected
     ? await query('SELECT id, version, data, created_at, EXTRACT(EPOCH FROM created_at)::text AS birth FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[]) ORDER BY created_at, id', [sheetId, selected])
@@ -207,12 +216,15 @@ export async function resolveAssistantProcurementSource(
         || (reply != null && typeof reply !== 'string')) return []
       if (intent === 'unfinished_purchases' ? row.data[bindings.procurementDone!] !== false : !!label(reply)) return []
     }
-    const name = bindings.componentName && display[bindings.componentName]?.visible ? label(row.data[bindings.componentName]) : null
-    const code = bindings.componentCode && display[bindings.componentCode]?.visible ? label(row.data[bindings.componentCode]) : null
-    if (occurrence && !code) return []
+    // A BOM position still requires a readable, nonblank code before export masking.
+    const visibleCode = codeField ? label(row.data[codeField]) : null
+    if (occurrence && !visibleCode) return []
+    const name = includeName ? label(row.data[nameField]) : null
+    const code = includeCode ? visibleCode : null
     if (!row.birth) unavailable()
     disclosure.recordIdentities.push([row.id, row.birth])
-    return [{ id: row.id, version: Number(row.version), label: occurrence ? code : name ?? code }]
+    const itemLabel = name && code && name !== code ? `${name} · ${code}` : name ?? code
+    return [{ id: row.id, version: Number(row.version), label: itemLabel }]
   })
   const sourceStamp = digest([stamp, disclosure.recordIdentities])
   return {

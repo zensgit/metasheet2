@@ -9,7 +9,7 @@ const loadView = vi.mocked(multitableClient.loadAssistantView)
 const target = { sheetId: 'sheet', viewId: 'view' }
 const fields: Record<string, MetaFieldType> = {
   projectNo: 'string', active: 'boolean', makeOrBuy: 'select', procurementReply: 'string', procurementDone: 'boolean',
-  componentName: 'string', procurementReplyDate: 'date', componentSourceId: 'string',
+  componentName: 'string', componentCode: 'string', procurementReplyDate: 'date', componentSourceId: 'string',
 }
 const id = (key: string) => 'fld-' + key
 const choice = { ...target, fieldId: id('makeOrBuy'), projectFieldId: id('projectNo'), value: 'buy-id' }
@@ -66,6 +66,36 @@ describe('purchase follow-ups on the authorized stock-preparation view', () => {
     expect(query).toMatchObject({ ...target, limit: 200, offset: 0 })
     expect(JSON.parse(query.viewerFilter!)).toEqual({ conditions: [{ fieldId: id('projectNo'), operator: 'is', value: 'P1' }] })
     expect(JSON.stringify(answer)).not.toContain('198765')
+  })
+
+  it.each(['unanswered_purchases', 'unfinished_purchases'] as const)('distinguishes same-name parts in %s without treating the drawing as identity', async intent => {
+    loadView.mockResolvedValueOnce(view([
+      { componentName: ' 支架 ', componentCode: ' A-01 ' },
+      { componentName: '支架', componentCode: 'B-02' },
+      { componentName: '支架', componentCode: '  ' },
+      { componentName: ' ', componentCode: 'C-03' },
+      { componentName: 'D-04', componentCode: ' D-04 ' },
+      { componentName: null, componentCode: 42 },
+    ].map(row => ({ ...row, procurementDone: false }))))
+    const answer = await readProcurementFollowUp(intent, 'P1', target, choice, current)
+    expect(answer).toMatchObject({ kind: 'answer', matched: 6, distinctMaterials: null })
+    if (answer.kind !== 'answer') throw Error('expected rows')
+    expect(answer.rows.map(row => row.label)).toEqual(['支架 · A-01', '支架 · B-02', '支架', 'C-03', 'D-04', null])
+  })
+
+  it('rechecks each optional label field and ignores hidden or unbound values even if returned', async () => {
+    const data = view([{ componentName: '支架', componentCode: 'A-01' }])
+    const permissions = data.meta!.permissions!.fieldPermissions!
+    loadView.mockResolvedValue(data)
+    const read = () => readProcurementFollowUp('unanswered_purchases', 'P1', target, choice, current)
+    expect(await read()).toMatchObject({ rows: [{ label: '支架 · A-01' }] })
+    permissions[id('componentCode')].visible = false
+    expect(await read()).toMatchObject({ rows: [{ label: '支架' }] })
+    permissions[id('componentCode')].visible = true
+    permissions[id('componentName')].visible = false
+    expect(await read()).toMatchObject({ rows: [{ label: 'A-01' }] })
+    delete data.meta!.stockPreparationProcurementFields!.componentCode
+    expect(await read()).toMatchObject({ matched: 1, rows: [{ label: null }] })
   })
 
   it('derives shared-grid authoring from the current view configuration permission', async () => {

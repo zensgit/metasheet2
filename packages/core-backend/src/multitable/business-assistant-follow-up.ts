@@ -185,14 +185,14 @@ async function targetAccess(query: Query, session: ResolvedRequestAccess, sheetI
     canExport: !config.grid_export_closure && rights.every(right => right.capabilities.canExport) }
 }
 
-async function scopedItems(query: Query, session: ResolvedRequestAccess, sheetId: string, viewId: string, itemId?: string) {
+async function scopedItems(query: Query, session: ResolvedRequestAccess, sheetId: string, viewId: string, itemId?: string, exporting = false) {
   const target = await targetAccess(query, session, sheetId, viewId)
   const items = (await query(`SELECT id,source_record_id,version,status,owner,note FROM business_assistant_follow_up_items
     WHERE sheet_id=$1 AND ($2::uuid IS NULL OR id=$2) ORDER BY position`, [sheetId, itemId ?? null])).rows as Item[]
   let source: Awaited<ReturnType<typeof resolveAssistantProcurementSource>>
   try {
     source = await resolveAssistantProcurementSource(query, session, target.config.source,
-      items.map(item => item.source_record_id), target.config.disclosure)
+      items.map(item => item.source_record_id), target.config.disclosure, exporting)
   } catch (error) {
     if (!(error instanceof AssistantProcurementSourceUnavailable)) throw error
     return { target, canExport: false, sourceBaseId: null, items: [] }
@@ -218,7 +218,7 @@ async function scopedItems(query: Query, session: ResolvedRequestAccess, sheetId
 }
 
 export async function listFollowUp(query: Query, session: ResolvedRequestAccess, sheetId: string, viewId: string, exporting: boolean) {
-  const list = await scopedItems(query, session, sheetId, viewId)
+  const list = await scopedItems(query, session, sheetId, viewId, undefined, exporting)
   if (exporting && !list.canExport) throw new EmptyTableError(403, 'FORBIDDEN', 'Export is unavailable')
   return { viewId, canExport: list.canExport, items: list.items.map(item => item.data) }
 }

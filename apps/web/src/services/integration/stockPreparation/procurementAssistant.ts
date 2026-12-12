@@ -151,8 +151,10 @@ export async function readProcurementFollowUp(
       if (sourceId) materials.add(sourceId)
       else hasReliableIds = false
     }
+    const name = textCell(cell('componentName'))
+    const code = textCell(cell('componentCode'))
     rows.push({
-      id: record.id, group, label: textCell(cell('componentName')) ?? textCell(cell('componentCode')),
+      id: record.id, group, label: name && code && name !== code ? `${name} · ${code}` : name ?? code,
       manual: view.meta.permissions.rowActionOverrides?.[record.id]?.manualSupplement === true,
       replyDate: intent === 'unfinished_purchases' ? textCell(cell('procurementReplyDate')) : null,
     })

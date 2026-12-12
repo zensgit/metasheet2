@@ -21,7 +21,7 @@ const secret = 'quote_' + suffix
 const extraFilter = 'scope_' + suffix
 const key = randomBytes(32).toString('hex')
 const prefix = '/api/multitable/business-assistant/follow-up-drafts'
-let sheetId: string, viewId: string, replyField: string
+let sheetId: string, viewId: string, replyField: string, nameField: string, codeField: string
 let pools: typeof MainPool, server: Server
 const q = (sql: string, args?: unknown[]) => pools.get().query(sql, args)
 const auth = (userId: string, tenantId: string | null = org) =>
@@ -65,6 +65,8 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
     viewId = getObjectViewId(project, object, 'prep-fill')
     const field = (name: string) => getObjectFieldId(project, object, name)
     replyField = field('procurementReply')
+    nameField = field('componentName')
+    codeField = field('componentCode')
     const app = express()
     app.use(express.json(), jwtAuthMiddleware)
     app.use('/api/multitable', univerMetaRouter())
@@ -89,7 +91,8 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
       [viewId,sheetId,JSON.stringify(filter)])
     const definitions = [
       [field('projectNo'), 'string', { stockPreparation: { ownership: 'plm_system' } }],
-      [field('componentName'), 'string', { stockPreparation: { ownership: 'plm_system' } }],
+      [nameField, 'string', { stockPreparation: { ownership: 'plm_system' } }],
+      [codeField, 'string', { stockPreparation: { ownership: 'plm_system' } }],
       [field('active'), 'boolean', { stockPreparation: { ownership: 'plm_system' } }],
       [replyField, 'string', { stockPreparation: { ownership: 'human_preserved' } }],
       [field('makeOrBuy'), 'select', { options: [{ value: '外购' }, { value: '自制' }],
@@ -100,10 +103,10 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
       await q('INSERT INTO meta_fields (id,sheet_id,name,type,property,"order") VALUES ($1,$2,$1,$3,$4::jsonb,$5)',
         [id,sheetId,type,JSON.stringify(property),n])
     }
-    for (const [id, name] of [[first, '合成物料一'],[second, '合成物料二']]) {
+    for (const [id, code] of [[first, 'SYN-A01'], [second, 'SYN-B02']]) {
       await q('INSERT INTO meta_records (id,sheet_id,data) VALUES ($1,$2,$3::jsonb)', [id,sheetId,JSON.stringify({
         [field('projectNo')]: '项目甲', [field('active')]: true, [field('makeOrBuy')]: '外购', [replyField]: '',
-        [field('componentName')]: name, [secret]:'合成受限报价', [extraFilter]:'show',
+        [nameField]: '合成物料', [codeField]: code, [secret]:'合成受限报价', [extraFilter]:'show',
       })])
     }
   })
@@ -134,6 +137,7 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
     await q("INSERT INTO user_namespace_admissions(user_id,namespace,enabled,source) VALUES($1,'stock-prep',true,'platform_admin')",[actor])
     const sourceFields = { componentCode: 'SAME-BOLT', componentSourceId: 'bolt', parentSourceId: 'root',
       path: '["root","bolt"]', sourceVersion: '1', lastPlmRefreshRunId: 'batch', idempotencyKey: 'left-key' }
+    const original = await q('SELECT id,data FROM meta_records WHERE sheet_id=$1', [sheetId])
     const { componentCode, idempotencyKey, ...identity } = sourceFields
     const binding = { ...identity, key: reviewKey, tenantId: org, projectNo, sheetId, viewId, recordId: first }
     vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED','true')
@@ -170,11 +174,27 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
       expect(items.map((item: {label:string})=>item.label)).toEqual([componentCode])
       expect((await origin(table,items[0].id)).body.data.recordId).toBe(first)
       expect((await list(table,auth(reader))).body.data.items).toEqual([])
+      await q('UPDATE meta_views SET hidden_field_ids=$2::jsonb WHERE id=$1', [viewId, JSON.stringify([codeField])])
+      try {
+        expect((await list(table)).body.data.items).toEqual([])
+        expect((await list(table, auth(actor), true)).status).toBe(403)
+        await q('INSERT INTO meta_view_personal_configs (view_id,user_id,config) VALUES ($1,$2,$3::jsonb)',
+          [viewId, actor, JSON.stringify({ hiddenFieldIds: [] })])
+        expect((await list(table)).body.data.items).toEqual(items)
+        const exported = await list(table, auth(actor), true)
+        expect(exported.status).toBe(200)
+        expect(exported.body.data.items).toEqual([{ ...items[0], label: null }])
+        expect(JSON.stringify(exported.body)).not.toContain(componentCode)
+      } finally {
+        await q('DELETE FROM meta_view_personal_configs WHERE view_id=$1 AND user_id=$2', [viewId, actor])
+        await q("UPDATE meta_views SET hidden_field_ids='[]'::jsonb WHERE id=$1", [viewId])
+      }
       await deny()
       expect((await list(table)).body.data.items).toEqual([])
       expect((await commit(previewed.body.data.draftId)).status).toBe(404)
     } finally {
       await allow()
+      for (const row of original.rows) await q('UPDATE meta_records SET data=$2::jsonb WHERE id=$1', [row.id, JSON.stringify(row.data)])
       await q("DELETE FROM user_roles WHERE user_id=$1 AND role_id='stock-prep_frontline'",[actor])
       await q("DELETE FROM user_namespace_admissions WHERE user_id=$1 AND namespace='stock-prep'",[actor])
       await q('DELETE FROM integration_stock_prep_project_target WHERE id=$1',[suffix])
@@ -340,7 +360,9 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
     expect((await preview(auth(reader))).status).toBe(403)
     const p = await preview()
     expect(p.status, JSON.stringify(p.body)).toBe(201)
-    expect(p.body.data).toMatchObject({ recordCount: 2, audience: 'source_and_target', items: [{ label: '合成物料一' }, { label: '合成物料二' }] })
+    expect(p.body.data).toMatchObject({ recordCount: 2, audience: 'source_and_target', items: [
+      { label: '合成物料 · SYN-A01' }, { label: '合成物料 · SYN-B02' },
+    ] })
     const draftId = p.body.data.draftId
     expect((await commit(draftId, auth(editor))).status).toBe(404)
     expect((await commit(draftId, auth(actor, alternateOrg))).status).toBe(404)
@@ -356,7 +378,7 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
     const ordinary = await request(server).get('/api/multitable/view').set('Authorization',auth(reader)).query(r)
     expect(ordinary.status).toBe(200)
     expect(ordinary.body.data.rows).toEqual([])
-    expect(JSON.stringify(ordinary.body)).not.toMatch(/合成物料|合成受限报价|项目甲/)
+    expect(JSON.stringify(ordinary.body)).not.toMatch(/合成物料|SYN-A01|SYN-B02|合成受限报价|项目甲/)
     const genericCount = await request(server).get('/api/multitable/view').set('Authorization',auth(reader))
       .query({ ...r, assistant: 'true', assistantDetail: 'count' })
     expect(genericCount.status).toBe(403)
@@ -391,6 +413,49 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
       expect((await list(r,auth(reader),true)).status).toBe(403)
     } finally { await q('UPDATE meta_sheets SET grid_export_closure=NULL,grid_export_closed_at=NULL WHERE id=$1',[sheetId]) }
     expect((await q('SELECT data->>$2 AS reply FROM meta_records WHERE id=$1',[first,replyField])).rows[0].reply).toBe('')
+  })
+
+  it('recomputes purchase labels on existing items after field revocation and intersects personal and shared visibility for export', async () => {
+    const table = await makeTable()
+    const labels = async (exporting = false) => {
+      const response = await list(table, auth(reader), exporting)
+      expect(response.status).toBe(200)
+      expect(response.body.data.canExport).toBe(true)
+      return response.body.data.items.map((item: { label: string | null }) => item.label)
+    }
+    const both = ['合成物料 · SYN-A01', '合成物料 · SYN-B02']
+    const names = ['合成物料', '合成物料']
+    expect(await labels()).toEqual(both)
+    expect(await labels(true)).toEqual(both)
+    const revoke = (fieldId: string) => q(`INSERT INTO field_permissions (sheet_id,field_id,subject_type,subject_id,visible,read_only)
+      VALUES ($1,$2,'user',$3,false,true)`, [sheetId, fieldId, reader])
+    const restore = () => q('DELETE FROM field_permissions WHERE sheet_id=$1 AND field_id=ANY($2::text[]) AND subject_id=$3',
+      [sheetId, [nameField, codeField], reader])
+    try {
+      await revoke(codeField)
+      expect(await labels()).toEqual(names)
+      expect(await labels(true)).toEqual(names)
+      await revoke(nameField)
+      expect(await labels()).toEqual([null, null])
+      expect(await labels(true)).toEqual([null, null])
+      await restore()
+
+      await q('INSERT INTO meta_view_personal_configs (view_id,user_id,config) VALUES ($1,$2,$3::jsonb)',
+        [viewId, reader, JSON.stringify({ hiddenFieldIds: [nameField] })])
+      expect(await labels()).toEqual(['SYN-A01', 'SYN-B02'])
+      expect(await labels(true)).toEqual(['SYN-A01', 'SYN-B02'])
+      await q('UPDATE meta_views SET hidden_field_ids=$2::jsonb WHERE id=$1', [viewId, JSON.stringify([codeField])])
+      expect(await labels()).toEqual(['SYN-A01', 'SYN-B02'])
+      expect(await labels(true)).toEqual([null, null])
+      await q('UPDATE meta_view_personal_configs SET config=$3::jsonb WHERE view_id=$1 AND user_id=$2',
+        [viewId, reader, JSON.stringify({ hiddenFieldIds: [] })])
+      expect(await labels()).toEqual(both)
+      expect(await labels(true)).toEqual(names)
+    } finally {
+      await restore()
+      await q('DELETE FROM meta_view_personal_configs WHERE view_id=$1 AND user_id=$2', [viewId, reader])
+      await q("UPDATE meta_views SET hidden_field_ids='[]'::jsonb WHERE id=$1", [viewId])
+    }
   })
 
   it('rechecks row, required and originally filtered fields before list, source navigation, update or export', async () => {
