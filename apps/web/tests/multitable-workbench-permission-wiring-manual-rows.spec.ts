@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, defineComponent, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import { useLocale } from '../src/composables/useLocale'
 import { manualRowLabel } from '../src/multitable/utils/manual-row-labels'
+import type { GridDemandDates } from '../src/multitable/composables/useStockPrepDemandDates'
 import type { ManualCellWrite } from '../src/multitable/composables/useMultitableGrid'
 import { MultitableApiClient } from '../src/multitable/api/client'
 
@@ -172,6 +173,10 @@ function createWorkbenchMock(viewType: string, capabilities: Record<string, unkn
   const views = ref([{ id: 'view_wb', sheetId: 'sheet_wb', name: 'Main', type: viewType, hiddenFieldIds: [] as string[] }])
   return {
     client: {
+      getStockPrepDemandDates: vi.fn(async (_sheetId: string, recordIds: string[], _signal: AbortSignal) => ({
+        available: true, manualDateFieldId: F.notes,
+        dates: recordIds.map(recordId => ({ recordId, effectiveDemandDate: '2026-12-15', status: 'calculated', valid: true })),
+      })),
       listBases: vi.fn().mockResolvedValue({ bases: [{ id: 'base_wb', name: 'Base' }] }),
       loadContext: vi.fn().mockResolvedValue({ base: { id: 'base_wb' }, sheet: null, sheets: [], views: [], capabilities: {} }),
       loadFormContext: vi.fn(), getRecord: vi.fn(), createSheet: vi.fn(), createBase: vi.fn(), renameSheet: vi.fn(),
@@ -1717,5 +1722,41 @@ describe('Workbench manual rows filter', () => {
     expect(gridMock.setManualRowsOnly).toHaveBeenLastCalledWith(false)
     expect(captured.MetaGridTable!['manual-row-filter-available']).toBe(false)
     expect(workbenchMock.client.aggregateView).toHaveBeenLastCalledWith(expect.objectContaining({ manualRowsOnly: undefined }))
+  })
+})
+
+describe('Workbench stock-prep effective demand dates', () => {
+  it('loads only for a registered project reader and invalidates dates on edits, paging and access loss', async () => {
+    const reader = { ...WRITER_CAPS, canCreateRecord: false, canEditRecord: false }
+    await mount('grid', reader)
+    const readDates = workbenchMock.client.getStockPrepDemandDates
+    const projection = () => captured.MetaGridTable!['effective-demand-dates'] as GridDemandDates | null
+    expect(readDates).not.toHaveBeenCalled()
+    workbenchMock.capabilities.value = { ...reader, stockPreparationManualRowsFilter: true }
+    await flushUi()
+    expect(readDates).toHaveBeenLastCalledWith('sheet_wb', ['rec_wb_manual', 'rec_wb_plm'], expect.any(AbortSignal))
+    expect(projection()!.byRecord.size).toBe(2)
+
+    const readsBeforeEdit = readDates.mock.calls.length
+    readDates.mockResolvedValueOnce({
+      available: true, manualDateFieldId: F.notes,
+      dates: [{ recordId: 'rec_wb_plm', effectiveDemandDate: '2026-12-17', status: 'calculated', valid: true }],
+    })
+    gridMock.rows.value[0].version += 1
+    await flushUi()
+    expect(readDates.mock.calls.length).toBe(readsBeforeEdit + 1)
+    expect(projection()!.byRecord.get('rec_wb_plm')?.effectiveDemandDate).toBe('2026-12-17')
+
+    gridMock.rows.value = [gridMock.rows.value[1]]
+    await flushUi()
+    expect([...projection()!.byRecord.keys()]).toEqual(['rec_wb_plm'])
+    workbenchMock.viewPermissions.value = { view_wb: { canAccess: false } }
+    await flushUi()
+    expect(projection()).toBeNull()
+
+    workbenchMock.capabilities.value = reader
+    workbenchMock.activeSheetId.value = 'ordinary-sheet'
+    await flushUi()
+    expect(readDates.mock.calls.map((call: unknown[]) => call[0])).not.toContain('ordinary-sheet')
   })
 })

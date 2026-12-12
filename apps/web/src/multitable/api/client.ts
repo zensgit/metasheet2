@@ -136,6 +136,19 @@ export {
   normalizeMultitableCommentReactions,
 }
 
+export interface StockPrepDemandDate {
+  recordId: string
+  effectiveDemandDate: string | null
+  status: 'manual' | 'calculated' | 'needs_review'
+  valid: boolean
+}
+
+export interface StockPrepDemandDateResult {
+  available: boolean
+  manualDateFieldId: string | null
+  dates: StockPrepDemandDate[]
+}
+
 type FetchFn = (input: string, init?: RequestInit) => Promise<Response>
 type ApiErrorLocaleResolver = () => boolean
 type ApiErrorLocaleOption = boolean | ApiErrorLocaleResolver
@@ -3875,6 +3888,16 @@ export class MultitableApiClient implements CommentsApiClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }))
+  }
+
+  async getStockPrepDemandDates(sheetId: string, recordIds: string[], signal?: AbortSignal): Promise<StockPrepDemandDateResult> {
+    const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/stock-prep-effective-demand-dates`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recordIds }),
+      signal,
+    })
+    return this.parseJson(res)
   }
 
   // 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.2–§3.4; host routes of #6664, session requests only).

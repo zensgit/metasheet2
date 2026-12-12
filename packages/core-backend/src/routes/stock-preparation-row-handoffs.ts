@@ -18,6 +18,7 @@ import {
   readManualRowsProjectTarget,
   stockPrepProjectSheetsEnabledForManualRows,
 } from '../multitable/stock-preparation-manual-rows-gate'
+import { readStockPreparationDateProjection } from '../multitable/stock-preparation-date-projection'
 import { isManualSupplementRow } from '../multitable/stock-preparation-manual-rows'
 import { createTenantPrincipalDirectoryBoundaryV1 } from '../services/tenant-principal-directory-boundary'
 import {
@@ -572,6 +573,20 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
       return failure(res, err)
     }
   }
+  router.post('/sheets/:sheetId/stock-prep-effective-demand-dates', authorize, async (req, res) => {
+    const input = z.object({ recordIds: z.array(z.string().trim().min(1).max(255)).min(1).max(200) }).strict().safeParse(req.body)
+    if (!input.success) return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: '请提供当前页的物料明细' } })
+    try {
+      const data = await poolManager.get().transaction(async ({ query }) => {
+        await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+        const s = await scope(req, query)
+        if (!s) return { available: false, manualDateFieldId: null, dates: [] }
+        const ctx = await deps.context(req, query, s.sheet, s.auth.access, s.auth.capabilities)
+        return readStockPreparationDateProjection(query, s, ctx?.readableEchoFieldIds ?? new Set(), input.data.recordIds)
+      })
+      return res.json({ ok: true, data })
+    } catch (err) { return failure(res, err) }
+  })
   router.get('/sheets/:sheetId/stock-prep-handoffs', authorize, route('list'))
   router.post('/sheets/:sheetId/stock-prep-handoffs', authorize, route('create'))
   router.get('/sheets/:sheetId/stock-prep-handoffs/:batchId', authorize, route('detail'))

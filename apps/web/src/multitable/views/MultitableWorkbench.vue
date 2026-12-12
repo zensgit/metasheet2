@@ -470,6 +470,7 @@
           :manual-row-record-ids="manualRowRecordIdsInGrid" :manual-row-field-ids="manualRowEditableFieldIds"
           :manual-row-create="manualRowsCreateAvailable"
           :manual-row-filter-available="manualRowsFilterAvailable"
+          :effective-demand-dates="effectiveDemandDates"
           :manual-rows-only="manualRowsOnly"
           :manual-row-filter-error="manualRowsOnly && Boolean(grid.error.value)"
           :commit-range="grid.patchRange"
@@ -983,6 +984,7 @@ import {
   type BomRelationKind,
 } from '../utils/bom-relations'
 import { useMultitableWorkbench } from '../composables/useMultitableWorkbench'
+import { useStockPrepDemandDates } from '../composables/useStockPrepDemandDates'
 import { useMultitableGrid } from '../composables/useMultitableGrid'
 import { CELL_WRITE_SUPERSEDED } from '../utils/cell-write'
 import { fieldAnchoredPatchMessage, resolvePatchFailureRoute } from '../utils/patch-failure-routing'
@@ -1187,7 +1189,9 @@ onBeforeUnmount(() => {
   stopDispatchSendChecks()
   dispatchBinding.dispose()
 })
+const demandDateSessionEpoch = ref(0)
 const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBaseSession(() => {
+  demandDateSessionEpoch.value += 1
   bases.value = []
   installingTemplateId.value = null
   void loadBases({ force: true })
@@ -2252,6 +2256,27 @@ const twoLayerVisibleFields = computed(() => filterPropertyVisibleFields(scopedA
 const scopedGridFields = computed(() =>
   grid.visibleFields.value.filter((field) => effectiveFieldPermissions.value[field.id]?.visible !== false),
 )
+const effectiveDemandDates = useStockPrepDemandDates(() => {
+  const sheetId = workbench.activeSheetId.value
+  const viewId = workbench.activeViewId.value
+  if (!sheetId || !manualRowsFilterAvailable.value || !caps.canRead.value || grid.loading.value || grid.error.value
+    || workbench.loading.value || workbench.error.value || grid.viewPermission?.value?.canAccess === false
+    || (viewId && effectiveViewPermissions.value[viewId]?.canAccess === false)) return null
+  return {
+    sheetId,
+    viewId,
+    sessionEpoch: demandDateSessionEpoch.value,
+    capabilities: workbench.capabilities.value,
+    lastBatchId: grid.lastBatchId.value,
+    visibleFields: scopedGridFields.value.map(field => field.id),
+    fieldVisibility: Object.entries(effectiveFieldPermissions.value).map(([id, permission]) => [id, permission.visible]),
+    // Updating a parent date or a child's lead time changes other rows without bumping their versions.
+    // Refresh the complete displayed set whenever a loaded record's committed version advances.
+    versions: grid.rows.value.map(row => row.version),
+    recordIds: grid.rows.value.map(row => row.id),
+  }
+}, captureBaseSession, (sheetId, ids, signal) => workbench.client.getStockPrepDemandDates(sheetId, ids, signal))
+
 // Record inspector v3 (design 2026-09-05, PR-B1 §1.3 "Sections"): the details tab's two-section field
 // layout. §1 `ordered` = view order ∩ layer-2 ∩ layer-3 — `scopedGridFields` is `grid.visibleFields`
 // (the active view's resolved `fieldOrder`, fail-soft on stale ids, minus the view's hidden ids and

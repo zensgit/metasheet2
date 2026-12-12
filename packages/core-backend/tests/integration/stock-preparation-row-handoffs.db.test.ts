@@ -156,6 +156,54 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     vi.unstubAllEnvs()
     rmSync(root, { recursive: true, force: true })
   })
+  it('reads demand dates across pages from the committed project tree and respects hidden input fields', async () => {
+    const dateFields = Object.fromEntries(['projectNo', 'path', 'demandDate', 'leadTimeDays'].map(key =>
+      [key, getObjectFieldId(project, object, key)]))
+    for (const [key, id] of Object.entries(dateFields)) {
+      await q('INSERT INTO meta_fields(id,sheet_id,name,type) VALUES($1,$2,$3,$4)',
+        [id, sheet, key, key === 'demandDate' ? 'date' : key === 'leadTimeDays' ? 'number' : 'string'])
+    }
+    const childId = sheet + '-date-leaf'
+    const rootId = sheet + '-date-root'
+    const parentId = sheet + '-date-parent'
+    for (const [id, pathTokens, inputs] of [
+      [rootId, ['assembly'], { [dateFields.demandDate]: '2026-12-20' }],
+      [parentId, ['assembly', 'parent'], { [dateFields.leadTimeDays]: 3 }],
+      [childId, ['assembly', 'parent', 'leaf'], { [dateFields.leadTimeDays]: 2 }],
+    ] as const) {
+      await q('INSERT INTO meta_records(id,sheet_id,data,version) VALUES($1,$2,$3::jsonb,1)', [id, sheet, JSON.stringify({
+        [dateFields.projectNo]: project, [fields.active]: true, [fields.idempotencyKey]: 'plm-' + id,
+        [dateFields.path]: JSON.stringify(pathTokens), ...inputs,
+      })])
+    }
+    const read = async () => {
+      const response = await post('/api/multitable/sheets/' + sheet + '/stock-prep-effective-demand-dates', a, { recordIds: [childId] })
+      expect(response.status).toBe(200)
+      return response.body.data
+    }
+    try {
+      const projected = (effectiveDemandDate: string) => ({ available: true, manualDateFieldId: dateFields.demandDate,
+        dates: [{ recordId: childId, effectiveDemandDate, status: 'calculated', valid: true }] })
+      expect(await read()).toEqual(projected('2026-12-15'))
+      await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1', [parentId, JSON.stringify({ [dateFields.demandDate]: '2026-12-18' })])
+      expect(await read()).toEqual(projected('2026-12-16'))
+      await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1', [childId, JSON.stringify({ [dateFields.path]: JSON.stringify(['assembly', 'leaf']) })])
+      expect(await read()).toEqual(projected('2026-12-18'))
+      const noManualWrite = await q('SELECT data ? $2 as overridden FROM meta_records WHERE id=$1', [childId, dateFields.demandDate])
+      expect(noManualWrite.rows[0].overridden).toBe(false)
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true WHERE id=$1', [sheet])
+      await q("INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level) VALUES($1,$2,'user',$3,'none')", [sheet, rootId, a])
+      expect((await read()).dates).toEqual([{ recordId: childId, effectiveDemandDate: null, status: 'needs_review', valid: false }])
+      await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND record_id=$2 AND subject_id=$3', [sheet, rootId, a])
+      await q('UPDATE meta_fields SET property=$2::jsonb WHERE id=$1', [dateFields.demandDate, JSON.stringify({ hidden: true })])
+      expect(await read()).toEqual({ available: false, manualDateFieldId: null, dates: [] })
+    } finally {
+      await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND record_id=$2 AND subject_id=$3', [sheet, rootId, a])
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=false WHERE id=$1', [sheet])
+      await q('DELETE FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheet, [childId, parentId, rootId]])
+      await q('DELETE FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheet, Object.values(dateFields)])
+    }
+  })
   it('refuses a queued handoff after the sheet is soft-deleted and keeps its ledger empty', async () => {
     const operationId = randomUUID()
     const deletion = new Client({ connectionString: process.env.DATABASE_URL })
