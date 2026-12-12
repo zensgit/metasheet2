@@ -265,6 +265,8 @@ async function createBoundFlow(deps: HandoffFlowDeps, flow: StoredFlow) {
   const actor = await loadAuthorizedApprovalActor(flow.actor_id)
   const product = new ApprovalProductService()
   await product.createApproval({ templateId: flow.template_id, formData: flow.form_data }, actor, {
+    stockPreparationHandoffId: flow.batch_id,
+    stockPreparationFlowId: flow.id,
     async lock(q) {
       const locked = await lockFlow(q, flow)
       if (!locked || locked.instance_id || locked.status !== 'creating') throw new ConcurrentFlowChange()
@@ -293,12 +295,6 @@ async function createBoundFlow(deps: HandoffFlowDeps, flow: StoredFlow) {
         )
         if (!receipts.rows.length) refuse('HANDOFF_FLOW_NO_CC_RECIPIENT', '抄送流程没有有效收件人')
       }
-      await q(
-        `UPDATE approval_instances SET metadata=COALESCE(metadata,'{}'::jsonb) ||
-        jsonb_build_object('stockPreparationHandoffId',$2::text,'stockPreparationFlowId',$3::text)
-        WHERE id=$1`,
-        [created.instanceId, flow.batch_id, flow.id],
-      )
       await q(
         `UPDATE stock_prep_row_handoff_flows SET instance_id=$2,status=$3,error_code=NULL,changed_at=now(),next_check_at=now()
         WHERE id=$1`,

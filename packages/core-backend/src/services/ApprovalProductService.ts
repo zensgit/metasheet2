@@ -914,6 +914,8 @@ type AdminJumpEventPayload = {
 /** Trusted domain hooks run on the very transaction which creates the platform instance.
  * They are supplied by server code, never read from the HTTP create request. */
 export interface ApprovalCreateTransactionBinding {
+  readonly stockPreparationHandoffId: string
+  readonly stockPreparationFlowId: string
   lock(query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>): Promise<void>
   bind(
     query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>,
@@ -8923,6 +8925,10 @@ export class ApprovalProductService {
     const requestNo = await this.allocateRequestNo()
 
     const instanceMetadata: Record<string, unknown> = { templateKey: bundle.template.key }
+    if (binding) {
+      instanceMetadata.stockPreparationHandoffId = binding.stockPreparationHandoffId
+      instanceMetadata.stockPreparationFlowId = binding.stockPreparationFlowId
+    }
     if (designatedFallbackEligibilitySnapshot) {
       instanceMetadata.designatedFallbackEligibility = designatedFallbackEligibilitySnapshot
     }
