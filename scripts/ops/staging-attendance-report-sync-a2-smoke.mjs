@@ -306,7 +306,6 @@ let originalReportSync = null
 let cleanupAllowed = false
 let seam = null
 let runner = null
-let requireActiveMembers = false
 
 let pass = 0
 const failures = []
@@ -334,7 +333,6 @@ function requireRunnerExport() {
   const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
   const require = createRequire(import.meta.url)
   const attendancePlugin = require(path.join(repoRoot, 'plugins/plugin-attendance/index.cjs'))
-  const sessionOrg = require(path.join(repoRoot, 'plugins/plugin-attendance/lib/attendance-session-org.cjs'))
   seam = attendancePlugin.__attendanceReportFieldCatalogForTests || {}
   const requiredExports = [
     'runAttendanceReportSyncScheduledTriggerOnce',
@@ -347,7 +345,6 @@ function requireRunnerExport() {
     throw new Error(`attendance plugin is missing exported test seam(s): ${missingExports.join(', ')}. Is the deployed/checked-out source at/after #3630 (report-sync A2 scheduled trigger runtime)? This helper depends on #3630 merging first.`)
   }
   runner = seam.runAttendanceReportSyncScheduledTriggerOnce
-  requireActiveMembers = sessionOrg.readAttendanceSessionOrgEnforceFlagV1()
 }
 
 async function withEnvFlag(value, fn) {
@@ -424,7 +421,7 @@ let fake = null
 let context = null
 
 function runTick() {
-  return runner(context, pluginDb, console, { now: RUN_NOW, emitEvent: () => undefined, requireActiveMembers })
+  return runner(context, pluginDb, console, { now: RUN_NOW, emitEvent: () => undefined })
 }
 
 async function jobRowCount(orgId) {
