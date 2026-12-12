@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRequire } from 'node:module'
@@ -56,7 +56,9 @@ test('fixture secrets require a regular non-symlink file with mode 0600', async 
     const publicFile = join(directory, 'public.json')
     const link = join(directory, 'link.json')
     await writeFile(good, '{"synthetic":true}', { mode: 0o600 })
-    await writeFile(publicFile, '{}', { mode: 0o644 })
+    await writeFile(publicFile, '{}')
+    // A restrictive umask would otherwise turn this negative case into a private file.
+    await chmod(publicFile, 0o644)
     await symlink(good, link)
     assert.deepEqual(await readPrivateJson(good), { synthetic: true })
     await assert.rejects(readPrivateJson(publicFile), { code: 'PRIVATE_FILE_REQUIRED' })
