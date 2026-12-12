@@ -17464,7 +17464,7 @@ function mapAutoShiftAutoWriteRunRow(row, skipReasons = []) {
   }
 }
 
-async function loadAutoShiftAutoWriteTargetUserIds(db, orgId) {
+async function loadAutoShiftAutoWriteTargetUserIds(db, orgId, enforceSessionOrg) {
   const rows = await db.query(
     `SELECT DISTINCT m.user_id
        FROM attendance_group_members m
@@ -17477,7 +17477,11 @@ async function loadAutoShiftAutoWriteTargetUserIds(db, orgId) {
       ORDER BY m.user_id ASC`,
     [orgId],
   )
-  return rows.map(row => String(row.user_id ?? '').trim()).filter(Boolean)
+  const userIds = rows.map(row => String(row.user_id ?? '').trim()).filter(Boolean)
+  if (!enforceSessionOrg) return userIds
+  // Preview echoes explicit IDs in skipped items. Remove stale group members before supplying that list.
+  const activeUserIds = await loadActiveAutoShiftTargetUserIds(db, orgId, userIds)
+  return userIds.filter(userId => activeUserIds.has(userId))
 }
 
 async function resolveAutoShiftAutoWriteDispatchFacts(db, orgId, item) {
@@ -17616,7 +17620,12 @@ async function finalizeAutoShiftAutoWriteRun(db, runId, { status, scannedCount, 
   )
 }
 
-async function runAttendanceAutoShiftAutoWriteOnce(db, { orgId = DEFAULT_ORG_ID, now = new Date(), logger = console, emitEvent = () => {} } = {}) {
+async function runAttendanceAutoShiftAutoWriteOnce(db, {
+  orgId = DEFAULT_ORG_ID, now = new Date(), logger = console, emitEvent = () => {}, enforceSessionOrg,
+} = {}) {
+  if (typeof enforceSessionOrg !== 'boolean') {
+    throw new TypeError('Auto-shift auto-write requires an explicit target membership policy')
+  }
   const settings = await getSettings(db)
   const autoShiftSettings = normalizeAutoShiftMatchingSetting(settings.autoShiftMatching)
   const autoWrite = autoShiftSettings.autoWrite
@@ -17660,7 +17669,7 @@ async function runAttendanceAutoShiftAutoWriteOnce(db, { orgId = DEFAULT_ORG_ID,
   let fatalMessage = null
 
   try {
-    const userIds = await loadAutoShiftAutoWriteTargetUserIds(db, orgId)
+    const userIds = await loadAutoShiftAutoWriteTargetUserIds(db, orgId, enforceSessionOrg)
     const dates = enumerateAttendanceDateKeys(window.from, window.to)
     scannedCount = userIds.length * dates.length
     const preview = await buildAutoShiftMatchingPreview(db, {
@@ -17668,6 +17677,7 @@ async function runAttendanceAutoShiftAutoWriteOnce(db, { orgId = DEFAULT_ORG_ID,
       from: window.from,
       to: window.to,
       userIds,
+      enforceSessionOrg,
       maxToleranceMinutes: autoShiftSettings.maxToleranceMinutes,
       minConfidenceToApply: autoWrite.minConfidence,
     })
@@ -17721,6 +17731,7 @@ async function runAttendanceAutoShiftAutoWriteOnce(db, { orgId = DEFAULT_ORG_ID,
           orgId,
           items: [candidate],
           runId,
+          enforceSessionOrg,
           maxToleranceMinutes: autoShiftSettings.maxToleranceMinutes,
           minConfidenceToApply: autoWrite.minConfidence,
           enforceEditWindow: async (datesToCheck) => !evaluateShiftEditWindow(settings?.shiftEditPolicy, datesToCheck, normalizeDateOnly(now)),
@@ -53429,7 +53440,11 @@ module.exports = {
 	      }
 	      autoShiftAutoWriteSchedulerUnregister = context.services?.attendanceScheduler?.registerJob?.({
 	        name: 'attendance-auto-shift-auto-write',
-	        run: () => runAttendanceAutoShiftAutoWriteOnce(db, { logger, emitEvent }),
+	        run: () => runAttendanceAutoShiftAutoWriteOnce(db, {
+	          logger,
+	          emitEvent,
+	          enforceSessionOrg: attendanceSessionOrgEnforce,
+	        }),
 	      }) ?? null
 	      // RD-3 report-digest producer. Registration is harmless — the producer is dormant until
 	      // ATTENDANCE_REPORT_DIGEST_ENABLED=true AND the org policy/cadence are enabled AND a cadence is due.
