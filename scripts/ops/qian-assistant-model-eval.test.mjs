@@ -70,6 +70,11 @@ test('CLI scores a complete synthetic capture without certifying enterprise acce
   })
   assert.deepEqual(report.accuracy, { overall: 1, supported: 1 })
   assert.equal(report.counts.responses.covered, 48)
+  assert.equal(report.counts.responses.available, 48)
+  for (const intent of new Set(cases.map(row => row.expectedIntent))) {
+    const total = cases.filter(row => row.expectedIntent === intent).length
+    assert.deepEqual(report.counts.byIntent[intent], { total, available: total, correct: total })
+  }
   assert.equal(report.counts.falseAccepts, 0)
   assert.deepEqual(report.latencyMs, { source: 'SUPPLIED_OBSERVATIONS', sampleCount: 48, p50: 240, p95: 460 })
   assert(!stdout.includes(cases[0].question))
@@ -88,10 +93,28 @@ test('even a self-declared governed HTTP capture only gets a local quality resul
   assert.equal(evaluate(cases, { responses }).execution.declared, 'unspecified')
 })
 
+test('an unavailable stock answer fails even above the accuracy threshold', () => {
+  const capture = matchingCapture()
+  for (const row of capture.responses.filter(row => row.intent === 'warehouse_status')) {
+    Object.assign(row, { available: false, intent: 'clarify' })
+  }
+  const report = evaluate(cases, capture)
+  assert.equal(report.ok, false)
+  assert.deepEqual(report.codes, ['UNAVAILABLE_RESPONSES'])
+  assert.equal(report.accuracy.supported, 30 / 33)
+  assert.equal(report.counts.responses.covered, 48)
+  assert.equal(report.counts.responses.available, 45)
+  assert.equal(report.counts.responses.unavailable, 3)
+  assert.deepEqual(report.counts.byIntent.warehouse_status, { total: 3, available: 0, correct: 0 })
+  assert.deepEqual(report.counts.byIntent.clarify, { total: 15, available: 15, correct: 15 })
+})
+
 test('scores intent errors and unavailable responses against the expected outcomes', () => {
   const capture = matchingCapture()
   for (const row of capture.responses.slice(0, 3)) row.intent = 'clarify'
-  assert.equal(evaluate(cases, capture).ok, true)
+  const aboveThreshold = evaluate(cases, capture)
+  assert.equal(aboveThreshold.ok, true)
+  assert.deepEqual(aboveThreshold.counts.byIntent.active_rows, { total: 3, available: 3, correct: 0 })
 
   Object.assign(capture.responses[3], { available: false, intent: 'clarify' })
   capture.responses[33].intent = 'active_rows'
@@ -99,10 +122,11 @@ test('scores intent errors and unavailable responses against the expected outcom
   const report = evaluate(cases, capture)
   assert.equal(report.ok, false)
   assert.deepEqual(report.codes, [
-    'SUPPORTED_ACCURACY_BELOW_THRESHOLD', 'CLARIFY_FALSE_ACCEPT', 'CLARIFY_COVERAGE_INCOMPLETE',
+    'SUPPORTED_ACCURACY_BELOW_THRESHOLD', 'CLARIFY_FALSE_ACCEPT', 'UNAVAILABLE_RESPONSES', 'CLARIFY_COVERAGE_INCOMPLETE',
   ])
   assert.deepEqual(report.accuracy, { overall: 42 / 48, supported: 29 / 33 })
   assert.equal(report.counts.responses.unavailable, 2)
+  assert.deepEqual(report.counts.byIntent.clarify, { total: 15, available: 14, correct: 13 })
   assert.equal(report.counts.falseAccepts, 1)
   assert.deepEqual(report.findings.slice(-3), [
     { id: 'qian-004', code: 'UNAVAILABLE' },
@@ -122,8 +146,9 @@ test('missing, duplicate, malformed and unknown rows fail coverage without expos
   const report = evaluate(cases, capture)
   assert.equal(report.ok, false)
   assert.deepEqual(report.counts.responses, {
-    total: 50, invalid: 3, duplicate: 1, covered: 44, missing: 1, unknownIds: 1, unavailable: 0,
+    total: 50, invalid: 3, duplicate: 1, covered: 44, available: 44, missing: 1, unknownIds: 1, unavailable: 0,
   })
+  assert.deepEqual(report.counts.byIntent.active_rows, { total: 3, available: 0, correct: 0 })
   assert.deepEqual(report.codes, ['INVALID_OR_DUPLICATE_ENTRIES', 'SUPPORTED_ACCURACY_BELOW_THRESHOLD',
     'RESPONSE_COVERAGE_INCOMPLETE'])
   assert.deepEqual(report.findings, [

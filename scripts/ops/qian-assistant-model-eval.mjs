@@ -69,6 +69,8 @@ export function evaluate(cases, capture) {
   const responseIndex = indexRows(capture.responses, validResponse)
   const findings = []
   const observedLatencies = []
+  const byIntent = Object.fromEntries([...supportedIntents, 'clarify'].map(intent =>
+    [intent, { total: 0, available: 0, correct: 0 }]))
   let supported = 0
   let supportedCorrect = 0
   let clarify = 0
@@ -84,6 +86,8 @@ export function evaluate(cases, capture) {
 
   for (const [id, expected] of caseIndex.entries) {
     if (!expected.valid || expected.duplicate) continue
+    const group = byIntent[expected.row.expectedIntent]
+    group.total += 1
     const expectsClarify = expected.row.expectedIntent === 'clarify'
     if (expectsClarify) clarify += 1
     else supported += 1
@@ -104,7 +108,11 @@ export function evaluate(cases, capture) {
     if (!available) {
       unavailable += 1
       findings.push({ id, code: 'UNAVAILABLE' })
-    } else if (intent === expected.row.expectedIntent) {
+      continue
+    }
+    group.available += 1
+    if (intent === expected.row.expectedIntent) {
+      group.correct += 1
       if (expectsClarify) clarifyCorrect += 1
       else supportedCorrect += 1
     } else if (expectsClarify) {
@@ -127,6 +135,7 @@ export function evaluate(cases, capture) {
     codes.push('SUPPORTED_ACCURACY_BELOW_THRESHOLD')
   }
   if (falseAccepts > 0) codes.push('CLARIFY_FALSE_ACCEPT')
+  if (unavailable > 0) codes.push('UNAVAILABLE_RESPONSES')
   if (observedLatencies.length !== total) codes.push('RESPONSE_COVERAGE_INCOMPLETE')
   if (clarify > clarifyCorrect + falseAccepts) codes.push('CLARIFY_COVERAGE_INCOMPLETE')
 
@@ -145,6 +154,7 @@ export function evaluate(cases, capture) {
       responses: {
         ...responseIndex.counts,
         covered: observedLatencies.length,
+        available: observedLatencies.length - unavailable,
         missing: missingResponses,
         unknownIds: unknownResponseIds,
         unavailable,
@@ -154,6 +164,7 @@ export function evaluate(cases, capture) {
       clarify,
       clarifyCorrect,
       falseAccepts,
+      byIntent,
     },
     accuracy: {
       overall: total > 0 ? correct / total : null,

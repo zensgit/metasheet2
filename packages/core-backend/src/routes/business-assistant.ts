@@ -18,6 +18,7 @@ import { AiProviderClient } from '../services/ai-provider-client'
 import { resolveAiProviderReadiness } from '../services/ai-provider-readiness'
 
 const path = '/sheets/:sheetId/business-assistant'
+const stockInterpretPath = '/sheets/:sheetId/business-assistant/stock-preparation-interpret'
 const modeInput = z.object({ mode: z.enum(['inherit', 'disabled']) }).strict()
 const questionInput = z.object({ question: z.string().trim().min(1).max(1000) }).strict()
 const stockPreparationIntents = [
@@ -118,7 +119,8 @@ export function createBusinessAssistantRoutes(): Router {
       if (!policy) return
       if (!policy.enabled) return fail(res, 403, 'BUSINESS_ASSISTANT_DISABLED')
       const structureRequested = req.path.replace(/\/$/, '').endsWith('/table-structure')
-      const stockPreparationRequested = req.path.replace(/\/$/, '').endsWith('/stock-preparation-interpret')
+      // Check the registered route, including when Express accepted a case variant of its URL.
+      const stockPreparationRequested = req.route.path === stockInterpretPath
       if (stockPreparationRequested && process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED !== 'true') {
         return fail(res, 403, 'STOCK_PREP_BOARD_ASSISTANT_DISABLED')
       }
@@ -167,11 +169,15 @@ export function createBusinessAssistantRoutes(): Router {
       if (structureRequested) return res.json({ ok: true, data: { structure: parseSuggestedTable(suggestion) } })
       const allowed: readonly string[] = stockPreparationRequested ? stockPreparationIntents : ['view_count', 'blank_table']
       const intent = suggestion && allowed.includes(suggestion) ? suggestion : 'clarify'
+      // A fallback for malformed model output is not an explicit clarification.
+      if (stockPreparationRequested && suggestion !== intent) {
+        return res.json({ ok: true, data: { available: false, intent: 'clarify' } })
+      }
       return res.json({ ok: true, data: { available, intent } })
     } catch (e) { return handleFailure(res, e) }
   }
   router.post('/sheets/:sheetId/business-assistant/interpret', requireSession, burst, suggest)
-  router.post('/sheets/:sheetId/business-assistant/stock-preparation-interpret', requireSession, burst, suggest)
+  router.post(stockInterpretPath, requireSession, burst, suggest)
   router.post('/sheets/:sheetId/business-assistant/table-structure', requireSession, burst, suggest)
   return router
 }
