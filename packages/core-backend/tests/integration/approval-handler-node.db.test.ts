@@ -737,6 +737,88 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
     expect((await instanceRow(iid)).current_node_key).toBe('approval_B')
   })
 
+  it('a normal handler submits editable fields and completes into the recipient CC list', async () => {
+    async function memberToken(userId: string): Promise<string> {
+      const params = new URLSearchParams({ userId, roles: 'user', perms: 'approvals:read,approvals:act' })
+      const response = await fetch(base + '/api/auth/dev-token?' + params.toString())
+      expect(response.status).toBe(200)
+      return ((await response.json()) as { token: string }).token
+    }
+    const member = await memberToken(H1)
+    const recipient = await memberToken(OTHER)
+    const graph = {
+      nodes: [
+        { key: 'start', type: 'start', config: {} },
+        { key: 'handler_h', type: 'handler', config: { assigneeSources: staticUser([H1]), opinionRequired: true } },
+        { key: 'cc', type: 'cc', config: { targetType: 'user', targetIds: [OTHER] } },
+        { key: 'end', type: 'end', config: {} },
+      ],
+      edges: [
+        { key: 'begin', source: 'start', target: 'handler_h' },
+        { key: 'notify', source: 'handler_h', target: 'cc' },
+        { key: 'finish', source: 'cc', target: 'end' },
+      ],
+    }
+    const tid = await createPublished(`${KEYPFX}-member-handle-cc`, graph)
+    const iid = await createInstance(tid)
+    const detail = await req(base, `/api/approvals/${iid}`, member)
+    expect(detail.status).toBe(200)
+    const handlerDetail = await detail.json() as { version: number }
+    expect(handlerDetail).toMatchObject({
+      currentNodeType: 'handler',
+      canDecideCurrentNode: true,
+      fieldAccess: {},
+      handlerOpinionRequired: true,
+    })
+    expect(Number.isSafeInteger(handlerDetail.version)).toBe(true)
+    const before = await req(base, '/api/approvals?tab=cc&sourceSystem=platform&limit=200', recipient)
+    expect(before.status).toBe(200)
+    expect(((await before.json()) as { data: Array<{ id: string }> }).data.map((row) => row.id)).not.toContain(iid)
+    expect((await act(iid, recipient, { action: 'handle', comment: 'done' })).status).toBe(403)
+    expect((await act(iid, member, { action: 'handle' })).status).toBe(422)
+    const handled = await act(iid, member, {
+      action: 'handle', comment: 'Completed', fieldWrites: { reason: 'Confirmed result' },
+      expectedVersion: handlerDetail.version,
+    })
+    expect(handled.status, await handled.clone().text()).toBe(200)
+    expect(await handled.json()).toMatchObject({ status: 'approved', formSnapshot: { reason: 'Confirmed result' } })
+    const copied = await req(base, '/api/approvals?tab=cc&sourceSystem=platform&limit=200', recipient)
+    expect(copied.status).toBe(200)
+    expect(((await copied.json()) as { data: Array<{ id: string }> }).data.map((row) => row.id)).toContain(iid)
+    const ccDetail = await req(base, `/api/approvals/${iid}`, recipient)
+    expect(ccDetail.status).toBe(200)
+    expect(await ccDetail.json()).not.toHaveProperty('fieldAccess')
+    const pending = await req(base, '/api/approvals?tab=pending&sourceSystem=platform&limit=200', recipient)
+    expect(pending.status).toBe(200)
+    expect(((await pending.json()) as { data: Array<{ id: string }> }).data.map((row) => row.id)).not.toContain(iid)
+    expect(await records(iid, 'handle')).toHaveLength(1)
+    expect(await records(iid, 'approve')).toHaveLength(0)
+  })
+
+  it('a stale handler submission cannot complete the next node assigned to the same person', async () => {
+    const graph = handlerThenApprovalGraph({ assigneeSources: staticUser([H1]) })
+    graph.nodes[2] = {
+      key: 'approval_final', type: 'handler', name: 'Second task',
+      config: { assigneeSources: staticUser([H1]) },
+    }
+    const tid = await createPublished(`${KEYPFX}-handler-stale-version`, graph)
+    const iid = await createInstance(tid)
+    const first = await req(base, `/api/approvals/${iid}`, h1Tok)
+    expect(first.status).toBe(200)
+    const { version } = await first.json() as { version: number }
+    expect(Number.isSafeInteger(version)).toBe(true)
+    const body = { action: 'handle', comment: 'First task done', expectedVersion: version }
+    expect((await act(iid, h1Tok, body)).status).toBe(200)
+    const stale = await act(iid, h1Tok, body)
+    expect(stale.status).toBe(409)
+    expect(errorCode(await stale.json() as ErrorBody)).toBe('APPROVAL_VERSION_CONFLICT')
+    expect((await instanceRow(iid)).current_node_key).toBe('approval_final')
+    expect(await records(iid, 'handle')).toHaveLength(1)
+    const invalid = await act(iid, h1Tok, { action: 'handle', expectedVersion: '0' })
+    expect(invalid.status).toBe(400)
+    expect(await records(iid, 'handle')).toHaveLength(1)
+  })
+
   // ── Handler as the LAST node — terminal to approved, submit-only (never an 'approve' verb) ────
   it('a handler as the last node completes the instance to approved via handle only (never an approve verb attributed to it)', async () => {
     const tid = await createPublished(`${KEYPFX}-terminal`, gateThenHandlerGraph({ assigneeSources: staticUser([H1]) }))

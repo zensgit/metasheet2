@@ -7698,6 +7698,15 @@ components:
           type: object
           nullable: true
           additionalProperties: true
+        handlerOpinionRequired:
+          type: boolean
+          description: >-
+            Whether the viewer's current handler node requires a completion
+            comment.
+        version:
+          type: integer
+          minimum: 0
+          description: Instance version paired with the viewer's current handler form.
         fieldAccess:
           type: object
           nullable: true
@@ -8122,8 +8131,19 @@ components:
             - revoke
             - comment
             - return
+            - handle
         comment:
           type: string
+        fieldWrites:
+          type: object
+          additionalProperties: true
+          description: Edited values for fields writable at the current handler node.
+        expectedVersion:
+          type: integer
+          minimum: 0
+          description: >-
+            Version read when the handler form was opened, checked before
+            applying completion.
         targetUserId:
           type: string
         targetNodeKey:

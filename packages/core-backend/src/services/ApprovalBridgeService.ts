@@ -34,6 +34,7 @@ import type {
   UnifiedApprovalHistoryDTO,
 } from './approval-bridge-types'
 import { APPROVAL_ERROR_CODES } from './approval-bridge-types'
+import { collectRoutingDriverFieldIds } from './approval-routing-fields'
 import { isOrgPinEnabled, viewerActiveOrgIds, viewerRolesFailClosed } from './approval-instance-readability'
 import { approvalCcTabConditionSql, approvalCcUnreadConditionSql } from './approval-cc-predicate'
 import { approvalMineOutcomeUnseenConditionSql } from './approval-mine-outcome-predicate'
@@ -1097,9 +1098,21 @@ export class ApprovalBridgeService {
         .filter((assignment) => assignment.is_active && assignment.assignment_type === 'user' && assignment.assignee_id === viewerUserId)
         .map((assignment) => assignment.node_key)
         .filter((nodeKey): nodeKey is string => typeof nodeKey === 'string' && nodeKey.length > 0)
-      if (actorNodeKeys.length > 0) {
+      if (actorNodeKeys.length > 0 && (dto.currentNodeType !== 'handler'
+        || (row.status === 'pending' && actorNodeKeys.includes(dto.currentNodeKey ?? '')))) {
         const accessMap = resolveFieldAccessAtNodes(detailRuntimeGraph, actorNodeKeys)
-        if (accessMap.size > 0) dto.fieldAccess = Object.fromEntries(accessMap)
+        if (dto.currentNodeType === 'handler') {
+          for (const fieldId of collectRoutingDriverFieldIds(detailRuntimeGraph.nodes ?? [])) {
+            if (accessMap.get(fieldId) !== 'hidden') accessMap.set(fieldId, 'readonly')
+          }
+          const handler = detailRuntimeGraph.nodes?.find((node) => node?.key === dto.currentNodeKey)
+          const config = handler?.config as { opinionRequired?: boolean } | undefined
+          dto.handlerOpinionRequired = config?.opinionRequired === true
+          dto.version = row.version
+        }
+        if (accessMap.size > 0 || dto.currentNodeType === 'handler') {
+          dto.fieldAccess = Object.fromEntries(accessMap)
+        }
       }
     }
     // Lock-5 §2.3 / gate A-2 — the ACTOR-SCOPED effective operation policy, resolved from the SAME

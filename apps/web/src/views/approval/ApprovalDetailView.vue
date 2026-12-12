@@ -585,6 +585,16 @@
                (and a detail/history refresh no longer spins the whole bar). -->
           <div class="approval-detail__actions-primary">
             <el-button
+              v-if="canHandle"
+              type="primary"
+              :loading="inFlightAction === 'handle'"
+              :disabled="!actionsEnabled"
+              data-testid="approval-handle-button"
+              @click="openActionDialog('handle')"
+            >
+              {{ t.handle }}
+            </el-button>
+            <el-button
               v-if="canDecidePrimary"
               type="success"
               :loading="inFlightAction === 'approve'"
@@ -612,7 +622,7 @@
                  control is additionally gated on `!isMobileLayout`. 评论 stays
                  visible on both surfaces. -->
             <el-button
-              v-if="canDecide && !isMobileLayout && returnableNodes.length > 0 && allowReturn"
+              v-if="canDecide && !isHandlerNode && !isMobileLayout && returnableNodes.length > 0 && allowReturn"
               type="warning"
               :loading="inFlightAction === 'return'"
               :disabled="!actionsEnabled"
@@ -633,7 +643,7 @@
             </el-button>
             <!-- P1-B 加签: pull additional co-signer(s) into the current node. -->
             <el-button
-              v-if="canDecide && !isMobileLayout && allowAddSign"
+              v-if="canDecide && !isHandlerNode && !isMobileLayout && allowAddSign"
               type="primary"
               plain
               :loading="inFlightAction === 'add_sign'"
@@ -646,7 +656,7 @@
             <!-- P1-B 减签: remove a previously add-signed co-signer at the
                  current node. Only shown when at least one such row exists. -->
             <el-button
-              v-if="canDecide && !isMobileLayout && reducibleAssignees.length > 0 && allowReduceSign"
+              v-if="canDecide && !isHandlerNode && !isMobileLayout && reducibleAssignees.length > 0 && allowReduceSign"
               type="primary"
               plain
               :loading="inFlightAction === 'reduce_sign'"
@@ -727,7 +737,7 @@
       </div>
     </div>
 
-    <!-- Approve / Reject dialog -->
+    <!-- Approve / Reject / Handle dialog -->
     <el-dialog
       v-model="actionDialogVisible"
       :title="actionDialogTitle"
@@ -747,7 +757,23 @@
         data-testid="approval-action-dialog-error"
         class="approval-detail__dialog-error"
       />
+      <el-alert
+        v-if="currentAction === 'handle' && !handlerContextCurrent"
+        :title="t.handlerContextChanged"
+        type="warning"
+        :closable="false"
+        data-testid="approval-handler-context-changed"
+      />
       <el-form>
+        <ApprovalHandlerFields
+          v-if="currentAction === 'handle' && handlerContextCurrent"
+          v-model="handlerWrites"
+          :schema="approval?.formSchema"
+          :snapshot="approval?.formSnapshot"
+          :field-access="approval?.fieldAccess"
+          :current-user-id="currentUserId"
+          :disabled="!actionsEnabled || inFlightAction !== null"
+        />
         <el-form-item :label="actionCommentLabel">
           <!-- B1-05: quick phrases — this user's recently-used phrases first, then the fixed
                preset list for 通过/驳回. Clicking a chip fills (or appends to) the textarea;
@@ -778,7 +804,7 @@
       <template #footer>
         <el-button @click="actionDialogVisible = false">{{ t.cancel }}</el-button>
         <el-button
-          :type="currentAction === 'approve' ? 'success' : 'danger'"
+          :type="currentAction === 'handle' ? 'primary' : currentAction === 'approve' ? 'success' : 'danger'"
           :loading="inFlightAction === currentAction"
           :disabled="actionConfirmDisabled || !actionsEnabled"
           data-testid="approval-action-dialog-confirm"
@@ -1250,6 +1276,8 @@ import AsyncStateBlock from '../../components/status/AsyncStateBlock.vue'
 // ApprovalCommentsPanel.vue is the actual shared/comments importer the P3-A census tripwire
 // (approval-member-identity-coverage-enumeration.spec.ts) triages.
 import ApprovalCommentsPanel from './ApprovalCommentsPanel.vue'
+import ApprovalHandlerFields from './ApprovalHandlerFields.vue'
+import { handlerFieldStates, handlerFieldsMissingRequired, handlerFieldWrites } from './handlerFields'
 import { resolveStatusDisplay } from '../../utils/statusDomains'
 
 const route = useRoute()
@@ -1783,8 +1811,12 @@ const canDecideCurrentNode = computed(() => approval.value?.canDecideCurrentNode
 const isCancelRound = computed(() => isCancelRoundWorkflow(approval.value))
 const canDecideAttendance = computed(() => canDecideCancelRoundWith(approvalAccess?.value))
 const canOpenAttendance = computed(() => canDecideAttendance.value || approvalAccess?.value?.permissions.includes('attendance:read'))
+const isHandlerNode = computed(() => approval.value?.currentNodeType === 'handler')
+const canHandle = computed(() => isHandlerNode.value && !isAttendanceSourcedApproval.value && !isCancelRound.value
+  && canAct.value && approval.value?.canDecideCurrentNode === true && approval.value.status === 'pending'
+  && Number.isSafeInteger(approval.value.version) && (approval.value.version ?? -1) >= 0)
 const canDecidePrimary = computed(() =>
-  !isAttendanceSourcedApproval.value && (isCancelRound.value ? canDecideAttendance.value : canAct.value) && canDecideCurrentNode.value,
+  !isHandlerNode.value && !isAttendanceSourcedApproval.value && (isCancelRound.value ? canDecideAttendance.value : canAct.value) && canDecideCurrentNode.value,
 )
 const canDecide = computed(() => !isCancelRound.value && !isAttendanceSourcedApproval.value && canAct.value && canDecideCurrentNode.value)
 
@@ -2089,6 +2121,19 @@ onBeforeUnmount(() => {
 const returnDialogVisible = ref(false)
 const currentAction = ref<ApprovalActionType>('approve')
 const actionComment = ref('')
+const handlerWrites = ref<Record<string, unknown>>({})
+const handlerDialogContext = ref<string | null>(null)
+// Bind the draft to the exact displayed node and read snapshot, including field permissions.
+// A same-instance refresh must not transplant typed values into a later node or changed form.
+const handlerReadContext = computed(() => {
+  const detail = approval.value
+  return detail ? JSON.stringify([detail.id, detail.currentNodeKey, detail.updatedAt,
+    detail.formSchema, detail.formSnapshot, detail.fieldAccess, detail.handlerOpinionRequired, detail.version]) : null
+})
+const handlerContextCurrent = computed(() => handlerDialogContext.value !== null
+  && handlerDialogContext.value === handlerReadContext.value && canHandle.value)
+const handlerStates = computed(() => handlerFieldStates(approval.value?.formSchema,
+  approval.value?.formSnapshot, approval.value?.fieldAccess, handlerWrites.value))
 // B1-04, extended by P5-C-1: dialog-scoped failure message, now shared by ALL SIX member-action
 // dialogs (approve/reject/comment originally; transfer/add-sign/reduce-sign/return joined in
 // P5-C-1's failure-surfacing unification — see `handleMemberActionFailure` below). Cleared on
@@ -2205,7 +2250,8 @@ const returnableNodes = computed(() => {
 })
 
 const actionDialogTitle = computed(() =>
-  currentAction.value === 'approve' ? t.value.actionDialogApprove : t.value.actionDialogReject,
+  currentAction.value === 'handle' ? t.value.actionDialogHandle
+    : currentAction.value === 'approve' ? t.value.actionDialogApprove : t.value.actionDialogReject,
 )
 
 // B1-04: reject-comment pre-flight. `policy.rejectCommentRequired` defaults to "required" — only
@@ -2225,16 +2271,19 @@ const effectiveCommentRequired = computed<'never' | 'reject_only' | 'always'>(()
 const commentRequiredForAction = computed(() => {
   if (currentAction.value === 'reject') return effectiveCommentRequired.value !== 'never'
   if (currentAction.value === 'approve') return effectiveCommentRequired.value === 'always'
+  if (currentAction.value === 'handle') return approval.value?.handlerOpinionRequired === true
   return false
 })
 // Retained name: four template bindings and several specs key on the reject-side meaning.
 const rejectCommentRequired = computed(() => currentAction.value === 'reject' && commentRequiredForAction.value)
 const actionCommentLabel = computed(() => {
+  if (currentAction.value === 'handle') return commentRequiredForAction.value ? t.value.handlerOpinionRequired : t.value.handlerOpinion
   if (rejectCommentRequired.value) return t.value.rejectReasonRequired
   return commentRequiredForAction.value ? t.value.opinionRequired : t.value.opinion
 })
 const actionCommentPlaceholder = computed(() => (rejectCommentRequired.value ? t.value.rejectReasonPlaceholder : t.value.opinionPlaceholder))
-const actionConfirmDisabled = computed(() => commentRequiredForAction.value && !actionComment.value.trim())
+const actionConfirmDisabled = computed(() => (commentRequiredForAction.value && !actionComment.value.trim())
+  || (currentAction.value === 'handle' && (!handlerContextCurrent.value || handlerFieldsMissingRequired(handlerStates.value))))
 
 // B1-05: quick-phrase chips for whichever action's dialog is currently open — this user's own
 // recently-used phrases (most-recent-first) first, then the fixed preset list, deduped, capped
@@ -2637,8 +2686,11 @@ function openAttendanceRequest() {
   void router.push({ name: 'attendance', query: attendanceRequestQuery(approval.value) })
 }
 
-function openActionDialog(action: 'approve' | 'reject') {
-  if (isAttendanceSourcedApproval.value) return
+function openActionDialog(action: 'approve' | 'reject' | 'handle') {
+  if (isAttendanceSourcedApproval.value || !actionsEnabled.value) return
+  if (action === 'handle' ? !canHandle.value : !canDecidePrimary.value) return
+  handlerWrites.value = {}
+  handlerDialogContext.value = action === 'handle' ? handlerReadContext.value : null
   currentAction.value = action
   actionComment.value = ''
   actionDialogError.value = null
@@ -2814,6 +2866,10 @@ async function submitAction() {
   actionDialogError.value = null
   inFlightAction.value = currentAction.value
   const displayed = approval.value
+  const submittedAction = currentAction.value
+  const submittedComment = actionComment.value
+  const submittedVersion = displayed?.version
+  const writes = submittedAction === 'handle' ? handlerFieldWrites(handlerStates.value, handlerWrites.value) : {}
   try {
     if (
       displayed
@@ -2838,19 +2894,23 @@ async function submitAction() {
       if (id === routeInstanceId.value) await store.loadDetail(id)
     } else {
       await store.executeAction(id, {
-        action: currentAction.value,
-        comment: actionComment.value || undefined,
+        action: submittedAction,
+        comment: submittedComment || undefined,
+        ...(submittedAction === 'handle' ? { expectedVersion: submittedVersion } : {}),
+        ...(submittedAction === 'handle' && Object.keys(writes).length > 0 ? { fieldWrites: writes } : {}),
       })
     }
     // Round 3 (B10/B13): everything the PAGE says or shows about this verb is scoped to the
     // instance it acted on. The two refresh helpers below stay OUTSIDE this block on purpose —
     // each keeps its own captured-id refusal so it remains independently observable.
     if (stillActingOn(id)) {
-      ElMessage.success(currentAction.value === 'approve' ? t.value.toastApproved : t.value.toastRejected)
+      ElMessage.success(submittedAction === 'handle' ? t.value.toastHandled : submittedAction === 'approve' ? t.value.toastApproved : t.value.toastRejected)
       rememberQuickPhraseIfOffered(actionComment.value)
       actionDialogVisible.value = false
       showNextEntry.value = true
     }
+    // Action responses omit viewer-scoped field access. Re-read before the next handler draft.
+    if (submittedAction === 'handle' && stillActingOn(id)) await store.loadDetail(id)
     await refreshHistoryForActedInstance(id)
   } catch (error) {
     // B1-04: keep the dialog open + show the server's own reason inline instead of a generic
@@ -3285,6 +3345,8 @@ onMounted(loadDetailPage)
  */
 function resetActionDialogState(): void {
   actionDialogVisible.value = false
+  handlerWrites.value = {}
+  handlerDialogContext.value = null
   transferDialogVisible.value = false
   addSignDialogVisible.value = false
   reduceSignDialogVisible.value = false

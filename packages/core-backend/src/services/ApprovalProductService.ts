@@ -104,6 +104,7 @@ import {
   isEmptyValue,
 } from './ApprovalGraphExecutor'
 import { collectActiveNodeKeys, collectHiddenFieldIds, fieldAccessAtNodes, resolveFieldAccessAtNodes } from './approval-form-redaction'
+import { collectRoutingDriverFieldIds } from './approval-routing-fields'
 import { fieldDerivedAssigneeSourceKey, isSystemSentinelActor, resolveApprovalAssignees, resolveFormUserValues } from './ApprovalAssigneeResolver'
 import { isPriorNodeApproverHistoryDedupExempt } from './approval-prior-node-dedup-exemption'
 import {
@@ -140,7 +141,6 @@ import {
   extractRequesterRoleLiterals,
   formulaReferencesRequesterAttribute,
   parseApprovalConditionFormula,
-  extractApprovalConditionFormulaFieldIds,
 } from './ApprovalConditionFormula'
 import { resolveApprovalRequesterOrgRelations, ApprovalRoutingPolicyError, MAX_MANAGER_CHAIN_LEVELS, type ApprovalRequesterOrgRelations } from './ApprovalDirectoryOrg'
 import { APPROVAL_ROUTING_POLICY_REQUIRED_CODE, POLICY_REQUIRED_MESSAGE } from '../directory/pull-source-rule'
@@ -2978,54 +2978,6 @@ function validateNodeFieldPermissionsAgainstFormSchema(
  * survive on approval / handler / condition nodes, so it has
  * everything it needs.
  */
-/**
- * Lock-7 OD-L7-8 — the set of TOP-LEVEL form field ids that DRIVE routing: any field referenced by a
- * `form_field_user` assignee source (on an approval/handler node), by a `ConditionRule.fieldId`, or by
- * a condition-formula operand. Editing such a field mid-flight re-routes the graph (the executor +
- * assignment resolver are rebuilt from the instance's CURRENT form_snapshot at every dispatch,
- * `:6059-6065` / `:6270-6276`), so an approver editing it is choosing their own downstream reviewer /
- * branch.
- *
- * SHARED by BOTH the publish pin (which rejects a driver marked `editable`, an authoring-time check)
- * AND the runtime write guard in `applyHandlerFieldWrites` (which refuses a WRITE to any driver field
- * INDEPENDENT of the matrix — because OD-L7-9's absent≡editable otherwise leaves a driver simply
- * OMITTED from a handler's matrix default-editable and therefore writable). Factored so the two can
- * never drift.
- */
-function collectRoutingDriverFieldIds(
-  nodes: ReadonlyArray<{ type: ApprovalNodeType; config: unknown }>,
-): Set<string> {
-  const driverFieldIds = new Set<string>()
-  for (const node of nodes) {
-    const config = node.config as {
-      assigneeSources?: ApprovalAssigneeSource[]
-      branches?: ConditionBranch[]
-    }
-    if (node.type === 'approval' || node.type === 'handler') {
-      for (const source of config.assigneeSources ?? []) {
-        // form_field_user is the shipped driver kind. Lock-2's field-derived kinds
-        // (manager_at_level etc.) are conditionally drivers too, but Lock-2 is not on main and
-        // OD-L7-8 cites them without re-adjudicating — deferred to when Lock-2 lands.
-        if (source.kind === 'form_field_user' && typeof source.fieldId === 'string' && source.fieldId) {
-          driverFieldIds.add(source.fieldId)
-        }
-      }
-    }
-    if (node.type === 'condition') {
-      for (const branch of config.branches ?? []) {
-        for (const rule of branch.rules ?? []) {
-          if (typeof rule.fieldId === 'string' && rule.fieldId) driverFieldIds.add(rule.fieldId)
-        }
-        if (branch.formula?.expression) {
-          for (const fieldId of extractApprovalConditionFormulaFieldIds(branch.formula.expression)) {
-            driverFieldIds.add(fieldId)
-          }
-        }
-      }
-    }
-  }
-  return driverFieldIds
-}
 
 function validateFieldEditEnforcementPins(
   approvalGraph: ApprovalGraph,
@@ -11854,8 +11806,8 @@ export class ApprovalProductService {
       // This is the half that makes the legacy doors' published `version` precondition REAL again
       // after they hand their own row lock back (see `ApprovalActionRequest.expectedVersion`): the
       // check below and the write at the end of this method are one transaction under one lock.
-      // Callers that do not set the rider (the `/actions` route, the card wrapper, the after-sales
-      // bridge) are unaffected — `undefined` skips the branch entirely.
+      // The handler UI also supplies its read version through /actions. Other callers that omit
+      // the precondition retain their existing behavior.
       if (request.expectedVersion !== undefined && instance.version !== request.expectedVersion) {
         throw new ServiceError(
           'Approval instance version mismatch',

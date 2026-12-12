@@ -22773,6 +22773,10 @@ export interface components {
             formSnapshot?: {
                 [key: string]: unknown;
             } | null;
+            /** @description Whether the viewer's current handler node requires a completion comment. */
+            handlerOpinionRequired?: boolean;
+            /** @description Instance version paired with the viewer's current handler form. */
+            version?: number;
             /**
              * @description Lock-7 OD-L7-10 (widened by Lock-7B OD-L7B-1) — the actor-scoped per-field
              *     access map for the viewer at their claimed handler seat(s): fieldId ->
@@ -22950,8 +22954,14 @@ export interface components {
         };
         ApprovalActionRequest: {
             /** @enum {string} */
-            action: "approve" | "reject" | "transfer" | "revoke" | "comment" | "return";
+            action: "approve" | "reject" | "transfer" | "revoke" | "comment" | "return" | "handle";
             comment?: string;
+            /** @description Edited values for fields writable at the current handler node. */
+            fieldWrites?: {
+                [key: string]: unknown;
+            };
+            /** @description Version read when the handler form was opened, checked before applying completion. */
+            expectedVersion?: number;
             targetUserId?: string;
             targetNodeKey?: string;
         };

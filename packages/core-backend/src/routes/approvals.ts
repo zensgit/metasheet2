@@ -4299,6 +4299,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // so the service applies the masked write on a `handle` (or rejects a malformed payload / a
       // non-handle action) by key PRESENCE (`'fieldWrites' in request`). Absent ⇒ never forwarded.
       const hasFieldWrites = req.body != null && Object.prototype.hasOwnProperty.call(req.body, 'fieldWrites')
+      const hasHandlerVersion = action === 'handle' && Object.prototype.hasOwnProperty.call(req.body, 'expectedVersion')
+      if (hasHandlerVersion && (!Number.isSafeInteger(req.body.expectedVersion) || req.body.expectedVersion < 0)) {
+        throw new ServiceError('Handler version must be a non-negative integer', 400, 'APPROVAL_VERSION_INVALID')
+      }
       // Lock-9 §5.5 — forward `attachmentIds` by key PRESENCE ONLY, unconditionally (no flag check
       // here): the route never inspects the flag, it only forwards what the client sent. The
       // service's misplaced-rider guard (dispatchAction, `request.action !== 'comment'`) is ITSELF
@@ -4409,6 +4413,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
               // Lock-3 §3 / Lock-7 L7-C: present ONLY when the client sent the key, so the service
               // applies the masked write (or refuses a malformed payload) by key presence.
               ...(hasFieldWrites ? { fieldWrites: req.body.fieldWrites } : {}),
+              ...(hasHandlerVersion ? { expectedVersion: req.body.expectedVersion } : {}),
               // Lock-9 §5.5: present ONLY when the client sent the key; the service validates shape
               // and ignores it entirely while the attachments flag is OFF (G-12(b)).
               ...(hasAttachmentIds ? { attachmentIds: req.body.attachmentIds } : {}),

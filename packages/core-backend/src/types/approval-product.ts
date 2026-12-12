@@ -1150,8 +1150,8 @@ export interface ApprovalActionRequest {
    * version the write lands on. Passing it here makes it a real precondition again: the check and
    * the write happen in ONE transaction under ONE lock, the way the doors' inline DML used to.
    *
-   * Absent ⇒ no version check at all (`/actions`, the DingTalk card wrapper and the after-sales
-   * bridge have no version concept and never set it) — byte-identical to today for them.
+   * The handler detail UI also sends its read version through `/actions`.
+   * Callers that omit this precondition retain their existing behavior.
    */
   expectedVersion?: number
 }

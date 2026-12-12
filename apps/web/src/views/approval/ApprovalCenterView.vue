@@ -1029,7 +1029,7 @@ function waitClass(createdAt: string): string {
 // approve/reject would 409). Exclude it from the approve/reject action surface entirely so no inert
 // control is offered (M7). This gate feeds the checkbox `:selectable`, the inline 通过/驳回 (`v-if`),
 // and the batch selection (`rows.filter(isRowBatchSelectable)`), so all three surfaces are covered.
-// The handler row stays VISIBLE (informational); the member 办理 surface itself is P5.
+// A handler row opens its detail page, where the assigned member can submit the task.
 function isHandlerNodeRow(row: UnifiedApprovalDTO): boolean {
   return row.currentNodeType === 'handler'
 }

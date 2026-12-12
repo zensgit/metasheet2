@@ -1162,6 +1162,41 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
     reason: string
   }> = [
     {
+      file: 'packages/core-backend/src/services/ApprovalBridgeService.ts',
+      members: ['hidden', 'readonly'],
+      nearSymbol: 'collectRoutingDriverFieldIds(detailRuntimeGraph',
+      symbolWindow: 230,
+      reason: 'Handler detail preserves hidden fields and projects routing drivers as readonly using the write guard collector.',
+    },
+    {
+      file: 'apps/web/src/views/approval/handlerFields.ts',
+      members: ['editable', 'readonly', 'required'],
+      nearSymbol: 'interface HandlerFieldState',
+      symbolWindow: 300,
+      reason: 'Handler field state uses boolean editing and required flags plus a readonly display reason, not a second access enum.',
+    },
+    {
+      file: 'apps/web/src/views/approval/handlerFields.ts',
+      members: ['hidden', 'required'],
+      nearSymbol: 'previouslyVisible.has(field.id)',
+      symbolWindow: 160,
+      reason: 'The handler editor omits hidden fields and keeps previously visible required fields fillable after conditional edits.',
+    },
+    {
+      file: 'apps/web/src/views/approval/handlerFields.ts',
+      members: ['editable', 'required'],
+      nearSymbol: 'const editable = access',
+      symbolWindow: 140,
+      reason: 'Only the two writable states enable an input, matching the backend writable subset.',
+    },
+    {
+      file: 'apps/web/src/views/approval/handlerFields.ts',
+      members: ['editable', 'readonly', 'required'],
+      nearSymbol: 'required: permission',
+      symbolWindow: 210,
+      reason: 'The handler editor derives control state from the canonical access type; the omitted hidden case is filtered earlier.',
+    },
+    {
       file: 'packages/core-backend/src/types/approval-product.ts',
       members: ['editable', 'required'],
       nearSymbol: 'NODE_FIELD_ACCESS_WRITABLE_VALUES',
@@ -1406,6 +1441,8 @@ describe('NodeFieldAccess enum mirror (Lock-7 G-14 / Lock-7B OD-L7B-10)', () => 
       'apps/web/src/views/AfterSalesView.vue',
       'apps/web/src/views/FormView.vue',
       'apps/web/src/views/approval/TemplateAuthoringView.vue',
+      'apps/web/src/views/approval/handlerFields.ts',
+      'packages/core-backend/src/services/ApprovalBridgeService.ts',
       'packages/core-backend/src/services/PluginRbacProvisioningService.ts',
       'packages/core-backend/src/services/approval-form-redaction.ts',
       'packages/core-backend/src/types/approval-product.ts',
