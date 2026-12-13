@@ -58,7 +58,7 @@ jobs:
         run: |
           node --test scripts/ops/qian-assistant-model-eval.test.mjs scripts/ops/qian-nlu-eval.test.mjs scripts/ops/qian-intent-review.test.mjs
           node --test scripts/ops/qian-model-capture.test.mjs scripts/ops/qian-model-pilot.test.mjs
-          pnpm --filter @metasheet/core-backend exec vitest run tests/unit/business-assistant-interpret.test.ts --retry=0
+          pnpm --filter @metasheet/core-backend exec vitest run tests/unit/business-assistant-interpret.test.ts tests/unit/business-assistant-purchase-query.test.ts --retry=0
           node scripts/ops/qian-nlu-eval.mjs --output-dir artifacts/qian-nlu
       - name: Run DB migrations
         env:

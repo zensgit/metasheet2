@@ -2,6 +2,7 @@ import { multitableClient } from '../../../multitable/api/client'
 import type { MetaField, MetaViewData } from '../../../multitable/types'
 import type { AssistantPurchaseFollowUpSource } from '../../../multitable/api/businessAssistantDrafts'
 import type { StockPreparationFillTarget } from './projectBoard'
+import type { PurchaseFilters } from './purchaseQueryLanguage'
 
 export type PurchaseIntent = AssistantPurchaseFollowUpSource['intent']
 export type PurchaseReadIntent = PurchaseIntent | 'all_purchases'
@@ -51,6 +52,7 @@ export interface FollowUpRow {
 
 type ProcurementResult =
   | { kind: 'unavailable' }
+  | { kind: 'too_large' | 'filter_unavailable' }
   | { kind: 'missing'; fields: FieldKey[] }
   | { kind: 'dictionary' }
   | { kind: 'choose'; source: ProcurementSource; options: string[] }
@@ -58,6 +60,9 @@ type ProcurementResult =
     kind: 'answer'
     choice: PurchaseChoice
     canSaveView?: boolean
+    canCreateFollowUp?: boolean
+    projectTotal?: boolean
+    truncated?: boolean
     windowMayBePartial?: boolean
     viewName: string
     reviewed: number
@@ -113,25 +118,95 @@ function classify(
   return replied ? null : 'unanswered'
 }
 
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+
+const confirmedGroups: Record<PurchaseReadIntent, readonly string[]> = {
+  all_purchases: ['purchased'],
+  unanswered_purchases: ['unanswered'],
+  unfinished_purchases: ['replied_unfinished', 'unanswered_unfinished'],
+  unanswered_unfinished_purchases: ['unanswered_unfinished'],
+}
+
+function projectAnswer(
+  result: unknown, projectNo: string, choice: PurchaseChoice, intent: PurchaseReadIntent, filtered: boolean,
+): ProcurementResult {
+  const unavailable = { kind: 'unavailable' } as const
+  if (!result || typeof result !== 'object') return unavailable
+  const data = result as Record<string, unknown>
+  const { reviewed, matched, distinctMaterials, truncated, viewName, rows } = data
+  if (data.sheetId !== choice.sheetId || data.viewId !== choice.viewId || data.projectNo !== projectNo
+    || typeof viewName !== 'string' || !isCount(reviewed) || !isCount(matched) || matched > reviewed
+    || (distinctMaterials !== null && (!isCount(distinctMaterials) || distinctMaterials > matched))
+    || !Array.isArray(rows) || rows.length > PROCUREMENT_PAGE_SIZE || rows.length > reviewed
+    || typeof truncated !== 'boolean' || (truncated && (rows.length !== PROCUREMENT_PAGE_SIZE || reviewed <= rows.length))) return unavailable
+  const seen = new Set<string>()
+  let confirmed = 0
+  for (const row of rows) {
+    if (!row || typeof row.id !== 'string' || !row.id.trim() || seen.has(row.id)
+      || typeof row.group !== 'string' || !Object.prototype.hasOwnProperty.call(FOLLOW_UP_GROUPS, row.group)
+      || (row.label !== null && typeof row.label !== 'string') || typeof row.manual !== 'boolean'
+      || (row.replyDate !== null && typeof row.replyDate !== 'string')) return unavailable
+    seen.add(row.id)
+    if (confirmedGroups[intent].includes(row.group)) confirmed++
+    else if (intent === 'all_purchases' || !row.group.startsWith('unknown_')) return unavailable
+  }
+  if (confirmed !== Math.min(matched, PROCUREMENT_PAGE_SIZE) || (!truncated && confirmed !== matched)) return unavailable
+  // Drafts use the original, bounded source definition. They cannot represent
+  // an extra condition or evidence that only exists on a later page.
+  const canCreateFollowUp = !filtered && !truncated && reviewed <= PROCUREMENT_PAGE_SIZE
+    && intent !== 'all_purchases' && data.canCreateFollowUp === true
+  return {
+    kind: 'answer', choice, projectTotal: true, truncated, viewName, reviewed, matched, distinctMaterials,
+    rows, canCreateFollowUp, canSaveView: canCreateFollowUp && data.canSaveView === true,
+  }
+}
+
+function failureCode(error: unknown) {
+  return error && typeof error === 'object' && 'code' in error ? error.code : undefined
+}
+
 export async function readProcurementFollowUp(
   intent: PurchaseReadIntent,
   projectNo: string,
   target: StockPreparationFillTarget,
   choice: PurchaseChoice | undefined,
   isCurrent: () => boolean,
+  filters: PurchaseFilters = {},
 ): Promise<ProcurementResult> {
   const { sheetId, viewId } = target
   if (!sheetId || !viewId || !projectNo || !isCurrent()) return { kind: 'unavailable' }
   const policy = await multitableClient.businessAssistantCapabilities(sheetId)
   if (!isCurrent() || policy.enabled !== true || policy.mode !== 'inherit') return { kind: 'unavailable' }
 
-  const sameTarget = choice?.sheetId === sheetId && choice.viewId === viewId
+  const filtered = Object.keys(filters).length > 0
+  if (filtered && policy.purchaseQuery !== true) return { kind: 'filter_unavailable' }
+  if (policy.purchaseQuery === true && choice?.sheetId === sheetId && choice.viewId === viewId) {
+    try {
+      const result = await multitableClient.queryAssistantPurchases({
+        sheetId, viewId, projectNo, intent, filters, fieldId: choice.fieldId,
+        projectFieldId: choice.projectFieldId, purchaseOption: choice.value,
+      })
+      return isCurrent() ? projectAnswer(result, projectNo, choice, intent, filtered) : { kind: 'unavailable' }
+    } catch (error) {
+      if (!isCurrent()) return { kind: 'unavailable' }
+      const code = failureCode(error)
+      if (code === 'ASSISTANT_VIEW_TOO_LARGE') return { kind: 'too_large' }
+      if (code === 'PURCHASE_FILTER_UNAVAILABLE') return { kind: 'filter_unavailable' }
+      if (code !== 'PURCHASE_CHOICE_CHANGED') return { kind: 'unavailable' }
+      // Never retry a changed binding as a first-page answer. Ask for a fresh choice.
+    }
+  }
+  const sameTarget = policy.purchaseQuery !== true && choice?.sheetId === sheetId && choice.viewId === viewId
   const view = await multitableClient.loadAssistantView({
     sheetId, viewId, offset: 0, limit: sameTarget ? PROCUREMENT_PAGE_SIZE : 1,
     ...(sameTarget ? { viewerFilter: JSON.stringify({
       conditions: [{ fieldId: choice.projectFieldId, operator: 'is', value: projectNo }],
     }) } : {}),
+  }).catch((error: unknown) => {
+    if (failureCode(error) === 'ASSISTANT_VIEW_TOO_LARGE') return null
+    throw error
   })
+  if (!view) return { kind: isCurrent() ? 'too_large' : 'unavailable' }
   if (!isCurrent() || view.id !== sheetId || view.view?.sheetId !== sheetId || view.view.id !== viewId
     || view.meta?.permissions?.viewPermissions?.[viewId]?.canAccess !== true || view.meta.warnings?.length) {
     return { kind: 'unavailable' }

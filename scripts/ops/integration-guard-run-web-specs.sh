@@ -227,7 +227,7 @@ pnpm --filter @metasheet/web exec vitest run \
   tests/qian-nlu-board.spec.ts \
   tests/qian-nlu-follow-up.spec.ts \
   tests/qian-purchase-boundaries.spec.ts \
-  tests/StockPreparationBoardAssistant.spec.ts \
+  tests/qian-purchase-query-language.spec.ts \
   tests/stock-prep-board-assistant-answers.spec.ts \
   tests/stock-prep-board-assistant-interpret.spec.ts \
   tests/stock-prep-change-assistant.spec.ts \
@@ -236,6 +236,7 @@ pnpm --filter @metasheet/web exec vitest run \
   tests/stock-prep-occurrence-review.spec.ts \
   tests/stock-prep-operations-assistant.spec.ts \
   tests/stock-prep-procurement-assistant.spec.ts \
+  tests/StockPreparationBoardAssistant.spec.ts \
   yidaInitializationClient \
   yidaMappingCheck \
   --reporter=dot

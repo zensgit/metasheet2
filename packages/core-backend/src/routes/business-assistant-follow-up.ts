@@ -5,6 +5,7 @@ import type { ResolvedRequestAccess } from '../multitable/access'
 import { EmptyTableError, type EmptyTablePlatform } from '../multitable/business-assistant-empty-table'
 import { commitFollowUp, followUpDraftSchema, followUpPatchSchema, listFollowUp, openFollowUpSource, patchFollowUpItem, previewFollowUp } from '../multitable/business-assistant-follow-up'
 import { AssistantProcurementSourceUnavailable } from '../multitable/business-assistant-procurement-source'
+import { assistantPurchaseQuerySchema, queryAssistantPurchases } from '../multitable/business-assistant-purchase-query'
 import type { MultitableProvisioningQueryFn as Query } from '../multitable/provisioning'
 import { assistantTableErrorResponse, assistantTableSession } from './business-assistant-empty-table'
 
@@ -37,6 +38,11 @@ const version = z.object({ version: z.number().int().positive().safe() }).strict
 const querySchema = z.object({ viewId: id, purpose: z.literal('export').optional() }).strict()
 export function businessAssistantFollowUpRouter(platform: EmptyTablePlatform): Router {
   const router = Router()
+  router.post('/business-assistant/purchase-query', (req, res) => run(req, res, async (q, s) => {
+    const input = assistantPurchaseQuerySchema.parse(req.body)
+    await q('SET TRANSACTION READ ONLY')
+    return queryAssistantPurchases(q, s, input)
+  }))
   router.post('/business-assistant/follow-up-drafts', (req, res) =>
     run(req, res, (q, s) => previewFollowUp(q, s, followUpDraftSchema.parse(req.body)), () => 201))
   router.post('/business-assistant/follow-up-drafts/:id/commit', (req, res) =>

@@ -74,7 +74,8 @@ export function createBusinessAssistantRoutes(): Router {
       const pool = poolManager.get()
       const data = await sheetPolicy(req, pool.query.bind(pool), res)
       if (!data) return
-      return res.json({ ok: true, data })
+      const purchaseQuery = data.enabled && process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED === 'true'
+      return res.json({ ok: true, data: { ...data, ...(purchaseQuery ? { purchaseQuery: true } : {}) } })
     } catch (e) { return handleFailure(res, e) }
   })
   router.put(path, requireSession, async (req, res) => {

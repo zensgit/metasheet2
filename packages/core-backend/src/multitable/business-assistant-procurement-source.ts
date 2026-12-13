@@ -5,6 +5,8 @@ import {
   parseMetaFilterInfo, parseMetaSortRules,
 } from '../routes/univer-meta'
 import type { ResolvedRequestAccess } from './access'
+import { EmptyTableError } from './business-assistant-empty-table'
+import type { AssistantPurchaseQuery } from './business-assistant-purchase-query'
 import { assistantSessionAuthorityCurrent, isBusinessAssistantEnabled, readBusinessAssistantMode } from './business-assistant-policy'
 import { changedAssistantShortcutFieldIds } from './ai-shortcut-config'
 import { normalizeJson } from './field-codecs'
@@ -46,18 +48,18 @@ export class AssistantProcurementSourceUnavailable extends Error {
 }
 function unavailable(): never { throw new AssistantProcurementSourceUnavailable() }
 
-const pageSize = 200
+export const procurementPageSize = 200
 const scanLimit = 10000
 // A computed, relational, or person-display ordering requires materialization with its own ACLs.
 // Follow-up creation accepts only filters and sort keys that the grid evaluates on stored scalar values.
 const storedScalars = new Set(['string', 'longText', 'select', 'boolean', 'number', 'date', 'dateTime', 'currency', 'rating', 'percent', 'duration'])
 const digest = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex')
 const label = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null
-const needsUnfinished = (intent: AssistantFollowUpSource['intent']) =>
+const needsUnfinished = (intent: AssistantFollowUpSource['intent'] | 'all_purchases') =>
   intent === 'unfinished_purchases' || intent === 'unanswered_unfinished_purchases'
 
 export async function resolveAssistantProcurementContext(
-  query: QueryFn, session: ResolvedRequestAccess, source: AssistantFollowUpSource,
+  query: QueryFn, session: ResolvedRequestAccess, source: AssistantFollowUpSource | AssistantPurchaseQuery,
   original?: AssistantProcurementDisclosure,
 ) {
   const { sheetId, viewId, projectNo, intent } = source
@@ -84,7 +86,8 @@ export async function resolveAssistantProcurementContext(
   const sheet = await loadSheetRow(query, sheetId)
   if (!sheet?.baseId || sharedView?.sheetId !== sheetId || sharedView.id !== viewId) unavailable()
   const viewScope = await loadViewPermissionScopeMap(query, [viewId], session.userId)
-  if (!deriveViewPermissions([sharedView], capabilities, viewScope)[viewId]?.canAccess) unavailable()
+  const viewPermission = deriveViewPermissions([sharedView], capabilities, viewScope)[viewId]
+  if (!viewPermission?.canAccess) unavailable()
   const overlay = isPersonalViewsEnabled()
     ? (await fetchPersonalViewConfigsForViews(query, [viewId], session.userId)).get(viewId) : undefined
   const view = applyPersonalViewOverlay(sharedView, overlay)
@@ -98,18 +101,34 @@ export async function resolveAssistantProcurementContext(
   const declaration = occurrenceRead ? findBomOccurrenceTarget(source.reviewKey) : null
   const occurrence = declaration ? await resolveRegisteredOccurrence(query, session, declaration) : null
   if (occurrenceRead && (!occurrence || occurrence.sheetId !== sheetId || occurrence.viewId !== viewId || occurrence.projectNo !== projectNo)) unavailable()
-  const bindings = await resolveProcurementFieldBindings(query, sheetId, fields, readable, occurrenceRead ? 'bomOccurrence' : 'procurement')
+  const aggregate = 'filters' in source
+  const purpose = occurrenceRead ? 'bomOccurrence' : aggregate ? 'purchaseQuery' : 'procurement'
+  const bindings = await resolveProcurementFieldBindings(query, sheetId, fields, readable, purpose)
   const required = occurrenceRead
     ? [bindings.projectNo, bindings.active, bindings.componentCode, bindings.componentSourceId, bindings.parentSourceId, bindings.path,
       bindings.sourceVersion, bindings.lastPlmRefreshRunId, bindings.idempotencyKey, ...(occurrence?.lastPlmRefreshAt ? [bindings.lastPlmRefreshAt] : [])]
-    : [bindings.projectNo, bindings.active, bindings.makeOrBuy, bindings.procurementReply]
+    : [bindings.projectNo, bindings.active, bindings.makeOrBuy]
+  if (!occurrenceRead && intent !== 'all_purchases') required.push(bindings.procurementReply)
+  if (aggregate) {
+    const extra = []
+    if (source.filters.supplier) extra.push(bindings.ext_supplier)
+    if (source.filters.replyDateFrom || source.filters.replyDateTo) extra.push(bindings.procurementReplyDate)
+    if (extra.some(id => !id || !display[id]?.visible)) {
+      throw new EmptyTableError(422, 'PURCHASE_FILTER_UNAVAILABLE', 'A requested purchase filter is unavailable')
+    }
+    required.push(...extra)
+  }
   if (needsUnfinished(intent)) required.push(bindings.procurementDone, bindings.procurementReplyDate)
   const visible = occurrenceRead ? [bindings.projectNo, bindings.componentCode] : required.filter(id => id !== bindings.active)
   if (required.some(id => !id) || visible.some(id => !id || !display[id]?.visible)) unavailable()
   const fieldMap = new Map(fields.map(f => [f.id, f]))
   const options = fieldMap.get(bindings.makeOrBuy!)?.options?.map(option => option.value) ?? []
   if (!occurrenceRead && (options.some(value => typeof value !== 'string' || !value.trim()) || new Set(options).size !== options.length
-    || !options.includes(source.purchaseOption))) unavailable()
+    || !options.includes(source.purchaseOption)
+    || (aggregate && (source.projectFieldId !== bindings.projectNo || source.fieldId !== bindings.makeOrBuy)))) {
+    if (aggregate) throw new EmptyTableError(409, 'PURCHASE_CHOICE_CHANGED', 'Choose the current purchase option again')
+    unavailable()
+  }
   const filter = parseMetaFilterInfo(view.filterInfo)
   const sort = parseMetaSortRules(view.sortInfo)
   const deps = [...new Set([
@@ -157,37 +176,35 @@ export async function resolveAssistantProcurementContext(
   }
   const stamp = digest([...stampInputs, disclosure])
   return {
-    sheet, capabilities, view, filter, sort, fieldMap, display, bindings, options, disclosure, stamp, legacyContextStamp, occurrence,
+    sheet, capabilities, view, viewPermission, filter, sort, fieldMap, display, bindings, options, disclosure, stamp, legacyContextStamp, occurrence,
     sharedHiddenFieldIds: sharedView.hiddenFieldIds ?? [],
   }
 }
 
-export async function resolveAssistantProcurementSource(
-  query: QueryFn, session: ResolvedRequestAccess, source: AssistantFollowUpSource,
-  recordIds?: readonly string[], original?: AssistantProcurementDisclosure, exporting = false,
+type ProcurementContext = Awaited<ReturnType<typeof resolveAssistantProcurementContext>>
+
+export async function loadProcurementViewRows(
+  query: QueryFn, session: ResolvedRequestAccess, context: ProcurementContext,
+  source: Pick<AssistantProcurementSource, 'sheetId' | 'projectNo'>,
+  selection: 'aggregate' | 'draft' | readonly string[],
 ) {
-  if (recordIds && (recordIds.length > pageSize || !original)) unavailable()
-  const { sheetId, projectNo, intent } = source
-  const { sheet, capabilities, filter, sort, fieldMap, display, bindings, disclosure, stamp, legacyContextStamp, occurrence, sharedHiddenFieldIds } =
-    await resolveAssistantProcurementContext(query, session, source, original)
-  // Personal views can reveal columns omitted from the shared grid's export.
-  const visibleField = (id?: string) => id && display[id]?.visible === true ? id : null
-  const nameField = occurrence ? null : visibleField(bindings.componentName)
-  const codeField = visibleField(bindings.componentCode)
-  const includeName = nameField && (!exporting || !sharedHiddenFieldIds.includes(nameField))
-  const includeCode = codeField && (!exporting || !sharedHiddenFieldIds.includes(codeField))
-  const selected = occurrence ? [occurrence.recordId].filter(id => !recordIds || recordIds.includes(id)) : recordIds
+  const { sheetId, projectNo } = source
+  const { filter, sort, fieldMap, bindings } = context
+  const selected = typeof selection === 'string' ? undefined : selection
   const result = selected
     ? await query('SELECT id, version, data, created_at, EXTRACT(EPOCH FROM created_at)::text AS birth FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[]) ORDER BY created_at, id', [sheetId, selected])
     : await query('SELECT id, version, data, created_at, EXTRACT(EPOCH FROM created_at)::text AS birth FROM meta_records WHERE sheet_id = $1 ORDER BY created_at, id LIMIT $2', [sheetId, scanLimit + 1])
-  if (result.rows.length > scanLimit) unavailable()
+  if (result.rows.length > scanLimit) {
+    if (selection === 'aggregate') throw new EmptyTableError(413, 'ASSISTANT_VIEW_TOO_LARGE', 'View exceeds the assistant processing limit')
+    unavailable()
+  }
   const now = Date.now()
   let rows = (result.rows as Array<{id: string; version: number; data: unknown; created_at: Date | null; birth: string | null}>)
     .map(row => ({ ...row, data: normalizeJson(row.data) }))
     .filter(row => evaluateMetaFilterCondition('string', row.data[bindings.projectNo!],
       { fieldId: bindings.projectNo!, operator: 'is', value: projectNo })
       && (!filter || evaluateFilterNode(filter, c => evaluateMetaFilterCondition(fieldMap.get(c.fieldId)!.type, row.data[c.fieldId], c, now))))
-  if (!recordIds && sort.length) {
+  if (!selected && sort.length) {
     rows.sort((left, right) => {
       for (const key of sort) {
         const result = compareMetaSortValue(fieldMap.get(key.fieldId)!.type, left.data[key.fieldId], right.data[key.fieldId], key.desc)
@@ -200,13 +217,34 @@ export async function resolveAssistantProcurementSource(
       return left.id.localeCompare(right.id)
     })
   }
-  if (!recordIds) rows = rows.slice(0, pageSize)
+  // Drafts use the first project window, taken before per-row permissions.
+  // Only allow a full-view answer to offer that action if both scopes coincide.
+  const fitsDraftWindow = rows.length <= procurementPageSize
+  if (selection === 'draft') rows = rows.slice(0, procurementPageSize)
   const deny = !session.isAdminRole && await loadRowLevelReadDenyEnabledStrict(query, sheetId)
     ? await loadDeniedRecordIds(query, sheetId, session.userId, rows.map(row => row.id)) : new Set<string>()
+  return { rows: rows.filter(row => !deny.has(row.id) && label(row.data[bindings.projectNo!]) === projectNo), fitsDraftWindow }
+}
+
+export async function resolveAssistantProcurementSource(
+  query: QueryFn, session: ResolvedRequestAccess, source: AssistantFollowUpSource,
+  recordIds?: readonly string[], original?: AssistantProcurementDisclosure, exporting = false,
+) {
+  if (recordIds && (recordIds.length > procurementPageSize || !original)) unavailable()
+  const { intent } = source
+  const context = await resolveAssistantProcurementContext(query, session, source, original)
+  const { sheet, capabilities, display, bindings, disclosure, stamp, legacyContextStamp, occurrence, sharedHiddenFieldIds } = context
+  // Personal views can reveal columns omitted from the shared grid's export.
+  const visibleField = (id?: string) => id && display[id]?.visible === true ? id : null
+  const nameField = occurrence ? null : visibleField(bindings.componentName)
+  const codeField = visibleField(bindings.componentCode)
+  const includeName = nameField && (!exporting || !sharedHiddenFieldIds.includes(nameField))
+  const includeCode = codeField && (!exporting || !sharedHiddenFieldIds.includes(codeField))
+  const selected = occurrence ? [occurrence.recordId].filter(id => !recordIds || recordIds.includes(id)) : recordIds
+  const { rows } = await loadProcurementViewRows(query, session, context, source, selected ?? 'draft')
   const births = new Map(original?.recordIdentities)
   const records = rows.flatMap(row => {
     if (original && (!row.birth || births.get(row.id) !== row.birth)) return []
-    if (deny.has(row.id) || label(row.data[bindings.projectNo!]) !== projectNo) return []
     // After creation the task can survive a reply. The record still has to be readable in the
     // original project and the viewer's current view, including all dependencies of its original selection.
     if (occurrence) {

@@ -113,6 +113,15 @@ test('browser accepts only explicit loopback origins and limits mutations to log
   assert.equal(check('/api/auth/login', 'POST', endpoints.web), true)
   assert.equal(check('/api/multitable/business-assistant/follow-up-drafts', 'POST'), true)
   assert.equal(check('/api/multitable/business-assistant/follow-up-drafts/synthetic/commit', 'POST'), true)
+  const purchase = '/api/multitable/business-assistant/purchase-query'
+  for (const origin of [endpoints.api, endpoints.web]) assert.equal(check(purchase, 'POST', origin), true)
+  assert.equal(check(purchase, 'POST', endpoints.plm), false)
+  assert.equal(check(purchase, 'POST', 'http://192.0.2.1:39001'), false)
+  for (const suffix of ['/', '?other=1', '/commit', '-other']) assert.equal(check(purchase + suffix, 'POST'), false)
+  for (const verb of ['PUT', 'PATCH', 'DELETE']) assert.equal(check(purchase, verb), false)
+  for (const action of ['interpret', 'stock-preparation-interpret', 'purchase-query']) {
+    assert.equal(check('/api/multitable/sheets/synthetic/business-assistant/' + action, 'POST'), false)
+  }
   assert.equal(check('/api/integration/table-actions/plm.stock-preparation.pull-bom.v1/dry-run', 'POST'), false)
   assert.equal(check('/api/integration/table-actions/plm.stock-preparation.pull-bom.v1/apply', 'POST'), false)
   assert.equal(check('/api/multitable/records/synthetic', 'PATCH'), false)

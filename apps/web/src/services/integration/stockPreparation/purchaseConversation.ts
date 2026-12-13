@@ -1,22 +1,61 @@
 import type { PurchaseCommand } from './boardAssistant'
 import type { PurchaseReadIntent } from './procurementAssistant'
+import type { PurchaseFilterCommand, PurchaseFilters } from './purchaseQueryLanguage'
 
-type Selection = { intent: PurchaseReadIntent; showCount: boolean }
+type Selection = { intent: PurchaseReadIntent; showCount: boolean; filters: PurchaseFilters }
 export type PurchaseConversation = Selection & { history: readonly Selection[] }
-type ReadCommand = Exclude<PurchaseCommand, 'reset' | 'table' | 'share'>
+type ReadCommand = Exclude<PurchaseCommand, 'reset' | 'table' | 'share'> | PurchaseFilterCommand
+
+function changeFilter(
+  { intent, showCount, filters, history }: PurchaseConversation,
+  next: Selection,
+): PurchaseConversation {
+  const unchanged = intent === next.intent && filters.supplier === next.filters.supplier
+    && filters.replyDateFrom === next.filters.replyDateFrom && filters.replyDateTo === next.filters.replyDateTo
+  return { ...next, history: unchanged ? history : [...history, { intent, showCount, filters }] }
+}
 
 // The history holds filter definitions only. Every result, including undo, must
 // come from a new authorized read of the current project and view.
 export function nextPurchaseRead(
   current: PurchaseConversation, command: ReadCommand, countRequested: boolean,
-): PurchaseConversation | 'nothing_to_undo' | 'not_filtered' {
-  const { intent, showCount, history } = current
+): PurchaseConversation | 'nothing_to_undo' | 'not_filtered' | 'no_overlap' {
+  const { intent, showCount, history, filters } = current
+  if (typeof command === 'object') {
+    const updated = { ...filters }
+    if (command.kind === 'remove') {
+      if (command.field === 'supplier') {
+        if (!filters.supplier) return 'not_filtered'
+        delete updated.supplier
+      } else {
+        if (!filters.replyDateFrom && !filters.replyDateTo) return 'not_filtered'
+        delete updated.replyDateFrom
+        delete updated.replyDateTo
+      }
+    } else {
+      const { supplier, replyDateFrom, replyDateTo } = command.filters
+      if (supplier) {
+        if (!command.replace && filters.supplier && filters.supplier !== supplier) return 'no_overlap'
+        updated.supplier = supplier
+      }
+      if (replyDateFrom && replyDateTo) {
+        updated.replyDateFrom = !command.replace && filters.replyDateFrom && filters.replyDateFrom > replyDateFrom
+          ? filters.replyDateFrom : replyDateFrom
+        updated.replyDateTo = !command.replace && filters.replyDateTo && filters.replyDateTo < replyDateTo
+          ? filters.replyDateTo : replyDateTo
+        if (updated.replyDateFrom > updated.replyDateTo) return 'no_overlap'
+      }
+    }
+    return changeFilter(current, {
+      intent, filters: updated, showCount: command.kind === 'refine' ? command.showCount : showCount,
+    })
+  }
   if (command === 'undo_filter') {
     const previous = history[history.length - 1]
     return previous ? { ...previous, history: history.slice(0, -1) } : 'nothing_to_undo'
   }
   if (command === 'refresh' || command === 'count' || command === 'deadline' || command === 'purchased') {
-    return { intent, history, showCount: command === 'count' || (command === 'refresh' && showCount) }
+    return { intent, history, filters, showCount: command === 'count' || (command === 'refresh' && showCount) }
   }
 
   const unanswered = intent === 'unanswered_purchases' || intent === 'unanswered_unfinished_purchases'
@@ -47,8 +86,7 @@ export function nextPurchaseRead(
       next = 'all_purchases'
       break
   }
-  return {
-    intent: next, showCount: countRequested,
-    history: next === intent ? history : [...history, { intent, showCount }],
-  }
+  return changeFilter(current, {
+    intent: next, showCount: countRequested, filters: command === 'all_purchases' ? {} : filters,
+  })
 }

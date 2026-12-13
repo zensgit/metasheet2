@@ -72,7 +72,7 @@ test('the always-on PostgreSQL workflow migrates and invokes the zero-skip runne
   assert.match(workflow, /node --test scripts\/ops\/business-assistant-realdb\.test\.mjs/)
   assert.match(workflow, /node --test scripts\/ops\/qian-assistant-model-eval\.test\.mjs scripts\/ops\/qian-nlu-eval\.test\.mjs scripts\/ops\/qian-intent-review\.test\.mjs/)
   assert.match(workflow, /node --test scripts\/ops\/qian-model-capture\.test\.mjs scripts\/ops\/qian-model-pilot\.test\.mjs/)
-  assert.match(workflow, /vitest run tests\/unit\/business-assistant-interpret\.test\.ts --retry=0/)
+  assert.match(workflow, /vitest run tests\/unit\/business-assistant-interpret\.test\.ts tests\/unit\/business-assistant-purchase-query\.test\.ts --retry=0/)
   assert.doesNotMatch(workflow, /--execute|--approval/)
   assert.match(workflow, /node scripts\/ops\/qian-nlu-eval\.mjs --output-dir artifacts\/qian-nlu\s*\n/)
   const config = readFileSync(join(root, 'packages/core-backend/vitest.business-assistant-realdb.config.ts'), 'utf8')
@@ -85,7 +85,7 @@ test('the assistant UI regression files remain registered in both active web run
   const files = [
     'multitable-assistant-follow-up.spec.ts', 'multitable-business-assistant.spec.ts',
     'qian-nlu-board.spec.ts', 'qian-nlu-follow-up.spec.ts',
-    'qian-purchase-boundaries.spec.ts', 'StockPreparationBoardAssistant.spec.ts',
+    'qian-purchase-boundaries.spec.ts', 'qian-purchase-query-language.spec.ts', 'StockPreparationBoardAssistant.spec.ts',
     'stock-prep-board-assistant-answers.spec.ts', 'stock-prep-board-assistant-interpret.spec.ts',
     'stock-prep-change-assistant.spec.ts', 'stock-prep-follow-up-client.spec.ts',
     'stock-prep-follow-up-table.spec.ts', 'stock-prep-occurrence-review.spec.ts',

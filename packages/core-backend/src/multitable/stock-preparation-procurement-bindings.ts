@@ -16,6 +16,13 @@ const requiredShape = {
   warehouseDone: ['boolean', 'human_preserved'],
 } as const
 
+// The optional supplier is a customer-pack column. It is never part of the
+// default assistant projection or a writable follow-up source.
+const purchaseQueryShape = {
+  ...requiredShape,
+  ext_supplier: ['string', 'human_preserved'],
+} as const
+
 const bomReviewShape = {
   projectNo: requiredShape.projectNo,
   active: requiredShape.active,
@@ -35,7 +42,7 @@ const occurrenceShape = {
   lastPlmRefreshAt: ['date', 'plm_system'],
 } as const
 
-type LogicalField = keyof typeof requiredShape | keyof typeof occurrenceShape
+type LogicalField = keyof typeof purchaseQueryShape | keyof typeof occurrenceShape
 type FieldLike = { id: string; type: string; property?: unknown }
 
 /** The native grid opened from an assistant evidence link must reject an inaccessible procurement view. */
@@ -54,7 +61,7 @@ export async function resolveProcurementFieldBindings(
   sheetId: string,
   fields: ReadonlyArray<FieldLike>,
   readableFieldIds: ReadonlySet<string>,
-  purpose: 'procurement' | 'bomReview' | 'bomOccurrence' = 'procurement',
+  purpose: 'procurement' | 'purchaseQuery' | 'bomReview' | 'bomOccurrence' = 'procurement',
 ): Promise<Partial<Record<LogicalField, string>>> {
   const host = await readManualRowsHostRegistry(query, sheetId)
   if (host.kind !== 'present' || host.row.pluginName !== STOCK_PREPARATION_PROJECT_SHEET_PLUGIN) return {}
@@ -63,7 +70,7 @@ export async function resolveProcurementFieldBindings(
 
   const byId = new Map(fields.map(field => [field.id, field]))
   const bindings: Partial<Record<LogicalField, string>> = {}
-  const shape = { procurement: requiredShape, bomReview: bomReviewShape, bomOccurrence: occurrenceShape }[purpose]
+  const shape = { procurement: requiredShape, purchaseQuery: purchaseQueryShape, bomReview: bomReviewShape, bomOccurrence: occurrenceShape }[purpose]
   for (const [logical, [type, ownership]] of Object.entries(shape)) {
     const key = logical as LogicalField
     const id = getObjectFieldId(projectId, objectId, key)
@@ -71,6 +78,9 @@ export async function resolveProcurementFieldBindings(
     const field = byId.get(id)
     const stanza = normalizeProperty(normalizeProperty(field?.property)?.stockPreparation)
     if (field?.type !== type || stanza?.ownership !== ownership) continue
+    if (key === 'ext_supplier' && (stanza.extension !== true || stanza.preserveOnRefresh !== true
+      || typeof stanza.packId !== 'string' || !/^[a-z][a-z0-9-]{1,31}$/.test(stanza.packId)
+      || !Number.isSafeInteger(stanza.packVersion) || Number(stanza.packVersion) < 1)) continue
     if (key === 'makeOrBuy') {
       const source = normalizeProperty(stanza.optionSource)
       if (source?.type !== 'config_info' || source.key !== 'make_or_buy') continue

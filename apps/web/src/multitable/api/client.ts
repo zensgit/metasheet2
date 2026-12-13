@@ -1,4 +1,4 @@
-import type { AssistantTableInput } from './businessAssistantDrafts'
+import type { AssistantPurchaseFollowUpSource, AssistantTableInput } from './businessAssistantDrafts'
 import type { BoardQuestionId } from '../../services/integration/stockPreparation/boardAssistant'
 /**
  * MultitableApiClient — typed wrapper for all /api/multitable/* endpoints.
@@ -2278,6 +2278,14 @@ export interface BusinessAssistantCapabilities {
   enabled: boolean
   canManage: boolean
   mode: 'inherit' | 'disabled'
+  purchaseQuery?: boolean
+}
+
+export type AssistantPurchaseQuery = Omit<AssistantPurchaseFollowUpSource, 'intent'> & {
+  intent: AssistantPurchaseFollowUpSource['intent'] | 'all_purchases'
+  fieldId: string
+  projectFieldId: string
+  filters: { supplier?: string; replyDateFrom?: string; replyDateTo?: string }
 }
 
 export interface BusinessAssistantAiFieldsExplanation {
@@ -3251,6 +3259,13 @@ export class MultitableApiClient implements CommentsApiClient {
     offset?: number
   }): Promise<MetaViewData> {
     const res = await this.fetchAssistant(`/api/multitable/view${qs({ ...params, assistant: 'true' })}`)
+    return this.parseJson(res)
+  }
+
+  async queryAssistantPurchases(request: AssistantPurchaseQuery): Promise<unknown> {
+    const res = await this.fetchAssistant('/api/multitable/business-assistant/purchase-query', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+    })
     return this.parseJson(res)
   }
 

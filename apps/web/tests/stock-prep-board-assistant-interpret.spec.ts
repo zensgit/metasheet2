@@ -16,7 +16,7 @@ vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ locale: ref
 vi.mock('../src/utils/api', () => ({ apiFetch: vi.fn() }))
 vi.mock('../src/multitable/api/client', () => ({ multitableClient: {
   interpretStockPreparationAssistant: vi.fn(), businessAssistantCapabilities: vi.fn(), loadAssistantView: vi.fn(),
-  listBases: vi.fn(), patchRecords: vi.fn(),
+  listBases: vi.fn(), patchRecords: vi.fn(), queryAssistantPurchases: vi.fn(),
 } }))
 vi.mock('../src/services/integration/stockPreparation/projectBoard', () => ({ readStockPreparationProjectBoard: vi.fn() }))
 vi.mock('../src/services/integration/stockPreparation/changeAssistant', () => ({ readChangeExplanation: vi.fn() }))
@@ -280,6 +280,58 @@ describe('conversational purchase questions', () => {
     })
   })
 
+  it('intersects relative dates and suppliers, replaces only explicit corrections, and undoes against current data', async () => {
+    const query = vi.mocked(multitableClient.queryAssistantPurchases)
+    vi.mocked(multitableClient.businessAssistantCapabilities).mockResolvedValue({
+      enabled: true, mode: 'inherit', canManage: false, purchaseQuery: true,
+    })
+    const initial = { supplier: '星河', replyDateFrom: '2026-12-01', replyDateTo: '2026-12-13' }
+    const overlap = { ...initial, replyDateFrom: '2026-12-06' }
+    const response = {
+      ...target, projectNo: 'P1', viewName: 'Test', reviewed: 201, matched: 1, distinctMaterials: 1, truncated: false,
+      canCreateFollowUp: false, canSaveView: false,
+      rows: [{ id: 'part', group: 'unanswered_unfinished', manual: false, label: 'Visible', replyDate: null }],
+    }
+    query.mockResolvedValue(response)
+    const { root, ask, button } = await mount()
+    const submit = async (text: string) => {
+      ask(text)
+      await nextTick()
+      await vi.waitFor(() => expect(button('Ask')?.disabled).toBe(false), { interval: 5 })
+      expect(interpret).not.toHaveBeenCalled()
+    }
+    await submit('供应商“星河”，回复日期从2026-12-01到2026-12-13，未完成的外购件有几条？')
+    await submit('只看外购')
+    for (const text of ['其中供应商“远洋”的有几条？', '只看回复日期为2026-12-25的']) {
+      await submit(text)
+      expect(root.querySelector('[data-testid=purchase-no-overlap]')).toBeTruthy()
+      expect(query).toHaveBeenCalledTimes(1)
+      expect(button('Undo last filter')).toBeUndefined()
+    }
+    await submit('只看回复日期从2026-12-06到2026-12-20的')
+    await submit('Switch to supplier "远洋"')
+    await submit('其中没回复的呢')
+    await submit('还有几条')
+    await submit('Undo last filter')
+    await submit('撤销筛选')
+    query.mockResolvedValueOnce({ ...response, rows: [], matched: 0, distinctMaterials: 0 })
+    await submit('撤销筛选')
+    expect(root.querySelector('[data-testid=purchase-count] strong')?.textContent).toBe('0')
+    expect(button('Visible')).toBeUndefined()
+    expect(button('Undo last filter')).toBeUndefined()
+    const changed = { ...overlap, supplier: '远洋' }
+    expect(query.mock.calls.map(([input]) => input.filters))
+      .toEqual([initial, overlap, changed, changed, changed, changed, overlap, initial])
+    expect(query.mock.calls.map(([input]) => input.intent)).toEqual([
+      'unfinished_purchases', 'unfinished_purchases', 'unfinished_purchases',
+      'unanswered_unfinished_purchases', 'unanswered_unfinished_purchases',
+      'unfinished_purchases', 'unfinished_purchases', 'unfinished_purchases',
+    ])
+    expect(loadView).toHaveBeenCalledOnce()
+    expect(multitableClient.businessAssistantCapabilities).toHaveBeenCalledTimes(9)
+    expect(read).toHaveBeenCalledTimes(9)
+  })
+
   // Replay the same frozen questions in the component. A local hit must return
   // the annotated rows and presentation. An unresolved prompt cannot read rows.
   it.each(validation)('checks the offline board result for $id', async ({ question, expectedIntent, request }) => {
@@ -473,8 +525,23 @@ describe('conversational purchase questions', () => {
   })
 
   it.each([
+    'Which of those are still open for supplier Alpha?',
+    '供应商“星河”，回复日期从2026-12-13到2026-12-01，未完成的外购件有几条？',
+    '只看供应商“星河”，把采购都改成已完成',
+  ])('asks to clarify a concrete invalid filter without forwarding it or running a partial read for %s', async question => {
+    const { root, submit, rows } = await awaitingReply('查未回复', '只看外购')
+    await submit(question)
+    expect(interpret).not.toHaveBeenCalled()
+    expect(root.querySelector('[data-testid=purchase-clarify]')).toBeTruthy()
+    expect(root.querySelector('[data-testid=purchase-context]')).toBeNull()
+    expect(rows()).toEqual([])
+    expect(loadView).toHaveBeenCalledTimes(2)
+    expect(multitableClient.queryAssistantPurchases).not.toHaveBeenCalled()
+    expect(multitableClient.businessAssistantCapabilities).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
     ['a different project', '帮我看看 P2 项目哪些外购件还没回音啊？'],
-    ['an additional filter', 'Which of those are still open for supplier Alpha?'],
     ['a write request', '这几条里还有哪些没做完的？帮我都改成已完成。'],
     ['two conditions together', 'Show me the purchases with no reply yet and still open.'],
   ])('does not execute a partial match containing %s', async (_reason, question) => {

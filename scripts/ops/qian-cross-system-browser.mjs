@@ -18,6 +18,8 @@ import {
 
 const require = createRequire(import.meta.url)
 const draftPath = '/api/multitable/business-assistant/follow-up-drafts'
+const purchasePath = '/api/multitable/business-assistant/purchase-query'
+const pendingQueries = new WeakMap()
 const sourcePathPattern = /^\/api\/multitable\/sheets\/[^/]+\/business-assistant\/follow-up\/items\/[^/]+\/source$/
 const reviewResponses = new WeakMap()
 const pendingEdits = new WeakMap()
@@ -71,6 +73,7 @@ export function allowBrowserRequest(url, method, endpoints) {
   // The authenticated transport probe only echoes the method and touches no records.
   if (url.pathname === '/api/method-probe') return ['POST', 'DELETE'].includes(method)
   if (method !== 'POST') return false
+  if (url.pathname === purchasePath) return url.href === url.origin + purchasePath
   return url.pathname === '/api/auth/login' || url.pathname === draftPath
     || /^\/api\/multitable\/business-assistant\/follow-up-drafts\/[^/]+\/commit$/.test(url.pathname)
 }
@@ -116,7 +119,9 @@ async function newSession(browser, locale, endpoints, observations) {
   await context.route('**/*', async route => {
     const request = route.request()
     const url = new URL(request.url())
-    if (!allowBrowserRequest(url, request.method(), endpoints) && !pendingEdits.get(context)?.consume(request)) {
+    const purchaseQuery = url.pathname === purchasePath && request.method() === 'POST'
+    const allowed = allowBrowserRequest(url, request.method(), endpoints)
+    if (purchaseQuery ? !allowed || !pendingQueries.get(context)?.(request) : !allowed && !pendingEdits.get(context)?.consume(request)) {
       observations.blocked++
       await route.abort()
       return
@@ -347,9 +352,11 @@ async function purchaseSnapshot(page, stock) {
     return matches[0].id
   }
   const option = field('自制/外购')
+  const project = field('项目号')
   const reply = field('采购回复')
   const done = field('采购完成')
   const code = field('图号')
+  const name = field('名称')
   const matches = data.rows.filter(row => row.data[option] === '外购' && !row.data[reply])
   requireCheck(matches.length === 1 && matches[0].id === stock.purchaseRootRecordId
     && matches[0].data[code] === 'QIAN-SYNTHETIC-ROOT' && matches[0].data[done] === false, 'PURCHASE_GRID_MATCH_MISMATCH')
@@ -359,7 +366,10 @@ async function purchaseSnapshot(page, stock) {
       && cells[done] === (position.name === 'right')
       && cells[reply] === `Synthetic ${position.name} reply`, 'PURCHASE_GRID_REPLY_MISMATCH')
   }
-  return new Map(data.rows.map(row => [row.id, { version: row.version, data: row.data }]))
+  const rows = new Map(data.rows.map(row => [row.id, { version: row.version, data: row.data }]))
+  requireCheck(rows.size === 3 && data.rows.every(row => row.data[project] === stock.projectNo)
+    && rows.get(stock.purchaseRootRecordId)?.data[name] === 'Synthetic', 'PURCHASE_GRID_MATCH_MISMATCH')
+  return { rows, option, project, reply, done, code, name, viewName: data.view.name }
 }
 
 async function verifyFollowUpConversation(page, table, saved, expect) {
@@ -473,16 +483,67 @@ async function checkPurchaseEdit(page, endpoints, table, expect) {
   return { path: permit.path + '/source', purchaseOverdueRows, followUpContextReads }
 }
 
-// A repeated count alone cannot distinguish a fresh scoped read from stale or unrelated results.
-export function verifyPurchaseContextRead(params, view, stock, before) {
-  const projectField = view?.meta?.stockPreparationProcurementFields?.projectNo
-  let filter
-  try { filter = JSON.parse(params.get('viewerFilter')) } catch { /* rejected below */ }
-  requireCheck(params.get('sheetId') === stock.sheetId && params.get('viewId') === stock.viewId
-    && params.get('assistant') === 'true' && params.get('limit') === '200' && params.get('offset') === '0'
-    && projectField && isDeepStrictEqual(filter, { conditions: [{ fieldId: projectField, operator: 'is', value: stock.projectNo }] })
-    && view.id === stock.sheetId && view.view?.id === stock.viewId && view.rows?.length === before.size
-    && isDeepStrictEqual(new Set(view.rows.map(row => row.id)), new Set(before.keys())), 'PURCHASE_CONTEXT_SCOPE_MISMATCH')
+export function verifyPurchaseDictionaryRead(params, view, stock, before) {
+  const fields = view?.meta?.stockPreparationProcurementFields
+  const options = view?.fields?.find(field => field.id === before.option)?.options
+  const permission = view?.meta?.permissions?.viewPermissions?.[stock.viewId]
+  requireCheck(params.size === 5 && isDeepStrictEqual(Object.fromEntries(params), {
+    sheetId: stock.sheetId, viewId: stock.viewId, assistant: 'true', limit: '1', offset: '0',
+  }) && view?.id === stock.sheetId && view.view?.id === stock.viewId && view.view.sheetId === stock.sheetId
+    && view.view.name === before.viewName && view.rows?.length === 1 && before.rows.has(view.rows[0].id)
+    && fields?.projectNo === before.project && fields.makeOrBuy === before.option && fields.procurementReply === before.reply
+    && fields.procurementDone === before.done && fields.componentName === before.name && fields.componentCode === before.code
+    && isDeepStrictEqual(options?.map(option => option.value), ['外购', '自制'])
+    && permission?.canAccess === true && typeof permission.canConfigure === 'boolean', 'PURCHASE_DICTIONARY_MISMATCH')
+  return permission.canConfigure
+}
+
+function purchaseBody(stock, before, intent) {
+  return {
+    sheetId: stock.sheetId, viewId: stock.viewId, projectNo: stock.projectNo,
+    projectFieldId: before.project, fieldId: before.option, purchaseOption: '外购', intent, filters: {},
+  }
+}
+
+// The aggregate returns evidence only for matching rows. Establish all three original
+// identities and the exact match independently, without trusting the assistant's count.
+export function verifyPurchaseContextRead(body, data, stock, before, intent, canConfigure) {
+  const combined = intent === 'unanswered_unfinished_purchases'
+  const ids = [stock.purchaseRootRecordId, ...stock.positions.map(position => position.recordId)]
+  const expected = [...before.rows].filter(([, { data: cells }]) => cells[before.option] === '外购'
+    && !cells[before.reply] && (!combined || cells[before.done] === false))
+  requireCheck((combined || intent === 'unanswered_purchases') && isDeepStrictEqual(body, purchaseBody(stock, before, intent))
+    && before.rows.size === 3 && isDeepStrictEqual(new Set(before.rows.keys()), new Set(ids))
+    && [...before.rows.values()].every(row => row.data[before.project] === stock.projectNo)
+    && expected.length === 1 && expected[0][0] === stock.purchaseRootRecordId, 'PURCHASE_CONTEXT_SCOPE_MISMATCH')
+  const cells = expected[0][1].data
+  requireCheck(isDeepStrictEqual(data, {
+    sheetId: stock.sheetId, viewId: stock.viewId, projectNo: stock.projectNo, viewName: before.viewName,
+    reviewed: before.rows.size, matched: expected.length, truncated: false, distinctMaterials: null,
+    canCreateFollowUp: true, canSaveView: !combined && canConfigure,
+    rows: [{ id: stock.purchaseRootRecordId, group: combined ? 'unanswered_unfinished' : 'unanswered',
+      label: cells[before.name] + ' · ' + cells[before.code], manual: false, replyDate: null }],
+  }), 'PURCHASE_CONTEXT_SCOPE_MISMATCH')
+}
+
+async function scopedPurchaseRead(page, stock, before, intent, ask) {
+  const context = page.context()
+  const expected = purchaseBody(stock, before, intent)
+  pendingQueries.set(context, request => {
+    if (request.frame() !== page.mainFrame()) return false
+    try {
+      if (!isDeepStrictEqual(request.postDataJSON(), expected)) return false
+    } catch { return false }
+    pendingQueries.delete(context)
+    return true
+  })
+  try {
+    const [response] = await Promise.all([serverResponse(page, 'POST', purchasePath), ask()])
+    requireStatus(response.status(), [200], 'PURCHASE_CONTEXT_READ_FAILED')
+    return response
+  } finally {
+    pendingQueries.delete(context)
+  }
 }
 
 async function verifyPurchase(page, endpoints, stock, expect) {
@@ -500,16 +561,21 @@ async function verifyPurchase(page, endpoints, stock, expect) {
   const form = panel.locator('.follow-up-table')
   const purchaseContextReads = await step('PURCHASE_QUERY_MISMATCH', async () => {
     // The session allows no model requests. Switching question language must retain the scope.
-    await ask('帮我看看哪些外购件还没回音啊？')
+    const [dictionary] = await Promise.all([
+      serverResponse(page, 'GET', '/api/multitable/view'), ask('帮我看看哪些外购件还没回音啊？'),
+    ])
+    requireStatus(dictionary.status(), [200], 'PURCHASE_DICTIONARY_READ_FAILED')
+    const canConfigure = verifyPurchaseDictionaryRead(new URL(dictionary.url()).searchParams, (await dictionary.json())?.data, stock, before)
     await expect(panel).toContainText('本项目的哪个选项代表外购？')
     const answer = panel.locator('.board-assistant__answer')
     const context = panel.getByTestId('purchase-context')
     let reads = 0
     for (const question of ['只看外购的', 'Which of those are still open?', '还剩几条？', '其中哪些已经逾期']) {
-      const [response] = await Promise.all([serverResponse(page, 'GET', '/api/multitable/view'), ask(question)])
-      requireStatus(response.status(), [200], 'PURCHASE_CONTEXT_READ_FAILED')
-      verifyPurchaseContextRead(new URL(response.url()).searchParams, (await response.json())?.data, stock, before)
+      const intent = reads === 0 ? 'unanswered_purchases' : 'unanswered_unfinished_purchases'
+      const response = await scopedPurchaseRead(page, stock, before, intent, () => ask(question))
+      verifyPurchaseContextRead(response.request().postDataJSON(), (await response.json())?.data, stock, before, intent, canConfigure)
       await expect(answer).toContainText(/本次核对\s*3\s*行有效记录，命中\s*1\s*行。/)
+      await expect(panel.getByTestId('purchase-project-total')).toHaveText('已统计当前视图中你可见的全部项目记录。')
       await expect(answer.locator('section li button')).toHaveText([label])
       await expect(context).toContainText(reads === 0 ? '未回复' : '未回复且未完成')
       if (question === '还剩几条？') await expect(panel.getByTestId('purchase-count')).toContainText(/命中\s*1\s*行/)
@@ -550,9 +616,9 @@ async function verifyPurchase(page, endpoints, stock, expect) {
   await verifyInspector(page, '图号', 'QIAN-SYNTHETIC-ROOT', expect)
   const after = await purchaseSnapshot(page, stock)
   requireCheck(isDeepStrictEqual(before, after), 'PURCHASE_SOURCE_CHANGED')
-  return { purchaseGridRows: before.size, purchaseMatches: draft.recordCount, purchaseTables: 1,
+  return { purchaseGridRows: before.rows.size, purchaseMatches: draft.recordCount, purchaseTables: 1,
     purchaseContextReads, followUpContextReads, purchaseEditsPersisted: 1, purchaseOverdueRows,
-    purchaseSources: 1, purchaseRowsUnchanged: after.size }
+    purchaseSources: 1, purchaseRowsUnchanged: after.rows.size }
 }
 
 async function verifyInspector(page, field, expected, expect) {

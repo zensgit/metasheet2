@@ -3,7 +3,9 @@ import type { MetaField, MetaFieldType, MetaViewData } from '../src/multitable/t
 import { multitableClient } from '../src/multitable/api/client'
 import { PROCUREMENT_PAGE_SIZE, readProcurementFollowUp } from '../src/services/integration/stockPreparation/procurementAssistant'
 
-vi.mock('../src/multitable/api/client', () => ({ multitableClient: { businessAssistantCapabilities: vi.fn(), loadAssistantView: vi.fn() } }))
+vi.mock('../src/multitable/api/client', () => ({ multitableClient: {
+  businessAssistantCapabilities: vi.fn(), loadAssistantView: vi.fn(), queryAssistantPurchases: vi.fn(),
+} }))
 const capability = vi.mocked(multitableClient.businessAssistantCapabilities)
 const loadView = vi.mocked(multitableClient.loadAssistantView)
 const target = { sheetId: 'sheet', viewId: 'view' }
@@ -40,6 +42,82 @@ function view(rows: Record<string, unknown>[] = []): MetaViewData {
 beforeEach(() => {
   vi.resetAllMocks()
   capability.mockResolvedValue({ enabled: true, mode: 'inherit', canManage: false })
+})
+
+describe('project purchase totals', () => {
+  const query = vi.mocked(multitableClient.queryAssistantPurchases)
+  const filters = { supplier: 'Synthetic', replyDateFrom: '2026-12-01', replyDateTo: '2026-12-13' }
+  const row = { id: 'row-201', label: 'Outside first window', manual: false, replyDate: '2026-12-13', group: 'replied_unfinished' }
+  const result = {
+    ...target, projectNo: 'P1', viewName: 'Synthetic', reviewed: 201, matched: 1, distinctMaterials: 1,
+    rows: [row], truncated: false, canCreateFollowUp: true, canSaveView: true,
+  }
+  const read = () => readProcurementFollowUp('unfinished_purchases', 'P1', target, choice, current, filters)
+
+  beforeEach(() => {
+    capability.mockResolvedValue({ enabled: true, mode: 'inherit', canManage: false, purchaseQuery: true })
+  })
+
+  it('uses one scoped read and withholds unsupported actions even on an over-permissive response', async () => {
+    query.mockResolvedValueOnce(result)
+    expect(await read()).toMatchObject({
+      kind: 'answer', projectTotal: true, reviewed: 201, matched: 1, rows: [row], canCreateFollowUp: false, canSaveView: false,
+    })
+    expect(query.mock.calls).toEqual([[{
+      ...target, projectNo: 'P1', purchaseOption: choice.value, fieldId: choice.fieldId, projectFieldId: choice.projectFieldId,
+      intent: 'unfinished_purchases', filters,
+    }]])
+    expect(loadView).not.toHaveBeenCalled()
+  })
+
+  it('refuses to drop criteria on an older backend', async () => {
+    capability.mockResolvedValueOnce({ enabled: true, mode: 'inherit', canManage: false })
+    expect(await read()).toEqual({ kind: 'filter_unavailable' })
+    expect(query).not.toHaveBeenCalled()
+    expect(loadView).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['ASSISTANT_VIEW_TOO_LARGE', 'too_large'],
+    ['PURCHASE_FILTER_UNAVAILABLE', 'filter_unavailable'],
+    ['NOT_FOUND', 'unavailable'],
+  ])('returns %s without retrying a first page', async (code, kind) => {
+    query.mockRejectedValueOnce({ code })
+    expect(await read()).toEqual({ kind })
+    expect(loadView).not.toHaveBeenCalled()
+  })
+
+  it('only requests a fresh dictionary after the binding changes', async () => {
+    query.mockRejectedValueOnce({ code: 'PURCHASE_CHOICE_CHANGED' })
+    loadView.mockResolvedValueOnce(view())
+    expect(await read()).toMatchObject({ kind: 'choose' })
+    expect(loadView.mock.calls).toEqual([[{ ...target, offset: 0, limit: 1 }]])
+  })
+
+  it('reports a source over the scan limit even on initial dictionary load', async () => {
+    loadView.mockRejectedValueOnce({ code: 'ASSISTANT_VIEW_TOO_LARGE' })
+    expect(await readProcurementFollowUp('all_purchases', 'P1', target, undefined, current)).toEqual({ kind: 'too_large' })
+    expect(query).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { projectNo: 'other' }, { sheetId: 'other' }, { viewId: 'other' }, { matched: 0 }, { matched: -1 },
+    { distinctMaterials: 2 }, { reviewed: 0 }, { truncated: true }, { matched: 2, rows: [row, row] },
+    { rows: [{ ...row, group: 'constructor' }] }, { rows: [{ ...row, manual: 'false' }] },
+    { rows: [{ ...row, group: 'purchased' }] },
+    { truncated: true, rows: Array.from({ length: 200 }, (_, i) => ({ ...row, id: String(i), group: 'unknown_class' })) },
+  ])('rejects inconsistent aggregate data %#', async change => {
+    query.mockResolvedValueOnce({ ...result, ...change })
+    expect(await read()).toEqual({ kind: 'unavailable' })
+    expect(loadView).not.toHaveBeenCalled()
+  })
+
+  it('discards a project answer received after a session change', async () => {
+    let active = true
+    query.mockImplementationOnce(async () => { active = false; return result })
+    expect(await readProcurementFollowUp('unfinished_purchases', 'P1', target, choice, () => active, filters))
+      .toEqual({ kind: 'unavailable' })
+  })
 })
 
 describe('purchase follow-ups on the authorized stock-preparation view', () => {

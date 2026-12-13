@@ -132,7 +132,7 @@ describe('project board assistant', () => {
     button(choice.value).click()
     await vi.waitFor(() => expect(root.textContent).toContain('合成零件'))
     expect(read).toHaveBeenCalledTimes(2)
-    expect(followUp).toHaveBeenLastCalledWith('unanswered_purchases', 'P1', target, choice, expect.any(Function))
+    expect(followUp).toHaveBeenLastCalledWith('unanswered_purchases', 'P1', target, choice, expect.any(Function), {})
     expect(root.textContent).toContain('人工补充')
     expect(root.textContent).toContain('首个读取窗口')
     read.mockResolvedValueOnce({ ...board(), assistantEnabled: false, fillTarget: target })
@@ -151,7 +151,7 @@ describe('project board assistant', () => {
     ask('查未回复')
     await vi.waitFor(() => expect(root.textContent).toContain('哪个选项代表外购'))
     ask('只看外购')
-    await vi.waitFor(() => expect(followUp).toHaveBeenLastCalledWith('unanswered_purchases', 'P1', target, { ...source, value: '外购' }, expect.any(Function)))
+    await vi.waitFor(() => expect(followUp).toHaveBeenLastCalledWith('unanswered_purchases', 'P1', target, { ...source, value: '外购' }, expect.any(Function), {}))
     project.value = 'P2'
     await nextTick()
     ask('只看外购')
@@ -178,10 +178,10 @@ describe('project board assistant', () => {
       ask(question)
       const status = root.querySelector('[role=status]')!
       await vi.waitFor(() => expect(status.textContent).toContain('哪个选项代表外购'))
-      expect(followUp).toHaveBeenCalledWith(intent, 'P1', target, undefined, expect.any(Function))
+      expect(followUp).toHaveBeenCalledWith(intent, 'P1', target, undefined, expect.any(Function), {})
       Array.from(status.querySelectorAll('button')).find(button => button.textContent?.trim() === choice.value)!.click()
       await vi.waitFor(() => expect(status.textContent).toContain(pending.label))
-      expect(followUp).toHaveBeenLastCalledWith(intent, 'P1', target, choice, expect.any(Function))
+      expect(followUp).toHaveBeenLastCalledWith(intent, 'P1', target, choice, expect.any(Function), {})
       const labels = () => Array.from(status.querySelectorAll('li button'), button => button.textContent?.trim())
       return { ask, status, labels }
     }
@@ -212,7 +212,7 @@ describe('project board assistant', () => {
       expect(status.querySelector('[data-testid=purchase-count]')).toBeNull()
       ask('只看外购')
       await vi.waitFor(() => expect(status.querySelector('[data-testid=purchase-count] strong')?.textContent).toBe('0'))
-      expect(followUp).toHaveBeenLastCalledWith('unanswered_purchases', 'P1', target, purchased, expect.any(Function))
+      expect(followUp).toHaveBeenLastCalledWith('unanswered_purchases', 'P1', target, purchased, expect.any(Function), {})
       expect(status.textContent).toContain('采购回复无法判定')
       expect(status.textContent).not.toContain('还有几条？')
       expect(unexpectedRequest).not.toHaveBeenCalled()
@@ -248,7 +248,7 @@ describe('project board assistant', () => {
       ask('其中还有几条没回音？')
       await vi.waitFor(() => expect(status.querySelector('[data-testid=purchase-context]')?.textContent).toContain('未回复且未完成'))
       expect(followUp).toHaveBeenCalledTimes(3)
-      expect(followUp).toHaveBeenLastCalledWith('unanswered_unfinished_purchases', 'P1', target, choice, expect.any(Function))
+      expect(followUp).toHaveBeenLastCalledWith('unanswered_unfinished_purchases', 'P1', target, choice, expect.any(Function), {})
       expect(status.querySelector('[data-testid=purchase-count] strong')?.textContent).toBe('1')
       expect(status.textContent).not.toContain('还有几条？')
       expect(labels()).toEqual(['支架'])
@@ -276,7 +276,7 @@ describe('project board assistant', () => {
       expect(status.querySelector('[data-testid=purchase-count] strong')?.textContent).toBe(action === '统计数量' ? '1' : undefined)
       expect(status.textContent?.includes('还有几条？')).toBe(action === '查看清单')
       expect(followUp).toHaveBeenCalledOnce()
-      expect(followUp).toHaveBeenCalledWith('unfinished_purchases', 'P1', target, undefined, expect.any(Function))
+      expect(followUp).toHaveBeenCalledWith('unfinished_purchases', 'P1', target, undefined, expect.any(Function), {})
       expect(unexpectedRequest).toHaveBeenCalledOnce()
     })
 

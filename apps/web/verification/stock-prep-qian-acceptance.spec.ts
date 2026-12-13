@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test'
 import type { Locator, Page, Request } from '@playwright/test'
 import type BusinessFixture from '../../../scripts/ops/fixtures/qian-nlu-business.json'
 import type { MetaViewData } from '../src/multitable/types'
+import type { AssistantPurchaseQuery } from '../src/multitable/api/client'
 import {
   completedHandoff,
   completedMissingJob,
@@ -23,6 +24,7 @@ const handoff = `${stockPrep}/handoff`
 const policy = `/api/multitable/sheets/${qianTarget.sheetId}/business-assistant`
 const interpret = `${policy}/stock-preparation-interpret`
 const view = '/api/multitable/view'
+const purchaseQuery = '/api/multitable/business-assistant/purchase-query'
 const completedJob = `/api/integration/table-actions/${qianPullAction}/dry-run-jobs`
 
 function requestKey(request: Request): string {
@@ -61,7 +63,10 @@ function purchaseView(limit: number): MetaViewData {
   }
 }
 
-async function openHarness(page: Page, loadView = warehouseView) {
+async function openHarness(
+  page: Page, loadView = warehouseView,
+  aggregate?: (input: AssistantPurchaseQuery) => { data: unknown } | { status: number; code: string },
+) {
   const calls: Request[] = []
   const unmocked: string[] = []
   const errors: string[] = []
@@ -86,7 +91,17 @@ async function openHarness(page: Page, loadView = warehouseView) {
           ? { available: true, intent: state.suggestedIntent }
           : { available: false, intent: 'clarify' })
       case `GET ${policy}`:
-        return reply({ enabled: state.authorized, mode: state.authorized ? 'inherit' : 'disabled', canManage: false })
+        return reply({ enabled: state.authorized, mode: state.authorized ? 'inherit' : 'disabled', canManage: false,
+          purchaseQuery: state.authorized && !!aggregate })
+      case `POST ${purchaseQuery}`: {
+        if (!aggregate || !state.authorized) {
+          unmocked.push(key)
+          return route.abort()
+        }
+        const result = aggregate(request.postDataJSON())
+        if ('code' in result) return route.fulfill({ status: result.status, json: { ok: false, error: { code: result.code } } })
+        return reply(result.data)
+      }
       case `GET ${view}`:
         return reply(loadView(Number(new URL(request.url()).searchParams.get('limit'))))
       case `GET ${handoff}`:
@@ -353,6 +368,96 @@ test.describe('Qian bilingual purchase questions', () => {
 
 test.describe('Qian purchase choices in Chinese', () => {
   test.use({ locale: 'zh-CN', viewport: { width: 360, height: 800 } })
+
+  test('counts all visible purchases while limiting evidence and refuses a partial total on overflow', async ({ page }, testInfo) => {
+    let overflow = false
+    const api = await openHarness(page, purchaseView, () => overflow
+      ? { status: 413, code: 'ASSISTANT_VIEW_TOO_LARGE' }
+      : { data: {
+        ...qianTarget, projectNo: qianProjects.first, viewName: '合成备料表',
+        reviewed: 206, matched: 205, distinctMaterials: 204, truncated: true, canCreateFollowUp: false, canSaveView: false,
+        rows: Array.from({ length: 200 }, (_, i) => ({
+          id: 'item-' + i, label: '合成零件 ' + (i + 1), group: 'purchased', manual: false, replyDate: null,
+        })),
+      } })
+    await page.getByRole('button', { name: '问小千', exact: true }).click()
+    const panel = page.getByRole('dialog', { name: '小千', exact: true })
+    const input = panel.getByRole('textbox', { name: '当前项目的问题' })
+    const status = panel.getByRole('status')
+    await ask(input, '一共有多少外购件？')
+    await status.getByRole('button', { name: business.purchaseOption, exact: true }).click()
+    await expect(status.getByTestId('purchase-count')).toContainText('命中 205 行。')
+    await expect(status.getByTestId('purchase-count')).toContainText('204 种物料')
+    await expect(status.getByTestId('purchase-project-total')).toContainText('下方优先预览确定命中项，最多 200 行')
+    await expect(status.locator('section strong')).toHaveText('外购 (预览 200)')
+    await expect(status.getByTestId('purchase-project-total')).toBeInViewport({ ratio: 1 })
+    await expect(status.getByTestId('purchase-partial')).toHaveCount(0)
+    await expect(status.locator('li button')).toHaveCount(200)
+    await page.screenshot({ path: testInfo.outputPath('zh-project-total.png') })
+    overflow = true
+    await ask(input, '刷新结果')
+    await expect(status.getByTestId('purchase-too-large')).toBeVisible()
+    await expect(status.getByTestId('purchase-count')).toHaveCount(0)
+    await expect(status.locator('li button')).toHaveCount(0)
+    const reads = [`GET ${board(qianProjects.first)}`, `GET ${policy}`]
+    expect(api.calls.map(requestKey)).toEqual([...reads, `GET ${view}`, ...reads, `POST ${purchaseQuery}`, ...reads, `POST ${purchaseQuery}`])
+    expectNoUnmockedRoutes(api)
+  })
+
+  test('combines exact supplier, reply dates and status across turns without sending text to a model', async ({ page }, testInfo) => {
+    const dates = { replyDateFrom: '2026-12-01', replyDateTo: '2026-12-13' }
+    const supplier = { supplier: '星河' }
+    const allFilters = { ...supplier, ...dates }
+    const api = await openHarness(page, purchaseView, input => {
+      if (input.filters.supplier === '未登记') return { status: 422, code: 'PURCHASE_FILTER_UNAVAILABLE' }
+      const ids = input.filters.supplier && input.filters.replyDateFrom ? [1, 201] : [1, 2, 201]
+      return { data: {
+        ...qianTarget, projectNo: qianProjects.first, viewName: '合成备料表',
+        reviewed: 206, matched: ids.length, distinctMaterials: null, truncated: false, canCreateFollowUp: false, canSaveView: false,
+        rows: ids.map(id => ({
+          id: 'part-' + id, label: '零件 ' + id, manual: false, group: 'replied_unfinished',
+          replyDate: id === 1 ? dates.replyDateFrom : dates.replyDateTo,
+        })),
+      } }
+    })
+    await page.getByRole('button', { name: '问小千', exact: true }).click()
+    const panel = page.getByRole('dialog', { name: '小千', exact: true })
+    const input = panel.getByRole('textbox', { name: '当前项目的问题' })
+    const status = panel.getByRole('status')
+    const rows = status.locator('li button')
+    await ask(input, '供应商“星河”，回复日期从2026-12-01到2026-12-13，未完成的外购件有几条？')
+    await status.getByRole('button', { name: business.purchaseOption, exact: true }).click()
+    await expect(rows).toHaveText(['零件 1', '零件 201'])
+    await expect(status.getByTestId('purchase-count').locator('strong')).toHaveText('2')
+    await expect(status.getByTestId('purchase-context')).toContainText('供应商 · 星河')
+    await expect(status.getByTestId('purchase-context')).toContainText('2026-12-01 – 2026-12-13')
+    await expect(status.locator('.follow-up-table')).toHaveCount(0)
+    await page.screenshot({ path: testInfo.outputPath('zh-purchase-combination.png') })
+    await status.getByRole('button', { name: '去掉供应商条件' }).click()
+    await expect(rows).toHaveCount(3)
+    await ask(input, 'Only supplier "星河"')
+    await expect(rows).toHaveCount(2)
+    await status.getByRole('button', { name: '去掉回复日期条件' }).click()
+    await expect(rows).toHaveCount(3)
+    await status.getByTestId('purchase-undo').click()
+    await expect(rows).toHaveCount(2)
+    await ask(input, '还有几条')
+    await expect(status.getByTestId('purchase-count').locator('strong')).toHaveText('2')
+    await ask(input, '把这些做成跟进表')
+    await expect(status).toContainText('仅供查看')
+    await ask(input, '改看供应商“未登记”')
+    await expect(status.getByTestId('purchase-filter-unavailable')).toBeVisible()
+    await expect(rows).toHaveCount(0)
+    const queries = api.calls.filter(request => requestKey(request) === `POST ${purchaseQuery}`)
+    expect(queries.map(request => request.postDataJSON())).toEqual(
+      [allFilters, dates, allFilters, supplier, allFilters, allFilters, { ...dates, supplier: '未登记' }].map(filters => ({
+        ...qianTarget, projectNo: qianProjects.first, intent: 'unfinished_purchases', purchaseOption: business.purchaseOption,
+        fieldId: 'choice', projectFieldId: 'project', filters,
+      })))
+    expect(queries.every(request => !new URL(request.url()).search)).toBe(true)
+    expect(api.calls.filter(request => request.method() !== 'GET').map(requestKey)).toEqual(queries.map(requestKey))
+    expectNoUnmockedRoutes(api)
+  })
 
   test('corrects, counts and undoes filters using fresh reads on a phone', async ({ page }, testInfo) => {
     const api = await openHarness(page, purchaseView)

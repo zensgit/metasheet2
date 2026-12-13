@@ -144,6 +144,281 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
     vi.unstubAllEnvs()
   })
 
+  describe('purchase-query', () => {
+    const projectNo = '合成跨页'
+    const recordId = (position: number) => 'cross-' + suffix + '-' + String(position).padStart(3, '0')
+    const filters = { supplier: '星河', replyDateFrom: '2026-12-01', replyDateTo: '2026-12-13' }
+    let projectFieldId: string, fieldId: string, supplier: string, material: string, active: string
+    let previousBoardFlag: string | undefined
+    const query = (overrides: Record<string, unknown> = {}, token = auth(reader)) =>
+      request(server).post('/api/multitable/business-assistant/purchase-query').set('Authorization', token).send({
+        sheetId, viewId, projectNo, projectFieldId, fieldId, purchaseOption: '外购',
+        intent: 'unanswered_unfinished_purchases', filters, ...overrides,
+      })
+
+    beforeAll(async () => {
+      previousBoardFlag = process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED
+      vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED', 'true')
+      const { getObjectFieldId } = await import('../../src/multitable/provisioning')
+      const field = (key: string) => getObjectFieldId(org + ':integration-core', 'plm_stock_preparation_main', key)
+      projectFieldId = field('projectNo')
+      fieldId = field('makeOrBuy')
+      supplier = field('ext_supplier')
+      material = field('componentSourceId')
+      active = field('active')
+      for (const [id, stockPreparation] of [
+        [supplier, { ownership: 'human_preserved', preserveOnRefresh: true, extension: true, packId: 'synthetic', packVersion: 1 }],
+        [material, { ownership: 'plm_system' }],
+      ] as const) {
+        await q("INSERT INTO meta_fields(id,sheet_id,name,type,property) VALUES ($1,$2,$1,'string',$3::jsonb)",
+          [id, sheetId, JSON.stringify({ stockPreparation })])
+      }
+      // Positions 1 and 201 are the same material on opposite ends of the inclusive date range.
+      // Position 200 is made in-house. The remaining near misses vary one condition at a time.
+      const dates: Record<number, string> = { 1: '2026-12-01', 201: '2026-12-13', 203: '2026-12-14', 204: '2026-11-30' }
+      const records = Array.from({ length: 209 }, (_, index) => {
+        const n = index + 1
+        return { id: recordId(n), data: {
+          [projectFieldId]: n === 209 ? '其他合成项目' : projectNo, [active]: n !== 207,
+          [extraFilter]: n === 208 ? 'hide' : 'show', [fieldId]: n === 200 ? '自制' : '外购',
+          [supplier]: n > 1 && n < 200 ? '其他' : n === 202 ? '星河分厂' : filters.supplier,
+          [replyDateField]: dates[n] ?? '2026-12-05', [replyField]: n === 206 ? '已确认' : '', [doneField]: n === 205,
+          [nameField]: '零件' + n, [codeField]: 'SYN-' + n, [material]: 'M-' + (n === 201 ? 1 : n),
+          [secret]: '受限报价',
+        } }
+      })
+      await q(`INSERT INTO meta_records(id,sheet_id,data)
+        SELECT id,$1,data FROM jsonb_to_recordset($2::jsonb) AS r(id text,data jsonb) ORDER BY id`,
+      [sheetId, JSON.stringify(records)])
+    })
+
+    afterAll(async () => {
+      vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED', previousBoardFlag)
+      await q('DELETE FROM meta_records WHERE sheet_id=$1 AND id LIKE $2', [sheetId, 'cross-' + suffix + '-%'])
+      await q('DELETE FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheetId, [supplier, material]])
+    })
+
+    it('counts across the project and limits only the evidence rows', async () => {
+      const all = await query({ intent: 'all_purchases', filters: {} })
+      expect(all.status, JSON.stringify(all.body.error)).toBe(200)
+      expect(all.headers['cache-control']).toBe('no-store')
+      expect(all.body.data).toMatchObject({
+        sheetId, viewId, projectNo, reviewed: 206, matched: 205, distinctMaterials: 204,
+        canCreateFollowUp: false, canSaveView: false, truncated: true,
+      })
+      expect(all.body.data.rows).toHaveLength(200)
+      expect(all.body.data.rows[199].id).toBe(recordId(201))
+      expect(JSON.stringify(all.body)).not.toMatch(/受限报价|星河|已确认/)
+      const unfinished = await query({ intent: 'unfinished_purchases', filters: {} }, auth(actor))
+      expect(unfinished.body.data).toMatchObject({ matched: 204, canCreateFollowUp: false, canSaveView: false })
+      const small = await query({ projectNo: '项目甲', filters: {} }, auth(actor))
+      expect(small.body.data).toMatchObject({ reviewed: 2, matched: 1, truncated: false, canCreateFollowUp: true })
+      expect(small.body.data.rows.map((row: { id: string }) => row.id)).toEqual([first])
+    })
+
+    it('retains a confirmed match after 200 unclassified rows in the bounded evidence list', async () => {
+      const fixturePrefix = 'uncertain-' + suffix + '-'
+      const records = Array.from({ length: 201 }, (_, i) => ({
+        id: fixturePrefix + String(i + 1).padStart(3, '0'),
+        data: {
+          [projectFieldId]: '待判定样例', [active]: true, [extraFilter]: 'show', [fieldId]: i === 200 ? '外购' : null,
+          [replyField]: '', [material]: 'M-' + i, [nameField]: '合成零件' + (i + 1),
+        },
+      }))
+      try {
+        await q(`INSERT INTO meta_records(id,sheet_id,data)
+          SELECT id,$1,data FROM jsonb_to_recordset($2::jsonb) AS r(id text,data jsonb) ORDER BY id`,
+        [sheetId, JSON.stringify(records)])
+        const result = await query({ projectNo: '待判定样例', intent: 'unanswered_purchases', filters: {} })
+        expect(result.status).toBe(200)
+        expect(result.body.data).toMatchObject({
+          reviewed: 201, matched: 1, distinctMaterials: 1, truncated: true, canCreateFollowUp: false,
+        })
+        const rows: Array<{ id: string; group: string; label: string | null }> = result.body.data.rows
+        expect(rows).toHaveLength(200)
+        expect(rows.filter(row => row.group === 'unanswered')).toEqual([
+          expect.objectContaining({ id: fixturePrefix + '201', label: '合成零件201' }),
+        ])
+        expect(rows.filter(row => row.group === 'unknown_class')).toHaveLength(199)
+      } finally {
+        await q('DELETE FROM meta_records WHERE sheet_id=$1 AND id LIKE $2', [sheetId, fixturePrefix + '%'])
+      }
+    })
+
+    it('applies an exact supplier, inclusive reply days and both statuses before taking the evidence window', async () => {
+      for (const [intent, positions] of [
+        ['all_purchases', [1, 201, 205, 206]],
+        ['unanswered_purchases', [1, 201, 205]],
+        ['unfinished_purchases', [1, 201, 206]],
+        ['unanswered_unfinished_purchases', [1, 201]],
+      ] as const) {
+        const result = await query({ intent })
+        expect(result.status, JSON.stringify(result.body.error)).toBe(200)
+        expect(result.body.data).toMatchObject({
+          reviewed: 206, matched: positions.length, distinctMaterials: positions.length - 1,
+          truncated: false, canCreateFollowUp: false, canSaveView: false,
+        })
+        expect(result.body.data.rows.map((row: { id: string }) => row.id)).toEqual(positions.map(recordId))
+      }
+      const single = await query({ filters: { ...filters, replyDateFrom: filters.replyDateTo } })
+      expect(single.body.data.rows.map((row: { id: string }) => row.id)).toEqual([recordId(201)])
+      expect((await query({ filters: { supplier: '星' } })).body.data.matched).toBe(0)
+    })
+
+    it('rechecks row permissions and a personal view on each read without applying them to other viewers', async () => {
+      try {
+        await q(`INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level)
+          VALUES ($1,$2,'user',$3,'none')`, [sheetId, recordId(1), reader])
+        const visible = await query()
+        expect(visible.body.data).toMatchObject({ reviewed: 205, matched: 1, distinctMaterials: 1 })
+        expect(visible.body.data.rows).toEqual([expect.objectContaining({ id: recordId(201) })])
+        await q('INSERT INTO meta_view_personal_configs(view_id,user_id,config) VALUES ($1,$2,$3::jsonb)',
+          [viewId, reader, JSON.stringify({
+            filterInfo: { conditions: [{ fieldId: codeField, operator: 'is', value: 'SYN-1' }] },
+          })])
+        expect((await query()).body.data).toMatchObject({ reviewed: 0, matched: 0, rows: [] })
+        expect((await query({}, auth(actor))).body.data).toMatchObject({ reviewed: 206, matched: 2 })
+      } finally {
+        await q('DELETE FROM meta_view_personal_configs WHERE view_id=$1 AND user_id=$2', [viewId, reader])
+        await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND record_id=$2 AND subject_id=$3', [sheetId, recordId(1), reader])
+      }
+    })
+
+    it('keeps the result read-only when row permissions shrink a multi-page source below 200 visible rows', async () => {
+      const ids = Array.from({ length: 7 }, (_, i) => recordId(i + 2))
+      try {
+        await q(`INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level)
+          SELECT $1, unnest($2::text[]), 'user', $3, 'none'`, [sheetId, ids, reader])
+        const answer = await query({ intent: 'unanswered_purchases', filters: {} })
+        expect(answer.body.data).toMatchObject({
+          reviewed: 199, matched: 197, truncated: false, canCreateFollowUp: false, canSaveView: false,
+        })
+        expect(answer.body.data.rows.map((row: { id: string }) => row.id)).toContain(recordId(201))
+      } finally {
+        await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND record_id=ANY($2::text[]) AND subject_id=$3',
+          [sheetId, ids, reader])
+      }
+    })
+
+    it('uses personal sort order and omits labels and material counts hidden in that view', async () => {
+      try {
+        await q('INSERT INTO meta_view_personal_configs(view_id,user_id,config) VALUES ($1,$2,$3::jsonb)',
+          [viewId, reader, JSON.stringify({
+            sortInfo: { rules: [{ fieldId: replyDateField, desc: true }] },
+            hiddenFieldIds: [nameField, codeField, material],
+          })])
+        const result = await query()
+        expect(result.body.data).toMatchObject({
+          matched: 2, distinctMaterials: null,
+          rows: [{ id: recordId(201), label: null }, { id: recordId(1), label: null }],
+        })
+      } finally {
+        await q('DELETE FROM meta_view_personal_configs WHERE view_id=$1 AND user_id=$2', [viewId, reader])
+      }
+    })
+
+    it('advertises purchaseQuery only when both board and sheet permit the query', async () => {
+      const capabilities = () => request(server).get(`/api/multitable/sheets/${sheetId}/business-assistant`)
+        .set('Authorization', auth(reader))
+      const enabled = await capabilities()
+      expect(enabled.status).toBe(200)
+      expect(enabled.body.data).toMatchObject({ enabled: true, purchaseQuery: true })
+      vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED', 'false')
+      try {
+        const boardOff = await capabilities()
+        expect(boardOff.body.data.enabled).toBe(true)
+        expect(boardOff.body.data).not.toHaveProperty('purchaseQuery')
+        expect((await query()).status).toBe(403)
+      } finally {
+        vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED', 'true')
+      }
+      try {
+        await q('UPDATE meta_sheets SET business_assistant_disabled=true WHERE id=$1', [sheetId])
+        const sheetOff = await capabilities()
+        expect(sheetOff.body.data.enabled).toBe(false)
+        expect(sheetOff.body.data).not.toHaveProperty('purchaseQuery')
+        expect((await query()).status).toBe(404)
+      } finally {
+        await q('UPDATE meta_sheets SET business_assistant_disabled=false WHERE id=$1', [sheetId])
+      }
+    })
+
+    it('requires an explicitly registered supplier extension for supplier filters only', async () => {
+      const original = await q('SELECT property FROM meta_fields WHERE id=$1', [supplier])
+      try {
+        await q("UPDATE meta_fields SET property=property #- '{stockPreparation,packId}' WHERE id=$1", [supplier])
+        const refused = await query()
+        expect(refused.status).toBe(422)
+        expect(refused.body.error.code).toBe('PURCHASE_FILTER_UNAVAILABLE')
+        expect(refused.body.data).toBeUndefined()
+        const dateOnly = await query({ filters: { replyDateFrom: '2026-12-13', replyDateTo: '2026-12-13' } })
+        expect(dateOnly.body.data.rows.map((row: { id: string }) => row.id)).toEqual([recordId(201)])
+      } finally {
+        await q('UPDATE meta_fields SET property=$2::jsonb WHERE id=$1', [supplier, JSON.stringify(original.rows[0].property)])
+      }
+    })
+
+    it('refuses a hidden supplier or reply date without silently removing the filter', async () => {
+      for (const id of [supplier, replyDateField]) {
+        try {
+          await q(`INSERT INTO field_permissions(sheet_id,field_id,subject_type,subject_id,visible,read_only)
+            VALUES ($1,$2,'user',$3,false,true)`, [sheetId, id, reader])
+          const denied = await query()
+          expect(denied.status).toBe(422)
+          expect(denied.body.error.code).toBe('PURCHASE_FILTER_UNAVAILABLE')
+          expect(denied.body.data).toBeUndefined()
+          expect((await query({ intent: 'all_purchases', filters: {} })).body.data.matched).toBe(205)
+        } finally {
+          await q('DELETE FROM field_permissions WHERE sheet_id=$1 AND field_id=$2 AND subject_id=$3', [sheetId, id, reader])
+        }
+      }
+    })
+
+    it('rejects changed purchase options, stale bindings, unrelated tenants and invalid filters', async () => {
+      for (const override of [{ purchaseOption: '停止采购' }, { projectFieldId: codeField }, { fieldId: nameField }]) {
+        const stale = await query(override)
+        expect(stale.status).toBe(409)
+        expect(stale.body.error.code).toBe('PURCHASE_CHOICE_CHANGED')
+        expect(stale.body.data).toBeUndefined()
+      }
+      expect((await query({}, auth(actor, alternateOrg))).status).toBe(404)
+      for (const invalid of [{ replyDateFrom: '2026-02-29' }, { ...filters, replyDateTo: '2026-11-30' }, { unknown: true }]) {
+        const invalidRead = await query({ filters: invalid })
+        expect(invalidRead.status).toBe(400)
+        expect(invalidRead.body.error.code).toBe('VALIDATION_ERROR')
+      }
+    })
+
+    it('keeps query-only filters and all purchases out of the follow-up draft contract', async () => {
+      const draft = definition()
+      for (const extra of [{ filters }, { intent: 'all_purchases' }]) {
+        const rejected = await request(server).post(prefix).set('Authorization', auth(actor)).send({
+          ...draft, source: { ...draft.source, projectNo, ...extra },
+        })
+        expect(rejected.status).toBe(400)
+        expect(rejected.body.error.code).toBe('VALIDATION_ERROR')
+        expect(rejected.body.data).toBeUndefined()
+      }
+    })
+
+    it('accepts the scan limit and refuses to publish a partial total one row over it', async () => {
+      try {
+        await q(`INSERT INTO meta_records(id,sheet_id,data)
+          SELECT $2::text || i,$1,'{}'::jsonb FROM generate_series(1,
+            10000 - (SELECT count(*)::integer FROM meta_records WHERE sheet_id=$1)) AS i`,
+        [sheetId, 'filler-' + suffix + '-'])
+        expect((await query()).body.data).toMatchObject({ reviewed: 206, matched: 2 })
+        await q("INSERT INTO meta_records(id,sheet_id,data) VALUES ($1,$2,'{}'::jsonb)", ['filler-' + suffix + '-extra', sheetId])
+        const tooLarge = await query()
+        expect(tooLarge.status).toBe(413)
+        expect(tooLarge.body.error.code).toBe('ASSISTANT_VIEW_TOO_LARGE')
+        expect(tooLarge.body.data).toBeUndefined()
+      } finally {
+        await q('DELETE FROM meta_records WHERE sheet_id=$1 AND id LIKE $2', [sheetId, 'filler-' + suffix + '-%'])
+      }
+    })
+  })
+
   it('creates a review for one verified BOM position and rechecks source access before commit, replay and disclosure', async () => {
     const { getObjectFieldId } = await import('../../src/multitable/provisioning')
     const project = org + ':integration-core', object = 'plm_stock_preparation_main'
