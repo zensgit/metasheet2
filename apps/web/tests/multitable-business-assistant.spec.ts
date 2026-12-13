@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, reactive } from 'vue'
+import { createApp, h, nextTick, reactive, shallowRef } from 'vue'
 import MetaBusinessAssistant from '../src/multitable/components/MetaBusinessAssistant.vue'
+import MetaBusinessAssistantFollowUp from '../src/multitable/components/MetaBusinessAssistantFollowUp.vue'
+import type { FollowUpItem } from '../src/multitable/api/businessAssistantFollowUp'
+import { followUpFilterLabels, resolveFollowUpQuestion } from '../src/multitable/utils/follow-up-conversation'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 
 const { apiFetch } = vi.hoisted(() => ({ apiFetch: vi.fn() }))
@@ -13,7 +16,7 @@ const toggle = '[data-action="open-business-assistant"]'
 const count = '[data-testid="assistant-count-result"]'
 const cleanup: Array<() => void> = []
 
-function mountAssistant() {
+function mountAssistant(followUpView = false) {
   const client = {
     businessAssistantCapabilities: vi.fn().mockResolvedValue(enabled),
     explainAssistantAiFields: vi.fn(),
@@ -26,13 +29,20 @@ function mountAssistant() {
   }
   const props = reactive({
     client, isZh: false, baseId: 'base-a', baseName: 'Demo', sheetId: 'sheet-a', sheetName: 'Kit', viewId: 'view-a',
-    viewName: 'Items', canReadSheet: true, canReadView: true, canCreateSheet: true, canManageFields: true, unsavedFilters: false,
+    viewName: 'Items', canReadSheet: true, canReadView: !followUpView, followUpView, canCreateSheet: true, canManageFields: true, unsavedFilters: false,
     search: 'head', viewerFilter: '{"conditions":[]}', openTable: vi.fn().mockResolvedValue(undefined),
     refreshSummaryFields: vi.fn().mockResolvedValue(true),
   })
   const container = document.createElement('div')
   document.body.appendChild(container)
-  const app = createApp({ render: () => h(MetaBusinessAssistant, props) })
+  const table = shallowRef<InstanceType<typeof MetaBusinessAssistantFollowUp> | null>(null)
+  const app = createApp({ render: () => [
+    h(MetaBusinessAssistant, { ...props, followUpPanel: table.value }),
+    props.followUpView ? h(MetaBusinessAssistantFollowUp, {
+      ref: table, sheetId: props.sheetId, viewId: props.viewId, isZh: props.isZh,
+      openSource: vi.fn(), download: vi.fn(),
+    }) : null,
+  ] })
   app.mount(container)
   cleanup.push(() => {
     app.unmount()
@@ -42,7 +52,7 @@ function mountAssistant() {
 }
 
 async function flush() {
-  for (let i = 0; i < 12; i++) await Promise.resolve()
+  for (let i = 0; i < 36; i++) await Promise.resolve()
   await nextTick()
 }
 
@@ -78,6 +88,186 @@ beforeEach(() => {
 afterEach(() => {
   cleanup.splice(0).forEach((dispose) => dispose())
   localStorage.clear()
+})
+
+describe('Qian in the controlled follow-up view', () => {
+  const answer = '[data-testid="assistant-follow-up-result"]'
+  const scope = '[data-testid="assistant-follow-up-context"]'
+  const late: FollowUpItem = {
+    id: 'private-id', version: 1, label: 'Part A', status: '跟进中', dueDate: '2001-01-01',
+    owner: 'Buyer A', note: 'Confidential note', editableFields: ['note'],
+  }
+  const waiting: FollowUpItem = { ...late, id: 'item-b', label: 'Part B', owner: 'Buyer B', dueDate: null }
+  const list = (items: FollowUpItem[], viewId = 'view-a') => reply({ items, canExport: false, viewId })
+  async function start(zh = true) {
+    apiFetch.mockResolvedValueOnce(list([late, waiting]))
+    const state = mountAssistant(true)
+    state.props.isZh = zh
+    await flush()
+    await click(state.container, toggle)
+    return state
+  }
+
+  it('uses only the table projection on each turn and narrows from list to count and owners', async () => {
+    const { container, client } = await start()
+    apiFetch.mockResolvedValueOnce(list([late, waiting]))
+      .mockResolvedValueOnce(list([{ ...late, status: '已完成' }, waiting]))
+      .mockResolvedValueOnce(list([{ ...late, owner: 'Buyer C' }, waiting]))
+      .mockResolvedValueOnce(list([waiting]))
+    await ask(container, '其中哪些已经逾期？')
+    const result = () => container.querySelector(answer)?.textContent
+    expect(result()).toContain('已逾期 · 1 项')
+    expect(result()).toContain('Part A')
+    expect(result()).not.toContain('Part B')
+    expect(result()).not.toContain('Buyer A')
+    expect(container.querySelector('tbody')?.textContent).not.toContain('Part B')
+    await ask(container, '还有几条')
+    expect(result()).toContain('已逾期 · 0 项')
+    expect(result()).not.toContain('Part A')
+    await ask(container, '谁负责')
+    expect(result()).toContain('Buyer C')
+    expect(result()).not.toContain('Buyer A')
+    expect(result()).not.toContain('Confidential note')
+    expect(result()).not.toContain('private-id')
+    await click(container, `${scope} button`)
+    expect(result()).toContain('全部 · 1 项')
+    expect(result()).toContain('Part B')
+    expect(apiFetch).toHaveBeenCalledTimes(5)
+    for (const [url, init] of apiFetch.mock.calls) {
+      expect(url).toBe('/api/multitable/sheets/sheet-a/business-assistant/follow-up?viewId=view-a')
+      expect(init.cache).toBe('no-store')
+      expect(init.body).toBeUndefined()
+    }
+    expect(client.countAssistantView).not.toHaveBeenCalled()
+    expect(client.interpretBusinessAssistant).not.toHaveBeenCalled()
+  })
+
+  it('keeps the table filter when closed, and reflects manual filter changes without reusing past answers', async () => {
+    const { container } = await start(false)
+    apiFetch.mockImplementation(() => Promise.resolve(list([late, waiting])))
+    await ask(container, 'Which of these are overdue?')
+    expect(container.querySelector(answer)?.textContent).toContain('Overdue · 1 item')
+    await click(container, '[data-testid="assistant-close"]')
+    expect(container.querySelector('[data-testid="follow-up-filter-overdue"]')?.getAttribute('aria-pressed')).toBe('true')
+    await click(container, toggle)
+    expect(container.querySelector(answer)).toBeNull()
+    expect(container.querySelector(scope)?.textContent).toContain('Overdue')
+    await ask(container, 'How many are left?')
+    expect(container.querySelector(answer)?.getAttribute('data-format')).toBe('count')
+    await click(container, '[data-testid="follow-up-filter-undated"]')
+    expect(container.querySelector(answer)).toBeNull()
+    await ask(container, 'List them')
+    expect(container.querySelector(answer)?.textContent).toContain('Part B')
+    expect(container.querySelector(answer)?.textContent).not.toContain('Part A')
+    await ask(container, 'Of these, which are overdue?')
+    expect(container.querySelector(panel)?.textContent).toContain('do not overlap')
+    expect(container.querySelector(scope)?.textContent).toContain('No due date')
+    await click(container, `${scope} button`)
+    expect(container.querySelector(answer)?.textContent).toContain('All · 2 items')
+  })
+
+  it('does not turn hidden dates or owners into missing data and never reads ordinary rows', async () => {
+    const { container, client } = await start()
+    apiFetch.mockResolvedValueOnce(list([late]))
+      .mockResolvedValueOnce(list([{ ...late, owner: undefined }]))
+      .mockResolvedValueOnce(list([{ ...late, dueDate: undefined }]))
+      .mockResolvedValueOnce(list([late, waiting]))
+      .mockResolvedValueOnce(list([]))
+    await ask(container, '已逾期')
+    await ask(container, '谁负责')
+    expect(container.querySelector(panel)?.textContent).toContain('没有可读取的负责人信息')
+    expect(container.querySelector(answer)).toBeNull()
+    await ask(container, '还有几条')
+    expect(container.querySelector(panel)?.textContent).toContain('无法按此条件判断')
+    expect(container.querySelector(answer)).toBeNull()
+    expect(container.querySelector('tbody')).toBeNull()
+    expect(container.querySelector(scope)?.textContent).toContain('已逾期')
+    await ask(container, '还有几条')
+    expect(container.querySelector(answer)?.textContent).toContain('已逾期 · 1 项')
+    await ask(container, '当前视图有多少条记录？')
+    expect(container.querySelector(panel)?.textContent).toContain('没有可访问的跟进事项')
+    expect(client.countAssistantView).not.toHaveBeenCalled()
+  })
+
+  it('limits the preview to five visible rows, drops it on refusal and retains the active filter for retry', async () => {
+    const { container } = await start()
+    const matches = Array.from({ length: 6 }, (_, i) => ({ ...late, id: `row-${i}`, label: `Part ${i}` }))
+    apiFetch.mockResolvedValueOnce(list(matches))
+      .mockResolvedValueOnce(new Response('{}', { status: 403 }))
+      .mockResolvedValueOnce(list([waiting, ...matches]))
+    await ask(container, '已逾期')
+    expect(container.querySelectorAll(`${answer} li`)).toHaveLength(5)
+    expect(container.querySelector(answer)?.textContent).toContain('已逾期 · 6 项')
+    expect(container.querySelector(answer)?.textContent).not.toContain('Part 5')
+    await ask(container, '谁负责')
+    expect(container.querySelector(answer)).toBeNull()
+    expect(container.textContent).not.toContain('Part 0')
+    expect(container.querySelector(panel)?.textContent).toContain('无法重新核对')
+    await ask(container, '还有几条')
+    expect(container.querySelector(answer)?.textContent).toContain('已逾期 · 6 项')
+    expect(container.querySelector('tbody')?.textContent).not.toContain('Part B')
+  })
+
+  it('rejects unrelated or write-like follow-ups locally and never discards an unsaved note', async () => {
+    const { container, client } = await start()
+    await ask(container, '把这些做成跟进表并通知供应商')
+    expect(client.interpretBusinessAssistant).not.toHaveBeenCalled()
+    expect(client.suggestAssistantTableStructure).not.toHaveBeenCalled()
+    await click(container, '[data-testid="follow-up-edit"]')
+    const textarea = container.querySelector('textarea')!
+    textarea.value = 'Uncommitted change'
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await ask(container, '还有几条')
+    expect(container.querySelector(panel)?.textContent).toContain('请先保存或取消当前编辑')
+    expect(container.querySelector('textarea')?.value).toBe('Uncommitted change')
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('rechecks the capability and clears a prior answer if the policy is revoked', async () => {
+    const { container, client } = await start()
+    apiFetch.mockResolvedValueOnce(list([late]))
+    await ask(container, '查看待办')
+    client.businessAssistantCapabilities.mockResolvedValueOnce({ enabled: false, canManage: true, mode: 'disabled' })
+    await ask(container, '还有几条')
+    expect(container.querySelector(answer)).toBeNull()
+    expect(container.querySelector(panel)?.textContent).toContain('本表已禁用小千')
+    expect(apiFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['close', 'account', 'view'])('ignores a late filter switch after %s', async change => {
+    const { container, props } = await start()
+    let resolve = (_response: Response) => {}
+    apiFetch.mockReturnValueOnce(new Promise<Response>(done => { resolve = done }))
+    await ask(container, '已逾期')
+    expect(apiFetch).toHaveBeenCalledTimes(2)
+    if (change === 'close') await click(container, '[data-testid="assistant-close"]')
+    else {
+      apiFetch.mockResolvedValueOnce(list([waiting], change === 'view' ? 'view-b' : 'view-a'))
+      if (change === 'view') props.viewId = 'view-b'
+      else {
+        localStorage.setItem('auth_token', 'next-account')
+        notifyAuthPrincipalChange()
+      }
+      await flush()
+    }
+    resolve(list([late, waiting]))
+    await flush()
+    expect(container.querySelector(panel)).toBeNull()
+    expect(container.querySelector('[data-testid="follow-up-filter-all"]')?.getAttribute('aria-pressed')).toBe('true')
+    if (change !== 'close') expect(container.textContent).not.toContain('Part A')
+  })
+
+  it('recognizes every displayed filter label and preserves a narrower date scope for “of these”', () => {
+    for (const [filter, labels] of Object.entries(followUpFilterLabels)) {
+      for (const text of labels) expect(resolveFollowUpQuestion(text, 'all')).toMatchObject({ kind: 'query', filter })
+    }
+    expect(resolveFollowUpQuestion('其中哪些还没完成', 'overdue')).toMatchObject({ kind: 'query', filter: 'overdue' })
+    expect(resolveFollowUpQuestion('其中全部事项', 'overdue')).toMatchObject({ kind: 'query', filter: 'overdue' })
+    expect(resolveFollowUpQuestion('Of these, show all', 'open')).toMatchObject({ kind: 'query', filter: 'open' })
+    expect(resolveFollowUpQuestion('Which of these are overdue?', 'today')).toEqual({ kind: 'disjoint' })
+    expect(resolveFollowUpQuestion('其中哪些今天到期', 'overdue')).toEqual({ kind: 'disjoint' })
+    expect(resolveFollowUpQuestion('只看外购的', 'open')).toEqual({ kind: 'unsupported' })
+  })
 })
 
 describe('multitable business assistant', () => {

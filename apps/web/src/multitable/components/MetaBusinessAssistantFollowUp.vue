@@ -15,7 +15,7 @@
         >{{ tr('导出当前事项 CSV', 'Export current items as CSV') }}</MtButton>
       </div>
     </header>
-    <div v-if="filters.length > 1" class="follow-up__filters" role="group" :aria-label="tr('筛选跟进事项', 'Filter follow-up items')">
+    <div v-if="filters.length > 1 || filterUnavailable" class="follow-up__filters" role="group" :aria-label="tr('筛选跟进事项', 'Filter follow-up items')">
       <MtButton
         v-for="filter in filters"
         :key="filter.key"
@@ -35,6 +35,9 @@
     <p v-if="error" role="alert" class="follow-up__error">{{ error }}</p>
     <p v-if="busy && !items.length" role="status">{{ tr('正在检查权限并读取事项…', 'Checking access and loading items…') }}</p>
     <p v-else-if="loaded && !items.length">{{ tr('当前没有可访问的跟进事项。', 'There are no follow-up items you can access here.') }}</p>
+    <p v-else-if="filterUnavailable" role="status">
+      {{ tr('当前筛选所需的字段已不可见。请选择其他范围。', 'This filter needs fields that are no longer visible. Choose another filter.') }}
+    </p>
     <p v-else-if="loaded && !visibleItems.length" role="status">
       {{ tr('当前筛选下没有事项。', 'No items match this filter.') }}
     </p>
@@ -170,6 +173,7 @@ import {
 import { MtButton } from '../ui'
 import { useBusinessToday } from '../composables/useBusinessToday'
 import { businessTimezoneLabel, getBusinessTimezone } from '../utils/business-timezone'
+import { followUpFilterLabels, type FollowUpPanel, type FollowUpRead } from '../utils/follow-up-conversation'
 import { followUpReminder, matchesFollowUpFilter, type FollowUpFilter } from '../utils/follow-up-reminders'
 
 const props = defineProps<{
@@ -196,25 +200,31 @@ const today = useBusinessToday()
 const selected = ref<FollowUpFilter>('all')
 const hasDueDates = computed(() => items.value.some(item => item.dueDate !== undefined))
 const filters = computed(() => {
-  const choices: { key: FollowUpFilter; name: string }[] = [{ key: 'all', name: tr('全部', 'All') }]
+  const choices: FollowUpFilter[] = ['all']
   if (items.value.some(item => item.status !== undefined)) {
-    choices.push({ key: 'open', name: tr('待办', 'Open') })
+    choices.push('open')
   }
   if (items.value.some(item => item.status !== undefined && item.dueDate !== undefined)) {
-    choices.push(
-      { key: 'overdue', name: tr('已逾期', 'Overdue') },
-      { key: 'today', name: tr('今日到期', 'Due today') },
-      { key: 'undated', name: tr('未设截止日', 'No due date') },
-    )
+    choices.push('overdue', 'today', 'undated')
   }
-  return choices.map(choice => ({
-    ...choice,
-    count: items.value.filter(item => matchesFollowUpFilter(item, choice.key, today.value)).length,
+  return choices.map(key => ({
+    key,
+    name: followUpFilterLabels[key][props.isZh ? 0 : 1],
+    count: items.value.filter(item => matchesFollowUpFilter(item, key, today.value)).length,
   }))
 })
-const visibleItems = computed(() => items.value.filter(item =>
+// Never widen the current selection on an empty or newly restricted projection.
+const filterUnavailable = computed(() => items.value.length > 0 && !filters.value.some(option => option.key === selected.value))
+const visibleItems = computed(() => filterUnavailable.value ? [] : items.value.filter(item =>
   item.id === draft.value?.item.id || matchesFollowUpFilter(item, selected.value, today.value),
 ))
+const summary = computed<FollowUpPanel['summary']>(() => {
+  if (!loaded.value || busy.value || draft.value || !items.value.length || filterUnavailable.value) return null
+  return {
+    count: visibleItems.value.length,
+    rows: visibleItems.value.slice(0, 5).map(({ label, owner, dueDate }) => ({ label, owner, dueDate })),
+  }
+})
 const statusLabels: Record<FollowUpStatus, string> = {
   待处理: 'Pending',
   跟进中: 'In progress',
@@ -247,13 +257,12 @@ function captureScope(revision: number): Scope {
   }
 }
 
-async function readItems(scope: Scope) {
+async function readItems(scope: Scope, accept?: () => boolean) {
   const list = await loadFollowUpItems(scope)
-  if (!scope.isCurrent()) return
+  if (!scope.isCurrent() || (accept && !accept())) return
   if (list.viewId !== scope.viewId || !Array.isArray(list.items)) throw new Error('Invalid follow-up list')
   items.value = list.items
   draft.value = null
-  if (!filters.value.some(filter => filter.key === selected.value)) selected.value = 'all'
   canExport.value = list.canExport === true
   loaded.value = true
 }
@@ -319,6 +328,27 @@ function selectFilter(filter: FollowUpFilter) {
   selected.value = filter
 }
 
+async function queryFollowUps(filter: FollowUpFilter, isCurrent: () => boolean): Promise<FollowUpRead> {
+  if (!isCurrent() || syncSession()) return 'unavailable'
+  if (draft.value) return 'editing'
+  if (busy.value) return 'busy'
+  let outcome: FollowUpRead = 'unavailable'
+  await run(async scope => {
+    // Use the same fresh projection as a table refresh. A closed assistant cannot change the filter.
+    await readItems(scope, isCurrent)
+    if (!scope.isCurrent() || !isCurrent()) return
+    if (!items.value.length) outcome = 'empty'
+    else if (!filters.value.some(option => option.key === filter)) outcome = 'missing'
+    else {
+      selected.value = filter
+      outcome = 'ready'
+    }
+  })
+  return outcome
+}
+
+defineExpose({ selected, summary, queryFollowUps })
+
 function changeDueDate(event: Event) {
   if (!draft.value || draft.value.fields.dueDate === undefined) return
   const input = event.target as HTMLInputElement
@@ -342,6 +372,7 @@ function cancelEdit() {
 }
 
 function revalidateDraft({ item, fields }: Draft): Draft | null {
+  if (filterUnavailable.value) return null
   if (signature === 'invalid' || !item.id || !Number.isSafeInteger(item.version) || item.version < 1) return null
   const matches = items.value.filter(row => row.id === item.id)
   const current = matches[0]

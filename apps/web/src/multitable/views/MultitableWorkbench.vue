@@ -67,6 +67,7 @@
         :can-read-sheet="assistantCanReadSheet"
         :can-read-view="assistantCanReadView"
         :follow-up-view="assistantFollowUpActive"
+        :follow-up-panel="assistantFollowUpPanel"
         :can-create-sheet="canCreateBasesAndSheets"
         :can-manage-fields="caps.canManageFields.value"
         :unsaved-filters="grid.sortFilterDirty?.value === true"
@@ -354,6 +355,7 @@
         </div>
         <MetaBusinessAssistantFollowUp
           v-if="assistantFollowUpActive"
+          ref="assistantFollowUpPanel"
           :sheet-id="workbench.activeSheetId.value"
           :view-id="workbench.activeViewId.value"
           :is-zh="isZh"
@@ -2153,6 +2155,7 @@ const canConfigureCurrentView = computed(() => currentViewPermission.value?.canC
 const assistantCanReadSheet = computed(() =>
   Boolean(workbench.activeSheetId.value) && !capabilitiesStale.value && workbench.capabilities.value?.canRead === true,
 )
+const assistantFollowUpPanel = shallowRef<InstanceType<typeof MetaBusinessAssistantFollowUp> | null>(null)
 const assistantFollowUpActive = computed(() =>
   assistantCanReadSheet.value
   && Boolean(workbench.activeViewId.value)

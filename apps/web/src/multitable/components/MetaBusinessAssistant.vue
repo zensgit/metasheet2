@@ -34,7 +34,7 @@
             :id="questionId"
             v-model="question"
             maxlength="500"
-            :placeholder="countPrompt"
+            :placeholder="followUpView ? tr('其中哪些已经逾期？', 'Which of these are overdue?') : countPrompt"
             :disabled="busy !== null"
             data-testid="assistant-question"
           >
@@ -43,6 +43,16 @@
           </MtButton>
         </div>
         <div class="assistant__actions">
+          <template v-if="followUpView">
+            <MtButton
+              v-for="filter in followUpShortcuts"
+              :key="filter"
+              size="sm"
+              variant="plain"
+              :disabled="busy !== null"
+              @click="ask(filterName(filter))"
+            >{{ filterName(filter) }}</MtButton>
+          </template>
           <MtButton v-if="canReadView" size="sm" variant="plain" :disabled="busy !== null" @click="ask(countPrompt)">
             {{ tr('统计当前视图记录', 'Count current view records') }}
           </MtButton>
@@ -60,16 +70,56 @@
           <MtButton v-if="canDraftTable" size="sm" variant="plain" :disabled="busy !== null" @click="ask(tablePrompt)">
             {{ tr('新建空表', 'Create a blank table') }}
           </MtButton>
-          <MtButton v-if="canDraftTable" size="sm" :disabled="busy !== null" @click="ask(procurementTablePrompt)">
+          <MtButton v-if="canDraftTable && !followUpView" size="sm" :disabled="busy !== null" @click="ask(procurementTablePrompt)">
             {{ procurementTablePrompt }}
           </MtButton>
         </div>
+        <p v-if="followUpView && followUpPanel?.selected" class="assistant__notice" data-testid="assistant-follow-up-context">
+          {{ tr('当前跟进范围', 'Current follow-up filter') }} · {{ filterName(followUpPanel.selected) }}
+          <MtButton v-if="followUpPanel.selected !== 'all'" size="sm" :disabled="busy !== null" @click="ask(filterName('all'))">
+            {{ tr('查看全部', 'Show all') }}
+          </MtButton>
+        </p>
       </form>
       <p v-else-if="capability && !busy" class="assistant__notice" role="status">
         {{ capability.mode === 'disabled' ? tr('本表已禁用小千。', 'Qian is disabled for this table.') : tr('当前部署未启用小千。', 'Qian is disabled for this deployment.') }}
       </p>
 
-      <div v-if="output.kind === 'clarify'" class="assistant__output" role="status">
+      <div
+        v-if="output.kind === 'followUp' && followUpAnswer"
+        class="assistant__output"
+        role="status"
+        data-testid="assistant-follow-up-result"
+        :data-format="output.format"
+      >
+        <strong>
+          {{ filterName(output.filter) }} · {{ tr(`${followUpAnswer.count} 项`, `${followUpAnswer.count} ${followUpAnswer.count === 1 ? 'item' : 'items'}`) }}
+        </strong>
+        <template v-if="output.format !== 'count' && followUpAnswer.count">
+          <ul class="assistant__items">
+            <li v-for="(item, index) in followUpAnswer.rows" :key="index">
+              {{ item.label || tr(`跟进事项 ${index + 1}`, `Follow-up item ${index + 1}`) }}
+              <span v-if="output.format === 'owners' && item.owner !== undefined">
+                · {{ item.owner || tr('未指定负责人', 'Unassigned') }}
+              </span>
+              <span v-else-if="output.format === 'list' && item.dueDate"> · {{ item.dueDate }}</span>
+            </li>
+          </ul>
+          <p v-if="followUpAnswer.count > followUpAnswer.rows.length" class="assistant__notice">
+            {{ tr('这里只列出前 5 项，完整结果见跟进表。', 'Showing the first 5 items. See the table for the full list.') }}
+          </p>
+        </template>
+        <p v-if="!followUpAnswer.count">{{ tr('当前范围没有符合条件的事项。', 'No items match this filter.') }}</p>
+        <div v-else class="assistant__actions">
+          <MtButton size="sm" :disabled="busy !== null" @click="ask(output.format === 'count' ? tr('列出来', 'List them') : tr('还有几条', 'How many are left'))">
+            {{ output.format === 'count' ? tr('列出来', 'List them') : tr('还有几条？', 'How many are left?') }}
+          </MtButton>
+          <MtButton v-if="output.format !== 'owners'" size="sm" :disabled="busy !== null" @click="ask(tr('谁负责', 'Who owns these'))">
+            {{ tr('谁负责？', 'Who owns these?') }}
+          </MtButton>
+        </div>
+      </div>
+      <div v-else-if="output.kind === 'clarify'" class="assistant__output" role="status">
         {{ tr('请选择上方的可用操作，或重新描述问题。', 'Choose an available action above or rephrase your request.') }}
       </div>
       <div v-else-if="output.kind === 'suggestion'" class="assistant__output">
@@ -205,7 +255,6 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref, useId, watch } from 'vue'
-import { ElIcon } from 'element-plus'
 import AssistantLauncher, { assistantBrand } from '../../components/AssistantLauncher.vue'
 import AssistantSidePanel from '../../components/AssistantSidePanel.vue'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../../composables/authPrincipal'
@@ -214,6 +263,8 @@ import type { AssistantTableDraft, AssistantTableInput, AssistantTableResult } f
 import type { BusinessAssistantCapabilities, MultitableApiClient } from '../api/client'
 import { MtButton } from '../ui'
 import { exactBusinessAssistantIntent, isProcurementTableRequest } from '../utils/business-assistant-intent'
+import { followUpFilterLabels, resolveFollowUpQuestion, type FollowUpFormat, type FollowUpPanel } from '../utils/follow-up-conversation'
+import type { FollowUpFilter } from '../utils/follow-up-reminders'
 import { fieldTypeLabel } from '../utils/meta-core-labels'
 import { viewTypeLabel } from '../utils/meta-manager-labels'
 import MetaBusinessAssistantTableForm from './MetaBusinessAssistantTableForm.vue'
@@ -230,6 +281,7 @@ type Output =
   | { kind: 'none' | 'clarify' }
   | { kind: 'suggestion'; intent: SuggestedIntent; question: string }
   | { kind: 'count'; count: number; view: string }
+  | { kind: 'followUp'; filter: FollowUpFilter; format: FollowUpFormat }
   | { kind: 'ai'; info: AiFieldsExplanation; selectedId: string }
   | { kind: 'summary'; info: SummarySources }
   | { kind: 'summaryCreated'; name: string; modelAvailable: boolean }
@@ -252,6 +304,7 @@ const props = defineProps<{
   canReadSheet: boolean
   canReadView: boolean
   followUpView?: boolean
+  followUpPanel?: FollowUpPanel | null
   canCreateSheet: boolean
   canManageFields: boolean
   unsavedFilters: boolean
@@ -270,6 +323,13 @@ const question = ref('')
 const error = ref('')
 const busy = ref<Action | null>(null)
 const output = ref<Output>({ kind: 'none' })
+const followUpShortcuts: FollowUpFilter[] = ['open', 'overdue', 'today', 'undated']
+const filterName = (filter: FollowUpFilter) => followUpFilterLabels[filter][props.isZh ? 0 : 1]
+const followUpAnswer = computed(() => {
+  const current = output.value
+  const panel = props.followUpPanel
+  return props.followUpView && current.kind === 'followUp' && current.filter === panel?.selected ? panel.summary : null
+})
 const countPrompt = computed(() => tr('当前视图有多少条记录？', 'How many records are in the current view?'))
 const aiFieldsPrompt = computed(() => tr('这个 AI 字段怎么用？', 'How do I use this AI field?'))
 const selectedAiField = computed(() => {
@@ -341,7 +401,7 @@ function resetScope() {
 }
 
 function scopeKey() {
-  return JSON.stringify([props.baseId, props.sheetId, props.viewId, props.canReadSheet, props.canReadView, props.canManageFields])
+  return JSON.stringify([props.baseId, props.sheetId, props.viewId, props.canReadSheet, props.canReadView, props.canManageFields, props.followUpView])
 }
 
 function captureScope() {
@@ -440,9 +500,13 @@ function ask(text: string) {
 
 function submitQuestion() {
   const text = question.value.trim()
-  if (!text) return
+  if (!text || busy.value) return
   output.value = { kind: 'none' }
   const intent = exactBusinessAssistantIntent(text)
+  if (props.followUpView && (!intent || intent === 'view_count')) {
+    queryFollowUp(intent === 'view_count' ? '统计当前事项' : text)
+    return
+  }
   if (intent) {
     executeIntent(intent, isProcurementTableRequest(text) ? text : undefined)
     return
@@ -455,6 +519,41 @@ function submitQuestion() {
     } else {
       output.value = { kind: 'clarify' }
     }
+  })
+}
+
+function queryFollowUp(text: string) {
+  const panel = props.followUpPanel
+  const selected = panel?.selected
+  runAction('query', async isCurrent => {
+    if (!panel || !selected || panel !== props.followUpPanel || selected !== panel.selected) {
+      error.value = tr('跟进范围已变化，请重新提问。', 'The follow-up scope changed. Ask again.')
+      return
+    }
+    const request = resolveFollowUpQuestion(text, selected)
+    if (request.kind !== 'query') {
+      error.value = request.kind === 'disjoint'
+        ? tr('这两个日期范围没有交集。可以先查看全部，再选择新的范围。', 'These date groups do not overlap. Show all before choosing a new group.')
+        : tr('可以问“哪些已逾期”，再追问“还有几条”或“谁负责”。外购和采购回复请在项目看板查询。', 'Ask which items are overdue, then ask how many or who owns them. Check purchasing and replies on the project board.')
+      return
+    }
+    const result = await panel.queryFollowUps(request.filter, isCurrent)
+    if (!isCurrent() || panel !== props.followUpPanel) return
+    if (result !== 'ready') {
+      error.value = {
+        editing: tr('请先保存或取消当前编辑，再查询跟进事项。', 'Save or cancel your edits before asking about follow-ups.'),
+        busy: tr('跟进表正在更新，请稍后重试。', 'The table is updating. Try again shortly.'),
+        unavailable: tr('无法重新核对跟进事项，请刷新后重试。', 'Could not verify the current items. Refresh and try again.'),
+        missing: tr('当前视图缺少可读取的状态或跟进截止日，无法按此条件判断。', 'This filter requires readable status or due date fields.'),
+        empty: tr('当前没有可访问的跟进事项。', 'There are no follow-up items you can access here.'),
+      }[result]
+      return
+    }
+    if (request.format === 'owners' && panel.summary?.count && !panel.summary.rows.some(item => item.owner !== undefined)) {
+      error.value = tr('当前范围没有可读取的负责人信息。', 'Owner information is not available in this selection.')
+      return
+    }
+    output.value = { kind: 'followUp', filter: request.filter, format: request.format }
   })
 }
 
@@ -592,6 +691,9 @@ function checkOnFocus() {
 }
 
 watch(scopeKey, resetScope)
+watch(() => props.followUpPanel?.selected, () => {
+  if (output.value.kind === 'followUp') output.value = { kind: 'none' }
+}, { flush: 'sync' })
 watch(question, (current) => {
   if (output.value.kind === 'suggestion' && current.trim() !== output.value.question) output.value = { kind: 'none' }
 })
@@ -628,6 +730,8 @@ onScopeDispose(() => {
 <style scoped>
 .assistant { display: grid; gap: var(--ms-space-3); min-width: 0; }
 .assistant p { margin: 0; line-height: 1.5; }
+.assistant__items { margin: 0; padding-inline-start: var(--ms-space-4); line-height: 1.65; }
+.assistant__items span { color: var(--ms-text-2); }
 .assistant__policy {
   display: flex;
   justify-content: space-between;

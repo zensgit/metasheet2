@@ -146,6 +146,9 @@ describe('follow-up deadlines and the active work list', () => {
     await click(container, 'filter-open')
     await click(container, 'refresh')
     expect(counter(container, 'open')).toBeUndefined()
+    expect(container.textContent).toContain('no longer visible')
+    expect(container.querySelector('tbody')).toBeNull()
+    await click(container, 'filter-all')
     expect(container.textContent).toContain('2026-12-12')
     expect(container.textContent).not.toContain('Overdue')
     await click(container, 'edit')
@@ -269,6 +272,21 @@ describe('follow-up deadlines and the active work list', () => {
     await click(container, 'save')
     expect(dateInput(container)?.value).toBe(restore ? '2028-02-29' : undefined)
     expect(apiFetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not strand an invisible editor when a lost save coincides with loss of a filter field', async () => {
+    const editableNote: FollowUpItem = { ...lateItem, editableFields: ['note'] }
+    apiFetch.mockResolvedValueOnce(response(projection([editableNote])))
+      .mockRejectedValueOnce(interrupted())
+      .mockResolvedValueOnce(response(projection([{ ...editableNote, dueDate: undefined }])))
+    const { container } = mountPanel()
+    await flush()
+    await click(container, 'filter-overdue')
+    await submitNote(container)
+    expect(container.querySelector('tbody')).toBeNull()
+    await click(container, 'filter-all')
+    expect(container.querySelector('tbody')?.textContent).toContain('Review plan')
+    expect(container.querySelector('textarea')).toBeNull()
   })
 
   it('keeps the authorized date column blank in the undated export', async () => {
