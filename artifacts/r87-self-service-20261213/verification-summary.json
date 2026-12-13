@@ -1,0 +1,121 @@
+{
+  "status": "passed",
+  "scope": "Local UI-only self-service workflow acceptance and two usability fixes",
+  "source": {
+    "baselineCommit": "5b6285b9c",
+    "workflowRefreshCommit": "8a0eb03ca",
+    "sha256": {
+      "apps/web/src/multitable/components/MetaBatchResultConfig.vue": "d66a8da5333791527c545ca11102e456a41ca21e7a5e962619573101ba86f63b",
+      "apps/web/src/views/MultitableHomeView.vue": "4c911f65846b929ed8e1a0a5cff95e451d4514257aa569a51b77eae1dece32d2",
+      "apps/web/tests/multitable-batch-workflow-dry-run.spec.ts": "e335e23c7c15a3447e0762078de295abdebcd067b3b1f99de61287fcd203d2c6",
+      "apps/web/tests/multitable-home-view.spec.ts": "9184a85b052fe083f1499786832075dfb3136109122f564735ec7d8280befc51"
+    }
+  },
+  "database": {
+    "name": "r87_self_service",
+    "origin": "Clone of synthetic r87_generic_package; no customer data"
+  },
+  "authorization": {
+    "requesterIsAdmin": false,
+    "bootstrapAddedPermission": "multitable:manage-schema",
+    "businessWrites": "Native UI actions only; direct verification requests GET-only"
+  },
+  "checks": {
+    "relatedFrontendTests": {
+      "passed": 62,
+      "files": 3,
+      "batchConfig": {
+        "passed": 34,
+        "log": "evidence/config-regression.log"
+      },
+      "home": {
+        "passed": 28,
+        "evidence": "Gibbs final verification report; independently reviewed diff and browser receipt"
+      }
+    },
+    "frontendTypecheck": {
+      "status": "passed",
+      "exitCode": 0,
+      "log": "evidence/web-typecheck-final.log"
+    },
+    "frontendBuild": {
+      "status": "passed",
+      "exitCode": 0,
+      "log": "evidence/web-build-final.log",
+      "note": "Existing large-chunk warning"
+    },
+    "desktopWidth": 1440,
+    "mobileWidth": 390,
+    "scenarios": [
+      {
+        "scenario": "purchase",
+        "status": "passed",
+        "recordCount": 2,
+        "instanceCount": 1,
+        "sheetId": "sheet_de1038dd-5986-4072-a938-638a96cf7b9f",
+        "templateId": "18ea0645-2539-4402-8c99-b1b0ddede63e",
+        "receipt": "evidence/workflow-purchase-2026-12-13T12-41-25-447Z/receipt.json",
+        "assertions": [
+          "Rehearsal returns expected grouping with no history or row changes",
+          "All groups complete; all configured source result columns match UI saves"
+        ]
+      },
+      {
+        "scenario": "workorder",
+        "status": "passed",
+        "recordCount": 3,
+        "instanceCount": 2,
+        "sheetId": "sheet_9a7eeb8d-3f78-4de2-bfc6-0af58c8bee9e",
+        "templateId": "0bc71f8f-6742-44cd-919c-257a50aaf07f",
+        "receipt": "evidence/workflow-workorder-2026-12-13T12-39-21-474Z/receipt.json",
+        "assertions": [
+          "Workflow created and published through table link; refresh exposes new workflow in original table",
+          "Rehearsal returns expected grouping with no history or row changes",
+          "All groups complete; all configured source result columns match UI saves"
+        ]
+      },
+      {
+        "scenario": "inspection",
+        "status": "passed",
+        "recordCount": 2,
+        "instanceCount": 1,
+        "sheetId": "sheet_6df8df14-4988-4250-aa39-d328d77d35ff",
+        "templateId": "4f5bd61c-2112-4213-8fd9-54e64c78a6b0",
+        "receipt": "evidence/workflow-inspection-2026-12-13T12-41-25-447Z/receipt.json",
+        "assertions": [
+          "Rehearsal returns expected grouping with no history or row changes",
+          "All groups complete; all configured source result columns match UI saves"
+        ]
+      }
+    ],
+    "recordCount": 7,
+    "completedInstanceCount": 4,
+    "blankTable": {
+      "status": "passed",
+      "initialFields": 0,
+      "initialRecords": 0,
+      "firstFieldAddedViaUi": true,
+      "receipt": "evidence/from-blank-2026-12-13T12-41-10-288Z/receipt.json"
+    }
+  },
+  "limits": [
+    "Scenario tables initially used native example data and were cleared/adapted through UI; true blank creation was separately verified after the fix.",
+    "Purchase and inspection resumed after harness selector/navigation corrections. Published definitions were created through UI; no API business seeding.",
+    "1440/390 evidence covers configuration and preview layouts; this round does not claim full mobile end-to-end execution.",
+    "No new backend or migration changes; prior full-suite and package acceptance remain historical evidence.",
+    "No deployment, push, merge, or package rebuild. Previous candidate archives remain unchanged.",
+    "Complete reusable business configuration templates are proposed next scope, not implemented here."
+  ],
+  "phaseReceipts": [
+    "evidence/from-blank-2026-12-13T12-32-27-084Z/receipt.json",
+    "evidence/from-blank-2026-12-13T12-35-28-928Z/receipt.json",
+    "evidence/from-blank-2026-12-13T12-37-18-869Z/receipt.json",
+    "evidence/from-blank-2026-12-13T12-37-38-381Z/receipt.json",
+    "evidence/from-blank-2026-12-13T12-41-10-288Z/receipt.json",
+    "evidence/workflow-workorder-2026-12-13T12-39-21-474Z/receipt.json",
+    "evidence/workflow-purchase-2026-12-13T12-40-48-422Z/receipt.json",
+    "evidence/workflow-purchase-2026-12-13T12-41-25-447Z/receipt.json",
+    "evidence/workflow-inspection-2026-12-13T12-40-18-018Z/receipt.json",
+    "evidence/workflow-inspection-2026-12-13T12-41-25-447Z/receipt.json"
+  ]
+}

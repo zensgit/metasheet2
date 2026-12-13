@@ -1,0 +1,741 @@
+{
+  "runId": "2026-12-13T12-37-18-869Z",
+  "origin": "http://127.0.0.1:5197",
+  "packageRoot": "/tmp/metasheet-r87-generic-delivery-tgz-extract/metasheet-generic-candidate-v2.5.0-20261213-242b5223f-wc2",
+  "stage": "prepare",
+  "scenario": "dispatch",
+  "scenarioName": "工单派发",
+  "status": "passed",
+  "actions": [
+    {
+      "number": 1,
+      "label": "打开登录页",
+      "startedAt": "2026-12-13T12:37:19.311Z",
+      "completed": true
+    },
+    {
+      "number": 2,
+      "label": "填写合成发起人账号",
+      "startedAt": "2026-12-13T12:37:19.746Z",
+      "completed": true
+    },
+    {
+      "number": 3,
+      "label": "填写合成密码",
+      "startedAt": "2026-12-13T12:37:19.776Z",
+      "completed": true
+    },
+    {
+      "number": 4,
+      "label": "登录",
+      "startedAt": "2026-12-13T12:37:19.791Z",
+      "completed": true
+    },
+    {
+      "number": 5,
+      "label": "打开多维表首页",
+      "startedAt": "2026-12-13T12:37:20.096Z",
+      "completed": true
+    },
+    {
+      "number": 6,
+      "label": "填写新Base名称",
+      "startedAt": "2026-12-13T12:37:20.542Z",
+      "completed": true
+    },
+    {
+      "number": 7,
+      "label": "创建Base和默认表",
+      "startedAt": "2026-12-13T12:37:20.593Z",
+      "completed": true
+    },
+    {
+      "number": 8,
+      "label": "打开新建表：工单派发",
+      "startedAt": "2026-12-13T12:37:21.333Z",
+      "completed": true
+    },
+    {
+      "number": 9,
+      "label": "重命名数据表",
+      "startedAt": "2026-12-13T12:37:21.624Z",
+      "completed": true
+    },
+    {
+      "number": 10,
+      "label": "填写数据表名：工单派发",
+      "startedAt": "2026-12-13T12:37:22.204Z",
+      "completed": true
+    },
+    {
+      "number": 11,
+      "label": "保存数据表名称",
+      "startedAt": "2026-12-13T12:37:22.209Z",
+      "completed": true
+    },
+    {
+      "number": 12,
+      "label": "全选新表自带的产品样例",
+      "startedAt": "2026-12-13T12:37:22.300Z",
+      "completed": true
+    },
+    {
+      "number": 13,
+      "label": "通过UI删除新建表的样例记录",
+      "startedAt": "2026-12-13T12:37:22.324Z",
+      "completed": true
+    },
+    {
+      "number": 14,
+      "label": "打开工作台字段管理",
+      "startedAt": "2026-12-13T12:37:22.467Z",
+      "completed": true
+    },
+    {
+      "number": 15,
+      "label": "删除样例字段：总价",
+      "startedAt": "2026-12-13T12:37:22.504Z",
+      "completed": true
+    },
+    {
+      "number": 16,
+      "label": "确认删除字段：总价",
+      "startedAt": "2026-12-13T12:37:22.530Z",
+      "completed": true
+    },
+    {
+      "number": 17,
+      "label": "删除样例字段：数量",
+      "startedAt": "2026-12-13T12:37:22.671Z",
+      "completed": true
+    },
+    {
+      "number": 18,
+      "label": "确认删除字段：数量",
+      "startedAt": "2026-12-13T12:37:22.690Z",
+      "completed": true
+    },
+    {
+      "number": 19,
+      "label": "删除样例字段：单价",
+      "startedAt": "2026-12-13T12:37:22.838Z",
+      "completed": true
+    },
+    {
+      "number": 20,
+      "label": "确认删除字段：单价",
+      "startedAt": "2026-12-13T12:37:22.858Z",
+      "completed": true
+    },
+    {
+      "number": 21,
+      "label": "删除样例字段：优先级",
+      "startedAt": "2026-12-13T12:37:23.013Z",
+      "completed": true
+    },
+    {
+      "number": 22,
+      "label": "确认删除字段：优先级",
+      "startedAt": "2026-12-13T12:37:23.025Z",
+      "completed": true
+    },
+    {
+      "number": 23,
+      "label": "删除样例字段：关联",
+      "startedAt": "2026-12-13T12:37:23.171Z",
+      "completed": true
+    },
+    {
+      "number": 24,
+      "label": "确认删除字段：关联",
+      "startedAt": "2026-12-13T12:37:23.185Z",
+      "completed": true
+    },
+    {
+      "number": 25,
+      "label": "重命名标题列",
+      "startedAt": "2026-12-13T12:37:23.334Z",
+      "completed": true
+    },
+    {
+      "number": 26,
+      "label": "填写标题字段名：工单名称",
+      "startedAt": "2026-12-13T12:37:23.350Z",
+      "completed": true
+    },
+    {
+      "number": 27,
+      "label": "保存标题字段名",
+      "startedAt": "2026-12-13T12:37:23.355Z",
+      "completed": true
+    },
+    {
+      "number": 28,
+      "label": "填写字段名称：项目",
+      "startedAt": "2026-12-13T12:37:23.492Z",
+      "completed": true
+    },
+    {
+      "number": 29,
+      "label": "选择字段类型：项目",
+      "startedAt": "2026-12-13T12:37:23.497Z",
+      "completed": true
+    },
+    {
+      "number": 30,
+      "label": "添加字段：项目",
+      "startedAt": "2026-12-13T12:37:23.502Z",
+      "completed": true
+    },
+    {
+      "number": 31,
+      "label": "填写字段名称：负责人",
+      "startedAt": "2026-12-13T12:37:23.652Z",
+      "completed": true
+    },
+    {
+      "number": 32,
+      "label": "选择字段类型：负责人",
+      "startedAt": "2026-12-13T12:37:23.657Z",
+      "completed": true
+    },
+    {
+      "number": 33,
+      "label": "添加字段：负责人",
+      "startedAt": "2026-12-13T12:37:23.668Z",
+      "completed": true
+    },
+    {
+      "number": 34,
+      "label": "填写字段名称：办理结果",
+      "startedAt": "2026-12-13T12:37:23.822Z",
+      "completed": true
+    },
+    {
+      "number": 35,
+      "label": "选择字段类型：办理结果",
+      "startedAt": "2026-12-13T12:37:23.828Z",
+      "completed": true
+    },
+    {
+      "number": 36,
+      "label": "添加字段：办理结果",
+      "startedAt": "2026-12-13T12:37:23.831Z",
+      "completed": true
+    },
+    {
+      "number": 37,
+      "label": "关闭字段管理",
+      "startedAt": "2026-12-13T12:37:23.989Z",
+      "completed": true
+    },
+    {
+      "number": 38,
+      "label": "新增记录：设备A检修",
+      "startedAt": "2026-12-13T12:37:23.999Z",
+      "completed": true
+    },
+    {
+      "number": 39,
+      "label": "填写事项：设备A检修",
+      "startedAt": "2026-12-13T12:37:24.057Z",
+      "completed": true
+    },
+    {
+      "number": 40,
+      "label": "保存事项",
+      "startedAt": "2026-12-13T12:37:24.107Z",
+      "completed": true
+    },
+    {
+      "number": 41,
+      "label": "打开负责人选择器",
+      "startedAt": "2026-12-13T12:37:24.164Z",
+      "completed": true
+    },
+    {
+      "number": 42,
+      "label": "搜索合成负责人：handler",
+      "startedAt": "2026-12-13T12:37:24.193Z",
+      "completed": true
+    },
+    {
+      "number": 43,
+      "label": "选择负责人：handler",
+      "startedAt": "2026-12-13T12:37:24.198Z",
+      "completed": true
+    },
+    {
+      "number": 44,
+      "label": "保存负责人",
+      "startedAt": "2026-12-13T12:37:25.015Z",
+      "completed": true
+    },
+    {
+      "number": 45,
+      "label": "关闭记录详情",
+      "startedAt": "2026-12-13T12:37:25.072Z",
+      "completed": true
+    },
+    {
+      "number": 46,
+      "label": "新增记录：设备B保养",
+      "startedAt": "2026-12-13T12:37:25.107Z",
+      "completed": true
+    },
+    {
+      "number": 47,
+      "label": "填写事项：设备B保养",
+      "startedAt": "2026-12-13T12:37:26.014Z",
+      "completed": true
+    },
+    {
+      "number": 48,
+      "label": "保存事项",
+      "startedAt": "2026-12-13T12:37:26.068Z",
+      "completed": true
+    },
+    {
+      "number": 49,
+      "label": "打开负责人选择器",
+      "startedAt": "2026-12-13T12:37:26.096Z",
+      "completed": true
+    },
+    {
+      "number": 50,
+      "label": "搜索合成负责人：handler",
+      "startedAt": "2026-12-13T12:37:26.149Z",
+      "completed": true
+    },
+    {
+      "number": 51,
+      "label": "选择负责人：handler",
+      "startedAt": "2026-12-13T12:37:26.155Z",
+      "completed": true
+    },
+    {
+      "number": 52,
+      "label": "保存负责人",
+      "startedAt": "2026-12-13T12:37:26.984Z",
+      "completed": true
+    },
+    {
+      "number": 53,
+      "label": "关闭记录详情",
+      "startedAt": "2026-12-13T12:37:27.039Z",
+      "completed": true
+    },
+    {
+      "number": 54,
+      "label": "新增记录：环境巡查",
+      "startedAt": "2026-12-13T12:37:28.417Z",
+      "completed": true
+    },
+    {
+      "number": 55,
+      "label": "填写事项：环境巡查",
+      "startedAt": "2026-12-13T12:37:30.346Z",
+      "completed": true
+    },
+    {
+      "number": 56,
+      "label": "保存事项",
+      "startedAt": "2026-12-13T12:37:30.373Z",
+      "completed": true
+    },
+    {
+      "number": 57,
+      "label": "打开负责人选择器",
+      "startedAt": "2026-12-13T12:37:30.395Z",
+      "completed": true
+    },
+    {
+      "number": 58,
+      "label": "搜索合成负责人：reviewer",
+      "startedAt": "2026-12-13T12:37:30.418Z",
+      "completed": true
+    },
+    {
+      "number": 59,
+      "label": "选择负责人：reviewer",
+      "startedAt": "2026-12-13T12:37:30.423Z",
+      "completed": true
+    },
+    {
+      "number": 60,
+      "label": "保存负责人",
+      "startedAt": "2026-12-13T12:37:31.239Z",
+      "completed": true
+    },
+    {
+      "number": 61,
+      "label": "关闭记录详情",
+      "startedAt": "2026-12-13T12:37:31.287Z",
+      "completed": true
+    },
+    {
+      "number": 62,
+      "label": "选中全部业务样本记录",
+      "startedAt": "2026-12-13T12:37:31.308Z",
+      "completed": true
+    },
+    {
+      "number": 63,
+      "label": "打开现有批量填写修改",
+      "startedAt": "2026-12-13T12:37:31.329Z",
+      "completed": true
+    },
+    {
+      "number": 64,
+      "label": "批量选择项目列",
+      "startedAt": "2026-12-13T12:37:31.376Z",
+      "completed": true
+    },
+    {
+      "number": 65,
+      "label": "批量填写项目",
+      "startedAt": "2026-12-13T12:37:31.382Z",
+      "completed": true
+    },
+    {
+      "number": 66,
+      "label": "预览批量修改",
+      "startedAt": "2026-12-13T12:37:31.387Z",
+      "completed": true
+    },
+    {
+      "number": 67,
+      "label": "确认批量修改项目",
+      "startedAt": "2026-12-13T12:37:31.449Z",
+      "completed": true
+    },
+    {
+      "number": 68,
+      "label": "完成批量修改",
+      "startedAt": "2026-12-13T12:37:31.602Z",
+      "completed": true
+    }
+  ],
+  "assertions": [
+    "Synthetic requester logged in; no admin role",
+    "Base and sheet created through home UI; created sheet opened and GET verified",
+    "Starter records removed through UI; empty record baseline verified",
+    "Existing bulk fill UI set project on all records; preview and save succeeded",
+    "Starter columns replaced/renamed through UI; 3 business records created and readback verified",
+    "Native person field: 2 handler rows + 1 reviewer row, forming two owner groups",
+    "Zero pageerrors"
+  ],
+  "screenshots": [
+    "01-login-success-1440.png",
+    "02-created-sheet-1440.png",
+    "03-bulk-project-preview-1440.png",
+    "04-prepared-dispatch-1440.png"
+  ],
+  "pageErrors": [],
+  "blockedExternal": [],
+  "uiWrites": [
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/bases",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/sheets",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/multitable/sheets/sheet_9a7eeb8d-3f78-4de2-bfc6-0af58c8bee9e",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/records/rec_7deb91b5-435a-4853-8d61-678e91c8224e",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/records/rec_7eb37cde-947a-4b89-b3f6-749f2881a22d",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/records/rec_a2260ab8-74a1-494a-a3c8-537565ede1e3",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/records/rec_71db1c23-9072-4d13-a480-4c3f719147b3",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/records/rec_cac38a27-9db7-4d96-8716-b8c8675faa3f",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/fields/fld_cab0fab5-201b-4f6f-9f28-98275ad22e0f",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/fields/fld_b9521a89-308b-4be8-beff-5dec74d3132f",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/fields/fld_09564b86-469c-4615-974f-1e778b16825e",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/fields/fld_87699c4d-6345-4f69-bca2-a3994192dd07",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/fields/fld_b2b8656c-5509-4b7c-90bb-6e8e06374ae9",
+      "status": 200
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/multitable/fields/fld_2c979b84-6a40-4b31-ad59-221579fd9db0",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/fields",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/fields",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/fields",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/records",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/records",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/records",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    }
+  ],
+  "findings": [
+    {
+      "kind": "onboarding",
+      "message": "New Base creates starter product fields and records; not an empty sheet.",
+      "fields": 6,
+      "records": 5
+    }
+  ],
+  "roles": [
+    "user"
+  ],
+  "sheet": {
+    "id": "sheet_9a7eeb8d-3f78-4de2-bfc6-0af58c8bee9e",
+    "baseId": "base_318d503c-2fac-406f-8f48-bdd1018aaaef",
+    "name": "工单派发",
+    "description": null,
+    "seeded": true
+  },
+  "baseName": "工单派发 UI从零验收 2026-12-13T12-37-18-869Z",
+  "sheetUrl": "http://127.0.0.1:5197/multitable/sheet_9a7eeb8d-3f78-4de2-bfc6-0af58c8bee9e/view_6dd505bd-2241-4a3c-987f-301c89ae3f06?baseId=base_318d503c-2fac-406f-8f48-bdd1018aaaef",
+  "context": {
+    "baseId": "base_318d503c-2fac-406f-8f48-bdd1018aaaef",
+    "sheetId": "sheet_9a7eeb8d-3f78-4de2-bfc6-0af58c8bee9e",
+    "viewId": "view_6dd505bd-2241-4a3c-987f-301c89ae3f06",
+    "capabilities": {
+      "canRead": true,
+      "canCreateRecord": true,
+      "canEditRecord": true,
+      "canDeleteRecord": true,
+      "canManageFields": true,
+      "canManageSheetAccess": false,
+      "canManageViews": true,
+      "canComment": false,
+      "canManageAutomation": true,
+      "canExport": true,
+      "canSendNotification": true,
+      "canSubmitApproval": true,
+      "pitResetEnabled": false,
+      "sheetRevertEnabled": false,
+      "personalViewsEnabled": false,
+      "canDeleteSheet": true,
+      "canCopySheet": true
+    }
+  },
+  "initialFields": [
+    {
+      "id": "fld_2c979b84-6a40-4b31-ad59-221579fd9db0",
+      "name": "产品名称",
+      "type": "string"
+    },
+    {
+      "id": "fld_b9521a89-308b-4be8-beff-5dec74d3132f",
+      "name": "数量",
+      "type": "number"
+    },
+    {
+      "id": "fld_09564b86-469c-4615-974f-1e778b16825e",
+      "name": "单价",
+      "type": "number"
+    },
+    {
+      "id": "fld_cab0fab5-201b-4f6f-9f28-98275ad22e0f",
+      "name": "总价",
+      "type": "formula"
+    },
+    {
+      "id": "fld_87699c4d-6345-4f69-bca2-a3994192dd07",
+      "name": "优先级",
+      "type": "select"
+    },
+    {
+      "id": "fld_b2b8656c-5509-4b7c-90bb-6e8e06374ae9",
+      "name": "关联",
+      "type": "string"
+    }
+  ],
+  "initialRecordCount": 5,
+  "initialRecordIds": [
+    "rec_71db1c23-9072-4d13-a480-4c3f719147b3",
+    "rec_7deb91b5-435a-4853-8d61-678e91c8224e",
+    "rec_7eb37cde-947a-4b89-b3f6-749f2881a22d",
+    "rec_a2260ab8-74a1-494a-a3c8-537565ede1e3",
+    "rec_cac38a27-9db7-4d96-8716-b8c8675faa3f"
+  ],
+  "fields": [
+    {
+      "id": "fld_2c979b84-6a40-4b31-ad59-221579fd9db0",
+      "name": "工单名称",
+      "type": "string"
+    },
+    {
+      "id": "fld_5180c878-5997-4d60-97ba-1ce2a041e12e",
+      "name": "项目",
+      "type": "string"
+    },
+    {
+      "id": "fld_cde350ef-62e3-4c7c-ae63-904a0b4c451c",
+      "name": "负责人",
+      "type": "person"
+    },
+    {
+      "id": "fld_c39fc2fc-c5d7-48f8-8b58-4839d5d41263",
+      "name": "办理结果",
+      "type": "string"
+    }
+  ],
+  "recordIds": [
+    "rec_ba228f42-2464-4e58-a43d-e367291bd1e2",
+    "rec_79579aa9-35dc-4ea4-959e-4209d4cb55c7",
+    "rec_0328792f-07a1-4292-aec7-8dc6050d26af"
+  ],
+  "rows": [
+    {
+      "id": "rec_ba228f42-2464-4e58-a43d-e367291bd1e2",
+      "version": 4,
+      "data": {
+        "fld_2c979b84-6a40-4b31-ad59-221579fd9db0": "设备A检修",
+        "fld_5180c878-5997-4d60-97ba-1ce2a041e12e": "设备维护项目",
+        "fld_cde350ef-62e3-4c7c-ae63-904a0b4c451c": [
+          "r87-package-handler"
+        ]
+      }
+    },
+    {
+      "id": "rec_79579aa9-35dc-4ea4-959e-4209d4cb55c7",
+      "version": 4,
+      "data": {
+        "fld_2c979b84-6a40-4b31-ad59-221579fd9db0": "设备B保养",
+        "fld_5180c878-5997-4d60-97ba-1ce2a041e12e": "设备维护项目",
+        "fld_cde350ef-62e3-4c7c-ae63-904a0b4c451c": [
+          "r87-package-handler"
+        ]
+      }
+    },
+    {
+      "id": "rec_0328792f-07a1-4292-aec7-8dc6050d26af",
+      "version": 4,
+      "data": {
+        "fld_2c979b84-6a40-4b31-ad59-221579fd9db0": "环境巡查",
+        "fld_5180c878-5997-4d60-97ba-1ce2a041e12e": "设备维护项目",
+        "fld_cde350ef-62e3-4c7c-ae63-904a0b4c451c": [
+          "r87-package-reviewer"
+        ]
+      }
+    }
+  ],
+  "actionCount": 68,
+  "finishedAt": "2026-12-13T12:37:31.708Z"
+}

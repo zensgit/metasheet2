@@ -1,0 +1,507 @@
+{
+  "runId": "2026-12-13T12-35-28-928Z",
+  "origin": "http://127.0.0.1:5197",
+  "packageRoot": "/tmp/metasheet-r87-generic-delivery-tgz-extract/metasheet-generic-candidate-v2.5.0-20261213-242b5223f-wc2",
+  "stage": "prepare",
+  "resumedFrom": "/Users/chauhua/Documents/GitHub/metasheet/metasheet2-r87-before-site/tmp/r87-self-service-20261213/from-blank-2026-12-13T12-32-27-084Z/receipt.json",
+  "status": "passed",
+  "actions": [
+    {
+      "number": 1,
+      "label": "打开登录页",
+      "startedAt": "2026-12-13T12:35:29.536Z",
+      "completed": true
+    },
+    {
+      "number": 2,
+      "label": "填写合成发起人账号",
+      "startedAt": "2026-12-13T12:35:29.971Z",
+      "completed": true
+    },
+    {
+      "number": 3,
+      "label": "填写合成密码",
+      "startedAt": "2026-12-13T12:35:30.017Z",
+      "completed": true
+    },
+    {
+      "number": 4,
+      "label": "登录",
+      "startedAt": "2026-12-13T12:35:30.046Z",
+      "completed": true
+    },
+    {
+      "number": 5,
+      "label": "打开新建采购表",
+      "startedAt": "2026-12-13T12:35:30.579Z",
+      "completed": true
+    },
+    {
+      "number": 6,
+      "label": "打开工作台字段管理",
+      "startedAt": "2026-12-13T12:35:31.163Z",
+      "completed": true
+    },
+    {
+      "number": 7,
+      "label": "删除样例字段：总价",
+      "startedAt": "2026-12-13T12:35:31.536Z",
+      "completed": true
+    },
+    {
+      "number": 8,
+      "label": "确认删除字段：总价",
+      "startedAt": "2026-12-13T12:35:31.575Z",
+      "completed": true
+    },
+    {
+      "number": 9,
+      "label": "删除样例字段：数量",
+      "startedAt": "2026-12-13T12:35:31.715Z",
+      "completed": true
+    },
+    {
+      "number": 10,
+      "label": "确认删除字段：数量",
+      "startedAt": "2026-12-13T12:35:31.729Z",
+      "completed": true
+    },
+    {
+      "number": 11,
+      "label": "删除样例字段：单价",
+      "startedAt": "2026-12-13T12:35:31.876Z",
+      "completed": true
+    },
+    {
+      "number": 12,
+      "label": "确认删除字段：单价",
+      "startedAt": "2026-12-13T12:35:31.887Z",
+      "completed": true
+    },
+    {
+      "number": 13,
+      "label": "删除样例字段：优先级",
+      "startedAt": "2026-12-13T12:35:32.050Z",
+      "completed": true
+    },
+    {
+      "number": 14,
+      "label": "确认删除字段：优先级",
+      "startedAt": "2026-12-13T12:35:32.085Z",
+      "completed": true
+    },
+    {
+      "number": 15,
+      "label": "删除样例字段：关联",
+      "startedAt": "2026-12-13T12:35:32.222Z",
+      "completed": true
+    },
+    {
+      "number": 16,
+      "label": "确认删除字段：关联",
+      "startedAt": "2026-12-13T12:35:32.244Z",
+      "completed": true
+    },
+    {
+      "number": 17,
+      "label": "重命名标题列",
+      "startedAt": "2026-12-13T12:35:32.398Z",
+      "completed": true
+    },
+    {
+      "number": 18,
+      "label": "填写采购事项字段名",
+      "startedAt": "2026-12-13T12:35:32.422Z",
+      "completed": true
+    },
+    {
+      "number": 19,
+      "label": "保存标题字段名",
+      "startedAt": "2026-12-13T12:35:32.429Z",
+      "completed": true
+    },
+    {
+      "number": 20,
+      "label": "填写字段名称：项目",
+      "startedAt": "2026-12-13T12:35:32.573Z",
+      "completed": true
+    },
+    {
+      "number": 21,
+      "label": "选择字段类型：项目",
+      "startedAt": "2026-12-13T12:35:32.578Z",
+      "completed": true
+    },
+    {
+      "number": 22,
+      "label": "添加字段：项目",
+      "startedAt": "2026-12-13T12:35:32.581Z",
+      "completed": true
+    },
+    {
+      "number": 23,
+      "label": "填写字段名称：采购数量",
+      "startedAt": "2026-12-13T12:35:32.724Z",
+      "completed": true
+    },
+    {
+      "number": 24,
+      "label": "选择字段类型：采购数量",
+      "startedAt": "2026-12-13T12:35:32.729Z",
+      "completed": true
+    },
+    {
+      "number": 25,
+      "label": "添加字段：采购数量",
+      "startedAt": "2026-12-13T12:35:32.735Z",
+      "completed": true
+    },
+    {
+      "number": 26,
+      "label": "填写字段名称：采购结果",
+      "startedAt": "2026-12-13T12:35:32.888Z",
+      "completed": true
+    },
+    {
+      "number": 27,
+      "label": "选择字段类型：采购结果",
+      "startedAt": "2026-12-13T12:35:32.896Z",
+      "completed": true
+    },
+    {
+      "number": 28,
+      "label": "添加字段：采购结果",
+      "startedAt": "2026-12-13T12:35:32.900Z",
+      "completed": true
+    },
+    {
+      "number": 29,
+      "label": "关闭字段管理",
+      "startedAt": "2026-12-13T12:35:33.053Z",
+      "completed": true
+    },
+    {
+      "number": 30,
+      "label": "新增采购记录：办公纸张",
+      "startedAt": "2026-12-13T12:35:33.075Z",
+      "completed": true
+    },
+    {
+      "number": 31,
+      "label": "填写采购事项：办公纸张",
+      "startedAt": "2026-12-13T12:35:33.126Z",
+      "completed": true
+    },
+    {
+      "number": 32,
+      "label": "保存采购事项",
+      "startedAt": "2026-12-13T12:35:33.182Z",
+      "completed": true
+    },
+    {
+      "number": 33,
+      "label": "填写采购数量",
+      "startedAt": "2026-12-13T12:35:33.212Z",
+      "completed": true
+    },
+    {
+      "number": 34,
+      "label": "保存采购数量",
+      "startedAt": "2026-12-13T12:35:33.221Z",
+      "completed": true
+    },
+    {
+      "number": 35,
+      "label": "关闭记录详情",
+      "startedAt": "2026-12-13T12:35:33.244Z",
+      "completed": true
+    },
+    {
+      "number": 36,
+      "label": "新增采购记录：打印耗材",
+      "startedAt": "2026-12-13T12:35:33.264Z",
+      "completed": true
+    },
+    {
+      "number": 37,
+      "label": "填写采购事项：打印耗材",
+      "startedAt": "2026-12-13T12:35:33.328Z",
+      "completed": true
+    },
+    {
+      "number": 38,
+      "label": "保存采购事项",
+      "startedAt": "2026-12-13T12:35:33.359Z",
+      "completed": true
+    },
+    {
+      "number": 39,
+      "label": "填写采购数量",
+      "startedAt": "2026-12-13T12:35:33.381Z",
+      "completed": true
+    },
+    {
+      "number": 40,
+      "label": "保存采购数量",
+      "startedAt": "2026-12-13T12:35:33.386Z",
+      "completed": true
+    },
+    {
+      "number": 41,
+      "label": "关闭记录详情",
+      "startedAt": "2026-12-13T12:35:33.405Z",
+      "completed": true
+    },
+    {
+      "number": 42,
+      "label": "选中两条采购记录",
+      "startedAt": "2026-12-13T12:35:39.514Z",
+      "completed": true
+    },
+    {
+      "number": 43,
+      "label": "打开现有批量填写修改",
+      "startedAt": "2026-12-13T12:35:39.539Z",
+      "completed": true
+    },
+    {
+      "number": 44,
+      "label": "批量选择项目列",
+      "startedAt": "2026-12-13T12:35:39.569Z",
+      "completed": true
+    },
+    {
+      "number": 45,
+      "label": "批量填写项目",
+      "startedAt": "2026-12-13T12:35:39.574Z",
+      "completed": true
+    },
+    {
+      "number": 46,
+      "label": "预览批量修改",
+      "startedAt": "2026-12-13T12:35:39.578Z",
+      "completed": true
+    },
+    {
+      "number": 47,
+      "label": "确认批量修改项目",
+      "startedAt": "2026-12-13T12:35:39.645Z",
+      "completed": true
+    },
+    {
+      "number": 48,
+      "label": "完成批量修改",
+      "startedAt": "2026-12-13T12:35:39.776Z",
+      "completed": true
+    }
+  ],
+  "assertions": [
+    "Synthetic requester logged in; no admin role",
+    "Starter records removed through UI; empty record baseline verified",
+    "Starter columns replaced/renamed through UI; 2 purchase records created and saved",
+    "Existing bulk fill UI set project on both records; readback matches",
+    "Zero pageerrors"
+  ],
+  "screenshots": [
+    "01-login-success-1440.png",
+    "03-bulk-project-preview-1440.png",
+    "04-prepared-purchase-1440.png"
+  ],
+  "pageErrors": [],
+  "blockedExternal": [],
+  "uiWrites": [
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/fields/fld_551a76f5-9e27-4d3d-b050-99582a99a843",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/fields/fld_5041cd34-e6fd-4fc8-a95e-6f9d310cb4cc",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/fields/fld_11e38572-8f85-4ecd-aacc-91a415c2a6ef",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/fields/fld_8e324abf-04e3-40a1-9cda-1bf88c2b9c56",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/fields/fld_a763b83e-8805-4850-af8f-51a6eafcad5f",
+      "status": 200
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/multitable/fields/fld_292895cd-edc7-43e2-bfc3-d389226ea154",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/fields",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/fields",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/fields",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/records",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/records",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    }
+  ],
+  "findings": [],
+  "roles": [
+    "user"
+  ],
+  "sheet": {
+    "id": "sheet_de1038dd-5986-4072-a938-638a96cf7b9f",
+    "baseId": "base_a5c3be8a-46c5-4e9c-bd74-d8f7d20d1344",
+    "name": "Sheet 1",
+    "description": null,
+    "seeded": true
+  },
+  "baseName": "采购申请 UI从零验收 2026-12-13T12-32-27-084Z",
+  "sheetUrl": "http://127.0.0.1:5197/multitable/sheet_de1038dd-5986-4072-a938-638a96cf7b9f/view_5950fc24-acbe-47c2-a4fd-1a5936140413?baseId=base_a5c3be8a-46c5-4e9c-bd74-d8f7d20d1344",
+  "context": {
+    "baseId": "base_a5c3be8a-46c5-4e9c-bd74-d8f7d20d1344",
+    "sheetId": "sheet_de1038dd-5986-4072-a938-638a96cf7b9f",
+    "viewId": "view_5950fc24-acbe-47c2-a4fd-1a5936140413",
+    "capabilities": {
+      "canRead": true,
+      "canCreateRecord": true,
+      "canEditRecord": true,
+      "canDeleteRecord": true,
+      "canManageFields": true,
+      "canManageSheetAccess": false,
+      "canManageViews": true,
+      "canComment": false,
+      "canManageAutomation": true,
+      "canExport": true,
+      "canSendNotification": true,
+      "canSubmitApproval": true,
+      "pitResetEnabled": false,
+      "sheetRevertEnabled": false,
+      "personalViewsEnabled": false,
+      "canDeleteSheet": true,
+      "canCopySheet": true
+    }
+  },
+  "initialFields": [
+    {
+      "id": "fld_292895cd-edc7-43e2-bfc3-d389226ea154",
+      "name": "产品名称",
+      "type": "string"
+    },
+    {
+      "id": "fld_5041cd34-e6fd-4fc8-a95e-6f9d310cb4cc",
+      "name": "数量",
+      "type": "number"
+    },
+    {
+      "id": "fld_11e38572-8f85-4ecd-aacc-91a415c2a6ef",
+      "name": "单价",
+      "type": "number"
+    },
+    {
+      "id": "fld_551a76f5-9e27-4d3d-b050-99582a99a843",
+      "name": "总价",
+      "type": "formula"
+    },
+    {
+      "id": "fld_8e324abf-04e3-40a1-9cda-1bf88c2b9c56",
+      "name": "优先级",
+      "type": "select"
+    },
+    {
+      "id": "fld_a763b83e-8805-4850-af8f-51a6eafcad5f",
+      "name": "关联",
+      "type": "string"
+    }
+  ],
+  "initialRecordCount": 5,
+  "fields": [
+    {
+      "id": "fld_292895cd-edc7-43e2-bfc3-d389226ea154",
+      "name": "采购事项",
+      "type": "string"
+    },
+    {
+      "id": "fld_58d325b0-42d9-4b0f-b3ee-8dc6ef599dfd",
+      "name": "项目",
+      "type": "string"
+    },
+    {
+      "id": "fld_b28dfda4-a180-4116-8c9d-9c623525f47a",
+      "name": "采购数量",
+      "type": "number"
+    },
+    {
+      "id": "fld_b201cfda-0851-4e78-9a01-46ba2e5b2d1e",
+      "name": "采购结果",
+      "type": "string"
+    }
+  ],
+  "recordIds": [
+    "rec_5de603d5-48b5-4bd9-82a8-c7d7a958c9ba",
+    "rec_48d0a6be-d465-4451-97e3-52f19ede83a4"
+  ],
+  "actionCount": 48,
+  "finishedAt": "2026-12-13T12:35:39.875Z"
+}

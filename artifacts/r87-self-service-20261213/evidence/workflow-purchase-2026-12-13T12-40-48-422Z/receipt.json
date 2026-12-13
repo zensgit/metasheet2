@@ -1,0 +1,116 @@
+{
+  "mode": "purchase",
+  "input": "tmp/r87-self-service-20261213/from-blank-2026-12-13T12-35-28-928Z/receipt.json",
+  "status": "blocked",
+  "sheetId": "sheet_de1038dd-5986-4072-a938-638a96cf7b9f",
+  "viewId": "view_5950fc24-acbe-47c2-a4fd-1a5936140413",
+  "templateId": "quick-start",
+  "completed": [],
+  "assertions": [],
+  "actions": [
+    "登录 requester",
+    "登录 handler",
+    "登录 reviewer",
+    "从表内新窗口创建并发布 采购申请"
+  ],
+  "screenshots": [
+    "flow-preview-1440.png",
+    "flow-preview-390.png",
+    "failure.png"
+  ],
+  "pageErrors": [],
+  "external": [],
+  "uiWrites": [
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/approval-templates",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/approval-templates/18ea0645-2539-4402-8c99-b1b0ddede63e/publish",
+      "status": 200
+    }
+  ],
+  "fields": [
+    {
+      "id": "fld_292895cd-edc7-43e2-bfc3-d389226ea154",
+      "name": "采购事项",
+      "type": "string",
+      "order": 1,
+      "property": {}
+    },
+    {
+      "id": "fld_58d325b0-42d9-4b0f-b3ee-8dc6ef599dfd",
+      "name": "项目",
+      "type": "string",
+      "order": 2,
+      "property": {}
+    },
+    {
+      "id": "fld_b28dfda4-a180-4116-8c9d-9c623525f47a",
+      "name": "采购数量",
+      "type": "number",
+      "order": 3,
+      "property": {
+        "thousands": false
+      }
+    },
+    {
+      "id": "fld_b201cfda-0851-4e78-9a01-46ba2e5b2d1e",
+      "name": "采购结果",
+      "type": "string",
+      "order": 4,
+      "property": {}
+    }
+  ],
+  "recordIds": [
+    "rec_5de603d5-48b5-4bd9-82a8-c7d7a958c9ba",
+    "rec_48d0a6be-d465-4451-97e3-52f19ede83a4"
+  ],
+  "failure": {
+    "message": "expect(locator).toHaveCount(expected) failed\n\nLocator:  locator('.batch-result-config').getByTestId('batch-config-template').locator('option[value=\"quick-start\"]')\nExpected: 1\nReceived: 0\nTimeout:  5000ms\n\nCall log:\n  - Expect \"to.have.count\" with timeout 5000ms\n  - waiting for locator('.batch-result-config').getByTestId('batch-config-template').locator('option[value=\"quick-start\"]')\n    9 × locator resolved to 0 elements\n      - unexpected value \"0\"\n",
+    "stack": "Error: expect(locator).toHaveCount(expected) failed\n\nLocator:  locator('.batch-result-config').getByTestId('batch-config-template').locator('option[value=\"quick-start\"]')\nExpected: 1\nReceived: 0\nTimeout:  5000ms\n\nCall log:\n  - Expect \"to.have.count\" with timeout 5000ms\n  - waiting for locator('.batch-result-config').getByTestId('batch-config-template').locator('option[value=\"quick-start\"]')\n    9 × locator resolved to 0 elements\n      - unexpected value \"0\"\n\n    at Proxy.<anonymous> (/private/tmp/metasheet-r87-generic-delivery-tgz-extract/metasheet-generic-candidate-v2.5.0-20261213-242b5223f-wc2/node_modules/.pnpm/playwright@1.57.0/node_modules/playwright/lib/matchers/expect.js:224:24)\n    at createFlow (file:///Users/chauhua/Documents/GitHub/metasheet/metasheet2-r87-before-site/tmp/r87-self-service-20261213/workflow-browser.mjs:111:110)\n    at runNextTicks (node:internal/process/task_queues:60:5)\n    at process.processImmediate (node:internal/timers:454:9)\n    at process.callbackTrampoline (node:internal/async_hooks:130:17)\n    at async file:///Users/chauhua/Documents/GitHub/metasheet/metasheet2-r87-before-site/tmp/r87-self-service-20261213/workflow-browser.mjs:197:29",
+    "url": "http://127.0.0.1:5197/multitable/sheet_de1038dd-5986-4072-a938-638a96cf7b9f/view_5950fc24-acbe-47c2-a4fd-1a5936140413"
+  }
+}

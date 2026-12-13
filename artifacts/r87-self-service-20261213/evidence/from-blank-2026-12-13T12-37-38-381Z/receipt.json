@@ -1,0 +1,522 @@
+{
+  "runId": "2026-12-13T12-37-38-381Z",
+  "origin": "http://127.0.0.1:5197",
+  "packageRoot": "/tmp/metasheet-r87-generic-delivery-tgz-extract/metasheet-generic-candidate-v2.5.0-20261213-242b5223f-wc2",
+  "stage": "prepare",
+  "scenario": "inspection",
+  "scenarioName": "巡检整改",
+  "status": "passed",
+  "actions": [
+    {
+      "number": 1,
+      "label": "打开登录页",
+      "startedAt": "2026-12-13T12:37:38.612Z",
+      "completed": true
+    },
+    {
+      "number": 2,
+      "label": "填写合成发起人账号",
+      "startedAt": "2026-12-13T12:37:39.017Z",
+      "completed": true
+    },
+    {
+      "number": 3,
+      "label": "填写合成密码",
+      "startedAt": "2026-12-13T12:37:39.046Z",
+      "completed": true
+    },
+    {
+      "number": 4,
+      "label": "登录",
+      "startedAt": "2026-12-13T12:37:39.073Z",
+      "completed": true
+    },
+    {
+      "number": 5,
+      "label": "打开多维表首页",
+      "startedAt": "2026-12-13T12:37:39.595Z",
+      "completed": true
+    },
+    {
+      "number": 6,
+      "label": "填写新Base名称",
+      "startedAt": "2026-12-13T12:37:39.996Z",
+      "completed": true
+    },
+    {
+      "number": 7,
+      "label": "创建Base和默认表",
+      "startedAt": "2026-12-13T12:37:40.054Z",
+      "completed": true
+    },
+    {
+      "number": 8,
+      "label": "打开新建表：巡检整改",
+      "startedAt": "2026-12-13T12:37:40.703Z",
+      "completed": true
+    },
+    {
+      "number": 9,
+      "label": "重命名数据表",
+      "startedAt": "2026-12-13T12:37:40.969Z",
+      "completed": true
+    },
+    {
+      "number": 10,
+      "label": "填写数据表名：巡检整改",
+      "startedAt": "2026-12-13T12:37:41.344Z",
+      "completed": true
+    },
+    {
+      "number": 11,
+      "label": "保存数据表名称",
+      "startedAt": "2026-12-13T12:37:41.348Z",
+      "completed": true
+    },
+    {
+      "number": 12,
+      "label": "全选新表自带的产品样例",
+      "startedAt": "2026-12-13T12:37:41.413Z",
+      "completed": true
+    },
+    {
+      "number": 13,
+      "label": "通过UI删除新建表的样例记录",
+      "startedAt": "2026-12-13T12:37:41.457Z",
+      "completed": true
+    },
+    {
+      "number": 14,
+      "label": "打开工作台字段管理",
+      "startedAt": "2026-12-13T12:37:41.598Z",
+      "completed": true
+    },
+    {
+      "number": 15,
+      "label": "删除样例字段：总价",
+      "startedAt": "2026-12-13T12:37:41.636Z",
+      "completed": true
+    },
+    {
+      "number": 16,
+      "label": "确认删除字段：总价",
+      "startedAt": "2026-12-13T12:37:41.676Z",
+      "completed": true
+    },
+    {
+      "number": 17,
+      "label": "删除样例字段：数量",
+      "startedAt": "2026-12-13T12:37:41.820Z",
+      "completed": true
+    },
+    {
+      "number": 18,
+      "label": "确认删除字段：数量",
+      "startedAt": "2026-12-13T12:37:41.851Z",
+      "completed": true
+    },
+    {
+      "number": 19,
+      "label": "删除样例字段：单价",
+      "startedAt": "2026-12-13T12:37:41.993Z",
+      "completed": true
+    },
+    {
+      "number": 20,
+      "label": "确认删除字段：单价",
+      "startedAt": "2026-12-13T12:37:42.018Z",
+      "completed": true
+    },
+    {
+      "number": 21,
+      "label": "删除样例字段：优先级",
+      "startedAt": "2026-12-13T12:37:42.152Z",
+      "completed": true
+    },
+    {
+      "number": 22,
+      "label": "确认删除字段：优先级",
+      "startedAt": "2026-12-13T12:37:42.169Z",
+      "completed": true
+    },
+    {
+      "number": 23,
+      "label": "删除样例字段：关联",
+      "startedAt": "2026-12-13T12:37:42.310Z",
+      "completed": true
+    },
+    {
+      "number": 24,
+      "label": "确认删除字段：关联",
+      "startedAt": "2026-12-13T12:37:42.339Z",
+      "completed": true
+    },
+    {
+      "number": 25,
+      "label": "重命名标题列",
+      "startedAt": "2026-12-13T12:37:42.487Z",
+      "completed": true
+    },
+    {
+      "number": 26,
+      "label": "填写标题字段名：巡检事项",
+      "startedAt": "2026-12-13T12:37:42.503Z",
+      "completed": true
+    },
+    {
+      "number": 27,
+      "label": "保存标题字段名",
+      "startedAt": "2026-12-13T12:37:42.505Z",
+      "completed": true
+    },
+    {
+      "number": 28,
+      "label": "填写字段名称：整改结果",
+      "startedAt": "2026-12-13T12:37:42.642Z",
+      "completed": true
+    },
+    {
+      "number": 29,
+      "label": "选择字段类型：整改结果",
+      "startedAt": "2026-12-13T12:37:42.646Z",
+      "completed": true
+    },
+    {
+      "number": 30,
+      "label": "添加字段：整改结果",
+      "startedAt": "2026-12-13T12:37:42.648Z",
+      "completed": true
+    },
+    {
+      "number": 31,
+      "label": "填写字段名称：核验结果",
+      "startedAt": "2026-12-13T12:37:42.790Z",
+      "completed": true
+    },
+    {
+      "number": 32,
+      "label": "选择字段类型：核验结果",
+      "startedAt": "2026-12-13T12:37:42.794Z",
+      "completed": true
+    },
+    {
+      "number": 33,
+      "label": "添加字段：核验结果",
+      "startedAt": "2026-12-13T12:37:42.796Z",
+      "completed": true
+    },
+    {
+      "number": 34,
+      "label": "关闭字段管理",
+      "startedAt": "2026-12-13T12:37:42.947Z",
+      "completed": true
+    },
+    {
+      "number": 35,
+      "label": "新增记录：配电箱标识缺失",
+      "startedAt": "2026-12-13T12:37:42.956Z",
+      "completed": true
+    },
+    {
+      "number": 36,
+      "label": "填写事项：配电箱标识缺失",
+      "startedAt": "2026-12-13T12:37:43.005Z",
+      "completed": true
+    },
+    {
+      "number": 37,
+      "label": "保存事项",
+      "startedAt": "2026-12-13T12:37:43.041Z",
+      "completed": true
+    },
+    {
+      "number": 38,
+      "label": "关闭记录详情",
+      "startedAt": "2026-12-13T12:37:43.058Z",
+      "completed": true
+    },
+    {
+      "number": 39,
+      "label": "新增记录：消防通道杂物",
+      "startedAt": "2026-12-13T12:37:43.086Z",
+      "completed": true
+    },
+    {
+      "number": 40,
+      "label": "填写事项：消防通道杂物",
+      "startedAt": "2026-12-13T12:37:43.130Z",
+      "completed": true
+    },
+    {
+      "number": 41,
+      "label": "保存事项",
+      "startedAt": "2026-12-13T12:37:43.157Z",
+      "completed": true
+    },
+    {
+      "number": 42,
+      "label": "关闭记录详情",
+      "startedAt": "2026-12-13T12:37:43.171Z",
+      "completed": true
+    }
+  ],
+  "assertions": [
+    "Synthetic requester logged in; no admin role",
+    "Base and sheet created through home UI; created sheet opened and GET verified",
+    "Starter records removed through UI; empty record baseline verified",
+    "Starter columns replaced/renamed through UI; 2 business records created and readback verified",
+    "Zero pageerrors"
+  ],
+  "screenshots": [
+    "01-login-success-1440.png",
+    "02-created-sheet-1440.png",
+    "04-prepared-inspection-1440.png"
+  ],
+  "pageErrors": [],
+  "blockedExternal": [],
+  "uiWrites": [
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/bases",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/sheets",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/multitable/sheets/sheet_6df8df14-4988-4250-aa39-d328d77d35ff",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/records/rec_fc130e83-2ebe-4c2a-991e-287302325b25",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/records/rec_8e2d7c08-be90-45d7-ab23-a020b95859b5",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/records/rec_0e7260e2-d9e4-4ace-87e5-906d3080e10d",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/records/rec_a3d75106-52a7-47f3-b3de-72f586705d7f",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/records/rec_ca3ff3c9-21f0-4c41-a0b0-875f9ef27729",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/fields/fld_7e8757d0-bfd1-4e79-b763-477a355d22d7",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/fields/fld_48305fc6-c894-4021-ae00-792f6a5b3d10",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/fields/fld_a0da775b-eb72-48c0-a1ee-847f7a724459",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/fields/fld_47359322-8c55-4de0-b77b-3827fe9b95f6",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/multitable/fields/fld_e79f8304-46f0-40f3-a22e-63dadb1f67a9",
+      "status": 200
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/multitable/fields/fld_84803907-4a68-4df7-9e78-dd1f9cf761bf",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/fields",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/fields",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/records",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/records",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    }
+  ],
+  "findings": [
+    {
+      "kind": "onboarding",
+      "message": "New Base creates starter product fields and records; not an empty sheet.",
+      "fields": 6,
+      "records": 5
+    }
+  ],
+  "roles": [
+    "user"
+  ],
+  "sheet": {
+    "id": "sheet_6df8df14-4988-4250-aa39-d328d77d35ff",
+    "baseId": "base_45c0e495-8b14-4555-a8b6-104f9f025536",
+    "name": "巡检整改",
+    "description": null,
+    "seeded": true
+  },
+  "baseName": "巡检整改 UI从零验收 2026-12-13T12-37-38-381Z",
+  "sheetUrl": "http://127.0.0.1:5197/multitable/sheet_6df8df14-4988-4250-aa39-d328d77d35ff/view_56fd5a37-2c78-4a07-9b05-ab7d188dff4e?baseId=base_45c0e495-8b14-4555-a8b6-104f9f025536",
+  "context": {
+    "baseId": "base_45c0e495-8b14-4555-a8b6-104f9f025536",
+    "sheetId": "sheet_6df8df14-4988-4250-aa39-d328d77d35ff",
+    "viewId": "view_56fd5a37-2c78-4a07-9b05-ab7d188dff4e",
+    "capabilities": {
+      "canRead": true,
+      "canCreateRecord": true,
+      "canEditRecord": true,
+      "canDeleteRecord": true,
+      "canManageFields": true,
+      "canManageSheetAccess": false,
+      "canManageViews": true,
+      "canComment": false,
+      "canManageAutomation": true,
+      "canExport": true,
+      "canSendNotification": true,
+      "canSubmitApproval": true,
+      "pitResetEnabled": false,
+      "sheetRevertEnabled": false,
+      "personalViewsEnabled": false,
+      "canDeleteSheet": true,
+      "canCopySheet": true
+    }
+  },
+  "initialFields": [
+    {
+      "id": "fld_84803907-4a68-4df7-9e78-dd1f9cf761bf",
+      "name": "产品名称",
+      "type": "string"
+    },
+    {
+      "id": "fld_48305fc6-c894-4021-ae00-792f6a5b3d10",
+      "name": "数量",
+      "type": "number"
+    },
+    {
+      "id": "fld_a0da775b-eb72-48c0-a1ee-847f7a724459",
+      "name": "单价",
+      "type": "number"
+    },
+    {
+      "id": "fld_7e8757d0-bfd1-4e79-b763-477a355d22d7",
+      "name": "总价",
+      "type": "formula"
+    },
+    {
+      "id": "fld_47359322-8c55-4de0-b77b-3827fe9b95f6",
+      "name": "优先级",
+      "type": "select"
+    },
+    {
+      "id": "fld_e79f8304-46f0-40f3-a22e-63dadb1f67a9",
+      "name": "关联",
+      "type": "string"
+    }
+  ],
+  "initialRecordCount": 5,
+  "initialRecordIds": [
+    "rec_0e7260e2-d9e4-4ace-87e5-906d3080e10d",
+    "rec_8e2d7c08-be90-45d7-ab23-a020b95859b5",
+    "rec_a3d75106-52a7-47f3-b3de-72f586705d7f",
+    "rec_ca3ff3c9-21f0-4c41-a0b0-875f9ef27729",
+    "rec_fc130e83-2ebe-4c2a-991e-287302325b25"
+  ],
+  "fields": [
+    {
+      "id": "fld_84803907-4a68-4df7-9e78-dd1f9cf761bf",
+      "name": "巡检事项",
+      "type": "string"
+    },
+    {
+      "id": "fld_c3ab67bc-f9da-439f-ab0a-4be382b87abc",
+      "name": "整改结果",
+      "type": "string"
+    },
+    {
+      "id": "fld_4bf4c074-fc37-4301-84e4-bebab2670e61",
+      "name": "核验结果",
+      "type": "string"
+    }
+  ],
+  "recordIds": [
+    "rec_e5e6299b-334b-45b7-88a1-e41c919b0a30",
+    "rec_e523b473-d1e5-49b5-ae67-5820410f70e4"
+  ],
+  "rows": [
+    {
+      "id": "rec_e5e6299b-334b-45b7-88a1-e41c919b0a30",
+      "version": 2,
+      "data": {
+        "fld_84803907-4a68-4df7-9e78-dd1f9cf761bf": "配电箱标识缺失"
+      }
+    },
+    {
+      "id": "rec_e523b473-d1e5-49b5-ae67-5820410f70e4",
+      "version": 2,
+      "data": {
+        "fld_84803907-4a68-4df7-9e78-dd1f9cf761bf": "消防通道杂物"
+      }
+    }
+  ],
+  "actionCount": 42,
+  "finishedAt": "2026-12-13T12:37:43.271Z"
+}

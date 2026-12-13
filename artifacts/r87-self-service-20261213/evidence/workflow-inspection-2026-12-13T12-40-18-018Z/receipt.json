@@ -1,0 +1,107 @@
+{
+  "mode": "inspection",
+  "input": "tmp/r87-self-service-20261213/from-blank-2026-12-13T12-37-38-381Z/receipt.json",
+  "status": "blocked",
+  "sheetId": "sheet_6df8df14-4988-4250-aa39-d328d77d35ff",
+  "viewId": "view_56fd5a37-2c78-4a07-9b05-ab7d188dff4e",
+  "templateId": "quick-start",
+  "completed": [],
+  "assertions": [],
+  "actions": [
+    "登录 requester",
+    "登录 handler",
+    "登录 reviewer",
+    "从表内新窗口创建并发布 巡检整改"
+  ],
+  "screenshots": [
+    "flow-preview-1440.png",
+    "flow-preview-390.png",
+    "failure.png"
+  ],
+  "pageErrors": [],
+  "external": [],
+  "uiWrites": [
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/approval-templates",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/approval-templates/4f5bd61c-2112-4213-8fd9-54e64c78a6b0/publish",
+      "status": 200
+    }
+  ],
+  "fields": [
+    {
+      "id": "fld_84803907-4a68-4df7-9e78-dd1f9cf761bf",
+      "name": "巡检事项",
+      "type": "string",
+      "order": 1,
+      "property": {}
+    },
+    {
+      "id": "fld_c3ab67bc-f9da-439f-ab0a-4be382b87abc",
+      "name": "整改结果",
+      "type": "string",
+      "order": 2,
+      "property": {}
+    },
+    {
+      "id": "fld_4bf4c074-fc37-4301-84e4-bebab2670e61",
+      "name": "核验结果",
+      "type": "string",
+      "order": 3,
+      "property": {}
+    }
+  ],
+  "recordIds": [
+    "rec_e5e6299b-334b-45b7-88a1-e41c919b0a30",
+    "rec_e523b473-d1e5-49b5-ae67-5820410f70e4"
+  ],
+  "failure": {
+    "message": "expect(locator).toHaveCount(expected) failed\n\nLocator:  locator('.batch-result-config').getByTestId('batch-config-template').locator('option[value=\"quick-start\"]')\nExpected: 1\nReceived: 0\nTimeout:  5000ms\n\nCall log:\n  - Expect \"to.have.count\" with timeout 5000ms\n  - waiting for locator('.batch-result-config').getByTestId('batch-config-template').locator('option[value=\"quick-start\"]')\n    9 × locator resolved to 0 elements\n      - unexpected value \"0\"\n",
+    "stack": "Error: expect(locator).toHaveCount(expected) failed\n\nLocator:  locator('.batch-result-config').getByTestId('batch-config-template').locator('option[value=\"quick-start\"]')\nExpected: 1\nReceived: 0\nTimeout:  5000ms\n\nCall log:\n  - Expect \"to.have.count\" with timeout 5000ms\n  - waiting for locator('.batch-result-config').getByTestId('batch-config-template').locator('option[value=\"quick-start\"]')\n    9 × locator resolved to 0 elements\n      - unexpected value \"0\"\n\n    at Proxy.<anonymous> (/private/tmp/metasheet-r87-generic-delivery-tgz-extract/metasheet-generic-candidate-v2.5.0-20261213-242b5223f-wc2/node_modules/.pnpm/playwright@1.57.0/node_modules/playwright/lib/matchers/expect.js:224:24)\n    at createFlow (file:///Users/chauhua/Documents/GitHub/metasheet/metasheet2-r87-before-site/tmp/r87-self-service-20261213/workflow-browser.mjs:108:110)\n    at runNextTicks (node:internal/process/task_queues:60:5)\n    at process.processImmediate (node:internal/timers:454:9)\n    at process.callbackTrampoline (node:internal/async_hooks:130:17)\n    at async file:///Users/chauhua/Documents/GitHub/metasheet/metasheet2-r87-before-site/tmp/r87-self-service-20261213/workflow-browser.mjs:194:29",
+    "url": "http://127.0.0.1:5197/multitable/sheet_6df8df14-4988-4250-aa39-d328d77d35ff/view_56fd5a37-2c78-4a07-9b05-ab7d188dff4e"
+  }
+}

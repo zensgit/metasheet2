@@ -1,0 +1,193 @@
+{
+  "runId": "2026-12-13T12-41-10-288Z",
+  "origin": "http://127.0.0.1:5197",
+  "packageRoot": "/tmp/metasheet-r87-generic-delivery-tgz-extract/metasheet-generic-candidate-v2.5.0-20261213-242b5223f-wc2",
+  "stage": "blank",
+  "scenario": "purchase",
+  "scenarioName": "采购申请",
+  "status": "passed",
+  "actions": [
+    {
+      "number": 1,
+      "label": "打开登录页",
+      "startedAt": "2026-12-13T12:41:10.700Z",
+      "completed": true
+    },
+    {
+      "number": 2,
+      "label": "填写合成发起人账号",
+      "startedAt": "2026-12-13T12:41:11.222Z",
+      "completed": true
+    },
+    {
+      "number": 3,
+      "label": "填写合成密码",
+      "startedAt": "2026-12-13T12:41:11.276Z",
+      "completed": true
+    },
+    {
+      "number": 4,
+      "label": "登录",
+      "startedAt": "2026-12-13T12:41:11.298Z",
+      "completed": true
+    },
+    {
+      "number": 5,
+      "label": "打开多维表首页",
+      "startedAt": "2026-12-13T12:41:11.649Z",
+      "completed": true
+    },
+    {
+      "number": 6,
+      "label": "填写新Base名称",
+      "startedAt": "2026-12-13T12:41:11.950Z",
+      "completed": true
+    },
+    {
+      "number": 7,
+      "label": "取消添加示例字段和记录",
+      "startedAt": "2026-12-13T12:41:11.987Z",
+      "completed": true
+    },
+    {
+      "number": 8,
+      "label": "创建Base和默认表",
+      "startedAt": "2026-12-13T12:41:12.171Z",
+      "completed": true
+    },
+    {
+      "number": 9,
+      "label": "从空白表打开字段管理",
+      "startedAt": "2026-12-13T12:41:12.773Z",
+      "completed": true
+    },
+    {
+      "number": 10,
+      "label": "填写首个业务字段名称",
+      "startedAt": "2026-12-13T12:41:12.814Z",
+      "completed": true
+    },
+    {
+      "number": 11,
+      "label": "创建首个业务字段",
+      "startedAt": "2026-12-13T12:41:12.819Z",
+      "completed": true
+    },
+    {
+      "number": 12,
+      "label": "关闭字段管理",
+      "startedAt": "2026-12-13T12:41:12.970Z",
+      "completed": true
+    },
+    {
+      "number": 13,
+      "label": "重新打开空白表核验字段持久化",
+      "startedAt": "2026-12-13T12:41:12.991Z",
+      "completed": true
+    }
+  ],
+  "assertions": [
+    "Synthetic requester logged in; no admin role",
+    "Base and sheet created through home UI; created sheet opened and GET verified",
+    "Unchecked option sent seed:false; opened sheet has zero fields and zero records",
+    "Ordinary user added a business field through field manager; persisted after reload, still zero records",
+    "Zero pageerrors"
+  ],
+  "screenshots": [
+    "01-login-success-1440.png",
+    "02-blank-option-1440.png",
+    "02-blank-option-390.png",
+    "02-created-sheet-1440.png",
+    "03-true-blank-sheet-1440.png",
+    "04-first-business-field-1440.png"
+  ],
+  "pageErrors": [],
+  "blockedExternal": [],
+  "uiWrites": [
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/bases",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/sheets",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/fields",
+      "status": 201
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    }
+  ],
+  "findings": [],
+  "roles": [
+    "user"
+  ],
+  "sheet": {
+    "id": "sheet_4eda8f3e-2ec4-44f1-b2f5-1522ac5ef3c2",
+    "baseId": "base_33687293-95ea-428b-aec0-822ca4396f1f",
+    "name": "Sheet 1",
+    "description": null,
+    "seeded": false
+  },
+  "baseName": "真正空白表 UI验收 2026-12-13T12-41-10-288Z",
+  "sheetUrl": "http://127.0.0.1:5197/multitable/sheet_4eda8f3e-2ec4-44f1-b2f5-1522ac5ef3c2/view_b59b2ab4-c54d-4481-8307-9dffac752076?baseId=base_33687293-95ea-428b-aec0-822ca4396f1f",
+  "context": {
+    "baseId": "base_33687293-95ea-428b-aec0-822ca4396f1f",
+    "sheetId": "sheet_4eda8f3e-2ec4-44f1-b2f5-1522ac5ef3c2",
+    "viewId": "view_b59b2ab4-c54d-4481-8307-9dffac752076",
+    "capabilities": {
+      "canRead": true,
+      "canCreateRecord": true,
+      "canEditRecord": true,
+      "canDeleteRecord": true,
+      "canManageFields": true,
+      "canManageSheetAccess": false,
+      "canManageViews": true,
+      "canComment": false,
+      "canManageAutomation": true,
+      "canExport": true,
+      "canSendNotification": true,
+      "canSubmitApproval": true,
+      "pitResetEnabled": false,
+      "sheetRevertEnabled": false,
+      "personalViewsEnabled": false,
+      "canDeleteSheet": true,
+      "canCopySheet": true
+    }
+  },
+  "initialFields": [],
+  "initialRecordCount": 0,
+  "initialRecordIds": [],
+  "fields": [
+    {
+      "id": "fld_6c7dd588-041f-4ed3-a55b-061eb496cd64",
+      "name": "业务事项",
+      "type": "string"
+    }
+  ],
+  "recordIds": [],
+  "actionCount": 13,
+  "finishedAt": "2026-12-13T12:41:13.701Z"
+}

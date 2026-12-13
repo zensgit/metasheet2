@@ -1,0 +1,168 @@
+{
+  "runId": "2026-12-13T12-32-27-084Z",
+  "origin": "http://127.0.0.1:5197",
+  "packageRoot": "/tmp/metasheet-r87-generic-delivery-tgz-extract/metasheet-generic-candidate-v2.5.0-20261213-242b5223f-wc2",
+  "stage": "create",
+  "status": "passed",
+  "actions": [
+    {
+      "number": 1,
+      "label": "打开登录页",
+      "startedAt": "2026-12-13T12:32:27.666Z",
+      "completed": true
+    },
+    {
+      "number": 2,
+      "label": "填写合成发起人账号",
+      "startedAt": "2026-12-13T12:32:28.118Z",
+      "completed": true
+    },
+    {
+      "number": 3,
+      "label": "填写合成密码",
+      "startedAt": "2026-12-13T12:32:28.161Z",
+      "completed": true
+    },
+    {
+      "number": 4,
+      "label": "登录",
+      "startedAt": "2026-12-13T12:32:28.179Z",
+      "completed": true
+    },
+    {
+      "number": 5,
+      "label": "打开多维表首页",
+      "startedAt": "2026-12-13T12:32:28.682Z",
+      "completed": true
+    },
+    {
+      "number": 6,
+      "label": "填写新Base名称",
+      "startedAt": "2026-12-13T12:32:28.897Z",
+      "completed": true
+    },
+    {
+      "number": 7,
+      "label": "创建Base和默认表",
+      "startedAt": "2026-12-13T12:32:28.938Z",
+      "completed": true
+    }
+  ],
+  "assertions": [
+    "Synthetic requester logged in; no admin role",
+    "Base and sheet created through home UI; created sheet opened and GET verified",
+    "Zero pageerrors"
+  ],
+  "screenshots": [
+    "01-login-success-1440.png",
+    "02-created-sheet-1440.png"
+  ],
+  "pageErrors": [],
+  "blockedExternal": [],
+  "uiWrites": [
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/bases",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/sheets",
+      "status": 200
+    }
+  ],
+  "findings": [
+    {
+      "kind": "onboarding",
+      "message": "New Base creates starter product fields and records; not an empty sheet.",
+      "fields": 6,
+      "records": 5
+    }
+  ],
+  "roles": [
+    "user"
+  ],
+  "sheet": {
+    "id": "sheet_de1038dd-5986-4072-a938-638a96cf7b9f",
+    "baseId": "base_a5c3be8a-46c5-4e9c-bd74-d8f7d20d1344",
+    "name": "Sheet 1",
+    "description": null,
+    "seeded": true
+  },
+  "baseName": "采购申请 UI从零验收 2026-12-13T12-32-27-084Z",
+  "sheetUrl": "http://127.0.0.1:5197/multitable/sheet_de1038dd-5986-4072-a938-638a96cf7b9f/view_5950fc24-acbe-47c2-a4fd-1a5936140413?baseId=base_a5c3be8a-46c5-4e9c-bd74-d8f7d20d1344",
+  "context": {
+    "baseId": "base_a5c3be8a-46c5-4e9c-bd74-d8f7d20d1344",
+    "sheetId": "sheet_de1038dd-5986-4072-a938-638a96cf7b9f",
+    "viewId": "view_5950fc24-acbe-47c2-a4fd-1a5936140413",
+    "capabilities": {
+      "canRead": true,
+      "canCreateRecord": true,
+      "canEditRecord": true,
+      "canDeleteRecord": true,
+      "canManageFields": true,
+      "canManageSheetAccess": false,
+      "canManageViews": true,
+      "canComment": false,
+      "canManageAutomation": true,
+      "canExport": true,
+      "canSendNotification": true,
+      "canSubmitApproval": true,
+      "pitResetEnabled": false,
+      "sheetRevertEnabled": false,
+      "personalViewsEnabled": false,
+      "canDeleteSheet": true,
+      "canCopySheet": true
+    }
+  },
+  "initialFields": [
+    {
+      "id": "fld_292895cd-edc7-43e2-bfc3-d389226ea154",
+      "name": "产品名称",
+      "type": "string"
+    },
+    {
+      "id": "fld_5041cd34-e6fd-4fc8-a95e-6f9d310cb4cc",
+      "name": "数量",
+      "type": "number"
+    },
+    {
+      "id": "fld_11e38572-8f85-4ecd-aacc-91a415c2a6ef",
+      "name": "单价",
+      "type": "number"
+    },
+    {
+      "id": "fld_551a76f5-9e27-4d3d-b050-99582a99a843",
+      "name": "总价",
+      "type": "formula"
+    },
+    {
+      "id": "fld_8e324abf-04e3-40a1-9cda-1bf88c2b9c56",
+      "name": "优先级",
+      "type": "select"
+    },
+    {
+      "id": "fld_a763b83e-8805-4850-af8f-51a6eafcad5f",
+      "name": "关联",
+      "type": "string"
+    }
+  ],
+  "initialRecordCount": 5,
+  "actionCount": 7,
+  "finishedAt": "2026-12-13T12:32:31.020Z"
+}

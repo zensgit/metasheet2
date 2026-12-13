@@ -1,0 +1,18 @@
+{
+  "pageErrors": [],
+  "blockedExternal": [],
+  "widths": [
+    1440,
+    390
+  ],
+  "businessWrites": [
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe"
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe"
+    }
+  ]
+}
