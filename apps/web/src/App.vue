@@ -1163,6 +1163,7 @@ html, body {
 /* The two badges sit against their label: the link gives up its right padding to the badge but
    for a 4px gap, and the badge is positioned so that it paints above the link's hover pill.
    Three classes deep, so this outranks the badges' own scoped rules. The margins follow the link padding of each width tier below. */
+.nav-links .work-center-nav > .work-center-nav__mark,
 .nav-links .nav-approvals > .approval-todo-badge,
 .nav-links .work-center-nav > .work-center-nav__badge {
   position: relative;
@@ -1220,6 +1221,7 @@ html, body {
     font-size: 14px;
   }
 
+  .nav-links .work-center-nav > .work-center-nav__mark,
   .nav-links .nav-approvals > .approval-todo-badge,
   .nav-links .work-center-nav > .work-center-nav__badge {
     margin-left: -8px;
@@ -1241,6 +1243,7 @@ html, body {
     padding: 8px 10px;
   }
 
+  .nav-links .work-center-nav > .work-center-nav__mark,
   .nav-links .nav-approvals > .approval-todo-badge,
   .nav-links .work-center-nav > .work-center-nav__badge {
     margin-left: -6px;

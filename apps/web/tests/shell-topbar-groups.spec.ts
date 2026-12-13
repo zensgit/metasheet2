@@ -1024,7 +1024,9 @@ describe('top bar: who gives way when the bar is tight (stylesheet contract)', (
     const marginLeft = (declarations: string): number => Number(declarations.match(/margin-left:\s*(-?\d+)px;/)?.[1] ?? Number.NaN)
     const badge = '.nav-links .work-center-nav > .work-center-nav__badge'
 
-    // (The approvals badge shares each of these rules: its selector is the line above.)
+    // The unavailable marker replaces the total and must occupy the same space.
+    expect(style.match(/\.nav-links \.work-center-nav > \.work-center-nav__mark,\s+\.nav-links \.nav-approvals > \.approval-todo-badge,\s+\.nav-links \.work-center-nav > \.work-center-nav__badge \{/g)).toHaveLength(3)
+    expect(rule(style, badge)).toContain('align-self: center;')
     const tiers = [
       { link: rule(style, '.nav-link'), badge: rule(style, badge) },
       { link: ruleIn(media(1439), '.nav-link'), badge: ruleIn(media(1439), badge) },
