@@ -437,9 +437,7 @@ on:
       # templateDetailI18n below, which were added here retroactively) — without this block, a
       # future edit touching only `apps/web/src/todo/**` (not ApprovalTodoBadge.vue) would not have
       # triggered this lane at all.
-      - 'apps/web/src/todo/api.ts'
-      - 'apps/web/src/todo/useTodoCountsRealtime.ts'
-      - 'apps/web/src/todo/views/TodoCenterView.vue'
+      - 'apps/web/src/todo/**'
       - 'apps/web/tests/todoApi.spec.ts'
       - 'apps/web/tests/todoCountsRealtime.spec.ts'
       - 'apps/web/tests/TodoCenterView.spec.ts'
@@ -926,9 +924,7 @@ on:
       # templateDetailI18n below, which were added here retroactively) — without this block, a
       # future edit touching only `apps/web/src/todo/**` (not ApprovalTodoBadge.vue) would not have
       # triggered this lane at all.
-      - 'apps/web/src/todo/api.ts'
-      - 'apps/web/src/todo/useTodoCountsRealtime.ts'
-      - 'apps/web/src/todo/views/TodoCenterView.vue'
+      - 'apps/web/src/todo/**'
       - 'apps/web/tests/todoApi.spec.ts'
       - 'apps/web/tests/todoCountsRealtime.spec.ts'
       - 'apps/web/tests/TodoCenterView.spec.ts'
