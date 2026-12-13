@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { APIRequestContext, Page } from '@playwright/test'
 
@@ -110,5 +114,74 @@ describe('multitable E2E helper environment bootstrap', () => {
       'metasheet_token',
       'token',
     ])
+  })
+})
+
+const groups = [['grid-editing', 6], ['record-drawer', 5], ['attachments', 3], ['session-switch', 3]] as const
+
+function suites() {
+  return groups.map(([name, count]) => ({
+    file: `multitable-${name}.e2e.spec.ts`,
+    specs: Array.from({ length: count }, (_, i) => ({
+      id: `${name}-${i + 1}`, ok: true, line: i + 1,
+      tests: [{
+        projectName: 'chromium', status: 'expected', expectedStatus: 'passed',
+        results: [{ status: 'passed', retry: 0, errors: [], attachments: [] }],
+      }],
+    })),
+  }))
+}
+
+type Rows = ReturnType<typeof suites>
+type Report = { ok: boolean, cases: { file: string, line: number, passed: boolean }[] }
+
+function run(tune?: (rows: Rows) => void, code = '0', errors: string[] = []) {
+  const dir = mkdtempSync(join(tmpdir(), 'editing-report-'))
+  try {
+    const rows = suites()
+    tune?.(rows)
+    writeFileSync(join(dir, 'results.json'), JSON.stringify({
+      config: { workers: 1, projects: [{ name: 'chromium', retries: 0 }], shard: null },
+      errors, stats: { expected: 17, unexpected: 0, skipped: 0, flaky: 0 }, suites: rows,
+    }))
+    mkdirSync(join(dir, 'evidence'))
+    const child = spawnSync(process.execPath, ['tests/e2e/editing-report.mjs', dir, code])
+    const report = JSON.parse(readFileSync(join(dir, 'evidence', 'report.json'), 'utf8')) as Report
+    return { status: child.status, report }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+describe('editing report', () => {
+  it('accepts a complete synthetic control', () => {
+    const got = run()
+    expect(got.status).toBe(0)
+    expect(got.report.ok).toBe(true)
+    expect(got.report.cases).toHaveLength(17)
+    expect(got.report.cases.every((item) => item.passed)).toBe(true)
+  })
+
+  it.each<[string, ((rows: Rows) => void) | undefined, string, string[]]>([
+    ['skipped hidden behind green counts', (rows) => {
+      const test = rows[0].specs[0].tests[0]
+      test.status = 'skipped'
+      test.expectedStatus = 'skipped'
+      test.results[0].status = 'skipped'
+    }, '0', []],
+    ['expected failure hidden behind green counts', (rows) => {
+      const test = rows[1].specs[0].tests[0]
+      test.expectedStatus = 'failed'
+      test.results[0].status = 'failed'
+    }, '0', []],
+    ['duplicate id', (rows) => { rows[0].specs[1].id = rows[0].specs[0].id }, '0', []],
+    ['retry', (rows) => { rows[2].specs[0].tests[0].results[0].retry = 1 }, '0', []],
+    ['missing case', (rows) => { rows[3].specs.pop() }, '0', []],
+    ['runner error', undefined, '0', ['runner error']],
+    ['nonzero playwright status', undefined, '1', []],
+  ])('rejects %s', (_name, tune, code, errors) => {
+    const got = run(tune, code, errors)
+    expect(got.status).toBe(1)
+    expect(got.report.ok).toBe(false)
   })
 })
