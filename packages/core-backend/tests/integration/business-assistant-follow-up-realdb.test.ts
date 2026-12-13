@@ -8,6 +8,7 @@ import { Pool } from 'pg'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { poolManager as MainPool } from '../../src/integration/db/connection-pool'
+import { up as createFollowUp } from '../../src/db/migrations/zzzz20261211121500_business_assistant_follow_up'
 import { down as removeDates, up as addDates } from '../../src/db/migrations/zzzz20261213090000_business_assistant_follow_up_due_date'
 
 const suffix = randomUUID().slice(0, 8)
@@ -863,30 +864,65 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
     } finally { await q('UPDATE meta_sheets SET business_assistant_disabled=false WHERE id=$1',[sheetId]) }
   })
 
-  it('allows rollback before use and refuses to strand a four-field receipt or discard an existing date', async () => {
+  async function withLegacyReceipt(check: (conn: Kysely<unknown>) => Promise<void>) {
     const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 })
     const db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool }) })
     try {
       await db.connection().execute(async conn => {
-        // Resolve the actual migration statements only against this connection's temporary tables.
+        // Keep both migrations and their foreign keys entirely in this connection's temp schema.
         await sql`SET search_path TO pg_temp`.execute(conn)
-        await sql`CREATE TEMP TABLE business_assistant_follow_up_tables (field_ids jsonb)`.execute(conn)
-        await sql`CREATE TEMP TABLE business_assistant_follow_up_items (position integer)`.execute(conn)
-        await sql`INSERT INTO business_assistant_follow_up_items VALUES (1)`.execute(conn)
-        await addDates(conn)
-        expect((await sql`SELECT due_date FROM business_assistant_follow_up_items`.execute(conn)).rows).toEqual([{ due_date: null }])
-        await removeDates(conn)
-        await addDates(conn)
-        await sql`INSERT INTO business_assistant_follow_up_tables VALUES ('{"dueDate":"column"}')`.execute(conn)
-        await expect(removeDates(conn)).rejects.toThrow('BUSINESS_ASSISTANT_FOLLOW_UP_DUE_DATE_IN_USE')
-        await sql`DELETE FROM business_assistant_follow_up_tables`.execute(conn)
-        await sql`UPDATE business_assistant_follow_up_items SET due_date = DATE '2028-02-29'`.execute(conn)
-        await expect(removeDates(conn)).rejects.toThrow('BUSINESS_ASSISTANT_FOLLOW_UP_DUE_DATE_IN_USE')
-        expect((await sql`SELECT due_date::text FROM business_assistant_follow_up_items`.execute(conn)).rows).toEqual([{ due_date: '2028-02-29' }])
+        await sql`CREATE TEMP TABLE meta_sheets (id text PRIMARY KEY)`.execute(conn)
+        await sql`CREATE TEMP TABLE meta_views (id text PRIMARY KEY)`.execute(conn)
+        await createFollowUp(conn)
+        await sql`INSERT INTO meta_sheets VALUES ('sheet')`.execute(conn)
+        await sql`INSERT INTO meta_views VALUES ('view')`.execute(conn)
+        await sql`INSERT INTO business_assistant_follow_up_tables
+          (sheet_id, view_id, tenant_id, actor_id, source, disclosure, field_ids)
+          VALUES ('sheet', 'view', 'tenant', 'actor', '{}', '{}', '{"status":"s","owner":"o","note":"n"}')`.execute(conn)
+        await sql`INSERT INTO business_assistant_follow_up_items
+          (id, sheet_id, source_record_id, position, status, owner, note, version)
+          VALUES (gen_random_uuid(), 'sheet', 'record', 1, '跟进中', '同事', '已有意见', 7)`.execute(conn)
+        await check(conn)
       })
     } finally {
       await db.destroy()
     }
+  }
+
+  it('preserves migrated work and three-field receipts and enforces date bounds in PostgreSQL', async () => {
+    await withLegacyReceipt(async conn => {
+      const snapshot = async () => (await sql`
+        SELECT to_jsonb(t) AS receipt, to_jsonb(i) - 'due_date' AS work
+        FROM business_assistant_follow_up_tables t JOIN business_assistant_follow_up_items i USING (sheet_id)
+      `.execute(conn)).rows
+      const before = await snapshot()
+      expect(before).toHaveLength(1)
+      await addDates(conn)
+      expect(await snapshot()).toEqual(before)
+      const dates = async () => (await sql`SELECT due_date::text FROM business_assistant_follow_up_items`.execute(conn)).rows
+      expect(await dates()).toEqual([{ due_date: null }])
+      for (const [valid, outside] of [['0001-01-01', '0001-12-31 BC'], ['9999-12-31', '10000-01-01']]) {
+        await sql`UPDATE business_assistant_follow_up_items SET due_date = ${valid}::date`.execute(conn)
+        await expect(sql`UPDATE business_assistant_follow_up_items SET due_date = ${outside}::date`.execute(conn))
+          .rejects.toMatchObject({ code: '23514' })
+        expect(await dates()).toEqual([{ due_date: valid }])
+      }
+      expect(await snapshot()).toEqual(before)
+    })
+  })
+
+  it('allows rollback before use and refuses to strand a four-field receipt or discard an existing date', async () => {
+    await withLegacyReceipt(async conn => {
+      await addDates(conn)
+      await removeDates(conn)
+      await addDates(conn)
+      await sql`UPDATE business_assistant_follow_up_tables SET field_ids = field_ids || '{"dueDate":"column"}'::jsonb`.execute(conn)
+      await expect(removeDates(conn)).rejects.toThrow('BUSINESS_ASSISTANT_FOLLOW_UP_DUE_DATE_IN_USE')
+      await sql`UPDATE business_assistant_follow_up_tables SET field_ids = field_ids - 'dueDate'`.execute(conn)
+      await sql`UPDATE business_assistant_follow_up_items SET due_date = DATE '2028-02-29'`.execute(conn)
+      await expect(removeDates(conn)).rejects.toThrow('BUSINESS_ASSISTANT_FOLLOW_UP_DUE_DATE_IN_USE')
+      expect((await sql`SELECT due_date::text FROM business_assistant_follow_up_items`.execute(conn)).rows).toEqual([{ due_date: '2028-02-29' }])
+    })
   })
 
   it('validates calendar days, preserves omitted due dates and clears only with a current version', async () => {
