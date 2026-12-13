@@ -172,6 +172,38 @@ describe('todo center view', () => {
     }
   })
 
+  it.each([false, true])('restores the remounted list only after a same-session refresh (switch %s)', async (switchSession) => {
+    const { createRouter, createMemoryHistory } = await import('vue-router')
+    const { installTodoReturn, rememberTodoPosition } = await import('../src/todo/todoReturn')
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/todo', name: 'todo-center', component: {} },
+        { path: '/tasks/:id', name: 'task-detail', component: {} },
+      ],
+    })
+    localStorage.setItem(TOKEN_KEYS[0], 'viewer-a')
+    const stop = installTodoReturn(router)
+    try {
+      await router.push('/todo')
+      rememberTodoPosition('/tasks/x', { scrollTop: 317, source: 'task', sort: 'due', page: 1 })
+      await router.push('/tasks/x')
+      await router.push('/todo')
+      let finish!: (value: unknown) => void
+      getTodoItemsSpy.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      const root = await mountView()
+      root.classList.add('app-main')
+      expect(root.scrollTop).toBe(0)
+      if (switchSession) localStorage.setItem(TOKEN_KEYS[0], 'viewer-b')
+      finish({ items: rows('task', 2), sources: { task: 'ok' } })
+      await flushUi()
+      expect(root.scrollTop).toBe(switchSession ? 0 : 317)
+      expect(root.querySelectorAll('[data-testid="todo-center-item"]')).toHaveLength(switchSession ? 0 : 2)
+    } finally {
+      stop()
+    }
+  })
+
   it('renders an ok source\'s items, each linking to its href', async () => {
     getTodoItemsSpy.mockResolvedValue({
       items: [

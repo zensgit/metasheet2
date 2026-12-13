@@ -219,7 +219,7 @@ import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { rememberTodoPosition, takeTodoPosition } from '../todoReturn'
 import { getTodoItems, type PendingItem, type PendingSourceStatus, type TodoItemsResponse } from '../api'
 import { useLocale } from '../../composables/useLocale'
-import { getAuthPrincipalKey, onAuthPrincipalChange } from '../../composables/authPrincipal'
+import { getAuthPrincipalKey, onAuthPrincipalChange, readAuthSessionSignature } from '../../composables/authPrincipal'
 import { useTodoCountsRealtime, type TodoCountsUpdatedPayload } from '../useTodoCountsRealtime'
 import { isCancelRoundWorkflow } from '../../approvals/cancelRound'
 import { TASKS_SIGNAL_WINDOW_MS } from '../../tasks/useTasksBadge'
@@ -379,19 +379,28 @@ let disposed = false
 async function refresh(): Promise<void> {
   generation += 1
   const mine = generation
+  const signature = readAuthSessionSignature()
+  function current(): boolean {
+    if (disposed || mine !== generation) return false
+    if (signature !== 'invalid' && signature === readAuthSessionSignature()) return true
+    restore = null
+    groups.value = []
+    return false
+  }
+  if (!current()) return
   try {
     const result = await getTodoItems()
-    if (mine !== generation) return // superseded — see 判据 E note above
+    if (!current()) return
     applyResult(result)
     if (restore) {
       await nextTick()
-      if (disposed || mine !== generation || !restore) return
+      if (!current() || !restore) return
       const main = root.value?.closest('.app-main')
       if (main) main.scrollTop = restore.scrollTop
       restore = null
     }
   } catch {
-    if (mine !== generation) return
+    if (!current()) return
     applyResult(null)
   }
 }
@@ -438,6 +447,7 @@ try {
 }
 
 const unsubscribeAuthPrincipal = onAuthPrincipalChange(() => {
+  acceptPushes = false
   closeTaskSignalWindow()
   generation += 1
   restore = null

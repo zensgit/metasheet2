@@ -276,47 +276,30 @@ describe('app-level approval todo badge', () => {
     expect(root.querySelector('a[href="/tasks"]')).toBeNull()
   })
 
-  it('updates from the realtime counts composable without any further fetch', async () => {
+  it('re-reads the approval count with the current viewer permissions on realtime updates', async () => {
     getTodoCountSpy.mockResolvedValue({ count: 1, sources: { approval: 'ok' } })
     const root = await mountApp()
     expect(badgeOf(root)?.textContent?.trim()).toBe('1')
-
-    const fetchCallsBefore = getTodoCountSpy.mock.calls.length
-    expect(capturedOnCountsUpdated).toBeTypeOf('function')
-    capturedOnCountsUpdated!({ count: 4, sources: { approval: 'ok' } })
+    const before = getTodoCountSpy.mock.calls.length
+    getTodoCountSpy.mockResolvedValue({ count: 4, sources: { approval: 'ok' } })
+    capturedOnCountsUpdated!({ count: 2, sources: { approval: 'ok' } })
     await flushUi()
-
     expect(badgeOf(root)?.textContent?.trim()).toBe('4')
-    // No-auto-reload discipline: a push moves the number and triggers no additional read.
-    expect(getTodoCountSpy.mock.calls.length).toBe(fetchCallsBefore)
+    expect(getTodoCountSpy).toHaveBeenCalledTimes(before + 1)
+    expect(getTodoCountSpy).toHaveBeenLastCalledWith({ sources: ['approval'] })
   })
 
-  // Mutation guard for `handleCountsUpdated` reusing `applyResult()`: the PRIOR handler set
-  // `isUnavailable.value = false` unconditionally on every push, which was itself a second,
-  // divergent "is this trustworthy" judgment (the file-level note above names this explicitly).
-  // Restoring that unconditional reset makes this test red — a push reporting a source as
-  // `unavailable` must render the discriminable state, not the plain numeric badge.
-  it('renders the discriminable unavailable state when a realtime push itself reports a source unavailable (mutation guard: push handler must not force isUnavailable=false)', async () => {
+  it('shows the unavailable state if the authenticated re-read fails after a push', async () => {
     getTodoCountSpy.mockResolvedValue({ count: 1, sources: { approval: 'ok' } })
     const root = await mountApp()
     expect(badgeOf(root)?.textContent?.trim()).toBe('1')
-
-    capturedOnCountsUpdated!({ count: 3, sources: { approval: 'unavailable' } })
+    getTodoCountSpy.mockResolvedValue({ count: 0, sources: { approval: 'unavailable' } })
+    capturedOnCountsUpdated!({ count: 3, sources: { approval: 'ok' } })
     await flushUi()
-
     expect(unavailableBadgeOf(root)).toBeTruthy()
     expect(badgeOf(root)).toBeNull()
   })
 
-  // 判据 E, push half (sign-out): see `ApprovalTodoBadge.vue`'s file-level note — this closes the
-  // sign-out gap left open by the socket never being reconnected on a transition. Mutation guard
-  // (P3 hygiene, 2026-09-19: corrected from a stale description — the component does not call
-  // `hasSession()` inside `handleCountsUpdated`; the guard is the `acceptPushes` flag, set by the
-  // auth-transition listener's own deferred check below): deleting `handleCountsUpdated`'s
-  // `if (!acceptPushes) return` makes this red (the badge would repaint '9' after sign-out).
-  // Re-run 2026-09-19: `cp` backup → delete that line → `npx vitest run approvalNavTodoBadge` →
-  // 1 failed / 22 passed (this test, at the `expect(badgeOf(root)).toBeNull()` assertion right
-  // after the push) → `cp` restore → `cmp` byte-identical → 23/23 green again.
   it('E3 (sign-out): a push arriving on the still-open socket after sign-out must not repaint', async () => {
     localStorage.setItem('auth_token', 'principal-1-token')
     getTodoCountSpy.mockResolvedValue({ count: 2, sources: { approval: 'ok' } })
@@ -332,8 +315,10 @@ describe('app-level approval todo badge', () => {
     expect(badgeOf(root)).toBeNull()
     expect(unavailableBadgeOf(root)).toBeNull()
 
+    const reads = getTodoCountSpy.mock.calls.length
     capturedOnCountsUpdated!({ count: 9, sources: { approval: 'ok' } })
     await flushUi()
+    expect(getTodoCountSpy).toHaveBeenCalledTimes(reads)
 
     expect(badgeOf(root)).toBeNull()
     expect(unavailableBadgeOf(root)).toBeNull()
