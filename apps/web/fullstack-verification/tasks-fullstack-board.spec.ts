@@ -1,7 +1,7 @@
 import { expect, test, type Page, type TestInfo } from '@playwright/test'
 import { TASKS_ZH } from '../src/tasks/labels'
 import { account, apiAs, statePath } from './support'
-import { dueDate, titleFor } from './walk'
+import { dueDate, showTasksEntry, titleFor } from './walk'
 
 async function capture(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path: info.outputPath(`tasks-fullstack-${name}.png`), fullPage: true })
@@ -31,8 +31,7 @@ test('signing in from the login page shows the tasks navigation entry', async ({
   const result = await login.json()
   expect(result.success === true && result.data?.user?.id === user.id).toBe(true)
   await expect(page).toHaveURL('/home')
-  await expect(page.getByTestId('nav-tasks')).toBeVisible()
-  await expect(page.getByTestId('nav-tasks')).toHaveAttribute('href', '/tasks')
+  await showTasksEntry(page)
   await capture(page, info, 'signed-in')
 })
 

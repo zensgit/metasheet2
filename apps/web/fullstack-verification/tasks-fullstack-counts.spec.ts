@@ -1,7 +1,7 @@
 import { expect, test, type Page, type WebSocket } from '@playwright/test'
 import type { TaskBadgeScope } from '../src/tasks/tasksApi'
 import { account, apiAs, statePath } from './support'
-import { dueDate, titleFor } from './walk'
+import { dueDate, showTasksEntry, titleFor } from './walk'
 
 test.use({ storageState: async ({}, use) => use(statePath('member_a')) })
 
@@ -9,6 +9,7 @@ async function readCount(page: Page): Promise<number> {
   const badge = page.getByTestId('tasks-todo-badge')
   await expect(badge).toHaveAttribute('data-state', 'ready')
   await expect(badge).toHaveAttribute('data-scope', 'on')
+  await expect(badge).toBeVisible()
   await expect(badge).toHaveAttribute('data-count', /^\d+$/)
   const count = await badge.getAttribute('data-count')
   await expect(badge).toHaveText(String(count))
@@ -33,14 +34,17 @@ test('the saved badge scope counts an overdue assignment and excludes a future o
     await expect(page.getByTestId('tasks-settings-saved')).toBeVisible()
     await page.reload()
     await expect(option).toBeChecked()
+    await showTasksEntry(page)
     const before = await readCount(page)
 
     await assignTask('member_a', titleFor(testInfo, 'Future assignment'), 30)
     await page.reload()
+    await showTasksEntry(page)
     expect(await readCount(page)).toBe(before)
     await assignTask('member_a', titleFor(testInfo, 'Overdue assignment'), -30)
     await page.reload()
     await expect(option).toBeChecked()
+    await showTasksEntry(page)
     expect(await readCount(page)).toBe(before + 1)
     await page.screenshot({ path: testInfo.outputPath('tasks-fullstack-badge-scope.png') })
 
@@ -51,11 +55,13 @@ test('the saved badge scope counts an overdue assignment and excludes a future o
     await expect(page.getByTestId('tasks-settings-saved')).toBeVisible()
     await page.reload()
     await expect(off).toBeChecked()
+    await showTasksEntry(page)
     const badge = page.getByTestId('tasks-todo-badge')
     await expect(badge).toHaveAttribute('data-state', 'ready')
     await expect(badge).toHaveAttribute('data-scope', 'off')
     await expect(badge).toHaveAttribute('data-count', '0')
     await expect(badge).toHaveText('')
+    await expect(page.getByTestId('nav-work-center-reminder')).toBeHidden()
     await page.screenshot({ path: testInfo.outputPath('tasks-fullstack-badge-off.png') })
   } finally {
     await apiAs('member_a', 'PATCH', '/api/task-settings', { badgeScope })
@@ -83,6 +89,7 @@ test('an assignment from another member updates the badge after the socket signa
   await page.goto('/tasks')
   await expect(page.getByTestId('tasks-create-form')).toBeVisible()
   await expect.poll(() => connected.size).toBeGreaterThan(0)
+  await showTasksEntry(page)
   const before = await readCount(page)
   page.on('framenavigated', frame => {
     if (frame === page.mainFrame()) events.push('navigation')

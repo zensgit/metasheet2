@@ -1,5 +1,20 @@
 import { randomUUID } from 'node:crypto'
-import type { TestInfo } from '@playwright/test'
+import { expect, type Page, type TestInfo } from '@playwright/test'
+
+export async function showTasksEntry(page: Page): Promise<void> {
+  const tasks = page.getByTestId('nav-tasks')
+  await expect(tasks).toBeAttached()
+
+  // The work center keeps the link mounted inside a collapsed menu.
+  const trigger = page.locator('[data-shell-nav-menu-trigger="work-center"]')
+  if (await trigger.count()) {
+    if (await trigger.getAttribute('aria-expanded') === 'false') await trigger.click()
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  }
+
+  await expect(tasks).toBeVisible()
+  await expect(tasks).toHaveAttribute('href', '/tasks')
+}
 
 export function titleFor(testInfo: TestInfo, prefix: string): string {
   return `${prefix} ${testInfo.project.name} ${randomUUID()}`
