@@ -18,12 +18,18 @@
 // instance with `pm2 restart <id> --update-env`, using the instance's own application environment
 // (pm2_env.env) with only the seven keys changed: nothing from this shell and nothing else from any
 // app.env reaches the backend. It requires a new online process, the seven keys as wanted, every other
-// key unchanged (count + SHA-256 digest) and a 200 from the local /health; otherwise it exits 1.
+// key unchanged (count + SHA-256 digest) and a 200 from the local /health answered by that very
+// process (the OS socket table names the peer PID of the connection the request goes over; PM2 is
+// read again afterwards and must still run that process); otherwise it exits 1.
+// The config file is read the way the start script reads it on Windows, where names are
+// case-insensitive: a line of one of the seven keys in another letter case (e.g. lower case) would
+// override it, so such a line is refused.
 // `apply on` needs the backend online. `apply off` also works while the backend is stopped or crashing
 // (the rollback path): it restarts the same instance with the seven keys set to false.
 const fs = require('node:fs')
 const path = require('node:path')
 const http = require('node:http')
+const net = require('node:net')
 const { spawnSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
 
@@ -50,15 +56,53 @@ function runPm2(args, env = process.env) {
   return result.stdout
 }
 
-function localHealth(port) {
-  return new Promise(resolve => {
-    const request = http.get({ host: '127.0.0.1', port, path: '/health', timeout: 5000 }, response => {
-      response.resume()
-      resolve(response.statusCode)
+// The PID at the other end of one local TCP connection (installer: metasheet-r88-test-package.mjs).
+function healthPeerPid(port, localPort) {
+  const options = { encoding: 'utf8', timeout: 8000, windowsHide: true }
+  if (windows) {
+    const command = [
+      "$ErrorActionPreference = 'Stop'",
+      'function IsLoopback([string]$address) {',
+      '  $ip = [Net.IPAddress]::Parse($address)',
+      '  if ($ip.IsIPv4MappedToIPv6) { $ip = $ip.MapToIPv4() }',
+      "  return $ip.Equals([Net.IPAddress]::Loopback)",
+      '}',
+      '$peers = @(Get-NetTCPConnection -State Established -LocalPort ' + port + ' -RemotePort ' + localPort + ' |',
+      '  Where-Object { (IsLoopback $_.LocalAddress) -and (IsLoopback $_.RemoteAddress) })',
+      'if ($peers.Count -eq 1) { $peers[0].OwningProcess }',
+    ].join('\n')
+    const query = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand',
+      Buffer.from(command, 'utf16le').toString('base64')], options)
+    return query.status === 0 && /^\d+$/.test(query.stdout.trim()) ? Number(query.stdout.trim()) : null
+  }
+  const query = spawnSync('ss', ['-Htnp', 'state', 'established', 'sport', '=', ':' + port, 'dport', '=', ':' + localPort], options)
+  if (query.status !== 0) return null
+  const rows = query.stdout.trim().split('\n')
+  const pids = [...rows[0].matchAll(/\bpid=(\d+)\b/g)]
+  const loopback = /(?:^|\s)(?:127\.0\.0\.1|\[(?:::ffff:)?127\.0\.0\.1\]):\d+(?=\s|$)/g
+  return rows.length === 1 && rows[0].match(loopback)?.length === 2 && pids.length === 1 ? Number(pids[0][1]) : null
+}
+
+// GET /health over a connection whose server end belongs to expectedPid; the status code, or null
+// when the answering process is another one (or nothing answers).
+async function boundHealth(port, expectedPid) {
+  const signal = AbortSignal.timeout(12000)
+  const socket = net.createConnection({ host: '127.0.0.1', port, signal })
+  try {
+    await new Promise((resolve, reject) => { socket.once('connect', resolve); socket.once('error', reject) })
+    if (healthPeerPid(port, socket.localPort) !== expectedPid) return null
+    return await new Promise(resolve => {
+      const request = http.get({ host: '127.0.0.1', port, path: '/health', signal, createConnection: () => socket }, response => {
+        response.resume()
+        resolve(response.statusCode)
+      })
+      request.on('error', () => resolve(null))
     })
-    request.on('timeout', () => request.destroy())
-    request.on('error', () => resolve(null))
-  })
+  } catch {
+    return null
+  } finally {
+    socket.destroy()
+  }
 }
 
 function samePath(actual, expected) {
@@ -73,7 +117,16 @@ function samePath(actual, expected) {
 // The one PM2 instance of THIS installation, or an error before anything is changed.
 function instance(root, pm2) {
   const text = pm2(['jlist'])
-  const list = JSON.parse(text.slice(text.indexOf('[')))
+  // The JSON array is the last line that parses as one; anything PM2 prints around it is ignored.
+  let list = null
+  for (const line of text.split(/\r?\n/).reverse()) {
+    if (!line.trim().startsWith('[')) continue
+    try {
+      const parsed = JSON.parse(line.trim())
+      if (Array.isArray(parsed)) { list = parsed; break }
+    } catch { /* not the list */ }
+  }
+  if (!list) throw new Error('PM2 jlist returned no process list')
   const apps = list.filter(app => app && app.name === NAME)
   if (apps.length !== 1) throw new Error('expected exactly one PM2 instance named ' + NAME + ', found ' + apps.length)
   const app = apps[0]
@@ -88,9 +141,13 @@ function instance(root, pm2) {
 
 const envOf = app => Object.fromEntries(Object.entries(app.pm2_env.env).filter(([, value]) => typeof value === 'string'))
 
-function snapshot(app) {
+// On Windows a variable name is case-insensitive: another casing of one of the seven is the same switch.
+const isSwitch = (key, caseInsensitive) => KEYS.includes(key) || (caseInsensitive && KEYS.includes(key.toUpperCase()))
+
+function snapshot(app, caseInsensitive = windows) {
   const env = envOf(app)
-  const others = Object.keys(env).filter(key => !KEYS.includes(key)).sort()
+  const others = Object.keys(env).filter(key => !isSwitch(key, caseInsensitive)).sort()
+  const variants = Object.keys(env).filter(key => !KEYS.includes(key) && isSwitch(key, caseInsensitive)).sort()
   return {
     pmId: app.pm_id,
     pid: app.pid,
@@ -99,6 +156,7 @@ function snapshot(app) {
     switches: Object.fromEntries(KEYS.map(key => [key, Object.prototype.hasOwnProperty.call(env, key) ? env[key] : null])),
     otherKeys: others.length,
     otherKeysDigest: createHash('sha256').update(JSON.stringify(others.map(key => [key, env[key]]))).digest('hex').slice(0, 16),
+    switchCaseVariants: Object.fromEntries(variants.map(key => [key, env[key]])),
   }
 }
 
@@ -108,6 +166,7 @@ function effectiveFile(root) {
   const file = [path.join(root, 'app.env'), path.join(root, 'docker', 'app.env')].find(candidate => fs.existsSync(candidate))
   if (!file) throw new Error('neither app.env nor docker\\app.env exists under ' + root)
   const values = Object.fromEntries(KEYS.map(key => [key, []]))
+  const conflicts = []
   for (const raw of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
     const line = raw.trim()
     if (!line || line.startsWith('#')) continue
@@ -117,58 +176,85 @@ function effectiveFile(root) {
     let value = line.slice(eq + 1).trim()
     if (value.length >= 2 && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))) value = value.slice(1, -1)
     if (KEYS.includes(key)) values[key].push(value)
+    else if (KEYS.includes(key.toUpperCase())) conflicts.push(key)
   }
-  return { file, values }
+  return { file, values, conflicts }
 }
 
-async function run({ mode, value, root, port = 8900, pm2 = runPm2, health = localHealth, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), attempts = 30, log = console.log }) {
+async function run({ mode, value, root, port = 8900, pm2 = runPm2, health = boundHealth, caseInsensitive = windows, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), attempts = 30, log = console.log }) {
   if (!root) throw new Error('usage: show <installation-root> | apply on|off <installation-root> [health-port]')
   root = path.resolve(root)
   if (mode === 'show') {
     const config = effectiveFile(root)
-    log(JSON.stringify({ ...snapshot(instance(root, pm2)), effectiveFile: config.file, fileSwitches: config.values }, null, 2))
+    log(JSON.stringify({ ...snapshot(instance(root, pm2), caseInsensitive), effectiveFile: config.file, fileSwitches: config.values, fileCaseConflicts: config.conflicts }, null, 2))
     return
   }
   if (mode !== 'apply' || !['on', 'off'].includes(value)) throw new Error('usage: show <installation-root> | apply on|off <installation-root> [health-port]')
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('invalid health port')
   const wanted = value === 'on' ? 'true' : 'false'
   const app = instance(root, pm2)
-  const before = snapshot(app)
+  const before = snapshot(app, caseInsensitive)
   // The file must already say what we apply, so a later start-script restart keeps it.
   const config = effectiveFile(root)
+  if (config.conflicts.length) {
+    throw new Error('the effective config file ' + config.file + ' has lines of the seven keys in another letter case (on Windows the start script lets them override): ' +
+      [...new Set(config.conflicts)].join(', ') + '; remove those lines first; nothing changed')
+  }
   const fileWrong = KEYS.filter(key => config.values[key].length === 0 || config.values[key].some(found => found !== wanted))
   if (fileWrong.length) {
     throw new Error('the effective config file ' + config.file + ' must hold each of the seven keys as ' + wanted + ' first; not yet: ' + fileWrong.join(', ') + '; nothing changed')
   }
   if (wanted === 'true' && before.status !== 'online') throw new Error(NAME + ' is not online; nothing changed')
-  const env = { ...envOf(app), ...Object.fromEntries(KEYS.map(key => [key, wanted])) }
+  // On Windows other casings of the seven are the same variable: PM2 merges environments and cannot
+  // drop a key, so every casing it holds is set to the wanted value as well.
+  const env = { ...envOf(app), ...Object.fromEntries(Object.keys(envOf(app)).filter(key => isSwitch(key, caseInsensitive)).map(key => [key, wanted])),
+    ...Object.fromEntries(KEYS.map(key => [key, wanted])) }
   pm2(['restart', String(app.pm_id), '--update-env'], env)
   let after = null
   let healthy = false
   for (let attempt = 0; attempt < attempts; attempt++) {
     await sleep(2000)
-    const now = snapshot(instance(root, pm2))
+    // While PM2 restarts the process a read can fail or be incomplete: read again next round.
+    let now
+    try {
+      now = snapshot(instance(root, pm2), caseInsensitive)
+    } catch {
+      continue
+    }
     after = now
     const restarted = now.status === 'online' && Number.isInteger(now.pid) && now.pid > 0 && now.pid !== before.pid &&
       (before.status !== 'online' || now.restarts > before.restarts)
-    if (restarted && await health(port) === 200) {
-      healthy = true
-      break
+    // The 200 must come from that process, and PM2 must still run it afterwards.
+    if (restarted && await health(port, now.pid) === 200) {
+      let still = null
+      try { still = snapshot(instance(root, pm2), caseInsensitive) } catch { still = null }
+      if (still && still.status === 'online' && still.pid === now.pid && still.restarts === now.restarts) {
+        healthy = true
+        break
+      }
     }
+  }
+  // The verdict uses one more strict read of PM2: still the process that answered.
+  if (after) {
+    const confirmed = after
+    after = snapshot(instance(root, pm2), caseInsensitive)
+    if (healthy && (after.status !== 'online' || after.pid !== confirmed.pid || after.restarts !== confirmed.restarts)) healthy = false
   }
   log(JSON.stringify({ before, after, healthy }, null, 2))
   const wrong = KEYS.filter(key => !after || after.switches[key] !== wanted)
   if (wrong.length) throw new Error('switches in the PM2 record not as intended: ' + wrong.join(', '))
+  const variantWrong = Object.keys(after.switchCaseVariants).filter(key => after.switchCaseVariants[key] !== wanted)
+  if (variantWrong.length) throw new Error('other casings of the switches in the PM2 record not as intended: ' + variantWrong.join(', '))
   if (after.otherKeys !== before.otherKeys || after.otherKeysDigest !== before.otherKeysDigest) {
     throw new Error('other settings of the running backend changed: stop and report')
   }
   if (!healthy) {
-    throw new Error('the seven switches are recorded as ' + wanted + ' in PM2, but ' + NAME + ' did not come back online with a new process and a 200 from /health; check pm2 logs ' + NAME)
+    throw new Error('the seven switches are recorded as ' + wanted + ' in PM2, but ' + NAME + ' did not come back online with a new process answering /health 200 itself; check pm2 logs ' + NAME)
   }
-  log('OK: only the seven YiDa switches changed (' + wanted + '); all ' + after.otherKeys + ' other keys unchanged; /health 200')
+  log('OK: only the seven YiDa switches changed (' + wanted + '); all ' + after.otherKeys + ' other keys unchanged; /health 200 from process ' + after.pid)
 }
 
-module.exports = { KEYS, run, snapshot, effectiveFile }
+module.exports = { KEYS, run, snapshot, effectiveFile, boundHealth }
 
 if (require.main === module) {
   const [mode, ...rest] = process.argv.slice(2)
