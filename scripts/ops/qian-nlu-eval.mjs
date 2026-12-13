@@ -28,6 +28,9 @@ function replay(suites) {
 
 export function writeReports(dir, report) {
   const columns = ['scope', 'id', 'turn', 'category', 'expected', 'observed', 'code']
+  if (report.findings.some(row => row.expectedRequest === 'count' || row.expectedRequest === 'list')) {
+    columns.push('expectedRequest', 'observedRequest')
+  }
   // These fields only contain internal case IDs, turn numbers and enum values.
   const rows = report.findings.map(row => columns.map(key => row[key]).join(','))
   const files = {

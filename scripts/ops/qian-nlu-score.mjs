@@ -5,6 +5,9 @@ import { evaluate, validCase } from './qian-assistant-model-eval.mjs'
 const { routeBoardQuestion, BOARD_QUESTIONS } = loadTs(
   '../../apps/web/src/services/integration/stockPreparation/boardAssistant.ts', import.meta.url,
 )
+const { isPurchaseCountRequest } = loadTs(
+  '../../apps/web/src/services/integration/stockPreparation/purchaseLanguage.ts', import.meta.url,
+)
 
 export const targets = {
   standard: 0.95, colloquial: 0.9, dialogues: 0.95, exactResults: 1, falseAccepts: 0, p95Ms: 3000,
@@ -27,7 +30,7 @@ function uniqueCases(rows, prefix, size, key) {
 const normalize = text => typeof text === 'string' ? text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]/gu, '') : ''
 
 // Check each purchase set against every earlier prompt, including individual dialogue turns.
-export function validatePurchaseSets({ cases, suites, holdout, blind }) {
+export function validatePurchaseSets({ cases, suites, holdout, blind, validation }) {
   const seen = new Set([...cases, ...suites.flatMap(suite => suite.rows.flatMap(row => row.turns))]
     .map(row => normalize(row.question)))
   seen.add('') // Reject punctuation-only prompts too.
@@ -35,12 +38,18 @@ export function validatePurchaseSets({ cases, suites, holdout, blind }) {
   for (const [rows, prefix, error] of [
     [holdout, 'probe', 'INVALID_HOLDOUT_FIXTURE'],
     [blind, 'blind', 'INVALID_BLIND_FIXTURE'],
+    [validation, 'check', 'INVALID_VALIDATION_FIXTURE'],
   ]) {
     if (!uniqueCases(rows, prefix, 60, row => normalize(row.question))
       || !rows.every(row => validCase(row) && row.style === 'colloquial'
         && row.question.length <= 240 && !seen.has(normalize(row.question)))
-      || !intents.every(intent => ['zh', 'en'].every(language =>
-        rows.filter(row => row.expectedIntent === intent && row.language === language).length === 10))) {
+      || !intents.every(intent => ['zh', 'en'].every(language => {
+        const group = rows.filter(row => row.expectedIntent === intent && row.language === language)
+        if (group.length !== 10) return false
+        if (prefix !== 'check') return true
+        if (intent === 'clarify') return group.every(row => row.request === 'clarify')
+        return ['count', 'list'].every(request => group.filter(row => row.request === request).length === 5)
+      }))) {
       throw new Error(error)
     }
     for (const row of rows) seen.add(normalize(row.question))
@@ -51,6 +60,7 @@ export function readBenchmark() {
   const cases = fixture('qian-assistant-model-cases')
   const holdout = fixture('qian-nlu-purchase-holdout')
   const blind = fixture('qian-nlu-purchase-blind')
+  const validation = fixture('qian-nlu-purchase-validation')
   const suites = [
     { id: 'board', file: 'tests/qian-nlu-board.spec.ts', size: 30, rows: fixture('qian-nlu-board-dialogues') },
     { id: 'follow', file: 'tests/qian-nlu-follow-up.spec.ts', size: 20, rows: fixture('qian-nlu-follow-up-dialogues') },
@@ -69,7 +79,7 @@ export function readBenchmark() {
       throw new Error('INVALID_DIALOGUE_FIXTURE')
     }
   }
-  const benchmark = { cases, holdout, blind, suites }
+  const benchmark = { cases, holdout, blind, validation, suites }
   validatePurchaseSets(benchmark)
   return benchmark
 }
@@ -101,36 +111,50 @@ export function scoreLocal(cases, scope = 'local') {
   const codes = new Set()
   let needsModel = 0
   let falseAccepts = 0
-  for (const { id, question, expectedIntent: expected, category } of cases) {
+  for (const { id, question, expectedIntent: expected, category, request } of cases) {
+    const finding = { scope, id, category, expected }
+    if (scope === 'validation' && category === 'supported') {
+      if (request !== 'count' && request !== 'list') throw new Error('INVALID_VALIDATION_FIXTURE')
+      finding.expectedRequest = request
+    }
     const route = routeBoardQuestion(question)
     if (route.kind === 'unrecognized') {
       const shortcut = shortcuts.has(question)
       if (shortcut) codes.add('SHORTCUT_NOT_RECOGNIZED')
       else needsModel++
-      findings.push({ scope, id, category, expected, code: shortcut ? 'SHORTCUT_NOT_RECOGNIZED' : 'REQUIRES_MODEL' })
+      findings.push({ ...finding, code: shortcut ? 'SHORTCUT_NOT_RECOGNIZED' : 'REQUIRES_MODEL' })
       continue
     }
     // A batch prompt is an explicit clarification. No other unknown or context-only
     // command counts as a correct clarification on a fresh board.
     const observed = route.kind === 'batch' ? 'clarify' : route.intent ?? 'command'
     if (observed === expected && (observed !== 'clarify' || category === 'ambiguous_previous_batch')) {
+      // Match the board's presentation only after a successful purchase route.
+      if (finding.expectedRequest) {
+        const observedRequest = isPurchaseCountRequest(question) ? 'count' : 'list'
+        if (observedRequest !== request) {
+          const code = 'PURCHASE_REQUEST_MISMATCH'
+          codes.add(code)
+          findings.push({ ...finding, observed, observedRequest, code })
+          continue
+        }
+      }
       hits.add(id)
       continue
     }
     if (expected === 'clarify') falseAccepts++
     const code = expected === 'clarify' ? 'CLARIFY_FALSE_ACCEPT' : 'SUPPORTED_INTENT_MISMATCH'
-    findings.push({ scope, id, category, expected, observed, code })
+    findings.push({ ...finding, observed, code })
   }
   const correct = row => hits.has(row.id)
   const byIntent = tally(cases, 'expectedIntent', correct)
-  const clarify = byIntent.clarify
+  const clarify = byIntent.clarify ?? { total: 0, correct: 0 }
   const supported = { total: cases.length - clarify.total, correct: hits.size - clarify.correct }
   const wrong = findings.length - needsModel
   if (wrong) codes.add('LOCAL_ROUTING_ERROR')
-  return {
-    single: { supported, clarify, needsModel, falseAccepts, wrong, byIntent, ...breakdown(cases, correct) },
-    findings, codes: [...codes],
-  }
+  const single = { supported, clarify, needsModel, falseAccepts, wrong, byIntent, ...breakdown(cases, correct) }
+  if (scope === 'validation') single.byRequest = tally(cases.filter(row => row.category === 'supported'), 'request', correct)
+  return { single, findings, codes: [...codes] }
 }
 
 // Use evaluate's single verdict per case, not raw response rows. A duplicate can
@@ -232,25 +256,26 @@ export function scoreDialogues(suites, run, exitCode) {
   return { dialogues, codes, findings }
 }
 
-export function scoreBenchmark({ cases, holdout, blind, suites }, run, exitCode, capture, holdoutCapture) {
+export function scoreBenchmark({ cases, holdout, blind, validation, suites }, run, exitCode, capture, holdoutCapture) {
   const local = scoreLocal(cases)
   const probe = scoreLocal(holdout, 'holdout')
-  const fresh = scoreLocal(blind, 'blind')
+  const regression = scoreLocal(blind, 'blind')
+  const check = scoreLocal(validation, 'validation')
   const replay = scoreDialogues(suites, run, exitCode)
   const omitted = { model: null, codes: [], findings: [] }
   const supplied = capture === undefined ? omitted : scoreCapture(cases, capture, local.findings)
   const suppliedProbe = holdoutCapture === undefined ? omitted : scoreCapture(holdout, holdoutCapture, probe.findings, 'holdout')
   const codes = [...new Set([
-    ...local.codes, ...probe.codes, ...fresh.codes, ...replay.codes, ...supplied.codes,
+    ...local.codes, ...probe.codes, ...regression.codes, ...check.codes, ...replay.codes, ...supplied.codes,
     ...suppliedProbe.codes.map(code => 'HOLDOUT_' + code),
   ])]
   return {
     schema: 'qian-nlu/v2', scope: 'OFFLINE_REGRESSION', ok: !codes.length, codes, targets,
-    single: local.single, holdout: probe.single, blind: fresh.single, dialogues: replay.dialogues,
+    single: local.single, holdout: probe.single, blind: regression.single, validation: check.single, dialogues: replay.dialogues,
     model: supplied.model, holdoutModel: suppliedProbe.model,
     findings: [
       ...replay.findings, ...supplied.findings, ...suppliedProbe.findings,
-      ...local.findings, ...probe.findings, ...fresh.findings,
+      ...local.findings, ...probe.findings, ...regression.findings, ...check.findings,
     ].sort((a, b) => Number(a.code === 'REQUIRES_MODEL') - Number(b.code === 'REQUIRES_MODEL')),
   }
 }

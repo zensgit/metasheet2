@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -108,6 +109,33 @@ test('blind prompts must be balanced and distinct from each other, prior sets an
   }
 })
 
+test('validation rejects overlap with all previous sets and checks each language, intent and request', () => {
+  const { holdout, blind, validation } = benchmark
+  for (const source of [cases[0], holdout[0], blind[0], validation[1], ...suites.map(suite => suite.rows[0].turns[1])]) {
+    const changed = structuredClone(benchmark)
+    changed.validation[0].question = '  ' + source.question.toUpperCase() + '？！'
+    assert.throws(() => validatePurchaseSets(changed), /INVALID_VALIDATION_FIXTURE/)
+  }
+  for (const change of [
+    rows => rows.pop(),
+    rows => { rows[0].id = blind[0].id },
+    rows => { rows[0].style = 'standard' },
+    rows => { rows[0].language = rows[0].language === 'en' ? 'zh' : 'en' },
+    rows => { delete rows[0].request },
+    rows => { rows.find(row => row.request === 'clarify').request = 'list' },
+    rows => { rows.find(row => row.request === 'list').request = 'clarify' },
+    rows => {
+      // Preserve the overall request totals while breaking the split within each language.
+      rows.find(row => row.language === 'en' && row.request === 'list').request = 'count'
+      rows.find(row => row.language === 'zh' && row.request === 'count').request = 'list'
+    },
+  ]) {
+    const changed = structuredClone(benchmark)
+    change(changed.validation)
+    assert.throws(() => validatePurchaseSets(changed), /INVALID_VALIDATION_FIXTURE/)
+  }
+})
+
 test('blind purchase prompts score only on the local router, outside both model captures', () => {
   const local = scoreBenchmark(benchmark, successfulRun(), 0)
   const report = scoreBenchmark(benchmark, successfulRun(), 0, observations(), holdoutObservations())
@@ -120,10 +148,9 @@ test('blind purchase prompts score only on the local router, outside both model 
   assert.equal(blind.byIntent.unfinished_purchases.total, 20)
   assert.equal(blind.byLanguage.en.total, 20)
   assert.equal(blind.byLanguage.zh.total, 20)
-  // Preserve the first unseen run of 7e535f55d as a regression floor. A
-  // future generalization claim needs a different, independently frozen set.
-  assert(blind.byIntent.unanswered_purchases.correct >= 9)
-  assert(blind.byIntent.unfinished_purchases.correct >= 4)
+  // The original blind questions have since been used for development.
+  assert.equal(blind.byIntent.unanswered_purchases.correct, 20)
+  assert(blind.byIntent.unfinished_purchases.correct >= 19)
   assert.equal(blind.wrong, 0)
   assert.equal(blind.falseAccepts, 0)
   assert.equal(blind.supported.correct + blind.clarify.correct + blind.needsModel + blind.wrong, 60)
@@ -136,12 +163,15 @@ test('blind purchase prompts score only on the local router, outside both model 
   assert.equal(holdoutModel.counts.cases.total, 60)
   assert.equal(model.fallback.total, local.single.needsModel)
   assert.equal(holdoutModel.fallback.total, local.holdout.needsModel)
-  const html = renderReport(report)
+  // Reports from before the new validation set still include all 90 earlier boundaries.
+  const historical = { ...report, validation: undefined, findings: report.findings.filter(row => row.scope !== 'validation') }
+  const html = renderReport(historical)
   assert(html.includes('采购口语回归题 · 原留出集'))
-  assert(html.includes('采购口语盲测题 · 仅本地评分'))
+  assert(html.includes('采购口语回归题 · 原盲测集'))
+  assert(!html.includes('采购口语验证题'))
   const explicit = local.single.clarify.correct + local.holdout.clarify.correct + blind.clarify.correct
   assert(html.includes(`共 90 题，明确提示澄清 ${explicit} 题，未识别 ${90 - explicit} 题，误接收 0 题。`))
-  assert(!renderReport({ ...report, blind: undefined, findings: [] }).includes('采购口语盲测题'))
+  assert(!renderReport({ ...historical, blind: undefined, findings: [] }).includes('原盲测集'))
   assert.equal(html.match(/data-scope="blind"/g)?.length ?? 0, findings.length)
   assert(!html.includes('blind_fallback'))
   assert.deepEqual(runCli(['--blind-responses', 'ignored']), { ok: false, codes: ['INVALID_ARGUMENTS'] })
@@ -159,11 +189,153 @@ test('a false acceptance on a blind boundary blocks the report without creating 
   assert.equal(finding.code, 'CLARIFY_FALSE_ACCEPT')
   assert.equal(report.model.ok, true)
   assert.equal(report.holdoutModel.ok, true)
-  const html = renderReport(report)
+  const html = renderReport({ ...report, validation: undefined })
   assert(html.includes('value="blind"'))
   const explicit = report.single.clarify.correct + report.holdout.clarify.correct + report.blind.clarify.correct
   assert(html.includes(`共 90 题，明确提示澄清 ${explicit} 题，未识别 ${89 - explicit} 题，误接收 1 题。`))
   assert(html.includes(`data-id="${row.id}" data-scope="blind" data-code="CLARIFY_FALSE_ACCEPT"`))
+})
+
+test('validation scores both intent and request locally, independent of either model capture', () => {
+  const local = scoreBenchmark(benchmark, successfulRun(), 0)
+  const report = scoreBenchmark(benchmark, successfulRun(), 0, observations(), holdoutObservations())
+  const { validation, model, holdoutModel } = report
+  assert.deepEqual(validation, local.validation)
+  assert.equal(validation.supported.total, 40)
+  assert.equal(validation.clarify.total, 20)
+  assert.equal(validation.byLanguage.en.total, 20)
+  assert.equal(validation.byLanguage.zh.total, 20)
+  assert.equal(validation.wrong, 0)
+  assert.equal(validation.falseAccepts, 0)
+  assert.equal(validation.supported.correct + validation.clarify.correct + validation.needsModel + validation.wrong, 60)
+  const { count, list } = validation.byRequest
+  assert.equal(count.total, 20)
+  assert.equal(list.total, 20)
+  // Preserve the first run of 18be7dfea against the independently frozen questions.
+  assert(count.correct >= 6)
+  assert(list.correct >= 3)
+  assert(validation.byIntent.unanswered_purchases.correct >= 6)
+  assert(validation.byIntent.unfinished_purchases.correct >= 3)
+  assert.equal(count.correct + list.correct, validation.supported.correct)
+  const findings = report.findings.filter(row => row.scope === 'validation')
+  assert.equal(findings.length, validation.needsModel + validation.wrong)
+  assert(findings.every(row => /^check-\d{3}$/.test(row.id) && row.code === 'REQUIRES_MODEL'))
+  for (const [request, { total, correct }] of Object.entries(validation.byRequest)) {
+    assert.equal(findings.filter(row => row.expectedRequest === request).length, total - correct)
+  }
+  assert(report.findings.every(row => row.scope === 'validation' && row.category === 'supported'
+    ? row.expectedRequest === benchmark.validation.find(item => item.id === row.id).request
+    : !('expectedRequest' in row)))
+  assert.equal(report.findings.filter(row => row.id.startsWith('check-')).length, findings.length)
+  assert.equal('validationModel' in report, false)
+  assert.equal(model.counts.cases.total, 200)
+  assert.equal(holdoutModel.counts.cases.total, 60)
+  assert.equal(model.fallback.total, local.single.needsModel)
+  assert.equal(holdoutModel.fallback.total, local.holdout.needsModel)
+  const html = renderReport(report)
+  assert(html.includes('采购口语验证题 · 仅本地评分'))
+  assert(html.includes('查数量') && html.includes('看清单'))
+  const explicit = report.single.clarify.correct + report.holdout.clarify.correct + report.blind.clarify.correct + validation.clarify.correct
+  assert(html.includes(`共 110 题，明确提示澄清 ${explicit} 题，未识别 ${110 - explicit} 题，误接收 0 题。`))
+  assert.equal(html.match(/data-scope="validation"/g)?.length ?? 0, findings.length)
+  assert(!html.includes('validation_fallback'))
+  assert.deepEqual(runCli(['--validation-responses', 'ignored']), { ok: false, codes: ['INVALID_ARGUMENTS'] })
+})
+
+test('request scoring only follows a correct purchase route and keeps misses in the denominator', t => {
+  const supported = { category: 'supported', expectedIntent: 'unanswered_purchases' }
+  const result = scoreLocal([
+    { ...supported, id: 'check-001', question: '查未回复', request: 'list' },
+    { ...supported, id: 'check-002', question: '查未回复', request: 'count' },
+    { ...supported, id: 'check-003', question: '查未完成', request: 'list' },
+    { ...supported, id: 'check-004', question: 'Something unspecified', request: 'count' },
+  ], 'validation')
+  assert.deepEqual(result.single.byRequest, { list: { total: 2, correct: 1 }, count: { total: 2, correct: 0 } })
+  assert.equal(result.single.wrong, 2)
+  assert.equal(result.single.falseAccepts, 0)
+  assert.equal(result.single.needsModel, 1)
+  assert.deepEqual(result.findings.map(row => row.code), [
+    'PURCHASE_REQUEST_MISMATCH', 'SUPPORTED_INTENT_MISMATCH', 'REQUIRES_MODEL',
+  ])
+  const misses = result.findings.slice(1)
+  assert.deepEqual(misses.map(row => row.expectedRequest), ['list', 'count'])
+  assert(misses.every(row => !('observedRequest' in row)))
+  const dir = temporary(t)
+  writeReports(dir, { ...scoreBenchmark(benchmark, successfulRun(), 0), findings: misses })
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'report.json'), 'utf8')).findings, misses)
+  const csv = readFileSync(join(dir, 'findings.csv'), 'utf8').trimEnd().split('\n')
+  assert(csv[0].endsWith(',expectedRequest,observedRequest'))
+  assert(csv[1].endsWith(',SUPPORTED_INTENT_MISMATCH,list,'))
+  assert(csv[2].endsWith(',REQUIRES_MODEL,count,'))
+  assert.throws(() => scoreLocal([{ ...supported, request: 'private-value' }], 'validation'), /INVALID_VALIDATION_FIXTURE/)
+})
+
+test('request filter combines with the intent filter and reset also works without request metadata', t => {
+  const { JSDOM } = createRequire(new URL('../../apps/web/package.json', import.meta.url))('jsdom')
+  const base = scoreBenchmark(benchmark, successfulRun(), 0)
+  const gap = { scope: 'validation', category: 'supported', expected: 'unanswered_purchases', code: 'REQUIRES_MODEL' }
+  const findings = [
+    { ...gap, id: 'check-001', expectedRequest: 'list' },
+    { ...gap, id: 'check-002', expectedRequest: 'count' },
+    { ...gap, id: 'check-003', expectedRequest: 'count', expected: 'unfinished_purchases' },
+    { ...gap, id: 'check-004', expectedRequest: 'private-value' },
+    { ...gap, id: 'check-005', expectedRequest: 'list', expected: 'clarify', category: 'write' },
+    { ...gap, id: 'blind-001', expectedRequest: 'count', scope: 'blind' },
+  ]
+  function openReport(report) {
+    const html = renderReport(report)
+    assert(!html.includes('private-value'))
+    const { window } = new JSDOM(html, { runScripts: 'dangerously' })
+    t.after(() => window.close())
+    return window.document
+  }
+  const doc = openReport({ ...base, findings })
+  const visible = () => [...doc.querySelectorAll('tbody tr:not([hidden])')].map(row => row.dataset.id)
+  function select(id, value) {
+    const field = doc.getElementById(id)
+    field.value = value
+    field.dispatchEvent(new doc.defaultView.Event('change'))
+  }
+  select('request', 'count')
+  assert.deepEqual(visible(), ['check-002', 'check-003'])
+  select('expected', 'unanswered_purchases')
+  assert.deepEqual(visible(), ['check-002'])
+  select('request', 'list')
+  assert.deepEqual(visible(), ['check-001'])
+  assert.equal(doc.getElementById('count').textContent, '1 / 6 条')
+  doc.getElementById('reset').click()
+  assert.equal(doc.getElementById('request').value, '')
+  assert.equal(visible().length, findings.length)
+  for (const rows of [[], [{ ...gap, id: 'check-001' }]]) {
+    const old = openReport({ ...base, validation: undefined, findings: rows })
+    assert(old.getElementById('request').disabled)
+    old.getElementById('reset').click()
+    assert.equal(old.querySelectorAll('tbody tr:not([hidden])').length, rows.length)
+  }
+})
+
+test('a validation request mismatch blocks the report even with successful model replays', t => {
+  const changed = structuredClone(benchmark)
+  const row = changed.validation.find(row => row.expectedIntent === 'unanswered_purchases' && row.request === 'count')
+  row.question = '查未回复'
+  const report = scoreBenchmark(changed, successfulRun(), 0, observations(), holdoutObservations())
+  assert.equal(report.ok, false)
+  assert(report.codes.includes('PURCHASE_REQUEST_MISMATCH'))
+  assert.equal(report.model.ok, true)
+  assert.equal(report.holdoutModel.ok, true)
+  const finding = report.findings.find(entry => entry.id === row.id)
+  assert.equal(finding.scope, 'validation')
+  assert.equal(finding.code, 'PURCHASE_REQUEST_MISMATCH')
+  assert.equal(finding.expectedRequest, 'count')
+  assert.equal(finding.observedRequest, 'list')
+  const html = renderReport(report)
+  assert(html.includes(`data-id="${row.id}" data-scope="validation" data-code="PURCHASE_REQUEST_MISMATCH"`))
+  assert(html.includes('采购未回复 · 数量') && html.includes('采购未回复 · 清单'))
+  const dir = temporary(t)
+  writeReports(dir, report)
+  const csv = readFileSync(join(dir, 'findings.csv'), 'utf8').trimEnd().split('\n')
+  assert(csv[0].endsWith(',expectedRequest,observedRequest'))
+  assert(csv.some(line => line.startsWith(`validation,${row.id},`) && line.endsWith(',PURCHASE_REQUEST_MISMATCH,count,list')))
 })
 
 test('a holdout-only capture scores its own local misses without claiming a primary model score', () => {
@@ -454,7 +626,9 @@ test('offline files include case references and exclude all free-text values and
     assert(!output.includes(cases[0].question))
     assert(benchmark.holdout.every(row => !output.includes(row.question)))
     assert(benchmark.blind.every(row => !output.includes(row.question)))
+    assert(benchmark.validation.every(row => !output.includes(row.question)))
     assert(report.findings.filter(row => row.scope === 'blind').every(row => output.includes(row.id)))
+    assert(report.findings.filter(row => row.scope === 'validation').every(row => output.includes(row.id)))
     assert(output.includes('probe-'))
     assert(!output.includes(dir))
     assert(output.includes('qian-001'))

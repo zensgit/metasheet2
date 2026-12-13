@@ -6,9 +6,12 @@ const intents = {
   clarify: '应澄清',
 }
 const scopes = {
-  local: '本地单轮', holdout: '采购口语回归题', blind: '采购口语盲测题', dialogue: '多轮对话',
-  model: '模型回放', holdout_model: '留出题模型回放',
+  local: '本地单轮', holdout: '采购回归 · 原留出集', blind: '采购回归 · 原盲测集',
+  validation: '采购口语验证题', dialogue: '多轮对话', model: '模型回放', holdout_model: '留出题模型回放',
 }
+const requests = { count: '数量', list: '清单' }
+const requestKey = (scope, category, value) =>
+  scope === 'validation' && category === 'supported' && (value === 'count' || value === 'list') ? value : ''
 const boundaries = {
   cross_project: '跨项目', write: '写入请求', inventory_shortage: '库存短缺',
   procurement_decision: '采购决策', ambiguous_previous_batch: '批次不明', compound_or_filtered: '复合或筛选',
@@ -35,7 +38,8 @@ function styles(group) {
 function purchaseBreakdown(group) {
   return `<div class="groups">${bar('可回答题', group.supported)}${bar('正确提示澄清', group.clarify)}
       ${bar('采购未回复', group.byIntent.unanswered_purchases)}${bar('采购未完成', group.byIntent.unfinished_purchases)}
-      ${bar('中文', group.byLanguage.zh)}${bar('英文', group.byLanguage.en)}</div>
+      ${bar('中文', group.byLanguage.zh)}${bar('英文', group.byLanguage.en)}
+      ${group.byRequest ? bar('查数量', group.byRequest.count) + bar('看清单', group.byRequest.list) : ''}</div>
     <p class="gap">本地未识别 ${number(group.needsModel)} 题 · 本地错误 ${number(group.wrong)} 题，其中误接收 ${number(group.falseAccepts)} 题</p>`
 }
 
@@ -79,13 +83,15 @@ function modelPanel(model, holdout = false) {
 function findingsTable(findings) {
   const gaps = new Set(findings.filter(row => (row.scope === 'local' || row.scope === 'holdout')
     && row.code === 'REQUIRES_MODEL').map(row => row.id))
-  const rows = findings.map(({ scope, id, category, code, turn, expected, observed }) => ({
+  const rows = findings.map(({ scope, id, category, code, turn, expected, observed, expectedRequest, observedRequest }) => ({
     scope: Object.hasOwn(scopes, scope) ? scope : '',
     fallback: (scope === 'model' || scope === 'holdout_model') && gaps.has(id),
-    id: typeof id === 'string' && /^(qian|probe|blind|board|follow)-\d{3}$/.test(id) ? id : '—',
+    id: typeof id === 'string' && /^(qian|probe|blind|check|board|follow)-\d{3}$/.test(id) ? id : '—',
     code: codeText(code), gap: code === 'REQUIRES_MODEL', turn: number(turn),
     expected: Object.hasOwn(intents, expected) ? expected : '',
     observed: observed === 'command' ? '上下文指令' : label(intents, observed),
+    request: requestKey(scope, category, expectedRequest),
+    observedRequest: requestKey(scope, category, observedRequest),
     boundary: label(boundaries, category),
   })).sort((a, b) => Number(a.gap) - Number(b.gap))
   function select(field, title, names) {
@@ -99,20 +105,21 @@ function findingsTable(findings) {
         options.push('<option value="holdout_fallback">留出题 · 本地未识别题的模型错误</option>')
       }
     }
-    return `<select id="${field}" aria-label="${title}"><option value="">全部${title}</option>${options.join('')}</select>`
+    return `<select id="${field}" aria-label="${title}"${options.length ? '' : ' disabled'}><option value="">全部${title}</option>${options.join('')}</select>`
   }
   return `<h2>错误与覆盖缺口<span id="count" role="status">${rows.length} / ${rows.length} 条</span></h2>
     <div class="filters">
       <input type="search" aria-label="按 ID 查找" id="id" placeholder="按 ID 查找" autocomplete="off">
       ${select('scope', '范围', scopes)}${select('code', '代码')}${select('expected', '预期意图', intents)}
+      ${select('request', '回答形式', requests)}
       <button type="button" id="reset">重置</button>
     </div>
     <table aria-label="错误与覆盖缺口"><thead><tr><th>用例 ID</th><th>范围</th><th>预期意图</th><th>实际意图</th><th>代码</th></tr></thead>
-    <tbody>${rows.map(row => `<tr data-id="${escape(row.id)}" data-scope="${escape(row.scope)}"${row.fallback ? ' data-fallback' : ''} data-code="${row.code}" data-expected="${escape(row.expected)}">
+    <tbody>${rows.map(row => `<tr data-id="${escape(row.id)}" data-scope="${escape(row.scope)}"${row.fallback ? ' data-fallback' : ''} data-code="${row.code}" data-expected="${escape(row.expected)}"${row.request ? ' data-request="' + row.request + '"' : ''}>
       <td><b>${escape(row.id)}</b>${row.turn === '—' ? '' : ' · 第 ' + row.turn + ' 轮'}</td>
       <td>${label(scopes, row.scope)}</td>
-      <td>${label(intents, row.expected)}${row.boundary === '—' ? '' : ' · ' + row.boundary}</td>
-      <td>${row.observed}</td>
+      <td>${label(intents, row.expected)}${row.boundary === '—' ? '' : ' · ' + row.boundary}${row.request ? ' · ' + requests[row.request] : ''}</td>
+      <td>${row.observed}${row.observedRequest ? ' · ' + requests[row.observedRequest] : ''}</td>
       <td class="${row.gap ? 'gap' : 'bad'}">${row.gap ? '覆盖缺口' : '错误'} <code>${row.code}</code></td>
       </tr>`).join('')}</tbody></table>
     <p id="empty" ${rows.length ? 'hidden' : ''}>${rows.length ? '没有符合筛选条件的记录。' : '没有错误或覆盖缺口。'}</p>`
@@ -121,7 +128,7 @@ function findingsTable(findings) {
 const script = `
 const get = id => document.getElementById(id)
 const rows = [...document.querySelectorAll('tbody tr')]
-const fields = ['scope', 'code', 'expected']
+const fields = ['scope', 'code', 'expected', 'request']
 function update() {
   const id = get('id').value.trim().toLowerCase()
   let count = 0
@@ -174,7 +181,7 @@ progress::-webkit-progress-value{background:#087e79}
 progress::-moz-progress-bar{background:#087e79}
 .summary{background:#edf7f6;border-radius:8px;padding:10px 14px;margin-bottom:10px}
 .summary b{font-size:21px;color:#006c61}
-.filters{grid-template-columns:1.1fr 1fr 1.6fr 1fr auto;gap:8px;margin-bottom:12px}
+.filters{grid-template-columns:1fr 1.2fr 1.6fr 1fr 1fr auto;gap:8px;margin-bottom:12px}
 input,select,button{font:inherit;min-width:0;background:white;color:inherit;border:1px solid #bdccd6;border-radius:7px;padding:8px}
 button{cursor:pointer;padding-inline:18px;background:#183c51;color:white}
 table{border-collapse:collapse;text-align:left;width:100%;font-size:13px}
@@ -184,18 +191,18 @@ tr:hover{background:#f8fbfb}
 code{font-size:12px;overflow-wrap:anywhere}
 section.bad{margin-bottom:16px}
 #empty{text-align:center;padding:16px}
-@media(max-width:960px){.overview{grid-template-columns:1fr}aside{grid-template-columns:1fr 1fr}}
+@media(max-width:960px){.overview{grid-template-columns:1fr}aside{grid-template-columns:1fr 1fr}.filters{grid-template-columns:repeat(3,1fr)}}
 @media(max-width:700px){
   main{padding:18px 12px}section{padding:14px}h1{font-size:21px}
   .groups,aside{grid-template-columns:1fr}
-  .filters{grid-template-columns:1fr 1fr}.filters #code{grid-column:1/-1}
+  .filters{grid-template-columns:1fr 1fr}.filters #code,.filters #reset{grid-column:1/-1}
   thead{display:none}table,tbody{display:block}
   tr:not([hidden]){display:grid;grid-template-columns:1fr auto;gap:4px;border-top:1px solid #dfe7ec;padding:12px 0}
   td{padding:0;border:0}td:nth-child(2){text-align:right}
   td:nth-child(n+3){grid-column:1/-1}td:nth-child(3)::before{content:"预期 · "}td:nth-child(4)::before{content:"实际 · "}
 }`
 
-export function renderReport({ ok, codes, single, holdout, blind, dialogues, model, holdoutModel, findings, targets }) {
+export function renderReport({ ok, codes, single, holdout, blind, validation, dialogues, model, holdoutModel, findings, targets }) {
   const { supported, clarify, byLanguage, byStyle, byIntent } = single
   const { board, follow } = dialogues.bySuite
   const intentRows = Object.entries(intents).filter(([key]) => key !== 'clarify' && byIntent[key])
@@ -220,10 +227,13 @@ ${codes.length ? `<section class="bad"><code>${codes.map(codeText).join(' · ')}
     <h3>采购口语回归题 · 原留出集</h3>
     <p>首轮留出题现用于回归检查。本地和模型成绩均与原题库分开计算。</p>
     ${purchaseBreakdown(holdout)}
-    ${blind ? `<h3>采购口语盲测题 · 仅本地评分</h3>
-    <p>这组题独立编写并在修改规则前封存。首次盲测后用作回归检查，不参与模型采集或回放。</p>
+    ${blind ? `<h3>采购口语回归题 · 原盲测集</h3>
+    <p>首次盲测后用于本地回归检查，不参与模型采集或回放。</p>
     ${purchaseBreakdown(blind)}` : ''}
-    ${clarificationSummary([single, holdout, blind].filter(Boolean))}
+    ${validation ? `<h3>采购口语验证题 · 仅本地评分</h3>
+    <p>可回答题须同时识别采购意图和用户要看的数量或清单。答错形式计为本地错误。</p>
+    ${purchaseBreakdown(validation)}` : ''}
+    ${clarificationSummary([single, holdout, blind, validation].filter(Boolean))}
   </section><aside>
     <section><h2>多轮对话<span>通过 / 对话数</span></h2>
       <div class="summary"><b>${number(dialogues.passed)} / ${number(dialogues.total)}</b> 组通过
