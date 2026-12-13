@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { evaluate } from './qian-assistant-model-eval.mjs'
+import { evaluate, questionSetSha256 } from './qian-assistant-model-eval.mjs'
 
 const script = fileURLToPath(new URL('./qian-assistant-model-eval.mjs', import.meta.url))
 const fixture = new URL('./fixtures/qian-assistant-model-cases.json', import.meta.url)
@@ -29,6 +29,20 @@ function run(args, entry = script) {
   assert.equal(result.stderr, '')
   return { status: result.status, report: JSON.parse(result.stdout), stdout: result.stdout }
 }
+
+test('holdout evaluation requires its own digest and rejects mixed question and response IDs', () => {
+  const holdout = JSON.parse(readFileSync(new URL('./fixtures/qian-nlu-purchase-holdout.json', import.meta.url), 'utf8'))
+  const responses = holdout.map(({ id, expectedIntent }) => ({ id, available: true, intent: expectedIntent, latencyMs: 1 }))
+  const capture = { responses, questionSetSha256: questionSetSha256(holdout) }
+  assert.deepEqual(evaluate(holdout, { responses }).codes, ['QUESTION_SET_MISMATCH'])
+  assert.equal(evaluate(holdout, capture).ok, true)
+  const extra = matchingCapture().responses[0]
+  assert.deepEqual(evaluate(holdout, { ...capture, responses: [...responses, extra] }).codes, ['INVALID_OR_DUPLICATE_ENTRIES'])
+  const mixed = [...holdout, cases[0]]
+  const result = evaluate(mixed, { questionSetSha256: questionSetSha256(mixed), responses: [...responses, extra] })
+  assert.equal(result.ok, false)
+  assert.equal(result.counts.cases.invalid, 1)
+})
 
 test('synthetic questions are unique and balanced across languages and styles', () => {
   assert.equal(cases.length, 200)

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { questionSetSha256 } from './qian-assistant-model-eval.mjs'
 import { runCli, writeReports } from './qian-nlu-eval.mjs'
 import { renderReport } from './qian-nlu-report.mjs'
 import { readBenchmark, scoreBenchmark, scoreCapture, scoreDialogues, scoreLocal } from './qian-nlu-score.mjs'
@@ -22,11 +23,15 @@ function successfulRun() {
   }
 }
 
-function observations() {
+function observations(rows = cases) {
   return {
     execution: 'synthetic',
-    responses: cases.map(({ id, expectedIntent }) => ({ id, intent: expectedIntent, available: true, latencyMs: 3000 })),
+    responses: rows.map(({ id, expectedIntent }) => ({ id, intent: expectedIntent, available: true, latencyMs: 3000 })),
   }
+}
+
+function holdoutObservations() {
+  return { ...observations(benchmark.holdout), questionSetSha256: questionSetSha256(benchmark.holdout) }
 }
 
 function temporary(t) {
@@ -40,6 +45,7 @@ test('real single-turn routing distinguishes unrecognized, answerable and explic
   const { single, dialogues, model } = report
   assert.equal(report.ok, true)
   assert.equal(model, null)
+  assert.equal(report.holdoutModel, null)
   assert(!renderReport(report).includes('题需要模型建议'))
   assert.equal(single.supported.total, 150)
   assert.equal(single.clarify.total, 50)
@@ -63,6 +69,7 @@ test('holds out new purchase phrases without changing the 200-response model con
   const report = scoreBenchmark(benchmark, successfulRun(), 0, observations())
   const { holdout, model } = report
   assert(report.ok)
+  assert.equal(report.holdoutModel, null)
   assert.equal(model.counts.cases.total, 200)
   assert.equal(model.latencyMs.sampleCount, 200)
   assert.equal(holdout.supported.total, 40)
@@ -77,6 +84,79 @@ test('holds out new purchase phrases without changing the 200-response model con
   const gaps = report.findings.filter(row => row.scope === 'holdout')
   assert.equal(gaps.length, holdout.needsModel)
   assert(gaps.every(row => row.id.startsWith('probe-') && row.code === 'REQUIRES_MODEL'))
+})
+
+test('a holdout-only capture scores its own local misses without claiming a primary model score', () => {
+  const report = scoreBenchmark(benchmark, successfulRun(), 0, undefined, holdoutObservations())
+  const { holdout, holdoutModel } = report
+  assert.equal(report.ok, true)
+  assert.equal(report.model, null)
+  assert.equal(holdoutModel.counts.cases.total, 60)
+  assert.equal(holdoutModel.latencyMs.sampleCount, 60)
+  assert.deepEqual(holdoutModel.byStyle, { colloquial: { total: 40, correct: 40 } })
+  assert.equal(holdoutModel.execution.verification, 'UNVERIFIED_CAPTURE')
+  assert.equal(holdoutModel.execution.enterpriseAcceptance, 'OWNER_CONFIRMATION_REQUIRED')
+  const supported = 40 - holdout.supported.correct
+  const clarify = 20 - holdout.clarify.correct
+  assert.deepEqual(holdoutModel.fallback, {
+    total: holdout.needsModel, supported, supportedCorrect: supported, clarify, clarifyCorrect: clarify,
+    falseAccepts: 0, unscorable: 0,
+  })
+  const html = renderReport(report)
+  assert(html.includes('模型回放<span>未评估</span>'))
+  assert(html.includes('采购口语留出题 · 模型回放'))
+  assert(html.includes('全部 60 题'))
+  assert(!html.includes('全部 200 题'))
+})
+
+test('holdout errors fail the combined report without changing the 200-question gate or findings', () => {
+  const primary = scoreBenchmark(benchmark, successfulRun(), 0, observations())
+  const capture = holdoutObservations()
+  const gap = primary.findings.find(row => row.scope === 'holdout' && row.expected === 'clarify')
+  capture.responses.find(row => row.id === gap.id).intent = 'warehouse_status'
+  for (const row of capture.responses.slice(0, 4)) row.latencyMs++
+  const report = scoreBenchmark(benchmark, successfulRun(), 0, observations(), capture)
+  assert.equal(report.ok, false)
+  assert.deepEqual(report.model, primary.model)
+  assert.deepEqual(report.codes, ['HOLDOUT_CLARIFY_FALSE_ACCEPT', 'HOLDOUT_P95_ABOVE_THRESHOLD'])
+  assert.deepEqual(report.holdoutModel.codes, ['CLARIFY_FALSE_ACCEPT', 'P95_ABOVE_THRESHOLD'])
+  assert.equal(report.holdoutModel.fallback.falseAccepts, 1)
+  assert.equal(report.holdoutModel.latencyMs.p95, 3001)
+  assert.deepEqual(report.findings.slice(1), primary.findings)
+  assert.deepEqual(report.findings[0], {
+    scope: 'holdout_model', id: gap.id, category: gap.category, expected: 'clarify',
+    observed: 'warehouse_status', code: 'CLARIFY_FALSE_ACCEPT',
+  })
+  const html = renderReport(report)
+  assert(html.includes('value="holdout_model"'))
+  assert(html.includes('value="holdout_fallback"'))
+  assert(!html.includes('value="fallback"'))
+})
+
+test('holdout captures require their own question digest and cannot mix case IDs', () => {
+  for (const capture of [observations(benchmark.holdout), { ...holdoutObservations(), questionSetSha256: questionSetSha256(cases) }]) {
+    const report = scoreBenchmark(benchmark, successfulRun(), 0, observations(), capture)
+    assert.equal(report.ok, false)
+    assert.equal(report.model.ok, true)
+    assert.equal(report.holdoutModel, null)
+    assert.deepEqual(report.codes, ['HOLDOUT_QUESTION_SET_MISMATCH'])
+    assert(!report.findings.some(row => row.scope === 'holdout_model'))
+  }
+  const swapped = scoreBenchmark(benchmark, successfulRun(), 0, holdoutObservations(), observations())
+  assert.deepEqual(swapped.codes, ['QUESTION_SET_MISMATCH', 'HOLDOUT_QUESTION_SET_MISMATCH'])
+  assert.equal(swapped.model, null)
+  assert.equal(swapped.holdoutModel, null)
+
+  const mixed = holdoutObservations()
+  mixed.responses[0] = observations().responses[0]
+  const report = scoreBenchmark(benchmark, successfulRun(), 0, observations(), mixed)
+  assert.equal(report.ok, false)
+  assert(report.codes.includes('HOLDOUT_INVALID_OR_DUPLICATE_ENTRIES'))
+  assert(report.codes.includes('HOLDOUT_RESPONSE_COVERAGE_INCOMPLETE'))
+  assert.equal(report.holdoutModel.counts.responses.missing, 1)
+  assert.equal(report.model.counts.responses.missing, 0)
+  assert.equal(report.findings[0].scope, 'holdout_model')
+  assert.equal(report.findings[0].code, 'MISSING_RESPONSE')
 })
 
 test('a holdout false acceptance alone blocks the local report', () => {
@@ -309,6 +389,13 @@ test('invalid options, missing captures and clashing output paths fail without l
   assert.deepEqual(runCli(['--responses', input]).codes, ['RESPONSES_READ_OR_PARSE_ERROR'])
   assert.deepEqual(runCli(['--responses', input, '--output-dir', dir]).codes, ['INPUT_OUTPUT_COLLISION'])
   assert.deepEqual(runCli(['--responses', input, '--responses', input]).codes, ['INVALID_ARGUMENTS'])
+  assert.deepEqual(runCli(['--holdout-responses', input]).codes, ['HOLDOUT_RESPONSES_READ_OR_PARSE_ERROR'])
+  assert.deepEqual(runCli(['--holdout-responses', input, '--output-dir', dir]).codes, ['INPUT_OUTPUT_COLLISION'])
+  assert.deepEqual(runCli(['--holdout-responses', input, '--holdout-responses', input]).codes, ['INVALID_ARGUMENTS'])
+  assert.deepEqual(runCli(['--responses', input, '--holdout-responses', input]).codes, ['INVALID_ARGUMENTS'])
+  const alias = join(dir, 'alias.json')
+  linkSync(input, alias)
+  assert.deepEqual(runCli(['--responses', input, '--holdout-responses', alias]).codes, ['INVALID_ARGUMENTS'])
   assert.deepEqual(runCli(['--invalid']).codes, ['INVALID_ARGUMENTS'])
   assert.equal(readFileSync(input, 'utf8'), 'private-value')
   assert.deepEqual(scoreCapture(cases, { execution: 'private-value', responses: [] }).codes, ['INVALID_CAPTURE_FILE'])

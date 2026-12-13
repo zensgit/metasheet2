@@ -122,12 +122,12 @@ export function scoreLocal(cases, scope = 'local') {
 
 // Use evaluate's single verdict per case, not raw response rows. A duplicate can
 // also be invalid, and extra IDs must still fail the full gate without adding cases.
-function fallbackCounts(localFindings, failures) {
+function fallbackCounts(localFindings, failures, localScope) {
   const counts = {
     total: 0, supported: 0, supportedCorrect: 0, clarify: 0, clarifyCorrect: 0, falseAccepts: 0, unscorable: 0,
   }
   for (const { scope, code, id, expected } of localFindings) {
-    if (scope !== 'local' || code !== 'REQUIRES_MODEL') continue
+    if (scope !== localScope || code !== 'REQUIRES_MODEL') continue
     const group = expected === 'clarify' ? 'clarify' : 'supported'
     counts.total++
     counts[group]++
@@ -139,12 +139,12 @@ function fallbackCounts(localFindings, failures) {
   return counts
 }
 
-export function scoreCapture(cases, capture, localFindings) {
+export function scoreCapture(cases, capture, localFindings, localScope = 'local') {
   const result = evaluate(cases, capture)
   if (!result.counts) return { model: null, codes: result.codes, findings: [] }
   const { findings: errors, ...model } = result
   const failures = new Map(errors.map(error => [error.id, error.code]))
-  if (localFindings) model.fallback = fallbackCounts(localFindings, failures)
+  if (localFindings) model.fallback = fallbackCounts(localFindings, failures, localScope)
   Object.assign(model, breakdown(cases, row => !failures.has(row.id)))
   for (const [style, { correct, total }] of Object.entries(model.byStyle)) {
     if (correct / total < targets[style]) model.codes.push(style.toUpperCase() + '_ACCURACY_BELOW_THRESHOLD')
@@ -154,7 +154,7 @@ export function scoreCapture(cases, capture, localFindings) {
   // Only the two mismatch codes have an available, unique response with a validated intent.
   const findings = cases.filter(row => failures.has(row.id)).map(({ id, category, expectedIntent: expected }) => {
     const code = failures.get(id)
-    const entry = { scope: 'model', id, category, expected, code }
+    const entry = { scope: localScope === 'holdout' ? 'holdout_model' : 'model', id, category, expected, code }
     if (code === 'SUPPORTED_INTENT_MISMATCH' || code === 'CLARIFY_FALSE_ACCEPT') {
       entry.observed = capture.responses.find(row => row?.id === id).intent
     }
@@ -219,16 +219,22 @@ export function scoreDialogues(suites, run, exitCode) {
   return { dialogues, codes, findings }
 }
 
-export function scoreBenchmark({ cases, holdout, suites }, run, exitCode, capture) {
+export function scoreBenchmark({ cases, holdout, suites }, run, exitCode, capture, holdoutCapture) {
   const local = scoreLocal(cases)
   const probe = scoreLocal(holdout, 'holdout')
   const replay = scoreDialogues(suites, run, exitCode)
-  const supplied = capture === undefined ? { model: null, codes: [], findings: [] } : scoreCapture(cases, capture, local.findings)
-  const codes = [...new Set([...local.codes, ...probe.codes, ...replay.codes, ...supplied.codes])]
+  const omitted = { model: null, codes: [], findings: [] }
+  const supplied = capture === undefined ? omitted : scoreCapture(cases, capture, local.findings)
+  const suppliedProbe = holdoutCapture === undefined ? omitted : scoreCapture(holdout, holdoutCapture, probe.findings, 'holdout')
+  const codes = [...new Set([
+    ...local.codes, ...probe.codes, ...replay.codes, ...supplied.codes,
+    ...suppliedProbe.codes.map(code => 'HOLDOUT_' + code),
+  ])]
   return {
     schema: 'qian-nlu/v2', scope: 'OFFLINE_REGRESSION', ok: !codes.length, codes, targets,
-    single: local.single, holdout: probe.single, dialogues: replay.dialogues, model: supplied.model,
-    findings: [...replay.findings, ...supplied.findings, ...local.findings, ...probe.findings]
+    single: local.single, holdout: probe.single, dialogues: replay.dialogues,
+    model: supplied.model, holdoutModel: suppliedProbe.model,
+    findings: [...replay.findings, ...supplied.findings, ...suppliedProbe.findings, ...local.findings, ...probe.findings]
       .sort((a, b) => Number(a.code === 'REQUIRES_MODEL') - Number(b.code === 'REQUIRES_MODEL')),
   }
 }

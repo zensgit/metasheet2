@@ -5,7 +5,10 @@ const intents = {
   missing_components: '子件缺档', handoff_status: '项目交接', warehouse_status: '仓库完成情况',
   clarify: '应澄清',
 }
-const scopes = { local: '本地单轮', holdout: '采购口语留出题', dialogue: '多轮对话', model: '模型回放' }
+const scopes = {
+  local: '本地单轮', holdout: '采购口语留出题', dialogue: '多轮对话',
+  model: '模型回放', holdout_model: '留出题模型回放',
+}
 const boundaries = {
   cross_project: '跨项目', write: '写入请求', inventory_shortage: '库存短缺',
   procurement_decision: '采购决策', ambiguous_previous_batch: '批次不明', compound_or_filtered: '复合或筛选',
@@ -39,14 +42,18 @@ function fallbackPanel(counts) {
     <p>缺失、重复、无效或不可用的响应按题计入不可评分，仍保留在分母中。</p>`
 }
 
-function modelPanel(model) {
-  if (!model) return '<h2>模型回放<span>未评估</span></h2><p>本次没有可评估的模型响应。模型准确率和延迟仍待验证。</p>'
+function modelPanel(model, holdout = false) {
+  const title = holdout ? '采购口语留出题 · 模型回放' : '模型回放'
+  if (!model) return `<h2>${title}<span>未评估</span></h2><p>本组没有可评估的模型响应。模型准确率和延迟仍待验证。</p>`
   const { counts, latencyMs } = model
   const p95 = Number.isFinite(latencyMs.p95) && latencyMs.p95 >= 0 ? latencyMs.p95 + ' ms' : '无数据'
-  return `<h2>模型回放<span class="${model.ok ? 'good' : 'bad'}">${model.ok ? '达到离线阈值' : '未达到离线阈值'}</span></h2>
+  const breakdown = holdout
+    ? bar('中文口语', model.byLanguage.zh) + bar('英文口语', model.byLanguage.en)
+    : styles(model.byStyle)
+  return `<h2>${title}<span class="${model.ok ? 'good' : 'bad'}">${model.ok ? '达到离线阈值' : '未达到离线阈值'}</span></h2>
     <p>全部 ${number(counts.cases.total)} 题 · 自报来源为${label(execution, model.execution.declared)}，未经核验。</p>
     ${bar('支持题', { total: counts.supported, correct: counts.supportedCorrect })}
-    ${styles(model.byStyle)}
+    ${breakdown}
     ${bar('应澄清', { total: counts.clarify, correct: counts.clarifyCorrect })}
     <p>误接收 ${number(counts.falseAccepts)} 题 · 回放记录的 P95 为 ${p95}</p>
     ${fallbackPanel(model.fallback)}`
@@ -54,10 +61,11 @@ function modelPanel(model) {
 
 // The evaluator supplies codes and synthetic IDs. Never embed its JSON or question text.
 function findingsTable(findings) {
-  const gaps = new Set(findings.filter(row => row.scope === 'local' && row.code === 'REQUIRES_MODEL').map(row => row.id))
+  const gaps = new Set(findings.filter(row => (row.scope === 'local' || row.scope === 'holdout')
+    && row.code === 'REQUIRES_MODEL').map(row => row.id))
   const rows = findings.map(({ scope, id, category, code, turn, expected, observed }) => ({
     scope: Object.hasOwn(scopes, scope) ? scope : '',
-    fallback: scope === 'model' && gaps.has(id),
+    fallback: (scope === 'model' || scope === 'holdout_model') && gaps.has(id),
     id: typeof id === 'string' && /^(qian|probe|board|follow)-\d{3}$/.test(id) ? id : '—',
     code: codeText(code), gap: code === 'REQUIRES_MODEL', turn: number(turn),
     expected: Object.hasOwn(intents, expected) ? expected : '',
@@ -67,8 +75,13 @@ function findingsTable(findings) {
   function select(field, title, names) {
     const keys = [...new Set(rows.map(row => row[field]).filter(Boolean))]
     const options = keys.map(key => `<option value="${escape(key)}">${names ? label(names, key) : escape(key)}</option>`)
-    if (field === 'scope' && rows.some(row => row.fallback)) {
-      options.push('<option value="fallback">仅本地未识别题的模型错误</option>')
+    if (field === 'scope') {
+      if (rows.some(row => row.fallback && row.scope === 'model')) {
+        options.push('<option value="fallback">原题库 · 本地未识别题的模型错误</option>')
+      }
+      if (rows.some(row => row.fallback && row.scope === 'holdout_model')) {
+        options.push('<option value="holdout_fallback">留出题 · 本地未识别题的模型错误</option>')
+      }
     }
     return `<select id="${field}" aria-label="${title}"><option value="">全部${title}</option>${options.join('')}</select>`
   }
@@ -99,7 +112,10 @@ function update() {
   for (const row of rows) {
     row.hidden = !row.dataset.id.includes(id) || fields.some(key => {
       const selection = get(key).value
-      if (key === 'scope' && selection === 'fallback') return !row.hasAttribute('data-fallback')
+      if (key === 'scope' && (selection === 'fallback' || selection === 'holdout_fallback')) {
+        const scope = selection === 'fallback' ? 'model' : 'holdout_model'
+        return !row.hasAttribute('data-fallback') || row.dataset.scope !== scope
+      }
       return selection && row.dataset[key] !== selection
     })
     if (!row.hidden) count++
@@ -163,7 +179,7 @@ section.bad{margin-bottom:16px}
   td:nth-child(n+3){grid-column:1/-1}td:nth-child(3)::before{content:"预期 · "}td:nth-child(4)::before{content:"实际 · "}
 }`
 
-export function renderReport({ ok, codes, single, holdout, dialogues, model, findings, targets }) {
+export function renderReport({ ok, codes, single, holdout, dialogues, model, holdoutModel, findings, targets }) {
   const { supported, clarify, byLanguage, byStyle, byIntent } = single
   const { board, follow } = dialogues.bySuite
   const intentRows = Object.entries(intents).filter(([key]) => key !== 'clarify' && byIntent[key])
@@ -186,7 +202,7 @@ ${codes.length ? `<section class="bad"><code>${codes.map(codeText).join(' · ')}
     <div class="groups">${intentRows.map(([key, title]) => bar(title, byIntent[key])).join('')}</div>
     <p class="gap">另有 ${number(single.needsModel)} 题需要模型判断，未计入本地正确或错误题数。</p>
     <h3>采购口语留出题 · 单独计分</h3>
-    <p>这组新问法在首轮开发完成后才用于评测，未计入上方单轮题或模型回放。</p>
+    <p>这组新问法在首轮开发完成后才用于评测。本地和模型成绩均与原题库分开计算。</p>
     <div class="groups">${bar('可回答题', holdout.supported)}${bar('正确提示澄清', holdout.clarify)}
       ${bar('采购未回复', holdout.byIntent.unanswered_purchases)}${bar('采购未完成', holdout.byIntent.unfinished_purchases)}
       ${bar('中文', holdout.byLanguage.zh)}${bar('英文', holdout.byLanguage.en)}</div>
@@ -197,11 +213,13 @@ ${codes.length ? `<section class="bad"><code>${codes.map(codeText).join(' · ')}
       <p>已验证 ${number(dialogues.verifiedTurns)} / ${number(dialogues.turns)} 轮</p></div>
       ${bar('项目看板', board)}${bar('采购跟进', follow)}
       <p>${dialogues.exactResultsVerified ? '所有对话均通过逐轮业务结果和权限检查。' : '尚未完整验证每轮业务结果和权限。'}</p>
-    </section><section>${modelPanel(model)}
-      <h3>离线模型回放标准</h3>
+    </section><section>${modelPanel(model)}</section>
+    <section>${modelPanel(holdoutModel, true)}</section>
+    <section>
+      <h2>离线模型回放标准</h2>
       <p>标准问法 ≥ ${number(targets.standard * 100)}% · 口语问法 ≥ ${number(targets.colloquial * 100)}%</p>
       <p>误接收 ${number(targets.falseAccepts)} 题 · 全部响应可用 · P95 ≤ ${number(targets.p95Ms)} ms</p>
-      <p>响应来源需单独核验，离线报告不用于批准上线。</p>
+      <p>留出题只考察口语问法。两组响应来源需单独核验，离线报告不用于批准上线。</p>
     </section>
   </aside></div>
   <section class="details">${findingsTable(findings)}</section>

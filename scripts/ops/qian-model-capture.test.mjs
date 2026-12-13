@@ -5,6 +5,7 @@ import { setImmediate } from 'node:timers/promises'
 import { captureCases } from './qian-model-capture.mjs'
 
 const cases = JSON.parse(readFileSync(new URL('./fixtures/qian-assistant-model-cases.json', import.meta.url), 'utf8'))
+const holdout = JSON.parse(readFileSync(new URL('./fixtures/qian-nlu-purchase-holdout.json', import.meta.url), 'utf8'))
 const origin = 'https://pilot.invalid'
 const sheetId = 'sheet_test'
 const accessToken = 'synthetic-test-only'
@@ -51,7 +52,7 @@ async function simulate(reply, options = {}) {
       assert.equal(request.body, null)
     } else {
       assert.match(request.headers.get('content-type'), /^application\/json\b/)
-      assert.deepEqual(await request.json(), { question: cases[index - 1].question })
+      assert.deepEqual(await request.json(), { question: (options.cases ?? cases)[index - 1].question })
     }
   }
   assert.deepEqual(Object.keys(result).sort(), ['attempted', 'codes', 'ok', 'responses'])
@@ -74,6 +75,13 @@ test('checks capabilities once then posts exactly the 200 benchmark questions in
   assert.equal(result.attempted, 200)
   assert.equal(result.responses.length, 200)
   result.responses.forEach((row, index) => checkResponse(row, index))
+})
+
+test('captures the independent 60 purchase questions in order without the main benchmark', async () => {
+  const result = await simulate(index => json(index ? answer : enabled), { cases: holdout })
+  assert.equal(result.ok, true)
+  assert.equal(result.attempted, 60)
+  assert.deepEqual(result.responses.map(row => row.id), holdout.map(row => row.id))
 })
 
 for (const [name, reply, code] of [
@@ -166,6 +174,7 @@ test('rejects duplicate IDs and malformed or oversized batches before any reques
   const fetchImpl = t.mock.fn(() => { throw new Error('Unexpected request') })
   for (const batch of [
     [], [cases[0], cases[0]], [...cases, { ...cases[0], id: 'qian-201' }],
+    [cases[0], holdout[0]], [holdout[0], cases[0]], [...holdout, { ...holdout[0], id: 'probe-061' }],
     [cases[0], { ...cases[1], id: privateText }],
     [cases[0], { ...cases[1], question: ' ' }],
     [cases[0], { ...cases[1], question: 'a'.repeat(241) }],

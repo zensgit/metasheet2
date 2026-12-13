@@ -7,12 +7,19 @@ import { captureCases, validTarget } from './qian-model-capture.mjs'
 
 // Only the reviewed synthetic inputs may leave this tool. No input path for
 // alternative questions, no expected labels in requests, no provider settings.
-const approvedSet = '5cdabbfd2205ba52cda9832f659e98d5446bdcef0900aee49a557da3950b44da'
+const benchmark = {
+  fixture: './fixtures/qian-assistant-model-cases.json', size: 200,
+  digest: '5cdabbfd2205ba52cda9832f659e98d5446bdcef0900aee49a557da3950b44da',
+}
+const holdout = {
+  fixture: './fixtures/qian-nlu-purchase-holdout.json', size: 60,
+  digest: '09cf65e2726796faa1077b844b5e6080399f54197ab499513c1b689384dabbd5',
+}
 const scope = 'qian-synthetic-only'
 const defaultIntervalMs = 2100 // Below the default 30 requests per minute.
 const error = code => ({ ok: false, codes: [code], attempted: 0 })
 
-function readApproval(path) {
+function readApproval(path, selected) {
   const canonical = realpathSync(path)
   const file = openSync(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
@@ -22,10 +29,10 @@ function readApproval(path) {
     const plan = JSON.parse(readFileSync(file, 'utf8'))
     const keys = ['scope', 'origin', 'sheetId', 'testUserId', 'maxQuestions', 'questionSetSha256', 'expiresAt', 'intervalMs']
     if (!plan || Object.keys(plan).some(key => !keys.includes(key))
-      || plan.scope !== scope || plan.questionSetSha256 !== approvedSet
+      || plan.scope !== scope || plan.questionSetSha256 !== selected.digest
       || !validTarget(plan.origin, plan.sheetId)
       || typeof plan.testUserId !== 'string' || !plan.testUserId.trim()
-      || !Number.isInteger(plan.maxQuestions) || plan.maxQuestions < 1 || plan.maxQuestions > 200
+      || !Number.isInteger(plan.maxQuestions) || plan.maxQuestions < 1 || plan.maxQuestions > selected.size
       || typeof plan.expiresAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(plan.expiresAt)
       || new Date(plan.expiresAt).toISOString() !== plan.expiresAt.replace(/(T\d\d:\d\d:\d\d)Z$/, '$1.000Z')
       || !(Date.parse(plan.expiresAt) > Date.now())) throw new Error('INVALID_APPROVAL')
@@ -54,9 +61,9 @@ async function signIn(plan, identity, fetchImpl, signal) {
     && typeof data.token === 'string' && data.token.trim()) return data.token
 }
 
-function checkpoint(dir, responses) {
+function checkpoint(dir, responses, digest) {
   const partial = join(dir, '.observations.tmp')
-  const capture = { execution: 'governed_http', questionSetSha256: approvedSet, responses }
+  const capture = { execution: 'governed_http', questionSetSha256: digest, responses }
   writeFileSync(partial, JSON.stringify(capture) + '\n', { mode: 0o600, flag: 'wx' })
   renameSync(partial, join(dir, 'responses.json'))
 }
@@ -68,10 +75,15 @@ function readTestIdentity() {
 
 export async function runPilot(args, { fetchImpl = fetch, readIdentity = readTestIdentity, signal } = {}) {
   let input
+  let selected = benchmark
   try {
     const option = { type: 'string', multiple: true }
-    const { values } = parseArgs({ args, options: { approval: option, execute: option, 'output-dir': option } })
+    const { values } = parseArgs({ args, options: { set: option, approval: option, execute: option, 'output-dir': option } })
     if (Object.values(values).some(entries => entries.length !== 1 || !entries[0].trim())) return error('INVALID_ARGUMENTS')
+    if (values.set) {
+      if (values.set[0] !== 'holdout') return error('INVALID_ARGUMENTS')
+      selected = holdout
+    }
     input = { execute: values.execute?.[0], approval: values.approval?.[0], output: values['output-dir']?.[0] }
     if (input.execute !== undefined && input.execute !== 'true') return error('INVALID_ARGUMENTS')
     if (input.execute && (!input.approval || !input.output)) return error('APPROVAL_AND_OUTPUT_REQUIRED')
@@ -82,25 +94,26 @@ export async function runPilot(args, { fetchImpl = fetch, readIdentity = readTes
 
   let cases
   try {
-    const fixture = new URL('./fixtures/qian-assistant-model-cases.json', import.meta.url)
+    const fixture = new URL(selected.fixture, import.meta.url)
     const rows = JSON.parse(readFileSync(fixture, 'utf8'))
-    if (questionSetSha256(rows) !== approvedSet) return error('QUESTION_SET_MISMATCH')
+    if (rows.length !== selected.size || questionSetSha256(rows) !== selected.digest) return error('QUESTION_SET_MISMATCH')
     cases = rows.map(({ id, question }) => ({ id, question }))
   } catch {
     return error('INVALID_FIXTURE')
   }
   let plan
   try {
-    if (input.approval) plan = readApproval(input.approval)
+    if (input.approval) plan = readApproval(input.approval, selected)
   } catch {
     return error('INVALID_APPROVAL')
   }
   const summary = {
-    scope, questionSetSha256: approvedSet, maxQuestions: plan?.maxQuestions ?? cases.length,
+    scope, questionSetSha256: selected.digest, maxQuestions: plan?.maxQuestions ?? cases.length,
     intervalMs: plan?.intervalMs ?? defaultIntervalMs, enterpriseAcceptance: 'OWNER_CONFIRMATION_REQUIRED',
   }
   if (plan && existsSync(plan.receipt)) return error('APPROVAL_ALREADY_USED')
   if (!input.execute) return { ok: true, mode: 'OFFLINE_PLAN', attempted: 0, complete: false, ...summary }
+  if (signal && typeof AbortSignal.any !== 'function') return error('UNSUPPORTED_RUNTIME')
 
   let identity
   try {
@@ -134,7 +147,7 @@ export async function runPilot(args, { fetchImpl = fetch, readIdentity = readTes
   const result = await captureCases({
     cases: cases.slice(0, plan.maxQuestions), origin: plan.origin, sheetId: plan.sheetId, accessToken,
     expiresAt: plan.expiresAt, intervalMs: plan.intervalMs, fetchImpl, signal,
-    onObservation: rows => checkpoint(input.output, rows),
+    onObservation: rows => checkpoint(input.output, rows, selected.digest),
   })
   return {
     ...summary, mode: 'CAPTURE_ONLY', ok: result.ok, codes: result.codes,

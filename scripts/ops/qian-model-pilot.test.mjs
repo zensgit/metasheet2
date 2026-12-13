@@ -12,6 +12,9 @@ import { runPilot } from './qian-model-pilot.mjs'
 
 const entry = fileURLToPath(new URL('./qian-model-pilot.mjs', import.meta.url))
 const cases = JSON.parse(readFileSync(new URL('./fixtures/qian-assistant-model-cases.json', import.meta.url)))
+const holdout = JSON.parse(readFileSync(new URL('./fixtures/qian-nlu-purchase-holdout.json', import.meta.url)))
+const holdoutDigest = questionSetSha256(holdout)
+const holdoutArgs = ['--set', 'holdout']
 const identity = { identifier: 'synthetic-user', password: 'private-fixture-value' }
 const plan = {
   scope: 'qian-synthetic-only', maxQuestions: 1, testUserId: 'synthetic-member',
@@ -52,6 +55,74 @@ test('offline plan is the default and shows just the pinned question digest and 
   assert(!existsSync(approval + '.used'))
 })
 
+test('only --set holdout selects the independent 60-question offline plan', async t => {
+  const io = safeOnly(t)
+  const basic = await runPilot([], io)
+  const selected = await runPilot(holdoutArgs, io)
+  assert.notEqual(holdoutDigest, plan.questionSetSha256)
+  assert.deepEqual(selected, { ...basic, questionSetSha256: holdoutDigest, maxQuestions: 60 })
+  const { approval } = setup(t, { questionSetSha256: holdoutDigest, maxQuestions: 60 })
+  assert.deepEqual(await runPilot([...holdoutArgs, '--approval', approval], io), selected)
+  assert(!existsSync(approval + '.used'))
+  for (const args of [
+    ['--set'], ['--set', 'HOLDOUT'], ['--set', 'holdout '], ['--set', 'benchmark'], ['--set', 'both'],
+    ['--set', './fixtures/qian-nlu-purchase-holdout.json'], [...holdoutArgs, ...holdoutArgs],
+  ]) assert.deepEqual((await runPilot(args, io)).codes, ['INVALID_ARGUMENTS'])
+})
+
+test('approval is specific to one set and cannot exceed the chosen question budget', async t => {
+  const io = safeOnly(t)
+  for (const [selection, changes] of [
+    [holdoutArgs, {}],
+    [[], { questionSetSha256: holdoutDigest }],
+    [holdoutArgs, { questionSetSha256: holdoutDigest, maxQuestions: 61 }],
+    [holdoutArgs, { questionSetSha256: holdoutDigest, scope: 'production' }],
+  ]) {
+    const { approval, output, args } = setup(t, changes)
+    assert.deepEqual((await runPilot([...selection, ...args], io)).codes, ['INVALID_APPROVAL'])
+    assert(!existsSync(approval + '.used'))
+    assert(!existsSync(output))
+  }
+  const { args, approval } = setup(t, { questionSetSha256: holdoutDigest })
+  chmodSync(approval, 0o644)
+  assert.deepEqual((await runPilot([...holdoutArgs, ...args], io)).codes, ['INVALID_APPROVAL'])
+  assert(!existsSync(approval + '.used'))
+})
+
+test('a partial holdout capture checkpoints only probe IDs under its own digest and consumes one approval', async t => {
+  const { args, output, approval } = setup(t, { questionSetSha256: holdoutDigest })
+  const replies = [
+    { success: true, data: { user: { id: plan.testUserId }, passwordChangeRequired: false, token: 'synthetic-session' } },
+    { ok: true, data: { enabled: true, mode: 'inherit' } },
+    { ok: true, data: { available: true, intent: 'clarify' } },
+  ]
+  const fetchImpl = t.mock.fn(() => Response.json(replies.shift()))
+  const io = { fetchImpl, readIdentity: () => identity }
+  const result = await runPilot([...holdoutArgs, ...args], io)
+  assert.equal(result.ok, true)
+  assert.equal(result.complete, false)
+  assert.equal(result.maxQuestions, 1)
+  assert.equal(result.attempted, 1)
+  assert.equal(result.observed, 1)
+  assert.equal(result.questionSetSha256, holdoutDigest)
+  assert.equal(fetchImpl.mock.callCount(), 3)
+  assert.deepEqual(JSON.parse(fetchImpl.mock.calls[2].arguments[1].body), { question: holdout[0].question })
+  const receipt = JSON.parse(readFileSync(approval + '.used', 'utf8'))
+  assert.equal(receipt.questionSetSha256, holdoutDigest)
+  const file = join(output, 'responses.json')
+  const capture = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.equal(capture.questionSetSha256, holdoutDigest)
+  assert.deepEqual(capture.responses.map(row => row.id), ['probe-001'])
+  const partial = evaluate(holdout, capture)
+  assert.equal(partial.ok, false)
+  assert.equal(partial.counts.responses.missing, 59)
+  assert.deepEqual(evaluate(cases, capture).codes, ['QUESTION_SET_MISMATCH'])
+  assert.deepEqual((await runPilot([...holdoutArgs, ...args], io)).codes, ['APPROVAL_ALREADY_USED'])
+  assert.deepEqual((await runPilot(args, io)).codes, ['INVALID_APPROVAL'])
+  assert.equal(fetchImpl.mock.callCount(), 3)
+})
+
 test('only an explicit, single, exact execution request reaches login', async t => {
   const io = safeOnly(t)
   const { args, approval } = setup(t)
@@ -80,6 +151,19 @@ test('invalid scope, target, question set, budget and expiry fail before login',
   const { args, approval } = setup(t)
   chmodSync(approval, 0o644)
   assert.deepEqual((await runPilot(args, io)).codes, ['INVALID_APPROVAL'])
+})
+
+test('unsupported cancellation API does not consume a one-time approval or request identity', async t => {
+  const { args, approval, output } = setup(t)
+  const previous = Object.getOwnPropertyDescriptor(AbortSignal, 'any')
+  if (previous) {
+    Object.defineProperty(AbortSignal, 'any', { value: undefined })
+    t.after(() => Object.defineProperty(AbortSignal, 'any', previous))
+  }
+  const result = await runPilot(args, { ...safeOnly(t), signal: new AbortController().signal })
+  assert.deepEqual(result.codes, ['UNSUPPORTED_RUNTIME'])
+  assert(!existsSync(approval + '.used'))
+  assert(!existsSync(output))
 })
 
 test('missing identity and existing output do not spend the one-time approval', async t => {

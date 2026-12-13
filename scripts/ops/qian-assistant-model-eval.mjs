@@ -20,8 +20,17 @@ export function questionSetSha256(cases) {
   return createHash('sha256').update(JSON.stringify(questions)).digest('hex')
 }
 
-export function validId(id) {
-  return typeof id === 'string' && /^qian-[0-9]{3}$/.test(id) && id.length === 8
+// Validate both sides against a single ID namespace. Only the original set has
+// legacy captures that predate the question digest.
+export function rulesForCases(cases) {
+  const first = cases?.[0]?.id
+  const holdout = typeof first === 'string' && first.startsWith('probe-')
+  const pattern = holdout ? /^probe-[0-9]{3}$/ : /^qian-[0-9]{3}$/
+  return {
+    maxQuestions: holdout ? 60 : 200,
+    requiresDigest: holdout,
+    validId: id => typeof id === 'string' && pattern.test(id),
+  }
 }
 
 export function validCase(row) {
@@ -38,7 +47,7 @@ export function validResponse(row) {
   return row.available === true && (row.intent === 'clarify' || supportedIntents.has(row.intent))
 }
 
-function indexRows(rows, validate) {
+function indexRows(rows, validate, validId) {
   const entries = new Map()
   const counts = { total: rows.length, invalid: 0, duplicate: 0 }
   for (const row of rows) {
@@ -71,12 +80,13 @@ export function evaluate(cases, capture) {
     codes.push('INVALID_CAPTURE_FILE')
   }
   if (codes.length > 0) return { ok: false, codes }
-  if (capture.questionSetSha256 !== undefined && capture.questionSetSha256 !== questionSetSha256(cases)) {
+  const { validId, requiresDigest } = rulesForCases(cases)
+  if ((requiresDigest || capture.questionSetSha256 !== undefined) && capture.questionSetSha256 !== questionSetSha256(cases)) {
     return { ok: false, codes: ['QUESTION_SET_MISMATCH'] }
   }
 
-  const caseIndex = indexRows(cases, validCase)
-  const responseIndex = indexRows(capture.responses, validResponse)
+  const caseIndex = indexRows(cases, validCase, validId)
+  const responseIndex = indexRows(capture.responses, validResponse, validId)
   const findings = []
   const observedLatencies = []
   const byIntent = Object.fromEntries([...supportedIntents, 'clarify'].map(intent =>

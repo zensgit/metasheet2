@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -48,26 +48,36 @@ function failure(code) {
   return { ok: false, codes: [code] }
 }
 
+function sameFile(left, right) {
+  if (resolve(left) === resolve(right)) return true
+  const a = statSync(left, { throwIfNoEntry: false, bigint: true })
+  const b = statSync(right, { throwIfNoEntry: false, bigint: true })
+  return a && b && a.dev === b.dev && a.ino === b.ino
+}
+
 export function runCli(args) {
-  let output, responses
+  let output, responses, holdoutResponses
   try {
     const option = { type: 'string', multiple: true }
-    const { values } = parseArgs({ args, options: { 'output-dir': option, responses: option } })
+    const { values } = parseArgs({ args, options: { 'output-dir': option, responses: option, 'holdout-responses': option } })
     if (Object.values(values).some(paths => paths.length !== 1 || !paths[0].trim())) return failure('INVALID_ARGUMENTS')
     output = values['output-dir']?.[0]
     responses = values.responses?.[0]
+    holdoutResponses = values['holdout-responses']?.[0]
+    if (responses && holdoutResponses && sameFile(responses, holdoutResponses)) return failure('INVALID_ARGUMENTS')
   } catch {
     return failure('INVALID_ARGUMENTS')
   }
-  let capture
-  if (responses) {
+  const captures = []
+  for (const [index, file] of [responses, holdoutResponses].entries()) {
+    if (!file) continue
     try {
-      if (output && ['report.json', 'report.html', 'findings.csv'].some(name => resolve(output, name) === resolve(responses))) {
+      if (output && ['report.json', 'report.html', 'findings.csv'].some(name => sameFile(join(output, name), file))) {
         return failure('INPUT_OUTPUT_COLLISION')
       }
-      capture = JSON.parse(readFileSync(responses, 'utf8'))
+      captures[index] = JSON.parse(readFileSync(file, 'utf8'))
     } catch {
-      return failure('RESPONSES_READ_OR_PARSE_ERROR')
+      return failure(index === 0 ? 'RESPONSES_READ_OR_PARSE_ERROR' : 'HOLDOUT_RESPONSES_READ_OR_PARSE_ERROR')
     }
   }
   let benchmark
@@ -77,7 +87,7 @@ export function runCli(args) {
     return failure('INVALID_BENCHMARK')
   }
   const { run, status } = replay(benchmark.suites)
-  const report = scoreBenchmark(benchmark, run, status, capture)
+  const report = scoreBenchmark(benchmark, run, status, captures[0], captures[1])
   if (!output) return report
   try {
     writeReports(output, report)

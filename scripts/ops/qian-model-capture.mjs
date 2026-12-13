@@ -1,5 +1,5 @@
 import { setTimeout as wait } from 'node:timers/promises'
-import { validId, validResponse } from './qian-assistant-model-eval.mjs'
+import { rulesForCases, validResponse } from './qian-assistant-model-eval.mjs'
 
 // Only MetaSheet's existing session-bound assistant API. Never accept a provider
 // URL, arbitrary endpoint, custom request body or redirect from the deployment.
@@ -33,7 +33,8 @@ export async function captureCases({
   if (!validTarget(origin, sheetId) || typeof accessToken !== 'string' || !accessToken.trim()
     || !Number.isSafeInteger(intervalMs) || intervalMs < 0 || intervalMs > 60000
     || !(expiresAt > Date.now())) return stop('INVALID_CAPTURE_TARGET')
-  if (!Array.isArray(cases) || !cases.length || cases.length > 200
+  const { validId, maxQuestions } = rulesForCases(cases)
+  if (!Array.isArray(cases) || !cases.length || cases.length > maxQuestions
     || !cases.every(row => validId(row?.id) && typeof row.question === 'string'
       && row.question.trim() && row.question.length <= 240)
     || new Set(cases.map(row => row.id)).size !== cases.length) return stop('INVALID_QUESTIONS')
