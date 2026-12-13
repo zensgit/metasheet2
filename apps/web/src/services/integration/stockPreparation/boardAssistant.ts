@@ -1,3 +1,4 @@
+import { parsePurchaseCorrection, type PurchaseCorrection } from './purchaseCorrections'
 import { parsePurchaseRead } from './purchaseLanguage'
 import type { StockPreparationProjectBoard } from './projectBoard'
 
@@ -140,9 +141,9 @@ const purchaseCommands = {
   share: ['保存共享筛选视图', '保存筛选视图', 'save a shared filtered view'],
   reset: ['清空上下文', '重新开始', 'start over', 'clear context'],
 }
-export type PurchaseCommand = keyof typeof purchaseCommands
+export type PurchaseCommand = keyof typeof purchaseCommands | PurchaseCorrection
 const commandByPhrase = new Map<string, PurchaseCommand>()
-for (const key of Object.keys(purchaseCommands) as PurchaseCommand[]) {
+for (const key of Object.keys(purchaseCommands) as (keyof typeof purchaseCommands)[]) {
   for (const phrase of purchaseCommands[key]) commandByPhrase.set(phrase, key)
 }
 
@@ -151,7 +152,7 @@ for (const key of Object.keys(purchaseCommands) as PurchaseCommand[]) {
 export function routeBoardQuestion(text: string) {
   if (!text || text.length > 240) return { kind: 'unrecognized' } as const
   const normalized = normalizeQuestion(text)
-  const command = commandByPhrase.get(normalized)
+  const command = commandByPhrase.get(normalized) ?? parsePurchaseCorrection(normalized)
   if (command) return { kind: 'command', command } as const
   const intent = EXACT_QUESTIONS.get(normalized)
   if (intent) return { kind: 'question', intent } as const

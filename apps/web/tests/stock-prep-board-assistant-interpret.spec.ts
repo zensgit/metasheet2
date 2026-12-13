@@ -135,6 +135,151 @@ describe('conversational purchase questions', () => {
     }
   })
 
+  describe('correcting and undoing purchase filters', () => {
+    const capabilities = vi.mocked(multitableClient.businessAssistantCapabilities)
+    const removeCompletion = '去掉未完成，只看没回复的'
+    const all = '刚才说错了，改查全部外购件'
+
+    async function unfinished() {
+      const { root, ask, button } = await mount()
+      const status = root.querySelector('[role=status]')!
+      const rows = () => [...status.querySelectorAll('section li button')].map(b => b.textContent?.trim())
+      async function submit(input: string | HTMLButtonElement) {
+        if (typeof input === 'string') ask(input)
+        else input.click()
+        await nextTick()
+        await vi.waitFor(() => expect(root.querySelector('[role=dialog]')?.getAttribute('aria-busy')).toBe('false'), { interval: 5 })
+        expect(interpret).not.toHaveBeenCalled()
+      }
+      async function filter(input: string | HTMLButtonElement, expected: string[]) {
+        const boards = read.mock.calls.length
+        const policies = capabilities.mock.calls.length
+        const views = loadView.mock.calls.length
+        await submit(input)
+        expect(read.mock.calls.slice(boards)).toEqual([[{ projectNo: board.projectNo }, { cache: 'no-store' }]])
+        expect(capabilities.mock.calls.slice(policies)).toEqual([[target.sheetId]])
+        expect(loadView.mock.calls.slice(views)).toEqual([[{
+          ...target, limit: 200, offset: 0,
+          viewerFilter: JSON.stringify({ conditions: [{ fieldId: 'project', operator: 'is', value: board.projectNo }] }),
+        }]])
+        expect(rows()).toEqual(expected.map(id => 'Part ' + id))
+      }
+
+      await submit('查未完成')
+      expect(button(business.purchaseOption)).toBeTruthy()
+      expect(loadView.mock.calls).toEqual([[{ ...target, limit: 1, offset: 0 }]])
+      await filter('只看外购', ['B', 'A'])
+      return { status, button, rows, submit, filter }
+    }
+
+    it('replaces the completion filter and undoes two steps without recording the count as a new filter', async () => {
+      const { status, filter } = await unfinished()
+      await filter('其中没回复的呢', ['A'])
+      await filter('刚才说错了，只看没回复的，不管是否完成', ['A', 'C'])
+      await filter('还有几条', ['A', 'C'])
+      expect(status.querySelector('[data-testid=purchase-count] strong')?.textContent).toBe('2')
+      await filter('撤销刚才的筛选', ['A'])
+      expect(status.querySelector('[data-testid=purchase-context]')?.textContent).toContain('Awaiting reply and unfinished')
+      await filter('撤销上一步筛选', ['B', 'A'])
+      expect(status.querySelector('[data-testid=purchase-context]')?.textContent).toContain('Unfinished')
+      expect(status.querySelector('[data-testid=purchase-undo]')).toBeNull()
+    })
+
+    it('removes the last filter and restores count mode without saving refreshes or unchanged filters', async () => {
+      const { status, rows, submit, filter, button } = await unfinished()
+      const count = () => status.querySelector('[data-testid=purchase-count] strong')?.textContent
+      await submit('Remove the unanswered filter')
+      expect(status.textContent).toContain('That filter is not applied')
+      expect(rows()).toEqual(['Part B', 'Part A'])
+      await submit('撤销筛选')
+      expect(status.textContent).toContain('There is no previous purchase filter')
+      expect(loadView).toHaveBeenCalledTimes(2)
+      await filter('还有几条', ['B', 'A'])
+      await filter('刷新结果', ['B', 'A'])
+      expect(count()).toBe('2')
+      await filter('去掉未完成条件', ['A', 'B', 'C'])
+      expect(count()).toBeUndefined()
+      await filter('Count all purchases', ['A', 'B', 'C'])
+      expect(count()).toBe('3')
+      await filter('改查未回复', ['A', 'C'])
+      await filter('Remove the unanswered filter', ['A', 'B', 'C'])
+      await filter('Undo last filter', ['A', 'C'])
+      await filter('Undo last filter', ['A', 'B', 'C'])
+      expect(count()).toBe('3')
+      await filter('撤销筛选', ['B', 'A'])
+      expect(count()).toBe('2')
+      expect(button('Undo last filter')).toBeUndefined()
+    })
+
+    it('includes completed purchases in a read-only list and still supports counts and narrower filters', async () => {
+      // A configurable source must not make the all-purchases result writable.
+      const view = loadView.getMockImplementation()!
+      loadView.mockImplementation(async params => {
+        const data = await view(params)
+        data.meta!.permissions!.viewPermissions![target.viewId].canConfigure = true
+        return data
+      })
+      const { status, button, rows, submit, filter } = await unfinished()
+      expect(button('Save a shared filtered view')).toBeTruthy()
+      await filter('其中哪些还没回复？', ['A'])
+      await filter(removeCompletion, ['A', 'C'])
+      await filter(all, ['A', 'B', 'C'])
+      expect(status.querySelector('[data-testid=purchase-context]')?.textContent).toContain('All purchases')
+      expect(button('Create a follow-up table from these matches')).toBeUndefined()
+      expect(button('Save a shared filtered view')).toBeUndefined()
+      for (const text of ['把这些做成跟进表', '保存共享筛选视图']) {
+        await submit(text)
+        expect(status.textContent).toContain('read-only')
+        expect(status.querySelector('form')).toBeNull()
+        expect(rows()).toEqual(['Part A', 'Part B', 'Part C'])
+      }
+      await filter('How many are left?', ['A', 'B', 'C'])
+      expect(status.querySelector('[data-testid=purchase-count] strong')?.textContent).toBe('3')
+      await filter('Which of these are unfinished?', ['B', 'A'])
+      await filter('Undo last filter', ['A', 'B', 'C'])
+      await filter('Which of these have no reply?', ['A', 'C'])
+    })
+
+    it('undoes to the earlier filter on the latest visible rows rather than restoring an old answer', async () => {
+      const { button, filter } = await unfinished()
+      await filter('Show all purchases', ['A', 'B', 'C'])
+      const view = loadView.getMockImplementation()!
+      loadView.mockImplementationOnce(async params => {
+        const data = await view(params)
+        return { ...data, rows: data.rows.filter(row => row.id !== 'A') }
+      })
+      await filter(button('Undo last filter')!, ['B'])
+      expect(button('Undo last filter')).toBeUndefined()
+    })
+
+    it.each([
+      ['tenant', 'Undo last filter', { tenantId: 'other' }],
+      ['view', removeCompletion, { fillTarget: { ...target, viewId: 'other' } }],
+      ['policy', '撤销刚才的筛选', null],
+    ] as const)('discards the previous answer when the %s changes during "%s"', async (_field, command, change) => {
+      const { status, rows, submit, filter } = await unfinished()
+      await filter('其中哪些还没回复？', ['A'])
+      if (change) read.mockResolvedValueOnce({ ...board, ...change })
+      else capabilities.mockResolvedValueOnce({ enabled: false, mode: 'disabled', canManage: false })
+      await submit(command)
+      expect(status.textContent).toContain('The assistant result for this project is unavailable.')
+      expect(rows()).toEqual([])
+      await submit('撤销上一步筛选')
+      expect(rows()).toEqual([])
+      expect(loadView).toHaveBeenCalledTimes(3)
+    })
+
+    it.each(['重新开始', 'How many active rows are there?'])('does not revive a previous selection after "%s"', async text => {
+      const { status, rows, submit, filter } = await unfinished()
+      await filter('其中哪些还没回复？', ['A'])
+      await submit(text)
+      await submit('Undo last filter')
+      expect(status.querySelector('[data-testid=purchase-context]')).toBeNull()
+      expect(rows()).toEqual([])
+      expect(loadView).toHaveBeenCalledTimes(3)
+    })
+  })
+
   // Replay the same frozen questions in the component. A local hit must return
   // the annotated rows and presentation. An unresolved prompt cannot read rows.
   it.each(validation)('checks the offline board result for $id', async ({ question, expectedIntent, request }) => {

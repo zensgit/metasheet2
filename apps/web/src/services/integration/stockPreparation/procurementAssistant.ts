@@ -4,11 +4,13 @@ import type { AssistantPurchaseFollowUpSource } from '../../../multitable/api/bu
 import type { StockPreparationFillTarget } from './projectBoard'
 
 export type PurchaseIntent = AssistantPurchaseFollowUpSource['intent']
+export type PurchaseReadIntent = PurchaseIntent | 'all_purchases'
 export const PURCHASE_CONDITIONS = {
+  all_purchases: ['全部外购', 'All purchases'],
   unanswered_purchases: ['未回复', 'Awaiting reply'],
   unfinished_purchases: ['未完成', 'Unfinished'],
   unanswered_unfinished_purchases: ['未回复且未完成', 'Awaiting reply and unfinished'],
-} as const satisfies Record<PurchaseIntent, readonly [string, string]>
+} as const satisfies Record<PurchaseReadIntent, readonly [string, string]>
 
 export const PROCUREMENT_PAGE_SIZE = 200
 
@@ -30,6 +32,7 @@ type ProcurementSource = StockPreparationFillTarget & { fieldId: string; project
 export type PurchaseChoice = ProcurementSource & { value: string }
 
 export const FOLLOW_UP_GROUPS = {
+  purchased: ['外购', 'Purchased'],
   unanswered: ['未回复', 'Awaiting reply'],
   replied_unfinished: ['已回复未完成', 'Replied and unfinished'],
   unanswered_unfinished: ['未回复未完成', 'Awaiting reply and unfinished'],
@@ -55,6 +58,7 @@ type ProcurementResult =
     kind: 'answer'
     choice: PurchaseChoice
     canSaveView?: boolean
+    windowMayBePartial?: boolean
     viewName: string
     reviewed: number
     matched: number
@@ -89,8 +93,13 @@ function textCell(value: unknown): string | null {
 }
 
 function classify(
-  intent: PurchaseIntent, value: unknown, selected: string, options: ReadonlySet<string>, reply: unknown, done: unknown,
+  intent: PurchaseReadIntent, selected: string, options: ReadonlySet<string>, cell: (key: FieldKey) => unknown,
 ): FollowUpGroup | null {
+  const value = cell('makeOrBuy')
+  // The selected option was revalidated for this view. No status fields are needed for this read.
+  if (intent === 'all_purchases') return value === selected ? 'purchased' : null
+  const reply = cell('procurementReply')
+  const done = cell('procurementDone')
   if (intent === 'unanswered_unfinished_purchases' && (done === true || textCell(reply) !== null)) return null
   if (typeof value !== 'string' || !options.has(value)) return 'unknown_class'
   if (value !== selected) return null
@@ -105,7 +114,7 @@ function classify(
 }
 
 export async function readProcurementFollowUp(
-  intent: PurchaseIntent,
+  intent: PurchaseReadIntent,
   projectNo: string,
   target: StockPreparationFillTarget,
   choice: PurchaseChoice | undefined,
@@ -128,8 +137,11 @@ export async function readProcurementFollowUp(
     return { kind: 'unavailable' }
   }
   const fields = visibleBindings(view)
-  const required: FieldKey[] = ['projectNo', 'active', 'makeOrBuy', 'procurementReply']
-  if (intent !== 'unanswered_purchases') required.push('procurementDone', 'procurementReplyDate')
+  const required: FieldKey[] = ['projectNo', 'active', 'makeOrBuy']
+  if (intent !== 'all_purchases') {
+    required.push('procurementReply')
+    if (intent !== 'unanswered_purchases') required.push('procurementDone', 'procurementReplyDate')
+  }
   const missing = required.filter(key => !fields[key])
   if (missing.length) return { kind: 'missing', fields: missing }
   const options = purchaseOptions(view.fields.find(field => field.id === fields.makeOrBuy))
@@ -145,15 +157,15 @@ export async function readProcurementFollowUp(
   let reviewed = 0
   let matched = 0
   let hasReliableIds = Boolean(fields.componentSourceId)
-  for (const record of view.rows) {
+  for (const record of view.rows.slice(0, PROCUREMENT_PAGE_SIZE)) {
     const cell = (key: FieldKey): unknown => fields[key] ? record.data[fields[key]!] : undefined
     // Match the board's pull-target scan: only explicit false retires a row. The stored fill
     // view may further require true. Both tests apply to the current user's returned rows.
     if (textCell(cell('projectNo')) !== projectNo || cell('active') === false) continue
     reviewed++
-    const group = classify(intent, cell('makeOrBuy'), choice.value, optionSet, cell('procurementReply'), cell('procurementDone'))
+    const group = classify(intent, choice.value, optionSet, cell)
     if (!group) continue
-    if (group === 'unanswered' || group === 'replied_unfinished' || group === 'unanswered_unfinished') {
+    if (group === 'purchased' || group === 'unanswered' || group === 'replied_unfinished' || group === 'unanswered_unfinished') {
       matched++
       const sourceId = textCell(cell('componentSourceId'))
       if (sourceId) materials.add(sourceId)
@@ -169,7 +181,10 @@ export async function readProcurementFollowUp(
   }
   return {
     kind: 'answer', choice,
-    canSaveView: intent !== 'unanswered_unfinished_purchases' && view.meta.permissions.viewPermissions?.[viewId]?.canConfigure === true,
+    canSaveView: (intent === 'unanswered_purchases' || intent === 'unfinished_purchases')
+      && view.meta.permissions.viewPermissions?.[viewId]?.canConfigure === true,
+    // Count the returned window before any local filtering. Native totals can precede permission filtering.
+    windowMayBePartial: view.page?.hasMore === true || view.rows.length >= PROCUREMENT_PAGE_SIZE,
     viewName: view.view.name, reviewed, matched,
     distinctMaterials: hasReliableIds ? materials.size : null, rows,
   }

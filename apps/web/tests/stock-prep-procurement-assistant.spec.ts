@@ -43,6 +43,113 @@ beforeEach(() => {
 })
 
 describe('purchase follow-ups on the authorized stock-preparation view', () => {
+  it('lists all confirmed purchases regardless of completion or reply, without granting shared views', async () => {
+    const data = view([
+      { componentSourceId: 'A', procurementDone: true, procurementReply: 'received', procurementReplyDate: 'old-date' },
+      { componentSourceId: 'A', procurementDone: false },
+      { componentSourceId: 'B', procurementDone: null, procurementReply: {}, componentName: '支架' },
+      { makeOrBuy: 'make-id' }, { makeOrBuy: '外购相似值' }, { makeOrBuy: 'obsolete' }, { makeOrBuy: null },
+      { projectNo: 'P2' }, { active: false },
+    ])
+    data.meta!.permissions!.viewPermissions!.view.canConfigure = true
+    loadView.mockResolvedValueOnce(data)
+    const answer = await readProcurementFollowUp('all_purchases', 'P1', target, choice, current)
+    expect(answer).toMatchObject({
+      kind: 'answer', canSaveView: false, reviewed: 7, matched: 3, distinctMaterials: 2, windowMayBePartial: true,
+      rows: [
+        { id: 'row-0', group: 'purchased', replyDate: null },
+        { id: 'row-1', group: 'purchased', replyDate: null },
+        { id: 'row-2', group: 'purchased', replyDate: null, manual: true, label: '支架' },
+      ],
+    })
+    expect(loadView).toHaveBeenCalledOnce()
+    expect(JSON.stringify(answer)).not.toMatch(/received|old-date|198765/)
+  })
+
+  it('requires a current dictionary choice but no reply or completion columns to list all purchases', async () => {
+    const data = view([{ componentName: 'not bound' }])
+    data.fields = data.fields.filter(field => [id('projectNo'), id('active'), id('makeOrBuy')].includes(field.id))
+    loadView.mockResolvedValue(data)
+    const read = (value?: typeof choice) => readProcurementFollowUp('all_purchases', 'P1', target, value, current)
+    expect(await read()).toMatchObject({ kind: 'choose', options: ['buy-id', 'make-id', '外购相似值'] })
+    expect(loadView).toHaveBeenNthCalledWith(1, { ...target, offset: 0, limit: 1 })
+    expect(await read(choice)).toMatchObject({
+      kind: 'answer', matched: 1, distinctMaterials: null, rows: [{ label: null, group: 'purchased' }],
+    })
+    expect(loadView).toHaveBeenNthCalledWith(2, {
+      ...target, offset: 0, limit: PROCUREMENT_PAGE_SIZE,
+      viewerFilter: JSON.stringify({ conditions: [{ fieldId: id('projectNo'), operator: 'is', value: 'P1' }] }),
+    })
+    const dictionary = data.fields.find(field => field.id === id('makeOrBuy'))!
+    dictionary.options = [{ value: 'new-id' }]
+    expect(await read(choice)).toMatchObject({ kind: 'choose', options: ['new-id'] })
+    dictionary.options = []
+    expect(await read(choice)).toEqual({ kind: 'dictionary' })
+  })
+
+  it.each(['projectNo', 'active', 'makeOrBuy'] as const)('still requires the %s binding for all purchases', async key => {
+    const data = view([{}])
+    delete data.meta!.stockPreparationProcurementFields![key]
+    loadView.mockResolvedValueOnce(data)
+    expect(await readProcurementFollowUp('all_purchases', 'P1', target, choice, current))
+      .toEqual({ kind: 'missing', fields: [key] })
+  })
+
+  it.each(['projectNo', 'makeOrBuy'])('does not use a hidden %s to answer all purchases', async key => {
+    const data = view([{}])
+    data.meta!.permissions!.fieldPermissions![id(key)].visible = false
+    loadView.mockResolvedValueOnce(data)
+    expect(await readProcurementFollowUp('all_purchases', 'P1', target, choice, current))
+      .toEqual({ kind: 'missing', fields: [key] })
+  })
+
+  it('does not infer additional visible purchases from a raw page total', async () => {
+    const data = view([{}])
+    data.page!.hasMore = false
+    loadView.mockResolvedValueOnce(data)
+    const answer = await readProcurementFollowUp('all_purchases', 'P1', target, choice, current)
+    expect(answer).toMatchObject({ kind: 'answer', windowMayBePartial: false, reviewed: 1, matched: 1 })
+    expect(JSON.stringify(answer)).not.toContain('198765')
+    expect(loadView).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    [PROCUREMENT_PAGE_SIZE - 1, false],
+    [PROCUREMENT_PAGE_SIZE, true],
+    [PROCUREMENT_PAGE_SIZE + 1, true],
+  ] as const)('bounds local inspection before filtering a %i-row response without paging metadata', async (size, partial) => {
+    const data = view(Array.from({ length: size }, (_, i) => ({ active: i >= PROCUREMENT_PAGE_SIZE })))
+    delete data.page
+    loadView.mockResolvedValueOnce(data)
+    expect(await readProcurementFollowUp('unanswered_purchases', 'P1', target, choice, current)).toMatchObject({
+      kind: 'answer', windowMayBePartial: partial, reviewed: 0, matched: 0, rows: [],
+    })
+    expect(loadView).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['all_purchases', 3],
+    ['unanswered_purchases', 2],
+    ['unfinished_purchases', 2],
+    ['unanswered_unfinished_purchases', 1],
+  ] as const)('counts %s at the same project window boundary before applying status filters', async (intent, matched) => {
+    const data = view([
+      { procurementDone: true, procurementReply: '' },
+      { procurementDone: false, procurementReply: 'received' },
+      ...Array.from({ length: PROCUREMENT_PAGE_SIZE - 3 }, () => ({ makeOrBuy: 'make-id' })),
+      { procurementDone: false, procurementReply: '', componentName: 'last visible' },
+      { procurementDone: false, procurementReply: '', componentName: 'outside window' },
+    ])
+    delete data.page
+    loadView.mockResolvedValueOnce(data)
+    const answer = await readProcurementFollowUp(intent, 'P1', target, choice, current)
+    expect(answer).toMatchObject({ kind: 'answer', reviewed: PROCUREMENT_PAGE_SIZE, matched, windowMayBePartial: true })
+    if (answer.kind !== 'answer') throw Error('expected rows')
+    expect(answer.rows.map(row => row.label)).toContain('last visible')
+    expect(answer.rows.map(row => row.label)).not.toContain('outside window')
+    expect(loadView).toHaveBeenCalledOnce()
+  })
+
   it('asks which visible option means purchased and publishes no rows before clarification', async () => {
     loadView.mockResolvedValue(view([{ componentName: 'row detail' }]))
     const answer = await readProcurementFollowUp('unanswered_purchases', 'P1', target, undefined, current)

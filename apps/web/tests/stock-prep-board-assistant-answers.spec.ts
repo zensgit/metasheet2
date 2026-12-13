@@ -173,6 +173,77 @@ describe('spoken purchase queries', () => {
   })
 })
 
+describe('purchase filter corrections', () => {
+  it.each([
+    ['刚才说错了，只看没回复的，不管是否完成。', 'replace_unanswered'],
+    ['我刚才说错了, 只看未回复的', 'replace_unanswered'],
+    ['去掉未完成，只看没回复的', 'replace_unanswered'],
+    ['改查未回复', 'replace_unanswered'],
+    ['不是未完成，是未回复', 'replace_unanswered'],
+    ['I meant unanswered purchases.', 'replace_unanswered'],
+    ['Actually, show only unanswered purchases regardless of completion.', 'replace_unanswered'],
+    ['Show only unanswered purchases, regardless of completion status.', 'replace_unanswered'],
+    ['改查未完成', 'replace_unfinished'],
+    ['不是未回复，是未完成', 'replace_unfinished'],
+    ['改成只看没完成的', 'replace_unfinished'],
+    ['I meant unfinished purchases.', 'replace_unfinished'],
+    ['改为只看还没完成的', 'replace_unfinished'],
+    ['去掉未回复条件，只看未完成的。', 'replace_unfinished'],
+    ['只看没完成的，不管有没有回复', 'replace_unfinished'],
+    ['Actually, show only unfinished purchases, regardless of reply status.', 'replace_unfinished'],
+    ['Switch to unfinished purchases.', 'replace_unfinished'],
+    ['去掉未完成条件', 'remove_unfinished'],
+    ['Remove the unfinished filter', 'remove_unfinished'],
+    ['取消未回复筛选条件', 'remove_unanswered'],
+    ['Remove the unanswered filter', 'remove_unanswered'],
+    ['撤销刚才的筛选', 'undo_filter'],
+    ['撤销上一步筛选', 'undo_filter'],
+    ['撤销筛选', 'undo_filter'],
+    ['Undo last filter', 'undo_filter'],
+    ['  UNDO the previous filter!  ', 'undo_filter'],
+    ['刚才说错了，改查全部外购件', 'all_purchases'],
+    ['全部外购件', 'all_purchases'],
+    ['全部外购件有多少？', 'all_purchases'],
+    ['一共有多少外购件？', 'all_purchases'],
+    ['Count all purchases.', 'all_purchases'],
+    ['How many purchases are there?', 'all_purchases'],
+    ['查看所有外购项', 'all_purchases'],
+    ['Show all purchases', 'all_purchases'],
+    ['Actually, show me all purchased items.', 'all_purchases'],
+  ])('routes the whole correction locally without introducing a model intent for %s', (text, command) => {
+    expect(routeBoardQuestion(text)).toEqual({ kind: 'command', command })
+    expect(resolveBoardQuestion(text)).toBeNull()
+  })
+
+  it.each([
+    ['只看未回复', 'unanswered'], ['只看没回复的', 'unanswered'], ['其中没回复的呢？', 'unanswered'],
+    ['只看未完成', 'unfinished'], ['只看未完成的', 'unfinished'], ['只看外购项', 'purchased'],
+    ['Which of these are unfinished?', 'unfinished'], ['Only purchased items', 'purchased'],
+  ])('keeps the existing scope when there is no correction in %s', (text, command) => {
+    expect(routeBoardQuestion(text)).toEqual({ kind: 'command', command })
+  })
+
+  it.each([
+    '去掉未完成的外购件', '把未完成条件改成已完成', '取消未回复的订单', '撤销上一步审批',
+    '刚才说错了，改查其他项目的全部外购件', '改查全部外购件，按供应商分组', '全部外购件，顺便保存视图',
+    '撤销刚才的筛选并提交', '去掉未完成，只看未完成的', '只看没回复的，不管是否回复',
+    '改查未完成且未回复', '刚才说错了，只看没回复的，不管是否完成，只限今天',
+    '不是改查未完成', '改查不是未回复的', '不要撤销刚才的筛选', '不要去掉未回复条件',
+    '不是未完成，是未回复和未完成', 'I meant unfinished purchases for this week.',
+    'Remove unanswered purchases.', 'Undo last filter and delete those items.',
+    'Show all purchases across projects.', 'Show all purchases except mine.',
+    '全部外购件有多少没回复？', '一共有多少逾期外购件？', 'How many purchases are there for vendor A?',
+    'Actually, show only unanswered purchases regardless of reply status.',
+    'Actually, show only unfinished purchases regardless of completion.',
+    'Actually, show only unanswered and unfinished purchases.',
+    'Show only unanswered purchases regardless of completion, and notify purchasing.',
+    'Switch to not unfinished purchases.', 'Do not remove the unfinished filter.',
+    'Actually, 改查未回复', '刚才说错了，show all purchases',
+  ])('rejects conflicting conditions, edits and extra scope in %s', text => {
+    expect(routeBoardQuestion(text)).toEqual({ kind: 'unrecognized' })
+  })
+})
+
 describe('board answers', () => {
   it('answers exact active row counts bilingually, including zero and singular', () => {
     expect(answerBoardQuestion('active_rows', board(), 'zh-CN')).toBe('当前项目有 17 行有效备料记录。')

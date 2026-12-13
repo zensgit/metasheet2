@@ -354,6 +354,80 @@ test.describe('Qian bilingual purchase questions', () => {
 test.describe('Qian purchase choices in Chinese', () => {
   test.use({ locale: 'zh-CN', viewport: { width: 360, height: 800 } })
 
+  test('corrects, counts and undoes filters using fresh reads on a phone', async ({ page }, testInfo) => {
+    const api = await openHarness(page, purchaseView)
+    await page.getByRole('button', { name: '问小千', exact: true }).click()
+    const panel = page.getByRole('dialog', { name: '小千', exact: true })
+    const input = panel.getByRole('textbox', { name: '当前项目的问题' })
+    const status = panel.getByRole('status')
+    const rows = status.locator('li button')
+    const context = panel.getByTestId('purchase-context')
+    const undo = panel.getByTestId('purchase-undo')
+    await ask(input, '查未完成')
+    await status.getByRole('button', { name: business.purchaseOption, exact: true }).click()
+    await expect(rows).toHaveText(['Part B', 'Part A'])
+    await ask(input, '其中没回复的呢')
+    await expect(rows).toHaveText(['Part A'])
+    await expect(context).toContainText('未回复且未完成')
+    await expect(undo).toBeInViewport()
+    await page.screenshot({ path: testInfo.outputPath('zh-intersection.png') })
+    await ask(input, '刚才说错了，只看没回复的，不管是否完成')
+    await expect(rows).toHaveText(['Part A', 'Part C'])
+    await expect(context).toHaveText('当前条件 · 未回复 · 外购')
+    await ask(input, '还有几条')
+    const count = panel.getByTestId('purchase-count')
+    await expect(count.locator('strong')).toHaveText('2')
+    await expect(count).toBeInViewport()
+    await page.screenshot({ path: testInfo.outputPath('zh-corrected.png') })
+    await undo.click()
+    await expect(rows).toHaveText(['Part A'])
+    await expect(count).toHaveCount(0)
+    await ask(input, 'Undo last filter')
+    await expect(rows).toHaveText(['Part B', 'Part A'])
+    await expect(undo).toHaveCount(0)
+
+    await panel.getByTestId('purchase-all').click()
+    await expect(rows).toHaveText(['Part A', 'Part B', 'Part C'])
+    await expect(context).toContainText('全部外购')
+    await expect(status.getByRole('button', { name: /生成跟进表|保存共享筛选视图/ })).toHaveCount(0)
+    await status.getByRole('button', { name: '其中哪些还没完成？' }).click()
+    await expect(rows).toHaveText(['Part B', 'Part A'])
+    await status.getByRole('button', { name: '其中哪些还没回复？' }).click()
+    await expect(rows).toHaveText(['Part A'])
+    await status.getByRole('button', { name: '去掉未完成条件' }).click()
+    await expect(rows).toHaveText(['Part A', 'Part C'])
+    const reads = [`GET ${board(qianProjects.first)}`, `GET ${policy}`, `GET ${view}`]
+    expect(api.calls.map(requestKey)).toEqual(Array.from({ length: 11 }, () => reads).flat())
+    expectNoUnmockedRoutes(api)
+  })
+
+  test('labels the first window when a second purchase is beyond row 200', async ({ page }, testInfo) => {
+    const source = purchaseView(business.purchases.length)
+    const items = Array.from({ length: 201 }, (_, index) => {
+      const row = source.rows[index === 0 || index === 200 ? 0 : 3]
+      return { ...row, id: String(index + 1), data: { ...row.data, name: 'Part ' + (index + 1) } }
+    })
+    // The assistant view returns projected rows without page metadata.
+    const api = await openHarness(page, limit => ({ ...source, rows: items.slice(0, limit) }))
+    await page.getByRole('button', { name: '问小千', exact: true }).click()
+    const panel = page.getByRole('dialog', { name: '小千', exact: true })
+    const input = panel.getByRole('textbox', { name: '当前项目的问题' })
+    const status = panel.getByRole('status')
+    await ask(input, '全部外购件有多少？')
+    await status.getByRole('button', { name: business.purchaseOption, exact: true }).click()
+    await expect(status.getByTestId('purchase-count')).toHaveText('本次核对 200 行有效记录，命中 1 行。')
+    await expect(status.locator('li button')).toHaveText(['Part 1'])
+    const warning = status.getByTestId('purchase-partial')
+    await expect(warning).toContainText('项目中可能还有其他匹配项')
+    await expect(warning).toBeInViewport({ ratio: 1 })
+    await page.screenshot({ path: testInfo.outputPath('zh-partial.png') })
+    const reads = [`GET ${board(qianProjects.first)}`, `GET ${policy}`, `GET ${view}`]
+    expect(api.calls.map(requestKey)).toEqual([...reads, ...reads])
+    expect(api.calls.filter(request => requestKey(request) === `GET ${view}`).map(request => queryOf(request).get('limit')))
+      .toEqual(['1', '200'])
+    expectNoUnmockedRoutes(api)
+  })
+
   test('replaces a filtered request with an explicit count and allows a narrower follow-up', async ({ page }, testInfo) => {
     const api = await openHarness(page, purchaseView)
     api.state.modelAvailable = false
