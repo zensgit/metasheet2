@@ -147,6 +147,13 @@ describe('todo center view', () => {
         link.dispatchEvent(event)
       }
 
+      click()
+      await router.push('/tasks/different')
+      expect(cameFromTodo('/tasks/different')).toBe(false)
+      expect(cameFromTodo(href)).toBe(false)
+      await router.push('/todo')
+      expect(takeTodoPosition()).toBeNull()
+
       click(true)
       await router.push(href)
       expect(cameFromTodo(href)).toBe(false)

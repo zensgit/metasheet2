@@ -295,6 +295,18 @@ describe('app-level approval todo badge', () => {
     expect(total(root)).toBe('8')
   })
 
+  it('never combines totals from disagreeing source snapshots', async () => {
+    platformSession(true)
+    getTodoCountSpy.mockResolvedValueOnce({ count: 8, sources: { approval: 'ok', task: 'ok' } })
+      .mockResolvedValueOnce({ count: 3, sources: { approval: 'ok' } })
+      .mockResolvedValueOnce({ count: 6, sources: { task: 'ok' } })
+    const root = await mountApp()
+    expect(total(root)).toBe('8')
+    await toggleMenu(root)
+    expect(total(root)).toBeUndefined()
+    expect(root.querySelector('[data-testid="nav-work-center-partial"]')?.textContent).toBe('部分待办暂不可用')
+  })
+
   it('retains the healthy count without painting a degraded aggregate', async () => {
     platformSession(true)
     getTodoCountSpy.mockResolvedValueOnce({ count: 3, sources: { approval: 'ok', task: 'unavailable' } })
