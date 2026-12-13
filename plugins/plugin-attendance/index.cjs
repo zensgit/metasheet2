@@ -4042,20 +4042,24 @@ async function resolveAttendanceReportSyncScheduledTriggerOrgIds(db, maxOrgsPerR
   return orgIds.slice(0, cap)
 }
 
-function createAttendanceScheduledOrgJob(name, runOnce, { db, logger, emitEvent, enforceSessionOrg, fanout }) {
+function createAttendanceScheduledOrgJob(name, runOnce, { db, logger, emitEvent, enforceSessionOrg, fanout, resolveRunConfig }) {
   return {
     name,
     async run() {
       const options = { logger, emitEvent, enforceSessionOrg }
       if (!fanout) return runOnce(db, options)
 
+      const runConfig = resolveRunConfig(await getSettings(db))
+      if (!runConfig) return
+
       const orgIds = await resolveAttendanceReportSyncScheduledTriggerOrgIds(db, DEFAULT_SCHEDULED_MAX_ORGS_PER_RUN, logger, name)
         .catch(() => { throw new Error('Attendance scheduled job org list unavailable') })
       // The single-org runners may log database error messages containing tenant data.
-      const orgLogger = { warn: () => logger?.warn?.('Attendance scheduled job warning', { job: name }) }
+      const logOrg = (level) => () => logger?.[level]?.('Attendance scheduled job diagnostic', { job: name })
+      const orgLogger = { info: logOrg('info'), warn: logOrg('warn'), error: logOrg('error'), debug: logOrg('debug') }
       for (const orgId of orgIds) {
         try {
-          await runOnce(db, { ...options, orgId, logger: orgLogger })
+          await runOnce(db, { ...options, orgId, logger: orgLogger }, runConfig)
         } catch {
           logger?.warn?.('Attendance scheduled job failed for one org', { job: name })
         }
@@ -17655,25 +17659,33 @@ async function finalizeAutoShiftAutoWriteRun(db, runId, { status, scannedCount, 
   )
 }
 
-async function runAttendanceAutoShiftAutoWriteOnce(db, {
-  orgId = DEFAULT_ORG_ID, now = new Date(), logger = console, emitEvent = () => {}, enforceSessionOrg,
-} = {}) {
-  if (typeof enforceSessionOrg !== 'boolean') {
-    throw new TypeError('Auto-shift auto-write requires an explicit target membership policy')
-  }
-  const settings = await getSettings(db)
+function resolveAutoShiftAutoWriteRunConfig(settings) {
   const autoShiftSettings = normalizeAutoShiftMatchingSetting(settings.autoShiftMatching)
-  const autoWrite = autoShiftSettings.autoWrite
   if (
     !isAutoShiftMatchingRuntimeEnabled()
     || !isAutoShiftAutoWriteRuntimeEnabled()
     || autoShiftSettings.enabled !== true
     || autoShiftSettings.mode !== 'auto'
-    || autoWrite.enabled !== true
+    || autoShiftSettings.autoWrite.enabled !== true
   ) {
+    return null
+  }
+  return { autoShiftSettings, shiftEditPolicy: settings.shiftEditPolicy }
+}
+
+async function runAttendanceAutoShiftAutoWriteOnce(db, {
+  orgId = DEFAULT_ORG_ID, now = new Date(), logger = console, emitEvent = () => {}, enforceSessionOrg,
+} = {}, runConfig) {
+  if (typeof enforceSessionOrg !== 'boolean') {
+    throw new TypeError('Auto-shift auto-write requires an explicit target membership policy')
+  }
+  const config = runConfig ?? resolveAutoShiftAutoWriteRunConfig(await getSettings(db))
+  if (!config) {
     return { ran: false, reason: 'disabled' }
   }
 
+  const { autoShiftSettings, shiftEditPolicy } = config
+  const autoWrite = autoShiftSettings.autoWrite
   const window = resolveAutoShiftAutoWriteWindow(now, autoWrite.lookaheadDays)
   const configSnapshot = {
     autoShiftMatching: {
@@ -17769,7 +17781,7 @@ async function runAttendanceAutoShiftAutoWriteOnce(db, {
           enforceSessionOrg,
           maxToleranceMinutes: autoShiftSettings.maxToleranceMinutes,
           minConfidenceToApply: autoWrite.minConfidence,
-          enforceEditWindow: async (datesToCheck) => !evaluateShiftEditWindow(settings?.shiftEditPolicy, datesToCheck, normalizeDateOnly(now)),
+          enforceEditWindow: async (datesToCheck) => !evaluateShiftEditWindow(shiftEditPolicy, datesToCheck, normalizeDateOnly(now)),
           resolveActorAccess: async () => ({
             userId: AUTO_SHIFT_AUTO_WRITE_SYSTEM_ROLE_TAG,
             orgId,
@@ -17968,19 +17980,23 @@ async function insertReportDigestDelivery(trx, values, subjectUserId, enforceSes
   return rows.length ? 'created' : 'existing'
 }
 
+function resolveReportDigestRunPolicy(settings) {
+  const policy = normalizeAttendanceReportDigestPolicySetting(settings.attendanceReportDigestPolicy)
+  return isAttendanceReportDigestRuntimeEnabled() && policy.enabled === true ? policy : null
+}
+
 // RD-3 producer: each tick, for every enabled+DUE cadence, write status='pending' C5 outbox rows for the org's
 // active members and their configured recipients. It NEVER sends — the AttendanceNotificationDeliveryWorker stays
 // the sole sender. Idempotency: per-(subject,role,recipient,channel,period) source_key + ON CONFLICT DO NOTHING,
 // serialized per (org,cadence,period) by an advisory xact lock. Gated: env + policy.enabled + cadence.enabled + due.
 async function runAttendanceReportDigestOnce(db, {
   orgId = DEFAULT_ORG_ID, now = new Date(), todayKey, logger = console, emitEvent = () => {}, enforceSessionOrg,
-} = {}) {
+} = {}, runPolicy) {
   if (typeof enforceSessionOrg !== 'boolean') {
     throw new TypeError('Report digest requires an explicit membership policy')
   }
-  const settings = await getSettings(db)
-  const policy = normalizeAttendanceReportDigestPolicySetting(settings.attendanceReportDigestPolicy)
-  if (!isAttendanceReportDigestRuntimeEnabled() || policy.enabled !== true) {
+  const policy = runPolicy ?? resolveReportDigestRunPolicy(await getSettings(db))
+  if (!policy) {
     return { ran: false, reason: 'disabled', cadences: [] }
   }
 
@@ -53571,7 +53587,8 @@ module.exports = {
 	      }
 	      const scheduledOrgJobOptions = { db, logger, emitEvent, enforceSessionOrg: attendanceSessionOrgEnforce, fanout: attendanceJobOrgFanout }
 	      autoShiftAutoWriteSchedulerUnregister = context.services?.attendanceScheduler?.registerJob?.(createAttendanceScheduledOrgJob(
-	        'attendance-auto-shift-auto-write', runAttendanceAutoShiftAutoWriteOnce, scheduledOrgJobOptions,
+	        'attendance-auto-shift-auto-write', runAttendanceAutoShiftAutoWriteOnce,
+	        { ...scheduledOrgJobOptions, resolveRunConfig: resolveAutoShiftAutoWriteRunConfig },
 	      )) ?? null
 	      // RD-3 report-digest producer. Registration is harmless — the producer is dormant until
 	      // ATTENDANCE_REPORT_DIGEST_ENABLED=true AND the org policy/cadence are enabled AND a cadence is due.
@@ -53580,7 +53597,8 @@ module.exports = {
 	        attendanceReportDigestSchedulerUnregister = null
 	      }
 	      attendanceReportDigestSchedulerUnregister = context.services?.attendanceScheduler?.registerJob?.(createAttendanceScheduledOrgJob(
-	        'attendance-report-digest', runAttendanceReportDigestOnce, scheduledOrgJobOptions,
+	        'attendance-report-digest', runAttendanceReportDigestOnce,
+	        { ...scheduledOrgJobOptions, resolveRunConfig: resolveReportDigestRunPolicy },
 	      )) ?? null
 	      // A2 report-sync scheduled trigger (design-lock #3623). Registration is harmless — the job is
 	      // dormant until BOTH ATTENDANCE_REPORT_SYNC_SCHEDULED_TRIGGER_ENABLED=true (env) AND

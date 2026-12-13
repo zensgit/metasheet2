@@ -7,6 +7,8 @@ const sessionOrg = require('../../../../plugins/plugin-attendance/lib/attendance
 const autoWrite = 'attendance-auto-shift-auto-write'
 const digest = 'attendance-report-digest'
 const listSql = 'SELECT DISTINCT org_id FROM attendance_rules ORDER BY org_id'
+const settingsSql = 'SELECT value FROM system_configs WHERE key = $1'
+const runtimeFlags = ['ATTENDANCE_AUTO_SHIFT_MATCHING_ENABLED', 'ATTENDANCE_AUTO_SHIFT_AUTO_WRITE_ENABLED', 'ATTENDANCE_REPORT_DIGEST_ENABLED']
 const jobNames = [autoWrite, digest] as const
 type JobName = typeof jobNames[number]
 type Job = { name: string; run(): Promise<unknown> }
@@ -17,15 +19,15 @@ async function register({ fanout, enforce, settingsEnabled = true, runtimeEnable
   vi.stubEnv('ATTENDANCE_JOB_ORG_FANOUT_V1', String(fanout))
   vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', String(enforce))
   if (enforce) vi.spyOn(sessionOrg, 'ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE', 'get').mockReturnValue(true)
-  vi.stubEnv('ATTENDANCE_AUTO_SHIFT_MATCHING_ENABLED', String(runtimeEnabled))
-  vi.stubEnv('ATTENDANCE_AUTO_SHIFT_AUTO_WRITE_ENABLED', String(runtimeEnabled))
-  vi.stubEnv('ATTENDANCE_REPORT_DIGEST_ENABLED', String(runtimeEnabled))
+  for (const flag of runtimeFlags) vi.stubEnv(flag, String(runtimeEnabled))
   const settings = {
     autoShiftMatching: { enabled: settingsEnabled, mode: 'auto', autoWrite: { enabled: true } },
     attendanceReportDigestPolicy: { enabled: settingsEnabled, timezone: 'UTC', channel: 'email_smtp',
       cadences: { daily: { enabled: true, sendAt: '00:00', recipients: ['self'] } } },
   }
-  const state = { orgs: ['org-a', 'org-b'], failOrg: '', failList: false }
+  const state: { orgs: string[]; failOrg: string; failList: boolean; onList?: () => void } = {
+    orgs: ['org-a', 'org-b'], failOrg: '', failList: false,
+  }
   const seen: Record<JobName, unknown[]> = { [autoWrite]: [], [digest]: [] }
   const membership: unknown[] = []
   const digestInsert: { org: unknown; guarded: boolean }[] = []
@@ -33,6 +35,7 @@ async function register({ fanout, enforce, settingsEnabled = true, runtimeEnable
     if (sql.includes('FROM system_configs')) return [{ value: JSON.stringify(settings) }]
     if (sql === listSql) {
       if (state.failList) throw new Error(state.orgs[0])
+      state.onList?.()
       return state.orgs.map(org_id => ({ org_id }))
     }
     if (sql.startsWith('INSERT INTO attendance_auto_shift_auto_write_runs') || sql.startsWith('SELECT pg_advisory_xact_lock')) {
@@ -170,10 +173,53 @@ describe.each(jobNames)('AOI-4 registered %s', job => {
   it.each([
     { settingsEnabled: false, runtimeEnabled: true },
     { settingsEnabled: true, runtimeEnabled: false },
-  ])('keeps both write gates with settings=$settingsEnabled and runtime=$runtimeEnabled', async gates => {
+  ])('skips discovery and coverage with settings=$settingsEnabled and runtime=$runtimeEnabled', async gates => {
     const world = await register({ fanout: true, enforce: false, ...gates })
+    world.state.orgs = ['org-a', 'org-b', 'org-c', 'org-d', 'org-e', 'org-f']
+    plugin.resetAttendanceSettingsCacheForTests()
     await world.tick(job)
     expect(world.seen[job]).toEqual([])
-    expect(world.query.mock.calls).toEqual([[listSql]])
+    expect(world.query.mock.calls).toEqual([[settingsSql, ['attendance.settings']]])
+    expect(world.logger.info).not.toHaveBeenCalled()
+    expect(world.logger.warn).not.toHaveBeenCalled()
+  })
+
+  it('reads settings before discovery and reuses the enabled configuration for every org in the tick', async () => {
+    const world = await register({ fanout: true, enforce: false })
+    plugin.resetAttendanceSettingsCacheForTests()
+    world.state.onList = () => {
+      for (const flag of runtimeFlags) vi.stubEnv(flag, 'false')
+      plugin.resetAttendanceSettingsCacheForTests()
+    }
+    await world.tick(job)
+    expect(world.seen[job]).toEqual(world.state.orgs)
+    expect(world.query.mock.calls.filter(([sql]) => sql === settingsSql || sql === listSql)).toEqual([
+      [settingsSql, ['attendance.settings']], [listSql],
+    ])
+
+    world.query.mockClear()
+    await world.tick(job)
+    expect(world.seen[job]).toEqual(world.state.orgs)
+    expect(world.query.mock.calls).toEqual([[settingsSql, ['attendance.settings']]])
+  })
+
+  it('forwards all per-org log levels with values-free diagnostics', async () => {
+    const levels = ['info', 'warn', 'error', 'debug'] as const
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }
+    const db = { query: vi.fn(async (sql: string) => sql === listSql ? [{ org_id: 'org-a' }] : []) }
+    const runOnce = vi.fn(async (_db, options: { orgId: string; logger: typeof logger }) => {
+      for (const level of levels) options.logger[level]('synthetic org diagnostic', { orgId: options.orgId })
+    })
+    plugin.resetAttendanceSettingsCacheForTests()
+    const registered = plugin.__attendanceAutoShiftForTests.createAttendanceScheduledOrgJob(job, runOnce, {
+      db, logger, fanout: true, enforceSessionOrg: false, resolveRunConfig: () => ({}),
+    })
+    await registered.run()
+    expect(runOnce).toHaveBeenCalledOnce()
+    for (const level of levels) {
+      expect(logger[level].mock.calls.filter(([message]) => message !== 'Attendance scheduled job org fan-out')).toEqual([
+        ['Attendance scheduled job diagnostic', { job }],
+      ])
+    }
   })
 })

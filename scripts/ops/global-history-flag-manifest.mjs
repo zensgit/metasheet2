@@ -1113,7 +1113,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "Attendance scheduled-job org fan-out (ADR §2.6, owner gate G9). Defaults off. The plugin reads the exact literal 'true' once at activation, independently of session-org enforcement. When on, auto-shift auto-write and the report digest process a capped list of organizations from attendance_rules each tick. An empty list falls back to 'default'. Both jobs use deployment-wide settings that an attendance admin in any organization can change.",
+      "Attendance scheduled-job org fan-out (ADR §2.6, owner gate G9). Defaults off. The plugin reads the exact literal 'true' once at activation, independently of session-org enforcement. Off limits auto-shift auto-write and the report digest to 'default'. On makes every organization with a rule row eligible. Each enabled job takes the first five orgs in org-id order each tick, with no rotation. Orgs past the fifth go unserved, which can include 'default'. An empty list falls back to 'default'. Both jobs use deployment-wide settings that an attendance admin in any organization can change.",
     source: 'plugins/plugin-attendance/lib/attendance-session-org.cjs#readAttendanceJobOrgFanoutFlagV1',
   },
   {

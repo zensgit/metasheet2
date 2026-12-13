@@ -159,7 +159,7 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
     }
   }, 60_000)
 
-  it('auto-absence run and abandon refuse foreign selectors and missing claims before a write, and strip padding under enforce', async () => {
+  it('auto-absence run and abandon enforce the session org, including for foreign run IDs', async () => {
     const workDate = '2024-02-05'
     const claimed = await attendanceMember(randomUUID(), true)
     const foreign = await attendanceMember(randomUUID(), true)
@@ -179,7 +179,7 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
     }
     const abandon = (owner: Actor) => 'auto-absence/scheduled-runs/' + runs.get(owner.orgId) + '/abandon'
     const states = async () => (await pool.query(
-      'SELECT * FROM attendance_scheduled_runs WHERE work_date=$1 ORDER BY run_id', [workDate],
+      'SELECT *, xmin::text AS row_version FROM attendance_scheduled_runs WHERE work_date=$1 ORDER BY run_id', [workDate],
     )).rows
     const records = async () => (await pool.query(
       'SELECT org_id,user_id,status FROM attendance_records WHERE work_date=$1 ORDER BY org_id', [workDate],
@@ -203,6 +203,18 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
       expect(execute).not.toHaveBeenCalled()
       expect(await states()).toEqual(before)
       expect(await records()).toEqual([])
+
+      // The scheduled-run header has no updated_at. Compare every stored column
+      // and the PostgreSQL row version to detect even an update with identical values.
+      const foreignRun = before.find(row => row.run_id === runs.get(foreign.orgId))
+      expect(foreignRun).toMatchObject({ state: 'running' })
+      for (const selector of [undefined, { orgId: claimed.orgId }]) {
+        const wrongRun = await send(claimed, 'POST', abandon(foreign), selector)
+        const code = 'ATTENDANCE_SCHEDULED_RUN_NOT_FOUND'
+        expect(wrongRun.status).toBe(404)
+        expect(wrongRun.body).toEqual({ ok: false, error: { code, message: code } })
+        expect(await states()).toEqual(before)
+      }
 
       const expectedRun = { ok: true, data: { skipped: false, total: 1, targetUsers: 1, generated: 1, reviewRequired: [] } }
       const padded = claimed.orgId + ' '
@@ -235,14 +247,41 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
     }
   }, 60_000)
 
+  it('auto-absence run passes padded and whitespace-only body orgs unchanged with enforcement off', async () => {
+    await activate(false)
+    expect(scheduled.boundary?.resolvesScheduledTimezone).toBe(true)
+    const execute = vi.spyOn(scheduled.boundary!, 'executeScheduledRun')
+    try {
+      const workDate = '2024-02-06'
+      for (const orgId of [actor.orgId + ' ', '  ']) {
+        await send(actor, 'POST', 'auto-absence/run', { workDate, orgId })
+        expect(execute).toHaveBeenLastCalledWith({
+          orgId, workDate, targetUserIds: [], reviewTargets: [], initiator: 'admin_run',
+          legacyDedupHit: false, adminActorId: actor.userId,
+        })
+      }
+      expect(execute).toHaveBeenCalledTimes(2)
+    } finally {
+      execute.mockRestore()
+      await activate(true)
+    }
+  }, 60_000)
+
   describe('AOI-4 registered scheduler jobs through PostgreSQL', () => {
     const shiftJob = 'attendance-auto-shift-auto-write'
     const digestJob = 'attendance-report-digest'
     const jobNames = [shiftJob, digestJob]
     const originalTimezone = process.env.TZ
+    // The manually ticked jobs use dates reserved for this block, including in shared rule orgs.
+    const firstTick = { date: '2040-02-13', target: '2040-02-14', period: '2040-02-12' }
+    const failureTick = { date: '2040-03-01', target: '2040-03-02', period: '2040-02-29' }
+    const capTick = { date: '2040-04-01', target: '2040-04-02', period: '2040-03-31' }
+    const committedTicks = [firstTick, failureTick, capTick]
+    const fixtureUsers: string[] = []
+    const fixtureRules: string[] = []
     let second: Actor
-    let shiftId: string
-    let settings: Awaited<ReturnType<typeof snapshotAttendanceSettingsRow>>
+    let group: Awaited<ReturnType<typeof scheduledGroup>>
+    let settings: Awaited<ReturnType<typeof snapshotAttendanceSettingsRow>> | undefined
     const ruleOrgs = async () => (await pool.query<{ org_id: string }>(
       'SELECT DISTINCT org_id FROM attendance_rules ORDER BY org_id',
     )).rows.map(row => row.org_id)
@@ -281,15 +320,17 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
       vi.stubEnv('TZ', 'UTC')
       settings = await snapshotAttendanceSettingsRow(pool)
       const primary = await attendanceMember('default', true)
+      fixtureUsers.push(primary.userId)
       // This canonical key sorts after the deliberately failing default org in the J5 query.
       second = await attendanceMember('f' + randomUUID().slice(1), true)
+      fixtureUsers.push(second.userId)
       for (const owner of [primary, second]) {
         const rule = await send(owner, 'PUT', 'rules/default', { timezone: 'UTC', workingDays: [0, 1, 2, 3, 4, 5, 6] })
         expect(rule.status, rule.body.error?.code).toBe(200)
+        fixtureRules.push(rule.body.data.id)
       }
-      const group = await scheduledGroup(second.orgId)
-      shiftId = group.shiftId
-      await scheduledUser(group, second.userId, '2040-02-14')
+      group = await scheduledGroup(second.orgId)
+      await scheduledUser(group, second.userId, firstTick.target)
       await pool.query(`INSERT INTO attendance_scheduler_scopes (org_id,subject_type,subject_ref,actions,scope,is_active)
         VALUES ($1,'role_tag','system:attendance-auto-shift',ARRAY['dispatch']::text[],$2::jsonb,true)`,
       [second.orgId, JSON.stringify({ userIds: [second.userId] })])
@@ -308,13 +349,56 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
       })
     })
     afterAll(async () => {
-      vi.stubEnv('TZ', originalTimezone)
+      if (originalTimezone === undefined) delete process.env.TZ
+      else process.env.TZ = originalTimezone
       vi.stubEnv('ATTENDANCE_AUTO_SHIFT_MATCHING_ENABLED', 'false')
       vi.stubEnv('ATTENDANCE_AUTO_SHIFT_AUTO_WRITE_ENABLED', 'false')
       vi.stubEnv('ATTENDANCE_REPORT_DIGEST_ENABLED', 'false')
-      await restoreAttendanceSettingsRow(pool, settings)
-      punchPlugin.resetAttendanceSettingsCacheForTests()
-      await activate(true)
+      try {
+        const client = await pool.connect()
+        try {
+          await client.query('BEGIN')
+          const { rows: runs } = await client.query<{ id: string }>(
+            "SELECT id FROM attendance_auto_shift_auto_write_runs WHERE source='scheduler' AND target_from=ANY($1::date[]) AND target_to=target_from",
+            [committedTicks.map(tick => tick.target)],
+          )
+          const runIds = runs.map(run => run.id)
+          await client.query('DELETE FROM attendance_shift_assignments WHERE producer_run_id=ANY($1::uuid[])', [runIds])
+          // The run foreign key cascades to its run items. The savepoint case rolls back its own rows.
+          await client.query('DELETE FROM attendance_auto_shift_auto_write_runs WHERE id=ANY($1::uuid[])', [runIds])
+          await client.query(`DELETE FROM attendance_notification_deliveries d
+            WHERE d.source_type='attendance_report_digest' AND d.source_id=ANY(
+              SELECT d.org_id || ':daily:daily:' || period FROM unnest($1::text[]) AS periods(period)
+            )`, [committedTicks.map(tick => tick.period)])
+          await client.query('DELETE FROM attendance_rules WHERE id=ANY($1::uuid[])', [fixtureRules])
+          if (group) {
+            await client.query('DELETE FROM attendance_scheduler_scopes WHERE org_id=$1', [group.orgId])
+            await client.query('DELETE FROM attendance_groups WHERE id=$1', [group.groupId])
+            await client.query('DELETE FROM attendance_shifts WHERE id=$1', [group.shiftId])
+          }
+          await client.query('DELETE FROM attendance_events WHERE user_id=ANY($1::text[])', [fixtureUsers])
+          const { rows: roles } = await client.query<{ role_id: string }>(
+            'DELETE FROM user_roles WHERE user_id=ANY($1::text[]) RETURNING role_id', [fixtureUsers],
+          )
+          const fixtureRoleIds = roles.map(role => role.role_id).filter(id => id.startsWith('online_clock_reader_'))
+          for (const table of ['user_permissions', 'user_namespace_admissions', 'user_orgs', 'user_sessions']) {
+            await client.query(`DELETE FROM ${table} WHERE user_id=ANY($1::text[])`, [fixtureUsers])
+          }
+          await client.query('DELETE FROM role_permissions WHERE role_id=ANY($1::text[])', [fixtureRoleIds])
+          await client.query('DELETE FROM roles WHERE id=ANY($1::text[])', [fixtureRoleIds])
+          await client.query('DELETE FROM users WHERE id=ANY($1::text[])', [fixtureUsers])
+          await client.query('COMMIT')
+        } catch (error) {
+          await client.query('ROLLBACK')
+          throw error
+        } finally {
+          client.release()
+        }
+      } finally {
+        await restoreAttendanceSettingsRow(pool, settings)
+        punchPlugin.resetAttendanceSettingsCacheForTests()
+        await activate(true)
+      }
     })
 
     it('matches the single-org SQL, binds, rows and tick results from the pre-fan-out registration', async () => {
@@ -378,9 +462,7 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
     }, 60_000)
 
     it('both off and enforce alone keep the default tick result and rows; fan-out alone visits every rule org', async () => {
-      const date = '2040-02-13'
-      const target = '2040-02-14'
-      const period = '2040-02-12'
+      const { date, target, period } = firstTick
       const legacyDigests = await expectedDigests(['default'])
       expect(legacyDigests.length).toBeGreaterThan(0)
       const assignments = async () => (await pool.query(
@@ -413,7 +495,7 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
         sessionOrg.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = false
         await tick(false, true, date)
         expect(await runOrgs(target)).toEqual([...listed, 'default', 'default'].sort())
-        expect(await assignments()).toEqual([{ org_id: second.orgId, user_id: second.userId, shift_id: shiftId }])
+        expect(await assignments()).toEqual([{ org_id: second.orgId, user_id: second.userId, shift_id: group.shiftId }])
         expect(await digests(period)).toEqual(await expectedDigests(listed))
         for (const job of jobNames) expect(info).toHaveBeenCalledWith('Attendance scheduled job org fan-out', {
           job, totalOrgs: listed.length, selectedOrgs: listed.length, truncated: false,
@@ -424,29 +506,65 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
       }
     }, 60_000)
 
-    it('a failing first write for one org still allows later shift and digest writes', async () => {
+    it('a failing first org still allows later shift and digest writes for active members only', async () => {
+      const { date, target, period } = failureTick
       const listed = await ruleOrgs()
       expect(listed.indexOf('default')).toBeGreaterThanOrEqual(0)
       expect(listed.indexOf(second.orgId)).toBeGreaterThan(listed.indexOf('default'))
+      const moved = await attendanceMember(second.orgId, false)
+      fixtureUsers.push(moved.userId)
+      await scheduledUser(group, moved.userId, target)
+      await pool.query(`INSERT INTO attendance_events (id,user_id,org_id,work_date,occurred_at,event_type,source,timezone)
+        SELECT gen_random_uuid(),user_id,org_id,$4::date,
+               occurred_at + ($4::date - work_date) * interval '1 day',event_type,source,timezone
+        FROM attendance_events WHERE org_id=$1 AND user_id=$2 AND work_date=$3`,
+      [second.orgId, second.userId, firstTick.target, target])
+      await pool.query(`UPDATE attendance_scheduler_scopes SET scope=$2::jsonb
+        WHERE org_id=$1 AND subject_ref='system:attendance-auto-shift'`,
+      [second.orgId, JSON.stringify({ userIds: [second.userId, moved.userId] })])
+      await pool.query('UPDATE user_orgs SET is_active=false WHERE org_id=$1 AND user_id=$2', [second.orgId, moved.userId])
+      // The target keeps its scheduled-group and owner rows after the move.
+      await pool.query('INSERT INTO user_orgs (org_id,user_id,is_active) VALUES ($1,$2,true)', [randomUUID(), moved.userId])
+      await pool.query(`INSERT INTO attendance_group_managers (org_id,group_id,user_id,role)
+        SELECT $1,$2,user_id,'owner' FROM unnest($3::text[]) AS managers(user_id)`,
+      [second.orgId, group.groupId, [second.userId, moved.userId]])
       const tables = ['attendance_auto_shift_auto_write_runs', 'attendance_notification_deliveries']
+      const selfOnly = await snapshotAttendanceSettingsRow(pool)
       const warn = vi.spyOn(Logger.prototype, 'warn')
       try {
+        await fixture.configure(second.token, {
+          attendanceReportDigestPolicy: { cadences: { daily: { recipients: ['self', 'owner'] } } },
+        })
         await pool.query(`CREATE FUNCTION aoi4_fail_one_org() RETURNS trigger LANGUAGE plpgsql AS $$
           BEGIN RAISE EXCEPTION 'SYNTHETIC_JOB_FAILURE'; END $$`)
         for (const table of tables) await pool.query(`CREATE TRIGGER aoi4_fail_one_org BEFORE INSERT ON ${table}
           FOR EACH ROW WHEN (NEW.org_id='default') EXECUTE FUNCTION aoi4_fail_one_org()`)
-        await tick(true, true, '2040-03-01')
-        expect(await runOrgs('2040-03-02')).toEqual(listed.filter(id => id !== 'default'))
-        const rows = await digests('2040-02-29')
-        expect(rows.some(row => row.org_id === 'default')).toBe(false)
-        expect(rows).toContainEqual({
-          org_id: second.orgId, recipient_user_id: second.userId, recipient_role: 'subject', channel: 'email_smtp', status: 'pending',
-        })
+        await tick(true, true, date)
+        expect(await runOrgs(target)).toEqual(listed.filter(id => id !== 'default'))
+        const { rows: items } = await pool.query(`
+          SELECT i.user_id,i.status FROM attendance_auto_shift_auto_write_run_items i
+          JOIN attendance_auto_shift_auto_write_runs r ON r.id=i.run_id AND r.org_id=i.org_id
+          WHERE r.org_id=$1 AND r.target_from=$2`, [second.orgId, target])
+        expect(items).toEqual([{ user_id: second.userId, status: 'applied' }])
+        const { rows: assignments } = await pool.query(`
+          SELECT user_id,shift_id FROM attendance_shift_assignments
+          WHERE org_id=$1 AND start_date=$2`, [second.orgId, target])
+        expect(assignments).toEqual([{ user_id: second.userId, shift_id: group.shiftId }])
+        const deliveries = await digests(period)
+        expect(deliveries.some(row => row.org_id === 'default')).toBe(false)
+        expect(deliveries.filter(row => row.org_id === second.orgId)).toEqual(expect.arrayContaining(
+          ['subject', 'owner'].map(recipient_role => ({
+            org_id: second.orgId, recipient_user_id: second.userId, recipient_role, channel: 'email_smtp', status: 'pending',
+          })),
+        ))
+        expect(deliveries.some(row => row.org_id === second.orgId && row.recipient_user_id === moved.userId)).toBe(false)
         for (const job of jobNames) expect(warn).toHaveBeenCalledWith('Attendance scheduled job failed for one org', { job })
       } finally {
         warn.mockRestore()
         for (const table of tables) await pool.query(`DROP TRIGGER IF EXISTS aoi4_fail_one_org ON ${table}`)
         await pool.query('DROP FUNCTION IF EXISTS aoi4_fail_one_org()')
+        await restoreAttendanceSettingsRow(pool, selfOnly)
+        punchPlugin.resetAttendanceSettingsCacheForTests()
       }
     }, 60_000)
 
@@ -461,9 +579,9 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
         await pool.query(`INSERT INTO user_orgs (user_id,org_id,is_active)
           SELECT $1,org_id,true FROM unnest($2::text[]) AS orgs(org_id)`, [second.userId, extra])
         const listed = await ruleOrgs()
-        await tick(false, true, '2040-04-01')
-        expect(await runOrgs('2040-04-02')).toEqual(listed.slice(0, 5))
-        expect(await digests('2040-03-31')).toEqual(await expectedDigests(listed.slice(0, 5)))
+        await tick(false, true, capTick.date)
+        expect(await runOrgs(capTick.target)).toEqual(listed.slice(0, 5))
+        expect(await digests(capTick.period)).toEqual(await expectedDigests(listed.slice(0, 5)))
         for (const job of jobNames) expect(warn).toHaveBeenCalledWith('Attendance scheduled job org fan-out', {
           job, totalOrgs: listed.length, selectedOrgs: 5, truncated: true,
         })
