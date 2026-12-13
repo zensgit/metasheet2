@@ -2,7 +2,7 @@
 
 包内应用内容取自冻结提交 `b4e7855108d9dbdb431c9992d7c4c944d2da9d92`（2026-12-11 01:36 合入的 #7165，当时的 main）。打包期间及之后 main 上的新合并**不在**本包里，本包以这个冻结提交为准。本包只用于测试，不是客户正式版本。
 
-- 发布标签：`onprem-r88-test-20261211-v12`（Pre-release）。**取代 `onprem-r88-test-20261211` 及 `-v2` 到 `-v11`，这十一版都不要装。** 应用内容仍只来自冻结提交；`payload/` 与 v8–v11 逐字相同（v1–v7 的 2089 个文件，加 81 个 SQL 迁移和 1 份说明，均与冻结提交和 R87 基线一致）。安装器和迁移执行器与 v11 相同（PR #7174 第 1–9 轮审阅的修复）；只装包和迁移，不碰宜搭开关（R-108）。v12 只改说明：第九节手动打开宜搭开关改用随包工具 `r88-yida-switches.cjs`，只改 7 个键并核对其它运行配置不变，写明 222 上实际生效的配置文件怎么确认；「保存连接」验收挪到开关打开之后（第 11 轮审阅）
+- 发布标签：`onprem-r88-test-20261211-v13`（Pre-release）。**取代 `onprem-r88-test-20261211` 及 `-v2` 到 `-v12`，这十二版都不要装。** 应用内容仍只来自冻结提交；`payload/` 与 v8–v12 逐字相同（v1–v7 的 2089 个文件，加 81 个 SQL 迁移和 1 份说明，均与冻结提交和 R87 基线一致）。安装器和迁移执行器与 v11、v12 相同（PR #7174 第 1–9 轮审阅的修复），只装包和迁移，不碰宜搭开关（R-108）。v12 起第九节用随包工具 `r88-yida-switches.cjs` 手动打开宜搭开关；v13 让工具只认这套安装的后端（核对 PM2 工作目录与入口脚本），并支持后端停机时回退（先改生效文件，再恢复同一实例、核对 7 项关闭与健康检查，第 12 轮审阅）
 - 适用对象：222 现场当前的 R87（部署清单 `r87-396b652651`，即提交 `396b65265`）；也可以装在 R87 测试包 v2（`f3e57be4b`）的测试机上
 - 与 222 现场基线 `396b65265` 相比：116 个提交
 - 依赖：与 `396b65265`、`f3e57be4b` 相比 `package.json` / `pnpm-lock.yaml` 均无变化，不需要重装 node_modules
@@ -175,7 +175,7 @@ metasheet-r88-test-package.mjs    安装器（verify / check / install / rollbac
 metasheet-r88-migration-runner.cjs  迁移执行器（由 migrations 调用，不单独运行）
 web-dist-retain-assets.mjs        安装器依赖的前端产物校验
 r88-test-install-and-verify.zh-CN.md  本说明
-r88-yida-switches.cjs             第九节用：只改运行中后端的 7 个宜搭开关并核对其它配置不变（不随 install 运行）
+r88-yida-switches.cjs             第九节用：只认这套安装的后端，只改它的 7 个宜搭开关并核对其它配置不变、/health 200；停机时也能回退（不随 install 运行）
 ```
 
 安装器只动安装根目录下的这几处：`apps/web/dist`、`packages/core-backend/dist`、`packages/core-backend/migrations`（SQL 迁移，内容与现场相同）、`packages/core-backend/src/db/migrations` 下 2 个 SQL 文件、`packages/openapi/dist-sdk/index.d.ts`、`plugins/plugin-integration-core`、`plugins/plugin-attendance` 的 `index.cjs`/`package.json`/`plugin.json`/`app.manifest.json`/`lib`，以及 5 个运维脚本。
@@ -305,15 +305,15 @@ owner 2026-12-11 决定：宜搭正式表单推送在 R88 装完、迁移完成�
 
 前提：R88 已装好，第二节的迁移已执行（`migrations <安装根目录>` 的 `pending` 为 `[]`），第六节验证通过。以下命令都在安装根目录执行；`r88-yida-switches.cjs` 在解压后的包目录里（下面写成 `<包目录>`）。
 
-**做法：** 运行中的后端用随包工具 `r88-yida-switches.cjs` 打开。它从 PM2 读出这个实例自己的运行环境，只把 7 个键改掉，再 `pm2 restart <id> --update-env`；终端里的变量、配置文件里的其它键都不会带进后端。配置文件只是为了以后按现场脚本重启时开关不丢，所以只改实际生效的那一份。**不要**用现场启动脚本 `attendance-onprem-start-pm2.ps1` 来让开关生效：它会把整份配置文件连同当前终端的环境一起带进 PM2。
+**做法：** 运行中的后端用随包工具 `r88-yida-switches.cjs` 打开。它先核对 PM2 里的 `metasheet-backend` 确实是**这套安装**的：工作目录等于 `<安装根目录>`，入口脚本等于 `<安装根目录>\packages\core-backend\dist\src\index.js`，两者都对上才继续，否则什么都不动、退出码 1（PM2 里登记的若是另一套安装的同名后端，不会被重启）。然后从 PM2 读出这个实例自己的运行环境，只把 7 个键改掉，再 `pm2 restart <id> --update-env`；终端里的变量、配置文件里的其它键都不会带进后端。配置文件只是为了以后按现场脚本重启时开关不丢，所以只改实际生效的那一份。**不要**用现场启动脚本 `attendance-onprem-start-pm2.ps1` 来让开关生效：它会把整份配置文件连同当前终端的环境一起带进 PM2。
 
 1. **记下当前状态（只读）**：
 
    ```powershell
-   node <包目录>\r88-yida-switches.cjs show
+   node <包目录>\r88-yida-switches.cjs show <安装根目录>
    ```
 
-   输出里有三样：`switches`（7 个键现在的值，`null` 表示没设）、`otherKeys`（其它键的个数）、`otherKeysDigest`（其它键的摘要，不含任何值）。把整段输出存下来。
+   输出里有：`switches`（后端进程里 7 个键现在的值，`null` 表示没设）、`otherKeys`（其它键的个数）、`otherKeysDigest`（其它键的摘要，不含任何值）、`effectiveFile`（现场启动脚本会读的那份配置文件）和 `fileSwitches`（文件里这 7 个键写的值）。把整段输出存下来。
 
 2. **确认 222 上实际生效的是哪份配置文件**：
 
@@ -348,15 +348,15 @@ owner 2026-12-11 决定：宜搭正式表单推送在 R88 装完、迁移完成�
 4. **只重启后端，并且只让这 7 个键生效**：
 
    ```powershell
-   node <包目录>\r88-yida-switches.cjs apply on
+   node <包目录>\r88-yida-switches.cjs apply on <安装根目录> 8900
    ```
 
-   工具会等到新进程 `online`，再逐项核对：7 个键都是 `true`，`otherKeys` 和 `otherKeysDigest` 都与重启前相同（也就是数据库连接等其它运行配置一个没变）。全部符合时最后一行是 `OK: only the seven YiDa switches changed (true); all … other keys unchanged`，退出码 0。有任何一项不符就退出码 1：**停下，按 9.3 改回，报研发**。
+   工具先检查第 3 步：生效文件里 7 个键都已写成 `true`，否则不动、退出码 1。后端必须是 `online`。重启后等新进程 `online`，再逐项核对：7 个键都是 `true`；`otherKeys` 和 `otherKeysDigest` 都与重启前相同（也就是数据库连接等其它运行配置一个没变）；本机 `/health` 返回 200。全部符合时最后一行是 `OK: only the seven YiDa switches changed (true); all … other keys unchanged; /health 200`，退出码 0。有任何一项不符就退出码 1：**停下，按 9.3 改回，报研发**（包括打开后后端起不来的情况）。
 
 5. **再核对一遍**：
 
    ```powershell
-   node <包目录>\r88-yida-switches.cjs show
+   node <包目录>\r88-yida-switches.cjs show <安装根目录>
    curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:8900/health
    ```
 
@@ -368,17 +368,20 @@ owner 2026-12-11 决定：宜搭正式表单推送在 R88 装完、迁移完成�
 
 6. **开关生效后的验收**（原第六节「保存连接」一项挪到这里，因为开关关着时这条路由不生效）：在「宜搭表单配置」里用一张**测试**表单「测试连接」，再点「保存并命名这条连接」。应保存成功，不再出现 404（#7163）。用的凭据和表单按 Harold 的安排。
 
-### 9.3 怎么改回去
+### 9.3 怎么改回去（后端在运行或已停机都适用）
 
-1. 关掉运行中的后端开关（同样只改这 7 个键，其它不动）：
+后端打开开关后起不来（PM2 里是 `errored` / `stopped`、`/health` 不通），也按下面做；不要先用现场启动脚本重启，它会把整份配置和终端环境带进 PM2。
+
+1. **先改生效文件**：把生效文件（9.2 第 2 步确认的那份）里这 7 行都改成 `=false`，**不要删行**：现场启动脚本只读文件里写着的键，删掉的键在 PM2 里会保留旧值。也可以用 9.2 第 3 步的备份覆盖回去，再补上这 7 行 `=false`。
+2. **再恢复后端**（只改这 7 个键，其它运行配置保留）：
 
    ```powershell
-   node <包目录>\r88-yida-switches.cjs apply off
+   node <包目录>\r88-yida-switches.cjs apply off <安装根目录> 8900
    ```
 
-   最后一行应为 `OK: only the seven YiDa switches changed (false); …`。PM2 重启时是合并环境，删不掉一个键，所以这里写成 `false`。这几个开关只认字面值 `true`，`false` 就是关。
-2. 把生效文件里这 7 行改成 `=false`，**不要删行**：现场启动脚本只读文件里写着的键，删掉的键在 PM2 里会保留旧值。也可以用 9.2 第 3 步的备份覆盖回去，再补上这 7 行 `=false`。
-3. 按 9.2 第 5 步核对：`switches` 7 项都是 `false`，`otherKeys`、`otherKeysDigest` 与开之前相同。
+   工具同样先核对 PM2 后端属于这套安装，再检查第 1 步已做（文件里 7 个键都是 `false`，否则不动）。后端停机或崩溃时它也照做：用该实例原有的运行环境、只把 7 个键改成 `false`，执行 `pm2 restart <id> --update-env` 把同一实例拉起来（PM2 重启时是合并环境，删不掉一个键，所以写成 `false`；这几个开关只认字面值 `true`，`false` 就是关）。然后核对：新进程 `online`，7 个键都是 `false`，其它键个数和摘要不变，本机 `/health` 200。最后一行应为 `OK: only the seven YiDa switches changed (false); …; /health 200`。
+   - 若输出 `the seven switches are recorded as false in PM2, but metasheet-backend did not come back online …`：开关在 PM2 记录里已经关了，但后端仍起不来，原因不在这 7 个开关。看 `pm2 logs metasheet-backend --lines 100`，报研发。
+3. **核对**：按 9.2 第 5 步，`switches` 7 项都是 `false`，`fileSwitches` 7 项都是 `false`，`otherKeys`、`otherKeysDigest` 与打开之前（9.2 第 1 步）相同，`/health` 为 200。
 
 ### 9.4 在界面上绑三张正式表单（owner 本人，锚点账号）
 
