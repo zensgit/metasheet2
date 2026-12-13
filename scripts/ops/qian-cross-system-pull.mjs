@@ -175,7 +175,7 @@ async function readWriterProof(q, stock, fixture, expectedExecutions, expectedWr
 // Add human cells and the restricted-reader ACL together. No machine cell or receipt is seeded.
 export async function seedBrowserPurchaseFixture(q, stock, fixture, retry) {
   const { runKey, target, db } = fixture
-  const { makeOrBuy, procurementReply, componentCode } = target.fieldIdMap
+  const { makeOrBuy, procurementReply, procurementDone, componentCode } = target.fieldIdMap
   const { sheetId } = stock
   const left = retry.positions.find(row => row.name === 'left')?.recordId
   const right = retry.positions.find(row => row.name === 'right')?.recordId
@@ -195,7 +195,7 @@ export async function seedBrowserPurchaseFixture(q, stock, fixture, retry) {
     const { rows } = await q(`SELECT id, version, data FROM meta_records
       WHERE sheet_id=$1 AND current_database()=$2 ORDER BY id FOR UPDATE`, [sheetId, db.database])
     requireCheck(rows.length === 3 && isDeepStrictEqual(rows, retry.records)
-      && rows.every(({ data }) => [makeOrBuy, procurementReply].every(id => data[id] == null || data[id] === '')),
+      && rows.every(({ data }) => [makeOrBuy, procurementReply, procurementDone].every(id => data[id] == null || data[id] === '')),
     'SYNTHETIC_PURCHASE_ROWS_CHANGED')
 
     const initial = { stockPreparation: { ownership: 'human_preserved' } }
@@ -208,7 +208,8 @@ export async function seedBrowserPurchaseFixture(q, stock, fixture, retry) {
     [sheetId, makeOrBuy, JSON.stringify(dictionary), JSON.stringify(initial)])
     requireCheck(updated.rowCount === 1, 'SYNTHETIC_PURCHASE_DICTIONARY_MISMATCH')
     for (const row of rows) {
-      const patch = { [makeOrBuy]: row.id === right ? '自制' : '外购' }
+      // Two purchased rows are unfinished. Dropping the previous "unanswered" condition would include the left one.
+      const patch = { [makeOrBuy]: row.id === right ? '自制' : '外购', [procurementDone]: row.id === right }
       if (row.id !== root) patch[procurementReply] = row.id === left ? 'Synthetic left reply' : 'Synthetic right reply'
       const changed = await q(`UPDATE meta_records SET data=data || $4::jsonb, version=version+1
         WHERE sheet_id=$1 AND id=$2 AND version=$3 RETURNING data`,

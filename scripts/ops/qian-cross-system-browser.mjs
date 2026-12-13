@@ -348,16 +348,48 @@ async function purchaseSnapshot(page, stock) {
   }
   const option = field('自制/外购')
   const reply = field('采购回复')
+  const done = field('采购完成')
   const code = field('图号')
   const matches = data.rows.filter(row => row.data[option] === '外购' && !row.data[reply])
   requireCheck(matches.length === 1 && matches[0].id === stock.purchaseRootRecordId
-    && matches[0].data[code] === 'QIAN-SYNTHETIC-ROOT', 'PURCHASE_GRID_MATCH_MISMATCH')
+    && matches[0].data[code] === 'QIAN-SYNTHETIC-ROOT' && matches[0].data[done] === false, 'PURCHASE_GRID_MATCH_MISMATCH')
   for (const position of stock.positions) {
     const cells = data.rows.find(row => row.id === position.recordId)?.data
     requireCheck(cells?.[option] === (position.name === 'left' ? '外购' : '自制')
+      && cells[done] === (position.name === 'right')
       && cells[reply] === `Synthetic ${position.name} reply`, 'PURCHASE_GRID_REPLY_MISMATCH')
   }
   return new Map(data.rows.map(row => [row.id, { version: row.version, data: row.data }]))
+}
+
+async function verifyFollowUpConversation(page, table, saved, expect) {
+  const panel = page.getByTestId('business-assistant')
+  const input = panel.getByTestId('assistant-question')
+  const result = panel.getByTestId('assistant-follow-up-result')
+  const path = `/api/multitable/sheets/${table.sheetId}/business-assistant/follow-up`
+  await page.locator('[data-action="open-business-assistant"]').click()
+  let reads = 0
+  for (const [text, format] of [['其中哪些已经逾期', 'list'], ['还有几条', 'count'], ['谁负责', 'owners']]) {
+    await input.fill(text)
+    const [response] = await Promise.all([serverResponse(page, 'GET', path), input.press('Enter')])
+    requireStatus(response.status(), [200], 'FOLLOW_UP_CONTEXT_READ_FAILED')
+    const params = new URL(response.url()).searchParams
+    const list = (await response.json())?.data
+    requireCheck(params.get('viewId') === table.viewId && !params.has('purpose')
+      && list?.viewId === table.viewId && isDeepStrictEqual(list.items, [saved]), 'FOLLOW_UP_CONTEXT_SCOPE_MISMATCH')
+    await expect(result).toHaveAttribute('data-format', format)
+    await expect(result).toContainText('已逾期')
+    await expect(result).toContainText(/\b1\b/)
+    if (format === 'count') await expect(result.locator('li')).toHaveCount(0)
+    else await expect(result.locator('li')).toContainText(saved.label)
+    if (format === 'owners') await expect(result).toContainText(workFields.owner)
+    else await expect(result).not.toContainText(workFields.owner)
+    await expect(result).not.toContainText(workFields.note)
+    reads++
+  }
+  await panel.getByTestId('assistant-close').click()
+  await expect(panel).toBeHidden()
+  return reads
 }
 
 async function checkPurchaseEdit(page, endpoints, table, expect) {
@@ -412,10 +444,12 @@ async function checkPurchaseEdit(page, endpoints, table, expect) {
   const saved = await read()
   requireCheck(saved.id === item.id && saved.version === 2
     && Object.entries(workFields).every(([key, value]) => saved[key] === value), 'PURCHASE_EDIT_NOT_PERSISTED')
+  await expect(cells.nth(4)).toContainText(workFields.dueDate)
+  await expect(rows.getByTestId('follow-up-overdue')).toBeVisible()
+  await expect(all).toHaveAttribute('aria-pressed', 'true')
+  const followUpContextReads = await step('FOLLOW_UP_CONTEXT_MISMATCH', () =>
+    verifyFollowUpConversation(page, table, saved, expect))
   const purchaseOverdueRows = await step('PURCHASE_OVERDUE_FILTER_MISMATCH', async () => {
-    await expect(cells.nth(4)).toContainText(workFields.dueDate)
-    await expect(rows.getByTestId('follow-up-overdue')).toBeVisible()
-    await overdue.click()
     await expect(overdue).toHaveAttribute('aria-pressed', 'true')
     await expect(all).toHaveAttribute('aria-pressed', 'false')
     await expect(rows).toHaveCount(1)
@@ -436,7 +470,19 @@ async function checkPurchaseEdit(page, endpoints, table, expect) {
       await page.setViewportSize(desktop)
     }
   })
-  return { path: permit.path + '/source', purchaseOverdueRows }
+  return { path: permit.path + '/source', purchaseOverdueRows, followUpContextReads }
+}
+
+// A repeated count alone cannot distinguish a fresh scoped read from stale or unrelated results.
+export function verifyPurchaseContextRead(params, view, stock, before) {
+  const projectField = view?.meta?.stockPreparationProcurementFields?.projectNo
+  let filter
+  try { filter = JSON.parse(params.get('viewerFilter')) } catch { /* rejected below */ }
+  requireCheck(params.get('sheetId') === stock.sheetId && params.get('viewId') === stock.viewId
+    && params.get('assistant') === 'true' && params.get('limit') === '200' && params.get('offset') === '0'
+    && projectField && isDeepStrictEqual(filter, { conditions: [{ fieldId: projectField, operator: 'is', value: stock.projectNo }] })
+    && view.id === stock.sheetId && view.view?.id === stock.viewId && view.rows?.length === before.size
+    && isDeepStrictEqual(new Set(view.rows.map(row => row.id)), new Set(before.keys())), 'PURCHASE_CONTEXT_SCOPE_MISMATCH')
 }
 
 async function verifyPurchase(page, endpoints, stock, expect) {
@@ -452,16 +498,27 @@ async function verifyPurchase(page, endpoints, stock, expect) {
   const label = 'Synthetic · QIAN-SYNTHETIC-ROOT'
   const name = 'Synthetic Qian purchase follow-up'
   const form = panel.locator('.follow-up-table')
-  await step('PURCHASE_QUERY_MISMATCH', async () => {
+  const purchaseContextReads = await step('PURCHASE_QUERY_MISMATCH', async () => {
     await ask('查未回复')
     await expect(panel).toContainText('本项目的哪个选项代表外购？')
-    await ask('只看外购')
     const answer = panel.locator('.board-assistant__answer')
-    await expect(answer).toContainText(/本次核对\s*3\s*行有效记录，命中\s*1\s*行。/)
-    await expect(answer.locator('section li button')).toHaveText([label])
+    const context = panel.getByTestId('purchase-context')
+    let reads = 0
+    for (const question of ['只看外购的', '其中哪些还没完成', '还有几条', '其中哪些已经逾期']) {
+      const [response] = await Promise.all([serverResponse(page, 'GET', '/api/multitable/view'), ask(question)])
+      requireStatus(response.status(), [200], 'PURCHASE_CONTEXT_READ_FAILED')
+      verifyPurchaseContextRead(new URL(response.url()).searchParams, (await response.json())?.data, stock, before)
+      await expect(answer).toContainText(/本次核对\s*3\s*行有效记录，命中\s*1\s*行。/)
+      await expect(answer.locator('section li button')).toHaveText([label])
+      await expect(context).toContainText(reads === 0 ? '未回复' : '未回复且未完成')
+      if (question === '还有几条') await expect(panel.getByTestId('purchase-count')).toContainText(/命中\s*1\s*行/)
+      if (question === '其中哪些已经逾期') await expect(panel.getByTestId('purchase-deadline-hint')).toContainText('跟进截止日')
+      reads++
+    }
     await ask('把这些做成今天的跟进表')
     await form.locator('select').selectOption(stock.baseId)
     await form.locator('input').fill(name)
+    return reads
   })
   const [preview] = await step('PURCHASE_PREVIEW_MISSING', () => Promise.all([
     serverResponse(page, 'POST', draftPath),
@@ -470,7 +527,7 @@ async function verifyPurchase(page, endpoints, stock, expect) {
   requireStatus(preview.status(), [201], 'PURCHASE_PREVIEW_REJECTED')
   const source = preview.request().postDataJSON().source
   const draft = reviewData(page, preview, 'PURCHASE_PREVIEW_RESPONSE_MISSING')
-  requireCheck(source.intent === 'unanswered_purchases' && source.purchaseOption === '外购'
+  requireCheck(source.intent === 'unanswered_unfinished_purchases' && source.purchaseOption === '外购'
     && source.projectNo === stock.projectNo && source.viewId === stock.viewId && source.sheetId === stock.sheetId
     && draft.name === name && draft.baseId === stock.baseId && draft.recordCount === 1
     && draft.items?.length === 1 && draft.items[0].label === label, 'PURCHASE_PREVIEW_MISMATCH')
@@ -479,7 +536,8 @@ async function verifyPurchase(page, endpoints, stock, expect) {
   const follow = page.getByTestId('assistant-follow-up')
   await step('PURCHASE_TABLE_UI_MISMATCH', () =>
     expect(follow.locator('.follow-up__source > span')).toHaveText([label]))
-  const { path, purchaseOverdueRows } = await step('PURCHASE_EDIT_FAILED', () => checkPurchaseEdit(page, endpoints, table, expect))
+  const { path, purchaseOverdueRows, followUpContextReads } = await step('PURCHASE_EDIT_FAILED', () =>
+    checkPurchaseEdit(page, endpoints, table, expect))
   const [evidence] = await step('PURCHASE_SOURCE_REQUEST_MISSING', () => Promise.all([
     serverResponse(page, 'GET', path),
     follow.getByTestId('follow-up-source').click(),
@@ -492,7 +550,8 @@ async function verifyPurchase(page, endpoints, stock, expect) {
   const after = await purchaseSnapshot(page, stock)
   requireCheck(isDeepStrictEqual(before, after), 'PURCHASE_SOURCE_CHANGED')
   return { purchaseGridRows: before.size, purchaseMatches: draft.recordCount, purchaseTables: 1,
-    purchaseEditsPersisted: 1, purchaseOverdueRows, purchaseSources: 1, purchaseRowsUnchanged: after.size }
+    purchaseContextReads, followUpContextReads, purchaseEditsPersisted: 1, purchaseOverdueRows,
+    purchaseSources: 1, purchaseRowsUnchanged: after.size }
 }
 
 async function verifyInspector(page, field, expected, expect) {
