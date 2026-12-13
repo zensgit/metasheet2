@@ -3,13 +3,20 @@ import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import Assistant from '../src/components/integration/stockPreparation/StockPreparationBoardAssistant.vue'
 import { BOARD_QUESTIONS } from '../src/services/integration/stockPreparation/boardAssistant'
-import { readStockPreparationProjectBoard, type StockPreparationProjectBoard } from '../src/services/integration/stockPreparation/projectBoard'
+import {
+  readStockPreparationProjectBoard, type StockPreparationFillTarget, type StockPreparationProjectBoard,
+} from '../src/services/integration/stockPreparation/projectBoard'
 
+const unexpectedRequest = vi.hoisted(() => vi.fn())
+vi.mock('../src/utils/api', () => ({ apiFetch: unexpectedRequest }))
+vi.mock('../src/multitable/api/client', () => ({
+  multitableClient: { interpretStockPreparationAssistant: unexpectedRequest, listBases: unexpectedRequest },
+}))
 vi.mock('../src/services/integration/stockPreparation/projectBoard', () => ({ readStockPreparationProjectBoard: vi.fn() }))
 vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ locale: ref('zh-CN') }) }))
 import { readChangeExplanation } from '../src/services/integration/stockPreparation/changeAssistant'
 vi.mock('../src/services/integration/stockPreparation/changeAssistant', () => ({ readChangeExplanation: vi.fn() }))
-import { readProcurementFollowUp } from '../src/services/integration/stockPreparation/procurementAssistant'
+import { readProcurementFollowUp, type FollowUpRow } from '../src/services/integration/stockPreparation/procurementAssistant'
 vi.mock('../src/services/integration/stockPreparation/procurementAssistant', async importOriginal => ({
   ...await importOriginal<typeof import('../src/services/integration/stockPreparation/procurementAssistant')>(),
   readProcurementFollowUp: vi.fn(),
@@ -18,10 +25,10 @@ const followUp = vi.mocked(readProcurementFollowUp)
 const read = vi.mocked(readStockPreparationProjectBoard)
 let dispose: (() => void) | undefined
 
-async function openPanel() {
+async function openPanel(target?: StockPreparationFillTarget) {
   const project = ref('P1')
   const root = document.createElement('div')
-  const app = createApp(defineComponent({ setup: () => () => h(Assistant, { projectNo: project.value, scope: {} }) }))
+  const app = createApp(defineComponent({ setup: () => () => h(Assistant, { projectNo: project.value, scope: {}, target }) }))
   app.mount(root)
   root.querySelector<HTMLButtonElement>('[data-testid="open-stock-prep-assistant"]')!.click()
   await nextTick()
@@ -35,9 +42,18 @@ async function openPanel() {
   return { project, root, ask }
 }
 
-afterEach(() => { dispose?.(); read.mockReset(); followUp.mockReset(); vi.mocked(readChangeExplanation).mockReset() })
+afterEach(() => {
+  dispose?.()
+  read.mockReset()
+  followUp.mockReset()
+  vi.mocked(readChangeExplanation).mockReset()
+  unexpectedRequest.mockReset()
+})
 function board(): StockPreparationProjectBoard {
-  return { assistantEnabled: true, projectNo: 'P1', pullTargetReady: true, activePulledRowCount: 17, pulledRowCountBounded: false } as StockPreparationProjectBoard
+  return {
+    assistantEnabled: true, tenantId: 'test-tenant', projectNo: 'P1', pullTargetReady: true,
+    activePulledRowCount: 17, pulledRowCountBounded: false,
+  } as StockPreparationProjectBoard
 }
 
 describe('project board assistant', () => {
@@ -145,6 +161,65 @@ describe('project board assistant', () => {
     await nextTick()
     expect(root.textContent).toContain('归档快照还是现场拉取')
     expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  describe('spoken purchase field queries with a model-capable board target', () => {
+    const target = { sheetId: 'test-sheet', viewId: 'fill' }
+    const source = { ...target, projectFieldId: 'project', fieldId: 'make' }
+    const choice = { ...source, value: '外购件' }
+    const answer = { kind: 'answer' as const, choice, viewName: '备料填写', reviewed: 4, distinctMaterials: null }
+    const pending = { id: 'a', label: '支架', manual: false, replyDate: null, group: 'unanswered_unfinished' as const }
+
+    async function query(question: string, intent: 'unanswered_purchases' | 'unfinished_purchases', rows: FollowUpRow[]) {
+      read.mockResolvedValue({ ...board(), fillTarget: target })
+      followUp.mockResolvedValueOnce({ kind: 'choose', source, options: [choice.value, '自制'] })
+        .mockResolvedValueOnce({ ...answer, matched: rows.length, rows })
+      const { ask, root } = await openPanel(target)
+      ask(question)
+      const status = root.querySelector('[role=status]')!
+      await vi.waitFor(() => expect(status.textContent).toContain('哪个选项代表外购'))
+      expect(followUp).toHaveBeenCalledWith(intent, 'P1', target, undefined, expect.any(Function))
+      Array.from(status.querySelectorAll('button')).find(button => button.textContent?.trim() === choice.value)!.click()
+      await vi.waitFor(() => expect(status.textContent).toContain(pending.label))
+      expect(followUp).toHaveBeenLastCalledWith(intent, 'P1', target, choice, expect.any(Function))
+      const labels = () => Array.from(status.querySelectorAll('li button'), button => button.textContent?.trim())
+      return { ask, status, labels }
+    }
+
+    it('shows the visible rows with blank purchase replies for a Chinese quantity question', async () => {
+      const { status, labels } = await query('采购回复那一列，还有几行是空的？', 'unanswered_purchases', [
+        { ...pending, group: 'unanswered' },
+      ])
+      expect(status.textContent).toMatch(/本次核对\s*4\s*行有效记录，命中\s*1\s*行/)
+      expect(labels()).toEqual(['支架'])
+      expect(followUp).toHaveBeenCalledTimes(2)
+      expect(unexpectedRequest).not.toHaveBeenCalled()
+    })
+
+    it('narrows an English unchecked completion query to the unanswered subset in Chinese', async () => {
+      const { ask, status, labels } = await query('Which rows have the “Purchase complete” box unchecked?', 'unfinished_purchases', [
+        pending, { ...pending, id: 'b', label: '底板', group: 'replied_unfinished' },
+      ])
+      expect(labels().sort()).toEqual(['底板', '支架'])
+      followUp.mockResolvedValueOnce({ ...answer, matched: 1, rows: [pending] })
+      ask('其中还有几条没回音？')
+      await vi.waitFor(() => expect(status.querySelector('[data-testid=purchase-context]')?.textContent).toContain('未回复且未完成'))
+      expect(followUp).toHaveBeenCalledTimes(3)
+      expect(followUp).toHaveBeenLastCalledWith('unanswered_unfinished_purchases', 'P1', target, choice, expect.any(Function))
+      expect(status.textContent).toMatch(/命中\s*1\s*行/)
+      expect(labels()).toEqual(['支架'])
+      expect(unexpectedRequest).not.toHaveBeenCalled()
+    })
+
+    it('discards the previous purchase list if the refreshed board lacks a tenant', async () => {
+      const { ask, status, labels } = await query('查未完成', 'unfinished_purchases', [pending])
+      read.mockResolvedValueOnce({ ...board(), fillTarget: target, tenantId: '' })
+      ask('其中哪些还没回复？')
+      await vi.waitFor(() => expect(status.textContent).toContain('当前无法读取'))
+      expect(labels()).toEqual([])
+      expect(followUp).toHaveBeenCalledTimes(2)
+      expect(unexpectedRequest).not.toHaveBeenCalled()
+    })
   })
 
   it('drops late purchase dictionary values when the project changes', async () => {

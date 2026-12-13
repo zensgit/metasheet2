@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page, Request } from '@playwright/test'
+import type BusinessFixture from '../../../scripts/ops/fixtures/qian-nlu-business.json'
+import type { MetaViewData } from '../src/multitable/types'
 import {
   completedHandoff,
   completedMissingJob,
@@ -10,6 +13,9 @@ import {
   warehouseView,
 } from './stock-prep-qian-fixtures'
 
+const business: typeof BusinessFixture = JSON.parse(readFileSync(
+  new URL('../../../scripts/ops/fixtures/qian-nlu-business.json', import.meta.url), 'utf8',
+))
 const harness = '/verification/stock-prep-qian-harness.html'
 const stockPrep = '/api/integration/stock-preparation'
 const board = (projectNo: string) => `${stockPrep}/projects/${projectNo}/board`
@@ -23,7 +29,39 @@ function requestKey(request: Request): string {
   return `${request.method()} ${new URL(request.url()).pathname}`
 }
 
-async function openHarness(page: Page) {
+function purchaseView(limit: number): MetaViewData {
+  const fields: MetaViewData['fields'] = [
+    { id: 'project', name: 'Project', type: 'string' },
+    { id: 'active', name: 'Active', type: 'boolean' },
+    { id: 'choice', name: 'Make or buy', type: 'select', options: [{ value: business.purchaseOption }, { value: '自制' }] },
+    { id: 'done', name: 'Purchase complete', type: 'boolean' },
+    { id: 'reply', name: 'Purchase reply', type: 'string' },
+    { id: 'date', name: 'Reply date', type: 'date' },
+    { id: 'name', name: 'Part', type: 'string' },
+  ]
+  return {
+    id: qianTarget.sheetId,
+    view: { id: qianTarget.viewId, sheetId: qianTarget.sheetId, name: 'Synthetic purchases', type: 'grid' },
+    fields,
+    // Include inactive, self-made and other-project rows to exercise the panel's own scope checks.
+    rows: business.purchases.slice(0, limit).map(({ id, project, ...data }) => ({
+      id, version: 1,
+      data: { ...data, project: project === business.project ? qianProjects.first : qianProjects.second, name: 'Part ' + id },
+    })),
+    meta: {
+      stockPreparationProcurementFields: {
+        projectNo: 'project', active: 'active', makeOrBuy: 'choice', procurementReply: 'reply',
+        procurementDone: 'done', procurementReplyDate: 'date', componentName: 'name',
+      },
+      permissions: {
+        viewPermissions: { [qianTarget.viewId]: { canAccess: true, canConfigure: false, canDelete: false } },
+        fieldPermissions: Object.fromEntries(fields.map(({ id }) => [id, { visible: true, readOnly: true }])),
+      },
+    },
+  }
+}
+
+async function openHarness(page: Page, loadView = warehouseView) {
   const calls: Request[] = []
   const unmocked: string[] = []
   const errors: string[] = []
@@ -50,7 +88,7 @@ async function openHarness(page: Page) {
       case `GET ${policy}`:
         return reply({ enabled: state.authorized, mode: state.authorized ? 'inherit' : 'disabled', canManage: false })
       case `GET ${view}`:
-        return reply(warehouseView(Number(new URL(request.url()).searchParams.get('limit'))))
+        return reply(loadView(Number(new URL(request.url()).searchParams.get('limit'))))
       case `GET ${handoff}`:
         return reply(completedHandoff)
       case `GET ${completedJob}`:
@@ -229,6 +267,45 @@ for (const labels of languageCases) {
     })
   })
 }
+
+test.describe('Qian bilingual purchase questions', () => {
+  test.use({ locale: 'en-US', viewport: { width: 390, height: 844 } })
+
+  test('narrows unchecked purchases to unanswered rows and recounts locally without creating a draft', async ({ page }) => {
+    const api = await openHarness(page, purchaseView)
+    await page.getByRole('button', { name: 'Ask Qian', exact: true }).click()
+    const panel = page.getByRole('dialog', { name: 'Qian', exact: true })
+    const input = panel.getByRole('textbox', { name: 'Question about this project' })
+    const status = panel.getByRole('status')
+    const rows = status.locator('li button')
+    const context = panel.getByTestId('purchase-context')
+
+    await ask(input, 'Which rows have the “Purchase complete” box unchecked?')
+    await status.getByRole('button', { name: business.purchaseOption, exact: true }).click()
+    await expect(context).toHaveText(`Current filters · Unfinished · ${business.purchaseOption}`)
+    await expect(rows).toHaveText(['Part B', 'Part A'])
+    await ask(input, '其中还有几条没回音？')
+    const combined = `Current filters · Awaiting reply and unfinished · ${business.purchaseOption}`
+    await expect(context).toHaveText(combined)
+    await expect(rows).toHaveText(['Part A'])
+    await ask(input, 'How many are left?')
+    await expect(panel.getByTestId('purchase-count')).toHaveText('Reviewed 4 active rows on this page, with 1 match.')
+    await expect(context).toHaveText(combined)
+    await expect(rows).toHaveText(['Part A'])
+    await expect(status.locator('form')).toHaveCount(0)
+
+    const reads = [`GET ${board(qianProjects.first)}`, `GET ${policy}`, `GET ${view}`]
+    expect(api.calls.map(requestKey)).toEqual([...reads, ...reads, ...reads, ...reads])
+    const scope = { ...qianTarget, offset: '0', assistant: 'true' }
+    const filtered = {
+      ...scope, limit: '200',
+      viewerFilter: JSON.stringify({ conditions: [{ fieldId: 'project', operator: 'is', value: qianProjects.first }] }),
+    }
+    expect(api.calls.filter(request => requestKey(request) === `GET ${view}`).map(request => Object.fromEntries(queryOf(request))))
+      .toEqual([{ ...scope, limit: '1' }, filtered, filtered, filtered])
+    expectNoUnmockedRoutes(api)
+  })
+})
 
 test.describe('Qian project and access changes', () => {
   test.use({ locale: 'en-US', viewport: { width: 1440, height: 1000 } })

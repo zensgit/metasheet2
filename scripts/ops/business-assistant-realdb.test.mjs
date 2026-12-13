@@ -85,6 +85,7 @@ test('the assistant UI regression files remain registered in both active web run
   const files = [
     'multitable-assistant-follow-up.spec.ts', 'multitable-business-assistant.spec.ts',
     'qian-nlu-board.spec.ts', 'qian-nlu-follow-up.spec.ts',
+    'qian-purchase-boundaries.spec.ts', 'StockPreparationBoardAssistant.spec.ts',
     'stock-prep-board-assistant-answers.spec.ts', 'stock-prep-board-assistant-interpret.spec.ts',
     'stock-prep-change-assistant.spec.ts', 'stock-prep-follow-up-client.spec.ts',
     'stock-prep-follow-up-table.spec.ts', 'stock-prep-occurrence-review.spec.ts',

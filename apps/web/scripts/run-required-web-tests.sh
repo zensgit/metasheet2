@@ -2250,6 +2250,8 @@ exec npx vitest run \
   tests/multitable-business-assistant.spec.ts \
   tests/qian-nlu-board.spec.ts \
   tests/qian-nlu-follow-up.spec.ts \
+  tests/qian-purchase-boundaries.spec.ts \
+  tests/StockPreparationBoardAssistant.spec.ts \
   tests/stock-prep-board-assistant-answers.spec.ts \
   tests/stock-prep-board-assistant-interpret.spec.ts \
   tests/stock-prep-change-assistant.spec.ts \
