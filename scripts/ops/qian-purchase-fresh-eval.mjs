@@ -10,23 +10,31 @@ const { isPurchaseCountRequest } = loadTs('../../apps/web/src/services/integrati
 
 // The independent set was frozen before developing the spoken grammar. Keep it
 // separate from the annotated model pilot, which has its own immutable inputs.
-const sha256 = '42be98d82944011a6d5831ba2ba78cbb2ad45513f8714fc4d1588e443f87c1d4'
+const digests = {
+  fresh: '42be98d82944011a6d5831ba2ba78cbb2ad45513f8714fc4d1588e443f87c1d4',
+  audit: 'e0e6c8ef1ebdb9508e7462b673641ad534c5d6c5010cff9e53218e17739fedf7',
+}
 const normalize = text => text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]/gu, '')
 
+function frozen(name) {
+  const data = readFileSync(new URL(`./fixtures/qian-nlu-purchase-${name}.json`, import.meta.url))
+  if (createHash('sha256').update(data).digest('hex') !== digests[name]) throw new Error('FRESH_FIXTURE_CHANGED')
+  return JSON.parse(data)
+}
+
 export function readFresh() {
-  const data = readFileSync(new URL('./fixtures/qian-nlu-purchase-fresh.json', import.meta.url))
-  if (createHash('sha256').update(data).digest('hex') !== sha256) throw new Error('FRESH_FIXTURE_CHANGED')
-  const rows = JSON.parse(data)
+  const rows = frozen('fresh')
+  const audit = frozen('audit')
   const { cases, holdout, blind, validation, suites } = readBenchmark()
   const singles = [...cases, ...holdout, ...blind, ...validation]
   const turns = suites.flatMap(suite => suite.rows.flatMap(row => row.turns))
   const seen = new Set([...singles, ...turns].map(row => normalize(row.question)))
-  for (const row of rows) {
+  for (const row of [...rows, ...audit]) {
     const key = normalize(row.question)
     if (!key || seen.has(key)) throw new Error('FRESH_FIXTURE_OVERLAP')
     seen.add(key)
   }
-  return { rows, boundaries: singles.filter(row => row.expectedIntent === 'clarify') }
+  return { rows, audit, boundaries: singles.filter(row => row.expectedIntent === 'clarify') }
 }
 
 // Mirror the two local routes in the board's submit handler. Unknown inputs
@@ -69,14 +77,15 @@ export function scoreFresh(rows) {
 }
 
 export function evaluateFresh() {
-  const { rows, boundaries } = readFresh()
+  const { rows, audit, boundaries } = readFresh()
   const fresh = scoreFresh(rows)
   const previous = scoreFresh(boundaries)
-  return { fresh, priorBoundaries: previous.boundaries, priorFalseAccepts: previous.falseAccepts }
+  return { fresh, audit: scoreFresh(audit), priorBoundaries: previous.boundaries, priorFalseAccepts: previous.falseAccepts }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const report = evaluateFresh()
   console.log(JSON.stringify(report, null, 2))
-  if (report.fresh.falseAccepts.length || report.fresh.wrong.length || report.priorFalseAccepts.length) process.exitCode = 1
+  if ([report.fresh, report.audit].some(set => set.falseAccepts.length || set.wrong.length)
+    || report.priorFalseAccepts.length) process.exitCode = 1
 }

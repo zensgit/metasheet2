@@ -3,14 +3,18 @@ import test from 'node:test'
 import { evaluateFresh, readFresh, scoreFresh } from './qian-purchase-fresh-eval.mjs'
 
 test('independent prompts cover both languages and separate counting from listing', () => {
-  const { rows } = readFresh()
+  const { rows, audit } = readFresh()
   assert.equal(rows.length, 48)
+  assert.equal(audit.length, 32)
   for (const language of ['zh', 'en']) {
     const group = rows.filter(row => row.language === language)
+    const recheck = audit.filter(row => row.language === language)
     assert.equal(group.filter(row => row.expectedIntent === 'clarify' && row.request === null).length, 8)
+    assert.equal(recheck.filter(row => row.expectedIntent === 'clarify' && row.request === null).length, 4)
     for (const intent of ['unanswered_purchases', 'unfinished_purchases']) {
       for (const request of ['count', 'list']) {
         assert.equal(group.filter(row => row.expectedIntent === intent && row.request === request).length, 4)
+        assert.equal(recheck.filter(row => row.expectedIntent === intent && row.request === request).length, 3)
       }
     }
   }
@@ -33,11 +37,15 @@ test('checks the secondary purchase parser and scores both intent and presentati
 })
 
 test('no wrong answers or false accepts on the independent set and prior boundaries', () => {
-  const { fresh, priorBoundaries, priorFalseAccepts } = evaluateFresh()
+  const { fresh, audit, priorBoundaries, priorFalseAccepts } = evaluateFresh()
   assert.equal(priorBoundaries, 110)
   assert.deepEqual(priorFalseAccepts, [])
   assert.deepEqual(fresh.wrong, [])
   assert.deepEqual(fresh.falseAccepts, [])
   assert.equal(fresh.boundaries, 16)
   assert.equal(fresh.supported, 32)
+  assert.deepEqual(audit.wrong, [])
+  assert.deepEqual(audit.falseAccepts, [])
+  assert.equal(audit.supported, 24)
+  assert.equal(audit.boundaries, 8)
 })
