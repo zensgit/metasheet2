@@ -387,3 +387,22 @@ node --test scripts/ops/qian-assistant-model-eval.test.mjs scripts/ops/qian-nlu-
 本次未调用企业模型。已有获准获取的离线响应时，可在第一条命令追加 `--responses /path/to/captured-responses.json`，在独立目录生成报告。文件沿用[原评测格式](../../scripts/ops/qian-assistant-model-eval.mjs)，`responses` 数组须按 200 个题号提供唯一的 `id`、`available`、`intent` 和 `latencyMs`。模型回放按可回答题的标准问法 ≥95%、口语问法 ≥90%、应澄清题误接收 0、响应全部可用且 P95 ≤3000 毫秒检查。来源和延迟均为输入文件声明，实际企业模型质量仍待核验。
 
 [交互报告](../../artifacts/qian-pilot-20261213/nlu/report.html) · [评分结果](../../artifacts/qian-pilot-20261213/nlu/report.json) · [缺口与错误清单](../../artifacts/qian-pilot-20261213/nlu/findings.csv)
+
+## 采购口语与跟进表组合追问 · 2026-12-13
+
+在项目看板问“帮我看看哪些外购件还没回音啊”，选定外购后可继续问“这几条里还有哪些没做完的”“还剩几条”。中英文可以交替使用。带“其中”“这些里”等限定的追问只能在当前结果上收窄。首轮明确提到采购项才会走新的本地查询。附加条件、第二个状态或写入指令不能被截掉后执行。进入跟进表后，可一次问“这些里面逾期的有几条”或“今天到期的谁在跟”。相对筛选不会扩大已选范围，日期互斥时提示无交集。
+
+| 本地直接命中 | 上版 `2d99282c1` | 本版 `6e0c23e59` |
+| --- | ---: | ---: |
+| 原题库全部可回答题 | 26/150 | 57/150 |
+| 其中的采购题 | 8/60 | 39/60 |
+| 其中的口语题，覆盖全部意图 | 1/75 | 15/75 |
+| 独立编写的采购口语可回答题 | 0/40 | 11/40 |
+
+[独立留出集](../../scripts/ops/fixtures/qian-nlu-purchase-holdout.json)先于规则定稿封存，定稿后首次评分。未回复和未完成各 20 道，每个意图的中英文各 10 道。另有 20 道应澄清题。本地规则对新旧两组共 70 道边界题误接收 0 道，明确提示澄清 1 道，其余 69 道仍需模型判断。原题库和留出集分别还有 142 和 49 道没有本地结论。留出题已纳入后续回归；若后续据此调规则，评估泛化时需再换未见过的新题。
+
+仍用 `pnpm verify:qian-nlu --output-dir artifacts/qian-nlu` 复跑。报告 `qian-nlu/v2` 新增 `holdout` 分组和同名清单范围。可按 `probe-` 编号筛选。模型响应文件仍只对应原 200 题。本轮未调用企业模型。
+
+本地版本 `1943ced02` 通过 317 项前端测试、127 项 Node 检查、15 项 Python 检查和 5 项浏览器用例。50 组固定对话的 193 轮均通过。另在隔离的双端合成环境中，采购员以中文提问、英文收窄、中文计数，跟进表仅含 1 条。保存合成跟进记录后，重新读取并核对逾期数量与负责人，3 条来源记录的内容和版本均未变化。没有访问客户数据。
+
+[口语评测报告](../../artifacts/qian-pilot-20261213/nlu-spoken/report.html) · [评分结果](../../artifacts/qian-pilot-20261213/nlu-spoken/report.json) · [缺口清单](../../artifacts/qian-pilot-20261213/nlu-spoken/findings.csv) · [双端浏览器验收](../../artifacts/qian-pilot-20261213/nlu-spoken/browser.json)
