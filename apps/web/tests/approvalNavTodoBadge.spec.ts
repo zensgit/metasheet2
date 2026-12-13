@@ -259,7 +259,7 @@ describe('app-level approval todo badge', () => {
     expect(root.querySelector('[data-testid="nav-todo-center"]')).toBeNull()
   })
 
-  it('the plm workbench shell keeps its 待办中心 link for approval access only', async () => {
+  it('PLM focus hides unsupported routes even for an approval reader', async () => {
     mocks.plmFocused = true
     mocks.features = ['tasks']
 
@@ -271,7 +271,9 @@ describe('app-level approval todo badge', () => {
 
     mocks.permissions = ['approvals:read']
     root = await mountApp()
-    expect(root.querySelector('[data-testid="nav-todo-center"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="nav-todo-center"]')).toBeNull()
+    expect(root.querySelector('a[href="/approvals"]')).not.toBeNull()
+    expect(root.querySelector('a[href="/tasks"]')).toBeNull()
   })
 
   it('updates from the realtime counts composable without any further fetch', async () => {
