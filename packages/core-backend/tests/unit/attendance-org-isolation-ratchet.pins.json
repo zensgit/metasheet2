@@ -110,15 +110,15 @@
   "exclusions": [],
   "plugin": {
     "ix": {
-      "getOrgId(": 5,
+      "getOrgId(": 3,
       "resolveAttendanceGroupRouteActorContext": 49,
       "resolvePunchOrgIdV1": 2,
       "req.query.orgId": 22,
       "req.query?.orgId": 4,
       "req.body?.orgId": 4,
-      ".data.orgId": 2,
+      ".data.orgId": 0,
       "x-org-id": 4,
-      "DEFAULT_ORG_ID": 100,
+      "DEFAULT_ORG_ID": 98,
       "loadDefaultRule": 18,
       "getAuthenticatedOrgId(": 7,
       "resolveAuthenticatedAttendanceOrg(": 6,
@@ -132,7 +132,7 @@
       "body.orgId": 4,
       "query.orgId": 22,
       ".tenantId": 1,
-      "getOrgId": 9,
+      "getOrgId": 7,
       "attendanceImportOrgSelectorValues": 2,
       "resolveAttendanceFixedScheduleRouteActorContext": 8,
       "resolveHolidayWritePayload": 3,
@@ -205,10 +205,10 @@
   },
   "forms": {
     "ix": {
-      "request-org-member": 31,
+      "request-org-member": 29,
       "request-org-binding": 0,
       "org-header-read": 4,
-      "helper-call": 77,
+      "helper-call": 75,
       "attendanceOrgId": 0
     },
     "lib": {
