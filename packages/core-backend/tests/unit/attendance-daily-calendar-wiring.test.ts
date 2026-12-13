@@ -17,7 +17,7 @@ function fn(name: string) {
 const strictTime = { resolveLocalWallTime: resolveAttendanceLocalWallTimeV1, validateIanaTimezone: validateAttendanceIanaTimezoneV1 }
 interface Plan { orgId: string; timeZone: string; rule: { timezone: string }; runAt: string }
 interface Options {
-  loadPlans(): Promise<unknown[]>
+  loadPlans(): Promise<{ orgId: string }[]>
   refreshPlan(plan: { orgId: string }): Promise<Plan>
   runPlan(plan: Plan, isCurrent: () => boolean): Promise<void>
   strictTime: typeof strictTime
@@ -58,9 +58,15 @@ describe('daily calendar production wiring', () => {
     vi.setSystemTime(new Date('2026-03-09T07:15Z'))
     const boundary = {}
     const h = harness(true, boundary)
-    const plan = await h.options[0].refreshPlan({ orgId: 'daily-org' })
+    const plans = await h.options[0].loadPlans()
+    expect(h.db.query).toHaveBeenCalledWith('SELECT DISTINCT org_id FROM attendance_rules')
+    expect(plans).toStrictEqual([{ orgId: 'daily-org' }])
+    const plan = await h.options[0].refreshPlan(plans[0])
+    // Only the job's declared inputs may cross this boundary, even if the timer
+    // callback receives additional data from its caller.
+    const callbackInput = { ...plan, req: { body: { orgId: 'other-org' } }, res: {} }
     h.writer.mockRejectedValueOnce(new Error('synthetic failure'))
-    await h.options[0].runPlan(plan, () => true)
+    await h.options[0].runPlan(callbackInput, () => true)
     expect(h.writer.mock.calls).toEqual(['2026-03-08', '2026-03-07', '2026-03-06'].map(workDate => [h.db, {
       orgId: 'daily-org', workDate, rule: plan.rule, logger: h.logger, emit: h.emit,
       w4Boundary: boundary, initiator: 'cron',
