@@ -1568,6 +1568,56 @@ describe('useMultitableGrid view read failures', () => {
     expectOriginalRows(test.grid)
   })
 
+  async function loadWithHistoryAndConflict() {
+    const test = setup()
+    const { grid, client, read } = test
+    read.mockResolvedValueOnce({
+      id: 'view-a',
+      fields: [{ id: 'title', name: 'Title', type: 'string' }],
+      rows: [{ id: 'record-a', version: 1, data: { title: 'Original' } }],
+    })
+    await loadFirst(test)
+    let version = 1
+    const write = vi.spyOn(client, 'patchRecords').mockImplementation(async () => ({
+      updated: [{ recordId: 'record-a', version: ++version }],
+    }))
+    await grid.patchCell('record-a', 'title', 'First', 1)
+    await grid.patchCell('record-a', 'title', 'Second', 2)
+    await grid.undo()
+    expect(write).toHaveBeenCalledTimes(3)
+    expect(grid.canUndo.value).toBe(true)
+    expect(grid.canRedo.value).toBe(true)
+    const conflict = {
+      recordId: 'record-a', fieldId: 'title', attemptedValue: 'Third',
+      message: 'Row changed elsewhere', serverVersion: 5,
+    }
+    grid.conflict.value = conflict
+    return { grid, read, write, conflict }
+  }
+
+  it('clears the edit history and the conflict when a denied reload clears the rows', async () => {
+    const { grid, read, write } = await loadWithHistoryAndConflict()
+    read.mockRejectedValueOnce(Object.assign(httpError(403), { code: 'FORBIDDEN' }))
+    await grid.reloadCurrentPage()
+    expectClearedRows(grid)
+    expect(grid.canUndo.value).toBe(false)
+    expect(grid.canRedo.value).toBe(false)
+    expect(grid.conflict.value).toBeNull()
+    await grid.undo()
+    await grid.redo()
+    expect(write).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps the edit history and the conflict when the same view fails temporarily', async () => {
+    const { grid, read, conflict } = await loadWithHistoryAndConflict()
+    read.mockRejectedValueOnce(httpError(500))
+    await grid.reloadCurrentPage()
+    expect(grid.rows.value).toEqual([{ id: 'record-a', version: 4, data: { title: 'First' } }])
+    expect(grid.canUndo.value).toBe(true)
+    expect(grid.canRedo.value).toBe(true)
+    expect(grid.conflict.value).toEqual(conflict)
+  })
+
   it.each(['reload', 'page size'] as const)('clears rows when the same view denies a %s read', async (action) => {
     const test = setup()
     await loadFirst(test)

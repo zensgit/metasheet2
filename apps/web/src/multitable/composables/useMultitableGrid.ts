@@ -963,6 +963,9 @@ export function useMultitableGrid(opts: {
       // Keep cached rows for a temporary failure within their original view.
       const keepRows = loadedRangeContextId === contextId && kind === 'failed'
       if (!keepRows) {
+        // The grid no longer shows these rows: drop the edit history and the conflict too, as a view switch does.
+        clearEditHistory()
+        dismissConflict()
         rows.value = []
         linkSummaries.value = {}
         personSummaries.value = {}
