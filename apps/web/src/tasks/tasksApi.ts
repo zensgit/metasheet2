@@ -1433,10 +1433,10 @@ export type GetTaskSettingsResult =
 
 /** `GET /api/task-settings`. A 404 covers both a missing route and a missing org (the contract
  *  does not distinguish them). */
-export async function getTaskSettings(): Promise<GetTaskSettingsResult> {
+export async function getTaskSettings(options?: { suppressUnauthorizedRedirect: true }): Promise<GetTaskSettingsResult> {
   let response: Response
   try {
-    response = await apiFetch('/api/task-settings')
+    response = await apiFetch('/api/task-settings', options)
   } catch {
     return { kind: 'error', status: 0 }
   }

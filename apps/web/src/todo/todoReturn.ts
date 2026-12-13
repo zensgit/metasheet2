@@ -10,7 +10,7 @@ export type TodoPosition = {
   page: number
 }
 
-type Snapshot = { fullPath: string, signature: string, position: TodoPosition }
+type Snapshot = { href: string, signature: string, position: TodoPosition }
 
 let pending: Snapshot | null = null
 const hop = shallowRef<Snapshot | null>(null)
@@ -23,34 +23,36 @@ function clearTrusted(): void {
 }
 
 function sameSession(snapshot: Snapshot): boolean {
-  return snapshot.signature !== 'invalid' && snapshot.signature === readAuthSessionSignature()
+  const signature = readAuthSessionSignature()
+  return snapshot.signature !== 'invalid' && snapshot.signature === signature
 }
 
 export function installTodoReturn(router: Router): () => void {
-  const stopPrincipalWatch = onTodoSessionChange(clearTrusted)
+  const stopSession = onTodoSessionChange(clearTrusted)
   const stopNavigation = router.afterEach((to, from, failure) => {
     const candidate = pending
     pending = null
     if (failure) return
-
-    // Only a click on this exact item can establish a one-hop return to /todo.
+    const toDetail = to.name === 'approval-detail' || to.name === 'task-detail'
     armed = to.name === 'todo-center' && cameFromTodo(from.fullPath) ? hop.value : null
-    hop.value = from.name === 'todo-center' && (to.name === 'approval-detail' || to.name === 'task-detail')
-      && candidate?.fullPath === to.fullPath && sameSession(candidate) ? candidate : null
+    // Only a click on this exact item can establish a one-hop return to /todo.
+    const clicked = !!candidate && candidate.href === to.fullPath && sameSession(candidate)
+    hop.value = from.name === 'todo-center' && toDetail && clicked ? candidate : null
   })
   return () => {
     stopNavigation()
-    stopPrincipalWatch()
+    stopSession()
     clearTrusted()
   }
 }
 
 export function cameFromTodo(fullPath: string): boolean {
-  return !!hop.value && hop.value.fullPath === fullPath && sameSession(hop.value)
+  const current = hop.value
+  return !!current && current.href === fullPath && sameSession(current)
 }
 
 export function rememberTodoPosition(href: string, position: TodoPosition): void {
-  pending = { fullPath: href, signature: readAuthSessionSignature(), position: { ...position } }
+  pending = { href, signature: readAuthSessionSignature(), position: { ...position } }
 }
 
 export function takeTodoPosition(): TodoPosition | null {

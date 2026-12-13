@@ -1361,7 +1361,7 @@ const stopPendingSession = onTodoSessionChange(() => {
   queueMicrotask(() => {
     if (transition !== pendingRequest || readAuthSessionSignature() === 'invalid' || !getAuthPrincipalKey()) return
     acceptPendingReads = true
-    void refreshPendingBadgeCount({ resnapshot: true })
+    void refreshPendingBadgeCount()
   })
 })
 
