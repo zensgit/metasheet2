@@ -1,12 +1,14 @@
 import * as path from 'path'
-import { createHash } from 'node:crypto'
 import { promises as fs } from 'fs'
 import {
   Migrator,
   NO_MIGRATIONS,
+  type Kysely,
   type MigrationResultSet,
 } from 'kysely'
 import { db } from './db'
+import { pool } from './pg'
+import { runPackageMigration } from './package-migration-plan'
 import { createCoreBackendMigrationProvider } from './migration-provider'
 
 type MigrationCommand = 'latest' | 'list' | 'rollback' | 'reset' | 'help'
@@ -23,6 +25,10 @@ function parseCommand(argv: string[]): MigrationCommand {
   return 'latest'
 }
 
+function migrationProvider() {
+  return createCoreBackendMigrationProvider({ fsImpl: fs, pathImpl: path, runtimeDir: __dirname })
+}
+
 function buildMigrator(): Migrator {
   return new Migrator({
     db,
@@ -31,11 +37,7 @@ function buildMigrator(): Migrator {
     // unordered histories so those environments can continue applying the
     // still-missing migrations instead of hard-failing on order checks.
     allowUnorderedMigrations: true,
-    provider: createCoreBackendMigrationProvider({
-      fsImpl: fs,
-      pathImpl: path,
-      runtimeDir: __dirname,
-    }),
+    provider: migrationProvider(),
   })
 }
 
@@ -83,40 +85,6 @@ async function commandList(): Promise<void> {
   await db.destroy()
 }
 
-function ledgerFingerprint(names: string[]) {
-  return createHash('sha256').update(JSON.stringify([...names].sort())).digest('hex')
-}
-
-async function commandLedger(rollbackFingerprint?: string): Promise<void> {
-  try {
-    const migrator = buildMigrator()
-    const readApplied = async () => (await migrator.getMigrations())
-      .flatMap(({ name, executedAt, migration }) => executedAt
-        ? [{ name, time: executedAt.getTime(), reversible: typeof migration.down === 'function' }]
-        : [])
-      .sort((a, b) => a.time - b.time || a.name.localeCompare(b.name))
-    const applied = await readApplied()
-    const names = applied.map(({ name }) => name)
-    if (rollbackFingerprint && ledgerFingerprint(names) !== rollbackFingerprint) {
-      const targetIndex = names.findIndex((_, index) => ledgerFingerprint(names.slice(0, index + 1)) === rollbackFingerprint)
-      if (targetIndex < 0) throw new Error('The supplied ledger is not a non-empty prefix of the applied migrations')
-      if (applied.slice(targetIndex + 1).some(({ reversible }) => !reversible)) {
-        throw new Error('The supplied ledger would require rolling back migrations without a down step')
-      }
-      // PostgreSQL applies the down steps as one transaction, including existing history guards.
-      await exitOnError('roll back to the supplied ledger', () => migrator.migrateTo(names[targetIndex]!))
-      if (ledgerFingerprint((await readApplied()).map(({ name }) => name)) !== rollbackFingerprint) {
-        throw new Error('The resulting ledger differs from the supplied fingerprint')
-      }
-      console.log(`MIGRATION_LEDGER_SHA256=${rollbackFingerprint}`)
-      return
-    }
-    console.log(`MIGRATION_LEDGER_SHA256=${ledgerFingerprint(names)}`)
-  } finally {
-    await db.destroy()
-  }
-}
-
 // Positive confirmation that a SPECIFIC migration is applied. `--latest` exiting 0 is NOT proof a
 // given migration ran (an empty pending set, an excluded/no-op entry, or a partially-applied history
 // all exit 0), so acceptance tooling needs a name-level check against the unified ledger. Exit codes:
@@ -162,8 +130,10 @@ function printHelp(): void {
 
   (no flag)    Migrate to latest (default; same as --latest).
   --list       Show applied count + pending migration names. Read-only.
-  --ledger     Print a SHA-256 of the applied migration names. Read-only.
-  --rollback-to-ledger SHA256  Roll back to an earlier non-empty ledger, in one transaction.
+  --ledger     Print the target-bound migration ledger fingerprint. Read-only.
+  --plan-upgrade  Print the exact current database migration plan. Read-only.
+  --plan-rollback SHA256  Print a rollback plan for a target-bound earlier ledger. Read-only.
+  --apply-package-plan FILE up|down [PM2_PID]  Execute the approved plan in one transaction.
   --confirm N  Confirm migration N is applied (exit 0 applied / 1 pending / 2 unknown). Read-only.
   --rollback   Roll back the most recently applied migration (one step).
   --reset      Roll back ALL migrations. Requires ALLOW_DB_RESET=true env.
@@ -211,19 +181,32 @@ Notes:
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2)
-  if (argv.includes('--ledger')) {
-    if (argv.length === 1) return commandLedger()
-    console.error('--ledger does not accept arguments or other flags')
-    process.exitCode = 2
-    return
-  }
-  if (argv.includes('--rollback-to-ledger')) {
-    if (argv.length !== 2 || argv[0] !== '--rollback-to-ledger' || !/^[0-9a-f]{64}$/.test(argv[1])) {
-      console.error('--rollback-to-ledger requires one lowercase SHA-256 fingerprint')
+  const packageFlags = ['--ledger', '--plan-upgrade', '--plan-rollback', '--apply-package-plan', '--rollback-to-ledger']
+  if (argv.some((arg) => packageFlags.includes(arg))) {
+    const [flag, value, direction, pidArg] = argv
+    const backendPid = pidArg ? Number(pidArg) : undefined
+    const command = flag === '--ledger' && argv.length === 1 ? { type: 'ledger' } as const
+      : flag === '--plan-upgrade' && argv.length === 1 ? { type: 'plan', direction: 'up' } as const
+      : flag === '--plan-rollback' && argv.length === 2 && /^[a-f0-9]{64}$/.test(value ?? '')
+        ? { type: 'plan', direction: 'down', after: value } as const
+        : flag === '--apply-package-plan' && (argv.length === 3 || argv.length === 4)
+          && value && (direction === 'up' || direction === 'down')
+          && (argv.length === 3 || (direction === 'up' && backendPid && Number.isSafeInteger(backendPid) && backendPid > 0))
+          ? { type: 'apply', file: value, direction, backendPid } as const
+          : null
+    if (!command) {
+      console.error('Invalid package migration arguments. Use --help for the plan and apply commands.')
       process.exitCode = 2
       return
     }
-    return commandLedger(argv[1])
+    try {
+      const result = await runPackageMigration(db as unknown as Kysely<unknown>, migrationProvider(), pool?.options.connectionString, command)
+      if (command.type === 'ledger') console.log(`MIGRATION_LEDGER_SHA256=${result}`)
+      else console.log(`PACKAGE_MIGRATION_PLAN=${JSON.stringify(result)}`)
+    } finally {
+      await db.destroy()
+    }
+    return
   }
 
   // --confirm <name>: read-only name-level check (takes an argument, so handled before the flag parser).

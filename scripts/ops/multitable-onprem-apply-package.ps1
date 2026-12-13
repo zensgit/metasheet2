@@ -3,6 +3,8 @@ param(
   [string]$PackageArchive,
   [string]$RootDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
   [string]$EnvFile = '',
+  [string]$MigrationPlan = '',
+  [switch]$PlanMigrations,
   [string]$ApiBase = 'http://127.0.0.1/api',
   [string]$BaseUrl = 'http://127.0.0.1',
   [string]$CheckNginx = '1',
@@ -34,6 +36,12 @@ $SupportedPackagePnpmVersion = '9.15.9'
 
 if ($InstallDeps -eq '0' -and $RunMigrations -ne '0') {
   throw 'PACKAGE_NO_DEPS_REQUIRES_NO_MIGRATIONS: InstallDeps=0 requires RunMigrations=0'
+}
+if ($PlanMigrations -and ($InstallDeps -ne '1' -or $RunMigrations -ne '1')) {
+  throw 'PACKAGE_MIGRATION_PLAN_MODE: planning requires dependency preflight and RunMigrations=1'
+}
+if ($RunMigrations -eq '1' -and [string]::IsNullOrWhiteSpace($MigrationPlan)) {
+  throw 'PACKAGE_MIGRATION_PLAN_REQUIRED: pass -MigrationPlan; use -PlanMigrations first to list the target and exact changes'
 }
 
 function Resolve-NormalizedPath {
@@ -1074,6 +1082,10 @@ function Invoke-S6aArtifactRootAclStep {
 
 $resolvedRoot = Resolve-NormalizedPath -Candidate $RootDir -Label 'RootDir'
 $resolvedArchive = Resolve-NormalizedPath -Candidate $PackageArchive -Label 'PackageArchive'
+$resolvedMigrationPlan = if ($RunMigrations -eq '1') {
+  if ($PlanMigrations) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($MigrationPlan) }
+  else { Resolve-NormalizedPath -Candidate $MigrationPlan -Label 'MigrationPlan' }
+}
 $resolvedEnvFile = if ([string]::IsNullOrWhiteSpace($EnvFile)) {
   $rootEnv = Join-Path $resolvedRoot 'app.env'
   if (Test-Path -LiteralPath $rootEnv -PathType Leaf) { $rootEnv } else { Join-Path $resolvedRoot 'docker\app.env' }
@@ -1177,6 +1189,25 @@ try {
       -LogPrefix $preflightLogPrefix `
       -TimeoutSec $dependencyTimeoutSec `
       -HeartbeatSec $dependencyHeartbeatSec
+
+    if ($PlanMigrations) {
+      Set-Location $resolvedRoot
+      $env:NODE_ENV = 'production'
+      if ((Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash -ne $envHash) {
+        throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed during plan preparation'
+      }
+      $stagedMigrate = Join-Path $packageRoot 'packages\core-backend\dist\src\db\migrate.js'
+      $planLines = @(node $stagedMigrate --plan-upgrade | Where-Object { $_ -cmatch '^PACKAGE_MIGRATION_PLAN=\{' })
+      if ($LASTEXITCODE -ne 0 -or $planLines.Count -ne 1) { throw 'PACKAGE_MIGRATION_PLAN_UNVERIFIED' }
+      $planJson = $planLines[0].Substring('PACKAGE_MIGRATION_PLAN='.Length)
+      $planStream = [IO.File]::Open($resolvedMigrationPlan, [IO.FileMode]::CreateNew)
+      try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($planJson)
+        $planStream.Write($bytes, 0, $bytes.Length)
+      } finally { $planStream.Dispose() }
+      Write-Info "Read-only migration plan saved: $resolvedMigrationPlan"
+      return
+    }
 
     # node_modules is intentionally not part of the package overlay. The same
     # preflight-populated store is consumed offline in the live transaction.
@@ -1305,8 +1336,11 @@ try {
     $envHash = (Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash
 
     if ($RunMigrations -ne '0') {
+      $backendArgs = @()
       if ($installedBackend) {
-        & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig
+        $backendPid = & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig -ReadUpgradeBackendPid
+        if ($backendPid -isnot [int] -or $backendPid -le 0) { throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 backend PID is missing' }
+        $backendArgs += [string]$backendPid
       }
       $env:NODE_ENV = 'production'
       $migratePath = Join-Path $resolvedRoot 'packages\core-backend\dist\src\db\migrate.js'
@@ -1320,7 +1354,7 @@ try {
       }
       $migrationStarted = $true
       Invoke-CheckedCommand "Run database migrations ($migratePath)" {
-        node $migratePath
+        node $migratePath --apply-package-plan $resolvedMigrationPlan up @backendArgs
       }
     }
 

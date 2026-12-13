@@ -5,6 +5,7 @@ param(
   [string]$EnvFile = '',
   [string]$ExpectedEnvHash = '',
   [switch]$VerifyUpgradeConfig,
+  [switch]$ReadUpgradeBackendPid,
   [switch]$VerifyStartedConfig
 )
 
@@ -407,6 +408,13 @@ function Assert-Pm2UpgradeConfiguration {
     }
   }
   Write-Host '[attendance-onprem-start-pm2] verified database configuration and seven YiDa settings against PM2'
+  if ($ReadUpgradeBackendPid) {
+    $backendPid = 0
+    if (![int]::TryParse([string]$apps[0].pid, [ref]$backendPid) -or $backendPid -le 0) {
+      throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 backend PID is missing'
+    }
+    return $backendPid
+  }
 }
 
 if (!$envFile) { $envFile = Resolve-AppEnvFile -BaseDir $resolvedRoot }

@@ -3,6 +3,8 @@ param(
   [string]$PackageArchive,
   [string]$RootDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
   [string]$EnvFile = '',
+  [string]$MigrationPlan = '',
+  [switch]$PlanMigrations,
   [string]$StagingRoot = '',
   [ValidateSet('0', '1')]
   [string]$InstallDeps = '1',
@@ -207,6 +209,8 @@ try {
   }
   $envFileArguments = @{}
   if ($EnvFile) { $envFileArguments.EnvFile = (Resolve-Path -LiteralPath $EnvFile).ProviderPath }
+  if ($MigrationPlan) { $envFileArguments.MigrationPlan = $MigrationPlan }
+  if ($PlanMigrations) { $envFileArguments.PlanMigrations = $true }
 
   try {
     & $stagedApply `

@@ -278,7 +278,8 @@ test(`${shellLabel}: upgrade and restart agree on the chosen app.env and all sev
   writeUtf8(path.join(fixture.root, 'app.env'), toEnv({ ...settings, DATABASE_URL: 'postgresql://dummy@127.0.0.1/root-other' }))
   writeUtf8(path.join(fixture.root, 'docker', 'app.env'), toEnv({ ...settings, DATABASE_URL: 'postgresql://dummy@127.0.0.1/docker-other' }))
   const pm2Env = { ...settings, env: settings, status: 'online' }
-  writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(matchingApp(fixture.root, pm2Env))) })
+  const running = matchingApp(fixture.root, pm2Env).map((app) => ({ ...app, pid: 1234 }))
+  writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(running)) })
 
   let result = runStartPm2(fixture, ['-VerifyUpgradeConfig'])
   assert.notEqual(result.status, 0)
@@ -286,8 +287,9 @@ test(`${shellLabel}: upgrade and restart agree on the chosen app.env and all sev
   assert.doesNotMatch(combinedOutput(result), /postgresql:\/\//)
   assert.deepEqual(verbsOf(readInvocations(fixture.logPath)), ['jlist'])
 
-  result = runStartPm2(fixture, ['-EnvFile', selected, '-VerifyUpgradeConfig'])
+  result = runStartPm2(fixture, ['-EnvFile', selected, '-VerifyUpgradeConfig', '-ReadUpgradeBackendPid'])
   assert.equal(result.status, 0, combinedOutput(result))
+  assert.match(combinedOutput(result), /^1234\r?$/m)
   result = runStartPm2(fixture, ['-EnvFile', selected, '-VerifyStartedConfig'])
   assert.equal(result.status, 0, combinedOutput(result))
   assert.deepEqual(verbsOf(readInvocations(fixture.logPath)), ['jlist', 'jlist', 'jlist', 'restart', 'jlist', 'save'])

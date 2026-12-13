@@ -30,19 +30,30 @@ ORDER BY t.slot;
 
 ## 执行升级
 
-在确认的启动账号和维护窗口中执行。把四个变量替换为已经核对的实际绝对路径。
+在确认的启动账号和维护窗口中执行。计划文件应位于安装目录之外。先生成只读清单，记下其中的数据库指纹、升级前账本和所有迁移名，交现场负责人确认这一份计划。保持 R88 在线直至迁移结束，供安装器核对服务进程实际连接的 PostgreSQL 会话。
 
 ```powershell
 $installRoot = '<安装目录>'
 $siteEnv = '<已确认的 app.env 路径>'
 $bootstrap = '<新版 deploy-bootstrap.ps1 路径>'
 $archive = '<新版 ZIP 路径>'
+$migrationPlan = '<待生成的迁移清单 JSON 绝对路径>'
 powershell -NoProfile -ExecutionPolicy Bypass -File $bootstrap `
   -RootDir $installRoot -EnvFile $siteEnv -PackageArchive $archive `
+  -PlanMigrations -MigrationPlan $migrationPlan -InstallDeps 1 -RunMigrations 1
+if ($LASTEXITCODE -ne 0) { throw 'Migration plan could not be prepared' }
+Get-Content -LiteralPath $migrationPlan -Raw | ConvertFrom-Json | ConvertTo-Json
+```
+
+负责人确认后，使用同一安装包、配置和清单执行。实际数据库或迁移名单发生变化时，安装器停止并保留错误码。需要重新生成清单并再次确认。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File $bootstrap `
+  -RootDir $installRoot -EnvFile $siteEnv -PackageArchive $archive -MigrationPlan $migrationPlan `
   -InstallDeps 1 -RunMigrations 1
 ```
 
-保留日志中的 `Before upgrade: MIGRATION_LEDGER_SHA256=...`。安装器先比对 PM2 的数据库配置及宜搭开关，再执行迁移，重启后用同一份文件复核 PM2。通过后验证 `/health` 返回的新提交、`/api/plugins`，再逐项复核七个开关和三张原正式表单。验证直接交接、指定节点放行、阻塞撤回和完工知会重试，请使用测试副本和合成审批数据。三张正式表单验收使用本地读取，避免发送测试记录。
+保留确认过的计划与日志中的 `Before upgrade: MIGRATION_LEDGER_SHA256=...`。安装器在同一个迁移事务内，比对实际 PostgreSQL 目标、迁移账本、批准的名单和当前 PM2 进程所持的数据库会话。重启后用同一份文件复核 PM2。通过后验证 `/health` 返回的新提交、`/api/plugins`，再逐项复核七个开关和三张原正式表单。业务验收使用测试副本和合成数据，三张正式表单使用本地读取核对。
 
 ## 恢复路径 A · 迁移失败且账本指纹相同
 
@@ -58,14 +69,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $newStart `
   -RootDir $installRoot -EnvFile $siteEnv -VerifyStartedConfig
 ```
 
-复核健康、七项开关和三张表单。已有交接历史时走此路径，保留历史和当前迁移账本。若必须恢复 R88 v12，保持维护窗口并停止后端与自动重启任务。确认当前 PowerShell 已按站点的受控流程加载 `$siteEnv` 中的数据库配置并使用 `NODE_ENV=production`。先以 `--ledger` 核对当前账本，再将升级日志中的原指纹填入 `$before`，使用**新版**迁移工具执行以下步骤。
+复核健康、七项开关和三张表单。已有交接历史或已上传组织徽标时走此路径，保留记录和当前迁移账本。若必须恢复 R88 v12，保持维护窗口并停止后端与自动重启任务。确认当前 PowerShell 已按站点的受控流程加载 `$siteEnv` 中的数据库配置并使用 `NODE_ENV=production`。用**新版**迁移工具生成同一数据库的回退清单，交负责人核对目标指纹和拟执行的回退项。
 
 ```powershell
 $migrate = Join-Path $installRoot 'packages\core-backend\dist\src\db\migrate.js'
 $before = '<升级前 MIGRATION_LEDGER_SHA256 的 64 位值>'
 node $migrate --ledger
 if ($LASTEXITCODE -ne 0) { throw 'Cannot verify current migration ledger' }
-node $migrate --rollback-to-ledger $before
+$rollbackPlan = '<回退清单 JSON 绝对路径>'
+$planLine = @(node $migrate --plan-rollback $before | Where-Object { $_ -cmatch '^PACKAGE_MIGRATION_PLAN=\{' })
+if ($LASTEXITCODE -ne 0 -or $planLine.Count -ne 1) { throw 'Cannot prepare rollback on this database' }
+[IO.File]::WriteAllText($rollbackPlan, $planLine[0].Substring('PACKAGE_MIGRATION_PLAN='.Length))
+Get-Content -LiteralPath $rollbackPlan -Raw | ConvertFrom-Json | ConvertTo-Json
+```
+
+清单确认后执行。
+
+```powershell
+node $migrate --apply-package-plan $rollbackPlan down
 if ($LASTEXITCODE -ne 0) { throw 'Keep the upgraded runtime and recover it with the current ledger' }
 $confirmed = @(node $migrate --ledger)
 if ($LASTEXITCODE -ne 0 -or $confirmed -cnotcontains "MIGRATION_LEDGER_SHA256=$before") {
@@ -73,7 +94,7 @@ if ($LASTEXITCODE -ne 0 -or $confirmed -cnotcontains "MIGRATION_LEDGER_SHA256=$b
 }
 ```
 
-降级工具在一个 PostgreSQL 事务中回退到已记录的账本前缀。交接历史或相关数据触发既有迁移保护时，事务回滚。此时保留新版目录和数据库，恢复到路径 B 的新版运行状态。保留所有备份供后续复核。
+降级工具在一个 PostgreSQL 事务中回退到该数据库的账本前缀。交接历史或组织徽标触发迁移保护时，事务回滚。此时保留新版目录和数据库，恢复到路径 B 的新版运行状态。保留所有备份供后续复核。
 
 ### 恢复 R88 目录
 
@@ -94,3 +115,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $verifiedStart `
 ```
 
 在路径 A 自动恢复不完整时，从单独解压的新版包取同一个启动脚本执行最后一步。若外置配置未随目录恢复，需先核对其内容等同于升级前备份。健康检查、R88 提交、七个宜搭开关及三张正式表单原绑定全部对照通过后，再解除维护状态。
+
+## 单独授权后手动启用宜搭
+
+审批包升级沿用现场七项开关的实际值。如需开通正式表单推送，须先完成 R88 v12 安装和迁移、核对三张绑定，再由 Harold 单独批准。现场按 R88 v12 安装说明第九节操作。[R88 v12 发布页](https://github.com/zensgit/metasheet2/releases/tag/onprem-r88-test-20261211-v12)
+
+在安装根目录用解压的 R88 v12 包中的 `r88-yida-switches.cjs` 执行 `show`，记录七项值和其它键摘要。备份当前生效的 `app.env`，只手工调整获批的七项，按第九节执行 `node <R88 v12 解包目录>\r88-yida-switches.cjs apply on`，再用 `show` 复核，并检查健康和三张表单。每一条正式发送仍在工作台逐行申请单次授权、单独提交。发料确认写回、对账读取和测试目标仍按各自授权办理。

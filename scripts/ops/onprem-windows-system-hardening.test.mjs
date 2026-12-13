@@ -546,6 +546,8 @@ for (const scenario of ['migration_failed', 'migration_committed']) {
     const live = path.join(root, 'live')
     const archive = path.join(root, 'upgrade.tgz')
     const ledger = path.join(root, 'ledger.txt')
+    const plan = path.join(root, 'approved-plan.json')
+    const preview = path.join(root, 'preview-plan.json')
     const restartLog = path.join(root, 'restart.txt')
     const staging = path.join(root, 'runtime-stage')
     const apply = path.join(root, 'apply-under-test.ps1')
@@ -572,6 +574,10 @@ const target = process.env.DATABASE_URL
 if (target !== ${JSON.stringify(selectedDatabase)}) process.exit(7)
 if (process.argv[2] === '--ledger') {
   console.log('MIGRATION_LEDGER_SHA256=' + fs.readFileSync(process.env.FIXTURE_LEDGER, 'utf8'))
+} else if (process.argv[2] === '--plan-upgrade') {
+  console.log('PACKAGE_MIGRATION_PLAN=' + JSON.stringify({ fixture: true, migrations: ['approved'] }))
+} else if (process.argv[2] !== '--apply-package-plan' || process.argv[3] !== process.env.FIXTURE_PLAN || process.argv[4] !== 'up' || process.argv[5] !== '123') {
+  process.exit(9)
 } else if (process.env.FIXTURE_SCENARIO === 'migration_failed') {
   process.exit(8)
 } else {
@@ -579,9 +585,12 @@ if (process.argv[2] === '--ledger') {
 }
 `)
       writeFixtureFile(path.join(pkg, 'scripts/ops/attendance-onprem-start-pm2.ps1'), String.raw`
-param([string]$RootDir, [string]$EnvFile, [switch]$VerifyUpgradeConfig, [switch]$VerifyStartedConfig)
+param([string]$RootDir, [string]$EnvFile, [switch]$VerifyUpgradeConfig, [switch]$VerifyStartedConfig, [switch]$ReadUpgradeBackendPid)
 if ($EnvFile -cne (Join-Path $RootDir 'app.env')) { throw 'wrong fixture env path' }
-if ($VerifyUpgradeConfig) { return }
+if ($VerifyUpgradeConfig) {
+  if ($ReadUpgradeBackendPid) { return 123 }
+  return
+}
 if (!$VerifyStartedConfig) { throw 'fixture expected post-start verification' }
 $version = Get-Content (Join-Path $RootDir 'version.txt') -Raw
 Add-Content -LiteralPath $env:FIXTURE_RESTART -Value $version
@@ -618,11 +627,23 @@ Set-Content -LiteralPath $env:INSTRUMENTED_APPLY -Value $source
         encoding: 'utf8', env: { ...process.env, APPLY_SCRIPT: path.join(repoRoot, 'scripts/ops/multitable-onprem-apply-package.ps1'), INSTRUMENTED_APPLY: apply },
       })
       assert.equal(instrumented.status, 0, `${instrumented.stdout}\n${instrumented.stderr}`)
-      const result = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', apply,
+      const runArgs = ['-NoProfile', '-NonInteractive', '-File', apply,
         '-PackageArchive', archive, '-RootDir', live, '-StagingRoot', staging, '-RunHealthcheck', '0',
-      ], {
-        encoding: 'utf8', env: { ...process.env, FIXTURE_SCENARIO: scenario, FIXTURE_LEDGER: ledger, FIXTURE_RESTART: restartLog },
-      })
+      ]
+      const options = { encoding: 'utf8', env: { ...process.env, FIXTURE_SCENARIO: scenario, FIXTURE_LEDGER: ledger,
+        FIXTURE_RESTART: restartLog, FIXTURE_PLAN: plan } }
+      if (scenario === 'migration_failed') {
+        const noPlan = spawnSync('pwsh', runArgs, options)
+        assert.notEqual(noPlan.status, 0)
+        assert.match(noPlan.stdout + noPlan.stderr, /PACKAGE_MIGRATION_PLAN_REQUIRED/)
+        const planOnly = spawnSync('pwsh', [...runArgs, '-PlanMigrations', '-MigrationPlan', preview], options)
+        assert.equal(planOnly.status, 0, planOnly.stdout + planOnly.stderr)
+        assert.deepEqual(JSON.parse(fs.readFileSync(preview, 'utf8')), { fixture: true, migrations: ['approved'] })
+        assert.equal(fs.readFileSync(path.join(live, 'version.txt'), 'utf8'), 'r88-v12')
+        assert.equal(fs.existsSync(restartLog), false)
+      }
+      writeFixtureFile(plan, '{"fixture":true,"migrations":["approved"]}')
+      const result = spawnSync('pwsh', [...runArgs, '-MigrationPlan', plan], options)
       const output = `${result.stdout}\n${result.stderr}`
       assert.notEqual(result.status, 0, output)
       assert.match(output, /Before upgrade: MIGRATION_LEDGER_SHA256=a{64}/)

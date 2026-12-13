@@ -86,6 +86,11 @@ trap cleanup EXIT
 
 [[ -n "$PACKAGE_ARCHIVE" ]] || die "Usage: scripts/ops/multitable-onprem-apply-package.sh <package.zip|package.tgz>"
 [[ -f "$PACKAGE_ARCHIVE" ]] || die "Package archive not found: ${PACKAGE_ARCHIVE}"
+if [[ "$RUN_MIGRATIONS" == "1" ]]; then
+  [[ -n "${MIGRATION_PLAN:-}" && -f "$MIGRATION_PLAN" ]] || die "MIGRATION_PLAN must name the approved database migration plan"
+  MIGRATION_PLAN="$(abs_path "$MIGRATION_PLAN")"
+  export MIGRATION_PLAN
+fi
 
 PACKAGE_ARCHIVE="$(abs_path "$PACKAGE_ARCHIVE")"
 DEPLOY_ROOT="$(abs_path "$DEPLOY_ROOT")"
