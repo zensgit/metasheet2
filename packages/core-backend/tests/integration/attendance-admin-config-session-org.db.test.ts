@@ -1,11 +1,14 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { Logger } from '../../src/core/logger'
+import type { AttendanceW4LiveScheduledBoundaryV1 } from '../../src/attendance/w4c2-live-scheduled-boundary'
 import { attachOwnedPoolTerminationHandler } from '../helpers/scratch-database'
 import {
   createP11ScratchDatabase, dropP11ScratchDatabase, migrateP11ScratchDatabase, p11MainPool,
 } from '../helpers/settlement-coordination-inertness-harness'
-import { createOnlinePunchDbFixture } from '../utils/attendance-online-punch-db'
+import { createOnlinePunchDbFixture, punchPlugin } from '../utils/attendance-online-punch-db'
+import { restoreAttendanceSettingsRow, snapshotAttendanceSettingsRow } from '../utils/attendance-settings-row'
 
 // The off-mode test intentionally writes the default org. Isolate it from other suites.
 const scratch = vi.hoisted(() => {
@@ -20,6 +23,16 @@ const scratch = vi.hoisted(() => {
 })
 
 const fixture = createOnlinePunchDbFixture({ retainHistoryInIsolatedDatabase: true })
+// Observe the input received by the production scheduled boundary and the absence of a
+// call on refused requests. Every observed call still uses the real PostgreSQL boundary.
+const scheduled = vi.hoisted(() => ({ boundary: null as AttendanceW4LiveScheduledBoundaryV1 | null }))
+vi.mock('../../src/attendance/w4c2-live-scheduled-boundary', async importOriginal => {
+  const actual = await importOriginal<typeof import('../../src/attendance/w4c2-live-scheduled-boundary')>()
+  return { ...actual, createAttendanceLiveScheduledBoundaryV1: (...args: Parameters<typeof actual.createAttendanceLiveScheduledBoundaryV1>) => {
+    scheduled.boundary = actual.createAttendanceLiveScheduledBoundaryV1(...args)
+    return scheduled.boundary
+  } }
+})
 const { pool } = fixture
 const requireCjs = createRequire(import.meta.url)
 const sessionOrg = requireCjs('../../../../plugins/plugin-attendance/lib/attendance-session-org.cjs') as {
@@ -60,8 +73,9 @@ async function attendanceMember(orgId: string, admin: boolean): Promise<Actor> {
   return { orgId, userId, token: minted.body.token }
 }
 
-async function activate(enforce: boolean) {
+async function activate(enforce: boolean, fanout = false) {
   vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', String(enforce))
+  vi.stubEnv('ATTENDANCE_JOB_ORG_FANOUT_V1', String(fanout))
   const enabled = await fixture.request('/api/admin/plugins/plugin-attendance/enable', operatorToken)
   expect(enabled.status).toBe(200)
   expect(enabled.body.runtime.status).toBe('active')
@@ -121,6 +135,7 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
     expect(sessionOrg.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE).toBe(false)
     sessionOrg.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
     vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
+    vi.stubEnv('ATTENDANCE_JOB_ORG_FANOUT_V1', 'false')
     vi.stubEnv('ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1', 'off')
     const operator = await fixture.start()
     operatorToken = operator.token
@@ -143,6 +158,322 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
       }
     }
   }, 60_000)
+
+  it('auto-absence run and abandon refuse foreign selectors and missing claims before a write, and strip padding under enforce', async () => {
+    const workDate = '2024-02-05'
+    const claimed = await attendanceMember(randomUUID(), true)
+    const foreign = await attendanceMember(randomUUID(), true)
+    const noClaim = await fixture.request(`/api/auth/dev-token?userId=${claimed.userId}&roles=viewer&perms=attendance:admin`,
+      undefined, undefined, 'GET')
+    expect(noClaim.status).toBe(200)
+    expect(noClaim.body.payload).not.toHaveProperty('tenantId')
+    const runs = new Map<string, string>()
+    for (const owner of [claimed, foreign]) {
+      const rule = await send(owner, 'PUT', 'rules/default', { timezone: 'UTC', workingDays: [0, 1, 2, 3, 4, 5, 6] })
+      expect(rule.status, rule.body.error?.code).toBe(200)
+      const seeded = await pool.query<{ run_id: string }>(`
+        INSERT INTO attendance_scheduled_runs
+          (org_id, entrypoint, initiator, work_date, generation, accepted_write_posture, target_set_fingerprint, expected_user_count, review_count)
+        VALUES ($1,'scheduled','cron',$2,1,'shadow',repeat('a',64),0,0) RETURNING run_id`, [owner.orgId, workDate])
+      runs.set(owner.orgId, seeded.rows[0].run_id)
+    }
+    const abandon = (owner: Actor) => 'auto-absence/scheduled-runs/' + runs.get(owner.orgId) + '/abandon'
+    const states = async () => (await pool.query(
+      'SELECT * FROM attendance_scheduled_runs WHERE work_date=$1 ORDER BY run_id', [workDate],
+    )).rows
+    const records = async () => (await pool.query(
+      'SELECT org_id,user_id,status FROM attendance_records WHERE work_date=$1 ORDER BY org_id', [workDate],
+    )).rows
+    const before = await states()
+    expect(before).toHaveLength(2)
+    expect(scheduled.boundary?.resolvesScheduledTimezone).toBe(true)
+    const execute = vi.spyOn(scheduled.boundary!, 'executeScheduledRun')
+    try {
+      for (const [path, body] of [
+        ['auto-absence/run', { workDate, orgId: foreign.orgId }],
+        [abandon(foreign), { orgId: foreign.orgId }],
+      ] as const) {
+        expectMissing(await send(claimed, 'POST', path, body), 'Organization')
+        const missing = await fixture.request('/api/attendance/' + path, noClaim.body.token, body)
+        expect(missing.status).toBe(403)
+        expect(missing.body).toEqual({ ok: false, error: {
+          code: 'SESSION_ORG_REQUIRED', message: 'An authenticated session organization is required',
+        } })
+      }
+      expect(execute).not.toHaveBeenCalled()
+      expect(await states()).toEqual(before)
+      expect(await records()).toEqual([])
+
+      const expectedRun = { ok: true, data: { skipped: false, total: 1, targetUsers: 1, generated: 1, reviewRequired: [] } }
+      const padded = claimed.orgId + ' '
+      const run = await send(claimed, 'POST', 'auto-absence/run', { orgId: padded, workDate })
+      expect([run.status, run.body]).toEqual([200, expectedRun])
+      expect(execute.mock.calls).toEqual([[{
+        orgId: claimed.orgId, workDate, targetUserIds: [], reviewTargets: [], initiator: 'admin_run',
+        legacyDedupHit: false, adminActorId: claimed.userId,
+      }]])
+      const own = await send(claimed, 'POST', abandon(claimed), { orgId: padded })
+      expect([own.status, own.body]).toEqual([200, { ok: true, data: {
+        kind: 'abandoned', runId: runs.get(claimed.orgId), completedUserCount: 0,
+      } }])
+      expect(await records()).toEqual([{ org_id: claimed.orgId, user_id: claimed.userId, status: 'absent' }])
+      expect((await states()).find(row => row.org_id === foreign.orgId)).toEqual(before.find(row => row.org_id === foreign.orgId))
+
+      await activate(false)
+      const selected = await send(claimed, 'POST', 'auto-absence/run', { orgId: foreign.orgId, workDate })
+      expect([selected.status, selected.body]).toEqual([200, expectedRun])
+      const abandoned = await send(claimed, 'POST', abandon(foreign), { orgId: foreign.orgId })
+      expect([abandoned.status, abandoned.body]).toEqual([200, { ok: true, data: {
+        kind: 'abandoned', runId: runs.get(foreign.orgId), completedUserCount: 0,
+      } }])
+      expect(await records()).toContainEqual({ org_id: foreign.orgId, user_id: foreign.userId, status: 'absent' })
+      expect((await states()).map(row => row.state)).toEqual(['abandoned', 'abandoned'])
+    } finally {
+      execute.mockRestore()
+      await pool.query('DELETE FROM attendance_rules WHERE org_id = ANY($1::text[])', [[claimed.orgId, foreign.orgId]])
+      await activate(true)
+    }
+  }, 60_000)
+
+  describe('AOI-4 registered scheduler jobs through PostgreSQL', () => {
+    const shiftJob = 'attendance-auto-shift-auto-write'
+    const digestJob = 'attendance-report-digest'
+    const jobNames = [shiftJob, digestJob]
+    const originalTimezone = process.env.TZ
+    let second: Actor
+    let shiftId: string
+    let settings: Awaited<ReturnType<typeof snapshotAttendanceSettingsRow>>
+    const ruleOrgs = async () => (await pool.query<{ org_id: string }>(
+      'SELECT DISTINCT org_id FROM attendance_rules ORDER BY org_id',
+    )).rows.map(row => row.org_id)
+    const runOrgs = async (date: string) => (await pool.query<{ org_id: string }>(
+      'SELECT org_id FROM attendance_auto_shift_auto_write_runs WHERE target_from=$1 ORDER BY org_id', [date],
+    )).rows.map(row => row.org_id)
+    const digests = async (period: string) => (await pool.query(
+      `SELECT org_id,recipient_user_id,recipient_role,channel,status FROM attendance_notification_deliveries
+        WHERE source_type='attendance_report_digest' AND source_id=org_id || ':daily:daily:' || $1
+        ORDER BY org_id,recipient_user_id`, [period],
+    )).rows
+    const expectedDigests = async (orgIds: string[]) => (await pool.query(`
+      SELECT m.org_id,m.user_id AS recipient_user_id,'subject' AS recipient_role,'email_smtp' AS channel,'pending' AS status
+        FROM user_orgs m JOIN users u ON u.id=m.user_id
+        WHERE m.org_id=ANY($1::text[]) AND m.is_active AND u.is_active ORDER BY m.org_id,m.user_id`, [orgIds])).rows
+    async function tick(enforce: boolean, fanout: boolean, date: string) {
+      const scheduler = await import('../../src/services/AttendanceScheduler')
+      const register = vi.spyOn(scheduler, 'registerAttendanceSchedulerJob').mockReturnValue(null)
+      try {
+        await activate(enforce, fanout)
+        const jobs = jobNames.map(name => {
+          const job = register.mock.calls.find(([job]) => job.name === name)?.[0]
+          if (!job) throw new Error('AOI4_SCHEDULED_JOB_MISSING')
+          return job
+        })
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(new Date(date + 'T12:00:00Z'))
+        return [await jobs[0].run(), await jobs[1].run()]
+      } finally {
+        vi.useRealTimers()
+        register.mockRestore()
+      }
+    }
+
+    beforeAll(async () => {
+      vi.stubEnv('TZ', 'UTC')
+      settings = await snapshotAttendanceSettingsRow(pool)
+      const primary = await attendanceMember('default', true)
+      // This canonical key sorts after the deliberately failing default org in the J5 query.
+      second = await attendanceMember('f' + randomUUID().slice(1), true)
+      for (const owner of [primary, second]) {
+        const rule = await send(owner, 'PUT', 'rules/default', { timezone: 'UTC', workingDays: [0, 1, 2, 3, 4, 5, 6] })
+        expect(rule.status, rule.body.error?.code).toBe(200)
+      }
+      const group = await scheduledGroup(second.orgId)
+      shiftId = group.shiftId
+      await scheduledUser(group, second.userId, '2040-02-14')
+      await pool.query(`INSERT INTO attendance_scheduler_scopes (org_id,subject_type,subject_ref,actions,scope,is_active)
+        VALUES ($1,'role_tag','system:attendance-auto-shift',ARRAY['dispatch']::text[],$2::jsonb,true)`,
+      [second.orgId, JSON.stringify({ userIds: [second.userId] })])
+      vi.stubEnv('ATTENDANCE_AUTO_SHIFT_MATCHING_ENABLED', 'true')
+      vi.stubEnv('ATTENDANCE_AUTO_SHIFT_AUTO_WRITE_ENABLED', 'true')
+      vi.stubEnv('ATTENDANCE_REPORT_DIGEST_ENABLED', 'true')
+      await fixture.configure(primary.token, {
+        autoShiftMatching: {
+          enabled: true, mode: 'auto', maxToleranceMinutes: 30,
+          autoWrite: { enabled: true, lookaheadDays: 1, maxAssignmentsPerRun: 10, minConfidence: 'high' },
+        },
+        attendanceReportDigestPolicy: {
+          enabled: true, timezone: 'UTC', channel: 'email_smtp',
+          cadences: { daily: { enabled: true, sendAt: '00:00', recipients: ['self'] } },
+        },
+      })
+    })
+    afterAll(async () => {
+      vi.stubEnv('TZ', originalTimezone)
+      vi.stubEnv('ATTENDANCE_AUTO_SHIFT_MATCHING_ENABLED', 'false')
+      vi.stubEnv('ATTENDANCE_AUTO_SHIFT_AUTO_WRITE_ENABLED', 'false')
+      vi.stubEnv('ATTENDANCE_REPORT_DIGEST_ENABLED', 'false')
+      await restoreAttendanceSettingsRow(pool, settings)
+      punchPlugin.resetAttendanceSettingsCacheForTests()
+      await activate(true)
+    })
+
+    it('matches the single-org SQL, binds, rows and tick results from the pre-fan-out registration', async () => {
+      const plugin = requireCjs('../../../../plugins/plugin-attendance/index.cjs')
+      const { createAttendanceScheduledOrgJob, runAttendanceAutoShiftAutoWriteOnce } = plugin.__attendanceAutoShiftForTests
+      const { runAttendanceReportDigestOnce } = plugin.__attendanceReportDigestForTests
+      const client = await pool.connect()
+      const logger = { warn: vi.fn(), info: vi.fn() }
+      const emitEvent = vi.fn()
+      async function capture(registered: boolean) {
+        const trace: unknown[] = []
+        async function query(sql: string, binds?: unknown[]) {
+          const { rows } = await client.query(sql, binds)
+          trace.push({ sql, binds, rows })
+          return rows
+        }
+        const trx = { query, __rawClient: client }
+        const db = { query, transaction: async <T>(work: (t: typeof trx) => Promise<T>) => {
+          trace.push('transaction')
+          return work(trx)
+        } }
+        plugin.resetAttendanceSettingsCacheForTests()
+        // The b14e409b2 registration called these unchanged runners with these exact options.
+        const options = { logger, emitEvent, enforceSessionOrg: false }
+        const results = []
+        for (const [name, run] of [[shiftJob, runAttendanceAutoShiftAutoWriteOnce], [digestJob, runAttendanceReportDigestOnce]]) {
+          results.push(registered
+            ? await createAttendanceScheduledOrgJob(name, run, { ...options, db, fanout: false }).run()
+            : await run(db, options))
+        }
+        const runs = (await client.query("SELECT * FROM attendance_auto_shift_auto_write_runs WHERE target_from='2040-05-02'")).rows
+        const deliveries = (await client.query(`SELECT * FROM attendance_notification_deliveries
+          WHERE source_id=org_id || ':daily:daily:2040-04-30' ORDER BY source_key`)).rows
+        expect(runs).toHaveLength(1)
+        expect(deliveries.length).toBeGreaterThan(0)
+        // now() is identical on both replays in this transaction. Only freshly generated
+        // UUIDs differ. Map those exact UUIDs wherever they recur, retaining bind/row linkage.
+        const fresh = [runs[0].id, ...deliveries.map(row => row.id)]
+        expect(new Set(fresh).size).toBe(fresh.length)
+        const labels = new Map(fresh.map((id, index) => [id, 'generated-' + index]))
+        const bytes = JSON.stringify({ trace, results, runs, deliveries }, (_key, value) => labels.get(value) ?? value)
+        return createHash('sha256').update(bytes).digest('hex')
+      }
+      try {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(new Date('2040-05-01T12:00:00Z'))
+        await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+        await client.query('SAVEPOINT baseline')
+        const baseline = await capture(false)
+        await client.query('ROLLBACK TO SAVEPOINT baseline')
+        expect(await capture(true)).toBe(baseline)
+      } finally {
+        try {
+          await client.query('ROLLBACK')
+        } finally {
+          client.release()
+          vi.useRealTimers()
+          plugin.resetAttendanceSettingsCacheForTests()
+        }
+      }
+    }, 60_000)
+
+    it('both off and enforce alone keep the default tick result and rows; fan-out alone visits every rule org', async () => {
+      const date = '2040-02-13'
+      const target = '2040-02-14'
+      const period = '2040-02-12'
+      const legacyDigests = await expectedDigests(['default'])
+      expect(legacyDigests.length).toBeGreaterThan(0)
+      const assignments = async () => (await pool.query(
+        'SELECT org_id,user_id,shift_id FROM attendance_shift_assignments WHERE user_id=$1 AND start_date=$2',
+        [second.userId, target],
+      )).rows
+      for (const enforce of [false, true]) {
+        const [shift, digest] = await tick(enforce, false, date)
+        const runs = (await pool.query(`SELECT id,org_id,status,scanned_count,applied_count
+          FROM attendance_auto_shift_auto_write_runs WHERE target_from=$1`, [target])).rows
+        expect(runs).toHaveLength(enforce ? 2 : 1)
+        const runId = (shift as { runId: string }).runId
+        expect(runs).toContainEqual({ id: runId, org_id: 'default', status: 'succeeded', scanned_count: 0, applied_count: 0 })
+        expect(shift).toEqual({
+          ran: true, status: 'succeeded', runId, from: target, to: target, scannedCount: 0,
+          candidateCount: 0, appliedCount: 0, skippedCount: 0, errorCount: 0,
+        })
+        expect(digest).toEqual({ ran: true, cadences: [{
+          cadence: 'daily', rowsCreated: enforce ? 0 : legacyDigests.length,
+          rowsExisting: enforce ? legacyDigests.length : 0, ownerSkipped: 0, subOwnerSkipped: 0,
+        }] })
+        expect(await digests(period)).toEqual(legacyDigests)
+        expect(await assignments()).toEqual([])
+      }
+      const listed = await ruleOrgs()
+      expect(listed).toContain(second.orgId)
+      expect(listed.length).toBeLessThanOrEqual(5)
+      const info = vi.spyOn(Logger.prototype, 'info')
+      try {
+        sessionOrg.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = false
+        await tick(false, true, date)
+        expect(await runOrgs(target)).toEqual([...listed, 'default', 'default'].sort())
+        expect(await assignments()).toEqual([{ org_id: second.orgId, user_id: second.userId, shift_id: shiftId }])
+        expect(await digests(period)).toEqual(await expectedDigests(listed))
+        for (const job of jobNames) expect(info).toHaveBeenCalledWith('Attendance scheduled job org fan-out', {
+          job, totalOrgs: listed.length, selectedOrgs: listed.length, truncated: false,
+        })
+      } finally {
+        info.mockRestore()
+        sessionOrg.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
+      }
+    }, 60_000)
+
+    it('a failing first write for one org still allows later shift and digest writes', async () => {
+      const listed = await ruleOrgs()
+      expect(listed.indexOf('default')).toBeGreaterThanOrEqual(0)
+      expect(listed.indexOf(second.orgId)).toBeGreaterThan(listed.indexOf('default'))
+      const tables = ['attendance_auto_shift_auto_write_runs', 'attendance_notification_deliveries']
+      const warn = vi.spyOn(Logger.prototype, 'warn')
+      try {
+        await pool.query(`CREATE FUNCTION aoi4_fail_one_org() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN RAISE EXCEPTION 'SYNTHETIC_JOB_FAILURE'; END $$`)
+        for (const table of tables) await pool.query(`CREATE TRIGGER aoi4_fail_one_org BEFORE INSERT ON ${table}
+          FOR EACH ROW WHEN (NEW.org_id='default') EXECUTE FUNCTION aoi4_fail_one_org()`)
+        await tick(true, true, '2040-03-01')
+        expect(await runOrgs('2040-03-02')).toEqual(listed.filter(id => id !== 'default'))
+        const rows = await digests('2040-02-29')
+        expect(rows.some(row => row.org_id === 'default')).toBe(false)
+        expect(rows).toContainEqual({
+          org_id: second.orgId, recipient_user_id: second.userId, recipient_role: 'subject', channel: 'email_smtp', status: 'pending',
+        })
+        for (const job of jobNames) expect(warn).toHaveBeenCalledWith('Attendance scheduled job failed for one org', { job })
+      } finally {
+        warn.mockRestore()
+        for (const table of tables) await pool.query(`DROP TRIGGER IF EXISTS aoi4_fail_one_org ON ${table}`)
+        await pool.query('DROP FUNCTION IF EXISTS aoi4_fail_one_org()')
+      }
+    }, 60_000)
+
+    it('a capped tick logs exact counts and leaves the tail outside the default five', async () => {
+      const extra = Array.from({ length: 6 }, () => randomUUID())
+      const warn = vi.spyOn(Logger.prototype, 'warn')
+      try {
+        await pool.query(`INSERT INTO attendance_rules (id,org_id,name,timezone,work_start_time,work_end_time,working_days,is_default)
+          SELECT gen_random_uuid(),org_id,'cap fixture','UTC','09:00','18:00','[1,2,3,4,5]'::jsonb,true
+          FROM unnest($1::text[]) AS orgs(org_id)`, [extra])
+        // Every new rule org has a real recipient. An unbounded J4 run must create extra rows.
+        await pool.query(`INSERT INTO user_orgs (user_id,org_id,is_active)
+          SELECT $1,org_id,true FROM unnest($2::text[]) AS orgs(org_id)`, [second.userId, extra])
+        const listed = await ruleOrgs()
+        await tick(false, true, '2040-04-01')
+        expect(await runOrgs('2040-04-02')).toEqual(listed.slice(0, 5))
+        expect(await digests('2040-03-31')).toEqual(await expectedDigests(listed.slice(0, 5)))
+        for (const job of jobNames) expect(warn).toHaveBeenCalledWith('Attendance scheduled job org fan-out', {
+          job, totalOrgs: listed.length, selectedOrgs: 5, truncated: true,
+        })
+      } finally {
+        warn.mockRestore()
+        await pool.query('DELETE FROM user_orgs WHERE org_id = ANY($1::text[])', [extra])
+        await pool.query('DELETE FROM attendance_rules WHERE org_id = ANY($1::text[])', [extra])
+      }
+    }, 60_000)
+  })
 
   it.each(families)('$path lists, saves and deletes in the session org and hides foreign ids', async ({ path, table, body, label }) => {
     const name = 'fixture-' + randomUUID()
