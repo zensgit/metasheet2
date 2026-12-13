@@ -365,10 +365,16 @@ describe('conversational purchase questions', () => {
   describe('purchase suggestions awaiting a display choice', () => {
     const suggestion = '[data-testid=purchase-suggestion]'
     const unresolved = validation.filter(row => row.category === 'supported' && routeBoardQuestion(row.question).kind === 'unrecognized')
+    // Keep all four confirmation branches covered as more validation questions
+    // become local reads. The ambiguous prompt itself supplies neither decision.
+    const choices = ['unanswered_purchases', 'unfinished_purchases'].flatMap(expectedIntent =>
+      ['list', 'count'].map(request => ({
+        id: `choice-${expectedIntent}-${request}`, question: 'What should I check with the buying team?', expectedIntent, request,
+      })))
 
     // Feed the annotated intent as a synthetic suggestion. This tests the user's
     // choice and the subsequent scoped read, without scoring a model prediction.
-    it.each(unresolved)('waits for the user to choose $request for $id', async ({ question, expectedIntent, request }) => {
+    it.each([...choices, ...unresolved])('waits for the user to choose $request for $id', async ({ question, expectedIntent, request }) => {
       if (expectedIntent !== 'unanswered_purchases' && expectedIntent !== 'unfinished_purchases') throw new Error('Invalid purchase fixture')
       interpret.mockResolvedValueOnce({ available: true, intent: expectedIntent })
       const { root, ask, button } = await mount()

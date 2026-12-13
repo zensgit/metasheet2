@@ -186,6 +186,33 @@ for (const labels of languageCases) {
   test.describe(`Qian ${labels.locale} at ${labels.viewport.width}px`, () => {
     test.use({ locale: labels.locale, viewport: labels.viewport })
 
+    test('answers spoken purchase counts and lists locally without mixing their filters', async ({ page }, testInfo) => {
+      const api = await openHarness(page, purchaseView)
+      api.state.modelAvailable = false
+      const zh = labels.locale === 'zh-CN'
+      await page.getByRole('button', { name: labels.launcher, exact: true }).click()
+      const panel = page.getByRole('dialog', { name: labels.heading, exact: true })
+      const input = panel.getByRole('textbox')
+      const status = panel.getByRole('status')
+      const count = status.getByTestId('purchase-count')
+      const rows = status.locator('li button')
+      await ask(input, zh ? '帮我看看采购回复那一栏还没写东西的有几行？'
+        : 'Could you tally up the parts with no response from purchasing?')
+      await status.getByRole('button', { name: business.purchaseOption, exact: true }).click()
+      await expect(count.locator('strong')).toHaveText('2')
+      await expect(rows).toHaveText(['Part A', 'Part C'])
+      await expect(count).toBeInViewport()
+      await page.screenshot({ path: testInfo.outputPath(`${labels.locale}-spoken-count.png`) })
+
+      await ask(input, zh ? '咱们这单，哪些物料的采购状态还是未完成？'
+        : 'Can you show me which purchases are still marked incomplete?')
+      await expect(rows).toHaveText(['Part B', 'Part A'])
+      await expect(count).toHaveCount(0)
+      const reads = [`GET ${board(qianProjects.first)}`, `GET ${policy}`, `GET ${view}`]
+      expect(api.calls.map(requestKey)).toEqual([...reads, ...reads, ...reads])
+      expectNoUnmockedRoutes(api)
+    })
+
     test('keeps follow-ups local and offers fixed questions during a model outage', async ({ page }, testInfo) => {
       const api = await openHarness(page)
       api.state.modelAvailable = false
