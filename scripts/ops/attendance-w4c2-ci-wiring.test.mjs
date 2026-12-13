@@ -2239,6 +2239,7 @@ const EXPECTED_ATTENDANCE_SUITES = Object.freeze([
   'tests/integration/attendance-shift-swap.test.ts',
   'tests/integration/attendance-soak-diff-families.db.test.ts',
   'tests/integration/attendance-timezone-default-recovery.db.test.ts',
+  'tests/integration/attendance-timezone-display-browser.db.test.ts',
   'tests/integration/attendance-timezone-legacy-repair.db.test.ts',
   'tests/integration/attendance-timezone-policy-preview.db.test.ts',
   'tests/integration/attendance-timezone-policy-routes.db.test.ts',
