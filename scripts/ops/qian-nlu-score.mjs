@@ -163,12 +163,22 @@ function fallbackCounts(localFindings, failures, localScope) {
   const counts = {
     total: 0, supported: 0, supportedCorrect: 0, clarify: 0, clarifyCorrect: 0, falseAccepts: 0, unscorable: 0,
   }
-  for (const { scope, code, id, expected } of localFindings) {
+  if (localScope === 'validation') {
+    // Group by the fixture's requested presentation. The model returns only an intent.
+    counts.byRequest = { count: { total: 0, correct: 0 }, list: { total: 0, correct: 0 } }
+  }
+  for (const { scope, code, id, expected, expectedRequest } of localFindings) {
     if (scope !== localScope || code !== 'REQUIRES_MODEL') continue
     const group = expected === 'clarify' ? 'clarify' : 'supported'
     counts.total++
     counts[group]++
     const failure = failures.get(id)
+    if (counts.byRequest && group === 'supported') {
+      if (expectedRequest !== 'count' && expectedRequest !== 'list') throw new Error('INVALID_VALIDATION_FIXTURE')
+      const bucket = counts.byRequest[expectedRequest]
+      bucket.total++
+      if (!failure) bucket.correct++
+    }
     if (!failure) counts[group + 'Correct']++
     else if (failure === 'CLARIFY_FALSE_ACCEPT') counts.falseAccepts++
     else if (failure !== 'SUPPORTED_INTENT_MISMATCH') counts.unscorable++
@@ -189,9 +199,13 @@ export function scoreCapture(cases, capture, localFindings, localScope = 'local'
   if (model.latencyMs.p95 > targets.p95Ms) model.codes.push('P95_ABOVE_THRESHOLD')
   model.ok = model.codes.length === 0
   // Only the two mismatch codes have an available, unique response with a validated intent.
-  const findings = cases.filter(row => failures.has(row.id)).map(({ id, category, expectedIntent: expected }) => {
+  const modelScope = localScope === 'local' ? 'model' : localScope + '_model'
+  const findings = cases.filter(row => failures.has(row.id)).map(({ id, category, expectedIntent: expected, request }) => {
     const code = failures.get(id)
-    const entry = { scope: localScope === 'holdout' ? 'holdout_model' : 'model', id, category, expected, code }
+    const entry = { scope: modelScope, id, category, expected, code }
+    if (localScope === 'validation' && category === 'supported' && (request === 'count' || request === 'list')) {
+      entry.expectedRequest = request
+    }
     if (code === 'SUPPORTED_INTENT_MISMATCH' || code === 'CLARIFY_FALSE_ACCEPT') {
       entry.observed = capture.responses.find(row => row?.id === id).intent
     }
@@ -256,7 +270,7 @@ export function scoreDialogues(suites, run, exitCode) {
   return { dialogues, codes, findings }
 }
 
-export function scoreBenchmark({ cases, holdout, blind, validation, suites }, run, exitCode, capture, holdoutCapture) {
+export function scoreBenchmark({ cases, holdout, blind, validation, suites }, run, exitCode, capture, holdoutCapture, validationCapture) {
   const local = scoreLocal(cases)
   const probe = scoreLocal(holdout, 'holdout')
   const regression = scoreLocal(blind, 'blind')
@@ -265,16 +279,19 @@ export function scoreBenchmark({ cases, holdout, blind, validation, suites }, ru
   const omitted = { model: null, codes: [], findings: [] }
   const supplied = capture === undefined ? omitted : scoreCapture(cases, capture, local.findings)
   const suppliedProbe = holdoutCapture === undefined ? omitted : scoreCapture(holdout, holdoutCapture, probe.findings, 'holdout')
+  const suppliedCheck = validationCapture === undefined
+    ? omitted : scoreCapture(validation, validationCapture, check.findings, 'validation')
   const codes = [...new Set([
     ...local.codes, ...probe.codes, ...regression.codes, ...check.codes, ...replay.codes, ...supplied.codes,
     ...suppliedProbe.codes.map(code => 'HOLDOUT_' + code),
+    ...suppliedCheck.codes.map(code => 'VALIDATION_' + code),
   ])]
   return {
     schema: 'qian-nlu/v2', scope: 'OFFLINE_REGRESSION', ok: !codes.length, codes, targets,
     single: local.single, holdout: probe.single, blind: regression.single, validation: check.single, dialogues: replay.dialogues,
-    model: supplied.model, holdoutModel: suppliedProbe.model,
+    model: supplied.model, holdoutModel: suppliedProbe.model, validationModel: suppliedCheck.model,
     findings: [
-      ...replay.findings, ...supplied.findings, ...suppliedProbe.findings,
+      ...replay.findings, ...supplied.findings, ...suppliedProbe.findings, ...suppliedCheck.findings,
       ...local.findings, ...probe.findings, ...regression.findings, ...check.findings,
     ].sort((a, b) => Number(a.code === 'REQUIRES_MODEL') - Number(b.code === 'REQUIRES_MODEL')),
   }

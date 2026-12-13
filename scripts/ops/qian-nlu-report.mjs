@@ -8,10 +8,17 @@ const intents = {
 const scopes = {
   local: '本地单轮', holdout: '采购回归 · 原留出集', blind: '采购回归 · 原盲测集',
   validation: '采购口语验证题', dialogue: '多轮对话', model: '模型回放', holdout_model: '留出题模型回放',
+  validation_model: '验证题模型回放',
+}
+const modelGroups = {
+  model: { local: 'local', title: '模型回放', filter: 'fallback', label: '原题库' },
+  holdout_model: { local: 'holdout', title: '采购口语留出题 · 模型回放', filter: 'holdout_fallback', label: '留出题' },
+  validation_model: { local: 'validation', title: '采购口语验证题 · 模型回放', filter: 'validation_fallback', label: '验证题' },
 }
 const requests = { count: '数量', list: '清单' }
 const requestKey = (scope, category, value) =>
-  scope === 'validation' && category === 'supported' && (value === 'count' || value === 'list') ? value : ''
+  (scope === 'validation' || scope === 'validation_model') && category === 'supported'
+    && (value === 'count' || value === 'list') ? value : ''
 const boundaries = {
   cross_project: '跨项目', write: '写入请求', inventory_shortage: '库存短缺',
   procurement_decision: '采购决策', ambiguous_previous_batch: '批次不明', compound_or_filtered: '复合或筛选',
@@ -57,21 +64,26 @@ function fallbackPanel(counts) {
   return `<h3>本地未识别 · ${number(counts.total)} 题需要模型建议</h3>
     <p>这些题已计入上方总分。这里只核对建议意图，未执行业务操作。</p>
     ${bar('支持题', { total: counts.supported, correct: counts.supportedCorrect })}
+    ${counts.byRequest ? `<p>可回答题按用户需要的回答形式分组。</p>
+    ${bar('数量题 · 意图命中', counts.byRequest.count)}
+    ${bar('清单题 · 意图命中', counts.byRequest.list)}` : ''}
     ${bar('应澄清', { total: counts.clarify, correct: counts.clarifyCorrect })}
     <p>误接收 ${number(counts.falseAccepts)} 题 · 不可评分 ${number(counts.unscorable)} 题</p>
     <p>缺失、重复、无效或不可用的响应按题计入不可评分，仍保留在分母中。</p>`
 }
 
-function modelPanel(model, holdout = false) {
-  const title = holdout ? '采购口语留出题 · 模型回放' : '模型回放'
+function modelPanel(model, scope = 'model') {
+  const { title } = modelGroups[scope]
   if (!model) return `<h2>${title}<span>未评估</span></h2><p>本组没有可评估的模型响应。模型准确率和延迟仍待验证。</p>`
   const { counts, latencyMs } = model
   const p95 = Number.isFinite(latencyMs.p95) && latencyMs.p95 >= 0 ? latencyMs.p95 + ' ms' : '无数据'
-  const breakdown = holdout
+  const breakdown = scope !== 'model'
     ? bar('中文口语', model.byLanguage.zh) + bar('英文口语', model.byLanguage.en)
     : styles(model.byStyle)
   return `<h2>${title}<span class="${model.ok ? 'good' : 'bad'}">${model.ok ? '达到离线阈值' : '未达到离线阈值'}</span></h2>
     <p>全部 ${number(counts.cases.total)} 题 · 自报来源为${label(execution, model.execution.declared)}，未经核验。</p>
+    ${scope === 'validation_model' ? `<p>模型只建议意图，未评估展示形式。</p>
+    <p>缺失响应 ${number(counts.responses?.missing)} 题 · 响应不可用 ${number(counts.responses?.unavailable)} 题</p>` : ''}
     ${bar('支持题', { total: counts.supported, correct: counts.supportedCorrect })}
     ${breakdown}
     ${bar('应澄清', { total: counts.clarify, correct: counts.clarifyCorrect })}
@@ -81,28 +93,28 @@ function modelPanel(model, holdout = false) {
 
 // The evaluator supplies codes and synthetic IDs. Never embed its JSON or question text.
 function findingsTable(findings) {
-  const gaps = new Set(findings.filter(row => (row.scope === 'local' || row.scope === 'holdout')
-    && row.code === 'REQUIRES_MODEL').map(row => row.id))
+  const gaps = new Map(Object.entries(modelGroups).map(([scope, { local }]) => [
+    scope, new Set(findings.filter(row => row.scope === local && row.code === 'REQUIRES_MODEL').map(row => row.id)),
+  ]))
   const rows = findings.map(({ scope, id, category, code, turn, expected, observed, expectedRequest, observedRequest }) => ({
     scope: Object.hasOwn(scopes, scope) ? scope : '',
-    fallback: (scope === 'model' || scope === 'holdout_model') && gaps.has(id),
+    fallback: gaps.get(scope)?.has(id),
     id: typeof id === 'string' && /^(qian|probe|blind|check|board|follow)-\d{3}$/.test(id) ? id : '—',
     code: codeText(code), gap: code === 'REQUIRES_MODEL', turn: number(turn),
     expected: Object.hasOwn(intents, expected) ? expected : '',
     observed: observed === 'command' ? '上下文指令' : label(intents, observed),
     request: requestKey(scope, category, expectedRequest),
-    observedRequest: requestKey(scope, category, observedRequest),
+    observedRequest: scope === 'validation' ? requestKey(scope, category, observedRequest) : '',
     boundary: label(boundaries, category),
   })).sort((a, b) => Number(a.gap) - Number(b.gap))
   function select(field, title, names) {
     const keys = [...new Set(rows.map(row => row[field]).filter(Boolean))]
     const options = keys.map(key => `<option value="${escape(key)}">${names ? label(names, key) : escape(key)}</option>`)
     if (field === 'scope') {
-      if (rows.some(row => row.fallback && row.scope === 'model')) {
-        options.push('<option value="fallback">原题库 · 本地未识别题的模型错误</option>')
-      }
-      if (rows.some(row => row.fallback && row.scope === 'holdout_model')) {
-        options.push('<option value="holdout_fallback">留出题 · 本地未识别题的模型错误</option>')
+      for (const [scope, { filter, label }] of Object.entries(modelGroups)) {
+        if (rows.some(row => row.fallback && row.scope === scope)) {
+          options.push(`<option value="${filter}" data-model-scope="${scope}">${label} · 本地未识别题的模型错误</option>`)
+        }
       }
     }
     return `<select id="${field}" aria-label="${title}"${options.length ? '' : ' disabled'}><option value="">全部${title}</option>${options.join('')}</select>`
@@ -131,14 +143,12 @@ const rows = [...document.querySelectorAll('tbody tr')]
 const fields = ['scope', 'code', 'expected', 'request']
 function update() {
   const id = get('id').value.trim().toLowerCase()
+  const modelScope = get('scope').selectedOptions[0]?.dataset.modelScope
   let count = 0
   for (const row of rows) {
     row.hidden = !row.dataset.id.includes(id) || fields.some(key => {
+      if (key === 'scope' && modelScope) return !row.hasAttribute('data-fallback') || row.dataset.scope !== modelScope
       const selection = get(key).value
-      if (key === 'scope' && (selection === 'fallback' || selection === 'holdout_fallback')) {
-        const scope = selection === 'fallback' ? 'model' : 'holdout_model'
-        return !row.hasAttribute('data-fallback') || row.dataset.scope !== scope
-      }
       return selection && row.dataset[key] !== selection
     })
     if (!row.hidden) count++
@@ -162,7 +172,7 @@ header,h2,.bar{display:flex;align-items:center;justify-content:space-between;gap
 header{flex-wrap:wrap;margin-bottom:20px}
 h1,h2,h3,p{margin:0}
 h1{font-size:26px;letter-spacing:.02em}
-h2{font-size:17px;margin-bottom:12px}
+h2{font-size:17px;margin-bottom:12px;flex-wrap:wrap;row-gap:4px}
 h3{font-size:14px;margin:16px 0 8px;border-top:1px solid #e1e8ed;padding-top:14px}
 p,h2 span{color:#51677a;font-size:13px;font-weight:400}
 .good{color:#006c61}.bad{color:#b52d32}.gap{color:#83510a}
@@ -202,7 +212,7 @@ section.bad{margin-bottom:16px}
   td:nth-child(n+3){grid-column:1/-1}td:nth-child(3)::before{content:"预期 · "}td:nth-child(4)::before{content:"实际 · "}
 }`
 
-export function renderReport({ ok, codes, single, holdout, blind, validation, dialogues, model, holdoutModel, findings, targets }) {
+export function renderReport({ ok, codes, single, holdout, blind, validation, dialogues, model, holdoutModel, validationModel, findings, targets }) {
   const { supported, clarify, byLanguage, byStyle, byIntent } = single
   const { board, follow } = dialogues.bySuite
   const intentRows = Object.entries(intents).filter(([key]) => key !== 'clarify' && byIntent[key])
@@ -230,7 +240,7 @@ ${codes.length ? `<section class="bad"><code>${codes.map(codeText).join(' · ')}
     ${blind ? `<h3>采购口语回归题 · 原盲测集</h3>
     <p>首次盲测后用于本地回归检查，不参与模型采集或回放。</p>
     ${purchaseBreakdown(blind)}` : ''}
-    ${validation ? `<h3>采购口语验证题 · 仅本地评分</h3>
+    ${validation ? `<h3>采购口语验证题 · 本地评分</h3>
     <p>可回答题须同时识别采购意图和用户要看的数量或清单。答错形式计为本地错误。</p>
     ${purchaseBreakdown(validation)}` : ''}
     ${clarificationSummary([single, holdout, blind, validation].filter(Boolean))}
@@ -241,12 +251,13 @@ ${codes.length ? `<section class="bad"><code>${codes.map(codeText).join(' · ')}
       ${bar('项目看板', board)}${bar('采购跟进', follow)}
       <p>${dialogues.exactResultsVerified ? '所有对话均通过逐轮业务结果和权限检查。' : '尚未完整验证每轮业务结果和权限。'}</p>
     </section><section>${modelPanel(model)}</section>
-    <section>${modelPanel(holdoutModel, true)}</section>
+    <section>${modelPanel(holdoutModel, 'holdout_model')}</section>
+    ${validation || validationModel ? `<section>${modelPanel(validationModel, 'validation_model')}</section>` : ''}
     <section>
       <h2>离线模型回放标准</h2>
       <p>标准问法 ≥ ${number(targets.standard * 100)}% · 口语问法 ≥ ${number(targets.colloquial * 100)}%</p>
       <p>误接收 ${number(targets.falseAccepts)} 题 · 全部响应可用 · P95 ≤ ${number(targets.p95Ms)} ms</p>
-      <p>留出题只考察口语问法。两组响应来源需单独核验，离线报告不用于批准上线。</p>
+      <p>采购题组只考察口语问法。各组响应来源需单独核验，离线报告不用于批准上线。</p>
     </section>
   </aside></div>
   <section class="details">${findingsTable(findings)}</section>

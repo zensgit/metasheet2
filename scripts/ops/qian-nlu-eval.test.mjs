@@ -35,6 +35,19 @@ function holdoutObservations() {
   return { ...observations(benchmark.holdout), questionSetSha256: questionSetSha256(benchmark.holdout) }
 }
 
+function validationObservations(rows = benchmark.validation) {
+  return { ...observations(rows), questionSetSha256: questionSetSha256(rows) }
+}
+
+// Keep negative controls independent of future changes to recognition coverage.
+function withLocalGaps() {
+  const copy = structuredClone(benchmark)
+  const quantities = copy.validation.filter(row => row.request === 'count' && row.expectedIntent === 'unanswered_purchases')
+  quantities[0].question = '有几条采购还没回复？'
+  for (const row of quantities.slice(1, 5)) row.question = 'Unresolved test question ' + row.id
+  return copy
+}
+
 function temporary(t) {
   const dir = mkdtempSync(join(tmpdir(), 'qian-nlu-test-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
@@ -196,7 +209,7 @@ test('a false acceptance on a blind boundary blocks the report without creating 
   assert(html.includes(`data-id="${row.id}" data-scope="blind" data-code="CLARIFY_FALSE_ACCEPT"`))
 })
 
-test('validation scores both intent and request locally, independent of either model capture', () => {
+test('validation scores both intent and request locally, independent of previous model captures', () => {
   const local = scoreBenchmark(benchmark, successfulRun(), 0)
   const report = scoreBenchmark(benchmark, successfulRun(), 0, observations(), holdoutObservations())
   const { validation, model, holdoutModel } = report
@@ -227,19 +240,116 @@ test('validation scores both intent and request locally, independent of either m
     ? row.expectedRequest === benchmark.validation.find(item => item.id === row.id).request
     : !('expectedRequest' in row)))
   assert.equal(report.findings.filter(row => row.id.startsWith('check-')).length, findings.length)
-  assert.equal('validationModel' in report, false)
+  assert.equal(report.validationModel, null)
   assert.equal(model.counts.cases.total, 200)
   assert.equal(holdoutModel.counts.cases.total, 60)
   assert.equal(model.fallback.total, local.single.needsModel)
   assert.equal(holdoutModel.fallback.total, local.holdout.needsModel)
   const html = renderReport(report)
-  assert(html.includes('采购口语验证题 · 仅本地评分'))
+  assert(html.includes('采购口语验证题 · 本地评分'))
+  assert(html.includes('采购口语验证题 · 模型回放<span>未评估</span>'))
   assert(html.includes('查数量') && html.includes('看清单'))
   const explicit = report.single.clarify.correct + report.holdout.clarify.correct + report.blind.clarify.correct + validation.clarify.correct
   assert(html.includes(`共 110 题，明确提示澄清 ${explicit} 题，未识别 ${110 - explicit} 题，误接收 0 题。`))
   assert.equal(html.match(/data-scope="validation"/g)?.length ?? 0, findings.length)
   assert(!html.includes('validation_fallback'))
-  assert.deepEqual(runCli(['--validation-responses', 'ignored']), { ok: false, codes: ['INVALID_ARGUMENTS'] })
+})
+
+test('validation-only replay measures intent on the local misses by requested presentation', () => {
+  const report = scoreBenchmark(benchmark, successfulRun(), 0, undefined, undefined, validationObservations())
+  assert.equal(report.ok, true)
+  assert.equal(report.model, null)
+  assert.equal(report.holdoutModel, null)
+  const { validation, validationModel: replay } = report
+  assert.equal(replay.execution.declared, 'synthetic')
+  assert.equal(replay.execution.verification, 'UNVERIFIED_CAPTURE')
+  assert.equal(replay.counts.cases.total, 60)
+  assert.equal(replay.fallback.total, validation.needsModel)
+  assert.equal(replay.fallback.supportedCorrect, 40 - validation.supported.correct)
+  assert.equal(replay.fallback.clarifyCorrect, 20 - validation.clarify.correct)
+  for (const [name, { correct, total }] of Object.entries(validation.byRequest)) {
+    assert.deepEqual(replay.fallback.byRequest[name], { total: total - correct, correct: total - correct })
+  }
+  const html = renderReport(report)
+  assert(html.includes('模型只建议意图，未评估展示形式。'))
+  assert(html.includes('数量题 · 意图命中') && html.includes('清单题 · 意图命中'))
+  assert(!html.includes('value="validation_fallback"'))
+})
+
+test('validation rejects mixed captures and never credits the other 60-question set', () => {
+  for (const capture of [observations(benchmark.validation), holdoutObservations()]) {
+    const report = scoreBenchmark(benchmark, successfulRun(), 0, undefined, undefined, capture)
+    assert.deepEqual(report.codes, ['VALIDATION_QUESTION_SET_MISMATCH'])
+    assert.equal(report.validationModel, null)
+    assert(!report.findings.some(row => row.scope === 'validation_model'))
+  }
+  const swapped = scoreBenchmark(benchmark, successfulRun(), 0, observations(), validationObservations(), holdoutObservations())
+  assert.deepEqual(swapped.codes, ['HOLDOUT_QUESTION_SET_MISMATCH', 'VALIDATION_QUESTION_SET_MISMATCH'])
+  assert.equal(swapped.model.ok, true)
+})
+
+test('a missing, duplicate, unavailable or invalid response cannot improve validation fallback scores', () => {
+  const fixed = withLocalGaps()
+  const local = scoreLocal(fixed.validation, 'validation')
+  const ids = local.findings.filter(row => row.expectedRequest).slice(0, 4).map(row => row.id)
+  const capture = validationObservations(fixed.validation)
+  const response = id => capture.responses.find(row => row.id === id)
+  capture.responses = capture.responses.filter(row => row.id !== ids[0])
+  capture.responses.push({ ...response(ids[1]) })
+  Object.assign(response(ids[2]), { available: false, intent: 'clarify' })
+  response(ids[3]).intent = 'private-value'
+  const report = scoreBenchmark(fixed, successfulRun(), 0, undefined, undefined, capture)
+  assert.equal(report.ok, false)
+  assert(report.codes.includes('VALIDATION_INVALID_OR_DUPLICATE_ENTRIES'))
+  const { fallback } = report.validationModel
+  assert.equal(fallback.unscorable, 4)
+  assert.equal(fallback.supportedCorrect, fallback.supported - 4)
+  assert.equal(fallback.byRequest.list.correct + fallback.byRequest.count.correct, fallback.supportedCorrect)
+  const errors = report.findings.filter(row => row.scope === 'validation_model')
+  assert.deepEqual(errors.map(row => row.code), ['MISSING_RESPONSE', 'DUPLICATE_RESPONSE', 'UNAVAILABLE', 'INVALID_RESPONSE'])
+  assert(errors.every(row => row.expectedRequest && !('observedRequest' in row)))
+  assert(!JSON.stringify(report).includes('private-value'))
+  assert(renderReport(report).includes('缺失响应 1 题'))
+})
+
+test('validation errors are isolated from earlier replays and local hits are excluded from the fallback filter', t => {
+  const fixed = withLocalGaps()
+  const earlier = scoreBenchmark(fixed, successfulRun(), 0, observations(), holdoutObservations())
+  const capture = validationObservations(fixed.validation)
+  const gaps = earlier.findings.filter(row => row.scope === 'validation')
+  const missed = gaps.find(row => row.expectedRequest === 'count')
+  const boundary = gaps.find(row => row.expected === 'clarify')
+  const hit = fixed.validation.find(row => row.request === 'count' && !gaps.some(gap => gap.id === row.id))
+  for (const { id } of [missed, boundary, hit]) capture.responses.find(row => row.id === id).intent = 'warehouse_status'
+  for (const row of capture.responses.slice(0, 4)) row.latencyMs++
+  const report = scoreBenchmark(fixed, successfulRun(), 0, observations(), holdoutObservations(), capture)
+  assert.deepEqual(report.codes, ['VALIDATION_CLARIFY_FALSE_ACCEPT', 'VALIDATION_P95_ABOVE_THRESHOLD'])
+  assert.equal(report.ok, false)
+  for (const field of ['model', 'holdoutModel', 'validation']) assert.deepEqual(report[field], earlier[field])
+  const { fallback } = report.validationModel
+  assert.equal(fallback.falseAccepts, 1)
+  assert.equal(fallback.byRequest.count.correct, fallback.byRequest.count.total - 1)
+  assert.equal(fallback.byRequest.list.correct, fallback.byRequest.list.total)
+  assert.deepEqual(report.findings.filter(row => row.scope !== 'validation_model'), earlier.findings)
+  const { JSDOM } = createRequire(new URL('../../apps/web/package.json', import.meta.url))('jsdom')
+  const { window } = new JSDOM(renderReport(report), { runScripts: 'dangerously' })
+  t.after(() => window.close())
+  const select = (id, value) => {
+    const field = window.document.getElementById(id)
+    field.value = value
+    field.dispatchEvent(new window.Event('change'))
+  }
+  const visible = () => [...window.document.querySelectorAll('tbody tr:not([hidden])')].map(row => row.dataset.id).sort()
+  select('scope', 'validation_model')
+  assert.deepEqual(visible(), [boundary.id, hit.id, missed.id].sort())
+  select('scope', 'validation_fallback')
+  assert.deepEqual(visible(), [boundary.id, missed.id].sort())
+  select('request', 'count')
+  assert.deepEqual(visible(), [missed.id])
+  select('expected', 'clarify')
+  assert.deepEqual(visible(), [])
+  window.document.getElementById('reset').click()
+  assert.equal(visible().length, report.findings.length)
 })
 
 test('request scoring only follows a correct purchase route and keeps misses in the denominator', t => {
@@ -648,10 +758,16 @@ test('invalid options, missing captures and clashing output paths fail without l
   assert.deepEqual(runCli(['--holdout-responses', input]).codes, ['HOLDOUT_RESPONSES_READ_OR_PARSE_ERROR'])
   assert.deepEqual(runCli(['--holdout-responses', input, '--output-dir', dir]).codes, ['INPUT_OUTPUT_COLLISION'])
   assert.deepEqual(runCli(['--holdout-responses', input, '--holdout-responses', input]).codes, ['INVALID_ARGUMENTS'])
+  assert.deepEqual(runCli(['--validation-responses', input]).codes, ['VALIDATION_RESPONSES_READ_OR_PARSE_ERROR'])
+  assert.deepEqual(runCli(['--validation-responses', input, '--output-dir', dir]).codes, ['INPUT_OUTPUT_COLLISION'])
+  assert.deepEqual(runCli(['--validation-responses', input, '--validation-responses', input]).codes, ['INVALID_ARGUMENTS'])
   assert.deepEqual(runCli(['--responses', input, '--holdout-responses', input]).codes, ['INVALID_ARGUMENTS'])
   const alias = join(dir, 'alias.json')
   linkSync(input, alias)
   assert.deepEqual(runCli(['--responses', input, '--holdout-responses', alias]).codes, ['INVALID_ARGUMENTS'])
+  for (const flag of ['--responses', '--holdout-responses']) {
+    assert.deepEqual(runCli([flag, input, '--validation-responses', alias]).codes, ['INVALID_ARGUMENTS'])
+  }
   assert.deepEqual(runCli(['--invalid']).codes, ['INVALID_ARGUMENTS'])
   assert.equal(readFileSync(input, 'utf8'), 'private-value')
   assert.deepEqual(scoreCapture(cases, { execution: 'private-value', responses: [] }).codes, ['INVALID_CAPTURE_FILE'])

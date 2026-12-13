@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { evaluate, questionSetSha256 } from './qian-assistant-model-eval.mjs'
+import { evaluate, questionSetSha256, rulesForCases } from './qian-assistant-model-eval.mjs'
 
 const script = fileURLToPath(new URL('./qian-assistant-model-eval.mjs', import.meta.url))
 const fixture = new URL('./fixtures/qian-assistant-model-cases.json', import.meta.url)
@@ -42,6 +42,37 @@ test('holdout evaluation requires its own digest and rejects mixed question and 
   const result = evaluate(mixed, { questionSetSha256: questionSetSha256(mixed), responses: [...responses, extra] })
   assert.equal(result.ok, false)
   assert.equal(result.counts.cases.invalid, 1)
+})
+
+test('validation scoring binds its 60 questions separately from both earlier sets', () => {
+  const validation = JSON.parse(readFileSync(new URL('./fixtures/qian-nlu-purchase-validation.json', import.meta.url), 'utf8'))
+  const holdout = JSON.parse(readFileSync(new URL('./fixtures/qian-nlu-purchase-holdout.json', import.meta.url), 'utf8'))
+  const responses = validation.map(({ id, expectedIntent }) => ({ id, available: true, intent: expectedIntent, latencyMs: 1 }))
+  const capture = { execution: 'synthetic', responses, questionSetSha256: questionSetSha256(validation) }
+  assert.equal(rulesForCases(validation).maxQuestions, 60)
+  const report = evaluate(validation, capture)
+  assert.equal(report.ok, true)
+  assert.equal(report.counts.responses.covered, 60)
+  assert.equal(report.counts.supportedCorrect, 40)
+  assert.equal(report.counts.clarifyCorrect, 20)
+  assert.deepEqual(evaluate(validation, { responses }).codes, ['QUESTION_SET_MISMATCH'])
+  for (const other of [cases, holdout]) {
+    assert.deepEqual(evaluate(other, capture).codes, ['QUESTION_SET_MISMATCH'])
+    assert.deepEqual(evaluate(validation, { ...capture, questionSetSha256: questionSetSha256(other) }).codes, ['QUESTION_SET_MISMATCH'])
+    const mixed = [...responses.slice(1), { ...responses[0], id: other[0].id }]
+    const rejected = evaluate(validation, { ...capture, responses: mixed })
+    assert.equal(rejected.ok, false)
+    assert.equal(rejected.counts.responses.invalid, 1)
+    assert.deepEqual(rejected.findings, [{ id: 'check-001', code: 'MISSING_RESPONSE' }])
+  }
+  for (const extra of [cases[0], holdout[0], { ...validation[0], id: 'check-061' }]) {
+    const excess = [...responses, { ...responses[0], id: extra.id }]
+    assert.deepEqual(evaluate(validation, { ...capture, responses: excess }).codes, ['INVALID_OR_DUPLICATE_ENTRIES'])
+    const mixed = [...validation, extra]
+    const rejected = evaluate(mixed, { questionSetSha256: questionSetSha256(mixed), responses: excess })
+    assert.deepEqual(rejected.codes, ['INVALID_OR_DUPLICATE_ENTRIES'])
+    assert.equal(rejected.counts.cases.invalid, 1)
+  }
 })
 
 test('synthetic questions are unique and balanced across languages and styles', () => {

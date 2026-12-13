@@ -6,6 +6,7 @@ import { captureCases } from './qian-model-capture.mjs'
 
 const cases = JSON.parse(readFileSync(new URL('./fixtures/qian-assistant-model-cases.json', import.meta.url), 'utf8'))
 const holdout = JSON.parse(readFileSync(new URL('./fixtures/qian-nlu-purchase-holdout.json', import.meta.url), 'utf8'))
+const validation = JSON.parse(readFileSync(new URL('./fixtures/qian-nlu-purchase-validation.json', import.meta.url), 'utf8'))
 const origin = 'https://pilot.invalid'
 const sheetId = 'sheet_test'
 const accessToken = 'synthetic-test-only'
@@ -77,12 +78,14 @@ test('checks capabilities once then posts exactly the 200 benchmark questions in
   result.responses.forEach((row, index) => checkResponse(row, index))
 })
 
-test('captures the independent 60 purchase questions in order without the main benchmark', async () => {
-  const result = await simulate(index => json(index ? answer : enabled), { cases: holdout })
-  assert.equal(result.ok, true)
-  assert.equal(result.attempted, 60)
-  assert.deepEqual(result.responses.map(row => row.id), holdout.map(row => row.id))
-})
+for (const [prefix, rows] of [['probe', holdout], ['check', validation]]) {
+  test(`captures the 60 ${prefix} questions in order under their own IDs`, async () => {
+    const result = await simulate(index => json(index ? answer : enabled), { cases: rows })
+    assert.equal(result.ok, true)
+    assert.equal(result.attempted, 60)
+    assert.deepEqual(result.responses.map(row => row.id), rows.map((_, i) => prefix + '-' + String(i + 1).padStart(3, '0')))
+  })
+}
 
 for (const [name, reply, code] of [
   ['unauthorized', () => failure(401), 'SESSION_REQUIRED'],
@@ -175,6 +178,8 @@ test('rejects duplicate IDs and malformed or oversized batches before any reques
   for (const batch of [
     [], [cases[0], cases[0]], [...cases, { ...cases[0], id: 'qian-201' }],
     [cases[0], holdout[0]], [holdout[0], cases[0]], [...holdout, { ...holdout[0], id: 'probe-061' }],
+    [validation[0], cases[0]], [cases[0], validation[0]], [validation[0], holdout[0]], [holdout[0], validation[0]],
+    [...validation, { ...validation[0], id: 'check-061' }], [{ ...validation[0], id: 'check-000' }],
     [cases[0], { ...cases[1], id: privateText }],
     [cases[0], { ...cases[1], question: ' ' }],
     [cases[0], { ...cases[1], question: 'a'.repeat(241) }],

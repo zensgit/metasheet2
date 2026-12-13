@@ -14,6 +14,10 @@ const holdout = {
   fixture: './fixtures/qian-nlu-purchase-holdout.json', size: 60,
   digest: '09cf65e2726796faa1077b844b5e6080399f54197ab499513c1b689384dabbd5',
 }
+const validation = {
+  fixture: './fixtures/qian-nlu-purchase-validation.json', size: 60,
+  digest: 'e6f03ad24bb76176f88b20374006b4bf88925c208f65c044df049616185fd6c1',
+}
 const scope = 'qian-synthetic-only'
 const defaultIntervalMs = 2100 // Below the default 30 requests per minute.
 const error = code => ({ ok: false, codes: [code], attempted: 0 })
@@ -80,8 +84,9 @@ export async function runPilot(args, { fetchImpl = fetch, readIdentity = readTes
     const { values } = parseArgs({ args, options: { set: option, approval: option, execute: option, 'output-dir': option } })
     if (Object.values(values).some(entries => entries.length !== 1 || !entries[0].trim())) return error('INVALID_ARGUMENTS')
     if (values.set) {
-      if (values.set[0] !== 'holdout') return error('INVALID_ARGUMENTS')
-      selected = holdout
+      if (values.set[0] === 'holdout') selected = holdout
+      else if (values.set[0] === 'validation') selected = validation
+      else return error('INVALID_ARGUMENTS')
     }
     input = { execute: values.execute?.[0], approval: values.approval?.[0], output: values['output-dir']?.[0] }
     if (input.execute !== undefined && input.execute !== 'true') return error('INVALID_ARGUMENTS')

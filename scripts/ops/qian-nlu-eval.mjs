@@ -60,20 +60,22 @@ function sameFile(left, right) {
 }
 
 export function runCli(args) {
-  let output, responses, holdoutResponses
+  const inputs = ['responses', 'holdout-responses', 'validation-responses']
+  let output, files
   try {
     const option = { type: 'string', multiple: true }
-    const { values } = parseArgs({ args, options: { 'output-dir': option, responses: option, 'holdout-responses': option } })
+    const options = Object.fromEntries(['output-dir', ...inputs].map(name => [name, option]))
+    const { values } = parseArgs({ args, options })
     if (Object.values(values).some(paths => paths.length !== 1 || !paths[0].trim())) return failure('INVALID_ARGUMENTS')
     output = values['output-dir']?.[0]
-    responses = values.responses?.[0]
-    holdoutResponses = values['holdout-responses']?.[0]
-    if (responses && holdoutResponses && sameFile(responses, holdoutResponses)) return failure('INVALID_ARGUMENTS')
+    files = inputs.map(name => values[name]?.[0])
+    const paths = files.filter(Boolean)
+    if (paths.some((path, i) => paths.slice(0, i).some(other => sameFile(path, other)))) return failure('INVALID_ARGUMENTS')
   } catch {
     return failure('INVALID_ARGUMENTS')
   }
   const captures = []
-  for (const [index, file] of [responses, holdoutResponses].entries()) {
+  for (const [index, file] of files.entries()) {
     if (!file) continue
     try {
       if (output && ['report.json', 'report.html', 'findings.csv'].some(name => sameFile(join(output, name), file))) {
@@ -81,7 +83,7 @@ export function runCli(args) {
       }
       captures[index] = JSON.parse(readFileSync(file, 'utf8'))
     } catch {
-      return failure(index === 0 ? 'RESPONSES_READ_OR_PARSE_ERROR' : 'HOLDOUT_RESPONSES_READ_OR_PARSE_ERROR')
+      return failure(inputs[index].toUpperCase().replaceAll('-', '_') + '_READ_OR_PARSE_ERROR')
     }
   }
   let benchmark
@@ -91,7 +93,7 @@ export function runCli(args) {
     return failure('INVALID_BENCHMARK')
   }
   const { run, status } = replay(benchmark.suites)
-  const report = scoreBenchmark(benchmark, run, status, captures[0], captures[1])
+  const report = scoreBenchmark(benchmark, run, status, ...captures)
   if (!output) return report
   try {
     writeReports(output, report)

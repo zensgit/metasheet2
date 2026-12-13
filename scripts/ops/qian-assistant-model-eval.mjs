@@ -24,12 +24,18 @@ export function questionSetSha256(cases) {
 // legacy captures that predate the question digest.
 export function rulesForCases(cases) {
   const first = cases?.[0]?.id
-  const holdout = typeof first === 'string' && first.startsWith('probe-')
-  const pattern = holdout ? /^probe-[0-9]{3}$/ : /^qian-[0-9]{3}$/
+  const prefix = (typeof first === 'string' && first.match(/^(?:probe|check)-/)?.[0]) || 'qian-'
+  const requiresDigest = prefix !== 'qian-'
+  const maxQuestions = requiresDigest ? 60 : 200
   return {
-    maxQuestions: holdout ? 60 : 200,
-    requiresDigest: holdout,
-    validId: id => typeof id === 'string' && pattern.test(id),
+    maxQuestions,
+    requiresDigest,
+    validId(id) {
+      if (typeof id !== 'string' || !id.startsWith(prefix)) return false
+      const serial = id.slice(prefix.length)
+      return /^[0-9]{3}$/.test(serial)
+        && (prefix !== 'check-' || (Number(serial) >= 1 && Number(serial) <= maxQuestions))
+    },
   }
 }
 
