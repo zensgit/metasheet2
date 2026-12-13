@@ -547,7 +547,7 @@ describe('RecordService', () => {
       const result = await service.patchRecord(input)
       expect(recalc.mock.calls).toEqual([[expect.any(Function), input.sheetId, input.recordId, ['fld_title'], result.fields, [
         { id: 'fld_title', name: 'Title', type: 'string', property: {} },
-      ]]])
+      ], { count: 0 }]])
       expect(order).toEqual(['commit', 'record hook', 'recalculate', 'publish'])
       expect(mockPublish.mock.calls).toEqual([[{
         ...ownEvent,

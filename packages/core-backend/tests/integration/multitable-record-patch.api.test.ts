@@ -191,7 +191,7 @@ function derivedRecordFixture(options: {
     if (sql.includes('SELECT field_id, depends_on_field_id FROM formula_dependencies')) {
       return { rows: dependencies.map(([field_id, depends_on_field_id]) => ({ field_id, depends_on_field_id })) }
     }
-    if (sql.includes('SELECT id, data FROM meta_records WHERE id = $1 AND sheet_id = $2')) {
+    if (/SELECT (?:id, )?data FROM meta_records WHERE id = \$1 AND sheet_id = \$2/.test(sql)) {
       return { rows: [row] }
     }
     if (sql.includes('UPDATE meta_records SET data = data || $1::jsonb, updated_at = now()')) {
@@ -872,12 +872,18 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
     })]])
   })
 
-  test('keeps the stored legacy expression when the indexed formula has no field expression', async () => {
-    const legacyExpression = '={fld_a}*2'
+  function watchRecalculationLogs() {
+    return {
+      errors: vi.spyOn(console, 'error').mockImplementation(() => {}),
+      warnings: vi.spyOn(console, 'warn').mockImplementation(() => {}),
+    }
+  }
+
+  test('keeps the stored formula when one of its inputs no longer exists', async () => {
+    const { errors, warnings } = watchRecalculationLogs()
     const fixture = derivedRecordFixture({
-      routeFields: [...numberFields, testField('fld_total', 'Legacy', 'formula')],
+      routeFields: [...numberFields, testField('fld_total', 'Total', 'formula', { expression: '={fld_a}+{fld_missing}' })],
       dependencies: [['fld_total', 'fld_a']],
-      data: { fld_a: 2, fld_total: legacyExpression },
     })
     const { app, realtimePublishSpy } = await createApp({
       tokenPerms: ['multitable:read', 'multitable:write'],
@@ -886,13 +892,219 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
 
     const response = await patchDerivedRecord(app, { fld_a: 5 })
 
-    expect(fixture.dependencyRead.mock.calls).toEqual([[[['fld_a'], 'sheet_ops']]])
+    expect(errors).not.toHaveBeenCalled()
+    expect(warnings).not.toHaveBeenCalled()
+    expect(fixture.dependencyRead).toHaveBeenCalledOnce()
     expect(fixture.derivedSave).not.toHaveBeenCalled()
-    expect(response.body.data.record.data).toEqual({ fld_a: 5, fld_total: legacyExpression })
+    expect(response.body.data.record.data).toEqual({ fld_a: 5, fld_b: 3, fld_total: 6 })
+    expect(realtimePublishSpy.mock.calls).toEqual([[expect.objectContaining({ fieldIds: ['fld_a'] })]])
+  })
+
+  function linkedInputs(query: QueryHandler, sheetId: string, unavailableId?: string): QueryHandler {
+    return (sql, params) => {
+      if (sql.includes('FROM field_permissions fp') && params?.[0] === 'user_patch_1' && params[1] === sheetId && unavailableId?.startsWith('fld_')) {
+        return { rows: [{ field_id: unavailableId, visible: false, read_only: false }] }
+      }
+      if (sql.includes('SELECT row_level_read_permissions_enabled AS enabled') && params?.[0] === sheetId && unavailableId?.startsWith('rec_')) {
+        return { rows: [{ enabled: true, base_id: 'base_ops' }] }
+      }
+      if (sql.includes('FROM record_permissions rp') && sql.includes("rp.access_level = 'none'")) {
+        const requested = params?.[2]
+        const denied = unavailableId?.startsWith('rec_') && params?.[1] === sheetId && (!Array.isArray(requested) || requested.includes(unavailableId))
+        return { rows: denied ? [{ record_id: unavailableId }] : [] }
+      }
+      if (sql.includes('SELECT conditional_read_rules AS rules')) return { rows: [{ rules: null }] }
+      return query(sql, params)
+    }
+  }
+
+  const link = testField('fld_link', 'Link', 'link', { foreignSheetId: 'sheet_reference' })
+  const linkedRates = [
+    { id: 'rec_reference', data: { fld_rate: 9, fld_status: 'active' } },
+    { id: 'rec_other', data: { fld_rate: 5, fld_status: 'active' } },
+  ]
+
+  test.each([
+    ['keeps the stored formula when one of its lookups is not available to the request', 3, false],
+    ['keeps the stored formula when one of its lookups is not available to the request and the input is unchanged', 2, false],
+    ['keeps the stored formula when a readable lookup sits beside one that is not available to the request', 3, true],
+  ] as const)('%s', async (_title, value, both) => {
+    const { errors, warnings } = watchRecalculationLogs()
+    const fixture = derivedRecordFixture({
+      routeFields: [
+        ...numberFields, link, lookupField, testField('fld_total', 'Total', 'formula', { expression: '={fld_lookup}*{fld_a}' }),
+        ...(both ? [
+          { ...lookupField, id: 'fld_other', name: 'Other' },
+          testField('fld_cost', 'Cost', 'formula', { expression: '={fld_other}*{fld_a}' }),
+        ] : []),
+      ],
+      data: { fld_a: 2, fld_link: ['rec_reference'], fld_total: 18 },
+      dependencies: both ? [['fld_total', 'fld_a'], ['fld_cost', 'fld_a']] : [['fld_total', 'fld_a']],
+    })
+    const { app, realtimePublishSpy } = await createApp({
+      tokenPerms: ['multitable:read', 'multitable:write'],
+      queryHandler: linkedInputs((sql, params) => {
+        if (sql.includes('SELECT field_id, record_id, foreign_record_id')) {
+          return { rows: [{ field_id: 'fld_link', record_id: 'rec_1', foreign_record_id: 'rec_reference' }] }
+        }
+        return fixture.queryHandler(sql, params)
+      }, 'sheet_ops', 'fld_lookup'),
+    })
+
+    const response = await patchDerivedRecord(app, { fld_a: value })
+
+    expect(errors).not.toHaveBeenCalled()
+    expect(warnings).not.toHaveBeenCalled()
+    expect(fixture.hydrate).toHaveBeenCalledTimes(both ? 1 : 0)
+    expect(fixture.derivedSave.mock.calls).toEqual(both ? [[{ fld_cost: 27 }, 'rec_1', 'sheet_ops']] : [])
+    expect(response.body.data.record.data).toEqual({
+      fld_a: value, fld_link: ['rec_reference'], fld_total: 18, ...(both ? { fld_cost: 27 } : {}),
+    })
     expect(realtimePublishSpy.mock.calls).toEqual([[expect.objectContaining({
-      fieldIds: ['fld_a'],
-      recordPatches: [{ recordId: 'rec_1', version: 8, patch: { fld_a: 5 } }],
+      fieldIds: both ? ['fld_a', 'fld_cost'] : ['fld_a'],
+      recordPatches: [{ recordId: 'rec_1', version: 8, patch: { fld_a: value, ...(both ? { fld_cost: 27 } : {}) } }],
     })]])
+  })
+
+  test.each([
+    ['keeps the stored formula when some linked records are not available to the request', 'row', false, false],
+    ['recalculates the formula when every linked record is available', 'row', false, true],
+    ['keeps the stored formula when a rollup filter is unavailable', 'filter', false, false],
+    ['keeps the stored formula when the linked sheet is unavailable', 'sheet', false, false],
+    ['keeps a direct sum when some linked records are unavailable', 'row', true, false],
+    ['keeps a direct sum when the linked sheet is unavailable', 'sheet', true, false],
+    ['recalculates a direct sum when every linked record is available', 'row', true, true],
+  ] as const)('%s', async (_title, input, direct, admin) => {
+    const sum = testField('fld_sum', 'Sum', 'rollup', {
+      ...lookupField.property, aggregation: 'sum', filters: [{ fieldId: 'fld_status', operator: 'is', value: 'active' }],
+    })
+    const expression = direct ? 'RELSUMIF("fld_link","fld_rate","fld_rate","greater",{fld_a})' : '={fld_sum}*{fld_a}'
+    const stored = direct ? 14 : 28
+    const updated = direct ? 9 : 84
+    const { errors, warnings } = watchRecalculationLogs()
+    const fixture = derivedRecordFixture({
+      routeFields: [...numberFields, link, ...(direct ? [] : [sum]), testField('fld_total', 'Total', 'formula', { expression })],
+      data: { fld_a: 2, fld_link: linkedRates.map((row) => row.id), fld_total: stored },
+      dependencies: [['fld_total', 'fld_a']],
+    })
+    const { app, realtimePublishSpy } = await createApp({
+      tokenPerms: input === 'sheet' ? [] : ['multitable:read', 'multitable:write'],
+      tokenRoles: admin ? ['admin'] : [],
+      queryHandler: linkedInputs((sql, params) => {
+        if (sql.includes('FROM spreadsheet_permissions') && input === 'sheet' && Array.isArray(params?.[1]) && params[1].includes('sheet_ops')) {
+          return { rows: [{ sheet_id: 'sheet_ops', perm_code: 'multitable:write', subject_type: 'user' }] }
+        }
+        if (sql.includes('SELECT id, name, type, property, "order" FROM meta_fields') && params?.[0] === 'sheet_reference') {
+          return { rows: [testField('fld_rate', 'Rate', 'number'), testField('fld_status', 'Status', 'string')] }
+        }
+        if (sql.includes('SELECT field_id, record_id, foreign_record_id')) {
+          return { rows: linkedRates.map(({ id }) => ({ field_id: 'fld_link', record_id: 'rec_1', foreign_record_id: id })) }
+        }
+        if (sql.includes('SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY') && params?.[0] === 'sheet_reference') {
+          return { rows: linkedRates }
+        }
+        return fixture.queryHandler(sql, params)
+      }, 'sheet_reference', input === 'row' ? 'rec_reference' : input === 'filter' ? 'fld_status' : undefined),
+    })
+
+    const response = await patchDerivedRecord(app, { fld_a: 6 })
+
+    expect(errors).not.toHaveBeenCalled()
+    expect(warnings).not.toHaveBeenCalled()
+    expect(fixture.dependencyRead).toHaveBeenCalledOnce()
+    expect(fixture.derivedSave.mock.calls).toEqual(admin ? [[{ fld_total: updated }, 'rec_1', 'sheet_ops']] : [])
+    expect(response.body.data.record.data).toMatchObject({ fld_a: 6, fld_total: admin ? updated : stored })
+    expect(realtimePublishSpy.mock.calls).toEqual([[expect.objectContaining({
+      fieldIds: admin ? ['fld_a', 'fld_total'] : ['fld_a'],
+      recordPatches: [{ recordId: 'rec_1', version: 8, patch: admin ? { fld_a: 6, fld_total: updated } : { fld_a: 6 } }],
+    })]])
+  })
+
+  const sumAndDirect = ['fld_sum', 'fld_total', 'fld_direct']
+  test.each([
+    ["keeps a dependent record's formula when some of its linked records are not available to the request", 'row', ['fld_sum'], []],
+    ["recalculates a dependent record's formula when every input is available", 'complete', sumAndDirect,
+      [['rec_rel', { fld_total: 80 }], ['rec_rel', { fld_direct: 8 }]]],
+    ["keeps a dependent record's formula when the rollup is not available to the request", 'rollup',
+      ['fld_sum', 'fld_direct'], [['rec_rel', { fld_direct: 8 }]]],
+    ['recalculates only the dependent record with complete inputs on the same sheet', 'mixed', sumAndDirect,
+      [['rec_complete', { fld_total: 30 }], ['rec_complete', { fld_direct: 3 }]]],
+    ['reports multiple concurrent changes only once for a single edit', 'concurrent', ['fld_sum'], []],
+    ['reports the skipped write even when the next calculation fails', 'interrupted', [], []],
+  ] as const)('%s', async (_title, scenario, fieldIds, writes) => {
+    const { errors, warnings } = watchRecalculationLogs()
+    const fixture = derivedRecordFixture({ routeFields: numberFields, data: { fld_a: 2 }, dependencies: [] })
+    const saved = vi.fn()
+    const fields = [
+      testField('fld_source', 'Source', 'link', { foreignSheetId: 'sheet_ops' }),
+      testField('fld_sum', 'Sum', 'rollup', { linkFieldId: 'fld_source', targetFieldId: 'fld_a', aggregation: 'sum' }),
+      testField('fld_total', 'Total', 'formula', { expression: '={fld_sum}*10' }),
+      testField('fld_direct', 'Direct', 'formula', { expression: 'RELSUMIF("fld_source","fld_a","fld_a","greater","0")' }),
+    ]
+    const related = [
+      { id: 'rec_rel', sheet_id: 'sheet_rel', version: 1, data: { fld_source: ['rec_1', 'rec_2'], fld_total: 70, fld_direct: 7 } },
+    ]
+    if (scenario === 'mixed') {
+      related.push({ id: 'rec_complete', sheet_id: 'sheet_rel', version: 1, data: { fld_source: ['rec_1'], fld_total: 20, fld_direct: 2 } })
+    }
+    const unavailable = scenario === 'rollup' ? 'fld_sum' : scenario === 'row' || scenario === 'mixed' ? 'rec_2' : undefined
+    const { app, realtimePublishSpy } = await createApp({
+      tokenPerms: ['multitable:read', 'multitable:write'],
+      queryHandler: linkedInputs(async (sql, params) => {
+        if (sql.includes(reverseLinkRead)) return { rows: related.map(({ id }) => ({ record_id: id })) }
+        if (sql.includes('SELECT id, sheet_id, data, version FROM meta_records WHERE id = ANY')) return { rows: related }
+        if (sql.includes('SELECT id, sheet_id, name, type, property, "order" FROM meta_fields WHERE sheet_id = ANY')) {
+          return { rows: fields.map((field) => ({ ...field, sheet_id: 'sheet_rel' })) }
+        }
+        if (sql.includes('SELECT id, name, type, property, "order" FROM meta_fields') && params?.[0] === 'sheet_rel') {
+          return { rows: fields }
+        }
+        if (sql.includes('SELECT field_id, record_id, foreign_record_id')) {
+          const ids = params?.[1] as string[]
+          return { rows: related.filter(({ id }) => ids.includes(id)).flatMap(({ id, data }) =>
+            data.fld_source.map((foreign_record_id) => ({ field_id: 'fld_source', record_id: id, foreign_record_id })),
+          ) }
+        }
+        if (sql.includes('SELECT id, data FROM meta_records WHERE sheet_id = $1 AND id = ANY')) {
+          const ids = params?.[1] as string[]
+          const { rows } = await fixture.queryHandler('SELECT id, data FROM meta_records WHERE id = $1 AND sheet_id = $2', ['rec_1', 'sheet_ops'])
+          return { rows: [...rows, { id: 'rec_2', data: { fld_a: 5 } }].filter(({ id }) => ids.includes(id)) }
+        }
+        if (sql.includes('UPDATE meta_records SET data = data || $1::jsonb') && params?.[2] === 'sheet_rel') {
+          const update = JSON.parse(String(params[0]))
+          if (scenario === 'interrupted') {
+            if ('fld_direct' in update) throw new Error('Calculation interrupted')
+            return { rows: [] }
+          }
+          if (scenario === 'concurrent') {
+            if ('fld_direct' in update) throw Object.assign(new Error('Locked'), { code: '55P03' })
+            return { rows: [] }
+          }
+          saved(params[1], update)
+          return { rows: [{ id: params[1] }] }
+        }
+        return fixture.queryHandler(sql, params)
+      }, scenario === 'rollup' ? 'sheet_rel' : 'sheet_ops', unavailable),
+    })
+
+    const response = await patchDerivedRecord(app, { fld_a: 3 })
+
+    expect(response.body.data.record.data).toEqual({ fld_a: 3 })
+    expect(saved.mock.calls).toEqual(writes)
+    if (scenario === 'interrupted') {
+      expect(errors).toHaveBeenCalledOnce()
+      expect(warnings.mock.calls).toEqual([['[record-service] Skipped derived writes after a concurrent change', { count: 1 }]])
+      return
+    }
+    expect(errors).not.toHaveBeenCalled()
+    expect(realtimePublishSpy.mock.calls).toEqual([
+      [expect.objectContaining({ spreadsheetId: 'sheet_ops', fieldIds: ['fld_a'] })],
+      [expect.objectContaining({
+        spreadsheetId: 'sheet_rel', recordIds: related.map(({ id }) => id), fieldIds,
+      })],
+    ])
+    expect(warnings.mock.calls).toEqual(scenario === 'concurrent'
+      ? [['[record-service] Skipped derived writes after a concurrent change', { count: 2 }]] : [])
   })
 
   test('returns the committed edit when recalculation fails after commit', async () => {

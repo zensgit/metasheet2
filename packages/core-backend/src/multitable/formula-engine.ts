@@ -326,8 +326,7 @@ export class MultitableFormulaEngine {
         if (hasExpressionKey) {
           const fromProperty = property!.expression
           expression = typeof fromProperty === 'string' && fromProperty.trim().length > 0 ? fromProperty : null
-        } else if (!patchSchema && typeof data[field.id] === 'string' && (data[field.id] as string).startsWith('=')) {
-          // A guarded write binds field definitions. Only legacy callers evaluate row-embedded expressions.
+        } else if (typeof data[field.id] === 'string' && (data[field.id] as string).startsWith('=')) {
           expression = data[field.id] as string
         }
         return expression ? [{ field, expression }] : []

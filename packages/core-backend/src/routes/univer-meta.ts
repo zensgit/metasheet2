@@ -1864,7 +1864,8 @@ async function resolveRelationAggregation(
   call: RelationAggregationCall,
   fields: UniverMetaField[],
   authorityAccess?: ResolvedRequestAccess,
-): Promise<number | string | boolean | null | unknown[]> {
+  requireFullInput = false,
+): Promise<number | string | boolean | null | unknown[] | undefined> {
   const linkField = fields.find((f) => f.id === call.linkFieldId && f.type === 'link')
   const linkCfg = linkField ? parseLinkFieldConfig(linkField.property) : null
   const foreignSheetId = linkCfg?.foreignSheetId
@@ -1879,7 +1880,8 @@ async function resolveRelationAggregation(
 
   // Sheet-level read gate.
   const readableForeignSheetIds = await resolveReadableSheetIds(req, query, [foreignSheetId], authorityAccess)
-  if (!readableForeignSheetIds.has(foreignSheetId)) return REL_AGG_PERM_SENTINEL
+  const unavailable = requireFullInput ? undefined : REL_AGG_PERM_SENTINEL
+  if (!readableForeignSheetIds.has(foreignSheetId)) return unavailable
 
   // Foreign-FIELD readability — cross-base flows through the SAME per-field gate as lookup/rollup, not a
   // blanket bail: resolveForeignFieldReadability empties the readable set when the actor can't read the
@@ -1891,8 +1893,8 @@ async function resolveRelationAggregation(
   const sourceSheet = await loadSheetRowShared(query, sourceSheetId)
   const sourceBaseId = sourceSheet?.baseId ?? null
   const readability = await resolveForeignFieldReadability(req, query, sourceBaseId, [foreignSheetId], authorityAccess)
-  if (shouldMaskForeignField(readability, foreignSheetId, call.targetFieldId, false)) return REL_AGG_PERM_SENTINEL
-  if (shouldMaskForeignField(readability, foreignSheetId, call.criteria.fieldId, false)) return REL_AGG_PERM_SENTINEL
+  if (shouldMaskForeignField(readability, foreignSheetId, call.targetFieldId, false)) return unavailable
+  if (shouldMaskForeignField(readability, foreignSheetId, call.criteria.fieldId, false)) return unavailable
 
   // Materialize the foreign records, excluding row-level-denied ones (absent → never matched/counted).
   const access = authorityAccess ?? (req ? await resolveRequestAccess(req) : null)
@@ -1907,7 +1909,10 @@ async function resolveRelationAggregation(
   }
   const byId = new Map<string, Record<string, unknown>>()
   for (const raw of foreignRes.rows as Array<{ id: unknown; data: unknown }>) {
-    if (deniedForeign?.has(String(raw.id))) continue // denied ROW → absent (skipped); never #PERM! (that is field-level)
+    if (deniedForeign?.has(String(raw.id))) {
+      if (requireFullInput) return undefined
+      continue
+    }
     byId.set(String(raw.id), normalizeJson(raw.data))
   }
 
@@ -3299,16 +3304,25 @@ async function maskDerivedMirrorFieldIds(
 
 // Bind only the local definitions used by these targets. A missing referenced field
 // cannot be locked against concurrent creation, so that calculation is skipped.
-function bindPatchDerivedSchema(sheetId: string, fields: UniverMetaField[], rows: SheetFieldDefinition[]): PatchDerivedSchema {
+function bindPatchDerivedSchema(
+  sheetId: string,
+  fields: UniverMetaField[],
+  rows: SheetFieldDefinition[],
+  readable: Set<string> | undefined,
+  incomplete: Map<string, Set<string>>,
+  skipped: { count: number },
+): PatchDerivedSchema {
   const fieldsById = new Map(fields.map((field) => [field.id, field]))
   const rowsById = new Map(rows.map((row) => [row.id, row]))
-  return (targets) => {
+  return (targets, recordId) => {
     const required = new Set(targets)
     const definitions = []
     for (const id of required) {
       const field = fieldsById.get(id)
       const row = rowsById.get(id)
       if (!field || !row) return null
+      if ((field.type === 'lookup' || field.type === 'rollup')
+        && (!readable?.has(id) || incomplete.get(recordId)?.has(id))) return null
       definitions.push(row)
       const expression = formulaExpressionOf(field)
       if (expression) {
@@ -3328,7 +3342,7 @@ function bindPatchDerivedSchema(sheetId: string, fields: UniverMetaField[], rows
         for (const filter of rollup?.filters ?? []) required.add(filter.fieldId)
       }
     }
-    return definitions
+    return { definitions, skipped }
   }
 }
 
@@ -3470,13 +3484,17 @@ async function recalculateFormulaFields(
   for (const recordId of updatedRecordIds) {
     const hydrated = hydratedDataByRecord?.get(recordId)
     const formulaData: Record<string, unknown> = {}
-    if (pureFormulaFieldIds.size > 0) {
+    // Keep the stored result of each incomplete formula without holding back its independent neighbours.
+    const eligible = patchSchema
+      ? new Set([...pureFormulaFieldIds].filter((id) => patchSchema([id], recordId)))
+      : pureFormulaFieldIds
+    if (eligible.size > 0) {
       const nextData = hydrated
-        ? await multitableFormulaEngine.recalculateRecordFromData(query, sheetId, recordId, hydrated, fields, pureFormulaFieldIds, patchSchema)
-        : await multitableFormulaEngine.recalculateRecord(query, sheetId, recordId, fields, pureFormulaFieldIds, patchSchema)
+        ? await multitableFormulaEngine.recalculateRecordFromData(query, sheetId, recordId, hydrated, fields, eligible, patchSchema)
+        : await multitableFormulaEngine.recalculateRecord(query, sheetId, recordId, fields, eligible, patchSchema)
       if (requireComplete && !nextData) throw new Error('RECOVERY_DERIVED_WRITE_INCOMPLETE')
       if (nextData) {
-        for (const fieldId of pureFormulaFieldIds) {
+        for (const fieldId of eligible) {
           if (fieldId in nextData) formulaData[fieldId] = nextData[fieldId]
         }
       }
@@ -3486,9 +3504,12 @@ async function recalculateFormulaFields(
       if (recData) {
         const updates: Record<string, unknown> = {}
         for (const [fieldId, call] of relationAggByField) {
-          updates[fieldId] = await resolveRelationAggregation(req, query, sheetId, recordId, recData, call, fields, authorityAccess)
+          if (patchSchema && !patchSchema([fieldId], recordId)) continue
+          const value = await resolveRelationAggregation(req, query, sheetId, recordId, recData, call, fields, authorityAccess, !!patchSchema)
+          if (value !== undefined) updates[fieldId] = value
         }
         for (const fieldId of cliffFieldIds) {
+          if (patchSchema && !patchSchema([fieldId], recordId)) continue
           updates[fieldId] = '#ERROR!' // composition deferred (Slice A is sole-call) — fail loud, never silent-wrong
         }
         // W0-1 L4-cov follow-up (post-merge review of #4438): the relation-agg materialization joins the
@@ -3711,6 +3732,7 @@ async function recalcPatchedRecordDerived(
   changedFieldIds: string[],
   fields: UniverMetaField[],
   fieldRows: SheetFieldDefinition[],
+  skipped: { count: number },
   preflightReadableIds: Set<string>,
   access: ResolvedRequestAccess,
   capabilities: MultitableCapabilities,
@@ -3721,6 +3743,7 @@ async function recalcPatchedRecordDerived(
   const readability = needsReadability
     ? await resolveRecordPatchReadability(req, query, sheetId, fields, access, capabilities, fields)
     : undefined
+  const incomplete = new Map<string, Set<string>>()
   let hydrated: Map<string, Record<string, unknown>> | undefined
   if (readability && (readability.attachmentFields.length > 0 || readability.readableEchoFields.some((f) => f.type === 'lookup' || f.type === 'rollup'))) {
     const recordRes = await query(
@@ -3736,13 +3759,14 @@ async function recalcPatchedRecordDerived(
       .map((f) => (f.type === 'link' ? { fieldId: f.id, cfg: parseLinkFieldConfig(f.property) } : null))
       .filter((v): v is RelationalLinkField => !!v && !!v.cfg)
     const linkValues = await loadLinkValuesByRecord(query, rows.map((row) => row.id), links)
-    await applyLookupRollup(req, query, sheetId, fields, rows, links, linkValues)
+    await applyLookupRollup(req, query, sheetId, fields, rows, links, linkValues, undefined, incomplete)
     hydrated = new Map(rows.map((row) => [row.id, row.data]))
   }
 
-  const related = await computeDependentLookupRollupRecords(req, query, sheetId, [recordId], changedFieldIds, undefined, { bindPatchSchema: true })
+  const patchSchema = bindPatchDerivedSchema(sheetId, fields, fieldRows, readability?.readableEchoFieldIds, incomplete, skipped)
+  const related = await computeDependentLookupRollupRecords(req, query, sheetId, [recordId], changedFieldIds, undefined, { patchSkips: skipped })
   const formulaRecords = await recalculateFormulaFields(
-    req, query, sheetId, fields, [recordId], changedFieldIds, hydrated, undefined, undefined, { patchSchema: bindPatchDerivedSchema(sheetId, fields, fieldRows) },
+    req, query, sheetId, fields, [recordId], changedFieldIds, hydrated, undefined, undefined, { patchSchema },
   )
   // A realtime formula value must be readable under both field snapshots.
   const readableEchoFieldIds = new Set([...preflightReadableIds].filter((id) => readability?.readableEchoFieldIds.has(id)))
@@ -4100,6 +4124,7 @@ async function applyLookupRollup(
   relationalLinkFields: RelationalLinkField[],
   linkValuesByRecord: Map<string, Map<string, string[]>>,
   authorityAccess?: ResolvedRequestAccess,
+  incomplete?: Map<string, Set<string>>,
 ): Promise<void> {
   const lookupFieldIds = fields.filter((f) => f.type === 'lookup').map((f) => f.id)
   const rollupFieldIds = fields.filter((f) => f.type === 'rollup').map((f) => f.id)
@@ -4181,6 +4206,7 @@ async function applyLookupRollup(
   // sheet → no exclusion → byte-identical; admins bypass.
   const access = authorityAccess ?? (req ? await resolveRequestAccess(req) : null)
   if (!access) throw new Error('RECOVERY_READ_AUTHORITY_UNAVAILABLE')
+  const omittedBySheet = incomplete && new Map<string, Set<string>>()
   const foreignRecordsBySheet = new Map<string, Map<string, Record<string, unknown>>>()
   for (const [foreignSheetId, ids] of foreignIdsBySheet.entries()) {
     if (!readableForeignSheetIds.has(foreignSheetId)) continue
@@ -4194,12 +4220,17 @@ async function applyLookupRollup(
     if (!access.isAdminRole && access.userId && (await loadRowLevelReadDenyEnabled(query, foreignSheetId))) {
       deniedForeign = await loadDeniedRecordIds(query, foreignSheetId, access.userId)
     }
+    const omitted = omittedBySheet && deniedForeign ? new Set<string>() : undefined
     const recordMap = new Map<string, Record<string, unknown>>()
     for (const raw of foreignRes.rows as any[]) {
       const fid = String(raw.id)
-      if (deniedForeign?.has(fid)) continue // denied foreign record → treated as absent (no value, no count)
+      if (deniedForeign?.has(fid)) {
+        omitted?.add(fid)
+        continue
+      }
       recordMap.set(fid, normalizeJson(raw.data))
     }
+    if (omitted?.size) omittedBySheet?.set(foreignSheetId, omitted)
     foreignRecordsBySheet.set(foreignSheetId, recordMap)
   }
 
@@ -4286,13 +4317,27 @@ async function applyLookupRollup(
 
   // aggregateRollup is module-level + exported (unit-tested) — defined near parseRollupAggregation.
 
+  function resolveInput(row: UniverMetaRecord, fieldId: string, cfg: LookupFieldConfig | RollupFieldConfig) {
+    const result = resolveLookupValues(row, cfg)
+    if (incomplete) {
+      const sheetId = cfg.foreignSheetId ?? linkConfigById.get(cfg.linkFieldId)?.foreignSheetId
+      const omitted = sheetId && omittedBySheet?.get(sheetId)
+      if (result.masked || (omitted && getLinkIds(row, cfg.linkFieldId).some((id) => omitted.has(id)))) {
+        const ids = incomplete.get(row.id) ?? new Set<string>()
+        ids.add(fieldId)
+        incomplete.set(row.id, ids)
+      }
+    }
+    return result
+  }
+
   for (const row of rows) {
     for (const [fieldId, cfg] of lookupConfigs.entries()) {
       if (!cfg) {
         row.data[fieldId] = []
         continue
       }
-      row.data[fieldId] = resolveLookupValues(row, cfg).values
+      row.data[fieldId] = resolveInput(row, fieldId, cfg).values
     }
 
     for (const [fieldId, cfg] of rollupConfigs.entries()) {
@@ -4300,7 +4345,7 @@ async function applyLookupRollup(
         row.data[fieldId] = null
         continue
       }
-      const { values, count, masked } = resolveLookupValues(row, cfg)
+      const { values, count, masked } = resolveInput(row, fieldId, cfg)
       row.data[fieldId] = masked ? null : aggregateRollup(values, count, cfg.aggregation)
     }
   }
@@ -4363,7 +4408,7 @@ async function computeDependentLookupRollupRecords(
   updatedRecordIds: string[],
   changedFieldIds: string[],
   authorityAccess?: ResolvedRequestAccess,
-  { requireComplete = false, bindPatchSchema = false }: { requireComplete?: boolean; bindPatchSchema?: boolean } = {},
+  { requireComplete = false, patchSkips }: { requireComplete?: boolean; patchSkips?: { count: number } } = {},
 ): Promise<RelatedComputedRecord[]> {
   if (updatedRecordIds.length === 0) return []
 
@@ -4410,7 +4455,7 @@ async function computeDependentLookupRollupRecords(
   const rawFieldsBySheet = new Map<string, SheetFieldDefinition[]>()
   for (const row of fieldRes.rows as Array<SheetFieldRow & { sheet_id: string }>) {
     const sheetId = String(row.sheet_id)
-    if (bindPatchSchema) {
+    if (patchSkips) {
       const raw = rawFieldsBySheet.get(sheetId) ?? []
       raw.push(snapshotSheetFieldDefinition(row))
       rawFieldsBySheet.set(sheetId, raw)
@@ -4475,7 +4520,8 @@ async function computeDependentLookupRollupRecords(
       relationalLinkFields,
     )
 
-    await applyLookupRollup(req, query, sheetId, fields, rows, relationalLinkFields, linkValuesByRecord, authorityAccess)
+    const incomplete = patchSkips && new Map<string, Set<string>>()
+    await applyLookupRollup(req, query, sheetId, fields, rows, relationalLinkFields, linkValuesByRecord, authorityAccess, incomplete)
 
     // A-full (design #2410): one-hop formula recompute on the related records. A related
     // lookup/rollup is "affected" only when it resolves to the edited source sheet, its
@@ -4529,7 +4575,9 @@ async function computeDependentLookupRollupRecords(
       }
     }
 
-    const patchSchema = bindPatchSchema ? bindPatchDerivedSchema(sheetId, fields, rawFieldsBySheet.get(sheetId) ?? []) : undefined
+    const patchSchema = patchSkips && incomplete
+      ? bindPatchDerivedSchema(sheetId, fields, rawFieldsBySheet.get(sheetId) ?? [], allowedFieldIds, incomplete, patchSkips)
+      : undefined
     let formulaDataByRecord = new Map<string, Record<string, unknown>>()
     if (affectedFieldIdsByRecord.size > 0) {
       const affectedComputedFieldIds = new Set<string>()
@@ -4565,7 +4613,7 @@ async function computeDependentLookupRollupRecords(
     if (relAggAffectedByRecord.size > 0) {
       const candidateRel = new Set<string>()
       for (const s of relAggAffectedByRecord.values()) for (const id of s) candidateRel.add(id)
-      const taintedRel = await resolveTaintedFormulaFieldIds(req, query, sheetId, candidateRel, authorityAccess, bindPatchSchema ? fields : undefined)
+      const taintedRel = await resolveTaintedFormulaFieldIds(req, query, sheetId, candidateRel, authorityAccess, patchSchema ? fields : undefined)
       if (requireComplete && taintedRel.size > 0) throw new Error('RECOVERY_DERIVED_AUTHORITY_UNAVAILABLE')
       for (const [recordId, fieldIds] of relAggAffectedByRecord) {
         const recData = rows.find((r) => r.id === recordId)?.data ?? (await loadRecordDataById(query, sheetId, recordId))
@@ -4577,7 +4625,9 @@ async function computeDependentLookupRollupRecords(
           const expr = f ? formulaExpressionOf(f) : null
           const call = expr ? parseRelationAggregationCall(expr) : null
           if (!call) continue
-          updates[fieldId] = await resolveRelationAggregation(req, query, sheetId, recordId, recData, call, fields, authorityAccess)
+          if (patchSchema && !patchSchema([fieldId], recordId)) continue
+          const value = await resolveRelationAggregation(req, query, sheetId, recordId, recData, call, fields, authorityAccess, !!patchSchema)
+          if (value !== undefined) updates[fieldId] = value
         }
         // W0-1 L4-cov follow-up (post-merge review of #4438): the fan-out materialization joins the
         // canonical fence via the SHARED derived-write seam, keyed on the DEPENDENT sheet being written
@@ -19894,8 +19944,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
 
       const recordService = new RecordService(pool, eventBus)
-      recordService.setPatchRecalcHook((q, sid, rid, changed, fields, fieldRows) =>
-        recalcPatchedRecordDerived(req, q, sid, rid, changed, fields, fieldRows, patchContext.readableEchoFieldIds, access, capabilities))
+      recordService.setPatchRecalcHook((q, sid, rid, changed, fields, fieldRows, skipped) =>
+        recalcPatchedRecordDerived(req, q, sid, rid, changed, fields, fieldRows, skipped, patchContext.readableEchoFieldIds, access, capabilities))
       if (yjsInvalidator) {
         recordService.setPostCommitHooks([createYjsInvalidationPostCommitHook(yjsInvalidator)])
       }

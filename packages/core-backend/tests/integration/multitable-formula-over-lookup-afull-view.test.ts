@@ -421,6 +421,54 @@ describeIfDatabase('single-record PATCH formula recalculation', () => {
     expect(await readField(dependant, derived, total)).toBe(independentTotal)
   })
 
+  test('keeps the stored formula when one of its lookups is not available to the request', async () => {
+    const record = fixtureId('limited_lookup')
+    await seedRecord(record, derived, { [lookupFormula]: 37 })
+    await q(`INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only)
+      VALUES ($1,$2,'user',$3,false,false)`, [derived, lookup, fixtureId('actor')])
+    try {
+      const response = await patch(derived, record, 1, { [link]: [otherSourceRecord] })
+      expect(response.status, response.body.error?.code).toBe(200)
+      expect(await readField(record, derived, link)).toEqual([otherSourceRecord])
+      expect(await readField(record, derived, lookupFormula)).toBe(37)
+    } finally {
+      await q('DELETE FROM field_permissions WHERE sheet_id = $1 AND field_id = $2', [derived, lookup])
+    }
+  })
+
+  test('keeps the stored formula when some linked records are not available to the request', async () => {
+    const record = fixtureId('partial_lookup')
+    await seedRecord(record, derived, { [lookupFormula]: 37 })
+    await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = true WHERE id = $1', [source])
+    try {
+      await q(`INSERT INTO record_permissions (sheet_id, record_id, subject_type, subject_id, access_level)
+        VALUES ($1,$2,'user',$3,'none')`, [source, sourceRecord, fixtureId('actor')])
+      const links = [sourceRecord, otherSourceRecord]
+      const response = await patch(derived, record, 1, { [link]: links })
+      expect(response.status, response.body.error?.code).toBe(200)
+      expect(await readField(record, derived, link)).toEqual(links)
+      expect(await readField(record, derived, lookupFormula)).toBe(37)
+    } finally {
+      await q('DELETE FROM record_permissions WHERE sheet_id = $1 AND record_id = $2', [source, sourceRecord])
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled = false WHERE id = $1', [source])
+    }
+  })
+
+  test('saves the recalculated total with the writer fence and field conversion enabled', async () => {
+    const record = fixtureId('guarded_total')
+    await seedRecord(record, derived, { [quantity]: 2, [price]: 3, [total]: 6 })
+    vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+    vi.stubEnv('MULTITABLE_ENABLE_FIELD_RETYPE_CONVERT', 'true')
+    try {
+      const response = await patch(derived, record, 1, { [quantity]: 4 })
+      expect(response.status, response.body.error?.code).toBe(200)
+      expect(response.body.data.record.data[total]).toBe(12)
+      expect(await readField(record, derived, total)).toBe(12)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   test('returns the standard response and version for an edit on a sheet without formulas', async () => {
     const response = await patch(source, plainRecord, 1, { [note]: 'edited' })
     expect(response.status, response.body.error?.code).toBe(200)

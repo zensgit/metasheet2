@@ -644,6 +644,7 @@ export type PatchRecalcHook = (
   changedFieldIds: string[],
   fields: UniverMetaField[],
   fieldRows: SheetFieldDefinition[],
+  skipped: { count: number },
 ) => Promise<{
   formulaData: Record<string, unknown>
   relatedRecords: Array<{ sheetId: string; recordId: string; affectedFieldIds: string[] }>
@@ -2079,10 +2080,13 @@ export class RecordService {
     const changedFieldIds = Object.keys(patch)
     let derived: Awaited<ReturnType<PatchRecalcHook>> = { formulaData: {}, relatedRecords: [] }
     if (this.patchRecalcHook && changedFieldIds.length > 0) {
+      const skipped = { count: 0 }
       try {
-        derived = await this.patchRecalcHook(this.pool.query.bind(this.pool), sheetId, recordId, changedFieldIds, fields, patchDefinitionRows)
+        derived = await this.patchRecalcHook(this.pool.query.bind(this.pool), sheetId, recordId, changedFieldIds, fields, patchDefinitionRows, skipped)
       } catch (err) {
         console.error(`[record-service] Formula recalculation failed for record ${recordId}`, err)
+      } finally {
+        if (skipped.count) console.warn('[record-service] Skipped derived writes after a concurrent change', skipped)
       }
     }
 
