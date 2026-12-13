@@ -83,6 +83,7 @@ const zhWhich = /(?:一共|总共|总计|合计)?(?:还|都)?(?:剩下?|有)?(?:
 export function isPurchaseCountRequest(text: string): boolean {
   if (/哪些|哪几/.test(text)) return false
   return /多少|(?:^|[^哪这那])几[个行条项单笔件]|数(?:一数|数|一下|下)|统计|算(?:一下|下)|行数|条数|记录数|(?:报|给我)个数/.test(text)
+    || /\btotal for (?:rows|lines|entries)\b/i.test(text)
     || /\b(?:how\s+many|count|tally|number\s+(?:of|for)|just\s+need\s+a\s+number)\b/i.test(text)
 }
 
