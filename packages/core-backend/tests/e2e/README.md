@@ -51,7 +51,9 @@ The script obtains `AUTH_TOKEN` at runtime. Optionally provide `SECOND_AUTH_TOKE
 local identity. Otherwise the switch tests request a distinct development token.
 
 The four files exercise grid commits, cancellation and undo, drawer writes and conflicts,
-attachment uploads and removal, and account changes during queued edits. The optional
+attachment uploads and removal, and account changes during queued edits. One drawer test uses
+a separate editor while the fixture owner denies read access to one row after a conflict.
+Reloading must hide that row and its conflict actions while the other row stays visible. The optional
 **Multitable editing end-to-end** workflow runs for editing test changes and manual dispatch.
 Each job uses a fresh database and one worker without retries. Install the selected engine
 and set `EDITING_BROWSER` to `chromium` (default), `firefox` or `webkit` to reproduce a job.

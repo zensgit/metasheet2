@@ -279,7 +279,7 @@ export async function pinEditingLocale(page: Page): Promise<void> {
   await page.addInitScript(() => localStorage.setItem('metasheet_locale', 'en'))
 }
 
-export async function seedEditingGrid(page: Page, request: APIRequestContext) {
+export async function seedEditingGrid(page: Page, request: APIRequestContext, browserRole: 'seed' | 'editor' = 'seed') {
   for (const base of [FE_BASE_URL, API_BASE_URL]) {
     const url = new URL(base)
     if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || url.origin !== base) {
@@ -312,9 +312,24 @@ export async function seedEditingGrid(page: Page, request: APIRequestContext) {
   })
   const cell = (id: string, field: string) => row(id).getByRole('gridcell', { name: fields[field], exact: true })
 
+  // Only the fixture owner can change the sheet's read rules. Keep that token out of the editor page.
+  let browserToken = token
+  if (browserRole === 'editor') {
+    const userId = uniqueLabel('editing-user')
+    const perms = ['multitable:read', 'multitable:write']
+    const response = await request.get(`${API_BASE_URL}/api/auth/dev-token`, {
+      params: { userId, roles: 'user', perms: perms.join(',') }, maxRedirects: 0,
+    })
+    expect(response.status()).toBe(200)
+    const body = await response.json()
+    expect(body.payload.roles).toEqual(['user'])
+    expect(body.payload.perms).toEqual(perms)
+    expect(body.payload.id === userId && typeof body.token === 'string' && !!body.token.trim()).toBe(true)
+    browserToken = body.token
+  }
   await pinEditingLocale(page)
-  await injectTokenAndGo(page, token, `/multitable/${sheetId}/${view.id}`)
+  await injectTokenAndGo(page, browserToken, `/multitable/${sheetId}/${view.id}`)
   await expect(cell(a, text)).toHaveText('Alpha', { timeout: 15_000 })
   await expect(cell(b, text)).toHaveText('Beta')
-  return { client, sheetId, a, b, text, number, date, attachment, token, row, cell }
+  return { client, sheetId, viewId: view.id, a, b, text, number, date, attachment, token, row, cell }
 }
