@@ -321,6 +321,7 @@ describeIfDatabase('single-record PATCH formula recalculation', () => {
   const price = fieldId('price')
   const total = fieldId('total')
   const link = fieldId('link')
+  const secondLink = fieldId('second_link')
   const lookup = fieldId('lookup')
   const lookupFormula = fieldId('lookup_formula')
   const lookupProperty = { linkFieldId: link, targetFieldId: target, foreignSheetId: source }
@@ -383,7 +384,7 @@ describeIfDatabase('single-record PATCH formula recalculation', () => {
 
   afterAll(async () => {
     await q('DELETE FROM formula_dependencies WHERE sheet_id = $1', [derived])
-    await q('DELETE FROM meta_links WHERE field_id = $1', [link])
+    await q('DELETE FROM meta_links WHERE field_id IN ($1, $2)', [link, secondLink])
     await q('DELETE FROM meta_records WHERE sheet_id = ANY($1::text[])', [[source, derived]])
     await q('DELETE FROM meta_fields WHERE sheet_id = ANY($1::text[])', [[source, derived]])
     await q('DELETE FROM meta_sheets WHERE id = ANY($1::text[])', [[source, derived]])
@@ -475,6 +476,31 @@ describeIfDatabase('single-record PATCH formula recalculation', () => {
     expect(Object.keys(response.body.data).sort()).toEqual(['commentsScope', 'record'])
     expect(response.body.data.record.data).toEqual({ [note]: 'edited' })
     expect(response.body.data.record.version).toBe(2)
+  })
+
+  test('recalculates only the formulas reached through the links on each record', async () => {
+    const secondLookup = fieldId('second_lookup')
+    const secondFormula = fieldId('second_formula')
+    const edited = fixtureId('edited_source')
+    const first = fixtureId('linked_first')
+    const second = fixtureId('linked_second')
+    await seedField(secondLink, derived, 'Second link', 'link', 7, { foreignSheetId: source })
+    await seedField(secondLookup, derived, 'Second lookup', 'lookup', 8, { ...lookupProperty, linkFieldId: secondLink })
+    await seedField(secondFormula, derived, 'Second formula', 'formula', 9, { expression: `={${secondLookup}}+2` })
+    await q('INSERT INTO formula_dependencies (sheet_id, field_id, depends_on_field_id, depends_on_sheet_id) VALUES ($1,$2,$3,$1)',
+      [derived, secondFormula, secondLookup])
+    await seedRecord(edited, source, { [target]: 9 })
+    await seedRecord(first, derived, { [link]: [edited], [secondLink]: [otherSourceRecord], [lookupFormula]: 10, [secondFormula]: 83 })
+    await seedRecord(second, derived, { [link]: [otherSourceRecord], [secondLink]: [edited], [lookupFormula]: 74, [secondFormula]: 11 })
+    await q(`INSERT INTO meta_links (field_id, record_id, foreign_record_id)
+      VALUES ($1,$3,$5), ($2,$3,$6), ($1,$4,$6), ($2,$4,$5)`, [link, secondLink, first, second, edited, otherSourceRecord])
+
+    const response = await patch(source, edited, 1, { [target]: 30 })
+    expect(response.status, response.body.error?.code).toBe(200)
+    expect(await readField(first, derived, lookupFormula)).toBe(31)
+    expect(await readField(second, derived, secondFormula)).toBe(32)
+    expect.soft(await readField(first, derived, secondFormula)).toBe(83)
+    expect.soft(await readField(second, derived, lookupFormula)).toBe(74)
   })
 
   test('a source edit does not materialize a related formula evaluated with an older lookup definition', async () => {

@@ -3349,6 +3349,7 @@ function bindPatchDerivedSchema(
 type FormulaRecalcOptions = {
   requireComplete?: boolean
   patchSchema?: PatchDerivedSchema
+  affectedFieldIdsByRecord?: ReadonlyMap<string, ReadonlySet<string>>
 }
 
 /**
@@ -3391,7 +3392,7 @@ async function recalculateFormulaFields(
   // unchanged — the SAME taint discipline applies byte-for-byte to both callers.
   explicitFormulaFieldIds?: Set<string>,
   authorityAccess?: ResolvedRequestAccess,
-  { requireComplete = false, patchSchema }: FormulaRecalcOptions = {},
+  { requireComplete = false, patchSchema, affectedFieldIdsByRecord }: FormulaRecalcOptions = {},
 ): Promise<Array<{ recordId: string; data: Record<string, unknown> }>> {
   if (updatedRecordIds.length === 0) return []
   if (!explicitFormulaFieldIds && changedFieldIds.length === 0) return []
@@ -3484,9 +3485,15 @@ async function recalculateFormulaFields(
   for (const recordId of updatedRecordIds) {
     const hydrated = hydratedDataByRecord?.get(recordId)
     const formulaData: Record<string, unknown> = {}
-    // Keep the stored result of each incomplete formula without holding back its independent neighbours.
+    // Two records can link to the edited row through different fields. Only recalculate
+    // formulas reached through this record's links, even when the sheet was queried once.
+    const affected = affectedFieldIdsByRecord?.get(recordId)
+    const reached = affected && affected.size < changedFieldIds.length
+      ? formulaFieldsReferencingChangedFields(fields, dependentFormulaFieldIds, affected)
+      : dependentFormulaFieldIds
+    const canRecalculate = (id: string) => !patchSchema || (reached.has(id) && !!patchSchema([id], recordId))
     const eligible = patchSchema
-      ? new Set([...pureFormulaFieldIds].filter((id) => patchSchema([id], recordId)))
+      ? new Set([...pureFormulaFieldIds].filter(canRecalculate))
       : pureFormulaFieldIds
     if (eligible.size > 0) {
       const nextData = hydrated
@@ -3504,12 +3511,12 @@ async function recalculateFormulaFields(
       if (recData) {
         const updates: Record<string, unknown> = {}
         for (const [fieldId, call] of relationAggByField) {
-          if (patchSchema && !patchSchema([fieldId], recordId)) continue
+          if (!canRecalculate(fieldId)) continue
           const value = await resolveRelationAggregation(req, query, sheetId, recordId, recData, call, fields, authorityAccess, !!patchSchema)
           if (value !== undefined) updates[fieldId] = value
         }
         for (const fieldId of cliffFieldIds) {
-          if (patchSchema && !patchSchema([fieldId], recordId)) continue
+          if (!canRecalculate(fieldId)) continue
           updates[fieldId] = '#ERROR!' // composition deferred (Slice A is sole-call) — fail loud, never silent-wrong
         }
         // W0-1 L4-cov follow-up (post-merge review of #4438): the relation-agg materialization joins the
@@ -4599,7 +4606,7 @@ async function computeDependentLookupRollupRecords(
         hydratedDataByRecord,
         undefined,
         authorityAccess,
-        { requireComplete, patchSchema },
+        { requireComplete, patchSchema, affectedFieldIdsByRecord: patchSchema ? affectedFieldIdsByRecord : undefined },
       )
       formulaDataByRecord = new Map(formulaRecords.map((record) => [record.recordId, record.data]))
     }
