@@ -709,14 +709,15 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
       }
     }
     const checkoutOnly = await startGap()
-    expect(checkoutOnly).toBeGreaterThanOrEqual(checkoutMs)
+    // Allow 1 ms for timer granularity, as in the pool-occupancy case above.
+    expect(checkoutOnly).toBeGreaterThanOrEqual(checkoutMs - 1)
     expect(checkoutOnly).toBeLessThan(checkoutMs + 500)
     // index 0 is the first SET, index 1 the second
     const slowSecond = await startGap((index) => (index === 1 ? slowMs : 0))
-    expect(slowSecond).toBeGreaterThanOrEqual(checkoutMs)
+    expect(slowSecond).toBeGreaterThanOrEqual(checkoutMs - 1)
     expect(slowSecond).toBeLessThan(checkoutMs + 500) // not checkoutMs + slowMs
     const slowFirst = await startGap((index) => (index === 0 ? slowMs : 0))
-    expect(slowFirst).toBeGreaterThanOrEqual(checkoutMs + slowMs) // the slack, on the side of a larger charge
+    expect(slowFirst).toBeGreaterThanOrEqual(checkoutMs + slowMs - 1) // the slack, on the side of a larger charge
     expect(slowFirst).toBeLessThan(checkoutMs + slowMs + 500)
   })
 
