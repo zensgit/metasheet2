@@ -1,0 +1,91 @@
+{
+  "ok": true,
+  "scope": "OFFLINE_INTENT_REVIEW",
+  "promptSha256": "00e472d549645fa92b26b89c3fa5f4ab271d3f84c4a24841e2adc556a8405ddb",
+  "questionSetSha256": "e6f03ad24bb76176f88b20374006b4bf88925c208f65c044df049616185fd6c1",
+  "questions": 60,
+  "reviews": [
+    {
+      "all": {
+        "supported": {
+          "total": 40,
+          "correct": 40
+        },
+        "clarify": {
+          "total": 20,
+          "correct": 20
+        },
+        "falseAccepts": 0,
+        "count": {
+          "total": 20,
+          "correct": 20
+        },
+        "list": {
+          "total": 20,
+          "correct": 20
+        }
+      },
+      "localMisses": {
+        "supported": {
+          "total": 31,
+          "correct": 31
+        },
+        "clarify": {
+          "total": 20,
+          "correct": 20
+        },
+        "falseAccepts": 0,
+        "count": {
+          "total": 14,
+          "correct": 14
+        },
+        "list": {
+          "total": 17,
+          "correct": 17
+        }
+      }
+    },
+    {
+      "all": {
+        "supported": {
+          "total": 40,
+          "correct": 40
+        },
+        "clarify": {
+          "total": 20,
+          "correct": 20
+        },
+        "falseAccepts": 0,
+        "count": {
+          "total": 20,
+          "correct": 20
+        },
+        "list": {
+          "total": 20,
+          "correct": 20
+        }
+      },
+      "localMisses": {
+        "supported": {
+          "total": 31,
+          "correct": 31
+        },
+        "clarify": {
+          "total": 20,
+          "correct": 20
+        },
+        "falseAccepts": 0,
+        "count": {
+          "total": 14,
+          "correct": 14
+        },
+        "list": {
+          "total": 17,
+          "correct": 17
+        }
+      }
+    }
+  ],
+  "disagreements": 0,
+  "findings": []
+}

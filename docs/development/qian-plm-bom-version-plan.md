@@ -500,3 +500,29 @@ node --test scripts/ops/qian-assistant-model-eval.test.mjs scripts/ops/qian-nlu-
 版本 `591ef4f34` 通过 568 项前端测试（含 50 组对话、193 轮）、184 项 Node 检查、15 项 Python 检查和 10 项 Chromium 用例。三种报告均在 320、390、768、1280 像素下验证筛选和重置。未读取客户数据，未部署。
 
 [验证摘要](../../artifacts/qian-pilot-20261213/validation-replay/summary.json) · [本地评分](../../artifacts/qian-pilot-20261213/validation-replay/report.json) · [本地缺口清单](../../artifacts/qian-pilot-20261213/validation-replay/findings.csv)
+
+## 后端提示词与双份独立盲判 · 2026-12-13
+
+在企业模型预检为 `disabled` 的环境中，用同一 Codex 模型的两个独立会话判断同一组 60 道合成题。每个会话可见整批题目，题序分别打乱，均只提供后端完整提示词和编号。答卷提交后才对照标准答案。每题提示词均与修改前 `4093f0d8f` 逐字一致。
+
+| 判断范围 | 评审 A | 评审 B |
+|---|---:|---:|
+| 可回答题的采购意图 | 40/40 | 40/40 |
+| 其中本地未识别的可回答题 | 31/31 | 31/31 |
+| 应澄清的边界题 | 20/20 | 20/20 |
+
+两份答卷无分歧。样本量仍为 60 题。两次评审使用相同模型，且能看到其他问句，结果只反映这批提示词的意图判断。数量和清单分组按题目要求划分，展示形式仍由用户选择。本地规则直接命中仍为 9/40。企业模型未收到题目，准确率和延迟未知。
+
+### 重放与复核
+
+`pnpm verify:qian-review --prepare <新目录>` 在本地生成打乱题序的 `questions.json` 和空白 `answers.json`。每份评审单独生成，按编号填写单个意图。答卷绑定提示词摘要。缺题、重复编号、未知意图或提示词变化均拒绝评分。评审之间有分歧或任一判断与标注不符时，报告保留题号和各自的判断。两人都答错也会列出。
+
+```sh
+pnpm --silent verify:qian-review \
+  --review artifacts/qian-pilot-20261213/intent-review/review-a.json \
+  --review artifacts/qian-pilot-20261213/intent-review/review-b.json
+```
+
+后端通过真实 Express 路由串行验证全部 60 题，模型调用由本地模拟响应代替。逐题核对到达模型调用层的提示词和响应顺序，确认没有传入题号和答案。版本 `e92a91bd4` 通过 114 项后端单测、53 项隔离 PostgreSQL 测试、189 项 Node 检查、15 项 Python 检查和 50 组对话的 193 轮回放。未读客户数据，未部署。
+
+[验证摘要](../../artifacts/qian-pilot-20261213/intent-review/summary.json) · [逐组评分](../../artifacts/qian-pilot-20261213/intent-review/score.json) · [答卷 A](../../artifacts/qian-pilot-20261213/intent-review/review-a.json) · [答卷 B](../../artifacts/qian-pilot-20261213/intent-review/review-b.json)

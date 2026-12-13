@@ -1,0 +1,126 @@
+{
+  "scope": "OFFLINE_INTENT_REVIEW",
+  "revision": "e92a91bd4",
+  "promptRevision": "09a3f468a",
+  "promptMatchesRevision": "4093f0d8f",
+  "frozenValidation": "cab1222c9",
+  "reviewMethod": {
+    "agents": "TWO_SEPARATE_CODEX_CONTEXTS",
+    "sameModel": true,
+    "shuffledOrders": true,
+    "sharedQuestionCount": 60,
+    "answerKeyIncluded": false,
+    "eachReviewerSawFullBatch": true,
+    "intentOnly": true,
+    "providerCalls": 0,
+    "disagreements": 0
+  },
+  "localDirect": {
+    "total": 40,
+    "correct": 9
+  },
+  "reviewResults": [
+    {
+      "all": {
+        "supported": {
+          "total": 40,
+          "correct": 40
+        },
+        "clarify": {
+          "total": 20,
+          "correct": 20
+        },
+        "falseAccepts": 0,
+        "count": {
+          "total": 20,
+          "correct": 20
+        },
+        "list": {
+          "total": 20,
+          "correct": 20
+        }
+      },
+      "localMisses": {
+        "supported": {
+          "total": 31,
+          "correct": 31
+        },
+        "clarify": {
+          "total": 20,
+          "correct": 20
+        },
+        "falseAccepts": 0,
+        "count": {
+          "total": 14,
+          "correct": 14
+        },
+        "list": {
+          "total": 17,
+          "correct": 17
+        }
+      }
+    },
+    {
+      "all": {
+        "supported": {
+          "total": 40,
+          "correct": 40
+        },
+        "clarify": {
+          "total": 20,
+          "correct": 20
+        },
+        "falseAccepts": 0,
+        "count": {
+          "total": 20,
+          "correct": 20
+        },
+        "list": {
+          "total": 20,
+          "correct": 20
+        }
+      },
+      "localMisses": {
+        "supported": {
+          "total": 31,
+          "correct": 31
+        },
+        "clarify": {
+          "total": 20,
+          "correct": 20
+        },
+        "falseAccepts": 0,
+        "count": {
+          "total": 14,
+          "correct": 14
+        },
+        "list": {
+          "total": 17,
+          "correct": 17
+        }
+      }
+    }
+  ],
+  "enterprise": {
+    "readiness": "disabled",
+    "questionsSent": 0,
+    "accuracy": null,
+    "p95Ms": null
+  },
+  "tests": {
+    "expressValidationQuestions": 60,
+    "provider": "MOCK",
+    "nodePassed": 189,
+    "pythonPassed": 15,
+    "backendUnitPassed": 114,
+    "isolatedPostgresPassed": 53,
+    "isolatedPostgresFiles": 5,
+    "isolatedPostgresSkipped": 0,
+    "dialoguesPassed": 50,
+    "verifiedTurns": 193,
+    "backendTargetedTypecheck": true,
+    "lint": true
+  },
+  "customerDataRead": false,
+  "deployed": false
+}

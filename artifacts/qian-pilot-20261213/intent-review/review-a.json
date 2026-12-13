@@ -1,0 +1,246 @@
+{
+  "schema": "qian-intent-review/v1",
+  "promptSha256": "00e472d549645fa92b26b89c3fa5f4ab271d3f84c4a24841e2adc556a8405ddb",
+  "answers": [
+    {
+      "id": "check-045",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-013",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-030",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-040",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-033",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-060",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-058",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-003",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-016",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-026",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-059",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-025",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-023",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-052",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-056",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-017",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-020",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-051",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-002",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-012",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-004",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-006",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-046",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-047",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-055",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-019",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-014",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-054",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-038",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-032",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-028",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-005",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-011",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-022",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-021",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-041",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-036",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-024",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-035",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-043",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-037",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-050",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-039",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-031",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-001",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-008",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-049",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-018",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-029",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-044",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-007",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-053",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-010",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-009",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-042",
+      "intent": "clarify"
+    },
+    {
+      "id": "check-015",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-034",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-027",
+      "intent": "unfinished_purchases"
+    },
+    {
+      "id": "check-048",
+      "intent": "unanswered_purchases"
+    },
+    {
+      "id": "check-057",
+      "intent": "unanswered_purchases"
+    }
+  ]
+}
