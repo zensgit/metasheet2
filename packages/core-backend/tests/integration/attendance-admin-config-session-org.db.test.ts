@@ -238,7 +238,10 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
     it('team availability renders a member in a group without a stored rule', async () => {
       const result = await send(other, 'GET', 'team-availability?' + range + '&groupId=' + groupId)
       expect(result.status, result.body.error?.code).toBe(200)
-      expect(result.body.data).toMatchObject({ members: 1, items: [{ date: day, userId: other.userId }] })
+      expect(result.body.data).toMatchObject({
+        members: 1, items: [{ date: day, userId: other.userId, state: 'scheduled' }],
+        summary: [{ date: day, scheduled: 1, rest: 0, availableFormal: 1 }],
+      })
     })
 
     it('rule-set and comprehensive-hours previews calculate using the built-in working day', async () => {
@@ -286,6 +289,21 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
       expect((await pool.query('SELECT id FROM attendance_import_batches WHERE org_id=$1', [other.orgId])).rows).toEqual([])
     })
 
+    it('import preview still uses the borrowed Tokyo rule for the date and punch instant with enforcement off', async () => {
+      try {
+        await activate(false)
+        const preview = await send(other, 'POST', 'import/preview', {
+          rows: [{ userId: other.userId, workDate: day + 'T23:00:00Z', fields: { firstInAt: '09:00' } }],
+        })
+        expect(preview.status, preview.body.error?.code).toBe(200)
+        expect(preview.body.data.items).toMatchObject([{
+          userId: other.userId, workDate: '2040-02-15', firstInAt: '2040-02-15T00:00:00.000Z', isWorkday: false,
+        }])
+      } finally {
+        await activate(true)
+      }
+    })
+
     it('dispatch creation in shadow posture requires an org rule for the unfrozen attribution snapshot', async () => {
       // The rollout-state audit is immutable. Use a dedicated org in this suite's disposable DB.
       const orgId = randomUUID()
@@ -321,7 +339,7 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
           [flowId, orgId],
         )
         const response = await fixture.request('/api/attendance/schedule-dispatch-requests', minted.body.token, {
-          orgId, operationId: randomUUID(), userId: other.userId, targetScheduleGroupId: scheduleGroupId,
+          operationId: randomUUID(), userId: other.userId, targetScheduleGroupId: scheduleGroupId,
           targetShiftId, startDate: workDate, endDate: workDate, approvalFlowId: flowId,
         })
         expectRequired(response)
@@ -330,10 +348,37 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
       } finally {
         if (priorAllowlist === undefined) delete process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED
         else process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED = priorAllowlist
-        await pool.query('DELETE FROM attendance_approval_flows WHERE id=$1', [flowId])
-        await pool.query('DELETE FROM attendance_schedule_groups WHERE id=$1', [scheduleGroupId])
-        await pool.query('DELETE FROM attendance_shifts WHERE id=$1', [targetShiftId])
-        await pool.query('DELETE FROM user_orgs WHERE org_id=$1 AND user_id=$2', [orgId, other.userId])
+        const client = await pool.connect()
+        try {
+          await client.query('BEGIN')
+          const { rows: [state] } = await client.query(`
+            SELECT current_database() AS database,
+                   EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots WHERE org_id=$1) AS has_snapshot`, [orgId])
+          expect(state.database).toBe(scratch.name)
+          if (state.has_snapshot) {
+            // A successful shadow create leaves an immutable FK child of the request.
+            const table = 'attendance_request_calculation_snapshots'
+            const guard = 'trg_attendance_request_calculation_snapshots_deny_mutation'
+            await client.query(`ALTER TABLE ${table} DISABLE TRIGGER ${guard}`)
+            await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [orgId])
+            await client.query(`ALTER TABLE ${table} ENABLE TRIGGER ${guard}`)
+          }
+          await client.query('DELETE FROM attendance_schedule_dispatch_requests WHERE org_id=$1', [orgId])
+          await client.query('DELETE FROM attendance_requests WHERE org_id=$1', [orgId])
+          await client.query('DELETE FROM approval_assignments WHERE instance_id IN (SELECT id FROM approval_instances WHERE org_id=$1)', [orgId])
+          await client.query('DELETE FROM approval_records WHERE instance_id IN (SELECT id FROM approval_instances WHERE org_id=$1)', [orgId])
+          await client.query('DELETE FROM approval_instances WHERE org_id=$1', [orgId])
+          await client.query('DELETE FROM attendance_approval_flows WHERE id=$1', [flowId])
+          await client.query('DELETE FROM attendance_schedule_groups WHERE id=$1', [scheduleGroupId])
+          await client.query('DELETE FROM attendance_shifts WHERE id=$1', [targetShiftId])
+          await client.query('DELETE FROM user_orgs WHERE org_id=$1 AND user_id=$2', [orgId, other.userId])
+          await client.query('COMMIT')
+        } catch (error) {
+          await client.query('ROLLBACK')
+          throw error
+        } finally {
+          client.release()
+        }
       }
     })
 
@@ -342,13 +387,15 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
       const error = { status: 422, code: required }
       const { runAttendanceReportSyncScheduledTriggerForOrg } = plugin.__attendanceReportFieldCatalogForTests
       const at = new Date(day + 'T09:00:00Z')
-      await expect(runAttendanceReportSyncScheduledTriggerForOrg({}, queryDb, other.orgId, console, { cadence: 'daily' }, at))
+      await expect(runAttendanceReportSyncScheduledTriggerForOrg(
+        {}, queryDb, other.orgId, console, { cadence: 'daily' }, at, undefined, { enforceSessionOrg: true },
+      ))
         .rejects.toMatchObject(error)
       await expect(plugin.__attendanceW4c2LegacyAttributionForTests.deriveLegacyLivePunchAttributionV1(queryDb, {
-        orgId: other.orgId, userId: other.userId, occurredAt: at, requestTimezone: 'UTC',
+        orgId: other.orgId, userId: other.userId, occurredAt: at, requestTimezone: 'UTC', enforceSessionOrg: true,
       })).rejects.toMatchObject(error)
       await expect(plugin.__attendanceWorkDateResolverForTests.runAutoAbsenceForOrgDate(queryDb, {
-        orgId: other.orgId, workDate: day, skipDedup: true,
+        orgId: other.orgId, workDate: day, skipDedup: true, enforceSessionOrg: true,
       })).rejects.toMatchObject(error)
       expect((await pool.query('SELECT id FROM plugin_attendance_report_sync_jobs WHERE org_id=$1', [other.orgId])).rows).toEqual([])
       expect((await pool.query('SELECT id FROM attendance_records WHERE org_id=$1', [other.orgId])).rows).toEqual([])
@@ -374,7 +421,7 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
     it('freezes the built-in lateness thresholds for a legacy shift', async () => {
       const { buildW4ShadowFrozenContextV1 } = requireCjs('../../../../plugins/plugin-attendance/index.cjs').__attendanceW4c2LivePunchAdaptersForTests
       const result = await buildW4ShadowFrozenContextV1(queryDb, {
-        orgId: other.orgId, userId: other.userId, shiftId, workDate: day, timezone: 'UTC', isWorkday: true,
+        orgId: other.orgId, userId: other.userId, shiftId, workDate: day, timezone: 'UTC', isWorkday: true, enforceSessionOrg: true,
       })
       expect(result).toMatchObject({ severeLateThresholdMinutes: 30, absenceLateThresholdMinutes: 60 })
     })
@@ -400,6 +447,34 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
       } finally {
         warn.mockRestore()
         await pool.query('DELETE FROM approval_instances WHERE id=$1', [instanceId])
+      }
+    })
+
+    it('core decision trace reports an undeterminable rule under enforce and the shared source with enforce off', async () => {
+      const recordId = randomUUID()
+      const trace = () => send(other, 'GET', 'decision-trace?category=today_status&workDate=' + day)
+      try {
+        await pool.query(
+          `INSERT INTO attendance_records (id, org_id, user_id, work_date, status, is_workday)
+           VALUES ($1,$2,$3,$4,'normal',true)`, [recordId, other.orgId, other.userId, day],
+        )
+        const enforced = await trace()
+        expect(enforced.status, enforced.body.error?.code).toBe(200)
+        expect(enforced.body.data).toMatchObject({
+          conclusion: { status: 'normal' }, confidence: 'undeterminable',
+          basis: expect.arrayContaining([{ source: { kind: 'rule_live', ref: 'none' }, version: { posture: 'undeterminable' } }]),
+        })
+
+        vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'false')
+        const legacy = await trace()
+        expect(legacy.status, legacy.body.error?.code).toBe(200)
+        expect(legacy.body.data).toMatchObject({
+          conclusion: { status: 'normal' }, confidence: 'partial',
+          basis: expect.arrayContaining([{ source: { kind: 'rule_live', ref: 'global_default_rule' }, version: { posture: 'current_live_no_history' } }]),
+        })
+      } finally {
+        vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
+        await pool.query('DELETE FROM attendance_records WHERE id=$1', [recordId])
       }
     })
   })

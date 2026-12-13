@@ -122,7 +122,7 @@ it('AOI-8 makeup anomaly lookup rethrows the missing default 422 and swallows un
   try {
     await attendancePlugin.activate(context)
     const facts = attendancePlugin.__attendanceMakeupPunchForTests.deriveMakeupAnomalyFacts
-    const input = { orgId: 'makeup-fixture', userId: 'employee', workDate: '2026-02-02' }
+    const input = { orgId: 'makeup-fixture', userId: 'employee', workDate: '2026-02-02', enforceSessionOrg: true }
     const query = vi.fn(async () => [] as unknown[])
     await expect(facts({ query }, input)).rejects.toMatchObject({
       status: 422, code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED',
@@ -517,7 +517,8 @@ it.each([false, true])('AOI-8 group rule facts freeze the expected lateness thre
   }
 })
 
-it('AOI-8 scheduled report sync counts each missing default and continues to the next org', async () => {
+it('AOI-8 registered report sync forwards enforce and counts each missing default before continuing', async () => {
+  const ruleBinds: unknown[][] = []
   const harness = createHarness({ answer(sql, params) {
     if (sql === 'SELECT value FROM system_configs WHERE key = $1' && params[0] === 'attendance.settings') {
       return [{ value: JSON.stringify({ reportSync: { scheduledTrigger: { enabled: true, maxOrgsPerRun: 2 } } }) }]
@@ -525,6 +526,7 @@ it('AOI-8 scheduled report sync counts each missing default and continues to the
     if (sql === 'SELECT DISTINCT org_id FROM attendance_rules ORDER BY org_id') {
       return [{ org_id: 'org-a' }, { org_id: 'org-b' }]
     }
+    if (sql.includes('WHERE is_default = true AND org_id = $1')) ruleBinds.push(params)
   } })
   const registerJob = vi.fn((_job: { name: string; run: () => Promise<unknown> }) => () => {})
   Object.assign(harness.context.services, { attendanceScheduler: { registerJob } })
@@ -538,10 +540,12 @@ it('AOI-8 scheduled report sync counts each missing default and continues to the
     const [recorder] = shadowLib.getActiveSessionOrgShadowRecordersForTestingV1()
     expect(await recorder.flush()).toEqual({ ok: true })
     const scheduled = registerJob.mock.calls.find(([job]) => job.name === 'attendance-report-sync-scheduled')![0]
+    delete process.env.ATTENDANCE_SESSION_ORG_ENFORCE_V1
     const refused = { claimed: false, reason: 'error', error: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' }
     await expect(scheduled.run()).resolves.toMatchObject({
       ran: true, orgs: [{ orgId: 'org-a', ...refused }, { orgId: 'org-b', ...refused }],
     })
+    expect(ruleBinds).toEqual([['org-a'], ['org-b']])
     expect(recorder.snapshotForTesting().deltas).toContainEqual({
       day: expect.any(String), routeFamily: 'default_rule_required', fingerprint: 'call_site=scheduled-report',
       outcome: 'reached', categories: { call_site: 'scheduled-report' }, count: 2,

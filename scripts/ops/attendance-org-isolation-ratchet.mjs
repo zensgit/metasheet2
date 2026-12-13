@@ -322,11 +322,21 @@ export function loadTypeScript(load = defaultTypeScriptLoader) {
 
 // ---- token shapes ----
 
+const DISPLAY_RULE_OPTION = 'allowBuiltinRuleForDisplay'
+const DISPLAY_RULE_TOKEN = DISPLAY_RULE_OPTION + ':'
+const LENIENT_RULE_TOKEN = "loadDefaultRule(..., 'lenient')"
+const RULE_HELPER_OPTIONS = new Map([
+  ['resolveWorkContext', 0],
+  ['resolveEffectiveCalendar', 1],
+  ['buildWorkContextPrefetch', 1],
+])
+
 /** The syntax-node meaning of a token (see COUNTS in the header); throws on an unknown spelling. */
 export function parseToken(token) {
   let match
+  if (token === DISPLAY_RULE_TOKEN) return { kind: 'displayRuleOption' }
+  if (token === LENIENT_RULE_TOKEN) return { kind: 'lenientRuleMode' }
   if ((match = /^'([^'\\]*)'$/.exec(token))) return { kind: 'literal', value: match[1] }
-  if ((match = /^([\w$]+):$/.exec(token))) return { kind: 'option', name: match[1] }
   if ((match = /^([\w$]+)\($/.exec(token))) return { kind: 'call', name: match[1] }
   if ((match = /^([\w$]+) \?\?$/.exec(token))) return { kind: 'nullish', name: match[1] }
   if (/^[a-z0-9]+(?:-[a-z0-9]+)+$/i.test(token)) return { kind: 'header', value: token.toLowerCase() }
@@ -517,7 +527,7 @@ export function analyzeText(text, { kind = 'js', label = 'text', tokens = [], he
       throw new Error(`AOI ratchet: ${label} has an HTML-like comment opener (<!--) in code at line ${htmlComment}; Node reads it as a line comment and this parser does not; failing closed`)
     }
   }
-  const result = collectFacts(ts, sourceFile, tokens, helperCalls)
+  const result = collectFacts(ts, sourceFile, tokens, helperCalls, label)
   ANALYSIS_CACHE.set(key, result)
   if (ANALYSIS_CACHE.size > ANALYSIS_CACHE_SIZE) ANALYSIS_CACHE.delete(ANALYSIS_CACHE.keys().next().value)
   return result
@@ -545,11 +555,12 @@ function htmlLikeCommentOpenLine(ts, sourceFile) {
   return found
 }
 
-function collectFacts(ts, sourceFile, tokenList, helperCalls) {
+function collectFacts(ts, sourceFile, tokenList, helperCalls, label) {
   const lineOf = (node) => sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1
   const parsed = [...new Set([...tokenList, ...SEAL_TOKENS])].map((token) => ({ token, ...parseToken(token) }))
   const byKind = (kind) => parsed.filter((entry) => entry.kind === kind)
-  const options = byKind('option')
+  const checkDisplayOptions = tokenList.includes(DISPLAY_RULE_TOKEN)
+  const directDisplayKeys = new Set()
   const words = byKind('word')
   const calls = byKind('call')
   const members = byKind('member')
@@ -691,6 +702,20 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
     const literal = node ? skipOuter(ts, node) : null
     return literal && (ts.isStringLiteral(literal) || ts.isNoSubstitutionTemplateLiteral(literal)) ? literal.text : null
   }
+  // Unknown keys, spreads and whole option bags could carry the display permission into a strict read.
+  const checkRuleHelperOptions = (call, position) => {
+    const options = skipOuter(ts, call.arguments[position])
+    if (!options || !ts.isObjectLiteralExpression(options)
+      || options.properties.some(property => !property.name || [null, '__proto__'].includes(keyText(ts, property.name)))) {
+      throw new Error(`AOI ratchet: ${label}:${lineOf(call)} rule helper requires an object literal with explicit option keys; failing closed`)
+    }
+    for (const property of options.properties) {
+      if (!ts.isPropertyAssignment(property) || keyText(ts, property.name) !== DISPLAY_RULE_OPTION) continue
+      const key = ts.isComputedPropertyName(property.name) ? skipOuter(ts, property.name.expression) : property.name
+      directDisplayKeys.add(key)
+      hit(DISPLAY_RULE_TOKEN, lineOf(key))
+    }
+  }
   const routeKeyOf = (call) => {
     const first = stringValue(call.arguments[0])
     if (first === null) return null
@@ -805,15 +830,15 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
         pushedAnchor = true
       }
     }
-    // A named option counts where a caller supplies it. Helper-side reads are free.
-    if (options.length) {
-      let suppliedName
-      if (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
-        suppliedName = keyText(ts, node.name)
-      } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-        suppliedName = memberName(ts, skipOuter(ts, node.left))
-      }
-      for (const entry of options) if (entry.name === suppliedName) hit(entry.token, lineOf(node))
+    if (checkDisplayOptions && node.text === DISPLAY_RULE_OPTION && (ts.isIdentifier(node) || isLiteralKey(ts, node))
+      && !directDisplayKeys.has(node)) {
+      const access = node.parent
+      const comparison = access.parent
+      const modeReader = functionStack.at(-1) === 'contextRuleReadMode' && ts.isPropertyAccessExpression(access)
+        && access.name === node && ts.isIdentifier(access.expression) && access.expression.text === 'options'
+        && ts.isBinaryExpression(comparison) && comparison.left === access
+        && comparison.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken && comparison.right.kind === ts.SyntaxKind.TrueKeyword
+      if (!modeReader) throw new Error(`AOI ratchet: ${label}:${lineOf(node)} ${DISPLAY_RULE_OPTION} must be a direct rule helper option; failing closed`)
     }
     if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) {
       const name = node.text
@@ -849,6 +874,12 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
       }
       const named = calleeName(node.expression)
       if (named) {
+        if (checkDisplayOptions && ts.isIdentifier(callee) && RULE_HELPER_OPTIONS.has(named.name)) {
+          checkRuleHelperOptions(node, RULE_HELPER_OPTIONS.get(named.name))
+        }
+        if (named.name === 'loadDefaultRule' && stringValue(node.arguments[3]) === 'lenient') {
+          hit(LENIENT_RULE_TOKEN, lineOf(node.arguments[3]))
+        }
         if (named.name === 'resolveAttendanceReportOrgV1') {
           const route = anchorStack.at(-1)?.route
           if (route) reportRoutes.add(route)

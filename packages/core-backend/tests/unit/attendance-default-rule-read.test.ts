@@ -23,7 +23,7 @@ function database(own: typeof row | Error | null, shared: typeof row | null = sh
 }
 
 type Db = ReturnType<typeof database>
-type Input = { enforceSessionOrg: boolean; defaultRule?: typeof supplied | null }
+type Input = { enforceSessionOrg?: unknown; defaultRule?: typeof supplied | null }
 
 const helpers = {
   work: async (db: Db, options: Input) => (await resolveWorkContext({
@@ -46,11 +46,17 @@ describe.each(Object.entries(helpers))('AOI-8 %s helper', (_name, resolve) => {
     }
   })
 
-  it('reuses a supplied rule and reads its own stored rule when needed', async () => {
+  it('reads its own stored rule even without a valid posture', async () => {
     const db = database(row)
-    await expect(resolve(db, { enforceSessionOrg: true, defaultRule: supplied })).resolves.toBe(supplied.timezone)
-    expect(db.query.mock.calls.filter(([sql]) => sql.includes('FROM attendance_rules'))).toEqual([])
-    await expect(resolve(db, { enforceSessionOrg: true })).resolves.toBe(row.timezone)
+    await expect(resolve(db, { enforceSessionOrg: null })).resolves.toBe(row.timezone)
+    expect(db.query.mock.calls.filter(([sql]) => sql.includes('FROM attendance_rules')).map(([, binds]) => binds)).toEqual([[orgId]])
+  })
+
+  it.each([undefined, null, 'false', 0])('rejects a non-boolean posture (%s) before considering a shared rule', async enforceSessionOrg => {
+    const db = database(null)
+    const result = resolve(db, { enforceSessionOrg })
+    await expect(result).rejects.toBeInstanceOf(TypeError)
+    await expect(result).rejects.toThrow('explicit boolean enforceSessionOrg')
     expect(db.query.mock.calls.filter(([sql]) => sql.includes('FROM attendance_rules')).map(([, binds]) => binds)).toEqual([[orgId]])
   })
 
@@ -64,6 +70,12 @@ describe.each(Object.entries(helpers))('AOI-8 %s helper', (_name, resolve) => {
   it('borrows the stored shared rule with enforcement off', async () => {
     await expect(resolve(database(null), { enforceSessionOrg: false })).resolves.toBe(sharedRow.timezone)
   })
+})
+
+it.each(['work', 'prefetch'] as const)('reuses a supplied rule in the %s helper', async helper => {
+  const db = database(null)
+  await expect(helpers[helper](db, { enforceSessionOrg: true, defaultRule: supplied })).resolves.toBe(supplied.timezone)
+  expect(db.query.mock.calls.filter(([sql]) => sql.includes('FROM attendance_rules'))).toEqual([])
 })
 
 // The pre-AOI-8 reader issued these two distinct statements, including whitespace.
@@ -90,6 +102,8 @@ it('preserves the legacy borrow query bytes, bind order, and complete mapped row
   expect(fallback.defaultRule).not.toHaveProperty('id')
 })
 
-it('keeps the legacy calendar read when a standalone caller supplies a rule with enforcement off', async () => {
+it('ignores a supplied calendar rule in both postures', async () => {
   await expect(helpers.calendar(database(null), { enforceSessionOrg: false, defaultRule: supplied })).resolves.toBe(sharedRow.timezone)
+  await expect(helpers.calendar(database(null), { enforceSessionOrg: true, defaultRule: supplied }))
+    .rejects.toMatchObject({ status: 422, code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' })
 })

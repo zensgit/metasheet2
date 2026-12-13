@@ -666,9 +666,6 @@ let importUploadCleanupInterval = null
 // of `activate()` (see that call site's own P3-1 comment), and again in `deactivate()`, so a
 // throwing reactivation can never leak the prior activation's interval.
 let attendanceSessionOrgShadowRecorder = null
-// Standalone helpers share the plugin activation posture. Registered operations also carry
-// their activation's value, so an in-flight read keeps its posture across a reload.
-let defaultRuleOrgEnforced = false
 let autoShiftAutoWriteSchedulerUnregister = null
 let attendanceReportDigestSchedulerUnregister = null
 let reportSyncScheduledTriggerSchedulerUnregister = null
@@ -14927,7 +14924,7 @@ async function loadActiveCurrentAttendanceRecordForMakeupAnomalyFacts(trx, { org
   return port.loadForMakeupAnomalyFacts(pluginQueryAdapter(trx), { orgId, userId, workDate })
 }
 
-async function deriveMakeupAnomalyFacts(trx, { orgId, userId, workDate, enforceSessionOrg = defaultRuleOrgEnforced }) {
+async function deriveMakeupAnomalyFacts(trx, { orgId, userId, workDate, enforceSessionOrg }) {
   const facts = new Set()
   const record = await loadActiveCurrentAttendanceRecordForMakeupAnomalyFacts(trx, { orgId, userId, workDate })
   if (record) {
@@ -14959,7 +14956,7 @@ async function deriveMakeupAnomalyFacts(trx, { orgId, userId, workDate, enforceS
         facts.add('missing_check_out')
       }
     } catch (error) {
-      if (enforceSessionOrg && error instanceof HttpError && error.status === 422 && error.code === 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED') throw error
+      if (enforceSessionOrg === true && error instanceof HttpError && error.status === 422 && error.code === 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED') throw error
       // fail-closed: leave facts empty
     }
   }
@@ -15641,7 +15638,7 @@ async function saveTemplateLibrary(db, orgId, templates, userId = null, sourceVe
   return stored
 }
 
-async function loadDefaultRule(db, orgId, callSite, mode = 'strict', enforceSessionOrg = defaultRuleOrgEnforced) {
+async function loadDefaultRule(db, orgId, callSite, mode, enforceSessionOrg) {
   const targetOrg = orgId || DEFAULT_ORG_ID
   try {
     const rows = await db.query(
@@ -15653,10 +15650,13 @@ async function loadDefaultRule(db, orgId, callSite, mode = 'strict', enforceSess
        LIMIT 1`,
       [targetOrg]
     )
-    if (!rows.length && enforceSessionOrg && mode !== 'lenient') {
+    if (!rows.length && typeof enforceSessionOrg !== 'boolean') {
+      throw new TypeError('Default rule lookup requires an explicit boolean enforceSessionOrg')
+    }
+    if (!rows.length && enforceSessionOrg === true && mode !== 'lenient') {
       throw new HttpError(422, 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED')
     }
-    if (!rows.length && !enforceSessionOrg && targetOrg !== DEFAULT_ORG_ID) {
+    if (!rows.length && enforceSessionOrg === false && targetOrg !== DEFAULT_ORG_ID) {
       const fallbackRows = await db.query(
         `SELECT id, name, timezone, work_start_time, work_end_time, late_grace_minutes,
                 early_grace_minutes, severe_late_threshold_minutes, absence_late_threshold_minutes, rounding_minutes, working_days, is_default, org_id
@@ -16136,7 +16136,7 @@ function getPunchShiftWindow(context, workDate, fallbackTimezone) {
 
 // A what-if preview may have only a simulated rule (no published shift or open
 // record). Use the same rotation > assignment > rule precedence as resolveWorkContext.
-function createRulePreviewDateResolver(db, orgId, defaultRule) {
+function createRulePreviewDateResolver(db, orgId, defaultRule, enforceSessionOrg) {
   const byUser = new Map()
   async function profileFor(userId, date) {
     if (!byUser.has(userId)) byUser.set(userId, new Map())
@@ -16186,7 +16186,7 @@ function createRulePreviewDateResolver(db, orgId, defaultRule) {
     async contextFor(userId, workDate) {
       const cached = byUser.get(userId)?.get(workDate)
       // The selected date still takes the ordinary calculation/segment gates.
-      return resolveWorkContext({ db, orgId, userId, workDate, defaultRule,
+      return resolveWorkContext({ db, orgId, userId, workDate, defaultRule, enforceSessionOrg,
         publishedProfile: cached?.published, publishedSourcesAbsent: cached?.published === null })
     },
   }
@@ -16563,6 +16563,7 @@ async function rehydrateResolvedWorkDateContext({
   userId,
   resolution,
   defaultRule,
+  enforceSessionOrg,
 }) {
   const baseContext = await resolveWorkContext({
     db,
@@ -16570,6 +16571,7 @@ async function rehydrateResolvedWorkDateContext({
     userId,
     workDate: resolution.workDate,
     defaultRule,
+    enforceSessionOrg,
   })
   const resolvedShift = await loadShiftById(db, orgId, resolution.shiftId)
   if (!resolvedShift) {
@@ -16596,6 +16598,7 @@ async function resolvePunchWorkDateByShiftWindow(options) {
     context,
     defaultRule,
     timezone,
+    enforceSessionOrg,
   } = options
 
   if (!userId || !workDate || !(occurredAt instanceof Date) || Number.isNaN(occurredAt.getTime())) {
@@ -16619,6 +16622,7 @@ async function resolvePunchWorkDateByShiftWindow(options) {
       userId,
       resolution,
       defaultRule,
+      enforceSessionOrg,
     })
     const nextTimezone = typeof nextContext?.rule?.timezone === 'string'
       && nextContext.rule.timezone.trim()
@@ -17349,7 +17353,7 @@ async function applyAutoShiftMatchingItems(db, {
   enforceEditWindow,
   resolveActorAccess,
   assertDispatchAllowed,
-  enforceSessionOrg = false,
+  enforceSessionOrg,
 }) {
   const windowAccess = await enforceEditWindow(items.map((item) => item.workDate))
   if (!windowAccess) return null
@@ -18292,7 +18296,7 @@ function mapAttendanceRulesMePunchPolicy(settings) {
   }
 }
 
-async function loadAttendanceRulesMeSummary(db, { orgId, userId, workDate }) {
+async function loadAttendanceRulesMeSummary(db, { orgId, userId, workDate, enforceSessionOrg }) {
   const warnings = []
   const membershipRows = await db.query(
     `SELECT 1
@@ -18340,7 +18344,7 @@ async function loadAttendanceRulesMeSummary(db, { orgId, userId, workDate }) {
     warnings.push({ code: 'SCHEDULE_GROUP_WINDOW_OVERLAP', severity: 'warning' })
   }
 
-  const context = await resolveWorkContext({ db, orgId, userId, workDate })
+  const context = await resolveWorkContext({ db, orgId, userId, workDate, enforceSessionOrg })
   if (context.source === 'rule') warnings.push({ code: 'DEFAULT_RULE_FALLBACK', severity: 'info' })
 
   const configuredGroupRuleRows = attendanceGroupRows.filter(row => row.rule_set_id)
@@ -18611,10 +18615,8 @@ async function resolveEffectiveCalendar(db, args) {
       : []
   }
   const multiShiftDay = normalizeMultiShiftDaySetting(settings?.multiShiftDay)
-  const enforceSessionOrg = args.enforceSessionOrg ?? defaultRuleOrgEnforced
-  const suppliedRule = enforceSessionOrg ? args.defaultRule : null
-  const defaultRule = targetDays ? null : suppliedRule ?? await loadDefaultRule(
-    db, orgId, 'effective-calendar', contextRuleReadMode(args), enforceSessionOrg,
+  const defaultRule = targetDays ? null : await loadDefaultRule(
+    db, orgId, 'effective-calendar', contextRuleReadMode(args), args.enforceSessionOrg,
   )
   const dates = enumerateAttendanceCalendarDateRange(from, to)
   const holidaysByDate = targetDays ? new Map() : await loadHolidayMapByDates(db, orgId, dates)
@@ -19812,6 +19814,7 @@ async function loadAttendanceComprehensivePlannedMinutesByUser(db, orgId, userId
     userIds,
     workDates,
     defaultRule,
+    enforceSessionOrg,
   })
   const plannedMinutesByUser = new Map()
   const plannedDetailsByUser = new Map()
@@ -19902,7 +19905,7 @@ function attendanceDistinctPeriodStarts(from, to, startFn) {
 // does NOT reuse resolveWorkContextFromPrefetch/calculateAttendancePlannedMinutesFromWorkContext:
 // those are effective-calendar primitives and may zero an explicit assignment on a holiday/policy
 // rest day. This cap measures the explicit load the admin is trying to save.
-async function projectExplicitScheduledMinutesByUser(db, orgId, userId, from, to, enforceSessionOrg, ruleOrgEnforced) {
+async function projectExplicitScheduledMinutesByUser(db, orgId, userId, from, to, { enforceSessionOrg, ruleOrgEnforced }) {
   const workDates = enumerateAttendanceCalendarDateRange(from, to)
   let prefetched
   if (enforceSessionOrg) {
@@ -19921,7 +19924,9 @@ async function projectExplicitScheduledMinutesByUser(db, orgId, userId, from, to
     }
   } else {
     const defaultRule = await loadDefaultRule(db, orgId, 'scheduled-minutes', 'lenient', ruleOrgEnforced)
-    const context = await buildWorkContextPrefetch(db, { orgId, userIds: [userId], workDates, defaultRule })
+    const context = await buildWorkContextPrefetch(db, {
+      orgId, userIds: [userId], workDates, defaultRule, enforceSessionOrg: ruleOrgEnforced,
+    })
     prefetched = context.prefetched
   }
   const items = []
@@ -19981,13 +19986,14 @@ async function enforceShiftComplianceCap(db, { orgId, userId, fromDate, toDate, 
   const explicitTo = normalizeDateOnly(toDate)
   const boundedTo = addDaysToDateKey(from, SHIFT_COMPLIANCE_DAILY_WINDOW_DAYS) || from
   const affectedTo = explicitTo && explicitTo >= from && explicitTo < boundedTo ? explicitTo : boundedTo
+  const projectionOptions = { enforceSessionOrg, ruleOrgEnforced }
 
   const exceeded = (granularity, capMinutes, projectedMinutes, periodStart, periodEnd) =>
     new ShiftComplianceCapExceeded({ granularity, capMinutes, projectedMinutes, periodStart, periodEnd, userId })
 
   // DAILY — the worst single explicitly-scheduled day in the affected window.
   if (dailyCap != null) {
-    const { items } = await projectExplicitScheduledMinutesByUser(db, orgId, userId, from, affectedTo, enforceSessionOrg, ruleOrgEnforced)
+    const { items } = await projectExplicitScheduledMinutesByUser(db, orgId, userId, from, affectedTo, projectionOptions)
     for (const day of items) {
       if (day.plannedMinutes > dailyCap) throw exceeded('daily', dailyCap, day.plannedMinutes, day.date, day.date)
     }
@@ -19997,7 +20003,7 @@ async function enforceShiftComplianceCap(db, { orgId, userId, fromDate, toDate, 
   if (weeklyCap != null) {
     for (const weekStart of attendanceDistinctPeriodStarts(from, affectedTo, attendanceWeekStartKey)) {
       const weekEnd = addDaysToDateKey(weekStart, 6)
-      const { total } = await projectExplicitScheduledMinutesByUser(db, orgId, userId, weekStart, weekEnd, enforceSessionOrg, ruleOrgEnforced)
+      const { total } = await projectExplicitScheduledMinutesByUser(db, orgId, userId, weekStart, weekEnd, projectionOptions)
       if (total > weeklyCap) throw exceeded('weekly', weeklyCap, total, weekStart, weekEnd)
     }
   }
@@ -20006,7 +20012,7 @@ async function enforceShiftComplianceCap(db, { orgId, userId, fromDate, toDate, 
   if (monthlyCap != null) {
     for (const monthStart of attendanceDistinctPeriodStarts(from, affectedTo, attendanceMonthStartKey)) {
       const monthEnd = attendanceMonthEndKey(monthStart)
-      const { total } = await projectExplicitScheduledMinutesByUser(db, orgId, userId, monthStart, monthEnd, enforceSessionOrg, ruleOrgEnforced)
+      const { total } = await projectExplicitScheduledMinutesByUser(db, orgId, userId, monthStart, monthEnd, projectionOptions)
       if (total > monthlyCap) throw exceeded('monthly', monthlyCap, total, monthStart, monthEnd)
     }
   }
@@ -23744,6 +23750,7 @@ async function deriveLegacyLivePunchAttributionV1(trx, { orgId, userId, occurred
     userId,
     workDate: calendarWorkDate,
     defaultRule,
+    enforceSessionOrg,
   })
   return { rule: context.rule, punchWorkDateResolution: resolution }
 }
@@ -24283,6 +24290,7 @@ async function runAutoAbsenceForOrgDate(db, options) {
       userId: row.user_id,
       workDate,
       defaultRule: rule,
+      enforceSessionOrg: options.enforceSessionOrg,
       holidayOverride: holiday,
       calendarOverrides,
     })
@@ -24422,7 +24430,7 @@ async function runAutoAbsenceForOrgDate(db, options) {
   }
 }
 
-function scheduleAutoAbsence({ db, logger, emit, w4Boundary, strictTime }) {
+function scheduleAutoAbsence({ db, logger, emit, w4Boundary, strictTime, enforceSessionOrg }) {
   clearAutoAbsenceSchedule()
   const settings = settingsCache.value
   if (!settings.autoAbsence?.enabled) return
@@ -24449,6 +24457,7 @@ function scheduleAutoAbsence({ db, logger, emit, w4Boundary, strictTime }) {
             orgId: plan.orgId,
             workDate,
             rule: plan.rule,
+            enforceSessionOrg,
             logger,
             emit,
             w4Boundary,
@@ -25956,7 +25965,6 @@ module.exports = {
       return attendanceSessionOrgEnforce ? orgId : extractRequestedPunchOrgIdV1(req)
     }
 
-    defaultRuleOrgEnforced = attendanceSessionOrgEnforce
     const attendanceJobOrgFanout = readAttendanceJobOrgFanoutFlagV1()
     if (attendanceOrgResolutionShadowMode === SHADOW_MODE_SHADOW) {
       // Built now so the routes below can observe; started (first beat, timer) only once this
@@ -26122,6 +26130,7 @@ module.exports = {
 	        userId: args.userId,
 	        workDate: args.workDate,
 	        defaultRule,
+	        enforceSessionOrg: attendanceSessionOrgEnforce,
 	      })
 	      if (!workContext) throw new HttpError(503,'ATTENDANCE_TIMEZONE_CONTEXT_UNPREPARED','ATTENDANCE_TIMEZONE_CONTEXT_UNPREPARED')
 	      const timezone =
@@ -26534,6 +26543,23 @@ module.exports = {
         : null
 
     const authorizedRequestTimezoneSubjects = new WeakMap()
+    const resolveTimezoneWorkContext = (input, referenceSegments) => resolveWorkContext({
+      db: input.db,
+      orgId: input.orgId,
+      userId: input.userId,
+      workDate: input.workDate,
+      defaultRule: input.defaultRule,
+      timezoneContext: input.timezoneContext,
+      calendarOverrides: input.calendarOverrides,
+      strictSources: input.strictSources,
+      scopeContext: input.scopeContext,
+      publishedProfile: input.publishedProfile,
+      publishedSourcesAbsent: input.publishedSourcesAbsent,
+      holidayPrefetched: input.holidayPrefetched,
+      holidayOverride: input.holidayOverride,
+      enforceSessionOrg: attendanceSessionOrgEnforce,
+      referenceSegments,
+    })
     attendanceTimezoneRuntime = createAttendanceTimezoneRuntime({
       HttpError,
       authorizeRequestTarget: async (trx,{orgId,userId}) => {
@@ -26561,7 +26587,7 @@ module.exports = {
           throw new HttpError(503,'ATTENDANCE_TIMEZONE_RUNTIME_UNAVAILABLE','ATTENDANCE_TIMEZONE_RUNTIME_UNAVAILABLE')
         }
         const posture = await resolvePosture(input.db,input.orgId)
-        return resolveWorkContext({...input,referenceSegments:posture.referenceSegments === true})
+        return resolveTimezoneWorkContext(input, posture.referenceSegments === true)
       },
       prepareRuleContextBatch: async (trx,orgId) => {
         const resolvePosture = attendanceW4SegmentCalculationPort?.resolveTimezoneSegmentReferencePosture
@@ -26575,7 +26601,7 @@ module.exports = {
           if (input.db !== trx || input.orgId !== orgId) {
             throw new HttpError(503,'ATTENDANCE_TIMEZONE_RUNTIME_UNAVAILABLE','ATTENDANCE_TIMEZONE_RUNTIME_UNAVAILABLE')
           }
-          return resolveWorkContext({...input,referenceSegments:posture.referenceSegments === true})
+          return resolveTimezoneWorkContext(input, posture.referenceSegments === true)
         }
       },
       loadShiftById:(trx,orgId,shiftId) => loadShiftById(trx,orgId,shiftId,true),
@@ -30560,6 +30586,7 @@ module.exports = {
 	            userId: rowUserId,
 	            workDate,
 	            defaultRule: ruleOverride,
+	            enforceSessionOrg: attendanceSessionOrgEnforce,
 	          })
 
 	          const mapped = applyFieldMappings(row.fields ?? {}, mapping)
@@ -40459,7 +40486,8 @@ module.exports = {
               if (frozenTarget) return { rule: frozenTarget.rule, isWorkingDay: frozenTarget.isWorkingDay, holiday: null }
               return resolveWorkContext({
                 db: trx, orgId, userId: requestRow.user_id, workDate: requestRow.work_date,
-                defaultRule: baseRule, referenceSegments: decisionReferenceSegments,
+                defaultRule: baseRule, enforceSessionOrg: attendanceSessionOrgEnforce,
+                referenceSegments: decisionReferenceSegments,
               })
             }
             // Legacy approval reads even for schedule-only requests. Preserve its query order.
@@ -43686,7 +43714,7 @@ module.exports = {
             : baseRule
 
           const events = Array.isArray(parsed.data.events) ? parsed.data.events : []
-          const previewDates = createRulePreviewDateResolver(db, orgId, ruleOverride)
+          const previewDates = createRulePreviewDateResolver(db, orgId, ruleOverride, attendanceSessionOrgEnforce)
           const buckets = new Map()
           for (const [index, event] of events.entries()) {
             const occurred = parseDateInput(event.occurredAt)
@@ -44340,6 +44368,7 @@ module.exports = {
               userId: rowUserId,
               workDate,
               defaultRule: ruleOverride,
+              enforceSessionOrg: attendanceSessionOrgEnforce,
             })
             const mapped = applyFieldMappings(row.fields ?? {}, mapping)
             const valueFor = (key) => {
@@ -45923,11 +45952,14 @@ module.exports = {
               userMapSourceFields: config.userMapSourceFields,
               mappingProfileId: config.mappingProfileId ?? 'dingtalk_api_columns',
             }
-            const normalizedRows = await resolveImportCalendarRows(allRows, payload, orgId, true, requesterId)
+            const calendar = await resolveImportCalendarRows(allRows, payload, orgId, true, requesterId, attendanceSessionOrgEnforce)
+            const calendarError = attendanceSessionOrgEnforce ? calendar.calendarError : null
+            if (calendarError && calendarError.code !== 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED') throw calendarError
+            const normalizedRows = attendanceSessionOrgEnforce ? calendar.rows : calendar
             payload.rows = normalizedRows
 	        const scopedAccess = await assertAttendanceImportCommitAllowed(req, res, {
 	          orgId,
-	          rows: normalizedRows,
+	          rows: calendarError ? calendar.scopeRows ?? normalizedRows : normalizedRows,
 	          payload,
 	          fallbackUserId: requesterId,
 	          actorAccess: importAccess,
@@ -45941,6 +45973,7 @@ module.exports = {
 	          })
 	          return
 	        }
+            if (calendarError) throw calendarError
             if (parsed.data.dryRun) {
               const runResult = await updateIntegrationRun(db, run.id, {
                 status: partialErrors.length ? 'partial' : 'success',
@@ -53285,7 +53318,9 @@ module.exports = {
             const attendanceTimeContext = await attendanceTimezoneReadContext.readCurrentTimezoneContext(trx, {
               orgId, userId, occurredAt,
             })
-            const summary = await loadAttendanceRulesMeSummary(trx, { orgId, userId, workDate: resolvedForDate })
+            const summary = await loadAttendanceRulesMeSummary(trx, {
+              orgId, userId, workDate: resolvedForDate, enforceSessionOrg: attendanceSessionOrgEnforce,
+            })
             const target = await attendanceTimezoneRuntime.readTargetTimezoneContext(trx, { orgId, userId, workDate: resolvedForDate })
             const targetFacts = attendanceTimezoneRuntime.requestTargetFactsFor(trx)
             const source = targetFacts?.frame?.context?.source ?? targetFacts?.window?.source ?? null
@@ -53455,7 +53490,10 @@ module.exports = {
         if (!actorAccess) return
         try {
           const saved = await updateAttendanceSettings(db, parsed.data, {orgId:actorAccess.orgId,actorId:actorAccess.userId})
-          scheduleAutoAbsence({ db, logger, emit: emitEvent, w4Boundary: w4LiveScheduledBoundary, strictTime: attendanceW4SegmentCalculationPort })
+          scheduleAutoAbsence({
+            db, logger, emit: emitEvent, w4Boundary: w4LiveScheduledBoundary,
+            strictTime: attendanceW4SegmentCalculationPort, enforceSessionOrg: attendanceSessionOrgEnforce,
+          })
           scheduleHolidaySync({ db, logger, emit: emitEvent, strictTime: attendanceW4SegmentCalculationPort })
           emitEvent('attendance.settings.updated', {
             settings: saved,
@@ -53641,7 +53679,10 @@ module.exports = {
 
 	    try {
 	      await getSettings(db)
-	      scheduleAutoAbsence({ db, logger, emit: emitEvent, w4Boundary: w4LiveScheduledBoundary, strictTime: attendanceW4SegmentCalculationPort })
+	      scheduleAutoAbsence({
+	        db, logger, emit: emitEvent, w4Boundary: w4LiveScheduledBoundary,
+	        strictTime: attendanceW4SegmentCalculationPort, enforceSessionOrg: attendanceSessionOrgEnforce,
+	      })
 	      scheduleHolidaySync({ db, logger, emit: emitEvent, strictTime: attendanceW4SegmentCalculationPort })
 	      scheduleImportUploadCleanup()
 	      if (autoShiftAutoWriteSchedulerUnregister) {
@@ -53787,7 +53828,6 @@ module.exports = {
   },
 
 	  async deactivate() {
-    defaultRuleOrgEnforced = false
     attendanceW4SegmentCalculationPortRef?.registerTimezoneSourceGuard?.(null)
 	    clearAutoAbsenceSchedule()
 	    clearHolidaySyncSchedule()

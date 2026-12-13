@@ -256,6 +256,7 @@ describeIfDatabase('W2 AttendanceWorkDateResolver (real DB)', () => {
   it('scheduled absence consumes ambiguity and writes no absent record', async () => {
     const emitted: Array<{ name: string; payload: Record<string, unknown> }> = []
     const result = await helpers.runAutoAbsenceForOrgDate(db, {
+      enforceSessionOrg: false,
       orgId: orgA,
       workDate: '2026-07-17',
       skipDedup: true,
@@ -319,6 +320,7 @@ describeIfDatabase('W2 AttendanceWorkDateResolver (real DB)', () => {
     }
 
     const result = await helpers.runAutoAbsenceForOrgDate(malformedCandidateDb, {
+      enforceSessionOrg: false,
       orgId: orgA,
       workDate,
       skipDedup: true,
@@ -364,6 +366,7 @@ describeIfDatabase('W2 AttendanceWorkDateResolver (real DB)', () => {
 
     try {
       const result = await helpers.runAutoAbsenceForOrgDate(db, {
+        enforceSessionOrg: false,
         orgId: orgA,
         workDate,
         skipDedup: true,
