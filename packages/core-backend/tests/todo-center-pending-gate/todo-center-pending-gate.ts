@@ -1101,6 +1101,32 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
       }
     })
 
+    it('separates a read PLM item from an unread platform item for the same viewer', async () => {
+      const id = `todo-center-pending-gate-mixed-${suffix}`
+      const token = await devToken(baseUrl, v1.id)
+      await seedInstance({ ...instance1, id, sourceSystem: 'plm' })
+      try {
+        await seedAssignment({ instanceId: id, assignmentType: 'user', assigneeId: v1.id, nodeKey: SHARED_SEAT_NODE_KEY })
+        await seedApprovalRead(v1.id, id)
+        const expected = {
+          all: { count: 2, unreadCount: 1 },
+          platform: { count: 1, unreadCount: 1 },
+          plm: { count: 1, unreadCount: 0 },
+        }
+        for (const source of ['all', 'platform', 'plm'] as const) {
+          const { status, body } = await fetchPendingCount(baseUrl, token, source)
+          expect(status).toBe(200)
+          expect(body).toMatchObject(expected[source])
+        }
+        const payload = await buildApprovalCountsUpdatedPayload({ userId: v1.id, reason: 'mark-read' })
+        expect(payload?.countsBySourceSystem).toEqual(expected)
+      } finally {
+        await pool().query('DELETE FROM approval_reads WHERE instance_id = $1', [id])
+        await pool().query('DELETE FROM approval_assignments WHERE instance_id = $1', [id])
+        await pool().query('DELETE FROM approval_instances WHERE id = $1', [id])
+      }
+    })
+
     it('class ① — user seat, pending, published, non-handler node ⇒ count 1', async () => {
       const token = await devToken(baseUrl, v1.id)
       const me = await fetchMe(baseUrl, token)
