@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { require as loadTs } from 'tsx/cjs/api'
 import { evaluate, questionSetSha256, rulesForCases } from './qian-assistant-model-eval.mjs'
 
 const script = fileURLToPath(new URL('./qian-assistant-model-eval.mjs', import.meta.url))
@@ -95,12 +96,9 @@ test('synthetic questions are unique and balanced across languages and styles', 
 })
 
 test('every route intent and clarification category covers both styles in both languages', () => {
-  const route = readFileSync(
-    new URL('../../packages/core-backend/src/routes/business-assistant.ts', import.meta.url),
-    'utf8',
+  const { stockPreparationIntents: routeIntents } = loadTs(
+    '../../packages/core-backend/src/multitable/stock-preparation-intent.ts', import.meta.url,
   )
-  const [, declaration] = route.match(/const stockPreparationIntents = \[([^\]]+)\] as const/)
-  const routeIntents = [...declaration.matchAll(/'([^']+)'/g)].map(([, intent]) => intent)
   const procurement = ['unanswered_purchases', 'unfinished_purchases']
   const categories = [
     'ambiguous_previous_batch', 'compound_or_filtered', 'cross_project',
