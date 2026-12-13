@@ -2,13 +2,30 @@ name: Multitable editing end-to-end
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/multitable-editing-e2e.yml'
+      - 'scripts/verify-multitable-editing-e2e.sh'
+      - 'packages/core-backend/tests/e2e/editing-report.mjs'
+      - 'packages/core-backend/tests/e2e/playwright.config.ts'
+      - 'packages/core-backend/tests/e2e/playwright.editing.config.ts'
+      - 'packages/core-backend/tests/e2e/multitable-helpers.ts'
+      - 'packages/core-backend/tests/e2e/multitable-grid-editing.e2e.spec.ts'
+      - 'packages/core-backend/tests/e2e/multitable-record-drawer.e2e.spec.ts'
+      - 'packages/core-backend/tests/e2e/multitable-attachments.e2e.spec.ts'
+      - 'packages/core-backend/tests/e2e/multitable-session-switch.e2e.spec.ts'
+      - 'packages/core-backend/tests/unit/multitable-e2e-helper-env.test.ts'
 
 permissions:
   contents: read
 
 jobs:
   multitable-editing-e2e:
-    name: Multitable grid and drawer editing (Chromium)
+    name: Multitable grid and drawer editing (${{ matrix.browser }})
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
     runs-on: ubuntu-24.04 # pinned: Playwright 1.57 cannot install deps on ubuntu-26.04 (2026-11-16); unpin after a Playwright bump
     timeout-minutes: 25
     services:
@@ -29,6 +46,25 @@ jobs:
       DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/multitable_editing_test
     steps:
       - uses: actions/checkout@v4
+      # The test PR and the product fix both target main. Never update either
+      # ref from this job. Refuse a different implementation or a partial patch.
+      - name: Verify the two product files with the pending reload fix
+        if: >-
+          github.event_name == 'pull_request' && github.base_ref == 'main' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.head_ref == 'codex/multitable-editing-e2e-20261213'
+        env:
+          RELOAD_FIX: dde8d00d8e4115f2a8f7333a39a91fd954a8c8b5
+          TEST_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=2 origin "$RELOAD_FIX"
+          files=(apps/web/src/multitable/composables/useMultitableGrid.ts apps/web/src/multitable/views/MultitableWorkbench.vue)
+          if ! git diff --quiet "$RELOAD_FIX" -- "${files[@]}"; then
+            git diff "$RELOAD_FIX^" "$RELOAD_FIX" -- "${files[@]}" | git apply
+          fi
+          git diff --quiet "$RELOAD_FIX" -- "${files[@]}"
+          echo "Tests $TEST_HEAD with reload implementation $RELOAD_FIX" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@v4
         with:
           node-version: 20.x
@@ -41,13 +77,15 @@ jobs:
           touch "$RUNNER_TEMP/empty-npmrc"
           echo "NPM_CONFIG_USERCONFIG=$RUNNER_TEMP/empty-npmrc" >> "$GITHUB_ENV"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec playwright install chromium --with-deps
+      - run: pnpm exec playwright install ${{ matrix.browser }} --with-deps
       - run: bash scripts/verify-multitable-editing-e2e.sh
+        env:
+          EDITING_BROWSER: ${{ matrix.browser }}
       - name: Upload editing evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: multitable-editing-evidence
+          name: multitable-editing-evidence-${{ matrix.browser }}
           path: artifacts/multitable-editing/run.*/evidence/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7

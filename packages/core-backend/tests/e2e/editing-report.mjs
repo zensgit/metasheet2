@@ -5,6 +5,8 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const out = process.argv[2]
+const browser = process.argv[4] ?? 'chromium'
+const allowedBrowsers = ['chromium', 'firefox', 'webkit']
 const { config, errors, stats, suites } = JSON.parse(readFileSync(join(out, 'results.json'), 'utf8'))
 const expected = {
   'multitable-grid-editing.e2e.spec.ts': 6,
@@ -30,7 +32,7 @@ for (const { file, specs } of suites) {
     const [test] = spec.tests
     const result = test?.results[0]
     const passed = typeof spec.id === 'string' && spec.id.length > 0 && spec.ok && spec.tests.length === 1
-      && test.projectName === 'chromium' && test.expectedStatus === 'passed'
+      && test.projectName === browser && test.expectedStatus === 'passed'
       && test.status === 'expected' && test.results.length === 1
       && result.status === 'passed' && result.retry === 0 && result.errors.length === 0
     ids.add(spec.id)
@@ -46,9 +48,9 @@ const complete = Object.entries(expected).every(([file, count]) =>
   cases.filter(item => item.file === file && item.passed).length === count)
 const total = Object.values(expected).reduce((sum, count) => sum + count, 0)
 const ok = process.argv[3] === '0' && complete && cases.length === total && ids.size === total && errors.length === 0
-  && config.projects[0]?.name === 'chromium'
+  && allowedBrowsers.includes(browser) && config.projects[0]?.name === browser
   && config.workers === 1 && config.projects.length === 1 && config.projects[0].retries === 0 && !config.shard
   && stats.expected === total && stats.skipped === 0 && stats.unexpected === 0 && stats.flaky === 0
-writeFileSync(join(out, 'evidence', 'report.json'), JSON.stringify({ ok, cases }, null, 2))
+writeFileSync(join(out, 'evidence', 'report.json'), JSON.stringify({ ok, browser: allowedBrowsers.includes(browser) ? browser : null, cases }, null, 2))
 console.log(`Editing checks passed ${cases.filter(item => item.passed).length}/${total}, gate ${ok ? 'passed' : 'failed'}`)
 if (!ok) process.exitCode = 1

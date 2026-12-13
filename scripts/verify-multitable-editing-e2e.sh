@@ -3,6 +3,11 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
+browser=${EDITING_BROWSER-chromium}
+case "$browser" in
+  chromium|firefox|webkit) ;;
+  *) echo 'Unsupported editing browser' >&2; exit 2 ;;
+esac
 export FE_BASE_URL="${FE_BASE_URL:-http://127.0.0.1:18893}"
 export API_BASE_URL="${API_BASE_URL:-http://127.0.0.1:18943}"
 result=2
@@ -119,14 +124,12 @@ export PLAYWRIGHT_JSON_OUTPUT_FILE="$out/results.json"
 status=0
 (
   cd packages/core-backend
-  npx --no-install playwright test --config tests/e2e/playwright.config.ts \
-    multitable-grid-editing.e2e.spec.ts multitable-record-drawer.e2e.spec.ts \
-    multitable-attachments.e2e.spec.ts multitable-session-switch.e2e.spec.ts \
-    --browser=chromium --workers=1 --retries=0 --trace=retain-on-failure --reporter=list,json --output="$out/results"
+  npx --no-install playwright test --config tests/e2e/playwright.editing.config.ts \
+    --browser="$browser" --workers=1 --retries=0 --trace=retain-on-failure --reporter=list,json --output="$out/results"
 ) > "$out/playwright.log" 2>&1 || status=$?
 if [[ ! -s "$out/results.json" ]]; then
   echo 'No Playwright report' >&2
   exit 2
 fi
-node packages/core-backend/tests/e2e/editing-report.mjs "$out" "$status" || status=1
+node packages/core-backend/tests/e2e/editing-report.mjs "$out" "$status" "$browser" || status=1
 if [[ "$status" == 0 ]]; then result=0; else result=1; fi

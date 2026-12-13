@@ -119,13 +119,13 @@ describe('multitable E2E helper environment bootstrap', () => {
 
 const groups = [['grid-editing', 6], ['record-drawer', 5], ['attachments', 3], ['session-switch', 3]] as const
 
-function suites() {
+function suites(projectName = 'chromium') {
   return groups.map(([name, count]) => ({
     file: `multitable-${name}.e2e.spec.ts`,
     specs: Array.from({ length: count }, (_, i) => ({
       id: `${name}-${i + 1}`, ok: true, line: i + 1,
       tests: [{
-        projectName: 'chromium', status: 'expected', expectedStatus: 'passed',
+        projectName, status: 'expected', expectedStatus: 'passed',
         results: [{ status: 'passed', retry: 0, errors: [], attachments: [] }],
       }],
     })),
@@ -133,19 +133,24 @@ function suites() {
 }
 
 type Rows = ReturnType<typeof suites>
-type Report = { ok: boolean, cases: { file: string, line: number, passed: boolean }[] }
+type Report = { ok: boolean, browser: string | null, cases: { file: string, line: number, passed: boolean }[] }
+type RunOptions = { browser?: string, projectName?: string, configName?: string }
 
-function run(tune?: (rows: Rows) => void, code = '0', errors: string[] = []) {
+function run(tune?: (rows: Rows) => void, code = '0', errors: string[] = [], options?: RunOptions) {
+  const projectName = options?.projectName ?? 'chromium'
+  const configName = options?.configName ?? projectName
   const dir = mkdtempSync(join(tmpdir(), 'editing-report-'))
   try {
-    const rows = suites()
+    const rows = suites(projectName)
     tune?.(rows)
     writeFileSync(join(dir, 'results.json'), JSON.stringify({
-      config: { workers: 1, projects: [{ name: 'chromium', retries: 0 }], shard: null },
+      config: { workers: 1, projects: [{ name: configName, retries: 0 }], shard: null },
       errors, stats: { expected: 17, unexpected: 0, skipped: 0, flaky: 0 }, suites: rows,
     }))
     mkdirSync(join(dir, 'evidence'))
-    const child = spawnSync(process.execPath, ['tests/e2e/editing-report.mjs', dir, code])
+    const args = ['tests/e2e/editing-report.mjs', dir, code]
+    if (options && 'browser' in options) args.push(options.browser ?? '')
+    const child = spawnSync(process.execPath, args)
     const report = JSON.parse(readFileSync(join(dir, 'evidence', 'report.json'), 'utf8')) as Report
     return { status: child.status, report }
   } finally {
@@ -158,8 +163,53 @@ describe('editing report', () => {
     const got = run()
     expect(got.status).toBe(0)
     expect(got.report.ok).toBe(true)
+    expect(got.report.browser).toBe('chromium')
     expect(got.report.cases).toHaveLength(17)
     expect(got.report.cases.every((item) => item.passed)).toBe(true)
+  })
+
+  it.each(['chromium', 'firefox', 'webkit'] as const)('accepts an explicit %s invocation', (browser) => {
+    const got = run(undefined, '0', [], { browser, projectName: browser })
+    expect(got.status).toBe(0)
+    expect(got.report.ok).toBe(true)
+    expect(got.report.browser).toBe(browser)
+    expect(got.report.cases).toHaveLength(17)
+    expect(got.report.cases.every((item) => item.passed)).toBe(true)
+  })
+
+  it('rejects an unsupported project even when the results match it', () => {
+    const got = run(undefined, '0', [], { browser: 'chrome', projectName: 'chrome' })
+    expect(got.status).toBe(1)
+    expect(got.report.ok).toBe(false)
+    expect(got.report.browser).toBeNull()
+    expect(got.report.cases).toHaveLength(17)
+    expect(got.report.cases.every((item) => item.passed)).toBe(true)
+  })
+
+  it('rejects an empty browser even when the results match it', () => {
+    const got = run(undefined, '0', [], { browser: '', projectName: '' })
+    expect(got.status).toBe(1)
+    expect(got.report.ok).toBe(false)
+    expect(got.report.browser).toBeNull()
+    expect(got.report.cases.every((item) => item.passed)).toBe(true)
+  })
+
+  it('rejects a config project that differs from the requested browser', () => {
+    const got = run(undefined, '0', [], { browser: 'firefox', projectName: 'firefox', configName: 'webkit' })
+    expect(got.status).toBe(1)
+    expect(got.report.ok).toBe(false)
+    expect(got.report.browser).toBe('firefox')
+    expect(got.report.cases.every((item) => item.passed)).toBe(true)
+  })
+
+  it('rejects a test project that differs from the requested browser', () => {
+    const got = run((rows) => {
+      rows[1].specs[0].tests[0].projectName = 'webkit'
+    }, '0', [], { browser: 'firefox', projectName: 'firefox' })
+    expect(got.status).toBe(1)
+    expect(got.report.ok).toBe(false)
+    expect(got.report.browser).toBe('firefox')
+    expect(got.report.cases.filter((item) => !item.passed)).toHaveLength(1)
   })
 
   it.each<[string, ((rows: Rows) => void) | undefined, string, string[]]>([

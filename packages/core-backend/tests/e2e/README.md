@@ -51,9 +51,12 @@ The script obtains `AUTH_TOKEN` at runtime. Optionally provide `SECOND_AUTH_TOKE
 local identity. Otherwise the switch tests request a distinct development token.
 
 The four files exercise grid commits, cancellation and undo, drawer writes and conflicts,
-attachment uploads and removal, and account changes during queued edits. The manual,
-non-required **Multitable editing end-to-end** workflow uses one Chromium worker without
-retries. GitHub can dispatch it only after the workflow is present on the default branch.
+attachment uploads and removal, and account changes during queued edits. The optional
+**Multitable editing end-to-end** workflow runs for editing test changes and manual dispatch.
+Each job uses a fresh database and one worker without retries. Install the selected engine
+and set `EDITING_BROWSER` to `chromium` (default), `firefox` or `webkit` to reproduce a job.
+The conflict case requires the reload fix in #7210. While the two PRs are open, the editing
+PR checks the two product files against the pinned fix in the temporary runner only.
 A skipped or missing case fails the run. Exit codes are 0 for a complete pass, 1 for a failed
 check and 2 for setup failure.
 

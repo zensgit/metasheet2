@@ -110,8 +110,7 @@ async function rejectAndReload(page: Page, grid: Grid, version: number, save: ()
   await expect(grid.cell(a, text)).toContainText('from elsewhere')
 }
 
-// Reload currently updates the grid but leaves the rejected draft in the drawer field.
-test.fixme('a drawer conflict preserves the newer title and reloads it into the field', async ({ page, request }) => {
+test('a drawer conflict preserves the newer title and reloads it into the field', async ({ page, request }) => {
   const grid = await seedEditingGrid(page, request)
   const title = await openDrawer(page, grid)
   const version = await overwriteTitle(grid)
