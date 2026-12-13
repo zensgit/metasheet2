@@ -1,5 +1,5 @@
 /**
- * AOI-0 shadow v2 against real PostgreSQL (ADR census-and-adr v3.1 §3.5).
+ * AOI-0 / AOI-5 shadow v2 against real PostgreSQL (ADR census-and-adr v3.1 §3.5).
  *
  * One real MetaSheetServer boots with the attendance plugin in shadow mode. The cases prove what a
  * fake database cannot:
@@ -57,6 +57,9 @@ const COUNTERS = 'attendance_session_org_shadow_counters'
 const SAMPLES = 'attendance_session_org_shadow_samples'
 const RUNS = 'attendance_session_org_shadow_runs'
 const APPROVE = 'POST /api/attendance/requests/:id/approve'
+const EDIT = 'PUT /api/attendance/requests/:id'
+const CANCEL = 'POST /api/attendance/requests/:id/cancel'
+const DELETE = 'DELETE /api/attendance/requests/:id'
 const NO_SLOT_CANCEL = 'point=row;operation_kind=request_cancel;route_variant=none'
 
 // Same absolute path as the plugin's own require, so this is the module instance the routes use.
@@ -67,8 +70,11 @@ type HttpResponse = { status: number; body?: any; raw: string }
 function requestJson(url: string, options: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<HttpResponse> {
   return new Promise((resolve, reject) => {
     const target = new URL(url)
+    const headers = options.body === undefined ? options.headers : {
+      ...options.headers, 'Content-Length': String(Buffer.byteLength(options.body)),
+    }
     const req = http.request(
-      { method: options.method || 'GET', hostname: target.hostname, port: target.port, path: `${target.pathname}${target.search}`, headers: options.headers },
+      { method: options.method || 'GET', hostname: target.hostname, port: target.port, path: `${target.pathname}${target.search}`, headers },
       (res) => {
         let data = ''
         res.on('data', (chunk) => { data += chunk })
@@ -85,7 +91,7 @@ function requestJson(url: string, options: { method?: string; headers?: Record<s
   })
 }
 
-describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and process death (real PostgreSQL)', () => {
+describeDb('Attendance session org shadow v2 — request slots, no-session entry, atomic beat and process death (real PostgreSQL)', () => {
   let server: MetaSheetServer | undefined
   let pool: Pool | undefined
   let baseUrl = ''
@@ -103,7 +109,8 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
   const approverRelationBC = randomUUID()
   const approverRelationCB = randomUUID()
   const approvers = [approverCommit, approverRollback, approverRetry, approverRelationBC, approverRelationCB]
-  const allUsers = [requester, requesterC, ...approvers]
+  const editSubjects = { commit: randomUUID(), rollback: randomUUID(), retry: randomUUID() }
+  const allUsers = [requester, requesterC, ...approvers, ...Object.values(editSubjects)]
   const ruleIds = [randomUUID(), randomUUID(), randomUUID()]
   const seededDefaultRuleIds: string[] = []
   const childFamilies: string[] = []
@@ -331,6 +338,7 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
       pool!.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true) ON CONFLICT DO NOTHING', [userId, orgId])
     await member(requester, orgB)
     await member(requesterC, orgC)
+    for (const subject of Object.values(editSubjects)) await member(subject, orgA)
     // The approvers belong to orgA only, and their session claims orgA. To decide a request of
     // orgB today they must hold the platform admin role: the decision identity and access checks
     // (resolveStableCrossUserPosture, resolveRequestDecisionActorAccess in the plugin) admit a
@@ -392,7 +400,10 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     expect(delta(before, await totals(APPROVE))).toEqual({ attempted: 1, started: 1, written: 1 })
     const sample = await sampleFor(APPROVE, approverCommit)
     // enforcement would answer 404 for a row of another org (ADR §2.2), whatever the selector
-    expect(sample.categories).toMatchObject({ claim: 'present', selector: 'absent', proposed: 'not_found', row: 'different', txn: 'commit' })
+    expect(sample.categories).toMatchObject({
+      claim: 'present', selector: 'absent', proposed: 'not_found', row: 'different', txn: 'commit',
+      applicant: 'other', actor_posture: 'attendance_admin', w4_posture: 'legacy',
+    })
     expect(sample).toMatchObject({ target_source: 'claim', membership_bucket: '1', row_org_membership: 'non_member' })
     expect(JSON.stringify(sample)).not.toContain(orgB)
     expect(JSON.stringify(sample)).not.toContain(orgA)
@@ -410,36 +421,42 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     expect(sample.categories).toMatchObject({ proposed: 'not_found', row: 'different', txn: 'rollback' })
   })
 
-  it('a decision the core executor runs twice (forced serialization failure) is counted once', async () => {
-    const requestId = await createRequest()
-    await pool!.query(`CREATE SEQUENCE ${retryObjects.sequence}`)
-    await pool!.query(`
-      CREATE FUNCTION ${retryObjects.fn}() RETURNS TRIGGER AS $$
-      BEGIN
-        IF nextval('${retryObjects.sequence}') = 1 THEN
-          RAISE EXCEPTION 'aoi0 forced retry' USING ERRCODE = 'serialization_failure';
-        END IF;
-        RETURN NEW;
-      END;
-      $$ LANGUAGE plpgsql`)
-    await pool!.query(`
-      CREATE TRIGGER ${retryObjects.trigger} BEFORE UPDATE ON attendance_requests
-      FOR EACH ROW WHEN (OLD.id = '${requestId}'::uuid) EXECUTE FUNCTION ${retryObjects.fn}()`)
+  // nextval survives rollback. The second BEFORE UPDATE can only run if the executor retries.
+  async function forceOneUpdateRetry(requestId: string, act: () => Promise<HttpResponse>) {
     try {
-      await settle()
-      const before = await totals(APPROVE)
-      const res = await call('POST', `/api/attendance/requests/${requestId}/approve`, approverRetry, orgA, { comment: 'ok' })
-      expect(res.status, res.raw.slice(0, 300)).toBe(200)
-      const seq = await pool!.query(`SELECT last_value::int AS n FROM ${retryObjects.sequence}`)
-      expect(seq.rows[0].n, 'the first attempt was refused and the body ran again').toBeGreaterThanOrEqual(2)
-      await settle()
-      expect(delta(before, await totals(APPROVE))).toEqual({ attempted: 1, started: 1, written: 1 })
-      expect((await sampleFor(APPROVE, approverRetry)).categories).toMatchObject({ proposed: 'not_found', row: 'different', txn: 'commit' })
+      await pool!.query(`CREATE SEQUENCE ${retryObjects.sequence}`)
+      await pool!.query(`
+        CREATE FUNCTION ${retryObjects.fn}() RETURNS TRIGGER AS $$
+        BEGIN
+          IF nextval('${retryObjects.sequence}') = 1 THEN
+            RAISE EXCEPTION 'forced update retry' USING ERRCODE = 'serialization_failure';
+          END IF;
+          RETURN NEW;
+        END;
+        $$ LANGUAGE plpgsql`)
+      await pool!.query(`
+        CREATE TRIGGER ${retryObjects.trigger} BEFORE UPDATE ON attendance_requests
+        FOR EACH ROW WHEN (OLD.id = '${requestId}'::uuid) EXECUTE FUNCTION ${retryObjects.fn}()`)
+      const response = await act()
+      const attempts = await pool!.query(`SELECT last_value::int AS n FROM ${retryObjects.sequence}`)
+      expect(attempts.rows).toEqual([{ n: 2 }])
+      return response
     } finally {
       await pool!.query(`DROP TRIGGER IF EXISTS ${retryObjects.trigger} ON attendance_requests`)
       await pool!.query(`DROP FUNCTION IF EXISTS ${retryObjects.fn}()`)
       await pool!.query(`DROP SEQUENCE IF EXISTS ${retryObjects.sequence}`)
     }
+  }
+
+  it('a decision the core executor runs twice (forced serialization failure) is counted once', async () => {
+    const id = await createRequest()
+    await settle()
+    const before = await totals(APPROVE)
+    const res = await forceOneUpdateRetry(id, () => call('POST', `/api/attendance/requests/${id}/approve`, approverRetry, orgA, { comment: 'ok' }))
+    expect(res.status, res.body?.error?.code).toBe(200)
+    await settle()
+    expect(delta(before, await totals(APPROVE))).toEqual({ attempted: 1, started: 1, written: 1 })
+    expect((await sampleFor(APPROVE, approverRetry)).categories).toMatchObject({ proposed: 'not_found', row: 'different', txn: 'commit' })
   })
 
   it('one approver deciding rows of two other orgs on one day gets two samples, one per membership word, in either order', async () => {
@@ -472,6 +489,101 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
       expect(new Set(rows.map((row: { fingerprint: string }) => row.fingerprint)).size).toBe(1)
       for (const orgId of [orgA, orgB, orgC]) expect(JSON.stringify(rows)).not.toContain(orgId)
     }
+  })
+
+  it.each([
+    [EDIT, 'PUT', ''],
+    [CANCEL, 'POST', '/cancel'],
+    [DELETE, 'DELETE', ''],
+  ] as const)('%s counts a cross-org row once on commit and once on rollback', async (family, method, suffix) => {
+    for (const txn of ['commit', 'rollback'] as const) {
+      const requestId = await createRequest()
+      const actor = txn === 'commit' ? approverCommit : approverRollback
+      const invalidFingerprint = 'f'.repeat(64)
+      const body = txn === 'commit' ? {} : method === 'PUT'
+        ? { expectedTimezoneContextFingerprint: invalidFingerprint }
+        : { expectedSnapshotFingerprint: invalidFingerprint }
+      await settle()
+      const before = await totals(family)
+      const response = await call(method, `/api/attendance/requests/${requestId}${suffix}`, actor, orgA, body)
+      expect(response.status, response.body?.error?.code).toBe(txn === 'commit' ? 200 : 409)
+      if (txn === 'rollback') {
+        expect(response.body?.error?.code).toBe(method === 'PUT' ? 'ATTENDANCE_TIMEZONE_CONTEXT_CHANGED' : 'REQUEST_SNAPSHOT_FINGERPRINT_CONFLICT')
+      }
+      await settle()
+      expect(delta(before, await totals(family))).toEqual({ attempted: 1, started: 1, written: 1 })
+      const sample = await sampleFor(family, actor)
+      expect(sample.categories).toMatchObject({
+        proposed: 'not_found', row: 'different', txn,
+        applicant: 'other', actor_posture: 'attendance_admin', w4_posture: 'legacy',
+      })
+      expect(sample.row_org_membership).toBe('non_member')
+    }
+  })
+
+  it('an applicant cancelling in their other member org is sampled as self and a member of the row org', async () => {
+    const requestId = await createRequest(approverRelationBC, orgC)
+    await settle()
+    const before = await totals(CANCEL)
+    const response = await call('POST', `/api/attendance/requests/${requestId}/cancel`, approverRelationBC, orgA, {})
+    expect(response.status, response.body?.error?.code).toBe(200)
+    await settle()
+    expect(delta(before, await totals(CANCEL))).toEqual({ attempted: 1, started: 1, written: 1 })
+    const sample = await sampleFor(CANCEL, approverRelationBC)
+    expect(sample.row_org_membership).toBe('member')
+    expect(sample.categories).toMatchObject({
+      row: 'different', proposed: 'not_found', txn: 'commit',
+      applicant: 'self', actor_posture: 'self', w4_posture: 'legacy',
+    })
+  })
+
+  it.each(['commit', 'rollback', 'retry'] as const)('edit of a non-member subject counts one subject_check on %s', async scenario => {
+    const subject = editSubjects[scenario]
+    const requestId = await createRequest(subject, orgA)
+    // The pending request stays in A. Its applicant subsequently leaves A and joins B.
+    await pool!.query('UPDATE user_orgs SET org_id = $1 WHERE user_id = $2 AND org_id = $3', [orgB, subject, orgA])
+    const rollback = scenario === 'rollback'
+    if (rollback) {
+      // The unnamed legacy Lock-11 derivation refuses two active memberships.
+      await pool!.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [subject, orgC])
+    }
+    const actor = { commit: approverRelationBC, rollback: approverRelationCB, retry: approverRetry }[scenario]
+    const edit = () => call('PUT', `/api/attendance/requests/${requestId}`, actor, orgA, { reason: 'subject observation' })
+    await settle()
+    const before = await totals(EDIT)
+    const response = scenario === 'retry' ? await forceOneUpdateRetry(requestId, edit) : await edit()
+    expect(response.status, response.body?.error?.code).toBe(rollback ? 422 : 200)
+    if (rollback) expect(response.body.error.code).toBe('APPROVAL_ORG_UNRESOLVED')
+    await settle()
+    expect(delta(before, await totals(EDIT))).toEqual({ attempted: 1, started: 1, written: 1 })
+    const sample = await sampleFor(EDIT, actor)
+    expect(sample.subject_membership).toBe('non_member')
+    expect(sample.categories).toMatchObject({
+      proposed: 'subject_check', row: 'equal', applicant: 'other',
+      actor_posture: 'attendance_admin', w4_posture: 'legacy',
+      derivation: rollback ? 'rejected_unresolved' : 'different',
+      txn: rollback ? 'rollback' : 'commit',
+    })
+  })
+
+  it('an exact edit replay reaches neither the row nor the Lock-11 shadow point', async () => {
+    const id = await createRequest()
+    // Legacy posture skips snapshots, but stable edit IDs still require these fields to form the identity.
+    const patch = { operationId: randomUUID(), reason: 'edit replay', expectedSnapshotVersion: 1, expectedSnapshotFingerprint: '0'.repeat(64) }
+    const edit = () => call('PUT', `/api/attendance/requests/${id}`, requester, orgB, patch)
+    const first = await edit()
+    expect(first.status, first.body?.error?.code).toBe(200)
+    await settle()
+    const before = await totals(EDIT)
+    const replay = await edit()
+    expect(replay.status, replay.body?.error?.code).toBe(200)
+    expect(replay.body).toEqual(first.body)
+    await settle()
+    expect(delta(before, await totals(EDIT))).toEqual({ attempted: 1, started: 1, written: 1 })
+    const rows = await samplesFor(EDIT, requester)
+    const replaySamples = rows.filter(row => row.categories.row === 'unreached')
+    expect(replaySamples).toHaveLength(1)
+    expect(replaySamples[0].categories).toMatchObject({ derivation: 'unreached', txn: 'commit' })
   })
 
   it('the core\'s no-session cancel-round entry reaches the row point without a slot: counted by kind and variant, no sample', async () => {
