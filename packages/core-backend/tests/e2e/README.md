@@ -58,8 +58,9 @@ A skipped or missing case fails the run. Exit codes are 0 for a complete pass, 1
 check and 2 for setup failure.
 
 Only the report, service readiness logs, failure action timelines and synthetic cell screenshots under
-`artifacts/multitable-editing/run.*/evidence/` are uploaded. Keep raw local logs, JSON and
-Playwright traces private. They can contain development credentials.
+`artifacts/multitable-editing/run.*/evidence/` are uploaded. The script reads the database URL
+from the environment and removes its temporary uploads, raw logs, JSON and Playwright traces
+on exit. These files can contain development credentials.
 
 ## Staging / remote run
 

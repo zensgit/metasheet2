@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 export FE_BASE_URL="${FE_BASE_URL:-http://127.0.0.1:18893}"
 export API_BASE_URL="${API_BASE_URL:-http://127.0.0.1:18943}"
 result=2
+out=''
 backend_pid=''
 web_pid=''
 cleanup() {
@@ -16,6 +17,11 @@ cleanup() {
   for pid in "$backend_pid" "$web_pid"; do
     if [[ -n "$pid" ]]; then wait "$pid" 2>/dev/null || true; fi
   done
+  # Raw traces and logs can contain credentials. Keep only the filtered evidence.
+  if [[ -n "$out" ]]; then
+    rm -rf -- "$out/results" "$out/attachments"
+    rm -f -- "$out"/{results.json,migrate.log,backend.log,web.log,playwright.log}
+  fi
   exit "$result"
 }
 trap cleanup EXIT
@@ -47,7 +53,8 @@ printf '*\n' > "$out/.gitignore"
 echo "Editing run ${out##*/}"
 echo 'Backend not ready' > "$out/evidence/backend.log"
 echo 'Web not ready' > "$out/evidence/web.log"
-export NODE_ENV=development
+# Both the migrator and the backend must use the database checked above.
+export NODE_ENV=development SECRET_PROVIDER=env
 JWT_SECRET=$(openssl rand -hex 32)
 export JWT_SECRET
 export PRODUCT_MODE=platform
@@ -108,7 +115,7 @@ fetch(process.env.API_BASE_URL + '/api/auth/dev-token', {
 JS
 )
 export AUTH_TOKEN
-export PLAYWRIGHT_JSON_OUTPUT_NAME="$out/results.json"
+export PLAYWRIGHT_JSON_OUTPUT_FILE="$out/results.json"
 status=0
 (
   cd packages/core-backend
