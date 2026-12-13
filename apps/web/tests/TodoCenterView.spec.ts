@@ -116,6 +116,13 @@ describe('todo center view', () => {
     return root.querySelector(`[data-testid="todo-center-group-${source}"]`)
   }
 
+  async function search(root: HTMLElement, value: string): Promise<void> {
+    const field = root.querySelector<HTMLInputElement>('[data-testid="todo-search"]')!
+    field.value = value
+    field.dispatchEvent(new Event('input'))
+    await flushUi()
+  }
+
   it.each(['/approvals/one', '/tasks/two'])('restores only a clicked detail in the same session via %s', async (href) => {
     const { createRouter, createMemoryHistory } = await import('vue-router')
     const { installTodoReturn, cameFromTodo, takeTodoPosition } = await import('../src/todo/todoReturn')
@@ -139,6 +146,7 @@ describe('todo center view', () => {
       })
       const root = await mountView()
       root.classList.add('app-main')
+      await search(root, 'On')
       root.scrollTop = 317
       const link = root.querySelector('[data-testid="todo-center-item"]')!
       const click = (ctrlKey = false) => {
@@ -163,7 +171,7 @@ describe('todo center view', () => {
       expect(cameFromTodo(href)).toBe(true)
       expect(cameFromTodo(href + '?source=other')).toBe(false)
       await router.push('/todo')
-      expect(takeTodoPosition()).toEqual({ scrollTop: 317, source: 'all', sort: 'updated', page: 1 })
+      expect(takeTodoPosition()).toEqual({ scrollTop: 317, source: 'all', sort: 'updated', page: 1, query: 'On' })
       expect(takeTodoPosition()).toBeNull()
 
       click()
@@ -202,7 +210,7 @@ describe('todo center view', () => {
     const stop = installTodoReturn(router)
     try {
       await router.push('/todo')
-      rememberTodoPosition('/tasks/x', { scrollTop: 317, source: 'task', sort: 'due', page: 1 })
+      rememberTodoPosition('/tasks/x', { scrollTop: 317, source: 'task', sort: 'due', page: 1, query: 'task' })
       await router.push('/tasks/x')
       await router.push('/todo')
       let finish!: (value: unknown) => void
@@ -646,6 +654,106 @@ describe('todo center view', () => {
     }))
   }
 
+  it('matches visible titles before paging, updates source counts and clears without fetching', async () => {
+    const tasks = rows('task', 105)
+    tasks[104].title = '采购 ＡＢＣ[1] 清单'
+    const approval = { ...rows('approval', 1)[0], title: '出差 Abc[1] 申请' }
+    getTodoItemsSpy.mockResolvedValue({ items: [approval, ...tasks.slice(0, 100)], sources: { approval: 'ok', task: 'ok' } })
+    getTaskPageSpy.mockResolvedValue({ items: tasks.slice(100), total: 105 })
+    const root = await mountView()
+    const links = () => Array.from(root.querySelectorAll('a'), a => a.getAttribute('href')).sort()
+    const counts = () => ['all', 'approval', 'task'].map(key =>
+      root.querySelector(`[data-testid="todo-filter-${key}"] span`)?.textContent)
+    await search(root, '  abc[1]　')
+    expect(links()).toEqual([approval.href, tasks[104].href])
+    expect(counts()).toEqual(['2', '1', '1'])
+    root.querySelector<HTMLElement>('[data-testid="todo-filter-task"]')!.click()
+    await flushUi()
+    expect(links()).toEqual([tasks[104].href])
+    await search(root, 'task-104')
+    expect(links()).toEqual([])
+    expect(root.querySelector('[data-testid="todo-no-match"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="todo-center-group-empty"]')).toBeNull()
+    await search(root, '   ')
+    expect(links()).toHaveLength(100)
+    root.querySelector<HTMLElement>('[data-testid="todo-next"]')!.click()
+    await flushUi()
+    expect(links()).toHaveLength(5)
+    await search(root, '采购')
+    expect(links()).toEqual([tasks[104].href])
+    root.querySelector<HTMLElement>('[data-testid="todo-search-clear"]')!.click()
+    await flushUi()
+    expect(links()).toHaveLength(100)
+    expect(counts()).toEqual(['106', '1', '105'])
+    expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
+    expect(getTaskPageSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits for Chinese composition to finish and keeps the search across count refreshes', async () => {
+    const task = { ...rows('task', 1)[0], title: '采购申请' }
+    getTodoItemsSpy.mockResolvedValueOnce({ items: [task, ...rows('approval', 1)], sources: { task: 'ok', approval: 'ok' } })
+      .mockResolvedValueOnce({ items: [{ ...task, title: '报告' }], sources: { task: 'ok', approval: 'ok' } })
+    const root = await mountView()
+    const field = root.querySelector<HTMLInputElement>('[data-testid="todo-search"]')!
+    field.dispatchEvent(new Event('compositionstart'))
+    await search(root, 'cai')
+    expect(root.querySelectorAll('a')).toHaveLength(2)
+    field.value = '采购'
+    field.dispatchEvent(new Event('compositionend'))
+    await flushUi()
+    expect(root.querySelectorAll('a')).toHaveLength(1)
+    capturedOnCountsUpdated!({ count: 1, sources: { task: 'ok' } })
+    await flushUi()
+    expect(field.value).toBe('采购')
+    expect(root.querySelectorAll('a')).toHaveLength(0)
+    expect(root.querySelector('[data-testid="todo-no-match"]')).not.toBeNull()
+  })
+
+  it('does not announce a miss before the page with the matching title arrives', async () => {
+    const tasks = rows('task', 101)
+    let finish!: (value: unknown) => void
+    getTodoItemsSpy.mockResolvedValue({ items: tasks.slice(0, 100), sources: { task: 'ok' } })
+    getTaskPageSpy.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const root = await mountView()
+    await search(root, 'task 100')
+    expect(root.querySelectorAll('a')).toHaveLength(0)
+    expect(root.querySelector('[data-testid="todo-no-match"]')).toBeNull()
+    finish({ items: tasks.slice(100), total: 101 })
+    await flushUi()
+    expect(root.querySelector('a')?.getAttribute('href')).toBe(tasks[100].href)
+  })
+
+  it('reports the loss of every source without also claiming the query had no matches', async () => {
+    getTodoItemsSpy.mockResolvedValueOnce({ items: rows('task', 1), sources: { task: 'ok' } })
+      .mockResolvedValueOnce({ items: [], sources: {} })
+    const root = await mountView()
+    await search(root, 'task')
+    capturedOnCountsUpdated!({ count: 0, sources: {} })
+    await flushUi()
+    expect(root.querySelector('[data-testid="todo-center-no-sources"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="todo-no-match"]')).toBeNull()
+  })
+
+  it('keeps failed and unavailable sources distinct from a confirmed miss, including on retry', async () => {
+    const tasks = rows('task', 101)
+    getTodoItemsSpy.mockResolvedValue({ items: tasks.slice(0, 100), sources: { task: 'ok', approval: 'unavailable' } })
+    getTaskPageSpy.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ items: tasks.slice(100), total: 101 })
+    const root = await mountView()
+    await search(root, 'task 100')
+    expect(root.querySelector('[data-testid="todo-no-match"]')).toBeNull()
+    expect(root.querySelector('[data-testid="todo-center-group-unavailable"]')).not.toBeNull()
+    root.querySelector<HTMLElement>('[data-testid="todo-more-failed"] button')!.click()
+    await flushUi(8)
+    expect(root.querySelectorAll('a')).toHaveLength(1)
+    expect(root.querySelector('a')?.getAttribute('href')).toBe(tasks[100].href)
+    await search(root, 'missing')
+    expect(root.querySelector('[data-testid="todo-no-match"]')).toBeNull()
+    expect(root.querySelector('[data-testid="todo-filter-all"] span')?.textContent).toBe('—')
+    root.querySelector<HTMLElement>('[data-testid="todo-filter-task"]')!.click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="todo-no-match"]')).not.toBeNull()
+  })
+
   it('loads 205 tasks, keeps approval IDs separate and sorts across all pages before slicing', async () => {
     const tasks = rows('task', 205)
     const early = { ...tasks[204], dueDate: '2026-01-02', dueTime: null }
@@ -696,7 +804,7 @@ describe('todo center view', () => {
     const stop = installTodoReturn(router)
     try {
       await router.push('/todo')
-      rememberTodoPosition('/tasks/x', { scrollTop: 200, source: 'task', sort: 'due', page: 2 })
+      rememberTodoPosition('/tasks/x', { scrollTop: 200, source: 'task', sort: 'due', page: 2, query: 'Task' })
       await router.push('/tasks/x')
       await router.push('/todo')
       const tasks = rows('task', total)
@@ -709,6 +817,7 @@ describe('todo center view', () => {
       await flushUi(8)
       expect(root.querySelector('[data-testid="todo-filter-task"]')?.getAttribute('aria-pressed')).toBe('true')
       expect(root.querySelector<HTMLSelectElement>('[data-testid="todo-sort"]')?.value).toBe('due')
+      expect(root.querySelector<HTMLInputElement>('[data-testid="todo-search"]')?.value).toBe('Task')
       expect(root.querySelectorAll('[data-testid="todo-center-item"]')).toHaveLength(total === 101 ? 1 : 100)
       expect(root.scrollTop).toBe(200)
     } finally {
@@ -772,10 +881,13 @@ describe('todo center view', () => {
       .mockResolvedValueOnce({ items: rows('approval', 1), sources: { approval: 'ok' } })
     const root = await mountView()
     expect(groupOf(root, 'task')).not.toBeNull()
+    await search(root, 'task 1')
     window.dispatchEvent(new StorageEvent('storage', { key: 'user_permissions' }))
     await flushUi(8)
     expect(groupOf(root, 'task')).toBeNull()
     expect(root.querySelector('[data-testid="todo-filter-task"]')).toBeNull()
+    expect(root.querySelector<HTMLInputElement>('[data-testid="todo-search"]')?.value).toBe('')
+    expect(root.querySelectorAll('a')).toHaveLength(1)
     expect(groupOf(root, 'approval')).not.toBeNull()
     expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
   })

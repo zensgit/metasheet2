@@ -24,6 +24,16 @@
             <span>{{ countFor(key) ?? '—' }}</span>
           </button>
         </div>
+        <div class="todo-center__search">
+          <input
+            ref="searchInput" v-model="query" type="search" autocomplete="off"
+            data-testid="todo-search" :aria-label="searchLabel" :placeholder="searchLabel"
+          />
+          <button
+            v-if="query" type="button" data-testid="todo-search-clear"
+            :aria-label="isZh ? '清除搜索' : 'Clear search'" @click="clearSearch"
+          >×</button>
+        </div>
         <label>
           {{ isZh ? '排序' : 'Sort' }}
           <select v-model="sort" data-testid="todo-sort" @change="goToPage(1)">
@@ -36,6 +46,12 @@
       <p v-else-if="incomplete" data-testid="todo-more-failed" role="status" class="todo-center__status todo-center__status--unavailable">
         {{ isZh ? '部分任务未能载入，当前仅显示已加载的待办。' : 'Some tasks could not be loaded. Only available items are shown.' }}
         <button type="button" @click="refresh">{{ isZh ? '重试' : 'Retry' }}</button>
+      </p>
+      <p
+        v-if="noMatches"
+        data-testid="todo-no-match" class="todo-center__status" role="status"
+      >
+        {{ isZh ? '没有匹配的待办，请试试其他关键词' : 'No matching to-dos. Try a different search.' }}
       </p>
       <section
         v-for="group in visibleGroups"
@@ -205,7 +221,7 @@
 //     message itself no longer needs to repeat which internal bucket failed. Same discriminability
 //     contract as before (lock §5 判据 B): still its own paragraph, own `data-testid`, never the
 //     same shape as the zero-items empty state.
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { rememberTodoPosition, takeTodoPosition } from '../todoReturn'
 import { compareTodoItems } from '../todoSort'
 import { loadAdditionalTasks, PAGE_SIZE } from '../todoPages'
@@ -316,6 +332,9 @@ const root = ref<HTMLElement | null>(null)
 let restore = takeTodoPosition()
 const source = ref(restore?.source ?? 'all')
 const sort = ref(restore?.sort ?? 'updated')
+const searchInput = ref<HTMLInputElement | null>(null)
+const searchLabel = computed(() => isZh.value ? '搜索待办标题' : 'Search to-do titles')
+const query = ref(restore?.query ?? '')
 const page = ref(restore?.page ?? 1)
 const incomplete = ref(false)
 const loading = ref(true)
@@ -323,7 +342,7 @@ const loading = ref(true)
 function rememberPosition(event: MouseEvent, href: string): void {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   const scrollTop = root.value?.closest('.app-main')?.scrollTop ?? 0
-  rememberTodoPosition(href, { source: source.value, sort: sort.value, page: page.value, scrollTop })
+  rememberTodoPosition(href, { source: source.value, sort: sort.value, query: query.value, page: page.value, scrollTop })
 }
 
 const groups = ref<TodoGroup[]>([])
@@ -336,11 +355,31 @@ function sourceLabel(source: string): string {
 }
 
 const filters = computed(() => ['all', 'approval', 'task'].filter(key => key === 'all' || groups.value.some(g => g.source === key)))
-const selected = computed(() => groups.value.filter(g => source.value === 'all' || g.source === source.value))
+const keyword = computed(() => query.value.normalize('NFKC').trim().toLowerCase())
+const filteredGroups = computed(() => {
+  const term = keyword.value
+  if (!term) return groups.value
+  return groups.value.map(group => {
+    if (group.status !== 'ok') return group
+    return {
+      ...group,
+      items: group.items.filter(item => item.title.normalize('NFKC').toLowerCase().includes(term)),
+    }
+  })
+})
+const selected = computed(() => filteredGroups.value.filter(g => source.value === 'all' || g.source === source.value))
+const noMatches = computed(() => keyword.value && !loading.value && selected.value.length > 0 && countFor(source.value) === 0)
 const sorted = computed(() => selected.value
   .flatMap(group => group.status === 'ok' ? group.items : [])
   .sort((a, b) => compareTodoItems(a, b, sort.value)))
 const totalPages = computed(() => Math.max(1, Math.ceil(sorted.value.length / PAGE_SIZE)))
+
+watch(query, () => goToPage(1))
+
+function clearSearch(): void {
+  query.value = ''
+  searchInput.value?.focus()
+}
 
 function chooseSource(key: string): void {
   if (key !== 'approval' && key !== 'task' && key !== 'all') return
@@ -350,7 +389,7 @@ function chooseSource(key: string): void {
 }
 
 function countFor(key: string): number | null {
-  const matching = groups.value.filter(g => key === 'all' || g.source === key)
+  const matching = filteredGroups.value.filter(g => key === 'all' || g.source === key)
   if (matching.some(g => g.status !== 'ok' || (g.source === 'task' && (incomplete.value || loading.value)))) return null
   return matching.reduce((sum, g) => sum + g.items.length, 0)
 }
@@ -362,11 +401,10 @@ function goToPage(next: number): void {
   if (main) main.scrollTop = 0
 }
 
-// Empty and unavailable groups must stay visible even when other sources
-// have rows. Merge populated groups for a global order across sources.
+// A search has one empty state. Keep unavailable notices visible in both modes.
 const visibleGroups = computed<TodoGroup[]>(() => {
   const items = sorted.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE)
-  const empty = selected.value.filter(g => g.status !== 'ok' || !g.items.length)
+  const empty = selected.value.filter(g => g.status !== 'ok' || (!keyword.value && !g.items.length))
   if (!items.length) return empty
   const key = items.every(item => item.source === items[0].source) ? items[0].source : 'all'
   return [...empty, { source: key, status: 'ok', items }]
@@ -411,6 +449,7 @@ async function refresh(): Promise<void> {
     if (disposed || mine !== generation) return false
     if (signature !== 'invalid' && signature === readAuthSessionSignature()) return true
     restore = null
+    query.value = ''
     groups.value = []
     return false
   }
@@ -501,6 +540,7 @@ const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
   loading.value = false
   chooseSource('all')
   sort.value = 'updated'
+  query.value = ''
   loadFailed.value = false
   void Promise.resolve().then(() => {
     if (disposed) return
@@ -582,7 +622,8 @@ defineExpose({ refresh })
 }
 
 .todo-center button,
-.todo-center select {
+.todo-center select,
+.todo-center__search input {
   background: var(--el-bg-color, white);
   color: inherit;
   border: 1px solid var(--el-border-color, #dcdfe6);
@@ -590,6 +631,34 @@ defineExpose({ refresh })
   padding: 6px 10px;
   font: inherit;
   cursor: pointer;
+}
+
+.todo-center__search {
+  position: relative;
+  flex: 1 1 190px;
+  max-width: 320px;
+  margin-inline-start: auto;
+  min-width: 0;
+}
+
+.todo-center__search input {
+  box-sizing: border-box;
+  width: 100%;
+  padding-inline-end: 32px;
+  cursor: text;
+}
+
+.todo-center__search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.todo-center__search button {
+  position: absolute;
+  inset: 1px 1px 1px auto;
+  border: 0;
+  padding: 0 9px;
+  background: transparent;
+  font-size: 18px;
 }
 
 .todo-center button[aria-pressed="true"] {

@@ -40,10 +40,12 @@ jobs:
         run: |
           pnpm exec playwright test --config work-center-verification/playwright.config.mjs
           node work-center-verification/check.mjs verification-output/_work-center/results.json
-      - name: Upload synthetic menu screenshots
+      - name: Upload synthetic menu and search screenshots
         uses: actions/upload-artifact@v4
         with:
           name: work-center-menus
-          path: apps/web/verification-output/_work-center/screens/**/menu.png
+          path: |
+            apps/web/verification-output/_work-center/screens/**/menu.png
+            apps/web/verification-output/_work-center/screens/**/search.png
           if-no-files-found: error
           retention-days: 7

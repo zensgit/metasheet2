@@ -9,7 +9,7 @@ try {
   const { config, suites, errors, stats } = report
   if (!config || config.workers !== 1 || config.shard !== null) reject()
   if (!Array.isArray(errors) || errors.length !== 0) reject()
-  if (stats?.expected !== 18 || stats.skipped !== 0 ||
+  if (stats?.expected !== 21 || stats.skipped !== 0 ||
       stats.flaky !== 0 || stats.unexpected !== 0) reject()
 
   const projects = config.projects
@@ -48,7 +48,7 @@ try {
   const reference = JSON.stringify([...seen.get(browsers[0]).keys()].sort())
   for (const name of browsers) {
     const titles = seen.get(name)
-    if (titles.size !== 6 ||
+    if (titles.size !== 7 ||
         JSON.stringify([...titles.keys()].sort()) !== reference) reject()
   }
 
