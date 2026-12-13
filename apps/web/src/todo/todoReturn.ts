@@ -1,6 +1,7 @@
 import { shallowRef } from 'vue'
 import type { Router } from 'vue-router'
-import { onAuthPrincipalChange, readAuthSessionSignature } from '../composables/authPrincipal'
+import { readAuthSessionSignature } from '../composables/authPrincipal'
+import { onTodoSessionChange } from './session'
 
 export type TodoPosition = {
   scrollTop: number
@@ -26,7 +27,7 @@ function sameSession(snapshot: Snapshot): boolean {
 }
 
 export function installTodoReturn(router: Router): () => void {
-  const stopPrincipalWatch = onAuthPrincipalChange(clearTrusted)
+  const stopPrincipalWatch = onTodoSessionChange(clearTrusted)
   const stopNavigation = router.afterEach((to, from, failure) => {
     const candidate = pending
     pending = null

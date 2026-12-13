@@ -120,7 +120,8 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { getTodoCount, isTodoResponseDegraded, type TodoCountResponse } from '../../todo/api'
 import { useLocale } from '../../composables/useLocale'
-import { getAuthPrincipalKey, onAuthPrincipalChange, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { getAuthPrincipalKey, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { onTodoSessionChange } from '../../todo/session'
 import { useTodoCountsRealtime } from '../../todo/useTodoCountsRealtime'
 
 function hasSession(): boolean {
@@ -230,7 +231,7 @@ async function refresh(): Promise<void> {
   }
 }
 
-const unsubscribeAuthPrincipal = onAuthPrincipalChange(() => {
+const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
   // Retire the outgoing principal's read in flight SYNCHRONOUSLY, before anything about the new
   // principal is decided — a sign-out issues no read of its own below, so without this bump
   // nothing would ever supersede a read still in flight from before the transition.

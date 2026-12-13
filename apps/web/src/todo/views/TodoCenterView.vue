@@ -219,7 +219,8 @@ import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { rememberTodoPosition, takeTodoPosition } from '../todoReturn'
 import { getTodoItems, type PendingItem, type PendingSourceStatus, type TodoItemsResponse } from '../api'
 import { useLocale } from '../../composables/useLocale'
-import { getAuthPrincipalKey, onAuthPrincipalChange, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { getAuthPrincipalKey, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { onTodoSessionChange } from '../session'
 import { useTodoCountsRealtime, type TodoCountsUpdatedPayload } from '../useTodoCountsRealtime'
 import { isCancelRoundWorkflow } from '../../approvals/cancelRound'
 import { TASKS_SIGNAL_WINDOW_MS } from '../../tasks/useTasksBadge'
@@ -446,7 +447,7 @@ try {
   // the list current.
 }
 
-const unsubscribeAuthPrincipal = onAuthPrincipalChange(() => {
+const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
   acceptPushes = false
   closeTaskSignalWindow()
   generation += 1

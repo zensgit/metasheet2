@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { computed, createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import { TOKEN_KEYS } from '../src/composables/authPrincipal'
 import { TASKS_SIGNAL_WINDOW_MS } from '../src/tasks/useTasksBadge'
 
@@ -163,7 +163,11 @@ describe('todo center view', () => {
 
       click()
       await router.push(href)
+      const cachedOrigin = computed(() => cameFromTodo(href))
+      expect(cachedOrigin.value).toBe(true)
       localStorage.setItem(TOKEN_KEYS[0], 'session-two')
+      window.dispatchEvent(new StorageEvent('storage', { key: TOKEN_KEYS[0] }))
+      expect(cachedOrigin.value).toBe(false)
       expect(cameFromTodo(href)).toBe(false)
       await router.push('/todo')
       expect(takeTodoPosition()).toBeNull()

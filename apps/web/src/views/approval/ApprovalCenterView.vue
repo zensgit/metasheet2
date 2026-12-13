@@ -728,7 +728,8 @@ import {
   isCancelRoundWorkflow,
 } from '../../approvals/cancelRound'
 import { useApprovalCountsRealtime } from '../../approvals/useApprovalCountsRealtime'
-import { getAuthPrincipalKey, onAuthPrincipalChange, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { getAuthPrincipalKey, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { onTodoSessionChange } from '../../todo/session'
 import { useApprovalListFieldSummary } from '../../approvals/useApprovalListFieldSummary'
 import { ensureUserNamesResolved } from '../../approvals/directoryResolve'
 import { createDetailPaneController } from '../../approvals/approvalCenterDetailPaneController'
@@ -1349,7 +1350,7 @@ function applyPendingBadgeCount(count: number, unreadCount: number): void {
 let pendingRequest = 0
 let listRequest = 0
 let acceptPendingReads = true
-const stopPendingSession = onAuthPrincipalChange(() => {
+const stopPendingSession = onTodoSessionChange(() => {
   const transition = ++pendingRequest
   listRequest = 0
   acceptPendingReads = false
