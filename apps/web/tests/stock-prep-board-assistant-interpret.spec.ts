@@ -1,14 +1,21 @@
 import { createApp, h, nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import business from '../../../scripts/ops/fixtures/qian-nlu-business.json'
 import Assistant from '../src/components/integration/stockPreparation/StockPreparationBoardAssistant.vue'
 import { multitableClient } from '../src/multitable/api/client'
+import type { MetaFieldType } from '../src/multitable/types'
+import { apiFetch } from '../src/utils/api'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { readChangeExplanation } from '../src/services/integration/stockPreparation/changeAssistant'
 import { readOperationsAnswer } from '../src/services/integration/stockPreparation/operationsAssistant'
 import { readStockPreparationProjectBoard, type StockPreparationProjectBoard } from '../src/services/integration/stockPreparation/projectBoard'
 
 vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ locale: ref('en-US') }) }))
-vi.mock('../src/multitable/api/client', () => ({ multitableClient: { interpretStockPreparationAssistant: vi.fn() } }))
+vi.mock('../src/utils/api', () => ({ apiFetch: vi.fn() }))
+vi.mock('../src/multitable/api/client', () => ({ multitableClient: {
+  interpretStockPreparationAssistant: vi.fn(), businessAssistantCapabilities: vi.fn(), loadAssistantView: vi.fn(),
+  listBases: vi.fn(), patchRecords: vi.fn(),
+} }))
 vi.mock('../src/services/integration/stockPreparation/projectBoard', () => ({ readStockPreparationProjectBoard: vi.fn() }))
 vi.mock('../src/services/integration/stockPreparation/changeAssistant', () => ({ readChangeExplanation: vi.fn() }))
 vi.mock('../src/services/integration/stockPreparation/operationsAssistant', () => ({ readOperationsAnswer: vi.fn() }))
@@ -50,6 +57,99 @@ beforeEach(() => {
     lines: [{ zh: '已核对', en: 'Verified visible warehouse marks' }], action: 'project' })
 })
 afterEach(() => { dispose?.() })
+
+describe('conversational purchase questions', () => {
+  const zh = ['帮我看看哪些外购件还没回音啊？', '只看外购', '这几条里还有哪些没做完的？', '还剩几条？']
+  const en = ['Show me the purchases with no reply yet.', 'Purchased items only', 'Which of those are still open?', 'How many of them are left?']
+  const loadView = vi.mocked(multitableClient.loadAssistantView)
+
+  beforeEach(() => {
+    const bindings = {
+      projectNo: 'project', active: 'active', makeOrBuy: 'choice', procurementReply: 'reply',
+      procurementDone: 'done', procurementReplyDate: 'date', componentName: 'name',
+    }
+    const types: Record<string, MetaFieldType> = { active: 'boolean', choice: 'select', done: 'boolean', date: 'date' }
+    const ids = Object.values(bindings)
+    vi.mocked(multitableClient.businessAssistantCapabilities).mockResolvedValue({ enabled: true, mode: 'inherit', canManage: false })
+    loadView.mockImplementation(async ({ limit }) => ({
+      id: target.sheetId,
+      view: { id: target.viewId, sheetId: target.sheetId, name: 'Purchases', type: 'grid' },
+      fields: ids.map(id => ({
+        id, name: id, type: types[id] ?? 'string',
+        options: id === 'choice' ? [{ value: business.purchaseOption }, { value: '自制' }] : undefined,
+      })),
+      rows: business.purchases.slice(0, limit).map(p => ({ id: p.id, version: 1, data: { ...p, name: 'Part ' + p.id } })),
+      meta: {
+        stockPreparationProcurementFields: bindings,
+        permissions: {
+          viewPermissions: { [target.viewId]: { canAccess: true, canConfigure: false, canDelete: false } },
+          fieldPermissions: Object.fromEntries(ids.map(id => [id, { visible: true, readOnly: true }])),
+        },
+      },
+    }))
+  })
+
+  afterEach(() => {
+    expect(multitableClient.listBases).not.toHaveBeenCalled()
+    expect(multitableClient.patchRecords).not.toHaveBeenCalled()
+    expect(apiFetch).not.toHaveBeenCalled()
+  })
+
+  async function awaitingReply(question: string, choice: string) {
+    const { root, ask, button } = await mount()
+    const rows = () => [...root.querySelectorAll('[role=status] section li button')].map(b => b.textContent?.trim())
+    const submit = async (text: string) => {
+      ask(text)
+      await nextTick()
+      await vi.waitFor(() => expect(button('Ask')?.disabled).toBe(false), { interval: 5 })
+    }
+    await submit(question)
+    expect(interpret).not.toHaveBeenCalled()
+    expect(button(business.purchaseOption)).toBeTruthy()
+    expect(rows()).toEqual([])
+    await submit(choice)
+    expect(rows()).toEqual(['Part A', 'Part C'])
+    expect(interpret).not.toHaveBeenCalled()
+    return { root, submit, rows, button }
+  }
+
+  it.each([
+    ['Chinese', ...zh],
+    ['English', ...en],
+    ['alternating Chinese and English', zh[0], en[1], zh[2], en[3]],
+  ])('narrows and counts locally in %s', async (_language, first, choice, narrow, count) => {
+    const { root, submit, rows } = await awaitingReply(first, choice)
+    await submit(narrow)
+    expect(root.querySelector('[data-testid=purchase-context]')?.textContent).toContain('Awaiting reply and unfinished')
+    expect(root.querySelector('[data-testid=purchase-count]')).toBeNull()
+    expect(rows()).toEqual(['Part A'])
+    await submit(count)
+    expect(root.querySelector('[data-testid=purchase-count] strong')?.textContent).toBe('1')
+    expect(rows()).toEqual(['Part A'])
+    expect(interpret).not.toHaveBeenCalled()
+    expect(loadView).toHaveBeenCalledTimes(4)
+    for (const [params] of loadView.mock.calls.slice(1)) {
+      expect(JSON.parse(params.viewerFilter!)).toEqual({ conditions: [{ fieldId: 'project', operator: 'is', value: 'P1' }] })
+    }
+  })
+
+  it.each([
+    ['a different project', '帮我看看 P2 项目哪些外购件还没回音啊？'],
+    ['an additional filter', 'Which of those are still open for supplier Alpha?'],
+    ['a write request', '这几条里还有哪些没做完的？帮我都改成已完成。'],
+    ['two conditions together', 'Show me the purchases with no reply yet and still open.'],
+  ])('does not execute a partial match containing %s', async (_reason, question) => {
+    const { root, submit, rows, button } = await awaitingReply('查未回复', '只看外购')
+    interpret.mockResolvedValue({ available: true, intent: 'unfinished_purchases' })
+    await submit(question)
+    expect(interpret).toHaveBeenCalledWith(target.sheetId, question)
+    expect(button('Run this question')).toBeTruthy()
+    expect(root.querySelector('[data-testid=purchase-context]')).toBeNull()
+    expect(rows()).toEqual([])
+    expect(loadView).toHaveBeenCalledTimes(2)
+    expect(multitableClient.businessAssistantCapabilities).toHaveBeenCalledTimes(2)
+  })
+})
 
 describe('project-scoped natural questions', () => {
   it('requires confirmation of a supported interpretation, then reads fresh evidence', async () => {

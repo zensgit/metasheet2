@@ -3,6 +3,7 @@ import { createApp, h, nextTick, reactive, shallowRef } from 'vue'
 import MetaBusinessAssistant from '../src/multitable/components/MetaBusinessAssistant.vue'
 import MetaBusinessAssistantFollowUp from '../src/multitable/components/MetaBusinessAssistantFollowUp.vue'
 import type { FollowUpItem } from '../src/multitable/api/businessAssistantFollowUp'
+import { businessTodayKey } from '../src/multitable/utils/business-timezone'
 import { followUpFilterLabels, resolveFollowUpQuestion } from '../src/multitable/utils/follow-up-conversation'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 
@@ -166,6 +167,64 @@ describe('Qian in the controlled follow-up view', () => {
     expect(container.querySelector(answer)?.textContent).toContain('All · 2 items')
   })
 
+  it('combines a single filter and answer format while preserving explicit relative scopes', async () => {
+    const today = { ...waiting, dueDate: businessTodayKey() }
+    const { container, client } = await start()
+    apiFetch.mockImplementation(async () => list([late, today]))
+    const result = () => container.querySelector(answer)
+    await ask(container, '这些里面逾期的有几条？')
+    expect(result()?.getAttribute('data-format')).toBe('count')
+    expect(result()?.textContent).toContain('已逾期 · 1 项')
+    expect(result()?.querySelector('li')).toBeNull()
+    expect(container.querySelector('tbody')?.textContent).toContain('Part A')
+    expect(container.querySelector('tbody')?.textContent).not.toContain('Part B')
+    await ask(container, '其中今天到期的谁在跟？')
+    expect(result()).toBeNull()
+    expect(container.querySelector(panel)?.textContent).toContain('没有交集')
+    expect(container.querySelector(scope)?.textContent).toContain('已逾期')
+    expect(apiFetch).toHaveBeenCalledTimes(2)
+    await ask(container, '今天到期的谁在跟？')
+    expect(result()?.getAttribute('data-format')).toBe('owners')
+    expect(result()?.textContent).toContain('今日到期 · 1 项')
+    expect(result()?.textContent).toContain('Buyer B')
+    expect(result()?.textContent).not.toContain('Buyer A')
+    await ask(container, '还剩多少？')
+    expect(result()?.textContent).toContain('今日到期 · 1 项')
+    expect(result()?.getAttribute('data-format')).toBe('count')
+    await ask(container, 'Who owns these open items?')
+    expect(result()?.getAttribute('data-format')).toBe('owners')
+    expect(result()?.textContent).toContain('今日到期 · 1 项')
+    expect(apiFetch).toHaveBeenCalledTimes(5)
+    expect(client.interpretBusinessAssistant).not.toHaveBeenCalled()
+    expect(client.countAssistantView).not.toHaveBeenCalled()
+  })
+
+  it('rechecks access to dates, owners and rows for combined questions', async () => {
+    const { container, client } = await start(false)
+    apiFetch.mockResolvedValueOnce(list([late]))
+      .mockResolvedValueOnce(list([{ ...late, owner: undefined }]))
+      .mockResolvedValueOnce(list([{ ...late, dueDate: undefined }]))
+      .mockResolvedValueOnce(list([{ ...late, status: undefined }]))
+      .mockResolvedValueOnce(new Response('{}', { status: 403 }))
+    await ask(container, 'Who owns the overdue items?')
+    expect(container.querySelector(answer)?.textContent).toContain('Buyer A')
+    await ask(container, 'Who owns overdue items?')
+    expect(container.querySelector(answer)).toBeNull()
+    expect(container.querySelector(panel)?.textContent).toContain('Owner information is not available')
+    await ask(container, 'How many of these are overdue?')
+    expect(container.querySelector(answer)).toBeNull()
+    expect(container.querySelector(panel)?.textContent).toContain('requires readable status or due date')
+    await ask(container, 'Who owns open items?')
+    expect(container.querySelector(answer)).toBeNull()
+    expect(container.querySelector(panel)?.textContent).toContain('requires readable status or due date')
+    await ask(container, 'How many are open?')
+    expect(container.querySelector(answer)).toBeNull()
+    expect(container.querySelector(panel)?.textContent).toContain('Could not verify')
+    expect(container.querySelector('tbody')).toBeNull()
+    expect(client.countAssistantView).not.toHaveBeenCalled()
+    expect(client.interpretBusinessAssistant).not.toHaveBeenCalled()
+  })
+
   it('does not turn hidden dates or owners into missing data and never reads ordinary rows', async () => {
     const { container, client } = await start()
     apiFetch.mockResolvedValueOnce(list([late]))
@@ -211,6 +270,10 @@ describe('Qian in the controlled follow-up view', () => {
   it('rejects unrelated or write-like follow-ups locally and never discards an unsaved note', async () => {
     const { container, client } = await start()
     await ask(container, '把这些做成跟进表并通知供应商')
+    await ask(container, '逾期的有几条？顺便通知负责人')
+    await ask(container, '今天到期的谁在跟，帮我改成已完成')
+    expect(container.querySelector(answer)).toBeNull()
+    expect(container.querySelector(panel)?.textContent).toContain('请在项目看板查询')
     expect(client.interpretBusinessAssistant).not.toHaveBeenCalled()
     expect(client.suggestAssistantTableStructure).not.toHaveBeenCalled()
     await click(container, '[data-testid="follow-up-edit"]')
@@ -255,6 +318,37 @@ describe('Qian in the controlled follow-up view', () => {
     expect(container.querySelector(panel)).toBeNull()
     expect(container.querySelector('[data-testid="follow-up-filter-all"]')?.getAttribute('aria-pressed')).toBe('true')
     if (change !== 'close') expect(container.textContent).not.toContain('Part A')
+  })
+
+  it.each([
+    ['还有多少？', 'open', 'open', 'count'],
+    ['这几条里面，待办的谁负责？', 'today', 'today', 'owners'],
+    ['待办事项还剩多少条？', 'today', 'open', 'count'],
+    ['没有截止日的谁在跟进？', 'all', 'undated', 'owners'],
+    ['其中，今天截止的有几项？', 'open', 'today', 'count'],
+    ['逾期的负责人是谁？', 'open', 'overdue', 'owners'],
+    ['How many of these are open?', 'overdue', 'overdue', 'count'],
+    ['How many items are due today?', 'all', 'today', 'count'],
+    ['Among these, how many have no due date?', 'open', 'undated', 'count'],
+    ['Count overdue items', 'today', 'overdue', 'count'],
+    ['Who owns these items due today?', 'open', 'today', 'owners'],
+    ['Who is responsible for items without a due date?', 'all', 'undated', 'owners'],
+  ] as const)('resolves %s within %s', (text, selected, filter, format) => {
+    expect(resolveFollowUpQuestion(text, selected)).toEqual({ kind: 'query', filter, format })
+  })
+
+  it('rejects conflicting dates, cross-scope requests, writes and multiple intents', () => {
+    for (const text of ['这些中逾期的谁管？', 'How many of these have no due date?', 'Who owns those overdue items?']) {
+      expect(resolveFollowUpQuestion(text, 'today')).toEqual({ kind: 'disjoint' })
+    }
+    for (const text of [
+      '逾期的有几条，谁在跟？', '逾期和今天到期的有多少条？', '逾期的外购有几条？', '还剩多少，全部删除',
+      '待办的这些谁负责？', '待办的这几条里有多少条？',
+      '今天到期的谁在跟？帮我催一下', '别的项目逾期的谁负责？', '没逾期的谁在跟？',
+      'Count overdue items and notify owners', 'How many are overdue or due today?', 'Who owns overdue purchases?',
+    ]) {
+      expect(resolveFollowUpQuestion(text, 'open'), text).toEqual({ kind: 'unsupported' })
+    }
   })
 
   it('recognizes every displayed filter label and preserves a narrower date scope for “of these”', () => {

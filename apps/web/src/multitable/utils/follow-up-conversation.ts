@@ -34,20 +34,52 @@ const questions: Record<FollowUpFilter, readonly string[]> = {
   undated: ['哪些还没设截止日', '哪些还没设截止日期', '哪些没有截止日', '未设截止日的呢', 'which have no due date', 'show items without a due date'],
 }
 
+// Only unqualified phrases can follow a Chinese scope. A second reference could change its meaning.
+const countPhrases = new Set([
+  '还有几条', '有几条', '多少条', '有多少条', '还有多少条', '一共几条',
+  '还剩多少', '还剩多少条', '还剩几条', '还有多少', '有多少', '一共多少条', '有几项', '有多少项',
+])
+const ownerPhrases = new Set([
+  '谁负责', '由谁负责', '负责人是谁', '分别由谁负责',
+  '谁在跟', '谁跟进', '谁在跟进', '谁在负责', '谁管', '分别谁在跟', '谁负责跟进',
+])
 const countQuestions = new Set([
-  '还有几条', '有几条', '多少条', '有多少条', '还有多少条', '一共几条', '这几条里有多少条', '统计当前事项',
-  'how many', 'how many are left', 'how many of these are left', 'how many items', 'count these',
+  ...countPhrases, '统计当前事项', 'how many', 'how many left', 'how many are left', 'how many items', 'count these',
 ])
 const ownerQuestions = new Set([
-  '谁负责', '由谁负责', '负责人是谁', '这些谁负责', '分别由谁负责', '这几条分别谁在跟', '这些都谁管',
+  ...ownerPhrases, '这些谁负责', '这几条分别谁在跟', '这些都谁管',
   'who is responsible', 'who owns these', 'who is looking after these', 'who is in charge of these', 'show owners',
 ])
+
+const summaryScopes = [
+  { filter: 'open', zh: /^(?:待办(?:事项)?|未完成|还?没完成)/, predicate: 'are open', items: 'open items' },
+  { filter: 'overdue', zh: /^(?:已?逾期|已?过期|超期)/, predicate: 'are overdue', items: 'overdue items' },
+  { filter: 'today', zh: /^(?:今天|今日)(?:到期|截止)/, predicate: 'are due today', items: 'items due today' },
+  { filter: 'undated', zh: /^(?:未设置?|还?没设置?|没有)截止日期?/, predicate: 'have no due date', items: 'items without a due date' },
+] as const
+
+// Match one filter plus one complete question. Extra instructions must not be ignored.
+function scopedSummary(text: string) {
+  for (const { filter, zh, predicate, items } of summaryScopes) {
+    const prefix = zh.exec(text)
+    const rest = prefix && text.slice(prefix[0].length).replace(/^的?[，, ]*/, '')
+    if ((rest && countPhrases.has(rest)) || text === `how many ${predicate}`
+      || text === `how many items ${predicate}` || text === `how many ${items}` || text === `count ${items}`) {
+      return { filter, format: 'count' } as const
+    }
+    if ((rest && ownerPhrases.has(rest)) || text === `who owns ${items}` || text === `who owns the ${items}`
+      || text === `who is responsible for ${items}`) {
+      return { filter, format: 'owners' } as const
+    }
+  }
+}
 
 /** Only explicit local commands can change a follow-up filter. No record values enter the interpreter. */
 export function resolveFollowUpQuestion(question: string, selected: FollowUpFilter): FollowUpRequest {
   const text = question.trim().toLowerCase().replace(/[?.!。？！]+$/, '').trim().replace(/\s+/g, ' ')
-  const local = text.replace(/^(?:(?:其中|这些里面|这些中)[，, ]*|(?:of these|among those|of those),? )/, '')
-    .replace(/^which of these are /, 'which are ')
+  const local = text.replace(/^(?:(?:其中|(?:这些|这几条)(?:里面?|中))[，, ]*|(?:of|among) (?:these|those),? )/, '')
+    .replace(/^(which|how many) of (?:these|those) /, '$1 ')
+    .replace(/^who owns (?:these|those) /, 'who owns ')
   if (countQuestions.has(local)) {
     return { kind: 'query', filter: selected, format: 'count' }
   }
@@ -57,14 +89,16 @@ export function resolveFollowUpQuestion(question: string, selected: FollowUpFilt
   if (ownerQuestions.has(local)) {
     return { kind: 'query', filter: selected, format: 'owners' }
   }
-  const target = (Object.keys(questions) as FollowUpFilter[]).find(key =>
+  const summary = scopedSummary(local)
+  const format = summary?.format ?? 'list'
+  const target = summary?.filter ?? (Object.keys(questions) as FollowUpFilter[]).find(key =>
     questions[key].includes(local) || followUpFilterLabels[key].some(label => label.toLowerCase() === local),
   )
   if (!target) return { kind: 'unsupported' }
   if (text !== local && selected !== 'all' && target !== selected) {
     // Date groups are disjoint subsets of open work. “Of these” must never broaden a selection.
-    if (target === 'all' || target === 'open') return { kind: 'query', filter: selected, format: 'list' }
+    if (target === 'all' || target === 'open') return { kind: 'query', filter: selected, format }
     if (selected !== 'open') return { kind: 'disjoint' }
   }
-  return { kind: 'query', filter: target, format: 'list' }
+  return { kind: 'query', filter: target, format }
 }

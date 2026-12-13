@@ -1,3 +1,4 @@
+import { parsePurchaseRead } from './purchaseLanguage'
 import type { StockPreparationProjectBoard } from './projectBoard'
 
 export const BOARD_QUESTIONS = [
@@ -77,20 +78,6 @@ export function isProcurementQuestion(id: BoardQuestionId): id is ProcurementQue
   return id === 'unanswered_purchases' || id === 'unfinished_purchases'
 }
 
-// Register whole questions only. Extra qualifiers (other projects, dates, writes)
-// must never be stripped to make a supported question match.
-function purchaseQuestions(states: string[], englishStates: string[]) {
-  const zh = ['采购项', '外购项', '外购件', '采购'].flatMap(item =>
-    states.flatMap(state => [
-      `哪些${item}${state}`, `${item}有哪些${state}`, `${state}的${item}有哪些`,
-    ]),
-  )
-  const en = ['purchases', 'purchased items', 'purchase lines'].flatMap(item =>
-    englishStates.map(state => `which ${item} ${state}`),
-  )
-  return [...zh, ...en]
-}
-
 const EXTRA_ALIASES: Record<BoardQuestionId, readonly string[]> = {
   active_rows: [
     '有多少有效备料行',
@@ -108,20 +95,8 @@ const EXTRA_ALIASES: Record<BoardQuestionId, readonly string[]> = {
   bom_review_candidates: ['BOM 改版复核', '按图号查备料', 'Review a BOM change'],
   live_changes: ['上次变了什么', '当前刷新计划是什么', '上次刷新变了什么'],
   archive_changes: ['上次归档变了什么', '有哪些归档变化'],
-  unanswered_purchases: [
-    '查未回复', '哪些外购项还没有采购回复', '供应商还有哪些没回的',
-    ...purchaseQuestions(
-      ['未回复', '没回复', '还没回复', '还没收到回复', '还没回音', '尚未收到回复'],
-      ['are awaiting a reply', 'have no reply', 'are still waiting for a reply'],
-    ),
-  ],
-  unfinished_purchases: [
-    '查未完成',
-    ...purchaseQuestions(
-      ['未完成', '尚未完成', '还没完成', '没做完', '还没做完', '还没办完'],
-      ['are unfinished', 'are still unfinished', 'are marked incomplete'],
-    ),
-  ],
+  unanswered_purchases: ['查未回复', '哪些外购项还没有采购回复', '供应商还有哪些没回的'],
+  unfinished_purchases: ['查未完成'],
   missing_components: ['缺哪些件', 'BOM 缺哪些件', '哪些零件找不到', 'Which components are missing', 'Which BOM parts are missing'],
   handoff_status: ['轮到谁', '现在轮到谁', '项目轮到哪个部门', 'Who is next', 'Whose turn is it'],
   warehouse_status: ['仓库完成情况', '仓库处理完了吗', '仓库还有多少没完成', 'Is warehouse work complete', 'What is the warehouse completion status'],
@@ -142,13 +117,6 @@ for (const question of BOARD_QUESTIONS) {
   for (const alias of [question.zh, question.en, ...EXTRA_ALIASES[question.id]]) {
     EXACT_QUESTIONS.set(normalizeQuestion(alias), question.id)
   }
-}
-
-export function resolveBoardQuestion(text: string): BoardQuestionId | null {
-  if (text.length === 0 || text.length > 240) return null
-  const normalized = normalizeQuestion(text)
-  if (!normalized) return null
-  return EXACT_QUESTIONS.get(normalized) ?? null
 }
 
 // Follow-ups are local commands, separate from the questions a model may suggest.
@@ -178,21 +146,30 @@ for (const key of Object.keys(purchaseCommands) as PurchaseCommand[]) {
   for (const phrase of purchaseCommands[key]) commandByPhrase.set(phrase, key)
 }
 
-export function resolvePurchaseCommand(text: string): PurchaseCommand | undefined {
-  return commandByPhrase.get(normalizeQuestion(text))
-}
-
-// The offline evaluator and the panel share this boundary. Only the panel may request a model suggestion.
+// Local read patterns cannot emit table, share or refresh actions. The panel alone
+// may ask the model for a suggestion when the complete input cannot be resolved.
 export function routeBoardQuestion(text: string) {
-  const command = resolvePurchaseCommand(text)
+  if (!text || text.length > 240) return { kind: 'unrecognized' } as const
+  const normalized = normalizeQuestion(text)
+  const command = commandByPhrase.get(normalized)
   if (command) return { kind: 'command', command } as const
-  const intent = resolveBoardQuestion(text)
+  const intent = EXACT_QUESTIONS.get(normalized)
   if (intent) return { kind: 'question', intent } as const
   if ([
     '上一批', '上一批呢', '上一批有哪些变化', '上一批有什么变化', '上一批变了什么',
     'previous batch', 'last batch', 'what changed from the last batch', 'what changed since the previous batch',
-  ].includes(normalizeQuestion(text))) return { kind: 'batch' } as const
-  return { kind: 'unrecognized' } as const
+  ].includes(normalized)) return { kind: 'batch' } as const
+  return parsePurchaseRead(normalized) ?? { kind: 'unrecognized' } as const
+}
+
+export function resolveBoardQuestion(text: string): BoardQuestionId | null {
+  const route = routeBoardQuestion(text)
+  return route.kind === 'question' ? route.intent : null
+}
+
+export function resolvePurchaseCommand(text: string): PurchaseCommand | undefined {
+  const route = routeBoardQuestion(text)
+  return route.kind === 'command' ? route.command : undefined
 }
 
 function validCount(value: number): boolean {

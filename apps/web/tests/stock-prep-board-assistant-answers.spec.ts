@@ -3,6 +3,7 @@ import {
   BOARD_QUESTIONS,
   answerBoardQuestion,
   resolveBoardQuestion,
+  resolvePurchaseCommand,
   routeBoardQuestion,
 } from '../src/services/integration/stockPreparation/boardAssistant'
 import type { StockPreparationProjectBoard } from '../src/services/integration/stockPreparation/projectBoard'
@@ -94,6 +95,80 @@ describe('board question resolution', () => {
     '这批里还有哪些没做完？按供应商分组。', 'Which purchase lines are unfinished in all projects?',
     'Which purchases are awaiting a reply and incomplete?',
   ])('keeps qualifiers out of the local query and follow-up routes for %s', text => {
+    expect(routeBoardQuestion(text)).toEqual({ kind: 'unrecognized' })
+  })
+})
+
+describe('spoken purchase queries', () => {
+  it('preserves the complete previously registered purchase vocabulary', () => {
+    const groups = [
+      ['unanswered_purchases', ['未回复', '没回复', '还没回复', '还没收到回复', '还没回音', '尚未收到回复'],
+        ['are awaiting a reply', 'have no reply', 'are still waiting for a reply']],
+      ['unfinished_purchases', ['未完成', '尚未完成', '还没完成', '没做完', '还没做完', '还没办完'],
+        ['are unfinished', 'are still unfinished', 'are marked incomplete']],
+    ] as const
+    for (const [intent, zh, en] of groups) {
+      for (const item of ['采购项', '外购项', '外购件', '采购']) {
+        for (const state of zh) {
+          for (const text of [`哪些${item}${state}`, `${item}有哪些${state}`, `${state}的${item}有哪些`]) {
+            expect(resolveBoardQuestion(text), text).toBe(intent)
+          }
+        }
+      }
+      for (const item of ['purchases', 'purchased items', 'purchase lines']) {
+        for (const state of en) expect(resolveBoardQuestion(`Which ${item} ${state}?`)).toBe(intent)
+      }
+    }
+  })
+
+  it.each([
+    ['麻烦帮我看看当前项目外购件里哪些还没收到厂家答复呀？', 'unanswered_purchases'],
+    ['请问采购回复栏哪几行还没填？', 'unanswered_purchases'],
+    ['咱们这项目的外购料还有几件没办好？', 'unfinished_purchases'],
+    ['请找出未办结的采购记录。', 'unfinished_purchases'],
+    ['Could you show me the purchase orders we haven’t heard back on yet?', 'unanswered_purchases'],
+    ['Please list all the bought-in parts with no vendor response.', 'unanswered_purchases'],
+    ['What purchased parts aren’t marked as done yet?', 'unfinished_purchases'],
+    ['Which    procurement records have not been completed?', 'unfinished_purchases'],
+  ])('recognizes a complete read request %s', (text, intent) => {
+    expect(routeBoardQuestion(text)).toEqual({ kind: 'question', intent })
+  })
+
+  it.each([
+    ['这几项当中，哪些还没人回？', 'unanswered'],
+    ['麻烦帮我看看其中还没搞定的有哪些？', 'unfinished'],
+    ['只看还没回话的', 'unanswered'],
+    ['这里面还剩下几项呢？', 'count'],
+    ['Out of these, which ones are still waiting for a response?', 'unanswered'],
+    ['Of those, which purchase lines are still unfinished?', 'unfinished'],
+    ['How many of those are remaining?', 'count'],
+  ])('never turns a relative read into a new project search %s', (text, command) => {
+    expect(resolvePurchaseCommand(text)).toBe(command)
+    expect(resolveBoardQuestion(text)).toBeNull()
+  })
+
+  it('never drops a restriction or second clause from a recognized phrase', () => {
+    for (const query of ['帮我看看哪些采购单还没回复', '这批里哪些还没办完', '哪些外购件还没收尾', '还剩几条']) {
+      for (const prefix of ['其他项目', '不要查', '昨晚的', '刚归档的', '#']) {
+        expect(routeBoardQuestion(prefix + query).kind).toBe('unrecognized')
+      }
+      for (const suffix of ['，只看今天的', '或未回复', '并提交', '，按金额排', '？顺便发给采购', '，仅甲厂']) {
+        expect(routeBoardQuestion(query + suffix).kind).toBe('unrecognized')
+      }
+    }
+    for (const query of ['Show unfinished purchases', 'Which of these are open', 'List purchases awaiting a reply']) {
+      for (const suffix of [' and delete them', ' from last week', ' for all projects', ' and unanswered', ' except mine']) {
+        expect(routeBoardQuestion(query + suffix).kind).toBe('unrecognized')
+      }
+    }
+  })
+
+  it.each([
+    '外购件哪些还没回款？', '哪些供应商没有回复？', '采购还没勾选的有哪些？', '哪些采购已经完成？',
+    '采购回复已填的有哪些？', '采购回复为空且未完成的有哪些？', '哪些外购件没到货？',
+    'Whose purchase orders are unfinished?', 'Which replies are missing?', 'Cancel all unfinished purchases.',
+    'Which parts have no reply?', 'Which purchases are not unanswered?', 'Show the purchases with no # reply.',
+  ])('does not infer a supported status from %s', text => {
     expect(routeBoardQuestion(text)).toEqual({ kind: 'unrecognized' })
   })
 })
