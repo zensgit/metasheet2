@@ -708,7 +708,10 @@ test('install --enable-yida-push changes only the seven keys in the running back
   assert.deepEqual(ctx.running(), { ...ctx.original, ...allTrue })
   assert.equal(ctx.read(index), html('new-22222222.js'))
   const record = ctx.record(installed.backup)
-  assert.equal(record.version, 2)
+  assert.equal(record.version, 3)
+  assert.equal(record.file, 'docker/app.env')
+  assert.deepEqual(Object.keys(record.otherKeysBefore), Object.keys(ctx.original).filter(key => !YIDA_PUSH_FLAGS.includes(key)).sort())
+  assert.doesNotMatch(JSON.stringify(record), /running@db/) // hashes only, no second copy of values
   assert.deepEqual(record.runningBefore, Object.fromEntries(YIDA_PUSH_FLAGS.map(key => [key, ctx.original[key] ?? null])))
   assert.equal(fs.readFileSync(path.join(installed.backup, 'app-env', 'app.env'), 'utf8'), original)
   // Again: the file does not change; the pre-install copy and running values in the record are kept.
@@ -720,7 +723,8 @@ test('install --enable-yida-push changes only the seven keys in the running back
   // Rollback: the file byte for byte; the seven keys back to the instance's values. PM2 cannot unset a
   // key, so the six the instance did not have become false; every other key is exactly as before.
   const rolled = await ctx.go('rollback', { yidaPush: false })
-  assert.equal(rolled.appEnvRestored, true)
+  assert.equal(rolled.appEnvRestored, 'docker/app.env')
+  assert.equal(rolled.otherSettingsAsBeforeInstall, true)
   assert.equal(ctx.appEnv(), original)
   const off = Object.fromEntries(YIDA_PUSH_FLAGS.map(key => [key, ctx.original[key] ?? 'false']))
   assert.deepEqual(ctx.restarts.at(-1), { ...ctx.original, ...allTrue, ...off })
@@ -746,7 +750,7 @@ test('a running value the instance had for a key is what rollback puts back, not
 test('a backend whose environment differs from the approved change after the restart restores files, app.env and the keys', async t => {
   // The first restart (the install) misbehaves; the restore's restart is a normal PM2 merge.
   for (const [label, first] of [['ignores --update-env', () => {}],
-    ['also changed another key', (ctx, env) => ctx.setRunning({ ...ctx.running(), ...env, OTHER_SWITCH: 'false' })],
+    ['also changed other keys', (ctx, env) => ctx.setRunning({ ...ctx.running(), ...env, OTHER_SWITCH: 'false', DATABASE_URL: 'postgres://elsewhere@db.invalid/x' })],
     ['dies before /health', () => { throw new Error('Could not confirm /health from the restarted PM2 backend') }]]) {
     const ctx = yidaFixture(t)
     const original = ctx.appEnv()
@@ -761,6 +765,8 @@ test('a backend whose environment differs from the approved change after the res
     assert.equal(ctx.read(index), html('old-11111111.js'), label)
     for (const rel of serverFiles) assert.match(ctx.read(rel), /^old-/)
     for (const key of YIDA_PUSH_FLAGS) assert.notEqual(ctx.running()[key], 'true', label + ' ' + key)
+    // The automatic rollback puts back the environment this run found, other keys included.
+    assert.deepEqual(ctx.running(), { ...ctx.original, ...Object.fromEntries(Object.keys(ctx.running()).filter(key => !(key in ctx.original)).map(key => [key, 'false'])) }, label)
     if (label === 'dies before /health') {
       // Nothing reached the running environment, so the restore restarts without --update-env.
       assert.deepEqual(ctx.restarts.at(-1), null)
@@ -822,7 +828,7 @@ test('if the app.env backup folder cannot be created, nothing on site changes', 
 
 test('the push switches are refused before any write without app.env, a readable PM2 environment or an unchanged backup', async t => {
   const bare = fixture(t)
-  await assert.rejects(bare.run('install', { yidaPush: true }), /docker\/app.env not found/)
+  await assert.rejects(bare.run('install', { yidaPush: true }), /Neither app.env nor docker\/app.env exists/)
   await assert.rejects(bare.run('rollback', { yidaPush: true }), /applies to check and install only/)
   assert.equal(fs.existsSync(path.join(bare.root, 'output')), false)
 
@@ -856,4 +862,145 @@ test('the push switches are refused before any write without app.env, a readable
   assert.equal(plain.appEnv(), before)
   assert.deepEqual(plain.restarts, [null])
   assert.deepEqual(plain.running(), plain.original)
+})
+
+// Review on 2c9b0826e, finding 1: a rollback is checked against the environment from before the
+// install, and anything it cannot put back is reported as incomplete, never as restored.
+test('a failed install whose restore cannot put the environment back reports the rollback as incomplete', async t => {
+  for (const [label, second, names] of [
+    // PM2 keeps a key the faulty restart added: --update-env cannot remove it.
+    ['a key PM2 cannot remove', null, /1 other setting\(s\) of the running backend differ from before the install: ADDED_BY_RESTART/],
+    // The restore's own restart changes the database connection again.
+    ['the restore restart changes another key', ctx => ctx.setRunning({ ...ctx.running(), DATABASE_URL: 'postgres://elsewhere@db.invalid/x' }), /2 other setting\(s\) of the running backend differ from before the install: ADDED_BY_RESTART, DATABASE_URL/],
+  ]) {
+    const ctx = yidaFixture(t)
+    const original = ctx.appEnv()
+    let calls = 0
+    const restart = async ({ env } = {}) => {
+      ctx.restarts.push(env ?? null)
+      if (env) ctx.setRunning({ ...ctx.running(), ...env })
+      if (++calls === 1) ctx.setRunning({ ...ctx.running(), ADDED_BY_RESTART: 'x', DATABASE_URL: 'postgres://elsewhere@db.invalid/x' })
+      else second?.(ctx)
+    }
+    const failed = ctx.go('install', { restart })
+    await assert.rejects(failed, names, label)
+    await failed.catch(error => {
+      assert.match(error.message, /rollback needs attention: Rollback incomplete: program files are restored/, label)
+      assert.doesNotMatch(error.message, /restored the previous release/, label)
+      assert.doesNotMatch(error.message, /running@db|elsewhere@db/, label) // key names only
+    })
+    assert.equal(ctx.appEnv(), original, label)
+    assert.equal(ctx.read(index), html('old-11111111.js'), label)
+    for (const key of YIDA_PUSH_FLAGS) assert.notEqual(ctx.running()[key], 'true', label + ' ' + key)
+  }
+})
+
+test('rollback checks every other key against the environment recorded before the install', async t => {
+  const ctx = yidaFixture(t)
+  const original = ctx.appEnv()
+  await ctx.go('install')
+  // Something after the install changed the running database connection (e.g. a restart with another environment).
+  ctx.setRunning({ ...ctx.running(), DATABASE_URL: 'postgres://elsewhere@db.invalid/x' })
+  const rolled = ctx.go('rollback', { yidaPush: false })
+  await assert.rejects(rolled, /^Error: Rollback incomplete: program files are restored, but 1 other setting\(s\) of the running backend differ from before the install: DATABASE_URL/)
+  // Files, app.env and the seven keys are back; only the report says what is not.
+  assert.equal(ctx.appEnv(), original)
+  assert.equal(ctx.read(index), html('old-11111111.js'))
+  for (const key of YIDA_PUSH_FLAGS) assert.notEqual(ctx.running()[key], 'true')
+  // Once the setting is as before, the same rollback reports success.
+  ctx.setRunning({ ...ctx.running(), DATABASE_URL: ctx.original.DATABASE_URL })
+  assert.equal((await ctx.go('rollback', { yidaPush: false })).otherSettingsAsBeforeInstall, true)
+})
+
+// Finding 2: the automatic rollback undoes only what this run did to the config file.
+test('a hand edit of app.env found during the install is kept by the automatic rollback', async t => {
+  const ctx = yidaFixture(t)
+  const appEnvPath = path.join(ctx.root, 'docker/app.env')
+  const rename = fs.renameSync
+  let edited = false
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    // While the server files are published, someone edits app.env by hand.
+    if (!edited && String(to).includes(path.join('packages', 'core-backend'))) {
+      edited = true
+      fs.appendFileSync(appEnvPath, 'HAND_EDIT=1\n')
+    }
+    return rename(from, to)
+  })
+  const failed = ctx.go('install')
+  await assert.rejects(failed, /docker\/app.env changed during the install; restored the previous release/)
+  assert.match(ctx.appEnv(), /HAND_EDIT=1\n$/)
+  assert.doesNotMatch(ctx.appEnv(), /INTEGRATION_YIDA_OWNER_SEND_ENABLED=true/)
+  assert.equal(ctx.read(index), html('old-11111111.js'))
+  assert.deepEqual(ctx.restarts, [null]) // the restore's plain restart; no environment was sent
+  assert.deepEqual(ctx.running(), ctx.original)
+})
+
+test('an app.env edited after the installer wrote it is left alone and the rollback is reported incomplete', async t => {
+  const ctx = yidaFixture(t)
+  let calls = 0
+  const restart = async ({ env } = {}) => {
+    ctx.restarts.push(env ?? null)
+    if (env) ctx.setRunning({ ...ctx.running(), ...env })
+    if (++calls === 1) {
+      ctx.write(ctx.root, 'docker/app.env', ctx.appEnv() + 'HAND_EDIT=1\n')
+      throw new Error('Could not confirm /health from the restarted PM2 backend')
+    }
+  }
+  await assert.rejects(ctx.go('install', { restart }), /rollback needs attention: Rollback incomplete: .*docker\/app.env changed after the installer wrote it and was left as it is/)
+  assert.match(ctx.appEnv(), /INTEGRATION_YIDA_OWNER_SEND_ENABLED=true[\s\S]*HAND_EDIT=1\n$/)
+  // The running switches still go back to how this run found them.
+  assert.deepEqual(ctx.running(), { ...ctx.original, ...Object.fromEntries(YIDA_PUSH_FLAGS.map(key => [key, ctx.original[key] ?? 'false'])) })
+})
+
+test('a failed re-install that wrote nothing leaves the config file and the switches as it found them', async t => {
+  const ctx = yidaFixture(t)
+  await ctx.go('install')
+  const written = ctx.appEnv()
+  const opened = ctx.running()
+  let calls = 0
+  const restart = async ({ env } = {}) => {
+    ctx.restarts.push(env ?? null)
+    if (env) ctx.setRunning({ ...ctx.running(), ...env })
+    if (++calls === 1) throw new Error('Could not confirm /health from the restarted PM2 backend')
+  }
+  await assert.rejects(ctx.go('install', { restart }), /restored the previous release/)
+  assert.equal(ctx.appEnv(), written)
+  assert.deepEqual(ctx.running(), opened)
+  // The manual rollback still goes back to before the first install.
+  await ctx.go('rollback', { yidaPush: false })
+  assert.doesNotMatch(ctx.appEnv(), /INTEGRATION_YIDA_\w+=true/)
+})
+
+// Finding 3: the file the start script reads is the one backed up, written and restored.
+test('with both app.env files present, the installer writes the root app.env the start script reads', async t => {
+  const ctx = yidaFixture(t)
+  const docker = ctx.appEnv()
+  const rootText = '# root\r\nDATABASE_URL=postgres://root-file@db.invalid/m\r\nINTEGRATION_YIDA_OWNER_SEND_ENABLED=false\r\n'
+  ctx.write(ctx.root, 'app.env', rootText)
+  const readRoot = () => fs.readFileSync(path.join(ctx.root, 'app.env'), 'utf8')
+  const checked = await ctx.go('check')
+  assert.equal(checked.yidaPush.appEnvFile, 'app.env')
+  const installed = await ctx.go('install')
+  assert.equal(installed.yidaPush.appEnvFile, 'app.env')
+  for (const key of YIDA_PUSH_FLAGS) assert.equal(parseEnvText(readRoot())[key], 'true')
+  assert.equal(ctx.appEnv(), docker) // docker/app.env is not the effective file: untouched
+  assert.equal(ctx.record(installed.backup).file, 'app.env')
+  assert.equal(fs.readFileSync(path.join(installed.backup, 'app-env', 'app.env'), 'utf8'), rootText)
+  const rolled = await ctx.go('rollback', { yidaPush: false })
+  assert.equal(rolled.appEnvRestored, 'app.env')
+  assert.equal(readRoot(), rootText)
+  assert.equal(ctx.appEnv(), docker)
+})
+
+test('a backup of one config file is never used for another', async t => {
+  const ctx = yidaFixture(t)
+  await ctx.go('install')
+  const written = ctx.appEnv()
+  // A root app.env appears later: it is now what the start script reads.
+  ctx.write(ctx.root, 'app.env', 'INTEGRATION_YIDA_OWNER_SEND_ENABLED=false\n')
+  await assert.rejects(ctx.go('install'), /effective config file is now app.env but the installer backed up docker\/app.env/)
+  await assert.rejects(ctx.go('rollback', { yidaPush: false }), /effective config file is now app.env but the installer backed up docker\/app.env/)
+  assert.equal(ctx.appEnv(), written)
+  assert.equal(fs.readFileSync(path.join(ctx.root, 'app.env'), 'utf8'), 'INTEGRATION_YIDA_OWNER_SEND_ENABLED=false\n')
+  assert.equal(ctx.read(index), html('new-22222222.js'))
 })
