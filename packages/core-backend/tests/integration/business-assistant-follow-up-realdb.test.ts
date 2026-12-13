@@ -265,6 +265,37 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
       expect((await query({ filters: { supplier: '星' } })).body.data.matched).toBe(0)
     })
 
+    it('matches the displayed reply day across both Shanghai midnight boundaries', async () => {
+      const previousZone = process.env.MULTITABLE_BUSINESS_TIMEZONE
+      const projectNo = '合成回复日期'
+      const records = [
+        '2026-12-12T15:59:59.999Z', '2026-12-12T16:00:00.000Z', '2026/12/13',
+        Date.parse('2026-12-13T15:59:59.999Z'), '2026-12-13T16:00:00.000Z',
+      ].map((day, i) => ({
+        id: recordId(300 + i), data: {
+          [projectFieldId]: projectNo, [active]: true, [extraFilter]: 'show', [fieldId]: '外购',
+          [supplier]: filters.supplier, [replyDateField]: day, [replyField]: '', [doneField]: false,
+        },
+      }))
+      vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', 'Asia/Shanghai')
+      try {
+        await q(`INSERT INTO meta_records(id,sheet_id,data)
+          SELECT id,$1,data FROM jsonb_to_recordset($2::jsonb) AS r(id text,data jsonb) ORDER BY id`,
+        [sheetId, JSON.stringify(records)])
+        const result = await query({
+          projectNo, intent: 'unfinished_purchases', filters: { ...filters, replyDateFrom: filters.replyDateTo },
+        })
+        expect(result.status).toBe(200)
+        expect(result.body.data).toMatchObject({
+          reviewed: 5, matched: 3,
+          rows: [301, 302, 303].map(n => ({ id: recordId(n), replyDate: filters.replyDateTo })),
+        })
+      } finally {
+        vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', previousZone)
+        await q('DELETE FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheetId, records.map(row => row.id)])
+      }
+    })
+
     it('rechecks row permissions and a personal view on each read without applying them to other viewers', async () => {
       try {
         await q(`INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level)

@@ -1,11 +1,27 @@
-import { describe, expect, it, vi } from 'vitest'
-import { assistantPurchaseQuerySchema } from '../../src/multitable/business-assistant-purchase-query'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { assistantPurchaseQuerySchema, queryAssistantPurchases } from '../../src/multitable/business-assistant-purchase-query'
 import { assistantFollowUpSourceSchema } from '../../src/multitable/business-assistant-procurement-source'
 import { getObjectFieldId } from '../../src/multitable/provisioning'
 import { resolveProcurementFieldBindings } from '../../src/multitable/stock-preparation-procurement-bindings'
 
 // The query schema and field binding tests do not need a mounted router or a database.
 vi.mock('../../src/routes/univer-meta', () => ({}))
+vi.mock('../../src/multitable/business-assistant-procurement-source', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/multitable/business-assistant-procurement-source')>(),
+  resolveAssistantProcurementContext: async () => ({
+    view: { name: 'Synthetic' }, fieldMap: new Map(), display: {}, viewPermission: {}, options: ['外购'],
+    bindings: { makeOrBuy: 'choice', procurementReplyDate: 'day', procurementDone: 'done' },
+  }),
+  loadProcurementViewRows: async () => ({
+    fitsDraftWindow: true,
+    rows: Object.entries({
+      literal: '2026-12-13', slash: '2026/12/13', local: '2026年12月13日',
+      start: '2026-12-12T16:00:00.000Z', end: Date.parse('2026-12-13T15:59:59.999Z'),
+      before: '2026-12-12T15:59:59.999Z', after: '2026-12-13T16:00:00.000Z',
+      invalid: '2026-12-32', empty: null,
+    }).map(([id, day]) => ({ id, data: { choice: '外购', done: false, day } })),
+  }),
+}))
 
 describe('purchase query input', () => {
   const source = {
@@ -34,6 +50,7 @@ describe('purchase query input', () => {
   it.each([
     { supplier: '' }, { supplier: ' ' }, { supplier: '星河\n' }, { supplier: 'a'.repeat(121) },
     { replyDateFrom: '0000-01-01' }, { replyDateTo: '2026-02-29' }, { replyDateTo: '2026-01-01T00:00:00Z' },
+    { replyDateFrom: '2026/12/13' }, { replyDateTo: 1797091200000 },
     { replyDateFrom: '2026-01-02', replyDateTo: '2026-01-01' }, { dueDate: '2026-01-01' },
     { supplier: '星河', supplierFieldId: 'alternate' },
   ])('rejects malformed or unsupported filters %j', filters => {
@@ -45,6 +62,25 @@ describe('purchase query input', () => {
       expect(assistantPurchaseQuerySchema.safeParse({ ...input, ...patch }).success).toBe(false)
     },
   )
+})
+
+describe('purchase reply dates use the calendar day shown in the grid', () => {
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it.each([
+    ['Asia/Shanghai', ['literal', 'slash', 'local', 'start', 'end']],
+    ['America/New_York', ['literal', 'slash', 'local', 'end', 'after']],
+  ] as const)('filters and previews stored dates in %s', async (zone, ids) => {
+    vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED', 'true')
+    vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', zone)
+    const day = '2026-12-13'
+    const result = await queryAssistantPurchases(vi.fn(), { userId: 'reader', permissions: [], isAdminRole: false }, {
+      sheetId: 'sheet', viewId: 'view', projectNo: 'SYN', purchaseOption: '外购', intent: 'unfinished_purchases',
+      fieldId: 'choice', projectFieldId: 'project', filters: { replyDateFrom: day, replyDateTo: day },
+    })
+    expect(result.matched).toBe(ids.length)
+    expect(result.rows.map(row => [row.id, row.replyDate])).toEqual(ids.map(id => [id, day]))
+  })
 })
 
 describe('supplier binding is limited to the registered customer-pack column', () => {

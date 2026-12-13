@@ -4,6 +4,8 @@ import { EmptyTableError } from './business-assistant-empty-table'
 import {
   assistantProcurementSourceSchema, loadProcurementViewRows, procurementPageSize, resolveAssistantProcurementContext,
 } from './business-assistant-procurement-source'
+import { resolveMultitableBusinessTimezone } from './business-timezone'
+import { formatDateOnlyValue } from './date-time-wall-clock'
 import { isCleanDisplayName } from './display-name-hygiene'
 import { loadRecordCreatorMap, type QueryFn } from './permission-service'
 import { resolvePlmRowDisplay } from './plm-row-delete-guard'
@@ -25,13 +27,14 @@ export type AssistantPurchaseQuery = z.infer<typeof assistantPurchaseQuerySchema
 
 const text = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null
 
-function matchesFilters(filter: AssistantPurchaseQuery['filters'], supplier: unknown, replyDate: unknown): boolean {
+function matchesFilters(filter: AssistantPurchaseQuery['filters'], supplier: unknown, replyDate: unknown, timeZone: string): boolean {
   if (filter.supplier && text(supplier) !== filter.supplier) return false
   if (!filter.replyDateFrom && !filter.replyDateTo) return true
-  // Procurement reply dates are calendar days. Never derive them from a reply or a task deadline.
-  return typeof replyDate === 'string' && calendarDay.safeParse(replyDate).success
-    && (!filter.replyDateFrom || filter.replyDateFrom <= replyDate)
-    && (!filter.replyDateTo || replyDate <= filter.replyDateTo)
+  // Stored dates can be instants. Compare the same business day as the grid, keeping request bounds strict.
+  const day = formatDateOnlyValue(replyDate, timeZone)
+  return day !== null && calendarDay.safeParse(day).success
+    && (!filter.replyDateFrom || filter.replyDateFrom <= day)
+    && (!filter.replyDateTo || day <= filter.replyDateTo)
 }
 
 // Mirror the board's explicit status rules. Undetermined rows are evidence only.
@@ -60,6 +63,7 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
   const { view, bindings, display, viewPermission, fieldMap } = context
   const { sheetId, viewId, projectNo, intent, filters } = source
   const { rows, fitsDraftWindow } = await loadProcurementViewRows(query, session, context, source, 'aggregate')
+  const timeZone = resolveMultitableBusinessTimezone()
   const options = new Set(context.options)
   const visible = (id?: string) => id && display[id]?.visible ? id : undefined
   const materialId = visible(bindings.componentSourceId)
@@ -77,7 +81,7 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
     const cell = (id?: string) => id ? row.data[id] : undefined
     if (cell(bindings.active) === false) continue
     reviewed++
-    if (!matchesFilters(filters, cell(bindings.ext_supplier), cell(bindings.procurementReplyDate))) continue
+    if (!matchesFilters(filters, cell(bindings.ext_supplier), cell(bindings.procurementReplyDate), timeZone)) continue
     const group = classify(source, options, cell(bindings.makeOrBuy), cell(bindings.procurementReply), cell(bindings.procurementDone))
     if (!group) continue
     evidenceCount++
@@ -110,7 +114,7 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
       return {
         id: row.id, group, label: name && code && name !== code ? `${name} · ${code}` : name ?? code ?? null,
         manual: manualIds.has(row.id),
-        replyDate: intent === 'unfinished_purchases' ? text(row.data[bindings.procurementReplyDate!]) : null,
+        replyDate: intent === 'unfinished_purchases' ? formatDateOnlyValue(row.data[bindings.procurementReplyDate!], timeZone) : null,
       }
     }),
   }
