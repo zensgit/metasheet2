@@ -1079,14 +1079,22 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
   })
 
   describe('A0 — shared query golden values (?sourceSystem=all, the real badge/center request shape)', () => {
-    it('matches the pending and unread numbers on push for a decision and a handler', async () => {
-      for (const [userId, expected] of [[v1.id, 1], [v8.id, 0]] as const) {
-        const token = await devToken(baseUrl, userId)
+    it('matches REST on push for direct, queue, handler, double seat and already read assignments', async () => {
+      const cases = [
+        { userId: v1.id, count: 1, unreadCount: 1 },
+        { userId: v6.id, permissions: [SOURCE_QUEUE_PERMISSION_CODE_CLASS_6], count: 1, unreadCount: 1 },
+        { userId: v8.id, count: 0, unreadCount: 0 },
+        { userId: v11.id, roles: [ROLE_NAME_CLASS_11], count: 1, unreadCount: 1 },
+        { userId: v12.id, count: 1, unreadCount: 0 },
+      ]
+      for (const { count, unreadCount, ...viewer } of cases) {
+        const token = await devToken(baseUrl, viewer.userId)
         const { status, body } = await fetchPendingCount(baseUrl, token, 'all')
         expect(status).toBe(200)
-        const counts = { count: expected, unreadCount: expected }
+        const counts = { count, unreadCount }
         expect(body).toMatchObject(counts)
-        const payload = await buildApprovalCountsUpdatedPayload({ userId, reason: 'assignment' })
+        const payload = await buildApprovalCountsUpdatedPayload({ ...viewer, reason: 'assignment' })
+        expect(payload).toMatchObject(counts)
         expect(payload?.countsBySourceSystem).toEqual({
           all: counts, platform: counts, plm: { count: 0, unreadCount: 0 },
         })
