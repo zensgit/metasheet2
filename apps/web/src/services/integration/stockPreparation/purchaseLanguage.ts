@@ -44,7 +44,7 @@ const states: Record<Condition, { zh: RegExp; en: RegExp }> = {
       /(?:nobody's|nobody has|no one has|no one's) (?:answered|replied to|responded to)/,
       /on (?:the |our )?no[- ]reply list for (?:purchasing|procurement)/,
       /(?:have|with) (?:an? )?(?:empty|blank) (?:procurement |purchase )?(?:reply|response) (?:box|field|column)/,
-      /(?:reply|response) (?:box|field|column) (?:is )?(?:still )?(?:empty|blank|missing)/,
+      /(?:reply|response) (?:box|field|column) (?:is |left )?(?:still )?(?:empty|blank|missing)/,
     ),
   },
   unfinished: {
@@ -119,7 +119,7 @@ function englishField(text: string): Condition | undefined {
   if (enWhich.test(quoted)) {
     const rows = quoted.replace(enWhich, '').replace(/^(?:the )?(?:items|lines|parts|rows|purchases) /, '')
     if (!done && /^(?:where |that )?no # (?:has been|is) (?:entered|recorded)$/.test(rows)) return 'unanswered'
-    if (done && (/^(?:are )?(?:still )?missing (?:the |a )?(?:check ?mark|tick) under (?:the )?#$/.test(rows)
+    if (done && (/^(?:are )?(?:still )?missing (?:the |a )?(?:check ?mark|check|tick) (?:under|in) (?:the )?#(?: column)?$/.test(rows)
       || /^(?:still )?need (?:a |the )?(?:tick|check ?mark) in (?:the )?# (?:column|box)$/.test(rows)
       || /^(?:that )?(?:still )?(?:don't|do not) have (?:the )?# (?:box|checkbox) (?:ticked|checked)$/.test(rows)
       || /^(?:where |that )?(?:nobody|no one) (?:ticked|checked) (?:the )?# (?:box|checkbox)$/.test(rows))) return 'unfinished'

@@ -14,7 +14,7 @@ const purchaseSubject = new RegExp("^(?:this (?:project|job)'s |the current (?:p
   + '(?:all |every )?(?:the |our )?(?:current-project )?)'
   + '(?:(?:' + external.source + ' )?(?:purchases|purchase work|' + buying.source + ' ' + lineNoun.source + ')'
   + '|' + sourced.source + ' ' + lineNoun.source
-  + "|outside buys|" + lineNoun.source + " we're buying in)"
+  + "|outside buys|" + lineNoun.source + " (?:we're buying(?: in)?|we source from outside))"
   + '(?: (?:for|in|on) (?:this|the current) (?:job|project))?(?= |$)')
 
 // Only the current board may be implicit. Preserve named projects, other
@@ -24,8 +24,9 @@ function boardScope(text: string) {
     .replace(/^(where )?(?:on|in) (?:the |this |this project's )(?:materials|prep) (?:sheet|list),? /, '$1')
     .replace(/\b(items|parts|lines|rows) (?:on|in|for) (?:this|the current) (?:project|job) /, '$1 ')
     .replace(/\b(items|parts|lines|rows) (?:on|in) (?:the |this |this project's )(?:materials|prep) (?:sheet|list) /, '$1 ')
-    .replace(/\b(?:material|stock)[ -]prep (rows|lines|items)\b/, '$1')
-    .replace(/ (?:in|for|on) (?:this|the current) (?:project|job|board)$/, '')
+    .replace(/\b(?:material(?: prep)?|stock[ -]prep) (rows|lines|items)\b/, '$1')
+    .replace(/\b(items|parts|lines|rows) on this (?:sheet|list) /, '$1 ')
+    .replace(/ (?:in|for|on) (?:this|the current) (?:project|job|board|sheet)$/, '')
     .replace(/ on this project's (?:purchase|purchasing|procurement) list$/, '')
 }
 
@@ -38,7 +39,7 @@ function requestVerb(text: string) {
     .replace(/^(?:i need|i'd like|i want|give me|(?:can|could) i get) (?:a |the )?list of /, 'list ')
     .replace(/^tally(?: up)? /, 'count ')
     .replace(/^(?:tell me|show(?: me)?|give me) (how many|which|what|what's|where) /, '$1 ')
-    .replace(/^(?:(?:what is|what's|give me|tell me|show me|i (?:just )?need|show|(?:can|could) i get) )?(?:the |a )?(?:total |quick )?(?:number|count) (?:of|for) /, 'how many ')
+    .replace(/^(?:(?:what is|what's|give me|tell me|show me|i (?:just )?need|just|show|(?:can|could) i get) )?(?:the |a )?(?:total |quick )?(?:number|count) (?:of|for) /, 'how many ')
     .replace(/^(?:show|count) how many /, 'how many ')
     .replace(/^what are the /, 'which ')
     .replace(/^anything (?:the )?/, 'what ')
@@ -47,10 +48,14 @@ function requestVerb(text: string) {
 export function englishRequest(text: string) {
   const clean = text.replace(/[’‘]/g, "'").replace(/\s+/g, ' ')
     .replace(/^(?:right now|currently|at the moment),? |,? (?:right now|at the moment)$/, '')
-    .replace(/\? (?:show me|i'd like to see) (?:those|the rows)$/, '')
+    .replace(/\? (?:show me|i'd like to see) (?:those(?: lines| rows| items)?|the rows)$/, '')
   const request = boardScope(requestVerb(boardScope(clean)))
     .replace(/\baren't\b/, 'are not')
+    .replace(/\bisn't\b/, 'is not')
     .replace(/\b(?:the |our )?(?:buying|procurement|purchasing) team\b/, 'purchasing')
+    .replace(/\b(?:the )?buyer's (reply|response)\b/, 'purchasing $1')
+    .replace(/\bno (answer|reply|response) yet from /, 'no $1 from ')
+    .replace(/\b(?:the|our) buy list\b/, 'the purchasing list')
     .replace(/\b(?:reply|response|word|answer) from (?:the )?buyers?\b/, 'reply from purchasing')
     .replace(/\bheard back from (?:the )?buyers?\b/, 'heard back from purchasing')
     .replace(/\bbuyer (reply|response) (box|field|column)\b/, 'purchasing $1 $2')
@@ -58,6 +63,7 @@ export function englishRequest(text: string) {
     .replace(/\bno answer from (purchasing|procurement)\b/, 'no reply from $1')
     .replace(/\bno (purchasing|procurement) answer(?: on record)?$/, 'no $1 reply')
     .replace(/\bno (reply|response) recorded by (purchasing|procurement)$/, 'no $2 $1')
+    .replace(/^(?:buying|purchasing|procurement) (hasn't|has not) (replied|responded) (?:on|to) (which|how many) (rows|items|lines|parts)$/, '$3 $4 purchasing $1 $2 to')
     .replace(/\bnothing entered for the (purchasing|procurement) (reply|response)$/, 'nothing in the $1 $2')
     .replace(/\bstill are not marked\b/, 'are not marked')
     .replace(/\b(?:haven't we|have we not) /, 'we have not ')
@@ -66,7 +72,10 @@ export function englishRequest(text: string) {
     .replace(/\bmarked (incomplete|unfinished) for (?:procurement|purchasing)$/, 'marked $1')
     .replace(/^what (hasn't|has not) (?:the )?(purchasing|procurement)(?: team)? /, 'what $2 $1 ')
   const prefix = enWhich.exec(request)?.[0] ?? ''
-  return prefix + request.slice(prefix.length).replace(purchaseSubject, 'purchases')
+  const body = request.slice(prefix.length).replace(purchaseSubject, 'purchases')
+  // "Buy" without a leading question or read verb is an action.
+  if (!prefix) return body
+  return prefix + body.replace(/^(?:the |our )?(?:buys|buy (?:items|lines|rows|orders|parts))(?= )/, 'purchases')
 }
 
 // In a question the auxiliary can precede the team instead of following it.
@@ -80,12 +89,15 @@ const missingReply = new RegExp('^(?:'
   + '|(?:has|have) ' + buyer.source + ' (?:still )?not (?:yet )?' + replyAction.source
   + '|' + buyer.source + ' (?:has|have) yet to (?:answer|respond to|reply to)'
   + '|(?:still )?need ' + buyer.source + ' to (?:reply|respond|answer)'
+  + '|(?:has|have) ' + buyer.source + ' left without a (?:reply|response)(?: so far)?'
+  + '|nobody from ' + buyer.source + ' has (?:answered|responded to|replied to)'
   + '|(?:are we |we are |are )?(?:still )?waiting (?:for|on) ' + buyer.source + ' to (?:answer|respond|reply|get back to us)(?: on| about)?'
   + ')(?: yet)?$')
 const pendingCompletion = new RegExp('^' + buyer.source + ' (?:'
   + '(?:still )?(?:has|have|needs?) to mark (?:as )?(?:done|complete)'
   + '|' + negative.source + ' (?:checked|ticked) off the purchase as (?:done|complete)'
-  + "|(?:is not|isn't) marked (?:as )?(?:done|complete))$")
+  + '|(?:work )?(?:still )?is not (?:marked (?:as )?)?(?:done|complete)'
+  + '|(?:still )?(?:has|have) to (?:finish|complete|wrap up))$')
 
 export function spokenEnglishCondition(text: string, relative: boolean): PurchaseCondition | undefined {
   const prefix = enWhich.exec(text)?.[0]
@@ -97,6 +109,7 @@ export function spokenEnglishCondition(text: string, relative: boolean): Purchas
   if (missingReply.test(predicate)
     || /^(?:still )?(?:have|with) (?:a )?(?:blank|empty) (?:reply|response) from (?:purchasing|procurement)$/.test(predicate)) return 'unanswered'
   if (pendingCompletion.test(predicate)) return 'unfinished'
+  if (row && /^(?:haven't|have not) been (?:checked|ticked) off by (?:purchasing|procurement)(?: yet)?$/.test(predicate)) return 'unfinished'
   if (/^(?:are |is )?(?:still )?(?:left |remaining )to (?:buy|purchase)$/.test(predicate)
     || /^(?:are |is )?(?:still )?to be (?:bought|purchased)$/.test(predicate)
     || /^(?:(?:do )?we )?(?:still )?(?:need|have) to (?:buy|purchase|be bought|be purchased)$/.test(predicate)
@@ -106,9 +119,11 @@ export function spokenEnglishCondition(text: string, relative: boolean): Purchas
   // A reply or completion predicate without a buyer requires a purchase row.
   if (row?.[1] !== 'purchases' && !relative) return
   if (/^(?:have|has) yet to (?:get|receive) (?:a |any )?(?:response|reply)$/.test(predicate)
-    || /^(?:with |have )?(?:the )?(?:reply|response) (?:field|column) (?:is )?(?:still )?(?:empty|blank)$/.test(predicate)) return 'unanswered'
+    || /^(?:with |have )?(?:the )?(?:reply|response) (?:field|column|box) (?:is |left )?(?:still )?(?:empty|blank)$/.test(predicate)) return 'unanswered'
   if (/^(?:are )?(?:still )?(?:missing|without) (?:the |a )?completion (?:check ?mark|tick)$/.test(predicate)
     || /^(?:do we |we )?(?:still )?(?:need|have) to (?:finish(?: up)?|wrap up|be (?:finished|completed|(?:checked|ticked) off as done))$/.test(predicate)
+    || /^(?:are )?(?:still )?left to (?:finish|close|complete|wrap up)$/.test(predicate)
+    || /^(?:with )?(?:the )?(?:done|complete) (?:box )?(?:still )?(?:unchecked|unticked)$/.test(predicate)
     || /^(?:the )?(?:completion|done) (?:check)?box (?:is )?(?:still )?(?:empty|unticked|unchecked)$/.test(predicate)
     || /^(?:have not|haven't|are not|aren't) (?:yet )?(?:been )?closed out(?: yet)?$/.test(predicate)) return 'unfinished'
 }
