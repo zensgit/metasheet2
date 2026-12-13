@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import business from '../../../scripts/ops/fixtures/qian-nlu-business.json'
 import validation from '../../../scripts/ops/fixtures/qian-nlu-purchase-validation.json'
 import fresh from '../../../scripts/ops/fixtures/qian-nlu-purchase-fresh.json'
+import audit from '../../../scripts/ops/fixtures/qian-nlu-purchase-audit.json'
 import Assistant from '../src/components/integration/stockPreparation/StockPreparationBoardAssistant.vue'
 import { multitableClient } from '../src/multitable/api/client'
 import type { MetaFieldType } from '../src/multitable/types'
@@ -335,7 +336,7 @@ describe('conversational purchase questions', () => {
 
   // Replay the same frozen questions in the component. A local hit must return
   // the annotated rows and presentation. An unresolved prompt cannot read rows.
-  it.each([...validation, ...fresh])('checks the offline board result for $id', async ({ question, expectedIntent, request }) => {
+  it.each([...validation, ...fresh, ...audit])('checks the offline board result for $id', async ({ question, expectedIntent, request }) => {
     interpret.mockResolvedValueOnce({ available: false, intent: 'clarify' })
     const { root, ask, button } = await mount()
     ask(question)
