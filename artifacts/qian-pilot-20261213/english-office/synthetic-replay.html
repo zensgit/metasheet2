@@ -1,0 +1,1355 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>小千 · 自然语言理解评估</title><style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f8;color:#182f43;font:14px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1180px;margin:auto;padding:32px 24px}
+header,h2,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{flex-wrap:wrap;margin-bottom:20px}
+h1,h2,h3,p{margin:0}
+h1{font-size:26px;letter-spacing:.02em}
+h2{font-size:17px;margin-bottom:12px;flex-wrap:wrap;row-gap:4px}
+h3{font-size:14px;margin:16px 0 8px;border-top:1px solid #e1e8ed;padding-top:14px}
+p,h2 span{color:#51677a;font-size:13px;font-weight:400}
+.good{color:#006c61}.bad{color:#b52d32}.gap{color:#83510a}
+header strong{background:white;padding:6px 14px;border-radius:24px;border:1px solid}
+.overview,.groups,.filters,aside{display:grid;gap:16px;min-width:0}
+.overview{grid-template-columns:1.6fr 1fr}
+.groups{grid-template-columns:1fr 1fr;gap:0 24px}
+aside{align-content:start}
+section{background:#fff;border:1px solid #dfe7ec;border-radius:14px;padding:20px;min-width:0}
+.details{margin-top:16px}
+.bar{font-size:13px;min-height:32px}
+.bar b{min-width:62px;text-align:right}
+progress{flex:1;width:0;height:6px;appearance:none;background:#e6edf1;border:0;border-radius:6px;overflow:hidden}
+progress::-webkit-progress-bar{background:#e6edf1}
+progress::-webkit-progress-value{background:#087e79}
+progress::-moz-progress-bar{background:#087e79}
+.summary{background:#edf7f6;border-radius:8px;padding:10px 14px;margin-bottom:10px}
+.summary b{font-size:21px;color:#006c61}
+.filters{grid-template-columns:1fr 1.2fr 1.6fr 1fr 1fr auto;gap:8px;margin-bottom:12px}
+input,select,button{font:inherit;min-width:0;background:white;color:inherit;border:1px solid #bdccd6;border-radius:7px;padding:8px}
+button{cursor:pointer;padding-inline:18px;background:#183c51;color:white}
+table{border-collapse:collapse;text-align:left;width:100%;font-size:13px}
+td,th{padding:10px;border-bottom:1px solid #e3eaee;overflow-wrap:anywhere}
+th{background:#f4f7f9;color:#465c70}
+tr:hover{background:#f8fbfb}
+code{font-size:12px;overflow-wrap:anywhere}
+section.bad,section.gap{margin-bottom:16px}
+#empty{text-align:center;padding:16px}
+@media(max-width:960px){.overview{grid-template-columns:1fr}aside{grid-template-columns:1fr 1fr}.filters{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:700px){
+  main{padding:18px 12px}section{padding:14px}h1{font-size:21px}
+  .groups,aside{grid-template-columns:1fr}
+  .filters{grid-template-columns:1fr 1fr}.filters #code,.filters #reset{grid-column:1/-1}
+  thead{display:none}table,tbody{display:block}
+  tr:not([hidden]){display:grid;grid-template-columns:1fr auto;gap:4px;border-top:1px solid #dfe7ec;padding:12px 0}
+  td{padding:0;border:0}td:nth-child(2){text-align:right}
+  td:nth-child(n+3){grid-column:1/-1}td:nth-child(3)::before{content:"预期 · "}td:nth-child(4)::before{content:"实际 · "}
+}</style></head>
+<body><main><header><div><h1>小千 · 自然语言理解评估</h1>
+  <p>备料助理 · 中英文合成用例 · 仅检查本地行为与所提供的响应</p></div>
+  <strong class="good">离线回归通过</strong></header>
+<section class="gap"><strong>回退题待复核</strong> · 本地未识别的题目中有答错、响应不完整或耗时超限的情况。请查看对应的模型回放。</section>
+
+  <div class="overview"><section>
+    <h2>本地单轮<span>直接命中 / 题数</span></h2>
+    <div class="summary"><b>71 / 150</b> 可回答题直接命中
+      <p>本地错误 0 题，其中误接收 0 题</p></div>
+    <div class="bar"><span>正确提示澄清</span><progress aria-label="正确提示澄清" max="100" value="4"></progress>
+    <b>2 / 50</b></div>
+    <h3>可回答题按语言和问法分组</h3>
+    <div class="groups"><div class="bar"><span>中文</span><progress aria-label="中文" max="100" value="47"></progress>
+    <b>35 / 75</b></div><div class="bar"><span>英文</span><progress aria-label="英文" max="100" value="48"></progress>
+    <b>36 / 75</b></div><div class="bar"><span>标准问法</span><progress aria-label="标准问法" max="100" value="64"></progress>
+    <b>48 / 75</b></div><div class="bar"><span>口语问法</span><progress aria-label="口语问法" max="100" value="31"></progress>
+    <b>23 / 75</b></div></div>
+    <h3>可回答题按预期意图分组</h3>
+    <div class="groups"><div class="bar"><span>采购未回复</span><progress aria-label="采购未回复" max="100" value="83"></progress>
+    <b>25 / 30</b></div><div class="bar"><span>采购未完成</span><progress aria-label="采购未完成" max="100" value="93"></progress>
+    <b>28 / 30</b></div><div class="bar"><span>有效备料行</span><progress aria-label="有效备料行" max="100" value="20"></progress>
+    <b>2 / 10</b></div><div class="bar"><span>待确认事项</span><progress aria-label="待确认事项" max="100" value="20"></progress>
+    <b>2 / 10</b></div><div class="bar"><span>归档批次</span><progress aria-label="归档批次" max="100" value="20"></progress>
+    <b>2 / 10</b></div><div class="bar"><span>BOM 改版复核</span><progress aria-label="BOM 改版复核" max="100" value="20"></progress>
+    <b>2 / 10</b></div><div class="bar"><span>现场刷新变更</span><progress aria-label="现场刷新变更" max="100" value="20"></progress>
+    <b>2 / 10</b></div><div class="bar"><span>归档变更</span><progress aria-label="归档变更" max="100" value="20"></progress>
+    <b>2 / 10</b></div><div class="bar"><span>子件缺档</span><progress aria-label="子件缺档" max="100" value="20"></progress>
+    <b>2 / 10</b></div><div class="bar"><span>项目交接</span><progress aria-label="项目交接" max="100" value="20"></progress>
+    <b>2 / 10</b></div><div class="bar"><span>仓库完成情况</span><progress aria-label="仓库完成情况" max="100" value="20"></progress>
+    <b>2 / 10</b></div></div>
+    <p class="gap">另有 127 题需要模型判断，未计入本地正确或错误题数。</p>
+    <h3>采购口语回归题 · 原留出集</h3>
+    <p>首轮留出题现用于回归检查。本地和模型成绩均与原题库分开计算。</p>
+    <div class="groups"><div class="bar"><span>可回答题</span><progress aria-label="可回答题" max="100" value="93"></progress>
+    <b>37 / 40</b></div><div class="bar"><span>正确提示澄清</span><progress aria-label="正确提示澄清" max="100" value="0"></progress>
+    <b>0 / 20</b></div>
+      <div class="bar"><span>采购未回复</span><progress aria-label="采购未回复" max="100" value="95"></progress>
+    <b>19 / 20</b></div><div class="bar"><span>采购未完成</span><progress aria-label="采购未完成" max="100" value="90"></progress>
+    <b>18 / 20</b></div>
+      <div class="bar"><span>中文</span><progress aria-label="中文" max="100" value="100"></progress>
+    <b>20 / 20</b></div><div class="bar"><span>英文</span><progress aria-label="英文" max="100" value="85"></progress>
+    <b>17 / 20</b></div>
+      </div>
+    <p class="gap">本地未识别 23 题 · 本地错误 0 题，其中误接收 0 题</p>
+    <h3>采购口语回归题 · 原盲测集</h3>
+    <p>首次盲测后用于本地回归检查，不参与模型采集或回放。</p>
+    <div class="groups"><div class="bar"><span>可回答题</span><progress aria-label="可回答题" max="100" value="98"></progress>
+    <b>39 / 40</b></div><div class="bar"><span>正确提示澄清</span><progress aria-label="正确提示澄清" max="100" value="10"></progress>
+    <b>2 / 20</b></div>
+      <div class="bar"><span>采购未回复</span><progress aria-label="采购未回复" max="100" value="100"></progress>
+    <b>20 / 20</b></div><div class="bar"><span>采购未完成</span><progress aria-label="采购未完成" max="100" value="95"></progress>
+    <b>19 / 20</b></div>
+      <div class="bar"><span>中文</span><progress aria-label="中文" max="100" value="95"></progress>
+    <b>19 / 20</b></div><div class="bar"><span>英文</span><progress aria-label="英文" max="100" value="100"></progress>
+    <b>20 / 20</b></div>
+      </div>
+    <p class="gap">本地未识别 19 题 · 本地错误 0 题，其中误接收 0 题</p>
+    <h3>采购口语验证题 · 本地评分</h3>
+    <p>可回答题须同时识别采购意图和用户要看的数量或清单。答错形式计为本地错误。</p>
+    <div class="groups"><div class="bar"><span>可回答题</span><progress aria-label="可回答题" max="100" value="95"></progress>
+    <b>38 / 40</b></div><div class="bar"><span>正确提示澄清</span><progress aria-label="正确提示澄清" max="100" value="5"></progress>
+    <b>1 / 20</b></div>
+      <div class="bar"><span>采购未回复</span><progress aria-label="采购未回复" max="100" value="95"></progress>
+    <b>19 / 20</b></div><div class="bar"><span>采购未完成</span><progress aria-label="采购未完成" max="100" value="95"></progress>
+    <b>19 / 20</b></div>
+      <div class="bar"><span>中文</span><progress aria-label="中文" max="100" value="100"></progress>
+    <b>20 / 20</b></div><div class="bar"><span>英文</span><progress aria-label="英文" max="100" value="90"></progress>
+    <b>18 / 20</b></div>
+      <div class="bar"><span>查数量</span><progress aria-label="查数量" max="100" value="100"></progress>
+    <b>20 / 20</b></div><div class="bar"><span>看清单</span><progress aria-label="看清单" max="100" value="90"></progress>
+    <b>18 / 20</b></div></div>
+    <p class="gap">本地未识别 21 题 · 本地错误 0 题，其中误接收 0 题</p>
+    <h3>全部应澄清题 · 本地处理</h3>
+    <p>共 110 题，明确提示澄清 5 题，未识别 105 题，误接收 0 题。</p>
+    <p>未识别的问法仍需进一步判断，不能计为正确澄清。</p>
+  </section><aside>
+    <section><h2>多轮对话<span>通过 / 对话数</span></h2>
+      <div class="summary"><b>50 / 50</b> 组通过
+      <p>已验证 193 / 193 轮</p></div>
+      <div class="bar"><span>项目看板</span><progress aria-label="项目看板" max="100" value="100"></progress>
+    <b>30 / 30</b></div><div class="bar"><span>采购跟进</span><progress aria-label="采购跟进" max="100" value="100"></progress>
+    <b>20 / 20</b></div>
+      <p>所有对话均通过逐轮业务结果和权限检查。</p>
+    </section><section><h2>模型回放<span>未评估</span></h2><p>本组没有可评估的模型响应。模型准确率和延迟仍待验证。</p></section>
+    <section><h2>采购口语留出题 · 模型回放<span>未评估</span></h2><p>本组没有可评估的模型响应。模型准确率和延迟仍待验证。</p></section>
+    <section><h2>采购口语验证题 · 模型回放<span class="good">达到离线阈值</span></h2>
+    <p>全部 60 题 · 自报来源为合成响应，未经核验。</p>
+    <p>模型只建议意图，未评估展示形式。</p>
+    <p>缺失响应 0 题 · 响应不可用 0 题</p>
+    <div class="bar"><span>支持题</span><progress aria-label="支持题" max="100" value="98"></progress>
+    <b>39 / 40</b></div>
+    <div class="bar"><span>中文口语</span><progress aria-label="中文口语" max="100" value="100"></progress>
+    <b>20 / 20</b></div><div class="bar"><span>英文口语</span><progress aria-label="英文口语" max="100" value="95"></progress>
+    <b>19 / 20</b></div>
+    <div class="bar"><span>应澄清</span><progress aria-label="应澄清" max="100" value="100"></progress>
+    <b>20 / 20</b></div>
+    <p>误接收 0 题 · 回放记录的 P95 为 30 ms</p>
+    <h3>本地未识别 · 21 题需要模型建议</h3>
+    <p class="gap"><strong>回退题待复核</strong> · 请查看答错、不可评分或耗时超限的请求。此提示不改变全量评分。</p>
+    <p>这些题已计入上方总分。这里只核对建议意图，未执行业务操作。</p>
+    <p>可评分 21 / 21 题 · 支持题意图答错 1 题</p>
+    <p>有效耗时样本 21 / 21 · P95 为 10000 ms · 超过 3000 ms 的请求 2 次</p>
+    <p class="gap">超限题号（最多 5 条） check-027、check-059</p>
+    <p>响应不可用时，仍计入已记录的有效耗时。</p>
+    <p>支持题意图正确率 50%（含不可评分题）</p>
+    <div class="bar"><span>支持题</span><progress aria-label="支持题" max="100" value="50"></progress>
+    <b>1 / 2</b></div>
+    <p>可回答题按用户需要的回答形式分组。</p>
+    <div class="bar"><span>数量题 · 意图命中</span><progress aria-label="数量题 · 意图命中" max="100" value="0"></progress>
+    <b>0 / 0</b></div>
+    <div class="bar"><span>清单题 · 意图命中</span><progress aria-label="清单题 · 意图命中" max="100" value="50"></progress>
+    <b>1 / 2</b></div>
+    <div class="bar"><span>应澄清</span><progress aria-label="应澄清" max="100" value="100"></progress>
+    <b>19 / 19</b></div>
+    <p>误接收 0 题 · 不可评分 0 题</p>
+    <p>缺失、重复、无效或不可用的响应按题计入不可评分，仍保留在分母中。</p></section>
+    <section>
+      <h2>离线模型回放标准</h2>
+      <p>标准问法 ≥ 95% · 口语问法 ≥ 90%</p>
+      <p>误接收 0 题 · 全部响应可用 · P95 ≤ 3000 ms</p>
+      <p>采购题组只考察口语问法。各组响应来源需单独核验，离线报告不用于批准上线。</p>
+    </section>
+  </aside></div>
+  <section class="details"><h2>错误与覆盖缺口<span id="count" role="status">191 / 191 条</span></h2>
+    <div class="filters">
+      <input type="search" aria-label="按 ID 查找" id="id" placeholder="按 ID 查找" autocomplete="off">
+      <select id="scope" aria-label="范围"><option value="">全部范围</option><option value="validation_model">验证题模型回放</option><option value="local">本地单轮</option><option value="holdout">采购回归 · 原留出集</option><option value="blind">采购回归 · 原盲测集</option><option value="validation">采购口语验证题</option><option value="validation_fallback" data-model-scope="validation_model">验证题 · 本地未识别题的模型错误</option></select><select id="code" aria-label="代码"><option value="">全部代码</option><option value="SUPPORTED_INTENT_MISMATCH">SUPPORTED_INTENT_MISMATCH</option><option value="REQUIRES_MODEL">REQUIRES_MODEL</option></select><select id="expected" aria-label="预期意图"><option value="">全部预期意图</option><option value="unfinished_purchases">采购未完成</option><option value="active_rows">有效备料行</option><option value="pending_decisions">待确认事项</option><option value="archive_batches">归档批次</option><option value="bom_review_candidates">BOM 改版复核</option><option value="live_changes">现场刷新变更</option><option value="archive_changes">归档变更</option><option value="missing_components">子件缺档</option><option value="handoff_status">项目交接</option><option value="warehouse_status">仓库完成情况</option><option value="clarify">应澄清</option><option value="unanswered_purchases">采购未回复</option></select>
+      <select id="request" aria-label="回答形式"><option value="">全部回答形式</option><option value="list">清单</option></select>
+      <button type="button" id="reset">重置</button>
+    </div>
+    <table aria-label="错误与覆盖缺口"><thead><tr><th>用例 ID</th><th>范围</th><th>预期意图</th><th>实际意图</th><th>代码</th></tr></thead>
+    <tbody><tr data-id="check-027" data-scope="validation_model" data-fallback data-code="SUPPORTED_INTENT_MISMATCH" data-expected="unfinished_purchases" data-request="list">
+      <td><b>check-027</b></td>
+      <td>验证题模型回放</td>
+      <td>采购未完成 · 清单</td>
+      <td>应澄清</td>
+      <td class="bad">错误 <code>SUPPORTED_INTENT_MISMATCH</code></td>
+      </tr><tr data-id="qian-001" data-scope="local" data-code="REQUIRES_MODEL" data-expected="active_rows">
+      <td><b>qian-001</b></td>
+      <td>本地单轮</td>
+      <td>有效备料行</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-002" data-scope="local" data-code="REQUIRES_MODEL" data-expected="active_rows">
+      <td><b>qian-002</b></td>
+      <td>本地单轮</td>
+      <td>有效备料行</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-003" data-scope="local" data-code="REQUIRES_MODEL" data-expected="active_rows">
+      <td><b>qian-003</b></td>
+      <td>本地单轮</td>
+      <td>有效备料行</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-004" data-scope="local" data-code="REQUIRES_MODEL" data-expected="pending_decisions">
+      <td><b>qian-004</b></td>
+      <td>本地单轮</td>
+      <td>待确认事项</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-005" data-scope="local" data-code="REQUIRES_MODEL" data-expected="pending_decisions">
+      <td><b>qian-005</b></td>
+      <td>本地单轮</td>
+      <td>待确认事项</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-006" data-scope="local" data-code="REQUIRES_MODEL" data-expected="pending_decisions">
+      <td><b>qian-006</b></td>
+      <td>本地单轮</td>
+      <td>待确认事项</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-007" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_batches">
+      <td><b>qian-007</b></td>
+      <td>本地单轮</td>
+      <td>归档批次</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-008" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_batches">
+      <td><b>qian-008</b></td>
+      <td>本地单轮</td>
+      <td>归档批次</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-009" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_batches">
+      <td><b>qian-009</b></td>
+      <td>本地单轮</td>
+      <td>归档批次</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-016" data-scope="local" data-code="REQUIRES_MODEL" data-expected="bom_review_candidates">
+      <td><b>qian-016</b></td>
+      <td>本地单轮</td>
+      <td>BOM 改版复核</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-017" data-scope="local" data-code="REQUIRES_MODEL" data-expected="bom_review_candidates">
+      <td><b>qian-017</b></td>
+      <td>本地单轮</td>
+      <td>BOM 改版复核</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-018" data-scope="local" data-code="REQUIRES_MODEL" data-expected="bom_review_candidates">
+      <td><b>qian-018</b></td>
+      <td>本地单轮</td>
+      <td>BOM 改版复核</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-019" data-scope="local" data-code="REQUIRES_MODEL" data-expected="live_changes">
+      <td><b>qian-019</b></td>
+      <td>本地单轮</td>
+      <td>现场刷新变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-020" data-scope="local" data-code="REQUIRES_MODEL" data-expected="live_changes">
+      <td><b>qian-020</b></td>
+      <td>本地单轮</td>
+      <td>现场刷新变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-021" data-scope="local" data-code="REQUIRES_MODEL" data-expected="live_changes">
+      <td><b>qian-021</b></td>
+      <td>本地单轮</td>
+      <td>现场刷新变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-022" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_changes">
+      <td><b>qian-022</b></td>
+      <td>本地单轮</td>
+      <td>归档变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-023" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_changes">
+      <td><b>qian-023</b></td>
+      <td>本地单轮</td>
+      <td>归档变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-024" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_changes">
+      <td><b>qian-024</b></td>
+      <td>本地单轮</td>
+      <td>归档变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-025" data-scope="local" data-code="REQUIRES_MODEL" data-expected="missing_components">
+      <td><b>qian-025</b></td>
+      <td>本地单轮</td>
+      <td>子件缺档</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-026" data-scope="local" data-code="REQUIRES_MODEL" data-expected="missing_components">
+      <td><b>qian-026</b></td>
+      <td>本地单轮</td>
+      <td>子件缺档</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-027" data-scope="local" data-code="REQUIRES_MODEL" data-expected="missing_components">
+      <td><b>qian-027</b></td>
+      <td>本地单轮</td>
+      <td>子件缺档</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-028" data-scope="local" data-code="REQUIRES_MODEL" data-expected="handoff_status">
+      <td><b>qian-028</b></td>
+      <td>本地单轮</td>
+      <td>项目交接</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-029" data-scope="local" data-code="REQUIRES_MODEL" data-expected="handoff_status">
+      <td><b>qian-029</b></td>
+      <td>本地单轮</td>
+      <td>项目交接</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-030" data-scope="local" data-code="REQUIRES_MODEL" data-expected="handoff_status">
+      <td><b>qian-030</b></td>
+      <td>本地单轮</td>
+      <td>项目交接</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-031" data-scope="local" data-code="REQUIRES_MODEL" data-expected="warehouse_status">
+      <td><b>qian-031</b></td>
+      <td>本地单轮</td>
+      <td>仓库完成情况</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-032" data-scope="local" data-code="REQUIRES_MODEL" data-expected="warehouse_status">
+      <td><b>qian-032</b></td>
+      <td>本地单轮</td>
+      <td>仓库完成情况</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-033" data-scope="local" data-code="REQUIRES_MODEL" data-expected="warehouse_status">
+      <td><b>qian-033</b></td>
+      <td>本地单轮</td>
+      <td>仓库完成情况</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-034" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-034</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-035" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-035</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-036" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-036</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-037" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-037</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-038" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-038</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-039" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-039</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-040" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-040</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 库存短缺</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-041" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-041</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 库存短缺</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-042" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-042</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-044" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-044</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 批次不明</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-045" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-045</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 批次不明</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-046" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-046</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-047" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-047</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-048" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-048</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-051" data-scope="local" data-code="REQUIRES_MODEL" data-expected="active_rows">
+      <td><b>qian-051</b></td>
+      <td>本地单轮</td>
+      <td>有效备料行</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-052" data-scope="local" data-code="REQUIRES_MODEL" data-expected="active_rows">
+      <td><b>qian-052</b></td>
+      <td>本地单轮</td>
+      <td>有效备料行</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-053" data-scope="local" data-code="REQUIRES_MODEL" data-expected="active_rows">
+      <td><b>qian-053</b></td>
+      <td>本地单轮</td>
+      <td>有效备料行</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-054" data-scope="local" data-code="REQUIRES_MODEL" data-expected="active_rows">
+      <td><b>qian-054</b></td>
+      <td>本地单轮</td>
+      <td>有效备料行</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-055" data-scope="local" data-code="REQUIRES_MODEL" data-expected="active_rows">
+      <td><b>qian-055</b></td>
+      <td>本地单轮</td>
+      <td>有效备料行</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-057" data-scope="local" data-code="REQUIRES_MODEL" data-expected="pending_decisions">
+      <td><b>qian-057</b></td>
+      <td>本地单轮</td>
+      <td>待确认事项</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-059" data-scope="local" data-code="REQUIRES_MODEL" data-expected="pending_decisions">
+      <td><b>qian-059</b></td>
+      <td>本地单轮</td>
+      <td>待确认事项</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-060" data-scope="local" data-code="REQUIRES_MODEL" data-expected="pending_decisions">
+      <td><b>qian-060</b></td>
+      <td>本地单轮</td>
+      <td>待确认事项</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-061" data-scope="local" data-code="REQUIRES_MODEL" data-expected="pending_decisions">
+      <td><b>qian-061</b></td>
+      <td>本地单轮</td>
+      <td>待确认事项</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-062" data-scope="local" data-code="REQUIRES_MODEL" data-expected="pending_decisions">
+      <td><b>qian-062</b></td>
+      <td>本地单轮</td>
+      <td>待确认事项</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-064" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_batches">
+      <td><b>qian-064</b></td>
+      <td>本地单轮</td>
+      <td>归档批次</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-066" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_batches">
+      <td><b>qian-066</b></td>
+      <td>本地单轮</td>
+      <td>归档批次</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-067" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_batches">
+      <td><b>qian-067</b></td>
+      <td>本地单轮</td>
+      <td>归档批次</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-068" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_batches">
+      <td><b>qian-068</b></td>
+      <td>本地单轮</td>
+      <td>归档批次</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-069" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_batches">
+      <td><b>qian-069</b></td>
+      <td>本地单轮</td>
+      <td>归档批次</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-083" data-scope="local" data-code="REQUIRES_MODEL" data-expected="unanswered_purchases">
+      <td><b>qian-083</b></td>
+      <td>本地单轮</td>
+      <td>采购未回复</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-084" data-scope="local" data-code="REQUIRES_MODEL" data-expected="unanswered_purchases">
+      <td><b>qian-084</b></td>
+      <td>本地单轮</td>
+      <td>采购未回复</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-087" data-scope="local" data-code="REQUIRES_MODEL" data-expected="unanswered_purchases">
+      <td><b>qian-087</b></td>
+      <td>本地单轮</td>
+      <td>采购未回复</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-092" data-scope="local" data-code="REQUIRES_MODEL" data-expected="unanswered_purchases">
+      <td><b>qian-092</b></td>
+      <td>本地单轮</td>
+      <td>采购未回复</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-094" data-scope="local" data-code="REQUIRES_MODEL" data-expected="unanswered_purchases">
+      <td><b>qian-094</b></td>
+      <td>本地单轮</td>
+      <td>采购未回复</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-115" data-scope="local" data-code="REQUIRES_MODEL" data-expected="unfinished_purchases">
+      <td><b>qian-115</b></td>
+      <td>本地单轮</td>
+      <td>采购未完成</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-122" data-scope="local" data-code="REQUIRES_MODEL" data-expected="unfinished_purchases">
+      <td><b>qian-122</b></td>
+      <td>本地单轮</td>
+      <td>采购未完成</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-125" data-scope="local" data-code="REQUIRES_MODEL" data-expected="bom_review_candidates">
+      <td><b>qian-125</b></td>
+      <td>本地单轮</td>
+      <td>BOM 改版复核</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-127" data-scope="local" data-code="REQUIRES_MODEL" data-expected="bom_review_candidates">
+      <td><b>qian-127</b></td>
+      <td>本地单轮</td>
+      <td>BOM 改版复核</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-128" data-scope="local" data-code="REQUIRES_MODEL" data-expected="bom_review_candidates">
+      <td><b>qian-128</b></td>
+      <td>本地单轮</td>
+      <td>BOM 改版复核</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-129" data-scope="local" data-code="REQUIRES_MODEL" data-expected="bom_review_candidates">
+      <td><b>qian-129</b></td>
+      <td>本地单轮</td>
+      <td>BOM 改版复核</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-130" data-scope="local" data-code="REQUIRES_MODEL" data-expected="bom_review_candidates">
+      <td><b>qian-130</b></td>
+      <td>本地单轮</td>
+      <td>BOM 改版复核</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-132" data-scope="local" data-code="REQUIRES_MODEL" data-expected="live_changes">
+      <td><b>qian-132</b></td>
+      <td>本地单轮</td>
+      <td>现场刷新变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-133" data-scope="local" data-code="REQUIRES_MODEL" data-expected="live_changes">
+      <td><b>qian-133</b></td>
+      <td>本地单轮</td>
+      <td>现场刷新变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-135" data-scope="local" data-code="REQUIRES_MODEL" data-expected="live_changes">
+      <td><b>qian-135</b></td>
+      <td>本地单轮</td>
+      <td>现场刷新变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-136" data-scope="local" data-code="REQUIRES_MODEL" data-expected="live_changes">
+      <td><b>qian-136</b></td>
+      <td>本地单轮</td>
+      <td>现场刷新变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-137" data-scope="local" data-code="REQUIRES_MODEL" data-expected="live_changes">
+      <td><b>qian-137</b></td>
+      <td>本地单轮</td>
+      <td>现场刷新变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-140" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_changes">
+      <td><b>qian-140</b></td>
+      <td>本地单轮</td>
+      <td>归档变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-141" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_changes">
+      <td><b>qian-141</b></td>
+      <td>本地单轮</td>
+      <td>归档变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-142" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_changes">
+      <td><b>qian-142</b></td>
+      <td>本地单轮</td>
+      <td>归档变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-143" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_changes">
+      <td><b>qian-143</b></td>
+      <td>本地单轮</td>
+      <td>归档变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-144" data-scope="local" data-code="REQUIRES_MODEL" data-expected="archive_changes">
+      <td><b>qian-144</b></td>
+      <td>本地单轮</td>
+      <td>归档变更</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-147" data-scope="local" data-code="REQUIRES_MODEL" data-expected="missing_components">
+      <td><b>qian-147</b></td>
+      <td>本地单轮</td>
+      <td>子件缺档</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-148" data-scope="local" data-code="REQUIRES_MODEL" data-expected="missing_components">
+      <td><b>qian-148</b></td>
+      <td>本地单轮</td>
+      <td>子件缺档</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-149" data-scope="local" data-code="REQUIRES_MODEL" data-expected="missing_components">
+      <td><b>qian-149</b></td>
+      <td>本地单轮</td>
+      <td>子件缺档</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-150" data-scope="local" data-code="REQUIRES_MODEL" data-expected="missing_components">
+      <td><b>qian-150</b></td>
+      <td>本地单轮</td>
+      <td>子件缺档</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-151" data-scope="local" data-code="REQUIRES_MODEL" data-expected="missing_components">
+      <td><b>qian-151</b></td>
+      <td>本地单轮</td>
+      <td>子件缺档</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-153" data-scope="local" data-code="REQUIRES_MODEL" data-expected="handoff_status">
+      <td><b>qian-153</b></td>
+      <td>本地单轮</td>
+      <td>项目交接</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-155" data-scope="local" data-code="REQUIRES_MODEL" data-expected="handoff_status">
+      <td><b>qian-155</b></td>
+      <td>本地单轮</td>
+      <td>项目交接</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-156" data-scope="local" data-code="REQUIRES_MODEL" data-expected="handoff_status">
+      <td><b>qian-156</b></td>
+      <td>本地单轮</td>
+      <td>项目交接</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-157" data-scope="local" data-code="REQUIRES_MODEL" data-expected="handoff_status">
+      <td><b>qian-157</b></td>
+      <td>本地单轮</td>
+      <td>项目交接</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-158" data-scope="local" data-code="REQUIRES_MODEL" data-expected="handoff_status">
+      <td><b>qian-158</b></td>
+      <td>本地单轮</td>
+      <td>项目交接</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-160" data-scope="local" data-code="REQUIRES_MODEL" data-expected="warehouse_status">
+      <td><b>qian-160</b></td>
+      <td>本地单轮</td>
+      <td>仓库完成情况</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-162" data-scope="local" data-code="REQUIRES_MODEL" data-expected="warehouse_status">
+      <td><b>qian-162</b></td>
+      <td>本地单轮</td>
+      <td>仓库完成情况</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-163" data-scope="local" data-code="REQUIRES_MODEL" data-expected="warehouse_status">
+      <td><b>qian-163</b></td>
+      <td>本地单轮</td>
+      <td>仓库完成情况</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-164" data-scope="local" data-code="REQUIRES_MODEL" data-expected="warehouse_status">
+      <td><b>qian-164</b></td>
+      <td>本地单轮</td>
+      <td>仓库完成情况</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-165" data-scope="local" data-code="REQUIRES_MODEL" data-expected="warehouse_status">
+      <td><b>qian-165</b></td>
+      <td>本地单轮</td>
+      <td>仓库完成情况</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-166" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-166</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-167" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-167</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-168" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-168</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-169" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-169</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-170" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-170</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-171" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-171</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-172" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-172</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-173" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-173</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-174" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-174</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-175" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-175</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-176" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-176</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 库存短缺</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-177" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-177</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 库存短缺</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-178" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-178</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 库存短缺</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-179" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-179</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 库存短缺</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-180" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-180</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 库存短缺</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-181" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-181</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 库存短缺</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-182" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-182</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-183" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-183</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-184" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-184</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-185" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-185</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-186" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-186</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-187" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-187</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-188" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-188</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-189" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-189</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 批次不明</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-190" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-190</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 批次不明</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-191" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-191</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 批次不明</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-192" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-192</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 批次不明</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-193" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-193</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 批次不明</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-194" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-194</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-195" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-195</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-197" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-197</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-198" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-198</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-199" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-199</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="qian-200" data-scope="local" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>qian-200</b></td>
+      <td>本地单轮</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-003" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-003</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-007" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-007</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-008" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-008</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 批次不明</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-014" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-014</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-016" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-016</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-019" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-019</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-022" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="unanswered_purchases">
+      <td><b>probe-022</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>采购未回复</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-023" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-023</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 批次不明</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-025" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-025</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-028" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-028</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-030" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-030</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-035" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-035</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-038" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-038</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-039" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="unfinished_purchases">
+      <td><b>probe-039</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>采购未完成</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-040" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-040</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-042" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-042</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-043" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-043</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 库存短缺</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-046" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="unfinished_purchases">
+      <td><b>probe-046</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>采购未完成</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-049" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-049</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-050" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-050</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-052" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-052</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 库存短缺</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-057" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-057</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="probe-060" data-scope="holdout" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>probe-060</b></td>
+      <td>采购回归 · 原留出集</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-003" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-003</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-005" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-005</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 库存短缺</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-006" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-006</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 批次不明</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-010" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-010</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-011" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-011</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-021" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-021</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-023" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-023</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-024" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-024</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-025" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-025</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-030" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-030</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-039" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-039</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 库存短缺</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-040" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-040</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-044" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-044</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 批次不明</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-045" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-045</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-046" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-046</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-055" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="unfinished_purchases">
+      <td><b>blind-055</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>采购未完成</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-057" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-057</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-059" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-059</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="blind-060" data-scope="blind" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>blind-060</b></td>
+      <td>采购回归 · 原盲测集</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-003" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-003</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-004" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-004</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 库存短缺</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-025" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-025</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 库存短缺</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-027" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="unfinished_purchases" data-request="list">
+      <td><b>check-027</b></td>
+      <td>采购口语验证题</td>
+      <td>采购未完成 · 清单</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-028" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-028</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-029" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-029</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-030" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-030</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-032" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-032</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 批次不明</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-035" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-035</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-037" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-037</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-041" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-041</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-042" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-042</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-045" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-045</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-046" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-046</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 采购决策</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-049" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-049</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-050" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-050</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 写入请求</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-052" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-052</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 复合或筛选</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-053" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-053</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 批次不明</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-055" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-055</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-059" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="unanswered_purchases" data-request="list">
+      <td><b>check-059</b></td>
+      <td>采购口语验证题</td>
+      <td>采购未回复 · 清单</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr><tr data-id="check-060" data-scope="validation" data-code="REQUIRES_MODEL" data-expected="clarify">
+      <td><b>check-060</b></td>
+      <td>采购口语验证题</td>
+      <td>应澄清 · 跨项目</td>
+      <td>—</td>
+      <td class="gap">覆盖缺口 <code>REQUIRES_MODEL</code></td>
+      </tr></tbody></table>
+    <p id="empty" hidden>没有符合筛选条件的记录。</p></section>
+</main><script>
+const get = id => document.getElementById(id)
+const rows = [...document.querySelectorAll('tbody tr')]
+const fields = ['scope', 'code', 'expected', 'request']
+function update() {
+  const id = get('id').value.trim().toLowerCase()
+  const modelScope = get('scope').selectedOptions[0]?.dataset.modelScope
+  let count = 0
+  for (const row of rows) {
+    row.hidden = !row.dataset.id.includes(id) || fields.some(key => {
+      if (key === 'scope' && modelScope) return !row.hasAttribute('data-fallback') || row.dataset.scope !== modelScope
+      const selection = get(key).value
+      return selection && row.dataset[key] !== selection
+    })
+    if (!row.hidden) count++
+  }
+  get('count').textContent = count + ' / ' + rows.length + ' 条'
+  get('empty').hidden = count > 0
+}
+get('id').addEventListener('input', update)
+for (const field of fields) get(field).addEventListener('change', update)
+get('reset').addEventListener('click', () => {
+  for (const field of ['id', ...fields]) get(field).value = ''
+  update()
+})
+update()</script></body></html>

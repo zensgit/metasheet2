@@ -1,0 +1,312 @@
+{
+  "scope": "LOCAL_SYNTHETIC_ONLY",
+  "date": "2026-12-13",
+  "baseline": "6629970a9edbebd5d000004f971332c03d169f65",
+  "code": "133a70864a46d79925685877e7252918ab5a45eb",
+  "stageReference": "108cd6e80e0a49c22c85eb7de6422701a973cdb8",
+  "localIntegrationTree": "13dfe39486c4f435be7bf07ad608d35dfee2256c",
+  "liveEnvironmentRead": false,
+  "customerDataUsed": false,
+  "deployed": false,
+  "english": {
+    "office": {
+      "frozenAt": "49a25889e583a52ff075001bc056bf591fcac902",
+      "sha256": "824a42cfb18c346378d0b367e3ff08216c5ae67bfe27baa265469b18d6ad2f0f",
+      "firstScoredAt": "4757026655759c7a48df3071b88a46f2aca1ae72",
+      "baseline": {
+        "supported": 32,
+        "correct": 11,
+        "byRequest": {
+          "list": {
+            "correct": 7,
+            "total": 16
+          },
+          "count": {
+            "correct": 4,
+            "total": 16
+          }
+        },
+        "boundaries": 16,
+        "falseAccepts": [],
+        "wrong": [],
+        "notAnswered": 21
+      },
+      "first": {
+        "supported": 32,
+        "correct": 17,
+        "byRequest": {
+          "list": {
+            "correct": 10,
+            "total": 16
+          },
+          "count": {
+            "correct": 7,
+            "total": 16
+          }
+        },
+        "boundaries": 16,
+        "falseAccepts": [],
+        "wrong": [],
+        "notAnswered": 15
+      },
+      "final": {
+        "supported": 32,
+        "correct": 17,
+        "byRequest": {
+          "list": {
+            "correct": 10,
+            "total": 16
+          },
+          "count": {
+            "correct": 7,
+            "total": 16
+          }
+        },
+        "boundaries": 16,
+        "falseAccepts": [],
+        "wrong": [],
+        "notAnswered": 15
+      },
+      "tunedOnSet": false
+    },
+    "spot": {
+      "baseline": {
+        "supported": 16,
+        "correct": 9,
+        "byRequest": {
+          "list": {
+            "correct": 5,
+            "total": 8
+          },
+          "count": {
+            "correct": 4,
+            "total": 8
+          }
+        },
+        "boundaries": 8,
+        "falseAccepts": [],
+        "wrong": [],
+        "notAnswered": 7
+      },
+      "regression": {
+        "supported": 16,
+        "correct": 16,
+        "byRequest": {
+          "list": {
+            "correct": 8,
+            "total": 8
+          },
+          "count": {
+            "correct": 8,
+            "total": 8
+          }
+        },
+        "boundaries": 8,
+        "falseAccepts": [],
+        "wrong": [],
+        "notAnswered": 0
+      }
+    },
+    "transferOriginal": {
+      "frozenAt": "a69826dd92761af2ea432e2f247bb0b31dc68a53",
+      "sha256": "48a05fee3fd87f2f2d792b3d42a631cf10edbb9fee62039b1140cb41a74a7955",
+      "firstScoredAt": "64d08c370e811286b3a0e9848ce281ba2f6c784b",
+      "baseline": {
+        "supported": 32,
+        "correct": 5,
+        "byRequest": {
+          "count": {
+            "correct": 3,
+            "total": 16
+          },
+          "list": {
+            "correct": 2,
+            "total": 16
+          }
+        },
+        "boundaries": 16,
+        "falseAccepts": [
+          "transfer-048"
+        ],
+        "wrong": [],
+        "notAnswered": 27
+      },
+      "first": {
+        "supported": 32,
+        "correct": 5,
+        "byRequest": {
+          "count": {
+            "correct": 3,
+            "total": 16
+          },
+          "list": {
+            "correct": 2,
+            "total": 16
+          }
+        },
+        "boundaries": 16,
+        "falseAccepts": [
+          "transfer-048"
+        ],
+        "wrong": [],
+        "notAnswered": 27
+      },
+      "regression": {
+        "supported": 32,
+        "correct": 25,
+        "byRequest": {
+          "count": {
+            "correct": 12,
+            "total": 16
+          },
+          "list": {
+            "correct": 13,
+            "total": 16
+          }
+        },
+        "boundaries": 16,
+        "falseAccepts": [
+          "transfer-048"
+        ],
+        "wrong": [],
+        "notAnswered": 7
+      }
+    },
+    "transferAligned": {
+      "changedAt": "713f0df74e88a49ed8fec45b7e5a4bd34b10df39",
+      "sha256": "1592a385961cb86fc9850aef456015980d8fbb1ecfeffda5ff9332c6661baaf0",
+      "changedCase": "transfer-048",
+      "existingSupplierReplyExamples": [
+        "probe-041",
+        "blind-054"
+      ],
+      "questionsChanged": 0,
+      "baseline": {
+        "supported": 33,
+        "correct": 6,
+        "byRequest": {
+          "count": {
+            "correct": 3,
+            "total": 16
+          },
+          "list": {
+            "correct": 3,
+            "total": 17
+          }
+        },
+        "boundaries": 15,
+        "falseAccepts": [],
+        "wrong": [],
+        "notAnswered": 27
+      },
+      "regression": {
+        "supported": 33,
+        "correct": 26,
+        "byRequest": {
+          "count": {
+            "correct": 12,
+            "total": 16
+          },
+          "list": {
+            "correct": 14,
+            "total": 17
+          }
+        },
+        "boundaries": 15,
+        "falseAccepts": [],
+        "wrong": [],
+        "notAnswered": 7
+      }
+    }
+  },
+  "currentBoundaryCases": 205,
+  "falseLocalAccepts": 0,
+  "dialogueChecks": {
+    "total": 50,
+    "passed": 50,
+    "turns": 193,
+    "verifiedTurns": 193,
+    "bySuite": {
+      "board": {
+        "total": 30,
+        "passed": 30
+      },
+      "follow": {
+        "total": 20,
+        "passed": 20
+      }
+    },
+    "accuracy": 1,
+    "exactResultsVerified": true
+  },
+  "enterprise": {
+    "readiness": "disabled",
+    "mode": "OFFLINE_PLAN",
+    "maxQuestions": 60,
+    "questionSetSha256": "e6f03ad24bb76176f88b20374006b4bf88925c208f65c044df049616185fd6c1",
+    "attempted": 0,
+    "accuracy": null,
+    "p95Ms": null,
+    "localUnresolved": 21
+  },
+  "simulatedReportCheck": {
+    "source": "SYNTHETIC_RESPONSES",
+    "total": 60,
+    "supportedAccuracy": 0.975,
+    "latencyMs": {
+      "source": "SUPPLIED_OBSERVATIONS",
+      "sampleCount": 60,
+      "p50": 30,
+      "p95": 30
+    },
+    "fallback": {
+      "total": 21,
+      "supported": 2,
+      "supportedCorrect": 1,
+      "supportedWrong": 1,
+      "clarify": 19,
+      "clarifyCorrect": 19,
+      "falseAccepts": 0,
+      "unscorable": 0,
+      "byRequest": {
+        "count": {
+          "total": 0,
+          "correct": 0
+        },
+        "list": {
+          "total": 2,
+          "correct": 1
+        }
+      },
+      "scorable": 21,
+      "supportedAccuracy": 0.5,
+      "latencyMs": {
+        "sampleCount": 21,
+        "p95": 10000,
+        "thresholdMs": 3000,
+        "overThreshold": 2,
+        "overThresholdIds": [
+          "check-027",
+          "check-059"
+        ]
+      },
+      "needsReview": true
+    },
+    "screenWidths": [
+      320,
+      390,
+      768,
+      1280
+    ]
+  },
+  "checks": {
+    "webVitest": 1209,
+    "chromiumMocked": 19,
+    "node": 136,
+    "python": 19,
+    "scopedEslint": true,
+    "verificationTypeCheck": true,
+    "productionWebBuild": true,
+    "productionPreview": "cross-system.json"
+  }
+}
