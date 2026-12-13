@@ -1,5 +1,5 @@
 <template>
-  <div class="todo-center" data-testid="todo-center">
+  <div ref="root" class="todo-center" data-testid="todo-center">
     <h1 class="todo-center__title">{{ isZh ? '待办中心' : 'Todo Center' }}</h1>
 
     <p
@@ -64,7 +64,13 @@
                 data-testid="todo-center-item-view-only"
               >{{ isZh ? '仅查看' : 'View only' }}</span>
             </span>
-            <router-link v-else :to="item.href" class="todo-center__item-link" data-testid="todo-center-item">
+            <router-link
+              v-else
+              :to="item.href"
+              class="todo-center__item-link"
+              data-testid="todo-center-item"
+              @click.capture="rememberPosition($event, item.href)"
+            >
               <span class="todo-center__item-main">
                 <span class="todo-center__item-title">{{ item.title }}</span>
                 <!-- 撤销锁增补 P-11 (b) (owner 2026-09-29 18:3x 「Shown + subtype label (Recommended)」): a cancel
@@ -209,7 +215,8 @@
 //     message itself no longer needs to repeat which internal bucket failed. Same discriminability
 //     contract as before (lock §5 判据 B): still its own paragraph, own `data-testid`, never the
 //     same shape as the zero-items empty state.
-import { onMounted, onUnmounted, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { rememberTodoPosition, takeTodoPosition } from '../todoReturn'
 import { getTodoItems, type PendingItem, type PendingSourceStatus, type TodoItemsResponse } from '../api'
 import { useLocale } from '../../composables/useLocale'
 import { getAuthPrincipalKey, onAuthPrincipalChange } from '../../composables/authPrincipal'
@@ -312,6 +319,15 @@ function hasSession(): boolean {
 
 const { isZh } = useLocale()
 
+const root = ref<HTMLElement | null>(null)
+let restore = takeTodoPosition()
+
+function rememberPosition(event: MouseEvent, href: string): void {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  const scrollTop = root.value?.closest('.app-main')?.scrollTop ?? 0
+  rememberTodoPosition(href, { source: 'all', sort: 'updated', page: 1, scrollTop })
+}
+
 const groups = ref<TodoGroup[]>([])
 const loadFailed = ref(false)
 
@@ -367,6 +383,13 @@ async function refresh(): Promise<void> {
     const result = await getTodoItems()
     if (mine !== generation) return // superseded — see 判据 E note above
     applyResult(result)
+    if (restore) {
+      await nextTick()
+      if (disposed || mine !== generation || !restore) return
+      const main = root.value?.closest('.app-main')
+      if (main) main.scrollTop = restore.scrollTop
+      restore = null
+    }
   } catch {
     if (mine !== generation) return
     applyResult(null)
@@ -417,6 +440,7 @@ try {
 const unsubscribeAuthPrincipal = onAuthPrincipalChange(() => {
   closeTaskSignalWindow()
   generation += 1
+  restore = null
   groups.value = []
   loadFailed.value = false
   void Promise.resolve().then(() => {
@@ -438,6 +462,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   disposed = true
+  generation += 1
   closeTaskSignalWindow()
   unsubscribeAuthPrincipal()
 })

@@ -103,6 +103,7 @@ export const TASKS_ZH = {
   // /tasks/:id — detail page chrome
   detailTitle: '任务详情',
   backToList: '返回任务列表',
+  backToTodos: '返回我的待办',
   detailNotFound: '未找到该任务',
   detailForbidden: '您没有权限查看此任务',
   detailLoadFailed: '加载任务详情失败，请稍后重试',
@@ -500,6 +501,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
 
   detailTitle: 'Task details',
   backToList: 'Back to task list',
+  backToTodos: 'Back to my to-dos',
   detailNotFound: 'Task not found',
   detailForbidden: 'You do not have permission to view this task',
   detailLoadFailed: 'Could not load the task details. Please try again later.',

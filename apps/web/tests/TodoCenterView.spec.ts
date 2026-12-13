@@ -111,6 +111,67 @@ describe('todo center view', () => {
     return root.querySelector(`[data-testid="todo-center-group-${source}"]`)
   }
 
+  it.each(['/approvals/one', '/tasks/two'])('restores only a clicked detail in the same session via %s', async (href) => {
+    const { createRouter, createMemoryHistory } = await import('vue-router')
+    const { installTodoReturn, cameFromTodo, takeTodoPosition } = await import('../src/todo/todoReturn')
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/todo', name: 'todo-center', component: {} },
+        { path: '/tasks/:id', name: 'task-detail', component: {} },
+        { path: '/approvals/:id', name: 'approval-detail', component: {} },
+      ],
+    })
+    localStorage.setItem(TOKEN_KEYS[0], 'session-one')
+    const stop = installTodoReturn(router)
+    try {
+      await router.push(href)
+      expect(cameFromTodo(href)).toBe(false)
+      await router.push('/todo')
+      getTodoItemsSpy.mockResolvedValue({
+        items: [{ source: 'task', id: 'row', href, title: 'One', updatedAt: '2030-01-01T00:00:00Z' }],
+        sources: { task: 'ok' },
+      })
+      const root = await mountView()
+      root.classList.add('app-main')
+      root.scrollTop = 317
+      const link = root.querySelector('[data-testid="todo-center-item"]')!
+      const click = (ctrlKey = false) => {
+        const event = new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey })
+        link.addEventListener('click', e => e.preventDefault(), { once: true })
+        link.dispatchEvent(event)
+      }
+
+      click(true)
+      await router.push(href)
+      expect(cameFromTodo(href)).toBe(false)
+      await router.push('/todo')
+      click()
+      await router.push(href)
+      expect(cameFromTodo(href)).toBe(true)
+      expect(cameFromTodo(href + '?source=other')).toBe(false)
+      await router.push('/todo')
+      expect(takeTodoPosition()).toEqual({ scrollTop: 317, source: 'all', sort: 'updated', page: 1 })
+      expect(takeTodoPosition()).toBeNull()
+
+      click()
+      await router.push(href)
+      await router.push('/tasks/other')
+      expect(cameFromTodo('/tasks/other')).toBe(false)
+      await router.push('/todo')
+      expect(takeTodoPosition()).toBeNull()
+
+      click()
+      await router.push(href)
+      localStorage.setItem(TOKEN_KEYS[0], 'session-two')
+      expect(cameFromTodo(href)).toBe(false)
+      await router.push('/todo')
+      expect(takeTodoPosition()).toBeNull()
+    } finally {
+      stop()
+    }
+  })
+
   it('renders an ok source\'s items, each linking to its href', async () => {
     getTodoItemsSpy.mockResolvedValue({
       items: [
