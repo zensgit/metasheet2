@@ -2,11 +2,14 @@ import { readFileSync } from 'node:fs'
 import { require as loadTs } from 'tsx/cjs/api'
 import { evaluate, validCase } from './qian-assistant-model-eval.mjs'
 
-const { routeBoardQuestion, BOARD_QUESTIONS } = loadTs(
+const { routeBoardQuestion, isProcurementQuestion, BOARD_QUESTIONS } = loadTs(
   '../../apps/web/src/services/integration/stockPreparation/boardAssistant.ts', import.meta.url,
 )
 const { isPurchaseCountRequest } = loadTs(
   '../../apps/web/src/services/integration/stockPreparation/purchaseLanguage.ts', import.meta.url,
+)
+const { parsePurchaseQuery } = loadTs(
+  '../../apps/web/src/services/integration/stockPreparation/purchaseQueryLanguage.ts', import.meta.url,
 )
 
 export const targets = {
@@ -104,6 +107,26 @@ function breakdown(cases, correct) {
   }
 }
 
+// Mirror StockPreparationBoardAssistant.submit with no prior purchase result.
+// Only unresolved inputs reach interpretation. Never include filter values in findings.
+function routeFreshBoard(question) {
+  const route = routeBoardQuestion(question)
+  if (route.kind === 'question') {
+    return { intent: route.intent, showCount: isProcurementQuestion(route.intent) && isPurchaseCountRequest(question) }
+  }
+  if (route.kind === 'batch') return { intent: 'clarify', batch: true }
+  if (route.kind === 'command') {
+    // Only this command starts a read in a fresh session.
+    return route.command === 'all_purchases'
+      ? { intent: route.command, showCount: isPurchaseCountRequest(question) }
+      : { intent: 'command' }
+  }
+  const purchase = parsePurchaseQuery(question, false)
+  if (!purchase) return
+  if (purchase.kind === 'query') return { intent: purchase.intent, showCount: purchase.showCount }
+  return { intent: purchase.kind === 'clarify' ? 'clarify' : 'command' }
+}
+
 export function scoreLocal(cases, scope = 'local') {
   const findings = []
   const hits = new Set()
@@ -117,21 +140,20 @@ export function scoreLocal(cases, scope = 'local') {
       if (request !== 'count' && request !== 'list') throw new Error('INVALID_VALIDATION_FIXTURE')
       finding.expectedRequest = request
     }
-    const route = routeBoardQuestion(question)
-    if (route.kind === 'unrecognized') {
+    const route = routeFreshBoard(question)
+    if (!route) {
       const shortcut = shortcuts.has(question)
       if (shortcut) codes.add('SHORTCUT_NOT_RECOGNIZED')
       else needsModel++
       findings.push({ ...finding, code: shortcut ? 'SHORTCUT_NOT_RECOGNIZED' : 'REQUIRES_MODEL' })
       continue
     }
-    // A batch prompt is an explicit clarification. No other unknown or context-only
-    // command counts as a correct clarification on a fresh board.
-    const observed = route.kind === 'batch' ? 'clarify' : route.intent ?? 'command'
-    if (observed === expected && (observed !== 'clarify' || category === 'ambiguous_previous_batch')) {
+    // A batch prompt only resolves a batch ambiguity. Context commands earn no clarification credit.
+    const observed = route.intent
+    if (observed === expected && (!route.batch || category === 'ambiguous_previous_batch')) {
       // Match the board's presentation only after a successful purchase route.
       if (finding.expectedRequest) {
-        const observedRequest = isPurchaseCountRequest(question) ? 'count' : 'list'
+        const observedRequest = route.showCount ? 'count' : 'list'
         if (observedRequest !== request) {
           const code = 'PURCHASE_REQUEST_MISMATCH'
           codes.add(code)

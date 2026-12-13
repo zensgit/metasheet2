@@ -1,5 +1,6 @@
 const intents = {
   unanswered_purchases: '采购未回复', unfinished_purchases: '采购未完成',
+  all_purchases: '全部外购件', unanswered_unfinished_purchases: '采购未回复且未完成',
   active_rows: '有效备料行', pending_decisions: '待确认事项', archive_batches: '归档批次',
   bom_review_candidates: 'BOM 改版复核', live_changes: '现场刷新变更', archive_changes: '归档变更',
   missing_components: '子件缺档', handoff_status: '项目交接', warehouse_status: '仓库完成情况',

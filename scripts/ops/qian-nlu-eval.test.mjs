@@ -276,6 +276,59 @@ test('validation-only replay measures intent on the local misses by requested pr
   assert(!html.includes('value="validation_fallback"'))
 })
 
+test('local purchase clarifications stay outside fallback even if the full model replay fails them', () => {
+  const capture = validationObservations()
+  capture.responses.find(row => row.id === 'check-039').intent = 'unfinished_purchases'
+  const report = scoreBenchmark(benchmark, successfulRun(), 0, undefined, undefined, capture)
+  assert.deepEqual(report.codes, ['VALIDATION_CLARIFY_FALSE_ACCEPT'])
+  assert.equal(report.validationModel.counts.falseAccepts, 1)
+  assert.equal(report.validationModel.fallback.falseAccepts, 0)
+  assert.equal(report.validationModel.fallback.total, report.validation.needsModel)
+  assert.deepEqual(report.findings.filter(row => row.id === 'check-039').map(row => row.scope), ['validation_model'])
+  for (const id of ['qian-196', 'blind-017', 'blind-047']) {
+    assert(!report.findings.some(row => row.id === id))
+  }
+})
+
+test('filtered reads use the parsed presentation even when a supplier name contains count words', () => {
+  const supported = { category: 'supported', expectedIntent: 'unanswered_purchases' }
+  const list = 'Which unanswered purchases from supplier "how many"?'
+  const result = scoreLocal([
+    { ...supported, id: 'check-001', question: list, request: 'list' },
+    { ...supported, id: 'check-002', question: '统计供应商“星河”的未回复外购件', request: 'count' },
+    { ...supported, id: 'check-003', question: list, request: 'count' },
+    { ...supported, id: 'check-004', question: 'Count unanswered purchases from supplier', request: 'count' },
+  ], 'validation')
+  assert.equal(result.single.needsModel, 0)
+  assert.deepEqual(result.single.byRequest, { list: { total: 1, correct: 1 }, count: { total: 3, correct: 1 } })
+  assert.deepEqual(result.findings.map(row => [row.code, row.observed, row.observedRequest]), [
+    ['PURCHASE_REQUEST_MISMATCH', 'unanswered_purchases', 'list'],
+    ['SUPPORTED_INTENT_MISMATCH', 'clarify', undefined],
+  ])
+  assert(!JSON.stringify(result).includes('how many'))
+})
+
+test('a fresh board distinguishes commands, reads, explicit clarification and unresolved boundaries', () => {
+  const questions = [
+    '只看未回复的', '只看供应商“星河”', 'Remove the supplier filter',
+    'Show all purchases', 'Which purchases are unanswered and unfinished?',
+    '上一批呢', 'Something unspecified', '采购项的回复日期在2026-02-30有哪些？',
+  ]
+  const result = scoreLocal(questions.map((question, index) => ({
+    id: 'check-00' + (index + 1), category: 'compound_or_filtered', expectedIntent: 'clarify', question,
+  })), 'validation')
+  assert.equal(result.single.clarify.correct, 1)
+  assert.equal(result.single.needsModel, 1)
+  assert.equal(result.single.falseAccepts, 6)
+  assert.deepEqual(result.findings.map(row => row.observed), [
+    'command', 'command', 'command', 'all_purchases', 'unanswered_unfinished_purchases', 'clarify', undefined,
+  ])
+  assert.equal(result.findings.at(-1).code, 'REQUIRES_MODEL')
+  const html = renderReport({ ...scoreBenchmark(benchmark, successfulRun(), 0), findings: result.findings })
+  assert(html.includes('全部外购件') && html.includes('采购未回复且未完成') && html.includes('上下文指令'))
+  assert(!html.includes('星河'))
+})
+
 test('validation rejects mixed captures and never credits the other 60-question set', () => {
   for (const capture of [observations(benchmark.validation), holdoutObservations()]) {
     const report = scoreBenchmark(benchmark, successfulRun(), 0, undefined, undefined, capture)
