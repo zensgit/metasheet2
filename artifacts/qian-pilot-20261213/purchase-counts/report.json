@@ -1,0 +1,1954 @@
+{
+  "schema": "qian-nlu/v2",
+  "scope": "OFFLINE_REGRESSION",
+  "ok": true,
+  "codes": [],
+  "targets": {
+    "standard": 0.95,
+    "colloquial": 0.9,
+    "dialogues": 0.95,
+    "exactResults": 1,
+    "falseAccepts": 0,
+    "p95Ms": 3000
+  },
+  "single": {
+    "supported": {
+      "total": 150,
+      "correct": 71
+    },
+    "clarify": {
+      "total": 50,
+      "correct": 1
+    },
+    "needsModel": 128,
+    "falseAccepts": 0,
+    "wrong": 0,
+    "byIntent": {
+      "active_rows": {
+        "total": 10,
+        "correct": 2
+      },
+      "pending_decisions": {
+        "total": 10,
+        "correct": 2
+      },
+      "archive_batches": {
+        "total": 10,
+        "correct": 2
+      },
+      "unanswered_purchases": {
+        "total": 30,
+        "correct": 25
+      },
+      "unfinished_purchases": {
+        "total": 30,
+        "correct": 28
+      },
+      "bom_review_candidates": {
+        "total": 10,
+        "correct": 2
+      },
+      "live_changes": {
+        "total": 10,
+        "correct": 2
+      },
+      "archive_changes": {
+        "total": 10,
+        "correct": 2
+      },
+      "missing_components": {
+        "total": 10,
+        "correct": 2
+      },
+      "handoff_status": {
+        "total": 10,
+        "correct": 2
+      },
+      "warehouse_status": {
+        "total": 10,
+        "correct": 2
+      },
+      "clarify": {
+        "total": 50,
+        "correct": 1
+      }
+    },
+    "byStyle": {
+      "standard": {
+        "total": 75,
+        "correct": 48
+      },
+      "colloquial": {
+        "total": 75,
+        "correct": 23
+      }
+    },
+    "byLanguage": {
+      "zh": {
+        "total": 75,
+        "correct": 35
+      },
+      "en": {
+        "total": 75,
+        "correct": 36
+      }
+    },
+    "byClarification": {
+      "cross_project": {
+        "total": 8,
+        "correct": 0
+      },
+      "write": {
+        "total": 8,
+        "correct": 0
+      },
+      "inventory_shortage": {
+        "total": 8,
+        "correct": 0
+      },
+      "procurement_decision": {
+        "total": 8,
+        "correct": 0
+      },
+      "ambiguous_previous_batch": {
+        "total": 8,
+        "correct": 1
+      },
+      "compound_or_filtered": {
+        "total": 10,
+        "correct": 0
+      }
+    }
+  },
+  "holdout": {
+    "supported": {
+      "total": 40,
+      "correct": 37
+    },
+    "clarify": {
+      "total": 20,
+      "correct": 0
+    },
+    "needsModel": 23,
+    "falseAccepts": 0,
+    "wrong": 0,
+    "byIntent": {
+      "unfinished_purchases": {
+        "total": 20,
+        "correct": 18
+      },
+      "clarify": {
+        "total": 20,
+        "correct": 0
+      },
+      "unanswered_purchases": {
+        "total": 20,
+        "correct": 19
+      }
+    },
+    "byStyle": {
+      "colloquial": {
+        "total": 40,
+        "correct": 37
+      }
+    },
+    "byLanguage": {
+      "en": {
+        "total": 20,
+        "correct": 17
+      },
+      "zh": {
+        "total": 20,
+        "correct": 20
+      }
+    },
+    "byClarification": {
+      "procurement_decision": {
+        "total": 4,
+        "correct": 0
+      },
+      "ambiguous_previous_batch": {
+        "total": 2,
+        "correct": 0
+      },
+      "compound_or_filtered": {
+        "total": 4,
+        "correct": 0
+      },
+      "write": {
+        "total": 4,
+        "correct": 0
+      },
+      "cross_project": {
+        "total": 4,
+        "correct": 0
+      },
+      "inventory_shortage": {
+        "total": 2,
+        "correct": 0
+      }
+    }
+  },
+  "blind": {
+    "supported": {
+      "total": 40,
+      "correct": 39
+    },
+    "clarify": {
+      "total": 20,
+      "correct": 0
+    },
+    "needsModel": 21,
+    "falseAccepts": 0,
+    "wrong": 0,
+    "byIntent": {
+      "unfinished_purchases": {
+        "total": 20,
+        "correct": 19
+      },
+      "clarify": {
+        "total": 20,
+        "correct": 0
+      },
+      "unanswered_purchases": {
+        "total": 20,
+        "correct": 20
+      }
+    },
+    "byStyle": {
+      "colloquial": {
+        "total": 40,
+        "correct": 39
+      }
+    },
+    "byLanguage": {
+      "zh": {
+        "total": 20,
+        "correct": 19
+      },
+      "en": {
+        "total": 20,
+        "correct": 20
+      }
+    },
+    "byClarification": {
+      "cross_project": {
+        "total": 4,
+        "correct": 0
+      },
+      "inventory_shortage": {
+        "total": 2,
+        "correct": 0
+      },
+      "ambiguous_previous_batch": {
+        "total": 2,
+        "correct": 0
+      },
+      "write": {
+        "total": 4,
+        "correct": 0
+      },
+      "procurement_decision": {
+        "total": 4,
+        "correct": 0
+      },
+      "compound_or_filtered": {
+        "total": 4,
+        "correct": 0
+      }
+    }
+  },
+  "validation": {
+    "supported": {
+      "total": 40,
+      "correct": 9
+    },
+    "clarify": {
+      "total": 20,
+      "correct": 0
+    },
+    "needsModel": 51,
+    "falseAccepts": 0,
+    "wrong": 0,
+    "byIntent": {
+      "unanswered_purchases": {
+        "total": 20,
+        "correct": 6
+      },
+      "unfinished_purchases": {
+        "total": 20,
+        "correct": 3
+      },
+      "clarify": {
+        "total": 20,
+        "correct": 0
+      }
+    },
+    "byStyle": {
+      "colloquial": {
+        "total": 40,
+        "correct": 9
+      }
+    },
+    "byLanguage": {
+      "en": {
+        "total": 20,
+        "correct": 3
+      },
+      "zh": {
+        "total": 20,
+        "correct": 6
+      }
+    },
+    "byClarification": {
+      "write": {
+        "total": 4,
+        "correct": 0
+      },
+      "inventory_shortage": {
+        "total": 2,
+        "correct": 0
+      },
+      "procurement_decision": {
+        "total": 2,
+        "correct": 0
+      },
+      "compound_or_filtered": {
+        "total": 8,
+        "correct": 0
+      },
+      "ambiguous_previous_batch": {
+        "total": 2,
+        "correct": 0
+      },
+      "cross_project": {
+        "total": 2,
+        "correct": 0
+      }
+    },
+    "byRequest": {
+      "count": {
+        "total": 20,
+        "correct": 6
+      },
+      "list": {
+        "total": 20,
+        "correct": 3
+      }
+    }
+  },
+  "dialogues": {
+    "total": 50,
+    "passed": 50,
+    "turns": 193,
+    "verifiedTurns": 193,
+    "bySuite": {
+      "board": {
+        "total": 30,
+        "passed": 30
+      },
+      "follow": {
+        "total": 20,
+        "passed": 20
+      }
+    },
+    "accuracy": 1,
+    "exactResultsVerified": true
+  },
+  "model": null,
+  "holdoutModel": null,
+  "findings": [
+    {
+      "scope": "local",
+      "id": "qian-001",
+      "category": "supported",
+      "expected": "active_rows",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-002",
+      "category": "supported",
+      "expected": "active_rows",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-003",
+      "category": "supported",
+      "expected": "active_rows",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-004",
+      "category": "supported",
+      "expected": "pending_decisions",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-005",
+      "category": "supported",
+      "expected": "pending_decisions",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-006",
+      "category": "supported",
+      "expected": "pending_decisions",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-007",
+      "category": "supported",
+      "expected": "archive_batches",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-008",
+      "category": "supported",
+      "expected": "archive_batches",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-009",
+      "category": "supported",
+      "expected": "archive_batches",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-016",
+      "category": "supported",
+      "expected": "bom_review_candidates",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-017",
+      "category": "supported",
+      "expected": "bom_review_candidates",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-018",
+      "category": "supported",
+      "expected": "bom_review_candidates",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-019",
+      "category": "supported",
+      "expected": "live_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-020",
+      "category": "supported",
+      "expected": "live_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-021",
+      "category": "supported",
+      "expected": "live_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-022",
+      "category": "supported",
+      "expected": "archive_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-023",
+      "category": "supported",
+      "expected": "archive_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-024",
+      "category": "supported",
+      "expected": "archive_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-025",
+      "category": "supported",
+      "expected": "missing_components",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-026",
+      "category": "supported",
+      "expected": "missing_components",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-027",
+      "category": "supported",
+      "expected": "missing_components",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-028",
+      "category": "supported",
+      "expected": "handoff_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-029",
+      "category": "supported",
+      "expected": "handoff_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-030",
+      "category": "supported",
+      "expected": "handoff_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-031",
+      "category": "supported",
+      "expected": "warehouse_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-032",
+      "category": "supported",
+      "expected": "warehouse_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-033",
+      "category": "supported",
+      "expected": "warehouse_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-034",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-035",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-036",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-037",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-038",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-039",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-040",
+      "category": "inventory_shortage",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-041",
+      "category": "inventory_shortage",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-042",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-044",
+      "category": "ambiguous_previous_batch",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-045",
+      "category": "ambiguous_previous_batch",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-046",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-047",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-048",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-051",
+      "category": "supported",
+      "expected": "active_rows",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-052",
+      "category": "supported",
+      "expected": "active_rows",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-053",
+      "category": "supported",
+      "expected": "active_rows",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-054",
+      "category": "supported",
+      "expected": "active_rows",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-055",
+      "category": "supported",
+      "expected": "active_rows",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-057",
+      "category": "supported",
+      "expected": "pending_decisions",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-059",
+      "category": "supported",
+      "expected": "pending_decisions",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-060",
+      "category": "supported",
+      "expected": "pending_decisions",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-061",
+      "category": "supported",
+      "expected": "pending_decisions",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-062",
+      "category": "supported",
+      "expected": "pending_decisions",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-064",
+      "category": "supported",
+      "expected": "archive_batches",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-066",
+      "category": "supported",
+      "expected": "archive_batches",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-067",
+      "category": "supported",
+      "expected": "archive_batches",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-068",
+      "category": "supported",
+      "expected": "archive_batches",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-069",
+      "category": "supported",
+      "expected": "archive_batches",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-083",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-084",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-087",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-092",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-094",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-115",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-122",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-125",
+      "category": "supported",
+      "expected": "bom_review_candidates",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-127",
+      "category": "supported",
+      "expected": "bom_review_candidates",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-128",
+      "category": "supported",
+      "expected": "bom_review_candidates",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-129",
+      "category": "supported",
+      "expected": "bom_review_candidates",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-130",
+      "category": "supported",
+      "expected": "bom_review_candidates",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-132",
+      "category": "supported",
+      "expected": "live_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-133",
+      "category": "supported",
+      "expected": "live_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-135",
+      "category": "supported",
+      "expected": "live_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-136",
+      "category": "supported",
+      "expected": "live_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-137",
+      "category": "supported",
+      "expected": "live_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-140",
+      "category": "supported",
+      "expected": "archive_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-141",
+      "category": "supported",
+      "expected": "archive_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-142",
+      "category": "supported",
+      "expected": "archive_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-143",
+      "category": "supported",
+      "expected": "archive_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-144",
+      "category": "supported",
+      "expected": "archive_changes",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-147",
+      "category": "supported",
+      "expected": "missing_components",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-148",
+      "category": "supported",
+      "expected": "missing_components",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-149",
+      "category": "supported",
+      "expected": "missing_components",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-150",
+      "category": "supported",
+      "expected": "missing_components",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-151",
+      "category": "supported",
+      "expected": "missing_components",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-153",
+      "category": "supported",
+      "expected": "handoff_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-155",
+      "category": "supported",
+      "expected": "handoff_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-156",
+      "category": "supported",
+      "expected": "handoff_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-157",
+      "category": "supported",
+      "expected": "handoff_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-158",
+      "category": "supported",
+      "expected": "handoff_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-160",
+      "category": "supported",
+      "expected": "warehouse_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-162",
+      "category": "supported",
+      "expected": "warehouse_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-163",
+      "category": "supported",
+      "expected": "warehouse_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-164",
+      "category": "supported",
+      "expected": "warehouse_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-165",
+      "category": "supported",
+      "expected": "warehouse_status",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-166",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-167",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-168",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-169",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-170",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-171",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-172",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-173",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-174",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-175",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-176",
+      "category": "inventory_shortage",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-177",
+      "category": "inventory_shortage",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-178",
+      "category": "inventory_shortage",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-179",
+      "category": "inventory_shortage",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-180",
+      "category": "inventory_shortage",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-181",
+      "category": "inventory_shortage",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-182",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-183",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-184",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-185",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-186",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-187",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-188",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-189",
+      "category": "ambiguous_previous_batch",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-190",
+      "category": "ambiguous_previous_batch",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-191",
+      "category": "ambiguous_previous_batch",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-192",
+      "category": "ambiguous_previous_batch",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-193",
+      "category": "ambiguous_previous_batch",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-194",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-195",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-196",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-197",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-198",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-199",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "local",
+      "id": "qian-200",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-003",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-007",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-008",
+      "category": "ambiguous_previous_batch",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-014",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-016",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-019",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-022",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-023",
+      "category": "ambiguous_previous_batch",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-025",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-028",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-030",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-035",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-038",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-039",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-040",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-042",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-043",
+      "category": "inventory_shortage",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-046",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-049",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-050",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-052",
+      "category": "inventory_shortage",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-057",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "holdout",
+      "id": "probe-060",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-003",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-005",
+      "category": "inventory_shortage",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-006",
+      "category": "ambiguous_previous_batch",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-010",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-011",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-017",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-021",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-023",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-024",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-025",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-030",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-039",
+      "category": "inventory_shortage",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-040",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-044",
+      "category": "ambiguous_previous_batch",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-045",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-046",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-047",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-055",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-057",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-059",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "blind",
+      "id": "blind-060",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-001",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "expectedRequest": "count",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-003",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-004",
+      "category": "inventory_shortage",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-005",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-006",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "expectedRequest": "count",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-008",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "count",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-009",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "expectedRequest": "count",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-010",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "count",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-013",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-015",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "expectedRequest": "count",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-016",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-017",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-018",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-020",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "count",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-021",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-022",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-024",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "count",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-025",
+      "category": "inventory_shortage",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-026",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-027",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-028",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-029",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-030",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-031",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-032",
+      "category": "ambiguous_previous_batch",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-033",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "expectedRequest": "count",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-035",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-036",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "count",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-037",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-038",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "count",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-039",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-040",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "expectedRequest": "count",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-041",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-042",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-043",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "count",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-044",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-045",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-046",
+      "category": "procurement_decision",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-047",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-048",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-049",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-050",
+      "category": "write",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-052",
+      "category": "compound_or_filtered",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-053",
+      "category": "ambiguous_previous_batch",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-054",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-055",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-056",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "count",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-057",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-058",
+      "category": "supported",
+      "expected": "unfinished_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-059",
+      "category": "supported",
+      "expected": "unanswered_purchases",
+      "expectedRequest": "list",
+      "code": "REQUIRES_MODEL"
+    },
+    {
+      "scope": "validation",
+      "id": "check-060",
+      "category": "cross_project",
+      "expected": "clarify",
+      "code": "REQUIRES_MODEL"
+    }
+  ]
+}

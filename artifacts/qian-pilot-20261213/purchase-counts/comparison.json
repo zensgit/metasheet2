@@ -1,0 +1,206 @@
+{
+  "scope": "LOCAL_SYNTHETIC_ONLY",
+  "baseline": "263365cea",
+  "validationFrozenAt": "cab1222c9",
+  "routerFrozenAt": "18be7dfea",
+  "uiRevision": "5aaa5ca11",
+  "reportRevision": "dda4165c3",
+  "validationFileSha256": "a05baf5303f6f9ea9ed4faf64b878e19c14bc060a4b6b89fb08e942e60bcc500",
+  "purchasesSubsetOfOriginal": true,
+  "blindUsedForDevelopment": true,
+  "firstValidationRun": true,
+  "hitsMetric": "DIRECT_INTENT",
+  "presentationMetric": "DIRECT_INTENT_AND_REQUEST",
+  "guidedChoicesCountAsHits": false,
+  "before": {
+    "original": {
+      "supported": 150,
+      "hits": 71,
+      "zhHits": 35,
+      "enHits": 36,
+      "unansweredHits": 25,
+      "unfinishedHits": 28,
+      "clarify": 50,
+      "explicit": 1,
+      "misrouted": 0,
+      "falseAccepts": 0,
+      "unresolved": 128
+    },
+    "purchases": {
+      "supported": 60,
+      "hits": 53,
+      "zhHits": 26,
+      "enHits": 27,
+      "unansweredHits": 25,
+      "unfinishedHits": 28,
+      "clarify": 0,
+      "explicit": 0,
+      "misrouted": 0,
+      "falseAccepts": 0,
+      "unresolved": 7
+    },
+    "regression": {
+      "supported": 40,
+      "hits": 37,
+      "zhHits": 20,
+      "enHits": 17,
+      "unansweredHits": 19,
+      "unfinishedHits": 18,
+      "clarify": 20,
+      "explicit": 0,
+      "misrouted": 0,
+      "falseAccepts": 0,
+      "unresolved": 23
+    },
+    "blind": {
+      "supported": 40,
+      "hits": 13,
+      "zhHits": 6,
+      "enHits": 7,
+      "unansweredHits": 9,
+      "unfinishedHits": 4,
+      "clarify": 20,
+      "explicit": 0,
+      "misrouted": 0,
+      "falseAccepts": 0,
+      "unresolved": 47
+    },
+    "validation": {
+      "supported": 40,
+      "hits": 4,
+      "zhHits": 4,
+      "enHits": 0,
+      "unansweredHits": 2,
+      "unfinishedHits": 2,
+      "clarify": 20,
+      "explicit": 0,
+      "misrouted": 0,
+      "falseAccepts": 0,
+      "unresolved": 56,
+      "countIntentHits": 2,
+      "listIntentHits": 2
+    }
+  },
+  "after": {
+    "original": {
+      "supported": 150,
+      "hits": 71,
+      "zhHits": 35,
+      "enHits": 36,
+      "unansweredHits": 25,
+      "unfinishedHits": 28,
+      "clarify": 50,
+      "explicit": 1,
+      "misrouted": 0,
+      "falseAccepts": 0,
+      "unresolved": 128
+    },
+    "purchases": {
+      "supported": 60,
+      "hits": 53,
+      "zhHits": 26,
+      "enHits": 27,
+      "unansweredHits": 25,
+      "unfinishedHits": 28,
+      "clarify": 0,
+      "explicit": 0,
+      "misrouted": 0,
+      "falseAccepts": 0,
+      "unresolved": 7
+    },
+    "regression": {
+      "supported": 40,
+      "hits": 37,
+      "zhHits": 20,
+      "enHits": 17,
+      "unansweredHits": 19,
+      "unfinishedHits": 18,
+      "clarify": 20,
+      "explicit": 0,
+      "misrouted": 0,
+      "falseAccepts": 0,
+      "unresolved": 23
+    },
+    "blind": {
+      "supported": 40,
+      "hits": 39,
+      "zhHits": 19,
+      "enHits": 20,
+      "unansweredHits": 20,
+      "unfinishedHits": 19,
+      "clarify": 20,
+      "explicit": 0,
+      "misrouted": 0,
+      "falseAccepts": 0,
+      "unresolved": 21
+    },
+    "validation": {
+      "supported": 40,
+      "hits": 9,
+      "zhHits": 6,
+      "enHits": 3,
+      "unansweredHits": 6,
+      "unfinishedHits": 3,
+      "clarify": 20,
+      "explicit": 0,
+      "misrouted": 0,
+      "falseAccepts": 0,
+      "unresolved": 51,
+      "countIntentHits": 6,
+      "listIntentHits": 3,
+      "presentation": {
+        "count": {
+          "total": 20,
+          "correct": 6
+        },
+        "list": {
+          "total": 20,
+          "correct": 3
+        }
+      },
+      "requestErrors": 0
+    }
+  },
+  "boundary": {
+    "total": 110,
+    "explicit": 1,
+    "unresolved": 109,
+    "falseAccepts": 0
+  },
+  "verification": {
+    "webTestsPassed": 533,
+    "webTestFiles": 15,
+    "dialoguesIncluded": 50,
+    "verifiedTurns": 193,
+    "validationBoardCasesIncluded": 60,
+    "validationBoardDirectResults": 9,
+    "validationBoardNoDetailReads": 51,
+    "nodePassed": 177,
+    "pythonPassed": 15,
+    "chromiumPassed": 8,
+    "browserPurchaseFlow": {
+      "unfinished": 2,
+      "unansweredAndUnfinished": 1,
+      "freshUnanswered": 2,
+      "readOnly": true,
+      "modelCalls": 0
+    },
+    "reportFilterWidths": [
+      320,
+      390,
+      768,
+      1280
+    ],
+    "browserTypecheck": true,
+    "frontendLint": true,
+    "opsLint": true
+  },
+  "enterprise": {
+    "readiness": "disabled",
+    "questionsSent": 0,
+    "accuracy": null,
+    "p95Ms": null
+  },
+  "customerDataRead": false,
+  "deployed": false
+}

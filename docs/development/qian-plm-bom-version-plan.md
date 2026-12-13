@@ -453,3 +453,30 @@ node --test scripts/ops/qian-assistant-model-eval.test.mjs scripts/ops/qian-nlu-
 报告版本 `3c6416cf8` 通过 418 项前端测试（含 50 组对话、193 轮）、172 项 Node 检查、15 项 Python 检查和 6 项 Chromium 用例。报告筛选在 320、390、768 和 1280 像素下通过验证。未读客户数据，未部署。
 
 [可筛选报告](../../artifacts/qian-pilot-20261213/purchase-fields/report.html) · [版本对比](../../artifacts/qian-pilot-20261213/purchase-fields/comparison.json) · [逐组评分](../../artifacts/qian-pilot-20261213/purchase-fields/report.json) · [未识别及错误清单](../../artifacts/qian-pilot-20261213/purchase-fields/findings.csv)
+
+## 采购数量、清单与重新选题 · 2026-12-13
+
+小千能区分“有几条采购还没完成”和“哪几条采购还没完成”。统计范围限当前项目、当前视图里用户可见的首批记录，每次最多读取 200 行。合成项目中，选定外购后，未完成的有 2 行。再问“其中还有几条没回音？”，同时满足两个条件的只有 1 行。
+
+当解析服务对含采购词的问题返回需要澄清时，小千提供“未回复”和“未完成”两个计数选项，并提示新查询不会沿用原筛选条件。点选后重新核对项目和视图，再确认外购选项。编辑提问会清除旧选项。用户主动选题不计入直接命中。
+
+[中文选题](../../artifacts/qian-pilot-20261213/purchase-counts/retry.png) · [中文追问](../../artifacts/qian-pilot-20261213/purchase-counts/count.png) · [英文选题](../../artifacts/qian-pilot-20261213/purchase-counts/en-retry.png) · [英文追问](../../artifacts/qian-pilot-20261213/purchase-counts/en-count.png)
+
+### 独立验证与已知缺口
+
+新题集在 `cab1222c9` 封存，本地规则在 `18be7dfea` 定稿。下表对比同一批合成问题的采购意图直接命中数。旧盲测集已用于开发，39/40 只反映回归表现。
+
+| 可回答题 | 原版 `263365cea` | 新版 `18be7dfea` |
+|---|---:|---:|
+| 原题库采购子集 | 53/60 | 53/60 |
+| 原留出集 | 37/40 | 37/40 |
+| 原盲测集 | 13/40 | 39/40 |
+| 新封存题首次验证 | 4/40 | 9/40 |
+
+新题还要求答对数量或清单的形式。9 道命中题全部符合要求，其中数量 6/20、清单 3/20。仍有 31 道未识别。将全部 60 道新题在看板组件中回放，9 道命中题均返回预期行，其余 31 道可回答题和 20 道边界题在模拟模型停用时均未读取采购明细。四组共 110 道应澄清题，本地直接提示澄清 1 道，未识别 109 道，误接收 0 道。
+
+执行 `pnpm verify:qian-nlu --output-dir artifacts/qian-nlu` 可重建离线报告。选择“采购口语验证题”，按回答形式可查看漏掉的 14 道数量题或 17 道清单题。后续若用这些题改规则，需另行封存新题衡量泛化能力。
+
+版本 `dda4165c3` 通过 533 项前端测试（含 50 组对话、193 轮和 60 道新题回放）、177 项 Node 检查、15 项 Python 检查和 8 项 Chromium 用例。报告筛选在 320、390、768、1280 像素下验证通过。企业模型预检为 `disabled`，未发送题目，准确率和延迟未知。本轮未读取客户数据，未部署。
+
+[可筛选报告](../../artifacts/qian-pilot-20261213/purchase-counts/report.html) · [版本对比](../../artifacts/qian-pilot-20261213/purchase-counts/comparison.json) · [逐组评分](../../artifacts/qian-pilot-20261213/purchase-counts/report.json) · [未识别及错误清单](../../artifacts/qian-pilot-20261213/purchase-counts/findings.csv)
