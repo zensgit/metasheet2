@@ -211,7 +211,12 @@ Notes:
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2)
-  if (argv.length === 1 && argv[0] === '--ledger') return commandLedger()
+  if (argv.includes('--ledger')) {
+    if (argv.length === 1) return commandLedger()
+    console.error('--ledger does not accept arguments or other flags')
+    process.exitCode = 2
+    return
+  }
   if (argv.includes('--rollback-to-ledger')) {
     if (argv.length !== 2 || argv[0] !== '--rollback-to-ledger' || !/^[0-9a-f]{64}$/.test(argv[1])) {
       console.error('--rollback-to-ledger requires one lowercase SHA-256 fingerprint')
