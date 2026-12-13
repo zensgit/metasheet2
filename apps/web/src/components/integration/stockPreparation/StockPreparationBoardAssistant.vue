@@ -76,10 +76,13 @@
             </button>
           </div>
         </template>
-        <p v-else-if="notice === 'purchase-clarify'" data-testid="purchase-clarify">
-          {{ t('请核对采购条件。供应商全名要加双引号，回复日期请用年-月-日，可以单独查询。', 'Check the purchase filters. Quote the full supplier name or use YYYY-MM-DD for the reply date.') }}
-          {{ purchaseExample }}
-        </p>
+        <div v-else-if="notice === 'purchase-clarify'" data-testid="purchase-clarify">
+          <p>{{ t('未执行查询。请用双引号标出供应商全名，回复日期用年-月-日，多个条件取交集。', 'No query ran. Quote the full supplier name and use YYYY-MM-DD for reply dates. All filters must match.') }}</p>
+          <p>{{ purchaseExample }}</p>
+          <button v-if="restorable" type="button" data-testid="purchase-restore" :disabled="busy || creating" @click="restorePurchase">
+            {{ t('按上次筛选重新查询', 'Run previous filters again') }}
+          </button>
+        </div>
         <p v-else-if="notice === 'unsupported'">
           {{ t('请选择下方的常用问题，查询项目看板或核对采购跟进记录。', 'Choose a question below to read the project board or check purchase follow-ups.') }}
         </p>
@@ -323,6 +326,8 @@ type ProcurementState = PurchaseConversation & {
 }
 const changes = shallowRef<{ intent: ChangeQuestionId; data: ChangeExplanation; readAt: Date } | null>(null)
 const procurement = shallowRef<ProcurementState | null>(null)
+type PreviousFilters = PurchaseConversation & Pick<ProcurementState, 'tenantId' | 'target'> & { choice: PurchaseChoice }
+const restorable = shallowRef<PreviousFilters | null>(null)
 const replyPeriod = computed(() => {
   const { replyDateFrom, replyDateTo } = procurement.value?.filters ?? {}
   if (replyDateFrom === replyDateTo) return replyDateFrom
@@ -385,6 +390,7 @@ function reset() {
   operations.value = null
   suggestion.value = null
   purchaseRetry.value = null
+  restorable.value = null
   review.value = null
   drawing.value = ''
   reviewTarget = null
@@ -403,6 +409,7 @@ watch(question, () => {
   questionVersion++
   suggestion.value = null
   purchaseRetry.value = null
+  restorable.value = null
   followUpHint.value = null
 }, { flush: 'sync' })
 function sessionChanged() {
@@ -520,12 +527,30 @@ function submit() {
   const purchase = route.kind === 'unrecognized' ? parsePurchaseQuery(submitted, !!procurement.value) : undefined
   if (purchase?.kind === 'query') return void ask(purchase.intent, { filters: purchase.filters, showCount: purchase.showCount })
   if (purchase?.kind === 'refine' || purchase?.kind === 'remove') return handlePurchaseCommand(purchase)
+  const prior = procurement.value
   reset()
   question.value = submitted
-  if (purchase?.kind === 'clarify') notice.value = 'purchase-clarify'
-  else if (route.kind === 'batch') notice.value = 'batch'
+  if (purchase?.kind === 'clarify') {
+    notice.value = 'purchase-clarify'
+    // Discard the rows. Retain only the previous definition until the input,
+    // principal, or board changes. Restoring always makes a new authorized read.
+    if (prior?.data.kind === 'answer') {
+      const { tenantId, target, intent, showCount, filters, history } = prior
+      restorable.value = { tenantId, target, intent, showCount, filters, history, choice: prior.data.choice }
+    }
+  } else if (route.kind === 'batch') notice.value = 'batch'
   else if (props.target?.sheetId && props.target.viewId) void interpretQuestion(submitted)
   else notice.value = 'unsupported'
+}
+
+function restorePurchase() {
+  if (sessionChanged() || busy.value || creating.value || !restorable.value) return
+  const previous = restorable.value
+  question.value = ''
+  void ask(previous.intent, {
+    choice: previous.choice, filters: previous.filters, history: previous.history,
+    showCount: previous.showCount, previousScope: previous,
+  })
 }
 
 function matchesInterpretationTarget(board: StockPreparationProjectBoard, target: StockPreparationFillTarget) {
@@ -613,6 +638,7 @@ function navigateToRecord(target: StockPreparationFillTarget, id: string) {
 
 interface AskOptions {
   choice?: PurchaseChoice
+  previousScope?: Pick<ProcurementState, 'tenantId' | 'target'>
   filters?: PurchaseFilters
   showCount?: boolean
   history?: PurchaseConversation['history']
@@ -626,6 +652,7 @@ async function ask(request: Question['id'] | PurchaseReadIntent | Interpretation
   if (sessionChanged() || creating.value) return
   const intent = typeof request === 'string' ? request : request.item.id
   const previous = procurement.value
+  const previousScope = options.previousScope ?? previous
   const priorTarget = reviewTarget
   reviewTarget = null
   review.value = null
@@ -636,6 +663,7 @@ async function ask(request: Question['id'] | PurchaseReadIntent | Interpretation
   const submittedVersion = questionVersion
   const isCurrent = () => current === generation && session === readAuthSessionSignature() && submittedVersion === questionVersion
   evidenceChanged.value = false
+  restorable.value = null
   followUpHint.value = null
   operations.value = null
   suggestion.value = null
@@ -684,7 +712,7 @@ async function ask(request: Question['id'] | PurchaseReadIntent | Interpretation
       if (!board.fillTarget || !board.pullTargetReady || !board.tenantId
         || (props.scope.tenantId && board.tenantId !== props.scope.tenantId)
         || (props.target && !matchesInterpretationTarget(board, props.target))
-        || (previous && (previous.tenantId !== board.tenantId || !matchesInterpretationTarget(board, previous.target)))) {
+        || (previousScope && (previousScope.tenantId !== board.tenantId || !matchesInterpretationTarget(board, previousScope.target)))) {
         notice.value = 'unavailable'
         return
       }

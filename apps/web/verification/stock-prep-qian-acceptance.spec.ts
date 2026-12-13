@@ -514,6 +514,59 @@ test.describe('Qian purchase choices in Chinese', () => {
     expectNoUnmockedRoutes(api)
   })
 
+  test('restores a combined filter only after an explicit choice and a fresh authorized query', async ({ page }, testInfo) => {
+    const queries: AssistantPurchaseQuery[] = []
+    const api = await openHarness(page, purchaseView, input => {
+      queries.push(input)
+      const ids = queries.length === 1 ? [1, 201] : [queries.length === 2 ? 1 : 201]
+      return { data: {
+        ...qianTarget, projectNo: qianProjects.first, viewName: '合成备料表',
+        reviewed: 206, matched: ids.length, distinctMaterials: 1, truncated: false,
+        canCreateFollowUp: false, canSaveView: false,
+        rows: ids.map(id => ({
+          id: 'part-' + id, label: '合成零件 ' + id, group: 'unanswered_unfinished', manual: false, replyDate: '2026-12-12',
+        })),
+      } }
+    })
+    api.state.modelAvailable = false
+    await page.getByRole('button', { name: '问小千', exact: true }).click()
+    const panel = page.getByRole('dialog', { name: '小千', exact: true })
+    const input = panel.getByRole('textbox')
+    const rows = panel.getByRole('status').locator('li button')
+    await ask(input, '未完成的外购件，供应商为“星河”，回复日期从2026-12-01到2026-12-13有几条？')
+    await panel.getByRole('button', { name: business.purchaseOption, exact: true }).click()
+    await expect(rows).toHaveCount(2)
+    await ask(input, '其中只看供应商“星河”且未回复的有几条？')
+    await expect(rows).toHaveText(['合成零件 1'])
+    await expect(panel.getByTestId('purchase-context')).toContainText('未回复且未完成')
+    await ask(input, '只看回复日期为2026-02-30的')
+    await expect(rows).toHaveCount(0)
+    await expect(panel.getByTestId('purchase-context')).toHaveCount(0)
+    await expect(panel.getByTestId('purchase-restore')).toBeInViewport({ ratio: 1 })
+    expect(queries).toHaveLength(2)
+    await page.screenshot({ path: testInfo.outputPath('zh-recover-filters.png') })
+    await panel.getByTestId('purchase-restore').click()
+    await expect(rows).toHaveText(['合成零件 201'])
+    await expect(panel.getByTestId('purchase-count').locator('strong')).toHaveText('1')
+    await expect(panel.getByTestId('purchase-context')).toContainText('2026-12-01 – 2026-12-13')
+    expect(queries[2]).toEqual(queries[1])
+    await page.screenshot({ path: testInfo.outputPath('zh-restored-filters.png') })
+    await ask(input, '供应商筛选换成“南山”')
+    await expect(panel.getByTestId('purchase-context')).toContainText('南山')
+    await ask(input, '撤销上一次筛选')
+    await expect(panel.getByTestId('purchase-context')).toContainText('星河')
+    expect(queries[4]).toEqual(queries[1])
+    expect(queries[3]).toEqual({ ...queries[1], filters: { ...queries[1].filters, supplier: '南山' } })
+    await panel.getByTestId('purchase-undo').click()
+    await expect(panel.getByTestId('purchase-count').locator('strong')).toHaveText('1')
+    await expect(rows).toHaveText(['合成零件 201'])
+    await expect(panel.getByTestId('purchase-undo')).toHaveCount(0)
+    expect(queries[5]).toEqual(queries[0])
+    expect(api.calls.filter(request => request.method() !== 'GET').map(requestKey))
+      .toEqual(Array(6).fill(`POST ${purchaseQuery}`))
+    expectNoUnmockedRoutes(api)
+  })
+
   test('corrects, counts and undoes filters using fresh reads on a phone', async ({ page }, testInfo) => {
     const api = await openHarness(page, purchaseView)
     await page.getByRole('button', { name: '问小千', exact: true }).click()

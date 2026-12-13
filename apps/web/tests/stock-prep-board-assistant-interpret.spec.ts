@@ -4,12 +4,16 @@ import business from '../../../scripts/ops/fixtures/qian-nlu-business.json'
 import validation from '../../../scripts/ops/fixtures/qian-nlu-purchase-validation.json'
 import fresh from '../../../scripts/ops/fixtures/qian-nlu-purchase-fresh.json'
 import audit from '../../../scripts/ops/fixtures/qian-nlu-purchase-audit.json'
+import smoke from '../../../scripts/ops/fixtures/qian-nlu-purchase-smoke.json'
+import english from '../../../scripts/ops/fixtures/qian-nlu-purchase-english.json'
+import recheck from '../../../scripts/ops/fixtures/qian-nlu-purchase-english-recheck.json'
 import Assistant from '../src/components/integration/stockPreparation/StockPreparationBoardAssistant.vue'
 import { multitableClient } from '../src/multitable/api/client'
 import type { MetaFieldType } from '../src/multitable/types'
 import { apiFetch } from '../src/utils/api'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { BOARD_QUESTIONS, routeBoardQuestion } from '../src/services/integration/stockPreparation/boardAssistant'
+import { parsePurchaseQuery } from '../src/services/integration/stockPreparation/purchaseQueryLanguage'
 import { readChangeExplanation } from '../src/services/integration/stockPreparation/changeAssistant'
 import { readOperationsAnswer } from '../src/services/integration/stockPreparation/operationsAssistant'
 import { readStockPreparationProjectBoard, type StockPreparationProjectBoard } from '../src/services/integration/stockPreparation/projectBoard'
@@ -336,7 +340,7 @@ describe('conversational purchase questions', () => {
 
   // Replay the same frozen questions in the component. A local hit must return
   // the annotated rows and presentation. An unresolved prompt cannot read rows.
-  it.each([...validation, ...fresh, ...audit])('checks the offline board result for $id', async ({ question, expectedIntent, request }) => {
+  it.each([...validation, ...fresh, ...audit, ...smoke, ...english, ...recheck])('checks the offline board result for $id', async ({ question, expectedIntent, request }) => {
     interpret.mockResolvedValueOnce({ available: false, intent: 'clarify' })
     const { root, ask, button } = await mount()
     ask(question)
@@ -346,8 +350,15 @@ describe('conversational purchase questions', () => {
     expect(rows()).toEqual([])
     expect(operations).not.toHaveBeenCalled()
     if (expectedIntent === 'clarify' || routeBoardQuestion(question).kind === 'unrecognized') {
-      expect(interpret.mock.calls).toEqual([[target.sheetId, question]])
-      expect(root.textContent).toContain('temporarily unavailable')
+      // A malformed compound filter stays on the board. Other unknown questions
+      // can still ask for an intent suggestion, but never read rows on their own.
+      if (parsePurchaseQuery(question)?.kind === 'clarify') {
+        expect(interpret).not.toHaveBeenCalled()
+        expect(root.querySelector('[data-testid=purchase-clarify]')).toBeTruthy()
+      } else {
+        expect(interpret.mock.calls).toEqual([[target.sheetId, question]])
+        expect(root.textContent).toContain('temporarily unavailable')
+      }
       expect(root.querySelector('[data-testid=purchase-context]')).toBeNull()
       expect(multitableClient.businessAssistantCapabilities).not.toHaveBeenCalled()
       expect(loadView).not.toHaveBeenCalled()
@@ -546,6 +557,80 @@ describe('conversational purchase questions', () => {
     expect(loadView).toHaveBeenCalledTimes(2)
     expect(multitableClient.queryAssistantPurchases).not.toHaveBeenCalled()
     expect(multitableClient.businessAssistantCapabilities).toHaveBeenCalledTimes(2)
+  })
+
+  it('restores a multi-filter definition, reads updated matches, and undoes one combined step', async () => {
+    const query = vi.mocked(multitableClient.queryAssistantPurchases)
+    vi.mocked(multitableClient.businessAssistantCapabilities).mockResolvedValue({
+      enabled: true, mode: 'inherit', canManage: false, purchaseQuery: true,
+    })
+    const reply = {
+      ...target, projectNo: 'P1', viewName: 'Test', reviewed: 205, matched: 1, distinctMaterials: 1, truncated: false,
+      canCreateFollowUp: false, canSaveView: false,
+      rows: [{ id: 'single', group: 'unanswered_unfinished', manual: false, label: 'Before', replyDate: null }],
+    }
+    query.mockResolvedValue(reply)
+    const { ask, root, button } = await mount()
+    const submit = async (text: string) => {
+      ask(text)
+      await nextTick()
+      await vi.waitFor(() => expect(button('Ask')?.disabled).toBe(false), { interval: 5 })
+    }
+    await submit('List purchases with reply date on 2026-12-13 from supplier "Star" that are unfinished.')
+    await submit('只看外购')
+    await submit('How many of those are unanswered for supplier "Star"?')
+    expect(root.querySelector('[data-testid=purchase-count] strong')?.textContent).toBe('1')
+    await submit('Only supplier Unquoted')
+    expect(button('Before')).toBeUndefined()
+    expect(query).toHaveBeenCalledTimes(2)
+    query.mockResolvedValueOnce({ ...reply, rows: [], matched: 0, distinctMaterials: 0 })
+    button('Run previous filters again')!.click()
+    await vi.waitFor(() => expect(root.querySelector('[data-testid=purchase-count] strong')?.textContent).toBe('0'), { interval: 5 })
+    expect(button('Before')).toBeUndefined()
+    expect(button('Run previous filters again')).toBeUndefined()
+    await submit('Undo the last filter change.')
+    expect(button('Before')).toBeTruthy()
+    expect(root.querySelector('[data-testid=purchase-count]')).toBeNull()
+    expect(query.mock.calls.map(([input]) => input.intent)).toEqual([
+      'unfinished_purchases', 'unanswered_unfinished_purchases', 'unanswered_unfinished_purchases', 'unfinished_purchases',
+    ])
+    for (const [input] of query.mock.calls) {
+      expect(input.filters).toEqual({ supplier: 'Star', replyDateFrom: '2026-12-13', replyDateTo: '2026-12-13' })
+    }
+    expect(interpret).not.toHaveBeenCalled()
+    expect(read).toHaveBeenCalledTimes(5)
+    expect(multitableClient.businessAssistantCapabilities).toHaveBeenCalledTimes(5)
+  })
+
+  it.each(['tenant', 'view', 'permission', 'edited', 'project'] as const)('cannot restore a stale purchase after %s changes', async change => {
+    const panel = await mount()
+    panel.ask('Which purchases are unfinished?')
+    await vi.waitFor(() => expect(panel.button(business.purchaseOption)).toBeTruthy(), { interval: 5 })
+    panel.button(business.purchaseOption)!.click()
+    await vi.waitFor(() => expect(panel.button('Part A')).toBeTruthy(), { interval: 5 })
+    panel.ask('Only supplier Unquoted')
+    await nextTick()
+    const restore = panel.button('Run previous filters again')
+    expect(restore).toBeTruthy()
+    expect(panel.button('Part A')).toBeUndefined()
+    if (change === 'edited') panel.setQuestion('different input')
+    if (change === 'project') panel.project.value = 'P2'
+    if (change === 'tenant') read.mockResolvedValueOnce({ ...board, tenantId: 'other' })
+    if (change === 'view') read.mockResolvedValueOnce({ ...board, fillTarget: { ...target, viewId: 'other' } })
+    if (change === 'permission') vi.mocked(multitableClient.businessAssistantCapabilities)
+      .mockResolvedValueOnce({ enabled: false, mode: 'disabled', canManage: false })
+    await nextTick()
+    restore!.click()
+    await nextTick()
+    if (change !== 'edited' && change !== 'project') {
+      await vi.waitFor(() => expect(panel.root.textContent).toContain('The assistant result for this project is unavailable.'), { interval: 5 })
+    }
+    expect(panel.button('Run previous filters again')).toBeUndefined()
+    expect(panel.button('Part A')).toBeUndefined()
+    expect(interpret).not.toHaveBeenCalled()
+    expect(read).toHaveBeenCalledTimes(change === 'edited' || change === 'project' ? 2 : 3)
+    expect(loadView).toHaveBeenCalledTimes(2)
+    expect(multitableClient.queryAssistantPurchases).not.toHaveBeenCalled()
   })
 
   it.each([
