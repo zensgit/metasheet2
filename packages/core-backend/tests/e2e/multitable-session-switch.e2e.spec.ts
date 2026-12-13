@@ -15,7 +15,7 @@ async function openGrid(page: Page, request: APIRequestContext) {
   const read = () => getRecord(client, sheetId, a)
   const { data, version } = await read()
   expect(data).toMatchObject({ [text]: 'Alpha', [number]: 1 })
-  const patches = await trackRequests(page, '**/api/multitable/patch', 'POST')
+  const patches = await trackRequests(page, '/api/multitable/patch', 'POST')
   return { client, read, version, patches, text, number, title: cell(a, text), amount: cell(a, number) }
 }
 

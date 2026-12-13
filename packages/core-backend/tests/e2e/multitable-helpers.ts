@@ -244,11 +244,11 @@ export async function patchRecord(
   })
 }
 
-export async function trackRequests(page: Page, pattern: string, method: string) {
+export async function trackRequests(page: Page, path: string, method: string) {
   let count = 0
   let onHold: (() => void) | undefined
   let release: (() => void) | undefined
-  await page.route(pattern, async (route) => {
+  await page.route(url => url.pathname === path || url.pathname === `${path}/`, async (route) => {
     if (route.request().method() === method) {
       count++
       if (onHold) {

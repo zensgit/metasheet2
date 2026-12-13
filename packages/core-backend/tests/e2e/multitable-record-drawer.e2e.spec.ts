@@ -46,7 +46,7 @@ test('drawer saves a date and a number when the first write is still pending', a
   await expect(dateInput).toHaveValue('2026-01-01')
   await expect(amount).toHaveValue('1')
 
-  const patches = await trackRequests(page, '**/api/multitable/patch', 'POST')
+  const patches = await trackRequests(page, '/api/multitable/patch', 'POST')
   const held = patches.holdNext()
   try {
     await commit(dateInput, '2026-02-14')
@@ -68,7 +68,7 @@ test('switching records while saving keeps each drawer edit on its original row'
   const titles = async () => Promise.all([a, b].map(async id => (await getRecord(client, sheetId, id)).data[text]))
   expect(await titles()).toEqual(['Alpha', 'Beta'])
   const title = await openDrawer(page, grid)
-  const patches = await trackRequests(page, '**/api/multitable/patch', 'POST')
+  const patches = await trackRequests(page, '/api/multitable/patch', 'POST')
   const held = patches.holdNext()
   try {
     await commit(title, 'Edited Alpha')

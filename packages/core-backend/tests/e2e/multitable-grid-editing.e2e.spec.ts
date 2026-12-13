@@ -49,7 +49,7 @@ test('Tab saves a number and moves focus to the next column', async ({ page, req
 
 test('Escape discards a text draft without sending a patch', async ({ page, request }) => {
   const { title, read, initial } = await openGrid(page, request)
-  const patches = await trackRequests(page, '**/api/multitable/patch', 'POST')
+  const patches = await trackRequests(page, '/api/multitable/patch', 'POST')
   const editor = await openEditor(title, 'Alpha')
   await editor.fill('Discarded')
   await expect(editor).toHaveValue('Discarded')
@@ -86,7 +86,7 @@ test('Undo inside a text editor leaves the saved grid edit intact', async ({ pag
   expect(saved).toMatchObject({ data: { [text]: 'Saved' }, version: initial.version + 1 })
   await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeEnabled()
 
-  const patches = await trackRequests(page, '**/api/multitable/patch', 'POST')
+  const patches = await trackRequests(page, '/api/multitable/patch', 'POST')
   const draft = await openEditor(title, 'Saved')
   await draft.press('End')
   await draft.press('x')
@@ -100,7 +100,7 @@ test('Undo inside a text editor leaves the saved grid edit intact', async ({ pag
 
 test('Rapid edits to two cells on one record save without a conflict', async ({ page, request }) => {
   const { title, amount, text, number, read, initial } = await openGrid(page, request)
-  const patches = await trackRequests(page, '**/api/multitable/patch', 'POST')
+  const patches = await trackRequests(page, '/api/multitable/patch', 'POST')
   // A later successful write could hide an earlier conflict before the final assertion.
   const sawConflict = await page.locator('.mt-workbench').evaluateHandle((root) => {
     const selector = '.mt-workbench__conflict[role="alert"]'

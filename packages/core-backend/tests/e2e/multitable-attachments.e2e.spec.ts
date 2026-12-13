@@ -74,7 +74,7 @@ test('a pending drawer upload stays with the original record after navigation', 
   const title = page.locator(`input[id="drawer_field_${text}"]`)
   await expect(title).toHaveValue('Alpha')
   const field = page.locator(`.meta-record-drawer__field[data-field-id="${attachment}"]`)
-  const uploads = await trackRequests(page, '**/api/multitable/attachments', 'POST')
+  const uploads = await trackRequests(page, '/api/multitable/attachments', 'POST')
   const held = uploads.holdNext()
   const name = 'original-row.txt'
   let receipt: Promise<string>

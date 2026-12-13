@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { APIRequestContext } from '@playwright/test'
+import type { APIRequestContext, Page } from '@playwright/test'
 
 const originalEnv = {
   SECOND_AUTH_TOKEN: process.env.SECOND_AUTH_TOKEN,
@@ -81,6 +81,23 @@ describe('multitable E2E helper environment bootstrap', () => {
     expect(get).toHaveBeenCalledWith(`${helpers.API_BASE_URL}/api/auth/dev-token`, {
       params: { userId: expect.stringMatching(/^editing-user-\d+-\d+$/) },
     })
+  })
+
+  it('tracks writes to the same endpoint with query parameters or a trailing slash', async () => {
+    const { API_BASE_URL, trackRequests } = await loadHelpers()
+    const route = vi.fn()
+    const tracker = await trackRequests({ route } as unknown as Page, '/api/multitable/patch', 'POST')
+    const [matches, handle] = route.mock.calls[0]
+    const proceed = vi.fn()
+    for (const path of ['/patch', '/patch?retry=1', '/patch/']) {
+      expect(matches(new URL(`/api/multitable${path}`, API_BASE_URL))).toBe(true)
+      await handle({ request: () => ({ method: () => 'POST' }), continue: proceed })
+    }
+    expect(matches(new URL('/api/multitable/patch/other', API_BASE_URL))).toBe(false)
+    expect(matches(new URL('/api/multitable/patches', API_BASE_URL))).toBe(false)
+    await handle({ request: () => ({ method: () => 'GET' }), continue: proceed })
+    expect(tracker.count()).toBe(3)
+    expect(proceed).toHaveBeenCalledTimes(4)
   })
 
   it('injects tokens into current frontend auth storage keys and legacy smoke keys', async () => {
