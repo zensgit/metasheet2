@@ -46,5 +46,5 @@
   {"id": "transfer-045", "language": "en", "question": "Can you pull up the rows with nothing in the buyer response column?", "expectedIntent": "unanswered_purchases", "request": "list"},
   {"id": "transfer-046", "language": "en", "question": "Which purchase orders are missing a promised delivery date?", "expectedIntent": "clarify", "request": null},
   {"id": "transfer-047", "language": "en", "question": "Can I get a rundown of the rows the buyers haven’t checked off as done?", "expectedIntent": "unfinished_purchases", "request": "list"},
-  {"id": "transfer-048", "language": "en", "question": "Which lines are still waiting on a reply from the supplier?", "expectedIntent": "clarify", "request": null}
+  {"id": "transfer-048", "language": "en", "question": "Which lines are still waiting on a reply from the supplier?", "expectedIntent": "unanswered_purchases", "request": "list"}
 ]
