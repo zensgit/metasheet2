@@ -902,6 +902,40 @@ describe('MultitableWorkbench dashboard exit (A2)', () => {
       expect(isGridShown(root)).toBe(false)
     })
 
+    it.each(['failed', 'denied'] as const)('offers retry and a way out of the manual row filter after a %s read', async (kind) => {
+      workbenchMock.capabilities.value.stockPreparationManualRowsFilter = true
+      gridMock.manualRowsOnly = ref(true)
+      gridMock.setManualRowsOnly = vi.fn()
+      gridMock.loadError = ref<GridLoadError>({ kind })
+      const root = mountWorkbench()
+      await flushUi()
+      expect(isGridShown(root)).toBe(false)
+      const retry = root.querySelector<HTMLButtonElement>('[data-testid="workbench-view-load-error-retry"]')!
+      retry.click()
+      expect(gridMock.reloadCurrentPage).toHaveBeenCalledTimes(1)
+      expect(gridMock.setManualRowsOnly).not.toHaveBeenCalled()
+      const exit = root.querySelector<HTMLButtonElement>('[data-testid="workbench-view-load-error-show-all"]')
+      expect(exit?.textContent?.trim()).toBe('Show all')
+      exit!.click()
+      expect(gridMock.setManualRowsOnly.mock.calls).toEqual([[false]])
+    })
+
+    it.each([
+      { available: true, filtered: false, held: false },
+      { available: false, filtered: true, held: false },
+      { available: true, filtered: true, held: true },
+    ])('omits the manual row filter exit in the error message with available=$available, filtered=$filtered, held=$held', async ({ available, filtered, held }) => {
+      workbenchMock.capabilities.value.stockPreparationManualRowsFilter = available
+      gridMock.manualRowsOnly = ref(filtered)
+      gridMock.rows.value = held ? rows : []
+      gridMock.loadError = ref<GridLoadError>({ kind: 'failed' })
+      const root = mountWorkbench()
+      await flushUi()
+      expect(failureBlock(root)).toBeTruthy()
+      expect(isGridShown(root)).toBe(held)
+      expect(root.querySelector('[data-testid="workbench-view-load-error-show-all"]')).toBeNull()
+    })
+
     it('keeps the selected form record when a view read is denied', async () => {
       gridMock.loadError = ref(null)
       workbenchMock.views.value.push({ id: 'view_form', sheetId: 'sheet_orders', name: 'Form', type: 'form' })

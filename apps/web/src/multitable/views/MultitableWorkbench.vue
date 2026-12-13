@@ -345,6 +345,12 @@
             <strong>{{ wb(viewLoadError.kind === 'denied' ? 'viewLoad.denied' : 'viewLoad.failed', isZh) }}</strong>
             <span v-if="grid.rows.value.length">{{ wb('viewLoad.staleRows', isZh) }}</span>
           </div>
+          <MtButton
+            v-if="manualRowsFilterAvailable && manualRowsOnly && !grid.rows.value.length"
+            class="mt-workbench__conflict-btn" data-testid="workbench-view-load-error-show-all" @click="onToggleManualRowsFilter"
+          >
+            {{ manualRowLabel('filter.showAll', isZh) }}
+          </MtButton>
           <MtButton class="mt-workbench__conflict-btn" data-testid="workbench-view-load-error-retry" @click="grid.reloadCurrentPage()">
             {{ wb('viewLoad.retry', isZh) }}
           </MtButton>
