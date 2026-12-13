@@ -1,8 +1,7 @@
 import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { questionSetSha256 } from './qian-assistant-model-eval.mjs'
+import { isMainModule, questionSetSha256 } from './qian-assistant-model-eval.mjs'
 import { captureCases, validTarget } from './qian-model-capture.mjs'
 
 // Only the reviewed synthetic inputs may leave this tool. No input path for
@@ -156,7 +155,7 @@ export async function runPilot(args, { fetchImpl = fetch, readIdentity = readTes
   }
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   const controller = new AbortController()
   process.once('SIGINT', () => controller.abort())
   process.once('SIGTERM', () => controller.abort())

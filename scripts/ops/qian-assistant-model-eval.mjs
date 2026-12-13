@@ -234,16 +234,18 @@ function runCli(argv) {
   return codes.length > 0 ? { ok: false, codes } : evaluate(cases, capture)
 }
 
-function isMain() {
+// Scripts piped to Node have '-' for argv[1]. Importing a pilot helper from
+// those scripts must neither resolve '-' as a file nor start a CLI.
+export function isMainModule(url) {
   if (!process.argv[1]) return false
   try {
-    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(url))
   } catch {
     return false
   }
 }
 
-if (isMain()) {
+if (isMainModule(import.meta.url)) {
   const report = runCli(process.argv.slice(2))
   process.stdout.write(JSON.stringify(report, null, 2) + '\n')
   process.exitCode = report.ok ? 0 : 1

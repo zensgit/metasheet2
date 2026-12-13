@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -41,6 +41,14 @@ function safeOnly(t) {
   })
   return { readIdentity, fetchImpl }
 }
+
+test('piped scripts can import the pilot and scorer without starting either CLI', () => {
+  const input = ['./qian-model-pilot.mjs', './qian-nlu-eval.mjs']
+    .map(name => 'import ' + JSON.stringify(new URL(name, import.meta.url).href)).join('\n')
+  const child = spawnSync(process.execPath, ['--input-type=module', '-'], { input, encoding: 'utf8', timeout: 15000 })
+  assert.equal(child.status, 0, child.stderr)
+  assert.equal(child.stdout, '')
+})
 
 test('offline plan is the default and shows just the pinned question digest and limits', async t => {
   const io = safeOnly(t)

@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { isMainModule } from './qian-assistant-model-eval.mjs'
 import { renderReport } from './qian-nlu-report.mjs'
 import { readBenchmark, scoreBenchmark } from './qian-nlu-score.mjs'
 
@@ -98,7 +99,7 @@ export function runCli(args) {
   return { ...summary, findingsCount: findings.length }
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   const report = runCli(process.argv.slice(2))
   process.stdout.write(JSON.stringify(report, null, 2) + '\n')
   process.exitCode = report.ok ? 0 : 1
