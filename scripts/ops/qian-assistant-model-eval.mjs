@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
@@ -13,7 +14,13 @@ const clarifyCategories = new Set([
 const declaredExecutions = new Set(['synthetic', 'governed_http'])
 const minimumSupportedAccuracy = 0.9
 
-function validId(id) {
+// Bind new observations to what was asked, independently of the gold labels.
+export function questionSetSha256(cases) {
+  const questions = cases.map(row => ({ id: row?.id, question: row?.question }))
+  return createHash('sha256').update(JSON.stringify(questions)).digest('hex')
+}
+
+export function validId(id) {
   return typeof id === 'string' && /^qian-[0-9]{3}$/.test(id) && id.length === 8
 }
 
@@ -25,7 +32,7 @@ export function validCase(row) {
   return row.category === 'supported' && supportedIntents.has(row.expectedIntent)
 }
 
-function validResponse(row) {
+export function validResponse(row) {
   if (!Number.isFinite(row.latencyMs) || row.latencyMs < 0) return false
   if (row.available === false) return row.intent === 'clarify'
   return row.available === true && (row.intent === 'clarify' || supportedIntents.has(row.intent))
@@ -64,6 +71,9 @@ export function evaluate(cases, capture) {
     codes.push('INVALID_CAPTURE_FILE')
   }
   if (codes.length > 0) return { ok: false, codes }
+  if (capture.questionSetSha256 !== undefined && capture.questionSetSha256 !== questionSetSha256(cases)) {
+    return { ok: false, codes: ['QUESTION_SET_MISMATCH'] }
+  }
 
   const caseIndex = indexRows(cases, validCase)
   const responseIndex = indexRows(capture.responses, validResponse)

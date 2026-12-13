@@ -5,6 +5,7 @@ import express from 'express'
 import jwt from 'jsonwebtoken'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { captureCases } from '../../../../scripts/ops/qian-model-capture.mjs'
 import type { poolManager as MainPoolManager } from '../../src/integration/db/connection-pool'
 
 const suffix = randomUUID().replace(/-/g, '').slice(0, 24)
@@ -45,6 +46,8 @@ const count = (id: string, params: Record<string, unknown> = {}) =>
   view(id, { assistantDetail: 'count', ...params })
 
 describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and model fallback with session HTTP and PostgreSQL', () => {
+  const localModel = express.Router()
+
   beforeAll(async () => {
     vi.stubEnv('NODE_ENV', 'production')
     vi.stubEnv('SECRET_PROVIDER', 'env')
@@ -55,6 +58,7 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and 
     vi.stubEnv('DB_SSL', 'false')
     vi.stubEnv('BUSINESS_ASSISTANT_ENABLED', 'true')
     vi.stubEnv('MULTITABLE_AI_ENABLED', '0')
+    vi.stubEnv('MULTITABLE_AI_TENANT_BURST_RPM', '30')
     ;({ poolManager: pools } = await import('../../src/integration/db/connection-pool'))
     const { jwtAuthMiddleware } = await import('../../src/auth/jwt-middleware')
     const { univerMetaRouter } = await import('../../src/routes/univer-meta')
@@ -67,6 +71,7 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and 
     makeOrBuyField = fieldId('makeOrBuy')
     const app = express()
     app.use(express.json())
+    app.use(localModel)
     app.use(jwtAuthMiddleware)
     app.use('/api/multitable', univerMetaRouter())
     server = app.listen(0, '127.0.0.1')
@@ -133,6 +138,7 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and 
       await closed
     }
     if (pools) {
+      await q('DELETE FROM multitable_ai_usage_ledger WHERE sheet_id = $1', [sheetId])
       await q('DELETE FROM meta_config_revisions WHERE sheet_id = $1', [sheetId])
       await q('DELETE FROM field_permissions WHERE sheet_id = $1', [sheetId])
       await q('DELETE FROM record_permissions WHERE sheet_id = $1', [sheetId])
@@ -554,5 +560,69 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and 
     const offline = await interpret(member, '这个项目下一步怎么安排')
     expect(offline.status, JSON.stringify(offline.body)).toBe(200)
     expect(offline.body.data).toEqual({ available: false, intent: 'clarify' })
+  })
+
+  it('reserves and settles real suggestion usage for a local reply, clarification and malformed output', async () => {
+    const address = server.address()
+    if (!address || typeof address === 'string' || address.address !== '127.0.0.1') throw new Error('Expected loopback fixture')
+    const origin = `http://127.0.0.1:${address.port}`
+    const cases = [
+      { id: 'qian-001', question: 'Which purchases need a reply?' },
+      { id: 'qian-002', question: '上一批呢？' },
+      { id: 'qian-003', question: '仓库处理完了吗？' },
+    ]
+    const outputs = ['unanswered_purchases', 'clarify', 'warehouse_status\nextra synthetic text']
+    const reservations: string[] = []
+    // Only the completion endpoint is synthetic. Observe the committed reservation before returning usage.
+    localModel.post('/v1/chat/completions', async (req, res, next) => {
+      try {
+        const i = reservations.length
+        if (req.get('authorization') || req.body.model !== 'synthetic-qian' || !cases[i]
+          || !req.body.messages?.[0]?.content?.endsWith(JSON.stringify(cases[i].question))) {
+          res.sendStatus(400)
+          return
+        }
+        const pending = await q(`SELECT id FROM multitable_ai_usage_ledger
+          WHERE sheet_id=$1 AND subject_key=$2 AND action='suggest' AND status='in_flight'`, [sheetId, member])
+        if (pending.rows.length !== 1) { res.sendStatus(409); return }
+        reservations.push(pending.rows[0].id)
+        res.json({
+          choices: [{ message: { content: outputs[i] } }],
+          usage: { prompt_tokens: 20 + i, completion_tokens: 2 },
+        })
+      } catch (error) { next(error) }
+    })
+    vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED', 'true')
+    vi.stubEnv('MULTITABLE_AI_PROVIDER', 'local-openai-compat')
+    vi.stubEnv('MULTITABLE_AI_BASE_URL', origin)
+    vi.stubEnv('MULTITABLE_AI_API_KEY', '')
+    vi.stubEnv('MULTITABLE_AI_ROUTING_POLICY', '')
+    vi.stubEnv('MULTITABLE_AI_MODEL', 'synthetic-qian')
+    vi.stubEnv('MULTITABLE_AI_TENANT_DAILY_TOKEN_CAP', '100000')
+    vi.stubEnv('MULTITABLE_AI_TENANT_WEEKLY_TOKEN_CAP', '500000')
+    vi.stubEnv('MULTITABLE_AI_CONFIRM_LIVE_REQUESTS', '1')
+    vi.stubEnv('MULTITABLE_AI_ENABLED', '1')
+    try {
+      const result = await captureCases({ cases, origin, sheetId, accessToken: token(member).slice('Bearer '.length), intervalMs: 0 })
+      expect(result).toEqual({
+        ok: false, codes: ['MODEL_UNAVAILABLE'], attempted: 3,
+        responses: [
+          { id: 'qian-001', available: true, intent: 'unanswered_purchases', latencyMs: expect.any(Number) },
+          { id: 'qian-002', available: true, intent: 'clarify', latencyMs: expect.any(Number) },
+          { id: 'qian-003', available: false, intent: 'clarify', latencyMs: expect.any(Number) },
+        ],
+      })
+      // Even an unusable classification consumed model tokens. Each estimate must be settled in place.
+      const settled = await q(`SELECT id, status, prompt_tokens, completion_tokens, estimated_cost_usd::float AS cost
+        FROM multitable_ai_usage_ledger WHERE sheet_id=$1 AND user_id=$2 AND provider='local-openai-compat'
+          AND model='synthetic-qian' ORDER BY prompt_tokens`, [sheetId, member])
+      expect(new Set(reservations).size).toBe(3)
+      expect(settled.rows).toEqual(reservations.map((id, i) => ({
+        id, status: 'succeeded', prompt_tokens: 20 + i, completion_tokens: 2, cost: 0,
+      })))
+    } finally {
+      vi.stubEnv('MULTITABLE_AI_ENABLED', '0')
+      vi.stubEnv('MULTITABLE_AI_CONFIRM_LIVE_REQUESTS', '0')
+    }
   })
 })

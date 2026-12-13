@@ -114,6 +114,7 @@
     "verify:scenario-b-replay:test": "node --test scripts/ops/scenario-b-replay.test.mjs scripts/ops/scenario-b-replay-contract.test.mjs",
     "ops:stock-prep-persist-repair-once": "tsx packages/core-backend/scripts/stock-preparation-persist-repair-once.ts",
     "verify:qian-nlu": "node scripts/ops/qian-nlu-eval.mjs",
+    "verify:qian-model": "node scripts/ops/qian-model-pilot.mjs",
     "phase5:run-all": "bash scripts/phase5-run-all.sh",
     "build": "pnpm -r build",
     "test": "pnpm -r test",

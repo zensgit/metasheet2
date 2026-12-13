@@ -29,22 +29,35 @@ function styles(group) {
   return bar('标准问法', group.standard) + bar('口语问法', group.colloquial)
 }
 
+function fallbackPanel(counts) {
+  if (!counts) return ''
+  return `<h3>本地未识别 · ${number(counts.total)} 题需要模型建议</h3>
+    <p>这些题已计入上方总分。这里只核对建议意图，未执行业务操作。</p>
+    ${bar('支持题', { total: counts.supported, correct: counts.supportedCorrect })}
+    ${bar('应澄清', { total: counts.clarify, correct: counts.clarifyCorrect })}
+    <p>误接收 ${number(counts.falseAccepts)} 题 · 不可评分 ${number(counts.unscorable)} 题</p>
+    <p>缺失、重复、无效或不可用的响应按题计入不可评分，仍保留在分母中。</p>`
+}
+
 function modelPanel(model) {
   if (!model) return '<h2>模型回放<span>未评估</span></h2><p>本次没有可评估的模型响应。模型准确率和延迟仍待验证。</p>'
   const { counts, latencyMs } = model
   const p95 = Number.isFinite(latencyMs.p95) && latencyMs.p95 >= 0 ? latencyMs.p95 + ' ms' : '无数据'
   return `<h2>模型回放<span class="${model.ok ? 'good' : 'bad'}">${model.ok ? '达到离线阈值' : '未达到离线阈值'}</span></h2>
-    <p>自报来源为${label(execution, model.execution.declared)}，未经核验。</p>
+    <p>全部 ${number(counts.cases.total)} 题 · 自报来源为${label(execution, model.execution.declared)}，未经核验。</p>
     ${bar('支持题', { total: counts.supported, correct: counts.supportedCorrect })}
     ${styles(model.byStyle)}
     ${bar('应澄清', { total: counts.clarify, correct: counts.clarifyCorrect })}
-    <p>误接收 ${number(counts.falseAccepts)} 题 · 回放记录的 P95 为 ${p95}</p>`
+    <p>误接收 ${number(counts.falseAccepts)} 题 · 回放记录的 P95 为 ${p95}</p>
+    ${fallbackPanel(model.fallback)}`
 }
 
 // The evaluator supplies codes and synthetic IDs. Never embed its JSON or question text.
 function findingsTable(findings) {
+  const gaps = new Set(findings.filter(row => row.scope === 'local' && row.code === 'REQUIRES_MODEL').map(row => row.id))
   const rows = findings.map(({ scope, id, category, code, turn, expected, observed }) => ({
     scope: Object.hasOwn(scopes, scope) ? scope : '',
+    fallback: scope === 'model' && gaps.has(id),
     id: typeof id === 'string' && /^(qian|probe|board|follow)-\d{3}$/.test(id) ? id : '—',
     code: codeText(code), gap: code === 'REQUIRES_MODEL', turn: number(turn),
     expected: Object.hasOwn(intents, expected) ? expected : '',
@@ -54,6 +67,9 @@ function findingsTable(findings) {
   function select(field, title, names) {
     const keys = [...new Set(rows.map(row => row[field]).filter(Boolean))]
     const options = keys.map(key => `<option value="${escape(key)}">${names ? label(names, key) : escape(key)}</option>`)
+    if (field === 'scope' && rows.some(row => row.fallback)) {
+      options.push('<option value="fallback">仅本地未识别题的模型错误</option>')
+    }
     return `<select id="${field}" aria-label="${title}"><option value="">全部${title}</option>${options.join('')}</select>`
   }
   return `<h2>错误与覆盖缺口<span id="count" role="status">${rows.length} / ${rows.length} 条</span></h2>
@@ -63,7 +79,7 @@ function findingsTable(findings) {
       <button type="button" id="reset">重置</button>
     </div>
     <table aria-label="错误与覆盖缺口"><thead><tr><th>用例 ID</th><th>范围</th><th>预期意图</th><th>实际意图</th><th>代码</th></tr></thead>
-    <tbody>${rows.map(row => `<tr data-id="${escape(row.id)}" data-scope="${escape(row.scope)}" data-code="${row.code}" data-expected="${escape(row.expected)}">
+    <tbody>${rows.map(row => `<tr data-id="${escape(row.id)}" data-scope="${escape(row.scope)}"${row.fallback ? ' data-fallback' : ''} data-code="${row.code}" data-expected="${escape(row.expected)}">
       <td><b>${escape(row.id)}</b>${row.turn === '—' ? '' : ' · 第 ' + row.turn + ' 轮'}</td>
       <td>${label(scopes, row.scope)}</td>
       <td>${label(intents, row.expected)}${row.boundary === '—' ? '' : ' · ' + row.boundary}</td>
@@ -81,7 +97,11 @@ function update() {
   const id = get('id').value.trim().toLowerCase()
   let count = 0
   for (const row of rows) {
-    row.hidden = !row.dataset.id.includes(id) || fields.some(key => get(key).value && row.dataset[key] !== get(key).value)
+    row.hidden = !row.dataset.id.includes(id) || fields.some(key => {
+      const selection = get(key).value
+      if (key === 'scope' && selection === 'fallback') return !row.hasAttribute('data-fallback')
+      return selection && row.dataset[key] !== selection
+    })
     if (!row.hidden) count++
   }
   get('count').textContent = count + ' / ' + rows.length + ' 条'

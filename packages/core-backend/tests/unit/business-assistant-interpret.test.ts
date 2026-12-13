@@ -1,8 +1,9 @@
 import express from 'express'
 import request from 'supertest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { captureCases } from '../../../../scripts/ops/qian-model-capture.mjs'
 import { createBusinessAssistantRoutes } from '../../src/routes/business-assistant'
-import { runShortcutCore } from '../../src/services/ai-bulk-shared'
+import { runShortcutCore, type ShortcutCoreOutcome } from '../../src/services/ai-bulk-shared'
 import { usePinnedServer } from '../utils/pinned-server'
 
 vi.mock('../../src/services/ai-bulk-shared', () => ({ runShortcutCore: vi.fn() }))
@@ -20,6 +21,7 @@ vi.mock('../../src/multitable/recovery-authorization-stability', () => ({
 
 describe('business assistant interpretation only suggests an allowlisted operation', () => {
   const pinned = usePinnedServer()
+  const received = vi.fn()
   const stockPath = '/sheets/s1/business-assistant/stock-preparation-interpret'
   const ask = (body: unknown) => request(pinned.url()).post('/sheets/s1/business-assistant/interpret').send(body as object)
   beforeEach(() => {
@@ -30,10 +32,15 @@ describe('business assistant interpretation only suggests an allowlisted operati
     const app = express()
     app.use(express.json())
     app.use((req, _res, next) => { Object.assign(req, { user: { id: 'member', perms: ['multitable:read'] } }); next() })
-    app.use(createBusinessAssistantRoutes())
+    const routes = createBusinessAssistantRoutes()
+    app.use('/api/multitable', (req, _res, next) => {
+      received(req.method, req.originalUrl, req.get('authorization') === 'Bearer synthetic-probe', req.method === 'POST' ? req.body : undefined)
+      next()
+    }, routes)
+    app.use(routes)
     pinned.setApp(app)
   })
-  afterEach(() => vi.unstubAllEnvs())
+  afterEach(() => { vi.unstubAllEnvs() })
 
   it.each([
     ['view_count', 'view_count'], ['blank_table', 'blank_table'], ['clarify', 'clarify'],
@@ -133,5 +140,88 @@ describe('business assistant interpretation only suggests an allowlisted operati
     expect((await ask({ question: 'q' })).body.data).toEqual({ available: true, intent: 'view_count' })
     expect((await request(pinned.url()).post('/sheets/s1/business-assistant/table-structure').send({ question: '创建采购跟进表' })).status).toBe(200)
     expect(runShortcutCore).toHaveBeenCalledOnce()
+  })
+
+  describe('model capture against the project-board interpretation route', () => {
+    // tests/setup.ts replaces global fetch in beforeAll. Only this suite's pinned listener is a valid destination.
+    const nativeFetch = globalThis.fetch
+    const fetchImpl: typeof fetch = (input, init) => {
+      const outgoing = new Request(input, init)
+      if (new URL(outgoing.url).origin !== pinned.url()) throw new Error('UNEXPECTED_ORIGIN')
+      return nativeFetch(outgoing, { redirect: 'error' })
+    }
+    const cases = [
+      // Deliberately disagree with the model so leaking or reusing the answer key fails the contract.
+      { id: 'qian-001', question: '哪些采购项还没有回复？', category: 'supported', expectedIntent: 'active_rows' },
+      { id: 'qian-002', question: '上一批呢？', category: 'ambiguous_previous_batch', expectedIntent: 'clarify' },
+      { id: 'qian-003', question: 'Which purchases are unfinished?', category: 'supported', expectedIntent: 'unfinished_purchases' },
+    ]
+    const capture = () => captureCases({
+      cases, origin: pinned.url(), sheetId: 's1', accessToken: 'synthetic-probe', intervalMs: 0, fetchImpl,
+    })
+    const core = vi.mocked(runShortcutCore)
+    const answer = (text: string): ShortcutCoreOutcome => ({
+      kind: 'charged', settle: vi.fn(), usage: { promptTokens: 1, completionTokens: 1 },
+      result: { status: 'succeeded', ok: true, text, usage: null, estimatedCostUsd: 0, durationMs: 1 },
+    })
+    const observation = (id: string, intent: string, available = true) => ({
+      id, available, intent, latencyMs: expect.any(Number),
+    })
+    function expectRequests(postCount: number) {
+      expect(received.mock.calls).toEqual([
+        ['GET', '/api/multitable/sheets/s1/business-assistant', true, undefined],
+        ...cases.slice(0, postCount).map(({ question }) => ['POST', '/api/multitable' + stockPath, true, { question }]),
+      ])
+    }
+    function expectStopped(result: Awaited<ReturnType<typeof capture>>, attempted: number, responses: ReturnType<typeof observation>[]) {
+      expectRequests(attempted)
+      expect(result).toEqual({
+        ok: false, codes: [expect.stringMatching(/^[A-Z][A-Z0-9_]*$/)], attempted, responses,
+      })
+    }
+
+    beforeEach(() => { core.mockReset() })
+
+    it('sends only each question after policy verification and continues past an explicit clarification', async () => {
+      core.mockResolvedValueOnce(answer('unanswered_purchases'))
+        .mockResolvedValueOnce(answer(' clarify\n'))
+        .mockResolvedValueOnce(answer('unfinished_purchases'))
+      const result = await capture()
+      expectRequests(3)
+      expect(core).toHaveBeenCalledTimes(3)
+      expect(result).toEqual({
+        ok: true, codes: [], attempted: 3, responses: [
+          observation('qian-001', 'unanswered_purchases'),
+          observation('qian-002', 'clarify'),
+          observation('qian-003', 'unfinished_purchases'),
+        ],
+      })
+      expect(result.responses.every(row => Number.isFinite(row.latencyMs) && row.latencyMs >= 0)).toBe(true)
+    })
+
+    it('records the unavailable observation for malformed model output, then stops without copying raw text', async () => {
+      core.mockResolvedValueOnce(answer('unanswered_purchases'))
+        .mockResolvedValueOnce(answer('warehouse_status\nprivate synthetic provider detail'))
+      expectStopped(await capture(), 2, [
+        observation('qian-001', 'unanswered_purchases'), observation('qian-002', 'clarify', false),
+      ])
+      expect(core).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps only completed observations on a quota refusal and never retries the charged route', async () => {
+      core.mockResolvedValueOnce(answer('unanswered_purchases'))
+        .mockResolvedValueOnce({ kind: 'quota_exhausted', reason: 'daily' })
+      expectStopped(await capture(), 2, [observation('qian-001', 'unanswered_purchases')])
+      expect(core).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([
+      ['BUSINESS_ASSISTANT_ENABLED', 0],
+      ['STOCK_PREP_BOARD_ASSISTANT_ENABLED', 1],
+    ] as const)('stops at the first disabled policy check for %s', async (flag, postCount) => {
+      vi.stubEnv(flag, 'false')
+      expectStopped(await capture(), postCount, [])
+      expect(core).not.toHaveBeenCalled()
+    })
   })
 })

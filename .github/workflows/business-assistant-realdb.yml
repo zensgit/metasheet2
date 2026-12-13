@@ -57,6 +57,8 @@ jobs:
       - name: Check synthetic assistant questions and replay conversations offline
         run: |
           node --test scripts/ops/qian-assistant-model-eval.test.mjs scripts/ops/qian-nlu-eval.test.mjs
+          node --test scripts/ops/qian-model-capture.test.mjs scripts/ops/qian-model-pilot.test.mjs
+          pnpm --filter @metasheet/core-backend exec vitest run tests/unit/business-assistant-interpret.test.ts --retry=0
           node scripts/ops/qian-nlu-eval.mjs --output-dir artifacts/qian-nlu
       - name: Run DB migrations
         env:

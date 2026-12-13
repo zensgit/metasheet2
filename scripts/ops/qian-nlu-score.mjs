@@ -120,11 +120,31 @@ export function scoreLocal(cases, scope = 'local') {
   }
 }
 
-export function scoreCapture(cases, capture) {
+// Use evaluate's single verdict per case, not raw response rows. A duplicate can
+// also be invalid, and extra IDs must still fail the full gate without adding cases.
+function fallbackCounts(localFindings, failures) {
+  const counts = {
+    total: 0, supported: 0, supportedCorrect: 0, clarify: 0, clarifyCorrect: 0, falseAccepts: 0, unscorable: 0,
+  }
+  for (const { scope, code, id, expected } of localFindings) {
+    if (scope !== 'local' || code !== 'REQUIRES_MODEL') continue
+    const group = expected === 'clarify' ? 'clarify' : 'supported'
+    counts.total++
+    counts[group]++
+    const failure = failures.get(id)
+    if (!failure) counts[group + 'Correct']++
+    else if (failure === 'CLARIFY_FALSE_ACCEPT') counts.falseAccepts++
+    else if (failure !== 'SUPPORTED_INTENT_MISMATCH') counts.unscorable++
+  }
+  return counts
+}
+
+export function scoreCapture(cases, capture, localFindings) {
   const result = evaluate(cases, capture)
   if (!result.counts) return { model: null, codes: result.codes, findings: [] }
   const { findings: errors, ...model } = result
   const failures = new Map(errors.map(error => [error.id, error.code]))
+  if (localFindings) model.fallback = fallbackCounts(localFindings, failures)
   Object.assign(model, breakdown(cases, row => !failures.has(row.id)))
   for (const [style, { correct, total }] of Object.entries(model.byStyle)) {
     if (correct / total < targets[style]) model.codes.push(style.toUpperCase() + '_ACCURACY_BELOW_THRESHOLD')
@@ -203,7 +223,7 @@ export function scoreBenchmark({ cases, holdout, suites }, run, exitCode, captur
   const local = scoreLocal(cases)
   const probe = scoreLocal(holdout, 'holdout')
   const replay = scoreDialogues(suites, run, exitCode)
-  const supplied = capture === undefined ? { model: null, codes: [], findings: [] } : scoreCapture(cases, capture)
+  const supplied = capture === undefined ? { model: null, codes: [], findings: [] } : scoreCapture(cases, capture, local.findings)
   const codes = [...new Set([...local.codes, ...probe.codes, ...replay.codes, ...supplied.codes])]
   return {
     schema: 'qian-nlu/v2', scope: 'OFFLINE_REGRESSION', ok: !codes.length, codes, targets,

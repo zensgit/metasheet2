@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { runCli, writeReports } from './qian-nlu-eval.mjs'
+import { renderReport } from './qian-nlu-report.mjs'
 import { readBenchmark, scoreBenchmark, scoreCapture, scoreDialogues, scoreLocal } from './qian-nlu-score.mjs'
 
 const benchmark = readBenchmark()
@@ -39,6 +40,7 @@ test('real single-turn routing distinguishes unrecognized, answerable and explic
   const { single, dialogues, model } = report
   assert.equal(report.ok, true)
   assert.equal(model, null)
+  assert(!renderReport(report).includes('题需要模型建议'))
   assert.equal(single.supported.total, 150)
   assert.equal(single.clarify.total, 50)
   assert.equal(single.wrong, 0)
@@ -180,6 +182,85 @@ test('standard and colloquial capture thresholds are applied independently of th
     assert.equal(failing.findings.length, maxErrors + 1)
     assert.equal(failing.findings[0].observed, 'clarify')
   }
+})
+
+test('only current board misses contribute to suggested intents, while the full capture still gates', () => {
+  const capture = observations()
+  const { single, findings } = scoreLocal(cases)
+  const supported = single.supported.total - single.supported.correct
+  const clarify = single.clarify.total - single.clarify.correct
+  const direct = capture.responses.find(row => row.intent === 'clarify' && !findings.some(gap => gap.id === row.id))
+  direct.intent = 'warehouse_status'
+  const report = scoreBenchmark(benchmark, successfulRun(), 0, capture)
+  assert.deepEqual(report.model.fallback, {
+    total: single.needsModel, supported, supportedCorrect: supported, clarify, clarifyCorrect: clarify,
+    falseAccepts: 0, unscorable: 0,
+  })
+  assert.equal(report.model.counts.falseAccepts, 1)
+  assert(!renderReport(report).includes('value="fallback"'))
+  assert.deepEqual(report.codes, ['CLARIFY_FALSE_ACCEPT'])
+  assert.equal(report.ok, false)
+
+  // A local misroute must not be credited as a correct model suggestion.
+  const changed = structuredClone(benchmark)
+  const gap = findings.find(row => row.expected === 'clarify')
+  changed.cases.find(row => row.id === gap.id).question = '查未回复'
+  const rerouted = scoreBenchmark(changed, successfulRun(), 0, observations())
+  assert.equal(rerouted.single.falseAccepts, 1)
+  assert.equal(rerouted.model.fallback.total, single.needsModel - 1)
+  assert.equal(rerouted.model.fallback.clarifyCorrect, clarify - 1)
+  assert.equal(rerouted.model.counts.cases.total, 200)
+})
+
+test('absent observations cannot count as model suggestions or clarifications', () => {
+  const invalid = scoreBenchmark(benchmark, successfulRun(), 0, { responses: null })
+  assert.deepEqual(invalid.codes, ['INVALID_CAPTURE_FILE'])
+  assert.equal(invalid.model, null)
+  assert(!renderReport(invalid).includes('题需要模型建议'))
+
+  const empty = scoreBenchmark(benchmark, successfulRun(), 0, { responses: [] })
+  assert.equal(empty.model.fallback.unscorable, empty.single.needsModel)
+  assert.equal(empty.model.fallback.supportedCorrect, 0)
+  assert.equal(empty.model.fallback.clarifyCorrect, 0)
+  assert.equal(empty.model.fallback.falseAccepts, 0)
+  assert(empty.codes.includes('CLARIFY_COVERAGE_INCOMPLETE'))
+})
+
+test('fallback uses one validated outcome per question and excludes unknown response IDs', () => {
+  const capture = observations()
+  const gaps = new Set(scoreLocal(cases).findings.filter(row => row.code === 'REQUIRES_MODEL').map(row => row.id))
+  const subset = capture.responses.filter(row => gaps.has(row.id))
+  const supported = subset.filter(row => row.intent !== 'clarify')
+  const clarify = subset.filter(row => row.intent === 'clarify')
+  capture.responses = capture.responses.filter(row => row !== supported[0])
+  capture.responses.push({ ...supported[1], latencyMs: -1 }, { ...supported[1], id: 'qian-999' })
+  supported[2].intent = 'clarify'
+  clarify[0].intent = 'warehouse_status'
+  clarify[1].available = false
+  clarify[2].intent = 'private-value'
+  capture.responses.reverse()
+
+  const report = scoreBenchmark(benchmark, successfulRun(), 0, capture)
+  assert.deepEqual(report.model.fallback, {
+    total: gaps.size, supported: supported.length, supportedCorrect: supported.length - 3,
+    clarify: clarify.length, clarifyCorrect: clarify.length - 3, falseAccepts: 1, unscorable: 4,
+  })
+  assert.equal(report.model.counts.responses.unknownIds, 1)
+  assert.equal(report.model.execution.verification, 'UNVERIFIED_CAPTURE')
+  assert(report.codes.includes('INVALID_OR_DUPLICATE_ENTRIES'))
+  assert(report.codes.includes('RESPONSE_COVERAGE_INCOMPLETE'))
+  assert.deepEqual(report.findings.filter(row => row.scope === 'model').map(row => row.code).sort(), [
+    'CLARIFY_FALSE_ACCEPT', 'DUPLICATE_RESPONSE', 'INVALID_RESPONSE', 'MISSING_RESPONSE',
+    'SUPPORTED_INTENT_MISMATCH', 'UNAVAILABLE',
+  ])
+  const html = renderReport(report)
+  assert(html.includes(`${gaps.size} 题需要模型建议`))
+  assert(html.includes(`${supported.length - 3} / ${supported.length}`))
+  assert(html.includes(`${clarify.length - 3} / ${clarify.length}`))
+  assert(html.includes('误接收 1 题 · 不可评分 4 题'))
+  assert(html.includes('value="fallback"'))
+  assert.equal(html.match(/data-scope="model" data-fallback/g)?.length, 6)
+  assert(!html.includes('private-value'))
 })
 
 test('supplied P95 uses the 190th sorted observation and a single false acceptance fails', () => {
