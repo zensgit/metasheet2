@@ -112,6 +112,37 @@ function createHarness(options: { answer?: (sql: string, params: unknown[]) => u
   }
 }
 
+it('AOI-8 makeup anomaly lookup rethrows the missing default 422 and swallows unrelated work-context errors', async () => {
+  const { context } = createHarness()
+  Object.assign(context.services.attendanceW4SegmentCalculation, {
+    activeCurrent: { loadForMakeupAnomalyFacts: async () => null },
+  })
+  process.env.ATTENDANCE_SESSION_ORG_ENFORCE_V1 = 'true'
+  sessionOrgLib.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
+  try {
+    await attendancePlugin.activate(context)
+    const facts = attendancePlugin.__attendanceMakeupPunchForTests.deriveMakeupAnomalyFacts
+    const input = { orgId: 'makeup-fixture', userId: 'employee', workDate: '2026-02-02' }
+    const query = vi.fn(async () => [] as unknown[])
+    await expect(facts({ query }, input)).rejects.toMatchObject({
+      status: 422, code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED',
+    })
+    const { HttpError } = attendancePlugin.__attendanceW4c2LegacyAttributionForTests
+    for (const error of [
+      new Error('fixture query unavailable'),
+      new HttpError(422, 'OTHER_ERROR', 'other validation error'),
+      new HttpError(503, 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', 'unexpected status'),
+    ]) {
+      query.mockRejectedValueOnce(error)
+      await expect(facts({ query }, input)).resolves.toEqual([])
+    }
+    query.mockRejectedValueOnce(new HttpError(422, 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', 'fixture'))
+    await expect(facts({ query }, { ...input, enforceSessionOrg: false })).resolves.toEqual([])
+  } finally {
+    sessionOrgLib.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = false
+  }
+})
+
 function statusLines(logger: { info: ReturnType<typeof vi.fn> }) {
   return logger.info.mock.calls.map((call) => String(call[0])).filter((line) => line.startsWith('Attendance session-org status:'))
 }
@@ -402,4 +433,122 @@ describe('AOI-0 shadow mode lifecycle', () => {
     // and its sample, written once the held transaction was released
     expect(decision.filter((delta: { outcome: string }) => delta.outcome === 'written').map((delta: { count: number }) => delta.count)).toEqual([1])
   })
+})
+
+describe('AOI-8 default rule display', () => {
+  it.each([
+    ['off', false], ['shadow', false], ['off', true], ['shadow', true],
+  ] as const)('GET /rules/default gates borrowed rows and counts only a returned borrow (shadow=%s enforce=%s)', async (mode, enforce) => {
+    process.env.ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1 = mode
+    if (enforce) process.env.ATTENDANCE_SESSION_ORG_ENFORCE_V1 = 'true'
+    const binds: unknown[][] = []
+    const shared = { id: 'shared-rule', org_id: 'default', late_grace_minutes: 17 }
+    let sharedPresent = true
+    const harness = createHarness({ answer(sql, params) {
+      if (sql.includes('FROM user_permissions') && params[1] === 'attendance:read') return [{ allowed: true }]
+      if (sql.includes('FROM attendance_rules') && sql.includes('WHERE is_default = true AND org_id = $1')) {
+        binds.push(params)
+        return params[0] === 'default' && sharedPresent ? [shared] : []
+      }
+    } })
+    sessionOrgLib.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
+    try {
+      await attendancePlugin.activate(harness.context)
+    } finally {
+      sessionOrgLib.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = false
+    }
+    const [recorder] = shadowLib.getActiveSessionOrgShadowRecordersForTestingV1()
+    if (mode === 'shadow') expect(await recorder.flush()).toEqual({ ok: true })
+    else expect(recorder).toBeUndefined()
+
+    const handler = harness.routes.get('GET /api/attendance/rules/default') as (req: unknown, res: unknown) => Promise<unknown>
+    const req = { headers: {}, user: { id: 'reader' }, authenticatedTenantId: 'ruleless' }
+    const res = { status: vi.fn().mockReturnThis(), json: vi.fn() }
+    await harness.runAsRequest(() => handler(req, res))
+    if (enforce) {
+      expect(res.json).toHaveBeenLastCalledWith({ ok: true, data: expect.objectContaining({ orgId: 'ruleless' }) })
+      expect(res.json.mock.lastCall?.[0].data).not.toHaveProperty('id')
+    } else {
+      expect(res.json).toHaveBeenLastCalledWith({ ok: true, data: expect.objectContaining({
+        id: shared.id, orgId: shared.org_id, lateGraceMinutes: 17,
+      }) })
+    }
+    sharedPresent = false
+    await harness.runAsRequest(() => handler(req, res))
+    const builtin = res.json.mock.lastCall?.[0].data
+    expect(builtin).toMatchObject({ orgId: 'ruleless', timezone: 'UTC' })
+    expect(builtin).not.toHaveProperty('id')
+    expect(binds).toEqual(enforce ? [['ruleless'], ['ruleless']] : [['ruleless'], ['default'], ['ruleless'], ['default']])
+    expect(harness.transactions.filter(tx => tx.openedInRequest)).toEqual([])
+    if (mode === 'shadow') {
+      const borrows = recorder.snapshotForTesting().deltas.filter((row: { routeFamily: string }) => row.routeFamily === 'default_rule_borrow')
+      expect(borrows).toEqual(enforce ? [] : [{
+        day: expect.any(String), routeFamily: 'default_rule_borrow', fingerprint: 'call_site=default-rule-display',
+        outcome: 'reached', categories: { call_site: 'default-rule-display' }, count: 1,
+      }])
+    } else {
+      expect(harness.statements.filter(sql => SHADOW_TABLE_PATTERN.test(sql))).toEqual([])
+    }
+  })
+})
+
+it.each([false, true])('AOI-8 group rule facts freeze the expected lateness thresholds (enforce=%s)', async enforce => {
+  const harness = createHarness()
+  const loadThresholds = vi.fn(async (
+    trx: unknown, deps: { loadOrgRuleFacts: (trx: unknown, orgId: string) => Promise<unknown> }, input: { orgId: string },
+  ) => ({ arm: 'group', context: await deps.loadOrgRuleFacts(trx, input.orgId) }))
+  Object.assign(harness.context.services.attendanceW4SegmentCalculation, { issueAttendanceFrozenContextV1: loadThresholds })
+  process.env.ATTENDANCE_SESSION_ORG_ENFORCE_V1 = String(enforce)
+  sessionOrgLib.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
+  try {
+    await attendancePlugin.activate(harness.context)
+    const trx = { query: vi.fn(async (_sql: string, binds: unknown[]) => binds[0] === 'default'
+      ? [{ id: 'foreign-rule', org_id: 'default', severe_late_threshold_minutes: 75, absence_late_threshold_minutes: 90 }]
+      : []) }
+    const issue = attendancePlugin.__attendanceW7IssuanceSeamForTests.issueAttendanceFrozenContextV1
+    const output = await issue(trx, { orgId: 'local', purpose: 'mirror' })
+    expect(loadThresholds).toHaveBeenCalledTimes(1)
+    expect(output.context).toEqual({
+      severeLateThresholdMinutes: enforce ? 30 : 75, absenceLateThresholdMinutes: enforce ? 60 : 90,
+    })
+    expect(trx.query.mock.calls.map(([, binds]) => binds)).toEqual(enforce ? [['local']] : [['local'], ['default']])
+  } finally {
+    sessionOrgLib.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = false
+  }
+})
+
+it('AOI-8 scheduled report sync counts each missing default and continues to the next org', async () => {
+  const harness = createHarness({ answer(sql, params) {
+    if (sql === 'SELECT value FROM system_configs WHERE key = $1' && params[0] === 'attendance.settings') {
+      return [{ value: JSON.stringify({ reportSync: { scheduledTrigger: { enabled: true, maxOrgsPerRun: 2 } } }) }]
+    }
+    if (sql === 'SELECT DISTINCT org_id FROM attendance_rules ORDER BY org_id') {
+      return [{ org_id: 'org-a' }, { org_id: 'org-b' }]
+    }
+  } })
+  const registerJob = vi.fn((_job: { name: string; run: () => Promise<unknown> }) => () => {})
+  Object.assign(harness.context.services, { attendanceScheduler: { registerJob } })
+  process.env.ATTENDANCE_SESSION_ORG_ENFORCE_V1 = 'true'
+  process.env.ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1 = 'shadow'
+  vi.stubEnv('ATTENDANCE_REPORT_SYNC_SCHEDULED_TRIGGER_ENABLED', 'true')
+  sessionOrgLib.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
+  attendancePlugin.resetAttendanceSettingsCacheForTests()
+  try {
+    await attendancePlugin.activate(harness.context)
+    const [recorder] = shadowLib.getActiveSessionOrgShadowRecordersForTestingV1()
+    expect(await recorder.flush()).toEqual({ ok: true })
+    const scheduled = registerJob.mock.calls.find(([job]) => job.name === 'attendance-report-sync-scheduled')![0]
+    const refused = { claimed: false, reason: 'error', error: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' }
+    await expect(scheduled.run()).resolves.toMatchObject({
+      ran: true, orgs: [{ orgId: 'org-a', ...refused }, { orgId: 'org-b', ...refused }],
+    })
+    expect(recorder.snapshotForTesting().deltas).toContainEqual({
+      day: expect.any(String), routeFamily: 'default_rule_required', fingerprint: 'call_site=scheduled-report',
+      outcome: 'reached', categories: { call_site: 'scheduled-report' }, count: 2,
+    })
+  } finally {
+    attendancePlugin.resetAttendanceSettingsCacheForTests()
+    sessionOrgLib.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = false
+    vi.unstubAllEnvs()
+  }
 })

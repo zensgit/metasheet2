@@ -206,6 +206,12 @@ const SAMPLES_TABLE = 'attendance_session_org_shadow_samples'
 const RUNS_TABLE = 'attendance_session_org_shadow_runs'
 
 const ROUTE_FAMILY_NO_SLOT = 'no_slot'
+const RULE_BORROW_CALL_SITES = new Set([
+  'scheduled-report', 'work-context', 'effective-calendar', 'work-prefetch',
+  'planned-minutes', 'scheduled-minutes', 'live-punch', 'shadow-thresholds',
+  'auto-absence', 'request-snapshot', 'rule-facts', 'import-calendar',
+  'import-commit', 'request-decision', 'default-rule-display', 'rule-set-preview', 'import-preview',
+])
 const FINGERPRINT_ALL = '*'
 const TXN_REFUSED_PRE_TXN = 'refused_pre_txn'
 const TXN_WORDS = Object.freeze(['commit', 'rollback', TXN_REFUSED_PRE_TXN])
@@ -1147,19 +1153,31 @@ class AttendanceSessionOrgShadowRecorderV1 {
       const frame = store && store.frame ? store.frame : null
       const operationKind = frame ? frame.operationKind : 'unframed'
       const routeVariant = frame ? frame.routeVariant : 'unframed'
-      const item = {
-        kind: 'increment',
-        localMs: this.now(),
-        routeFamily: ROUTE_FAMILY_NO_SLOT,
-        fingerprint: `point=${point};operation_kind=${operationKind};route_variant=${routeVariant}`,
-        outcome: 'reached',
-        categories: { point, operation_kind: operationKind, route_variant: routeVariant },
-      }
+      this.countReached(ROUTE_FAMILY_NO_SLOT,
+        `point=${point};operation_kind=${operationKind};route_variant=${routeVariant}`,
+        { point, operation_kind: operationKind, route_variant: routeVariant })
+    } catch (error) {
+      this.warn('observe', 'Attendance session-org shadow observation failed', error)
+    }
+  }
+
+  observeRuleBorrow(callSite) {
+    const site = RULE_BORROW_CALL_SITES.has(callSite) ? callSite : 'unknown'
+    this.countReached('default_rule_borrow', `call_site=${site}`, { call_site: site })
+  }
+
+  observeReportRuleSkip() {
+    this.countReached('default_rule_required', 'call_site=scheduled-report', { call_site: 'scheduled-report' })
+  }
+
+  countReached(routeFamily, fingerprint, categories) {
+    try {
+      const localMs = this.now()
       if (!this.calibrated) {
-        this.defer(item)
+        this.defer({ kind: 'increment', localMs, routeFamily, fingerprint, outcome: 'reached', categories })
         return
       }
-      this.addDelta(this.dayKeyAt(item.localMs), item.routeFamily, item.fingerprint, item.outcome, item.categories)
+      this.addDelta(this.dayKeyAt(localMs), routeFamily, fingerprint, 'reached', categories)
     } catch (error) {
       this.warn('observe', 'Attendance session-org shadow observation failed', error)
     }

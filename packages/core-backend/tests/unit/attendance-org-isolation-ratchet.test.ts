@@ -94,7 +94,7 @@ describe('AOI ratchet: pins equal the source, cell by cell', () => {
   it('uses the ADR token lists (23 plugin + 6 helpers x 3 groups, 15 core, 13 discovery) plus the core getOrgId( row, the forms and the helpers', () => {
     expect(pins.schema).toBe(ratchet.PIN_SCHEMA)
     expect(ratchet.PIN_SCHEMA).toBe(4)
-    expect(pins.tokens.plugin).toEqual([...ADR_PLUGIN_TOKENS, ...AOI0_HELPER_TOKENS])
+    expect(pins.tokens.plugin).toEqual([...ADR_PLUGIN_TOKENS, ...AOI0_HELPER_TOKENS, 'allowBuiltinRuleForDisplay:'])
     expect(pins.tokens.core).toEqual(ADR_CORE_TOKENS)
     expect(pins.tokens.discovery).toEqual(ADR_DISCOVERY_TOKENS)
     expect(pins.tokens.coreExtra).toEqual(['getOrgId('])
@@ -151,8 +151,17 @@ describe('AOI ratchet: pins equal the source, cell by cell', () => {
     expect(ratchet.renderPins(repoRoot, pins)).toBe(readFileSync(new URL('./attendance-org-isolation-ratchet.pins.json', import.meta.url), 'utf8').replace(/\r\n/g, '\n'))
   }, HEAVY)
 
-  it('carries no waiver, seal waiver or scan exclusion at introduction', () => {
-    expect(pins.waivers).toEqual([])
+  it('allows exactly three explicit AOI-8 display options and no other waiver', () => {
+    const token = 'allowBuiltinRuleForDisplay:'
+    expect(pins.waivers).toEqual([expect.objectContaining({ cell: 'plugin.ix|' + token, from: 0, to: 3 })])
+    expect(measured.plugin.ix[token]).toBe(3)
+    expect(ratchet.countToken(`
+      const a = {allowBuiltinRuleForDisplay: true}
+      const b = {['allowBuiltinRuleForDisplay']: true}
+      const c = {allowBuiltinRuleForDisplay}
+      d.allowBuiltinRuleForDisplay = true
+      if (a.allowBuiltinRuleForDisplay) read()
+    `, token)).toBe(4)
     expect(pins.sealWaivers).toEqual([])
     expect(pins.exclusions).toEqual([])
   })
@@ -1192,7 +1201,7 @@ describe('AOI ratchet: trades between comments and code', () => {
 
   it('header trade: deleting an x-org-id comment and adding a real header read raises the literal cell and the form cell', () => {
     const lines = indexText.split('\n')
-    const onlyHeader = (line: string) => [...ADR_PLUGIN_TOKENS, ...AOI0_HELPER_TOKENS].filter((token) => line.includes(token)).join() === 'x-org-id'
+    const onlyHeader = (line: string) => [...ADR_PLUGIN_TOKENS, ...AOI0_HELPER_TOKENS, 'allowBuiltinRuleForDisplay:'].filter((token) => line.includes(token)).join() === 'x-org-id'
     const commentIndex = lineCommentWith(lines, onlyHeader)
     expect(commentIndex).toBeGreaterThan(0)
     lines[commentIndex] = "        const tradedHeaderOrg = req.headers['x-org-id']"

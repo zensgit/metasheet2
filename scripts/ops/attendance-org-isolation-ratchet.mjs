@@ -326,6 +326,7 @@ export function loadTypeScript(load = defaultTypeScriptLoader) {
 export function parseToken(token) {
   let match
   if ((match = /^'([^'\\]*)'$/.exec(token))) return { kind: 'literal', value: match[1] }
+  if ((match = /^([\w$]+):$/.exec(token))) return { kind: 'option', name: match[1] }
   if ((match = /^([\w$]+)\($/.exec(token))) return { kind: 'call', name: match[1] }
   if ((match = /^([\w$]+) \?\?$/.exec(token))) return { kind: 'nullish', name: match[1] }
   if (/^[a-z0-9]+(?:-[a-z0-9]+)+$/i.test(token)) return { kind: 'header', value: token.toLowerCase() }
@@ -548,6 +549,7 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
   const lineOf = (node) => sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1
   const parsed = [...new Set([...tokenList, ...SEAL_TOKENS])].map((token) => ({ token, ...parseToken(token) }))
   const byKind = (kind) => parsed.filter((entry) => entry.kind === kind)
+  const options = byKind('option')
   const words = byKind('word')
   const calls = byKind('call')
   const members = byKind('member')
@@ -802,6 +804,16 @@ function collectFacts(ts, sourceFile, tokenList, helperCalls) {
         anchorStack.push({ route })
         pushedAnchor = true
       }
+    }
+    // A named option counts where a caller supplies it. Helper-side reads are free.
+    if (options.length) {
+      let suppliedName
+      if (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
+        suppliedName = keyText(ts, node.name)
+      } else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        suppliedName = memberName(ts, skipOuter(ts, node.left))
+      }
+      for (const entry of options) if (entry.name === suppliedName) hit(entry.token, lineOf(node))
     }
     if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) {
       const name = node.text

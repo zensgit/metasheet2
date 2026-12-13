@@ -2459,6 +2459,50 @@ describe('attendance UUID route validation', () => {
     )
   })
 
+  it.each(['preview', 'commit', ''])('AOI-8 import %s checks every possible local date and subject before reporting a missing rule', async suffix => {
+    const orgPolicy = require('../../../../plugins/plugin-attendance/lib/attendance-session-org.cjs')
+    vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
+    const buildComplete = orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE
+    orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
+    try {
+      const { db, routes } = await createHarness('false')
+      let denyNextDay = true
+      const secondEmployee = '00000000-0000-4000-8000-000000000422'
+      const checked: unknown[][] = []
+      Object.assign(db, { query: async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('FROM attendance_scheduler_scopes')) return [schedulerScopeImportRow()]
+        if (sql.includes('SELECT DISTINCT m.schedule_group_id')) {
+          checked.push(params.slice(1))
+          if (denyNextDay && params[2] === '2026-06-11') return []
+          return [{ schedule_group_id: scheduleGroupId }]
+        }
+        return actorContextQueryResult(sql) ?? []
+      } })
+      const route = 'POST /api/attendance/import' + (suffix ? '/' + suffix : '')
+      const request = { body: { commitToken: 'fixture', rows: [
+        { userId: importEmployeeId, workDate: '2026-06-10T22:30:00Z', fields: {} },
+        { userId: secondEmployee, workDate: '2026-06-14', fields: {} },
+      ] }, user: { id: 'scheduler-1', orgId: 'default' } }
+
+      const denied = await invokeRoute(routes, route, request)
+      expect(denied).toMatchObject({ statusCode: 403, body: { error: { code: 'SCHEDULER_SCOPE_FORBIDDEN' } } })
+      checked.length = 0
+      denyNextDay = false
+      const authorized = await invokeRoute(routes, route, request)
+      expect(authorized).toMatchObject({ statusCode: 422, body: { error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } } })
+      expect(checked).toEqual([
+        [importEmployeeId, '2026-06-09', '2026-06-09'],
+        [importEmployeeId, '2026-06-10', '2026-06-10'],
+        [importEmployeeId, '2026-06-11', '2026-06-11'],
+        [secondEmployee, '2026-06-14', '2026-06-14'],
+      ])
+      expect(db.transaction).not.toHaveBeenCalled()
+    } finally {
+      orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = buildComplete
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('rejects scoped import preview outside scheduler scope before rule evaluation', async () => {
     const { db, routes } = await createHarness('false')
 

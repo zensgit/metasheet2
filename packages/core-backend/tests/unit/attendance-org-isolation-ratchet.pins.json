@@ -9,7 +9,8 @@
     "coreExtra is an AOI-0 addition: the ADR mutation \"add a getOrgId(req) line in any of the three groups\" names core, but the ADR core token list has no getOrgId(. The six plugin tokens after the 23 ADR tokens (AOI-0 round 2) are the request-org helpers named as functions in seal.stays.",
     "forms and coreForms (AOI-0 round 3): request-org-member (a property access, or an element access with a literal key, naming an org word on a request-shaped receiver), request-org-binding (an org-word key at any depth of an object binding pattern with a request-shaped initializer), org-header-read (`.get`/`.header`/`.getHeader` with an org header literal in any case, an element access with one, or one as a destructuring key), helper-call (a call of a name in tokens.helperCalls) and attendanceOrgId (an identifier containing it, any case). Request-shaped: rooted at `req` or `request`, or a chain with a segment body, query, params, headers or data, looking through parentheses, `!`, `as`, `satisfies`, `await`, `||`/`??` and `?:`. discoveryForms joins the discovery predicate; attendanceOrgId is a cell only (ADR §1.2 defers it from discovery).",
     "Seal (AOI-10): the seal lines must then be exactly seal.stays plus seal.future, so every count in seal.goes must be 0. A seal line is a line holding a seal token node, matched strictly (`.` needs a plain link, `?.` an optional one, the leading link is free); its `text` is the whole trimmed source line and its function the innermost named function around the token node. seal.goes counts lines and never rises against the merge base (no waiver). A seal.stays entry that is new against the merge base needs a `sealWaivers` entry {file, text, reason}: text is the exact trimmed source line of a seal line, reason at least 30 characters.",
-    "schema: compare refuses (fails closed) when the pin file at the merge base has a different schema, because counts are not comparable across schemas."
+    "schema: compare refuses (fails closed) when the pin file at the merge base has a different schema, because counts are not comparable across schemas.",
+    "AOI-8: name: counts a named option supplied in an object literal (including shorthand or a literal computed key) or assigned to a member. The three display callers may allow a built-in rule under enforcement."
   ],
   "tokens": {
     "plugin": [
@@ -41,7 +42,8 @@
       "resolveHolidayWritePayload",
       "readAttendanceSessionOrgSelectorsV1",
       "resolveAttendanceFixedScheduleSelfRouteIdentity",
-      "resolveAttendanceRecordReadIdentity"
+      "resolveAttendanceRecordReadIdentity",
+      "allowBuiltinRuleForDisplay:"
     ],
     "core": [
       "x-org-id",
@@ -138,7 +140,8 @@
       "resolveHolidayWritePayload": 3,
       "readAttendanceSessionOrgSelectorsV1": 0,
       "resolveAttendanceFixedScheduleSelfRouteIdentity": 2,
-      "resolveAttendanceRecordReadIdentity": 3
+      "resolveAttendanceRecordReadIdentity": 3,
+      "allowBuiltinRuleForDisplay:": 3
     },
     "lib": {
       "getOrgId(": 0,
@@ -169,7 +172,8 @@
       "resolveHolidayWritePayload": 0,
       "readAttendanceSessionOrgSelectorsV1": 5,
       "resolveAttendanceFixedScheduleSelfRouteIdentity": 2,
-      "resolveAttendanceRecordReadIdentity": 2
+      "resolveAttendanceRecordReadIdentity": 2,
+      "allowBuiltinRuleForDisplay:": 0
     },
     "rest": {
       "getOrgId(": 0,
@@ -200,7 +204,8 @@
       "resolveHolidayWritePayload": 0,
       "readAttendanceSessionOrgSelectorsV1": 0,
       "resolveAttendanceFixedScheduleSelfRouteIdentity": 0,
-      "resolveAttendanceRecordReadIdentity": 0
+      "resolveAttendanceRecordReadIdentity": 0,
+      "allowBuiltinRuleForDisplay:": 0
     }
   },
   "forms": {
@@ -557,6 +562,18 @@
       }
     }
   },
-  "waivers": [],
+  "waivers": [
+    {
+      "cell": "plugin.ix|allowBuiltinRuleForDisplay:",
+      "from": 0,
+      "to": 3,
+      "lines": [
+        "GET /team-availability",
+        "GET /effective-calendar (group or org)",
+        "POST /effective-calendar/preview"
+      ],
+      "reason": "AOI-8 introduces the three named display options specified by ADR §2.7."
+    }
+  ],
   "sealWaivers": []
 }
