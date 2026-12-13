@@ -606,6 +606,34 @@ describe('ApprovalCenterView — tab read-state badges (test report 2026-10-08)'
       expect(q('[data-testid="approval-cc-unread-badge"]')?.getAttribute('data-badge-value')).toBe('2')
     })
 
+    it('re-reads queue permissions on push, ignoring older source and session answers', async () => {
+      const stats = () => Array.from(container!.querySelectorAll('.approval-center__stat strong'), el => el.textContent)
+      getPendingCountSpy.mockResolvedValue({ count: 1, unreadCount: 1 })
+      await mountView()
+      const listReads = loadPendingSpy.mock.calls.length
+      getPendingCountSpy.mockResolvedValue({ count: 1, unreadCount: 0 })
+      countsFrameHandler!({ count: 0, unreadCount: 0 })
+      await flushUi()
+      expect(stats()).toEqual(['1', '0'])
+      expect(loadPendingSpy).toHaveBeenCalledTimes(listReads)
+
+      const held = holdCountAnswers(getPendingCountSpy)
+      countsFrameHandler!({ count: 0, unreadCount: 0 })
+      await changeSource('platform')
+      held.get('platform')!.answer(2)
+      await flushUi()
+      held.get('all')!.fail()
+      await flushUi()
+      expect(stats()[0]).toBe('2')
+
+      countsFrameHandler!({ count: 0, unreadCount: 0 })
+      const { notifyAuthPrincipalChange } = await import('../src/composables/authPrincipal')
+      notifyAuthPrincipalChange()
+      held.get('platform')!.answer(7)
+      await flushUi()
+      expect(stats()).toEqual(['0', '0'])
+    })
+
     it('lock B: the header 待办 / 未读 numbers come from the pending count only — the CC count never feeds them', async () => {
       enabledFeatures.add('approvalCcUnreadBadge')
       getPendingCountSpy.mockResolvedValue({ count: 1, unreadCount: 1 })
