@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { ref, nextTick } from 'vue'
+import { createGatewayInterferenceError } from '../src/utils/networkErrors'
 import { useLocale } from '../src/composables/useLocale'
 import {
   useMultitableGrid,
@@ -1481,6 +1482,7 @@ describe('useMultitableGrid view read failures', () => {
     meta: { permissions: { rowActionOverrides: { 'record-a': { canEdit: false, canDelete: false, canComment: false } } } },
   }
   const httpError = (status: number) => Object.assign(new Error('View read error'), { status })
+  const deniedRead = () => Object.assign(httpError(403), { code: 'FORBIDDEN' })
 
   function setup() {
     const client = createMockClient()
@@ -1529,7 +1531,7 @@ describe('useMultitableGrid view read failures', () => {
   }
 
   it.each([
-    { error: httpError(403), kind: 'denied' },
+    { error: deniedRead(), kind: 'denied' },
     { error: httpError(401), kind: 'failed' },
     { error: httpError(500), kind: 'failed' },
     { error: new TypeError('Network error'), kind: 'failed' },
@@ -1551,7 +1553,7 @@ describe('useMultitableGrid view read failures', () => {
     await loadFirst(test)
     expectOriginalRows(test.grid)
     test.grid.accumulationCapped.value = true
-    test.read.mockRejectedValueOnce(httpError(status))
+    test.read.mockRejectedValueOnce(kind === 'denied' ? deniedRead() : httpError(status))
     if (target === 'view') test.viewId.value = 'view-b'
     else test.sheetId.value = 'sheet-b'
     await vi.waitFor(() => expect(test.grid.loadError.value).toEqual({ kind }))
@@ -1563,6 +1565,20 @@ describe('useMultitableGrid view read failures', () => {
     await loadFirst(test)
     expectOriginalRows(test.grid)
     test.read.mockRejectedValueOnce(httpError(500))
+    await test.grid.reloadCurrentPage()
+    expect(test.grid.loadError.value).toEqual({ kind: 'failed' })
+    expectOriginalRows(test.grid)
+  })
+
+  it.each([
+    ['rewritten', createGatewayInterferenceError({ status: 403, reason: 'rewritten-error-page', requestId: 'view-read' })],
+    ['password-change', Object.assign(httpError(403), { code: 'PASSWORD_CHANGE_REQUIRED' })],
+    ['code-less', httpError(403)],
+    ['empty-code', Object.assign(httpError(403), { code: '' })],
+  ] as const)('treats the %s 403 as a failed read and keeps the rows', async (_, error) => {
+    const test = setup()
+    await loadFirst(test)
+    test.read.mockRejectedValueOnce(error)
     await test.grid.reloadCurrentPage()
     expect(test.grid.loadError.value).toEqual({ kind: 'failed' })
     expectOriginalRows(test.grid)
@@ -1597,7 +1613,7 @@ describe('useMultitableGrid view read failures', () => {
 
   it('clears the edit history and the conflict when a denied reload clears the rows', async () => {
     const { grid, read, write } = await loadWithHistoryAndConflict()
-    read.mockRejectedValueOnce(Object.assign(httpError(403), { code: 'FORBIDDEN' }))
+    read.mockRejectedValueOnce(deniedRead())
     await grid.reloadCurrentPage()
     expectClearedRows(grid)
     expect(grid.canUndo.value).toBe(false)
@@ -1622,7 +1638,7 @@ describe('useMultitableGrid view read failures', () => {
     const test = setup()
     await loadFirst(test)
     expectOriginalRows(test.grid)
-    test.read.mockRejectedValueOnce(httpError(403))
+    test.read.mockRejectedValueOnce(deniedRead())
     if (action === 'reload') await test.grid.reloadCurrentPage()
     else await test.grid.setPageSize(50)
     expect(test.grid.loadError.value).toEqual({ kind: 'denied' })
@@ -1635,7 +1651,7 @@ describe('useMultitableGrid view read failures', () => {
     await loadFirst(test)
     expectOriginalRows(test.grid)
     vi.spyOn(test.client, 'createRecord').mockResolvedValue({ record: { id: 'new-record', version: 1, data: {} } })
-    test.read.mockRejectedValueOnce(httpError(403))
+    test.read.mockRejectedValueOnce(deniedRead())
     await expect(test.grid.createRecord()).resolves.toBe('new-record')
     expect(test.grid.loadError.value).toEqual({ kind: 'denied' })
     expectClearedRows(test.grid)
@@ -1669,7 +1685,7 @@ describe('useMultitableGrid view read failures', () => {
 
   it.each(['sheet', 'view'] as const)('clears the old denial synchronously on a %s switch', async (target) => {
     const test = setup()
-    test.read.mockRejectedValueOnce(httpError(403))
+    test.read.mockRejectedValueOnce(deniedRead())
     await loadFirst(test)
     expect(test.grid.loadError.value).toEqual({ kind: 'denied' })
     if (target === 'sheet') test.sheetId.value = 'sheet-b'
@@ -1700,7 +1716,7 @@ describe('useMultitableGrid view read failures', () => {
     test.read.mockResolvedValueOnce({ ...results, rows: newRows })
     test.viewId.value = 'view-c'
     await vi.waitFor(() => expect(test.grid.rows.value).toEqual(newRows))
-    oldReply.reject(httpError(403))
+    oldReply.reject(deniedRead())
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
     expect(test.grid.loadError.value).toBeNull()
     expect(test.grid.rows.value).toEqual(newRows)
@@ -1728,7 +1744,7 @@ describe('useMultitableGrid view read failures', () => {
     const test = setup()
     await loadFirst(test)
     expectOriginalRows(test.grid)
-    test.read.mockRejectedValueOnce(httpError(403))
+    test.read.mockRejectedValueOnce(deniedRead())
     await test.grid.loadMore()
     expect(test.read).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 1 }))
     expect(test.grid.loadError.value).toBeNull()

@@ -2,6 +2,7 @@ import { ref, computed, watch, type Ref, type ComputedRef, type WatchStopHandle 
 import { useLocale } from '../../composables/useLocale'
 import { getAuthPrincipalKey, parseJwtPayload, readStoredToken } from '../../composables/authPrincipal'
 import { authHeaders } from '../../utils/api'
+import { GATEWAY_INTERFERENCE } from '../../utils/networkErrors'
 import type {
   MetaCapabilityOrigin,
   LinkedRecordSummary,
@@ -958,7 +959,11 @@ export function useMultitableGrid(opts: {
     } catch (e: any) {
       if (requestId !== latestLoadRequestId) return
       error.value = e.message ?? fallback('grid.errorLoadViewData')
-      const kind = e?.status === 403 ? 'denied' : 'failed'
+      // A 403 counts as denied only when it carries an error code; a page rewritten on the way and the password-change answer are failed loads.
+      const code = e?.code
+      const denied = e?.status === 403 && typeof code === 'string' && code.length > 0
+        && code !== GATEWAY_INTERFERENCE && code !== 'PASSWORD_CHANGE_REQUIRED'
+      const kind = denied ? 'denied' : 'failed'
       loadError.value = { kind }
       // Keep cached rows for a temporary failure within their original view.
       const keepRows = loadedRangeContextId === contextId && kind === 'failed'
