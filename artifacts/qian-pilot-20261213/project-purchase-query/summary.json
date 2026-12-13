@@ -1,0 +1,112 @@
+{
+  "schema": "qian-local-project-purchase-query/v1",
+  "verifiedOn": "2026-12-13",
+  "runtimeCommit": "70626f63bfcf06d14eea1ce1a121400bdcdf83c8",
+  "plmCommit": "2687a5b45c508509a0c2c75633fccea30f00b77d",
+  "scope": "local-synthetic",
+  "checksPassed": {
+    "webVitest": 776,
+    "webSuites": 16,
+    "chromium": 14,
+    "backendUnitIncludingRegistration": 98,
+    "postgres16Integration": 65,
+    "postgresSuites": 5,
+    "postgresSkipped": 0,
+    "nodeOfflineAndWiring": 190,
+    "python": 15,
+    "webLint": true,
+    "backendLint": true,
+    "webTypeCheck": true,
+    "backendTypeCheck": true,
+    "webBuild": true,
+    "backendBuild": true
+  },
+  "postgres": {
+    "suite": "packages/core-backend/tests/integration/business-assistant-follow-up-realdb.test.ts",
+    "allPurchases": {
+      "projectRowsReviewed": 206,
+      "matched": 205,
+      "distinctMaterials": 204,
+      "preview": 200
+    },
+    "exactSupplierAndInclusiveReplyDates": {
+      "all": 4,
+      "unanswered": 3,
+      "unfinished": 3,
+      "unansweredAndUnfinished": 2,
+      "positions": [
+        1,
+        201
+      ],
+      "distinctMaterialsInIntersection": 1
+    },
+    "confirmedPreview": {
+      "soleMatchPosition": 201,
+      "confirmedRowsShown": 1,
+      "unknownRowsShown": 199
+    },
+    "rowRestrictions": {
+      "reviewed": 199,
+      "matched": 197,
+      "canCreateFollowUp": false
+    },
+    "sheetScan": {
+      "limit": 10000,
+      "overLimitHttpStatus": 413
+    }
+  },
+  "mobileHarness": {
+    "mockApi": true,
+    "viewport": [
+      360,
+      800
+    ],
+    "screenshots": [
+      "zh-project-total.png",
+      "zh-purchase-combination.png"
+    ],
+    "spec": "apps/web/verification/stock-prep-qian-acceptance.spec.ts"
+  },
+  "crossSystemReceipt": "cross-system.json",
+  "offlineRegression": {
+    "dialogues": {
+      "total": 50,
+      "passed": 50,
+      "turns": 193,
+      "verifiedTurns": 193,
+      "bySuite": {
+        "board": {
+          "total": 30,
+          "passed": 30
+        },
+        "follow": {
+          "total": 20,
+          "passed": 20
+        }
+      },
+      "accuracy": 1,
+      "exactResultsVerified": true
+    },
+    "validationLocalHits": {
+      "total": 40,
+      "correct": 9
+    },
+    "clarifyCases": 110,
+    "falseAccepts": 0,
+    "wrongLocalAnswers": 0,
+    "needsModel": 223
+  },
+  "readiness": {
+    "providerLocalStatus": "disabled",
+    "planMode": "OFFLINE_PLAN",
+    "validationQuestions": 60,
+    "requestsSent": 0,
+    "lastRecordedStagingCommit": "108cd6e80e0a49c22c85eb7de6422701a973cdb8",
+    "currentStagingAccessed": false,
+    "newMigrationsInThisChange": 0,
+    "verifyPriorMigrationBeforeRelease": "zzzz20261213090000_business_assistant_follow_up_due_date.ts"
+  },
+  "enterpriseModelTested": false,
+  "customerDataRead": false,
+  "deployed": false
+}

@@ -562,3 +562,45 @@ pnpm verify:qian-nlu --output-dir tmp/qian-filter-undo
 ```
 
 [筛选交集](../../artifacts/qian-pilot-20261213/purchase-filter-undo/zh-intersection.png) · [纠正后计数](../../artifacts/qian-pilot-20261213/purchase-filter-undo/zh-corrected.png) · [200 行提示](../../artifacts/qian-pilot-20261213/purchase-filter-undo/zh-partial.png) · [验证摘要](../../artifacts/qian-pilot-20261213/purchase-filter-undo/summary.json)
+
+## 采购跨页统计与组合查询 · 2026-12-13
+
+版本 `70626f63b`。在备料项目看板打开小千，首次查询时选择本表代表外购的选项。点击“如何按供应商和回复日期查询？”可查看例句。
+
+| 输入 | 预期行为 |
+|---|---|
+| 一共有多少外购件？ | 统计当前视图中本人可见的有效项目行，另列可核实的去重物料数 |
+| 供应商“星河”，回复日期从2026-12-01到2026-12-13，未完成的外购件有几条？ | 按完整名称、日期和未完成状态查询，包含首尾两天 |
+| 其中没回复的呢？ | 保留供应商和日期，进一步筛出未回复且未完成的记录 |
+| 只看回复日期为2026-12-13的 | 缩小到范围内的指定日期。条件没有交集时提示并保留原结果 |
+| 改看供应商“远洋” | 替换供应商，保留其他条件 |
+| 去掉回复日期条件 | 移除日期限制 |
+| Undo last filter | 恢复上一步条件并按最新权限重新读取 |
+
+供应商全名要加双引号，去除首尾空格后精确匹配，英文区分大小写。当前采用客户扩展包的 `ext_supplier` 文本列，要求登记信息、字段类型和可见权限均有效。未登记或隐藏时不执行供应商查询。日期取采购回复日期，支持单日和日期段。含糊的具体筛选会提示补充信息。跟进截止日与采购回复日期分开处理。
+
+### 统计范围与验证
+
+[只读查询](../../packages/core-backend/src/routes/business-assistant-follow-up.ts#L41-L45)复用原备料表的租户、项目、个人视图与行列权限校验。在同一数据库事务中先核实可见行，再进行[统计与预览](../../packages/core-backend/src/multitable/business-assistant-purchase-query.ts#L55-L115)。沿用[整张来源表 10,000 行扫描上限](../../packages/core-backend/src/multitable/business-assistant-procurement-source.ts#L191-L226)，超过上限时明确拒绝给出总数。明细最多预览 200 行，确认命中项优先。跨页、供应商或日期筛选、全部外购件均为只读，避免使用范围不同的跟进表或共享视图。
+
+隔离 PostgreSQL 16 验证了 206 行有效记录里命中 205 行外购、204 种物料。指定供应商、日期段、未回复且未完成后，命中第 1 和第 201 行，涉及同一种物料。另一组测试的前 200 行均未判定，第 201 行唯一的确认项仍可打开。10,000 行可查询，10,001 行返回 413。数据库 5 个文件共 65 项全部通过。手机截图来自独立模拟接口，展示的是各自场景的合成结果。
+
+前端 776 项、后端单元与注册检查 98 项、Chromium 14 项、Node 190 项、Python 15 项通过。前后端类型检查、定向 ESLint 和生产构建通过。前端构建提示部分压缩后文件超过 500 kB。隔离 PLM 与 MetaSheet 联调复核 4 轮采购查询和 3 轮跟进问答，跟进表保存后 3 行来源记录及版本均未改变，临时服务已关闭。
+
+原离线题库回放通过 50 组对话共 193 轮。四组共 110 道边界题零误接收，独立验证集本地直接识别仍为 9/40。组合语法另有定向测试，不能据此推断企业模型的准确率。
+
+### 发布核对
+
+本次没有新增迁移。相对[上次记录的 staging 版本](../../artifacts/qian-pilot-20261213/purchase-staging/summary.json)，发布前仍需核对[跟进截止日迁移](../../packages/core-backend/src/db/migrations/zzzz20261213090000_business_assistant_follow_up_due_date.ts)。先更新后端，再验证启用项目看板与工作表助理的环境能返回 `purchaseQuery` 标记，之后更新前端。旧后端只提供首批可见记录，附加筛选会明确拒绝。回退前端可恢复首批统计，保留兼容跟进截止日的后端和数据。
+
+本地模型预检为 `disabled`。验证集 60 题仅生成离线计划，发送 0 题。企业模型实测、客户数据读取及部署仍需分别授权。本轮未连接 staging 或生产环境。
+
+```sh
+pnpm --filter @metasheet/web exec vitest run --watch=false tests/qian-purchase-query-language.spec.ts tests/stock-prep-procurement-assistant.spec.ts tests/stock-prep-board-assistant-interpret.spec.ts
+pnpm --filter @metasheet/web exec playwright test --config playwright.stock-prep-verification.config.ts stock-prep-qian-acceptance.spec.ts --retries=0
+pnpm --filter @metasheet/core-backend exec vitest run tests/unit/business-assistant-purchase-query.test.ts --retry=0
+pnpm verify:qian-nlu --output-dir tmp/qian-project-query
+pnpm verify:qian-model --set validation
+```
+
+[跨页统计](../../artifacts/qian-pilot-20261213/project-purchase-query/zh-project-total.png) · [组合查询](../../artifacts/qian-pilot-20261213/project-purchase-query/zh-purchase-combination.png) · [验证摘要](../../artifacts/qian-pilot-20261213/project-purchase-query/summary.json) · [跨系统验收](../../artifacts/qian-pilot-20261213/project-purchase-query/cross-system.json) · [隔离数据库用例](../../packages/core-backend/tests/integration/business-assistant-follow-up-realdb.test.ts#L147)
