@@ -26,7 +26,7 @@ class RuntimeGuards(unittest.TestCase):
         self.temp.cleanup()
 
     def output(self):
-        output = runtime.new_output(self.parent / "owned")
+        output = runtime.new_output(self.parent / "owned", self.parent)
         runtime.private_write(output / "owner.json", json.dumps({"kind": "qian-g4-runtime", "run": "synthetic-run"}))
         return output
 
@@ -39,9 +39,22 @@ class RuntimeGuards(unittest.TestCase):
             if path != previous:
                 path.symlink_to(previous, target_is_directory=True)
             with self.assertRaises(runtime.Refused):
-                runtime.new_output(path)
+                runtime.new_output(path, self.parent)
         self.assertEqual(witness.read_text(), "preserve")
-        self.assertEqual(runtime.new_output(self.parent / "fresh").stat().st_mode & 0o777, 0o700)
+        self.assertEqual(runtime.new_output(self.parent / "fresh", self.parent).stat().st_mode & 0o777, 0o700)
+
+    def test_web_public_directory_cannot_contain_the_runtime_or_build(self):
+        public = self.parent / "apps/web/public"
+        public.parent.mkdir(parents=True)
+        with self.assertRaisesRegex(runtime.Refused, "OUTPUT_INSIDE_PUBLIC"):
+            runtime.new_output(public, self.parent)
+        public.mkdir()
+        alias = self.parent / "alias"
+        alias.symlink_to(public, target_is_directory=True)
+        for target in (public / "run", alias / "run"):
+            with self.assertRaisesRegex(runtime.Refused, "OUTPUT_INSIDE_PUBLIC"):
+                runtime.new_output(target, self.parent)
+            self.assertFalse(target.exists())
 
     def test_private_files_are_exclusive_and_symlink_reads_are_refused(self):
         output = self.output()
@@ -64,6 +77,52 @@ class RuntimeGuards(unittest.TestCase):
         self.assertTrue({"HOME", "PATH", "TMPDIR"}.issubset(env))
         self.assertTrue({"DATABASE_URL", "HTTPS_PROXY", "DEBUG", "NODE_OPTIONS", "MULTITABLE_AI_ENABLED"}.isdisjoint(env))
         self.assertEqual(env["TMPDIR"], str(self.parent / "tmp"))
+
+    def web_fixture(self):
+        output = self.output()
+        repo = self.parent / "project"
+        (repo / "apps/web/node_modules").mkdir(parents=True)
+        context = runtime.Runtime(output, self.parent / "pg", {"PATH": "local"}, "synthetic-run")
+        context.command = Mock()
+        return context, (context, repo, Path("/local/node"), Path("/local/vite.js"), 23456, 23457)
+
+    def test_default_web_server_does_not_build_or_use_a_previous_dist(self):
+        context, inputs = self.web_fixture()
+        args, env = runtime.prepare_web(*inputs, production=False)
+        context.command.assert_not_called()
+        self.assertNotIn("preview", args)
+        self.assertNotIn("--outDir", args)
+        self.assertEqual(args[-5:], ["--host", "127.0.0.1", "--port", "23457", "--strictPort"])
+        self.assertEqual(env["VITE_API_URL"], "http://127.0.0.1:23456")
+
+    def test_preview_serves_this_runs_build_with_the_same_isolated_environment(self):
+        context, inputs = self.web_fixture()
+        bundle = context.output / "web-dist"
+
+        def build(label, args, env, timeout):
+            self.assertEqual(label, "build-web")
+            self.assertIn("build", args)
+            self.assertEqual(args[args.index("--outDir") + 1], str(bundle))
+            self.assertEqual(env, {**context.env, "METASHEET_ENV_DIR": str(context.output / "frontend-env")})
+            self.assertEqual(bundle.stat().st_mode & 0o777, 0o700)
+            (bundle / "index.html").write_text("synthetic")
+
+        context.command.side_effect = build
+        args, env = runtime.prepare_web(*inputs, production=True)
+        context.command.assert_called_once()
+        self.assertEqual(args[2], "preview")
+        self.assertEqual(args[args.index("--outDir") + 1], str(bundle))
+        self.assertEqual(args[-5:], ["--host", "127.0.0.1", "--port", "23457", "--strictPort"])
+        self.assertEqual(env["VITE_API_URL"], "http://127.0.0.1:23456")
+
+    def test_an_empty_build_cannot_fall_back_to_the_project_dist(self):
+        context, inputs = self.web_fixture()
+        prior = inputs[1] / "apps/web/dist"
+        prior.mkdir()
+        (prior / "index.html").write_text("old")
+        with self.assertRaisesRegex(runtime.Refused, "WEB_BUILD_MISSING"):
+            runtime.prepare_web(*inputs, production=True)
+        self.assertEqual((prior / "index.html").read_text(), "old")
 
     def test_postgres_tcp_credentials_are_random_and_private(self):
         output = self.output()

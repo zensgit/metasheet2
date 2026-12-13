@@ -79,10 +79,14 @@ def private_json(path: Path):
     return json.loads(private_text(path))
 
 
-def new_output(path: Path) -> Path:
+def new_output(path: Path, repo: Path) -> Path:
     if path.is_symlink() or path.exists() or not path.parent.is_dir():
         raise Refused("NEW_OUTPUT_REQUIRED")
     output = path.resolve()
+    # Vite serves public directly and copies it into every production build.
+    public = (repo / "apps/web/public").resolve()
+    if output == public or public in output.parents:
+        raise Refused("OUTPUT_INSIDE_PUBLIC")
     output.mkdir(mode=0o700)
     return output
 
@@ -327,6 +331,33 @@ def local_web_dependencies(repo: Path, output: Path) -> None:
             (farm / entry.name).symlink_to(entry.resolve(), target_is_directory=entry.is_dir())
 
 
+def prepare_web(runtime: Runtime, repo: Path, node: Path, vite: Path, api_port: int, web_port: int,
+                production: bool) -> tuple[list[str], dict[str, str]]:
+    output = runtime.output
+    local_web_dependencies(repo, output)
+    config = output / "vite.config.mjs"
+    private_write(config, "import original from " + json.dumps(str(repo / "apps/web/vite.config.ts")) + ";\n"
+                  + "export default async env => { const config = typeof original === 'function' ? await original(env) : original; return { ...config, cacheDir: "
+                  + json.dumps(str(output / "web-cache")) + ", server: { ...config.server, host: '127.0.0.1' } } };\n")
+    env = {**runtime.env, "METASHEET_ENV_DIR": str(output / "frontend-env")}
+    command = [str(node), str(vite)]
+    project = [str(repo / "apps/web"), "--config", str(config)]
+    if production:
+        # Build fresh with same-origin API paths. Only the local preview server
+        # needs to know where to proxy requests. Never serve a prior dist.
+        bundle = output / "web-dist"
+        bundle.mkdir(mode=0o700)
+        project.extend(["--outDir", str(bundle)])
+        runtime.command("build-web", [str(node), "--max-old-space-size=4096", str(vite), "build", *project],
+                        env, timeout=300)
+        if not (bundle / "index.html").is_file():
+            raise Refused("WEB_BUILD_MISSING")
+        command.append("preview")
+    return [*command, *project, "--host", "127.0.0.1", "--port", str(web_port), "--strictPort"], {
+        **env, "VITE_API_URL": f"http://127.0.0.1:{api_port}", "VITE_PORT": str(web_port),
+    }
+
+
 def run(args) -> int:
     if os.name != "posix":
         raise Refused("POSIX_REQUIRED")
@@ -346,7 +377,7 @@ def run(args) -> int:
             raise Refused("RUNTIME_INPUT_MISSING")
     ports = reserve_ports([args.pg_port, args.plm_port, args.api_port, args.web_port])
     pg_port, plm_port, api_port, web_port = ports
-    output = new_output(args.output_dir)
+    output = new_output(args.output_dir, repo)
     run_id = secrets.token_hex(12)
     private_write(output / "owner.json", json.dumps({"kind": "qian-g4-runtime", "run": run_id}))
     for name in ["tmp", "socket", "frontend-env"]:
@@ -357,6 +388,10 @@ def run(args) -> int:
     ok, code, stage, counts, restricted_status = False, "RUN_FAILED", "prepare", {}, None
     pull_attempted = pull_verified = False
     try:
+        if args.production_web:
+            stage = "build-web"
+            emit(stage)
+        web_command, web_env = prepare_web(runtime, repo, node, vite, api_port, web_port, args.production_web)
         stage = "postgres"
         emit(stage)
         database_name = "qian_g4_" + run_id
@@ -407,14 +442,7 @@ def run(args) -> int:
             "METASHEET_VERSION": json.loads((repo / "package.json").read_text())["version"],
             "DISABLE_WORKFLOW": "true", "DISABLE_EVENT_BUS": "true", "DOTENV_CONFIG_PATH": str(output / ".env"),
         })
-        local_web_dependencies(repo, output)
-        config = output / "vite.config.mjs"
-        private_write(config, "import original from " + json.dumps(str(repo / "apps/web/vite.config.ts")) + ";\n"
-                      + "export default async env => { const config = typeof original === 'function' ? await original(env) : original; return { ...config, cacheDir: "
-                      + json.dumps(str(output / "web-cache")) + ", server: { ...config.server, host: '127.0.0.1' } } };\n")
-        web_process = runtime.spawn("web", [str(node), str(vite), str(repo / "apps/web"), "--config", str(config), "--host", "127.0.0.1", "--port", str(web_port), "--strictPort"], {
-            **env, "METASHEET_ENV_DIR": str(output / "frontend-env"), "VITE_API_URL": f"http://127.0.0.1:{api_port}", "VITE_PORT": str(web_port),
-        })
+        web_process = runtime.spawn("web", web_command, web_env)
         runtime.ready(plm_process, plm_port, "/api/v1/health", name="plm")
         runtime.ready(core_process, api_port, "/health", marker=marker)
         runtime.ready(web_process, web_port, "/", name="web")
@@ -449,6 +477,8 @@ def run(args) -> int:
                   "customerSourceAccess": False, "enterpriseModelCovered": False, "sourcePullAttempted": pull_attempted,
                   "sourcePullExecuted": True if pull_verified else None if pull_attempted else False,
                   "sourcePullVerified": pull_verified, "replacementSimulation": ok}
+        if args.production_web:
+            report["webMode"] = "production-preview"
         private_write(output / "report.json", json.dumps(report) + "\n")
         print(json.dumps(report), flush=True)
     return 0 if report["ok"] else 1
@@ -460,6 +490,8 @@ def main(argv=None) -> int:
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--node", type=Path)
+    parser.add_argument("--production-web", action="store_true",
+                        help="Build a fresh frontend in the private output directory and run the same checks on Vite preview.")
     for name in ["pg-port", "plm-port", "api-port", "web-port"]:
         parser.add_argument("--" + name, type=port_value)
     previous = os.umask(0o077)
