@@ -1,6 +1,7 @@
 import { canAccessBoundHandoffOrg, canReadApprovalInstance } from './approval-instance-readability'
 import { acquireBusinessTripRequestPrefixV1 } from '../attendance/attendance-business-trip-locks'
 import crypto from 'crypto'
+import { loadLegacyHandoffFormMasks, maskLegacyHandoffForm } from './stock-prep-approval-form-visibility'
 import { pool } from '../db/pg'
 import type {
   ApprovalActionRequest,
@@ -8928,6 +8929,7 @@ export class ApprovalProductService {
     if (binding) {
       instanceMetadata.stockPreparationHandoffId = binding.stockPreparationHandoffId
       instanceMetadata.stockPreparationFlowId = binding.stockPreparationFlowId
+      instanceMetadata.stockPreparationMaterialIdsExcluded = true
     }
     if (designatedFallbackEligibilitySnapshot) {
       instanceMetadata.designatedFallbackEligibility = designatedFallbackEligibilitySnapshot
@@ -14296,8 +14298,9 @@ export class ApprovalProductService {
     // exposing stored linked ids by accidentally using the one-argument form.
     if (dto.formSnapshot) {
       const queryFn = (sqlText: string, params?: unknown[]) => pool!.query(sqlText, params)
+      const handoffMasks = await loadLegacyHandoffFormMasks(queryFn, [row])
       dto.formSnapshot = await projectRecordLinkFormSnapshotForViewer(
-        dto.formSnapshot,
+        maskLegacyHandoffForm(dto.formSnapshot, handoffMasks.get(row.id)),
         frozenFormSchema,
         viewerUserId ?? null,
         queryFn,
@@ -15386,6 +15389,8 @@ export class ApprovalProductService {
       [instanceId],
     )
     const instance = instanceResult.rows[0]
+    const handoffMasks = await loadLegacyHandoffFormMasks(pool.query.bind(pool), instance ? [{ id: instanceId, metadata: instance.metadata }] : [])
+    const handoffMask = handoffMasks.get(instanceId)
     let hiddenFieldIds = new Set<string>()
     if (instance?.published_definition_id) {
       const runtimeResult = await pool.query<{ runtime_graph: Record<string, unknown> }>(
@@ -15417,7 +15422,7 @@ export class ApprovalProductService {
       [instanceId],
     )
     return revisionsResult.rows.map((row) => {
-      const redacted = hiddenFieldIds.has(row.field_id)
+      const redacted = handoffMask === null || !!handoffMask?.has(row.field_id) || hiddenFieldIds.has(row.field_id)
       return {
         id: String(row.id),
         nodeKey: row.node_key,

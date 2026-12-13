@@ -62,7 +62,7 @@ function Import-AppEnvFile {
   # env file PM2 will source. Without this, `node migrate.js` sees an empty
   # process environment and dies with "DATABASE_URL not set" (#1526 follow-up).
   $applied = 0
-  foreach ($rawLine in Get-Content -Path $EnvFile) {
+  foreach ($rawLine in Get-Content -LiteralPath $EnvFile) {
     $line = $rawLine.Trim()
     if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith('#')) {
       continue
@@ -497,6 +497,19 @@ function Invoke-CheckedCommand {
   if ($LASTEXITCODE -ne 0) {
     throw "$Description failed"
   }
+}
+
+function Read-MigrationLedger {
+  param([string]$MigratePath)
+
+  $ErrorActionPreference = 'Continue'
+  $output = @(node $MigratePath --ledger 2>$null)
+  $exitCode = $LASTEXITCODE
+  $fingerprint = @($output | Where-Object { $_ -cmatch '^MIGRATION_LEDGER_SHA256=[0-9a-f]{64}$' })
+  if ($exitCode -ne 0 -or $fingerprint.Count -ne 1) {
+    throw 'PACKAGE_LEDGER_UNVERIFIED: cannot read the database migration ledger'
+  }
+  return $fingerprint[0]
 }
 
 function Write-LogTail {
@@ -1062,22 +1075,19 @@ function Invoke-S6aArtifactRootAclStep {
 $resolvedRoot = Resolve-NormalizedPath -Candidate $RootDir -Label 'RootDir'
 $resolvedArchive = Resolve-NormalizedPath -Candidate $PackageArchive -Label 'PackageArchive'
 $resolvedEnvFile = if ([string]::IsNullOrWhiteSpace($EnvFile)) {
-  Join-Path $resolvedRoot 'docker\app.env'
+  $rootEnv = Join-Path $resolvedRoot 'app.env'
+  if (Test-Path -LiteralPath $rootEnv -PathType Leaf) { $rootEnv } else { Join-Path $resolvedRoot 'docker\app.env' }
 } else {
   Resolve-NormalizedPath -Candidate $EnvFile -Label 'EnvFile'
 }
 
-if (-not (Test-Path -LiteralPath $resolvedEnvFile)) {
-  throw "EnvFile not found: $resolvedEnvFile. Use -EnvFile <path> or place app.env at docker\app.env under the root."
+if (-not (Test-Path -LiteralPath $resolvedEnvFile -PathType Leaf)) {
+  throw "EnvFile not found: $resolvedEnvFile. Use -EnvFile <path> or place app.env under the root or docker directory."
 }
 
-# Load env into this process before migration/restart/healthcheck so child
-# processes (node migrate.js, PM2 startup, healthcheck request) inherit
-# DATABASE_URL / JWT_SECRET / etc. from the same file PM2 sources. Without
-# this load, migrations fail with "DATABASE_URL not set" before PM2 ever
-# starts (#1526 official-apply migration env loading follow-up).
+$envHash = (Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash
 $importedEnvCount = Import-AppEnvFile -EnvFile $resolvedEnvFile
-Write-Info ("Loaded env from {0} ({1} variables); migration / restart / healthcheck will inherit DATABASE_URL and JWT_SECRET when present in that file" -f $resolvedEnvFile, $importedEnvCount)
+Write-Info ("Loaded env from {0} ({1} variables) for migration and PM2 restart" -f $resolvedEnvFile, $importedEnvCount)
 
 Initialize-WindowsSystemToolPath
 
@@ -1090,6 +1100,10 @@ $rollbackRoot = $null
 $noDepsOverlayTransaction = $null
 $noDepsOverlayStarted = $false
 $preserveRollbackRoot = $false
+$migrationStarted = $false
+$restartAttempted = $false
+$ledgerBefore = $null
+$installedBackend = Test-Path -LiteralPath (Join-Path $resolvedRoot 'packages\core-backend\dist\src\index.js') -PathType Leaf
 
 try {
   Write-Info "Package archive: $resolvedArchive"
@@ -1102,6 +1116,10 @@ try {
   Write-Info "Extracted package root: $packageRoot"
 
   Require-Command -Name 'node'
+  $stagedStartScript = Join-Path $packageRoot 'scripts\ops\attendance-onprem-start-pm2.ps1'
+  if ($RunMigrations -ne '0') {
+    & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig
+  }
 
   if ($InstallDeps -ne '0') {
     $requiredPnpmVersion = Resolve-PackagePnpmVersion -PackageRoot $packageRoot
@@ -1211,17 +1229,12 @@ try {
       }
 
       if ($rollbackErrors.Count -gt 0) {
+        $preserveRollbackRoot = $true
         throw "PACKAGE_DEPENDENCY_ROLLBACK_FAILED after '$($activationError.Exception.Message)': $($rollbackErrors -join '; ')"
       }
       throw $activationError
     }
 
-    try {
-      Complete-WorkspaceNodeModulesTransaction -Transaction $modulesTransaction
-    }
-    catch {
-      Write-Info "Dependency activation succeeded but old node_modules cleanup needs manual follow-up: $($_.Exception.Message)"
-    }
   } else {
     Write-Info 'InstallDeps=0: preserving existing node_modules and applying a rollback-protected package overlay'
     $rollbackRoot = New-ShortTempDirectory -Prefix 'mspb' -BaseRoot $stagingBase
@@ -1252,7 +1265,7 @@ try {
             throw "Missing restored PM2 startup helper: $restoredStartScript"
           }
           Write-Info 'Restart restored PM2 service after package copy rollback'
-          & $restoredStartScript -RootDir $resolvedRoot
+          & $restoredStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile
           if ($LASTEXITCODE -ne 0) {
             throw 'restored pm2 startup failed'
           }
@@ -1272,15 +1285,14 @@ try {
 
   try {
     Set-Location $resolvedRoot
-
-    if ($RunMigrations -ne '0') {
-      $migratePath = Join-Path $resolvedRoot 'packages\core-backend\dist\src\db\migrate.js'
-      if (-not (Test-Path -LiteralPath $migratePath)) {
-        throw "Missing backend migration entrypoint: $migratePath"
-      }
-      Invoke-CheckedCommand "Run database migrations ($migratePath)" {
-        node $migratePath
-      }
+    if ($RunHealthcheck -ne '0') {
+      $healthUrl = ($BaseUrl.TrimEnd('/')) + '/health'
+      $pluginsUrl = ($ApiBase.TrimEnd('/')) + '/plugins'
+      $healthcheckAttemptsValue = Convert-PositiveInt -Value $HealthcheckAttempts -Label 'HealthcheckAttempts'
+      $healthcheckDelayValue = Convert-PositiveInt -Value $HealthcheckDelaySec -Label 'HealthcheckDelaySec'
+    }
+    if ((Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash -ne $envHash) {
+      throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed during activation'
     }
 
     # Must precede the restart: the attestation is written into the same app.env
@@ -1290,25 +1302,46 @@ try {
       -LiveRoot $resolvedRoot `
       -EnvFile $resolvedEnvFile `
       -Mode $S6aArtifactRootAcl
+    $envHash = (Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash
+
+    if ($RunMigrations -ne '0') {
+      if ($installedBackend) {
+        & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyUpgradeConfig
+      }
+      $env:NODE_ENV = 'production'
+      $migratePath = Join-Path $resolvedRoot 'packages\core-backend\dist\src\db\migrate.js'
+      if (-not (Test-Path -LiteralPath $migratePath)) {
+        throw "Missing backend migration entrypoint: $migratePath"
+      }
+      $ledgerBefore = Read-MigrationLedger -MigratePath $migratePath
+      Write-Info "Before upgrade: $ledgerBefore"
+      if ((Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash -ne $envHash) {
+        throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed before migration'
+      }
+      $migrationStarted = $true
+      Invoke-CheckedCommand "Run database migrations ($migratePath)" {
+        node $migratePath
+      }
+    }
 
     if ($RestartService -ne '0') {
+      if ((Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash -ne $envHash) {
+        throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed before restart'
+      }
       $startScript = Join-Path $resolvedRoot 'scripts\ops\attendance-onprem-start-pm2.ps1'
       if (-not (Test-Path -LiteralPath $startScript)) {
         throw "Missing PM2 startup helper: $startScript"
       }
 
       Write-Info 'Start or restart PM2 service'
-      & $startScript -RootDir $resolvedRoot
+      $restartAttempted = $true
+      & $startScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyStartedConfig:($RunMigrations -ne '0')
       if ($LASTEXITCODE -ne 0) {
         throw 'pm2 startup failed'
       }
     }
 
     if ($RunHealthcheck -ne '0') {
-      $healthUrl = ($BaseUrl.TrimEnd('/')) + '/health'
-      $pluginsUrl = ($ApiBase.TrimEnd('/')) + '/plugins'
-      $healthcheckAttemptsValue = Convert-PositiveInt -Value $HealthcheckAttempts -Label 'HealthcheckAttempts'
-      $healthcheckDelayValue = Convert-PositiveInt -Value $HealthcheckDelaySec -Label 'HealthcheckDelaySec'
       if (-not (Invoke-Healthcheck -Urls @($healthUrl, $pluginsUrl) -Attempts $healthcheckAttemptsValue -DelaySec $healthcheckDelayValue)) {
         throw "Healthcheck failed for $healthUrl and $pluginsUrl"
       }
@@ -1316,6 +1349,41 @@ try {
   }
   catch {
     $postApplyError = $_
+    if ($InstallDeps -ne '0') {
+      $ledgerUnchanged = !$migrationStarted
+      if ($migrationStarted) {
+        try {
+          $ledgerUnchanged = (Read-MigrationLedger -MigratePath $migratePath) -ceq $ledgerBefore
+        }
+        catch {
+          Write-Info 'Migration ledger could not be rechecked after failure'
+        }
+      }
+      if (!$ledgerUnchanged) {
+        $preserveRollbackRoot = $true
+        Write-Info "PACKAGE_MIGRATION_RECOVERY_REQUIRED: keep upgraded runtime and migrations; pre-upgrade $ledgerBefore; dependency backup suffix .mspa-backup-$transactionId"
+        throw $postApplyError
+      }
+
+      try {
+        Restore-WorkspaceNodeModules -Transaction $modulesTransaction
+        Restore-PackageOverlay -Transaction $overlayTransaction
+        Write-Info 'Migration ledger unchanged; restored previous package files and workspace node_modules'
+        if ($RestartService -ne '0' -and $installedBackend -and ($migrationStarted -or $restartAttempted)) {
+          if ((Get-FileHash -LiteralPath $resolvedEnvFile -Algorithm SHA256).Hash -ne $envHash) {
+            throw 'PACKAGE_CONFIG_CHANGED: restore the confirmed app.env before restarting'
+          }
+          & $stagedStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile -ExpectedEnvHash $envHash -VerifyStartedConfig:($RunMigrations -ne '0')
+          if ($RunHealthcheck -ne '0' -and !(Invoke-Healthcheck -Urls @($healthUrl, $pluginsUrl) -Attempts $healthcheckAttemptsValue -DelaySec $healthcheckDelayValue)) {
+            throw 'restored runtime healthcheck failed'
+          }
+        }
+      }
+      catch {
+        $preserveRollbackRoot = $true
+        throw "PACKAGE_DEPENDENCY_ROLLBACK_FAILED after '$($postApplyError.Exception.Message)': $($_.Exception.Message)"
+      }
+    }
     if ($InstallDeps -eq '0' -and $noDepsOverlayStarted) {
       $rollbackErrors = @()
       Write-Info 'No-dependency apply failed after overlay; restoring pre-change package files'
@@ -1335,7 +1403,7 @@ try {
             throw "Missing restored PM2 startup helper: $restoredStartScript"
           }
           Write-Info 'Restart restored PM2 service after package rollback'
-          & $restoredStartScript -RootDir $resolvedRoot
+          & $restoredStartScript -RootDir $resolvedRoot -EnvFile $resolvedEnvFile
           if ($LASTEXITCODE -ne 0) {
             throw 'restored pm2 startup failed'
           }
@@ -1365,6 +1433,15 @@ try {
       }
     }
     throw $postApplyError
+  }
+
+  if ($InstallDeps -ne '0') {
+    try {
+      Complete-WorkspaceNodeModulesTransaction -Transaction $modulesTransaction
+    }
+    catch {
+      Write-Info "Dependency activation succeeded but old node_modules cleanup needs manual follow-up: $($_.Exception.Message)"
+    }
   }
 
   $noDepsOverlayStarted = $false

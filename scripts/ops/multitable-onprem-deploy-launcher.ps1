@@ -2,6 +2,7 @@ param(
   [Parameter(Mandatory = $true)]
   [string]$PackageArchive,
   [string]$RootDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
+  [string]$EnvFile = '',
   [string]$StagingRoot = '',
   [ValidateSet('0', '1')]
   [string]$InstallDeps = '1',
@@ -204,6 +205,8 @@ try {
   if ($S6aArtifactRootAcl -ne 'auto') {
     $s6aArtifactRootAclArguments = @('-S6aArtifactRootAcl', $S6aArtifactRootAcl)
   }
+  $envFileArguments = @{}
+  if ($EnvFile) { $envFileArguments.EnvFile = (Resolve-Path -LiteralPath $EnvFile).ProviderPath }
 
   try {
     & $stagedApply `
@@ -212,7 +215,7 @@ try {
       -StagingRoot $stagingBase `
       -InstallDeps $InstallDeps `
       -RunMigrations $RunMigrations `
-      @s6aArtifactRootAclArguments
+      @s6aArtifactRootAclArguments @envFileArguments
     $launcherExit = 0
   }
   catch {

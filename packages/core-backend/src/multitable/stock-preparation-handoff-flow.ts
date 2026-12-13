@@ -57,7 +57,6 @@ interface StoredFlow {
   phase: Phase
   attempt_no: number
   config: HandoffCompletionCc | HandoffEntryFlow
-  form_data: Record<string, unknown>
   template_id: string
   template_version_id: string
   published_definition_id: string
@@ -65,11 +64,12 @@ interface StoredFlow {
   status: FlowStatus
   error_code: string | null
   sheet_id: string
+  view_id: string
   tenant_id: string
   project_no: string
 }
 
-const flowSource = `SELECT f.*, b.sheet_id,b.tenant_id,b.project_no FROM stock_prep_row_handoff_flows f
+const flowSource = `SELECT f.*, b.sheet_id,b.view_id,b.tenant_id,b.project_no FROM stock_prep_row_handoff_flows f
   JOIN stock_prep_row_handoffs b ON b.id=f.batch_id WHERE b.project_sealed_at IS NULL`
 
 function view(flow: StoredFlow): HandoffFlowView {
@@ -113,6 +113,22 @@ export async function readHandoffFlows(q: QueryFn, batchId: string) {
   }
 }
 
+const terminalApprovalStatuses = ['approved', 'rejected', 'revoked', 'cancelled']
+
+async function readBoundApprovalStatus(q: QueryFn, instanceId: string) {
+  const instance = (await q('SELECT status FROM approval_instances WHERE id=$1', [instanceId]))
+    .rows[0] as { status: string } | undefined
+  return instance?.status
+}
+
+export async function canWithdrawUnreleasedHandoff(q: QueryFn, entry: HandoffFlowView | null) {
+  if (entry?.status === 'returned') return true
+  if (entry?.status !== 'blocked') return false
+  if (!entry.instanceId) return true
+  const status = await readBoundApprovalStatus(q, entry.instanceId)
+  return !!status && terminalApprovalStatuses.includes(status)
+}
+
 function refuse(code: string, message: string): never {
   throw new HandoffRefusal(409, code, message)
 }
@@ -147,12 +163,12 @@ export async function enqueueHandoffFlow(q: QueryFn, input: EnqueueInput): Promi
     if (input.retryOf !== previous.id || !['returned', 'blocked'].includes(previous.status))
       refuse('HANDOFF_FLOW_RETRY_CONFLICT', '流程状态已改变，请刷新后重试')
     // A permission failure after binding can be retried on the same still-running instance.
-    if (previous.status === 'blocked' && previous.instance_id) {
-      const instance = (await q('SELECT status FROM approval_instances WHERE id=$1', [previous.instance_id]))
-        .rows[0] as { status: string } | undefined
+    if (previous.instance_id) {
+      if (input.phase === 'completion_cc') refuse('HANDOFF_FLOW_RETRY_CONFLICT', '完工抄送已生成')
+      const status = await readBoundApprovalStatus(q, previous.instance_id)
       if (
-        instance?.status === 'pending' ||
-        (instance?.status === 'approved' && previous.error_code === 'FORBIDDEN')
+        previous.status === 'blocked' &&
+        (status === 'pending' || (status === 'approved' && previous.error_code === 'FORBIDDEN'))
       ) {
         await q(
           "UPDATE stock_prep_row_handoff_flows SET status='pending',error_code=NULL,next_check_at=now(),changed_at=now() WHERE id=$1",
@@ -160,10 +176,12 @@ export async function enqueueHandoffFlow(q: QueryFn, input: EnqueueInput): Promi
         )
         return previous.id
       }
+      if (!status || !terminalApprovalStatuses.includes(status))
+        refuse('HANDOFF_FLOW_RETRY_CONFLICT', '原流程尚未结束，不能重新发起')
     }
   } else if (input.retryOf) refuse('HANDOFF_FLOW_RETRY_CONFLICT', '原流程不存在，请刷新后重试')
 
-  const config = previous?.config ?? input.config
+  const config = input.config
   if (!config || (input.phase === 'entry') !== isEntryConfig(config))
     refuse('HANDOFF_FLOW_CONFIG_INVALID', '请核对交接流程策略')
   const definition = (
@@ -203,28 +221,7 @@ export async function enqueueHandoffFlow(q: QueryFn, input: EnqueueInput): Promi
         : null
   if (issue && input.phase === 'entry') refuse(issue, '请核对已发布模板与本次放行节点的类型')
 
-  const recordIds = (
-    await q(`SELECT record_id FROM stock_prep_row_handoff_items WHERE batch_id=$1 ORDER BY position`, [
-      input.batchId,
-    ])
-  ).rows.map((row) => (row as { record_id: string }).record_id)
-  const data = {
-    batch: {
-      id: input.batchId,
-      projectNo: batch.project_no,
-      recordIds,
-      summary: recordIds.join('\n'),
-      url: `/multitable/${encodeURIComponent(batch.sheet_id)}/${encodeURIComponent(batch.view_id)}?stockPrepHandoff=${input.batchId}`,
-    },
-  }
-  const formData = Object.fromEntries(
-    Object.entries(config.formDataMapping ?? {}).map(([fieldId, expression]) => [
-      fieldId,
-      expression.includes('{{')
-        ? renderAutomationTemplate(expression, data)
-        : (lookupTemplateValue(expression, data) ?? ''),
-    ]),
-  )
+  const formData = await buildHandoffFormData(q, input.batchId, batch, config)
   const id = randomUUID()
   // An obsolete CC template must not undo the last handler's committed business completion.
   await q(
@@ -249,6 +246,33 @@ export async function enqueueHandoffFlow(q: QueryFn, input: EnqueueInput): Promi
   return id
 }
 
+async function buildHandoffFormData(
+  q: QueryFn,
+  batchId: string,
+  batch: { sheet_id: string; view_id: string; project_no: string },
+  config: HandoffCompletionCc,
+) {
+  const { rows } = await q('SELECT count(*)::int AS count FROM stock_prep_row_handoff_items WHERE batch_id=$1', [batchId])
+  const count = (rows[0] as { count: number }).count
+  const data = {
+    batch: {
+      id: batchId,
+      projectNo: batch.project_no,
+      recordCount: count,
+      summary: `${count} 项物料`,
+      url: `/multitable/${encodeURIComponent(batch.sheet_id)}/${encodeURIComponent(batch.view_id)}?stockPrepHandoff=${batchId}`,
+    },
+  }
+  return Object.fromEntries(
+    Object.entries(config.formDataMapping ?? {}).map(([fieldId, expression]) => [
+      fieldId,
+      expression.includes('{{')
+        ? renderAutomationTemplate(expression, data)
+        : (lookupTemplateValue(expression, data) ?? ''),
+    ]),
+  )
+}
+
 async function lockFlow(q: QueryFn, candidate: StoredFlow): Promise<StoredFlow | undefined> {
   await assertSheetLiveForUpdate(q, candidate.sheet_id)
   await q('SELECT id FROM stock_prep_row_handoffs WHERE id=$1 AND project_sealed_at IS NULL FOR UPDATE', [
@@ -264,7 +288,9 @@ class ConcurrentFlowChange extends Error {}
 async function createBoundFlow(deps: HandoffFlowDeps, flow: StoredFlow) {
   const actor = await loadAuthorizedApprovalActor(flow.actor_id)
   const product = new ApprovalProductService()
-  await product.createApproval({ templateId: flow.template_id, formData: flow.form_data }, actor, {
+  // Re-render here as well so a queued attempt from an older package cannot publish material IDs.
+  const formData = await buildHandoffFormData(deps.query, flow.batch_id, flow, flow.config)
+  await product.createApproval({ templateId: flow.template_id, formData }, actor, {
     stockPreparationHandoffId: flow.batch_id,
     stockPreparationFlowId: flow.id,
     async lock(q) {

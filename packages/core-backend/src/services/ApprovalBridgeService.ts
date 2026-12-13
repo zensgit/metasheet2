@@ -6,6 +6,7 @@
  */
 
 import { Logger } from '../core/logger'
+import { loadLegacyHandoffFormMasks, maskLegacyHandoffForm } from './stock-prep-approval-form-visibility'
 import { pool } from '../db/pg'
 import {
   createPlmApprovalInstanceId,
@@ -1011,12 +1012,14 @@ export class ApprovalBridgeService {
       outcomeUnseenInstanceIds = new Set(outcomeResult.rows.map((row) => row.id))
     }
 
+    const handoffMasks = await loadLegacyHandoffFormMasks(pool.query.bind(pool), instancesResult.rows)
     const data = instancesResult.rows.map((row) => {
       const dto = toUnifiedDTO(
         row,
         assignmentsByInstance.get(row.id) || [],
         row.published_definition_id ? runtimeGraphsByDefinition.get(row.published_definition_id) ?? null : null,
       )
+      dto.formSnapshot = maskLegacyHandoffForm(dto.formSnapshot ?? null, handoffMasks.get(row.id))
       if (readInstanceIds) {
         dto.isRead = readInstanceIds.has(row.id)
       }
@@ -1186,8 +1189,9 @@ export class ApprovalBridgeService {
     // FWB-0 Layer 2 P1-1: redact stored linked record ids unless the viewer has fresh target authz.
     if (dto?.formSnapshot) {
       const queryFn = (sql: string, params?: unknown[]) => pool!.query(sql, params)
+      const handoffMasks = await loadLegacyHandoffFormMasks(queryFn, [row])
       dto.formSnapshot = await projectRecordLinkFormSnapshotForViewer(
-        dto.formSnapshot,
+        maskLegacyHandoffForm(dto.formSnapshot, handoffMasks.get(row.id)),
         dto.formSchema ?? null,
         viewerUserId,
         queryFn,

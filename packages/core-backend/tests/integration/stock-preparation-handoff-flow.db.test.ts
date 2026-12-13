@@ -184,14 +184,14 @@ suite('stock-preparation selected batch to native approval instance', () => {
     }
   })
 
-  it('concurrent creation plus dropped response binds one instance, freezes 3 IDs, and releases only once before downstream approval', async () => {
+  it('concurrent creation plus dropped response binds one instance, summarizes three rows, and releases only once', async () => {
     const templateId = await template([reviewNode('review'), reviewNode('later', requester)])
     const selected = await batch()
     const id = await enqueue(selected.id, {
       templateId,
       nodeKey: 'review',
       releaseOn: 'human_approved',
-      formDataMapping: { summary: '{{batch.recordIds}}' },
+      formDataMapping: { summary: 'batch.summary' },
     })
     const read = vi
       .spyOn(ApprovalProductService.prototype, 'getApproval')
@@ -209,10 +209,11 @@ suite('stock-preparation selected batch to native approval instance', () => {
     expect(native.rows).toEqual([
       expect.objectContaining({
         id: first.instanceId,
-        form_snapshot: { summary: JSON.stringify(selected.ids) },
+        form_snapshot: { summary: '3 项物料' },
         metadata: expect.objectContaining({
           stockPreparationHandoffId: selected.id,
           stockPreparationFlowId: id,
+          stockPreparationMaterialIdsExcluded: true,
         }),
       }),
     ])
@@ -437,6 +438,7 @@ suite('stock-preparation selected batch to native approval instance', () => {
         actorId: requester,
         phase: 'entry',
         retryOf: previous,
+        config: { templateId, nodeKey: 'review', releaseOn: 'human_approved' },
       }),
     )
     expect(retry).not.toBe(previous)

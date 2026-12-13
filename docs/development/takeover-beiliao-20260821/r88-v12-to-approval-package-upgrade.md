@@ -1,0 +1,96 @@
+# R88 v12 升级审批办理测试包
+
+起点为 R88 v12（`b4e7855108d9dbdb431c9992d7c4c944d2da9d92`）。先在隔离副本演练以下两条恢复路径。现场在批准的维护窗口操作，核对维护门已生效，暂停业务和写入任务。下载新版 ZIP、同版本 `-deploy-bootstrap.ps1` 与校验文件，核对 ZIP 的 SHA-256 和包内 `BUILD_PROVENANCE.json`。
+
+## 升级前
+
+1. 用现有 R88 启动账号和同一个 `PM2_HOME` 运行 PowerShell。记录安装根目录、配置文件位置、R88 提交和现有数据库备份位置。选定当前在线 PM2 实际使用的 `app.env`，保留该文件的备份。默认搜索顺序为安装根 `app.env`、`docker\app.env`。下方命令显式指定原路径。Windows 流程使用 `app.env` 的 `DATABASE_URL`，由 `env` provider 读取。配置不同或读不到现有 PM2 状态时须先核实启动账号和配置，升级会在迁移前停止。
+2. 在变更窗口留存可恢复的 R88 安装目录副本，包含依赖、配置和 ACL。请把副本放在同卷、安装目录之外。留存数据库备份，用于独立恢复验证。确认安装目录有足够空间同时容纳旧依赖、新依赖和暂存包。
+3. 在本地记录 R88 运行进程七项开关的实际值及缺省状态。开关按区分大小写的值比对，只有字面 `true` 启用。下表各项均保持原值。
+
+| 宜搭开关 | 用途 |
+|---|---|
+| `INTEGRATION_YIDA_OWNER_SEND_ENABLED` | 单次授权发送 |
+| `INTEGRATION_YIDA_MULTI_TARGET_ENABLED` | 多目标绑定 |
+| `INTEGRATION_YIDA_SHEET_SOURCE_ENABLED` | 单目标表格来源 |
+| `INTEGRATION_YIDA_CONNECTION_TEST_ENABLED` | 测试连接 |
+| `INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED` | 读取表单字段 |
+| `INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED` | 已保存连接 |
+| `INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED` | 配置草稿 |
+
+4. 由绑定负责人在集成工作台按槽分别核对报工、发料确认、项目号三张正式表单，记录各自的槽位、绑定、连接版本和映射。可在同一数据库的本地只读会话执行以下语句，为所有非首槽生成可比对的指纹。只保存本地对照，验收单记三张表单各自的匹配结果。没有绑定的表单记录为待办理。
+
+```sql
+SELECT t.slot, encode(sha256(convert_to((to_jsonb(t) ||
+  jsonb_build_object('registration', to_jsonb(r)))::text, 'UTF8')), 'hex') AS binding_sha256
+FROM integration_yida_approved_target t
+JOIN integration_yida_target_registrations r USING (slot, target_ref)
+ORDER BY t.slot;
+```
+
+## 执行升级
+
+在确认的启动账号和维护窗口中执行。把四个变量替换为已经核对的实际绝对路径。
+
+```powershell
+$installRoot = '<安装目录>'
+$siteEnv = '<已确认的 app.env 路径>'
+$bootstrap = '<新版 deploy-bootstrap.ps1 路径>'
+$archive = '<新版 ZIP 路径>'
+powershell -NoProfile -ExecutionPolicy Bypass -File $bootstrap `
+  -RootDir $installRoot -EnvFile $siteEnv -PackageArchive $archive `
+  -InstallDeps 1 -RunMigrations 1
+```
+
+保留日志中的 `Before upgrade: MIGRATION_LEDGER_SHA256=...`。安装器先比对 PM2 的数据库配置及宜搭开关，再执行迁移，重启后用同一份文件复核 PM2。通过后验证 `/health` 返回的新提交、`/api/plugins`，再逐项复核七个开关和三张原正式表单。验证直接交接、指定节点放行、阻塞撤回和完工知会重试，请使用测试副本和合成审批数据。三张正式表单验收使用本地读取，避免发送测试记录。
+
+## 恢复路径 A · 迁移失败且账本指纹相同
+
+安装器发现迁移账本与升级前相同时恢复 R88 文件与原来的 `node_modules`，随后重启旧服务并检查健康。要求看到 `Migration ledger unchanged; restored previous package files and workspace node_modules`。检查 `/health` 的 R88 提交、`/api/plugins`、七项开关及三张原绑定。若自动恢复失败，保留安装器日志与备份，确认账本指纹后按下方的目录恢复步骤替换 R88 安装目录。
+
+## 恢复路径 B · 迁移已提交，服务未起来
+
+`PACKAGE_MIGRATION_RECOVERY_REQUIRED` 表示账本已变化或无法证实相同。安装器保留已激活的新版文件、迁移和旧依赖备份。先确认数据库可读，再在相同启动账号下用同一配置恢复新版服务。
+
+```powershell
+$newStart = Join-Path $installRoot 'scripts\ops\attendance-onprem-start-pm2.ps1'
+powershell -NoProfile -ExecutionPolicy Bypass -File $newStart `
+  -RootDir $installRoot -EnvFile $siteEnv -VerifyStartedConfig
+```
+
+复核健康、七项开关和三张表单。已有交接历史时走此路径，保留历史和当前迁移账本。若必须恢复 R88 v12，保持维护窗口并停止后端与自动重启任务。确认当前 PowerShell 已按站点的受控流程加载 `$siteEnv` 中的数据库配置并使用 `NODE_ENV=production`。先以 `--ledger` 核对当前账本，再将升级日志中的原指纹填入 `$before`，使用**新版**迁移工具执行以下步骤。
+
+```powershell
+$migrate = Join-Path $installRoot 'packages\core-backend\dist\src\db\migrate.js'
+$before = '<升级前 MIGRATION_LEDGER_SHA256 的 64 位值>'
+node $migrate --ledger
+if ($LASTEXITCODE -ne 0) { throw 'Cannot verify current migration ledger' }
+node $migrate --rollback-to-ledger $before
+if ($LASTEXITCODE -ne 0) { throw 'Keep the upgraded runtime and recover it with the current ledger' }
+$confirmed = @(node $migrate --ledger)
+if ($LASTEXITCODE -ne 0 -or $confirmed -cnotcontains "MIGRATION_LEDGER_SHA256=$before") {
+  throw 'R88 ledger was not confirmed'
+}
+```
+
+降级工具在一个 PostgreSQL 事务中回退到已记录的账本前缀。交接历史或相关数据触发既有迁移保护时，事务回滚。此时保留新版目录和数据库，恢复到路径 B 的新版运行状态。保留所有备份供后续复核。
+
+### 恢复 R88 目录
+
+仅在 R88 账本指纹确认后执行。在运行目录之外操作，记录下方三个目录的绝对路径。`$r88Copy` 是变更前准备的完整同卷副本，`$failedRoot` 须是尚未存在的同卷路径。确认正在运行的任务与服务已停止。先挪开本次安装目录，再放回 R88 副本；保留挪开的新版目录和原日志。
+
+```powershell
+Set-Location (Split-Path -Parent $installRoot)
+Move-Item -LiteralPath $installRoot -Destination $failedRoot -ErrorAction Stop
+try {
+  Move-Item -LiteralPath $r88Copy -Destination $installRoot -ErrorAction Stop
+} catch {
+  Move-Item -LiteralPath $failedRoot -Destination $installRoot -ErrorAction Stop
+  throw
+}
+$verifiedStart = Join-Path $failedRoot 'scripts\ops\attendance-onprem-start-pm2.ps1'
+powershell -NoProfile -ExecutionPolicy Bypass -File $verifiedStart `
+  -RootDir $installRoot -EnvFile $siteEnv -VerifyStartedConfig
+```
+
+在路径 A 自动恢复不完整时，从单独解压的新版包取同一个启动脚本执行最后一步。若外置配置未随目录恢复，需先核对其内容等同于升级前备份。健康检查、R88 提交、七个宜搭开关及三张正式表单原绑定全部对照通过后，再解除维护状态。
