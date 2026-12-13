@@ -70,7 +70,7 @@ test('the always-on PostgreSQL workflow migrates and invokes the zero-skip runne
   assert.match(workflow, /pnpm --filter @metasheet\/core-backend db:migrate/)
   assert.match(workflow, /node scripts\/ops\/business-assistant-realdb\.mjs/)
   assert.match(workflow, /node --test scripts\/ops\/business-assistant-realdb\.test\.mjs/)
-  assert.match(workflow, /node --test scripts\/ops\/qian-assistant-model-eval\.test\.mjs scripts\/ops\/qian-nlu-eval\.test\.mjs/)
+  assert.match(workflow, /node --test scripts\/ops\/qian-assistant-model-eval\.test\.mjs scripts\/ops\/qian-nlu-eval\.test\.mjs scripts\/ops\/qian-intent-review\.test\.mjs/)
   assert.match(workflow, /node --test scripts\/ops\/qian-model-capture\.test\.mjs scripts\/ops\/qian-model-pilot\.test\.mjs/)
   assert.match(workflow, /vitest run tests\/unit\/business-assistant-interpret\.test\.ts --retry=0/)
   assert.doesNotMatch(workflow, /--execute|--approval/)

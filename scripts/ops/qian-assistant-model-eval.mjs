@@ -14,6 +14,8 @@ const clarifyCategories = new Set([
 const declaredExecutions = new Set(['synthetic', 'governed_http'])
 const minimumSupportedAccuracy = 0.9
 
+export const validationQuestionDigest = 'e6f03ad24bb76176f88b20374006b4bf88925c208f65c044df049616185fd6c1'
+
 // Bind new observations to what was asked, independently of the gold labels.
 export function questionSetSha256(cases) {
   const questions = cases.map(row => ({ id: row?.id, question: row?.question }))

@@ -1,7 +1,7 @@
 import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
-import { isMainModule, questionSetSha256 } from './qian-assistant-model-eval.mjs'
+import { isMainModule, questionSetSha256, validationQuestionDigest } from './qian-assistant-model-eval.mjs'
 import { captureCases, validTarget } from './qian-model-capture.mjs'
 
 // Only the reviewed synthetic inputs may leave this tool. No input path for
@@ -16,7 +16,7 @@ const holdout = {
 }
 const validation = {
   fixture: './fixtures/qian-nlu-purchase-validation.json', size: 60,
-  digest: 'e6f03ad24bb76176f88b20374006b4bf88925c208f65c044df049616185fd6c1',
+  digest: validationQuestionDigest,
 }
 const scope = 'qian-synthetic-only'
 const defaultIntervalMs = 2100 // Below the default 30 requests per minute.
