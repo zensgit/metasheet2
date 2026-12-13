@@ -3,18 +3,16 @@ import test from 'node:test'
 import { evaluateFresh, readFresh, scoreFresh } from './qian-purchase-fresh-eval.mjs'
 
 test('independent prompts cover both languages and separate counting from listing', () => {
-  const { rows, audit } = readFresh()
-  assert.equal(rows.length, 48)
-  assert.equal(audit.length, 32)
-  for (const language of ['zh', 'en']) {
-    const group = rows.filter(row => row.language === language)
-    const recheck = audit.filter(row => row.language === language)
-    assert.equal(group.filter(row => row.expectedIntent === 'clarify' && row.request === null).length, 8)
-    assert.equal(recheck.filter(row => row.expectedIntent === 'clarify' && row.request === null).length, 4)
-    for (const intent of ['unanswered_purchases', 'unfinished_purchases']) {
-      for (const request of ['count', 'list']) {
-        assert.equal(group.filter(row => row.expectedIntent === intent && row.request === request).length, 4)
-        assert.equal(recheck.filter(row => row.expectedIntent === intent && row.request === request).length, 3)
+  const { rows, audit, smoke } = readFresh()
+  for (const [set, perRequest, clarify] of [[rows, 4, 8], [audit, 3, 4], [smoke, 3, 4]]) {
+    assert.equal(set.length, 2 * (4 * perRequest + clarify))
+    for (const language of ['zh', 'en']) {
+      const group = set.filter(row => row.language === language)
+      assert.equal(group.filter(row => row.expectedIntent === 'clarify' && row.request === null).length, clarify)
+      for (const intent of ['unanswered_purchases', 'unfinished_purchases']) {
+        for (const request of ['count', 'list']) {
+          assert.equal(group.filter(row => row.expectedIntent === intent && row.request === request).length, perRequest)
+        }
       }
     }
   }
@@ -37,19 +35,13 @@ test('checks the secondary purchase parser and scores both intent and presentati
 })
 
 test('no wrong answers or false accepts on the independent set and prior boundaries', () => {
-  const { fresh, audit, priorBoundaries, priorFalseAccepts } = evaluateFresh()
+  const { fresh, audit, smoke, priorBoundaries, priorFalseAccepts } = evaluateFresh()
   assert.equal(priorBoundaries, 110)
   assert.deepEqual(priorFalseAccepts, [])
-  assert.deepEqual(fresh.wrong, [])
-  assert.deepEqual(fresh.falseAccepts, [])
-  assert.equal(fresh.boundaries, 16)
-  assert.equal(fresh.supported, 32)
-  assert.ok(fresh.correct >= 30, 'purchase reads regressed on the first set')
-  assert.equal(fresh.byRequest.count.correct, 16)
-  assert.deepEqual(audit.wrong, [])
-  assert.deepEqual(audit.falseAccepts, [])
-  assert.equal(audit.supported, 24)
-  assert.equal(audit.boundaries, 8)
-  assert.ok(audit.correct >= 23, 'purchase reads regressed on the second set')
-  assert.equal(audit.byRequest.count.correct, 12)
+  for (const [set, minimum, counts] of [[fresh, 30, 16], [audit, 23, 12], [smoke, 20, 10]]) {
+    assert.deepEqual(set.wrong, [])
+    assert.deepEqual(set.falseAccepts, [])
+    assert.ok(set.correct >= minimum, 'purchase reads regressed')
+    assert.ok(set.byRequest.count.correct >= counts, 'purchase counts regressed')
+  }
 })

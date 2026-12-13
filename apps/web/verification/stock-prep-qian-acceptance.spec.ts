@@ -396,6 +396,34 @@ test.describe('Qian bilingual purchase questions', () => {
 test.describe('Qian purchase choices in Chinese', () => {
   test.use({ locale: 'zh-CN', viewport: { width: 360, height: 800 } })
 
+  test('sends a spoken reply count to the project query and includes a match beyond row 200', async ({ page }, testInfo) => {
+    const api = await openHarness(page, purchaseView, () => ({ data: {
+      ...qianTarget, projectNo: qianProjects.first, viewName: '合成备料表',
+      reviewed: 206, matched: 2, distinctMaterials: 1, truncated: false,
+      canCreateFollowUp: false, canSaveView: false,
+      rows: [1, 201].map(id => ({
+        id: 'part-' + id, label: '合成零件 ' + id, group: 'unanswered', manual: false, replyDate: null,
+      })),
+    } }))
+    api.state.modelAvailable = false
+    await page.getByRole('button', { name: '问小千', exact: true }).click()
+    const panel = page.getByRole('dialog', { name: '小千', exact: true })
+    const status = panel.getByRole('status')
+    await ask(panel.getByRole('textbox'), '外购明细里，采购回复空着的有几行？')
+    await status.getByRole('button', { name: business.purchaseOption, exact: true }).click()
+    await expect(status.getByTestId('purchase-count')).toContainText('本次核对 206 行有效记录，命中 2 行。')
+    await expect(status.getByTestId('purchase-count')).toContainText('命中记录涉及 1 种物料。')
+    await expect(status.getByTestId('purchase-project-total')).toBeInViewport({ ratio: 1 })
+    await expect(status.locator('li button')).toHaveText(['合成零件 1', '合成零件 201'])
+    const reads = [`GET ${board(qianProjects.first)}`, `GET ${policy}`]
+    expect(api.calls.map(requestKey)).toEqual([...reads, `GET ${view}`, ...reads, `POST ${purchaseQuery}`])
+    expect(api.calls.at(-1)?.postDataJSON()).toMatchObject({
+      ...qianTarget, projectNo: qianProjects.first, intent: 'unanswered_purchases', filters: {},
+    })
+    expectNoUnmockedRoutes(api)
+    await page.screenshot({ path: testInfo.outputPath('zh-spoken-project-count.png') })
+  })
+
   test('counts all visible purchases while limiting evidence and refuses a partial total on overflow', async ({ page }, testInfo) => {
     let overflow = false
     const api = await openHarness(page, purchaseView, () => overflow
