@@ -3777,11 +3777,13 @@ async function onManualParentDialogSubmit(values: { code: string | null; name: s
 async function refreshRecordAfterManualParentSave(recordId: string): Promise<void> {
   await grid.loadViewData(grid.page.value.offset)
   if (deepLinkedRecord.value?.id !== recordId) return
+  const denialGeneration = inspectorDenialGeneration
   try {
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
+    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (deepLinkedRecord.value?.id === recordId && ctx?.record) deepLinkedRecord.value = ctx.record
   } catch {
     // The page reload above already shows the row when it is on the page; a copy stays as it was until reopened.
@@ -6774,11 +6776,14 @@ async function mergeRemoteRecordContext(recordId: string): Promise<boolean> {
     return true
   }
 
+  const denialGeneration = inspectorDenialGeneration
   try {
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
+    // An obsolete event is handled so it cannot trigger a fallback reload over the denial or retry.
+    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return true
     const mergedInPage = grid.mergeRemoteRecord(ctx.record, {
       linkSummaries: ctx.linkSummaries,
       personSummaries: ctx.personSummaries,
@@ -6796,7 +6801,7 @@ async function mergeRemoteRecordContext(recordId: string): Promise<boolean> {
     }
     return mergedInPage || selectedRecordId.value === recordId
   } catch {
-    return false
+    return denialGeneration !== inspectorDenialGeneration || recordViewDenied.value
   }
 }
 
@@ -6846,12 +6851,13 @@ async function refreshSelectedRecordContext(recordId: string) {
   const inPage = grid.rows.value.some((row) => row.id === recordId)
   if (inPage) return
 
+  const denialGeneration = inspectorDenialGeneration
   try {
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
-    if (selectedRecordId.value !== recordId) return
+    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value || selectedRecordId.value !== recordId) return
     deepLinkedRecord.value = ctx.record
     deepLinkedRecordLinkSummaries.value = ctx.linkSummaries ?? {}
     deepLinkedRecordPersonSummaries.value = ctx.personSummaries ?? {}

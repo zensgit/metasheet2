@@ -17,6 +17,7 @@
 // exactly as it was — see "a cancelled context switch leaves the dashboard open" below.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, defineComponent, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { useMultitableSheetRealtime } from '../src/multitable/composables/useMultitableSheetRealtime'
 import { useLocale } from '../src/composables/useLocale'
 import type { GridLoadError } from '../src/multitable/composables/useMultitableGrid'
 import { workbenchLabel } from '../src/multitable/utils/workbench-labels'
@@ -1000,6 +1001,56 @@ describe('MultitableWorkbench dashboard exit (A2)', () => {
       root.querySelector<HTMLButtonElement>('[data-testid="stub-select-mentioned-record"]')!.click()
       await flushUi()
       expect(drawerRecord(root)).toBe('')
+    })
+
+    it.each(['reloadSelectedRecordContext', 'mergeRemoteRecord'] as const)('ignores a late %s reply when a mention reopens the same record during retry', async (method) => {
+      gridMock.loadError = ref(null)
+      gridMock.mergeRemoteRecord = vi.fn().mockReturnValue(false)
+      workbenchMock.client.getRecord.mockResolvedValueOnce({ record: rows[0] })
+      const root = mountWorkbench('record-a')
+      await flushUi()
+      expect(drawerRecord(root)).toBe('record-a')
+      const realtime = vi.mocked(useMultitableSheetRealtime).mock.lastCall![0]
+      let resolveRead!: (value: { record: typeof rows[number] }) => void
+      workbenchMock.client.getRecord.mockReturnValueOnce(new Promise(resolve => { resolveRead = resolve }))
+      const beforeDenial = realtime[method]!('record-a')
+      expect(workbenchMock.client.getRecord).toHaveBeenCalledTimes(2)
+      gridMock.loadError.value = { kind: 'denied' }
+      await flushUi()
+      expect(drawerRecord(root)).toBeUndefined()
+      gridMock.loadError.value = null
+      gridMock.loading.value = true
+      await flushUi()
+      root.querySelector<HTMLButtonElement>('[data-testid="stub-select-mentioned-record"]')!.click()
+      await flushUi()
+      expect(drawerRecord(root)).toBe('')
+      resolveRead({ record: rows[0] })
+      const result = await beforeDenial
+      await flushUi()
+      expect(drawerRecord(root)).toBe('')
+      expect(gridMock.mergeRemoteRecord).not.toHaveBeenCalled()
+      if (method === 'mergeRemoteRecord') expect(result).toBe(true)
+    })
+
+    it.each([true, false])('requests a page refresh for a failed record merge only if still current (denied=%s)', async (denied) => {
+      gridMock.loadError = ref(null)
+      gridMock.rows.value = rows
+      mountWorkbench()
+      await flushUi()
+      const realtime = vi.mocked(useMultitableSheetRealtime).mock.lastCall![0]
+      let failRead!: (reason: Error) => void
+      workbenchMock.client.getRecord.mockReturnValueOnce(new Promise((_, reject) => { failRead = reject }))
+      const pending = realtime.mergeRemoteRecord!('record-a')
+      expect(workbenchMock.client.getRecord).toHaveBeenCalledTimes(1)
+      if (denied) {
+        gridMock.loadError.value = { kind: 'denied' }
+        gridMock.rows.value = []
+        await flushUi()
+        gridMock.loadError.value = null
+        gridMock.loading.value = true
+      }
+      failRead(new Error('Record read failed'))
+      expect(await pending).toBe(denied)
     })
 
     it('does not read a linked record when the view is already denied', async () => {
