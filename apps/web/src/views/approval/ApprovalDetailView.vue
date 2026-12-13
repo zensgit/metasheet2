@@ -1248,7 +1248,7 @@ const store = useApprovalStore()
 const { isZh } = useLocale()
 const t = computed(() => (isZh.value ? DETAIL_ZH : DETAIL_EN))
 const backLabel = computed(() => cameFromTodo(route?.fullPath)
-  ? (isZh.value ? '返回我的待办' : 'Back to my to-dos')
+  ? t.value.backToTodo
   : t.value.backToList)
 // The five member-action dialogs' copy for the current locale (testids / row counts are shared).
 const grammar = computed(() => memberActionDialogGrammar(isZh.value))
