@@ -1,0 +1,322 @@
+{
+  "runId": "2026-12-13T10-30-12-701Z-deeaf8be",
+  "origin": "http://127.0.0.1:5197",
+  "apiOrigin": "http://127.0.0.1:5197",
+  "widths": [
+    1440,
+    390
+  ],
+  "nativeUuidDisabled": true,
+  "presets": [
+    {
+      "width": 1440,
+      "preset": "direct",
+      "types": [
+        "handler"
+      ],
+      "names": [
+        "办理"
+      ],
+      "editingLocksPreset": true
+    },
+    {
+      "width": 1440,
+      "preset": "approve_then_handle",
+      "types": [
+        "approval",
+        "handler"
+      ],
+      "names": [
+        "审批",
+        "办理"
+      ],
+      "editingLocksPreset": true
+    },
+    {
+      "width": 390,
+      "preset": "direct",
+      "types": [
+        "handler"
+      ],
+      "names": [
+        "办理"
+      ],
+      "editingLocksPreset": true
+    },
+    {
+      "width": 390,
+      "preset": "approve_then_handle",
+      "types": [
+        "approval",
+        "handler"
+      ],
+      "names": [
+        "审批",
+        "办理"
+      ],
+      "editingLocksPreset": true
+    }
+  ],
+  "scenarios": [
+    {
+      "sheet": "bulk-task",
+      "width": 1440,
+      "recordCount": 2,
+      "instanceId": "3976f05d-2b47-4235-96d5-277ede2fb690",
+      "configRoundTrip": true,
+      "dryRunNoBatchOrRowWrite": true,
+      "formalGroupCount": 1,
+      "rounds": [
+        {
+          "nodeKey": "handle",
+          "fieldId": "task-note",
+          "entryEpoch": 1,
+          "records": [
+            "bulk-task-1",
+            "bulk-task-2"
+          ],
+          "earlyHandleStatus": 422,
+          "replayPreservedVersions": true
+        },
+        {
+          "nodeKey": "inspect",
+          "fieldId": "task-project",
+          "entryEpoch": 2,
+          "records": [
+            "bulk-task-1",
+            "bulk-task-2"
+          ],
+          "earlyHandleStatus": 422,
+          "replayPreservedVersions": true
+        }
+      ],
+      "finishAutoHandled": true,
+      "status": "approved"
+    },
+    {
+      "sheet": "bulk-order",
+      "width": 1440,
+      "recordCount": 3,
+      "instanceId": "50af7b04-1c93-4301-a226-5a3751f85ecf",
+      "configRoundTrip": true,
+      "dryRunNoBatchOrRowWrite": true,
+      "formalGroupCount": 1,
+      "rounds": [
+        {
+          "nodeKey": "handle",
+          "fieldId": "order-count",
+          "entryEpoch": 1,
+          "records": [
+            "bulk-order-1",
+            "bulk-order-2",
+            "bulk-order-3"
+          ],
+          "earlyHandleStatus": 422,
+          "replayPreservedVersions": true
+        },
+        {
+          "nodeKey": "inspect",
+          "fieldId": "order-note",
+          "entryEpoch": 2,
+          "records": [
+            "bulk-order-1",
+            "bulk-order-2",
+            "bulk-order-3"
+          ],
+          "earlyHandleStatus": 422,
+          "replayPreservedVersions": true
+        }
+      ],
+      "finishAutoHandled": true,
+      "status": "approved"
+    },
+    {
+      "sheet": "bulk-task",
+      "width": 390,
+      "recordCount": 2,
+      "instanceId": "36ed9e81-d27f-4f5d-b6f6-3a9d28ae63ea",
+      "configRoundTrip": true,
+      "dryRunNoBatchOrRowWrite": true,
+      "formalGroupCount": 1,
+      "rounds": [
+        {
+          "nodeKey": "handle",
+          "fieldId": "task-note",
+          "entryEpoch": 1,
+          "records": [
+            "bulk-task-1",
+            "bulk-task-2"
+          ],
+          "earlyHandleStatus": 422,
+          "replayPreservedVersions": true
+        },
+        {
+          "nodeKey": "inspect",
+          "fieldId": "task-project",
+          "entryEpoch": 2,
+          "records": [
+            "bulk-task-1",
+            "bulk-task-2"
+          ],
+          "earlyHandleStatus": 422,
+          "replayPreservedVersions": true
+        }
+      ],
+      "finishAutoHandled": true,
+      "status": "approved"
+    },
+    {
+      "sheet": "bulk-order",
+      "width": 390,
+      "recordCount": 3,
+      "instanceId": "f9d0190a-a481-4d07-99c4-790febf1871e",
+      "configRoundTrip": true,
+      "dryRunNoBatchOrRowWrite": true,
+      "formalGroupCount": 1,
+      "rounds": [
+        {
+          "nodeKey": "handle",
+          "fieldId": "order-count",
+          "entryEpoch": 1,
+          "records": [
+            "bulk-order-1",
+            "bulk-order-2",
+            "bulk-order-3"
+          ],
+          "earlyHandleStatus": 422,
+          "replayPreservedVersions": true
+        },
+        {
+          "nodeKey": "inspect",
+          "fieldId": "order-note",
+          "entryEpoch": 2,
+          "records": [
+            "bulk-order-1",
+            "bulk-order-2",
+            "bulk-order-3"
+          ],
+          "earlyHandleStatus": 422,
+          "replayPreservedVersions": true
+        }
+      ],
+      "finishAutoHandled": true,
+      "status": "approved"
+    }
+  ],
+  "history": [
+    {
+      "sheet": "bulk-task",
+      "width": 1440,
+      "draftsSeeded": 9,
+      "firstPage": 20,
+      "appended": 1,
+      "injectedStatus": 503,
+      "retriedSameCursor": true,
+      "retainedRowsAfterFailure": true,
+      "retainedRowsAndFocusAfterPlan": true,
+      "pageRequests": 3
+    },
+    {
+      "sheet": "bulk-order",
+      "width": 1440,
+      "draftsSeeded": 13,
+      "firstPage": 20,
+      "appended": 1,
+      "injectedStatus": 503,
+      "retriedSameCursor": true,
+      "retainedRowsAfterFailure": true,
+      "retainedRowsAndFocusAfterPlan": true,
+      "pageRequests": 3
+    },
+    {
+      "sheet": "bulk-task",
+      "width": 390,
+      "draftsSeeded": 0,
+      "firstPage": 20,
+      "appended": 2,
+      "injectedStatus": 503,
+      "retriedSameCursor": true,
+      "retainedRowsAfterFailure": true,
+      "retainedRowsAndFocusAfterPlan": true,
+      "pageRequests": 3
+    },
+    {
+      "sheet": "bulk-order",
+      "width": 390,
+      "draftsSeeded": 0,
+      "firstPage": 20,
+      "appended": 2,
+      "injectedStatus": 503,
+      "retriedSameCursor": true,
+      "retainedRowsAfterFailure": true,
+      "retainedRowsAndFocusAfterPlan": true,
+      "pageRequests": 3
+    }
+  ],
+  "restoration": [
+    {
+      "sheet": "bulk-task",
+      "restored": true,
+      "versionBefore": 10,
+      "versionAfter": 13
+    },
+    {
+      "sheet": "bulk-order",
+      "restored": true,
+      "versionBefore": 6,
+      "versionAfter": 9
+    }
+  ],
+  "pageErrors": [],
+  "blockedExternal": [],
+  "screenshots": [
+    "quickstart-direct-chooser-1440.png",
+    "quickstart-direct-steps-1440.png",
+    "quickstart-approve_then_handle-chooser-1440.png",
+    "quickstart-approve_then_handle-steps-1440.png",
+    "bulk-task-config-inspect-1440.png",
+    "bulk-task-dry-run-1440.png",
+    "bulk-task-formal-preview-1440.png",
+    "bulk-task-handle-receipts-1440.png",
+    "bulk-task-inspect-receipts-1440.png",
+    "bulk-task-history-retry-1440.png",
+    "bulk-task-history-returned-1440.png",
+    "bulk-order-config-inspect-1440.png",
+    "bulk-order-dry-run-1440.png",
+    "bulk-order-formal-preview-1440.png",
+    "bulk-order-handle-receipts-1440.png",
+    "bulk-order-inspect-receipts-1440.png",
+    "bulk-order-history-retry-1440.png",
+    "bulk-order-history-returned-1440.png",
+    "quickstart-direct-chooser-390.png",
+    "quickstart-direct-steps-390.png",
+    "quickstart-approve_then_handle-chooser-390.png",
+    "quickstart-approve_then_handle-steps-390.png",
+    "bulk-task-config-inspect-390.png",
+    "bulk-task-dry-run-390.png",
+    "bulk-task-formal-preview-390.png",
+    "bulk-task-handle-receipts-390.png",
+    "bulk-task-inspect-receipts-390.png",
+    "bulk-task-history-retry-390.png",
+    "bulk-task-history-returned-390.png",
+    "bulk-order-config-inspect-390.png",
+    "bulk-order-dry-run-390.png",
+    "bulk-order-formal-preview-390.png",
+    "bulk-order-handle-receipts-390.png",
+    "bulk-order-inspect-receipts-390.png",
+    "bulk-order-history-retry-390.png",
+    "bulk-order-history-returned-390.png"
+  ],
+  "failures": [],
+  "workflow": {
+    "templateId": "4bf3377f-7864-44a1-b0a9-dbfcef34445a",
+    "definitionId": "7d9ccee9-c95a-480b-8ffb-d79e630dc14f",
+    "handlerDedup": "adjacent",
+    "stages": [
+      "handle",
+      "inspect",
+      "finish"
+    ]
+  },
+  "passed": true
+}

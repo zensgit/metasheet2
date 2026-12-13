@@ -1,0 +1,33 @@
+import type { MetaField, MetaRecord } from '../types'
+export interface BatchPushField { id: string; name: string; type: string }
+export interface BatchPushGroup {
+  id: string; position: number; values: unknown[]
+  records: Array<{ id: string; label: string; data: Record<string, unknown>; changed: boolean }>
+  instanceId: string | null; status: string; errorCode: string | null; hasRequest: boolean
+  ownerIds?: string[] | null
+}
+export interface BatchWorkflowConfig { templateId?: string | null; groupFieldIds?: string[]; ownerFieldId?: string | null; definitionId?: string; resultConfigVersion?: number }
+export interface BatchPushPlan { id: string; sheetId: string; groupFieldIds: string[]; fields: BatchPushField[]; groups: BatchPushGroup[]; workflow?: BatchWorkflowConfig }
+export interface BatchPushSummary { id: string; createdAt: string; groupCount: number; sentCount: number }
+export interface BatchPushPage { items: BatchPushSummary[]; nextCursor: string | null }
+export interface BatchResultField { id: string; type: string; required: boolean }
+export interface BatchHandlerResults { definitionId: string; byNode: Record<string, BatchResultField[]> }
+export interface BatchResultConfig { version: number; fields: BatchResultField[]; workflow?: BatchWorkflowConfig; handlerResults?: BatchHandlerResults | null }
+export interface BatchResultHandling {
+  fields: MetaField[]; requiredFieldIds: string[]; round: { nodeKey: string; entryEpoch: number } | null
+  editableRecordIds: string[]; savedRecordIds: string[]
+  blockedReason?: 'result_fields_unavailable' | 'source_write_denied' | null
+}
+export interface BatchPushContext { groupId: string; sheetId: string; fields: BatchPushField[]; rows: MetaRecord[]; changedRecordIds: string[]; handling?: BatchResultHandling | null }
+export interface BatchResultSave { operationId: string; nodeKey: string; entryEpoch: number; rows: Array<{ id: string; version: number; data: Record<string, unknown> }> }
+export interface BatchResultOutcome { updated: string[]; failed: Array<{ recordId: string; reason: string; code: string }> }
+export interface BatchPushForm { templateId: string; formData: Record<string, unknown> }
+export interface BatchPushRequest extends BatchPushForm { definitionId: string }
+export interface BatchWorkflowDryRunRequest extends BatchPushRequest { recordIds: string[]; configVersion: number; definitionId: string }
+export interface BatchWorkflowDryRun {
+  configVersion: number; definitionId: string; recordCount: number
+  groupFields: BatchPushField[]; resultFields: Array<BatchPushField & { required: boolean }>
+  handlerResultSteps?: Array<{ nodeKey: string; nodeName: string; fields: Array<BatchPushField & { required: boolean }> }>
+  groups: Array<{ position: number; values: unknown[]; recordIds: string[]; ownerIds: string[] | null
+    preview: import('../../approvals/api').ApprovalRoutePreview | null; error: { code: string; message: string } | null }>
+}

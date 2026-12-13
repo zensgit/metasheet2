@@ -519,6 +519,8 @@ export interface FormFieldVisibilityRule {
 }
 
 export interface FormField {
+  /** Authoring hint only; required and node permissions still control runtime validation. */
+  simpleWorkflowStage?: 'request' | 'handling'
   id: string
   type: FormFieldType
   label: string
@@ -581,6 +583,7 @@ export interface ApprovalAssignmentDTO {
 export interface UnifiedApprovalDTO {
   id: string
   stockPreparationHandoffId?: string
+  multitableBatchGroupId?: string
   stockPreparationFlowId?: string
   /** Stored request association on attendance approval detail reads. */
   attendanceRequestId?: string | null
@@ -798,6 +801,7 @@ export interface ApprovalTemplateGroupReorderResultDTO {
 }
 
 export interface ApprovalTemplateDetailDTO extends ApprovalTemplateListItemDTO {
+  revision?: string
   formSchema: FormSchema
   approvalGraph: ApprovalGraph
   /**
@@ -860,6 +864,7 @@ export interface CreateApprovalTemplateRequest {
 }
 
 export interface UpdateApprovalTemplateRequest {
+  expectedRevision?: string
   key?: string
   name?: string
   description?: string | null
@@ -871,6 +876,7 @@ export interface UpdateApprovalTemplateRequest {
 }
 
 export interface PublishApprovalTemplateRequest {
+  expectedRevision?: string
   policy: RuntimePolicy
   /**
    * B3-09 (模板治理 — 发布说明): optional free-text note for THIS publish action. The server

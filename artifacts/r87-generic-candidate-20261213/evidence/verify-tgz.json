@@ -1,0 +1,41 @@
+{
+  "ok": true,
+  "packageFile": "artifacts/r87-generic-candidate-20261213/metasheet-generic-candidate-v2.5.0-20261213-242b5223f-wc2.tgz",
+  "packageName": "metasheet-generic-candidate-v2.5.0-20261213-242b5223f-wc2",
+  "archiveType": "tgz",
+  "packageRootInArchive": "metasheet-generic-candidate-v2.5.0-20261213-242b5223f-wc2",
+  "extractMode": "preserved",
+  "extractRoot": "/tmp/metasheet-r87-generic-delivery-tgz-extract/metasheet-generic-candidate-v2.5.0-20261213-242b5223f-wc2",
+  "checks": [
+    {
+      "name": "checksum",
+      "status": "PASS"
+    },
+    {
+      "name": "required-content",
+      "status": "PASS",
+      "requiredCount": 156
+    },
+    {
+      "name": "deployability-contract",
+      "status": "PASS",
+      "artifactKind": "deployable-onprem-app-package",
+      "deployMode": "fresh-extract-or-existing-root-apply",
+      "directReplaceSafe": false,
+      "nodeModulesBundled": false
+    },
+    {
+      "name": "no-github-links",
+      "status": "PASS"
+    },
+    {
+      "name": "loopback",
+      "status": "PASS"
+    },
+    {
+      "name": "stock-prep-manual-rows",
+      "status": "PASS"
+    }
+  ],
+  "generatedAt": "2026-12-13T10:29:16Z"
+}

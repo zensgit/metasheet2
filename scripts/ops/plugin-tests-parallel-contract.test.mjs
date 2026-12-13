@@ -447,6 +447,15 @@ function assertParallelWorkflow(doc) {
         assert.equal(step.run.split(migrationSuite).length - 1, 1, 'Run the handoff rollback case once')
         assert.equal(step.run.split(requestApprovalSuite).length - 1, 1, 'Run the request record approval proof once')
         assert.ok(step.run.includes(reviewedPredecessor + reviewedSuite + flowSuite + migrationSuite + requestApprovalSuite), 'Keep the stock preparation handoff proofs together in the migrated database lane')
+        const genericBatchSuites = [
+          'tests/integration/multitable-batch-push.db.test.ts',
+          'tests/integration/multitable-batch-migration.db.test.ts',
+        ].map(file => '  ' + file + ' \\\n')
+        assert.ok(step.run.includes(requestApprovalSuite + genericBatchSuites.join('')), 'Run generic batch behavior and migration proofs in the migrated database lane')
+        for (const addition of genericBatchSuites) {
+          assert.equal(step.run.split(addition).length - 1, 1, 'Run each generic batch proof exactly once')
+          step.run = step.run.replace(addition, '')
+        }
         step.run = step.run.replace(reviewedSuite, '').replace(flowSuite, '').replace(migrationSuite, '').replace(requestApprovalSuite, '')
         // R-69 1b-ii (job lease): explicit additive suite — preserve the frozen original command byte-for-byte.
         const predecessor = '  tests/integration/multitable-automation-outbound-intent-realdb.test.ts \\\n'

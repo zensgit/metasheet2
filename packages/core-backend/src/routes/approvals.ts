@@ -2003,6 +2003,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
   r.patch('/api/approval-templates/:id', authenticate, approvalTemplateAdminGuard, async (req: Request, res: Response) => {
     try {
       const template = await productService.updateTemplate(req.params.id, {
+        expectedRevision: req.body?.expectedRevision,
         key: req.body?.key,
         name: req.body?.name,
         description: req.body?.description,
@@ -2049,6 +2050,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
     try {
       const actorUserId = resolveApprovalActorId(req)
       const version = await productService.publishTemplate(req.params.id, {
+        expectedRevision: req.body?.expectedRevision,
         policy: req.body?.policy,
         // B3-09 — optional publish note; the service normalizes (trim, empty->null, length cap).
         note: req.body?.note,

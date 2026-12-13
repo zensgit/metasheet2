@@ -156,6 +156,7 @@
           </div>
 
           <StockPrepFlowContext v-if="approval.stockPreparationHandoffId" :key="approval.id" :instance-id="approval.id" :is-zh="isZh" />
+          <BatchPushContext v-if="approval.multitableBatchGroupId" :key="approval.id" :instance-id="approval.id" :is-zh="isZh" :version="approval.version" />
           <el-divider />
 
           <div v-if="approval.formSnapshot" class="approval-detail__snapshot">
@@ -1279,6 +1280,7 @@ import AsyncStateBlock from '../../components/status/AsyncStateBlock.vue'
 import ApprovalCommentsPanel from './ApprovalCommentsPanel.vue'
 import ApprovalHandlerFields from './ApprovalHandlerFields.vue'
 import StockPrepFlowContext from './StockPrepFlowContext.vue'
+import BatchPushContext from './BatchPushContext.vue'
 import { handlerFieldStates, handlerFieldsMissingRequired, handlerFieldWrites } from './handlerFields'
 import { resolveStatusDisplay } from '../../utils/statusDomains'
 
@@ -2831,6 +2833,9 @@ function is4xxConflict(error: unknown): boolean {
 // status-coded fallback); anything else (a non-Error throw) falls back to the caller-supplied
 // generic copy so the dialog never renders a blank alert.
 function dialogErrorMessage(error: unknown, fallback: string): string {
+  if ((error as { code?: string } | null)?.code === 'BATCH_RESULTS_INCOMPLETE') {
+    return t.value.batchResultsIncomplete
+  }
   return error instanceof Error && error.message ? error.message : fallback
 }
 

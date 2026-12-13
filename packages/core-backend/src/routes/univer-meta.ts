@@ -8757,17 +8757,19 @@ export interface RecoveryArchiveRouterDatabaseRuntime {
   readonly transactionDepthProbe: RecoveryArchivePreviewRuntime['transactionDepth']
 }
 
+export function createManualRecordWriter(req: Request): RecordWriteService {
+  const pool = poolManager.get()
+  const service = new RecordWriteService(pool, eventBus, createRecordWriteHelpers(req, pool))
+  if (yjsInvalidator) service.setPostCommitHooks([createYjsInvalidationPostCommitHook(yjsInvalidator)])
+  return service
+}
+
 export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router {
   const router = Router()
   router.use(stockPreparationRowHandoffsRouter({
     context: buildRecordPatchContext,
     writeError: sendManualRowWriteError,
-    writer(req) {
-      const pool = poolManager.get()
-      const service = new RecordWriteService(pool, eventBus, createRecordWriteHelpers(req, pool))
-      if (yjsInvalidator) service.setPostCommitHooks([createYjsInvalidationPostCommitHook(yjsInvalidator)])
-      return service
-    },
+    writer: createManualRecordWriter,
   }))
 
   const injectedRecoveryArchiveDatabase = options.recoveryArchiveDatabaseRuntime

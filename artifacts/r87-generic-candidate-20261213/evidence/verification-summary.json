@@ -1,0 +1,169 @@
+{
+  "ok": true,
+  "completedAt": "2026-12-13T10:41:11.383Z",
+  "windowStartedAt": "2026-12-13T09:42:57Z",
+  "deadline": "2026-12-14T01:42:57Z",
+  "scope": "Generic configurable batch workflows: usability and local delivery closeout",
+  "frontendRequiredGate": {
+    "passed": true,
+    "invocations": 20,
+    "manifestTokens": 708,
+    "testExecutions": 19263,
+    "invocationResults": [
+      {
+        "files": "4 passed (4)",
+        "tests": "136 passed (136)"
+      },
+      {
+        "files": "38 passed (38)",
+        "tests": "840 passed (840)"
+      },
+      {
+        "files": "1 passed (1)",
+        "tests": "39 passed (39)"
+      },
+      {
+        "files": "2 passed (2)",
+        "tests": "21 passed (21)"
+      },
+      {
+        "files": "2 passed (2)",
+        "tests": "28 passed (28)"
+      },
+      {
+        "files": "6 passed (6)",
+        "tests": "65 passed (65)"
+      },
+      {
+        "files": "30 passed (30)",
+        "tests": "479 passed (479)"
+      },
+      {
+        "files": "4 passed (4)",
+        "tests": "247 passed (247)"
+      },
+      {
+        "files": "2 passed (2)",
+        "tests": "164 passed (164)"
+      },
+      {
+        "files": "1 passed (1)",
+        "tests": "89 passed (89)"
+      },
+      {
+        "files": "2 passed (2)",
+        "tests": "19 passed (19)"
+      },
+      {
+        "files": "3 passed (3)",
+        "tests": "77 passed (77)"
+      },
+      {
+        "files": "1 passed (1)",
+        "tests": "7 passed (7)"
+      },
+      {
+        "files": "2 passed (2)",
+        "tests": "71 passed (71)"
+      },
+      {
+        "files": "1 passed (1)",
+        "tests": "14 passed (14)"
+      },
+      {
+        "files": "1 passed (1)",
+        "tests": "11 passed (11)"
+      },
+      {
+        "files": "4 passed (4)",
+        "tests": "130 passed (130)"
+      },
+      {
+        "files": "2 passed (2)",
+        "tests": "51 passed (51)"
+      },
+      {
+        "files": "1 passed (1)",
+        "tests": "27 passed (27)"
+      },
+      {
+        "files": "698 passed (698)",
+        "tests": "16748 passed (16748)"
+      }
+    ],
+    "logSha256": "f4e1b693f3d145187a373098fe1f8a0091d76b99fff178b897801a846c31fe39"
+  },
+  "backendIntegration": {
+    "files": 5,
+    "passed": 108
+  },
+  "backendUnit": {
+    "passed": 71
+  },
+  "operationsContracts": {
+    "passed": 65
+  },
+  "typeChecks": {
+    "frontend": "passed",
+    "backend": "passed"
+  },
+  "builds": {
+    "frontend": "passed",
+    "backend": "passed",
+    "rangeFillEnabled": true
+  },
+  "browser": {
+    "workflowScenarios": 4,
+    "paginationScenarios": 4,
+    "tables": [
+      "bulk-task",
+      "bulk-order"
+    ],
+    "widths": [
+      1440,
+      390
+    ],
+    "nativeUuidDisabled": true,
+    "pageErrors": 0,
+    "externalRequests": 0
+  },
+  "database": {
+    "upgrade": "519 → 523",
+    "preservedBusinessTables": 22,
+    "freshInstallMigrations": 523,
+    "protectedDowngrade": "passed"
+  },
+  "baselineCommit": "242b5223fdca1f25e31b6c4c83510d5d29232c19",
+  "includesUncommittedChanges": true,
+  "sourcePatchSha256": "3c6de5f7c17c6424bf0363caaa06c10f2721e1b0d65a36aca692d9679f320e55",
+  "artifacts": [
+    {
+      "name": "metasheet-generic-candidate-v2.5.0-20261213-242b5223f-wc2.tgz",
+      "sha256": "da29f056136a230bfe22d541e4704eae7fbb59eddcfe69368a9eccc89302b867"
+    },
+    {
+      "name": "metasheet-generic-candidate-v2.5.0-20261213-242b5223f-wc2.zip",
+      "sha256": "ecd5bb9fb691c1deb64cbf4ffd328c3dc40e59d4b8b10f2319aea509e1e672ce"
+    },
+    {
+      "name": "metasheet-generic-candidate-v2.5.0-20261213-242b5223f-wc2-deploy-bootstrap.ps1",
+      "sha256": "0c7f7ce8af5c71cc798f5bab21a1dd9014039c9902d6c82aca4e974f0b00bea7"
+    },
+    {
+      "name": "metasheet-generic-candidate-v2.5.0-20261213-242b5223f-wc2-deploy-bootstrap.bat",
+      "sha256": "70f97fcc8e7406cca38c366d6a2d4a4a738d8b6a7ac9cf8ed178562424c80e3a"
+    }
+  ],
+  "deployed": false,
+  "pushedOrMerged": false,
+  "customerDataUsed": false,
+  "workers": {
+    "implementation": "gpt-6.2-sol / high",
+    "concurrencyReview": "gpt-6.2-astra / ultra",
+    "speedTierParameterAvailable": false
+  },
+  "limits": [
+    "Candidate validated locally; no customer deployment or actual Windows-host deployment was performed.",
+    "Result saves immediately update source records; revocation does not undo saved values."
+  ]
+}

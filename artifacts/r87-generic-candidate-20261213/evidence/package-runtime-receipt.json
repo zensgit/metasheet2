@@ -1,0 +1,98 @@
+{
+  "ok": true,
+  "migrations": 523,
+  "payload": {
+    "apps/web/dist": {
+      "files": 179,
+      "inventorySha256": "d5e063f9d0c9bebf7a29c535c577980602ac4dce69d12923711edae35dd07e83"
+    },
+    "packages/core-backend/dist": {
+      "files": 1643,
+      "inventorySha256": "0180f750c8c286a517359fc7e87bba2c7f5f87c1612157fe7946e9e7a66a10df"
+    },
+    "packages/core-backend/src/db/migrations": {
+      "files": 448,
+      "inventorySha256": "e76b20a9c4b00ca359d02e373bc45b6e097b51298b208a651eadd01f2d06d480"
+    },
+    "packages/openapi/dist-sdk": {
+      "files": 14,
+      "inventorySha256": "2998a6d90911c4cd7d818845d00503adb65e0fe04404974423d07ef161f14dec"
+    }
+  },
+  "zipPayloadMatched": true,
+  "scenarios": [
+    {
+      "sheet": "bulk-task",
+      "width": 1440,
+      "status": "approved",
+      "boundInstances": 1,
+      "savedRowsByStep": [
+        {
+          "node_key": "handle",
+          "total": 2
+        },
+        {
+          "node_key": "inspect",
+          "total": 2
+        }
+      ]
+    },
+    {
+      "sheet": "bulk-order",
+      "width": 1440,
+      "status": "approved",
+      "boundInstances": 1,
+      "savedRowsByStep": [
+        {
+          "node_key": "handle",
+          "total": 3
+        },
+        {
+          "node_key": "inspect",
+          "total": 3
+        }
+      ]
+    },
+    {
+      "sheet": "bulk-task",
+      "width": 390,
+      "status": "approved",
+      "boundInstances": 1,
+      "savedRowsByStep": [
+        {
+          "node_key": "handle",
+          "total": 2
+        },
+        {
+          "node_key": "inspect",
+          "total": 2
+        }
+      ]
+    },
+    {
+      "sheet": "bulk-order",
+      "width": 390,
+      "status": "approved",
+      "boundInstances": 1,
+      "savedRowsByStep": [
+        {
+          "node_key": "handle",
+          "total": 3
+        },
+        {
+          "node_key": "inspect",
+          "total": 3
+        }
+      ]
+    }
+  ],
+  "browserReceiptSha256": "8a3f37ce73021f82793943da58c3780892dba9bd94ee2067651d22a8c3939a94",
+  "healthBuild": {
+    "commit": "242b5223fdca1f25e31b6c4c83510d5d29232c19",
+    "imageTag": "codex/r87-before-site",
+    "imageDigest": null,
+    "source": "provenance-file",
+    "created": "2026-12-13T10:28:46Z"
+  },
+  "isolation": "Extracted candidate package with a fresh frozen-lockfile dependency install and a separate synthetic PostgreSQL database; loopback only."
+}

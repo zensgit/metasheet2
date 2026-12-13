@@ -2014,6 +2014,8 @@ export interface MetaApprovalFormField {
 
 /** A template + its served (latest) version's form fields (GET /api/approval-templates/:id). */
 export interface MetaApprovalTemplateDetail {
+  /** Explicit version served by a published-form read; absent on the legacy latest-version read. */
+  servedVersionId?: string
   id: string
   name?: string
   status?: string

@@ -10,6 +10,7 @@ import {
   enqueueHandoffFlow,
   readHandoffFlows,
   reconcileHandoffFlows,
+  startHandoffFlowRecovery,
   type HandoffEntryFlow,
   type HandoffFlowDeps,
 } from '../../src/multitable/stock-preparation-handoff-flow'
@@ -182,6 +183,118 @@ suite('stock-preparation selected batch to native approval instance', () => {
     } finally {
       vi.unstubAllEnvs()
     }
+  })
+
+  it.each(['approve', 'reject'] as const)(
+    'recovers committed creation and an offline %s decision across worker restarts',
+    async (action) => {
+      const templateId = await template([reviewNode('review')])
+      const selected = await batch()
+      const flowId = await enqueue(selected.id, {
+        templateId,
+        nodeKey: 'review',
+        releaseOn: 'human_approved',
+      })
+      const report = vi.fn()
+      let stop = startHandoffFlowRecovery(deps, report)
+      try {
+        await vi.waitFor(async () => {
+          expect((await readHandoffFlows(q, selected.id)).entry?.status).toBe('pending')
+        }, { timeout: 10_000 })
+      } finally {
+        await stop()
+      }
+      const bound = (await readHandoffFlows(q, selected.id)).entry!
+      await product.dispatchAction(
+        bound.instanceId!,
+        { action, comment: 'Decision while recovery is stopped' },
+        { userId: reviewer, permissions: ['approvals:act'], roles: ['user'] },
+      )
+      expect((await readHandoffFlows(q, selected.id)).entry?.status).toBe('pending')
+      expect(
+        (
+          await q('SELECT operation_id FROM stock_prep_row_handoff_events WHERE batch_id=$1', [
+            selected.id,
+          ])
+        ).rows,
+      ).toEqual([])
+      stop = startHandoffFlowRecovery(deps, report)
+      try {
+        await vi.waitFor(async () => {
+          expect((await readHandoffFlows(q, selected.id)).entry).toMatchObject({
+            id: flowId,
+            instanceId: bound.instanceId,
+            attemptNo: 1,
+            status: action === 'approve' ? 'released' : 'returned',
+          })
+        }, { timeout: 10_000 })
+      } finally {
+        await stop()
+      }
+      await startHandoffFlowRecovery(deps, report)()
+      expect(report).not.toHaveBeenCalled()
+      expect(
+        (await q('SELECT id FROM approval_instances WHERE template_id=$1', [templateId])).rows,
+      ).toEqual([{ id: bound.instanceId }])
+      expect(
+        (
+          await q(
+            'SELECT record_id FROM stock_prep_row_handoff_items WHERE batch_id=$1 ORDER BY position',
+            [selected.id],
+          )
+        ).rows.map((row) => row.record_id),
+      ).toEqual(selected.ids)
+      expect(
+        (await q('SELECT version FROM stock_prep_row_handoffs WHERE id=$1', [selected.id])).rows,
+      ).toEqual([{ version: action === 'approve' ? 2 : 1 }])
+      expect(
+        (
+          await q('SELECT operation_id FROM stock_prep_row_handoff_events WHERE batch_id=$1', [
+            selected.id,
+          ])
+        ).rows,
+      ).toEqual(action === 'approve' ? [{ operation_id: flowId }] : [])
+      expect(
+        (
+          await q('SELECT recipient FROM stock_prep_row_handoff_notices WHERE operation_id=$1', [
+            flowId,
+          ])
+        ).rows,
+      ).toEqual(action === 'approve' ? [{ recipient: reviewer }] : [])
+    },
+  )
+
+  it('creates one completion CC from committed intent across worker restarts', async () => {
+    const templateId = await template([ccNode(reviewer)])
+    const selected = await batch()
+    const flowId = await enqueue(selected.id, { templateId })
+    const report = vi.fn()
+    const stop = startHandoffFlowRecovery(deps, report)
+    try {
+      await vi.waitFor(async () => {
+        expect((await readHandoffFlows(q, selected.id)).completionCc).toMatchObject({
+          id: flowId,
+          status: 'completed',
+          attemptNo: 1,
+        })
+      }, { timeout: 10_000 })
+    } finally {
+      await stop()
+    }
+    await startHandoffFlowRecovery(deps, report)()
+    expect(report).not.toHaveBeenCalled()
+    const bound = (await readHandoffFlows(q, selected.id)).completionCc!
+    expect(
+      (await q('SELECT id FROM approval_instances WHERE template_id=$1', [templateId])).rows,
+    ).toEqual([{ id: bound.instanceId }])
+    expect(
+      (
+        await q(
+          "SELECT metadata->>'targetId' AS recipient FROM approval_records WHERE instance_id=$1 AND action='cc'",
+          [bound.instanceId],
+        )
+      ).rows,
+    ).toEqual([{ recipient: reviewer }])
   })
 
   it('concurrent creation plus dropped response binds one instance, freezes 3 IDs, and releases only once before downstream approval', async () => {

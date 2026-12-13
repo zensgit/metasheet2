@@ -1,0 +1,39 @@
+{
+  "ok": true,
+  "source": "isolated clone of previously verified wc1 package database",
+  "migrationsBefore": 519,
+  "migrationsAfter": 523,
+  "addedMigrations": [
+    "zzzz20261213070000_multitable_batch_push",
+    "zzzz20261213080000_multitable_batch_results",
+    "zzzz20261213090000_multitable_batch_workflow_config",
+    "zzzz20261213100000_multitable_batch_handler_results"
+  ],
+  "preservedSnapshotSha256": "e8d1a56b30bdfb70d05699f941f3eb210b82e611f69a05b50b13e82f2db2ef4d",
+  "preservedTables": 22,
+  "rowCounts": {
+    "meta_bases": 3,
+    "meta_sheets": 4,
+    "meta_fields": 71,
+    "meta_views": 2,
+    "meta_records": 59,
+    "approval_templates": 3,
+    "approval_template_versions": 3,
+    "approval_published_definitions": 3,
+    "approval_instances": 2,
+    "approval_assignments": 1,
+    "approval_records": 4,
+    "stock_prep_row_handoffs": 1,
+    "stock_prep_row_handoff_items": 3,
+    "stock_prep_row_handoff_events": 6,
+    "stock_prep_row_handoff_notices": 1,
+    "stock_prep_row_handoff_flows": 2,
+    "users": 4,
+    "user_permissions": 22,
+    "user_roles": 8,
+    "spreadsheet_permissions": 0,
+    "record_permissions": 0,
+    "field_permissions": 0
+  },
+  "retroactiveBatchPlans": 0
+}

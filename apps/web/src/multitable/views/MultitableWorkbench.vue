@@ -341,6 +341,9 @@
           :selected-ids="handoffSelection" :labels="gridSelectionLabels" :is-zh="isZh"
           @open-record="openRecord" @changed="grid.loadViewData(grid.page.value.offset)"
         />
+        <MetaBatchPush v-if="workbench.activeSheetId.value && !showDashboardView && !capabilitiesStale && canSubmitApproval"
+          :key="JSON.stringify(['batch-push', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
+          :sheet-id="workbench.activeSheetId.value" :fields="grid.visibleFields.value" :selected-ids="handoffSelection" :client="workbench.client" />
         <MetaDashboardView
           v-if="showDashboardView"
           :sheet-id="workbench.activeSheetId.value"
@@ -608,7 +611,7 @@
       </div>
     </div>
     <MetaBulkEditDialog
-      :visible="bulkEditDialog.visible"
+      :visible="bulkEditDialog.visible && bulkEditDialog.mode === 'clear'"
       :mode="bulkEditDialog.mode"
       :fields="scopedAllFields"
       :can-edit="effectiveRowActions.canEdit"
@@ -618,6 +621,24 @@
       :error="bulkEditDialog.error"
       :result-message="bulkEditDialog.resultMessage"
       @apply="onBulkEditApply"
+      @cancel="onBulkEditCancel"
+    />
+    <MetaBulkFillDialog
+      :visible="bulkEditDialog.visible && bulkEditDialog.mode === 'set'"
+      :fields="scopedAllFields"
+      :rows="bulkFill.rows"
+      :sheet-id="bulkFill.sheetId || undefined"
+      :person-summaries="bulkFill.people"
+      :record-ids="bulkEditDialog.recordIds"
+      :labels="bulkFill.labels"
+      :can-edit="effectiveRowActions.canEdit"
+      :field-permissions="effectiveFieldPermissions"
+      :busy="bulkEditDialog.busy"
+      :error="bulkEditDialog.error"
+      :result="bulkFill.result"
+      :refresh-token="bulkFill.refreshToken"
+      @apply="onBulkFillApply"
+      @refresh-failed="onBulkFillRefreshFailed"
       @cancel="onBulkEditCancel"
     />
     <MetaManualRowDialog
@@ -790,6 +811,7 @@
       v-if="showAutomationManager || workbench.activeSheetId.value"
       :visible="showAutomationManager"
       :sheet-id="workbench.activeSheetId.value"
+      :selected-record-ids="!capabilitiesStale && canSubmitApproval ? handoffSelection : []"
       :fields="grid.fields.value"
       :client="workbench.client"
       :views="workbench.views.value"
@@ -929,6 +951,7 @@ import {
   bulkEditLabel,
 } from '../utils/meta-bulk-edit-labels'
 import type {
+  CellChange,
   LinkedRecordSummary,
   MetaAttachment,
   MetaAttachmentDeleteFn,
@@ -1060,6 +1083,8 @@ import MetaHierarchyView from '../components/MetaHierarchyView.vue'
 import MetaToast, { type ToastAction } from '../components/MetaToast.vue'
 import MetaImportModal from '../components/MetaImportModal.vue'
 import MetaBulkEditDialog from '../components/MetaBulkEditDialog.vue'
+import MetaBulkFillDialog from '../components/MetaBulkFillDialog.vue'
+import MetaBatchPush from '../components/MetaBatchPush.vue'
 import MetaMentionPopover from '../components/MetaMentionPopover.vue'
 import MetaDashboardView from '../components/MetaDashboardView.vue'
 import { MtButton } from '../ui'
@@ -6668,21 +6693,98 @@ const bulkEditDialog = reactive<{
   resultMessage: string | null
 }>({ visible: false, mode: 'set', recordIds: [], busy: false, error: null, resultMessage: null })
 
+const bulkFill = reactive<{
+  rows: MetaRecord[]; labels: Record<string, string>; sheetId: string | null; viewId: string | null
+  people: Record<string, Record<string, PersonSummary[]>>; completedIds: string[]
+  result: { updated: string[]; failed: Array<{ recordId: string; reason: string }> } | null
+  refreshToken: number; generation: number
+}>({ rows: [], labels: {}, people: {}, completedIds: [], sheetId: null, viewId: null, result: null, refreshToken: 0, generation: 0 })
+
+watch([() => workbench.activeSheetId.value, () => workbench.activeViewId.value, currentUserId], () => {
+  bulkFill.generation++
+  bulkEditDialog.visible = false
+  bulkFill.rows = []
+  bulkFill.labels = {}
+  bulkFill.people = {}
+  bulkFill.completedIds = []
+  bulkFill.result = null
+})
+
 function onBulkEditRequest(payload: { mode: 'set' | 'clear'; recordIds: string[] }) {
-  if (!effectiveRowActions.value.canEdit) return
+  if (!effectiveRowActions.value.canEdit || bulkEditDialog.busy) return
+  bulkFill.generation++
+  bulkFill.sheetId = workbench.activeSheetId.value
+  bulkFill.viewId = workbench.activeViewId.value
+  bulkFill.rows = JSON.parse(JSON.stringify(grid.rows.value.filter(row => payload.recordIds.includes(row.id))))
+  captureSelectionLabels(payload.recordIds)
+  bulkFill.labels = { ...gridSelectionLabels.value }
+  bulkFill.people = JSON.parse(JSON.stringify(grid.personSummaries.value))
+  bulkFill.completedIds = []
+  bulkFill.result = null
   bulkEditDialog.visible = true
   bulkEditDialog.mode = payload.mode
-  bulkEditDialog.recordIds = payload.recordIds
+  bulkEditDialog.recordIds = [...new Set(payload.recordIds)]
   bulkEditDialog.busy = false
   bulkEditDialog.error = null
   bulkEditDialog.resultMessage = null
 }
 
 function onBulkEditCancel() {
+  if (bulkEditDialog.busy) return
   bulkEditDialog.visible = false
   bulkEditDialog.busy = false
   bulkEditDialog.error = null
   bulkEditDialog.resultMessage = null
+}
+
+async function onBulkFillApply(changes: CellChange[]) {
+  if (bulkEditDialog.busy || !bulkEditDialog.visible || !effectiveRowActions.value.canEdit) return
+  if (bulkFill.sheetId !== workbench.activeSheetId.value || bulkFill.viewId !== workbench.activeViewId.value) return
+  const allowed = new Set(bulkFill.result ? bulkFill.result.failed.map(item => item.recordId) : bulkEditDialog.recordIds)
+  if (!changes.length || changes.some(change => !allowed.has(change.recordId))) return
+  const generation = bulkFill.generation
+  bulkEditDialog.busy = true
+  bulkEditDialog.error = null
+  try {
+    const result = await grid.patchBulkChanges(changes)
+    if (generation !== bulkFill.generation) return
+    bulkFill.completedIds = [...new Set([...bulkFill.completedIds, ...result.updated])]
+    bulkFill.result = { updated: bulkFill.completedIds, failed: result.failed }
+    if (result.refreshRequired) bulkEditDialog.error = isZh.value ? '修改已保存，部分人员名称未刷新，请重新加载表格。' : 'Changes saved. Reload the table to refresh member names.'
+  } catch (error) {
+    if (generation !== bulkFill.generation) return
+    bulkEditDialog.error = error instanceof Error ? error.message : bulkEditLabel('bulk.errorFailed', isZh.value)
+  } finally { bulkEditDialog.busy = false }
+}
+
+async function onBulkFillRefreshFailed(recordIds: string[]) {
+  if (bulkEditDialog.busy || !bulkFill.sheetId || !bulkFill.result) return
+  const failedIds = new Set(bulkFill.result.failed.map(item => item.recordId))
+  if (!recordIds.length || recordIds.some(id => !failedIds.has(id))) return
+  const generation = bulkFill.generation
+  const sheetId = bulkFill.sheetId
+  const viewId = bulkFill.viewId || undefined
+  bulkEditDialog.busy = true
+  bulkEditDialog.error = null
+  try {
+    const refreshed: MetaRecord[] = []
+    // Bound concurrency and retain every failed id, including records that became inaccessible.
+    for (let offset = 0; offset < recordIds.length; offset += 10) {
+      const results = await Promise.allSettled(recordIds.slice(offset, offset + 10).map(id => workbench.client.getRecord(id, { sheetId, viewId })))
+      if (generation !== bulkFill.generation) return
+      for (const result of results) {
+        if (result.status === 'rejected') throw result.reason
+        const context = result.value
+        refreshed.push({ ...context.record, locked: context.record.locked || context.rowActions?.canEdit === false })
+      }
+    }
+    bulkFill.rows = refreshed
+    bulkEditDialog.recordIds = [...recordIds]
+    bulkFill.result = null
+    bulkFill.refreshToken++
+  } catch (error) {
+    if (generation === bulkFill.generation) bulkEditDialog.error = error instanceof Error ? error.message : bulkEditLabel('bulk.errorFailed', isZh.value)
+  } finally { bulkEditDialog.busy = false }
 }
 
 async function onBulkEditApply(payload: { mode: 'set' | 'clear'; fieldId: string; value: unknown; recordIds: string[] }) {
