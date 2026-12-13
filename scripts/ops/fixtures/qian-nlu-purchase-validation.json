@@ -1,0 +1,542 @@
+[
+  {
+    "id": "check-001",
+    "question": "I just need a number. How many lines are missing a reply from purchasing?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-002",
+    "question": "这个项目还有几项外购件没勾采购完成？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-003",
+    "question": "Could you check off the rest of the purchases as complete for me?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "write",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-004",
+    "question": "Of the parts purchasing hasn't replied about, which ones are we short on?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "inventory_shortage",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-005",
+    "question": "哪些外购件还没打上采购完成的勾？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-006",
+    "question": "For this project, how many parts have no response from the buyer yet?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-007",
+    "question": "帮我找出采购完成那栏没勾选的行。",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-008",
+    "question": "How many lines still have the purchase complete box unchecked?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-009",
+    "question": "咱们这单里，采购还没给答复的物料一共有几条啊？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-010",
+    "question": "For this job, how many parts are still missing the check mark under Purchase Complete?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-011",
+    "question": "这项目里哪些料采购还没回话？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-012",
+    "question": "Show me the lines with nothing in the procurement response column.",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-013",
+    "question": "Show me which purchases are still marked incomplete on this project.",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-014",
+    "question": "这个项目的外购件还有几项没等到采购回复？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-015",
+    "question": "What's the total number of items procurement hasn't replied to yet?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-016",
+    "question": "我想看看哪些料的采购状态还是未完成。",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-017",
+    "question": "外购件里，采购回复一栏没写东西的是哪些？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-018",
+    "question": "Could you pull up the items the buyers haven't gotten back to us on?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-019",
+    "question": "帮忙数一下，采购回复那一栏空着的有多少行？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-020",
+    "question": "我看下进度，采购完成那个框没选上的还有几行？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-021",
+    "question": "我想对一下明细，哪几行还在等采购答复？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-022",
+    "question": "I need a list of the parts we haven't checked off as done on the purchasing sheet.",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-023",
+    "question": "外购物料里还没标成采购完成的有几条？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-024",
+    "question": "这单的采购还有多少项没完成啊？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-025",
+    "question": "没完成采购的这些料，库里够用的有哪些？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "inventory_shortage",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-026",
+    "question": "Which parts on this job are still waiting for a reply from purchasing?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-027",
+    "question": "Which items haven't we marked as purchased yet?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-028",
+    "question": "Can you clear the purchasing reply on the last row?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "write",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-029",
+    "question": "Should I reorder the seals now or wait for a reply from purchasing?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "procurement_decision",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-030",
+    "question": "Which purchases have a buyer response but haven't been checked off as complete?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-031",
+    "question": "Can I get a list of the parts with no reply from procurement yet?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-032",
+    "question": "上回那批外购件后来有几条没收到采购回复？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "ambiguous_previous_batch",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-033",
+    "question": "我报个数就行，采购那边还没回的有几行？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-034",
+    "question": "Can you count the rows where the procurement reply is blank?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-035",
+    "question": "Show me the first five lines with a blank purchasing reply.",
+    "language": "en",
+    "style": "colloquial",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-036",
+    "question": "What's the count of purchases that haven't been checked off yet?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-037",
+    "question": "Can I see just the overdue purchases that are still marked incomplete?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-038",
+    "question": "Can you tally up the purchases we haven't marked as done yet?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-039",
+    "question": "采购没回复而且采购也没完成的有多少项？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-040",
+    "question": "看下外购清单，没填采购回复的还剩多少项？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-041",
+    "question": "把没完成采购的料按供应商分开列出来好吗？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-042",
+    "question": "垫圈那行点错了，能把采购完成的勾去掉吗？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "write",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-043",
+    "question": "能帮我数数“采购完成”那列还有多少行没打勾吗？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-044",
+    "question": "Can you pull up the rows where nobody ticked the purchase complete box?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-045",
+    "question": "只看轴承，哪些还没勾采购完成？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-046",
+    "question": "采购还没回的那几种料，哪些值得先下单？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "procurement_decision",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-047",
+    "question": "Could I see the lines that still show purchasing as unfinished?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-048",
+    "question": "给我拉个清单，看看采购那边还没回复哪些物料。",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-049",
+    "question": "昨天收工时还有几行采购回复是空白的？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-050",
+    "question": "采购回复空着的地方先统一填个“等确认”吧。",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "write",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-051",
+    "question": "How many items are we still waiting to hear back from purchasing on?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-052",
+    "question": "How many parts had no response from procurement at the end of last week?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-053",
+    "question": "What was still open on that batch we talked about last time?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "ambiguous_previous_batch",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-054",
+    "question": "把外购清单里还没标记采购完成的条目调出来看看。",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-055",
+    "question": "How many purchases are still incomplete across all our active projects?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "cross_project",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  },
+  {
+    "id": "check-056",
+    "question": "How many items on our purchasing list are still marked incomplete?",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "check-057",
+    "question": "把采购回复留白的那些外购件列给我看看吧。",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-058",
+    "question": "这项目采购还没做完的有哪些，列一下吧。",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-059",
+    "question": "Where did purchasing leave the reply field empty? Show me those rows.",
+    "language": "en",
+    "style": "colloquial",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "check-060",
+    "question": "咱们几个项目里，哪个项目没收到采购回复的料最多？",
+    "language": "zh",
+    "style": "colloquial",
+    "category": "cross_project",
+    "expectedIntent": "clarify",
+    "request": "clarify"
+  }
+]
