@@ -202,7 +202,7 @@ import { onAuthSessionSwitch, readAuthSessionSignature } from '../../../composab
 import { useLocale } from '../../../composables/useLocale'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import {
-  BOARD_QUESTIONS, answerBoardQuestion, isChangeQuestion, isProcurementQuestion, resolveBoardQuestion, resolvePurchaseCommand,
+  BOARD_QUESTIONS, answerBoardQuestion, isChangeQuestion, isProcurementQuestion, routeBoardQuestion, type PurchaseCommand,
   type ProjectSummaryQuestionId, type ChangeQuestionId,
 } from '../../../services/integration/stockPreparation/boardAssistant'
 import { readStockPreparationProjectBoard, type StockPreparationProjectBoard, type StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
@@ -358,7 +358,7 @@ function followUp(text: string) {
 
 // Resolve against the current filter definition. A follow-up never asks the model to
 // interpret a selection, and reads go through the same scope checks as the first turn.
-function handlePurchaseCommand(command: NonNullable<ReturnType<typeof resolvePurchaseCommand>>) {
+function handlePurchaseCommand(command: PurchaseCommand) {
   if (command === 'reset') {
     reset()
     return
@@ -400,20 +400,15 @@ function handlePurchaseCommand(command: NonNullable<ReturnType<typeof resolvePur
 
 function submit() {
   if (sessionChanged() || busy.value || creating.value) return
-  const command = resolvePurchaseCommand(question.value)
-  if (command) return handlePurchaseCommand(command)
-  const text = question.value.trim().toLowerCase().replace(/[。.!！?？]+$/, '').trimEnd()
-  const intent = resolveBoardQuestion(question.value)
-  if (!intent) {
-    const submitted = question.value
-    reset()
-    question.value = submitted
-    if (['上一批', '上一批呢', 'previous batch'].includes(text)) notice.value = 'batch'
-    else if (props.target?.sheetId && props.target.viewId) void interpretQuestion(submitted)
-    else notice.value = 'unsupported'
-    return
-  }
-  void ask(intent)
+  const route = routeBoardQuestion(question.value)
+  if (route.kind === 'command') return handlePurchaseCommand(route.command)
+  if (route.kind === 'question') return void ask(route.intent)
+  const submitted = question.value
+  reset()
+  question.value = submitted
+  if (route.kind === 'batch') notice.value = 'batch'
+  else if (props.target?.sheetId && props.target.viewId) void interpretQuestion(submitted)
+  else notice.value = 'unsupported'
 }
 
 function matchesInterpretationTarget(board: StockPreparationProjectBoard, target: StockPreparationFillTarget) {

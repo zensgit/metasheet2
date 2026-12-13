@@ -77,6 +77,20 @@ export function isProcurementQuestion(id: BoardQuestionId): id is ProcurementQue
   return id === 'unanswered_purchases' || id === 'unfinished_purchases'
 }
 
+// Register whole questions only. Extra qualifiers (other projects, dates, writes)
+// must never be stripped to make a supported question match.
+function purchaseQuestions(states: string[], englishStates: string[]) {
+  const zh = ['采购项', '外购项', '外购件', '采购'].flatMap(item =>
+    states.flatMap(state => [
+      `哪些${item}${state}`, `${item}有哪些${state}`, `${state}的${item}有哪些`,
+    ]),
+  )
+  const en = ['purchases', 'purchased items', 'purchase lines'].flatMap(item =>
+    englishStates.map(state => `which ${item} ${state}`),
+  )
+  return [...zh, ...en]
+}
+
 const EXTRA_ALIASES: Record<BoardQuestionId, readonly string[]> = {
   active_rows: [
     '有多少有效备料行',
@@ -94,8 +108,20 @@ const EXTRA_ALIASES: Record<BoardQuestionId, readonly string[]> = {
   bom_review_candidates: ['BOM 改版复核', '按图号查备料', 'Review a BOM change'],
   live_changes: ['上次变了什么', '当前刷新计划是什么', '上次刷新变了什么'],
   archive_changes: ['上次归档变了什么', '有哪些归档变化'],
-  unanswered_purchases: ['查未回复', '哪些采购项还没回复', '哪些外购项未回复', '哪些外购项还没有采购回复'],
-  unfinished_purchases: ['查未完成', '哪些外购项未完成', '哪些采购尚未完成'],
+  unanswered_purchases: [
+    '查未回复', '哪些外购项还没有采购回复', '供应商还有哪些没回的',
+    ...purchaseQuestions(
+      ['未回复', '没回复', '还没回复', '还没收到回复', '还没回音', '尚未收到回复'],
+      ['are awaiting a reply', 'have no reply', 'are still waiting for a reply'],
+    ),
+  ],
+  unfinished_purchases: [
+    '查未完成',
+    ...purchaseQuestions(
+      ['未完成', '尚未完成', '还没完成', '没做完', '还没做完', '还没办完'],
+      ['are unfinished', 'are still unfinished', 'are marked incomplete'],
+    ),
+  ],
   missing_components: ['缺哪些件', 'BOM 缺哪些件', '哪些零件找不到', 'Which components are missing', 'Which BOM parts are missing'],
   handoff_status: ['轮到谁', '现在轮到谁', '项目轮到哪个部门', 'Who is next', 'Whose turn is it'],
   warehouse_status: ['仓库完成情况', '仓库处理完了吗', '仓库还有多少没完成', 'Is warehouse work complete', 'What is the warehouse completion status'],
@@ -108,7 +134,7 @@ const EXTRA_ALIASES: Record<BoardQuestionId, readonly string[]> = {
 }
 
 function normalizeQuestion(text: string): string {
-  return text.trim().toLowerCase().replace(/[?？]+$/, '').trimEnd()
+  return text.trim().toLowerCase().replace(/[。.!！?？]+$/, '').trimEnd()
 }
 
 const EXACT_QUESTIONS = new Map<string, BoardQuestionId>()
@@ -128,8 +154,14 @@ export function resolveBoardQuestion(text: string): BoardQuestionId | null {
 // Follow-ups are local commands, separate from the questions a model may suggest.
 const purchaseCommands = {
   purchased: ['只看外购', '只看外购项', '只看外购的', 'only purchased items', 'purchased items only'],
-  unanswered: ['其中哪些还没回复', '其中哪些未回复', '只看未回复的', 'which of these are awaiting a reply', 'which of these have no reply'],
-  unfinished: ['其中哪些还没完成', '其中哪些未完成', '只看未完成的', 'which of these are unfinished', 'which of these are still unfinished'],
+  unanswered: [
+    '其中哪些还没回复', '其中哪些未回复', '只看未回复的', '这批里哪些还没回', '这里面还有哪些没回',
+    'which of these are awaiting a reply', 'which of these have no reply',
+  ],
+  unfinished: [
+    '其中哪些还没完成', '其中哪些未完成', '只看未完成的', '这批里还有哪些没做完', '这里面还有哪些没做完',
+    'which of these are unfinished', 'which of these are still unfinished',
+  ],
   count: ['还有几条', '还有多少条', '其中有几条', 'how many are left', 'how many are there'],
   refresh: ['重新查询', '再查一次', '刷新结果', 'refresh results', 'check again'],
   deadline: [
@@ -140,14 +172,27 @@ const purchaseCommands = {
   share: ['保存共享筛选视图', '保存筛选视图', 'save a shared filtered view'],
   reset: ['清空上下文', '重新开始', 'start over', 'clear context'],
 }
-type PurchaseCommand = keyof typeof purchaseCommands
+export type PurchaseCommand = keyof typeof purchaseCommands
 const commandByPhrase = new Map<string, PurchaseCommand>()
 for (const key of Object.keys(purchaseCommands) as PurchaseCommand[]) {
   for (const phrase of purchaseCommands[key]) commandByPhrase.set(phrase, key)
 }
 
 export function resolvePurchaseCommand(text: string): PurchaseCommand | undefined {
-  return commandByPhrase.get(text.trim().toLowerCase().replace(/[。.!！?？]+$/, '').trimEnd())
+  return commandByPhrase.get(normalizeQuestion(text))
+}
+
+// The offline evaluator and the panel share this boundary. Only the panel may request a model suggestion.
+export function routeBoardQuestion(text: string) {
+  const command = resolvePurchaseCommand(text)
+  if (command) return { kind: 'command', command } as const
+  const intent = resolveBoardQuestion(text)
+  if (intent) return { kind: 'question', intent } as const
+  if ([
+    '上一批', '上一批呢', '上一批有哪些变化', '上一批有什么变化', '上一批变了什么',
+    'previous batch', 'last batch', 'what changed from the last batch', 'what changed since the previous batch',
+  ].includes(normalizeQuestion(text))) return { kind: 'batch' } as const
+  return { kind: 'unrecognized' } as const
 }
 
 function validCount(value: number): boolean {

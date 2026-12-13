@@ -3,6 +3,7 @@ import {
   BOARD_QUESTIONS,
   answerBoardQuestion,
   resolveBoardQuestion,
+  routeBoardQuestion,
 } from '../src/services/integration/stockPreparation/boardAssistant'
 import type { StockPreparationProjectBoard } from '../src/services/integration/stockPreparation/projectBoard'
 
@@ -78,6 +79,22 @@ describe('board question resolution', () => {
     expect(resolveBoardQuestion('How many active rows are there, and how many decisions are pending?')).toBeNull()
     expect(resolveBoardQuestion('   ')).toBeNull()
     expect(resolveBoardQuestion('x'.repeat(241))).toBeNull()
+  })
+
+  it('distinguishes a fresh purchase query, a scoped follow-up and an ambiguous batch', () => {
+    expect(routeBoardQuestion('还没收到回复的外购件有哪些？')).toEqual({ kind: 'question', intent: 'unanswered_purchases' })
+    expect(routeBoardQuestion('Which purchased items are still unfinished?')).toEqual({ kind: 'question', intent: 'unfinished_purchases' })
+    expect(routeBoardQuestion('这批里还有哪些没做完？')).toEqual({ kind: 'command', command: 'unfinished' })
+    expect(routeBoardQuestion('上一批有什么变化？')).toEqual({ kind: 'batch' })
+    expect(routeBoardQuestion('What changed since the previous batch?')).toEqual({ kind: 'batch' })
+  })
+
+  it.each([
+    '别的项目哪些外购件还没回复？', '哪些采购项还没办完？帮我改成完成。',
+    '这批里还有哪些没做完？按供应商分组。', 'Which purchase lines are unfinished in all projects?',
+    'Which purchases are awaiting a reply and incomplete?',
+  ])('keeps qualifiers out of the local query and follow-up routes for %s', text => {
+    expect(routeBoardQuestion(text)).toEqual({ kind: 'unrecognized' })
   })
 })
 
