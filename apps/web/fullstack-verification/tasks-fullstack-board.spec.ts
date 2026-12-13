@@ -19,10 +19,17 @@ async function createTask(info: TestInfo, prefix: string) {
 test('signing in from the login page shows the tasks navigation entry', async ({ page, browserName }, info) => {
   const password = process.env.TASKS_TEST_PASSWORD
   if (!password) throw new Error('TASKS_TEST_PASSWORD is required for the login walk')
+  const user = account(`signin_${browserName}`)
   await page.goto('/login')
-  await page.getByLabel('账号', { exact: true }).fill(account(`signin_${browserName}`).email)
+  await page.getByLabel('账号', { exact: true }).fill(user.email)
   await page.getByLabel('密码', { exact: true }).fill(password)
-  await page.getByRole('button', { name: '登录', exact: true }).click()
+  const [login] = await Promise.all([
+    page.waitForResponse(res => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/auth/login'),
+    page.getByRole('button', { name: '登录', exact: true }).click(),
+  ])
+  expect(login.status()).toBe(200)
+  const result = await login.json()
+  expect(result.success === true && result.data?.user?.id === user.id).toBe(true)
   await expect(page).toHaveURL('/home')
   await expect(page.getByTestId('nav-tasks')).toBeVisible()
   await expect(page.getByTestId('nav-tasks')).toHaveAttribute('href', '/tasks')
@@ -188,7 +195,15 @@ test.describe('user without a tasks role', () => {
   test.use({ storageState: async ({}, use) => { await use(statePath('no_role')) } })
 
   test('the tasks route redirects home and the navigation has no tasks entry', async ({ page }, info) => {
-    await page.goto('/tasks')
+    const [me] = await Promise.all([
+      page.waitForResponse(res => res.request().method() === 'GET' && new URL(res.url()).pathname === '/api/auth/me'),
+      page.goto('/tasks'),
+    ])
+    expect(me.status()).toBe(200)
+    const { data } = await me.json()
+    expect(data?.user?.id === account('no_role').id).toBe(true)
+    expect(data.features.tasks).toBe(true)
+    expect((data.user.permissions ?? []).includes('tasks:read')).toBe(false)
     await expect(page).toHaveURL('/home')
     await expect(page.getByTestId('nav-brand-link')).toBeVisible()
     await expect(page.getByTestId('nav-tasks')).not.toBeAttached()

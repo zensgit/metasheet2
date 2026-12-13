@@ -43,6 +43,20 @@ test('the saved badge scope counts an overdue assignment and excludes a future o
     await expect(option).toBeChecked()
     expect(await readCount(page)).toBe(before + 1)
     await page.screenshot({ path: testInfo.outputPath('tasks-fullstack-badge-scope.png') })
+
+    // Both enabled scopes count the same distant dates. Switching off must hide a known nonzero badge.
+    const off = page.getByTestId('tasks-settings-badge-scope-off')
+    await off.check()
+    await page.getByTestId('tasks-settings-save').click()
+    await expect(page.getByTestId('tasks-settings-saved')).toBeVisible()
+    await page.reload()
+    await expect(off).toBeChecked()
+    const badge = page.getByTestId('tasks-todo-badge')
+    await expect(badge).toHaveAttribute('data-state', 'ready')
+    await expect(badge).toHaveAttribute('data-scope', 'off')
+    await expect(badge).toHaveAttribute('data-count', '0')
+    await expect(badge).toHaveText('')
+    await page.screenshot({ path: testInfo.outputPath('tasks-fullstack-badge-off.png') })
   } finally {
     await apiAs('member_a', 'PATCH', '/api/task-settings', { badgeScope })
   }
