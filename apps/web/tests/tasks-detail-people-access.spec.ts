@@ -684,6 +684,50 @@ describe('Retrying task people lookups', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it.each(['forbidden', 'not_found', 'error'] as const)('drops a queued member lookup when the open task reloads as %s', async (kind) => {
+    mocks.apiFetch.mockResolvedValueOnce(response(500))
+    await mount()
+    expect(lookupUrls()).toEqual([taskMemberUrl])
+    expect(vi.getTimerCount()).toBe(1)
+
+    mocks.getTask.mockResolvedValueOnce({ kind })
+    await refreshDetail()
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(70_000)
+    expect(lookupUrls()).toEqual([taskMemberUrl])
+  })
+
+  it('keeps a queued member lookup while the open task is still reloading', async () => {
+    mocks.apiFetch.mockResolvedValueOnce(response(500))
+    await mount()
+    mocks.getTask.mockReturnValueOnce(deferred<GetTaskResult>().promise)
+    await refreshDetail()
+    expect(mocks.getTask).toHaveBeenCalledTimes(2)
+
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(lookupUrls()).toEqual([taskMemberUrl])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(lookupUrls()).toEqual([taskMemberUrl, taskMemberUrl])
+  })
+
+  it('looks up the members again when the task is opened again after a failed reload', async () => {
+    mocks.apiFetch.mockResolvedValueOnce(response(500))
+    await mount()
+    mocks.getTask.mockResolvedValueOnce({ kind: 'forbidden' })
+    await refreshDetail()
+
+    mocks.getTask.mockResolvedValueOnce({ kind: 'ok', task: task({
+      id: 'task-b', canEdit: false, assignees: [], followers: [],
+    }) })
+    await router.push('/tasks/task-b')
+    await flush()
+    expect(lookupUrls()).toEqual([taskMemberUrl])
+    await router.push('/tasks/task-a')
+    await flush()
+    expect(lookupUrls()).toEqual([taskMemberUrl, taskMemberUrl])
+    expect(marks()).toHaveLength(4)
+  })
+
   it('sends no retry after the detail page unmounts', async () => {
     mocks.apiFetch.mockResolvedValueOnce(response(500))
     await mount()

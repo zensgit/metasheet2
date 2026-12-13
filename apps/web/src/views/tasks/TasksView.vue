@@ -1179,6 +1179,12 @@ watch([taskId, detailResult, followersState], ([id, state, followers]) => {
     memberTaskId = id
     memberCanEdit = false
   }
+  // After a failed read the page shows no member of this task, so its names and any queued lookup are dropped.
+  if (state.kind === 'forbidden' || state.kind === 'not_found' || state.kind === 'error') {
+    memberPeople.clear()
+    memberCanEdit = false
+    return
+  }
   // A refresh's loading state does not change the last known edit permission.
   if (!id || state.kind !== 'ok' || state.task.id !== id) return
   const canEdit = state.task.canEdit === true
