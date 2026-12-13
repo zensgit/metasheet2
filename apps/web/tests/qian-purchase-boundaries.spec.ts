@@ -71,6 +71,18 @@ describe('purchase reads on the current project board', () => {
     ['外购清单中采购完成未勾选的记录数是多少？', 'unfinished_purchases', true],
     ['Count the externally sourced parts for this job with no response from purchasing.', 'unanswered_purchases', true],
     ['Which of the bought-in items on this project are still marked incomplete?', 'unfinished_purchases', false],
+    ["Which parts hasn't the procurement team answered yet?", 'unanswered_purchases', false],
+    ['How many rows has purchasing still not replied to?', 'unanswered_purchases', true],
+    ['Can you show me the items the buyers have yet to respond to?', 'unanswered_purchases', false],
+    ["Which items are we still waiting for the buyer to get back to us on?", 'unanswered_purchases', false],
+    ['How many purchase order lines have yet to get a response?', 'unanswered_purchases', true],
+    ["What's still left to purchase on this job?", 'unfinished_purchases', false],
+    ['Could you count the parts we still have to buy?', 'unfinished_purchases', true],
+    ['Which materials are still to be purchased?', 'unfinished_purchases', false],
+    ['How many items still need to be bought?', 'unfinished_purchases', true],
+    ['Show the parts the buying team still has to mark as done.', 'unfinished_purchases', false],
+    ['How many purchases are still missing the completion check mark?', 'unfinished_purchases', true],
+    ['Count the purchase order lines that have not been closed out.', 'unfinished_purchases', true],
   ] as const)('distinguishes a row count from a list for %s', (text, intent, count) => {
     expect(routeBoardQuestion(text)).toEqual({ kind: 'question', intent })
     expect(isPurchaseCountRequest(text)).toBe(count)
@@ -81,6 +93,8 @@ describe('purchase reads on the current project board', () => {
     ['How many of these are still unfinished?', 'unfinished', true],
     ['这几条里哪几条没办完？', 'unfinished', false],
     ['Which of these have no reply?', 'unanswered', false],
+    ["Which of these hasn't purchasing replied to?", 'unanswered', false],
+    ['How many of those do we still need to buy?', 'unfinished', true],
   ] as const)('keeps the filter and count wording separate in %s', (text, command, count) => {
     expect(routeBoardQuestion(text)).toEqual({ kind: 'command', command })
     expect(isPurchaseCountRequest(text)).toBe(count)
@@ -90,6 +104,24 @@ describe('purchase reads on the current project board', () => {
     // Only matching lines can be counted. People, units and totals need different data.
     '帮我数下还有几个采购员没回复。',
     'How many buyers have unfinished purchases?',
+    'Who still has unanswered purchases?',
+    'Which buyers have not finished?',
+    'How many people have unfinished purchase lines?',
+    'What is the cost of what is left to buy?',
+    'What quantity is left to buy?',
+    'What should we do about what is left to buy?',
+    'How many units do we still need to buy?',
+    "Which items hasn't the warehouse replied to?",
+    "Which lines hasn't purchasing replied to since last month?",
+    'Which items has purchasing replied to?',
+    'Count the parts the team needs to buy for another job.',
+    'What do we have to buy for supplier "Blue"?',
+    'What do we still need to buy and what has been paid for?',
+    'How much is still left to buy?',
+    'Buy the remaining parts for me.',
+    "What's still left to purchase under this contract?",
+    'Show what was left to buy yesterday.',
+    "Which items hasn't purchasing replied to and marked done?",
     'How many of our buyers have not been checked off?',
     'How many of these buyers haven’t been checked off?',
     'Please show procurement as unfinished.',

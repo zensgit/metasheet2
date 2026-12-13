@@ -228,7 +228,7 @@ function chineseRequest(text: string) {
 // Match one complete line subject after the request verb. A bare "items" or
 // "orders" still needs a purchase-specific predicate. Leave unknown modifiers
 // in the frame so a query for a subset never becomes a project-wide read.
-const lineNoun = /(?:items?|lines?|parts?|rows?|orders?|records?|materials?|requests?)/
+const lineNoun = /(?:items?|lines?|parts?|rows?|order lines?|orders?|records?|materials?|requests?)/
 const buying = /(?:purchase|purchasing|procurement)/
 const external = /(?:external|outside|outsourced)/
 const sourced = /(?:externally (?:sourced|purchased)|bought-in|buy-in|purchased|outsourced)/
@@ -247,7 +247,8 @@ function englishRequest(text: string) {
     .replace(/\bbuyer (reply|response) (box|field|column)\b/, 'purchasing $1 $2')
     .replace(/\bthe buying team (?=hasn't|has not)/, 'purchasing ')
     .replace(enCurrent, '')
-    .replace(/^(?:please )?(?:(?:could|would|can) you (?:please )?|(?:can|could) i see )?/, '').replace(/,? please$/, '')
+    .replace(/^(?:please )?(?:(?:could|would|can) you (?:please )?)?/, '').replace(/,? please$/, '')
+    .replace(/^(?:can|could) i see /, 'show ')
     .replace(/^(?:(?:i'd like|i would like|i want) to (?:see|know|check)|let me see) /, 'show ')
     .replace(/^(?:i need|i'd like|i want|(?:can|could) i get) (?:a |the )?list of /, 'list ')
     .replace(/^tally(?: up)? /, 'count ')
@@ -267,6 +268,42 @@ function englishRequest(text: string) {
   return prefix + request.slice(prefix.length).replace(purchaseSubject, 'purchases')
 }
 
+// In a question the auxiliary can precede the team instead of following it.
+// Match the row, actor and predicate separately, keeping every other restriction
+// in the input. "Which buyers" and "how many units" are never row subjects.
+const buyer = /(?:the |our )?(?:(?:purchasing|procurement)(?: team)?|buying team|buyers?)/
+const negative = /(?:hasn't|haven't|(?:has|have) (?:still )?not)/
+const replyAction = /(?:answered|replied(?: to)?|responded(?: to)?|got(?:ten)? back to us (?:on|about))/
+const missingReply = new RegExp('^(?:'
+  + '(?:' + negative.source + ' ' + buyer.source + '|' + buyer.source + ' (?:still )?' + negative.source + ') (?:yet )?' + replyAction.source
+  + '|(?:has|have) ' + buyer.source + ' (?:still )?not (?:yet )?' + replyAction.source
+  + '|' + buyer.source + ' (?:has|have) yet to (?:answer|respond to|reply to)'
+  + '|(?:are we |we are |are )?(?:still )?waiting (?:for|on) ' + buyer.source + ' to (?:answer|respond|reply|get back to us)(?: on| about)?'
+  + ')(?: yet)?$')
+const pendingCompletion = new RegExp('^' + buyer.source
+  + ' (?:still )?(?:has|have|needs?) to mark (?:as )?(?:done|complete)$')
+
+function spokenEnglishCondition(text: string, relative: boolean): Condition | undefined {
+  const prefix = enWhich.exec(text)?.[0]
+  if (!relative && !prefix) return
+  const body = text.slice(prefix?.length ?? 0)
+  const row = /^(?:all )?(?:the |our )?(purchases|items|parts|lines|rows|materials|records) (?:that |which )?/.exec(body)
+  if (!row && !relative && prefix !== 'what ' && prefix !== "what's ") return
+  const predicate = body.slice(row?.[0].length ?? 0)
+  if (missingReply.test(predicate)) return 'unanswered'
+  if (pendingCompletion.test(predicate)) return 'unfinished'
+  if (/^(?:are |is )?(?:still )?(?:left |remaining )to (?:buy|purchase)$/.test(predicate)
+    || /^(?:are |is )?(?:still )?to be (?:bought|purchased)$/.test(predicate)
+    || /^(?:(?:do )?we )?(?:still )?(?:need|have) to (?:buy|purchase|be bought|be purchased)$/.test(predicate)
+    || /^(?:are |is )?(?:still )?(?:left|remaining) for (?:purchasing|procurement)$/.test(predicate)) return 'unfinished'
+
+  // A reply or completion predicate without a buyer requires a purchase row.
+  if (row?.[1] !== 'purchases' && !relative) return
+  if (/^(?:have|has) yet to (?:get|receive) (?:a |any )?(?:response|reply)$/.test(predicate)) return 'unanswered'
+  if (/^(?:are )?(?:still )?(?:missing|without) (?:the |a )?completion (?:check ?mark|tick)$/.test(predicate)
+    || /^(?:have not|haven't|are not|aren't) (?:yet )?(?:been )?closed out(?: yet)?$/.test(predicate)) return 'unfinished'
+}
+
 function parseSingleRead(text: string, zh: boolean): PurchaseRead | undefined {
   // 个采购 may refer to people. A row noun such as 采购单 disambiguates it.
   if (zh && /(?:几|多少)个采购(?!单|项|件|记录|明细|物料|订单|任务)/.test(text)) return
@@ -284,6 +321,10 @@ function parseSingleRead(text: string, zh: boolean): PurchaseRead | undefined {
   }
   const field = zh ? chineseField(local) : englishField(local)
   if (field) return purchaseRead(field, relative)
+  if (!zh) {
+    const spoken = spokenEnglishCondition(local, relative)
+    if (spoken) return purchaseRead(spoken, relative)
+  }
   for (const condition of ['unanswered', 'unfinished'] as const) {
     const state = (zh ? states[condition].zh : states[condition].en).exec(local)
     if (!state) continue
