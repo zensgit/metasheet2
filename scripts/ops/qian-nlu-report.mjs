@@ -39,6 +39,15 @@ function purchaseBreakdown(group) {
     <p class="gap">本地未识别 ${number(group.needsModel)} 题 · 本地错误 ${number(group.wrong)} 题，其中误接收 ${number(group.falseAccepts)} 题</p>`
 }
 
+function clarificationSummary(groups) {
+  const total = groups.reduce((sum, group) => sum + group.clarify.total, 0)
+  const correct = groups.reduce((sum, group) => sum + group.clarify.correct, 0)
+  const accepted = groups.reduce((sum, group) => sum + group.falseAccepts, 0)
+  return `<h3>全部应澄清题 · 本地处理</h3>
+    <p>共 ${number(total)} 题，明确提示澄清 ${number(correct)} 题，未识别 ${number(total - correct - accepted)} 题，误接收 ${number(accepted)} 题。</p>
+    <p>未识别的问法仍需进一步判断，不能计为正确澄清。</p>`
+}
+
 function fallbackPanel(counts) {
   if (!counts) return ''
   return `<h3>本地未识别 · ${number(counts.total)} 题需要模型建议</h3>
@@ -214,6 +223,7 @@ ${codes.length ? `<section class="bad"><code>${codes.map(codeText).join(' · ')}
     ${blind ? `<h3>采购口语盲测题 · 仅本地评分</h3>
     <p>这组题独立编写并在修改规则前封存。首次盲测后用作回归检查，不参与模型采集或回放。</p>
     ${purchaseBreakdown(blind)}` : ''}
+    ${clarificationSummary([single, holdout, blind].filter(Boolean))}
   </section><aside>
     <section><h2>多轮对话<span>通过 / 对话数</span></h2>
       <div class="summary"><b>${number(dialogues.passed)} / ${number(dialogues.total)}</b> 组通过

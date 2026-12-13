@@ -139,6 +139,8 @@ test('blind purchase prompts score only on the local router, outside both model 
   const html = renderReport(report)
   assert(html.includes('采购口语回归题 · 原留出集'))
   assert(html.includes('采购口语盲测题 · 仅本地评分'))
+  const explicit = local.single.clarify.correct + local.holdout.clarify.correct + blind.clarify.correct
+  assert(html.includes(`共 90 题，明确提示澄清 ${explicit} 题，未识别 ${90 - explicit} 题，误接收 0 题。`))
   assert(!renderReport({ ...report, blind: undefined, findings: [] }).includes('采购口语盲测题'))
   assert.equal(html.match(/data-scope="blind"/g)?.length ?? 0, findings.length)
   assert(!html.includes('blind_fallback'))
@@ -159,6 +161,8 @@ test('a false acceptance on a blind boundary blocks the report without creating 
   assert.equal(report.holdoutModel.ok, true)
   const html = renderReport(report)
   assert(html.includes('value="blind"'))
+  const explicit = report.single.clarify.correct + report.holdout.clarify.correct + report.blind.clarify.correct
+  assert(html.includes(`共 90 题，明确提示澄清 ${explicit} 题，未识别 ${89 - explicit} 题，误接收 1 题。`))
   assert(html.includes(`data-id="${row.id}" data-scope="blind" data-code="CLARIFY_FALSE_ACCEPT"`))
 })
 
