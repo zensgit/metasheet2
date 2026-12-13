@@ -11,11 +11,14 @@
           <option v-for="item in templates" :key="item.id" :value="item.id">{{ item.name || tr('未命名流程', 'Untitled workflow') }}</option>
         </select>
       </label>
+      <button type="button" data-testid="batch-config-refresh-templates" :disabled="templateListLoading || templateChecking" @click="refreshTemplates">{{ templateListLoading ? tr('正在刷新…', 'Refreshing…') : tr('刷新流程列表', 'Refresh workflows') }}</button>
       <p v-if="templateId"><a :href="`/approval-templates/${encodeURIComponent(templateId)}/simple-edit`" target="_blank" rel="noopener">{{ tr('修改此流程', 'Edit this workflow') }}</a></p>
       <p v-if="templateListError" role="alert">{{ templateListError }}</p>
       <p v-if="templateError" role="alert">{{ templateError }} <button type="button" @click="checkTemplate">{{ tr('重新读取流程', 'Reload workflow') }}</button></p>
       <p v-if="templates.length >= 200">{{ tr('列表仅显示前 200 个流程。', 'Only the first 200 workflows are listed.') }}</p>
-      <a href="/approval-templates/quick-start?batchOwners=1" target="_blank" rel="noopener">{{ tr('新建按批次负责人办理的简易流程', 'Create a simple workflow using batch owners') }}</a>
+      <p><a href="/approval-templates/quick-start" target="_blank" rel="noopener">{{ tr('新建简易流程', 'Create a simple workflow') }}</a></p>
+      <p><a href="/approval-templates/quick-start?batchOwners=1" target="_blank" rel="noopener">{{ tr('新建按批次负责人办理的简易流程', 'Create a simple workflow using batch owners') }}</a></p>
+      <p>{{ tr('在新窗口启用流程后，返回这里刷新流程列表，再选择常用流程。刷新会保留当前未保存的设置。', 'After publishing in the new window, return here, refresh workflows and choose a default. Refreshing preserves your unsaved settings.') }}</p>
       <label class="batch-result-config__label">{{ tr('办理人来源', 'Assign handlers from') }}
         <select v-model="ownerFieldId" data-testid="batch-config-owner" @change="ownerChanged">
           <option value="">{{ tr('沿用流程里的人员配置', 'Workflow assignee settings') }}</option>
@@ -103,6 +106,7 @@ const ownerFieldId = ref('')
 const groupFieldIds = ref<string[]>([])
 const supportsOwners = ref(false)
 const templateChecking = ref(false)
+const templateListLoading = ref(false)
 const templateListError = ref('')
 const templateError = ref('')
 const published = ref<{ definitionId: string; handlers: Array<{ key: string; name: string }> } | null>(null)
@@ -241,12 +245,19 @@ function applyConfig(result: BatchResultConfig) {
 }
 async function loadTemplates(own: number) {
   templateListError.value = ''
+  templateListLoading.value = true
   try {
     const list = await client().listApprovalTemplates({ status: 'published', pageSize: 200 })
     if (own === generation) templates.value = list.data
   } catch (reason) {
-    if (own === generation) templateListError.value = apiError(reason, tr('流程列表读取失败，请重新读取设置。', 'Could not load workflows. Reload settings.'))
+    if (own === generation) templateListError.value = apiError(reason, tr('流程列表读取失败，请刷新流程列表重试。', 'Could not load workflows. Refresh workflows to retry.'))
+  } finally {
+    if (own === generation) templateListLoading.value = false
   }
+}
+async function refreshTemplates() {
+  if (busy.value || loading.value || templateListLoading.value || templateChecking.value) return
+  await Promise.all([loadTemplates(generation), checkTemplate()])
 }
 async function load() {
   const own = ++generation
@@ -303,6 +314,7 @@ watch(() => props.sheetId, () => {
   config.value = null
   published.value = null
   templates.value = []
+  templateListLoading.value = false
   loading.value = false
   busy.value = false
   error.value = ''
