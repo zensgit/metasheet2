@@ -3,10 +3,14 @@ import test from 'node:test'
 import { evaluateFresh, readFresh, scoreFresh } from './qian-purchase-fresh-eval.mjs'
 
 test('independent prompts cover both languages and separate counting from listing', () => {
-  const { rows, audit, smoke } = readFresh()
-  for (const [set, perRequest, clarify] of [[rows, 4, 8], [audit, 3, 4], [smoke, 3, 4]]) {
-    assert.equal(set.length, 2 * (4 * perRequest + clarify))
-    for (const language of ['zh', 'en']) {
+  const { rows, audit, smoke, english, recheck, spot } = readFresh()
+  const both = ['zh', 'en']
+  for (const [set, perRequest, clarify, languages] of [
+    [rows, 4, 8, both], [audit, 3, 4, both], [smoke, 3, 4, both],
+    [english, 8, 16, ['en']], [recheck, 6, 8, ['en']], [spot, 4, 8, ['en']],
+  ]) {
+    assert.equal(set.length, languages.length * (4 * perRequest + clarify))
+    for (const language of languages) {
       const group = set.filter(row => row.language === language)
       assert.equal(group.filter(row => row.expectedIntent === 'clarify' && row.request === null).length, clarify)
       for (const intent of ['unanswered_purchases', 'unfinished_purchases']) {
@@ -35,10 +39,13 @@ test('checks the secondary purchase parser and scores both intent and presentati
 })
 
 test('no wrong answers or false accepts on the independent set and prior boundaries', () => {
-  const { fresh, audit, smoke, priorBoundaries, priorFalseAccepts } = evaluateFresh()
+  const { fresh, audit, smoke, english, recheck, spot, priorBoundaries, priorFalseAccepts } = evaluateFresh()
   assert.equal(priorBoundaries, 110)
   assert.deepEqual(priorFalseAccepts, [])
-  for (const [set, minimum, counts] of [[fresh, 30, 16], [audit, 23, 12], [smoke, 20, 10]]) {
+  for (const [set, minimum, counts] of [
+    [fresh, 30, 16], [audit, 24, 12], [smoke, 24, 12],
+    [english, 30, 15], [recheck, 23, 12], [spot, 9, 4],
+  ]) {
     assert.deepEqual(set.wrong, [])
     assert.deepEqual(set.falseAccepts, [])
     assert.ok(set.correct >= minimum, 'purchase reads regressed')

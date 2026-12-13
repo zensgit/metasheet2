@@ -109,7 +109,7 @@ function breakdown(cases, correct) {
 
 // Mirror StockPreparationBoardAssistant.submit with no prior purchase result.
 // Only unresolved inputs reach interpretation. Never include filter values in findings.
-function routeFreshBoard(question) {
+export function routeFreshBoard(question) {
   const route = routeBoardQuestion(question)
   if (route.kind === 'question') {
     return { intent: route.intent, showCount: isProcurementQuestion(route.intent) && isPurchaseCountRequest(question) }
