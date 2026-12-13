@@ -2582,6 +2582,25 @@ describe('package 1b — the names on the task', () => {
     expect(buttonLabels('tasks-detail-comment-delete')).toEqual([[deleteText, deleteName]])
   })
 
+  it("names detail buttons with the plain name when the person's name is unique", async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, memberBody({
+      canEdit: true, canManageMembers: true,
+    }, {
+      assignees: [{ userId: 'u1', completedAt: null }],
+      followers: ['u5'],
+    })))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: '张三', status: 'active' },
+      u5: { name: '王五', status: 'active' },
+    } }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u1')))
+    const el = await mountAt('/tasks/t1')
+    expect(must(el, 'tasks-detail-assignee-remove').getAttribute('aria-label')).toBe('移除负责人「张三」')
+    expect(must(el, 'tasks-detail-follower-remove').getAttribute('aria-label')).toBe('移除关注人「王五」')
+    expect(must(el, 'tasks-detail-comment-edit').getAttribute('aria-label')).toBe('编辑「张三」的评论')
+    expect(must(el, 'tasks-detail-comment-delete').getAttribute('aria-label')).toBe('删除「张三」的评论')
+  })
+
   it('disambiguates two assignees while keeping inactive and task access marks on their ids', async () => {
     h_.detailReply.mockImplementation(() => jsonResponse(200, body()))
     h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
