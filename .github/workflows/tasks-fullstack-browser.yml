@@ -85,7 +85,10 @@ jobs:
             sleep 1
           done
           exit 1
-      - run: node scripts/ops/tasks-fullstack-seed.mjs
+      - name: Create disposable users and grant access over HTTP
+        run: |
+          node apps/web/fullstack-verification/seed-users.mjs
+          node scripts/ops/tasks-fullstack-seed.mjs
       - run: pnpm --filter @metasheet/web exec playwright install --with-deps chromium firefox webkit
       - name: Run the tasks walks
         id: walk

@@ -133,7 +133,10 @@ test('install, check, migrate, wait for health, seed, walk and verify in order w
   assert.match(start.run, /export PORT=.*TASKS_TEST_API_URL/)
   assert.match(start.run, /pnpm --filter @metasheet\/core-backend dev:core > "\$OUTPUT\/backend\.log" 2>&1 &/)
   assert.match(health.run, /for _ in \{1\.\.\d+\}[\s\S]*curl --fail .*--max-time \d+ .*TASKS_TEST_API_URL\/health.*exit 0[\s\S]*done\s+exit 1\s*$/)
-  assert.equal(seed.run, 'node scripts/ops/tasks-fullstack-seed.mjs')
+  assert.deepEqual(seed.run.trim().split('\n'), [
+    'node apps/web/fullstack-verification/seed-users.mjs',
+    'node scripts/ops/tasks-fullstack-seed.mjs',
+  ])
   assert.equal(browsers.run, 'pnpm --filter @metasheet/web exec playwright install --with-deps chromium firefox webkit')
   assert.equal(walk.run, 'pnpm --filter @metasheet/web exec playwright test --config ' + config + ' --reporter=list,json')
   assert.equal(walk.env.PLAYWRIGHT_JSON_OUTPUT_NAME, '$' + '{{ github.workspace }}/' + output + '/report.json')
@@ -180,7 +183,35 @@ test('every listed case needs one clean pass per browser, and failures never ech
   }
 })
 
-test('seed rejects absent configuration and non-test targets before connecting', () => {
+test('only the disposable browser fixture inserts users and memberships, with HTTP-only grants', () => {
+  const fixture = read('apps/web/fullstack-verification/seed-users.mjs')
+  const grants = read('scripts/ops/tasks-fullstack-seed.mjs')
+  const writes = /\b(?:INSERT INTO|UPDATE|DELETE FROM|TRUNCATE)\s+\w+/gi
+  assert.deepEqual(fixture.match(writes), ['INSERT INTO users', 'INSERT INTO user_orgs'])
+  assert.equal(fixture.match(/client\.query\(/g)?.length, 2)
+  assert.doesNotMatch(grants, writes)
+  assert.doesNotMatch(grants, /seed-users|createRequire|['"]pg['"]/)
+  assert.match(grants, /send\('POST', '\/api\/roles'/)
+  assert.match(grants, /\/roles\/assign/)
+  assert.match(grants, /\/namespaces\/tasks\/admission/)
+})
+
+test('the grant targets come only from the synthetic organization prefix', async () => {
+  const { fixtureAccounts } = await import('../../apps/web/fullstack-verification/seed-config.mjs')
+  const orgId = 'tf_0123456789ab'
+  const accounts = fixtureAccounts(orgId)
+  const names = ['member_a', 'member_b', 'signin_chromium', 'signin_firefox', 'signin_webkit', 'role_only', 'no_role', 'admin']
+  assert.deepEqual(Object.keys(accounts).sort(), names.sort())
+  for (const name of names) {
+    const id = orgId + '_' + name
+    assert.deepEqual(accounts[name], { id, email: id + '@tasks-fullstack.test' })
+  }
+  for (const invalid of [null, [orgId], 'other', orgId + '/extra']) {
+    assert.throws(() => fixtureAccounts(invalid), /Invalid synthetic organization/)
+  }
+})
+
+test('both seed steps reject absent configuration and non-test targets before connecting', () => {
   const valid = {
     DATABASE_URL: 'postgresql://127.0.0.1/tasks_fullstack_test',
     TASKS_TEST_API_URL: 'http://127.0.0.1:1234', TASKS_TEST_PASSWORD: 'private-data',
@@ -188,13 +219,17 @@ test('seed rejects absent configuration and non-test targets before connecting',
   for (const override of [
     ...Object.keys(valid).map(key => ({ [key]: '' })),
     { DATABASE_URL: 'postgresql://127.0.0.1/another' },
+    { DATABASE_URL: 'postgresql://127.0.0.1/tasks_fullstack_test?host=example.invalid' },
     { DATABASE_URL: 'postgresql://example.invalid/tasks_fullstack_test' },
     { TASKS_TEST_API_URL: 'https://example.invalid' },
+    { TASKS_TEST_API_URL: 'http://127.0.0.1/api' },
   ]) {
-    const result = spawnSync(process.execPath, ['scripts/ops/tasks-fullstack-seed.mjs'], {
-      cwd: root, encoding: 'utf8', env: { ...valid, ...override },
-    })
-    assert.equal(result.status, 1)
-    assert.equal(result.stderr.trim(), 'Tasks full-stack seed failed while checking the local test configuration.')
+    for (const file of ['apps/web/fullstack-verification/seed-users.mjs', 'scripts/ops/tasks-fullstack-seed.mjs']) {
+      const result = spawnSync(process.execPath, [file], {
+        cwd: root, encoding: 'utf8', env: { ...valid, ...override },
+      })
+      assert.equal(result.status, 1)
+      assert.equal(result.stderr.trim(), 'Tasks full-stack seed failed while checking the local test configuration.')
+    }
   }
 })
