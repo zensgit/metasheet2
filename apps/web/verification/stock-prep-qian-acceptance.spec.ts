@@ -271,7 +271,7 @@ for (const labels of languageCases) {
 test.describe('Qian bilingual purchase questions', () => {
   test.use({ locale: 'en-US', viewport: { width: 390, height: 844 } })
 
-  test('narrows unchecked purchases to unanswered rows and recounts locally without creating a draft', async ({ page }) => {
+  test('narrows unchecked purchases to unanswered rows and recounts locally without creating a draft', async ({ page }, testInfo) => {
     const api = await openHarness(page, purchaseView)
     await page.getByRole('button', { name: 'Ask Qian', exact: true }).click()
     const panel = page.getByRole('dialog', { name: 'Qian', exact: true })
@@ -279,19 +279,32 @@ test.describe('Qian bilingual purchase questions', () => {
     const status = panel.getByRole('status')
     const rows = status.locator('li button')
     const context = panel.getByTestId('purchase-context')
+    const count = panel.getByTestId('purchase-count')
+    const recount = status.getByRole('button', { name: 'How many are left?', exact: true })
 
     await ask(input, 'Which rows have the “Purchase complete” box unchecked?')
     await status.getByRole('button', { name: business.purchaseOption, exact: true }).click()
     await expect(context).toHaveText(`Current filters · Unfinished · ${business.purchaseOption}`)
     await expect(rows).toHaveText(['Part B', 'Part A'])
+    await expect(count).toHaveCount(0)
+    await expect(recount).toBeVisible()
     await ask(input, '其中还有几条没回音？')
     const combined = `Current filters · Awaiting reply and unfinished · ${business.purchaseOption}`
     await expect(context).toHaveText(combined)
     await expect(rows).toHaveText(['Part A'])
-    await ask(input, 'How many are left?')
-    await expect(panel.getByTestId('purchase-count')).toHaveText('Reviewed 4 active rows on this page, with 1 match.')
-    await expect(context).toHaveText(combined)
-    await expect(rows).toHaveText(['Part A'])
+    await expect(count).toHaveText('Reviewed 4 active rows on this page, with 1 match.')
+    await expect(recount).toHaveCount(0)
+    await expect(count).toBeInViewport()
+    await page.screenshot({ path: testInfo.outputPath('qian-purchase-count.png') })
+
+    // A new question drops the previous completion condition but keeps the confirmed dictionary option.
+    await ask(input, 'Count the purchase rows with a blank reply field.')
+    await expect(context).toHaveText(`Current filters · Awaiting reply · ${business.purchaseOption}`)
+    await expect(count).toHaveText('Reviewed 4 active rows on this page, with 2 matches.')
+    await expect(count).toBeInViewport()
+    await expect(count.locator('strong')).toHaveText('2')
+    await expect(recount).toHaveCount(0)
+    await expect(rows).toHaveText(['Part A', 'Part C'])
     await expect(status.locator('form')).toHaveCount(0)
 
     const reads = [`GET ${board(qianProjects.first)}`, `GET ${policy}`, `GET ${view}`]

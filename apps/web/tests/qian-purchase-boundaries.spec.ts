@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { routeBoardQuestion } from '../src/services/integration/stockPreparation/boardAssistant'
+import { isPurchaseCountRequest } from '../src/services/integration/stockPreparation/purchaseLanguage'
 
 describe('purchase reads on the current project board', () => {
   it.each([
@@ -37,6 +38,64 @@ describe('purchase reads on the current project board', () => {
   })
 
   it.each([
+    ['帮我数下采购还没完成的有几条。', 'unfinished_purchases', true],
+    ['麻烦数一下还没回复的外购件。', 'unanswered_purchases', true],
+    ['Count the purchase rows with a blank reply field.', 'unanswered_purchases', true],
+    ['What is the number of unfinished purchases?', 'unfinished_purchases', true],
+    ['What’s the total number of purchase lines whose reply field is empty?', 'unanswered_purchases', true],
+    ['Could you tell me how many purchased items we haven’t finished yet?', 'unfinished_purchases', true],
+    ['这个项目，麻烦算一下还没收到回复的采购项。', 'unanswered_purchases', true],
+    ['采购完成没打勾的记录，一共还有多少条？', 'unfinished_purchases', true],
+    ['请统计采购未完成的条数。', 'unfinished_purchases', true],
+    ['Show me where “Purchase complete” is still unchecked.', 'unfinished_purchases', false],
+    ['采购没回复的明细给我瞅一眼。', 'unanswered_purchases', false],
+    ['How many purchase orders have not yet been completed?', 'unfinished_purchases', true],
+    ['How many rows have an unchecked procurement completion checkbox?', 'unfinished_purchases', true],
+    ['请问“采购回复”那一栏，哪几行还是空的？', 'unanswered_purchases', false],
+    ['还没办完的采购单有哪几条？', 'unfinished_purchases', false],
+    ['请帮我统计一下采购还没完成的有哪几条？', 'unfinished_purchases', false],
+    ['统计一下哪些外购件还没回复？', 'unanswered_purchases', false],
+    ['Could you list the purchase rows with a blank reply field?', 'unanswered_purchases', false],
+    ['Which of the purchase orders are not yet complete?', 'unfinished_purchases', false],
+  ] as const)('distinguishes a row count from a list for %s', (text, intent, count) => {
+    expect(routeBoardQuestion(text)).toEqual({ kind: 'question', intent })
+    expect(isPurchaseCountRequest(text)).toBe(count)
+  })
+
+  it.each([
+    ['其中还有几条没回音？', 'unanswered', true],
+    ['How many of these are still unfinished?', 'unfinished', true],
+    ['这几条里哪几条没办完？', 'unfinished', false],
+    ['Which of these have no reply?', 'unanswered', false],
+  ] as const)('keeps the filter and count wording separate in %s', (text, command, count) => {
+    expect(routeBoardQuestion(text)).toEqual({ kind: 'command', command })
+    expect(isPurchaseCountRequest(text)).toBe(count)
+  })
+
+  it.each([
+    // Only matching lines can be counted. People, units and totals need different data.
+    '帮我数下还有几个采购员没回复。',
+    'How many buyers have unfinished purchases?',
+    '未完成的采购单一共要买多少件物料？',
+    'Count the units on unfinished purchase orders.',
+    '采购单还没完成的总金额是多少？',
+    '请列出前几条没回复的采购单。',
+    'Show me five unfinished purchase orders.',
+    'Count the purchase rows with a blank reply field for my team.',
+    '其中还剩几条没回音，只看加急的？',
+    'How many of these had no reply before the last refresh?',
+    '采购完成的勾刚被去掉的有几条？',
+    'Count the purchase completion checkboxes that were just unchecked.',
+    '请把这几条采购完成取消勾选。',
+    'Count the open purchase orders and mark them complete.',
+    'How many purchase orders have no feedback from supplier Alice?',
+    'How many purchase lines are there with no reply apart from mine?',
+    '前天采购没回复的条数是多少？',
+    '这项目的采购没完成的有多少种物料？',
+    '采购回复日期为空的行数是多少？',
+    '把未完成的采购项列出来并通知采购。',
+    'I need the purchase complete box ticked.',
+    'Tell me the number of completed purchases to reopen.',
     // A blank purchase reply and an unchecked purchase completion flag are distinct.
     '采购回复日期还没填的有哪些？',
     'Which purchases have a blank reply date?',

@@ -128,9 +128,11 @@ v-for="option in procurement.data.options" :key="option" type="button"
             </div>
           </template>
           <template v-else-if="procurement.data.kind === 'answer'">
-            <p :data-testid="procurement.showCount ? 'purchase-count' : undefined">
+            <p
+              :class="{ 'board-assistant__count': procurement.showCount }"
+              :data-testid="procurement.showCount ? 'purchase-count' : undefined">
               {{ t('本次核对', 'Reviewed') }} {{ procurement.data.reviewed }} {{ t('行有效记录，命中', 'active rows on this page, with') }}
-              <strong>{{ procurement.data.matched }}</strong> {{ t('行。', procurement.data.matched === 1 ? 'match.' : 'matches.') }}
+              <span class="board-assistant__matches"><strong>{{ procurement.data.matched }}</strong> {{ t('行。', procurement.data.matched === 1 ? 'match.' : 'matches.') }}</span>
               <span v-if="procurement.data.distinctMaterials !== null">
                 {{ t('命中记录涉及', 'Matching records cover') }} {{ procurement.data.distinctMaterials }} {{ t('种物料。', 'distinct materials.') }}
               </span>
@@ -205,6 +207,7 @@ import {
   BOARD_QUESTIONS, answerBoardQuestion, isChangeQuestion, isProcurementQuestion, routeBoardQuestion, type PurchaseCommand,
   type ProjectSummaryQuestionId, type ChangeQuestionId,
 } from '../../../services/integration/stockPreparation/boardAssistant'
+import { isPurchaseCountRequest } from '../../../services/integration/stockPreparation/purchaseLanguage'
 import { readStockPreparationProjectBoard, type StockPreparationProjectBoard, type StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
 import {
   FOLLOW_UP_GROUPS, PROCUREMENT_FIELDS, PROCUREMENT_PAGE_SIZE, PURCHASE_CONDITIONS, readProcurementFollowUp,
@@ -376,7 +379,7 @@ function handlePurchaseCommand(command: PurchaseCommand) {
     else if (prior.data.kind === 'choose') {
       if (command === 'purchased' && prior.data.options.includes('外购')) confirmOption('外购')
       else followUpHint.value = 'choice'
-    } else if (command === 'refresh' || command === 'purchased') void ask(prior.intent)
+    } else if (command === 'refresh' || command === 'purchased') void ask(prior.intent, { showCount: prior.showCount })
     else followUpHint.value = 'query'
     return
   }
@@ -393,8 +396,10 @@ function handlePurchaseCommand(command: PurchaseCommand) {
   }
   const intersect = (command === 'unfinished' && prior.intent === 'unanswered_purchases')
     || (command === 'unanswered' && prior.intent === 'unfinished_purchases')
+  const showCount = command === 'count' || (command === 'refresh' && prior.showCount)
+    || ((command === 'unfinished' || command === 'unanswered') && isPurchaseCountRequest(question.value))
   void ask(intersect ? 'unanswered_unfinished_purchases' : prior.intent, {
-    showCount: command === 'count', explainDeadline: command === 'deadline',
+    showCount, explainDeadline: command === 'deadline',
   })
 }
 
@@ -402,7 +407,10 @@ function submit() {
   if (sessionChanged() || busy.value || creating.value) return
   const route = routeBoardQuestion(question.value)
   if (route.kind === 'command') return handlePurchaseCommand(route.command)
-  if (route.kind === 'question') return void ask(route.intent)
+  if (route.kind === 'question') {
+    const showCount = isProcurementQuestion(route.intent) && isPurchaseCountRequest(question.value)
+    return void ask(route.intent, { showCount })
+  }
   const submitted = question.value
   reset()
   question.value = submitted
@@ -459,13 +467,13 @@ function acceptInterpretation() {
 function confirmOption(value: string) {
   const state = procurement.value
   if (state?.data.kind !== 'choose') return
-  void ask(state.intent, { choice: { ...state.data.source, value } })
+  void ask(state.intent, { choice: { ...state.data.source, value }, showCount: state.showCount })
 }
 
 function openEvidence(recordId: string) {
   const state = procurement.value
   if (state?.data.kind !== 'answer') return
-  void ask(state.intent, { evidenceId: recordId })
+  void ask(state.intent, { evidenceId: recordId, showCount: state.showCount })
 }
 
 function navigateToRecord(target: StockPreparationFillTarget, id: string) {
@@ -638,6 +646,18 @@ async function ask(request: Question['id'] | PurchaseIntent | Interpretation, op
   background: var(--ms-bg-page);
 }
 .board-assistant__answer p { margin: 0; }
+.board-assistant__matches { white-space: nowrap; }
+.board-assistant__answer .board-assistant__count {
+  margin-block-start: var(--ms-space-2);
+  padding: var(--ms-space-2) var(--ms-space-3);
+  background: var(--ms-bg-card);
+  border-radius: var(--ms-radius-sm);
+}
+.board-assistant__count strong {
+  color: var(--ms-color-primary);
+  font-size: var(--ms-font-size-page-title);
+  font-variant-numeric: tabular-nums;
+}
 .board-assistant__answer > * + * { margin-top: var(--ms-space-2); }
 .board-assistant small { display: block; color: var(--ms-text-2); }
 .board-assistant h3 {

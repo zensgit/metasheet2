@@ -28,33 +28,33 @@ const states: Record<Condition, { zh: RegExp; en: RegExp }> = {
     ),
     en: englishStatus(
       /unanswered|unreplied/,
-      /(?:awaiting|waiting (?:on|for)|missing|need(?:ing)?) (?:a |the )?(?:supplier |vendor |procurement )?(?:reply|response|replies|responses|feedback)(?: from (?:the )?(?:supplier|vendor)| on$)?/,
-      /(?:with |have |got |have had )?no (?:supplier |vendor |procurement )?(?:reply|response|feedback|replies|responses|word)(?: recorded| from (?:the )?(?:supplier|vendor))?/,
-      /(?:without|lacking) (?:a |any )?(?:supplier |vendor )?(?:reply|response|feedback|replies|responses)/,
-      /(?:we )?(?:haven't|have not) (?:yet )?(?:heard back|(?:had|got|gotten|received) (?:a |any )?(?:reply|response)|been (?:answered|replied to))(?: on| for| about| from)?/,
+      /(?:awaiting|waiting (?:on|for)|missing|need(?:ing)?) (?:a |the )?(?:supplier |vendor |procurement |purchasing )?(?:reply|response|replies|responses|feedback)(?: from (?:the )?(?:supplier|vendor|purchasing|procurement)| on$)?/,
+      /(?:with |have |got |have had )?no (?:supplier |vendor |procurement |purchasing )?(?:reply|response|feedback|replies|responses|word)(?: recorded| from (?:the )?(?:supplier|vendor|purchasing|procurement))?/,
+      /(?:without|lacking) (?:a |any )?(?:supplier |vendor |procurement )?(?:reply|response|feedback|replies|responses)(?: from (?:the )?(?:supplier|vendor|purchasing|procurement))?/,
+      /(?:we )?(?:haven't|have not) (?:yet )?(?:heard back|(?:had|got|gotten|received) (?:a |any )?(?:reply|response)|been (?:answered|replied to))(?: from (?:the )?(?:supplier|vendor|purchasing|procurement))?(?: on| for| about| from)?/,
       /(?:the )?(?:supplier|vendor|purchasing) (?:hasn't|has not) (?:answered|responded|replied)(?: to| on)?/,
       /(?:we )?(?:have yet to|haven't yet) (?:hear back|receive (?:a |any )?(?:reply|response))(?: on| about)?/,
       /(?:we )?(?:are )?(?:still )?chasing (?:suppliers? |vendors? )?for (?:a |an )?(?:reply|response|answer)(?: on)?/,
-      /(?:haven't we|have we not) heard back(?: on| about)?/,
-      /(?:we )?(?:are )?(?:still )?waiting to hear back(?: on| from| about)?/,
-      /(?:nobody's|nobody has|no one has) answered/,
+      /(?:we )?(?:are )?(?:still )?waiting to hear back(?: from (?:the )?(?:supplier|vendor|purchasing|procurement))?(?: on| from| about)?/,
+      /(?:nobody's|nobody has|no one has|no one's) (?:answered|replied to|responded to)/,
       /on (?:the |our )?no[- ]reply list for (?:purchasing|procurement)/,
-      /(?:have|with) (?:an? )?(?:empty|blank) (?:procurement |purchase )?(?:reply|response) (?:box|field)/,
+      /(?:have|with) (?:an? )?(?:empty|blank) (?:procurement |purchase )?(?:reply|response) (?:box|field|column)/,
+      /(?:reply|response) (?:box|field|column) (?:is )?(?:still )?(?:empty|blank|missing)/,
     ),
   },
   unfinished: {
     zh: chineseStatus(
-      /(?:尚未|未|没(?:有)?)(?:做完|办完|弄完|搞定|搞完|办结|收尾|完事|结束|完结|完成|处理完|办好|搞好|采完|采购完|结单|结|完)/,
-      /(?:尚未|未|没(?:有)?)(?:勾(?:选|上)?|点(?:选)?|标记为|标为)[“"]?(?:采购)?完成[”"]?/,
+      /(?:尚未|未|没(?:有)?)(?:做完|办完|弄完|搞定|搞完|办结|收尾|完事|结束|完结|完成(?:采购)?|处理完|办好|搞好|采完|采购完|结单|结|完)/,
+      /(?:尚未|未|没(?:有)?)(?:勾(?:选|上)?|打[勾钩]|点(?:选)?|标记为|标为|标成)[“"]?(?:采购|已)?完成[”"]?/,
       /完成(?:标记|栏)(?:尚未|未|没(?:有)?)勾(?:选|上)?/,
       /待(?:完成|办结)|(?:在|正在)(?:办理|处理中|进行中)/,
     ),
     en: englishStatus(
       /unfinished|incomplete|open|pending completion|outstanding|hanging open/,
       /not (?:yet )?(?:marked (?:as )?)?(?:done|complete|completed|finished|closed)/,
-      /(?:we )?(?:haven't|have not|hasn't|has not) (?:yet )?(?:been )?(?:wrapped up|ticked off|finished|completed|closed|marked (?:as )?(?:done|complete|finished))/,
+      /(?:we )?(?:haven't|have not|hasn't|has not) (?:yet )?(?:been )?(?:wrapped up|ticked off|finished|completed|closed|marked (?:as )?(?:done|complete|completed|finished))/,
       /have yet to be (?:completed|finished|marked (?:as )?done)/,
-      /awaiting completion by (?:the )?(?:purchasing|procurement)(?: team)?/,
+      /(?:awaiting completion by (?:the )?|in the middle of )(?:purchasing|procurement)(?: team)?/,
       /left on (?:the |our )?(?:purchasing|procurement) to-do list/,
       /(?:without|missing|lack(?:ing)?) a completion mark|left to (?:finish|complete|wrap up)|on the to-do list|needs? (?:finishing|to be (?:finished|completed))/,
     ),
@@ -62,13 +62,21 @@ const states: Record<Condition, { zh: RegExp; en: RegExp }> = {
 }
 
 const zhRelative = /^(?:其中|这里面|这些(?:里面|里|中|当中)?|这(?:批|几条|几项|几单|几件)(?:里面|里|中|当中)?|上面这些|刚才那些|刚才这批|只看)[，, ]*/
-const enRelative = /^(?:(?:of|among|out of) (?:these|those|them)(?: items| purchases)?,? |(?:which|what|how many)(?: ones)? of (?:these|those|them) |(?:which|what) (?:ones|of the above) |(?:show |list )?(?:only |just )?(?:those|these) (?:that )?)/
+const enRelative = /^(?:(?:of|among|out of) (?:these|those|them)(?: items| purchases)?,? |(?:which|what|how many)(?: ones)? of (?:these|those|them) |(?:which|what) (?:ones|of the above) |(?:show |list |count )?(?:only |just )?(?:those|these) (?:that )?)/
 
 // Match a single named column, then check its predicate. Empty reply cells and
 // unchecked completion boxes are different filters. Dates and other columns
 // must not leak through, even when they contain the same words.
-const zhWhich = /(?:还|都)?(?:剩下?|有)?(?:哪些|哪几[个行条项单件笔]|什么|啥|多少[个行条项单笔件]?|几[个行条项单笔件])/
-const enWhich = /^(?:which|what|where|what's|any|how many|(?:show|list|find|identify|give|pull up|display|include)(?: me)?|(?:have you )?got a list)(?: of)? /
+const zhWhich = /(?:一共|总共|总计|合计)?(?:还|都)?(?:剩下?|有)?(?:哪些|哪几[个行条项单件笔]|什么|啥|多少[个行条项单笔件]?|几[个行条项单笔件])/
+const enWhich = /^(?:which|what|where|what's|any|how many|(?:show|list|find|identify|give|pull up|display|bring up|include|count)(?: me)?|(?:have you )?got a list)(?: of)? /
+
+// Presentation only, after the router has checked the full request and scope.
+// “哪几条” requests a list, and “这几条” refers to the existing selection.
+export function isPurchaseCountRequest(text: string): boolean {
+  if (/哪些|哪几/.test(text)) return false
+  return /多少|(?:^|[^哪这那])几[个行条项单笔件]|数(?:一数|数|一下|下)|统计|算(?:一下|下)|行数|条数/.test(text)
+    || /\b(?:how\s+many|count|number\s+of)\b/i.test(text)
+}
 
 function chineseField(text: string): Condition | undefined {
   const field = /[“"]?(?:外购|采购)(回复|反馈|完成)[”"]?(?:(?:这|那)?(?:一?[列栏]|字段|标记|复选框|勾选框))?/.exec(text)
@@ -76,9 +84,9 @@ function chineseField(text: string): Condition | undefined {
   const done = field[1] === '完成'
   const predicate = done
     ? /(?:尚未|未|没(?:有)?)(?:打[勾钩]|勾(?:选|上)?|选中|打上[勾钩])/
-    : /(?:是空的|是空白的?|为空|空着|空白|(?:尚未|未|没(?:有)?)填(?:写)?|缺失)/
+    : /(?:是空的|是空白的?|为空|空着|空白|(?:尚未|未|没(?:有)?)填(?:写)?|缺失|没有内容)/
   const frame = text.replace(field[0], '#').replace(zhWhich, '哪些')
-    .replace(predicate, '@')
+    .replace(predicate, '@').replace(/的?(?:备料明细|记录|明细|行)(?=哪些$)/, '')
   if (/^#[，, ]*(?:哪些)?(?:还|仍|还是|仍然)?@的?(?:哪些)?$/.test(frame)
     || /^(?:哪些)?(?:采购项|外购件|物料|行|记录|明细)?的?#(?:还|仍|还是|仍然)?@的?(?:备料明细|行|记录|物料|外购件)?(?:哪些)?$/.test(frame)) {
     return done ? 'unfinished' : 'unanswered'
@@ -90,12 +98,17 @@ function englishField(text: string): Condition | undefined {
   if (!field) return
   const done = ['complete', 'completion', 'done'].includes(field[1])
   const quoted = text.replace(field[0], '#').replace(/[“"]#[”"]/, '#')
+  // Only a question about rows that still need a tick describes an unchecked
+  // box. "I need the box ticked" would be an edit.
+  if (done && /^(?:which|what|how many) (?:items|lines|parts|rows|purchases) (?:still )?need (?:the )?# (?:box|checkbox) (?:checked|ticked)$/.test(quoted)) {
+    return 'unfinished'
+  }
   const predicate = done
     ? /\b(?:unchecked|unticked|not (?:yet )?(?:checked|ticked)(?: off)?)\b/
-    : /\b(?:blank|empty|missing|unfilled|blanks|not (?:yet )?filled (?:in|out))\b/
+    : /\b(?:blank|empty|missing|unfilled|blanks|nothing in(?: the)?|not (?:yet )?filled (?:in|out))\b/
   const frame = quoted.replace(enWhich, '').replace(predicate, '@')
-    .replace(/^(?:the )?(?:rows|items|lines|cells|parts|boxes|purchases|purchase orders) /, '')
-    .replace(/^(?:that )?(?:are |have |with |is )?(?:a |an |the )?/, '')
+    .replace(/^(?:the )?(?:(?:purchase|procurement) )?(?:rows|items|lines|cells|parts|boxes|purchases|orders) /, '')
+    .replace(/^(?:where |that )?(?:are |have |with |is )?(?:a |an |the )?/, '')
     .replace(/#(?: (?:box|checkbox|field|column|cell|flag|mark))?/, '#')
   if (/^# (?:is |are )?(?:still )?@(?: yet)?$/.test(frame)
     || /^(?:still )?@ (?:(?:under|in) (?:the )?)?#$/.test(frame)
@@ -112,17 +125,19 @@ function chineseFrame(frame: string, relative: boolean, state: string): boolean 
   const normalized = frame
     .replace(/采购(?:明细|清单|进度|事项清单|事项|记录|物料|订单|单子|项|件|行|单|任务)?|外购(?:物料|零件|明细|项目|项|件|单|料)?|外采(?:件|项|物料)?|买的(?:这些)?件|买料/, '采购项')
     .replace(zhWhich, '哪些')
-    .replace(/(?:都|也)?(?:给我)?(?:列(?:出来|一下|下)|看(?:一下|下|看)|列个清单)$/, '')
+    .replace(/(?:都|也)?(?:给我)?(?:列(?:出来|一下|下)|看(?:一下|下|看)|瞅一眼|列个清单)$/, '')
+    .replace(/的是哪些$/, '的哪些')
+    .replace(/的那些(?=物料|明细|料|项|行|采购项)/, '的')
   // “标成” can also request a change. Only accept an explicit question about marked rows.
   if (normalized.includes('标成') && !normalized.includes('哪些')) return false
   if (relative && /^(?:只看|只剩|哪些)?(?:采购项|物料|零件|条目|单子)?#的?(?:哪些)?$/.test(normalized)) return true
   if (normalized !== '#' && /(?:采购|厂家|供应商)/.test(state)
-    && /^(?:哪些)?(?:物料|零件|料|条目|单子)?#的?(?:物料|零件|料|条目|单子)?(?:哪些)?$/.test(normalized)) return true
+    && /^(?:哪些)?(?:物料|零件|明细|料|条目|单子)?#的?(?:物料|零件|明细|料|条目|单子)?(?:哪些)?$/.test(normalized)) return true
   if (/^(?:供应商|厂家)#的是?哪些$/.test(normalized) && /(?:回|答复|反馈)/.test(state)) return true
   // “哪些外购件还没回复”, “采购还有哪些没办完的” and “还没办完的采购有哪些”.
   const subjectFirst = normalized.replace(/^(?:哪些(?:物料|料|零件)?)?采购项(?:里面|里|中|这块儿?|这边|那边|手头|跟进时)?[，, ]*/, '')
   return (subjectFirst !== normalized
-    && /^(?:哪些)?(?:活|条目|物料|料|项|行)?(?:标成|状态为|的采购工作)?#的?(?:全部)?(?:备料明细|明细|项|条目|清单|物料)?(?:哪些)?$/.test(subjectFirst))
+    && /^(?:哪些)?(?:活|条目|物料|料|项|行)?(?:标成|状态为|的采购工作)?#的?(?:全部)?(?:备料明细|明细|项|行|料|条目|清单|物料)?(?:哪些)?$/.test(subjectFirst))
     || /^(?:哪些)?#的?(?:全部)?采购项(?:哪些)?$/.test(normalized)
 }
 
@@ -133,7 +148,7 @@ function englishFrame(frame: string, relative: boolean, state: string): boolean 
     .replace(enWhich, '')
     .replace(/^(?:all )?(?:the |our )?/, '')
   const grounded = /\b(?:suppliers?|vendors?|purchasing|procurement)\b/.test(state)
-  const predicate = /^(?:(?:that|which) )?(?:are |have |are we |are marked |have been marked |still marked |whose status is |do we )?#$/
+  const predicate = /^(?:(?:that|which|whose|where) )?(?:are |have |are we |are there |are marked |have been marked |still marked |whose status is |do we )?#$/
   if (relative && predicate.test(normalized.replace(/^(?:purchases|items|ones|parts|orders) /, ''))) return true
   if (grounded && predicate.test(normalized.replace(/^(?:items|parts|lines|orders|rows|stock-preparation rows) /, ''))) return true
   return (normalized.startsWith('purchases ') && predicate.test(normalized.slice('purchases '.length)))
@@ -142,21 +157,40 @@ function englishFrame(frame: string, relative: boolean, state: string): boolean 
     || /^(?:purchasing|procurement|buyers|purchasing team) #$/.test(normalized)
 }
 
+const zhCurrent = /^(?:(?:咱们?|我们)?(?:这个|当前|本|这)项目|备料主表)(?:里|中|的)?[，, ]*/
+const zhNow = /^(?:现在|目前|眼下|到现在为止)[，, ]*/
+const enCurrent = /^(?:for|in|on) (?:this|the current) project,? /
+
 function chineseRequest(text: string) {
   return text
-    .replace(/^(?:请问|麻烦你?|请)?(?:帮我|帮忙|给我|替我|我想)?(?:查一下|查下|查查|看看|看一下|看下|看|列出|列一下|找出|找一下|找下|拉一下|拉下|查看|查|统计一下|统计|显示|提供一份|提供|想看一下)?[，, ]*/, '')
-    .replace(/^(?:(?:咱们?这|这个|当前|本|这)项目|备料主表)(?:里|中|的)?[，, ]*/, '')
+    .replace(zhNow, '').replace(zhCurrent, '')
+    .replace(/^(?:请问|麻烦你?|请)?(?:能不能|能否|能|可以)?(?:帮我|帮忙|给我|替我|我想要?)?[，, ]*/, '')
+    .replace(/^(?:数(?:一下|一数|数|下)|统计(?:一下|下)?|算(?:一下|下)|查(?:一下|下|查|看)?|看(?:一看|一下|下|看)?|列(?:出来|出|一下|下)|找(?:出|一下|下)|拉(?:一下|下)|显示|提供一份|提供|想看一下)[，, ]*/, '')
+    .replace(zhNow, '').replace(zhCurrent, '')
     .replace(/^(?:咱们|我们)(?=还有|有哪)/, '')
+    .replace(/^这边的(?=采购|外购)/, '')
     .replace(/[呀啊嘛呢吧呗啦了]+$/, '')
+    .replace(/^把(.+?)列(?:出来|给我看(?:看|下))$/, '$1')
+    .replace(/[，, ]+(?=(?:一共|总共|总计|合计)?还?(?:有|剩下?)?(?:多少|几)[行条项单笔个件]?$)/, '')
+    .replace(/(有多少|有几)([行条项单笔个件])吗$/, '$1$2')
+    .replace(/(?:的)?(?:总行数|行数|总条数|条数)(?:是多少)?$/, '有多少条')
     .replace(/^(?:还有|有)((?:外购|采购).+的)吗$/, '$1')
 }
 
 function englishRequest(text: string) {
   return text.replace(/[’‘]/g, "'").replace(/\s+/g, ' ').replace(/\baren't\b/, 'are not')
+    .replace(enCurrent, '')
     .replace(/^(?:please )?(?:(?:could|would|can) you (?:please )?|(?:can|could) i see )?/, '').replace(/,? please$/, '')
-    .replace(/^(?:for|in|on) (?:this|the current) project,? /, '')
+    .replace(/^(?:i'd like|i would like|i want) to (?:see|know|check) /, 'show ')
+    .replace(/^(?:i need|i'd like|i want) (?:a |the )?list of /, 'list ')
+    .replace(/^(?:tell|show|give) me (how many|which|what|where) /, '$1 ')
+    .replace(/^(?:(?:what is|what's|give me|tell me|show me|i need|show) )?(?:the |a )?(?:total )?(?:number|count) of /, 'how many ')
+    .replace(/^(?:show|count) how many /, 'how many ')
+    .replace(/^(?:right now|currently|at the moment),? |,? (?:right now|at the moment)$/, '')
+    .replace(enCurrent, '')
     .replace(/ (?:in|for|on) (?:this|the current) project$/, '')
     .replace(/^anything (?:the )?/, 'what ')
+    .replace(/\b(?:haven't we|have we not) /, 'we have not ')
     .replace(/^what (hasn't|has not) (?:the )?(purchasing|procurement)(?: team)? /, 'what $2 $1 ')
 }
 

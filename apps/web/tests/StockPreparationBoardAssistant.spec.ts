@@ -186,13 +186,55 @@ describe('project board assistant', () => {
       return { ask, status, labels }
     }
 
-    it('shows the visible rows with blank purchase replies for a Chinese quantity question', async () => {
+    it('answers the quantity question after choosing the purchase option and preserves the matching rows', async () => {
       const { status, labels } = await query('采购回复那一列，还有几行是空的？', 'unanswered_purchases', [
         { ...pending, group: 'unanswered' },
       ])
-      expect(status.textContent).toMatch(/本次核对\s*4\s*行有效记录，命中\s*1\s*行/)
+      expect(status.querySelector('[data-testid=purchase-count]')?.textContent).toMatch(/本次核对\s*4\s*行有效记录，命中\s*1\s*行/)
+      expect(status.textContent).not.toContain('还有几条？')
+      expect(status.textContent).toContain('首个读取窗口')
       expect(labels()).toEqual(['支架'])
       expect(followUp).toHaveBeenCalledTimes(2)
+      expect(unexpectedRequest).not.toHaveBeenCalled()
+    })
+
+    it('shows zero matches after a spoken dictionary selection without counting uncertain rows', async () => {
+      const purchased = { ...source, value: '外购' }
+      read.mockResolvedValue({ ...board(), fillTarget: target })
+      followUp.mockResolvedValueOnce({ kind: 'choose', source, options: [purchased.value, '自制'] })
+        .mockResolvedValueOnce({
+          ...answer, choice: purchased, matched: 0, rows: [{ ...pending, group: 'unknown_reply' }],
+        })
+      const { ask, root } = await openPanel(target)
+      const status = root.querySelector('[role=status]')!
+      ask('Count the purchase rows with a blank reply field.')
+      await vi.waitFor(() => expect(status.textContent).toContain('哪个选项代表外购'))
+      expect(status.querySelector('[data-testid=purchase-count]')).toBeNull()
+      ask('只看外购')
+      await vi.waitFor(() => expect(status.querySelector('[data-testid=purchase-count] strong')?.textContent).toBe('0'))
+      expect(followUp).toHaveBeenLastCalledWith('unanswered_purchases', 'P1', target, purchased, expect.any(Function))
+      expect(status.textContent).toContain('采购回复无法判定')
+      expect(status.textContent).not.toContain('还有几条？')
+      expect(unexpectedRequest).not.toHaveBeenCalled()
+    })
+
+    it('recounts on refresh and returns to a list for a new relative filter', async () => {
+      const { ask, status, labels } = await query('帮我数下采购还没完成的有几条。', 'unfinished_purchases', [pending])
+      const count = () => status.querySelector('[data-testid=purchase-count] strong')?.textContent
+      expect(count()).toBe('1')
+      followUp.mockResolvedValueOnce({
+        ...answer, matched: 2, rows: [pending, { ...pending, id: 'b', label: '底板', group: 'replied_unfinished' }],
+      })
+      ask('Refresh results')
+      await vi.waitFor(() => expect(count()).toBe('2'))
+      expect(labels().sort()).toEqual(['底板', '支架'])
+      expect(status.textContent).not.toContain('还有几条？')
+      followUp.mockResolvedValueOnce({ ...answer, matched: 1, rows: [pending] })
+      ask('Which of these have no reply?')
+      await vi.waitFor(() => expect(status.textContent).toContain('未回复且未完成'))
+      expect(count()).toBeUndefined()
+      expect(status.textContent).toContain('还有几条？')
+      expect(labels()).toEqual(['支架'])
       expect(unexpectedRequest).not.toHaveBeenCalled()
     })
 
@@ -201,14 +243,32 @@ describe('project board assistant', () => {
         pending, { ...pending, id: 'b', label: '底板', group: 'replied_unfinished' },
       ])
       expect(labels().sort()).toEqual(['底板', '支架'])
+      expect(status.querySelector('[data-testid=purchase-count]')).toBeNull()
       followUp.mockResolvedValueOnce({ ...answer, matched: 1, rows: [pending] })
       ask('其中还有几条没回音？')
       await vi.waitFor(() => expect(status.querySelector('[data-testid=purchase-context]')?.textContent).toContain('未回复且未完成'))
       expect(followUp).toHaveBeenCalledTimes(3)
       expect(followUp).toHaveBeenLastCalledWith('unanswered_unfinished_purchases', 'P1', target, choice, expect.any(Function))
-      expect(status.textContent).toMatch(/命中\s*1\s*行/)
+      expect(status.querySelector('[data-testid=purchase-count] strong')?.textContent).toBe('1')
+      expect(status.textContent).not.toContain('还有几条？')
       expect(labels()).toEqual(['支架'])
       expect(unexpectedRequest).not.toHaveBeenCalled()
+    })
+
+    it('does not infer count mode from an unrecognized question after a model suggestion', async () => {
+      read.mockResolvedValue({ ...board(), fillTarget: target })
+      unexpectedRequest.mockResolvedValueOnce({ available: true, intent: 'unfinished_purchases' })
+      followUp.mockResolvedValueOnce({ ...answer, matched: 1, rows: [pending] })
+      const { ask, root } = await openPanel(target)
+      const status = root.querySelector('[role=status]')!
+      ask('How many procurement reminders have gone overdue?')
+      await vi.waitFor(() => expect(status.textContent).toContain('按这个问题查询'))
+      expect(followUp).not.toHaveBeenCalled()
+      status.querySelector('button')!.click()
+      await vi.waitFor(() => expect(status.textContent).toContain(pending.label))
+      expect(status.querySelector('[data-testid=purchase-count]')).toBeNull()
+      expect(status.textContent).toContain('还有几条？')
+      expect(unexpectedRequest).toHaveBeenCalledOnce()
     })
 
     it('discards the previous purchase list if the refreshed board lacks a tenant', async () => {
