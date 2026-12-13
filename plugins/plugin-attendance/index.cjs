@@ -88,6 +88,7 @@ const {
 // AOI-0 shadow v2 (§3.5). Every entry point returns at once when the recorder is null (mode off).
 const {
   EXPECTS_ROW: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_ROW,
+  EXPECTS_ROW_AND_DERIVATION: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_ROW_AND_DERIVATION,
   EXPECTS_DERIVATION: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_DERIVATION,
   createAttendanceSessionOrgShadowRecorderV1,
   runAttendanceSessionOrgShadowSlotV1,
@@ -95,6 +96,7 @@ const {
   armAttendanceSessionOrgShadowRequestV1,
   observeAttendanceSessionOrgShadowRouteV1,
   observeAttendanceSessionOrgShadowRowV1,
+  observeAttendanceSessionOrgShadowActorV1,
   observeAttendanceSessionOrgShadowDerivationV1,
   attendanceRequestBoundaryConfigForSessionOrgShadowV1,
   wrapAttendanceRequestBoundaryForSessionOrgShadowV1,
@@ -24536,10 +24538,14 @@ function createRbacHelpers(db, logger) {
     }
   }
 
+  async function resolveAttendanceAdminPosture(userId) {
+    if (process.env.RBAC_BYPASS === 'true') return 'attendance_admin'
+    if (await isAdmin(userId)) return 'platform_admin'
+    return await userHasPermission(userId, 'attendance:admin') ? 'attendance_admin' : null
+  }
+
   async function hasAttendanceAdminAccess(userId) {
-    if (process.env.RBAC_BYPASS === 'true') return true
-    if (await isAdmin(userId)) return true
-    return userHasPermission(userId, 'attendance:admin')
+    return (await resolveAttendanceAdminPosture(userId)) !== null
   }
 
   function withPermission(permission, handler) {
@@ -24552,12 +24558,17 @@ function createRbacHelpers(db, logger) {
     return userHasPermission(userId, 'attendance:import')
   }
 
-  async function canAccessOtherUsers(userId) {
-    if (await hasAttendanceAdminAccess(userId)) return true
-    return userHasPermission(userId, 'attendance:approve')
+  async function resolveAttendanceCrossUserPosture(userId) {
+    const admin = await resolveAttendanceAdminPosture(userId)
+    if (admin) return admin
+    return await userHasPermission(userId, 'attendance:approve') ? 'operator' : null
   }
 
-  return { hasAttendanceAdminAccess, hasAttendanceImportAccess, withAnyPermission, withPermission, canAccessOtherUsers }
+  async function canAccessOtherUsers(userId) {
+    return (await resolveAttendanceCrossUserPosture(userId)) !== null
+  }
+
+  return { hasAttendanceAdminAccess, hasAttendanceImportAccess, withAnyPermission, withPermission, canAccessOtherUsers, resolveAttendanceCrossUserPosture }
 }
 
 function normalizeApprovalSteps(value) {
@@ -25809,6 +25820,9 @@ module.exports = {
         },
         report: legacySelfService,
         requestList: req => ({ ...legacySelfService(req), tripOrgId: getAuthenticatedOrgId(req) }),
+        // Ordinary request mutations historically select by id alone. Only the legacy
+        // leg needs the trip probe. The session leg scopes even its first row read.
+        requestRow: (req, res) => resolveBusinessTripActionScope(req, res, normalizeUuidString(req.params.id)),
         async tripAction(req, res) {
           const trip = await resolveBusinessTripActionScope(req, res, normalizeUuidString(req.params.id))
           if (!trip) return null
@@ -25862,7 +25876,7 @@ module.exports = {
       // activation has succeeded, at the end of activate().
       attendanceSessionOrgShadowRecorder = createAttendanceSessionOrgShadowRecorderV1({ db, logger })
     }
-    const { hasAttendanceAdminAccess, hasAttendanceImportAccess, withAnyPermission, withPermission, canAccessOtherUsers } = createRbacHelpers(db, logger)
+    const { hasAttendanceAdminAccess, hasAttendanceImportAccess, withAnyPermission, withPermission, canAccessOtherUsers, resolveAttendanceCrossUserPosture } = createRbacHelpers(db, logger)
     const withAttendanceImportPermission = (handler) => withAnyPermission(
       ['attendance:import', 'attendance:admin'],
       async (req, res) => {
@@ -33236,11 +33250,10 @@ module.exports = {
     }
 
     async function ensureAttendanceRequestAccess(requestRow, requesterId, actionLabel) {
-      if (requestRow.user_id === requesterId) return
-      const allowed = await canAccessOtherUsers(requesterId)
-      if (!allowed) {
-        throw new HttpError(403, 'FORBIDDEN', `No access to ${actionLabel}`)
-      }
+      if (requestRow.user_id === requesterId) return 'self'
+      const posture = await resolveAttendanceCrossUserPosture(requesterId)
+      if (!posture) throw new HttpError(403, 'FORBIDDEN', `No access to ${actionLabel}`)
+      return posture
     }
 
     const shiftSwapCreateSchema = z.object({
@@ -34871,7 +34884,10 @@ module.exports = {
           [route.requestId,identity.orgId])
         if (rows.length !== 1) throw new HttpError(404,'NOT_FOUND','NOT_FOUND')
         const existingRequest = rows[0]
-        await ensureAttendanceRequestAccess(existingRequest,route.actorId,'edit request')
+        observeAttendanceSessionOrgShadowRowV1(attendanceSessionOrgShadowRecorder, existingRequest.org_id,
+          existingRequest.user_id, route.actorId)
+        const actorPosture = await ensureAttendanceRequestAccess(existingRequest,route.actorId,'edit request')
+        observeAttendanceSessionOrgShadowActorV1(attendanceSessionOrgShadowRecorder, actorPosture)
         if (existingRequest.status !== 'pending') throw new HttpError(400,'INVALID_STATUS','Only pending requests can be edited')
         // D9/D10: validate today's writer selector without moving the old target.
         await deriveAttendanceApprovalOrgStampV1(trx,{
@@ -36330,17 +36346,28 @@ module.exports = {
       userAgent: z.string().nullable(),
     }).strict()
 
+    async function resolveLegacyRequestCrossUserAccess(actorId) {
+      const shadowActorPosture = await resolveAttendanceCrossUserPosture(actorId)
+      if (!shadowActorPosture) return null
+      // The legacy authorization checks admin access again after granting cross-user access.
+      const fullAdmin = await hasAttendanceAdminAccess(actorId)
+      return {
+        actorPosture: fullAdmin ? 'attendance_admin' : 'operator',
+        fullAdmin,
+        shadowActorPosture,
+      }
+    }
+
     async function resolveRequestCancellationActorPosture(trx, route, requestRow, options = {}) {
       if (route.tokenSubjectUserId !== route.actorId) {
         throw new HttpError(403, 'FORBIDDEN', 'Authenticated subject does not match the cancellation actor')
       }
-      if (String(requestRow.user_id) === route.actorId) return 'self'
+      if (String(requestRow.user_id) === route.actorId) return { actorPosture: 'self' }
 
       if (options.legacyAuthorization === true) {
-        if (options.allowScopedOperator === true) return 'operator'
-        if (await canAccessOtherUsers(route.actorId)) {
-          return await hasAttendanceAdminAccess(route.actorId) ? 'attendance_admin' : 'operator'
-        }
+        if (options.allowScopedOperator === true) return { actorPosture: 'operator' }
+        const access = await resolveLegacyRequestCrossUserAccess(route.actorId)
+        if (access) return access
         throw new HttpError(403, 'FORBIDDEN', 'No access to cancel request')
       }
 
@@ -36357,7 +36384,7 @@ module.exports = {
         [route.actorId],
       )
       if (actorRows.length !== 1) throw new HttpError(403, 'FORBIDDEN', 'No access to cancel request')
-      if (actorRows[0].platform_admin === true) return 'platform_admin'
+      if (actorRows[0].platform_admin === true) return { actorPosture: 'platform_admin' }
 
       const orgId = requestRow.org_id ?? DEFAULT_ORG_ID
       const membershipRows = await trx.query(
@@ -36367,7 +36394,7 @@ module.exports = {
         [route.actorId, orgId],
       )
       if (membershipRows.length !== 1) throw new HttpError(403, 'FORBIDDEN', 'No access to cancel request')
-      if (options.allowScopedOperator === true) return 'operator'
+      if (options.allowScopedOperator === true) return { actorPosture: 'operator' }
 
       const permissionRows = await trx.query(
         `SELECT 1
@@ -36391,7 +36418,7 @@ module.exports = {
         [route.actorId, ['attendance:admin', 'attendance:*', '*:*']],
       )
       if (permissionRows.length !== 1) throw new HttpError(403, 'FORBIDDEN', 'No access to cancel request')
-      return 'attendance_admin'
+      return { actorPosture: 'attendance_admin' }
     }
 
     async function loadLatestRequestSnapshotToken(trx, route, requestRow, options = {}) {
@@ -36513,11 +36540,8 @@ module.exports = {
         )
         if (requestRows.length === 0) throw new HttpError(404, 'NOT_FOUND', 'Request not found')
         const requestRow = requestRows[0]
-        // AOI-0 T1r observation point (§3.5). No route opens a slot around this adapter yet (the
-        // cancel and delete routes are wrapped in AOI-5), so in shadow mode every reach is counted
-        // as reached-without-a-slot by operation kind and route variant, including the core's
-        // cancel-round redemption, which has no session. Memory only; null recorder = no-op.
-        observeAttendanceSessionOrgShadowRowV1(attendanceSessionOrgShadowRecorder, requestRow.org_id)
+        observeAttendanceSessionOrgShadowRowV1(attendanceSessionOrgShadowRecorder, requestRow.org_id,
+          requestRow.user_id, route.actorId)
         if (
           (operation.routeVariant === 'schedule_dispatch_cancel' && requestRow.request_type !== 'schedule_dispatch')
           || (operation.routeVariant === 'shift_swap_cancel' && requestRow.request_type !== 'shift_swap')
@@ -36535,15 +36559,11 @@ module.exports = {
             fullAdmin: await hasAttendanceAdminAccess(route.actorId),
           }, { forUpdate: false })
         }
-        const actorPosture = await resolveRequestCancellationActorPosture(
-          trx,
-          route,
-          requestRow,
-          {
-            allowScopedOperator: scopedDispatch,
-            legacyAuthorization: await resolveRequestLegacyAuthorization(trx, requestRow),
-          },
+        const legacyAuthorization = await resolveRequestLegacyAuthorization(trx, requestRow)
+        const { actorPosture, shadowActorPosture } = await resolveRequestCancellationActorPosture(
+          trx, route, requestRow, { allowScopedOperator: scopedDispatch, legacyAuthorization },
         )
+        observeAttendanceSessionOrgShadowActorV1(attendanceSessionOrgShadowRecorder, shadowActorPosture ?? actorPosture)
         const snapshot = await loadLatestRequestSnapshotToken(trx, route, requestRow)
         const approvalId = requestRow.approval_instance_id ?? null
         let approval = null
@@ -36613,7 +36633,7 @@ module.exports = {
             fullAdmin: await hasAttendanceAdminAccess(route.actorId),
           }, { forUpdate: true })
         }
-        await resolveRequestCancellationActorPosture(
+        const finalAccess = await resolveRequestCancellationActorPosture(
           trx,
           route,
           requestRow,
@@ -36621,6 +36641,10 @@ module.exports = {
             allowScopedOperator: scopedDispatch,
             legacyAuthorization: operation?.acceptedWritePosture === 'legacy_projection_only',
           },
+        )
+        observeAttendanceSessionOrgShadowActorV1(
+          attendanceSessionOrgShadowRecorder,
+          finalAccess.shadowActorPosture ?? finalAccess.actorPosture,
         )
         await loadLatestRequestSnapshotToken(trx, route, requestRow, { forUpdate: true })
         const approvedTrip = requestRow.status === 'approved' && requestRow.request_type === 'business_trip'
@@ -36828,13 +36852,8 @@ module.exports = {
         if (options.enforceSchedulerScope === false) {
           return { actorPosture: 'operator', fullAdmin: false }
         }
-        if (await canAccessOtherUsers(route.actorId)) {
-          const fullAdmin = await hasAttendanceAdminAccess(route.actorId)
-          return {
-            actorPosture: fullAdmin ? 'attendance_admin' : 'operator',
-            fullAdmin,
-          }
-        }
+        const access = await resolveLegacyRequestCrossUserAccess(route.actorId)
+        if (access) return access
         await assertSchedulerScopeAllowed()
         return { actorPosture: 'operator', fullAdmin: false }
       }
@@ -37148,8 +37167,8 @@ module.exports = {
         )
         if (requestRows.length === 0) throw new HttpError(404, 'NOT_FOUND', 'Request not found')
         const requestRow = requestRows[0]
-        // AOI-0 T1r observation point (§3.5): memory only, never throws; null recorder = no-op.
-        observeAttendanceSessionOrgShadowRowV1(attendanceSessionOrgShadowRecorder, requestRow.org_id)
+        observeAttendanceSessionOrgShadowRowV1(attendanceSessionOrgShadowRecorder, requestRow.org_id,
+          requestRow.user_id, route.actorId)
         const orgId = requestRow.org_id ?? DEFAULT_ORG_ID
         const legacyAuthorization = await resolveRequestLegacyAuthorization(trx, requestRow)
         const decisionAccess = await resolveRequestDecisionActorAccess(
@@ -37158,6 +37177,10 @@ module.exports = {
           requestRow,
           { enforceSchedulerScope: false, legacyAuthorization },
         )
+        // Legacy prepare defers permission checks to execute.
+        if (!legacyAuthorization) {
+          observeAttendanceSessionOrgShadowActorV1(attendanceSessionOrgShadowRecorder, decisionAccess.actorPosture)
+        }
         const approvalId = requestRow.approval_instance_id
         if (!approvalId) throw new HttpError(400, 'INVALID_STATE', 'Missing approval instance')
         const approvalRows = await trx.query(
@@ -38152,7 +38175,7 @@ module.exports = {
       } catch (error) { respondBusinessTripError(res,error) }
     }))
 
-    function withCreateSessionOrgShadowScope(handler) {
+    function withSessionOrgShadowRequestScope(handler) {
       return (req, res) => runAttendanceSessionOrgShadowRequestScopeV1(
         attendanceSessionOrgShadowRecorder, () => handler(req, res),
       )
@@ -38180,7 +38203,7 @@ module.exports = {
     context.api.http.addRoute(
       'POST',
       '/api/attendance/requests',
-      withPermission('attendance:write', withCreateSessionOrgShadowScope(async (req, res) => {
+      withPermission('attendance:write', withSessionOrgShadowRequestScope(async (req, res) => {
         const parsed = requestWriteSchema.safeParse(req.body)
         if (!parsed.success) {
           res.status(400).json(
@@ -38959,7 +38982,7 @@ module.exports = {
     context.api.http.addRoute(
       'POST',
       '/api/attendance/schedule-dispatch-requests',
-      withCreateSessionOrgShadowScope(async (req, res) => {
+      withSessionOrgShadowRequestScope(async (req, res) => {
         const actorAccess = await resolveAttendanceGroupRouteSchedulerScopeActor(req, res)
         if (!actorAccess) return
         const parsed = scheduleDispatchCreateSchema.safeParse(req.body ?? {})
@@ -39262,7 +39285,7 @@ module.exports = {
     context.api.http.addRoute(
       'POST',
       '/api/attendance/shift-swap-requests',
-      withPermission('attendance:write', withCreateSessionOrgShadowScope(async (req, res) => {
+      withPermission('attendance:write', withSessionOrgShadowRequestScope(async (req, res) => {
         const parsed = shiftSwapCreateSchema.safeParse(req.body ?? {})
         if (!parsed.success) {
           res.status(400).json(
@@ -39647,7 +39670,7 @@ module.exports = {
     addAttendanceIdUpdateRoute(context,
       'PUT',
       '/api/attendance/requests/:id',
-      withPermission('attendance:write', async (req, res) => {
+      withPermission('attendance:write', withSessionOrgShadowRequestScope(async (req, res) => {
         const parsed = requestWriteSchema.safeParse(req.body ?? {})
         if (!parsed.success) {
           res.status(400).json(
@@ -39666,69 +39689,79 @@ module.exports = {
           return
         }
 
-	        const requestId = normalizeUuidString(req.params.id)
-	        if (!requestId) {
-	          respondInvalidUuid(res)
-	          return
-	        }
-	        if (!w4RequestOperationBoundary) {
-	          res.status(503).json({
-	            ok: false,
-	            error: { code: 'W4_WRITE_BOUNDARY_UNAVAILABLE', message: 'Canonical attendance write boundary unavailable' },
-	          })
-	          return
-	        }
-	        const orgId = getOrgId(req)
-	        try {
-	          const tripScope = await resolveBusinessTripActionScope(req, res, requestId)
-	          if (!tripScope) return
-	          const operationId = resolveRequestOperationId(parsed.data)
-	          const outcome = await w4RequestOperationBoundary.execute({
-	            kind: 'request_pending_edit',
-	            operationId,
-	            correlationId: requestCorrelationId(req, operationId, 'request-edit'),
-	            routeVariant: null,
-	            routeInput: {
-	              actorId: requesterId,
-	              tokenSubjectUserId: getAuthenticatedTokenSubjectUserId(req) ?? requesterId,
-	              requesterName: getUserLabel(req, requesterId),
-	              orgId: tripScope.orgId ?? null,
-	              requestId,
-	              requestBody: parsed.data,
-	              requestNamedOrgId: extractRequestedPunchOrgIdV1(req),
-	            },
-	          })
-	          if (outcome.kind === 'legacy' || outcome.kind === 'legacy_compat') {
-	            const request = outcome.response?.data?.request
-	            emitEvent('attendance.request.updated', {
-	              requestId,
-	              orgId: request?.orgId ?? DEFAULT_ORG_ID,
-	              userId: request?.userId,
-	            })
-	          }
-	          res.json(outcome.response)
-	        } catch (error) {
-	          if (error instanceof HttpError) {
-	            res.status(error.status).json({
-	              ok: false,
-	              error: {
-	                code: error.code,
-	                message: error.message,
-	                ...(Array.isArray(error.details) && error.details.length > 0 ? { details: error.details } : {}),
-	              },
-	            })
-	            return
-	          }
-	          if (respondIfW4BoundaryError(res, error)) return
-	          if (isDatabaseSchemaError(error)) {
-	            res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: 'Attendance tables missing' } })
-	            return
-	          }
-	          logger.error('Attendance request update failed', error)
-	          res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update request' } })
-	        }
-	        return
-      })
+        const requestId = normalizeUuidString(req.params.id)
+        if (!requestId) {
+          respondInvalidUuid(res)
+          return
+        }
+        const shadowContext = {
+          routeFamily: 'PUT /api/attendance/requests/:id', req, userId: requesterId,
+          expects: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_ROW_AND_DERIVATION,
+        }
+        armAttendanceSessionOrgShadowRequestV1(attendanceSessionOrgShadowRecorder, shadowContext)
+        try {
+          const scope = await resolveAttendanceRequestMutationScope(req, res)
+          if (!scope) return
+          const operationId = resolveRequestOperationId(parsed.data)
+          const outcome = await runAttendanceSessionOrgShadowSlotV1(
+            attendanceSessionOrgShadowRecorder, shadowContext,
+            () => w4RequestOperationBoundary.execute({
+              kind: 'request_pending_edit',
+              operationId,
+              correlationId: requestCorrelationId(req, operationId, 'request-edit'),
+              routeVariant: null,
+              routeInput: {
+                actorId: requesterId,
+                tokenSubjectUserId: getAuthenticatedTokenSubjectUserId(req) ?? requesterId,
+                requesterName: getUserLabel(req, requesterId),
+                orgId: scope.orgId,
+                requestId,
+                requestBody: parsed.data,
+                requestNamedOrgId: resolveAttendanceRequestNamedOrgId(req, scope.orgId),
+              },
+            }),
+          )
+          if (outcome.kind === 'legacy' || outcome.kind === 'legacy_compat') {
+            const request = outcome.response?.data?.request
+            emitEvent('attendance.request.updated', {
+              requestId,
+              orgId: request?.orgId ?? DEFAULT_ORG_ID,
+              userId: request?.userId,
+            })
+          }
+          res.json(outcome.response)
+        } catch (error) {
+          // W4 can deny the subject before edit authorization and Lock-11. Only a caller
+          // allowed to edit others receives the more specific membership refusal.
+          if (attendanceSessionOrgEnforce && error?.name === 'AttendanceW4OperationError'
+            && error.code === 'ATTENDANCE_WRITE_NOT_AUTHORIZED'
+            && error.reason === 'subject_membership' && await canAccessOtherUsers(requesterId)) {
+            res.status(422).json({ ok: false, error: {
+              code: 'APPROVAL_ORG_SELECTOR_NOT_PERMITTED', message: 'The named organization is not permitted for this request',
+            } })
+            return
+          }
+          if (error instanceof HttpError) {
+            res.status(error.status).json({
+              ok: false,
+              error: {
+                code: error.code,
+                message: error.message,
+                ...(Array.isArray(error.details) && error.details.length > 0 ? { details: error.details } : {}),
+              },
+            })
+            return
+          }
+          if (respondIfW4BoundaryError(res, error)) return
+          if (isDatabaseSchemaError(error)) {
+            res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: 'Attendance tables missing' } })
+            return
+          }
+          logger.error('Attendance request update failed', error)
+          res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: 'Failed to update request' } })
+        }
+        return
+      }))
     )
 
     async function executeRequestDecisionInTransaction(trx, state, operation) {
@@ -39759,6 +39792,10 @@ module.exports = {
           const decisionAccess = await resolveRequestDecisionActorAccess(trx, route, requestRow, {
             legacyAuthorization: operation?.acceptedWritePosture === 'legacy_projection_only',
           })
+          observeAttendanceSessionOrgShadowActorV1(
+            attendanceSessionOrgShadowRecorder,
+            decisionAccess.shadowActorPosture ?? decisionAccess.actorPosture,
+          )
           if (requestRow.status !== 'pending') {
             throw new HttpError(400, 'INVALID_STATUS', 'Request already resolved')
           }
@@ -40587,6 +40624,20 @@ module.exports = {
       return {orgId:actor.orgId}
     }
 
+    async function resolveAttendanceRequestMutationScope(req, res) {
+      // Preserve the legacy 503 before its trip query. The session leg is memory-only,
+      // so a missing claim or selector mismatch can be refused even without a boundary.
+      if (attendanceSessionOrgEnforce || w4RequestOperationBoundary) {
+        const scope = await resolveAttendanceSessionOrgV1(req, res, 'requestRow')
+        if (!scope || w4RequestOperationBoundary) return scope
+      }
+      res.status(503).json({
+        ok: false,
+        error: { code: 'W4_WRITE_BOUNDARY_UNAVAILABLE', message: 'Canonical attendance write boundary unavailable' },
+      })
+      return null
+    }
+
     async function resolveRequest(req, res, action) {
       const rawBody = req.body ?? {}
       const hasOperationId = rawBody && typeof rawBody === 'object' && (
@@ -40612,7 +40663,6 @@ module.exports = {
         respondInvalidUuid(res)
         return
       }
-      const orgId = getOrgId(req)
       const decisionComment = normalizeOptionalText(parsed.data.comment)
       if (action === 'reject' && !decisionComment) {
         res.status(400).json(
@@ -40633,17 +40683,10 @@ module.exports = {
         userId: requesterId,
         expects: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_ROW,
       })
-      if (!w4RequestOperationBoundary) {
-        res.status(503).json({
-          ok: false,
-          error: { code: 'W4_WRITE_BOUNDARY_UNAVAILABLE', message: 'Canonical attendance write boundary unavailable' },
-        })
-        return
-      }
       let operationId = null
       try {
-        const tripScope = await resolveBusinessTripActionScope(req,res,requestId)
-        if (!tripScope) return
+        const scope = await resolveAttendanceRequestMutationScope(req, res)
+        if (!scope) return
         operationId = resolveRequestOperationId(parsed.data)
         // AOI-0 shadow v2 slot (§3.5): the decision adapter's row fetch writes the row org into
         // the slot; the request is recorded once, with commit or rollback, when execute ends.
@@ -40665,7 +40708,7 @@ module.exports = {
               actorId: requesterId,
               tokenSubjectUserId: getAuthenticatedTokenSubjectUserId(req) ?? requesterId,
               actorName: getUserLabel(req, requesterId),
-              orgId: tripScope.orgId,
+              orgId: scope.orgId,
               requestId,
               action,
               requestBody: parsed.data,
@@ -40708,7 +40751,7 @@ module.exports = {
       }
     }
 
-    async function cancelRequest(req, res) {
+    async function cancelRequest(req, res, routeFamily) {
       const parsed = requestCancellationActionSchema.safeParse(req.body ?? {})
       if (!parsed.success) {
         res.status(400).json(
@@ -40731,36 +40774,35 @@ module.exports = {
         respondInvalidUuid(res)
         return
       }
-      const orgId = getOrgId(req)
 
-      if (!w4RequestOperationBoundary) {
-        res.status(503).json({
-          ok: false,
-          error: { code: 'W4_WRITE_BOUNDARY_UNAVAILABLE', message: 'Canonical attendance write boundary unavailable' },
-        })
-        return
+      const shadowContext = {
+        routeFamily, req, userId: requesterId, expects: ATTENDANCE_SESSION_ORG_SHADOW_EXPECTS_ROW,
       }
+      armAttendanceSessionOrgShadowRequestV1(attendanceSessionOrgShadowRecorder, shadowContext)
 
       try {
-        const tripScope = await resolveBusinessTripActionScope(req,res,requestId)
-        if (!tripScope) return
+        const scope = await resolveAttendanceRequestMutationScope(req, res)
+        if (!scope) return
         const operationId = resolveRequestOperationId(parsed.data)
-        const outcome = await w4RequestOperationBoundary.execute({
-          kind: 'request_cancel',
-          operationId,
-          correlationId: requestCorrelationId(req, operationId, 'request-cancel'),
-          routeVariant: null,
-          routeInput: {
-            actorId: requesterId,
-            tokenSubjectUserId: getAuthenticatedTokenSubjectUserId(req) ?? requesterId,
-            actorName: getUserLabel(req, requesterId),
-            orgId: tripScope.orgId,
-            requestId,
-            requestBody: parsed.data,
-            ipAddress: req.ip ?? null,
-            userAgent: req.get('user-agent') ?? null,
-          },
-        })
+        const outcome = await runAttendanceSessionOrgShadowSlotV1(
+          attendanceSessionOrgShadowRecorder, shadowContext,
+          () => w4RequestOperationBoundary.execute({
+            kind: 'request_cancel',
+            operationId,
+            correlationId: requestCorrelationId(req, operationId, 'request-cancel'),
+            routeVariant: null,
+            routeInput: {
+              actorId: requesterId,
+              tokenSubjectUserId: getAuthenticatedTokenSubjectUserId(req) ?? requesterId,
+              actorName: getUserLabel(req, requesterId),
+              orgId: scope.orgId,
+              requestId,
+              requestBody: parsed.data,
+              ipAddress: req.ip ?? null,
+              userAgent: req.get('user-agent') ?? null,
+            },
+          }),
+        )
 
         emitRequestCancelledEventForOutcomeV1(outcome, requestId)
         res.json(outcome.response)
@@ -40809,13 +40851,17 @@ module.exports = {
     context.api.http.addRoute(
       'POST',
       '/api/attendance/requests/:id/cancel',
-      withPermission('attendance:write', async (req, res) => cancelRequest(req, res))
+      withPermission('attendance:write', withSessionOrgShadowRequestScope(
+        (req, res) => cancelRequest(req, res, 'POST /api/attendance/requests/:id/cancel'),
+      ))
     )
 
     context.api.http.addRoute(
       'DELETE',
       '/api/attendance/requests/:id',
-      withPermission('attendance:write', async (req, res) => cancelRequest(req, res))
+      withPermission('attendance:write', withSessionOrgShadowRequestScope(
+        (req, res) => cancelRequest(req, res, 'DELETE /api/attendance/requests/:id'),
+      ))
     )
 
     context.api.http.addRoute(

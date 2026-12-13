@@ -105,6 +105,39 @@ describe('AOI-0 H4: the runner\'s attempt observer, with the shadow recorder', (
     expect(decisionOutcomes(recorder)).toEqual([{ outcome: 'started', row: 'unreached', txn: 'rollback' }])
   })
 
+  it.each(['commit', 'rollback'] as const)('counts edit Lock-11 subject_check once after a serialization retry on %s', async (txn) => {
+    const recorder = await calibratedRecorder()
+    const routeFamily = 'PUT /api/attendance/requests/:id'
+    const slot = {
+      routeFamily, req: { authenticatedTenantId: ORG }, userId: 'editor', expects: shadow.EXPECTS_ROW_AND_DERIVATION,
+    }
+    const config = shadow.attendanceRequestBoundaryConfigForSessionOrgShadowV1({ request_pending_edit: inertAdapter() }, recorder)
+    const { client } = scriptedConnection([{ at: 'COMMIT', code: '40001' }, null])
+    let attempts = 0
+    const result = shadow.runAttendanceSessionOrgShadowSlotV1(recorder, slot, () =>
+      runAttendanceResultOperationTransactionV1(client, async () => {
+        attempts += 1
+        shadow.observeAttendanceSessionOrgShadowRowV1(recorder, ORG)
+        shadow.observeAttendanceSessionOrgShadowDerivationV1(recorder, { orgId: 'subject-org', subjectUserId: 'subject' })
+        if (attempts === 2 && txn === 'rollback') throw sqlError('23514')
+        return 'edited'
+      }, undefined, { onAttemptStart: config.onTransactionAttemptStart }),
+    )
+    if (txn === 'rollback') await expect(result).rejects.toMatchObject({ code: '23514' })
+    else await expect(result).resolves.toBe('edited')
+    expect(attempts).toBe(2)
+    await recorder.whenIdleForTesting()
+    const deltas = recorder.snapshotForTesting().deltas.filter((delta: { routeFamily: string }) => delta.routeFamily === routeFamily)
+    const attemptsCounted = deltas.filter((delta: { outcome: string }) => delta.outcome === 'attempted')
+    expect(attemptsCounted).toHaveLength(1)
+    expect(attemptsCounted[0].count).toBe(1)
+    const classifications = deltas.filter((delta: { outcome: string }) => ['started', 'deduped', 'trivial'].includes(delta.outcome))
+    expect(classifications).toHaveLength(1)
+    expect(classifications[0]).toMatchObject({ count: 1, categories: {
+      row: 'equal', derivation: 'different', proposed: 'subject_check', txn,
+    } })
+  })
+
   it('positive control: without the observer, the same run keeps attempt one\'s row and is classified trivial (the defect H4 removes)', async () => {
     const recorder = await calibratedRecorder()
     const { client } = scriptedConnection([{ at: 'COMMIT', code: '40001' }, { at: 'BEGIN', code: '57P01' }])
