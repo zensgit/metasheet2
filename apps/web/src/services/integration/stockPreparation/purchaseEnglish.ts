@@ -3,6 +3,10 @@ export type PurchaseCondition = 'unanswered' | 'unfinished'
 export const enWhich = /^(?:which|what|where|what's|any|how many|(?:show|list|find|identify|give|pull up|display|bring up|include|count)(?: me)?|(?:have you )?got a list)(?: of)? /
 const enCurrent = /^(?:for|in|on) (?:this|the current) (?:project|job|board),? /
 
+// Counts refer to visible lines. A PO number or a count of distinct POs
+// cannot be answered by counting these rows.
+export const purchaseOrderRow = /\b(?:po|purchase order) (?:line items?|lines?|rows?)\b/i
+
 // Match one complete line subject after the request verb. A bare "items" or
 // "orders" still needs a purchase-specific predicate. Leave unknown modifiers
 // in the frame so a query for a subset never becomes a project-wide read.
@@ -50,6 +54,8 @@ export function englishRequest(text: string) {
     .replace(/^(?:right now|currently|at the moment),? |,? (?:right now|at the moment)$/, '')
     .replace(/\? (?:show me|i'd like to see) (?:those(?: lines| rows| items)?|the rows)$/, '')
   const request = boardScope(requestVerb(boardScope(clean)))
+    .replace(purchaseOrderRow, 'purchases')
+    .replace(/ (?:here|on this board)$/, '')
     .replace(/\baren't\b/, 'are not')
     .replace(/\bisn't\b/, 'is not')
     .replace(/\b(?:the |our )?(?:buying|procurement|purchasing) team\b/, 'purchasing')
@@ -83,21 +89,28 @@ export function englishRequest(text: string) {
 // in the input. "Which buyers" and "how many units" are never row subjects.
 const buyer = /(?:the |our )?(?:purchasing|procurement|buyers?)/
 const negative = /(?:hasn't|haven't|(?:has|have) (?:still )?not)/
+// Keep the team and the negation together even when the auxiliary moves
+// to the front of a question. Preserve all text after the action.
+const buyerHasNot = '(?:' + negative.source + ' ' + buyer.source + '|' + buyer.source + ' (?:still )?' + negative.source
+  + '|(?:has|have) ' + buyer.source + ' (?:still )?not) (?:yet )?'
 const replyAction = /(?:answered|replied(?: to)?|responded(?: to)?|got(?:ten)? back to us (?:on|about)|(?:left|given|sent) a (?:reply|response))/
 const missingReply = new RegExp('^(?:'
-  + '(?:' + negative.source + ' ' + buyer.source + '|' + buyer.source + ' (?:still )?' + negative.source + ') (?:yet )?' + replyAction.source
-  + '|(?:has|have) ' + buyer.source + ' (?:still )?not (?:yet )?' + replyAction.source
+  + buyerHasNot + replyAction.source
   + '|' + buyer.source + ' (?:has|have) yet to (?:answer|respond to|reply to)'
   + '|(?:still )?need ' + buyer.source + ' to (?:reply|respond|answer)'
   + '|(?:has|have) ' + buyer.source + ' left without a (?:reply|response)(?: so far)?'
   + '|nobody from ' + buyer.source + ' has (?:answered|responded to|replied to)'
+  + '|(?:are we |we are |are )?(?:still )?waiting (?:for|on) ' + buyer.source + ' for (?:an answer|a reply|a response)'
   + '|(?:are we |we are |are )?(?:still )?waiting (?:for|on) ' + buyer.source + ' to (?:answer|respond|reply|get back to us)(?: on| about)?'
   + ')(?: yet)?$')
-const pendingCompletion = new RegExp('^' + buyer.source + ' (?:'
+const pendingCompletion = new RegExp('^(?:'
+  + buyerHasNot + '(?:marked (?:as )?(?:done|complete|finished)|checked off|ticked off|finished|completed)'
+  + '|(?:still )?need ' + buyer.source + ' to mark (?:them )?(?:as )?(?:done|complete)'
+  + '|' + buyer.source + ' (?:'
   + '(?:still )?(?:has|have|needs?) to mark (?:as )?(?:done|complete)'
   + '|' + negative.source + ' (?:checked|ticked) off the purchase as (?:done|complete)'
   + '|(?:work )?(?:still )?is not (?:marked (?:as )?)?(?:done|complete)'
-  + '|(?:still )?(?:has|have) to (?:finish|complete|wrap up))$')
+  + '|(?:still )?(?:has|have) to (?:finish|complete|wrap up)))(?: yet)?$')
 
 export function spokenEnglishCondition(text: string, relative: boolean): PurchaseCondition | undefined {
   const prefix = enWhich.exec(text)?.[0]
@@ -119,10 +132,12 @@ export function spokenEnglishCondition(text: string, relative: boolean): Purchas
   // A reply or completion predicate without a buyer requires a purchase row.
   if (row?.[1] !== 'purchases' && !relative) return
   if (/^(?:have|has) yet to (?:get|receive) (?:a |any )?(?:response|reply)$/.test(predicate)
+    || /^(?:have we|we have) (?:still )?heard nothing(?: back)?(?: from (?:purchasing|procurement|the buyer))?(?: on| about| for)?$/.test(predicate)
     || /^(?:with |have )?(?:the )?(?:reply|response) (?:field|column|box) (?:is |left )?(?:still )?(?:empty|blank)$/.test(predicate)) return 'unanswered'
   if (/^(?:are )?(?:still )?(?:missing|without) (?:the |a )?completion (?:check ?mark|tick)$/.test(predicate)
+    || /^(?:have not|haven't) (?:yet )?been signed off as (?:purchase|purchasing|procurement) complete(?: yet)?$/.test(predicate)
     || /^(?:do we |we )?(?:still )?(?:need|have) to (?:finish(?: up)?|wrap up|be (?:finished|completed|(?:checked|ticked) off as done))$/.test(predicate)
-    || /^(?:are )?(?:still )?left to (?:finish|close|complete|wrap up)$/.test(predicate)
+    || /^(?:are |(?:do )?we (?:still )?have )?(?:still )?left to (?:finish|close|complete|wrap up)$/.test(predicate)
     || /^(?:with )?(?:the )?(?:done|complete) (?:box )?(?:still )?(?:unchecked|unticked)$/.test(predicate)
     || /^(?:the )?(?:completion|done) (?:check)?box (?:is )?(?:still )?(?:empty|unticked|unchecked)$/.test(predicate)
     || /^(?:have not|haven't|are not|aren't) (?:yet )?(?:been )?closed out(?: yet)?$/.test(predicate)) return 'unfinished'

@@ -37,6 +37,9 @@ describe('purchase query language on the project board', () => {
     ['Count unfinished and unanswered purchases with reply date 2026-12-01 through 2026-12-13.', 'unanswered_unfinished_purchases', interval, true],
     ['Which unanswered and unfinished purchased items?', 'unanswered_unfinished_purchases', {}, false],
     ['List purchases for vendor “North,  West”', 'all_purchases', { supplier: 'North,  West' }, false],
+    ['How many unfinished PO lines from supplier "PO Lines" with reply date on 2026-12-13?', 'unfinished_purchases', { supplier: 'PO Lines', ...single }, true],
+    ['Which purchase order lines from supplier "Star" are unanswered?', 'unanswered_purchases', { supplier: 'Star' }, false],
+    ['Count unfinished and unanswered PO rows.', 'unanswered_unfinished_purchases', {}, true],
     ['供应商“未回复有几条”的外购件', 'all_purchases', { supplier: '未回复有几条' }, false],
   ] as const)('reads the full question with its exact values in %s', (text, intent, filters, showCount) => {
     expect(routeBoardQuestion(text).kind).toBe('unrecognized')
@@ -84,6 +87,10 @@ describe('purchase query language on the project board', () => {
   it.each([
     '供应商“星河”的采购单有几单？', '供应商“星河”的采购单有多少单？', '其中供应商“星河”的有几单？',
     '供应商“星河”有几单未完成的采购订单？', '未回复且未完成的外购件有几单？', '供应商“星河”的外购件有几件？',
+    'Which PO lines were unfinished on 2026-11-10?',
+    'List unanswered or unfinished PO lines.',
+    'Count PO lines from vendor "North" and email the supplier.',
+    'Which PO lines from supplier "Star" have a reply date from 2026-12-13?',
     '只看供应商“星河”的的采购单', '只看供应商“星河”且和回复日期为2026-12-13的', '只看供应商',
     '其中未完成且未完成的有几条？', '未完成且未完成的采购单', '供应商“星河”的未回复且未回复的外购件',
     '改看供应商“星河”的外购件，去掉回复日期条件', '只看供应商“星河”，再改看回复日期为2026-12-13的',

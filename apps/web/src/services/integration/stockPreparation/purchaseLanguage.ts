@@ -179,7 +179,7 @@ function englishFrame(frame: string, relative: boolean, state: string): boolean 
     && !/^(?:items|parts|lines|rows|purchases) /.test(normalized)) return false
   const grounded = /\b(?:suppliers?|vendors?|purchasing|procurement)\b/.test(state)
     || (/\bbuyers?\b/.test(state) && /^(?:items|parts|lines|rows) /.test(normalized))
-  const predicate = /^(?:(?:that|which|whose|where) )?(?:are |have |are we |are there |are (?:still )?marked |have been marked |still marked |whose status is |do we )?#$/
+  const predicate = /^(?:(?:that|which|whose|where) )?(?:are |is |have |are we |are there |are (?:still )?marked |have been marked |still marked |whose status is |do we )?#$/
   if (relative && predicate.test(normalized.replace(/^(?:purchases|items|ones|parts|orders) /, ''))) return true
   if (grounded && predicate.test(normalized.replace(/^(?:items|parts|lines|orders|rows|stock-preparation rows) /, ''))) return true
   return (normalized.startsWith('purchases ') && predicate.test(normalized.slice('purchases '.length)))

@@ -313,6 +313,36 @@ for (const labels of languageCases) {
 test.describe('Qian bilingual purchase questions', () => {
   test.use({ locale: 'en-US', viewport: { width: 390, height: 844 } })
 
+  test('counts visible PO lines, narrows the list and restores the count without asking a model', async ({ page }, testInfo) => {
+    const api = await openHarness(page, purchaseView)
+    api.state.modelAvailable = false
+    await page.getByRole('button', { name: 'Ask Qian', exact: true }).click()
+    const panel = page.getByRole('dialog', { name: 'Qian', exact: true })
+    const input = panel.getByRole('textbox')
+    const status = panel.getByRole('status')
+    const rows = status.locator('li button')
+    const count = status.getByTestId('purchase-count')
+
+    await ask(input, 'How many PO lines do we still have left to complete?')
+    await status.getByRole('button', { name: business.purchaseOption, exact: true }).click()
+    await expect(count.locator('strong')).toHaveText('2')
+    await expect(rows).toHaveText(['Part B', 'Part A'])
+    await ask(input, 'Which of these have we heard nothing back on?')
+    await expect(rows).toHaveText(['Part A'])
+    await expect(count).toHaveCount(0)
+    await expect(panel.getByTestId('purchase-context')).toContainText('Awaiting reply and unfinished')
+    await page.screenshot({ path: testInfo.outputPath('en-po-lines.png') })
+    await ask(input, '撤销上一次筛选')
+    await expect(count.locator('strong')).toHaveText('2')
+    await expect(rows).toHaveText(['Part B', 'Part A'])
+    await ask(input, 'Which PO lines were unfinished on 2026-11-10?')
+    await expect(status.getByTestId('purchase-clarify')).toBeVisible()
+    await expect(rows).toHaveCount(0)
+    const read = [`GET ${board(qianProjects.first)}`, `GET ${policy}`, `GET ${view}`]
+    expect(api.calls.map(requestKey)).toEqual([...read, ...read, ...read, ...read])
+    expectNoUnmockedRoutes(api)
+  })
+
   test('narrows unchecked purchases to unanswered rows and recounts locally without creating a draft', async ({ page }, testInfo) => {
     const api = await openHarness(page, purchaseView)
     await page.getByRole('button', { name: 'Ask Qian', exact: true }).click()

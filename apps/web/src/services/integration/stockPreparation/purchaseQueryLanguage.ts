@@ -1,4 +1,5 @@
 import type { AssistantPurchaseQuery } from '../../../multitable/api/client'
+import { purchaseOrderRow } from './purchaseEnglish'
 
 export type PurchaseFilters = AssistantPurchaseQuery['filters']
 type PurchaseStatus = Exclude<AssistantPurchaseQuery['intent'], 'all_purchases'>
@@ -146,7 +147,7 @@ export function parsePurchaseQuery(text: string, inPurchaseConversation = false)
   if (/^(?:(?:去掉|移除|取消)(?:采购)?回复日期(?:条件|筛选|筛选条件)|remove (?:the )?reply date filter)$/i.test(input)) {
     return { kind: 'remove', field: 'replyDate' }
   }
-  const purchaseDate = (inPurchaseConversation || /采购|外购|外采|\bpurchas\w*|procurement/i.test(input))
+  const purchaseDate = (inPurchaseConversation || purchaseOrderRow.test(input) || /采购|外购|外采|\bpurchas\w*|procurement/i.test(input))
     && /\d{4}[-/年]\d{1,2}[-/月]\d/.test(input)
   const missingSupplier = /(?:\b(?:from|for|with|only|filter by) (?:supplier|vendor)|(?:只看|改看|其中|采购单|外购件),?供应商)$/i.test(input)
   const details = purchaseDate || missingSupplier || /回复日期|\breply date\b|供应商(?!分(?:开|组)|还|回复|答复)\s*\S|\b(?:supplier|vendor)(?:[:="“]|\s+(?!reply\b|response\b)\S)/i.test(input)
@@ -159,7 +160,8 @@ export function parsePurchaseQuery(text: string, inPurchaseConversation = false)
     .replace(/^(?:把)?((?:采购)?回复日期)筛选(?:条件)?(?:换成|改成|改为)\s*(?=从|自|\d)/, '改看$1')
     .replace(/^change (?:the )?(supplier|vendor) filter to (?=["“])/i, 'switch to $1 ')
     .replace(/^change (?:the )?reply date filter to (?=\d)/i, 'switch to reply date ')
-  const frame = readConditions(replacement, filters)
+  // Only fold line nouns after extracting the supplier verbatim.
+  const frame = readConditions(replacement, filters)?.replace(purchaseOrderRow, 'purchases')
   if (!frame) return details ? { kind: 'clarify' } : undefined
   if (replacement !== input && !/^(?:改看|switch to )[@#]$/.test(frame)) return { kind: 'clarify' }
   const read = chineseRead(frame, filters) ?? englishRead(frame, filters)
