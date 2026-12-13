@@ -1,6 +1,6 @@
 <template>
   <div ref="root" class="todo-center" data-testid="todo-center">
-    <h1 class="todo-center__title">{{ isZh ? '待办中心' : 'Todo Center' }}</h1>
+    <h1 class="todo-center__title">{{ isZh ? '我的待办' : 'My to-dos' }}</h1>
 
     <p
       v-if="loadFailed"
@@ -9,11 +9,36 @@
       role="alert"
     >
       {{ isZh ? '待办列表暂时无法加载,请稍后重试' : 'Could not load your to-dos right now. Please try again later.' }}
+      <button type="button" @click="refresh">{{ isZh ? '重试' : 'Retry' }}</button>
     </p>
 
     <template v-else>
+      <div v-if="groups.length" class="todo-center__toolbar">
+        <div class="todo-center__filters" role="group" :aria-label="isZh ? '来源' : 'Source'">
+          <button
+            v-for="key in filters" :key="key"
+            type="button" :data-testid="`todo-filter-${key}`"
+            :aria-pressed="source === key" @click="chooseSource(key)"
+          >
+            {{ sourceLabel(key) }}
+            <span>{{ countFor(key) ?? '—' }}</span>
+          </button>
+        </div>
+        <label>
+          {{ isZh ? '排序' : 'Sort' }}
+          <select v-model="sort" data-testid="todo-sort" @change="goToPage(1)">
+            <option value="updated">{{ isZh ? '最近更新' : 'Latest update' }}</option>
+            <option value="due">{{ isZh ? '最早截止' : 'Earliest due' }}</option>
+          </select>
+        </label>
+      </div>
+      <p v-if="loading" class="todo-center__status" role="status">{{ isZh ? '加载中…' : 'Loading…' }}</p>
+      <p v-else-if="incomplete" data-testid="todo-more-failed" role="status" class="todo-center__status todo-center__status--unavailable">
+        {{ isZh ? '部分任务未能载入，当前仅显示已加载的待办。' : 'Some tasks could not be loaded. Only available items are shown.' }}
+        <button type="button" @click="refresh">{{ isZh ? '重试' : 'Retry' }}</button>
+      </p>
       <section
-        v-for="group in groups"
+        v-for="group in visibleGroups"
         :key="group.source"
         class="todo-center__group"
         :data-testid="`todo-center-group-${group.source}`"
@@ -30,6 +55,7 @@
         >
           {{ isZh ? '暂时无法查看，请稍后重试' : "Can't be shown right now — please try again shortly." }}
         </p>
+        <button v-if="group.status === 'unavailable'" type="button" @click="refresh">{{ isZh ? '重试' : 'Retry' }}</button>
         <p
           v-else-if="group.items.length === 0"
           class="todo-center__status todo-center__status--empty"
@@ -38,7 +64,8 @@
           {{ isZh ? '暂无待办' : 'Nothing pending' }}
         </p>
         <ul v-else class="todo-center__items">
-          <li v-for="item in group.items" :key="item.id" class="todo-center__item">
+          <li v-for="item in group.items" :key="`${item.source}:${item.id}`" class="todo-center__item">
+            <span v-if="group.source === 'all'" class="todo-center__source">{{ sourceLabel(item.source) }}</span>
             <!-- P3-6 (gate `impl-gate-B2-round1-20260918.md`): a source-produced href that is not a
                  site-relative path renders INERT (this branch), never a `<router-link>` that would
                  silently resolve to a no-op/broken route — see `isSameOriginRelativeHref`'s docblock
@@ -100,23 +127,19 @@
             </router-link>
           </li>
         </ul>
-        <p
-          v-if="group.source === 'task' && group.items.length === TODO_TASK_ROW_CAP"
-          class="todo-center__status todo-center__status--capped"
-          data-testid="todo-center-group-capped"
-        >
-          <template v-if="isZh">
-            最多显示最近更新的 {{ TODO_TASK_ROW_CAP }} 条任务。<router-link to="/tasks" data-testid="todo-center-group-capped-link">打开任务页</router-link>
-          </template>
-          <template v-else>
-            Showing at most the {{ TODO_TASK_ROW_CAP }} most recently updated tasks.
-            <router-link to="/tasks" data-testid="todo-center-group-capped-link">Open the Tasks page</router-link>
-          </template>
-        </p>
       </section>
+      <nav v-if="totalPages > 1" class="todo-center__pager" :aria-label="isZh ? '待办分页' : 'To-do pages'">
+        <button type="button" data-testid="todo-previous" :disabled="page === 1" @click="goToPage(page - 1)">
+          {{ isZh ? '上一页' : 'Previous' }}
+        </button>
+        <span aria-live="polite">{{ page }} / {{ totalPages }}</span>
+        <button type="button" data-testid="todo-next" :disabled="page === totalPages" @click="goToPage(page + 1)">
+          {{ isZh ? '下一页' : 'Next' }}
+        </button>
+      </nav>
 
       <p
-        v-if="groups.length === 0"
+        v-if="!loading && groups.length === 0"
         class="todo-center__status"
         data-testid="todo-center-no-sources"
       >
@@ -147,42 +170,9 @@
 // Both clear the rendered state synchronously on transition so the departing principal's list never
 // lingers for the width of the new read.
 //
-// REALTIME (B-2 step 8): also subscribed to `todo:counts-updated`, same as the badge — but this
-// page cannot reuse the badge's `applyResult()`-on-push shortcut, because the push payload is
-// `{ count, sources }` (see `useTodoCountsRealtime`'s file-level note): no `items`. This page's
-// entire content IS the item list, so the only correct reaction to a push is to re-run the SAME
-// generation-guarded `refresh()` that mount and the auth-transition listener already use — not a
-// second, payload-shaped judgment. `handleCountsUpdated` therefore does nothing but call `refresh()`.
-//
-// DELIBERATE DIVERGENCE from `ApprovalCenterView`'s G-B2-11 ("新待办到达刷新 pill",
-// `src/approvals/newTodoPill.ts`): that surface deliberately does NOT auto-reload on a push, because
-// an unannounced reload would silently wipe the operator's in-progress `selectedPending`
-// multi-select mid-triage. This page has no analogous state — no selection, no in-progress edit,
-// every row a plain navigation link — so G-B2-11's rationale does not transfer, and a direct
-// `refresh()` is used instead of a click-to-refresh pill. Stated explicitly rather than left as an
-// unexplained inconsistency between the two 待办 surfaces for a reviewer to trip over.
-//
-// `acceptPushes` closes the SAME sign-out half `ApprovalTodoBadge.vue` closes, copied WHOLE for the
-// same reason: the socket connects with the token read once and is never reconnected on a
-// transition, so a push can land on the still-open socket after sign-out. Without the gate, that
-// push would call `refresh()` and issue a read for a departed principal.
-//
-// ORG-SWITCH HALF — corrects a claim made elsewhere, does not itself close the gap: both
-// `ApprovalTodoBadge.vue`'s docblock and `ce417a250` (this branch) state `setExplicitSessionOrg`
-// does not call `resetSessionBootstrap`/`notifyAuthPrincipalChange`. That is no longer true of the
-// code both were written against — `setExplicitSessionOrg`'s success path DOES call it
-// (`useAuth.ts:301`, inside the function at `useAuth.ts:265-303`; `resetSessionBootstrap` calls
-// `notifyAuthPrincipalChange()` unconditionally at `useAuth.ts:142`), added by `5f4b643b78`
-// ("fix(attendance): fence explicit organization session consumers", 2026-09-08) — an ancestor of
-// this branch's base, predating both texts that assert the opposite:
-//   grep -n 'resetSessionBootstrap(true, false, true)' apps/web/src/composables/useAuth.ts
-// If accurate end-to-end, an org switch fires the SAME `onAuthPrincipalChange` this file's E1/E2
-// tests already exercise via the generic listener, which would also cover the REST re-read half of
-// an org switch (narrowing, not closing, the badge's documented gap) — but the SOCKET itself still
-// authenticates with the pre-switch token and is never reconnected on any transition, so a push
-// landing on it after a switch is a distinct, still-unverified risk from the REST race. NOT proven
-// end-to-end here through a real `setExplicitSessionOrg()` call — left for a dedicated unit rather
-// than asserted either way beyond the grep above.
+// The list refreshes on a count signal. It has no pending selection to erase.
+// Permission or account changes invalidate the list and the socket subscription.
+// Block pushes until the auth funnel has finished writing the new session.
 //
 // Wrapped in try/catch like the badge, for a different reason: `router-view` in `App.vue` carries
 // no `ShellChromeBoundary` (that only wraps nav-shell children), so a throw from this composable's
@@ -215,9 +205,11 @@
 //     message itself no longer needs to repeat which internal bucket failed. Same discriminability
 //     contract as before (lock §5 判据 B): still its own paragraph, own `data-testid`, never the
 //     same shape as the zero-items empty state.
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { rememberTodoPosition, takeTodoPosition } from '../todoReturn'
-import { getTodoItems, type PendingItem, type PendingSourceStatus, type TodoItemsResponse } from '../api'
+import { compareTodoItems } from '../todoSort'
+import { loadAdditionalTasks, PAGE_SIZE } from '../todoPages'
+import { getTodoItems, getTodoTaskPage, type PendingItem, type PendingSourceStatus, type TodoItemsResponse } from '../api'
 import { useLocale } from '../../composables/useLocale'
 import { getAuthPrincipalKey, readAuthSessionSignature } from '../../composables/authPrincipal'
 import { onTodoSessionChange } from '../session'
@@ -322,30 +314,63 @@ const { isZh } = useLocale()
 
 const root = ref<HTMLElement | null>(null)
 let restore = takeTodoPosition()
+const source = ref(restore?.source ?? 'all')
+const sort = ref(restore?.sort ?? 'updated')
+const page = ref(restore?.page ?? 1)
+const incomplete = ref(false)
+const loading = ref(true)
 
 function rememberPosition(event: MouseEvent, href: string): void {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   const scrollTop = root.value?.closest('.app-main')?.scrollTop ?? 0
-  rememberTodoPosition(href, { source: 'all', sort: 'updated', page: 1, scrollTop })
+  rememberTodoPosition(href, { source: source.value, sort: sort.value, page: page.value, scrollTop })
 }
 
 const groups = ref<TodoGroup[]>([])
 const loadFailed = ref(false)
 
 function sourceLabel(source: string): string {
+  if (source === 'all') return isZh.value ? '全部' : 'All'
   const table = isZh.value ? SOURCE_LABELS_ZH : SOURCE_LABELS_EN
   return table[source] ?? source
 }
 
-// The task source answers with one page of the task module's pending list, and that page holds at
-// most the server's default task page size (`TASK_PAGE_LIMIT_DEFAULT` = 100,
-// `packages/core-backend/src/tasks/task-pagination.ts`, pinned in
-// `packages/core-backend/tests/unit/task-pending-source.test.ts`). The count is not capped. A task
-// group with exactly this many rows may have more open tasks than it shows, so the group says how
-// many it shows at most. The line does not promise the rest elsewhere: the task page's own list
-// reads one default page too. Keep this equal to the server default. `TASK_PAGE_LIMIT` in
-// `tasks/tasksApi.ts` is a different number (the server's upper bound), equal to it only today.
-const TODO_TASK_ROW_CAP = 100
+const filters = computed(() => ['all', 'approval', 'task'].filter(key => key === 'all' || groups.value.some(g => g.source === key)))
+const selected = computed(() => groups.value.filter(g => source.value === 'all' || g.source === source.value))
+const sorted = computed(() => selected.value
+  .flatMap(group => group.status === 'ok' ? group.items : [])
+  .sort((a, b) => compareTodoItems(a, b, sort.value)))
+const totalPages = computed(() => Math.max(1, Math.ceil(sorted.value.length / PAGE_SIZE)))
+
+function chooseSource(key: string): void {
+  if (key !== 'approval' && key !== 'task' && key !== 'all') return
+  restore = null
+  source.value = key
+  page.value = 1
+}
+
+function countFor(key: string): number | null {
+  const matching = groups.value.filter(g => key === 'all' || g.source === key)
+  if (matching.some(g => g.status !== 'ok' || (g.source === 'task' && (incomplete.value || loading.value)))) return null
+  return matching.reduce((sum, g) => sum + g.items.length, 0)
+}
+
+function goToPage(next: number): void {
+  restore = null
+  page.value = Math.max(1, Math.min(next, totalPages.value))
+  const main = root.value?.closest('.app-main')
+  if (main) main.scrollTop = 0
+}
+
+// Empty and unavailable groups must stay visible even when other sources
+// have rows. Merge populated groups for a global order across sources.
+const visibleGroups = computed<TodoGroup[]>(() => {
+  const items = sorted.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE)
+  const empty = selected.value.filter(g => g.status !== 'ok' || !g.items.length)
+  if (!items.length) return empty
+  const key = items.every(item => item.source === items[0].source) ? items[0].source : 'all'
+  return [...empty, { source: key, status: 'ok', items }]
+})
 
 function applyResult(response: TodoItemsResponse | null): void {
   if (response === null) {
@@ -362,7 +387,7 @@ function applyResult(response: TodoItemsResponse | null): void {
     source,
     status,
     items: response.items
-      .filter((item) => item.source === source)
+      .filter((item) => item?.source === source)
       .map((item) => {
         const navigable = isSameOriginRelativeHref(item.href)
         if (!navigable) {
@@ -380,6 +405,7 @@ let disposed = false
 async function refresh(): Promise<void> {
   generation += 1
   const mine = generation
+  loading.value = true
   const signature = readAuthSessionSignature()
   function current(): boolean {
     if (disposed || mine !== generation) return false
@@ -392,8 +418,24 @@ async function refresh(): Promise<void> {
   try {
     const result = await getTodoItems()
     if (!current()) return
-    applyResult(result)
-    if (restore) {
+    incomplete.value = false
+    const tasks = result.sources.task === 'ok' ? result.items.filter(item => item?.source === 'task') : []
+    if (tasks.length) {
+      const others = result.items.filter(item => item?.source !== 'task')
+      const applyTasks = (items: PendingItem[]) => applyResult({ ...result, items: [...others, ...items] })
+      const more = await loadAdditionalTasks(tasks, getTodoTaskPage, current, (items) => {
+        if (!groups.value.length && page.value === 1) applyTasks(items)
+      })
+      if (!current()) return
+      incomplete.value = more.incomplete
+      applyTasks(more.items)
+    } else {
+      applyResult(result)
+    }
+    if (!filters.value.includes(source.value)) chooseSource('all')
+    page.value = Math.min(restore?.page ?? page.value, totalPages.value)
+    loading.value = false
+    if (restore && countFor(source.value) !== null) {
       await nextTick()
       if (!current() || !restore) return
       const main = root.value?.closest('.app-main')
@@ -403,6 +445,8 @@ async function refresh(): Promise<void> {
   } catch {
     if (!current()) return
     applyResult(null)
+  } finally {
+    if (mine === generation) loading.value = false
   }
 }
 
@@ -453,6 +497,10 @@ const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
   generation += 1
   restore = null
   groups.value = []
+  incomplete.value = false
+  loading.value = false
+  chooseSource('all')
+  sort.value = 'updated'
   loadFailed.value = false
   void Promise.resolve().then(() => {
     if (disposed) return
@@ -513,8 +561,52 @@ defineExpose({ refresh })
   color: var(--el-color-warning, #e6a23c);
 }
 
-.todo-center__status--capped {
-  margin-top: 8px;
+.todo-center__toolbar,
+.todo-center__filters,
+.todo-center__pager {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.todo-center__toolbar {
+  justify-content: space-between;
+  margin-bottom: 18px;
+  font-size: 14px;
+}
+
+.todo-center__pager {
+  justify-content: center;
+  padding-bottom: 16px;
+}
+
+.todo-center button,
+.todo-center select {
+  background: var(--el-bg-color, white);
+  color: inherit;
+  border: 1px solid var(--el-border-color, #dcdfe6);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.todo-center button[aria-pressed="true"] {
+  color: var(--el-color-primary, #2563eb);
+  background: var(--el-color-primary-light-9, #eff6ff);
+  border-color: currentColor;
+}
+
+.todo-center button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.todo-center__source {
+  color: var(--el-text-color-secondary, #666);
+  font-size: 13px;
+  white-space: nowrap;
 }
 
 .todo-center__status--failed {
@@ -528,10 +620,16 @@ defineExpose({ refresh })
 }
 
 .todo-center__item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
   border-bottom: 1px solid var(--el-border-color-lighter, #ebeef5);
 }
 
 .todo-center__item-link {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -555,7 +653,8 @@ defineExpose({ refresh })
 
 .todo-center__item-meta {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 2px 12px;
   font-size: 12px;
   color: var(--el-text-color-secondary, #999);
 }

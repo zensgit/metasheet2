@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import type { PendingItem } from '../src/todo/api'
+import { compareTodoItems } from '../src/todo/todoSort'
 import { TOKEN_KEYS } from '../src/composables/authPrincipal'
 import { TASKS_SIGNAL_WINDOW_MS } from '../src/tasks/useTasksBadge'
 
@@ -28,11 +30,13 @@ import { TASKS_SIGNAL_WINDOW_MS } from '../src/tasks/useTasksBadge'
 //      not here. The sign-out half of 判据 E for the push path (`acceptPushes`) mirrors the badge's
 //      own E3 test.
 const getTodoItemsSpy = vi.fn()
+const getTaskPageSpy = vi.fn()
 vi.mock('../src/todo/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/todo/api')>()
   return {
     ...actual,
     getTodoItems: (...args: unknown[]) => getTodoItemsSpy(...args),
+    getTodoTaskPage: (...args: unknown[]) => getTaskPageSpy(...args),
   }
 })
 
@@ -72,6 +76,7 @@ describe('todo center view', () => {
   beforeEach(() => {
     mocks.isZh = true
     getTodoItemsSpy.mockReset()
+    getTaskPageSpy.mockReset()
     getTodoItemsSpy.mockResolvedValue({ items: [], sources: {} })
     capturedOnCountsUpdated = null
     capturedOnTasksCountsUpdated = null
@@ -607,10 +612,24 @@ describe('todo center view', () => {
     expect(groupOf(root, 'task')?.querySelector('h2')?.textContent).toBe('Tasks')
   })
 
-  // The task source lists at most one task page (100 rows) while its count is not capped, so a task
-  // group showing exactly that many rows says so and links to the task page. The line must not promise
-  // that every task is there: the task page reads one default page as well.
-  function rows(source: string, n: number): Array<Record<string, string>> {
+  it('sorts instants and local all-day dates, then invalid or missing dates last', () => {
+    const makeItem = (fields: Partial<PendingItem>): PendingItem => ({
+      source: 'task', id: 'one', updatedAt: '2026-01-01T00:00:00Z', title: 'Task', href: '/tasks/one', ...fields,
+    })
+    const end = new Date(2026, 0, 1, 23, 59, 59, 999).toISOString()
+    const items = [
+      makeItem({ id: 'missing' }),
+      makeItem({ id: 'bad', dueDate: '2026-02-30' }),
+      makeItem({ id: 'next', dueAt: new Date(Date.parse(end) + 1).toISOString() }),
+      makeItem({ id: 'timed', dueAt: end }),
+      makeItem({ id: 'all-day', dueDate: '2026-01-01', dueTime: '', dueAt: '2027-01-01T00:00:00Z' }),
+      makeItem({ id: 'first', source: 'approval', dueDate: '2031-01-01', dueAt: '2025-12-01T00:00:00Z' }),
+    ]
+    items.sort((a, b) => compareTodoItems(a, b, 'due'))
+    expect(items.map(item => item.id)).toEqual(['first', 'all-day', 'timed', 'next', 'bad', 'missing'])
+  })
+
+  function rows(source: string, n: number): PendingItem[] {
     return Array.from({ length: n }, (_, i) => ({
       source,
       id: `${source}-${i}`,
@@ -620,41 +639,163 @@ describe('todo center view', () => {
     }))
   }
 
-  it('a task group showing 100 rows says at most the 100 most recent are shown and links to the task page', async () => {
-    getTodoItemsSpy.mockResolvedValue({ items: rows('task', 100), sources: { task: 'ok' } })
+  it('loads 205 tasks, keeps approval IDs separate and sorts across all pages before slicing', async () => {
+    const tasks = rows('task', 205)
+    const early = { ...tasks[204], dueDate: '2026-01-02', dueTime: null }
+    const approval = { ...rows('approval', 1)[0], id: early.id, dueAt: '2026-01-03T12:00:00Z' }
+    getTodoItemsSpy.mockResolvedValue({ items: [...tasks.slice(0, 100), approval], sources: { approval: 'ok', task: 'ok' } })
+    getTaskPageSpy.mockResolvedValueOnce({ items: tasks.slice(100, 200), total: 205 })
+      .mockResolvedValueOnce({ items: [...tasks.slice(200, 204), early], total: 205 })
     const root = await mountView()
+    await flushUi()
+    expect(getTaskPageSpy.mock.calls.map(call => call[0])).toEqual([100, 200])
+    const links = () => Array.from(root.querySelectorAll('[data-testid="todo-center-item"]'), el => el.getAttribute('href'))
+    expect(root.querySelector('[data-testid="todo-filter-all"]')?.textContent).toContain('206')
+    expect(links()).toHaveLength(100)
+    const sort = root.querySelector('[data-testid="todo-sort"]') as HTMLSelectElement
+    sort.value = 'due'
+    sort.dispatchEvent(new Event('change'))
+    await flushUi()
+    expect(links().slice(0, 2)).toEqual(['/tasks/task-204', '/approvals/approval-0'])
 
-    const group = groupOf(root, 'task')
-    expect(group?.querySelectorAll('[data-testid="todo-center-item"]').length).toBe(100)
-    const capped = group?.querySelector('[data-testid="todo-center-group-capped"]')
-    expect(capped?.textContent).toContain('最多显示最近更新的 100 条任务。打开任务页')
-    expect(capped?.textContent).not.toContain('全部')
-    const link = capped?.querySelector('[data-testid="todo-center-group-capped-link"]')
-    expect(link?.getAttribute('data-router-link-to')).toBe('/tasks')
-    expect(link?.textContent).toBe('打开任务页')
+    const click = async (id: string) => {
+      root.querySelector<HTMLElement>(`[data-testid="todo-${id}"]`)!.click()
+      await flushUi()
+    }
+    await click('filter-task')
+    const shown = [...links()]
+    await click('next')
+    shown.push(...links())
+    await click('next')
+    shown.push(...links())
+    expect(shown).toHaveLength(205)
+    expect(new Set(shown)).toEqual(new Set(tasks.map(t => t.href)))
+    await click('filter-approval')
+    expect(links()).toEqual(['/approvals/approval-0'])
+    expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
   })
 
-  it('the same line in English', async () => {
-    mocks.isZh = false
-    getTodoItemsSpy.mockResolvedValue({ items: rows('task', 100), sources: { task: 'ok' } })
-    const root = await mountView()
-
-    const capped = groupOf(root, 'task')?.querySelector('[data-testid="todo-center-group-capped"]')
-    expect(capped?.textContent).toContain('Showing at most the 100 most recently updated tasks.')
-    expect(capped?.textContent).not.toMatch(/\ball\b/i)
-    expect(capped?.querySelector('[data-router-link-to="/tasks"]')?.textContent).toBe('Open the Tasks page')
+  it.each([100, 101])('retries a restored second page and clamps only after a complete read (%s tasks)', async (total) => {
+    const { createRouter, createMemoryHistory } = await import('vue-router')
+    const { installTodoReturn, rememberTodoPosition } = await import('../src/todo/todoReturn')
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/todo', name: 'todo-center', component: {} },
+        { path: '/tasks/:id', name: 'task-detail', component: {} },
+      ],
+    })
+    localStorage.setItem(TOKEN_KEYS[0], 'viewer')
+    const stop = installTodoReturn(router)
+    try {
+      await router.push('/todo')
+      rememberTodoPosition('/tasks/x', { scrollTop: 200, source: 'task', sort: 'due', page: 2 })
+      await router.push('/tasks/x')
+      await router.push('/todo')
+      const tasks = rows('task', total)
+      getTodoItemsSpy.mockResolvedValue({ items: tasks.slice(0, 100), sources: { task: 'ok' } })
+      getTaskPageSpy.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ items: tasks.slice(100), total })
+      const root = await mountView()
+      root.classList.add('app-main')
+      expect(root.scrollTop).toBe(0)
+      root.querySelector<HTMLElement>('[data-testid="todo-more-failed"] button')!.click()
+      await flushUi(8)
+      expect(root.querySelector('[data-testid="todo-filter-task"]')?.getAttribute('aria-pressed')).toBe('true')
+      expect(root.querySelector<HTMLSelectElement>('[data-testid="todo-sort"]')?.value).toBe('due')
+      expect(root.querySelectorAll('[data-testid="todo-center-item"]')).toHaveLength(total === 101 ? 1 : 100)
+      expect(root.scrollTop).toBe(200)
+    } finally {
+      stop()
+    }
   })
 
-  it('a task group showing 99 rows has no such line', async () => {
+  it('does not label a repeated or malformed first page complete', async () => {
+    const one = rows('task', 1)[0]
+    getTodoItemsSpy.mockResolvedValue({ items: [one, one, { ...one, id: '' }], sources: { task: 'ok' } })
+    const root = await mountView()
+    expect(root.querySelectorAll('[data-testid="todo-center-item"]')).toHaveLength(1)
+    expect(root.querySelector('[data-testid="todo-more-failed"]')).not.toBeNull()
+    expect(getTaskPageSpy).not.toHaveBeenCalled()
+  })
+
+  it('stops at a non-advancing full page and allows a retry after a second failure', async () => {
+    const tasks = rows('task', 100)
+    getTodoItemsSpy.mockResolvedValueOnce({ items: tasks, sources: { task: 'ok' } })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ items: tasks, sources: { task: 'ok' } })
+    getTaskPageSpy.mockResolvedValueOnce({ items: tasks, total: 400 })
+      .mockResolvedValueOnce({ items: [], total: 100 })
+    const root = await mountView()
+    expect(getTaskPageSpy).toHaveBeenCalledTimes(1)
+    root.querySelector<HTMLElement>('[data-testid="todo-more-failed"] button')!.click()
+    await flushUi()
+    root.querySelector<HTMLElement>('[data-testid="todo-center-load-failed"] button')!.click()
+    await flushUi(8)
+    expect(root.querySelector('[data-testid="todo-filter-all"]')?.textContent).toContain('100')
+    expect(root.querySelector('[data-testid="todo-more-failed"]')).toBeNull()
+  })
+
+  it('verifies exactly 100 items using one empty page without reporting truncation', async () => {
+    getTodoItemsSpy.mockResolvedValue({ items: rows('task', 100), sources: { task: 'ok' } })
+    getTaskPageSpy.mockResolvedValue({ items: [], total: 100 })
+    const root = await mountView()
+    expect(getTaskPageSpy).toHaveBeenCalledTimes(1)
+    expect(root.querySelector('[data-testid="todo-more-failed"]')).toBeNull()
+    expect(root.querySelector('[data-testid="todo-filter-task"]')?.textContent).toContain('100')
+  })
+
+  it.each([true, false])('keeps healthy rows and offers retry on overlap or failure (overlap %s)', async (overlap) => {
+    const tasks = rows('task', 101)
+    getTodoItemsSpy.mockResolvedValue({ items: tasks.slice(0, 100), sources: { task: 'ok' } })
+    if (overlap) getTaskPageSpy.mockResolvedValueOnce({ items: [tasks[0]], total: 101 })
+    else getTaskPageSpy.mockRejectedValueOnce(new Error('unavailable'))
+    getTaskPageSpy.mockResolvedValueOnce({ items: [tasks[100]], total: 101 })
+    const root = await mountView()
+    expect(root.querySelectorAll('[data-testid="todo-center-item"]')).toHaveLength(100)
+    expect(root.querySelector('[data-testid="todo-filter-all"]')?.textContent).not.toContain('100')
+    root.querySelector<HTMLElement>('[data-testid="todo-more-failed"] button')!.click()
+    await flushUi(8)
+    expect(root.querySelector('[data-testid="todo-filter-all"]')?.textContent).toContain('101')
+    expect(root.querySelector('[data-testid="todo-more-failed"]')).toBeNull()
+  })
+
+  it('drops task rows as soon as permissions change without a token change', async () => {
+    localStorage.setItem(TOKEN_KEYS[0], 'viewer')
+    getTodoItemsSpy.mockResolvedValueOnce({ items: rows('task', 2), sources: { task: 'ok' } })
+      .mockResolvedValueOnce({ items: rows('approval', 1), sources: { approval: 'ok' } })
+    const root = await mountView()
+    expect(groupOf(root, 'task')).not.toBeNull()
+    window.dispatchEvent(new StorageEvent('storage', { key: 'user_permissions' }))
+    await flushUi(8)
+    expect(groupOf(root, 'task')).toBeNull()
+    expect(root.querySelector('[data-testid="todo-filter-task"]')).toBeNull()
+    expect(groupOf(root, 'approval')).not.toBeNull()
+    expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not read another page after an account change during offset 100', async () => {
+    localStorage.setItem(TOKEN_KEYS[0], 'viewer-one')
+    getTodoItemsSpy.mockResolvedValue({ items: rows('task', 100), sources: { task: 'ok' } })
+    let finish!: (value: unknown) => void
+    getTaskPageSpy.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const root = await mountView()
+    localStorage.setItem(TOKEN_KEYS[0], 'viewer-two')
+    finish({ items: rows('task', 200).slice(100), total: 205 })
+    await flushUi()
+    expect(getTaskPageSpy).toHaveBeenCalledTimes(1)
+    expect(root.querySelectorAll('[data-testid="todo-center-item"]')).toHaveLength(0)
+  })
+
+  it('does not request more tasks for 99 rows', async () => {
     getTodoItemsSpy.mockResolvedValue({ items: rows('task', 99), sources: { task: 'ok' } })
     const root = await mountView()
 
     const group = groupOf(root, 'task')
     expect(group?.querySelectorAll('[data-testid="todo-center-item"]').length).toBe(99)
-    expect(group?.querySelector('[data-testid="todo-center-group-capped"]')).toBeNull()
+    expect(getTaskPageSpy).not.toHaveBeenCalled()
   })
 
-  it('the approval group never shows the line, even with 100 rows', async () => {
+  it('does not request more tasks for 100 approvals', async () => {
     getTodoItemsSpy.mockResolvedValue({
       items: [...rows('approval', 100), ...rows('task', 1)],
       sources: { approval: 'ok', task: 'ok' },
@@ -663,8 +804,7 @@ describe('todo center view', () => {
 
     const approvals = groupOf(root, 'approval')
     expect(approvals?.querySelectorAll('[data-testid="todo-center-item"]').length).toBe(100)
-    expect(approvals?.querySelector('[data-testid="todo-center-group-capped"]')).toBeNull()
-    expect(root.querySelector('[data-testid="todo-center-group-capped"]')).toBeNull()
+    expect(getTaskPageSpy).not.toHaveBeenCalled()
   })
 
   it('folds the task signals inside one window into one read, none before it closes', async () => {
