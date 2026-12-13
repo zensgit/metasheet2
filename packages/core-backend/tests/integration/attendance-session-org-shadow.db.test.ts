@@ -108,9 +108,11 @@ describeDb('Attendance session org shadow v2 — request slots, no-session entry
   const approverRetry = randomUUID()
   const approverRelationBC = randomUUID()
   const approverRelationCB = randomUUID()
-  const approvers = [approverCommit, approverRollback, approverRetry, approverRelationBC, approverRelationCB]
+  const posturePlatformAdmin = randomUUID()
+  const postureAttendanceAdmin = randomUUID()
+  const approvers = [approverCommit, approverRollback, approverRetry, approverRelationBC, approverRelationCB, posturePlatformAdmin]
   const editSubjects = { commit: randomUUID(), rollback: randomUUID(), retry: randomUUID() }
-  const allUsers = [requester, requesterC, ...approvers, ...Object.values(editSubjects)]
+  const allUsers = [requester, requesterC, ...approvers, postureAttendanceAdmin, ...Object.values(editSubjects)]
   const ruleIds = [randomUUID(), randomUUID(), randomUUID()]
   const seededDefaultRuleIds: string[] = []
   const childFamilies: string[] = []
@@ -119,14 +121,14 @@ describeDb('Attendance session org shadow v2 — request slots, no-session entry
   const tag = randomUUID().slice(0, 8)
   const retryObjects = { sequence: `aoi0_retry_seq_${tag}`, fn: `aoi0_retry_fn_${tag}`, trigger: `aoi0_retry_trg_${tag}` }
 
-  const mintToken = async (userId: string, tenantId: string): Promise<string> => {
+  const mintToken = async (userId: string, tenantId: string, role = 'admin'): Promise<string> => {
     const perms = encodeURIComponent('attendance:read,attendance:write,attendance:admin,attendance:approve')
-    const res = await requestJson(`${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(userId)}&roles=admin&perms=${perms}&tenantId=${encodeURIComponent(tenantId)}`)
+    const res = await requestJson(`${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(userId)}&roles=${encodeURIComponent(role)}&perms=${perms}&tenantId=${encodeURIComponent(tenantId)}`)
     return (res.body as { token?: string } | undefined)?.token ?? ''
   }
-  const call = async (method: string, route: string, userId: string, tenantId: string, body?: unknown) => requestJson(`${baseUrl}${route}`, {
+  const call = async (method: string, route: string, userId: string, tenantId: string, body?: unknown, role = 'admin') => requestJson(`${baseUrl}${route}`, {
     method,
-    headers: { Authorization: `Bearer ${await mintToken(userId, tenantId)}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${await mintToken(userId, tenantId, role)}`, 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
 
@@ -351,6 +353,15 @@ describeDb('Attendance session org shadow v2 — request slots, no-session entry
     // The two relation approvers also belong to orgC: a row of orgC is then a member row for them
     // and a row of orgB a non_member row, so the two decisions differ only in that word.
     for (const approver of [approverRelationBC, approverRelationCB]) await member(approver, orgC)
+    // The attendance admin needs row-org membership to pass the request identity check.
+    await member(postureAttendanceAdmin, orgA)
+    await member(postureAttendanceAdmin, orgB)
+    for (const actor of [posturePlatformAdmin, postureAttendanceAdmin]) {
+      await pool.query(
+        "INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'attendance:admin'), ($1, 'attendance:write')",
+        [actor],
+      )
+    }
   }, 180_000)
 
   afterAll(async () => {
@@ -368,6 +379,7 @@ describeDb('Attendance session org shadow v2 — request slots, no-session entry
     }
     await pool?.query('DELETE FROM user_orgs WHERE user_id = ANY($1::text[])', [allUsers]).catch(() => undefined)
     await pool?.query('DELETE FROM user_roles WHERE user_id = ANY($1::text[])', [approvers]).catch(() => undefined)
+    await pool?.query('DELETE FROM user_permissions WHERE user_id = ANY($1::text[])', [[posturePlatformAdmin, postureAttendanceAdmin]]).catch(() => undefined)
     await pool?.query('DELETE FROM users WHERE id = ANY($1::text[])', [allUsers]).catch(() => undefined)
     await pool?.query('DELETE FROM attendance_rules WHERE id = ANY($1::uuid[])', [...ruleIds, ...seededDefaultRuleIds]).catch(() => undefined)
     await pool?.end()
@@ -399,7 +411,7 @@ describeDb('Attendance session org shadow v2 — request slots, no-session entry
     await settle()
     expect(delta(before, await totals(APPROVE))).toEqual({ attempted: 1, started: 1, written: 1 })
     const sample = await sampleFor(APPROVE, approverCommit)
-    // enforcement would answer 404 for a row of another org (ADR §2.2), whatever the selector
+    // Enforcement would answer 404 for a row of another org. The fixture's RBAC bypass grants attendance_admin.
     expect(sample.categories).toMatchObject({
       claim: 'present', selector: 'absent', proposed: 'not_found', row: 'different', txn: 'commit',
       applicant: 'other', actor_posture: 'attendance_admin', w4_posture: 'legacy',
@@ -513,12 +525,70 @@ describeDb('Attendance session org shadow v2 — request slots, no-session entry
       await settle()
       expect(delta(before, await totals(family))).toEqual({ attempted: 1, started: 1, written: 1 })
       const sample = await sampleFor(family, actor)
+      // The default RBAC bypass grants attendance_admin for these calls.
       expect(sample.categories).toMatchObject({
         proposed: 'not_found', row: 'different', txn,
         applicant: 'other', actor_posture: 'attendance_admin', w4_posture: 'legacy',
       })
       expect(sample.row_org_membership).toBe('non_member')
     }
+  })
+
+  it('samples legacy cross-org approve and cancel by platform and attendance admins with RBAC bypass off', async () => {
+    for (const [family, action, status] of [[APPROVE, 'approve', 'approved'], [CANCEL, 'cancel', 'cancelled']] as const) {
+      const platformRequest = await createRequest()
+      const attendanceRequest = await createRequest()
+      await settle()
+      const before = await totals(family)
+      const bypass = process.env.RBAC_BYPASS
+      process.env.RBAC_BYPASS = 'false'
+      try {
+        const platform = await call('POST', `/api/attendance/requests/${platformRequest}/${action}`, posturePlatformAdmin, orgA, { comment: 'fixture' })
+        expect(platform.status, platform.body?.error?.code).toBe(200)
+        expect(platform.body?.data?.status).toBe(status)
+        const attendance = await call('POST', `/api/attendance/requests/${attendanceRequest}/${action}`, postureAttendanceAdmin, orgA, { comment: 'fixture' }, 'viewer')
+        expect(attendance.status, attendance.body?.error?.code).toBe(200)
+        expect(attendance.body?.data?.status).toBe(status)
+      } finally {
+        if (bypass === undefined) delete process.env.RBAC_BYPASS
+        else process.env.RBAC_BYPASS = bypass
+      }
+      await settle()
+      expect(delta(before, await totals(family))).toEqual({ attempted: 2, started: 2, written: 2 })
+      expect(await sampleFor(family, posturePlatformAdmin)).toMatchObject({
+        row_org_membership: 'non_member',
+        categories: { row: 'different', txn: 'commit', actor_posture: 'platform_admin', w4_posture: 'legacy' },
+      })
+      expect(await sampleFor(family, postureAttendanceAdmin)).toMatchObject({
+        row_org_membership: 'member',
+        categories: { row: 'different', txn: 'commit', actor_posture: 'attendance_admin', w4_posture: 'legacy' },
+      })
+    }
+  })
+
+  it.each([
+    [EDIT, 'PUT', '', 'unreached'],
+    [CANCEL, 'POST', '/cancel', 'na'],
+    [DELETE, 'DELETE', '', 'na'],
+  ] as const)('%s records one business-trip scope refusal before its transaction', async (family, method, suffix, derivation) => {
+    // The scope check only reads the parent row's type and org. A complete trip detail
+    // would require an immutable fixture even though the handler returns before reading it.
+    const requestId = randomUUID()
+    await pool!.query(
+      `INSERT INTO attendance_requests (id, org_id, user_id, work_date, request_type)
+       VALUES ($1, $2, $3, DATE '2000-01-01', 'business_trip')`,
+      [requestId, orgB, requester],
+    )
+    await settle()
+    const before = await totals(family)
+    const response = await call(method, `/api/attendance/requests/${requestId}${suffix}`, requesterC, orgC, {})
+    expect(response.status).toBe(404)
+    expect(response.body).toEqual({ ok: false, error: { code: 'NOT_FOUND' } })
+    await settle()
+    expect(delta(before, await totals(family))).toEqual({ attempted: 1, started: 1, written: 1 })
+    expect((await sampleFor(family, requesterC)).categories).toMatchObject({
+      claim: 'present', row: 'unreached', derivation, txn: 'refused_pre_txn',
+    })
   })
 
   it('an applicant cancelling in their other member org is sampled as self and a member of the row org', async () => {
@@ -558,6 +628,7 @@ describeDb('Attendance session org shadow v2 — request slots, no-session entry
     expect(delta(before, await totals(EDIT))).toEqual({ attempted: 1, started: 1, written: 1 })
     const sample = await sampleFor(EDIT, actor)
     expect(sample.subject_membership).toBe('non_member')
+    // The default RBAC bypass grants attendance_admin for these edits.
     expect(sample.categories).toMatchObject({
       proposed: 'subject_check', row: 'equal', applicant: 'other',
       actor_posture: 'attendance_admin', w4_posture: 'legacy',

@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   captureOrgMatrix, ID, PROFILE, SESSION,
   type Call, type MatrixData, type MatrixMode, type MatrixOutputs,
@@ -29,6 +29,7 @@ type Adapters = Record<string, {
 }>
 
 const tripProbe = "SELECT org_id FROM attendance_requests WHERE id=$1 AND request_type='business_trip'"
+const platformAdminLookup = 'SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1'
 const actor = 'actor'
 const subject = 'subject'
 const legacyBody = { comment: 'synthetic decision' }
@@ -109,9 +110,17 @@ function capture(mode: MatrixMode, boundaryAvailable = true) {
   let key: Case = 'ordinary'
   return captureOrgMatrix(mode, pluginDir, {
     routes: [...routes, editAlias], cases: () => boundaryAvailable ? [...cases] : [...unavailableCases], request,
-    seed(_route, variant) { key = variant },
+    seed(_route, variant) {
+      key = variant
+      // Exercise the real RBAC checks in the enforce capture. The plugin reads
+      // user_roles for platform admins, independently of the JWT role claims.
+      if (mode === 'enforce') vi.stubEnv('RBAC_BYPASS', 'false')
+    },
     foreignSnapshot: () => '',
-    query: async (sql) => {
+    query: async (sql, binds) => {
+      if (mode === 'enforce' && sql === platformAdminLookup && binds[0] === actor && binds[1] === 'admin') {
+        return [{ '?column?': 1 }]
+      }
       if (sql === tripProbe) {
         if (key === 'trip' || key === 'tripRefusal') return [{ org_id: SESSION }]
         if (key === 'foreignTrip') return [{ org_id: PROFILE }]
@@ -129,6 +138,10 @@ function capture(mode: MatrixMode, boundaryAvailable = true) {
             }
             const query: Query = async (sql, binds = []) => {
               record(sql, binds)
+              if (mode === 'enforce' && binds[0] === actor
+                  && sql.includes("ur.role_id = 'admin'") && sql.includes('AS platform_admin')) {
+                return [{ platform_admin: true }]
+              }
               if (key !== 'foreignRow' && key !== 'foreignTrip') return []
               // Model the foreign row being visible only to the unscoped query or to its own org.
               if (sql.includes('FROM attendance_requests') && binds[0] === ID
@@ -182,6 +195,8 @@ it('POST /requests/:id/update shares the PUT handler and its route family in all
 describe.each(routes)('AOI-5 $id $method $path', route => {
   const cell = (mode: keyof typeof results, key: Case) => results[mode][route.id][key]!
   const routeFamily = route.method + ' /api/attendance' + route.path
+  // Edit, cancel and delete run the route permission guard before resolving the scope.
+  const enforceRbacCalls: Call[] = route.kind === 'request_decision' ? [] : [[platformAdminLookup, [actor, 'admin']]]
 
   it('preserves the baseline boundary input, SQL text and binds with enforcement off', () => {
     for (const key of ['ordinary', 'identity', 'selector', 'claimless', 'trip'] as const) {
@@ -218,7 +233,7 @@ describe.each(routes)('AOI-5 $id $method $path', route => {
     for (const key of ['foreignRow', 'foreignTrip', 'tripRefusal', 'identity', 'ordinary'] as const) {
       const phase = key === 'foreignRow' && route.kind === 'request_pending_edit' ? 'identity' : key
       expect(cell('enforce', key).run, key).toEqual({
-        calls: [['execute', command(route, SESSION, SESSION)], lookup(route, phase, SESSION)],
+        calls: [...enforceRbacCalls, ['execute', command(route, SESSION, SESSION)], lookup(route, phase, SESSION)],
         status: 404, headers: {}, bytes: notFound,
       })
     }
@@ -230,7 +245,7 @@ describe.each(routes)('AOI-5 $id $method $path', route => {
       ['selector', 404, 'NOT_FOUND', 'Organization not found'],
     ] as const) {
       expect(cell('enforce', key).run).toEqual({
-        status, bytes: JSON.stringify({ ok: false, error: { code, message } }), headers: {}, calls: [],
+        status, bytes: JSON.stringify({ ok: false, error: { code, message } }), headers: {}, calls: enforceRbacCalls,
       })
     }
   })
@@ -245,7 +260,7 @@ describe.each(routes)('AOI-5 $id $method $path', route => {
       for (const mode of ['off', 'shadow'] as const) {
         expect(withoutBoundary[mode][route.id][key]!.run, mode + ' ' + key).toEqual(unavailable)
       }
-      const expected = key === 'ordinary' ? unavailable : cell('enforce', key).run
+      const expected = key === 'ordinary' ? { ...unavailable, calls: enforceRbacCalls } : cell('enforce', key).run
       expect(withoutBoundary.enforce[route.id][key]!.run, key).toEqual(expected)
     }
   })

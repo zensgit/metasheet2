@@ -1924,9 +1924,10 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
         if (owner) await pool.query("DELETE FROM user_permissions WHERE user_id = $1 AND permission_code = 'attendance:write'", [owner.userId])
       })
 
-      async function prepare(action: Action) {
-        const workDate = new Date(Date.UTC(2049, 6, ++dateOffset)).toISOString().slice(0, 10)
-        const requestId = await createRequest(owner, workDate)
+      async function prepare(action: Action, options: { requestId?: string; editAlias?: boolean } = {}) {
+        const requestId = options.requestId ?? await createRequest(
+          owner, new Date(Date.UTC(2049, 6, ++dateOffset)).toISOString().slice(0, 10),
+        )
         const operationId = randomUUID()
         const approval = await loadApprovalCursor(requestId)
         let suffix = ''
@@ -1939,7 +1940,8 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
             expectedApprovalVersion: approval.version, expectedApprovalNode: approval.node,
           })
         } else if (action === 'edit') {
-          method = 'PUT'
+          method = options.editAlias ? 'POST' : 'PUT'
+          if (options.editAlias) suffix = '/update'
           patch = { reason: 'AOI-5 edited' }
         } else if (action === 'delete') {
           method = 'DELETE'
@@ -2047,6 +2049,123 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
         // The current identity lookup checks non-platform actors' row-org membership even on legacy.
         await expectEffect('reject', request, approver.token, enforce ? 404 : 403, enforce ? 'NOT_FOUND' : 'FORBIDDEN')
       })
+
+      if (enforce) {
+        it.each(routes)('%s refuses a missing session claim and a conflicting selector without writing', async (action) => {
+          const request = await prepare(action)
+          if (action === 'approve' || action === 'reject') await assignApprovalUser(request.approval, owner.userId)
+          const before = await request.state()
+
+          const claimless = await request.send(await mintToken(owner.userId))
+          expect(claimless.status, claimless.raw).toBe(403)
+          expect(claimless.body?.error?.code).toBe('SESSION_ORG_REQUIRED')
+          expect(await request.state()).toEqual(before)
+
+          const conflict = await request.send(owner.token, sessionOrg)
+          expect(conflict.status, conflict.raw).toBe(404)
+          expect(conflict.body).toEqual({
+            ok: false, error: { code: 'NOT_FOUND', message: 'Organization not found' },
+          })
+          expect(await request.state()).toEqual(before)
+        })
+
+        it('POST edit alias refuses a foreign row and edits a same-org row', async () => {
+          const request = await prepare('edit', { editAlias: true })
+          await expectEffect('edit', request, admin.token, 404, 'NOT_FOUND')
+          await expectEffect('edit', request, owner.token, 200)
+        })
+
+        it('refuses an in-org edit of a stale subject by an actor with only attendance:write', async () => {
+          const request = await prepare('edit')
+          const writer = await seedOrgActor(owner.orgId, 'attendance:write')
+          await pool.query(
+            "INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'attendance:write')",
+            [writer.userId],
+          )
+          try {
+            await pool.query(
+              'UPDATE user_orgs SET is_active = FALSE WHERE user_id = $1 AND org_id = $2',
+              [owner.userId, owner.orgId],
+            )
+            const code = posture === 'shadow' ? 'ATTENDANCE_WRITE_NOT_AUTHORIZED' : 'FORBIDDEN'
+            await expectEffect('edit', request, writer.token, 403, code)
+          } finally {
+            await pool.query(
+              'UPDATE user_orgs SET is_active = TRUE WHERE user_id = $1 AND org_id = $2',
+              [owner.userId, owner.orgId],
+            )
+            await pool.query(
+              "DELETE FROM user_permissions WHERE user_id = $1 AND permission_code = 'attendance:write'",
+              [writer.userId],
+            )
+          }
+        })
+
+        if (posture === 'shadow') {
+          it('reports the W4 authorization error when the edit actor loses their own membership', async () => {
+            const request = await prepare('edit')
+            const priorTrust = process.env.RBAC_TOKEN_TRUST
+            // Let the signed dev token retain its claim so the real W4 SQL sees the revoked
+            // membership. The fixture actor has attendance:admin, so a wrong reason maps to 422.
+            process.env.RBAC_TOKEN_TRUST = 'true'
+            try {
+              await pool.query(
+                'UPDATE user_orgs SET is_active = FALSE WHERE user_id = $1 AND org_id = $2',
+                [owner.userId, owner.orgId],
+              )
+              await expectEffect('edit', request, owner.token, 403, 'ATTENDANCE_WRITE_NOT_AUTHORIZED')
+            } finally {
+              if (priorTrust === undefined) delete process.env.RBAC_TOKEN_TRUST
+              else process.env.RBAC_TOKEN_TRUST = priorTrust
+              await pool.query(
+                'UPDATE user_orgs SET is_active = TRUE WHERE user_id = $1 AND org_id = $2',
+                [owner.userId, owner.orgId],
+              )
+            }
+          })
+        }
+
+        if (posture === 'legacy') {
+          it('refuses a pending trip from the other session org and cancels it in the row org', async () => {
+            const authorization = { Authorization: `Bearer ${owner.token}` }
+            const flow = await requestJson(`${baseUrl}/api/attendance/approval-flows`, {
+              method: 'POST',
+              headers: authorization,
+              body: {
+                orgId: owner.orgId,
+                name: 'AOI-5 synthetic trip flow',
+                requestType: 'business_trip',
+                steps: [{ approverUserIds: [owner.userId] }],
+              },
+            })
+            expect(flow.status, flow.raw).toBe(201)
+            const trip = await requestJson(`${baseUrl}/api/attendance/business-trip-requests`, {
+              method: 'POST',
+              headers: authorization,
+              body: {
+                approvalFlowId: flow.body?.data?.id,
+                destinationTimezone: 'UTC',
+                startAt: '2049-10-01T09:00:00.000Z',
+                endAt: '2049-10-02T18:00:00.000Z',
+              },
+            })
+            expect(trip.status, trip.raw).toBe(201)
+            const requestId = trip.body?.data?.request?.id
+            expect(typeof requestId).toBe('string')
+            const request = await prepare('cancel', { requestId })
+            await pool.query(
+              'INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, TRUE)',
+              [owner.userId, sessionOrg],
+            )
+            try {
+              await expectEffect('cancel', request, await mintToken(owner.userId, sessionOrg), 404, 'NOT_FOUND')
+              await expectEffect('cancel', request, owner.token, 200)
+            } finally {
+              await pool.query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [owner.userId, sessionOrg])
+            }
+          })
+        }
+      }
     })
   })
 })

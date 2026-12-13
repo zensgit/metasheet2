@@ -36346,17 +36346,28 @@ module.exports = {
       userAgent: z.string().nullable(),
     }).strict()
 
+    async function resolveLegacyRequestCrossUserAccess(actorId) {
+      const shadowActorPosture = await resolveAttendanceCrossUserPosture(actorId)
+      if (!shadowActorPosture) return null
+      // The legacy authorization checks admin access again after granting cross-user access.
+      const fullAdmin = await hasAttendanceAdminAccess(actorId)
+      return {
+        actorPosture: fullAdmin ? 'attendance_admin' : 'operator',
+        fullAdmin,
+        shadowActorPosture,
+      }
+    }
+
     async function resolveRequestCancellationActorPosture(trx, route, requestRow, options = {}) {
       if (route.tokenSubjectUserId !== route.actorId) {
         throw new HttpError(403, 'FORBIDDEN', 'Authenticated subject does not match the cancellation actor')
       }
-      if (String(requestRow.user_id) === route.actorId) return 'self'
+      if (String(requestRow.user_id) === route.actorId) return { actorPosture: 'self' }
 
       if (options.legacyAuthorization === true) {
-        if (options.allowScopedOperator === true) return 'operator'
-        if (await canAccessOtherUsers(route.actorId)) {
-          return await hasAttendanceAdminAccess(route.actorId) ? 'attendance_admin' : 'operator'
-        }
+        if (options.allowScopedOperator === true) return { actorPosture: 'operator' }
+        const access = await resolveLegacyRequestCrossUserAccess(route.actorId)
+        if (access) return access
         throw new HttpError(403, 'FORBIDDEN', 'No access to cancel request')
       }
 
@@ -36373,7 +36384,7 @@ module.exports = {
         [route.actorId],
       )
       if (actorRows.length !== 1) throw new HttpError(403, 'FORBIDDEN', 'No access to cancel request')
-      if (actorRows[0].platform_admin === true) return 'platform_admin'
+      if (actorRows[0].platform_admin === true) return { actorPosture: 'platform_admin' }
 
       const orgId = requestRow.org_id ?? DEFAULT_ORG_ID
       const membershipRows = await trx.query(
@@ -36383,7 +36394,7 @@ module.exports = {
         [route.actorId, orgId],
       )
       if (membershipRows.length !== 1) throw new HttpError(403, 'FORBIDDEN', 'No access to cancel request')
-      if (options.allowScopedOperator === true) return 'operator'
+      if (options.allowScopedOperator === true) return { actorPosture: 'operator' }
 
       const permissionRows = await trx.query(
         `SELECT 1
@@ -36407,7 +36418,7 @@ module.exports = {
         [route.actorId, ['attendance:admin', 'attendance:*', '*:*']],
       )
       if (permissionRows.length !== 1) throw new HttpError(403, 'FORBIDDEN', 'No access to cancel request')
-      return 'attendance_admin'
+      return { actorPosture: 'attendance_admin' }
     }
 
     async function loadLatestRequestSnapshotToken(trx, route, requestRow, options = {}) {
@@ -36549,10 +36560,10 @@ module.exports = {
           }, { forUpdate: false })
         }
         const legacyAuthorization = await resolveRequestLegacyAuthorization(trx, requestRow)
-        const actorPosture = await resolveRequestCancellationActorPosture(
+        const { actorPosture, shadowActorPosture } = await resolveRequestCancellationActorPosture(
           trx, route, requestRow, { allowScopedOperator: scopedDispatch, legacyAuthorization },
         )
-        observeAttendanceSessionOrgShadowActorV1(attendanceSessionOrgShadowRecorder, actorPosture)
+        observeAttendanceSessionOrgShadowActorV1(attendanceSessionOrgShadowRecorder, shadowActorPosture ?? actorPosture)
         const snapshot = await loadLatestRequestSnapshotToken(trx, route, requestRow)
         const approvalId = requestRow.approval_instance_id ?? null
         let approval = null
@@ -36622,7 +36633,7 @@ module.exports = {
             fullAdmin: await hasAttendanceAdminAccess(route.actorId),
           }, { forUpdate: true })
         }
-        const finalActorPosture = await resolveRequestCancellationActorPosture(
+        const finalAccess = await resolveRequestCancellationActorPosture(
           trx,
           route,
           requestRow,
@@ -36631,7 +36642,10 @@ module.exports = {
             legacyAuthorization: operation?.acceptedWritePosture === 'legacy_projection_only',
           },
         )
-        observeAttendanceSessionOrgShadowActorV1(attendanceSessionOrgShadowRecorder, finalActorPosture)
+        observeAttendanceSessionOrgShadowActorV1(
+          attendanceSessionOrgShadowRecorder,
+          finalAccess.shadowActorPosture ?? finalAccess.actorPosture,
+        )
         await loadLatestRequestSnapshotToken(trx, route, requestRow, { forUpdate: true })
         const approvedTrip = requestRow.status === 'approved' && requestRow.request_type === 'business_trip'
         if (approvedTrip && operation.cancelRoundAuthorized !== true) businessTripService.fail('CANCEL_ROUND_REQUIRED',409)
@@ -36838,13 +36852,8 @@ module.exports = {
         if (options.enforceSchedulerScope === false) {
           return { actorPosture: 'operator', fullAdmin: false }
         }
-        if (await canAccessOtherUsers(route.actorId)) {
-          const fullAdmin = await hasAttendanceAdminAccess(route.actorId)
-          return {
-            actorPosture: fullAdmin ? 'attendance_admin' : 'operator',
-            fullAdmin,
-          }
-        }
+        const access = await resolveLegacyRequestCrossUserAccess(route.actorId)
+        if (access) return access
         await assertSchedulerScopeAllowed()
         return { actorPosture: 'operator', fullAdmin: false }
       }
@@ -39783,7 +39792,10 @@ module.exports = {
           const decisionAccess = await resolveRequestDecisionActorAccess(trx, route, requestRow, {
             legacyAuthorization: operation?.acceptedWritePosture === 'legacy_projection_only',
           })
-          observeAttendanceSessionOrgShadowActorV1(attendanceSessionOrgShadowRecorder, decisionAccess.actorPosture)
+          observeAttendanceSessionOrgShadowActorV1(
+            attendanceSessionOrgShadowRecorder,
+            decisionAccess.shadowActorPosture ?? decisionAccess.actorPosture,
+          )
           if (requestRow.status !== 'pending') {
             throw new HttpError(400, 'INVALID_STATUS', 'Request already resolved')
           }
