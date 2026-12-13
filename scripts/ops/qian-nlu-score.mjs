@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { require as loadTs } from 'tsx/cjs/api'
-import { evaluate, validCase } from './qian-assistant-model-eval.mjs'
+import { evaluate, percentile, validCase } from './qian-assistant-model-eval.mjs'
 
 const { routeBoardQuestion, isProcurementQuestion, BOARD_QUESTIONS } = loadTs(
   '../../apps/web/src/services/integration/stockPreparation/boardAssistant.ts', import.meta.url,
@@ -181,9 +181,12 @@ export function scoreLocal(cases, scope = 'local') {
 
 // Use evaluate's single verdict per case, not raw response rows. A duplicate can
 // also be invalid, and extra IDs must still fail the full gate without adding cases.
-function fallbackCounts(localFindings, failures, localScope) {
+function fallbackCounts(localFindings, failures, localScope, latencyById) {
+  const samples = []
+  const overThresholdIds = []
   const counts = {
-    total: 0, supported: 0, supportedCorrect: 0, clarify: 0, clarifyCorrect: 0, falseAccepts: 0, unscorable: 0,
+    total: 0, supported: 0, supportedCorrect: 0, supportedWrong: 0,
+    clarify: 0, clarifyCorrect: 0, falseAccepts: 0, unscorable: 0,
   }
   if (localScope === 'validation') {
     // Group by the fixture's requested presentation. The model returns only an intent.
@@ -195,6 +198,11 @@ function fallbackCounts(localFindings, failures, localScope) {
     counts.total++
     counts[group]++
     const failure = failures.get(id)
+    const ms = latencyById.get(id)
+    if (ms !== undefined) {
+      samples.push(ms)
+      if (ms > targets.p95Ms && /^(?:qian|probe|check)-\d{3}$/.test(id)) overThresholdIds.push(id)
+    }
     if (counts.byRequest && group === 'supported') {
       if (expectedRequest !== 'count' && expectedRequest !== 'list') throw new Error('INVALID_VALIDATION_FIXTURE')
       const bucket = counts.byRequest[expectedRequest]
@@ -203,17 +211,34 @@ function fallbackCounts(localFindings, failures, localScope) {
     }
     if (!failure) counts[group + 'Correct']++
     else if (failure === 'CLARIFY_FALSE_ACCEPT') counts.falseAccepts++
-    else if (failure !== 'SUPPORTED_INTENT_MISMATCH') counts.unscorable++
+    else if (failure === 'SUPPORTED_INTENT_MISMATCH') counts.supportedWrong++
+    else counts.unscorable++
   }
-  return counts
+  samples.sort((a, b) => a - b)
+  const overThreshold = samples.length ? samples.filter(ms => ms > targets.p95Ms).length : null
+  return {
+    ...counts, scorable: counts.total - counts.unscorable,
+    // Keep all supported questions in the denominator. With no scorable
+    // supported response there is no measured accuracy to display.
+    supportedAccuracy: counts.supportedCorrect + counts.supportedWrong > 0
+      ? counts.supportedCorrect / counts.supported : null,
+    latencyMs: {
+      sampleCount: samples.length, p95: percentile(samples, 0.95), thresholdMs: targets.p95Ms, overThreshold,
+      overThresholdIds: overThresholdIds.slice(0, 5),
+    },
+    // Advisory only. A single slow request or miss can be hidden by the full
+    // capture's P95 or accuracy, even when both meet their existing targets.
+    needsReview: counts.total ? Boolean(counts.supportedWrong || counts.falseAccepts || counts.unscorable || overThreshold) : null,
+  }
 }
 
 export function scoreCapture(cases, capture, localFindings, localScope = 'local') {
-  const result = evaluate(cases, capture)
+  const latencyById = new Map()
+  const result = evaluate(cases, capture, (id, ms) => latencyById.set(id, ms))
   if (!result.counts) return { model: null, codes: result.codes, findings: [] }
   const { findings: errors, ...model } = result
   const failures = new Map(errors.map(error => [error.id, error.code]))
-  if (localFindings) model.fallback = fallbackCounts(localFindings, failures, localScope)
+  if (localFindings) model.fallback = fallbackCounts(localFindings, failures, localScope, latencyById)
   Object.assign(model, breakdown(cases, row => !failures.has(row.id)))
   for (const [style, { correct, total }] of Object.entries(model.byStyle)) {
     if (correct / total < targets[style]) model.codes.push(style.toUpperCase() + '_ACCURACY_BELOW_THRESHOLD')

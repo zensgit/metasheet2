@@ -62,8 +62,23 @@ function clarificationSummary(groups) {
 
 function fallbackPanel(counts) {
   if (!counts) return ''
+  if (counts.total === 0) return '<h3>本地未识别 · 0 题</h3><p>没有需要模型建议的题目，回退准确率和延迟未测。</p>'
+  const { latencyMs, supportedAccuracy } = counts
+  const accuracy = Number.isFinite(supportedAccuracy)
+    ? Number((supportedAccuracy * 100).toFixed(1)) + '%（含不可评分题）'
+    : counts.supported ? '未测（无可评分的支持题响应）' : '未测（无支持题）'
+  const slow = (latencyMs?.overThresholdIds ?? []).filter(id => typeof id === 'string' && /^(?:qian|probe|check)-\d{3}$/.test(id))
+  const timing = Number.isFinite(latencyMs?.p95)
+    ? `P95 为 ${latencyMs.p95} ms · 超过 ${number(latencyMs.thresholdMs)} ms 的请求 ${number(latencyMs.overThreshold)} 次`
+    : 'P95 和超限次数未测'
   return `<h3>本地未识别 · ${number(counts.total)} 题需要模型建议</h3>
+    ${counts.needsReview ? '<p class="gap"><strong>回退题待复核</strong> · 请查看答错、不可评分或耗时超限的请求。此提示不改变全量评分。</p>' : ''}
     <p>这些题已计入上方总分。这里只核对建议意图，未执行业务操作。</p>
+    ${latencyMs ? `<p>可评分 ${number(counts.scorable)} / ${number(counts.total)} 题 · 支持题意图答错 ${number(counts.supportedWrong)} 题</p>
+    <p>有效耗时样本 ${number(latencyMs.sampleCount)} / ${number(counts.total)} · ${timing}</p>
+    ${slow.length ? `<p class="gap">超限题号（最多 5 条） ${slow.slice(0, 5).join('、')}</p>` : ''}
+    <p>响应不可用时，仍计入已记录的有效耗时。</p>
+    <p>支持题意图正确率 ${accuracy}</p>` : ''}
     ${bar('支持题', { total: counts.supported, correct: counts.supportedCorrect })}
     ${counts.byRequest ? `<p>可回答题按用户需要的回答形式分组。</p>
     ${bar('数量题 · 意图命中', counts.byRequest.count)}
@@ -200,7 +215,7 @@ td,th{padding:10px;border-bottom:1px solid #e3eaee;overflow-wrap:anywhere}
 th{background:#f4f7f9;color:#465c70}
 tr:hover{background:#f8fbfb}
 code{font-size:12px;overflow-wrap:anywhere}
-section.bad{margin-bottom:16px}
+section.bad,section.gap{margin-bottom:16px}
 #empty{text-align:center;padding:16px}
 @media(max-width:960px){.overview{grid-template-columns:1fr}aside{grid-template-columns:1fr 1fr}.filters{grid-template-columns:repeat(3,1fr)}}
 @media(max-width:700px){
@@ -216,6 +231,7 @@ section.bad{margin-bottom:16px}
 export function renderReport({ ok, codes, single, holdout, blind, validation, dialogues, model, holdoutModel, validationModel, findings, targets }) {
   const { supported, clarify, byLanguage, byStyle, byIntent } = single
   const { board, follow } = dialogues.bySuite
+  const review = [model, holdoutModel, validationModel].some(group => group?.fallback?.needsReview)
   const intentRows = Object.entries(intents).filter(([key]) => key !== 'clarify' && byIntent[key])
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -224,6 +240,7 @@ export function renderReport({ ok, codes, single, holdout, blind, validation, di
 <body><main><header><div><h1>小千 · 自然语言理解评估</h1>
   <p>备料助理 · 中英文合成用例 · 仅检查本地行为与所提供的响应</p></div>
   <strong class="${ok ? 'good' : 'bad'}">离线回归${ok ? '通过' : '未通过'}</strong></header>
+${review ? '<section class="gap"><strong>回退题待复核</strong> · 本地未识别的题目中有答错、响应不完整或耗时超限的情况。请查看对应的模型回放。</section>' : ''}
 ${codes.length ? `<section class="bad"><code>${codes.map(codeText).join(' · ')}</code></section>` : ''}
   <div class="overview"><section>
     <h2>本地单轮<span>直接命中 / 题数</span></h2>

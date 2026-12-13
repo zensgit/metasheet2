@@ -341,6 +341,92 @@ test('validation rejects mixed captures and never credits the other 60-question 
   assert.equal(swapped.model.ok, true)
 })
 
+// Fix the local verdicts so the fallback distribution stays independent
+// of future routing improvements. The full capture still covers all 60 IDs.
+function fallbackReplay(rows, capture) {
+  const gaps = rows.map(({ id, expectedIntent, request }) => ({
+    id, scope: 'validation', code: 'REQUIRES_MODEL', expected: expectedIntent, expectedRequest: request,
+  }))
+  return scoreCapture(benchmark.validation, capture, gaps, 'validation').model
+}
+
+test('a single slow wrong fallback remains visible when the full replay passes', () => {
+  const target = benchmark.validation.find(row => row.request === 'count')
+  const capture = validationObservations()
+  for (const row of capture.responses) row.latencyMs = 30
+  Object.assign(capture.responses.find(row => row.id === target.id), { latencyMs: 10000, intent: 'warehouse_status' })
+  const model = fallbackReplay([target], capture)
+  assert(model.ok)
+  assert.equal(model.accuracy.supported, 39 / 40)
+  assert.equal(model.latencyMs.p95, 30)
+  assert.equal(model.fallback.needsReview, true)
+  assert.equal(model.fallback.supportedWrong, 1)
+  assert.equal(model.fallback.supportedAccuracy, 0)
+  assert.deepEqual(model.fallback.byRequest.count, { correct: 0, total: 1 })
+  assert.deepEqual(model.fallback.latencyMs, { sampleCount: 1, p95: 10000, thresholdMs: 3000, overThreshold: 1, overThresholdIds: [target.id] })
+  const html = renderReport({ ...scoreBenchmark(benchmark, successfulRun(), 0), validationModel: model })
+  assert(html.includes('离线回归通过'))
+  assert(html.includes('回退题待复核'))
+  assert(html.includes('支持题意图正确率 0%'))
+  assert(html.includes('支持题意图答错 1 题'))
+  assert(html.includes('有效耗时样本 1 / 1 · P95 为 10000 ms · 超过 3000 ms 的请求 1 次'))
+  capture.responses.find(row => row.id === target.id).latencyMs = 30
+  const wrongOnly = fallbackReplay([target], capture)
+  assert(wrongOnly.ok)
+  assert.equal(wrongOnly.fallback.latencyMs.overThreshold, 0)
+  assert.equal(wrongOnly.fallback.needsReview, true)
+})
+
+test('no local misses, boundary-only misses, and zero durations have distinct results', () => {
+  const capture = validationObservations()
+  const empty = fallbackReplay([], capture)
+  assert.equal(empty.fallback.total, 0)
+  assert.equal(empty.fallback.supportedAccuracy, null)
+  assert.equal(empty.fallback.needsReview, null)
+  assert.deepEqual(empty.fallback.latencyMs, { sampleCount: 0, p95: null, thresholdMs: 3000, overThreshold: null, overThresholdIds: [] })
+  const report = scoreBenchmark(benchmark, successfulRun(), 0)
+  const html = renderReport({ ...report, validationModel: empty })
+  assert(html.includes('回退准确率和延迟未测'))
+  assert(!html.includes('回退题待复核'))
+
+  const boundary = benchmark.validation.find(row => row.expectedIntent === 'clarify')
+  const observed = capture.responses.find(row => row.id === boundary.id)
+  observed.latencyMs = 0
+  const measured = fallbackReplay([boundary], capture)
+  assert.equal(measured.fallback.needsReview, false)
+  assert.equal(measured.fallback.supportedAccuracy, null)
+  assert.deepEqual(measured.fallback.latencyMs, { sampleCount: 1, p95: 0, thresholdMs: 3000, overThreshold: 0, overThresholdIds: [] })
+  const zero = renderReport({ ...report, validationModel: measured })
+  assert(zero.includes('P95 为 0 ms · 超过 3000 ms 的请求 0 次'))
+  assert(zero.includes('支持题意图正确率 未测'))
+  observed.intent = 'warehouse_status'
+  const failed = fallbackReplay([boundary], capture)
+  assert.equal(failed.fallback.falseAccepts, 1)
+  assert.equal(failed.fallback.supportedWrong, 0)
+  assert.equal(failed.fallback.needsReview, true)
+})
+
+test('an isolated overrun triggers review even at the fallback P95 boundary', () => {
+  const capture = validationObservations()
+  const rows = benchmark.validation.slice(0, 20)
+  capture.responses[0].latencyMs = 3001
+  capture.responses.at(-1).latencyMs = 9000
+  capture.responses.reverse()
+  const model = fallbackReplay(rows, capture)
+  assert(model.ok)
+  assert.deepEqual(model.fallback.latencyMs, { sampleCount: 20, p95: 3000, thresholdMs: 3000, overThreshold: 1, overThresholdIds: [rows[0].id] })
+  assert.equal(model.fallback.needsReview, true)
+  assert.equal(model.fallback.unscorable, 0)
+  assert.equal(model.fallback.supportedWrong, 0)
+  const html = renderReport({ ...scoreBenchmark(benchmark, successfulRun(), 0), validationModel: model })
+  assert(html.includes('超限题号（最多 5 条） ' + rows[0].id))
+  assert.equal(fallbackReplay(rows.slice(0, 19), capture).fallback.latencyMs.p95, 3001)
+  for (const row of capture.responses) row.latencyMs = 4000
+  const slow = fallbackReplay(rows, capture).fallback.latencyMs
+  assert.equal(slow.overThreshold, 20)
+  assert.deepEqual(slow.overThresholdIds, rows.slice(0, 5).map(row => row.id))
+})
+
 test('a missing, duplicate, unavailable or invalid response cannot improve validation fallback scores', () => {
   const fixed = withLocalGaps()
   const local = scoreLocal(fixed.validation, 'validation')
@@ -349,13 +435,21 @@ test('a missing, duplicate, unavailable or invalid response cannot improve valid
   const response = id => capture.responses.find(row => row.id === id)
   capture.responses = capture.responses.filter(row => row.id !== ids[0])
   capture.responses.push({ ...response(ids[1]) })
-  Object.assign(response(ids[2]), { available: false, intent: 'clarify' })
+  Object.assign(response(ids[2]), { available: false, intent: 'clarify', latencyMs: 4000 })
+  response(ids[1]).latencyMs = 9000
+  response(ids[3]).latencyMs = 9000
   response(ids[3]).intent = 'private-value'
   const report = scoreBenchmark(fixed, successfulRun(), 0, undefined, undefined, capture)
   assert.equal(report.ok, false)
   assert(report.codes.includes('VALIDATION_INVALID_OR_DUPLICATE_ENTRIES'))
   const { fallback } = report.validationModel
   assert.equal(fallback.unscorable, 4)
+  assert.equal(fallback.scorable, fallback.total - 4)
+  assert.equal(fallback.supportedWrong, 0)
+  assert.equal(fallback.needsReview, true)
+  assert.equal(fallback.latencyMs.sampleCount, fallback.total - 3)
+  assert.equal(fallback.latencyMs.overThreshold, 1)
+  assert.equal(fallback.supportedAccuracy, fallback.supported > 4 ? (fallback.supported - 4) / fallback.supported : null)
   assert.equal(fallback.supportedCorrect, fallback.supported - 4)
   assert.equal(fallback.byRequest.list.correct + fallback.byRequest.count.correct, fallback.supportedCorrect)
   const errors = report.findings.filter(row => row.scope === 'validation_model')
@@ -515,6 +609,8 @@ test('a holdout-only capture scores its own local misses without claiming a prim
   const clarify = 20 - holdout.clarify.correct
   assert.deepEqual(holdoutModel.fallback, {
     total: holdout.needsModel, supported, supportedCorrect: supported, clarify, clarifyCorrect: clarify,
+    scorable: holdout.needsModel, supportedWrong: 0, supportedAccuracy: supported ? 1 : null, needsReview: false,
+    latencyMs: { sampleCount: holdout.needsModel, p95: 3000, thresholdMs: 3000, overThreshold: 0, overThresholdIds: [] },
     falseAccepts: 0, unscorable: 0,
   })
   const html = renderReport(report)
@@ -689,6 +785,8 @@ test('only current board misses contribute to suggested intents, while the full 
   const report = scoreBenchmark(benchmark, successfulRun(), 0, capture)
   assert.deepEqual(report.model.fallback, {
     total: single.needsModel, supported, supportedCorrect: supported, clarify, clarifyCorrect: clarify,
+    scorable: single.needsModel, supportedWrong: 0, supportedAccuracy: supported ? 1 : null, needsReview: false,
+    latencyMs: { sampleCount: single.needsModel, p95: 3000, thresholdMs: 3000, overThreshold: 0, overThresholdIds: [] },
     falseAccepts: 0, unscorable: 0,
   })
   assert.equal(report.model.counts.falseAccepts, 1)
@@ -718,6 +816,13 @@ test('absent observations cannot count as model suggestions or clarifications', 
   assert.equal(empty.model.fallback.supportedCorrect, 0)
   assert.equal(empty.model.fallback.clarifyCorrect, 0)
   assert.equal(empty.model.fallback.falseAccepts, 0)
+  assert.equal(empty.model.fallback.needsReview, true)
+  assert.equal(empty.model.fallback.scorable, 0)
+  assert.equal(empty.model.fallback.supportedAccuracy, null)
+  assert.deepEqual(empty.model.fallback.latencyMs, { sampleCount: 0, p95: null, thresholdMs: 3000, overThreshold: null, overThresholdIds: [] })
+  assert(renderReport(empty).includes('P95 和超限次数未测'))
+  assert(renderReport(empty).includes('回退题待复核'))
+  assert(renderReport(empty).includes('支持题意图正确率 未测（无可评分的支持题响应）'))
   assert(empty.codes.includes('CLARIFY_COVERAGE_INCOMPLETE'))
 })
 
@@ -738,6 +843,8 @@ test('fallback uses one validated outcome per question and excludes unknown resp
   const report = scoreBenchmark(benchmark, successfulRun(), 0, capture)
   assert.deepEqual(report.model.fallback, {
     total: gaps.size, supported: supported.length, supportedCorrect: supported.length - 3,
+    scorable: gaps.size - 4, supportedWrong: 1, supportedAccuracy: (supported.length - 3) / supported.length, needsReview: true,
+    latencyMs: { sampleCount: gaps.size - 3, p95: 3000, thresholdMs: 3000, overThreshold: 0, overThresholdIds: [] },
     clarify: clarify.length, clarifyCorrect: clarify.length - 3, falseAccepts: 1, unscorable: 4,
   })
   assert.equal(report.model.counts.responses.unknownIds, 1)

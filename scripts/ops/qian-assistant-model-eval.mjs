@@ -76,11 +76,11 @@ function indexRows(rows, validate, validId) {
   return { entries, counts }
 }
 
-function percentile(sorted, quantile) {
+export function percentile(sorted, quantile) {
   return sorted.length > 0 ? sorted[Math.ceil(sorted.length * quantile) - 1] : null
 }
 
-export function evaluate(cases, capture) {
+export function evaluate(cases, capture, onLatency) {
   const codes = []
   if (!Array.isArray(cases)) codes.push('INVALID_CASES_FILE')
   if (!Array.isArray(capture?.responses) ||
@@ -133,6 +133,9 @@ export function evaluate(cases, capture) {
 
     const { available, intent, latencyMs } = observed.row
     observedLatencies.push(latencyMs)
+    // Share exactly the observations used for the full distribution. An
+    // unavailable reply can still have a measured duration.
+    onLatency?.(id, latencyMs)
     if (!available) {
       unavailable += 1
       findings.push({ id, code: 'UNAVAILABLE' })
