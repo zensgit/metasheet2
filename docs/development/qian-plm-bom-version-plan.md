@@ -350,3 +350,13 @@ node scripts/ops/render-qian-purchase-worksheet.mjs > /path/to/worksheet.html
 本地版本 `9a7106a36` 已通过 432 项针对性检查，包括隔离 PostgreSQL 的 49 项零跳过测试。另用上述双端合成浏览器流程核对，采购员从 3 行中选中 1 行，截止日初始为空，逾期 0 项。一次保存后刷新，逾期 1 项，3 条来源记录内容和版本保持不变。390 像素宽的视口同时显示逾期标记和编辑入口。独立截图采集曾在采购步骤前停滞，重跑后与正式联调的计数相同。本次未更新 staging，尚无真实客户试用数据。
 
 [编辑日期](../../artifacts/qian-pilot-20261213/follow-up-dates/edit.png) · [桌面筛选](../../artifacts/qian-pilot-20261213/follow-up-dates/overdue.png) · [窄屏跟进](../../artifacts/qian-pilot-20261213/follow-up-dates/compact.png) · [合成验收报告](../../artifacts/qian-pilot-20261213/follow-up-dates/summary.json)
+
+## 采购看板与跟进表连续追问 · 2026-12-13
+
+在采购看板依次输入“查未回复”“只看外购的”“其中哪些还没完成”“还有几条”。小千展示当前条件，每次重新检查项目、外购选项、字段权限和当前视图，候选窗口仍为前 200 个项目行位置。也可以从未完成项追问未回复项。输入“把这些做成跟进表”后，选择目标 Base、预览并确认。只有明确未完成且没有回复的外购项进入交集。暂不支持把组合条件发布成共享视图。要开始新查询，可点“重新开始”。切换项目、账号、工作区、视图或关闭看板面板会清除本次上下文。
+
+采购看板无法用回复日期判断跟进是否逾期。打开跟进表后问“其中哪些已经逾期”，再问“还有几条”“谁负责”。每次读取都经过受控跟进接口，只展示当前有权查看的内容。列表和负责人回答最多预览 5 项，完整结果在表中查看。关闭小千会清除回答，表里已选的筛选继续可见。原筛选所需字段不可见时会提示重选范围。这个版本只识别已支持的中英文追问，不持久化聊天记录。
+
+本地版本 `c841f8949` 已通过 472 项针对性检查，含 52 项 PostgreSQL 零跳过用例。另跑双端合成浏览器验收，3 条原始记录里有 2 条未完成的外购记录，其中 1 条未回复。看板追问重新核对项目数据 4 次，预览和建表均只包含该交集里的 1 条。填写截止日并刷新后，跟进表连续 3 问分别重读并验证了清单、条数及负责人，来源记录的内容和版本均未变。本次未部署，未读客户数据或调用企业模型。
+
+[看板交集](../../artifacts/qian-pilot-20261213/purchase-conversation/conditions.png) · [截止日引导](../../artifacts/qian-pilot-20261213/purchase-conversation/deadline.png) · [逾期清单](../../artifacts/qian-pilot-20261213/purchase-conversation/list.png) · [追问条数](../../artifacts/qian-pilot-20261213/purchase-conversation/count.png) · [追问负责人](../../artifacts/qian-pilot-20261213/purchase-conversation/owners.png) · [本地验收报告](../../artifacts/qian-pilot-20261213/purchase-conversation/summary.json)
