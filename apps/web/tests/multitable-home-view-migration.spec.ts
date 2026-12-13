@@ -13,8 +13,23 @@ const mocks = vi.hoisted(() => ({
   installTemplate: vi.fn(),
 }))
 
-const FAVORITE_BASES_KEY = 'metasheet:multitable:favorite-base-ids:v1'
-const RECENT_BASES_KEY = 'metasheet:multitable:recent-base-opens:v1'
+// Favorites and recent opens are kept per person (multitable/utils/base-local-state.ts), under the
+// session token subject's key; a favorite toggled with nobody signed in is not stored.
+const FAVORITE_USER = 'user-fav-001'
+const FAVORITE_BASES_KEY = `metasheet:multitable:favorite-base-ids:v2:user:${FAVORITE_USER}`
+const jwtPart = (value: unknown): string => btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+function signIn(userId: string = FAVORITE_USER): void {
+  localStorage.setItem('auth_token', `${jwtPart({ alg: 'HS256' })}.${jwtPart({ userId, exp: 4102444800 })}.sig`)
+}
+function clearBaseLocalState(): void {
+  const keys: string[] = []
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index)
+    if (key && (key.startsWith('metasheet:multitable:favorite-base-ids') || key.startsWith('metasheet:multitable:recent-base-opens'))) keys.push(key)
+  }
+  for (const key of keys) localStorage.removeItem(key)
+  localStorage.removeItem('auth_token')
+}
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -46,8 +61,7 @@ const mounts: Array<{ app: App<Element>; container: HTMLDivElement }> = []
 afterEach(() => {
   while (mounts.length) { const m = mounts.pop()!; m.app.unmount(); m.container.remove() }
   expect(document.querySelectorAll('.multitable-home').length).toBe(0) // residue guard
-  localStorage.removeItem(FAVORITE_BASES_KEY)
-  localStorage.removeItem(RECENT_BASES_KEY)
+  clearBaseLocalState()
   vi.clearAllMocks()
 })
 
@@ -117,6 +131,7 @@ describe('MultitableHomeView — MtButton migration (UI-P2-1c batch-1)', () => {
   })
 
   it('clicking favorite still toggles + persists the favorite (aria-pressed and storage unchanged)', async () => {
+    signIn()
     primeHappyPath()
     const root = mountView()
     await flushUi()
@@ -130,6 +145,7 @@ describe('MultitableHomeView — MtButton migration (UI-P2-1c batch-1)', () => {
     favoriteBtn(root).click()
     await flushUi()
     expect(favoriteBtn(root).getAttribute('aria-pressed')).toBe('false')
+    expect(JSON.parse(localStorage.getItem(FAVORITE_BASES_KEY) ?? 'null')).toEqual([])
   })
 
   it('clicking open still resolves the base context and routes with the same payload', async () => {

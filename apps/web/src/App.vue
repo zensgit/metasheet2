@@ -346,7 +346,7 @@ import ShellOrgChip from './components/layout/ShellOrgChip.vue'
 import ShellRecentMenu from './components/layout/ShellRecentMenu.vue'
 import { isPlatformAppAccessible, isPlatformAppFeatureEnabled, type PlatformAppSummary } from './composables/usePlatformApps'
 import { setMultitableApiErrorLocaleResolver } from './multitable/api/client'
-import { purgeLegacyRecentBaseOpens } from './multitable/utils/base-local-state'
+import { purgeLegacyFavoriteBaseIds, purgeLegacyRecentBaseOpens } from './multitable/utils/base-local-state'
 import { resolveRouteDocumentTitle } from './router/routeTitles'
 import { canReachStockPrepWorkbench } from './services/integration/stockPreparation/workbenchAccess'
 import { useFeatureFlags } from './stores/featureFlags'
@@ -368,10 +368,12 @@ import {
 import type { AttendanceSectionFeatureCheck } from './views/attendance/attendanceShellSections'
 
 const route = useRoute()
-// The multitable's old recent-bases list was one key for the whole browser, shared by everyone who
-// signed in here. Delete it once per document load, signed in or not, without moving its entries
-// into anyone's list (recent bases are per person now; multitable/utils/base-local-state.ts).
+// The multitable's old recent-bases and favorite-bases lists were one key each for the whole
+// browser, shared by everyone who signed in here. Delete them once per document load, signed in or
+// not, without moving their entries into anyone's list (both are per person now;
+// multitable/utils/base-local-state.ts).
 purgeLegacyRecentBaseOpens()
+purgeLegacyFavoriteBaseIds()
 const { navItems: pluginNavItems, fetchPlugins } = usePlugins()
 const { isAttendanceFocused, isPlmWorkbenchFocused, hasFeature, loadProductFeatures, resolveHomePath } = useFeatureFlags()
 const { clearToken, getAccessSnapshot, getToken, hasPermission } = useAuth()

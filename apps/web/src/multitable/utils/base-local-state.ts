@@ -1,7 +1,23 @@
 import type { MetaBase } from '../types'
 import { readShellRecentUserId } from '../../utils/shellRecentOpens'
 
-const FAVORITE_BASE_IDS_KEY = 'metasheet:multitable:favorite-base-ids:v1'
+/**
+ * FAVORITE BASES ARE ONE LIST PER PERSON, under the same rules as recent opens below.
+ *
+ * The list is stored under a key that carries the signed-in person's stable id
+ * (`readShellRecentUserId`: the session token's subject claim, never the e-mail and never the
+ * token). With no known person nothing is read and nothing is written. An entry is a base id and
+ * nothing else; ids are bounded, one per base, at most `FAVORITE_BASE_IDS_LIMIT` (the newest
+ * favorite first; past the limit the oldest falls off).
+ *
+ * The list used to live under one browser-wide key (`LEGACY_FAVORITE_BASE_IDS_KEY`). Favorites are
+ * a deliberate choice, but that list cannot say whose choice it was, so it is deleted, never migrated:
+ * on every read and every toggle here, and once when the app shell loads
+ * (`purgeLegacyFavoriteBaseIds`, called from App.vue). People lose their old favorites once.
+ */
+const LEGACY_FAVORITE_BASE_IDS_KEY = 'metasheet:multitable:favorite-base-ids:v1'
+const FAVORITE_BASE_IDS_KEY_PREFIX = 'metasheet:multitable:favorite-base-ids:v2:user:'
+const FAVORITE_BASE_IDS_LIMIT = 100
 
 /**
  * RECENT BASE OPENS ARE ONE LIST PER PERSON.
@@ -36,10 +52,6 @@ export interface DecoratedBase extends MetaBase {
 function getStorage(storage?: Storage | null): Storage | null {
   if (storage !== undefined) return storage
   return typeof localStorage === 'undefined' ? null : localStorage
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string')
 }
 
 function isBoundedBaseId(value: unknown): value is string {
@@ -89,39 +101,79 @@ export function purgeLegacyRecentBaseOpens(storage?: Storage | null): void {
   }
 }
 
-function uniqueIds(ids: readonly string[]): string[] {
-  return Array.from(new Set(ids.filter((id) => id.trim().length > 0)))
+/**
+ * Deletes the old browser-wide favorites list. Its ids are not read first and are not moved into
+ * anyone's list. Safe to call any number of times.
+ */
+export function purgeLegacyFavoriteBaseIds(storage?: Storage | null): void {
+  const target = getStorage(storage)
+  if (!target) return
+  try {
+    target.removeItem(LEGACY_FAVORITE_BASE_IDS_KEY)
+  } catch {
+    // Best-effort cleanup: an unavailable storage must not block navigation.
+  }
 }
 
-export function readFavoriteBaseIds(storage?: Storage | null): string[] {
-  const target = getStorage(storage)
-  if (!target) return []
+function favoriteBaseIdsKey(userId: string): string {
+  return `${FAVORITE_BASE_IDS_KEY_PREFIX}${encodeURIComponent(userId)}`
+}
 
+/** Valid ids only, in order, one per base, at most the limit. */
+function normalizeFavoriteBaseIds(ids: readonly unknown[]): string[] {
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const id of ids) {
+    if (!isBoundedBaseId(id) || seen.has(id)) continue
+    seen.add(id)
+    unique.push(id)
+  }
+  return unique.slice(0, FAVORITE_BASE_IDS_LIMIT)
+}
+
+function readFavoriteBaseIdsFor(userId: string, target: Storage): string[] {
   try {
-    const raw = target.getItem(FAVORITE_BASE_IDS_KEY)
+    const raw = target.getItem(favoriteBaseIdsKey(userId))
     if (!raw) return []
     const parsed = JSON.parse(raw) as unknown
-    return isStringArray(parsed) ? uniqueIds(parsed) : []
+    return Array.isArray(parsed) ? normalizeFavoriteBaseIds(parsed) : []
   } catch {
     return []
   }
 }
 
-export function writeFavoriteBaseIds(ids: readonly string[], storage?: Storage | null): void {
+/** The signed-in person's favorite base ids, newest first. Empty when no person is known. */
+export function readFavoriteBaseIds(storage?: Storage | null): string[] {
   const target = getStorage(storage)
-  if (!target) return
+  if (!target) return []
+  purgeLegacyFavoriteBaseIds(target)
+  const userId = readShellRecentUserId()
+  if (!userId) return []
+  return readFavoriteBaseIdsFor(userId, target)
+}
 
+/**
+ * Add or remove one base in the signed-in person's favorites and return their list. Stores nothing
+ * (and returns []) when no person is known; an invalid base id leaves the list as it was. The person
+ * is resolved here, at write time, so a list read for one person is never written under another's
+ * key.
+ */
+export function toggleFavoriteBaseId(baseId: string, storage?: Storage | null): string[] {
+  const target = getStorage(storage)
+  if (!target) return []
+  purgeLegacyFavoriteBaseIds(target)
+  const userId = readShellRecentUserId()
+  if (!userId) return []
+  const current = readFavoriteBaseIdsFor(userId, target)
+  // An invalid id is dropped by the normalization below, so the list is written back as it was.
+  const next = normalizeFavoriteBaseIds(
+    current.includes(baseId) ? current.filter((id) => id !== baseId) : [baseId, ...current],
+  )
   try {
-    target.setItem(FAVORITE_BASE_IDS_KEY, JSON.stringify(uniqueIds(ids)))
+    target.setItem(favoriteBaseIdsKey(userId), JSON.stringify(next))
   } catch {
     // Local UI preferences are non-critical; private-mode/quota failures should not block navigation.
   }
-}
-
-export function toggleFavoriteBaseId(baseId: string, storage?: Storage | null): string[] {
-  const current = readFavoriteBaseIds(storage)
-  const next = current.includes(baseId) ? current.filter((id) => id !== baseId) : [baseId, ...current]
-  writeFavoriteBaseIds(next, storage)
   return next
 }
 

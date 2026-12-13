@@ -4,11 +4,15 @@ import {
   decorateAndSortBases,
   readFavoriteBaseIds,
   readRecentBaseOpens,
+  purgeLegacyFavoriteBaseIds,
   rememberRecentBaseOpen,
   toggleFavoriteBaseId,
 } from '../src/multitable/utils/base-local-state'
 
-const FAVORITE_BASES_KEY = 'metasheet:multitable:favorite-base-ids:v1'
+// The browser-wide favorites list this module used to keep. It is no longer read or written; it is deleted.
+const LEGACY_FAVORITE_BASES_KEY = 'metasheet:multitable:favorite-base-ids:v1'
+const FAVORITE_BASES_KEY_PREFIX = 'metasheet:multitable:favorite-base-ids:v2:user:'
+const favoriteBasesKey = (userId: string): string => `${FAVORITE_BASES_KEY_PREFIX}${encodeURIComponent(userId)}`
 // The browser-wide list this module used to keep. It is no longer read or written; it is deleted.
 const LEGACY_RECENT_BASES_KEY = 'metasheet:multitable:recent-base-opens:v1'
 const RECENT_BASES_KEY_PREFIX = 'metasheet:multitable:recent-base-opens:v2:user:'
@@ -37,6 +41,15 @@ function recentBaseKeys(storage: Storage): string[] {
   for (let index = 0; index < storage.length; index += 1) {
     const key = storage.key(index)
     if (key && key.startsWith('metasheet:multitable:recent-base-opens')) keys.push(key)
+  }
+  return keys.sort()
+}
+
+function favoriteBaseKeys(storage: Storage): string[] {
+  const keys: string[] = []
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index)
+    if (key && key.startsWith('metasheet:multitable:favorite-base-ids')) keys.push(key)
   }
   return keys.sort()
 }
@@ -77,7 +90,7 @@ describe('multitable base local state', () => {
   it('reads corrupted localStorage payloads defensively', () => {
     signIn(USER_A)
     const storage = createMemoryStorage()
-    storage.setItem(FAVORITE_BASES_KEY, '{bad')
+    storage.setItem(favoriteBasesKey(USER_A), '{bad')
     storage.setItem(recentBasesKey(USER_A), JSON.stringify([{ baseId: 'base_a' }, null, 'bad']))
 
     expect(readFavoriteBaseIds(storage)).toEqual([])
@@ -85,8 +98,9 @@ describe('multitable base local state', () => {
   })
 
   it('toggles favorite base ids and de-duplicates stored ids', () => {
+    signIn(USER_A)
     const storage = createMemoryStorage()
-    storage.setItem(FAVORITE_BASES_KEY, JSON.stringify(['base_a', 'base_a']))
+    storage.setItem(favoriteBasesKey(USER_A), JSON.stringify(['base_a', 'base_a']))
 
     expect(toggleFavoriteBaseId('base_b', storage)).toEqual(['base_b', 'base_a'])
     expect(toggleFavoriteBaseId('base_a', storage)).toEqual(['base_b'])
@@ -286,5 +300,182 @@ describe('recent base opens: ids only, bounded', () => {
     const stored = JSON.parse(localStorage.getItem(recentBasesKey(USER_A)) as string) as Array<{ baseId: string }>
     expect(stored).toHaveLength(20)
     expect(stored[0]?.baseId).toBe('base_new')
+  })
+})
+
+// Favorites are a deliberate choice, but the old browser-wide list cannot say whose choice it was,
+// so the same rules as recent opens hold: one list per person, keyed by the token subject; nothing
+// without a person; the old list deleted, never imported; ids only and bounded.
+describe('favorite bases: one list per person', () => {
+  it('stores favorites under the signed-in person\'s own key, never the browser-wide one', () => {
+    signIn(USER_A)
+    expect(toggleFavoriteBaseId('base_a')).toEqual(['base_a'])
+
+    expect(favoriteBaseKeys(localStorage)).toEqual([favoriteBasesKey(USER_A)])
+    expect(localStorage.getItem(LEGACY_FAVORITE_BASES_KEY)).toBeNull()
+    expect(JSON.parse(localStorage.getItem(favoriteBasesKey(USER_A)) as string)).toEqual(['base_a'])
+  })
+
+  it('never shows person A\'s favorites to person B on the same browser, and keeps each list apart', () => {
+    signIn(USER_A)
+    toggleFavoriteBaseId('base_a1')
+    toggleFavoriteBaseId('base_a2')
+
+    signIn(USER_B)
+    expect(readFavoriteBaseIds()).toEqual([])
+    expect(toggleFavoriteBaseId('base_b1')).toEqual(['base_b1'])
+    // B un-favoriting a base A favorited is B's own toggle on B's list; A's list is untouched.
+    expect(toggleFavoriteBaseId('base_a1')).toEqual(['base_a1', 'base_b1'])
+    expect(toggleFavoriteBaseId('base_a1')).toEqual(['base_b1'])
+
+    signIn(USER_A)
+    expect(readFavoriteBaseIds()).toEqual(['base_a2', 'base_a1'])
+    signIn(USER_B)
+    expect(readFavoriteBaseIds()).toEqual(['base_b1'])
+    expect(favoriteBaseKeys(localStorage)).toEqual([favoriteBasesKey(USER_A), favoriteBasesKey(USER_B)].sort())
+  })
+
+  it('takes the person from the token subject, never the e-mail or the token, and encodes it in the key', () => {
+    signIn('subject-7', 'sub')
+    toggleFavoriteBaseId('base_a')
+    expect(favoriteBaseKeys(localStorage)).toEqual([favoriteBasesKey('subject-7')])
+    const token = localStorage.getItem('auth_token') as string
+    for (const key of favoriteBaseKeys(localStorage)) {
+      expect(key).not.toContain('example.test')
+      expect(key).not.toContain(token)
+    }
+
+    localStorage.clear()
+    signIn('a:b/c')
+    toggleFavoriteBaseId('base_a')
+    expect(favoriteBaseKeys(localStorage)).toEqual([`${FAVORITE_BASES_KEY_PREFIX}a%3Ab%2Fc`])
+  })
+
+  it('records nothing and reads nothing when no person is known', () => {
+    signIn(USER_A)
+    toggleFavoriteBaseId('base_a')
+    signOut()
+    // Keys a missing id could collapse into, so a read without a person has something to find.
+    localStorage.setItem(favoriteBasesKey('null'), JSON.stringify(['base_null']))
+    localStorage.setItem(favoriteBasesKey('undefined'), JSON.stringify(['base_undefined']))
+    localStorage.setItem(FAVORITE_BASES_KEY_PREFIX, JSON.stringify(['base_empty']))
+
+    expect(readFavoriteBaseIds()).toEqual([])
+    expect(toggleFavoriteBaseId('base_x')).toEqual([])
+    expect(JSON.parse(localStorage.getItem(favoriteBasesKey(USER_A)) as string)).toEqual(['base_a'])
+    expect(localStorage.getItem(favoriteBasesKey('null'))).toBe(JSON.stringify(['base_null']))
+    expect(localStorage.getItem(favoriteBasesKey('undefined'))).toBe(JSON.stringify(['base_undefined']))
+    expect(localStorage.getItem(FAVORITE_BASES_KEY_PREFIX)).toBe(JSON.stringify(['base_empty']))
+
+    // A token with no subject is no person either.
+    localStorage.setItem('auth_token', fakeJwt({ email: 'nobody@example.test' }))
+    expect(toggleFavoriteBaseId('base_y')).toEqual([])
+    localStorage.setItem('auth_token', 'not-a-jwt')
+    expect(toggleFavoriteBaseId('base_z')).toEqual([])
+    expect(readFavoriteBaseIds()).toEqual([])
+    expect(favoriteBaseKeys(localStorage)).toEqual([
+      FAVORITE_BASES_KEY_PREFIX,
+      favoriteBasesKey('null'),
+      favoriteBasesKey('undefined'),
+      favoriteBasesKey(USER_A),
+    ].sort())
+  })
+})
+
+describe('favorite bases: the browser-wide list is deleted, never imported', () => {
+  const LEGACY_IDS = JSON.stringify(['base_global', 'base_shared'])
+
+  it('deletes it on the first read and does not show its ids to the signed-in person', () => {
+    localStorage.setItem(LEGACY_FAVORITE_BASES_KEY, LEGACY_IDS)
+    signIn(USER_A)
+
+    expect(readFavoriteBaseIds()).toEqual([])
+    expect(localStorage.getItem(LEGACY_FAVORITE_BASES_KEY)).toBeNull()
+    // Not imported: no per-person list was created from it.
+    expect(favoriteBaseKeys(localStorage)).toEqual([])
+  })
+
+  it('deletes it on the first toggle and does not fold its ids into the person\'s list', () => {
+    localStorage.setItem(LEGACY_FAVORITE_BASES_KEY, LEGACY_IDS)
+    signIn(USER_A)
+
+    expect(toggleFavoriteBaseId('base_a')).toEqual(['base_a'])
+    expect(localStorage.getItem(LEGACY_FAVORITE_BASES_KEY)).toBeNull()
+    expect(JSON.parse(localStorage.getItem(favoriteBasesKey(USER_A)) as string)).toEqual(['base_a'])
+    // Toggling a legacy id adds it (it was never the person's), rather than removing it.
+    expect(toggleFavoriteBaseId('base_global')).toEqual(['base_global', 'base_a'])
+  })
+
+  it('deletes it with nobody signed in too', () => {
+    localStorage.setItem(LEGACY_FAVORITE_BASES_KEY, LEGACY_IDS)
+    signOut()
+
+    expect(readFavoriteBaseIds()).toEqual([])
+    expect(localStorage.getItem(LEGACY_FAVORITE_BASES_KEY)).toBeNull()
+    expect(favoriteBaseKeys(localStorage)).toEqual([])
+  })
+
+  it('purgeLegacyFavoriteBaseIds deletes only the browser-wide list, without reading it into anyone\'s', () => {
+    localStorage.setItem(LEGACY_FAVORITE_BASES_KEY, LEGACY_IDS)
+    localStorage.setItem(favoriteBasesKey(USER_A), JSON.stringify(['base_a']))
+
+    purgeLegacyFavoriteBaseIds()
+    purgeLegacyFavoriteBaseIds()
+
+    expect(favoriteBaseKeys(localStorage)).toEqual([favoriteBasesKey(USER_A)])
+    expect(localStorage.getItem(favoriteBasesKey(USER_A))).toBe(JSON.stringify(['base_a']))
+  })
+})
+
+describe('favorite bases: ids only, bounded', () => {
+  it('drops empty, overlong or non-string ids and keeps the valid ones', () => {
+    signIn(USER_A)
+    localStorage.setItem(favoriteBasesKey(USER_A), JSON.stringify([
+      'base_ok',
+      '',
+      '   ',
+      'x'.repeat(201),
+      42,
+      { baseId: 'base_obj', name: 'Payroll 2026' },
+      'base_ok2',
+    ]))
+
+    expect(readFavoriteBaseIds()).toEqual(['base_ok', 'base_ok2'])
+    toggleFavoriteBaseId('base_new')
+    expect(JSON.parse(localStorage.getItem(favoriteBasesKey(USER_A)) as string)).toEqual(['base_new', 'base_ok', 'base_ok2'])
+    expect(localStorage.getItem(favoriteBasesKey(USER_A))).not.toContain('Payroll')
+  })
+
+  it('does not store an invalid id, and leaves the person\'s list as it was', () => {
+    signIn(USER_A)
+    toggleFavoriteBaseId('base_a')
+    const before = localStorage.getItem(favoriteBasesKey(USER_A))
+
+    expect(toggleFavoriteBaseId('x'.repeat(201))).toEqual(['base_a'])
+    expect(toggleFavoriteBaseId('   ')).toEqual(['base_a'])
+    expect(localStorage.getItem(favoriteBasesKey(USER_A))).toBe(before)
+  })
+
+  it('reads back one entry per base', () => {
+    signIn(USER_A)
+    localStorage.setItem(favoriteBasesKey(USER_A), JSON.stringify(['base_a', 'base_b', 'base_a']))
+    expect(readFavoriteBaseIds()).toEqual(['base_a', 'base_b'])
+  })
+
+  it('keeps at most one hundred favorites, on read and on write', () => {
+    signIn(USER_A)
+    const ids = Array.from({ length: 105 }, (_, index) => `base_${index}`)
+    localStorage.setItem(favoriteBasesKey(USER_A), JSON.stringify(ids))
+
+    const read = readFavoriteBaseIds()
+    expect(read).toHaveLength(100)
+    expect(read[0]).toBe('base_0')
+    expect(read[99]).toBe('base_99')
+
+    expect(toggleFavoriteBaseId('base_new')).toHaveLength(100)
+    const stored = JSON.parse(localStorage.getItem(favoriteBasesKey(USER_A)) as string) as string[]
+    expect(stored).toHaveLength(100)
+    expect(stored[0]).toBe('base_new')
+    expect(stored).not.toContain('base_99')
   })
 })

@@ -113,11 +113,13 @@ const { authAccessSnapshot, bulkImportRecordsMock } = vi.hoisted(() => ({
   bulkImportRecordsMock: vi.fn(),
 }))
 
-const FAVORITE_BASES_KEY = 'metasheet:multitable:favorite-base-ids:v1'
-// The browser-wide recent-bases list the workbench used to keep. No longer read or written.
+// The browser-wide favorites and recent-bases lists the workbench used to keep. No longer read or written.
+const LEGACY_FAVORITE_BASES_KEY = 'metasheet:multitable:favorite-base-ids:v1'
 const LEGACY_RECENT_BASES_KEY = 'metasheet:multitable:recent-base-opens:v1'
-// Recent bases are kept per person (base-local-state.ts), under the token subject's key.
+// Favorites and recent bases are kept per person (base-local-state.ts), under the token subject's key.
 const RECENT_BASES_USER = 'user-wb-001'
+const FAVORITE_BASES_KEY = `metasheet:multitable:favorite-base-ids:v2:user:${RECENT_BASES_USER}`
+const favoriteBasesKeyFor = (userId: string): string => `metasheet:multitable:favorite-base-ids:v2:user:${encodeURIComponent(userId)}`
 const RECENT_BASES_KEY = `metasheet:multitable:recent-base-opens:v2:user:${RECENT_BASES_USER}`
 const recentBasesKeyFor = (userId: string): string => `metasheet:multitable:recent-base-opens:v2:user:${encodeURIComponent(userId)}`
 const recentBasesJwtPart = (value: unknown): string => btoa(JSON.stringify(value)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
@@ -128,10 +130,18 @@ function clearRecentBasesState(): void {
   const keys: string[] = []
   for (let index = 0; index < localStorage.length; index += 1) {
     const key = localStorage.key(index)
-    if (key && key.startsWith('metasheet:multitable:recent-base-opens')) keys.push(key)
+    if (key && (key.startsWith('metasheet:multitable:recent-base-opens') || key.startsWith('metasheet:multitable:favorite-base-ids'))) keys.push(key)
   }
   for (const key of keys) localStorage.removeItem(key)
   localStorage.removeItem('auth_token')
+}
+function favoriteBaseKeys(): string[] {
+  const keys: string[] = []
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index)
+    if (key && key.startsWith('metasheet:multitable:favorite-base-ids')) keys.push(key)
+  }
+  return keys.sort()
 }
 
 vi.mock('vue-router', async () => {
@@ -3302,6 +3312,62 @@ describe('MultitableWorkbench view wiring', () => {
     expect(container!.querySelector('[data-base-picker-order]')?.textContent).toBe(
       'base_ops:normal:recent|base_sales:normal:stale',
     )
+  })
+
+  // Favorites are one list per person too (base-local-state.ts): the base picker never marks a base
+  // another person on this browser favorited, and a toggle without a known person stores nothing.
+  describe('the base picker\'s favorite marks', () => {
+    function remountWorkbench() {
+      app!.unmount()
+      app = null
+      container!.remove()
+      container = document.createElement('div')
+      document.body.appendChild(container)
+      mountWorkbench()
+    }
+
+    it('does not mark for person B the base person A favorited, and A still sees theirs', async () => {
+      signInRecentBases('user-wb-a')
+      mountWorkbench()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-toggle-favorite-base="base_sales"]')!.click()
+      await flushUi()
+      expect(container!.querySelector('[data-base-picker-order]')?.textContent).toContain('base_sales:favorite:')
+
+      signInRecentBases('user-wb-b')
+      remountWorkbench()
+      await flushUi()
+      expect(container!.querySelector('[data-base-picker-order]')?.textContent).toContain('base_sales:normal:')
+      expect(container!.querySelector('[data-base-picker-order]')?.textContent).not.toContain(':favorite:')
+
+      signInRecentBases('user-wb-a')
+      remountWorkbench()
+      await flushUi()
+      expect(container!.querySelector('[data-base-picker-order]')?.textContent).toContain('base_sales:favorite:')
+      expect(favoriteBaseKeys()).toEqual([favoriteBasesKeyFor('user-wb-a')])
+      expect(JSON.parse(localStorage.getItem(favoriteBasesKeyFor('user-wb-a')) ?? '[]')).toEqual(['base_sales'])
+    })
+
+    it('stores and marks nothing without a known person', async () => {
+      mountWorkbench()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-toggle-favorite-base="base_sales"]')!.click()
+      await flushUi()
+
+      expect(favoriteBaseKeys()).toEqual([])
+      expect(container!.querySelector('[data-base-picker-order]')?.textContent).not.toContain(':favorite:')
+    })
+
+    it('deletes the old browser-wide favorites and does not import them', async () => {
+      localStorage.setItem(LEGACY_FAVORITE_BASES_KEY, JSON.stringify(['base_sales']))
+      signInRecentBases()
+      mountWorkbench()
+      await flushUi()
+
+      expect(localStorage.getItem(LEGACY_FAVORITE_BASES_KEY)).toBeNull()
+      expect(favoriteBaseKeys()).toEqual([])
+      expect(container!.querySelector('[data-base-picker-order]')?.textContent).not.toContain(':favorite:')
+    })
   })
 
   it('prompts before switching sheets when context-level drafts are present', async () => {
