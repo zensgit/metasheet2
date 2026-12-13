@@ -1,0 +1,101 @@
+{
+  "codeRevision": "490c0efe6",
+  "scope": "SYNTHETIC_OFFLINE_VALIDATION",
+  "enterprise": {
+    "localReadiness": "disabled",
+    "readinessExit": 2,
+    "questionsSent": 0,
+    "benchmarkMetrics": null,
+    "holdoutMetrics": null,
+    "acceptance": "OWNER_CONFIRMATION_REQUIRED"
+  },
+  "benchmark": {
+    "questions": 200,
+    "questionSetSha256": "5cdabbfd2205ba52cda9832f659e98d5446bdcef0900aee49a557da3950b44da",
+    "localSupported": {
+      "total": 150,
+      "correct": 57
+    },
+    "localClarification": {
+      "total": 50,
+      "correct": 1
+    },
+    "falseAccepts": 0,
+    "unresolved": {
+      "total": 142,
+      "supported": 93,
+      "clarification": 49
+    }
+  },
+  "purchaseHoldout": {
+    "questions": 60,
+    "questionSetSha256": "09cf65e2726796faa1077b844b5e6080399f54197ab499513c1b689384dabbd5",
+    "localSupported": {
+      "total": 40,
+      "correct": 11
+    },
+    "localClarification": {
+      "total": 20,
+      "correct": 0
+    },
+    "falseAccepts": 0,
+    "unresolved": {
+      "total": 49,
+      "supported": 29,
+      "clarification": 20
+    }
+  },
+  "dialogues": {
+    "total": 50,
+    "passed": 50,
+    "turns": 193,
+    "verifiedTurns": 193,
+    "bySuite": {
+      "board": {
+        "total": 30,
+        "passed": 30
+      },
+      "follow": {
+        "total": 20,
+        "passed": 20
+      }
+    },
+    "accuracy": 1,
+    "exactResultsVerified": true
+  },
+  "validation": {
+    "nodePassed": 169,
+    "pythonPassed": 15,
+    "backendUnitPassed": 131,
+    "isolatedPostgres": {
+      "files": 5,
+      "testsPassed": 53,
+      "skipped": 0,
+      "provider": "LOOPBACK_FIXTURE",
+      "suggestionReservations": 3,
+      "settled": 3,
+      "syntheticCostUsd": 0,
+      "servicesStopped": true
+    },
+    "inMemoryTransport": {
+      "benchmark": 200,
+      "purchaseHoldout": 60
+    },
+    "negativeControl": {
+      "response": "ALWAYS_CLARIFY_SYNTHETIC",
+      "accepted": false,
+      "errorsOnLocalMisses": {
+        "benchmark": 93,
+        "purchaseHoldout": 29
+      },
+      "filteredRowsVerifiedAtWidths": [
+        320,
+        390,
+        768,
+        1280
+      ]
+    }
+  },
+  "customerDataRead": false,
+  "deployed": false
+}

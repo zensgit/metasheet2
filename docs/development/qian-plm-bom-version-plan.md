@@ -406,3 +406,27 @@ node --test scripts/ops/qian-assistant-model-eval.test.mjs scripts/ops/qian-nlu-
 本地版本 `1943ced02` 通过 317 项前端测试、127 项 Node 检查、15 项 Python 检查和 5 项浏览器用例。50 组固定对话的 193 轮均通过。另在隔离的双端合成环境中，采购员以中文提问、英文收窄、中文计数，跟进表仅含 1 条。保存合成跟进记录后，重新读取并核对逾期数量与负责人，3 条来源记录的内容和版本均未变化。没有访问客户数据。
 
 [口语评测报告](../../artifacts/qian-pilot-20261213/nlu-spoken/report.html) · [评分结果](../../artifacts/qian-pilot-20261213/nlu-spoken/report.json) · [缺口清单](../../artifacts/qian-pilot-20261213/nlu-spoken/findings.csv) · [双端浏览器验收](../../artifacts/qian-pilot-20261213/nlu-spoken/browser.json)
+
+## 小千企业模型评测准备 · 2026-12-13
+
+本地代码 `490c0efe6` 增加了通过 MetaSheet 备料助理接口采集建议意图的工具。模型预检结果为 `disabled`，企业模型请求数为 0。下表只反映本地规则的表现，两个模型分数均为空。
+
+| 合成题集 | 可回答题直接命中 | 正确提示澄清 | 待模型判断的可回答题 | 待模型判断的应澄清题 |
+|---|---:|---:|---:|---:|
+| 原题库 200 题 | 57/150 | 1/50 | 93 | 49 |
+| 采购口语留出集 60 题 | 11/40 | 0/20 | 29 | 20 |
+
+### 采集与回放
+
+1. 用 `pnpm verify:qian-model` 查看原题库计划，或用 `pnpm verify:qian-model --set holdout` 查看采购口语计划。两条命令均不联网。每次只选一套，题序和问句由摘要固定。可先单独评估留出集，观察模型能否识别本地漏掉的 29 道采购问法，并对另外 20 道边界题要求澄清。
+2. 真实调用须由负责人逐次批准合成测试环境、测试身份与调用上限。审批记录放在仓库外当前用户独占的 JSON 文件中，权限建议为 `0600`。必填字段为 `scope`、`questionSetSha256`（取自所选计划）、`origin`（MetaSheet 测试站点）、`sheetId`、`testUserId`（字符串）、`maxQuestions` 和 `expiresAt`（UTC 时间，以 Z 结尾）。可选 `intervalMs` 为 2100 至 60000 毫秒。加上 `--approval <审批文件>` 仅做本地校验，文件本身不能替代负责人授权。
+3. 已批准时，给所选计划加上 `--approval <审批文件> --execute true --output-dir <新建目录>`。由受保护的进程通过标准输入提供专用测试账号的登录 JSON，仅需 `identifier` 和 `password` 字段。登录信息不放入审批文件、命令行、聊天或报告。工具会在首次请求前写入同路径的 `.used` 标记。每题仅发送问句，串行采集前 N 题，遇到拒绝、超限、不可用或异常即停，保留已收到的有效记录。没有自动重试。重新调用需单独批准。
+4. 用 `pnpm verify:qian-nlu --responses <原题库响应文件> --holdout-responses <留出题响应文件> --output-dir <报告目录>` 离线回放。两种输入均可省略，分别指向对应采集目录的 `responses.json`。留出题必须有匹配的题集摘要。只提供一组时另一组显示未评估。旧版原题库响应仍可读取。缺失、重复、无效或不可用的响应均会使该组未通过。
+
+报告的 `model.fallback` 和 `holdoutModel.fallback` 单列本地未识别题。两组均可按范围筛选模型错误。上方总分已包含这些题。建议意图仍需用户确认，响应来源也需单独核验。离线评分不代表获准上线。
+
+### 本轮验证
+
+169 项 Node、15 项 Python、131 项后端单元测试通过。隔离 PostgreSQL 的 5 个测试文件共 53 项全部通过，零跳过。模型端仅用本地模拟服务，正常响应、明确澄清、格式异常三次用量均完成预留和结算。50 组固定对话共 193 轮全部通过。将两组响应都固定为要求澄清时，评分器按预期拒绝，在四种屏宽下分别筛出 93 和 29 道本地未识别题的模型错误。未读取客户数据，未部署。
+
+[离线报告](../../artifacts/qian-pilot-20261213/model-pilot/report.html) · [验证摘要](../../artifacts/qian-pilot-20261213/model-pilot/summary.json)
