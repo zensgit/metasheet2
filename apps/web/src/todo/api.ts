@@ -88,7 +88,11 @@ export async function getTodoTaskPage(offset: number): Promise<{ items: PendingI
 }
 
 export async function getTodoCount(options?: TodoReadOptions): Promise<TodoCountResponse> {
-  return apiGet(todoPath('/api/todo/count', options), todoRequestOptions())
+  // A background badge refresh must not navigate away from an unsaved edit.
+  return apiGet(todoPath('/api/todo/count', options), {
+    ...todoRequestOptions(),
+    suppressUnauthorizedRedirect: true,
+  })
 }
 
 /**

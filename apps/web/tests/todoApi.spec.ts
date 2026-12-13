@@ -93,6 +93,13 @@ describe('todo center api client', () => {
     expect(fetchMock.mock.calls[1][0]).toMatch(/\/api\/todo\/items$/)
   })
 
+  it('rejects a background task count 401 without signing the current editor out', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 401 }))
+
+    await expect(getTodoCount({ sources: ['task'] })).rejects.toThrow('API error: 401')
+    expect(localStorage.getItem('auth_token')).toBe('test-token')
+  })
+
   it('does not sign out a replacement account on a late approval count refresh', async () => {
     vi.stubGlobal('__APPROVAL_MOCK__', false)
     try {
