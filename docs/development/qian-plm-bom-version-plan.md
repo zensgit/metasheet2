@@ -526,3 +526,39 @@ pnpm --silent verify:qian-review \
 后端通过真实 Express 路由串行验证全部 60 题，模型调用由本地模拟响应代替。逐题核对到达模型调用层的提示词和响应顺序，确认没有传入题号和答案。版本 `e92a91bd4` 通过 114 项后端单测、53 项隔离 PostgreSQL 测试、189 项 Node 检查、15 项 Python 检查和 50 组对话的 193 轮回放。未读客户数据，未部署。
 
 [验证摘要](../../artifacts/qian-pilot-20261213/intent-review/summary.json) · [逐组评分](../../artifacts/qian-pilot-20261213/intent-review/score.json) · [答卷 A](../../artifacts/qian-pilot-20261213/intent-review/review-a.json) · [答卷 B](../../artifacts/qian-pilot-20261213/intent-review/review-b.json)
+
+## 采购筛选纠正与撤销 · 2026-12-13
+
+本地版本 `e68da87bb`，在项目看板打开小千。使用[合成采购记录](../../scripts/ops/fixtures/qian-nlu-business.json)时，可按下表复测。
+
+| 操作 | 当前条件 | 命中 |
+|---|---|---|
+| 输入“查未完成”，选择“外购” | 未完成 | B、A |
+| 追问“其中没回复的呢” | 未回复且未完成 | A |
+| 输入“刚才说错了，只看没回复的，不管是否完成” | 未回复 | A、C |
+| 输入“还有几条” | 未回复 | 2 条 |
+| 点“撤销筛选” | 未回复且未完成 | A |
+| 再输入“Undo last filter” | 未完成 | B、A |
+| 点“查看全部外购件” | 包括已完成项，只读 | A、B、C |
+
+“只看”继续收窄，“改查”替换条件。也可在交集结果上点“去掉未完成条件”或“去掉未回复条件”。最后一个条件移除后，全部外购件仅供查看。要创建跟进表或保存共享视图，先选择适用的筛选条件，再按原权限和确认流程操作。
+
+撤销历史只保存筛选条件和计数显示方式。计数、刷新、重复筛选都不增加撤销步骤。撤销时重新读取项目、策略和视图，已不可见的行不会重新出现。重新开始、切换项目或账号等操作会清除历史。
+
+### 统计范围与下一步
+
+“全部”指不限制回复和完成状态。每次仍只统计首批最多 200 行里本人可见的有效项目记录。模拟 201 行时，第 1 和第 201 行是外购件，页面显示核对 200 行、命中 1 行，并提示可能还有匹配项。四种筛选均验证了第 200 行和第 201 行的边界。
+
+后端在分页后过滤不可见行，助手明细响应也不含翻页信息。即使收到不足 200 行，也不能据此判定已覆盖整个项目。见该版本的 [行权限过滤和计数](../../packages/core-backend/src/routes/univer-meta.ts#L18749-L18761)及[助手字段投影](../../packages/core-backend/src/routes/univer-meta.ts#L18887-L18897)。后续跨页计数需在服务端核对项目、有效状态、外购字典、两个采购条件与行权限，超过扫描上限时明确提示无法给出总数。供应商和日期组合查询留待后续验证。
+
+### 本地复测
+
+前端 668 项、Chromium 12 项、Node 189 项、Python 15 项通过。前端完整类型检查与变更文件 ESLint 通过。两个新增浏览器场景只读模拟接口。回放另按原题库统计，50 组对话共 193 轮均通过，110 道边界题零误接收。独立验证集 40 道可回答题中，本地仍仅直接识别 9 道。未调用企业模型，未读取客户数据，未部署。
+
+```sh
+pnpm --filter @metasheet/web exec vitest run --watch=false tests/stock-prep-board-assistant-answers.spec.ts tests/stock-prep-board-assistant-interpret.spec.ts tests/stock-prep-procurement-assistant.spec.ts
+pnpm --filter @metasheet/web exec playwright test --config playwright.stock-prep-verification.config.ts stock-prep-qian-acceptance.spec.ts --retries=0
+pnpm verify:qian-nlu --output-dir tmp/qian-filter-undo
+```
+
+[筛选交集](../../artifacts/qian-pilot-20261213/purchase-filter-undo/zh-intersection.png) · [纠正后计数](../../artifacts/qian-pilot-20261213/purchase-filter-undo/zh-corrected.png) · [200 行提示](../../artifacts/qian-pilot-20261213/purchase-filter-undo/zh-partial.png) · [验证摘要](../../artifacts/qian-pilot-20261213/purchase-filter-undo/summary.json)

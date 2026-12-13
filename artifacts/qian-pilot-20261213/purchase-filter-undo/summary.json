@@ -1,0 +1,91 @@
+{
+  "schema": "qian-local-purchase-filter-undo/v1",
+  "verifiedOn": "2026-12-13",
+  "runtimeCommit": "e68da87bb4717d3b11359d0af8ccd26eea1b6d3b",
+  "scope": "local-synthetic",
+  "checksPassed": {
+    "webVitest": 668,
+    "webSuites": 15,
+    "chromium": 12,
+    "nodeOfflineAndWiring": 189,
+    "python": 15,
+    "changedFilesLint": true,
+    "webTypeCheck": true
+  },
+  "browser": {
+    "fixture": "scripts/ops/fixtures/qian-nlu-business.json",
+    "spec": "apps/web/verification/stock-prep-qian-acceptance.spec.ts",
+    "viewport": [
+      360,
+      800
+    ],
+    "correction": {
+      "unfinished": 2,
+      "unansweredAndUnfinished": 1,
+      "unansweredRegardlessOfCompletion": 2,
+      "count": 2,
+      "undo": [
+        1,
+        2
+      ],
+      "allPurchases": 3,
+      "canCreateFromAll": false,
+      "canShareAll": false,
+      "readCycles": 11
+    },
+    "window": {
+      "inputRows": 201,
+      "purchasePositions": [
+        1,
+        201
+      ],
+      "readLimit": 200,
+      "reviewed": 200,
+      "matched": 1,
+      "partialWarning": true,
+      "projectTotalClaimed": false,
+      "readCycles": 2
+    },
+    "newScenarios": {
+      "modelRequests": 0,
+      "writeRequests": 0,
+      "unexpectedRequests": 0
+    },
+    "screenshots": [
+      "zh-intersection.png",
+      "zh-corrected.png",
+      "zh-partial.png"
+    ]
+  },
+  "offlineRegression": {
+    "dialogues": {
+      "total": 50,
+      "passed": 50,
+      "turns": 193,
+      "verifiedTurns": 193,
+      "bySuite": {
+        "board": {
+          "total": 30,
+          "passed": 30
+        },
+        "follow": {
+          "total": 20,
+          "passed": 20
+        }
+      },
+      "accuracy": 1,
+      "exactResultsVerified": true
+    },
+    "validationLocalHits": {
+      "total": 40,
+      "correct": 9
+    },
+    "clarifyCases": 110,
+    "falseAccepts": 0,
+    "wrongLocalAnswers": 0,
+    "needsModel": 223
+  },
+  "enterpriseModelTested": false,
+  "customerDataRead": false,
+  "deployed": false
+}
