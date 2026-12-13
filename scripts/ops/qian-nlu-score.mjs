@@ -26,11 +26,12 @@ function uniqueCases(rows, prefix, size, key) {
 
 export function readBenchmark() {
   const cases = fixture('qian-assistant-model-cases')
+  const holdout = fixture('qian-nlu-purchase-holdout')
   const suites = [
     { id: 'board', file: 'tests/qian-nlu-board.spec.ts', size: 30, rows: fixture('qian-nlu-board-dialogues') },
     { id: 'follow', file: 'tests/qian-nlu-follow-up.spec.ts', size: 20, rows: fixture('qian-nlu-follow-up-dialogues') },
   ]
-  const normalize = text => text.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[。.!！?？]+$/, '')
+  const normalize = text => text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]/gu, '')
   if (!uniqueCases(cases, 'qian', 200, row => normalize(row.question))
     || !cases.every(row => validCase(row) && ['zh', 'en'].includes(row.language) && ['standard', 'colloquial'].includes(row.style))
     || cases.filter(row => row.category === 'supported').length !== 150
@@ -45,7 +46,19 @@ export function readBenchmark() {
       throw new Error('INVALID_DIALOGUE_FIXTURE')
     }
   }
-  return { cases, suites }
+  // Keep these independently written purchase questions out of the 200-case model
+  // capture contract and reject overlap with the development and conversation sets.
+  const development = new Set([...cases, ...suites.flatMap(suite => suite.rows.flatMap(row => row.turns))]
+    .map(row => normalize(row.question)))
+  if (!uniqueCases(holdout, 'probe', 60, row => normalize(row.question))
+    || !holdout.every(row => validCase(row) && row.style === 'colloquial' && ['zh', 'en'].includes(row.language)
+      && row.question.length <= 240 && !development.has(normalize(row.question)))
+    || holdout.filter(row => row.expectedIntent === 'clarify').length !== 20
+    || !['unanswered_purchases', 'unfinished_purchases'].every(intent =>
+      ['zh', 'en'].every(lang => holdout.filter(row => row.expectedIntent === intent && row.language === lang).length === 10))) {
+    throw new Error('INVALID_HOLDOUT_FIXTURE')
+  }
+  return { cases, holdout, suites }
 }
 
 function tally(rows, group, correct) {
@@ -68,7 +81,7 @@ function breakdown(cases, correct) {
   }
 }
 
-export function scoreLocal(cases) {
+export function scoreLocal(cases, scope = 'local') {
   const findings = []
   const hits = new Set()
   const shortcuts = new Set(BOARD_QUESTIONS.flatMap(({ zh, en }) => [zh, en]))
@@ -81,7 +94,7 @@ export function scoreLocal(cases) {
       const shortcut = shortcuts.has(question)
       if (shortcut) codes.add('SHORTCUT_NOT_RECOGNIZED')
       else needsModel++
-      findings.push({ scope: 'local', id, category, expected, code: shortcut ? 'SHORTCUT_NOT_RECOGNIZED' : 'REQUIRES_MODEL' })
+      findings.push({ scope, id, category, expected, code: shortcut ? 'SHORTCUT_NOT_RECOGNIZED' : 'REQUIRES_MODEL' })
       continue
     }
     // A batch prompt is an explicit clarification. No other unknown or context-only
@@ -93,7 +106,7 @@ export function scoreLocal(cases) {
     }
     if (expected === 'clarify') falseAccepts++
     const code = expected === 'clarify' ? 'CLARIFY_FALSE_ACCEPT' : 'SUPPORTED_INTENT_MISMATCH'
-    findings.push({ scope: 'local', id, category, expected, observed, code })
+    findings.push({ scope, id, category, expected, observed, code })
   }
   const correct = row => hits.has(row.id)
   const byIntent = tally(cases, 'expectedIntent', correct)
@@ -186,15 +199,16 @@ export function scoreDialogues(suites, run, exitCode) {
   return { dialogues, codes, findings }
 }
 
-export function scoreBenchmark({ cases, suites }, run, exitCode, capture) {
+export function scoreBenchmark({ cases, holdout, suites }, run, exitCode, capture) {
   const local = scoreLocal(cases)
+  const probe = scoreLocal(holdout, 'holdout')
   const replay = scoreDialogues(suites, run, exitCode)
   const supplied = capture === undefined ? { model: null, codes: [], findings: [] } : scoreCapture(cases, capture)
-  const codes = [...local.codes, ...replay.codes, ...supplied.codes]
+  const codes = [...new Set([...local.codes, ...probe.codes, ...replay.codes, ...supplied.codes])]
   return {
-    schema: 'qian-nlu/v1', scope: 'OFFLINE_REGRESSION', ok: !codes.length, codes, targets,
-    single: local.single, dialogues: replay.dialogues, model: supplied.model,
-    findings: [...replay.findings, ...supplied.findings, ...local.findings]
+    schema: 'qian-nlu/v2', scope: 'OFFLINE_REGRESSION', ok: !codes.length, codes, targets,
+    single: local.single, holdout: probe.single, dialogues: replay.dialogues, model: supplied.model,
+    findings: [...replay.findings, ...supplied.findings, ...local.findings, ...probe.findings]
       .sort((a, b) => Number(a.code === 'REQUIRES_MODEL') - Number(b.code === 'REQUIRES_MODEL')),
   }
 }

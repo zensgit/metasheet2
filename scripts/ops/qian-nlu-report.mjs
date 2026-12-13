@@ -5,7 +5,7 @@ const intents = {
   missing_components: '子件缺档', handoff_status: '项目交接', warehouse_status: '仓库完成情况',
   clarify: '应澄清',
 }
-const scopes = { local: '本地单轮', dialogue: '多轮对话', model: '模型回放' }
+const scopes = { local: '本地单轮', holdout: '采购口语留出题', dialogue: '多轮对话', model: '模型回放' }
 const boundaries = {
   cross_project: '跨项目', write: '写入请求', inventory_shortage: '库存短缺',
   procurement_decision: '采购决策', ambiguous_previous_batch: '批次不明', compound_or_filtered: '复合或筛选',
@@ -45,7 +45,7 @@ function modelPanel(model) {
 function findingsTable(findings) {
   const rows = findings.map(({ scope, id, category, code, turn, expected, observed }) => ({
     scope: Object.hasOwn(scopes, scope) ? scope : '',
-    id: typeof id === 'string' && /^(qian|board|follow)-\d{3}$/.test(id) ? id : '—',
+    id: typeof id === 'string' && /^(qian|probe|board|follow)-\d{3}$/.test(id) ? id : '—',
     code: codeText(code), gap: code === 'REQUIRES_MODEL', turn: number(turn),
     expected: Object.hasOwn(intents, expected) ? expected : '',
     observed: observed === 'command' ? '上下文指令' : label(intents, observed),
@@ -143,7 +143,7 @@ section.bad{margin-bottom:16px}
   td:nth-child(n+3){grid-column:1/-1}td:nth-child(3)::before{content:"预期 · "}td:nth-child(4)::before{content:"实际 · "}
 }`
 
-export function renderReport({ ok, codes, single, dialogues, model, findings, targets }) {
+export function renderReport({ ok, codes, single, holdout, dialogues, model, findings, targets }) {
   const { supported, clarify, byLanguage, byStyle, byIntent } = single
   const { board, follow } = dialogues.bySuite
   const intentRows = Object.entries(intents).filter(([key]) => key !== 'clarify' && byIntent[key])
@@ -165,6 +165,12 @@ ${codes.length ? `<section class="bad"><code>${codes.map(codeText).join(' · ')}
     <h3>可回答题按预期意图分组</h3>
     <div class="groups">${intentRows.map(([key, title]) => bar(title, byIntent[key])).join('')}</div>
     <p class="gap">另有 ${number(single.needsModel)} 题需要模型判断，未计入本地正确或错误题数。</p>
+    <h3>采购口语留出题 · 单独计分</h3>
+    <p>这组新问法在首轮开发完成后才用于评测，未计入上方单轮题或模型回放。</p>
+    <div class="groups">${bar('可回答题', holdout.supported)}${bar('正确提示澄清', holdout.clarify)}
+      ${bar('采购未回复', holdout.byIntent.unanswered_purchases)}${bar('采购未完成', holdout.byIntent.unfinished_purchases)}
+      ${bar('中文', holdout.byLanguage.zh)}${bar('英文', holdout.byLanguage.en)}</div>
+    <p class="gap">待模型判断 ${number(holdout.needsModel)} 题 · 本地错误 ${number(holdout.wrong)} 题，其中误接收 ${number(holdout.falseAccepts)} 题</p>
   </section><aside>
     <section><h2>多轮对话<span>通过 / 对话数</span></h2>
       <div class="summary"><b>${number(dialogues.passed)} / ${number(dialogues.total)}</b> 组通过

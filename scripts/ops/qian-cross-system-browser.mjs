@@ -369,7 +369,7 @@ async function verifyFollowUpConversation(page, table, saved, expect) {
   const path = `/api/multitable/sheets/${table.sheetId}/business-assistant/follow-up`
   await page.locator('[data-action="open-business-assistant"]').click()
   let reads = 0
-  for (const [text, format] of [['其中哪些已经逾期', 'list'], ['还有几条', 'count'], ['谁负责', 'owners']]) {
+  for (const [text, format] of [['其中哪些已经逾期', 'list'], ['这些里面逾期的有几条？', 'count'], ['其中逾期的谁在跟？', 'owners']]) {
     await input.fill(text)
     const [response] = await Promise.all([serverResponse(page, 'GET', path), input.press('Enter')])
     requireStatus(response.status(), [200], 'FOLLOW_UP_CONTEXT_READ_FAILED')
@@ -499,19 +499,20 @@ async function verifyPurchase(page, endpoints, stock, expect) {
   const name = 'Synthetic Qian purchase follow-up'
   const form = panel.locator('.follow-up-table')
   const purchaseContextReads = await step('PURCHASE_QUERY_MISMATCH', async () => {
-    await ask('查未回复')
+    // The session allows no model requests. Switching question language must retain the scope.
+    await ask('帮我看看哪些外购件还没回音啊？')
     await expect(panel).toContainText('本项目的哪个选项代表外购？')
     const answer = panel.locator('.board-assistant__answer')
     const context = panel.getByTestId('purchase-context')
     let reads = 0
-    for (const question of ['只看外购的', '其中哪些还没完成', '还有几条', '其中哪些已经逾期']) {
+    for (const question of ['只看外购的', 'Which of those are still open?', '还剩几条？', '其中哪些已经逾期']) {
       const [response] = await Promise.all([serverResponse(page, 'GET', '/api/multitable/view'), ask(question)])
       requireStatus(response.status(), [200], 'PURCHASE_CONTEXT_READ_FAILED')
       verifyPurchaseContextRead(new URL(response.url()).searchParams, (await response.json())?.data, stock, before)
       await expect(answer).toContainText(/本次核对\s*3\s*行有效记录，命中\s*1\s*行。/)
       await expect(answer.locator('section li button')).toHaveText([label])
       await expect(context).toContainText(reads === 0 ? '未回复' : '未回复且未完成')
-      if (question === '还有几条') await expect(panel.getByTestId('purchase-count')).toContainText(/命中\s*1\s*行/)
+      if (question === '还剩几条？') await expect(panel.getByTestId('purchase-count')).toContainText(/命中\s*1\s*行/)
       if (question === '其中哪些已经逾期') await expect(panel.getByTestId('purchase-deadline-hint')).toContainText('跟进截止日')
       reads++
     }
