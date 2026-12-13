@@ -24,14 +24,37 @@ function uniqueCases(rows, prefix, size, key) {
     && new Set(rows.map(key)).size === size
 }
 
+const normalize = text => typeof text === 'string' ? text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]/gu, '') : ''
+
+// Check each purchase set against every earlier prompt, including individual dialogue turns.
+export function validatePurchaseSets({ cases, suites, holdout, blind }) {
+  const seen = new Set([...cases, ...suites.flatMap(suite => suite.rows.flatMap(row => row.turns))]
+    .map(row => normalize(row.question)))
+  seen.add('') // Reject punctuation-only prompts too.
+  const intents = ['unanswered_purchases', 'unfinished_purchases', 'clarify']
+  for (const [rows, prefix, error] of [
+    [holdout, 'probe', 'INVALID_HOLDOUT_FIXTURE'],
+    [blind, 'blind', 'INVALID_BLIND_FIXTURE'],
+  ]) {
+    if (!uniqueCases(rows, prefix, 60, row => normalize(row.question))
+      || !rows.every(row => validCase(row) && row.style === 'colloquial'
+        && row.question.length <= 240 && !seen.has(normalize(row.question)))
+      || !intents.every(intent => ['zh', 'en'].every(language =>
+        rows.filter(row => row.expectedIntent === intent && row.language === language).length === 10))) {
+      throw new Error(error)
+    }
+    for (const row of rows) seen.add(normalize(row.question))
+  }
+}
+
 export function readBenchmark() {
   const cases = fixture('qian-assistant-model-cases')
   const holdout = fixture('qian-nlu-purchase-holdout')
+  const blind = fixture('qian-nlu-purchase-blind')
   const suites = [
     { id: 'board', file: 'tests/qian-nlu-board.spec.ts', size: 30, rows: fixture('qian-nlu-board-dialogues') },
     { id: 'follow', file: 'tests/qian-nlu-follow-up.spec.ts', size: 20, rows: fixture('qian-nlu-follow-up-dialogues') },
   ]
-  const normalize = text => text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]/gu, '')
   if (!uniqueCases(cases, 'qian', 200, row => normalize(row.question))
     || !cases.every(row => validCase(row) && ['zh', 'en'].includes(row.language) && ['standard', 'colloquial'].includes(row.style))
     || cases.filter(row => row.category === 'supported').length !== 150
@@ -46,19 +69,9 @@ export function readBenchmark() {
       throw new Error('INVALID_DIALOGUE_FIXTURE')
     }
   }
-  // Keep these independently written purchase questions out of the 200-case model
-  // capture contract and reject overlap with the development and conversation sets.
-  const development = new Set([...cases, ...suites.flatMap(suite => suite.rows.flatMap(row => row.turns))]
-    .map(row => normalize(row.question)))
-  if (!uniqueCases(holdout, 'probe', 60, row => normalize(row.question))
-    || !holdout.every(row => validCase(row) && row.style === 'colloquial' && ['zh', 'en'].includes(row.language)
-      && row.question.length <= 240 && !development.has(normalize(row.question)))
-    || holdout.filter(row => row.expectedIntent === 'clarify').length !== 20
-    || !['unanswered_purchases', 'unfinished_purchases'].every(intent =>
-      ['zh', 'en'].every(lang => holdout.filter(row => row.expectedIntent === intent && row.language === lang).length === 10))) {
-    throw new Error('INVALID_HOLDOUT_FIXTURE')
-  }
-  return { cases, holdout, suites }
+  const benchmark = { cases, holdout, blind, suites }
+  validatePurchaseSets(benchmark)
+  return benchmark
 }
 
 function tally(rows, group, correct) {
@@ -219,22 +232,25 @@ export function scoreDialogues(suites, run, exitCode) {
   return { dialogues, codes, findings }
 }
 
-export function scoreBenchmark({ cases, holdout, suites }, run, exitCode, capture, holdoutCapture) {
+export function scoreBenchmark({ cases, holdout, blind, suites }, run, exitCode, capture, holdoutCapture) {
   const local = scoreLocal(cases)
   const probe = scoreLocal(holdout, 'holdout')
+  const fresh = scoreLocal(blind, 'blind')
   const replay = scoreDialogues(suites, run, exitCode)
   const omitted = { model: null, codes: [], findings: [] }
   const supplied = capture === undefined ? omitted : scoreCapture(cases, capture, local.findings)
   const suppliedProbe = holdoutCapture === undefined ? omitted : scoreCapture(holdout, holdoutCapture, probe.findings, 'holdout')
   const codes = [...new Set([
-    ...local.codes, ...probe.codes, ...replay.codes, ...supplied.codes,
+    ...local.codes, ...probe.codes, ...fresh.codes, ...replay.codes, ...supplied.codes,
     ...suppliedProbe.codes.map(code => 'HOLDOUT_' + code),
   ])]
   return {
     schema: 'qian-nlu/v2', scope: 'OFFLINE_REGRESSION', ok: !codes.length, codes, targets,
-    single: local.single, holdout: probe.single, dialogues: replay.dialogues,
+    single: local.single, holdout: probe.single, blind: fresh.single, dialogues: replay.dialogues,
     model: supplied.model, holdoutModel: suppliedProbe.model,
-    findings: [...replay.findings, ...supplied.findings, ...suppliedProbe.findings, ...local.findings, ...probe.findings]
-      .sort((a, b) => Number(a.code === 'REQUIRES_MODEL') - Number(b.code === 'REQUIRES_MODEL')),
+    findings: [
+      ...replay.findings, ...supplied.findings, ...suppliedProbe.findings,
+      ...local.findings, ...probe.findings, ...fresh.findings,
+    ].sort((a, b) => Number(a.code === 'REQUIRES_MODEL') - Number(b.code === 'REQUIRES_MODEL')),
   }
 }

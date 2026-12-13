@@ -6,7 +6,7 @@ import test from 'node:test'
 import { questionSetSha256 } from './qian-assistant-model-eval.mjs'
 import { runCli, writeReports } from './qian-nlu-eval.mjs'
 import { renderReport } from './qian-nlu-report.mjs'
-import { readBenchmark, scoreBenchmark, scoreCapture, scoreDialogues, scoreLocal } from './qian-nlu-score.mjs'
+import { readBenchmark, scoreBenchmark, scoreCapture, scoreDialogues, scoreLocal, validatePurchaseSets } from './qian-nlu-score.mjs'
 
 const benchmark = readBenchmark()
 const { cases, suites } = benchmark
@@ -53,9 +53,9 @@ test('real single-turn routing distinguishes unrecognized, answerable and explic
   assert.equal(single.falseAccepts, 0)
   assert.equal(single.needsModel, 200 - single.supported.correct - single.clarify.correct)
   assert.equal(single.needsModel, report.findings.filter(row => row.scope === 'local').length)
-  assert(single.byIntent.unanswered_purchases.correct >= 18)
-  assert(single.byIntent.unfinished_purchases.correct >= 21)
-  assert(single.byStyle.colloquial.correct >= 15)
+  assert(single.byIntent.unanswered_purchases.correct >= 25)
+  assert(single.byIntent.unfinished_purchases.correct >= 28)
+  assert(single.byStyle.colloquial.correct >= 23)
   assert(single.byClarification.ambiguous_previous_batch.correct >= 1)
   assert.equal(single.byStyle.colloquial.total, 75)
   assert.equal(single.byLanguage.en.total, 75)
@@ -65,7 +65,7 @@ test('real single-turn routing distinguishes unrecognized, answerable and explic
   assert(dialogues.exactResultsVerified)
 })
 
-test('holds out new purchase phrases without changing the 200-response model contract', () => {
+test('checks the original purchase regression set without changing the 200-response model contract', () => {
   const report = scoreBenchmark(benchmark, successfulRun(), 0, observations())
   const { holdout, model } = report
   assert(report.ok)
@@ -77,13 +77,89 @@ test('holds out new purchase phrases without changing the 200-response model con
   assert.equal(holdout.byLanguage.en.total, 20)
   assert.equal(holdout.byLanguage.zh.total, 20)
   assert.equal(holdout.byStyle.colloquial.total, 40)
-  assert(holdout.supported.correct >= 11)
+  assert(holdout.byIntent.unanswered_purchases.correct >= 19)
+  assert(holdout.byIntent.unfinished_purchases.correct >= 18)
   assert.equal(holdout.falseAccepts, 0)
   assert.equal(holdout.wrong, 0)
   assert.equal(holdout.needsModel, 60 - holdout.supported.correct - holdout.clarify.correct)
   const gaps = report.findings.filter(row => row.scope === 'holdout')
   assert.equal(gaps.length, holdout.needsModel)
   assert(gaps.every(row => row.id.startsWith('probe-') && row.code === 'REQUIRES_MODEL'))
+})
+
+test('blind prompts must be balanced and distinct from each other, prior sets and all dialogue turns', () => {
+  const { blind, holdout } = benchmark
+  for (const source of [cases[0], holdout[0], blind[1], ...suites.map(suite => suite.rows[0].turns[1])]) {
+    const changed = structuredClone(benchmark)
+    changed.blind[0].question = '  ' + source.question.toUpperCase() + '？！'
+    assert.throws(() => validatePurchaseSets(changed), /INVALID_BLIND_FIXTURE/)
+  }
+  for (const change of [
+    rows => rows.pop(),
+    rows => { rows[0].id = holdout[0].id },
+    rows => { rows[0].question = null },
+    rows => { rows[0].question = '？！' },
+    rows => { rows[0].style = 'standard' },
+    rows => { rows[0].language = rows[0].language === 'en' ? 'zh' : 'en' },
+  ]) {
+    const changed = structuredClone(benchmark)
+    change(changed.blind)
+    assert.throws(() => validatePurchaseSets(changed), /INVALID_BLIND_FIXTURE/)
+  }
+})
+
+test('blind purchase prompts score only on the local router, outside both model captures', () => {
+  const local = scoreBenchmark(benchmark, successfulRun(), 0)
+  const report = scoreBenchmark(benchmark, successfulRun(), 0, observations(), holdoutObservations())
+  const { blind, model, holdoutModel } = report
+  assert.deepEqual(blind, local.blind)
+  assert.equal(blind.supported.total, 40)
+  assert.equal(blind.clarify.total, 20)
+  assert.equal(blind.byStyle.colloquial.total, 40)
+  assert.equal(blind.byIntent.unanswered_purchases.total, 20)
+  assert.equal(blind.byIntent.unfinished_purchases.total, 20)
+  assert.equal(blind.byLanguage.en.total, 20)
+  assert.equal(blind.byLanguage.zh.total, 20)
+  // Preserve the first unseen run of 7e535f55d as a regression floor. A
+  // future generalization claim needs a different, independently frozen set.
+  assert(blind.byIntent.unanswered_purchases.correct >= 9)
+  assert(blind.byIntent.unfinished_purchases.correct >= 4)
+  assert.equal(blind.wrong, 0)
+  assert.equal(blind.falseAccepts, 0)
+  assert.equal(blind.supported.correct + blind.clarify.correct + blind.needsModel + blind.wrong, 60)
+  const findings = report.findings.filter(row => row.scope === 'blind')
+  assert.equal(findings.length, blind.needsModel + blind.wrong)
+  assert(findings.every(row => /^blind-\d{3}$/.test(row.id)))
+  assert.equal(report.findings.filter(row => row.id.startsWith('blind-')).length, findings.length)
+  assert.equal('blindModel' in report, false)
+  assert.equal(model.counts.cases.total, 200)
+  assert.equal(holdoutModel.counts.cases.total, 60)
+  assert.equal(model.fallback.total, local.single.needsModel)
+  assert.equal(holdoutModel.fallback.total, local.holdout.needsModel)
+  const html = renderReport(report)
+  assert(html.includes('采购口语回归题 · 原留出集'))
+  assert(html.includes('采购口语盲测题 · 仅本地评分'))
+  assert(!renderReport({ ...report, blind: undefined, findings: [] }).includes('采购口语盲测题'))
+  assert.equal(html.match(/data-scope="blind"/g)?.length ?? 0, findings.length)
+  assert(!html.includes('blind_fallback'))
+  assert.deepEqual(runCli(['--blind-responses', 'ignored']), { ok: false, codes: ['INVALID_ARGUMENTS'] })
+})
+
+test('a false acceptance on a blind boundary blocks the report without creating any model credit', () => {
+  const changed = structuredClone(benchmark)
+  const row = changed.blind.find(row => row.category === 'write')
+  row.question = '查未回复'
+  const report = scoreBenchmark(changed, successfulRun(), 0, observations(), holdoutObservations())
+  assert.equal(report.ok, false)
+  assert(report.codes.includes('LOCAL_ROUTING_ERROR'))
+  const finding = report.findings.find(entry => entry.id === row.id)
+  assert.equal(finding.scope, 'blind')
+  assert.equal(finding.code, 'CLARIFY_FALSE_ACCEPT')
+  assert.equal(report.model.ok, true)
+  assert.equal(report.holdoutModel.ok, true)
+  const html = renderReport(report)
+  assert(html.includes('value="blind"'))
+  assert(html.includes(`data-id="${row.id}" data-scope="blind" data-code="CLARIFY_FALSE_ACCEPT"`))
 })
 
 test('a holdout-only capture scores its own local misses without claiming a primary model score', () => {
@@ -373,6 +449,8 @@ test('offline files include case references and exclude all free-text values and
     assert(!output.includes('private-value'))
     assert(!output.includes(cases[0].question))
     assert(benchmark.holdout.every(row => !output.includes(row.question)))
+    assert(benchmark.blind.every(row => !output.includes(row.question)))
+    assert(report.findings.filter(row => row.scope === 'blind').every(row => output.includes(row.id)))
     assert(output.includes('probe-'))
     assert(!output.includes(dir))
     assert(output.includes('qian-001'))
