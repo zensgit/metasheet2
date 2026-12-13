@@ -46,7 +46,9 @@ function fixture(t, { appRoot = 'A', status = 'online', env = {}, file = 'docker
     throw new Error('unexpected pm2 ' + args[0])
   }
   const logs = []
-  const go = (options = {}) => run({ root: roots.A, pm2, health: async () => (state.status === 'online' ? 200 : null), sleep: async () => {}, attempts: 3, log: line => logs.push(line), ...options })
+  // /health as seen through the PID-bound check: 200 only when the given PID is the one PM2 runs.
+  const health = async (_port, pid) => (state.status === 'online' && pid === state.pid ? 200 : null)
+  const go = (options = {}) => run({ root: roots.A, pm2, health, caseInsensitive: true, sleep: async () => {}, attempts: 3, log: line => logs.push(line), ...options })
   return { roots, state, pm2, go, writeConfig, configFile, logs }
 }
 
@@ -135,5 +137,73 @@ test('a restart that changes any other key, or a failing /health, is not OK', as
 
   const sick = fixture(t)
   sick.writeConfig('true')
-  await assert.rejects(sick.go({ mode: 'apply', value: 'on', health: async () => 503 }), /did not come back online with a new process and a 200 from \/health/)
+  await assert.rejects(sick.go({ mode: 'apply', value: 'on', health: async () => 503 }), /did not come back online with a new process answering \/health 200 itself/)
+})
+
+test('/health must be answered by the restarted process itself, and PM2 must still run it afterwards', async t => {
+  // Another local process answers 200 on the port: the PID-bound check sees a different PID.
+  const decoy = fixture(t)
+  decoy.writeConfig('true')
+  await assert.rejects(decoy.go({ mode: 'apply', value: 'on', health: async (_port, pid) => (pid === 424242 ? 200 : null) }),
+    /did not come back online with a new process answering \/health 200 itself/)
+  await assert.rejects(decoy.go({ mode: 'apply', value: 'on', health: async () => null }), /answering \/health 200 itself/)
+
+  // The right process answers, but PM2 restarts it right after: not confirmed.
+  const flapping = fixture(t)
+  flapping.writeConfig('true')
+  const health = async (_port, pid) => {
+    const ok = pid === flapping.state.pid ? 200 : null
+    flapping.state.pid += 1
+    flapping.state.restarts += 1
+    return ok
+  }
+  await assert.rejects(flapping.go({ mode: 'apply', value: 'on', health }), /answering \/health 200 itself/)
+})
+
+test('a line of a switch in another letter case is refused, also when it would turn the switch back on', async t => {
+  const ctx = fixture(t)
+  ctx.writeConfig('false')
+  fs.appendFileSync(ctx.configFile, 'integration_yida_owner_send_enabled=true\r\n')
+  await assert.rejects(ctx.go({ mode: 'apply', value: 'off' }), /lines of the seven keys in another letter case .*integration_yida_owner_send_enabled.*nothing changed/)
+  await ctx.go({ mode: 'show' })
+  assert.deepEqual(JSON.parse(ctx.logs.at(-1)).fileCaseConflicts, ['integration_yida_owner_send_enabled'])
+  assert.equal(ctx.state.restartCalls.length, 0)
+})
+
+test('on Windows another casing in the PM2 record is the same switch: set to the wanted value too, never left on', async t => {
+  const ctx = fixture(t, { env: { Integration_Yida_Owner_Send_Enabled: 'true' } })
+  ctx.writeConfig('false')
+  await ctx.go({ mode: 'apply', value: 'off' })
+  const sent = ctx.state.restartCalls[0].cliEnv
+  assert.equal(sent.Integration_Yida_Owner_Send_Enabled, 'false')
+  assert.equal(sent.INTEGRATION_YIDA_OWNER_SEND_ENABLED, 'false')
+  assert.equal(ctx.state.env.Integration_Yida_Owner_Send_Enabled, 'false')
+  // The casing does not count as an "other" key: the digest check still passes.
+  assert.match(ctx.logs.at(-1), /^OK: only the seven YiDa switches changed \(false\)/)
+})
+
+// The site start script's own Import-AppEnvFile, run on the file the tool accepted.
+test('after apply off, the start script still reads all seven as false (Windows, its own Import-AppEnvFile)', { skip: process.platform !== 'win32' }, async t => {
+  const { spawnSync } = await import('node:child_process')
+  const script = fs.readFileSync(new URL('./attendance-onprem-start-pm2.ps1', import.meta.url), 'utf8')
+  const fn = /function Import-AppEnvFile \{[\s\S]*?\n\}\r?\n/.exec(script)?.[0]
+  assert.ok(fn, 'Import-AppEnvFile not found in the start script')
+  const readWithScript = file => {
+    const command = fn + '\nImport-AppEnvFile -EnvFile ' + JSON.stringify(file).replace(/"/g, "'") + '\n' +
+      KEYS.map(key => "'" + key + "=' + [Environment]::GetEnvironmentVariable('" + key + "')").join('\n')
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')], { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    return Object.fromEntries(result.stdout.trim().split(/\r?\n/).map(line => line.split('=')))
+  }
+  const ctx = fixture(t, { env: Object.fromEntries(KEYS.map(key => [key, 'true'])) })
+  // The review's case: seven upper-case false lines and a lower-case true line at the end.
+  ctx.writeConfig('false')
+  fs.appendFileSync(ctx.configFile, 'integration_yida_owner_send_enabled=true\r\n')
+  assert.equal(readWithScript(ctx.configFile).INTEGRATION_YIDA_OWNER_SEND_ENABLED, 'true') // the trap is real
+  await assert.rejects(ctx.go({ mode: 'apply', value: 'off' }), /another letter case/)
+  // With the conflicting line removed the tool goes ahead, and the start script reads all seven off.
+  ctx.writeConfig('false')
+  await ctx.go({ mode: 'apply', value: 'off' })
+  const read = readWithScript(ctx.configFile)
+  for (const key of KEYS) assert.equal(read[key], 'false', key)
 })
