@@ -708,15 +708,19 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
         await local.stop({ flush: false })
       }
     }
+    // The gap is a difference of two Date.now() readings, and a pause(n) timer can fire when Date.now()
+    // has advanced only n - 1 (libuv's millisecond loop clock), so each lower bound allows 1 ms, as the
+    // pool-occupancy case above does (>= 399 for a 400 ms pause). CI has measured 1199 and 1999.
+    const timerSlackMs = 1
     const checkoutOnly = await startGap()
-    expect(checkoutOnly).toBeGreaterThanOrEqual(checkoutMs)
+    expect(checkoutOnly).toBeGreaterThanOrEqual(checkoutMs - timerSlackMs)
     expect(checkoutOnly).toBeLessThan(checkoutMs + 500)
     // index 0 is the first SET, index 1 the second
     const slowSecond = await startGap((index) => (index === 1 ? slowMs : 0))
-    expect(slowSecond).toBeGreaterThanOrEqual(checkoutMs)
+    expect(slowSecond).toBeGreaterThanOrEqual(checkoutMs - timerSlackMs)
     expect(slowSecond).toBeLessThan(checkoutMs + 500) // not checkoutMs + slowMs
     const slowFirst = await startGap((index) => (index === 0 ? slowMs : 0))
-    expect(slowFirst).toBeGreaterThanOrEqual(checkoutMs + slowMs) // the slack, on the side of a larger charge
+    expect(slowFirst).toBeGreaterThanOrEqual(checkoutMs + slowMs - timerSlackMs) // the slack, on the side of a larger charge
     expect(slowFirst).toBeLessThan(checkoutMs + slowMs + 500)
   })
 
