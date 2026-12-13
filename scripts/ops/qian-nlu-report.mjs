@@ -1,0 +1,183 @@
+const intents = {
+  unanswered_purchases: '采购未回复', unfinished_purchases: '采购未完成',
+  active_rows: '有效备料行', pending_decisions: '待确认事项', archive_batches: '归档批次',
+  bom_review_candidates: 'BOM 改版复核', live_changes: '现场刷新变更', archive_changes: '归档变更',
+  missing_components: '子件缺档', handoff_status: '项目交接', warehouse_status: '仓库完成情况',
+  clarify: '应澄清',
+}
+const scopes = { local: '本地单轮', dialogue: '多轮对话', model: '模型回放' }
+const boundaries = {
+  cross_project: '跨项目', write: '写入请求', inventory_shortage: '库存短缺',
+  procurement_decision: '采购决策', ambiguous_previous_batch: '批次不明', compound_or_filtered: '复合或筛选',
+}
+const execution = { synthetic: '合成响应', governed_http: '受管接口', unspecified: '未声明' }
+const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
+const escape = value => String(value).replace(/[&<>"']/g, ch => entities[ch])
+const label = (map, key) => Object.hasOwn(map, key) ? map[key] : '—'
+const number = value => Number.isSafeInteger(value) && value >= 0 ? value : '—'
+const codeText = value => typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(value) ? escape(value) : 'UNKNOWN'
+
+function bar(title, { total, correct, passed }) {
+  const hits = number(correct ?? passed)
+  const size = number(total)
+  const percent = size > 0 && hits !== '—' ? Math.round(hits / size * 100) : 0
+  return `<div class="bar"><span>${escape(title)}</span><progress aria-label="${escape(title)}" max="100" value="${percent}"></progress>
+    <b>${hits} / ${size}</b></div>`
+}
+
+function styles(group) {
+  return bar('标准问法', group.standard) + bar('口语问法', group.colloquial)
+}
+
+function modelPanel(model) {
+  if (!model) return '<h2>模型回放<span>未评估</span></h2><p>本次没有可评估的模型响应。模型准确率和延迟仍待验证。</p>'
+  const { counts, latencyMs } = model
+  const p95 = Number.isFinite(latencyMs.p95) && latencyMs.p95 >= 0 ? latencyMs.p95 + ' ms' : '无数据'
+  return `<h2>模型回放<span class="${model.ok ? 'good' : 'bad'}">${model.ok ? '达到离线阈值' : '未达到离线阈值'}</span></h2>
+    <p>自报来源为${label(execution, model.execution.declared)}，未经核验。</p>
+    ${bar('支持题', { total: counts.supported, correct: counts.supportedCorrect })}
+    ${styles(model.byStyle)}
+    ${bar('应澄清', { total: counts.clarify, correct: counts.clarifyCorrect })}
+    <p>误接收 ${number(counts.falseAccepts)} 题 · 回放记录的 P95 为 ${p95}</p>`
+}
+
+// The evaluator supplies codes and synthetic IDs. Never embed its JSON or question text.
+function findingsTable(findings) {
+  const rows = findings.map(({ scope, id, category, code, turn, expected, observed }) => ({
+    scope: Object.hasOwn(scopes, scope) ? scope : '',
+    id: typeof id === 'string' && /^(qian|board|follow)-\d{3}$/.test(id) ? id : '—',
+    code: codeText(code), gap: code === 'REQUIRES_MODEL', turn: number(turn),
+    expected: Object.hasOwn(intents, expected) ? expected : '',
+    observed: observed === 'command' ? '上下文指令' : label(intents, observed),
+    boundary: label(boundaries, category),
+  })).sort((a, b) => Number(a.gap) - Number(b.gap))
+  function select(field, title, names) {
+    const keys = [...new Set(rows.map(row => row[field]).filter(Boolean))]
+    const options = keys.map(key => `<option value="${escape(key)}">${names ? label(names, key) : escape(key)}</option>`)
+    return `<select id="${field}" aria-label="${title}"><option value="">全部${title}</option>${options.join('')}</select>`
+  }
+  return `<h2>错误与覆盖缺口<span id="count" role="status">${rows.length} / ${rows.length} 条</span></h2>
+    <div class="filters">
+      <input type="search" aria-label="按 ID 查找" id="id" placeholder="按 ID 查找" autocomplete="off">
+      ${select('scope', '范围', scopes)}${select('code', '代码')}${select('expected', '预期意图', intents)}
+      <button type="button" id="reset">重置</button>
+    </div>
+    <table aria-label="错误与覆盖缺口"><thead><tr><th>用例 ID</th><th>范围</th><th>预期意图</th><th>实际意图</th><th>代码</th></tr></thead>
+    <tbody>${rows.map(row => `<tr data-id="${escape(row.id)}" data-scope="${escape(row.scope)}" data-code="${row.code}" data-expected="${escape(row.expected)}">
+      <td><b>${escape(row.id)}</b>${row.turn === '—' ? '' : ' · 第 ' + row.turn + ' 轮'}</td>
+      <td>${label(scopes, row.scope)}</td>
+      <td>${label(intents, row.expected)}${row.boundary === '—' ? '' : ' · ' + row.boundary}</td>
+      <td>${row.observed}</td>
+      <td class="${row.gap ? 'gap' : 'bad'}">${row.gap ? '覆盖缺口' : '错误'} <code>${row.code}</code></td>
+      </tr>`).join('')}</tbody></table>
+    <p id="empty" ${rows.length ? 'hidden' : ''}>${rows.length ? '没有符合筛选条件的记录。' : '没有错误或覆盖缺口。'}</p>`
+}
+
+const script = `
+const get = id => document.getElementById(id)
+const rows = [...document.querySelectorAll('tbody tr')]
+const fields = ['scope', 'code', 'expected']
+function update() {
+  const id = get('id').value.trim().toLowerCase()
+  let count = 0
+  for (const row of rows) {
+    row.hidden = !row.dataset.id.includes(id) || fields.some(key => get(key).value && row.dataset[key] !== get(key).value)
+    if (!row.hidden) count++
+  }
+  get('count').textContent = count + ' / ' + rows.length + ' 条'
+  get('empty').hidden = count > 0
+}
+get('id').addEventListener('input', update)
+for (const field of fields) get(field).addEventListener('change', update)
+get('reset').addEventListener('click', () => {
+  for (const field of ['id', ...fields]) get(field).value = ''
+  update()
+})
+update()`
+
+const css = `
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f8;color:#182f43;font:14px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1180px;margin:auto;padding:32px 24px}
+header,h2,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{flex-wrap:wrap;margin-bottom:20px}
+h1,h2,h3,p{margin:0}
+h1{font-size:26px;letter-spacing:.02em}
+h2{font-size:17px;margin-bottom:12px}
+h3{font-size:14px;margin:16px 0 8px;border-top:1px solid #e1e8ed;padding-top:14px}
+p,h2 span{color:#51677a;font-size:13px;font-weight:400}
+.good{color:#006c61}.bad{color:#b52d32}.gap{color:#83510a}
+header strong{background:white;padding:6px 14px;border-radius:24px;border:1px solid}
+.overview,.groups,.filters,aside{display:grid;gap:16px;min-width:0}
+.overview{grid-template-columns:1.6fr 1fr}
+.groups{grid-template-columns:1fr 1fr;gap:0 24px}
+aside{align-content:start}
+section{background:#fff;border:1px solid #dfe7ec;border-radius:14px;padding:20px;min-width:0}
+.details{margin-top:16px}
+.bar{font-size:13px;min-height:32px}
+.bar b{min-width:62px;text-align:right}
+progress{flex:1;width:0;height:6px;appearance:none;background:#e6edf1;border:0;border-radius:6px;overflow:hidden}
+progress::-webkit-progress-bar{background:#e6edf1}
+progress::-webkit-progress-value{background:#087e79}
+progress::-moz-progress-bar{background:#087e79}
+.summary{background:#edf7f6;border-radius:8px;padding:10px 14px;margin-bottom:10px}
+.summary b{font-size:21px;color:#006c61}
+.filters{grid-template-columns:1.1fr 1fr 1.6fr 1fr auto;gap:8px;margin-bottom:12px}
+input,select,button{font:inherit;min-width:0;background:white;color:inherit;border:1px solid #bdccd6;border-radius:7px;padding:8px}
+button{cursor:pointer;padding-inline:18px;background:#183c51;color:white}
+table{border-collapse:collapse;text-align:left;width:100%;font-size:13px}
+td,th{padding:10px;border-bottom:1px solid #e3eaee;overflow-wrap:anywhere}
+th{background:#f4f7f9;color:#465c70}
+tr:hover{background:#f8fbfb}
+code{font-size:12px;overflow-wrap:anywhere}
+section.bad{margin-bottom:16px}
+#empty{text-align:center;padding:16px}
+@media(max-width:960px){.overview{grid-template-columns:1fr}aside{grid-template-columns:1fr 1fr}}
+@media(max-width:700px){
+  main{padding:18px 12px}section{padding:14px}h1{font-size:21px}
+  .groups,aside{grid-template-columns:1fr}
+  .filters{grid-template-columns:1fr 1fr}.filters #code{grid-column:1/-1}
+  thead{display:none}table,tbody{display:block}
+  tr:not([hidden]){display:grid;grid-template-columns:1fr auto;gap:4px;border-top:1px solid #dfe7ec;padding:12px 0}
+  td{padding:0;border:0}td:nth-child(2){text-align:right}
+  td:nth-child(n+3){grid-column:1/-1}td:nth-child(3)::before{content:"预期 · "}td:nth-child(4)::before{content:"实际 · "}
+}`
+
+export function renderReport({ ok, codes, single, dialogues, model, findings, targets }) {
+  const { supported, clarify, byLanguage, byStyle, byIntent } = single
+  const { board, follow } = dialogues.bySuite
+  const intentRows = Object.entries(intents).filter(([key]) => key !== 'clarify' && byIntent[key])
+  return `<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>小千 · 自然语言理解评估</title><style>${css}</style></head>
+<body><main><header><div><h1>小千 · 自然语言理解评估</h1>
+  <p>备料助理 · 中英文合成用例 · 仅检查本地行为与所提供的响应</p></div>
+  <strong class="${ok ? 'good' : 'bad'}">离线回归${ok ? '通过' : '未通过'}</strong></header>
+  ${codes.length ? `<section class="bad"><code>${codes.map(codeText).join(' · ')}</code></section>` : ''}
+  <div class="overview"><section>
+    <h2>本地单轮<span>直接命中 / 题数</span></h2>
+    <div class="summary"><b>${number(supported.correct)} / ${number(supported.total)}</b> 可回答题直接命中
+      <p>本地错误 ${number(single.wrong)} 题，其中误接收 ${number(single.falseAccepts)} 题</p></div>
+    ${bar('正确提示澄清', clarify)}
+    <h3>可回答题按语言和问法分组</h3>
+    <div class="groups">${bar('中文', byLanguage.zh)}${bar('英文', byLanguage.en)}${styles(byStyle)}</div>
+    <h3>可回答题按预期意图分组</h3>
+    <div class="groups">${intentRows.map(([key, title]) => bar(title, byIntent[key])).join('')}</div>
+    <p class="gap">另有 ${number(single.needsModel)} 题需要模型判断，未计入本地正确或错误题数。</p>
+  </section><aside>
+    <section><h2>多轮对话<span>通过 / 对话数</span></h2>
+      <div class="summary"><b>${number(dialogues.passed)} / ${number(dialogues.total)}</b> 组通过
+      <p>已验证 ${number(dialogues.verifiedTurns)} / ${number(dialogues.turns)} 轮</p></div>
+      ${bar('项目看板', board)}${bar('采购跟进', follow)}
+      <p>${dialogues.exactResultsVerified ? '所有对话均通过逐轮业务结果和权限检查。' : '尚未完整验证每轮业务结果和权限。'}</p>
+    </section><section>${modelPanel(model)}
+      <h3>离线模型回放标准</h3>
+      <p>标准问法 ≥ ${number(targets.standard * 100)}% · 口语问法 ≥ ${number(targets.colloquial * 100)}%</p>
+      <p>误接收 ${number(targets.falseAccepts)} 题 · 全部响应可用 · P95 ≤ ${number(targets.p95Ms)} ms</p>
+      <p>响应来源需单独核验，离线报告不用于批准上线。</p>
+    </section>
+  </aside></div>
+  <section class="details">${findingsTable(findings)}</section>
+</main><script>${script}</script></body></html>`
+}

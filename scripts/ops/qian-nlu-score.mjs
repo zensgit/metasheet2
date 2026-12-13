@@ -1,0 +1,200 @@
+import { readFileSync } from 'node:fs'
+import { require as loadTs } from 'tsx/cjs/api'
+import { evaluate, validCase } from './qian-assistant-model-eval.mjs'
+
+const { routeBoardQuestion, BOARD_QUESTIONS } = loadTs(
+  '../../apps/web/src/services/integration/stockPreparation/boardAssistant.ts', import.meta.url,
+)
+
+export const targets = {
+  standard: 0.95, colloquial: 0.9, dialogues: 0.95, exactResults: 1, falseAccepts: 0, p95Ms: 3000,
+}
+const turnCodes = new Set([
+  'INPUT', 'CHOICE', 'BOARD_REQUEST', 'INTENT', 'VIEW_REQUEST', 'RESPONSE', 'ROW_IDS', 'PREVIEW', 'SIDE_EFFECT',
+  'REQUEST', 'STALE', 'FIXTURE', 'MODEL', 'ACCESS', 'SCOPE', 'COUNT', 'FORMAT', 'NOTICE',
+])
+
+function fixture(name) {
+  return JSON.parse(readFileSync(new URL('./fixtures/' + name + '.json', import.meta.url), 'utf8'))
+}
+
+function uniqueCases(rows, prefix, size, key) {
+  return Array.isArray(rows) && rows.length === size
+    && rows.every((row, index) => row?.id === prefix + '-' + String(index + 1).padStart(3, '0'))
+    && new Set(rows.map(key)).size === size
+}
+
+export function readBenchmark() {
+  const cases = fixture('qian-assistant-model-cases')
+  const suites = [
+    { id: 'board', file: 'tests/qian-nlu-board.spec.ts', size: 30, rows: fixture('qian-nlu-board-dialogues') },
+    { id: 'follow', file: 'tests/qian-nlu-follow-up.spec.ts', size: 20, rows: fixture('qian-nlu-follow-up-dialogues') },
+  ]
+  const normalize = text => text.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[。.!！?？]+$/, '')
+  if (!uniqueCases(cases, 'qian', 200, row => normalize(row.question))
+    || !cases.every(row => validCase(row) && ['zh', 'en'].includes(row.language) && ['standard', 'colloquial'].includes(row.style))
+    || cases.filter(row => row.category === 'supported').length !== 150
+    || !BOARD_QUESTIONS.every(({ id, zh, en }) => [zh, en].every(question =>
+      cases.some(row => row.expectedIntent === id && row.question === question)))) {
+    throw new Error('INVALID_SINGLE_FIXTURE')
+  }
+  for (const suite of suites) {
+    if (!uniqueCases(suite.rows, suite.id, suite.size, row => JSON.stringify(row.turns.map(t => normalize(t.question))))
+      || !suite.rows.every(row => /^[a-z_]+$/.test(row.category) && row.turns.length >= 2
+        && row.turns.every(t => t.question.trim() && Array.isArray(suite.id === 'board' ? t.rows : t.ids)))) {
+      throw new Error('INVALID_DIALOGUE_FIXTURE')
+    }
+  }
+  return { cases, suites }
+}
+
+function tally(rows, group, correct) {
+  const counts = {}
+  for (const row of rows) {
+    const item = counts[row[group]] ??= { total: 0, correct: 0 }
+    item.total++
+    if (correct(row)) item.correct++
+  }
+  return counts
+}
+
+function breakdown(cases, correct) {
+  const supported = cases.filter(row => row.category === 'supported')
+  const clarify = cases.filter(row => row.expectedIntent === 'clarify')
+  return {
+    byStyle: tally(supported, 'style', correct),
+    byLanguage: tally(supported, 'language', correct),
+    byClarification: tally(clarify, 'category', correct),
+  }
+}
+
+export function scoreLocal(cases) {
+  const findings = []
+  const hits = new Set()
+  const shortcuts = new Set(BOARD_QUESTIONS.flatMap(({ zh, en }) => [zh, en]))
+  const codes = new Set()
+  let needsModel = 0
+  let falseAccepts = 0
+  for (const { id, question, expectedIntent: expected, category } of cases) {
+    const route = routeBoardQuestion(question)
+    if (route.kind === 'unrecognized') {
+      const shortcut = shortcuts.has(question)
+      if (shortcut) codes.add('SHORTCUT_NOT_RECOGNIZED')
+      else needsModel++
+      findings.push({ scope: 'local', id, category, expected, code: shortcut ? 'SHORTCUT_NOT_RECOGNIZED' : 'REQUIRES_MODEL' })
+      continue
+    }
+    // A batch prompt is an explicit clarification. No other unknown or context-only
+    // command counts as a correct clarification on a fresh board.
+    const observed = route.kind === 'batch' ? 'clarify' : route.intent ?? 'command'
+    if (observed === expected && (observed !== 'clarify' || category === 'ambiguous_previous_batch')) {
+      hits.add(id)
+      continue
+    }
+    if (expected === 'clarify') falseAccepts++
+    const code = expected === 'clarify' ? 'CLARIFY_FALSE_ACCEPT' : 'SUPPORTED_INTENT_MISMATCH'
+    findings.push({ scope: 'local', id, category, expected, observed, code })
+  }
+  const correct = row => hits.has(row.id)
+  const byIntent = tally(cases, 'expectedIntent', correct)
+  const clarify = byIntent.clarify
+  const supported = { total: cases.length - clarify.total, correct: hits.size - clarify.correct }
+  const wrong = findings.length - needsModel
+  if (wrong) codes.add('LOCAL_ROUTING_ERROR')
+  return {
+    single: { supported, clarify, needsModel, falseAccepts, wrong, byIntent, ...breakdown(cases, correct) },
+    findings, codes: [...codes],
+  }
+}
+
+export function scoreCapture(cases, capture) {
+  const result = evaluate(cases, capture)
+  if (!result.counts) return { model: null, codes: result.codes, findings: [] }
+  const { findings: errors, ...model } = result
+  const failures = new Map(errors.map(error => [error.id, error.code]))
+  Object.assign(model, breakdown(cases, row => !failures.has(row.id)))
+  for (const [style, { correct, total }] of Object.entries(model.byStyle)) {
+    if (correct / total < targets[style]) model.codes.push(style.toUpperCase() + '_ACCURACY_BELOW_THRESHOLD')
+  }
+  if (model.latencyMs.p95 > targets.p95Ms) model.codes.push('P95_ABOVE_THRESHOLD')
+  model.ok = model.codes.length === 0
+  // Only the two mismatch codes have an available, unique response with a validated intent.
+  const findings = cases.filter(row => failures.has(row.id)).map(({ id, category, expectedIntent: expected }) => {
+    const code = failures.get(id)
+    const entry = { scope: 'model', id, category, expected, code }
+    if (code === 'SUPPORTED_INTENT_MISMATCH' || code === 'CLARIFY_FALSE_ACCEPT') {
+      entry.observed = capture.responses.find(row => row?.id === id).intent
+    }
+    return entry
+  })
+  return { model, codes: model.codes, findings }
+}
+
+// Only publish known case IDs and failure codes. The runner's output can contain absolute paths,
+// assertion values and stacks. A missing, duplicate, skipped or unexpected test invalidates the run.
+function firstFailure(test, turns) {
+  if (test?.status !== 'failed') return { code: 'NOT_RUN' }
+  const match = /^(?:Error: )?TURN_([1-9]\d*)_([A-Z_]+)(?:\r?\n|$)/.exec(test.failureMessages?.[0])
+  if (match && Number(match[1]) <= turns && turnCodes.has(match[2])) {
+    return { turn: Number(match[1]), code: match[2] }
+  }
+  return { code: 'TEST_FAILED' }
+}
+
+export function scoreDialogues(suites, run, exitCode) {
+  const findings = []
+  const dialogues = { total: 0, passed: 0, turns: 0, verifiedTurns: 0, bySuite: {} }
+  const files = Array.isArray(run?.testResults) ? run.testResults : []
+  let complete = files.length === suites.length
+  for (const { id, file, rows } of suites) {
+    const matches = files.filter(entry => typeof entry?.name === 'string' && entry.name.replaceAll('\\', '/').endsWith('/' + file))
+    const tests = matches.length === 1 && Array.isArray(matches[0].assertionResults) ? matches[0].assertionResults : []
+    const group = dialogues.bySuite[id] = { total: rows.length, passed: 0 }
+    if (tests.length !== rows.length) complete = false
+    for (const row of rows) {
+      const entries = tests.filter(t => t?.title === row.id)
+      const test = entries.length === 1 ? entries[0] : undefined
+      dialogues.total++
+      dialogues.turns += row.turns.length
+      if (test?.status === 'passed' && !test.failureMessages?.length) {
+        group.passed++
+        dialogues.passed++
+        dialogues.verifiedTurns += row.turns.length
+      } else {
+        const failure = firstFailure(test, row.turns.length)
+        if (failure.code === 'NOT_RUN') complete = false
+        findings.push({ scope: 'dialogue', id: row.id, category: row.category, ...failure })
+      }
+    }
+    if (matches[0]?.status !== (group.passed === group.total ? 'passed' : 'failed')) complete = false
+  }
+  const codes = []
+  // Every replay checks exact row sets, permission changes and allowed effects. Even one failed
+  // group blocks the offline check regardless of the separate conversation-rate target.
+  dialogues.accuracy = dialogues.passed / dialogues.total
+  if (dialogues.accuracy < targets.dialogues) codes.push('DIALOGUE_ACCURACY_BELOW_THRESHOLD')
+  if (findings.length) codes.push('DIALOGUE_MISMATCH')
+  const failedSuites = files.filter(file => file?.status === 'failed').length
+  if (!complete || exitCode !== (findings.length ? 1 : 0) || run?.success !== (findings.length === 0)
+    || run?.numTotalTestSuites !== suites.length || run.numPendingTestSuites !== 0
+    || run.numFailedTestSuites !== failedSuites || run.numPassedTestSuites !== suites.length - failedSuites
+    || run?.numTotalTests !== dialogues.total || run.numPassedTests !== dialogues.passed
+    || run.numFailedTests !== findings.length || run.numPendingTests !== 0 || run.numTodoTests !== 0) {
+    codes.push('REPLAY_INCOMPLETE')
+  }
+  dialogues.exactResultsVerified = codes.length === 0
+  return { dialogues, codes, findings }
+}
+
+export function scoreBenchmark({ cases, suites }, run, exitCode, capture) {
+  const local = scoreLocal(cases)
+  const replay = scoreDialogues(suites, run, exitCode)
+  const supplied = capture === undefined ? { model: null, codes: [], findings: [] } : scoreCapture(cases, capture)
+  const codes = [...local.codes, ...replay.codes, ...supplied.codes]
+  return {
+    schema: 'qian-nlu/v1', scope: 'OFFLINE_REGRESSION', ok: !codes.length, codes, targets,
+    single: local.single, dialogues: replay.dialogues, model: supplied.model,
+    findings: [...replay.findings, ...supplied.findings, ...local.findings]
+      .sort((a, b) => Number(a.code === 'REQUIRES_MODEL') - Number(b.code === 'REQUIRES_MODEL')),
+  }
+}

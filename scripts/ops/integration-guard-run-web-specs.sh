@@ -224,6 +224,8 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationYidaPreview \
   tests/multitable-assistant-follow-up.spec.ts \
   tests/multitable-business-assistant.spec.ts \
+  tests/qian-nlu-board.spec.ts \
+  tests/qian-nlu-follow-up.spec.ts \
   tests/stock-prep-board-assistant-answers.spec.ts \
   tests/stock-prep-board-assistant-interpret.spec.ts \
   tests/stock-prep-change-assistant.spec.ts \

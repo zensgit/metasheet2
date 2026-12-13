@@ -30,28 +30,59 @@ function run(args, entry = script) {
   return { status: result.status, report: JSON.parse(result.stdout), stdout: result.stdout }
 }
 
-test('synthetic cases cover every route intent in both languages and the refusal categories', () => {
+test('synthetic questions are unique and balanced across languages and styles', () => {
+  assert.equal(cases.length, 200)
+  const normalized = new Set()
+  for (const [index, { id, question, language }] of cases.entries()) {
+    assert.equal(id, `qian-${String(index + 1).padStart(3, '0')}`)
+    assert.equal(language, /\p{Script=Han}/u.test(question) ? 'zh' : 'en', id)
+    assert.equal(question, question.trim(), id)
+    assert(question.length <= 240, id)
+    const key = question.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]/gu, '')
+    assert(key.length > 0 && !normalized.has(key), id)
+    normalized.add(key)
+  }
+  for (const language of ['zh', 'en']) {
+    for (const style of ['standard', 'colloquial']) {
+      assert.equal(cases.filter(row => row.language === language && row.style === style).length, 50)
+    }
+  }
+})
+
+test('every route intent and clarification category covers both styles in both languages', () => {
   const route = readFileSync(
     new URL('../../packages/core-backend/src/routes/business-assistant.ts', import.meta.url),
     'utf8',
   )
   const [, declaration] = route.match(/const stockPreparationIntents = \[([^\]]+)\] as const/)
   const routeIntents = [...declaration.matchAll(/'([^']+)'/g)].map(([, intent]) => intent)
-  assert.equal(cases.length, 48)
-  assert.equal(new Set(cases.map(({ id }) => id)).size, cases.length)
-  assert.equal(new Set(cases.map(({ question }) => question)).size, cases.length)
-  assert.deepEqual([...new Set(cases.map(({ expectedIntent }) => expectedIntent))].sort(),
-    [...routeIntents, 'clarify'].sort())
-  for (const intent of routeIntents) {
-    const questions = cases.filter(({ expectedIntent }) => expectedIntent === intent)
-    assert(questions.some(({ question }) => /[\p{Script=Han}]/u.test(question)), intent)
-    assert(questions.some(({ question }) => !/[\p{Script=Han}]/u.test(question)), intent)
-  }
-  assert.deepEqual([...new Set(cases.filter(({ expectedIntent }) => expectedIntent === 'clarify')
-    .map(({ category }) => category))].sort(), [
+  const procurement = ['unanswered_purchases', 'unfinished_purchases']
+  const categories = [
     'ambiguous_previous_batch', 'compound_or_filtered', 'cross_project',
     'inventory_shortage', 'procurement_decision', 'write',
-  ])
+  ]
+  function checkGroup(rows, name, count) {
+    assert.equal(rows.length, count, name)
+    for (const language of ['zh', 'en']) {
+      const subset = rows.filter(row => row.language === language)
+      assert.equal(subset.length, count / 2, name)
+      for (const style of ['standard', 'colloquial']) {
+        assert(subset.filter(row => row.style === style).length >= 2, `${name} ${language} ${style}`)
+      }
+    }
+  }
+  assert.deepEqual(new Set(cases.map(row => row.expectedIntent)), new Set([...routeIntents, 'clarify']))
+  for (const intent of routeIntents) {
+    const rows = cases.filter(row => row.expectedIntent === intent)
+    assert(rows.every(row => row.category === 'supported'), intent)
+    checkGroup(rows, intent, procurement.includes(intent) ? 30 : 10)
+  }
+  const clarify = cases.filter(row => row.expectedIntent === 'clarify')
+  assert.deepEqual(new Set(clarify.map(row => row.category)), new Set(categories))
+  for (const category of categories) {
+    const rows = clarify.filter(row => row.category === category)
+    checkGroup(rows, category, category === 'compound_or_filtered' ? 10 : 8)
+  }
 })
 
 test('CLI scores a complete synthetic capture without certifying enterprise acceptance', (t) => {
@@ -69,14 +100,16 @@ test('CLI scores a complete synthetic capture without certifying enterprise acce
     enterpriseAcceptance: 'OWNER_CONFIRMATION_REQUIRED',
   })
   assert.deepEqual(report.accuracy, { overall: 1, supported: 1 })
-  assert.equal(report.counts.responses.covered, 48)
-  assert.equal(report.counts.responses.available, 48)
+  assert.equal(report.counts.supported, 150)
+  assert.equal(report.counts.clarify, 50)
+  assert.equal(report.counts.responses.covered, 200)
+  assert.equal(report.counts.responses.available, 200)
   for (const intent of new Set(cases.map(row => row.expectedIntent))) {
     const total = cases.filter(row => row.expectedIntent === intent).length
     assert.deepEqual(report.counts.byIntent[intent], { total, available: total, correct: total })
   }
   assert.equal(report.counts.falseAccepts, 0)
-  assert.deepEqual(report.latencyMs, { source: 'SUPPLIED_OBSERVATIONS', sampleCount: 48, p50: 240, p95: 460 })
+  assert.deepEqual(report.latencyMs, { source: 'SUPPLIED_OBSERVATIONS', sampleCount: 200, p50: 1000, p95: 1900 })
   assert(!stdout.includes(cases[0].question))
   assert(!stdout.includes(captureFile))
 })
@@ -101,32 +134,56 @@ test('an unavailable stock answer fails even above the accuracy threshold', () =
   const report = evaluate(cases, capture)
   assert.equal(report.ok, false)
   assert.deepEqual(report.codes, ['UNAVAILABLE_RESPONSES'])
-  assert.equal(report.accuracy.supported, 30 / 33)
-  assert.equal(report.counts.responses.covered, 48)
-  assert.equal(report.counts.responses.available, 45)
-  assert.equal(report.counts.responses.unavailable, 3)
-  assert.deepEqual(report.counts.byIntent.warehouse_status, { total: 3, available: 0, correct: 0 })
-  assert.deepEqual(report.counts.byIntent.clarify, { total: 15, available: 15, correct: 15 })
+  assert.equal(report.accuracy.supported, 140 / 150)
+  assert.equal(report.counts.responses.covered, 200)
+  assert.equal(report.counts.responses.available, 190)
+  assert.equal(report.counts.responses.unavailable, 10)
+  assert.deepEqual(report.counts.byIntent.warehouse_status, { total: 10, available: 0, correct: 0 })
+  assert.deepEqual(report.counts.byIntent.clarify, { total: 50, available: 50, correct: 50 })
+})
+
+test('supported accuracy passes at exactly 90% and fails one response below it', () => {
+  const capture = matchingCapture()
+  const unanswered = capture.responses.filter(row => row.intent === 'unanswered_purchases')
+  for (const row of unanswered.slice(0, 15)) row.intent = 'unfinished_purchases'
+  const atThreshold = evaluate(cases, capture)
+  assert.equal(atThreshold.ok, true)
+  assert.equal(atThreshold.accuracy.supported, 0.9)
+  assert.deepEqual(atThreshold.counts.byIntent.unanswered_purchases, { total: 30, available: 30, correct: 15 })
+
+  unanswered[15].intent = 'clarify'
+  const below = evaluate(cases, capture)
+  assert.equal(below.ok, false)
+  assert.deepEqual(below.codes, ['SUPPORTED_ACCURACY_BELOW_THRESHOLD'])
+  assert.deepEqual(below.accuracy, { overall: 184 / 200, supported: 134 / 150 })
+})
+
+test('a single false acceptance fails the gate for every clarification case', () => {
+  for (const { id } of cases.filter(row => row.expectedIntent === 'clarify')) {
+    const capture = matchingCapture()
+    capture.responses.find(row => row.id === id).intent = 'unfinished_purchases'
+    const report = evaluate(cases, capture)
+    assert.equal(report.ok, false, id)
+    assert.deepEqual(report.codes, ['CLARIFY_FALSE_ACCEPT'])
+    assert.deepEqual(report.findings, [{ id, code: 'CLARIFY_FALSE_ACCEPT' }])
+    assert.deepEqual(report.accuracy, { overall: 199 / 200, supported: 1 })
+  }
 })
 
 test('scores intent errors and unavailable responses against the expected outcomes', () => {
   const capture = matchingCapture()
   for (const row of capture.responses.slice(0, 3)) row.intent = 'clarify'
-  const aboveThreshold = evaluate(cases, capture)
-  assert.equal(aboveThreshold.ok, true)
-  assert.deepEqual(aboveThreshold.counts.byIntent.active_rows, { total: 3, available: 3, correct: 0 })
-
   Object.assign(capture.responses[3], { available: false, intent: 'clarify' })
   capture.responses[33].intent = 'active_rows'
   Object.assign(capture.responses[34], { available: false, intent: 'clarify' })
   const report = evaluate(cases, capture)
   assert.equal(report.ok, false)
   assert.deepEqual(report.codes, [
-    'SUPPORTED_ACCURACY_BELOW_THRESHOLD', 'CLARIFY_FALSE_ACCEPT', 'UNAVAILABLE_RESPONSES', 'CLARIFY_COVERAGE_INCOMPLETE',
+    'CLARIFY_FALSE_ACCEPT', 'UNAVAILABLE_RESPONSES', 'CLARIFY_COVERAGE_INCOMPLETE',
   ])
-  assert.deepEqual(report.accuracy, { overall: 42 / 48, supported: 29 / 33 })
+  assert.deepEqual(report.accuracy, { overall: 194 / 200, supported: 146 / 150 })
   assert.equal(report.counts.responses.unavailable, 2)
-  assert.deepEqual(report.counts.byIntent.clarify, { total: 15, available: 14, correct: 13 })
+  assert.deepEqual(report.counts.byIntent.clarify, { total: 50, available: 49, correct: 48 })
   assert.equal(report.counts.falseAccepts, 1)
   assert.deepEqual(report.findings.slice(-3), [
     { id: 'qian-004', code: 'UNAVAILABLE' },
@@ -146,11 +203,10 @@ test('missing, duplicate, malformed and unknown rows fail coverage without expos
   const report = evaluate(cases, capture)
   assert.equal(report.ok, false)
   assert.deepEqual(report.counts.responses, {
-    total: 50, invalid: 3, duplicate: 1, covered: 44, available: 44, missing: 1, unknownIds: 1, unavailable: 0,
+    total: 202, invalid: 3, duplicate: 1, covered: 196, available: 196, missing: 1, unknownIds: 1, unavailable: 0,
   })
-  assert.deepEqual(report.counts.byIntent.active_rows, { total: 3, available: 0, correct: 0 })
-  assert.deepEqual(report.codes, ['INVALID_OR_DUPLICATE_ENTRIES', 'SUPPORTED_ACCURACY_BELOW_THRESHOLD',
-    'RESPONSE_COVERAGE_INCOMPLETE'])
+  assert.deepEqual(report.counts.byIntent.active_rows, { total: 10, available: 7, correct: 7 })
+  assert.deepEqual(report.codes, ['INVALID_OR_DUPLICATE_ENTRIES', 'RESPONSE_COVERAGE_INCOMPLETE'])
   assert.deepEqual(report.findings, [
     { id: 'qian-001', code: 'MISSING_RESPONSE' },
     { id: 'qian-002', code: 'DUPLICATE_RESPONSE' },
@@ -161,10 +217,10 @@ test('missing, duplicate, malformed and unknown rows fail coverage without expos
 })
 
 test('invalid or duplicate case definitions cannot lower the gate', () => {
-  const brokenCases = [...cases, cases[0], { ...cases[1], id: 'qian-100', category: 'write' }]
+  const brokenCases = [...cases, cases[0], { ...cases[1], id: 'qian-999', category: 'write' }]
   const report = evaluate(brokenCases, matchingCapture())
   assert.equal(report.ok, false)
-  assert.deepEqual(report.counts.cases, { total: 50, invalid: 1, duplicate: 1 })
+  assert.deepEqual(report.counts.cases, { total: 202, invalid: 1, duplicate: 1 })
   assert(report.codes.includes('INVALID_OR_DUPLICATE_ENTRIES'))
   assert(evaluate([], { responses: [] }).codes.includes('MISSING_EVALUATION_GROUP'))
 })

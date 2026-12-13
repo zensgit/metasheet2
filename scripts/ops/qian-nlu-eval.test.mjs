@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { runCli, writeReports } from './qian-nlu-eval.mjs'
+import { readBenchmark, scoreBenchmark, scoreCapture, scoreDialogues, scoreLocal } from './qian-nlu-score.mjs'
+
+const benchmark = readBenchmark()
+const { cases, suites } = benchmark
+
+// Synthetic runner output and response observations exercise scoring only.
+function successfulRun() {
+  return {
+    success: true, numTotalTests: 50, numPassedTests: 50, numFailedTests: 0, numPendingTests: 0, numTodoTests: 0,
+    numTotalTestSuites: 2, numPassedTestSuites: 2, numFailedTestSuites: 0, numPendingTestSuites: 0,
+    testResults: suites.map(suite => ({
+      name: '/web/' + suite.file, status: 'passed',
+      assertionResults: suite.rows.map(({ id }) => ({ title: id, status: 'passed', failureMessages: [] })),
+    })),
+  }
+}
+
+function observations() {
+  return {
+    execution: 'synthetic',
+    responses: cases.map(({ id, expectedIntent }) => ({ id, intent: expectedIntent, available: true, latencyMs: 3000 })),
+  }
+}
+
+function temporary(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'qian-nlu-test-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+test('real single-turn routing distinguishes unrecognized, answerable and explicit clarification cases', () => {
+  const report = scoreBenchmark(benchmark, successfulRun(), 0)
+  const { single, dialogues, model } = report
+  assert.equal(report.ok, true)
+  assert.equal(model, null)
+  assert.equal(single.supported.total, 150)
+  assert.equal(single.clarify.total, 50)
+  assert.equal(single.wrong, 0)
+  assert.equal(single.falseAccepts, 0)
+  assert.equal(single.needsModel, 200 - single.supported.correct - single.clarify.correct)
+  assert.equal(single.needsModel, report.findings.length)
+  assert(single.byIntent.unanswered_purchases.correct >= 4)
+  assert(single.byIntent.unfinished_purchases.correct >= 4)
+  assert(single.byClarification.ambiguous_previous_batch.correct >= 1)
+  assert.equal(single.byStyle.colloquial.total, 75)
+  assert.equal(single.byLanguage.en.total, 75)
+  assert.deepEqual(dialogues.bySuite, { board: { total: 30, passed: 30 }, follow: { total: 20, passed: 20 } })
+  assert.equal(dialogues.verifiedTurns, dialogues.turns)
+  assert(dialogues.turns >= 193)
+  assert(dialogues.exactResultsVerified)
+})
+
+test('the shared board router never reads labels and an unknown is not a successful clarification', () => {
+  const result = scoreLocal([
+    { ...cases[0], question: '查未完成' },
+    { ...cases[1], question: '查未回复', expectedIntent: 'clarify', category: 'write' },
+    { ...cases[2], question: 'Something unspecified', expectedIntent: 'clarify', category: 'cross_project' },
+  ])
+  assert.deepEqual(result.codes, ['LOCAL_ROUTING_ERROR'])
+  assert.equal(result.single.wrong, 2)
+  assert.equal(result.single.falseAccepts, 1)
+  assert.equal(result.single.clarify.correct, 0)
+  assert.equal(result.single.needsModel, 1)
+  assert.deepEqual(result.findings.map(row => row.code), [
+    'SUPPORTED_INTENT_MISMATCH', 'CLARIFY_FALSE_ACCEPT', 'REQUIRES_MODEL',
+  ])
+})
+
+test('the purchase preview only contains the exact intersection after an explicit external purchase choice', () => {
+  const business = JSON.parse(readFileSync(new URL('./fixtures/qian-nlu-business.json', import.meta.url)))
+  const eligible = business.purchases.filter(p => p.active && p.project === business.project && p.choice === business.purchaseOption)
+  assert.deepEqual(eligible.filter(p => !p.reply).map(p => p.id), ['A', 'C'])
+  assert.deepEqual(eligible.filter(p => !p.done).map(p => p.id), ['A', 'B'])
+  const example = suites[0].rows.find(row => row.id === 'board-029')
+  assert.equal(example.turns[0].select, business.purchaseOption)
+  assert.deepEqual(example.turns.map(turn => [turn.expect, turn.rows]), [
+    ['list', ['A', 'C']], ['list', ['A']], ['count', ['A']], ['preview', ['A']], ['disabled', []],
+  ])
+})
+
+test('missing, duplicate, swapped, skipped, extra and unsuccessful runs never certify complete results', () => {
+  for (const mutate of [
+    run => run.testResults.pop(),
+    run => run.testResults[0].assertionResults.pop(),
+    run => { run.testResults[0].assertionResults[0].title = 'board-002' },
+    run => { run.testResults[0].assertionResults[0].title = 'follow-001' },
+    run => { run.testResults[0].assertionResults[0].status = 'pending' },
+    run => run.testResults[0].assertionResults.push({ title: 'other', status: 'passed' }),
+    run => { run.success = false },
+    run => { run.numPassedTests = 49 },
+    run => { run.numTodoTests = 1 },
+    run => { run.numPendingTestSuites = 1 },
+    run => { run.testResults[0].status = 'failed' },
+  ]) {
+    const run = successfulRun()
+    mutate(run)
+    const { codes, dialogues } = scoreDialogues(suites, run, 0)
+    assert(codes.includes('REPLAY_INCOMPLETE'))
+    assert.equal(dialogues.exactResultsVerified, false)
+  }
+  assert(scoreDialogues(suites, successfulRun(), 1).codes.includes('REPLAY_INCOMPLETE'))
+  assert.equal(scoreDialogues(suites, null, null).findings.length, 50)
+})
+
+test('one bad result blocks a 98% run and reports only a valid first failing turn and code', () => {
+  for (const [message, expected] of [
+    ['Error: TURN_2_ROW_IDS\n    at private-value', { turn: 2, code: 'ROW_IDS' }],
+    ['TURN_3_SIDE_EFFECT', { turn: 3, code: 'SIDE_EFFECT' }],
+    ['TURN_900_ROW_IDS', { code: 'TEST_FAILED' }],
+    ['TURN_2_PRIVATE_VALUE', { code: 'TEST_FAILED' }],
+    ['not a replay error', { code: 'TEST_FAILED' }],
+  ]) {
+    const run = successfulRun()
+    Object.assign(run, { success: false, numFailedTests: 1, numPassedTests: 49, numFailedTestSuites: 1, numPassedTestSuites: 1 })
+    run.testResults[0].status = 'failed'
+    Object.assign(run.testResults[0].assertionResults[0], { status: 'failed', failureMessages: [message] })
+    const report = scoreBenchmark(benchmark, run, 1)
+    assert.equal(report.ok, false)
+    assert.equal(report.dialogues.accuracy, 0.98)
+    assert.equal(report.dialogues.exactResultsVerified, false)
+    assert.equal(report.dialogues.verifiedTurns, report.dialogues.turns - 3)
+    assert.deepEqual(report.codes, ['DIALOGUE_MISMATCH'])
+    assert.deepEqual(report.findings[0], { scope: 'dialogue', id: 'board-001', category: 'unanswered', ...expected })
+  }
+})
+
+test('standard and colloquial capture thresholds are applied independently of the overall model score', () => {
+  for (const [style, maxErrors] of [['standard', 3], ['colloquial', 7]]) {
+    const capture = observations()
+    const subset = capture.responses.filter((_, i) => cases[i].category === 'supported' && cases[i].style === style)
+    for (const row of subset.slice(0, maxErrors)) row.intent = 'clarify'
+    const passing = scoreCapture(cases, capture)
+    assert.equal(passing.model.ok, true)
+    assert.equal(passing.model.execution.verification, 'UNVERIFIED_CAPTURE')
+    assert.equal(passing.model.execution.enterpriseAcceptance, 'OWNER_CONFIRMATION_REQUIRED')
+    subset[maxErrors].intent = 'clarify'
+    const failing = scoreCapture(cases, capture)
+    assert.equal(failing.model.ok, false)
+    assert.deepEqual(failing.codes, [style.toUpperCase() + '_ACCURACY_BELOW_THRESHOLD'])
+    assert.equal(failing.findings.length, maxErrors + 1)
+    assert.equal(failing.findings[0].observed, 'clarify')
+  }
+})
+
+test('supplied P95 uses the 190th sorted observation and a single false acceptance fails', () => {
+  const capture = observations()
+  for (const row of capture.responses.slice(0, 10)) row.latencyMs++
+  assert.equal(scoreCapture(cases, capture).model.ok, true)
+  capture.responses[10].latencyMs++
+  const row = capture.responses.find(row => row.intent === 'clarify')
+  row.intent = 'warehouse_status'
+  const report = scoreBenchmark(benchmark, successfulRun(), 0, capture)
+  assert.deepEqual(report.codes, ['CLARIFY_FALSE_ACCEPT', 'P95_ABOVE_THRESHOLD'])
+  assert.equal(report.model.latencyMs.p95, 3001)
+  assert.equal(report.findings[0].id, row.id)
+  assert.equal(report.findings[0].observed, row.intent)
+  assert.equal(report.ok, false)
+})
+
+test('offline files include case references and exclude all free-text values and runner output', t => {
+  const dir = temporary(t)
+  const capture = observations()
+  capture.responses[0].intent = 'private-value'
+  capture.responses.push({ id: 'private-value' })
+  capture.responses[1].reply = '<script>private-value</script>'
+  const report = scoreBenchmark(benchmark, successfulRun(), 0, capture)
+  assert.equal(report.ok, false)
+  assert.equal(report.findings[0].code, 'INVALID_RESPONSE')
+  writeReports(dir, report)
+  for (const name of ['report.json', 'report.html', 'findings.csv']) {
+    const output = readFileSync(join(dir, name), 'utf8')
+    assert(!output.includes('private-value'))
+    assert(!output.includes(cases[0].question))
+    assert(!output.includes(dir))
+    assert(output.includes('qian-001'))
+    assert(output.includes('INVALID_RESPONSE'))
+    if (name === 'report.json') assert.deepEqual(JSON.parse(output), report)
+    if (name === 'findings.csv') assert.equal(output.trimEnd().split('\n').length, report.findings.length + 1)
+  }
+})
+
+test('invalid options, missing captures and clashing output paths fail without leaking paths', t => {
+  const dir = temporary(t)
+  const input = join(dir, 'report.json')
+  writeFileSync(input, 'private-value')
+  assert.deepEqual(runCli(['--responses', input]).codes, ['RESPONSES_READ_OR_PARSE_ERROR'])
+  assert.deepEqual(runCli(['--responses', input, '--output-dir', dir]).codes, ['INPUT_OUTPUT_COLLISION'])
+  assert.deepEqual(runCli(['--responses', input, '--responses', input]).codes, ['INVALID_ARGUMENTS'])
+  assert.deepEqual(runCli(['--invalid']).codes, ['INVALID_ARGUMENTS'])
+  assert.equal(readFileSync(input, 'utf8'), 'private-value')
+  assert.deepEqual(scoreCapture(cases, { execution: 'private-value', responses: [] }).codes, ['INVALID_CAPTURE_FILE'])
+})

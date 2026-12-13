@@ -17,7 +17,7 @@ function validId(id) {
   return typeof id === 'string' && /^qian-[0-9]{3}$/.test(id) && id.length === 8
 }
 
-function validCase(row) {
+export function validCase(row) {
   if (typeof row.question !== 'string' || row.question.trim().length === 0 || row.question.trim().length > 1000) {
     return false
   }
