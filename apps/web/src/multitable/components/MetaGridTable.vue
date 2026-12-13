@@ -179,9 +179,14 @@
           </tr>
           <tr v-if="!rows.length && !loading">
             <td :colspan="colSpan" class="meta-grid__empty">
-              <div class="meta-grid__empty-icon">&#x1F4CB;</div>
-              <div class="meta-grid__empty-title">{{ l('grid.noRecordsTitle') }}</div>
-              <div class="meta-grid__empty-hint">{{ l('grid.noRecordsHintPrefix') }} <strong>{{ l('grid.noRecordsHintAction') }}</strong> {{ l('grid.noRecordsHintSuffix') }}</div>
+              <div v-if="manualRowsOnly" class="meta-grid__empty-title" role="status" data-testid="grid-manual-rows-empty">
+                {{ manualRowLabel(manualRowFilterError ? 'filter.failed' : 'filter.empty', isZh) }}
+              </div>
+              <template v-else>
+                <div class="meta-grid__empty-icon">&#x1F4CB;</div>
+                <div class="meta-grid__empty-title">{{ l('grid.noRecordsTitle') }}</div>
+                <div class="meta-grid__empty-hint">{{ l('grid.noRecordsHintPrefix') }} <strong>{{ l('grid.noRecordsHintAction') }}</strong> {{ l('grid.noRecordsHintSuffix') }}</div>
+              </template>
             </td>
           </tr>
           <tr v-if="canCreate && filteredRows.length && !loading" class="meta-grid__add-row">
@@ -382,7 +387,10 @@
           </tr>
           <tr v-if="!filteredRows.length && !loading">
             <td :colspan="colSpan" class="meta-grid__empty">
-              <template v-if="searchText">
+              <div v-if="manualRowsOnly" class="meta-grid__empty-title" role="status" data-testid="grid-manual-rows-empty">
+                {{ manualRowLabel(manualRowFilterError ? 'filter.failed' : 'filter.empty', isZh) }}
+              </div>
+              <template v-else-if="searchText">
                 <div class="meta-grid__empty-icon">&#x1F50D;</div>
                 <div class="meta-grid__empty-title">{{ l('grid.noMatchingTitle') }}</div>
                 <div class="meta-grid__empty-hint">{{ l('grid.noMatchingHint') }}</div>
@@ -445,7 +453,7 @@
          客户反馈 2026-10-27 (R74): the footer also carries 「跳转到第 [ ] 行」 (whenever there is more than one row, NOT
          tied to showPager, which is off on the flat page 1) and a 「+ 新建记录」 that needs no scrolling.
          人工补充行 B3: on a registered project sheet in state `allowed` that place holds 「+ 新增人工补充行」 instead. -->
-    <div v-if="showPager || showPageSizeSelect || showRowJump || showFooterAdd || showManualRowAdd" class="meta-grid__pagination">
+    <div v-if="showPager || showPageSizeSelect || showRowJump || showFooterAdd || showManualRowFooterAdd || manualRowFilterAvailable" class="meta-grid__pagination">
       <button
         v-if="showFooterAdd"
         type="button"
@@ -456,7 +464,7 @@
         <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ l('grid.addRecordInline') }}
       </button>
       <button
-        v-if="showManualRowAdd"
+        v-if="showManualRowFooterAdd"
         type="button"
         class="meta-grid__page-btn meta-grid__footer-add-btn"
         data-testid="grid-footer-add-manual-row"
@@ -464,6 +472,13 @@
       >
         <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ manualRowLabel('entry.create', isZh) }}
       </button>
+      <button
+        v-if="manualRowFilterAvailable"
+        type="button"
+        class="meta-grid__page-btn"
+        data-testid="grid-manual-row-filter"
+        @click="emit('toggle-manual-row-filter')"
+      >{{ manualRowLabel(manualRowsOnly ? 'filter.showAll' : 'filter.onlyManual', isZh) }}</button>
       <template v-if="showPager">
         <button class="meta-grid__page-btn" :disabled="currentPage <= 1" @click="emit('go-to-page', currentPage - 1)">&lsaquo; {{ l('grid.prev') }}</button>
         <span class="meta-grid__page-info">{{ currentPage }} / {{ totalPages }}</span>
@@ -619,6 +634,9 @@ const props = defineProps<{
    *  「新增人工补充行」, emitting `create-manual-row` — never `create-record`. The workbench passes it only in state
    *  `allowed` of a registered project sheet, where `canCreate` is off; absent / false ⇒ unchanged. */
   manualRowCreate?: boolean
+  manualRowFilterAvailable?: boolean
+  manualRowsOnly?: boolean
+  manualRowFilterError?: boolean
   rangeContextKey?: string
   commitRange?: (changes: RangeChange[]) => Promise<unknown>
   columnWidths?: Record<string, number>
@@ -724,6 +742,7 @@ const emit = defineEmits<{
   (e: 'create-record'): void
   // 人工补充行 B3: the inline add row / footer entry in their 「新增人工补充行」 form (see `manualRowCreate`).
   (e: 'create-manual-row'): void
+  (e: 'toggle-manual-row-filter'): void
   (e: 'set-frozen', frozenLeftColumnIds: string[]): void
   (e: 'set-frozen-rows', frozenTopRowCount: number): void
   (e: 'set-aggregation', payload: { fieldId: string; fn: string | null }): void
@@ -951,9 +970,10 @@ function onPageSizeChange(event: Event) {
 // canCreate gate as the inline row (the workbench turns it off for a PLM-locked sheet, R68). An empty sheet keeps
 // its empty state, as the inline row does.
 const showFooterAdd = computed(() => props.canCreate === true && filteredRows.value.length > 0)
-// 人工补充行 B3: on a registered project sheet in state `allowed` the same two places (inline row, footer) carry
-// 「新增人工补充行」 — `manualRowCreate`, never together with the generic entry, under the same "rows exist" rule.
-const showManualRowAdd = computed(() => props.manualRowCreate === true && props.canCreate !== true && filteredRows.value.length > 0)
+const mayAddManualRow = computed(() => props.manualRowCreate === true && props.canCreate !== true)
+const showManualRowAdd = computed(() => mayAddManualRow.value && filteredRows.value.length > 0)
+// The footer keeps the write entry beside the filter, including when the selected scope has no rows.
+const showManualRowFooterAdd = computed(() => showManualRowAdd.value || (mayAddManualRow.value && props.manualRowFilterAvailable))
 
 // Row N is the number in the row-number column: startIndex + index + 1, where the index is into displayRows (the
 // server order on the flat path; the visible order on the grouped path, where row numbers are nav indices).

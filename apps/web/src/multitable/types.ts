@@ -381,6 +381,8 @@ export interface MetaManualRowsContextBlock {
    * their change of an existing row's parent (403), while a new row can still be given one. An id only, never a value.
    */
   componentCodeFieldId?: string
+  /** The selected component’s own name, when the actor can read it along with its code. */
+  componentNameFieldId?: string
 }
 
 export interface MetaManualRowParentFieldIds {
@@ -426,6 +428,8 @@ export interface MetaManualRowsBlock {
   parentFieldIds?: MetaManualRowParentFieldIds
   /** The row's own 图号 column — kept only beside a well-formed `parentFieldIds` (absent ⇒ no drawer 「修改父组件」). */
   componentCodeFieldId?: string
+  /** The selected component’s own name, when the actor can read it along with its code. */
+  componentNameFieldId?: string
 }
 
 export interface MetaScopedPermissions {
@@ -700,6 +704,8 @@ export interface MetaCapabilities {
    * unchanged. Display only: every route re-gates on its own (generic create answers 409 / 503 by state).
    */
   stockPreparationManualRows?: MetaManualRowsContextBlock
+  /** Whether the current sheet supports the manual-row filter for this reader. */
+  stockPreparationManualRowsFilter?: true
   /**
    * 备料 「查看子件」 / 「查看所有使用位置」 (owner question 2026-11-07): set by /context ONLY on a stock-preparation
    * main-template sheet, to any reader who may read the five columns (see MetaBomRelationsBlock). The record drawer then

@@ -954,16 +954,16 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "6bd547a07b78125c22bb63a615a41c3b8f02f9fcf3a98419e61df596bc9baa66",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
+      "sourceHash": "89532cf5d5f7605c8bea95fcf1d29a45a7c74d78b8d5634b19cbf9f446a2c00b",
+      "review": "The existing computed require loads the repo-relative attendance plugin for the staging smoke. Both ticks now receive the policy from the statically imported attendance flag reader."
     },
     {
       "from": "scripts/ops/staging-attendance-c5-delivery-smoke.ts",
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "85253d07597c144cf13456b361a5e65cbfd101a5138f88d5a4ff3a0fdfd84935",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
+      "sourceHash": "07176a8542b46f08e856433a485be0e263bd6acb1441d1f1063c8a2fd988aeea",
+      "review": "The staging smoke uses its existing dynamic loader for the worker, both producers and their shared core policy reader. All four calls supply fixed repo-relative paths."
     },
     {
       "from": "scripts/ops/staging-attendance-report-sync-a2-smoke.mjs",

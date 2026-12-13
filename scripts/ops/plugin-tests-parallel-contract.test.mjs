@@ -460,6 +460,28 @@ function assertParallelWorkflow(doc) {
         assert.ok(step.run.includes(deliveryPredecessor + deliveryAddition), 'Keep the delivery-result suite at its reviewed position')
         step.run = step.run.replace(deliveryAddition, '')
       }
+      if (suite === 'attendance-db' && step.id === 'attendance-real-db-integration') {
+        // AOI-0 (attendance org isolation): explicit additive suite. The session-org shadow v2 real-DB suite runs
+        // whole-file right after the shadow v1 suite whose table v2 stops writing; the frozen original command is
+        // otherwise preserved byte-for-byte.
+        const sessionOrgShadowPredecessor = '  tests/integration/attendance-org-resolution-shadow.db.test.ts \\\n'
+        const sessionOrgShadowAddition = '  tests/integration/attendance-session-org-shadow.db.test.ts \\\n'
+        assert.equal(step.run.split(sessionOrgShadowAddition).length - 1, 1, 'Session-org shadow v2 DB suite must run exactly once')
+        assert.ok(step.run.includes(sessionOrgShadowPredecessor + sessionOrgShadowAddition), 'Keep the session-org shadow v2 suite right after the shadow v1 suite')
+        const selfServiceAddition = '  tests/integration/attendance-self-service-session-org.db.test.ts \\\n'
+        assert.equal(step.run.split(selfServiceAddition).length - 1, 1, 'Self-service session-org DB suite must run exactly once')
+        assert.ok(step.run.includes(sessionOrgShadowAddition + selfServiceAddition), 'Keep the self-service suite right after shadow v2')
+        const reportAddition = '  tests/integration/attendance-report-session-org.db.test.ts \\\n'
+        assert.equal(step.run.split(reportAddition).length - 1, 1, 'Report session-org DB suite must run exactly once')
+        assert.ok(step.run.includes(selfServiceAddition + reportAddition), 'Keep the report suite right after self-service')
+        const adminConfigAddition = '  tests/integration/attendance-admin-config-session-org.db.test.ts \\\n'
+        assert.equal(step.run.split(adminConfigAddition).length - 1, 1, 'Admin config session-org DB suite must run exactly once')
+        assert.ok(step.run.includes(reportAddition + adminConfigAddition), 'Keep the admin config suite right after report')
+        step.run = step.run.replace(adminConfigAddition, '')
+        step.run = step.run.replace(reportAddition, '')
+        step.run = step.run.replace(selfServiceAddition, '')
+        step.run = step.run.replace(sessionOrgShadowAddition, '')
+      }
       if (suite !== 'unit' && step.name === 'Upload install log on failure') {
         assert.equal(step.with.name, `install-log-${nodeMatrix}-${suite}`)
         step.with.name = `install-log-${nodeMatrix}`
@@ -657,6 +679,44 @@ test('attendance template wiring rejects omissions, duplicates, wrong lanes and 
     assert.throws(() => assertParallelWorkflow(candidate))
   }
 })
+
+for (const file of [
+  'tests/integration/attendance-session-org-shadow.db.test.ts',
+  'tests/integration/attendance-self-service-session-org.db.test.ts',
+  'tests/integration/attendance-report-session-org.db.test.ts',
+  'tests/integration/attendance-admin-config-session-org.db.test.ts',
+]) {
+  test(`${file} wiring rejects omissions, duplicates, relocation, wrong lanes and unknown additions`, () => {
+    const exclusion = readFileSync(new URL('../../packages/core-backend/vitest.config.ts', import.meta.url), 'utf8')
+    assert.ok(isQuotedInTestExclude(exclusion, file), file)
+    const line = `  ${file} \\\n`
+    const anchor = '  tests/integration/attendance-punch-org-resolution.db.test.ts \\\n'
+    const doc = parseYamlDocument(workflow)
+    const attendanceStep = candidate => candidate.jobs['attendance-db'].steps.find(entry => entry.id === 'attendance-real-db-integration')
+    const otherLane = candidate => candidate.jobs['runtime-db'].steps.find(entry => entry.run)
+    assert.equal(attendanceStep(doc).run.split(line).length - 1, 1)
+    assert.equal(attendanceStep(doc).run.split(anchor).length - 1, 1)
+    assert.doesNotThrow(() => assertParallelWorkflow(doc))
+    const mutations = [
+      candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, '') },
+      candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, line + line) },
+      candidate => {
+        // Move the entry ahead of its required predecessor.
+        const step = attendanceStep(candidate)
+        step.run = step.run.replace(line, '').replace(anchor, line + anchor)
+        assert.equal(step.run.split(line).length - 1, 1)
+      },
+      candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, ''); otherLane(candidate).run += line },
+      candidate => { otherLane(candidate).run += line },
+      candidate => { attendanceStep(candidate).run = attendanceStep(candidate).run.replace(line, line + '  tests/integration/unknown-new-suite.db.test.ts \\\n') },
+    ]
+    for (const mutate of mutations) {
+      const candidate = structuredClone(doc)
+      mutate(candidate)
+      assert.throws(() => assertParallelWorkflow(candidate))
+    }
+  })
+}
 
 test('the grant database suites are excluded from the default job and run whole-file in the required database job', () => {
   const doc = parseYamlDocument(workflow)

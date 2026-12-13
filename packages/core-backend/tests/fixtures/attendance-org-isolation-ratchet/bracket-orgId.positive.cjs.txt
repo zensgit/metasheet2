@@ -1,0 +1,4 @@
+const a = req.body['orgId']
+const b = req.query["orgId"]
+const c = body?.[`orgId`]
+const d = req.query[ 'ORGID' ]

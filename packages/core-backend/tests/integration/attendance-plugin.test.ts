@@ -22,7 +22,7 @@ const require = createRequire(import.meta.url)
 type AttendancePluginTestModule = {
   __attendanceAutoShiftForTests?: {
     AUTO_SHIFT_AUTO_WRITE_SYSTEM_ROLE_TAG: string
-    runAttendanceAutoShiftAutoWriteOnce(db: unknown, options?: Record<string, unknown>): Promise<any>
+    runAttendanceAutoShiftAutoWriteOnce(db: unknown, options: Record<string, unknown> & { enforceSessionOrg: boolean }): Promise<any>
   }
   // Resets the plugin's module-level settings cache (60s TTL). Exposed by the plugin for test isolation.
   resetAttendanceSettingsCacheForTests?: () => void
@@ -11389,6 +11389,7 @@ attendanceIntegrationDescribe(
       if (!runner) throw new Error('auto-shift test runner missing')
       return runner(createPluginDbForTest(pool), {
         orgId,
+        enforceSessionOrg: false,
         now: new Date(`${now}T12:00:00.000Z`),
         logger: { warn: () => undefined, error: () => undefined, info: () => undefined },
         emitEvent: () => undefined,
@@ -18501,10 +18502,11 @@ attendanceIntegrationDescribe(
       )
     }
 
-    async function runDigest(pool: Pool, org: string, now: Date, todayKey?: string): Promise<any> {
+    async function runDigest(pool: Pool, org: string, now: Date, todayKey?: string, enforceSessionOrg = false): Promise<any> {
       const seam = reportDigestSeam()
       expect(seam?.runAttendanceReportDigestOnce).toBeTruthy()
       return seam.runAttendanceReportDigestOnce(createPluginDbForTest(pool), {
+        enforceSessionOrg,
         orgId: org,
         now,
         todayKey,
@@ -18689,6 +18691,80 @@ attendanceIntegrationDescribe(
         await putDigestPolicy(adminToken, digestPolicy({ enabled: false })).catch(() => undefined)
         await cleanupDigestOrg(pool, org, userIds)
         await pool.end().catch(() => undefined)
+      }
+    })
+
+    it('requires exact active org membership for digest managers and excludes a moved subject', async () => {
+      if (!baseUrl || !attendanceIntegrationDbUrl) throw new Error('Digest integration fixture unavailable')
+      const suffix = randomUUID()
+      const org = `digest-a-${suffix}`
+      const otherOrg = `digest-b-${suffix}`
+      const subject = `subject-${suffix}`
+      const owner = `owner-${suffix}`
+      const movedSubject = `moved-subject-${suffix}`
+      const movedManager = `moved-manager-${suffix}`
+      const inactiveMembershipManager = `inactive-membership-manager-${suffix}`
+      const caseVariantManager = `case-variant-manager-${suffix}`
+      const inactiveUserManager = `inactive-user-manager-${suffix}`
+      const excludedManagers = [movedManager, inactiveMembershipManager, caseVariantManager, inactiveUserManager]
+      const users = [subject, owner, movedSubject, ...excludedManagers]
+      const token = await digestAdminToken(`digest-admin-${suffix}`)
+      if (!token) throw new Error('Digest admin fixture unavailable')
+      const pool = new Pool({ connectionString: attendanceIntegrationDbUrl })
+      const now = new Date('2026-12-01T12:00:00Z')
+      try {
+        for (const id of [subject, owner, movedSubject, movedManager]) await seedUser(pool, id, org)
+        await seedUser(pool, inactiveMembershipManager, org, { orgActive: false })
+        await seedUser(pool, caseVariantManager, org.toUpperCase())
+        await seedUser(pool, inactiveUserManager, org, { userActive: false })
+        const group = await seedGroup(pool, org, 'Digest group')
+        await seedMember(pool, org, group, subject)
+        await seedMember(pool, org, group, movedSubject)
+        await seedManager(pool, org, group, owner, 'owner')
+        await seedManager(pool, org, group, movedManager, 'sub_owner')
+        await seedManager(pool, org, group, inactiveMembershipManager, 'owner')
+        await seedManager(pool, org, group, caseVariantManager, 'sub_owner')
+        await seedManager(pool, org, group, inactiveUserManager, 'sub_owner')
+        for (const id of [movedSubject, movedManager]) {
+          await seedUser(pool, id, otherOrg)
+          await pool.query('DELETE FROM user_orgs WHERE org_id = $1 AND user_id = $2', [org, id])
+        }
+        expect(await putDigestPolicy(token, digestPolicy({
+          daily: { enabled: true, recipients: ['self', 'owner', 'sub_owner'] },
+        }))).toBe(200)
+        getAttendancePluginForTest().resetAttendanceSettingsCacheForTests?.()
+
+        const enforced = await withEnv('true', () => runDigest(pool, org, now, undefined, true))
+        expect(enforced.cadences[0]).toMatchObject({ rowsCreated: 3, rowsExisting: 0, ownerSkipped: 1, subOwnerSkipped: 2 })
+        const jobRows = await fetchDeliveries(pool, org)
+        expect(jobRows.map(row => [row.recipient_role, row.recipient_user_id, row.status])).toEqual([
+          ['owner', owner, 'pending'], ['subject', owner, 'pending'], ['subject', subject, 'pending'],
+        ])
+        expect(JSON.stringify(jobRows)).not.toContain(movedSubject)
+        expect(jobRows.filter(row => excludedManagers.includes(row.recipient_user_id))).toEqual([])
+
+        const repeated = await withEnv('true', () => runDigest(pool, org, now, undefined, true))
+        expect(repeated.cadences[0]).toMatchObject({ rowsCreated: 0, rowsExisting: 3, ownerSkipped: 1, subOwnerSkipped: 2 })
+        expect(await fetchDeliveries(pool, org)).toEqual(jobRows)
+
+        const legacy = await withEnv('true', () => runDigest(pool, org, now, undefined, false))
+        expect(legacy.cadences[0]).toMatchObject({ rowsCreated: 3, rowsExisting: 3, ownerSkipped: 1, subOwnerSkipped: 1 })
+        const legacyRows = await fetchDeliveries(pool, org)
+        for (const [id, role] of [
+          [movedManager, 'sub_owner'],
+          [inactiveMembershipManager, 'owner'],
+          [caseVariantManager, 'sub_owner'],
+        ]) {
+          expect(legacyRows.filter(row => row.recipient_user_id === id)).toMatchObject([{
+            recipient_role: role, status: 'pending',
+            source_key: expect.stringContaining(`:subject:${subject}:${role}:${id}:`),
+          }])
+        }
+        expect(legacyRows.filter(row => row.recipient_user_id === inactiveUserManager)).toEqual([])
+        expect(JSON.stringify(legacyRows)).not.toContain(movedSubject)
+      } finally {
+        await cleanupDigestOrg(pool, org, users)
+        await pool.end()
       }
     })
 
@@ -19189,14 +19265,14 @@ attendanceIntegrationDescribe(
 
         // (a) env flag unset (settings default enabled=false too, never PUT in this test) → byte-exact no-op.
         const resEnvOff = await withSchedTriggerEnv(undefined, () =>
-          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now, requireActiveMembers: false }))
         expect(resEnvOff).toEqual({ ran: false, reason: 'disabled', orgs: [] })
         expect(await jobRowCount(pool, org)).toBe(0)
         expect(fake.store).toHaveLength(0)
 
         // (b) env on, but settings.enabled is still at its off default → still ran=false, still zero rows.
         const resSettingsOff = await withSchedTriggerEnv('true', () =>
-          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now, requireActiveMembers: false }))
         expect(resSettingsOff).toEqual({ ran: false, reason: 'disabled', orgs: [] })
         expect(await jobRowCount(pool, org)).toBe(0)
         expect(fake.store).toHaveLength(0)
@@ -19235,7 +19311,7 @@ attendanceIntegrationDescribe(
         // even if the env check were deleted entirely, so this scenario is the one that actually proves
         // the env flag independently gates the runner (not just settings).
         const res = await withSchedTriggerEnv(undefined, () =>
-          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now, requireActiveMembers: false }))
         expect(res).toEqual({ ran: false, reason: 'disabled', orgs: [] })
         expect(await jobRowCount(pool, org)).toBe(0)
         expect(fake.store).toHaveLength(0)
@@ -19271,7 +19347,7 @@ attendanceIntegrationDescribe(
         const logger = { warn() {}, error() {}, info() {} }
 
         const first = await withSchedTriggerEnv('true', () =>
-          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now, requireActiveMembers: false }))
         expect(first.ran).toBe(true)
         expect(first.cadence).toBe('daily')
         const mine = first.orgs.find((o: { orgId: string }) => o.orgId === org)
@@ -19289,7 +19365,7 @@ attendanceIntegrationDescribe(
         // no-op (zero new job rows, zero additional multitable writes) — idempotency via the job's own
         // (org_id, idempotency_key) partial unique index PLUS the writer's dual source-fingerprint compare.
         const second = await withSchedTriggerEnv('true', () =>
-          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now, requireActiveMembers: false }))
         const mineAgain = second.orgs.find((o: { orgId: string }) => o.orgId === org)
         expect(mineAgain).toMatchObject({ claimed: false, reason: 'already_completed', jobId: mine.jobId, idempotencyKey: mine.idempotencyKey })
         expect(await jobRowCount(pool, org)).toBe(1)
@@ -19329,7 +19405,7 @@ attendanceIntegrationDescribe(
         const fake = createFakeReportRecordsMultitable()
         const context = { api: { multitable: { provisioning: fake.provisioning, records: fake.records }, database: pluginDb } }
         const logger = { warn() {}, error() {}, info() {} }
-        const tick = () => withSchedTriggerEnv('true', () => seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+        const tick = () => withSchedTriggerEnv('true', () => seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now, requireActiveMembers: false }))
         const mineOf = (res: { orgs: Array<{ orgId: string }> }) => res.orgs.find((o) => o.orgId === org)
 
         const t1 = mineOf(await tick())

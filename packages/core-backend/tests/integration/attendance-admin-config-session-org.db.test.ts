@@ -1,0 +1,713 @@
+import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { attachOwnedPoolTerminationHandler } from '../helpers/scratch-database'
+import {
+  createP11ScratchDatabase, dropP11ScratchDatabase, migrateP11ScratchDatabase, p11MainPool,
+} from '../helpers/settlement-coordination-inertness-harness'
+import { createOnlinePunchDbFixture } from '../utils/attendance-online-punch-db'
+
+// The off-mode test intentionally writes the default org. Isolate it from other suites.
+const scratch = vi.hoisted(() => {
+  const shared = process.env.ATTENDANCE_TEST_DATABASE_URL || process.env.DATABASE_URL
+  if (!shared) throw new Error('ATTENDANCE_TEST_DATABASE_REQUIRED')
+  const name = 'ms2_aoi3a_' + process.pid.toString(36) + Math.random().toString(36).slice(2)
+  const url = new URL(shared)
+  url.pathname = '/' + name
+  vi.stubEnv('DATABASE_URL', url.toString())
+  vi.stubEnv('ATTENDANCE_TEST_DATABASE_URL', url.toString())
+  return { shared, name, url: url.toString() }
+})
+
+const fixture = createOnlinePunchDbFixture({ retainHistoryInIsolatedDatabase: true })
+const { pool } = fixture
+const requireCjs = createRequire(import.meta.url)
+const sessionOrg = requireCjs('../../../../plugins/plugin-attendance/lib/attendance-session-org.cjs') as {
+  ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE: boolean
+}
+
+type Actor = { orgId: string; userId: string; token: string }
+type Payload = Record<string, unknown>
+const families = [
+  { path: 'leave-types', table: 'attendance_leave_types', body: {}, label: 'Leave type' },
+  { path: 'overtime-rules', table: 'attendance_overtime_rules', body: {}, label: 'Overtime rule' },
+  { path: 'approval-flows', table: 'attendance_approval_flows', body: { requestType: 'leave' }, label: 'Approval flow' },
+  { path: 'payroll-templates', table: 'attendance_payroll_templates', body: { autoGenerate: false }, label: 'Payroll template' },
+  { path: 'payroll-cycles', table: 'attendance_payroll_cycles', body: { startDate: '2032-01-01', endDate: '2032-01-31' }, label: 'Payroll cycle' },
+] as const
+type Table = typeof families[number]['table'] | 'attendance_shifts' | 'attendance_holidays'
+let createdDatabase = false
+let operatorToken: string
+let actor: Actor
+let other: Actor
+
+async function attendanceMember(orgId: string, admin: boolean): Promise<Actor> {
+  const { userId } = await fixture.user(false)
+  if (orgId !== fixture.orgId) {
+    await pool.query('UPDATE user_orgs SET org_id = $1 WHERE user_id = $2 AND org_id = $3', [orgId, userId, fixture.orgId])
+  }
+  if (admin) {
+    await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'attendance_admin')", [userId])
+    await pool.query("INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'attendance:admin')", [userId])
+  }
+  const permission = admin ? 'attendance:admin' : 'attendance:read'
+  const minted = await fixture.request(
+    `/api/auth/dev-token?userId=${userId}&tenantId=${orgId}&roles=viewer&perms=${permission}`,
+    undefined, undefined, 'GET',
+  )
+  expect(minted.status).toBe(200)
+  expect(minted.body.payload.tenantId).toBe(orgId)
+  return { orgId, userId, token: minted.body.token }
+}
+
+async function activate(enforce: boolean) {
+  vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', String(enforce))
+  const enabled = await fixture.request('/api/admin/plugins/plugin-attendance/enable', operatorToken)
+  expect(enabled.status).toBe(200)
+  expect(enabled.body.runtime.status).toBe('active')
+}
+
+function send(member: Actor, method: string, path: string, body?: Payload) {
+  return fixture.request('/api/attendance/' + path, member.token, body, method)
+}
+
+async function create(member: Actor, path: string, body: Payload) {
+  const result = await send(member, 'POST', path, body)
+  expect(result.status, result.body.error?.code).toBe(201)
+  expect(typeof result.body.data.id).toBe('string')
+  return result.body.data.id as string
+}
+
+async function rows(table: Table) {
+  return (await pool.query(`SELECT * FROM ${table} ORDER BY id`)).rows
+}
+
+async function scheduledGroup(orgId: string) {
+  const shiftId = randomUUID()
+  const groupId = randomUUID()
+  await pool.query(
+    `INSERT INTO attendance_shifts (id, org_id, name, timezone, work_start_time, work_end_time)
+     VALUES ($1,$2,'match fixture','UTC','05:17','06:23')`, [shiftId, orgId],
+  )
+  await pool.query(
+    "INSERT INTO attendance_groups (id, org_id, name, attendance_type) VALUES ($1,$2,'scheduled fixture','scheduled_shift')",
+    [groupId, orgId],
+  )
+  return { orgId, groupId, shiftId }
+}
+
+async function scheduledUser(group: Awaited<ReturnType<typeof scheduledGroup>>, userId: string, date: string) {
+  const eventIds = [randomUUID(), randomUUID()]
+  await pool.query('INSERT INTO attendance_group_members (org_id, group_id, user_id) VALUES ($1,$2,$3)', [group.orgId, group.groupId, userId])
+  await pool.query(
+    `INSERT INTO attendance_events (id, user_id, org_id, work_date, occurred_at, event_type, source, timezone)
+     VALUES ($1,$3,$4,$5,$6,'check_in','fixture','UTC'), ($2,$3,$4,$5,$7,'check_out','fixture','UTC')`,
+    [...eventIds, userId, group.orgId, date, date + 'T05:17:00Z', date + 'T06:23:00Z'],
+  )
+  return { candidateShiftId: group.shiftId, workDate: date, userId, evidence: { eventIds } }
+}
+
+function expectMissing(response: Awaited<ReturnType<typeof send>>, label: string) {
+  expect(response.status).toBe(404)
+  expect(response.body).toEqual({ ok: false, error: { code: 'NOT_FOUND', message: label + ' not found' } })
+}
+
+describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
+  beforeAll(async () => {
+    await createP11ScratchDatabase(scratch.shared, scratch.name)
+    createdDatabase = true
+    await migrateP11ScratchDatabase(scratch.url)
+    // Simulate a completed build at activation using the AOI-2 test seam.
+    expect(sessionOrg.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE).toBe(false)
+    sessionOrg.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
+    vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
+    vi.stubEnv('ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1', 'off')
+    const operator = await fixture.start()
+    operatorToken = operator.token
+    await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin') ON CONFLICT DO NOTHING", [operator.userId])
+    actor = await attendanceMember(fixture.orgId, true)
+    other = await attendanceMember(randomUUID(), true)
+  }, 420_000)
+
+  afterAll(async () => {
+    const handler = attachOwnedPoolTerminationHandler(p11MainPool())
+    try {
+      await fixture.stop()
+    } finally {
+      try {
+        if (createdDatabase) await dropP11ScratchDatabase(scratch.shared, scratch.name, 'aoi3a-admin-config')
+      } finally {
+        handler.detach()
+        sessionOrg.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = false
+        vi.unstubAllEnvs()
+      }
+    }
+  }, 60_000)
+
+  it.each(families)('$path lists, saves and deletes in the session org and hides foreign ids', async ({ path, table, body, label }) => {
+    const name = 'fixture-' + randomUUID()
+    const ownId = await create(actor, path, { ...body, name })
+    const foreignId = await create(other, path, { ...body, name })
+    const before = await rows(table)
+    expect(before.filter(row => row.name === name)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: ownId, org_id: actor.orgId }),
+      expect.objectContaining({ id: foreignId, org_id: other.orgId }),
+    ]))
+    expect(before.filter(row => row.name === name)).toHaveLength(2)
+
+    const list = await send(actor, 'GET', path)
+    expect(list.status, list.body.error?.code).toBe(200)
+    expect(list.body.data.items.map((item: { id: string }) => item.id)).toContain(ownId)
+    expect(list.body.data.items.map((item: { id: string }) => item.id)).not.toContain(foreignId)
+
+    const absent = randomUUID()
+    for (const [method, suffix, payload] of [
+      ['GET', '', undefined], ['PUT', '', { name: 'updated' }], ['POST', '/update', { name: 'updated' }], ['DELETE', '', undefined],
+    ] as const) {
+      const missing = await send(actor, method, `${path}/${absent}${suffix}`, payload)
+      expectMissing(missing, label)
+      const foreign = await send(actor, method, `${path}/${foreignId}${suffix}`, payload)
+      expect([foreign.status, foreign.raw]).toEqual([missing.status, missing.raw])
+    }
+    const mismatch = await send(actor, 'PUT', `${path}/${foreignId}?orgId=${other.orgId}`, { name: 'forbidden' })
+    expectMissing(mismatch, 'Organization')
+    expect(await rows(table)).toEqual(before)
+
+    const renamed = 'updated-' + name
+    const saved = await send(actor, 'PUT', path + '/' + ownId, { name: renamed })
+    expect(saved.status, saved.body.error?.code).toBe(200)
+    expect(saved.body.data).toMatchObject({ id: ownId, name: renamed, orgId: actor.orgId })
+    const afterSave = await rows(table)
+    expect(afterSave.find(row => row.id === ownId)).toMatchObject({ org_id: actor.orgId, name: renamed })
+    expect((await send(actor, 'DELETE', path + '/' + ownId)).status).toBe(200)
+    expect(await rows(table)).toEqual(before.filter(row => row.id !== ownId))
+  }, 60_000)
+
+  it.each([
+    { path: 'shifts', table: 'attendance_shifts', label: 'Shift', seed: `INSERT INTO attendance_shifts
+        (id, org_id, name, work_start_time, work_end_time) VALUES ($1, $2, 'shift fixture', '09:00', '18:00')` },
+    { path: 'holidays', table: 'attendance_holidays', label: 'Holiday', seed: `INSERT INTO attendance_holidays
+        (id, org_id, holiday_date, name, is_working_day, origin) VALUES ($1, $2, '2032-06-15', 'holiday fixture', false, 'manual')` },
+  ] as const)('$path detail hides the other admin’s existing row', async ({ path, table, label, seed }) => {
+    const id = randomUUID()
+    await pool.query(seed, [id, other.orgId])
+    const before = await rows(table)
+    const own = await send(other, 'GET', `${path}/${id}`)
+    expect(own.status, own.body.error?.code).toBe(200)
+    expect(own.body.data.id).toBe(id)
+    const missing = await send(actor, 'GET', `${path}/${randomUUID()}`)
+    expectMissing(missing, label)
+    const foreign = await send(actor, 'GET', `${path}/${id}`)
+    expect([foreign.status, foreign.raw]).toEqual([missing.status, missing.raw])
+    expect(await rows(table)).toEqual(before)
+  })
+
+  it('scopes explicit template references on create, generate and update, and generates all rows from the session default', async () => {
+    const ownTemplate = await create(actor, 'payroll-templates', { name: 'local default', isDefault: true, autoGenerate: false })
+    const foreignTemplate = await create(other, 'payroll-templates', { name: 'other default', isDefault: true, autoGenerate: false })
+    const ownId = await create(actor, 'payroll-cycles', { templateId: ownTemplate, anchorDate: '2033-01-15' })
+    const before = await rows('attendance_payroll_cycles')
+    const missingTemplate = randomUUID()
+    for (const [method, path] of [
+      ['POST', 'payroll-cycles'], ['POST', 'payroll-cycles/generate'], ['PUT', 'payroll-cycles/' + ownId],
+      ['POST', 'payroll-cycles/' + ownId + '/update'],
+    ]) {
+      const missing = await send(actor, method, path, { templateId: missingTemplate, anchorDate: '2033-03-15' })
+      expectMissing(missing, 'Payroll template')
+      const foreign = await send(actor, method, path, { templateId: foreignTemplate, anchorDate: '2033-03-15' })
+      expect([foreign.status, foreign.raw]).toEqual([missing.status, missing.raw])
+    }
+    const payload = { anchorDate: '2033-03-15', count: 3 }
+    expectMissing(await send(actor, 'POST', 'payroll-cycles/generate', { ...payload, orgId: other.orgId }), 'Organization')
+    expect(await rows('attendance_payroll_cycles')).toEqual(before)
+    const generated = await send(actor, 'POST', 'payroll-cycles/generate', payload)
+    expect(generated.status, generated.body.error?.code).toBe(200)
+    expect(generated.body.data).toMatchObject({ templateId: ownTemplate, skipped: [] })
+    const ids = generated.body.data.created.map((row: { id: string }) => row.id) as string[]
+    expect(ids).toHaveLength(3)
+    expect(new Set(ids).size).toBe(3)
+    const after = await rows('attendance_payroll_cycles')
+    expect(after.filter(row => !ids.includes(row.id))).toEqual(before)
+    const persisted = after.filter(row => ids.includes(row.id))
+    expect(persisted).toHaveLength(3)
+    for (const row of persisted) expect(row).toMatchObject({ org_id: actor.orgId, template_id: ownTemplate })
+  }, 60_000)
+
+  it('closes a cycle with only the session org’s minutes for a shared user', async () => {
+    const { userId } = await fixture.user(false)
+    await pool.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [userId, other.orgId])
+
+    const workDate = '2034-02-10'
+    const overtimeDate = '2034-02-11'
+    for (const [orgId, workMinutes, holidayMinutes, compTimeMinutes] of [
+      [actor.orgId, 480, 75, 120],
+      [other.orgId, 360, 220, 300],
+    ] as const) {
+      await pool.query(
+        `INSERT INTO attendance_records (org_id, user_id, work_date, work_minutes, status, is_workday)
+         VALUES ($1, $2, $3, $4, 'normal', true)`,
+        [orgId, userId, workDate, workMinutes],
+      )
+      // Statutory holiday overtime is must-pay regardless of the shared bank policy.
+      await pool.query(
+        `INSERT INTO attendance_requests (org_id, user_id, work_date, request_type, status, metadata)
+         VALUES ($1, $2, $3, 'overtime', 'approved', $4::jsonb)`,
+        [orgId, userId, overtimeDate, JSON.stringify({
+          minutes: holidayMinutes,
+          overtimeSegmentation: {
+            version: 1,
+            engine: 'attendance_overtime_segmentation_v1',
+            workDate: overtimeDate,
+            dayType: 'holiday',
+            segments: { workdayMinutes: 0, restdayMinutes: 0, holidayMinutes },
+            totalMinutes: holidayMinutes,
+            compTimeGrantMinutes: 0,
+          },
+        })],
+      )
+      await pool.query(
+        `INSERT INTO attendance_leave_balances
+           (org_id, user_id, leave_type_code, amount_minutes, remaining_minutes, source_type, source_key, status, overtime_source)
+         VALUES ($1, $2, 'comp_time', $3, $3, 'overtime_conversion', $4, 'active', 'workday')`,
+        [orgId, userId, compTimeMinutes, 'settlement-fixture:' + userId],
+      )
+    }
+
+    const cycleId = await create(actor, 'payroll-cycles', { startDate: '2034-02-01', endDate: '2034-02-28', status: 'open' })
+    const settlements = async () => (await pool.query(
+      `SELECT org_id, user_id, source, convertible_minutes, must_pay_minutes
+         FROM attendance_payroll_cycle_settlements
+        WHERE cycle_id = $1 ORDER BY source`,
+      [cycleId],
+    )).rows
+    expect(await settlements()).toEqual([])
+
+    const closed = await send(actor, 'PUT', 'payroll-cycles/' + cycleId, { status: 'closed' })
+    expect(closed.status, closed.body.error?.code).toBe(200)
+    expect(closed.body.data).toMatchObject({ id: cycleId, orgId: actor.orgId, status: 'closed' })
+    expect(await settlements()).toEqual([
+      { org_id: actor.orgId, user_id: userId, source: 'statutory_holiday', convertible_minutes: 0, must_pay_minutes: 75 },
+      { org_id: actor.orgId, user_id: userId, source: 'workday', convertible_minutes: 120, must_pay_minutes: 0 },
+    ])
+  })
+
+  describe('AOI-3b scheduling and leave', () => {
+    let delegate: Actor
+    let otherDelegate: Actor
+    const dispatchDate = '2041-06-14'
+
+    beforeAll(async () => {
+      delegate = await attendanceMember(actor.orgId, false)
+      otherDelegate = await attendanceMember(other.orgId, false)
+      for (const [admin, member] of [[actor, delegate], [other, otherDelegate]]) {
+        const groupId = randomUUID()
+        await pool.query(
+          "INSERT INTO attendance_schedule_groups (id, org_id, name) VALUES ($1,$2,'delegate dispatch fixture')",
+          [groupId, admin.orgId],
+        )
+        // A dispatch scope covers both the user and the user's effective schedule group.
+        // This one-day window leaves the auto-matching date free of an existing schedule.
+        await pool.query(
+          `INSERT INTO attendance_schedule_group_members (org_id, schedule_group_id, user_id, effective_from, effective_to)
+           VALUES ($1,$2,$3,$4,$4)`, [admin.orgId, groupId, member.userId, dispatchDate],
+        )
+        const scope = { userIds: [member.userId], scheduleGroupIds: [groupId] }
+        const added = await send(admin, 'POST', 'scheduler-scopes', {
+          subjectType: 'user', subjectRef: member.userId, actions: ['dispatch'], scope,
+        })
+        expect(added.status, added.body.error?.code).toBe(200)
+        expect(added.body.data).toMatchObject({ orgId: admin.orgId, subjectRef: member.userId, scope, isActive: true })
+      }
+    })
+
+    it('updates and deactivates a local delegation and treats foreign scope ids as missing', async () => {
+      const scope = { subjectType: 'role_tag', subjectRef: 'crud-fixture', actions: ['view'], scope: { userIds: [delegate.userId] } }
+      const created = await send(actor, 'POST', 'scheduler-scopes', scope)
+      expect(created.status).toBe(200)
+      const ownId = created.body.data.id as string
+      const foreign = await send(other, 'POST', 'scheduler-scopes', { ...scope, scope: { userIds: [otherDelegate.userId] } })
+      expect(foreign.status).toBe(200)
+      const otherId = foreign.body.data.id as string
+      const listed = await send(actor, 'GET', 'scheduler-scopes')
+      expect(listed.status).toBe(200)
+      const ids = listed.body.data.items.map((item: { id: string }) => item.id)
+      expect(ids).toContain(ownId)
+      expect(ids).not.toContain(otherId)
+      const scopeRows = async () => (await pool.query(
+        'SELECT * FROM attendance_scheduler_scopes WHERE id IN ($1, $2) ORDER BY id', [ownId, otherId],
+      )).rows
+      const before = await scopeRows()
+      for (const [method, suffix, body] of [
+        ['PUT', '', { actions: ['edit'] }], ['POST', '/update', { actions: ['view'] }], ['DELETE', '', undefined],
+      ] as const) {
+        const missing = await send(actor, method, 'scheduler-scopes/' + randomUUID() + suffix, body)
+        expectMissing(missing, 'Scheduler scope')
+        const refused = await send(actor, method, 'scheduler-scopes/' + otherId + suffix, body)
+        expect([refused.status, refused.raw]).toEqual([missing.status, missing.raw])
+      }
+      expect(await scopeRows()).toEqual(before)
+      for (const [method, suffix, actions] of [['PUT', '', ['edit']], ['POST', '/update', ['view']]] as const) {
+        const saved = await send(actor, method, 'scheduler-scopes/' + ownId + suffix, { actions })
+        expect(saved.status).toBe(200)
+        expect(saved.body.data).toMatchObject({ id: ownId, orgId: actor.orgId, actions, isActive: true })
+      }
+      expect((await send(actor, 'DELETE', 'scheduler-scopes/' + ownId)).status).toBe(200)
+      const after = await scopeRows()
+      expect(after.find(row => row.id === ownId)).toMatchObject({ org_id: actor.orgId, actions: ['view'], is_active: false })
+      expect(after.find(row => row.id === otherId)).toEqual(before.find(row => row.id === otherId))
+    })
+
+    it('matches and writes only the local user when both orgs have a matching shift, group and punches', async () => {
+      vi.stubEnv('ATTENDANCE_AUTO_SHIFT_MATCHING_ENABLED', 'true')
+      await fixture.configure(actor.token, {
+        autoShiftMatching: { enabled: true, mode: 'apply', minConfidenceToApply: 'high', maxToleranceMinutes: 30 },
+      })
+      const date = '2041-06-13'
+      const localGroup = await scheduledGroup(actor.orgId)
+      const localItem = await scheduledUser(localGroup, delegate.userId, date)
+      const foreignItem = await scheduledUser(await scheduledGroup(other.orgId), otherDelegate.userId, date)
+      // A transfer can leave perfectly matching attendance data behind in the former organization.
+      const staleItem = await scheduledUser(localGroup, otherDelegate.userId, date)
+      const missing = randomUUID()
+      const previewPath = 'auto-shift-matching/preview'
+      const applyPath = 'auto-shift-matching/apply'
+      const positive = await send(other, 'POST', previewPath, { from: date, userIds: [otherDelegate.userId] })
+      expect(positive.status).toBe(200)
+      expect(positive.body.data.items).toEqual([expect.objectContaining({ candidateShiftId: foreignItem.candidateShiftId })])
+      const preview = await send(actor, 'POST', previewPath, { from: date, userIds: [delegate.userId, otherDelegate.userId, missing] })
+      expect(preview.status).toBe(200)
+      expect(preview.body.data.items).toMatchObject([localItem])
+      expect(preview.body.data.skipped).toHaveLength(2)
+      for (const userId of [otherDelegate.userId, missing]) {
+        expect(preview.body.data.skipped).toContainEqual({ userId, workDate: date, reason: 'not_scheduled_shift_group' })
+      }
+      const groupPreview = await send(actor, 'POST', previewPath, { from: date, attendanceGroupIds: [localGroup.groupId] })
+      expect(groupPreview.status).toBe(200)
+      expect(groupPreview.body.data).toMatchObject({ items: [localItem], skipped: [], total: 1 })
+      for (const [member, item] of [[delegate, localItem], [otherDelegate, foreignItem]] as const) {
+        const denied = await send(member, 'POST', applyPath, { items: [{ ...item, workDate: dispatchDate }] })
+        expect(denied.status).toBe(403)
+        expect(denied.body.error.code).toBe('FORBIDDEN')
+      }
+      const assignments = async () => (await pool.query(
+        'SELECT org_id, user_id, shift_id, producer_run_id FROM attendance_shift_assignments WHERE user_id = ANY($1::text[]) ORDER BY user_id',
+        [[delegate.userId, otherDelegate.userId, missing]],
+      )).rows
+      expect(await assignments()).toEqual([])
+      const staleAndAbsent = [staleItem, { ...staleItem, userId: missing }]
+      const applied = await send(actor, 'POST', applyPath, { items: [localItem, ...staleAndAbsent] })
+      expect(applied.status, applied.body.error?.code).toBe(200)
+      expect(applied.body.data).toMatchObject({
+        totalApplied: 1, totalSkipped: 2,
+        applied: [{ userId: delegate.userId, assignment: { orgId: actor.orgId, shiftId: localItem.candidateShiftId } }],
+      })
+      const expectedSkips = [otherDelegate.userId, missing].map(userId => ({
+        userId, workDate: date, candidateShiftId: localGroup.shiftId, reason: 'not_scheduled_shift_group',
+      }))
+      expect(applied.body.data.skipped).toEqual(expectedSkips)
+      expect(await assignments()).toEqual([{
+        org_id: actor.orgId, user_id: delegate.userId, shift_id: localItem.candidateShiftId, producer_run_id: applied.body.data.runId,
+      }])
+
+      // A pre-transfer assignment must not reveal its id via the early replay check.
+      await pool.query(
+        `INSERT INTO attendance_shift_assignments
+          (id, org_id, user_id, shift_id, start_date, end_date, producer_type, producer_ref_id, producer_key, producer_run_id)
+         VALUES ($1,$2,$3,$4,$5,$5,'auto_shift_match',$6,$7,$6)`,
+        [randomUUID(), actor.orgId, otherDelegate.userId, localGroup.shiftId, date, randomUUID(), otherDelegate.userId + ':' + date],
+      )
+      const beforeReplay = await assignments()
+      const replay = await send(actor, 'POST', applyPath, { items: staleAndAbsent })
+      expect(replay.status).toBe(200)
+      expect(replay.body.data).toMatchObject({ applied: [], totalApplied: 0, totalSkipped: 2 })
+      expect(replay.body.data.skipped).toEqual(expectedSkips)
+      expect(await assignments()).toEqual(beforeReplay)
+    }, 60_000)
+
+    it('lists only session-org auto-write runs and their skip reasons', async () => {
+      const runIds = [randomUUID(), randomUUID()]
+      for (const [index, org] of [actor, other].entries()) {
+        await pool.query(
+          "INSERT INTO attendance_auto_shift_auto_write_runs (id, org_id, target_from, target_to) VALUES ($1,$2,'2042-02-01','2042-02-01')",
+          [runIds[index], org.orgId],
+        )
+        await pool.query(
+          `INSERT INTO attendance_auto_shift_auto_write_run_items (run_id, org_id, user_id, work_date, status, reason)
+           VALUES ($1,$2,$3,'2042-02-01','skipped',$4)`, [runIds[index], org.orgId, org.userId, 'fixture-' + index],
+        )
+      }
+      // This is a list. An unrecognized runId query parameter cannot select a foreign run.
+      const path = 'auto-shift-matching/auto-write-runs'
+      const missing = await send(actor, 'GET', path + '?runId=' + randomUUID())
+      expect(missing.status).toBe(200)
+      expect(missing.body.data).toMatchObject({
+        total: 1, items: [{ id: runIds[0], orgId: actor.orgId, skipReasons: [{ reason: 'fixture-0', count: 1 }] }],
+      })
+      const foreign = await send(actor, 'GET', path + '?runId=' + runIds[1])
+      expect([foreign.status, foreign.raw]).toEqual([missing.status, missing.raw])
+    })
+
+    it('reads session-org balance history after a transfer and refuses a foreign adjustment', async () => {
+      const payload = { userId: otherDelegate.userId, deltaMinutes: 60, reason: 'fixture adjustment' }
+      const path = 'annual-leave-manual-adjustment'
+      const grant = await send(other, 'POST', path, payload)
+      expect(grant.status).toBe(200)
+      const balance = (member: Actor, userId: string) => send(member, 'GET', 'leave-balances?userId=' + userId)
+      const foreignBalance = await balance(other, otherDelegate.userId)
+      expect(foreignBalance.status).toBe(200)
+      expect(foreignBalance.body.data.summary.remainingMinutes).toBeGreaterThanOrEqual(60)
+      const foreignOnly = await balance(actor, otherDelegate.userId)
+      expect(foreignOnly.status).toBe(200)
+      expect(foreignOnly.body.data).toMatchObject({ activeLots: [], recentEvents: [], summary: {
+        grantedMinutes: 0, remainingMinutes: 0, exhaustedMinutes: 0, expiredMinutes: 0,
+      } })
+      const absentId = randomUUID()
+      const absentBalance = await balance(actor, absentId)
+      expect(absentBalance.status).toBe(200)
+      expect(foreignOnly.raw).toBe(absentBalance.raw.replace(
+        JSON.stringify(absentId), JSON.stringify(otherDelegate.userId),
+      ))
+      // Old lots and ledger entries survive a transfer. The positive control records them
+      // through the normal admin operation before that membership becomes inactive.
+      await pool.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1,$2,true)', [otherDelegate.userId, actor.orgId])
+      const beforeTransfer = await send(actor, 'POST', path, { ...payload, deltaMinutes: 25 })
+      expect(beforeTransfer.status).toBe(200)
+      const prior = await balance(actor, otherDelegate.userId)
+      expect(prior.status).toBe(200)
+      expect(prior.body.data.summary.remainingMinutes).toBe(25)
+      expect(prior.body.data.activeLots).toHaveLength(1)
+      expect(prior.body.data.recentEvents).toHaveLength(1)
+      await pool.query('UPDATE user_orgs SET is_active=false WHERE user_id=$1 AND org_id=$2', [otherDelegate.userId, actor.orgId])
+      const history = await balance(actor, otherDelegate.userId)
+      expect([history.status, history.raw]).toEqual([prior.status, prior.raw])
+      const state = async () => Promise.all([
+        pool.query('SELECT * FROM attendance_leave_manual_adjustments ORDER BY id'),
+        pool.query('SELECT * FROM attendance_leave_balances ORDER BY id'),
+        pool.query('SELECT * FROM attendance_leave_balance_events ORDER BY id'),
+      ]).then(results => results.map(result => result.rows))
+      const before = await state()
+      const missing = await send(actor, 'POST', path, { ...payload, userId: randomUUID() })
+      expect(missing.status).toBe(404)
+      expect(missing.body.error.code).toBe('USER_NOT_IN_ORG')
+      const cross = await send(actor, 'POST', path, payload)
+      expect([cross.status, cross.raw]).toEqual([missing.status, missing.raw])
+      expect(await state()).toEqual(before)
+    })
+
+    it('keeps accrual runs, dry-run items, real grants and ledger events in the session org', async () => {
+      await fixture.configure(actor.token, {
+        annualLeavePolicy: {
+          enabled: true, tenureMode: 'company_tenure', standardDayMinutes: 480, timezone: 'UTC',
+          tiers: [{ minYears: 1, maxYears: null, days: 5 }], carryover: { enabled: false },
+        },
+      })
+      await pool.query("UPDATE users SET hire_date = '2030-01-01' WHERE id IN ($1,$2)", [delegate.userId, otherDelegate.userId])
+      const run = async (admin: Actor, dryRun: boolean) => {
+        const result = await send(admin, 'POST', 'annual-leave-accrual/run', { period: 2042, asOf: '2042-12-31', dryRun })
+        expect(result.status, result.body.error?.code).toBe(200)
+        expect(result.body.data).toMatchObject({ periodKey: 'annual:2042', dryRun })
+        return result.body.data.runId as string
+      }
+      for (const dryRun of [true, false]) {
+        const runId = await run(actor, dryRun)
+        const header = await pool.query('SELECT org_id, dry_run FROM attendance_leave_accrual_runs WHERE id=$1', [runId])
+        expect(header.rows).toEqual([{ org_id: actor.orgId, dry_run: dryRun }])
+        const items = await pool.query('SELECT id, org_id, user_id, status FROM attendance_leave_accrual_run_items WHERE run_id=$1 ORDER BY user_id', [runId])
+        expect(items.rows.length).toBeGreaterThan(0)
+        expect(items.rows.every(row => row.org_id === actor.orgId && row.user_id !== otherDelegate.userId)).toBe(true)
+        expect(items.rows).toContainEqual(expect.objectContaining({ user_id: delegate.userId, status: 'granted' }))
+        for (const table of ['attendance_leave_balances', 'attendance_leave_balance_events']) {
+          const ledger = await pool.query(
+            `SELECT org_id, user_id FROM ${table} WHERE source_type='annual_accrual' AND source_id=ANY($1::text[]) ORDER BY user_id`,
+            [items.rows.map(row => row.id)],
+          )
+          if (dryRun) expect(ledger.rows).toEqual([])
+          else expect(ledger.rows).toEqual(items.rows.filter(row => row.status === 'granted')
+            .map(row => ({ org_id: actor.orgId, user_id: row.user_id })))
+        }
+      }
+      const foreignRun = await run(other, false)
+      const adjust = (runId: string) => send(actor, 'POST', 'annual-leave-manual-adjustment', {
+        userId: delegate.userId, deltaMinutes: 30, reason: 'run correction', runId,
+      })
+      const absent = await adjust(randomUUID())
+      expect(absent.status).toBe(422)
+      expect(absent.body.error.code).toBe('ANNUAL_LEAVE_ADJUST_RUN_NOT_FOUND')
+      const foreign = await adjust(foreignRun)
+      expect([foreign.status, foreign.raw]).toEqual([absent.status, absent.raw])
+      expect((await pool.query('SELECT id FROM attendance_leave_manual_adjustments WHERE run_id=$1', [foreignRun])).rows).toEqual([])
+    }, 60_000)
+
+    it('backfills only session lots and reports foreign item and header provenance as missing', async () => {
+      const run = async (orgId: string) => (await pool.query<{ id: string }>(
+        `INSERT INTO attendance_leave_accrual_runs
+          (org_id, period_key, leave_type_code, policy_version, tenure_mode, timezone, standard_day_minutes, tiers, triggered_by, dry_run, as_of)
+         VALUES ($1,'annual:2043','annual','{"carryover":{"enabled":false}}','company_tenure','UTC',480,'[]','manual',false,'2043-12-31') RETURNING id`,
+        [orgId],
+      )).rows[0].id
+      const item = async (runId: string, member: Actor) => (await pool.query<{ id: string }>(
+        `INSERT INTO attendance_leave_accrual_run_items (run_id, org_id, user_id, leave_type_code, status)
+         VALUES ($1,$2,$3,'annual','granted') RETURNING id`, [runId, member.orgId, member.userId],
+      )).rows[0].id
+      const lot = async (member: Actor, itemId: string) => (await pool.query<{ id: string }>(
+        `INSERT INTO attendance_leave_balances
+          (org_id,user_id,leave_type_code,amount_minutes,remaining_minutes,source_type,source_id,source_key,status)
+         VALUES ($1,$2,'annual',480,480,'annual_accrual',$3,$4,'active') RETURNING id`,
+        [member.orgId, member.userId, itemId, randomUUID()],
+      )).rows[0].id
+      const foreignRunId = await run(other.orgId)
+      const foreignItem = await item(foreignRunId, otherDelegate)
+      const valid = await lot(delegate, await item(await run(actor.orgId), delegate))
+      const otherLot = await lot(otherDelegate, foreignItem)
+      const foreignItemLot = await lot(delegate, foreignItem)
+      const missingItemLot = await lot(delegate, randomUUID())
+      // The FK requires an existing header, but permits an item and its header to have different orgs.
+      const foreignHeaderLot = await lot(delegate, await item(foreignRunId, delegate))
+      const allLots = [valid, otherLot, foreignItemLot, missingItemLot, foreignHeaderLot]
+      try {
+        await activate(false)
+        const legacy = await send(other, 'POST', 'annual-leave-expiry-backfill', { dryRun: true, orgId: actor.orgId })
+        expect(legacy.status).toBe(200)
+        expect(legacy.body.data).toEqual({
+          scanned: 4, updated: 1, skipped: 3, dryRun: true,
+          reasons: { INVALID_RUN_ITEM: 1, INVALID_RUN: 1, MISSING_RUN_ITEM: 1 },
+        })
+        const fallback = await send(other, 'POST', 'annual-leave-expiry-backfill', { dryRun: true })
+        expect(fallback.status).toBe(200)
+        expect(fallback.body.data.scanned).toBe(0)
+      } finally {
+        await activate(true)
+      }
+      for (const dryRun of [true, false]) {
+        const result = await send(actor, 'POST', 'annual-leave-expiry-backfill', { dryRun })
+        expect(result.status, result.body.error?.code).toBe(200)
+        expect(result.body.data).toEqual({ scanned: 4, updated: 1, skipped: 3, dryRun, reasons: { MISSING_RUN_ITEM: 2, MISSING_RUN: 1 } })
+        const dated = await pool.query('SELECT id, expires_at FROM attendance_leave_balances WHERE id=ANY($1::uuid[])', [allLots])
+        expect(dated.rows).toHaveLength(5)
+        for (const row of dated.rows) {
+          expect(row.expires_at?.toISOString() ?? null).toBe(!dryRun && row.id === valid ? '2044-01-01T00:00:00.000Z' : null)
+        }
+      }
+    })
+  })
+
+  it('switch off preserves a switcher-selected save and a selector-free default-org delete', async () => {
+    try {
+      await activate(false)
+      const name = 'legacy-' + randomUUID()
+      const selected = await create(actor, 'leave-types', { name, orgId: other.orgId })
+      const fallback = await create(actor, 'leave-types', { name })
+      const switchedList = await send(actor, 'GET', 'leave-types?orgId=' + other.orgId)
+      expect(switchedList.status).toBe(200)
+      const ids = switchedList.body.data.items.map((row: { id: string }) => row.id)
+      expect(ids).toContain(selected)
+      expect(ids).not.toContain(fallback)
+      const before = await rows('attendance_leave_types')
+      expect(before.find(row => row.id === selected)?.org_id).toBe(other.orgId)
+      expect(before.find(row => row.id === fallback)?.org_id).toBe('default')
+      expectMissing(await send(actor, 'DELETE', 'leave-types/' + selected), 'Leave type')
+      expect((await send(actor, 'DELETE', 'leave-types/' + fallback)).status).toBe(200)
+      expect(await rows('attendance_leave_types')).toEqual(before.filter(row => row.id !== fallback))
+    } finally {
+      await activate(true)
+    }
+  })
+
+  it('the scheduled auto-write job applies only to active members of the job org under enforce and writes stale targets with policy off', async () => {
+    const orgId = 'default'
+    const date = '2041-06-13'
+    const member = await attendanceMember(orgId, true)
+    const moved = await attendanceMember(orgId, false)
+    const inactiveMembership = await attendanceMember(orgId, false)
+    const inactiveUser = await attendanceMember(orgId, false)
+    const caseVariant = await attendanceMember(orgId, false)
+    const excludedIds = [moved.userId, inactiveMembership.userId, inactiveUser.userId, caseVariant.userId]
+    const userIds = [member.userId, ...excludedIds]
+    const rule = await send(member, 'PUT', 'rules/default', { timezone: 'UTC', workingDays: [0, 1, 2, 3, 4, 5, 6] })
+    expect(rule.status, rule.body.error?.code).toBe(200)
+    const group = await scheduledGroup(orgId)
+    for (const userId of userIds) await scheduledUser(group, userId, date)
+    await pool.query('UPDATE user_orgs SET org_id=$1 WHERE user_id=$2 AND org_id=$3', [other.orgId, moved.userId, orgId])
+    await pool.query('UPDATE user_orgs SET is_active=false WHERE user_id=$1 AND org_id=$2', [inactiveMembership.userId, orgId])
+    await pool.query('UPDATE users SET is_active=false WHERE id=$1', [inactiveUser.userId])
+    await pool.query('UPDATE user_orgs SET org_id=$1 WHERE user_id=$2 AND org_id=$3', ['Default', caseVariant.userId, orgId])
+    const { rows: memberships } = await pool.query(
+      `SELECT m.user_id, m.org_id, m.is_active AS membership_active, u.is_active AS user_active
+       FROM user_orgs m JOIN users u ON u.id = m.user_id
+       WHERE m.user_id = ANY($1::text[])`, [userIds],
+    )
+    expect(memberships).toHaveLength(5)
+    expect(memberships).toEqual(expect.arrayContaining([
+      { user_id: member.userId, org_id: orgId, membership_active: true, user_active: true },
+      { user_id: moved.userId, org_id: other.orgId, membership_active: true, user_active: true },
+      { user_id: inactiveMembership.userId, org_id: orgId, membership_active: false, user_active: true },
+      { user_id: inactiveUser.userId, org_id: orgId, membership_active: true, user_active: false },
+      { user_id: caseVariant.userId, org_id: 'Default', membership_active: true, user_active: true },
+    ]))
+    await pool.query(
+      `INSERT INTO attendance_scheduler_scopes (org_id, subject_type, subject_ref, actions, scope, is_active)
+       VALUES ($1, 'role_tag', 'system:attendance-auto-shift', ARRAY['dispatch']::text[], $2::jsonb, true)`,
+      [orgId, JSON.stringify({ userIds })],
+    )
+    vi.stubEnv('ATTENDANCE_AUTO_SHIFT_MATCHING_ENABLED', 'true')
+    vi.stubEnv('ATTENDANCE_AUTO_SHIFT_AUTO_WRITE_ENABLED', 'true')
+    await fixture.configure(member.token, {
+      autoShiftMatching: {
+        enabled: true, mode: 'auto', maxToleranceMinutes: 30,
+        autoWrite: { enabled: true, lookaheadDays: 1, maxAssignmentsPerRun: 10, minConfidence: 'high' },
+      },
+    })
+
+    // Run the callback registered by each activation against its production database adapter.
+    const attendanceScheduler = await import('../../src/services/AttendanceScheduler')
+    const register = vi.spyOn(attendanceScheduler, 'registerAttendanceSchedulerJob').mockReturnValue(null)
+    async function tick(enforce: boolean) {
+      register.mockClear()
+      await activate(enforce)
+      const job = register.mock.calls.find(([job]) => job.name === 'attendance-auto-shift-auto-write')?.[0]
+      if (!job) throw new Error('Scheduled auto-write job missing')
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.setSystemTime(new Date(2041, 5, 12, 12))
+        return await job.run() as { runId: string }
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+    const items = async (runId: string) => (await pool.query(
+      'SELECT user_id, status, reason FROM attendance_auto_shift_auto_write_run_items WHERE run_id=$1', [runId],
+    )).rows
+    const assignments = async () => (await pool.query(
+      `SELECT user_id, org_id, shift_id, producer_run_id FROM attendance_shift_assignments
+       WHERE user_id = ANY($1::text[])`, [userIds],
+    )).rows
+    try {
+      const enforced = await tick(true)
+      expect(enforced).toMatchObject({
+        ran: true, status: 'succeeded', scannedCount: 1, candidateCount: 1, appliedCount: 1, skippedCount: 0, errorCount: 0,
+      })
+      expect(await items(enforced.runId)).toEqual([{ user_id: member.userId, status: 'applied', reason: null }])
+      const memberAssignment = { user_id: member.userId, org_id: orgId, shift_id: group.shiftId, producer_run_id: enforced.runId }
+      expect(await assignments()).toEqual([memberAssignment])
+
+      const off = await tick(false)
+      expect(off).toMatchObject({
+        ran: true, status: 'succeeded', scannedCount: 5, candidateCount: 4, appliedCount: 4, skippedCount: 1, errorCount: 0,
+      })
+      const offItems = await items(off.runId)
+      expect(offItems).toHaveLength(5)
+      expect(offItems).toContainEqual({ user_id: member.userId, status: 'skipped', reason: 'already_scheduled' })
+      const after = await assignments()
+      expect(after).toHaveLength(5)
+      expect(after).toContainEqual(memberAssignment)
+      for (const userId of excludedIds) {
+        expect(offItems).toContainEqual({ user_id: userId, status: 'applied', reason: null })
+        expect(after).toContainEqual({ user_id: userId, org_id: orgId, shift_id: group.shiftId, producer_run_id: off.runId })
+      }
+    } finally {
+      register.mockRestore()
+      vi.stubEnv('ATTENDANCE_AUTO_SHIFT_AUTO_WRITE_ENABLED', 'false')
+      await activate(true)
+    }
+  }, 60_000)
+})

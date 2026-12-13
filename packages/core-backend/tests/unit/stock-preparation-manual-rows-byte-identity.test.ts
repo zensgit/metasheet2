@@ -248,12 +248,13 @@ function expectedBomRelations(s: { objectId: string; plugin: string | null }) {
     componentNameFieldId: phys(s.objectId, 'componentName'),
   }
 }
-/** Pins the BOM relations key for sheet `s`, then returns the body without it (the base had no such key). */
-function withoutBomRelations(s: { objectId: string; plugin: string | null }, body: unknown): unknown {
+/** Verify both reader capabilities separately from the older response hashes. */
+function withoutReadCapabilities(s: { key: string; objectId: string; plugin: string | null }, body: unknown): unknown {
   const capabilities = (body as { data?: { capabilities?: Record<string, unknown> } } | null)?.data?.capabilities
   expect(capabilities?.[BOM_RELATIONS_KEY], `${BOM_RELATIONS_KEY} on this sheet`).toEqual(expectedBomRelations(s))
-  if (!capabilities || !(BOM_RELATIONS_KEY in capabilities)) return body
-  const { [BOM_RELATIONS_KEY]: _pinnedAbove, ...rest } = capabilities
+  expect(capabilities?.stockPreparationManualRowsFilter).toBe(['S_PREG', 'S_NO087'].includes(s.key) ? true : undefined)
+  if (!capabilities) return body
+  const { [BOM_RELATIONS_KEY]: _bomRelations, stockPreparationManualRowsFilter: _manualFilter, ...rest } = capabilities
   const data = (body as { data: Record<string, unknown> }).data
   return { ...(body as Record<string, unknown>), data: { ...data, capabilities: rest } }
 }
@@ -283,8 +284,8 @@ describe('manual rows B2 — every non-P_reg stock-prep sheet, and the P_reg she
           currentUser = userKey
           state.target087Missing = false
           const res = await request(pinned.url()).get('/api/multitable/context').query({ sheetId: s.sheetId })
-          expectIdentical(`context:${userKey}:${s.key}`, { status: res.status, body: withoutBomRelations(s, res.body) })
-          expect(JSON.stringify(res.body)).not.toContain('stockPreparationManualRows')
+          expectIdentical(`context:${userKey}:${s.key}`, { status: res.status, body: withoutReadCapabilities(s, res.body) })
+          expect(res.body.data.capabilities).not.toHaveProperty('stockPreparationManualRows')
         }, 60_000)
       }
 
@@ -317,8 +318,8 @@ describe('manual rows B2 — every non-P_reg stock-prep sheet, and the P_reg she
       state.target087Missing = true
       try {
         const res = await request(pinned.url()).get('/api/multitable/context').query({ sheetId: sheetByKey('S_PREG').sheetId })
-        expectIdentical(`context:${userKey}:S_PREG:087-missing`, { status: res.status, body: withoutBomRelations(sheetByKey('S_PREG'), res.body) })
-        expect(JSON.stringify(res.body)).not.toContain('stockPreparationManualRows')
+        expectIdentical(`context:${userKey}:S_PREG:087-missing`, { status: res.status, body: withoutReadCapabilities(sheetByKey('S_PREG'), res.body) })
+        expect(res.body.data.capabilities).not.toHaveProperty('stockPreparationManualRows')
       } finally {
         state.target087Missing = false
       }

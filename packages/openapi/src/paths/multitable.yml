@@ -1289,6 +1289,10 @@ paths:
           name: includeLinkSummaries
           schema: { type: boolean }
         - in: query
+          name: manualRowsOnly
+          schema: { type: boolean, default: false }
+          description: Restrict the authorized view to stock preparation manual supplementary rows before pagination.
+        - in: query
           name: search
           schema: { type: string }
           description: Case-insensitive partial match across text/number fields

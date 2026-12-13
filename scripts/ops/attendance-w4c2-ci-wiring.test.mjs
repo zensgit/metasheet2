@@ -2178,6 +2178,7 @@ test('suite-API detector: any member form counts, prose and test titles do not',
 // derived set, which is the value that belongs here. Same discipline as the s6a hash pin.
 // ---------------------------------------------------------------------------------------------
 const EXPECTED_ATTENDANCE_SUITES = Object.freeze([
+  'tests/integration/attendance-admin-config-session-org.db.test.ts',
   'tests/integration/attendance-approval-action-authorization.db.test.ts',
   'tests/integration/attendance-approval-dept-head-s7-3.db.test.ts',
   'tests/integration/attendance-approval-direct-manager-s7-2.db.test.ts',
@@ -2222,11 +2223,14 @@ const EXPECTED_ATTENDANCE_SUITES = Object.freeze([
   'tests/integration/attendance-plugin.test.ts',
   'tests/integration/attendance-punch-org-resolution.db.test.ts',
   'tests/integration/attendance-report-cleaning-proposal.db.test.ts',
+  'tests/integration/attendance-report-session-org.db.test.ts',
   'tests/integration/attendance-result-edit.test.ts',
   'tests/integration/attendance-role-template-runtime.db.test.ts',
   'tests/integration/attendance-role-writers-transaction.db.test.ts',
   'tests/integration/attendance-schedule-dispatch.test.ts',
   'tests/integration/attendance-self-service-revocation-atomicity.db.test.ts',
+  'tests/integration/attendance-self-service-session-org.db.test.ts',
+  'tests/integration/attendance-session-org-shadow.db.test.ts',
   'tests/integration/attendance-settlement-table-v1-5a.db.test.ts',
   'tests/integration/attendance-setup-readiness-w4-0.db.test.ts',
   'tests/integration/attendance-shift-flex-policy-migration.db.test.ts',

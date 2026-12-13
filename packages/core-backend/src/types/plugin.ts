@@ -1225,11 +1225,29 @@ export interface DatabaseModel {
 }
 
 /**
+ * Occupancy of the pool behind `query` and `transaction`, read without SQL. A field the driver does
+ * not expose as a finite number is null, never 0, so a reader cannot mistake an unknown occupancy for
+ * an empty pool (the attendance shadow recorder then admits nothing).
+ */
+export interface DatabasePoolHeadroom {
+  total: number | null
+  idle: number | null
+  waiting: number | null
+  max: number | null
+}
+
+/**
  * 数据库API
  */
 export interface DatabaseAPI {
   query(sql: string, params?: unknown[]): Promise<DatabaseQueryResult>
   transaction<T>(callback: (trx: DatabaseTransaction) => Promise<T>): Promise<T>
+  /**
+   * Read-only pool occupancy for best-effort background work that must not take a connection
+   * business work is waiting for (attendance org isolation shadow v2). Optional: hosts without a
+   * pool may omit it, and callers must then treat headroom as unknown.
+   */
+  poolHeadroom?(): DatabasePoolHeadroom
   model(name: string): DatabaseModel
 }
 
@@ -1896,6 +1914,12 @@ export interface PluginServices {
     /** W4C-3b P13: fixed request adapters captured once; routes submit closed data only. */
     createRequestOperationBoundary(config: {
       adapters: import('../attendance/w4c3b-request-operation-boundary').AttendanceRequestOperationAdaptersV1
+      /**
+       * Attendance org isolation AOI-0 (shadow v2), optional: called synchronously at the start of
+       * every transaction attempt of the boundary's `execute`, before that attempt's first statement.
+       * The plugin passes it only in shadow mode; absent, the runner calls nothing.
+       */
+      onTransactionAttemptStart?: () => void
     }): import('../attendance/w4c3b-request-operation-boundary').AttendanceRequestOperationBoundaryV1
     /**
      * Approval-change-request lock §3 C-1 — bind the boundary built by `createRequestOperationBoundary`

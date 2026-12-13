@@ -8018,6 +8018,10 @@
           "canRead": {
             "type": "boolean"
           },
+          "stockPreparationManualRowsFilter": {
+            "type": "boolean",
+            "description": "Present and true when a reader can use the manual supplementary row filter on the current sheet."
+          },
           "canCreateRecord": {
             "type": "boolean"
           },
@@ -42875,6 +42879,15 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "in": "query",
+            "name": "manualRowsOnly",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Restrict the authorized view to stock preparation manual supplementary rows before pagination."
           },
           {
             "in": "query",

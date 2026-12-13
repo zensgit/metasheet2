@@ -316,9 +316,7 @@ import { query as pgQuery } from './db/pg'
 import {
   resolveAttendanceSchedulerIntervalMs,
   resolveAttendanceSchedulerLeaderOptions,
-  resolveAttendanceNotificationDeliveryJob,
-  resolveCompTimeExpiryReminderJob,
-  resolveUnscheduledReminderJob,
+  resolveAttendanceNotificationJobs,
   registerAttendanceSchedulerJob,
   startAttendanceScheduler,
   stopAttendanceScheduler,
@@ -984,6 +982,27 @@ export class MetaSheetServer {
             }
             return callback(trx)
           })
+        },
+        // Read-only occupancy of the same main pool, no SQL (attendance org isolation AOI-0: the
+        // shadow recorder opens a background transaction only when no request is waiting for a
+        // connection and spare ones remain).
+        poolHeadroom: (): import('./types/plugin').DatabasePoolHeadroom => {
+          const pool = poolManager.get().getInternalPool() as unknown as {
+            totalCount?: unknown
+            idleCount?: unknown
+            waitingCount?: unknown
+            options?: { max?: unknown }
+          }
+          // A field that is missing or not a finite number is null, never 0: the recorder then
+          // admits nothing (AOI-0 round 2, H7).
+          const reading = (value: unknown): number | null =>
+            (typeof value === 'number' && Number.isFinite(value) ? value : null)
+          return {
+            total: reading(pool.totalCount),
+            idle: reading(pool.idleCount),
+            waiting: reading(pool.waitingCount),
+            max: reading(pool.options?.max),
+          }
         },
         model: (_name: string): import('./types/plugin').DatabaseModel => ({
           find: async () => [],
@@ -3310,9 +3329,12 @@ export class MetaSheetServer {
                   }),
                 createRequestOperationBoundary: (config: {
                   adapters: import('./attendance/w4c3b-request-operation-boundary').AttendanceRequestOperationAdaptersV1
+                  onTransactionAttemptStart?: () => void
                 }) =>
                   createAttendanceRequestOperationBoundaryV1({
                     adapters: config.adapters,
+                    // AOI-0 shadow v2: present only in shadow mode; the boundary refuses a non-function.
+                    onTransactionAttemptStart: config.onTransactionAttemptStart,
                     acquireConnection: async () => {
                       const client = await poolManager.get().getInternalPool().connect()
                       return { client, release: (error?: Error) => client.release(error) }
@@ -4837,14 +4859,7 @@ export class MetaSheetServer {
     // on the same scheduler, each opt-in (default OFF → null → expiry only).
     try {
       const attendanceLeaderOptions = await resolveAttendanceSchedulerLeaderOptions()
-      const unscheduledReminderJob = resolveUnscheduledReminderJob()
-      const compTimeExpiryReminderJob = resolveCompTimeExpiryReminderJob()
-      const attendanceNotificationDeliveryJob = resolveAttendanceNotificationDeliveryJob()
-      const attendanceSchedulerJobs = [
-        unscheduledReminderJob,
-        compTimeExpiryReminderJob,
-        attendanceNotificationDeliveryJob,
-      ].filter((job): job is NonNullable<typeof job> => Boolean(job))
+      const attendanceSchedulerJobs = resolveAttendanceNotificationJobs()
       const scheduler = startAttendanceScheduler({
         leaderOptions: attendanceLeaderOptions,
         intervalMs: resolveAttendanceSchedulerIntervalMs(),

@@ -169,6 +169,8 @@ import {
   plmRowDeleteRefusedBody,
   PlmRowRestoreRefusedError,
   plmRowRestoreRefusedBody,
+  loadPlmRowSheetProfile,
+  manualSupplementKeyFieldId,
   resolvePlmRowDeleteBlockedIds,
   resolvePlmRowDisplay,
   withManualSupplementMark,
@@ -177,6 +179,7 @@ import {
   type PlmRowDisplay,
 } from '../multitable/plm-row-delete-guard'
 import {
+  MANUAL_ROW_KEY_V1_PREFIX,
   carryManualRowPolicy,
   comparableManualRowCode,
   isClearingManualRowValue,
@@ -8636,6 +8639,31 @@ async function loadManualRowParentReadScope(
   return { readableFieldIds, deniedRecordIds }
 }
 
+// PostgreSQL BTRIM uses this explicit character set to match String.trim() in isManualSupplementRow.
+const manualIdentityWhitespace = '\u0009\u000a\u000b\u000c\u000d \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'
+
+/** Shared by the grid and its footer. Narrow the readable rows before any count, sort or page. */
+async function loadViewRecordSelection(
+  query: QueryFn,
+  sheetId: string,
+  fields: readonly { id: string; property?: unknown }[],
+  access: ResolvedRequestAccess,
+  manualRowsOnly: boolean,
+): Promise<{ where: string; params: unknown[] }> {
+  if (!manualRowsOnly) return { where: 'sheet_id = $1', params: [sheetId] }
+  const keyFieldId = manualSupplementKeyFieldId(await loadPlmRowSheetProfile(query, sheetId, fields))
+  if (keyFieldId === null) return { where: 'sheet_id = $1 AND FALSE', params: [sheetId] }
+  const denied = !access.isAdminRole && await loadRowLevelReadDenyEnabled(query, sheetId)
+    ? [...await loadDeniedRecordIds(query, sheetId, access.userId)]
+    : []
+  return {
+    where: `sheet_id = $1 AND data ->> $2::text = $3::text || id
+      AND BTRIM(id, $4::text) <> '' AND BTRIM(created_by, $4::text) <> ''
+      AND NOT (id = ANY($5::text[]))`,
+    params: [sheetId, keyFieldId, MANUAL_ROW_KEY_V1_PREFIX, manualIdentityWhitespace, denied],
+  }
+}
+
 /** The manual-row routes' refusal mapping (null = not one of theirs; the route answers 500). */
 function sendManualRowWriteError(res: Response, err: unknown): Response | null {
   if (err instanceof StockPrepManualRowsRefusedError) return res.status(err.status).json(err.body())
@@ -9958,6 +9986,15 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           manualRowsBlock = { state: 'unavailable', reason: 'registry_unreadable', editableFieldIds: [], requiredFieldIds: [], dialogFieldIds: [] }
         }
       }
+      let manualRowsFilter = false
+      if (effectiveSheetId && capabilities.canRead) {
+        try {
+          const profile = await loadPlmRowSheetProfile(pool.query.bind(pool), effectiveSheetId, activeFields)
+          manualRowsFilter = manualSupplementKeyFieldId(profile) !== null
+        } catch (err) {
+          console.error('[univer-meta] load context: manual row filter probe failed', describeLivenessLookupError(err))
+        }
+      }
       // 备料 「查看子件」 / 「查看所有使用位置」 (owner question 2026-11-07): on a stock-preparation main-template sheet,
       // the physical ids of the five columns the drawer's two viewer-only filters use — for EVERY reader (these are
       // read-only buttons), and only when each column exists with the plugin's stanza and this actor may read it
@@ -10072,6 +10109,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             // 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.7): sent ONLY on a P_reg sheet to an actor who can
             // create, edit or delete (see `manualRowsBlock` above); the manual-row routes re-gate on their own.
             ...(manualRowsBlock ? { stockPreparationManualRows: manualRowsBlock } : {}),
+            ...(manualRowsFilter ? { stockPreparationManualRowsFilter: true } : {}),
             // 备料 「查看子件」 / 「查看所有使用位置」: sent ONLY on a stock-preparation main-template sheet (see
             // `bomRelationsBlock` above). Field ids only; the buttons narrow GET /view with `viewerFilter`, never a write.
             ...(bomRelationsBlock ? { stockPreparationBomRelations: bomRelationsBlock } : {}),
@@ -17754,6 +17792,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   router.get('/sheets/:sheetId/view-aggregate', apiTokenAuth, oapiScopeGuard, requireScope('records:read'), async (req: Request, res: Response) => {
     const sheetId = typeof req.params.sheetId === 'string' ? req.params.sheetId.trim() : ''
     const viewId = typeof req.query.viewId === 'string' ? req.query.viewId.trim() : ''
+    const manualRowsOnly = req.query.manualRowsOnly === 'true'
     const search = normalizeSearchTerm(req.query.search) // same normalization as /view (trim+lowercase) → search parity
     // Viewer filter parity with GET /view (multitable/viewer-filter.ts): the footer must total the rows the grid shows.
     const viewerFilter = parseViewerFilterParam(req.query[VIEWER_FILTER_QUERY_PARAM])
@@ -17807,8 +17846,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
 
       // max-rows guard: COUNT first, HARD-FAIL (413) with total — never truncate (aggregates must be exact)
+      const sheetFields = await loadFieldsForSheetShared(pool.query.bind(pool), sheetId)
+      const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, sheetFields, access, manualRowsOnly)
       const maxRows = Number(process.env.MULTITABLE_AGGREGATE_MAX_ROWS || '10000')
-      const countRes = await pool.query('SELECT COUNT(*)::int AS n FROM meta_records WHERE sheet_id = $1', [sheetId])
+      const countRes = await pool.query(`SELECT COUNT(*)::int AS n FROM meta_records WHERE ${selection.where}`, selection.params)
       const rawCount = Number((countRes.rows[0] as { n?: number })?.n ?? 0)
       if (rawCount > maxRows) {
         return res.status(413).json({ ok: false, error: { code: 'AGGREGATE_TOO_LARGE', message: `Too many rows to aggregate (${rawCount} > ${maxRows})`, total: rawCount } })
@@ -17821,7 +17862,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // layer-1∧layer-3 (hiddenFieldIds: viewHiddenFieldIds) and omits view-hidden + denied aggregates — layer-1
       // stays display-only for SELECTION (a readable-but-view-hidden field is still searchable/filterable on both).
       const viewHiddenFieldIds = view?.hiddenFieldIds ?? []
-      const visibleFields = filterVisiblePropertyFields(await loadFieldsForSheetShared(pool.query.bind(pool), sheetId))
+      const visibleFields = filterVisiblePropertyFields(sheetFields)
       const filterFieldTypeById = new Map(visibleFields.map((field) => [field.id, resolveEffectiveFieldType(field)]))
       const storedFilterInfo = view ? parseMetaFilterInfo(view.filterInfo) : null
 
@@ -17881,7 +17922,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       // full filtered set = all records + persisted filterInfo + search, resolved over the SAME field set
       // as /view (visibleFields) → identical filtered set
-      const recordRes = await pool.query('SELECT id, version, data FROM meta_records WHERE sheet_id = $1', [sheetId])
+      const recordRes = await pool.query(`SELECT id, version, data FROM meta_records WHERE ${selection.where}`, selection.params)
       let rows = (recordRes.rows as Array<{ id: unknown; version: unknown; data: unknown }>).map((r) => ({
         id: String(r.id),
         version: Number(r.version ?? 1),
@@ -17890,7 +17931,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // #18 row-level read-deny (flag-gated, default-OFF → byte-identical): drop records the actor is
       // denied BEFORE search/filter/aggregate, so the returned total (rows.length), aggregate values, and
       // group buckets all exclude them (no count leak). Inert until the per-sheet flag is enabled.
-      if (!access.isAdminRole && access.userId && await loadRowLevelReadDenyEnabled(pool.query.bind(pool), sheetId)) {
+      if (!manualRowsOnly && !access.isAdminRole && access.userId && await loadRowLevelReadDenyEnabled(pool.query.bind(pool), sheetId)) {
         const deniedIds = await loadDeniedRecordIds(pool.query.bind(pool), sheetId, access.userId)
         if (deniedIds.size > 0) rows = rows.filter((rec) => !deniedIds.has(rec.id))
       }
@@ -18145,6 +18186,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     const viewIdParam = typeof req.query.viewId === 'string' ? req.query.viewId.trim() : undefined
     const seed = req.query.seed === 'true'
     const includeLinkSummaries = req.query.includeLinkSummaries === 'true'
+    const manualRowsOnly = req.query.manualRowsOnly === 'true'
     const search = normalizeSearchTerm(req.query.search)
     // Viewer filter (multitable/viewer-filter.ts): a per-request AND onto the stored filter, never stored. Parsed
     // here, refused with a fixed message after the read gate, field-gated once allowedFieldIds is known below.
@@ -18296,6 +18338,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       let rows: UniverMetaRecord[] = []
       let page: UniverMetaView['page'] | undefined
 
+      const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, fields, access, manualRowsOnly)
       const hasSearch = search.length > 0
       const hasFilterOrSort = sortRules.length > 0 || !!filterInfo
       const hasSimpleSearchFastPath = hasSearch && !hasFilterOrSort
@@ -18309,8 +18352,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           if (limit) page = { offset, limit, total: 0, hasMore: false }
         } else {
           const searchLike = `%${escapeSqlLikePattern(search)}%`
-          const firstFieldParamIndex = 3
-          const predicate = buildRecordSearchPredicateSql(searchableFieldIds, 2, firstFieldParamIndex)
+          const searchParamIndex = selection.params.length + 1
+          const firstFieldParamIndex = searchParamIndex + 1
+          const predicate = buildRecordSearchPredicateSql(searchableFieldIds, searchParamIndex, firstFieldParamIndex)
 
           if (limit) {
             const limitParamIndex = firstFieldParamIndex + searchableFieldIds.length
@@ -18318,10 +18362,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             const recordRes = await pool.query(
               `SELECT id, version, data, locked, locked_by, locked_at, COUNT(*) OVER()::int AS total
                FROM meta_records
-               WHERE sheet_id = $1 AND (${predicate})
+               WHERE ${selection.where} AND (${predicate})
                ORDER BY created_at ASC, id ASC
                LIMIT $${limitParamIndex} OFFSET $${offsetParamIndex}`,
-              [sheetId, searchLike, ...searchableFieldIds, limit, offset],
+              [...selection.params, searchLike, ...searchableFieldIds, limit, offset],
             )
 
             rows = recordRes.rows.map((r: any) => ({
@@ -18336,8 +18380,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
               const countRes = await pool.query(
                 `SELECT COUNT(*)::int AS total
                  FROM meta_records
-                 WHERE sheet_id = $1 AND (${predicate})`,
-                [sheetId, searchLike, ...searchableFieldIds],
+                 WHERE ${selection.where} AND (${predicate})`,
+                [...selection.params, searchLike, ...searchableFieldIds],
               )
               total = Number((countRes.rows[0] as any)?.total ?? 0)
             }
@@ -18346,9 +18390,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             const recordRes = await pool.query(
               `SELECT id, version, data, locked, locked_by, locked_at
                FROM meta_records
-               WHERE sheet_id = $1 AND (${predicate})
+               WHERE ${selection.where} AND (${predicate})
                ORDER BY created_at ASC, id ASC`,
-              [sheetId, searchLike, ...searchableFieldIds],
+              [...selection.params, searchLike, ...searchableFieldIds],
             )
 
             rows = recordRes.rows.map((r: any) => ({
@@ -18361,8 +18405,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         }
       } else if (hasInMemoryProcessing) {
         const recordRes = await pool.query(
-          'SELECT id, version, data, created_at, locked, locked_by, locked_at FROM meta_records WHERE sheet_id = $1 ORDER BY created_at ASC, id ASC',
-          [sheetId],
+          `SELECT id, version, data, created_at, locked, locked_by, locked_at FROM meta_records WHERE ${selection.where} ORDER BY created_at ASC, id ASC`,
+          selection.params,
         )
 
         let all = recordRes.rows.map((r: any) => ({
@@ -18481,10 +18525,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           const recordRes = await pool.query(
             `SELECT id, version, data, locked, locked_by, locked_at, COUNT(*) OVER()::int AS total
              FROM meta_records
-             WHERE sheet_id = $1
+             WHERE ${selection.where}
              ORDER BY created_at ASC, id ASC
-             LIMIT $2 OFFSET $3`,
-            [sheetId, limit, offset],
+             LIMIT $${selection.params.length + 1} OFFSET $${selection.params.length + 2}`,
+            [...selection.params, limit, offset],
           )
 
           rows = recordRes.rows.map((r: any) => ({
@@ -18496,14 +18540,14 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
           let total = Number((recordRes.rows[0] as any)?.total ?? 0)
           if (rows.length === 0 && offset > 0) {
-            const countRes = await pool.query('SELECT COUNT(*)::int AS total FROM meta_records WHERE sheet_id = $1', [sheetId])
+            const countRes = await pool.query(`SELECT COUNT(*)::int AS total FROM meta_records WHERE ${selection.where}`, selection.params)
             total = Number((countRes.rows[0] as any)?.total ?? 0)
           }
           page = { offset, limit, total, hasMore: offset + rows.length < total }
         } else {
           const recordRes = await pool.query(
-            'SELECT id, version, data, locked, locked_by, locked_at FROM meta_records WHERE sheet_id = $1 ORDER BY created_at ASC, id ASC',
-            [sheetId],
+            `SELECT id, version, data, locked, locked_by, locked_at FROM meta_records WHERE ${selection.where} ORDER BY created_at ASC, id ASC`,
+            selection.params,
           )
 
           rows = recordRes.rows.map((r: any) => ({
@@ -18570,16 +18614,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // `fields`; one registry statement on an exact-stanza sheet only and a creator statement only for the page's
       // `manual:`-keyed rows. An actor who cannot delete needs the marks only: no statement at all unless the page holds
       // such a row. A failed probe fails CLOSED to "blocked, not manual" (display only).
-      const plmRowDisplay: PlmRowDisplay = await resolvePlmRowDisplay(pool.query.bind(pool), sheetId, fields, rows, {
-        loadCreators: (recordIds) => loadRecordCreatorMap(pool.query.bind(pool), sheetId, recordIds),
-        onProbeError: (err) => {
-          console.error(
-            '[univer-meta] view: PLM-row probe failed for rowActionOverrides; failing closed to blocked',
-            { reason: 'plm_row_probe_failed', ...describeLivenessLookupError(err) },
-          )
-        },
-        onlyManualMarks: !capabilities.canDeleteRecord,
-      })
+      const plmRowDisplay: PlmRowDisplay = manualRowsOnly
+        ? { blockedIds: new Set(), manualIds: new Set(rows.map((row) => row.id)) }
+        : await resolvePlmRowDisplay(pool.query.bind(pool), sheetId, fields, rows, {
+          loadCreators: (recordIds) => loadRecordCreatorMap(pool.query.bind(pool), sheetId, recordIds),
+          onProbeError: (err) => {
+            console.error(
+              '[univer-meta] view: PLM-row probe failed for rowActionOverrides; failing closed to blocked',
+              { reason: 'plm_row_probe_failed', ...describeLivenessLookupError(err) },
+            )
+          },
+          onlyManualMarks: !capabilities.canDeleteRecord,
+        })
       const plmDeleteBlockedIds = capabilities.canDeleteRecord ? plmRowDisplay.blockedIds : new Set<string>()
       for (const row of rows) {
         row.data = filterRecordDataByFieldIds(row.data, allowedFieldIds)
@@ -21343,7 +21389,13 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'recordId is required' } })
     }
     if (isApiTokenBearer(req.headers.authorization)) return sendManualRowsSessionOnly(res)
-    const parsed = z.object({ sheetId: z.string().min(1).optional() }).safeParse(req.body ?? {})
+    const parsed = z.object({
+      sheetId: z.string().min(1).optional(),
+      expectedParent: z.object({
+        code: z.string().refine((value) => value.trim().length > 0),
+        name: z.string().nullable(),
+      }).optional(),
+    }).safeParse(req.body ?? {})
     if (!parsed.success) {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
     }
@@ -21381,6 +21433,16 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         capabilities,
         fieldScopeMap,
       })
+      // Compare the authorized copy payload with the destination the user confirmed.
+      // If the pair was masked, the same refusal applies regardless of its stored value.
+      const expected = parsed.data.expectedParent
+      const parent = sheet.derived.parent
+      if (expected && (data[parent.code] !== expected.code || data[parent.name] !== expected.name)) {
+        return res.status(409).json({
+          ok: false,
+          error: { code: 'STALE_MANUAL_ROW_PARENT', message: '无法确认父组件归属，请刷新后重新选择源行。' },
+        })
+      }
       const record = await createManualSupplementRow(req, pool, { sheetId, access, capabilities, data, origin: 'copy', fields, sheet, fieldScopeMap })
       return res.json({ ok: true, data: { record } })
     } catch (err) {

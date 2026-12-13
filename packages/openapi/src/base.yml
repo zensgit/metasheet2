@@ -4552,6 +4552,9 @@ components:
       properties:
         canRead:
           type: boolean
+        stockPreparationManualRowsFilter:
+          type: boolean
+          description: Present and true when a reader can use the manual supplementary row filter on the current sheet.
         canCreateRecord:
           type: boolean
         canEditRecord:

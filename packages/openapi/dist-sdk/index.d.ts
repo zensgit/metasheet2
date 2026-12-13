@@ -14153,6 +14153,8 @@ export interface paths {
                     limit?: number;
                     offset?: number;
                     includeLinkSummaries?: boolean;
+                    /** @description Restrict the authorized view to stock preparation manual supplementary rows before pagination. */
+                    manualRowsOnly?: boolean;
                     /** @description Case-insensitive partial match across text/number fields */
                     search?: string;
                 };
@@ -21915,6 +21917,8 @@ export interface components {
         };
         MultitableCapabilities: {
             canRead: boolean;
+            /** @description Present and true when a reader can use the manual supplementary row filter on the current sheet. */
+            stockPreparationManualRowsFilter?: boolean;
             canCreateRecord: boolean;
             canEditRecord: boolean;
             canDeleteRecord: boolean;

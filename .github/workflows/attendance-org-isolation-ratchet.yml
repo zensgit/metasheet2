@@ -1,0 +1,71 @@
+name: Attendance org isolation ratchet
+
+# AOI-0 (ADR census-and-adr v3.1 §1.2): the attendance org-isolation ratchet only goes down. The unit
+# test (packages/core-backend/tests/unit/attendance-org-isolation-ratchet.test.ts) pins every cell to
+# the source; this job measures HEAD against the pin file at the merge base, so raising a pin in the
+# same change is red too unless the pin file carries a reviewed waiver for exactly that change.
+# seal.goes never rises, and a new seal.stays entry needs a source-anchored seal waiver.
+# It needs full history to find the merge base and fails closed when it cannot (a shallow clone or
+# any git error reading the base pin file); only a base with neither the pin file nor the script
+# bootstraps. Regenerate pins with: node scripts/ops/attendance-org-isolation-ratchet.mjs pin
+# The script parses every scanned file with the TypeScript compiler API (pin schema 4), so the job
+# installs the root importer only (`--filter metasheet-v2`: the root package.json devDependencies,
+# typescript among them, at the versions in pnpm-lock.yaml; no workspace package is installed and
+# --frozen-lockfile refuses a lockfile that does not match). --ignore-scripts: typescript needs no
+# install script. If typescript still cannot be loaded, the script fails closed (exit 1).
+
+on:
+  pull_request:
+    paths:
+      - 'plugins/plugin-attendance/**'
+      - 'packages/core-backend/src/**'
+      - 'packages/core-backend/tests/unit/attendance-org-isolation-ratchet.pins.json'
+      - 'packages/core-backend/tests/unit/attendance-org-isolation-ratchet.test.ts'
+      - 'packages/core-backend/tests/fixtures/attendance-org-isolation-ratchet/**'
+      - 'scripts/ops/attendance-org-isolation-ratchet.mjs'
+      - '.github/workflows/attendance-org-isolation-ratchet.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+  merge_group:
+  push:
+    branches: [main]
+    paths:
+      - 'plugins/plugin-attendance/**'
+      - 'packages/core-backend/src/**'
+      - 'packages/core-backend/tests/unit/attendance-org-isolation-ratchet.pins.json'
+      - 'packages/core-backend/tests/unit/attendance-org-isolation-ratchet.test.ts'
+      - 'packages/core-backend/tests/fixtures/attendance-org-isolation-ratchet/**'
+      - 'scripts/ops/attendance-org-isolation-ratchet.mjs'
+      - '.github/workflows/attendance-org-isolation-ratchet.yml'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  ratchet:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+
+      - name: Install the root devDependencies (typescript) from the lockfile
+        run: pnpm install --frozen-lockfile --filter metasheet-v2 --ignore-scripts
+
+      - name: Compare the ratchet with the merge base
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: node scripts/ops/attendance-org-isolation-ratchet.mjs compare --base "$BASE_SHA"
