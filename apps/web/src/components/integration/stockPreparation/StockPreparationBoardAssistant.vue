@@ -3,6 +3,7 @@
     ref="assistantTrigger"
     :label="t(...assistantBrand.launcher)"
     :aria-expanded="open"
+    :disabled="committing"
     :aria-controls="panelId"
     data-testid="open-stock-prep-assistant"
     @click="toggle"
@@ -14,7 +15,8 @@
     :scope="`${t('项目', 'Project')} ${projectNo}`"
     :close-label="t('关闭', 'Close')"
     :return-focus="assistantTrigger?.button"
-    :busy="busy"
+    :busy="busy || committing"
+    :close-disabled="committing"
     data-testid="stock-prep-assistant"
     @close="close"
   >
@@ -22,15 +24,25 @@
       <form ref="questionForm" class="board-assistant__form" @submit.prevent="submit">
         <label>
           {{ t('当前项目的问题', 'Question about this project') }}
-          <input v-model="question" maxlength="240" type="text" :placeholder="t('哪些外购项还没回复？', 'Which purchases are unfinished?')" />
+          <input v-model="question" :disabled="creating" maxlength="240" type="text" :placeholder="t('哪些外购项还没回复？', 'Which purchases are unfinished?')" />
         </label>
-        <button type="submit" :disabled="busy || !question.trim()">{{ t('查询', 'Ask') }}</button>
+        <button type="submit" :disabled="busy || creating || !question.trim()">{{ t('查询', 'Ask') }}</button>
       </form>
       <div class="board-assistant__answer" role="status" aria-live="polite">
+        <p v-if="creating" data-testid="purchase-draft-hint">
+          {{ committing
+            ? t('正在提交，请等待结果。', 'Saving. Wait for confirmation.')
+            : t('请先完成或取消当前创建操作，再继续提问。', 'Finish or cancel the current draft before asking another question.') }}
+        </p>
         <p v-if="followUpHint === 'query'">{{ t('请先查询当前项目的未回复或未完成采购项。', 'First, ask which purchases in this project are awaiting a reply or are unfinished.') }}</p>
         <p v-else-if="followUpHint === 'choice'">{{ t('请先选择代表外购的选项，再继续。', 'Choose the option that means purchased before continuing.') }}</p>
         <p v-else-if="followUpHint === 'empty'">{{ t('只有确定命中的采购项才能生成跟进表。请核对采购状态后重新查询。', 'A follow-up table needs confirmed matches. Check the purchase status and run the query again.') }}</p>
         <p v-else-if="followUpHint === 'permission'">{{ t('保存共享筛选视图需要视图配置权限。你仍可查看本次查询结果。', 'Saving a shared filtered view requires permission to configure this view. You can still review these results.') }}</p>
+        <p v-else-if="followUpHint === 'deadline'" data-testid="purchase-deadline-hint">
+          {{ t('逾期按跟进截止日判断。请打开对应的跟进表，问小千“其中哪些已经逾期”。', 'Overdue items depend on the follow-up due date. Open the corresponding follow-up table and ask Qian “Which of these are overdue?”') }}
+          <strong v-if="procurement?.data.kind === 'answer'">{{ t('下方采购结果仍按原条件显示。', 'The purchase results below still use your previous filters.') }}</strong>
+        </p>
+        <p v-else-if="followUpHint === 'combined'">{{ t('未回复且未完成的组合条件暂不能保存为共享筛选视图。可以把命中项做成跟进表。', 'This combination cannot be saved as a shared view. Create a follow-up table from the matches instead.') }}</p>
         <p v-if="busy">{{ t('正在读取项目看板…', 'Reading the project board…') }}</p>
         <template v-else-if="suggestion">
           <p>{{ t('请确认要查询当前项目的这个问题：', 'Confirm this question about the current project:') }} {{ t(suggestion.item.zh, suggestion.item.en) }}</p>
@@ -53,7 +65,7 @@
         </template>
         <template v-else-if="review">
           <p>{{ t('对照 PLM 冻结基线中的变化行，输入子件在备料表使用的图号。', 'Check the changed line in the frozen PLM comparison and enter the child drawing number used on this sheet.') }}</p>
-          <form class="board-assistant__form" @submit.prevent="ask('bom_review_candidates', undefined, undefined, drawing.trim())">
+          <form class="board-assistant__form" @submit.prevent="ask('bom_review_candidates', { code: drawing.trim() })">
             <label>{{ t('子件图号', 'Child drawing number') }}
               <input v-model="drawing" maxlength="240" required @input="review = { kind: 'input' }; evidenceChanged = false" />
             </label>
@@ -68,7 +80,7 @@
             <p v-if="evidenceChanged">{{ t('所选记录已不在当前结果中。', 'The selected record is no longer in the current results.') }}</p>
             <ul>
               <li v-for="row in review.rows" :key="row.id">
-                <button type="button" @click="ask('bom_review_candidates', undefined, row.id, review.code)">
+                <button type="button" @click="ask('bom_review_candidates', { evidenceId: row.id, code: review.code })">
                   {{ row.name || review.code }} · {{ row.id }}
                 </button>
                 <span v-if="row.parent"> · {{ t('父组件图号', 'Parent drawing') }} {{ row.parent }}</span>
@@ -87,13 +99,20 @@
             <span>{{ t('本次计划和视图读取中可核对的记录', 'Records verified on the current plan and view pages') }}</span>
             <button
 v-for="(item, index) in changes.data.evidence" :key="item.id" type="button"
-              @click="ask(changes.intent, undefined, item.id)">
+              @click="ask(changes.intent, { evidenceId: item.id })">
               {{ item.label || t('查看记录', 'View record') + ' ' + (index + 1) }}
               {{ item.manual ? t(' · 人工补充', ' · Manual supplement') : '' }}
             </button>
           </div>
         </template>
         <template v-else-if="procurement">
+          <div class="board-assistant__context">
+            <strong data-testid="purchase-context">
+              {{ t('当前条件', 'Current filters') }} · {{ label(PURCHASE_CONDITIONS[procurement.intent]) }}
+              <template v-if="procurement.data.kind === 'answer'"> · {{ procurement.data.choice.value }}</template>
+            </strong>
+            <button type="button" data-testid="purchase-context-reset" :disabled="creating" @click="!creating && reset()">{{ t('重新开始', 'Start over') }}</button>
+          </div>
           <p v-if="evidenceChanged">{{ t('所选记录已不在本次可查看的结果中。', 'The selected record is outside the results you can currently view.') }}</p>
           <p v-if="procurement.data.kind === 'missing'">
             {{ t('当前视图缺少或无法读取所需字段', 'Required fields are missing or unreadable in this view') }} ·
@@ -109,22 +128,27 @@ v-for="option in procurement.data.options" :key="option" type="button"
             </div>
           </template>
           <template v-else-if="procurement.data.kind === 'answer'">
-            <p>{{ t('本次核对', 'Reviewed') }} {{ procurement.data.reviewed }} {{ t('行有效记录，命中', 'active rows on this page, with') }}
-              {{ procurement.data.matched }} {{ t('行。', 'matches.') }}
+            <p :data-testid="procurement.showCount ? 'purchase-count' : undefined">
+              {{ t('本次核对', 'Reviewed') }} {{ procurement.data.reviewed }} {{ t('行有效记录，命中', 'active rows on this page, with') }}
+              <strong>{{ procurement.data.matched }}</strong> {{ t('行。', procurement.data.matched === 1 ? 'match.' : 'matches.') }}
               <span v-if="procurement.data.distinctMaterials !== null">
                 {{ t('命中记录涉及', 'Matching records cover') }} {{ procurement.data.distinctMaterials }} {{ t('种物料。', 'distinct materials.') }}
               </span>
             </p>
             <small>{{ t('来源：项目备料视图', 'Source: stock-preparation view') }} · {{ projectNo }} · {{ procurement.data.viewName }}
-              · {{ t('外购选项', 'Purchase option') }} {{ procurement.data.choice.value }}
               · {{ t('读取于', 'Read at') }} {{ procurement.readAt.toLocaleTimeString(locale) }}</small>
+            <div v-if="followUpQuestions.length" class="board-assistant__questions">
+              <button v-for="prompt in followUpQuestions" :key="prompt" type="button" :disabled="creating" @click="followUp(prompt)">
+                {{ prompt }}
+              </button>
+            </div>
             <p>{{ t('仅统计当前用户在首个读取窗口可见的项目行，每次最多读取', 'Counts cover only project rows visible to you in the first window, up to') }}
               {{ PROCUREMENT_PAGE_SIZE }} {{ t('行。', 'rows.') }}</p>
             <section v-for="section in groupedRows" :key="section.key">
               <strong>{{ label(FOLLOW_UP_GROUPS[section.key]) }} ({{ section.rows.length }})</strong>
               <ul>
                 <li v-for="(row, index) in section.rows" :key="row.id">
-                  <button type="button" @click="openEvidence(row.id)">{{ row.label || t('查看记录', 'View record') + ' ' + (index + 1) }}</button>
+                  <button type="button" :disabled="creating" @click="openEvidence(row.id)">{{ row.label || t('查看记录', 'View record') + ' ' + (index + 1) }}</button>
                   <span v-if="row.manual"> · {{ t('人工补充', 'Manual supplement') }}</span>
                   <span v-if="procurement.intent === 'unfinished_purchases'"> · {{ t('回复日期', 'Reply date') }} {{ row.replyDate || '—' }}</span>
                 </li>
@@ -133,6 +157,7 @@ v-for="option in procurement.data.options" :key="option" type="button"
             <StockPreparationFollowUpTable
               v-if="followUpSource && procurement.data.matched > 0"
               ref="followUpTable"
+              :disabled="sharedView?.open"
               :source="followUpSource"
               :match-count="procurement.data.matched"
               :is-zh="locale === 'zh-CN'"
@@ -141,8 +166,9 @@ v-for="option in procurement.data.options" :key="option" type="button"
             />
             <p v-else-if="followUpHint !== 'empty'">{{ t('本次没有可生成跟进表的确定命中项。', 'This read found no confirmed matches for a follow-up table.') }}</p>
             <StockPreparationSharedView
-              v-if="followUpSource && procurement.data.canSaveView"
+              v-if="followUpSource && procurement.intent !== 'unanswered_unfinished_purchases' && procurement.data.canSaveView"
               ref="sharedView"
+              :disabled="followUpTable?.open"
               :source="followUpSource"
               :is-zh="locale === 'zh-CN'"
               @saved="target => emit('open-multitable', target)"
@@ -159,7 +185,7 @@ v-for="option in procurement.data.options" :key="option" type="button"
       <h3>{{ t('常用问题', 'Common questions') }}</h3>
       <div class="board-assistant__shortcuts">
         <button
-v-for="item in BOARD_QUESTIONS" :key="item.id" type="button" :disabled="busy"
+          v-for="item in BOARD_QUESTIONS" :key="item.id" type="button" :disabled="busy || creating"
           @click="choose(item)">
           {{ t(item.zh, item.en) }}
         </button>
@@ -176,13 +202,13 @@ import { onAuthSessionSwitch, readAuthSessionSignature } from '../../../composab
 import { useLocale } from '../../../composables/useLocale'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import {
-  BOARD_QUESTIONS, answerBoardQuestion, isChangeQuestion, isProcurementQuestion, resolveBoardQuestion,
-  type ProjectSummaryQuestionId, type ProcurementQuestionId, type ChangeQuestionId,
+  BOARD_QUESTIONS, answerBoardQuestion, isChangeQuestion, isProcurementQuestion, resolveBoardQuestion, resolvePurchaseCommand,
+  type ProjectSummaryQuestionId, type ChangeQuestionId,
 } from '../../../services/integration/stockPreparation/boardAssistant'
 import { readStockPreparationProjectBoard, type StockPreparationProjectBoard, type StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
 import {
-  FOLLOW_UP_GROUPS, PROCUREMENT_FIELDS, PROCUREMENT_PAGE_SIZE, readProcurementFollowUp,
-  type FollowUpGroup, type ProcurementFollowUp, type PurchaseChoice,
+  FOLLOW_UP_GROUPS, PROCUREMENT_FIELDS, PROCUREMENT_PAGE_SIZE, PURCHASE_CONDITIONS, readProcurementFollowUp,
+  type FollowUpGroup, type ProcurementFollowUp, type PurchaseChoice, type PurchaseIntent,
 } from '../../../services/integration/stockPreparation/procurementAssistant'
 
 import { readBomReviewCandidates, type BomReview } from '../../../services/integration/stockPreparation/bomReviewAssistant'
@@ -210,12 +236,30 @@ const question = ref('')
 const busy = ref(false)
 const evidenceChanged = ref(false)
 const notice = ref<'unsupported' | 'unavailable' | 'interpretation-unavailable' | 'batch' | null>(null)
-const followUpHint = ref<'query' | 'choice' | 'empty' | 'permission' | null>(null)
-type ProcurementState = { intent: ProcurementQuestionId; data: ProcurementFollowUp; readAt: Date }
+const followUpHint = ref<'query' | 'choice' | 'empty' | 'permission' | 'combined' | 'deadline' | null>(null)
+type ProcurementState = {
+  intent: PurchaseIntent
+  tenantId: string
+  target: StockPreparationFillTarget
+  data: ProcurementFollowUp
+  readAt: Date
+  showCount: boolean
+}
 const changes = shallowRef<{ intent: ChangeQuestionId; data: ChangeExplanation; readAt: Date } | null>(null)
 const procurement = shallowRef<ProcurementState | null>(null)
+const followUpQuestions = computed(() => {
+  const current = procurement.value
+  if (current?.data.kind !== 'answer') return []
+  const prompts: string[] = []
+  if (current.intent === 'unanswered_purchases') prompts.push(t('其中哪些还没完成？', 'Which of these are unfinished?'))
+  if (current.intent === 'unfinished_purchases') prompts.push(t('其中哪些还没回复？', 'Which of these are awaiting a reply?'))
+  if (!current.showCount) prompts.push(t('还有几条？', 'How many are left?'))
+  return prompts
+})
 const followUpTable = ref<InstanceType<typeof StockPreparationFollowUpTable> | null>(null)
 const sharedView = ref<InstanceType<typeof StockPreparationSharedView> | null>(null)
+const creating = computed(() => followUpTable.value?.open === true || sharedView.value?.open === true)
+const committing = computed(() => followUpTable.value?.committing === true || sharedView.value?.committing === true)
 const followUpSource = computed<AssistantPurchaseFollowUpSource | null>(() => {
   const state = procurement.value
   if (state?.data.kind !== 'answer') return null
@@ -283,6 +327,7 @@ onBeforeUnmount(() => {
 })
 
 function close() {
+  if (committing.value) return
   open.value = false
   reset()
 }
@@ -293,6 +338,7 @@ function toggle() {
 }
 
 function choose(item: Question) {
+  if (creating.value) return
   question.value = t(item.zh, item.en)
   // A shortcut may be several screens below the answer on a short mobile viewport.
   questionForm.value?.scrollIntoView?.({ block: 'nearest' })
@@ -304,42 +350,59 @@ function onDraftAccessChanged() {
   notice.value = 'unavailable'
 }
 
-// Resolve commands against the current purchase result even when the requested
-// action is unavailable. Sending these to the interpreter would lose the selection.
-function handlePurchaseCommand(text: string) {
-  const table = ['把这些做成今天的跟进表', '把这些做成跟进表', 'create a follow-up table from these matches'].includes(text)
-  const share = ['保存共享筛选视图', '保存筛选视图', 'save a shared filtered view'].includes(text)
-  const filter = ['只看外购', '只看外购项', 'only purchased items'].includes(text)
-  if (!table && !share && !filter) return false
+function followUp(text: string) {
+  if (creating.value) return
+  question.value = text
+  submit()
+}
+
+// Resolve against the current filter definition. A follow-up never asks the model to
+// interpret a selection, and reads go through the same scope checks as the first turn.
+function handlePurchaseCommand(command: NonNullable<ReturnType<typeof resolvePurchaseCommand>>) {
+  if (command === 'reset') {
+    reset()
+    return
+  }
   const prior = procurement.value
   if (!prior) {
     const submitted = question.value
     reset()
     question.value = submitted
-    followUpHint.value = 'query'
-  } else if (prior.data.kind === 'choose') {
-    if (filter && prior.data.options.includes('外购')) void ask(prior.intent, { ...prior.data.source, value: '外购' })
-    else followUpHint.value = 'choice'
-  } else if (prior.data.kind !== 'answer') {
-    if (filter) void ask(prior.intent)
+    followUpHint.value = command === 'deadline' ? 'deadline' : 'query'
+    return
+  }
+  if (prior.data.kind !== 'answer') {
+    if (command === 'deadline') followUpHint.value = 'deadline'
+    else if (prior.data.kind === 'choose') {
+      if (command === 'purchased' && prior.data.options.includes('外购')) confirmOption('外购')
+      else followUpHint.value = 'choice'
+    } else if (command === 'refresh' || command === 'purchased') void ask(prior.intent)
     else followUpHint.value = 'query'
-  } else if (filter) {
-    void ask(prior.intent, prior.data.choice)
-  } else if (table) {
+    return
+  }
+  if (command === 'table') {
     if (prior.data.matched === 0) followUpHint.value = 'empty'
     else followUpTable.value?.start()
-  } else if (!prior.data.canSaveView) {
-    followUpHint.value = 'permission'
-  } else {
-    sharedView.value?.start()
+    return
   }
-  return true
+  if (command === 'share') {
+    if (prior.intent === 'unanswered_unfinished_purchases') followUpHint.value = 'combined'
+    else if (!prior.data.canSaveView) followUpHint.value = 'permission'
+    else sharedView.value?.start()
+    return
+  }
+  const intersect = (command === 'unfinished' && prior.intent === 'unanswered_purchases')
+    || (command === 'unanswered' && prior.intent === 'unfinished_purchases')
+  void ask(intersect ? 'unanswered_unfinished_purchases' : prior.intent, {
+    showCount: command === 'count', explainDeadline: command === 'deadline',
+  })
 }
 
 function submit() {
-  if (sessionChanged() || busy.value) return
+  if (sessionChanged() || busy.value || creating.value) return
+  const command = resolvePurchaseCommand(question.value)
+  if (command) return handlePurchaseCommand(command)
   const text = question.value.trim().toLowerCase().replace(/[。.!！?？]+$/, '').trimEnd()
-  if (handlePurchaseCommand(text)) return
   const intent = resolveBoardQuestion(question.value)
   if (!intent) {
     const submitted = question.value
@@ -401,13 +464,13 @@ function acceptInterpretation() {
 function confirmOption(value: string) {
   const state = procurement.value
   if (state?.data.kind !== 'choose') return
-  void ask(state.intent, { ...state.data.source, value })
+  void ask(state.intent, { choice: { ...state.data.source, value } })
 }
 
 function openEvidence(recordId: string) {
   const state = procurement.value
   if (state?.data.kind !== 'answer') return
-  void ask(state.intent, state.data.choice, recordId)
+  void ask(state.intent, { evidenceId: recordId })
 }
 
 function navigateToRecord(target: StockPreparationFillTarget, id: string) {
@@ -415,9 +478,19 @@ function navigateToRecord(target: StockPreparationFillTarget, id: string) {
   window.location.assign(`${base}/multitable/${encodeURIComponent(target.sheetId)}/${encodeURIComponent(target.viewId)}#recordId=${encodeURIComponent(id)}`)
 }
 
-async function ask(request: Question['id'] | Interpretation, choice?: PurchaseChoice, evidenceId?: string, code?: string) {
-  if (sessionChanged()) return
+interface AskOptions {
+  choice?: PurchaseChoice
+  showCount?: boolean
+  explainDeadline?: boolean
+  evidenceId?: string
+  code?: string
+}
+
+async function ask(request: Question['id'] | PurchaseIntent | Interpretation, options: AskOptions = {}) {
+  const { evidenceId, code } = options
+  if (sessionChanged() || creating.value) return
   const intent = typeof request === 'string' ? request : request.item.id
+  const previous = procurement.value
   const priorTarget = reviewTarget
   reviewTarget = null
   review.value = null
@@ -471,6 +544,37 @@ async function ask(request: Question['id'] | Interpretation, choice?: PurchaseCh
       }
       return
     }
+    if (intent === 'unanswered_unfinished_purchases' || isProcurementQuestion(intent)) {
+      if (!board.fillTarget || !board.pullTargetReady || !board.tenantId
+        || (props.scope.tenantId && board.tenantId !== props.scope.tenantId)
+        || (props.target && !matchesInterpretationTarget(board, props.target))
+        || (previous && (previous.tenantId !== board.tenantId || !matchesInterpretationTarget(board, previous.target)))) {
+        notice.value = 'unavailable'
+        return
+      }
+      // Reuse only the confirmed dictionary choice. The service rechecks its field IDs,
+      // option membership and permissions against a fresh projection before counting.
+      const choice = options.choice ?? (previous?.data.kind === 'answer' ? previous.data.choice : undefined)
+      const data = await readProcurementFollowUp(intent, projectNo, board.fillTarget, choice, isCurrent)
+      if (!isCurrent()) return
+      if (data.kind === 'unavailable') {
+        notice.value = 'unavailable'
+        return
+      }
+      procurement.value = {
+        intent, tenantId: board.tenantId, target: { ...board.fillTarget }, data,
+        readAt: new Date(), showCount: options.showCount === true,
+      }
+      if (options.explainDeadline) followUpHint.value = 'deadline'
+      if (evidenceId) {
+        if (data.kind !== 'answer' || !data.rows.some(row => row.id === evidenceId)) {
+          evidenceChanged.value = true
+          return
+        }
+        navigateToRecord(data.choice, evidenceId)
+      }
+      return
+    }
     if (isChangeQuestion(intent)) {
       const data = await readChangeExplanation(intent, board, props.scope, props.canReadPlan === true, isCurrent)
       if (!isCurrent()) return
@@ -478,27 +582,6 @@ async function ask(request: Question['id'] | Interpretation, choice?: PurchaseCh
       if (evidenceId) {
         if (board.fillTarget && data.evidence.some(record => record.id === evidenceId)) navigateToRecord(board.fillTarget, evidenceId)
         else evidenceChanged.value = true
-      }
-      return
-    }
-    if (isProcurementQuestion(intent)) {
-      if (!board.fillTarget || !board.pullTargetReady) {
-        notice.value = 'unavailable'
-        return
-      }
-      const data = await readProcurementFollowUp(intent, projectNo, board.fillTarget, choice, isCurrent)
-      if (!isCurrent()) return
-      if (data.kind === 'unavailable') {
-        notice.value = 'unavailable'
-        return
-      }
-      procurement.value = { intent, data, readAt: new Date() }
-      if (evidenceId) {
-        if (data.kind !== 'answer' || !data.rows.some(row => row.id === evidenceId)) {
-          evidenceChanged.value = true
-          return
-        }
-        navigateToRecord(data.choice, evidenceId)
       }
       return
     }
@@ -518,6 +601,17 @@ async function ask(request: Question['id'] | Interpretation, choice?: PurchaseCh
   flex-wrap: wrap;
   align-items: end;
   gap: var(--ms-space-2);
+}
+.board-assistant__context {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ms-space-2);
+}
+.board-assistant__context button {
+  font-size: 12px;
+  padding: var(--ms-space-1) var(--ms-space-2);
 }
 .board-assistant label { display: grid; gap: var(--ms-space-2); flex: 1 1 12rem; min-width: 0; }
 .board-assistant input { width: 100%; min-width: 0; box-sizing: border-box; }

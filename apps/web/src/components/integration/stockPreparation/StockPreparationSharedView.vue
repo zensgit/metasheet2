@@ -1,6 +1,6 @@
 <template>
   <div class="shared-view">
-    <button v-if="!open" type="button" @click="start">{{ t('保存共享筛选视图', 'Save a shared filtered view') }}</button>
+    <button v-if="!open" type="button" :disabled="disabled" @click="start">{{ t('保存共享筛选视图', 'Save a shared filtered view') }}</button>
     <template v-else>
       <form @submit.prevent="run('preview')">
         <label>{{ t('共享视图名称', 'Shared view name') }} <input v-model.trim="name" maxlength="100" required :disabled="busy"></label>
@@ -22,16 +22,17 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { commitAssistantSharedView, previewAssistantSharedView, type AssistantPurchaseFollowUpSource, type AssistantSharedViewDraft } from '../../../multitable/api/businessAssistantDrafts'
 import { PROCUREMENT_FIELDS } from '../../../services/integration/stockPreparation/procurementAssistant'
 
-const props = defineProps<{ source: AssistantPurchaseFollowUpSource; isZh: boolean }>()
+const props = defineProps<{ source: AssistantPurchaseFollowUpSource; isZh: boolean; disabled?: boolean }>()
 const emit = defineEmits<{ saved: [target: { sheetId: string; viewId: string }]; 'access-changed': [] }>()
 const t = (zh: string, en: string) => props.isZh ? zh : en
 const open = ref(false)
-const busy = ref(false)
+const pending = ref<'preview' | 'commit' | null>(null)
+const busy = computed(() => pending.value !== null)
 const error = ref('')
 const name = ref(t('采购跟进', 'Purchase follow-up'))
 const draft = shallowRef<AssistantSharedViewDraft | null>(null)
@@ -54,13 +55,15 @@ function matchesRequestedConditions(conditions: Rule[], source: AssistantPurchas
     && expected.every(rule => conditions.some(c => c?.field === rule.field && c.operator === rule.operator && c.value === rule.value))
 }
 
-function start() { open.value = true }
-defineExpose({ start })
+function start() {
+  if (!props.disabled) open.value = true
+}
+defineExpose({ start, open, committing: computed(() => pending.value === 'commit') })
 
 function clear() {
   generation++
   open.value = false
-  busy.value = false
+  pending.value = null
   error.value = ''
   draft.value = null
 }
@@ -73,7 +76,7 @@ async function run(action: 'preview' | 'commit') {
   const current = ++generation
   const isCurrent = () => current === generation && readAuthSessionSignature() === session
   if (!isCurrent()) { emit('access-changed'); return }
-  busy.value = true
+  pending.value = action
   error.value = ''
   try {
     if (action === 'preview') {
@@ -99,7 +102,7 @@ async function run(action: 'preview' | 'commit') {
     else if (code === 'DRAFT_SOURCE_CHANGED' || code === 'DRAFT_VERSION_CHANGED' || status === 410) error.value = t('草案范围变化或已过期，请重新预览。', 'The draft changed or expired. Preview it again.')
     else error.value = t('操作未完成，请重试。', 'The action did not complete. Please retry.')
   } finally {
-    if (generation === current) busy.value = false
+    if (generation === current) pending.value = null
   }
 }
 </script>

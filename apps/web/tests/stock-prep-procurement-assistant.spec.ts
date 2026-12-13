@@ -121,6 +121,37 @@ describe('purchase follow-ups on the authorized stock-preparation view', () => {
     ])
   })
 
+  it('counts only the intersection of blank replies and confirmed unfinished rows, even for a view manager', async () => {
+    const data = view([
+      { procurementReply: null, procurementDone: false, componentSourceId: 'A', procurementReplyDate: 'old-date' },
+      { procurementReply: ' \n', procurementDone: false, componentSourceId: 'A' },
+      { procurementReply: 'answer', procurementDone: false },
+      { procurementReply: 'answer', procurementDone: null },
+      { procurementReply: null, procurementDone: true },
+      { procurementReply: null, procurementDone: 'false' },
+      { procurementReply: {}, procurementDone: false },
+      { makeOrBuy: 'obsolete', procurementDone: false },
+      { makeOrBuy: 'make-id', procurementDone: false },
+    ])
+    data.meta!.permissions!.viewPermissions!.view.canConfigure = true
+    loadView.mockResolvedValueOnce(data)
+    const result = await readProcurementFollowUp('unanswered_unfinished_purchases', 'P1', target, choice, current)
+    expect(result).toMatchObject({ kind: 'answer', canSaveView: false, reviewed: 9, matched: 2, distinctMaterials: 1 })
+    if (result.kind !== 'answer') throw Error('expected rows')
+    expect(result.rows.map(row => row.group)).toEqual([
+      'unanswered_unfinished', 'unanswered_unfinished', 'unknown_done', 'unknown_reply', 'unknown_class',
+    ])
+    expect(JSON.stringify(result)).not.toContain('old-date')
+  })
+
+  it.each(['procurementReply', 'procurementDone', 'procurementReplyDate'])('rechecks %s before a combined read', async field => {
+    const data = view([{ componentName: 'Private part', procurementDone: false }])
+    data.meta!.permissions!.fieldPermissions![id(field)].visible = false
+    loadView.mockResolvedValueOnce(data)
+    expect(await readProcurementFollowUp('unanswered_unfinished_purchases', 'P1', target, choice, current))
+      .toEqual({ kind: 'missing', fields: [field] })
+  })
+
   it('validates the view, each required field and option membership again after clarification', async () => {
     const data = view([{ procurementReply: 'private' }])
     data.meta!.permissions!.fieldPermissions![id('procurementReply')].visible = false

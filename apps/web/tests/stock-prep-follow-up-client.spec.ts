@@ -19,6 +19,15 @@ describe('follow-up draft requests', () => {
     expect(commitPath).toBe('/api/multitable/business-assistant/follow-up-drafts/draft%2Funsafe/commit')
     expect(JSON.parse(String(commitOpts?.body))).toEqual({ version: 1 })
   })
+  it('keeps a narrowed purchase definition for follow-up tables and refuses a shared-view fallback', async () => {
+    vi.mocked(apiFetch).mockReset().mockResolvedValue({ ok: true, json: async () => ({ ok: true, data: {} }) } as Response)
+    const source = { projectNo: 'P1', sheetId: 'sheet', viewId: 'view', purchaseOption: 'buy', intent: 'unanswered_unfinished_purchases' } as const
+    await previewAssistantFollowUp('base', 'name', { ...source, ...{ recordIds: ['stale'], history: ['private'] } }, () => true)
+    expect(JSON.parse(String(vi.mocked(apiFetch).mock.calls[0][1]?.body))).toEqual({ baseId: 'base', name: 'name', source })
+    expect(() => previewAssistantSharedView('共享', source, () => true)).toThrow()
+    expect(apiFetch).toHaveBeenCalledOnce()
+  })
+
   it('passes only explicit rules to a shared-view preview and claims its opaque draft without a filter payload', async () => {
     vi.mocked(apiFetch).mockClear()
     vi.mocked(apiFetch).mockResolvedValue({ ok: true, json: async () => ({ ok: true, data: {} }) } as Response)

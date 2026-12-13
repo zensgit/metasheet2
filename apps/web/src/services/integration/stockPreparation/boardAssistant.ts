@@ -95,7 +95,7 @@ const EXTRA_ALIASES: Record<BoardQuestionId, readonly string[]> = {
   live_changes: ['上次变了什么', '当前刷新计划是什么', '上次刷新变了什么'],
   archive_changes: ['上次归档变了什么', '有哪些归档变化'],
   unanswered_purchases: ['查未回复', '哪些采购项还没回复', '哪些外购项未回复', '哪些外购项还没有采购回复'],
-  unfinished_purchases: ['哪些外购项未完成', '哪些采购尚未完成'],
+  unfinished_purchases: ['查未完成', '哪些外购项未完成', '哪些采购尚未完成'],
   missing_components: ['缺哪些件', 'BOM 缺哪些件', '哪些零件找不到', 'Which components are missing', 'Which BOM parts are missing'],
   handoff_status: ['轮到谁', '现在轮到谁', '项目轮到哪个部门', 'Who is next', 'Whose turn is it'],
   warehouse_status: ['仓库完成情况', '仓库处理完了吗', '仓库还有多少没完成', 'Is warehouse work complete', 'What is the warehouse completion status'],
@@ -123,6 +123,31 @@ export function resolveBoardQuestion(text: string): BoardQuestionId | null {
   const normalized = normalizeQuestion(text)
   if (!normalized) return null
   return EXACT_QUESTIONS.get(normalized) ?? null
+}
+
+// Follow-ups are local commands, separate from the questions a model may suggest.
+const purchaseCommands = {
+  purchased: ['只看外购', '只看外购项', '只看外购的', 'only purchased items', 'purchased items only'],
+  unanswered: ['其中哪些还没回复', '其中哪些未回复', '只看未回复的', 'which of these are awaiting a reply', 'which of these have no reply'],
+  unfinished: ['其中哪些还没完成', '其中哪些未完成', '只看未完成的', 'which of these are unfinished', 'which of these are still unfinished'],
+  count: ['还有几条', '还有多少条', '其中有几条', 'how many are left', 'how many are there'],
+  refresh: ['重新查询', '再查一次', '刷新结果', 'refresh results', 'check again'],
+  deadline: [
+    '其中哪些已经逾期', '其中哪些已逾期', '其中哪些逾期了', '哪些已经逾期', '哪些已逾期', '哪些逾期了', '哪些逾期', '只看逾期', '已逾期',
+    'which of these are overdue', 'which are overdue', 'which ones are overdue',
+  ],
+  table: ['把这些做成今天的跟进表', '把这些做成跟进表', 'create a follow-up table from these matches'],
+  share: ['保存共享筛选视图', '保存筛选视图', 'save a shared filtered view'],
+  reset: ['清空上下文', '重新开始', 'start over', 'clear context'],
+}
+type PurchaseCommand = keyof typeof purchaseCommands
+const commandByPhrase = new Map<string, PurchaseCommand>()
+for (const key of Object.keys(purchaseCommands) as PurchaseCommand[]) {
+  for (const phrase of purchaseCommands[key]) commandByPhrase.set(phrase, key)
+}
+
+export function resolvePurchaseCommand(text: string): PurchaseCommand | undefined {
+  return commandByPhrase.get(text.trim().toLowerCase().replace(/[。.!！?？]+$/, '').trimEnd())
 }
 
 function validCount(value: number): boolean {

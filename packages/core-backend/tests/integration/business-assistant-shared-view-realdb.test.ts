@@ -146,6 +146,21 @@ describe.skipIf(!process.env.DATABASE_URL)('authorized shared purchase views thr
     expect((await preview({ ...input, source: { ...source, purchaseOption: 'BUY' } })).status).toBe(404)
   })
 
+  it('rejects the intersected follow-up scope at shared preview and on a stored draft without widening it', async () => {
+    const before = await countViews()
+    const intersection = { ...input, source: { ...source, intent: 'unanswered_unfinished_purchases' } }
+    const refused = await preview(intersection)
+    expect(refused.status).toBe(400)
+    expect(refused.body.error.code).toBe('VALIDATION_ERROR')
+    const draftId = await accepted()
+    await q('UPDATE business_assistant_shared_view_drafts SET definition=$2::jsonb WHERE id=$1',
+      [draftId, JSON.stringify(intersection)])
+    const attempted = await commit(draftId)
+    expect(attempted.status).toBe(400)
+    expect(attempted.body.error.code).toBe('VALIDATION_ERROR')
+    expect(await countViews()).toBe(before)
+  })
+
   it('checks project-sheet management clamp, draft actor, project identity, source sheet policy and access revocation', async () => {
     expect((await preview(input,member)).status).toBe(403)
     expect((await preview({...input,source:{...source, projectNo:'unrelated'}})).status).toBe(404)

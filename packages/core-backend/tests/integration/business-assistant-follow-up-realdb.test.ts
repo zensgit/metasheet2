@@ -25,6 +25,7 @@ const extraFilter = 'scope_' + suffix
 const key = randomBytes(32).toString('hex')
 const prefix = '/api/multitable/business-assistant/follow-up-drafts'
 let sheetId: string, viewId: string, replyField: string, nameField: string, codeField: string
+let doneField: string, replyDateField: string
 let pools: typeof MainPool, server: Server
 const q = (sql: string, args?: unknown[]) => pools.get().query(sql, args)
 const auth = (userId: string, tenantId: string | null = org) =>
@@ -76,6 +77,8 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
     viewId = getObjectViewId(project, object, 'prep-fill')
     const field = (name: string) => getObjectFieldId(project, object, name)
     replyField = field('procurementReply')
+    doneField = field('procurementDone')
+    replyDateField = field('procurementReplyDate')
     nameField = field('componentName')
     codeField = field('componentCode')
     const app = express()
@@ -106,6 +109,8 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
       [codeField, 'string', { stockPreparation: { ownership: 'plm_system' } }],
       [field('active'), 'boolean', { stockPreparation: { ownership: 'plm_system' } }],
       [replyField, 'string', { stockPreparation: { ownership: 'human_preserved' } }],
+      [doneField, 'boolean', { stockPreparation: { ownership: 'human_preserved' } }],
+      [replyDateField, 'date', { stockPreparation: { ownership: 'human_preserved' } }],
       [field('makeOrBuy'), 'select', { options: [{ value: '外购' }, { value: '自制' }],
         stockPreparation: { ownership: 'human_preserved', optionSource: { type: 'config_info', key: 'make_or_buy' } } }],
       [secret, 'string', {}], [extraFilter, 'string', {}],
@@ -116,7 +121,7 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
     }
     for (const [id, code] of [[first, 'SYN-A01'], [second, 'SYN-B02']]) {
       await q('INSERT INTO meta_records (id,sheet_id,data) VALUES ($1,$2,$3::jsonb)', [id,sheetId,JSON.stringify({
-        [field('projectNo')]: '项目甲', [field('active')]: true, [field('makeOrBuy')]: '外购', [replyField]: '',
+        [field('projectNo')]: '项目甲', [field('active')]: true, [field('makeOrBuy')]: '外购', [replyField]: '', [doneField]: id === second,
         [nameField]: '合成物料', [codeField]: code, [secret]:'合成受限报价', [extraFilter]:'show',
       })])
     }
@@ -424,6 +429,50 @@ describe.skipIf(!process.env.DATABASE_URL)('controlled procurement follow-up thr
       expect((await list(r,auth(reader),true)).status).toBe(403)
     } finally { await q('UPDATE meta_sheets SET grid_export_closure=NULL,grid_export_closed_at=NULL WHERE id=$1',[sheetId]) }
     expect((await q('SELECT data->>$2 AS reply FROM meta_records WHERE id=$1',[first,replyField])).rows[0].reply).toBe('')
+  })
+
+  it('freezes the intersected selection, reconfirms its membership and keeps both questions’ access checks on replay', async () => {
+    const input = definition()
+    input.source.intent = 'unanswered_unfinished_purchases'
+    const intersection = () => request(server).post(prefix).set('Authorization', auth(actor)).send(input)
+    const update = (id: string, changes: Record<string, unknown>) => q(
+      'UPDATE meta_records SET data=data || $2::jsonb, version=version+1 WHERE id=$1', [id, JSON.stringify(changes)],
+    )
+    const expected = { recordCount: 1, items: [{ label: '合成物料 · SYN-A01' }] }
+    const initial = await intersection()
+    expect(initial.status).toBe(201)
+    expect(initial.body.data).toMatchObject(expected)
+    try {
+      // An originally excluded row now qualifies. The stale draft must not silently gain a second item.
+      await update(second, { [doneField]: false })
+      expect((await commit(initial.body.data.draftId)).body.error.code).toBe('DRAFT_SOURCE_CHANGED')
+      await update(second, { [replyField]: '已回复' })
+      const narrowed = await intersection()
+      expect(narrowed.body.data).toMatchObject(expected)
+      const id = narrowed.body.data.draftId
+      const created = await commit(id)
+      expect(created.status).toBe(201)
+      const table = created.body.data
+      const items = (await list(table)).body.data.items
+      expect(items).toHaveLength(1)
+      expect((await origin(table, items[0].id)).body.data.recordId).toBe(first)
+      await update(first, { [doneField]: true })
+      expect((await intersection()).body.error.code).toBe('FOLLOW_UP_EMPTY')
+      expect((await commit(id)).body.data).toMatchObject({ sheetId: table.sheetId, replayed: true })
+      expect((await list(table)).body.data.items).toEqual(items)
+      for (const field of [replyField, doneField, replyDateField]) {
+        await q('UPDATE meta_views SET hidden_field_ids=$2::jsonb WHERE id=$1', [viewId, JSON.stringify([field])])
+        expect((await intersection()).status).toBe(404)
+        expect((await commit(id)).status).toBe(404)
+        expect((await list(table)).body.data).toMatchObject({ canExport: false, items: [] })
+        expect((await list(table, auth(actor), true)).status).toBe(403)
+        expect((await origin(table, items[0].id)).status).toBe(404)
+      }
+    } finally {
+      await q("UPDATE meta_views SET hidden_field_ids='[]'::jsonb WHERE id=$1", [viewId])
+      await update(first, { [doneField]: false })
+      await update(second, { [doneField]: true, [replyField]: '' })
+    }
   })
 
   it('recomputes purchase labels on existing items after field revocation and intersects personal and shared visibility for export', async () => {

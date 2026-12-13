@@ -1,6 +1,6 @@
 <template>
   <div class="follow-up-table" data-test="procurement-follow-up-table">
-    <button v-if="!open" type="button" @click="start">{{ forOccurrence ? t('生成备料复核表', 'Create a stock review table') : t('把这些做成跟进表', 'Create a follow-up table from these matches') }}</button>
+    <button v-if="!open" type="button" :disabled="disabled" @click="start">{{ forOccurrence ? t('生成备料复核表', 'Create a stock review table') : t('把这些做成跟进表', 'Create a follow-up table from these matches') }}</button>
     <template v-else>
       <form @submit.prevent="preview">
         <label>
@@ -49,7 +49,7 @@ import { multitableClient } from '../../../multitable/api/client'
 import { commitAssistantFollowUp, previewAssistantFollowUp, type AssistantFollowUpDraft, type AssistantFollowUpSource } from '../../../multitable/api/businessAssistantDrafts'
 import { PROCUREMENT_PAGE_SIZE } from '../../../services/integration/stockPreparation/procurementAssistant'
 
-const props = defineProps<{ source: AssistantFollowUpSource; matchCount: number; isZh: boolean }>()
+const props = defineProps<{ source: AssistantFollowUpSource; matchCount: number; isZh: boolean; disabled?: boolean }>()
 const emit = defineEmits<{
   created: [target: { sheetId: string; viewId: string }]
   'access-changed': []
@@ -112,7 +112,7 @@ async function perform(action: NonNullable<typeof busy.value>, operation: (isCur
 }
 
 function start() {
-  if (open.value) return
+  if (open.value || props.disabled) return
   open.value = true
   const now = new Date()
   const today = now.toLocaleDateString(props.isZh ? 'zh-CN' : 'en-US')
@@ -152,7 +152,7 @@ function commit() {
     emit('created', { sheetId: result.sheetId, viewId: result.viewId })
   })
 }
-defineExpose({ start })
+defineExpose({ start, open, committing: computed(() => busy.value === 'commit') })
 </script>
 
 <style scoped>

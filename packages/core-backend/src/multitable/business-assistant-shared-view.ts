@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { ResolvedRequestAccess } from './access'
 import { EmptyTableError } from './business-assistant-empty-table'
 import { assistantSessionAuthorityCurrent, isBusinessAssistantEnabled, readBusinessAssistantMode } from './business-assistant-policy'
-import { assistantProcurementSourceSchema, resolveAssistantProcurementContext, type AssistantProcurementSource } from './business-assistant-procurement-source'
+import { assistantProcurementSourceSchema, resolveAssistantProcurementContext } from './business-assistant-procurement-source'
 import { fenceWriterEntry } from './canonical-sheet-fence'
 import { configCreateDiff, recordConfigRevision } from './config-revision-recorder'
 import { isCleanDisplayName } from './display-name-hygiene'
@@ -15,13 +15,16 @@ import { lockRecordLinkActorAuthorityRowsOnQuery } from '../services/approval-re
 
 export const sharedViewDraftSchema = z.object({
   name: z.string().trim().min(1).max(100).refine(isCleanDisplayName),
-  source: z.lazy(() => assistantProcurementSourceSchema),
+  // Shared grids publish one purchase condition. Reject intersections on both preview and commit.
+  source: z.lazy(() => assistantProcurementSourceSchema.extend({
+    intent: z.enum(['unanswered_purchases', 'unfinished_purchases']),
+  })),
 }).strict()
 type DraftInput = z.infer<typeof sharedViewDraftSchema>
 type BusinessCondition = { field: 'projectNo' | 'makeOrBuy' | 'active' | 'procurementReply' | 'procurementDone'; operator: 'is' | 'isEmpty'; value?: string | boolean }
 function unavailable(): never { throw new EmptyTableError(404, 'NOT_FOUND', 'The resource is unavailable') }
 
-function publishedConditions(source: AssistantProcurementSource): BusinessCondition[] {
+function publishedConditions(source: DraftInput['source']): BusinessCondition[] {
   return [
     { field: 'projectNo', operator: 'is', value: source.projectNo },
     { field: 'makeOrBuy', operator: 'is', value: source.purchaseOption },

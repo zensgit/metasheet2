@@ -70,7 +70,7 @@ export interface AssistantPurchaseFollowUpSource {
   viewId: string
   projectNo: string
   purchaseOption: string
-  intent: 'unanswered_purchases' | 'unfinished_purchases'
+  intent: 'unanswered_purchases' | 'unfinished_purchases' | 'unanswered_unfinished_purchases'
 }
 
 export type AssistantFollowUpSource = AssistantPurchaseFollowUpSource | {
@@ -125,6 +125,7 @@ const sharedViewPath = '/api/multitable/business-assistant/shared-view-drafts'
 
 export function previewAssistantSharedView(name: string, source: AssistantPurchaseFollowUpSource, isCurrent: () => boolean): Promise<AssistantSharedViewDraft> {
   const { projectNo, sheetId, viewId, intent, purchaseOption } = source
+  if (intent === 'unanswered_unfinished_purchases') throw new Error('Combined purchase filters require a follow-up table')
   return postDraftAction(sharedViewPath, { name, source: { projectNo, sheetId, viewId, intent, purchaseOption } }, isCurrent)
 }
 

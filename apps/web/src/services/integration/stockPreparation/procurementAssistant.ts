@@ -1,7 +1,14 @@
 import { multitableClient } from '../../../multitable/api/client'
 import type { MetaField, MetaViewData } from '../../../multitable/types'
-import type { ProcurementQuestionId } from './boardAssistant'
+import type { AssistantPurchaseFollowUpSource } from '../../../multitable/api/businessAssistantDrafts'
 import type { StockPreparationFillTarget } from './projectBoard'
+
+export type PurchaseIntent = AssistantPurchaseFollowUpSource['intent']
+export const PURCHASE_CONDITIONS = {
+  unanswered_purchases: ['未回复', 'Awaiting reply'],
+  unfinished_purchases: ['未完成', 'Unfinished'],
+  unanswered_unfinished_purchases: ['未回复且未完成', 'Awaiting reply and unfinished'],
+} as const satisfies Record<PurchaseIntent, readonly [string, string]>
 
 export const PROCUREMENT_PAGE_SIZE = 200
 
@@ -82,22 +89,23 @@ function textCell(value: unknown): string | null {
 }
 
 function classify(
-  intent: ProcurementQuestionId, value: unknown, selected: string, options: ReadonlySet<string>, reply: unknown, done: unknown,
+  intent: PurchaseIntent, value: unknown, selected: string, options: ReadonlySet<string>, reply: unknown, done: unknown,
 ): FollowUpGroup | null {
+  if (intent === 'unanswered_unfinished_purchases' && (done === true || textCell(reply) !== null)) return null
   if (typeof value !== 'string' || !options.has(value)) return 'unknown_class'
   if (value !== selected) return null
-  if (intent === 'unfinished_purchases') {
+  if (intent !== 'unanswered_purchases') {
     if (done === true) return null
     if (done !== false) return 'unknown_done'
   }
   if (reply != null && typeof reply !== 'string') return 'unknown_reply'
   const replied = textCell(reply) !== null
-  if (intent === 'unfinished_purchases') return replied ? 'replied_unfinished' : 'unanswered_unfinished'
+  if (intent !== 'unanswered_purchases') return replied ? 'replied_unfinished' : 'unanswered_unfinished'
   return replied ? null : 'unanswered'
 }
 
 export async function readProcurementFollowUp(
-  intent: ProcurementQuestionId,
+  intent: PurchaseIntent,
   projectNo: string,
   target: StockPreparationFillTarget,
   choice: PurchaseChoice | undefined,
@@ -121,7 +129,7 @@ export async function readProcurementFollowUp(
   }
   const fields = visibleBindings(view)
   const required: FieldKey[] = ['projectNo', 'active', 'makeOrBuy', 'procurementReply']
-  if (intent === 'unfinished_purchases') required.push('procurementDone', 'procurementReplyDate')
+  if (intent !== 'unanswered_purchases') required.push('procurementDone', 'procurementReplyDate')
   const missing = required.filter(key => !fields[key])
   if (missing.length) return { kind: 'missing', fields: missing }
   const options = purchaseOptions(view.fields.find(field => field.id === fields.makeOrBuy))
@@ -160,7 +168,9 @@ export async function readProcurementFollowUp(
     })
   }
   return {
-    kind: 'answer', choice, canSaveView: view.meta.permissions.viewPermissions?.[viewId]?.canConfigure === true, viewName: view.view.name, reviewed, matched,
+    kind: 'answer', choice,
+    canSaveView: intent !== 'unanswered_unfinished_purchases' && view.meta.permissions.viewPermissions?.[viewId]?.canConfigure === true,
+    viewName: view.view.name, reviewed, matched,
     distinctMaterials: hasReliableIds ? materials.size : null, rows,
   }
 }

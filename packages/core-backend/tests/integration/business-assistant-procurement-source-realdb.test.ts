@@ -81,6 +81,34 @@ describe.skipIf(!process.env.DATABASE_URL)('procurement source identity and hist
     await expect(resolveAssistantProcurementSource(q, buyer, { ...source, projectNo: 'another-project' })).rejects.toThrow(AssistantProcurementSourceUnavailable)
   })
 
+  it('intersects unanswered and unfinished within the original view and current row permissions', async () => {
+    const intersection = { ...source, intent: 'unanswered_unfinished_purchases' } as const
+    const additions = [
+      ['answered-later', '  ', false], ['complete', '', true], ['undetermined', null, null],
+      ['malformed-done', '', 'false'], ['malformed-reply', false, false],
+    ] as const
+    try {
+      for (const [id, reply, done] of additions) {
+        await q('INSERT INTO meta_records(id,sheet_id,data) VALUES($1,$2,$3::jsonb)', [key(id), sheetId, JSON.stringify({
+          [field('projectNo')]: projectNo, [field('active')]: true, [field('makeOrBuy')]: '外购',
+          [field('componentName')]: id, [field('procurementReply')]: reply, [field('procurementDone')]: done, [field('rank')]: 10,
+        })])
+      }
+      const result = await resolveAssistantProcurementSource(q, buyer, intersection)
+      expect(result.records.map(row => row.label)).toEqual(['answered-later', 'denied', 'pending'])
+      const restricted = await resolveAssistantProcurementSource(q, viewer, intersection)
+      expect(restricted.records.map(row => row.label)).toEqual(['answered-later', 'pending'])
+      await q('UPDATE meta_views SET filter_info=$2::jsonb WHERE id=$1', [viewId, JSON.stringify({
+        conditions: [{ fieldId: field('componentName'), operator: 'is', value: 'pending' }],
+      })])
+      const narrowed = await resolveAssistantProcurementSource(q, viewer, intersection)
+      expect(narrowed.records.map(row => row.id)).toEqual([key('pending')])
+    } finally {
+      await q("UPDATE meta_views SET filter_info='{}'::jsonb WHERE id=$1", [viewId])
+      await q('DELETE FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheetId, additions.map(([id]) => key(id))])
+    }
+  })
+
   it('requires original filter and sort permissions even if the shared view subsequently changes', async () => {
     const initial = await load()
     await q("UPDATE meta_views SET sort_info='{}' WHERE id=$1", [viewId])

@@ -16,6 +16,7 @@ vi.mock('../src/multitable/api/businessAssistantDrafts', () => ({ previewAssista
 vi.mock('../src/multitable/api/client', () => ({ multitableClient: { listBases: vi.fn(), interpretStockPreparationAssistant: vi.fn() } }))
 
 const target = { sheetId: 'source', viewId: 'fill' }
+const currentBoard = { projectNo: 'P1', tenantId: 'test', assistantEnabled: true, fillTarget: target, pullTargetReady: true } as StockPreparationProjectBoard
 const source = { ...target, projectNo: 'P1', purchaseOption: 'option-buy', intent: 'unanswered_purchases' } as const
 const choice = { ...target, fieldId: 'selector-field', projectFieldId: 'project-field', value: 'option-buy' }
 const answer = {
@@ -34,9 +35,14 @@ let dispose: () => void
 
 async function mount() {
   const project = ref('P1')
+  const activeView = ref(target.viewId)
+  const workspace = ref('W1')
   const opened = vi.fn()
   const root = document.createElement('div')
-  const app = createApp({ setup: () => () => h(Assistant, { target, scope: {}, projectNo: project.value, onOpenMultitable: opened }) })
+  const app = createApp({ setup: () => () => h(Assistant, {
+    target: { ...target, viewId: activeView.value }, scope: { workspaceId: workspace.value },
+    projectNo: project.value, onOpenMultitable: opened,
+  }) })
   app.mount(root)
   dispose = () => app.unmount()
   root.querySelector<HTMLButtonElement>('[data-testid="open-stock-prep-assistant"]')!.click()
@@ -51,6 +57,9 @@ async function mount() {
   async function start() {
     ask('哪些外购项还没回复？')
     await vi.waitFor(() => expect(root.textContent).toContain('合成部件'))
+    await previewCurrent()
+  }
+  async function previewCurrent() {
     ask('把这些做成今天的跟进表。')
     await vi.waitFor(() => expect(root.querySelectorAll('select option')).toHaveLength(3))
     const form = root.querySelector('[data-test=procurement-follow-up-table] form')!
@@ -64,12 +73,12 @@ async function mount() {
     await nextTick()
     form.dispatchEvent(new Event('submit', { cancelable: true }))
   }
-  return { root, project, opened, ask, button, start }
+  return { root, project, activeView, workspace, opened, ask, button, start, previewCurrent }
 }
 
 beforeEach(() => {
   vi.resetAllMocks()
-  board.mockResolvedValue({ projectNo: 'P1', tenantId: 'test', assistantEnabled: true, fillTarget: target, pullTargetReady: true } as StockPreparationProjectBoard)
+  board.mockResolvedValue(currentBoard)
   query.mockResolvedValue({ ...answer, rows: [...answer.rows] })
   list.mockResolvedValue({ bases: [{ id: 'base-1', name: 'Base A' }, { id: 'base-2', name: 'Base B' }] })
   preview.mockResolvedValue({
@@ -80,7 +89,226 @@ beforeEach(() => {
 })
 afterEach(() => dispose?.())
 
+describe('project-bound purchase conversation', () => {
+  const combined = 'unanswered_unfinished_purchases'
+  const context = (root: HTMLElement) => root.querySelector('[data-testid="purchase-context"]')?.textContent
+
+  it('revalidates the chosen option and both predicates on every follow-up, including deadline guidance', async () => {
+    const purchased = { ...choice, value: '外购' }
+    query.mockResolvedValueOnce({ kind: 'choose', source: choice, options: ['外购', '自制'] })
+      .mockResolvedValue({ ...answer, choice: purchased, rows: [...answer.rows], canSaveView: true })
+    const panel = await mount()
+    panel.ask('查未回复')
+    await vi.waitFor(() => expect(panel.button('外购')).toBeTruthy())
+    panel.ask('只看外购的')
+    await vi.waitFor(() => expect(panel.button('其中哪些还没完成？')).toBeTruthy())
+    panel.button('其中哪些还没完成？')!.click()
+    await vi.waitFor(() => expect(context(panel.root)).toContain('未回复且未完成'))
+    expect(panel.button('保存共享筛选视图')).toBeUndefined()
+    panel.ask('保存筛选视图')
+    await nextTick()
+    expect(panel.root.textContent).toContain('暂不能保存为共享筛选视图')
+    expect(previewAssistantSharedView).not.toHaveBeenCalled()
+    panel.ask('还有几条？')
+    await vi.waitFor(() => expect(panel.root.querySelector('[data-testid="purchase-count"]')?.textContent).toMatch(/命中\s*1\s*行/))
+    expect(panel.root.textContent?.match(/命中\s*1\s*行/g)).toHaveLength(1)
+    expect(panel.button('还有几条？')).toBeUndefined()
+    panel.ask('其中哪些已经逾期')
+    await vi.waitFor(() => expect(panel.root.querySelector('[data-testid="purchase-deadline-hint"]')?.textContent).toContain('打开对应的跟进表'))
+    expect(panel.root.textContent).toContain('下方采购结果仍按原条件显示')
+    expect(context(panel.root)).toContain('未回复且未完成')
+    expect(query.mock.calls.map(([intent]) => intent)).toEqual([source.intent, source.intent, combined, combined, combined])
+    for (const [, projectNo, scope, option] of query.mock.calls.slice(1)) {
+      expect({ projectNo, scope, option }).toEqual({ projectNo: 'P1', scope: target, option: purchased })
+    }
+    expect(board).toHaveBeenCalledTimes(5)
+    await panel.previewCurrent()
+    await vi.waitFor(() => expect(preview).toHaveBeenCalledWith(
+      'base-2', '今日采购跟进', { ...source, intent: combined, purchaseOption: '外购' }, expect.any(Function),
+    ))
+    expect(multitableClient.interpretStockPreparationAssistant).not.toHaveBeenCalled()
+    expect(commit).not.toHaveBeenCalled()
+  })
+
+  it('narrows in reverse order in English and refreshes counts instead of replaying prior rows', async () => {
+    const panel = await mount()
+    panel.ask('Which purchases are unfinished?')
+    await vi.waitFor(() => expect(context(panel.root)).toContain('未完成'))
+    panel.ask('Which of these are awaiting a reply?')
+    await vi.waitFor(() => expect(context(panel.root)).toContain('未回复且未完成'))
+    query.mockResolvedValueOnce({ ...answer, matched: 0, distinctMaterials: 0, rows: [] })
+    panel.ask('How many are left?')
+    await vi.waitFor(() => expect(panel.root.textContent).toMatch(/命中\s*0\s*行/))
+    expect(panel.root.textContent).not.toContain('合成部件')
+    expect(query.mock.calls.map(([intent]) => intent)).toEqual(['unfinished_purchases', combined, combined])
+    expect(query.mock.calls[2][3]).toEqual(choice)
+    panel.ask('把这些做成跟进表')
+    await nextTick()
+    expect(list).not.toHaveBeenCalled()
+    expect(multitableClient.interpretStockPreparationAssistant).not.toHaveBeenCalled()
+  })
+
+  it('answers overdue variants locally without replacing the combined selection', async () => {
+    const panel = await mount()
+    panel.ask('查未回复')
+    await vi.waitFor(() => expect(context(panel.root)).toContain('未回复'))
+    panel.ask('其中哪些还没完成')
+    await vi.waitFor(() => expect(context(panel.root)).toContain('未回复且未完成'))
+    for (const text of ['其中哪些已逾期', '哪些已逾期', '已逾期', '只看逾期', '哪些逾期', 'Which ones are overdue?']) {
+      const reads = query.mock.calls.length
+      panel.ask(text)
+      await vi.waitFor(() => {
+        expect(query).toHaveBeenCalledTimes(reads + 1)
+        expect(panel.root.textContent).toContain('逾期按跟进截止日判断')
+        expect(context(panel.root)).toContain('未回复且未完成')
+      })
+    }
+    expect(query.mock.calls.slice(2).map(([intent]) => intent)).toEqual(Array(6).fill(combined))
+    expect(multitableClient.interpretStockPreparationAssistant).not.toHaveBeenCalled()
+  })
+
+  it('reuses a confirmed nonstandard choice for a fresh purchase question without forcing an intersection', async () => {
+    const panel = await mount()
+    panel.ask('查未回复')
+    await vi.waitFor(() => expect(panel.root.textContent).toContain('合成部件'))
+    panel.ask('查未完成')
+    await vi.waitFor(() => expect(context(panel.root)).toContain('未完成'))
+    expect(context(panel.root)).not.toContain('未回复')
+    expect(query.mock.calls[1][3]).toEqual(choice)
+    query.mockResolvedValueOnce({ kind: 'choose', source: choice, options: ['新的采购类型'] })
+    panel.ask('重新查询')
+    await vi.waitFor(() => expect(panel.button('新的采购类型')).toBeTruthy())
+    expect(panel.root.textContent).not.toContain(choice.value)
+    expect(panel.root.textContent).not.toContain('合成部件')
+  })
+
+  it.each(['reset', 'close', 'view', 'workspace', 'session'])('clears the prior scope on %s', async action => {
+    const panel = await mount()
+    panel.ask('查未回复')
+    await vi.waitFor(() => expect(panel.root.textContent).toContain('合成部件'))
+    if (action === 'reset') panel.button('重新开始')!.click()
+    if (action === 'view') panel.activeView.value = 'another-view'
+    if (action === 'workspace') panel.workspace.value = 'W2'
+    if (action === 'session') {
+      const original = localStorage.getItem('auth_token')
+      try {
+        localStorage.setItem('auth_token', 'synthetic-next-session')
+        notifyAuthPrincipalChange()
+        await Promise.resolve()
+        await nextTick()
+        expect(context(panel.root)).toBeUndefined()
+      } finally {
+        if (original === null) localStorage.removeItem('auth_token')
+        else localStorage.setItem('auth_token', original)
+        notifyAuthPrincipalChange()
+        await Promise.resolve()
+      }
+    }
+    if (action === 'close') {
+      panel.root.querySelector<HTMLButtonElement>('[data-testid="assistant-close"]')!.click()
+      await nextTick()
+      panel.root.querySelector<HTMLButtonElement>('[data-testid="open-stock-prep-assistant"]')!.click()
+    }
+    await nextTick()
+    expect(context(panel.root)).toBeUndefined()
+    panel.ask('其中哪些还没完成')
+    await nextTick()
+    expect(panel.root.textContent).toContain('请先查询当前项目')
+    expect(panel.root.textContent).not.toContain('合成部件')
+    expect(query).toHaveBeenCalledOnce()
+    expect(multitableClient.interpretStockPreparationAssistant).not.toHaveBeenCalled()
+  })
+
+  it.each([{ tenantId: 'different' }, { fillTarget: { ...target, viewId: 'different' } }, { assistantEnabled: false }])(
+    'forgets results if the server changes the authorized board between turns', async change => {
+      const panel = await mount()
+      panel.ask('查未回复')
+      await vi.waitFor(() => expect(panel.root.textContent).toContain('合成部件'))
+      board.mockResolvedValueOnce({ ...currentBoard, ...change })
+      panel.ask('还有几条')
+      await vi.waitFor(() => expect(panel.root.textContent).toContain('当前无法读取'))
+      expect(panel.root.textContent).not.toContain('合成部件')
+      expect(context(panel.root)).toBeUndefined()
+      expect(query).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('drops an in-flight refinement on a project switch', async () => {
+    const panel = await mount()
+    panel.ask('查未回复')
+    await vi.waitFor(() => expect(panel.root.textContent).toContain('合成部件'))
+    let finish!: (reply: Awaited<ReturnType<typeof readProcurementFollowUp>>) => void
+    query.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    panel.ask('其中哪些还没完成')
+    await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(2))
+    expect(panel.root.textContent).not.toContain('合成部件')
+    panel.project.value = 'P2'
+    await nextTick()
+    expect(query.mock.calls[1][4]()).toBe(false)
+    finish({ ...answer, rows: [...answer.rows] })
+    await Promise.resolve()
+    await nextTick()
+    expect(context(panel.root)).toBeUndefined()
+    expect(panel.root.textContent).not.toContain('合成部件')
+  })
+})
+
 describe('project-board follow-up table', () => {
+  it('keeps a chosen destination and pending draft until cancellation, then permits another question', async () => {
+    query.mockResolvedValueOnce({ ...answer, rows: [...answer.rows], canSaveView: true })
+    const panel = await mount()
+    panel.ask('查未回复')
+    await vi.waitFor(() => expect(panel.button('把这些做成跟进表')).toBeTruthy())
+    panel.button('把这些做成跟进表')!.click()
+    await vi.waitFor(() => expect(panel.root.querySelectorAll('select option')).toHaveLength(3))
+    const base = panel.root.querySelector('select')!
+    base.value = 'base-2'
+    base.dispatchEvent(new Event('change'))
+    await nextTick()
+    expect(panel.root.textContent).toContain('请先完成或取消')
+    expect(panel.root.querySelector('input')!.disabled).toBe(true)
+    for (const label of ['查询', '还有几条？', '其中哪些还没完成？', '重新开始', '合成部件', '保存共享筛选视图', '当前项目有多少有效备料行？']) {
+      expect(panel.button(label)?.disabled, label).toBe(true)
+      panel.button(label)!.click()
+    }
+    panel.ask('重新开始')
+    await nextTick()
+    expect(panel.root.querySelector('select')?.value).toBe('base-2')
+    expect(board).toHaveBeenCalledOnce()
+    panel.button('取消')!.click()
+    await nextTick()
+    expect(panel.root.querySelector('input')!.disabled).toBe(false)
+    panel.button('还有几条？')!.click()
+    await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(2))
+  })
+
+  it('preserves the preview and prevents dismissal while the table commit is pending', async () => {
+    let finish!: (result: Awaited<ReturnType<typeof commitAssistantFollowUp>>) => void
+    commit.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const panel = await mount()
+    await panel.start()
+    await vi.waitFor(() => expect(panel.button('确认创建并打开跟进表')).toBeTruthy())
+    panel.ask('还有几条')
+    await nextTick()
+    expect(panel.root.textContent).toContain('服务器核定部件')
+    panel.button('确认创建并打开跟进表')!.click()
+    await nextTick()
+    expect(panel.root.textContent).toContain('正在提交')
+    expect(panel.button('关闭')!.disabled).toBe(true)
+    expect(panel.button('取消')!.disabled).toBe(true)
+    const launch = panel.root.querySelector<HTMLButtonElement>('[data-testid="open-stock-prep-assistant"]')!
+    expect(launch.disabled).toBe(true)
+    panel.root.querySelector('aside')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    launch.click()
+    panel.ask('还有几条')
+    await nextTick()
+    expect(commit.mock.calls[0][1]()).toBe(true)
+    expect(query).toHaveBeenCalledOnce()
+    finish({ baseId: 'base-2', sheetId: 'new-sheet', viewId: 'v', replayed: false })
+    await vi.waitFor(() => expect(panel.opened).toHaveBeenCalledWith({ sheetId: 'new-sheet', viewId: 'v' }))
+    expect(panel.button('关闭')!.disabled).toBe(false)
+  })
+
   it.each(['只看外购', 'Save a shared filtered view!', '把这些做成今天的跟进表。'])(
     'keeps "%s" local after a project switch and asks for a new purchase query',
     async command => {
@@ -270,6 +498,32 @@ describe('project-board shared procurement grid', () => {
     await nextTick()
     panel.root.querySelector('.shared-view form')!.dispatchEvent(new Event('submit', { cancelable: true }))
   }
+
+  it('protects the shared draft through confirmation but clears it on a real view change', async () => {
+    previewShared.mockResolvedValueOnce(shared)
+    let finish!: (result: Awaited<ReturnType<typeof commitAssistantSharedView>>) => void
+    commitShared.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const panel = await mount()
+    await start(panel)
+    await vi.waitFor(() => expect(panel.button('确认保存并打开共享视图')).toBeTruthy())
+    expect(panel.button('把这些做成跟进表')!.disabled).toBe(true)
+    expect(panel.button('重新开始')!.disabled).toBe(true)
+    panel.ask('还有几条')
+    await nextTick()
+    panel.button('确认保存并打开共享视图')!.click()
+    await nextTick()
+    expect(panel.button('关闭')!.disabled).toBe(true)
+    expect(board).toHaveBeenCalledOnce()
+    panel.activeView.value = 'new-view'
+    await nextTick()
+    expect(commitShared.mock.calls[0][1]()).toBe(false)
+    finish({ sheetId: target.sheetId, viewId: 'saved', replayed: false })
+    await Promise.resolve()
+    await nextTick()
+    expect(panel.opened).not.toHaveBeenCalled()
+    expect(panel.button('关闭')!.disabled).toBe(false)
+    expect(panel.root.textContent).not.toContain('合成部件')
+  })
 
   it('offers only users with view configuration rights a live shared grid', async () => {
     const panel = await mount()

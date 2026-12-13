@@ -25,7 +25,7 @@ const objectId = z.string().min(1).max(50)
 export const assistantProcurementSourceSchema = z.object({
   sheetId: objectId, viewId: objectId, projectNo: z.string().trim().min(1).max(200),
   purchaseOption: z.string().min(1).max(256),
-  intent: z.enum(['unanswered_purchases', 'unfinished_purchases']),
+  intent: z.enum(['unanswered_purchases', 'unfinished_purchases', 'unanswered_unfinished_purchases']),
 }).strict()
 export type AssistantProcurementSource = z.infer<typeof assistantProcurementSourceSchema>
 export const assistantFollowUpSourceSchema = z.union([assistantProcurementSourceSchema, z.object({
@@ -53,6 +53,8 @@ const scanLimit = 10000
 const storedScalars = new Set(['string', 'longText', 'select', 'boolean', 'number', 'date', 'dateTime', 'currency', 'rating', 'percent', 'duration'])
 const digest = (data: unknown) => createHash('sha256').update(JSON.stringify(data)).digest('hex')
 const label = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null
+const needsUnfinished = (intent: AssistantFollowUpSource['intent']) =>
+  intent === 'unfinished_purchases' || intent === 'unanswered_unfinished_purchases'
 
 export async function resolveAssistantProcurementContext(
   query: QueryFn, session: ResolvedRequestAccess, source: AssistantFollowUpSource,
@@ -101,7 +103,7 @@ export async function resolveAssistantProcurementContext(
     ? [bindings.projectNo, bindings.active, bindings.componentCode, bindings.componentSourceId, bindings.parentSourceId, bindings.path,
       bindings.sourceVersion, bindings.lastPlmRefreshRunId, bindings.idempotencyKey, ...(occurrence?.lastPlmRefreshAt ? [bindings.lastPlmRefreshAt] : [])]
     : [bindings.projectNo, bindings.active, bindings.makeOrBuy, bindings.procurementReply]
-  if (intent === 'unfinished_purchases') required.push(bindings.procurementDone, bindings.procurementReplyDate)
+  if (needsUnfinished(intent)) required.push(bindings.procurementDone, bindings.procurementReplyDate)
   const visible = occurrenceRead ? [bindings.projectNo, bindings.componentCode] : required.filter(id => id !== bindings.active)
   if (required.some(id => !id) || visible.some(id => !id || !display[id]?.visible)) unavailable()
   const fieldMap = new Map(fields.map(f => [f.id, f]))
@@ -214,7 +216,8 @@ export async function resolveAssistantProcurementSource(
       const reply = row.data[bindings.procurementReply!]
       if (row.data[bindings.active!] === false || row.data[bindings.makeOrBuy!] !== source.purchaseOption
         || (reply != null && typeof reply !== 'string')) return []
-      if (intent === 'unfinished_purchases' ? row.data[bindings.procurementDone!] !== false : !!label(reply)) return []
+      if (needsUnfinished(intent) && row.data[bindings.procurementDone!] !== false) return []
+      if (intent !== 'unfinished_purchases' && label(reply)) return []
     }
     // A BOM position still requires a readable, nonblank code before export masking.
     const visibleCode = codeField ? label(row.data[codeField]) : null
