@@ -318,6 +318,75 @@ test.describe('Qian bilingual purchase questions', () => {
       .toEqual([{ ...scope, limit: '1' }, filtered, filtered, filtered])
     expectNoUnmockedRoutes(api)
   })
+
+  test('offers a fresh purchase count without silently dropping an unsupported filter', async ({ page }, testInfo) => {
+    const api = await openHarness(page, purchaseView)
+    api.state.modelAvailable = false
+    await page.getByRole('button', { name: 'Ask Qian', exact: true }).click()
+    const panel = page.getByRole('dialog', { name: 'Qian', exact: true })
+    const input = panel.getByRole('textbox', { name: 'Question about this project' })
+    const status = panel.getByRole('status')
+    const choices = status.getByTestId('purchase-retry')
+    const question = 'Count only my rush purchases.'
+    const selected = 'How many purchases have no reply?'
+    await ask(input, question)
+    await expect(input).toHaveValue(question)
+    await expect(status.getByText(/Previous filters won’t carry over/)).toBeVisible()
+    await expect(choices.getByRole('button')).toHaveText([selected, 'How many purchases are unfinished?'])
+    await expect(choices).toBeInViewport({ ratio: 1 })
+    await expect(status.locator('li')).toHaveCount(0)
+    const before = [`GET ${board(qianProjects.first)}`, `POST ${interpret}`]
+    expect(api.calls.map(requestKey)).toEqual(before)
+    await page.screenshot({ path: testInfo.outputPath('qian-purchase-retry.png') })
+
+    await choices.getByRole('button', { name: selected, exact: true }).click()
+    await expect(input).toHaveValue(selected)
+    await expect(choices).toHaveCount(0)
+    await status.getByRole('button', { name: business.purchaseOption, exact: true }).click()
+    await expect(status.getByTestId('purchase-count')).toHaveText('Reviewed 4 active rows on this page, with 2 matches.')
+    await expect(status.locator('li button')).toHaveText(['Part A', 'Part C'])
+    const reads = [`GET ${board(qianProjects.first)}`, `GET ${policy}`, `GET ${view}`]
+    expect(api.calls.map(requestKey)).toEqual([...before, ...reads, ...reads])
+    expectNoUnmockedRoutes(api)
+  })
+})
+
+test.describe('Qian purchase choices in Chinese', () => {
+  test.use({ locale: 'zh-CN', viewport: { width: 360, height: 800 } })
+
+  test('replaces a filtered request with an explicit count and allows a narrower follow-up', async ({ page }, testInfo) => {
+    const api = await openHarness(page, purchaseView)
+    api.state.modelAvailable = false
+    await page.getByRole('button', { name: '问小千', exact: true }).click()
+    const panel = page.getByRole('dialog', { name: '小千', exact: true })
+    const input = panel.getByRole('textbox', { name: '当前项目的问题' })
+    const status = panel.getByRole('status')
+    const choices = status.getByTestId('purchase-retry')
+    await ask(input, '只算我负责的加急采购，有多少？')
+    await expect(status.getByText(/新查询不会沿用原来的筛选条件/)).toBeVisible()
+    const selected = '有几条采购还没完成？'
+    await expect(choices.getByRole('button')).toHaveText(['有几条采购还没回复？', selected])
+    await expect(choices).toBeInViewport({ ratio: 1 })
+    const before = [`GET ${board(qianProjects.first)}`, `POST ${interpret}`]
+    expect(api.calls.map(requestKey)).toEqual(before)
+    await page.screenshot({ path: testInfo.outputPath('zh-purchase-retry.png') })
+
+    await choices.getByRole('button', { name: selected, exact: true }).click()
+    await expect(input).toHaveValue(selected)
+    await status.getByRole('button', { name: business.purchaseOption, exact: true }).click()
+    const count = status.getByTestId('purchase-count')
+    const rows = status.locator('li button')
+    await expect(count.locator('strong')).toHaveText('2')
+    await expect(rows).toHaveText(['Part B', 'Part A'])
+    await ask(input, '其中还有几条没回音？')
+    await expect(count.locator('strong')).toHaveText('1')
+    await expect(rows).toHaveText(['Part A'])
+    await expect(count).toBeInViewport()
+    await page.screenshot({ path: testInfo.outputPath('zh-purchase-count.png') })
+    const reads = [`GET ${board(qianProjects.first)}`, `GET ${policy}`, `GET ${view}`]
+    expect(api.calls.map(requestKey)).toEqual([...before, ...reads, ...reads, ...reads])
+    expectNoUnmockedRoutes(api)
+  })
 })
 
 test.describe('Qian project and access changes', () => {

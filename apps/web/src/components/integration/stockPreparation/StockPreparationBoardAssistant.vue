@@ -51,6 +51,17 @@
         <p v-else-if="notice === 'batch'">
           {{ t('“上一批”指归档快照还是现场拉取？请选择下方对应的变化问题。', 'Does the previous batch mean an archived snapshot or a live pull? Choose the corresponding change question below.') }}
         </p>
+        <template v-else-if="purchaseRetry && !creating">
+          <p>{{ notice === 'interpretation-unavailable'
+            ? t('暂时无法解析输入的问题。', 'Free-text questions are temporarily unavailable.')
+            : t('我没能确定你想查哪些采购项。', 'I couldn’t tell which purchases you meant.') }}</p>
+          <p>{{ t('可重新统计本项目中可见的外购项。新查询不会沿用原来的筛选条件。', 'Start a new count of visible purchases in this project. Previous filters won’t carry over.') }}</p>
+          <div class="board-assistant__questions" data-testid="purchase-retry">
+            <button v-for="item in retryQuestions" :key="item.id" type="button" @click="retryPurchase(item)">
+              {{ t(item.zh, item.en) }}
+            </button>
+          </div>
+        </template>
         <p v-else-if="notice === 'unsupported'">
           {{ t('请选择下方的常用问题，查询项目看板或核对采购跟进记录。', 'Choose a question below to read the project board or check purchase follow-ups.') }}
         </p>
@@ -205,7 +216,7 @@ import { useLocale } from '../../../composables/useLocale'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import {
   BOARD_QUESTIONS, answerBoardQuestion, isChangeQuestion, isProcurementQuestion, routeBoardQuestion, type PurchaseCommand,
-  type ProjectSummaryQuestionId, type ChangeQuestionId,
+  type ProjectSummaryQuestionId, type ChangeQuestionId, type ProcurementQuestionId,
 } from '../../../services/integration/stockPreparation/boardAssistant'
 import { isPurchaseCountRequest } from '../../../services/integration/stockPreparation/purchaseLanguage'
 import { readStockPreparationProjectBoard, type StockPreparationProjectBoard, type StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
@@ -227,9 +238,15 @@ const emit = defineEmits<{ 'open-multitable': [target: StockPreparationFillTarge
 const { locale } = useLocale()
 const t = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 const label = (pair: readonly [string, string]) => t(pair[0], pair[1])
-type Question = typeof BOARD_QUESTIONS[number]
+const retryQuestions = [
+  { id: 'unanswered_purchases', zh: '有几条采购还没回复？', en: 'How many purchases have no reply?' },
+  { id: 'unfinished_purchases', zh: '有几条采购还没完成？', en: 'How many purchases are unfinished?' },
+] as const satisfies readonly { id: ProcurementQuestionId; zh: string; en: string }[]
+type RetryQuestion = typeof retryQuestions[number]
+type Question = typeof BOARD_QUESTIONS[number] | RetryQuestion
 type Interpretation = { item: Question; question: string; session: string; tenantId: string; target: StockPreparationFillTarget }
 const suggestion = shallowRef<Interpretation | null>(null)
+const purchaseRetry = shallowRef<Omit<Interpretation, 'item'> | null>(null)
 const operations = shallowRef<{ data: Extract<Awaited<ReturnType<typeof readOperationsAnswer>>, { kind: 'answer' }>; readAt: Date } | null>(null)
 const panelId = useId()
 const assistantTrigger = ref<InstanceType<typeof AssistantLauncher> | null>(null)
@@ -290,6 +307,7 @@ function reset() {
   generation++
   operations.value = null
   suggestion.value = null
+  purchaseRetry.value = null
   review.value = null
   drawing.value = ''
   reviewTarget = null
@@ -307,6 +325,7 @@ watch(() => [props.projectNo, props.scope.tenantId, props.scope.workspaceId, pro
 watch(question, () => {
   questionVersion++
   suggestion.value = null
+  purchaseRetry.value = null
   followUpHint.value = null
 }, { flush: 'sync' })
 function sessionChanged() {
@@ -442,6 +461,11 @@ async function interpretQuestion(submitted: string) {
     const source = { tenantId: board.tenantId, target: { ...target } }
     const result = await multitableClient.interpretStockPreparationAssistant(source.target.sheetId, submitted)
     if (!isCurrent()) return
+    // A topic match can offer new questions, never select an intent or start a read.
+    if (result.intent === 'clarify' && typeof result.available === 'boolean'
+      && /采购|外购|外采|供应商|买料|\b(?:purchases?|purchasing|purchased|procurement|suppliers?|vendors?|buyers?)\b/i.test(submitted)) {
+      purchaseRetry.value = { question: submitted, session, ...source }
+    }
     if (result.available !== true) {
       notice.value = 'interpretation-unavailable'
       return
@@ -454,6 +478,14 @@ async function interpretQuestion(submitted: string) {
   } finally {
     if (current === generation) busy.value = false
   }
+}
+
+function retryPurchase(item: RetryQuestion) {
+  const retry = purchaseRetry.value
+  if (sessionChanged() || !retry || busy.value || creating.value || retry.question !== question.value
+    || retry.session !== readAuthSessionSignature()) return
+  question.value = t(item.zh, item.en)
+  void ask({ ...retry, question: question.value, item }, { showCount: true })
 }
 
 function acceptInterpretation() {
@@ -507,6 +539,7 @@ async function ask(request: Question['id'] | PurchaseIntent | Interpretation, op
   followUpHint.value = null
   operations.value = null
   suggestion.value = null
+  purchaseRetry.value = null
   changes.value = null
   procurement.value = null
   result.value = null
