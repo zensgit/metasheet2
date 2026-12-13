@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import Ajv from 'ajv'
 import yaml from 'js-yaml'
 import ts from 'typescript'
 import { beforeAll, describe, expect, it } from 'vitest'
@@ -141,6 +142,17 @@ describe('Task OpenAPI parity', () => {
     source = readSource()
   })
 
+  it('rejects enabling daily reminders while explicitly clearing the time zone', () => {
+    const ajv = new Ajv({ strict: false, validateFormats: false })
+    ajv.addSchema(source, 'tasks')
+    const valid = ajv.getSchema('tasks#/paths/~1api~1task-settings/patch/requestBody/content/application~1json/schema')!
+    expect(valid({ dailyReminderEnabled: true, timeZone: null })).toBe(false)
+    expect(valid({ dailyReminderEnabled: true })).toBe(true)
+    expect(valid({ timeZone: null })).toBe(true)
+    expect(valid({ dailyReminderEnabled: true, timeZone: 'UTC' })).toBe(true)
+    expect(valid({ dailyReminderEnabled: false, timeZone: null })).toBe(true)
+  })
+
   it('keeps required and optional task inputs distinct in the generated SDK', () => {
     const file = resolve(openapi, 'dist-sdk/index.d.ts')
     const program = ts.createProgram([file], { noLib: true, types: [], noResolve: true })
@@ -150,7 +162,7 @@ describe('Task OpenAPI parity', () => {
     expect(components).toBeDefined()
     const schemas = checker.getTypeAtLocation(components!).getProperty('schemas')!
     const types = checker.getTypeOfSymbolAtLocation(schemas, source)
-    for (const [input, required] of [['TaskCreate', ['title']], ['TaskReopen', []]] as const) {
+    for (const [input, required] of [['TaskCreate', ['title']], ['TaskReopen', []], ['TaskSettingsPatch', []]] as const) {
       const type = checker.getTypeOfSymbolAtLocation(types.getProperty(input)!, source)
       const properties = type.getProperties()
       expect(properties.length, input).toBeGreaterThan(0)

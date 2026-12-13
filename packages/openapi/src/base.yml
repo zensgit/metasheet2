@@ -9504,6 +9504,11 @@ components:
         dailyReminderEnabled: { type: boolean }
         defaultRemindPolicy: { $ref: '#/components/schemas/TaskReminderPolicy' }
         timeZone: { type: string, nullable: true }
+      not:
+        required: [dailyReminderEnabled, timeZone]
+        properties:
+          dailyReminderEnabled: { type: boolean, enum: [true] }
+          timeZone: { type: string, nullable: true, enum: [null] }
     TaskSettings:
       type: object
       additionalProperties: false
