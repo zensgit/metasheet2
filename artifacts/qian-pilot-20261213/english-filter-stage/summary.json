@@ -1,0 +1,303 @@
+{
+  "scope": "LOCAL_SYNTHETIC_ONLY",
+  "date": "2026-12-13",
+  "baseline": "76dd8e96e33e26d02838ecaa58880e208e9b310f",
+  "assistant": "75e9b4b428fac7e9e0d8c68944a0fdf4b20c8f36",
+  "previousStage": "108cd6e80e0a49c22c85eb7de6422701a973cdb8",
+  "integratedTree": "4840fb514e2e0a75395bf64691176ea360ee7991",
+  "plm": "2687a5b45c508509a0c2c75633fccea30f00b77d",
+  "sharedEnvironmentRead": false,
+  "deployed": false,
+  "customerDataUsed": false,
+  "directAnswers": {
+    "fresh": {
+      "supported": 32,
+      "correct": 30,
+      "byRequest": {
+        "count": {
+          "correct": 16,
+          "total": 16
+        },
+        "list": {
+          "correct": 14,
+          "total": 16
+        }
+      },
+      "boundaries": 16,
+      "falseAccepts": 0,
+      "wrong": 0,
+      "notAnswered": 2
+    },
+    "audit": {
+      "supported": 24,
+      "correct": 24,
+      "byRequest": {
+        "list": {
+          "correct": 12,
+          "total": 12
+        },
+        "count": {
+          "correct": 12,
+          "total": 12
+        }
+      },
+      "boundaries": 8,
+      "falseAccepts": 0,
+      "wrong": 0,
+      "notAnswered": 0
+    },
+    "smoke": {
+      "supported": 24,
+      "correct": 24,
+      "byRequest": {
+        "list": {
+          "correct": 12,
+          "total": 12
+        },
+        "count": {
+          "correct": 12,
+          "total": 12
+        }
+      },
+      "boundaries": 8,
+      "falseAccepts": 0,
+      "wrong": 0,
+      "notAnswered": 0
+    },
+    "english": {
+      "supported": 32,
+      "correct": 30,
+      "byRequest": {
+        "count": {
+          "correct": 15,
+          "total": 16
+        },
+        "list": {
+          "correct": 15,
+          "total": 16
+        }
+      },
+      "boundaries": 16,
+      "falseAccepts": 0,
+      "wrong": 0,
+      "notAnswered": 2,
+      "comparison": {
+        "frozenAt": "2f7ddbf2f12465fbea35e282b6c7a392899c6b78",
+        "sha256": "00b86f9e528f7804f9db1e6708f47a360e42f6cbaa4c95464a67c14a20922ba9",
+        "baselineCorrect": 5,
+        "firstRunAt": "d1aa3aac000627fc77df66f1add7036fe5758f70",
+        "firstRunCorrect": 5,
+        "tunedAfterFirstRun": true
+      }
+    },
+    "recheck": {
+      "supported": 24,
+      "correct": 23,
+      "byRequest": {
+        "list": {
+          "correct": 11,
+          "total": 12
+        },
+        "count": {
+          "correct": 12,
+          "total": 12
+        }
+      },
+      "boundaries": 8,
+      "falseAccepts": 0,
+      "wrong": 0,
+      "notAnswered": 1,
+      "comparison": {
+        "frozenAt": "254532de7331639aa937779ae0e17fb0967a8ba7",
+        "sha256": "a4502629d5e4a5ae471d935693360de5ba8703ce2a8b043818514eba4b7e7f76",
+        "baselineCorrect": 1,
+        "firstRunAt": "5b956ff9a3e90a4047181347848a7442ab7ec2af",
+        "firstRunCorrect": 3,
+        "tunedAfterFirstRun": true
+      }
+    },
+    "spot": {
+      "supported": 16,
+      "correct": 9,
+      "byRequest": {
+        "list": {
+          "correct": 5,
+          "total": 8
+        },
+        "count": {
+          "correct": 4,
+          "total": 8
+        }
+      },
+      "boundaries": 8,
+      "falseAccepts": 0,
+      "wrong": 0,
+      "notAnswered": 7,
+      "comparison": {
+        "frozenAt": "efcdeff6ef10da9dbe0091d230d636d64b6c4acf",
+        "sha256": "f82964419b9dea19e0e6318a41b7c3d40a198dc9ab286bf15c87a8540117d6e1",
+        "baselineCorrect": 6,
+        "firstRunAt": "de612b8df1b13ecbdfcedb0f8872e8a8269fb9c5",
+        "firstRunCorrect": 9,
+        "tunedAfterFirstRun": false
+      }
+    }
+  },
+  "allBoundaries": {
+    "total": 174,
+    "falseAccepts": 0
+  },
+  "offline": "OFFLINE_REGRESSION",
+  "previous": {
+    "single": {
+      "supported": {
+        "total": 150,
+        "correct": 71
+      },
+      "clarify": {
+        "total": 50,
+        "correct": 2
+      },
+      "needsModel": 127,
+      "falseAccepts": 0,
+      "wrong": 0
+    },
+    "holdout": {
+      "supported": {
+        "total": 40,
+        "correct": 37
+      },
+      "clarify": {
+        "total": 20,
+        "correct": 0
+      },
+      "needsModel": 23,
+      "falseAccepts": 0,
+      "wrong": 0
+    },
+    "blind": {
+      "supported": {
+        "total": 40,
+        "correct": 39
+      },
+      "clarify": {
+        "total": 20,
+        "correct": 2
+      },
+      "needsModel": 19,
+      "falseAccepts": 0,
+      "wrong": 0
+    },
+    "validation": {
+      "supported": {
+        "total": 40,
+        "correct": 38
+      },
+      "clarify": {
+        "total": 20,
+        "correct": 1
+      },
+      "needsModel": 21,
+      "falseAccepts": 0,
+      "wrong": 0,
+      "byRequest": {
+        "count": {
+          "total": 20,
+          "correct": 20
+        },
+        "list": {
+          "total": 20,
+          "correct": 18
+        }
+      }
+    }
+  },
+  "dialogues": {
+    "total": 50,
+    "passed": 50,
+    "turns": 193,
+    "verifiedTurns": 193,
+    "bySuite": {
+      "board": {
+        "total": 30,
+        "passed": 30
+      },
+      "follow": {
+        "total": 20,
+        "passed": 20
+      }
+    },
+    "accuracy": 1,
+    "exactResultsVerified": true
+  },
+  "enterprise": {
+    "readiness": "disabled",
+    "mode": "OFFLINE_PLAN",
+    "questions": 60,
+    "questionSetSha256": "e6f03ad24bb76176f88b20374006b4bf88925c208f65c044df049616185fd6c1",
+    "attempted": 0,
+    "realAccuracy": null,
+    "realP95Ms": null,
+    "localUnresolved": 21
+  },
+  "verification": {
+    "frontendVitest": 1236,
+    "assistantBackend": 102,
+    "manualRowRelatedBackend": 791,
+    "node": 196,
+    "python": 19,
+    "chromiumMocked": 18,
+    "webTypeCheck": true,
+    "scopedLint": true,
+    "webProductionBuild": true,
+    "webChunkSizeWarning": true,
+    "backendProductionBuild": true
+  },
+  "postgresql": {
+    "version": "16.15",
+    "ciExclusions": 6,
+    "previouslyApplied": 513,
+    "applied": 514,
+    "pending": 0,
+    "secondRunApplied": 0,
+    "nextMigration": "zzzz20261213090000_business_assistant_follow_up_due_date",
+    "legacyRowsPreserved": 2,
+    "oldReceiptPreserved": true,
+    "unusedRollbackAndReapply": true,
+    "rollbackRefusedForDate": true,
+    "rollbackRefusedForNewReceipt": true,
+    "assistantSuites": 5,
+    "assistantPassed": 67,
+    "manualRowsSuitePassed": 80,
+    "skipped": 0
+  },
+  "integratedBrowser": {
+    "viteDevelopment": {
+      "tree": "643f86cc59761655a1130982a8a56db587ca075f",
+      "passed": 1,
+      "attempted": 4,
+      "outcomes": [
+        "VIEW_ASSISTANT_ENTRY_UNAVAILABLE",
+        "PASSED",
+        "STOCK_POSITION_UNAVAILABLE",
+        "VIEW_ASSISTANT_ENTRY_UNAVAILABLE"
+      ],
+      "proxyFailureCounts": [
+        1,
+        0,
+        26,
+        35
+      ],
+      "rootCauseConfirmed": false
+    },
+    "productionPreview": {
+      "passed": 2,
+      "attempted": 2,
+      "firstBeforeOutputLocationCheck": true,
+      "secondAtIntegratedTree": true,
+      "identicalReports": true,
+      "report": "cross-system.json"
+    },
+    "allServicesStopped": true
+  }
+}
