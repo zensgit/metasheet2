@@ -115,15 +115,8 @@
 // first" into this component's two-state shape, so the outgoing principal's number never lingers
 // for the width of the new read.
 //
-// NOW REPOINTED at `todo:counts-updated` (`useTodoCountsRealtime`, `../../todo/`) instead of
-// `approval:counts-updated` — the former is computed by `pendingSourceRegistry.countPendingForUser`,
-// the SAME function `getTodoCount()` above reads; the latter is computed by
-// `approval-realtime.ts`'s `computeApprovalPendingCounts`, a pre-existing, KNOWN-DIVERGENT second
-// copy of the pending predicate (missing the handler-node exclusion) — subscribing to both would
-// re-admit that divergence into the rendered number. `handleCountsUpdated` reuses `applyResult()`
-// (the SAME function `refresh()` calls) rather than inventing its own degraded/unavailable check,
-// per the file-level "does NOT自行判断可见性" note above — the earlier version of this handler set
-// `isUnavailable.value = false` unconditionally, which was itself a second, divergent judgment.
+// Subscribe to one event only. The to-do push and getTodoCount() both use the pending
+// source registry. applyResult() handles unavailable sources on both paths.
 //
 // PARTIALLY covered by a session guard, one gap left open and re-attributed correctly (the prior
 // note here blamed "the realtime trigger point" — that unit is done now, and was never actually

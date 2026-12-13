@@ -167,6 +167,7 @@ import { poolManager } from '../../src/integration/db/connection-pool'
 // is outside `tsconfig.json`'s `include` — `**/*.test.ts` only — so `tsc --noEmit` never sees it).
 import { pool as approvalServicePgPool } from '../../src/db/pg'
 import { pendingSourceRegistry, type PendingItem } from '../../src/services/pending-source-registry'
+import { buildApprovalCountsUpdatedPayload } from '../../src/services/approval-realtime'
 import { approvalPendingSource, APPROVAL_PENDING_SOURCE_NAME } from '../../src/services/approval-pending-source'
 import type { Pool } from 'pg'
 
@@ -1078,6 +1079,20 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
   })
 
   describe('A0 — shared query golden values (?sourceSystem=all, the real badge/center request shape)', () => {
+    it('matches the pending and unread numbers on push for a decision and a handler', async () => {
+      for (const [userId, expected] of [[v1.id, 1], [v8.id, 0]] as const) {
+        const token = await devToken(baseUrl, userId)
+        const { status, body } = await fetchPendingCount(baseUrl, token, 'all')
+        expect(status).toBe(200)
+        const counts = { count: expected, unreadCount: expected }
+        expect(body).toMatchObject(counts)
+        const payload = await buildApprovalCountsUpdatedPayload({ userId, reason: 'assignment' })
+        expect(payload?.countsBySourceSystem).toEqual({
+          all: counts, platform: counts, plm: { count: 0, unreadCount: 0 },
+        })
+      }
+    })
+
     it('class ① — user seat, pending, published, non-handler node ⇒ count 1', async () => {
       const token = await devToken(baseUrl, v1.id)
       const me = await fetchMe(baseUrl, token)
