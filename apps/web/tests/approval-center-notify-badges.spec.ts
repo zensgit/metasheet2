@@ -606,6 +606,41 @@ describe('ApprovalCenterView — tab read-state badges (test report 2026-10-08)'
       expect(q('[data-testid="approval-cc-unread-badge"]')?.getAttribute('data-badge-value')).toBe('2')
     })
 
+    it('keeps the list baseline when a push read finishes before the mount read', async () => {
+      const held = holdCountAnswers(getPendingCountSpy)
+      await mountView()
+      const baseline = held.get('all')!
+      countsFrameHandler!({ count: 0, unreadCount: 0 })
+      held.get('all')!.answer(4)
+      await flushUi()
+      baseline.answer(3)
+      await flushUi()
+      expect(q('.approval-center__stat strong')?.textContent).toBe('4')
+      expect(q('[data-testid="approval-new-todo-pill"]')?.textContent).toContain('1 条新待办')
+    })
+
+    it('waits for token replacement and ignores pushes while signed out', async () => {
+      const { TOKEN_KEYS, notifyAuthPrincipalChange } = await import('../src/composables/authPrincipal')
+      localStorage.setItem(TOKEN_KEYS[0], 'session-a')
+      try {
+        await mountView()
+        getPendingCountSpy.mockClear()
+        notifyAuthPrincipalChange()
+        localStorage.removeItem(TOKEN_KEYS[0])
+        await flushUi()
+        countsFrameHandler!({ count: 8, unreadCount: 0 })
+        expect(getPendingCountSpy).not.toHaveBeenCalled()
+        getPendingCountSpy.mockResolvedValue({ count: 2, unreadCount: 0 })
+        notifyAuthPrincipalChange()
+        localStorage.setItem(TOKEN_KEYS[0], 'session-b')
+        await flushUi()
+        expect(getPendingCountSpy).toHaveBeenCalledTimes(1)
+        expect(q('.approval-center__stat strong')?.textContent).toBe('2')
+      } finally {
+        localStorage.removeItem(TOKEN_KEYS[0])
+      }
+    })
+
     it('re-reads queue permissions on push, ignoring older source and session answers', async () => {
       const stats = () => Array.from(container!.querySelectorAll('.approval-center__stat strong'), el => el.textContent)
       getPendingCountSpy.mockResolvedValue({ count: 1, unreadCount: 1 })

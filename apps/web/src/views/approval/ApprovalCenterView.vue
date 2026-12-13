@@ -1347,18 +1347,21 @@ function applyPendingBadgeCount(count: number, unreadCount: number): void {
 }
 
 let pendingRequest = 0
+let listRequest = 0
 let acceptPendingReads = true
 const stopPendingSession = onAuthPrincipalChange(() => {
-  pendingRequest += 1
+  const transition = ++pendingRequest
+  listRequest = 0
+  acceptPendingReads = false
   pendingBadgeCount.value = 0
   pendingTotalCount.value = 0
   pendingCountAtLoad.value = null
-  acceptPendingReads = false
-  try {
-    acceptPendingReads = getAuthPrincipalKey() !== null
-  } catch {
-    // An incomplete session must not receive the old account's badge.
-  }
+  // useAuth notifies before updating storage. Re-check once the write has finished.
+  queueMicrotask(() => {
+    if (transition !== pendingRequest || readAuthSessionSignature() === 'invalid' || !getAuthPrincipalKey()) return
+    acceptPendingReads = true
+    void refreshPendingBadgeCount({ resnapshot: true })
+  })
 })
 
 // G-B2-11: `resnapshot` ties a fresh server count to "the list was just (re)loaded" — see
@@ -1370,17 +1373,18 @@ async function refreshPendingBadgeCount(options?: { resnapshot?: boolean }): Pro
   const source = sourceSystemFilter.value
   const session = readAuthSessionSignature()
   if (session === 'invalid') return
-  const current = () => request === pendingRequest && source === sourceSystemFilter.value
-    && session === readAuthSessionSignature()
+  if (options?.resnapshot) {
+    listRequest = request
+    pendingCountAtLoad.value = null
+  }
+  const current = () => source === sourceSystemFilter.value && session === readAuthSessionSignature()
   try {
     const result = await getPendingCount(source)
     if (!current()) return
-    applyPendingBadgeCount(result.count, result.unreadCount)
-    if (options?.resnapshot) {
-      pendingCountAtLoad.value = result.count
-    }
+    if (request === pendingRequest) applyPendingBadgeCount(result.count, result.unreadCount)
+    if (request === listRequest) pendingCountAtLoad.value = result.count
   } catch {
-    if (!current()) return
+    if (request !== pendingRequest || !current()) return
     // Badge is decorative — do not surface errors here; the tab itself
     // surfaces list-load failures via `store.error`.
     pendingBadgeCount.value = 0
@@ -1389,6 +1393,7 @@ async function refreshPendingBadgeCount(options?: { resnapshot?: boolean }): Pro
 }
 
 function handleRealtimeCountsUpdated(): void {
+  if (!acceptPendingReads) return
   // Other recipients' push snapshots can lack their queue permissions. Ask with the
   // current session. Keep the list, selection and new-item pill baseline intact.
   void refreshPendingBadgeCount()
@@ -2007,6 +2012,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   stopPendingSession()
+  listRequest = 0
   acceptPendingReads = false
   pendingRequest += 1
   window.removeEventListener('keydown', handleDetailPaneKeydown)
