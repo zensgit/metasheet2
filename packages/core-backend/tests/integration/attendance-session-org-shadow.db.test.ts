@@ -720,7 +720,7 @@ describeDb('AOI-0 shadow v2 — decision slot, no-session entry, atomic beat and
     expect(slowSecond).toBeGreaterThanOrEqual(checkoutMs - timerSlackMs)
     expect(slowSecond).toBeLessThan(checkoutMs + 500) // not checkoutMs + slowMs
     const slowFirst = await startGap((index) => (index === 0 ? slowMs : 0))
-    expect(slowFirst).toBeGreaterThanOrEqual(checkoutMs + slowMs - timerSlackMs) // the slack, on the side of a larger charge
+    expect(slowFirst).toBeGreaterThanOrEqual(checkoutMs + slowMs - timerSlackMs) // a slow first statement is charged: the measurement errs toward a larger start loss
     expect(slowFirst).toBeLessThan(checkoutMs + slowMs + 500)
   })
 
