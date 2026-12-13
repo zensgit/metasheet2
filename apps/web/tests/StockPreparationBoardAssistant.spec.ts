@@ -255,19 +255,28 @@ describe('project board assistant', () => {
       expect(unexpectedRequest).not.toHaveBeenCalled()
     })
 
-    it('does not infer count mode from an unrecognized question after a model suggestion', async () => {
+    it.each([
+      ['How many procurement reminders have gone overdue?', '查看清单', '哪些采购还没完成？'],
+      ['Which purchases still need attention?', '统计数量', '有几条采购还没完成？'],
+    ])('uses the selected presentation instead of inferring it from "%s"', async (original, action, canonical) => {
       read.mockResolvedValue({ ...board(), fillTarget: target })
       unexpectedRequest.mockResolvedValueOnce({ available: true, intent: 'unfinished_purchases' })
       followUp.mockResolvedValueOnce({ ...answer, matched: 1, rows: [pending] })
       const { ask, root } = await openPanel(target)
       const status = root.querySelector('[role=status]')!
-      ask('How many procurement reminders have gone overdue?')
-      await vi.waitFor(() => expect(status.textContent).toContain('按这个问题查询'))
+      ask(original)
+      await vi.waitFor(() => expect(status.querySelector('[data-testid=purchase-suggestion]')).toBeTruthy())
+      const options = [...status.querySelectorAll<HTMLButtonElement>('[data-testid=purchase-suggestion] button')]
+      expect(options.map(option => option.textContent?.trim())).toEqual(['查看清单', '统计数量'])
+      expect(status.textContent).not.toContain('按这个问题查询')
       expect(followUp).not.toHaveBeenCalled()
-      status.querySelector('button')!.click()
+      options.find(option => option.textContent?.trim() === action)!.click()
       await vi.waitFor(() => expect(status.textContent).toContain(pending.label))
-      expect(status.querySelector('[data-testid=purchase-count]')).toBeNull()
-      expect(status.textContent).toContain('还有几条？')
+      expect(root.querySelector('input')?.value).toBe(canonical)
+      expect(status.querySelector('[data-testid=purchase-count] strong')?.textContent).toBe(action === '统计数量' ? '1' : undefined)
+      expect(status.textContent?.includes('还有几条？')).toBe(action === '查看清单')
+      expect(followUp).toHaveBeenCalledOnce()
+      expect(followUp).toHaveBeenCalledWith('unfinished_purchases', 'P1', target, undefined, expect.any(Function))
       expect(unexpectedRequest).toHaveBeenCalledOnce()
     })
 

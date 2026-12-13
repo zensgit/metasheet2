@@ -65,7 +65,7 @@ async function openHarness(page: Page, loadView = warehouseView) {
   const calls: Request[] = []
   const unmocked: string[] = []
   const errors: string[] = []
-  const state = { authorized: true, revokeAfterJob: false, jobAvailable: true, modelAvailable: true }
+  const state = { authorized: true, revokeAfterJob: false, jobAvailable: true, modelAvailable: true, suggestedIntent: 'warehouse_status' }
   page.on('pageerror', error => errors.push(error.message))
 
   // Limit interception to the API root. Vite also serves modules such as /src/multitable/api/client.ts.
@@ -83,7 +83,7 @@ async function openHarness(page: Page, loadView = warehouseView) {
         return reply(qianBoard(qianProjects.second), { 'X-Stock-Prep-Board-Assistant': '1' })
       case `POST ${interpret}`:
         return reply(state.modelAvailable
-          ? { available: true, intent: 'warehouse_status' }
+          ? { available: true, intent: state.suggestedIntent }
           : { available: false, intent: 'clarify' })
       case `GET ${policy}`:
         return reply({ enabled: state.authorized, mode: state.authorized ? 'inherit' : 'disabled', canManage: false })
@@ -388,6 +388,55 @@ test.describe('Qian purchase choices in Chinese', () => {
     expectNoUnmockedRoutes(api)
   })
 })
+
+for (const scenario of [
+  {
+    locale: 'zh-CN', launcher: '问小千', title: '小千', question: '采购那边还没收尾的，能帮忙数数吗？',
+    intent: 'unfinished_purchases', label: '建议查询 · 未完成', options: ['查看清单', '统计数量'],
+    selection: 1, selected: '有几条采购还没完成？', parts: ['Part B', 'Part A'],
+  },
+  {
+    locale: 'en-US', launcher: 'Ask Qian', title: 'Qian', question: 'Still waiting to hear from purchasing?',
+    intent: 'unanswered_purchases', label: 'Suggested filter · Awaiting reply', options: ['View list', 'Show count'],
+    selection: 0, selected: 'Which purchased items are awaiting a reply?', parts: ['Part A', 'Part C'],
+  },
+]) {
+  test.describe(`Qian purchase confirmation in ${scenario.locale}`, () => {
+    test.use({ locale: scenario.locale, viewport: { width: 390, height: 844 } })
+
+    test('waits for a presentation choice before reading any purchase details', async ({ page }, testInfo) => {
+      const api = await openHarness(page, purchaseView)
+      api.state.suggestedIntent = scenario.intent
+      await page.getByRole('button', { name: scenario.launcher, exact: true }).click()
+      const panel = page.getByRole('dialog', { name: scenario.title, exact: true })
+      const input = panel.getByRole('textbox')
+      const status = panel.getByRole('status')
+      const options = status.getByTestId('purchase-suggestion')
+      await ask(input, scenario.question)
+      await expect(status.getByText(scenario.label, { exact: true })).toBeVisible()
+      await expect(options.getByRole('button')).toHaveText(scenario.options)
+      await expect(options).toBeInViewport({ ratio: 1 })
+      await expect(input).toHaveValue(scenario.question)
+      const before = [`GET ${board(qianProjects.first)}`, `POST ${interpret}`]
+      expect(api.calls.map(requestKey)).toEqual(before)
+      expect(api.calls[1].postDataJSON()).toEqual({ question: scenario.question })
+      await page.screenshot({ path: testInfo.outputPath(`${scenario.locale}-suggestion.png`) })
+
+      await options.getByRole('button').nth(scenario.selection).click()
+      await expect(options).toHaveCount(0)
+      await expect(input).toHaveValue(scenario.selected)
+      await status.getByRole('button', { name: business.purchaseOption, exact: true }).click()
+      await expect(status.locator('li button')).toHaveText(scenario.parts)
+      const count = status.getByTestId('purchase-count')
+      if (scenario.selection === 1) await expect(count.locator('strong')).toHaveText('2')
+      else await expect(count).toHaveCount(0)
+      const reads = [`GET ${board(qianProjects.first)}`, `GET ${policy}`, `GET ${view}`]
+      expect(api.calls.map(requestKey)).toEqual([...before, ...reads, ...reads])
+      expectNoUnmockedRoutes(api)
+      await page.screenshot({ path: testInfo.outputPath(`${scenario.locale}-confirmed.png`) })
+    })
+  })
+}
 
 test.describe('Qian project and access changes', () => {
   test.use({ locale: 'en-US', viewport: { width: 1440, height: 1000 } })

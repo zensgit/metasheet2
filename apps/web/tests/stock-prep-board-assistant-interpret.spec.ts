@@ -7,7 +7,7 @@ import { multitableClient } from '../src/multitable/api/client'
 import type { MetaFieldType } from '../src/multitable/types'
 import { apiFetch } from '../src/utils/api'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
-import { routeBoardQuestion } from '../src/services/integration/stockPreparation/boardAssistant'
+import { BOARD_QUESTIONS, routeBoardQuestion } from '../src/services/integration/stockPreparation/boardAssistant'
 import { readChangeExplanation } from '../src/services/integration/stockPreparation/changeAssistant'
 import { readOperationsAnswer } from '../src/services/integration/stockPreparation/operationsAssistant'
 import { readStockPreparationProjectBoard, type StockPreparationProjectBoard } from '../src/services/integration/stockPreparation/projectBoard'
@@ -165,6 +165,78 @@ describe('conversational purchase questions', () => {
     expect(interpret).not.toHaveBeenCalled()
   })
 
+  describe('purchase suggestions awaiting a display choice', () => {
+    const suggestion = '[data-testid=purchase-suggestion]'
+    const unresolved = validation.filter(row => row.category === 'supported' && routeBoardQuestion(row.question).kind === 'unrecognized')
+
+    // Feed the annotated intent as a synthetic suggestion. This tests the user's
+    // choice and the subsequent scoped read, without scoring a model prediction.
+    it.each(unresolved)('waits for the user to choose $request for $id', async ({ question, expectedIntent, request }) => {
+      if (expectedIntent !== 'unanswered_purchases' && expectedIntent !== 'unfinished_purchases') throw new Error('Invalid purchase fixture')
+      interpret.mockResolvedValueOnce({ available: true, intent: expectedIntent })
+      const { root, ask, button } = await mount()
+      const rows = () => [...root.querySelectorAll('[role=status] section li button')].map(b => b.textContent?.trim())
+      ask(question)
+      await nextTick()
+      await vi.waitFor(() => expect(button('Ask')?.disabled).toBe(false), { interval: 5 })
+      expect([...root.querySelectorAll(suggestion + ' button')].map(b => b.textContent?.trim())).toEqual(['View list', 'Show count'])
+      expect(button('Run this question')).toBeUndefined()
+      expect(root.querySelector('input')?.value).toBe(question)
+      expect(rows()).toEqual([])
+      expect(read).toHaveBeenCalledOnce()
+      expect(multitableClient.businessAssistantCapabilities).not.toHaveBeenCalled()
+      expect(loadView).not.toHaveBeenCalled()
+
+      const count = request === 'count'
+      const unanswered = expectedIntent === 'unanswered_purchases'
+      const quantity = unanswered ? 'How many purchases have no reply?' : 'How many purchases are unfinished?'
+      const list = BOARD_QUESTIONS.find(item => item.id === expectedIntent)!.en
+      button(count ? 'Show count' : 'View list')!.click()
+      await vi.waitFor(() => expect(button(business.purchaseOption)).toBeTruthy(), { interval: 5 })
+      expect(root.querySelector('input')?.value).toBe(count ? quantity : list)
+      expect(root.querySelector(suggestion)).toBeNull()
+      expect(loadView.mock.calls).toEqual([[{ ...target, limit: 1, offset: 0 }]])
+      expect(rows()).toEqual([])
+      button(business.purchaseOption)!.click()
+      const expected = unanswered ? ['Part A', 'Part C'] : ['Part B', 'Part A']
+      await vi.waitFor(() => expect(rows()).toEqual(expected), { interval: 5 })
+      expect(root.querySelector('[data-testid=purchase-count] strong')?.textContent).toBe(count ? '2' : undefined)
+      expect(loadView).toHaveBeenCalledTimes(2)
+      expect(loadView).toHaveBeenLastCalledWith({
+        ...target, limit: 200, offset: 0,
+        viewerFilter: JSON.stringify({ conditions: [{ fieldId: 'project', operator: 'is', value: board.projectNo }] }),
+      })
+      expect(interpret.mock.calls).toEqual([[target.sheetId, question]])
+    })
+
+    it.each([
+      ['edited input', 'View list', null],
+      ['view', 'Show count', { fillTarget: { ...target, viewId: 'other' } }],
+      ['tenant', 'View list', { tenantId: 'other' }],
+    ] as const)('discards a purchase suggestion after a change to %s', async (_field, action, change) => {
+      const panel = await mount()
+      const original = 'Which purchases still need attention?'
+      interpret.mockResolvedValueOnce({ available: true, intent: 'unfinished_purchases' })
+      panel.ask(original)
+      await vi.waitFor(() => expect(panel.button(action)).toBeTruthy(), { interval: 5 })
+      if (change) {
+        read.mockResolvedValueOnce({ ...board, ...change })
+        panel.button(action)!.click()
+        await vi.waitFor(() => expect(panel.root.textContent).toContain('The assistant result for this project is unavailable.'), { interval: 5 })
+        expect(read).toHaveBeenCalledTimes(2)
+      } else {
+        panel.setQuestion('Something else')
+        panel.setQuestion(original)
+        await nextTick()
+        expect(read).toHaveBeenCalledOnce()
+      }
+      expect(panel.root.querySelector(suggestion)).toBeNull()
+      expect(interpret).toHaveBeenCalledOnce()
+      expect(multitableClient.businessAssistantCapabilities).not.toHaveBeenCalled()
+      expect(loadView).not.toHaveBeenCalled()
+    })
+  })
+
   describe('guided purchase retries', () => {
     const unanswered = 'How many purchases have no reply?'
     const unfinished = 'How many purchases are unfinished?'
@@ -249,7 +321,8 @@ describe('conversational purchase questions', () => {
       await vi.waitFor(() => expect(panel.button('Ask')?.disabled).toBe(false), { interval: 5 })
       expect(interpret).toHaveBeenCalledOnce()
       expect(panel.root.querySelector(retry)).toBeNull()
-      expect(!!panel.button('Run this question')).toBe(intent !== 'clarify')
+      expect(panel.button('Run this question')).toBeUndefined()
+      expect(!!panel.root.querySelector('[data-testid=purchase-suggestion]')).toBe(intent !== 'clarify')
       expect(loadView).not.toHaveBeenCalled()
     })
   })
@@ -264,7 +337,9 @@ describe('conversational purchase questions', () => {
     interpret.mockResolvedValue({ available: true, intent: 'unfinished_purchases' })
     await submit(question)
     expect(interpret).toHaveBeenCalledWith(target.sheetId, question)
-    expect(button('Run this question')).toBeTruthy()
+    expect(button('Run this question')).toBeUndefined()
+    expect(button('View list')).toBeTruthy()
+    expect(button('Show count')).toBeTruthy()
     expect(root.querySelector('[data-testid=purchase-context]')).toBeNull()
     expect(rows()).toEqual([])
     expect(loadView).toHaveBeenCalledTimes(2)

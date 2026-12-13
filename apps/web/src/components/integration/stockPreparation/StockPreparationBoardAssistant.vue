@@ -44,9 +44,17 @@
         </p>
         <p v-else-if="followUpHint === 'combined'">{{ t('未回复且未完成的组合条件暂不能保存为共享筛选视图。可以把命中项做成跟进表。', 'This combination cannot be saved as a shared view. Create a follow-up table from the matches instead.') }}</p>
         <p v-if="busy">{{ t('正在读取项目看板…', 'Reading the project board…') }}</p>
+        <template v-else-if="suggestion && isProcurementQuestion(suggestion.item.id)">
+          <p><strong>{{ t('建议查询', 'Suggested filter') }} · {{ label(PURCHASE_CONDITIONS[suggestion.item.id]) }}</strong></p>
+          <p>{{ t('只查本项目中符合这个条件的可见外购项。原问题里的其他条件不会带入。', 'Only this filter applies to visible purchases in this project. Other conditions in your question won’t carry over.') }}</p>
+          <div class="board-assistant__questions" data-testid="purchase-suggestion">
+            <button type="button" @click="acceptInterpretation('list')">{{ t('查看清单', 'View list') }}</button>
+            <button type="button" @click="acceptInterpretation('count')">{{ t('统计数量', 'Show count') }}</button>
+          </div>
+        </template>
         <template v-else-if="suggestion">
           <p>{{ t('请确认要查询当前项目的这个问题：', 'Confirm this question about the current project:') }} {{ t(suggestion.item.zh, suggestion.item.en) }}</p>
-          <button type="button" @click="acceptInterpretation">{{ t('按这个问题查询', 'Run this question') }}</button>
+          <button type="button" @click="acceptInterpretation()">{{ t('按这个问题查询', 'Run this question') }}</button>
         </template>
         <p v-else-if="notice === 'batch'">
           {{ t('“上一批”指归档快照还是现场拉取？请选择下方对应的变化问题。', 'Does the previous batch mean an archived snapshot or a live pull? Choose the corresponding change question below.') }}
@@ -57,7 +65,7 @@
             : t('我没能确定你想查哪些采购项。', 'I couldn’t tell which purchases you meant.') }}</p>
           <p>{{ t('可重新统计本项目中可见的外购项。新查询不会沿用原来的筛选条件。', 'Start a new count of visible purchases in this project. Previous filters won’t carry over.') }}</p>
           <div class="board-assistant__questions" data-testid="purchase-retry">
-            <button v-for="item in retryQuestions" :key="item.id" type="button" @click="retryPurchase(item)">
+            <button v-for="item in countQuestions" :key="item.id" type="button" @click="confirmPurchase(purchaseRetry, item, true)">
               {{ t(item.zh, item.en) }}
             </button>
           </div>
@@ -238,15 +246,15 @@ const emit = defineEmits<{ 'open-multitable': [target: StockPreparationFillTarge
 const { locale } = useLocale()
 const t = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 const label = (pair: readonly [string, string]) => t(pair[0], pair[1])
-const retryQuestions = [
+const countQuestions = [
   { id: 'unanswered_purchases', zh: '有几条采购还没回复？', en: 'How many purchases have no reply?' },
   { id: 'unfinished_purchases', zh: '有几条采购还没完成？', en: 'How many purchases are unfinished?' },
 ] as const satisfies readonly { id: ProcurementQuestionId; zh: string; en: string }[]
-type RetryQuestion = typeof retryQuestions[number]
-type Question = typeof BOARD_QUESTIONS[number] | RetryQuestion
-type Interpretation = { item: Question; question: string; session: string; tenantId: string; target: StockPreparationFillTarget }
+type Question = typeof BOARD_QUESTIONS[number] | typeof countQuestions[number]
+type QuestionSource = { question: string; session: string; tenantId: string; target: StockPreparationFillTarget }
+type Interpretation = QuestionSource & { item: Question }
 const suggestion = shallowRef<Interpretation | null>(null)
-const purchaseRetry = shallowRef<Omit<Interpretation, 'item'> | null>(null)
+const purchaseRetry = shallowRef<QuestionSource | null>(null)
 const operations = shallowRef<{ data: Extract<Awaited<ReturnType<typeof readOperationsAnswer>>, { kind: 'answer' }>; readAt: Date } | null>(null)
 const panelId = useId()
 const assistantTrigger = ref<InstanceType<typeof AssistantLauncher> | null>(null)
@@ -480,16 +488,24 @@ async function interpretQuestion(submitted: string) {
   }
 }
 
-function retryPurchase(item: RetryQuestion) {
-  const retry = purchaseRetry.value
-  if (sessionChanged() || !retry || busy.value || creating.value || retry.question !== question.value
-    || retry.session !== readAuthSessionSignature()) return
+function confirmPurchase(source: QuestionSource | null, item: Question, showCount: boolean) {
+  if (sessionChanged() || !source || busy.value || creating.value || source.question !== question.value
+    || source.session !== readAuthSessionSignature() || !isProcurementQuestion(item.id)) return
   question.value = t(item.zh, item.en)
-  void ask({ ...retry, question: question.value, item }, { showCount: true })
+  void ask({ ...source, question: question.value, item }, { showCount })
 }
 
-function acceptInterpretation() {
+function acceptInterpretation(format?: 'list' | 'count') {
   const selected = suggestion.value
+  // The interpretation API only supplies the intent. Let the user choose
+  // the presentation before running a fresh, scope-checked purchase read.
+  if (selected && isProcurementQuestion(selected.item.id)) {
+    if (!format) return
+    const item = format === 'count' ? countQuestions.find(row => row.id === selected.item.id) : selected.item
+    if (item) confirmPurchase(selected, item, format === 'count')
+    return
+  }
+  if (format) return
   if (sessionChanged()) return
   if (selected && selected.session !== readAuthSessionSignature()) { reset(); return }
   if (!selected || selected.question !== question.value) return
