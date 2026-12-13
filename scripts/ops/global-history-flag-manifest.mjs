@@ -1113,7 +1113,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "Attendance scheduled-job org fan-out (ADR §2.6; the fan-out itself lands in AOI-4). Default OFF; exact literal 'true' only (no trim, no case folding). In AOI-0 its only reader is the activation status line, which reports it on or off; no job reads it yet. Independent of ATTENDANCE_SESSION_ORG_ENFORCE_V1 by design (dependsOn is empty). danger=high: once wired, the two scheduled jobs it gates (auto-shift auto-write and the report digest, J3/J4) act on every organization that has a rule row instead of only on 'default', and any organization's admin settings then steer both jobs for all organizations (owner gate G9).",
+      "Attendance scheduled-job org fan-out (ADR §2.6, owner gate G9). Defaults off. The plugin reads the exact literal 'true' once at activation, independently of session-org enforcement. When on, auto-shift auto-write and the report digest process a capped list of organizations from attendance_rules each tick. An empty list falls back to 'default'. Both jobs use deployment-wide settings that an attendance admin in any organization can change.",
     source: 'plugins/plugin-attendance/lib/attendance-session-org.cjs#readAttendanceJobOrgFanoutFlagV1',
   },
   {
