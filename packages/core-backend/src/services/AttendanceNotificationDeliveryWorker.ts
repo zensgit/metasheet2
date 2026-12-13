@@ -1,3 +1,4 @@
+import { ACTIVE_ATTENDANCE_ORG_MEMBERS_SQL, INACTIVE_RECIPIENT_ERROR } from '../attendance/notification-membership'
 import { DirectoryConnectionError } from '../directory/connection-disable'
 import { randomBytes } from 'crypto'
 import { query as defaultQuery } from '../db/pg'
@@ -112,6 +113,7 @@ export interface AttendanceDeliveryChannel {
 }
 
 export interface AttendanceNotificationDeliveryWorkerOptions {
+  enforceSessionOrg: boolean
   query?: AttendanceNotificationDeliveryQuery
   channels?: AttendanceDeliveryChannel[]
   batchSize?: number
@@ -828,6 +830,7 @@ export class WeComAttendanceDeliveryChannel implements AttendanceDeliveryChannel
 }
 
 export class AttendanceNotificationDeliveryWorker {
+  private readonly enforceSessionOrg: boolean
   private readonly query: AttendanceNotificationDeliveryQuery
   private readonly channelsByName: Map<string, AttendanceDeliveryChannel>
   private readonly batchSize: number
@@ -841,7 +844,11 @@ export class AttendanceNotificationDeliveryWorker {
   private running = false
   private claimLeaseExpiresAtMs = 0
 
-  constructor(options: AttendanceNotificationDeliveryWorkerOptions = {}) {
+  constructor(options: AttendanceNotificationDeliveryWorkerOptions) {
+    if (typeof options?.enforceSessionOrg !== 'boolean') {
+      throw new TypeError('Attendance delivery requires an explicit membership policy')
+    }
+    this.enforceSessionOrg = options.enforceSessionOrg
     this.query = options.query ?? (defaultQuery as AttendanceNotificationDeliveryQuery)
     this.channelsByName = new Map((options.channels ?? []).map((channel) => [channel.name, channel]))
     this.batchSize = clampDeliveryBatchSize(options.batchSize)
@@ -980,6 +987,28 @@ export class AttendanceNotificationDeliveryWorker {
   private async deliver(row: DeliveryRow): Promise<'sent' | 'retrying' | 'failed' | 'skipped' | 'outcome_unknown' | 'deferred' | 'lost-lease'> {
     const channel = this.channelsByName.get(row.channel)
     const attemptCount = Number(row.attempt_count)
+    if (
+      this.enforceSessionOrg
+      && (row.channel === DINGTALK_WORK_NOTIFICATION_CHANNEL_NAME || row.channel === WECOM_WORK_NOTIFICATION_CHANNEL_NAME)
+    ) {
+      let isMember: boolean
+      try {
+        const { rows } = await this.query(
+          `${ACTIVE_ATTENDANCE_ORG_MEMBERS_SQL} AND uo.org_id = $2 AND uo.user_id = $1`,
+          [row.recipient_user_id, row.org_id],
+        )
+        isMember = rows.length > 0
+      } catch {
+        const reason = 'attendance_recipient_membership_lookup_failed'
+        if (attemptCount >= this.maxAttempts) {
+          return await this.markFailed(row.id, reason, attemptCount) ? 'failed' : 'lost-lease'
+        }
+        return await this.markRetrying(row.id, reason, attemptCount) ? 'retrying' : 'lost-lease'
+      }
+      if (!isMember) {
+        return await this.markSkipped(row.id, INACTIVE_RECIPIENT_ERROR, attemptCount) ? 'skipped' : 'lost-lease'
+      }
+    }
     if (!channel) {
       return await this.markFailed(row.id, 'attendance_delivery_channel_not_configured', attemptCount)
         ? 'failed'

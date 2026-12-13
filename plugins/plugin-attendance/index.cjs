@@ -17894,11 +17894,55 @@ async function loadAttendanceReportDigestRequestTotals(db, orgId, userId, from, 
   return totals
 }
 
+// Recheck both identities in the statement that writes the payload. An empty result means
+// the pair was ineligible. An admitted pair can still be a duplicate on the source key.
+async function insertReportDigestDelivery(trx, values, subjectUserId, enforceSessionOrg) {
+  if (enforceSessionOrg) {
+    const [row] = await trx.query(
+      `WITH active_members AS (
+         SELECT uo.user_id
+           FROM user_orgs uo
+           JOIN users u ON u.id = uo.user_id
+          WHERE uo.org_id = $1 AND uo.user_id IN ($5, $9)
+            AND uo.is_active = true AND u.is_active = true
+       ), eligible AS (
+         SELECT 1
+          WHERE EXISTS (SELECT 1 FROM active_members WHERE user_id = $5)
+            AND EXISTS (SELECT 1 FROM active_members WHERE user_id = $9)
+       ), inserted AS (
+         INSERT INTO attendance_notification_deliveries
+           (org_id, source_type, source_id, source_key, recipient_user_id, recipient_role, channel, status, payload)
+         SELECT $1, $2, $3, $4, $5, $6, $7, 'pending', $8::jsonb FROM eligible
+         ON CONFLICT (org_id, source_key) DO NOTHING
+         RETURNING id
+       )
+       SELECT EXISTS (SELECT 1 FROM inserted) AS created FROM eligible`,
+      [...values, subjectUserId],
+    )
+    if (!row) return 'ineligible'
+    return row.created ? 'created' : 'existing'
+  }
+  const rows = await trx.query(
+    `INSERT INTO attendance_notification_deliveries
+                   (org_id, source_type, source_id, source_key, recipient_user_id, recipient_role, channel, status, payload)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8::jsonb)
+                 ON CONFLICT (org_id, source_key) DO NOTHING
+                 RETURNING id`,
+    values,
+  )
+  return rows.length ? 'created' : 'existing'
+}
+
 // RD-3 producer: each tick, for every enabled+DUE cadence, write status='pending' C5 outbox rows for the org's
 // active members and their configured recipients. It NEVER sends — the AttendanceNotificationDeliveryWorker stays
 // the sole sender. Idempotency: per-(subject,role,recipient,channel,period) source_key + ON CONFLICT DO NOTHING,
 // serialized per (org,cadence,period) by an advisory xact lock. Gated: env + policy.enabled + cadence.enabled + due.
-async function runAttendanceReportDigestOnce(db, { orgId = DEFAULT_ORG_ID, now = new Date(), todayKey, logger = console, emitEvent = () => {} } = {}) {
+async function runAttendanceReportDigestOnce(db, {
+  orgId = DEFAULT_ORG_ID, now = new Date(), todayKey, logger = console, emitEvent = () => {}, enforceSessionOrg,
+} = {}) {
+  if (typeof enforceSessionOrg !== 'boolean') {
+    throw new TypeError('Report digest requires an explicit membership policy')
+  }
   const settings = await getSettings(db)
   const policy = normalizeAttendanceReportDigestPolicySetting(settings.attendanceReportDigestPolicy)
   if (!isAttendanceReportDigestRuntimeEnabled() || policy.enabled !== true) {
@@ -17951,28 +17995,25 @@ async function runAttendanceReportDigestOnce(db, { orgId = DEFAULT_ORG_ID, now =
               recipientUserIds = [subjectUserId]
             } else {
               recipientUserIds = await resolveDigestManagerUserIds(trx, orgId, subjectUserId, recipientRole)
-              if (recipientUserIds.length === 0) {
-                // Fail-soft: a role that resolves to no active manager is skipped + counted; self still ships.
-                if (recipientRole === 'owner') cadenceSummary.ownerSkipped += 1
-                else if (recipientRole === 'sub_owner') cadenceSummary.subOwnerSkipped += 1
-                continue
-              }
             }
             // self → recipient_role column 'subject'; owner/sub_owner keep their literal role. The source_key
             // uses the config-vocab word (self/owner/sub_owner) to keep the dedup grain stable.
             const recipientRoleColumn = recipientRole === 'self' ? 'subject' : recipientRole
+            let eligibleRecipients = 0
             for (const recipientUserId of recipientUserIds) {
               const sourceKey = `${ATTENDANCE_REPORT_DIGEST_SOURCE_TYPE}:${orgId}:${cadence}:${period.periodKey}:subject:${subjectUserId}:${recipientRole}:${recipientUserId}:channel:${deliveryChannel}`
-              const inserted = await trx.query(
-                `INSERT INTO attendance_notification_deliveries
-                   (org_id, source_type, source_id, source_key, recipient_user_id, recipient_role, channel, status, payload)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8::jsonb)
-                 ON CONFLICT (org_id, source_key) DO NOTHING
-                 RETURNING id`,
+              const outcome = await insertReportDigestDelivery(trx,
                 [orgId, ATTENDANCE_REPORT_DIGEST_SOURCE_TYPE, sourceId, sourceKey, recipientUserId, recipientRoleColumn, deliveryChannel, payloadJson],
+                subjectUserId, enforceSessionOrg,
               )
-              if (inserted.length > 0) cadenceSummary.rowsCreated += 1
+              if (outcome === 'ineligible') continue
+              eligibleRecipients += 1
+              if (outcome === 'created') cadenceSummary.rowsCreated += 1
               else cadenceSummary.rowsExisting += 1
+            }
+            if (eligibleRecipients === 0) {
+              if (recipientRole === 'owner') cadenceSummary.ownerSkipped += 1
+              else if (recipientRole === 'sub_owner') cadenceSummary.subOwnerSkipped += 1
             }
           }
         }
@@ -25465,6 +25506,7 @@ module.exports = {
     resolveFullAttendanceEligible,
   },
   __attendanceReportDigestForTests: {
+    readAttendanceSessionOrgEnforceFlagV1,
     ATTENDANCE_REPORT_DIGEST_CADENCES,
     ATTENDANCE_REPORT_DIGEST_SOURCE_TYPE,
     buildAttendanceReportDigestPayload,
@@ -53454,7 +53496,7 @@ module.exports = {
 	      }
 	      attendanceReportDigestSchedulerUnregister = context.services?.attendanceScheduler?.registerJob?.({
 	        name: 'attendance-report-digest',
-	        run: () => runAttendanceReportDigestOnce(db, { logger, emitEvent }),
+	        run: () => runAttendanceReportDigestOnce(db, { logger, emitEvent, enforceSessionOrg: attendanceSessionOrgEnforce }),
 	      }) ?? null
 	      // A2 report-sync scheduled trigger (design-lock #3623). Registration is harmless — the job is
 	      // dormant until BOTH ATTENDANCE_REPORT_SYNC_SCHEDULED_TRIGGER_ENABLED=true (env) AND

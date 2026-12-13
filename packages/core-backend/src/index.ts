@@ -316,9 +316,7 @@ import { query as pgQuery } from './db/pg'
 import {
   resolveAttendanceSchedulerIntervalMs,
   resolveAttendanceSchedulerLeaderOptions,
-  resolveAttendanceNotificationDeliveryJob,
-  resolveCompTimeExpiryReminderJob,
-  resolveUnscheduledReminderJob,
+  resolveAttendanceNotificationJobs,
   registerAttendanceSchedulerJob,
   startAttendanceScheduler,
   stopAttendanceScheduler,
@@ -4861,14 +4859,7 @@ export class MetaSheetServer {
     // on the same scheduler, each opt-in (default OFF → null → expiry only).
     try {
       const attendanceLeaderOptions = await resolveAttendanceSchedulerLeaderOptions()
-      const unscheduledReminderJob = resolveUnscheduledReminderJob()
-      const compTimeExpiryReminderJob = resolveCompTimeExpiryReminderJob()
-      const attendanceNotificationDeliveryJob = resolveAttendanceNotificationDeliveryJob()
-      const attendanceSchedulerJobs = [
-        unscheduledReminderJob,
-        compTimeExpiryReminderJob,
-        attendanceNotificationDeliveryJob,
-      ].filter((job): job is NonNullable<typeof job> => Boolean(job))
+      const attendanceSchedulerJobs = resolveAttendanceNotificationJobs()
       const scheduler = startAttendanceScheduler({
         leaderOptions: attendanceLeaderOptions,
         intervalMs: resolveAttendanceSchedulerIntervalMs(),
