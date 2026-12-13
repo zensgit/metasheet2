@@ -7,8 +7,8 @@ export type PurchaseCorrection =
 // whole commands here so that a modifier can never be silently discarded.
 export function parsePurchaseCorrection(text: string): PurchaseCorrection | undefined {
   const input = text.replace(/\s+/g, ' ').replace(/ ?[，,] ?/g, ',')
-  if (/^撤销(?:(?:刚才|上次|上一步|上一个)的?)?筛选(?:条件)?$/.test(input)
-    || /^undo (?:the )?(?:last|previous) filter$/.test(input)) return 'undo_filter'
+  if (/^(?:撤销|撤回)(?:(?:刚才|刚刚|上次|上一步|上一个|上一次)的?)?筛选(?:条件)?$/.test(input)
+    || /^undo (?:the )?(?:last|previous) filter(?: change)?$/.test(input)) return 'undo_filter'
 
   // Removing a filter is different from removing the matching items.
   if (/^(?:去掉|移除|取消)未回复(?:筛选条件|条件|筛选)$/.test(input)

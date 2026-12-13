@@ -15,6 +15,11 @@ function changeFilter(
   return { ...next, history: unchanged ? history : [...history, { intent, showCount, filters }] }
 }
 
+function addStatus(intent: PurchaseReadIntent, status: Exclude<PurchaseReadIntent, 'all_purchases'>): PurchaseReadIntent {
+  if (intent === 'all_purchases' || intent === status) return status
+  return 'unanswered_unfinished_purchases'
+}
+
 // The history holds filter definitions only. Every result, including undo, must
 // come from a new authorized read of the current project and view.
 export function nextPurchaseRead(
@@ -23,6 +28,7 @@ export function nextPurchaseRead(
   const { intent, showCount, history, filters } = current
   if (typeof command === 'object') {
     const updated = { ...filters }
+    let next = intent
     if (command.kind === 'remove') {
       if (command.field === 'supplier') {
         if (!filters.supplier) return 'not_filtered'
@@ -33,6 +39,7 @@ export function nextPurchaseRead(
         delete updated.replyDateTo
       }
     } else {
+      if (command.status) next = command.replace ? command.status : addStatus(intent, command.status)
       const { supplier, replyDateFrom, replyDateTo } = command.filters
       if (supplier) {
         if (!command.replace && filters.supplier && filters.supplier !== supplier) return 'no_overlap'
@@ -47,7 +54,7 @@ export function nextPurchaseRead(
       }
     }
     return changeFilter(current, {
-      intent, filters: updated, showCount: command.kind === 'refine' ? command.showCount : showCount,
+      intent: next, filters: updated, showCount: command.kind === 'refine' ? command.showCount : showCount,
     })
   }
   if (command === 'undo_filter') {
@@ -63,10 +70,10 @@ export function nextPurchaseRead(
   let next: PurchaseReadIntent
   switch (command) {
     case 'unanswered':
-      next = unfinished ? 'unanswered_unfinished_purchases' : 'unanswered_purchases'
+      next = addStatus(intent, 'unanswered_purchases')
       break
     case 'unfinished':
-      next = unanswered ? 'unanswered_unfinished_purchases' : 'unfinished_purchases'
+      next = addStatus(intent, 'unfinished_purchases')
       break
     case 'remove_unanswered':
       if (!unanswered) return 'not_filtered'

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { routeBoardQuestion } from '../src/services/integration/stockPreparation/boardAssistant'
+import { nextPurchaseRead, type PurchaseConversation } from '../src/services/integration/stockPreparation/purchaseConversation'
 import { parsePurchaseQuery } from '../src/services/integration/stockPreparation/purchaseQueryLanguage'
 
 const supplier = { supplier: '星河' }
@@ -8,6 +9,17 @@ const single = { replyDateFrom: '2026-12-13', replyDateTo: '2026-12-13' }
 
 describe('purchase query language on the project board', () => {
   it.each([
+    ['未完成的外购件，供应商为“星河”，回复日期从2026-12-01到2026-12-13有几条？', 'unfinished_purchases', { ...supplier, ...interval }, true],
+    ['回复日期为2026-12-13的外购件中，供应商是“星河”的还有多少条没回复？', 'unanswered_purchases', { ...supplier, ...single }, true],
+    ['请列出采购订单里回复日期为2026-12-13且供应商为“星河”且未完成的', 'unfinished_purchases', { ...supplier, ...single }, false],
+    ['供应商“星河”的外购件，回复日期在2026-12-13且未回复并且未完成的有哪些？', 'unanswered_unfinished_purchases', { ...supplier, ...single }, false],
+    ['List purchases with reply date on 2026-12-13 from supplier "Star" that are unfinished.', 'unfinished_purchases', { supplier: 'Star', ...single }, false],
+    ['How many purchase orders with reply date on 2026-12-13 and from vendor "星河" are still unanswered?', 'unanswered_purchases', { ...supplier, ...single }, true],
+    ['Which purchases are unfinished and unanswered for supplier "Count, @ and #7" with reply date on 2026-12-13?', 'unanswered_unfinished_purchases', { supplier: 'Count, @ and #7', ...single }, false],
+    ['For supplier "Star", how many unfinished purchases with a reply date of 2026-12-13?', 'unfinished_purchases', { supplier: 'Star', ...single }, true],
+    ['回复日期为2026-12-13，未完成，供应商为“星河”的采购单有几条？', 'unfinished_purchases', { ...supplier, ...single }, true],
+    ['回复日期为2026-12-13的未回复采购单，供应商为“星河”有几条？', 'unanswered_purchases', { ...supplier, ...single }, true],
+    ['How many purchases are unfinished for supplier "Star" with reply date from 2026-12-01 to 2026-12-13?', 'unfinished_purchases', { supplier: 'Star', ...interval }, true],
     ['供应商“星河”的未完成外购件有多少条', 'unfinished_purchases', supplier, true],
     ['供应商 “星河” 的外购件有几条未完成？', 'unfinished_purchases', supplier, true],
     ['请统计供应商“星河”的采购单有哪些？', 'all_purchases', supplier, false],
@@ -33,6 +45,8 @@ describe('purchase query language on the project board', () => {
 
   it.each([
     ['只看供应商“星河”', supplier, false],
+    ['追加筛选：供应商“星河”且回复日期为2026-12-13', { ...supplier, ...single }, false],
+    ['Also filter by reply date 2026-12-13 and supplier "星河"', { ...supplier, ...single }, false],
     ['只看回复日期为2026-12-13的', single, false],
     ['其中供应商“星河”的有几条？', supplier, true],
     ['Only supplier "A&B Co."', { supplier: 'A&B Co.' }, false],
@@ -46,6 +60,7 @@ describe('purchase query language on the project board', () => {
 
   it.each([
     ['改看供应商“星河”，采购回复日期自2026-12-01至2026-12-13的', { ...supplier, ...interval }],
+    ['Change the reply date filter to 2026-12-01 through 2026-12-13.', interval],
     ['Switch to supplier "Star"', { supplier: 'Star' }],
     ['改为只看回复日期为2026-12-13的', single],
   ] as const)('distinguishes a replacement from a relative selection for %s', (text, filters) => {
@@ -67,6 +82,31 @@ describe('purchase query language on the project board', () => {
   })
 
   it.each([
+    '供应商“星河”的采购单有几单？', '供应商“星河”的采购单有多少单？', '其中供应商“星河”的有几单？',
+    '供应商“星河”有几单未完成的采购订单？', '未回复且未完成的外购件有几单？', '供应商“星河”的外购件有几件？',
+    '只看供应商“星河”的的采购单', '只看供应商“星河”且和回复日期为2026-12-13的', '只看供应商',
+    '其中未完成且未完成的有几条？', '未完成且未完成的采购单', '供应商“星河”的未回复且未回复的外购件',
+    '改看供应商“星河”的外购件，去掉回复日期条件', '只看供应商“星河”，再改看回复日期为2026-12-13的',
+    '供应商筛选改为是“星河”', '改查采购单未完成的并且只看未回复的',
+    'How many purchases from reply date 2026-12-13?', 'Only purchases from reply date 2026-12-13',
+    'How many purchases from supplier "Star" from reply date 2026-12-13?',
+    'Show purchases are supplier "Star"', 'Show purchases from vendor', 'Change the supplier filter to is "Star".',
+    'Show purchases supplier "Star" unfinished', 'Show purchases with supplier "Star" are with reply date 2026-12-13',
+    'Where are purchases from supplier "Star"?', 'How many purchases where supplier is "Star" or reply date is 2026-12-13?',
+    'How many of those are unanswered and unanswered?', 'Show unfinished purchases from supplier "Star" that are unfinished.',
+    'Show unfinished purchases and count unanswered purchases', 'Remove the reply date filter and only show supplier "Star".',
+    'Show purchases from supplier "Star" and filter by reply date 2026-12-13.',
+    '供应商“星河”未完成的采购单或回复日期为2026-12-13的', '未完成的外购件，供应商换成“星河”',
+    '未完成的外购件，供应商“星河”，回复日期为2026-12-13，顺便通知采购', '其中只看供应商“星河”且未完成或未回复的',
+    '其中只看供应商“星河”且已回复的', '其中只看供应商“星河”且未回复的，按金额排序',
+    '其中供应商“星河”的回复日期为2026-12-13且回复日期为2026-12-14', '把供应商改成“星河”',
+    'How many of those are unanswered for supplier "Star" on another project?',
+    'Show purchases from vendor "Star" that are unfinished but not unanswered.',
+    'Switch to supplier "Star" or reply date on 2026-12-13.', 'Change supplier to "Star".',
+    'Which purchases with reply date on 2026-12-13 are unfinished for vendor "Star" and vendor "Moon"?',
+    'Only unfinished purchases for vendor "Star" and submit them.',
+    '只看供应商“星河”且', '只看供应商“星河”有几条有几条？', '供应商筛选换成“星河”且回复日期为2026-12-13',
+    'Add supplier "Star"', 'Change the supplier filter to "Star" and reply date on 2026-12-13.',
     '只看供应商“”', '只看供应商“  ”', '只看供应商“甲"的', '只看供应商“甲”或供应商“乙”',
     '供应商“星河”', '供应商“星河”还有几条？', '供应商“星河”的未完成项目有几条',
     '供应商“星河”的未完成外购件有几条，顺便通知采购', '请修改供应商“星河”的未完成外购件。',
@@ -85,6 +125,7 @@ describe('purchase query language on the project board', () => {
     'List unfinished purchases with reply date 2026-12-13 to 2026-12-01.',
     'Only supplier "First\nSecond"', 'Only supplier "' + 'a'.repeat(121) + '"',
   ])('keeps ambiguous or unsupported criteria local for %s', text => {
+    expect(routeBoardQuestion(text).kind).toBe('unrecognized')
     expect(parsePurchaseQuery(text)).toEqual({ kind: 'clarify' })
   })
 
@@ -95,5 +136,72 @@ describe('purchase query language on the project board', () => {
     'Show me the purchases with no reply yet and still open.',
   ])('leaves ordinary board questions to the original router for %s', text => {
     expect(parsePurchaseQuery(text)).toBeUndefined()
+  })
+})
+
+describe('compound purchase follow-ups', () => {
+  const start: PurchaseConversation = {
+    intent: 'unfinished_purchases', filters: interval, showCount: false, history: [],
+  }
+
+  function follow(current: PurchaseConversation, text: string) {
+    expect(routeBoardQuestion(text)).toEqual({ kind: 'unrecognized' })
+    const command = parsePurchaseQuery(text, true)
+    if (command?.kind !== 'refine' && command?.kind !== 'remove') throw new Error(text)
+    return nextPurchaseRead(current, command, false)
+  }
+
+  it.each([
+    ['其中只看供应商“星河”且未回复的有几条？', '供应商筛选换成“南山”', '撤销上一次筛选'],
+    ['How many of those are unanswered for supplier "星河"?', 'Change the supplier filter to "南山".', 'Undo the last filter change.'],
+  ])('applies a compound refinement in one undoable step for %s', (text, replace, undo) => {
+    const refined = follow(start, text)
+    if (typeof refined === 'string') throw new Error(refined)
+    expect(refined).toMatchObject({
+      intent: 'unanswered_unfinished_purchases', filters: { ...interval, ...supplier }, showCount: true,
+    })
+    expect(refined.history).toHaveLength(1)
+    const changed = follow(refined, replace)
+    if (typeof changed === 'string') throw new Error(changed)
+    expect(changed).toMatchObject({
+      intent: refined.intent, filters: { ...interval, supplier: '南山' }, showCount: false,
+    })
+    expect(routeBoardQuestion(undo)).toEqual({ kind: 'command', command: 'undo_filter' })
+    expect(nextPurchaseRead(changed, 'undo_filter', false)).toEqual(refined)
+    expect(nextPurchaseRead(refined, 'undo_filter', false)).toEqual(start)
+  })
+
+  it.each(['其中未完成且未回复的有几条？', 'How many of these are unfinished and unanswered?'])(
+    'keeps the selected supplier and date on a dual-status follow-up in %s', text => {
+      const prior = { ...start, filters: { ...interval, ...supplier } }
+      const next = follow(prior, text)
+      if (typeof next === 'string') throw new Error(next)
+      expect(next).toMatchObject({ intent: 'unanswered_unfinished_purchases', filters: prior.filters, showCount: true })
+      expect(follow(next, text)).toEqual(next)
+    },
+  )
+
+  it('intersects all constraints before recording a step and preserves unrelated filters on correction', () => {
+    const prior = { ...start, filters: { ...interval, ...supplier } }
+    expect(follow(prior, '只看未回复且供应商“南山”的')).toBe('no_overlap')
+    expect(follow(prior, 'Only unanswered purchases with reply date 2026-12-25')).toBe('no_overlap')
+    const next = follow(prior, '只看回复日期从2026-12-13到2026-12-20且还没回复的')
+    if (typeof next === 'string') throw new Error(next)
+    expect(next).toMatchObject({
+      intent: 'unanswered_unfinished_purchases', filters: { ...supplier, ...single },
+    })
+    expect(follow(next, '改看供应商“南山”的未完成采购单')).toMatchObject({
+      intent: 'unfinished_purchases', filters: { supplier: '南山', ...single },
+    })
+    expect(follow(next, 'Switch to unfinished purchases from supplier "南山"')).toMatchObject({
+      intent: 'unfinished_purchases', filters: { supplier: '南山', ...single },
+    })
+    expect(follow(next, '回复日期筛选改为2026-12-01至2026-12-13')).toMatchObject({
+      intent: next.intent, filters: prior.filters,
+    })
+    expect(follow(next, '去掉回复日期条件')).toMatchObject({ intent: next.intent, filters: supplier })
+    expect(follow(next, 'Remove the reply date filter')).toMatchObject({ intent: next.intent, filters: supplier })
+    expect(follow(next, 'Remove the supplier filter')).toMatchObject({ intent: next.intent, filters: single })
+    expect(nextPurchaseRead(next, 'undo_filter', false)).toEqual(prior)
   })
 })
