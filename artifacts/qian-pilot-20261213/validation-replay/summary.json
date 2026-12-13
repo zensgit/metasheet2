@@ -1,0 +1,154 @@
+{
+  "scope": "LOCAL_SYNTHETIC_ONLY",
+  "uiRevision": "5f264d394",
+  "reportRevision": "591ef4f34",
+  "validationFrozenAt": "cab1222c9",
+  "routerRevision": "18be7dfea",
+  "local": {
+    "supported": {
+      "total": 40,
+      "correct": 9
+    },
+    "clarify": {
+      "total": 20,
+      "correct": 0
+    },
+    "needsModel": 51,
+    "falseAccepts": 0,
+    "wrong": 0,
+    "byIntent": {
+      "unanswered_purchases": {
+        "total": 20,
+        "correct": 6
+      },
+      "unfinished_purchases": {
+        "total": 20,
+        "correct": 3
+      },
+      "clarify": {
+        "total": 20,
+        "correct": 0
+      }
+    },
+    "byStyle": {
+      "colloquial": {
+        "total": 40,
+        "correct": 9
+      }
+    },
+    "byLanguage": {
+      "en": {
+        "total": 20,
+        "correct": 3
+      },
+      "zh": {
+        "total": 20,
+        "correct": 6
+      }
+    },
+    "byClarification": {
+      "write": {
+        "total": 4,
+        "correct": 0
+      },
+      "inventory_shortage": {
+        "total": 2,
+        "correct": 0
+      },
+      "procurement_decision": {
+        "total": 2,
+        "correct": 0
+      },
+      "compound_or_filtered": {
+        "total": 8,
+        "correct": 0
+      },
+      "ambiguous_previous_batch": {
+        "total": 2,
+        "correct": 0
+      },
+      "cross_project": {
+        "total": 2,
+        "correct": 0
+      }
+    },
+    "byRequest": {
+      "count": {
+        "total": 20,
+        "correct": 6
+      },
+      "list": {
+        "total": 20,
+        "correct": 3
+      }
+    }
+  },
+  "enterprise": {
+    "readiness": "disabled",
+    "questionsSent": 0,
+    "accuracy": null,
+    "p95Ms": null
+  },
+  "syntheticPanelReplay": {
+    "input": "ANNOTATED_PURCHASE_INTENT",
+    "format": "EXPLICIT_USER_CHOICE",
+    "countsPassed": 14,
+    "listsPassed": 17,
+    "modelAccuracy": null,
+    "detailReadsBeforeChoice": 0
+  },
+  "syntheticNegativeControl": {
+    "input": "ALWAYS_CLARIFY",
+    "expectedRejection": true,
+    "rejected": true,
+    "codes": [
+      "VALIDATION_SUPPORTED_ACCURACY_BELOW_THRESHOLD",
+      "VALIDATION_COLLOQUIAL_ACCURACY_BELOW_THRESHOLD"
+    ],
+    "fallback": {
+      "total": 51,
+      "supported": 31,
+      "supportedCorrect": 0,
+      "clarify": 20,
+      "clarifyCorrect": 20,
+      "falseAccepts": 0,
+      "unscorable": 0,
+      "byRequest": {
+        "count": {
+          "total": 14,
+          "correct": 0
+        },
+        "list": {
+          "total": 17,
+          "correct": 0
+        }
+      }
+    },
+    "combinedReplayMatched": true
+  },
+  "verification": {
+    "webTestsPassed": 568,
+    "webTestFiles": 15,
+    "dialoguesIncluded": 50,
+    "verifiedTurns": 193,
+    "nodePassed": 184,
+    "pythonPassed": 15,
+    "chromiumPassed": 10,
+    "reportFilterWidths": [
+      320,
+      390,
+      768,
+      1280
+    ],
+    "reportScenarios": [
+      "NO_CAPTURE",
+      "SYNTHETIC_VALIDATION_ONLY",
+      "SYNTHETIC_THREE_GROUPS"
+    ],
+    "browserTypecheck": true,
+    "frontendLint": true,
+    "opsLint": true
+  },
+  "customerDataRead": false,
+  "deployed": false
+}

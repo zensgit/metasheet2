@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "mode": "OFFLINE_PLAN",
+  "attempted": 0,
+  "complete": false,
+  "scope": "qian-synthetic-only",
+  "questionSetSha256": "e6f03ad24bb76176f88b20374006b4bf88925c208f65c044df049616185fd6c1",
+  "maxQuestions": 60,
+  "intervalMs": 2100,
+  "enterpriseAcceptance": "OWNER_CONFIRMATION_REQUIRED"
+}

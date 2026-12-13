@@ -480,3 +480,23 @@ node --test scripts/ops/qian-assistant-model-eval.test.mjs scripts/ops/qian-nlu-
 版本 `dda4165c3` 通过 533 项前端测试（含 50 组对话、193 轮和 60 道新题回放）、177 项 Node 检查、15 项 Python 检查和 8 项 Chromium 用例。报告筛选在 320、390、768、1280 像素下验证通过。企业模型预检为 `disabled`，未发送题目，准确率和延迟未知。本轮未读取客户数据，未部署。
 
 [可筛选报告](../../artifacts/qian-pilot-20261213/purchase-counts/report.html) · [版本对比](../../artifacts/qian-pilot-20261213/purchase-counts/comparison.json) · [逐组评分](../../artifacts/qian-pilot-20261213/purchase-counts/report.json) · [未识别及错误清单](../../artifacts/qian-pilot-20261213/purchase-counts/findings.csv)
+
+## 采购意图确认与独立模型回放 · 2026-12-13
+
+采购解析接口只返回建议意图。小千现在先显示“未完成”或“未回复”，说明仅查询本项目可见的外购项，原问题中的其他条件不会带入。用户选择“查看清单”或“统计数量”后才重新核对范围、读取字典并确认外购选项。修改问题会清除建议，租户或视图变化会阻止原查询。
+
+在本地未识别的 31 道可回答题上，用预标注意图模拟模型建议，再按题目选择展示形式。14 道计数题和 17 道清单题均返回了预期行，确认前没有读取采购明细。该测试只验证用户确认和看板取数流程。企业模型预检仍为 `disabled`，未发送题目，准确率和延迟未知。
+
+[中文确认](../../artifacts/qian-pilot-20261213/validation-replay/zh-suggestion.png) · [中文计数](../../artifacts/qian-pilot-20261213/validation-replay/zh-count.png) · [英文确认](../../artifacts/qian-pilot-20261213/validation-replay/en-suggestion.png) · [英文清单](../../artifacts/qian-pilot-20261213/validation-replay/en-list.png)
+
+### 如何查看模型对陌生问法的判断
+
+1. 运行 `pnpm verify:qian-model --set validation` 查看[离线计划](../../artifacts/qian-pilot-20261213/validation-replay/plan.json)。固定的 60 道题包含 40 道可回答题和 20 道应澄清题。原盲测集仍只做本地回归。实际采集沿用上文的一次性审批流程，必须使用验证组自己的题集摘要。
+2. 已有响应后，运行 `pnpm verify:qian-nlu --validation-responses <验证组响应文件> --output-dir <报告目录>`。原题库和留出题的响应均可省略。三组单独评分，验证组的结果在 `validationModel` 中。缺失、重复、无效和不可用的响应仍在分母内。
+3. 查看 `validationModel.fallback`，单独核对 31 道本地未识别可回答题和 20 道应澄清题。数量和清单分组只衡量建议意图是否正确。报告中选择“验证题 · 本地未识别题的模型错误”可按预期回答形式筛选。
+
+[离线报告](../../artifacts/qian-pilot-20261213/validation-replay/report.html)中三组模型结果均为未评估。另附[全部回答澄清的模拟示例](../../artifacts/qian-pilot-20261213/validation-replay/synthetic-all-clarify.html)。这个反例在 20 道边界题上全对，却没有答中任何可回答题，评分器按预期拒绝。单独回放和三组同时回放的验证组结果一致。
+
+版本 `591ef4f34` 通过 568 项前端测试（含 50 组对话、193 轮）、184 项 Node 检查、15 项 Python 检查和 10 项 Chromium 用例。三种报告均在 320、390、768、1280 像素下验证筛选和重置。未读取客户数据，未部署。
+
+[验证摘要](../../artifacts/qian-pilot-20261213/validation-replay/summary.json) · [本地评分](../../artifacts/qian-pilot-20261213/validation-replay/report.json) · [本地缺口清单](../../artifacts/qian-pilot-20261213/validation-replay/findings.csv)
