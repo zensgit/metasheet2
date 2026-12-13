@@ -6,6 +6,8 @@ import { readBenchmark, routeFreshBoard } from './qian-nlu-score.mjs'
 // First runs are recorded separately. Keep these synthetic regressions
 // separate from the model pilot, which has its own immutable inputs.
 const digests = {
+  'english-office': '824a42cfb18c346378d0b367e3ff08216c5ae67bfe27baa265469b18d6ad2f0f',
+  'english-transfer': '1592a385961cb86fc9850aef456015980d8fbb1ecfeffda5ff9332c6661baaf0',
   english: '00b86f9e528f7804f9db1e6708f47a360e42f6cbaa4c95464a67c14a20922ba9',
   'english-recheck': 'a4502629d5e4a5ae471d935693360de5ba8703ce2a8b043818514eba4b7e7f76',
   'english-spot': 'f82964419b9dea19e0e6318a41b7c3d40a198dc9ab286bf15c87a8540117d6e1',
@@ -22,22 +24,21 @@ function frozen(name) {
 }
 
 export function readFresh() {
-  const rows = frozen('fresh')
-  const audit = frozen('audit')
-  const smoke = frozen('smoke')
-  const english = frozen('english')
-  const recheck = frozen('english-recheck')
-  const spot = frozen('english-spot')
+  const groups = {
+    rows: frozen('fresh'), audit: frozen('audit'), smoke: frozen('smoke'),
+    english: frozen('english'), recheck: frozen('english-recheck'), spot: frozen('english-spot'),
+    transfer: frozen('english-transfer'), office: frozen('english-office'),
+  }
   const { cases, holdout, blind, validation, suites } = readBenchmark()
   const singles = [...cases, ...holdout, ...blind, ...validation]
   const turns = suites.flatMap(suite => suite.rows.flatMap(row => row.turns))
   const seen = new Set([...singles, ...turns].map(row => normalize(row.question)))
-  for (const row of [...rows, ...audit, ...smoke, ...english, ...recheck, ...spot]) {
+  for (const row of Object.values(groups).flat()) {
     const key = normalize(row.question)
     if (!key || seen.has(key)) throw new Error('FRESH_FIXTURE_OVERLAP')
     seen.add(key)
   }
-  return { rows, audit, smoke, english, recheck, spot, boundaries: singles.filter(row => row.expectedIntent === 'clarify') }
+  return { ...groups, boundaries: singles.filter(row => row.expectedIntent === 'clarify') }
 }
 
 // A local clarification and an unrecognized request both defer the answer.
@@ -69,11 +70,11 @@ export function scoreFresh(rows) {
 }
 
 export function evaluateFresh() {
-  const { rows, audit, smoke, english, recheck, spot, boundaries } = readFresh()
+  const { rows, boundaries, ...groups } = readFresh()
   const previous = scoreFresh(boundaries)
   return {
-    fresh: scoreFresh(rows), audit: scoreFresh(audit), smoke: scoreFresh(smoke),
-    english: scoreFresh(english), recheck: scoreFresh(recheck), spot: scoreFresh(spot),
+    fresh: scoreFresh(rows),
+    ...Object.fromEntries(Object.entries(groups).map(([key, set]) => [key, scoreFresh(set)])),
     priorBoundaries: previous.boundaries, priorFalseAccepts: previous.falseAccepts,
   }
 }
@@ -81,6 +82,6 @@ export function evaluateFresh() {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const report = evaluateFresh()
   console.log(JSON.stringify(report, null, 2))
-  if ([report.fresh, report.audit, report.smoke, report.english, report.recheck, report.spot].some(set => set.falseAccepts.length || set.wrong.length)
-    || report.priorFalseAccepts.length) process.exitCode = 1
+  const { priorBoundaries: _priorBoundaries, priorFalseAccepts, ...groups } = report
+  if (priorFalseAccepts.length || Object.values(groups).some(set => set.falseAccepts.length || set.wrong.length)) process.exitCode = 1
 }
