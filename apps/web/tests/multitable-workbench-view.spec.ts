@@ -1666,7 +1666,7 @@ function createGridMock() {
     removeRemoteRecord: vi.fn().mockReturnValue(true),
     loadViewData: vi.fn(),
     reloadCurrentPage: vi.fn(),
-    dismissConflict: vi.fn(),
+    dismissConflict: vi.fn(() => { mock.conflict.value = null }),
     retryConflict: vi.fn(),
     setColumnWidth: vi.fn(),
     setSearchQuery: vi.fn(),
@@ -3003,11 +3003,17 @@ describe('MultitableWorkbench view wiring', () => {
     expect(container?.textContent).toContain('Update conflict')
     expect(container?.textContent).toContain('Title changed elsewhere. Latest version is 8.')
 
+    const pending = gridMock.conflict.value
+    gridMock.rows.value[0].version = 8
+    gridMock.reloadCurrentPage.mockResolvedValueOnce(() => true)
     ;(container?.querySelector('.mt-workbench__conflict-btn') as HTMLButtonElement | null)?.click()
     await flushUi()
     expect(gridMock.reloadCurrentPage).toHaveBeenCalledTimes(1)
+    expect(gridMock.conflict.value).toBeNull()
     expect(showSuccessSpy).toHaveBeenCalledWith('Loaded the latest row state', undefined)
 
+    gridMock.conflict.value = pending
+    await flushUi()
     ;(container?.querySelector('.mt-workbench__conflict-btn--primary') as HTMLButtonElement | null)?.click()
     await flushUi()
     expect(gridMock.retryConflict).toHaveBeenCalledTimes(1)
@@ -3017,7 +3023,7 @@ describe('MultitableWorkbench view wiring', () => {
       (button as HTMLButtonElement).textContent?.includes('Dismiss'),
     ) as HTMLButtonElement | undefined
     dismissButton?.click()
-    expect(gridMock.dismissConflict).toHaveBeenCalledTimes(1)
+    expect(gridMock.dismissConflict).toHaveBeenCalledTimes(2)
   })
 
   it('shows an error when user base switch fails', async () => {
@@ -6732,10 +6738,52 @@ describe('MultitableWorkbench view wiring', () => {
       const bannerText = container!.querySelector('.mt-workbench__conflict-copy span')?.textContent
       expect(bannerText).toContain('Title changed elsewhere. Latest version is 8.')
       expect(fieldErrorEl('fld_title')?.textContent).toBe(bannerText)
-      // Reload / retry / dismiss all null `conflict` in the real composable; the marker follows it.
-      gridMock.conflict.value = null
+      gridMock.reloadCurrentPage.mockImplementationOnce(async () => {
+        gridMock.rows.value[0] = { id: 'rec_1', version: 9, data: { fld_title: 'Latest' } }
+        return () => true
+      })
+      container!.querySelector<HTMLButtonElement>('.mt-workbench__conflict-btn')!.click()
       await flushUi()
+      expect(gridMock.conflict.value).toBeNull()
+      expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_1', version: 9, data: { fld_title: 'Latest' } })
       expect(fieldErrorEl('fld_title')).toBeNull()
+    })
+
+    it.each(['failed', 'superseded', 'stale row', 'different conflict', 'dismissed'] as const)('withholds conflict reload success for %s', async (outcome) => {
+      await openRec1()
+      const conflict = { recordId: 'rec_1', fieldId: 'fld_title', attemptedValue: ATTEMPTED, message: 'Conflict', serverVersion: 8 }
+      gridMock.conflict.value = conflict
+      gridMock.rows.value[0].version = outcome === 'stale row' ? 7 : 8
+      const read = createDeferred<(() => boolean) | undefined>()
+      gridMock.reloadCurrentPage.mockReturnValueOnce(read.promise)
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('.mt-workbench__conflict-btn')!.click()
+      if (outcome === 'different conflict') gridMock.conflict.value = { ...conflict }
+      if (outcome === 'dismissed') gridMock.conflict.value = null
+      const current = gridMock.conflict.value
+      read.resolve(outcome === 'failed' ? undefined : () => outcome !== 'superseded')
+      await flushUi()
+      expect(gridMock.conflict.value).toBe(current)
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+    })
+
+    it.each(['before', 'during'] as const)('keeps the drawer closed when closed %s a successful conflict reload', async (when) => {
+      await openRec1()
+      gridMock.conflict.value = { recordId: 'rec_1', fieldId: 'fld_title', attemptedValue: ATTEMPTED, message: 'Conflict' }
+      const read = createDeferred<() => boolean>()
+      gridMock.reloadCurrentPage.mockReturnValueOnce(read.promise)
+      await flushUi()
+      const close = () => container!.querySelector<HTMLButtonElement>('[data-close-drawer="true"]')!.click()
+      if (when === 'before') close()
+      container!.querySelector<HTMLButtonElement>('.mt-workbench__conflict-btn')!.click()
+      if (when === 'during') close()
+      await flushUi()
+      expect(container!.querySelector('[data-record-drawer]')).toBeNull()
+      read.resolve(() => true)
+      await flushUi()
+      expect(container!.querySelector('[data-record-drawer]')).toBeNull()
+      expect(gridMock.conflict.value).toBeNull()
+      expect(showSuccessSpy).toHaveBeenCalledWith('Loaded the latest row state', undefined)
     })
 
     it('a conflict raised and cleared on a field that carries a VALIDATION alert leaves that alert alone (round 2: origin-tagged clear)', async () => {
@@ -6747,8 +6795,11 @@ describe('MultitableWorkbench view wiring', () => {
       // composable sets `conflict`, then the user reloads/dismisses → `conflict` clears.
       gridMock.conflict.value = { recordId: 'rec_1', fieldId: 'fld_title', attemptedValue: 'grid edit', message: 'Row changed elsewhere', serverVersion: 9 }
       await flushUi()
-      gridMock.conflict.value = null
+      gridMock.rows.value[0].version = 9
+      gridMock.reloadCurrentPage.mockResolvedValueOnce(() => true)
+      container!.querySelector<HTMLButtonElement>('.mt-workbench__conflict-btn')!.click()
       await flushUi()
+      expect(gridMock.conflict.value).toBeNull()
       // Round 1 wiped the validation alert here (it cleared whatever sat under `previous.fieldId`).
       expect(fieldErrorEl('fld_title')?.textContent).toBe('Title is too long')
       expect(showErrorSpy).not.toHaveBeenCalled()
@@ -7280,6 +7331,33 @@ describe('MultitableWorkbench view wiring', () => {
       answer()
       await flushUi()
       expect(fireBeforeUnload().defaultPrevented).toBe(false)
+    })
+
+    it.each(['current', 'failed', 'stale', 'superseded', 'replaced'] as const)('reloads the selected off-page conflict without discarding the comment draft: %s', async (outcome) => {
+      await openRemoteWithCommentDraft()
+      const reply = createDeferred<{ record: { id: string; version: number; data: { fld_title: string } } }>()
+      workbenchMock.client.getRecord.mockReturnValueOnce(reply.promise)
+      const conflict = { recordId: 'rec_remote', fieldId: 'fld_title', attemptedValue: 'x', message: 'Changed', serverVersion: 5 }
+      gridMock.conflict.value = conflict
+      let current = true
+      gridMock.reloadCurrentPage.mockImplementationOnce(async ({ acceptOffPage }: {
+        acceptOffPage: (guard: () => boolean) => Promise<boolean>
+      }) => await acceptOffPage(() => current) ? () => current : undefined)
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('.mt-workbench__conflict-btn')!.click()
+      await flushUi()
+      expect(workbenchMock.client.getRecord).toHaveBeenCalledTimes(2)
+      if (outcome === 'superseded') current = false
+      if (outcome === 'replaced') gridMock.conflict.value = { ...conflict }
+      const pending = gridMock.conflict.value
+      if (outcome === 'failed') reply.reject(new Error('Offline'))
+      else reply.resolve({ record: { id: 'rec_remote', version: outcome === 'stale' ? 4 : 5, data: { fld_title: 'Latest' } } })
+      await flushUi(8)
+      const applied = outcome === 'current'
+      expect(inspectorStubSeen.record?.data.fld_title).toBe(applied ? 'Latest' : 'Remote')
+      expect(gridMock.conflict.value).toBe(applied ? null : pending)
+      expect(showSuccessSpy).toHaveBeenCalledTimes(applied ? 1 : 0)
+      expect(fireBeforeUnload().defaultPrevented).toBe(true)
     })
 
     it('a same-record refresh of a deep-linked record that has a draft does not ask the discard prompt, and refreshes the copy (control)', async () => {

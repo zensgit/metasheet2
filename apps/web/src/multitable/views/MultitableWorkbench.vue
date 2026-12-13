@@ -3989,10 +3989,25 @@ function invalidateBatchRestore() {
 }
 
 async function onReloadConflict() {
-  await grid.reloadCurrentPage()
-  if (selectedRecordId.value) {
-    await resolveDeepLink(selectedRecordId.value)
+  const pending = grid.conflict.value
+  const busyForm = () => activeViewType.value === 'form' && (formDirty.value || formSubmitting.value)
+  if (!pending || busyForm()) return
+  const { recordId, serverVersion } = pending
+  const copyVersion = () => deepLinkedRecord.value?.id === recordId ? deepLinkedRecord.value.version : undefined
+  const current = () => workbenchAlive && grid.conflict.value === pending && !busyForm()
+  // Read a selected record that moved off the page without opening or navigating the drawer.
+  const acceptOffPage = async (isCurrent: () => boolean) => {
+    if (selectedRecordId.value !== recordId || !current()) return false
+    return refreshSelectedCopy(recordId, record => isCurrent() && current()
+      && record.id === recordId && record.version >= Math.max(serverVersion ?? 0, selectedRecordResolved.value?.version ?? 0, copyVersion() ?? 0))
   }
+  const pageCurrent = await grid.reloadCurrentPage({ conflict: pending, copyVersion, acceptOffPage })
+  if (!pageCurrent?.() || !current()) return
+  const row = pageRowFor(recordId)
+  if (row && serverVersion !== undefined && row.version < serverVersion) return
+  if (activeViewType.value === 'form' && grid.rows.value.some(r => r.id === recordId)
+    && (!await acceptOffPage(pageCurrent) || !pageCurrent() || !current())) return
+  grid.dismissConflict()
   showSuccess(wb('toast.loadedLatest', isZh.value))
 }
 
@@ -6657,14 +6672,7 @@ async function onBulkEditApply(payload: { mode: 'set' | 'clear'; fieldId: string
 
 // --- Deep-link record fetch (when record not in current page) ---
 
-// Record inspector v3 (2026-09-05, PR-A §1.1, §3 PR-A file line names `resolveDeepLink` as an
-// open trigger): every call here opens the inspector, including its two pre-existing "refresh an
-// ALREADY-selected/open record" call sites (onTimelinePatchDates/onHierarchyReparentRecord, guarded
-// there on `selectedRecordId.value === payload.recordId`, and onReloadConflict/onRetryConflict) —
-// in every one of those the panel was already open for that exact record (the conflict banner and
-// the timeline/hierarchy edit surfaces are themselves only reachable with the record already
-// selected in an open inspector), so this is a no-op re-assertion there, not a surprise reopen of a
-// panel the user had deliberately closed for some OTHER record.
+// Resolving a deep link opens the inspector. A conflict reload must not use this path.
 async function resolveDeepLink(recordId: string, options?: { openComments?: boolean; highlightCommentId?: string | null; markReadCommentId?: string | null; targetFieldId?: string | null }) {
   // `open: true` is merged into whatever `selectRecord` opts this call already builds — NOT set on
   // `inspectorOpen` directly here — so a declined discard-changes prompt inside `selectRecord`'s own
@@ -6802,13 +6810,16 @@ async function refreshSelectedRecordContext(recordId: string) {
   }
   const inPage = grid.rows.value.some((row) => row.id === recordId)
   if (inPage) return
+  await refreshSelectedCopy(recordId)
+}
 
+async function refreshSelectedCopy(recordId: string, accept?: (record: MetaRecord) => boolean) {
   try {
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
-    if (selectedRecordId.value !== recordId) return
+    if (selectedRecordId.value !== recordId || (accept && !accept(ctx.record))) return false
     deepLinkedRecord.value = ctx.record
     deepLinkedRecordLinkSummaries.value = ctx.linkSummaries ?? {}
     deepLinkedRecordPersonSummaries.value = ctx.personSummaries ?? {}
@@ -6817,8 +6828,9 @@ async function refreshSelectedRecordContext(recordId: string) {
     deepLinkedRecordFieldPermissions.value = ctx.fieldPermissions ?? {}
     deepLinkedRecordViewPermissions.value = ctx.viewPermissions ?? {}
     deepLinkedRecordRowActions.value = ctx.rowActions ?? null
+    return true
   } catch {
-    // Silent best-effort refresh; explicit fetch paths surface errors.
+    return false
   }
 }
 

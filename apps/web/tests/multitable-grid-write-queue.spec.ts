@@ -773,6 +773,108 @@ describe('useMultitableGrid.patchCell — a record\'s writes go out one at a tim
     return { ...context, other }
   }
 
+  it('a page reload reads the newer row without dismissing the conflict', async () => {
+    const { grid, server } = await conflictOnTitle({}, false)
+    const conflict = grid.conflict.value
+    server.stored.get('r1')!.data.f1 = 'elsewhere'
+    const isCurrent = await grid.reloadCurrentPage()
+    expect(row(grid)).toMatchObject({ version: 2, data: { f1: 'elsewhere' } })
+    expect(isCurrent?.()).toBe(true)
+    await grid.loadViewData()
+    expect(grid.conflict.value).toBe(conflict)
+    expect(isCurrent?.()).toBe(false)
+  })
+
+  it.each(['a newer remote row', 'a replacement conflict'] as const)('discards a conflict reload overtaken by %s', async (change) => {
+    const { grid, client } = await conflictOnTitle({}, false)
+    const conflict = grid.conflict.value!
+    let release!: () => void
+    vi.spyOn(client, 'loadView').mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({ fields: FIELDS, rows: [{ ...r1(), version: 2 }] })
+    }))
+    const reload = grid.reloadCurrentPage({ conflict, acceptOffPage: async () => true })
+    if (change === 'a newer remote row') {
+      expect(grid.mergeRemoteRecord({ id: 'r1', version: 3, data: { f1: 'latest' } })).toBe(true)
+    } else {
+      grid.conflict.value = { ...conflict }
+    }
+    const pending = grid.conflict.value
+    release()
+    const isCurrent = await reload
+    expect(row(grid)).toEqual(change === 'a newer remote row' ? { id: 'r1', version: 3, data: { f1: 'latest' } } : r1())
+    expect(grid.conflict.value).toBe(pending)
+    expect(Boolean(isCurrent?.())).toBe(false)
+  })
+
+  it('does not replace a newer off-page copy when the record returns to the page', async () => {
+    const { grid } = await conflictOnTitle({}, false)
+    grid.rows.value = []
+    let copyVersion = 1
+    const reload = grid.reloadCurrentPage({
+      conflict: grid.conflict.value!, copyVersion: () => copyVersion, acceptOffPage: async () => true,
+    })
+    copyVersion = 3
+    expect(Boolean((await reload)?.())).toBe(false)
+    expect(grid.rows.value).toEqual([])
+  })
+
+  it('releases an overtaken append even if the conflict reload is dismissed', async () => {
+    const { grid, client } = await conflictOnTitle({}, false)
+    grid.page.value = { offset: 0, limit: 1, total: 2, hasMore: true }
+    vi.spyOn(client, 'loadView').mockResolvedValue({ fields: FIELDS, rows: [r2()] })
+    const append = grid.loadMore()
+    expect(grid.loadingMore.value).toBe(true)
+    const reload = grid.reloadCurrentPage({ conflict: grid.conflict.value!, acceptOffPage: async () => true })
+    grid.dismissConflict()
+    await Promise.all([append, reload])
+    expect(grid.loadingMore.value).toBe(false)
+    await grid.loadMore()
+    expect(grid.rows.value).toEqual([r1(), r2()])
+  })
+
+  it('replaces a page missing the conflicting record only after a successful off-page read', async () => {
+    const { grid, client } = await conflictOnTitle({}, false)
+    const conflict = grid.conflict.value!
+    vi.spyOn(client, 'loadView').mockResolvedValue({ fields: FIELDS, rows: [r2()] })
+    const acceptOffPage = vi.fn(async (isCurrent: () => boolean) => isCurrent()).mockResolvedValueOnce(false)
+    const refused = await grid.reloadCurrentPage({ conflict, acceptOffPage })
+    expect(grid.rows.value).toEqual([r1()])
+    expect(grid.conflict.value).toBe(conflict)
+    expect(Boolean(refused?.())).toBe(false)
+    const accepted = await grid.reloadCurrentPage({ conflict, acceptOffPage })
+    expect(acceptOffPage).toHaveBeenCalledTimes(2)
+    expect(accepted?.()).toBe(true)
+    expect(grid.rows.value).toEqual([r2()])
+  })
+
+  it('a late reload cannot claim the success of a newer read', async () => {
+    const { grid, client } = await setup([r1()])
+    let release!: () => void
+    vi.spyOn(client, 'loadView').mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve({ fields: FIELDS, rows: [] })
+    }))
+    const older = grid.reloadCurrentPage()
+    const isCurrent = await grid.reloadCurrentPage()
+    release()
+    const isOlderCurrent = await older
+    expect(Boolean(isOlderCurrent?.())).toBe(false)
+    expect(isCurrent?.()).toBe(true)
+    expect(row(grid)).toEqual(r1())
+  })
+
+  it('a failed reload leaves the conflict pending and invalidates the last successful read', async () => {
+    const { grid, client } = await conflictOnTitle({}, false)
+    const conflict = grid.conflict.value
+    const previous = await grid.reloadCurrentPage()
+    expect(previous?.()).toBe(true)
+    vi.spyOn(client, 'loadView').mockRejectedValueOnce(new Error('Offline'))
+    const isCurrent = await grid.reloadCurrentPage()
+    expect(grid.error.value).toBe('Offline')
+    expect(grid.conflict.value).toBe(conflict)
+    expect(Boolean(isCurrent?.())).toBe(false)
+    expect(previous?.()).toBe(false)
+  })
+
   it('a retry that waits behind a failing write of the record, and is then stored, returns true (the shared error is that write\'s)', async () => {
     const { grid, server, other } = await conflictOnTitle({ reject: (change) => change.fieldId === 'f2' })
     // The retry reloads the row (version 2), then waits its turn behind the write of f2, which is out.
@@ -1126,6 +1228,28 @@ describe('grid writes stay bound to the session they were made in', () => {
     await server.answerAll()
     await replay
     expect(server.sent).toHaveLength(sent)
+  })
+
+  it('a successful reload stops being current as soon as the account changes', async () => {
+    const { grid } = await setup([r1()])
+    const isCurrent = await grid.reloadCurrentPage()
+    expect(isCurrent?.()).toBe(true)
+    setGridSession('account-b')
+    expect(isCurrent?.()).toBe(false)
+  })
+
+  it('keeps a conflict reload from installing rows after an account switch', async () => {
+    const { grid, server } = await setup([r1()])
+    server.stored.get('r1')!.version = 2
+    const write = grid.patchCell('r1', 'f1', 'b', 1)
+    await server.answer()
+    expect(await write).toMatchObject({ code: 'VERSION_CONFLICT' })
+    const reload = grid.reloadCurrentPage({ conflict: grid.conflict.value!, acceptOffPage: async () => true })
+    expect(grid.loading.value).toBe(true)
+    setGridSession('account-b')
+    const isCurrent = await reload
+    expect(row(grid)).toEqual(r1())
+    expect(Boolean(isCurrent?.())).toBe(false)
   })
 
   it('clears a pending conflict when replacing rows changes the account', async () => {
