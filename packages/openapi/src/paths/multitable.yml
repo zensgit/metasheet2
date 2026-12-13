@@ -269,7 +269,7 @@ paths:
         '500': *batchInternalError
     put:
       summary: Save batch workflow and result configuration
-      description: Requires table read and automation management. The caller must be able to edit the selected result columns. Saving configuration grants no result-write permissions. A successful save increments the version.
+      description: Requires table read and automation management. The caller must be able to edit the selected result columns. Saving configuration grants no result-write permissions. A successful save increments the version and consumes any pending imported proposal atomically. An optional reviewed definitionId fences concurrent publication; failed saves retain the proposal.
       security: [ { bearerAuth: [] } ]
       parameters:
         - { in: path, name: sheetId, required: true, schema: { type: string } }
@@ -451,7 +451,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
   /api/multitable/templates:
     get:
-      summary: List built-in multitable templates
+      summary: List built-in and visible custom multitable templates
       security: [ { bearerAuth: [] } ]
       responses:
         '200':
@@ -466,15 +466,50 @@ paths:
                   data:
                     type: object
                     properties:
+                      customTemplatesUnavailable:
+                        type: boolean
+                        description: Custom templates could not be read; built-in templates remain available.
                       templates:
                         type: array
                         items:
                           $ref: '#/components/schemas/MultitableTemplate'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      operationId: saveMultitableTemplate
+      summary: Save selected table structure with optional batch workflow settings
+      description: >-
+        Saves a private custom template by default. Sharing is explicit. Captures configuration
+        only, never records, history or permissions. With includeBatchWorkflow, all structural
+        fields are restricted to the actor's native readable-field set and every workflow binding
+        must be retained. A missing or stale published workflow/configuration is rejected.
+      security: [ { bearerAuth: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MultitableTemplateSaveRequest' }
+      responses:
+        '201':
+          description: Saved template and structural conversion warnings
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data: { $ref: '#/components/schemas/MultitableTemplateSaveResult' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { description: Required configuration storage is unavailable }
   /api/multitable/templates/{templateId}/install:
     post:
-      summary: Install a built-in multitable template as a new base
+      summary: Install an accessible multitable template as a new base
+      description: Workflow-bearing templates install only pending configuration proposals. Structural creation and proposal storage are atomic; explicit review and native configuration save are required before activation. No records or runtime workflow instances are copied or started.
       security: [ { bearerAuth: [] } ]
       parameters:
         - in: path

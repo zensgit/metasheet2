@@ -177,6 +177,14 @@
             <span>{{ wb('saveTpl.shareLabel', isZh) }}</span>
           </label>
           <p class="mt-save-tpl__hint">{{ wb('saveTpl.shareHint', isZh) }}</p>
+          <label class="mt-save-tpl__share">
+            <input v-model="saveTemplateIncludeBatch" type="checkbox" data-testid="save-sheet-as-template-batch" />
+            <span>{{ wb('saveTpl.batchLabel', isZh) }}</span>
+          </label>
+          <p class="mt-save-tpl__hint">{{ wb('saveTpl.batchHint', isZh) }}</p>
+          <p v-if="saveTemplateBatchState === 'loading'" class="mt-save-tpl__hint" data-testid="save-sheet-as-template-batch-loading">{{ wb('saveTpl.batchLoading', isZh) }}</p>
+          <p v-if="saveTemplateBatchFieldError" class="mt-save-tpl__error" data-testid="save-sheet-as-template-batch-fields">{{ saveTemplateBatchFieldError }}</p>
+          <p v-else-if="saveTemplateBatchState === 'error'" class="mt-save-tpl__error" data-testid="save-sheet-as-template-batch-error">{{ saveTemplateBatchError }}</p>
           <p v-if="saveTemplateError" class="mt-save-tpl__error" data-testid="save-sheet-as-template-error">{{ saveTemplateError }}</p>
           <footer class="mt-save-tpl__footer">
             <MtButton data-action="save-sheet-as-template-cancel" @click="closeSaveSheetAsTemplate">{{ wb('saveTpl.cancel', isZh) }}</MtButton>
@@ -203,6 +211,7 @@
           <!-- A10 phase 1(客户反馈 2026-09-24 #8):存完之后说清楚「装模板」是什么后果——
                新建工作区+空表,不是把这张表复制一份数据。 -->
           <p class="mt-save-tpl__hint" data-testid="save-sheet-as-template-install-note">{{ wb('saveTpl.installNote', isZh) }}</p>
+          <p v-if="saveTemplateResultHasBatch" class="mt-save-tpl__hint" data-testid="save-sheet-as-template-batch-note">{{ wb('saveTpl.batchSavedNote', isZh) }}</p>
           <footer class="mt-save-tpl__footer">
             <RouterLink
               class="mt-save-tpl__link"
@@ -226,6 +235,14 @@
     >
       <strong>{{ capabilityOriginNotice.title }}</strong>
       <span>{{ capabilityOriginNotice.message }}</span>
+    </div>
+    <div
+      v-if="batchSetupNotice"
+      class="mt-workbench__capability-banner"
+      role="status"
+      data-testid="batch-setup-permission"
+    >
+      <span>{{ batchSetupNotice }}</span>
     </div>
     <div
       v-if="recordCreateBlockedByLock && caps.canCreateRecord.value && !manualRowsBlock"
@@ -899,8 +916,8 @@
 
 <script setup lang="ts">
 import { copyText } from '../../utils/clipboard'
-import { ref, shallowRef, reactive, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
-import { RouterLink, useRouter, isNavigationFailure, NavigationFailureType } from 'vue-router'
+import { ref, shallowRef, reactive, computed, inject, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
+import { RouterLink, useRouter, isNavigationFailure, NavigationFailureType, routeLocationKey } from 'vue-router'
 import { AppRouteNames } from '../../router/types'
 import { useAuth } from '../../composables/useAuth'
 import { useLocale } from '../../composables/useLocale'
@@ -934,7 +951,15 @@ import {
   sheetDeleteErrorMessage as fmtSheetDeleteErrorMessage,
   fieldDeleteErrorMessage as fmtFieldDeleteErrorMessage,
   saveTplSource as fmtSaveTplSource,
+  saveTplBatchFields as fmtSaveTplBatchFields,
 } from '../utils/workbench-labels'
+import {
+  batchBindingFieldIds,
+  classifyMissingBatchBindings,
+  decideImportedBatchSetup,
+  readBatchSetupFlag,
+  withIncludeBatchWorkflow,
+} from '../utils/batch-config-reuse'
 import { recordApprovalSubmittedToast, recordLabel } from '../utils/meta-record-labels'
 import { createWorkbenchUndo, drawerCommitContainers, installWorkbenchUndo, isWorkbenchGridSurface, isWorkbenchGridTarget } from '../utils/workbench-undo'
 import { resolveMentionDisplayField, resolvePrimaryField } from '../utils/recordDisplay'
@@ -1744,10 +1769,145 @@ const TemplateCenterRouteName = AppRouteNames.MULTITABLE_TEMPLATES
 const showSaveSheetAsTemplate = ref(false)
 const saveTemplateName = ref('')
 const saveTemplateShare = ref(false)
+const saveTemplateIncludeBatch = ref(false)
+const saveTemplateBatchState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+const saveTemplateBatchError = ref('')
+const saveTemplateBatchProbe = ref<{ templateId: string; fieldIds: string[] } | null>(null)
+let saveTemplateBatchGeneration = 0
 const saveTemplateFieldIds = ref<string[]>([])
 const saveTemplateSubmitting = ref(false)
 const saveTemplateError = ref<string | null>(null)
 const saveTemplateResult = ref<CreateTemplateFromBaseResult | null>(null)
+const saveTemplateResultHasBatch = computed(() =>
+  saveTemplateResult.value?.template.sheets.some((sheet) => sheet.batchWorkflow != null) === true,
+)
+
+// Imported batch setup opens the existing automation panel only after THIS sheet's
+// capabilities arrive. A role fallback must not grant or deny the request.
+const pendingBatchSetupSheetId = ref<string | null>(null)
+const batchSetupSawSheet = ref(false)
+const batchSetupNotice = ref('')
+const handledBatchSetupSheets = new Set<string>()
+const importedRoute = typeof routeLocationKey === 'symbol'
+  ? inject(routeLocationKey, null as never) ?? null
+  : null
+
+function resetSaveTemplateBatchProbe(): void {
+  saveTemplateBatchGeneration += 1
+  saveTemplateIncludeBatch.value = false
+  saveTemplateBatchState.value = 'idle'
+  saveTemplateBatchError.value = ''
+  saveTemplateBatchProbe.value = null
+}
+
+function probeSaveTemplateBatch(sheetId: string | null): void {
+  const own = ++saveTemplateBatchGeneration
+  saveTemplateBatchProbe.value = null
+  saveTemplateBatchError.value = ''
+  if (!saveTemplateIncludeBatch.value) {
+    saveTemplateBatchState.value = 'idle'
+    return
+  }
+  if (!sheetId) {
+    saveTemplateBatchState.value = 'error'
+    saveTemplateBatchError.value = wb('saveTpl.errorBatchUnread', isZh.value)
+    return
+  }
+  const isCurrent = captureBaseSession()
+  saveTemplateBatchState.value = 'loading'
+  void workbench.client.getBatchResultConfig(sheetId).then((config) => {
+    if (own !== saveTemplateBatchGeneration || !isCurrent() || workbench.activeSheetId.value !== sheetId || !saveTemplateIncludeBatch.value) return
+    const templateId = typeof config.workflow?.templateId === 'string' ? config.workflow.templateId.trim() : ''
+    if (!templateId) {
+      saveTemplateBatchState.value = 'error'
+      saveTemplateBatchError.value = wb('saveTpl.errorBatchWorkflow', isZh.value)
+      return
+    }
+    saveTemplateBatchProbe.value = { templateId, fieldIds: batchBindingFieldIds(config) }
+    saveTemplateBatchState.value = 'ready'
+  }).catch(() => {
+    if (own !== saveTemplateBatchGeneration || !isCurrent() || workbench.activeSheetId.value !== sheetId || !saveTemplateIncludeBatch.value) return
+    saveTemplateBatchState.value = 'error'
+    saveTemplateBatchError.value = wb('saveTpl.errorBatchUnread', isZh.value)
+  })
+}
+
+function applyImportedBatchSetup(): void {
+  const requested = pendingBatchSetupSheetId.value
+  if (!requested || handledBatchSetupSheets.has(requested)) {
+    pendingBatchSetupSheetId.value = null
+    return
+  }
+  const active = workbench.activeSheetId.value || null
+  if (active === requested) batchSetupSawSheet.value = true
+  const decision = decideImportedBatchSetup({
+    requestedSheetId: requested,
+    activeSheetId: active,
+    capabilitiesSheetId: workbench.capabilitiesSheetId?.value ?? null,
+    canManageAutomation: caps.canManageAutomation.value === true,
+    arrived: batchSetupSawSheet.value,
+  })
+  if (decision === 'wait') return
+  pendingBatchSetupSheetId.value = null
+  batchSetupSawSheet.value = false
+  handledBatchSetupSheets.add(requested)
+  if (decision === 'open') {
+    batchSetupNotice.value = ''
+    showAutomationManager.value = true
+    return
+  }
+  if (decision === 'denied') {
+    showAutomationManager.value = false
+    batchSetupNotice.value = wb('batchSetup.denied', isZh.value)
+  }
+}
+
+function requestImportedBatchSetup(sheetId: string | null | undefined): void {
+  if (!sheetId || handledBatchSetupSheets.has(sheetId)) return
+  if (pendingBatchSetupSheetId.value !== sheetId) {
+    pendingBatchSetupSheetId.value = sheetId
+    batchSetupSawSheet.value = false
+    batchSetupNotice.value = ''
+  }
+  applyImportedBatchSetup()
+}
+
+watch(() => workbench.activeSheetId.value, (sheetId, previous) => {
+  if (!(sheetId && sheetId === pendingBatchSetupSheetId.value)) batchSetupNotice.value = ''
+  if (saveTemplateIncludeBatch.value && sheetId !== previous) probeSaveTemplateBatch(sheetId)
+})
+watch(
+  () => [
+    pendingBatchSetupSheetId.value,
+    workbench.activeSheetId.value,
+    workbench.capabilitiesSheetId?.value ?? null,
+    caps.canManageAutomation.value,
+  ] as const,
+  () => { applyImportedBatchSetup() },
+)
+watch(saveTemplateIncludeBatch, () => {
+  probeSaveTemplateBatch(workbench.activeSheetId.value)
+})
+watch(demandDateSessionEpoch, () => {
+  pendingBatchSetupSheetId.value = null
+  batchSetupSawSheet.value = false
+  batchSetupNotice.value = ''
+  showAutomationManager.value = false
+  handledBatchSetupSheets.clear()
+  resetSaveTemplateBatchProbe()
+})
+watch(
+  () => importedRoute
+    ? [importedRoute.query.batchSetup, importedRoute.params.sheetId, props.sheetId] as const
+    : null,
+  () => {
+    if (!importedRoute || !readBatchSetupFlag(importedRoute.query.batchSetup)) return
+    const param = importedRoute.params.sheetId
+    const fromRoute = Array.isArray(param) ? param[0] : param
+    requestImportedBatchSetup(typeof fromRoute === 'string' && fromRoute ? fromRoute : props.sheetId ?? null)
+  },
+  { immediate: true },
+)
 
 // F5: the "More templates ->" entry navigates programmatically (so the panel can wait for the push
 // RESULT), but it must keep the native link affordances a <router-link> used to give it -- Ctrl/Cmd
@@ -5818,6 +5978,13 @@ async function loadTemplateLibrary() {
 const saveTemplateFieldChoices = computed(() =>
   workbench.fields.value.map((field) => ({ id: field.id, name: field.name, type: field.type })),
 )
+const saveTemplateBatchFieldError = computed(() => {
+  const probe = saveTemplateBatchProbe.value
+  if (!saveTemplateIncludeBatch.value || saveTemplateBatchState.value !== 'ready' || !probe?.templateId) return ''
+  const gap = classifyMissingBatchBindings(probe.fieldIds, saveTemplateFieldIds.value, saveTemplateFieldChoices.value)
+  if (!gap.labels.length && !gap.unavailableCount) return ''
+  return fmtSaveTplBatchFields(gap.labels, isZh.value, gap.unavailableCount)
+})
 // A10 phase 1(客户反馈 2026-09-24 #8):只读展示将被保存的视图——workbench.views 是**未经
 // 视图权限过滤**的清单(与 visibleWorkbenchViews 不同),必须用这个才和服务端实际保存的范围
 // (custom-template-store.ts:整张 sheet 的全部 meta_views,不按视图权限收窄)对得上。
@@ -5846,6 +6013,7 @@ function openSaveSheetAsTemplate(): void {
   // 默认不勾「共享给本租户」——模板带着表名与全部字段名,默认全租户可见等于绕过表级权限
   // 的元数据读面(和服务端 normalizeCustomTemplateVisibility 的默认同向)。
   saveTemplateShare.value = false
+  resetSaveTemplateBatchProbe()
   // 模板名默认取**当前数据表名**(不是工作区名)——入口在工作台,心智是「存这张表」。
   saveTemplateName.value = activeSheetName.value
   saveTemplateFieldIds.value = saveTemplateFieldChoices.value.map((field) => field.id)
@@ -5884,16 +6052,36 @@ async function onSaveSheetAsTemplate(): Promise<void> {
     saveTemplateError.value = wb('saveTpl.errorNoFields', isZh.value)
     return
   }
+  if (saveTemplateIncludeBatch.value) {
+    if (saveTemplateBatchState.value === 'loading') {
+      saveTemplateError.value = wb('saveTpl.batchLoading', isZh.value)
+      return
+    }
+    if (saveTemplateBatchState.value !== 'ready' || !saveTemplateBatchProbe.value?.templateId) {
+      saveTemplateError.value = saveTemplateBatchError.value || wb('saveTpl.errorBatchUnread', isZh.value)
+      return
+    }
+    const gap = classifyMissingBatchBindings(
+      saveTemplateBatchProbe.value.fieldIds,
+      saveTemplateFieldIds.value,
+      saveTemplateFieldChoices.value,
+    )
+    if (gap.labels.length > 0 || gap.unavailableCount > 0) {
+      saveTemplateError.value = saveTemplateBatchFieldError.value
+        || fmtSaveTplBatchFields(gap.labels, isZh.value, gap.unavailableCount)
+      return
+    }
+  }
   saveTemplateSubmitting.value = true
   saveTemplateError.value = null
   try {
-    saveTemplateResult.value = await workbench.client.createTemplateFromBase({
+    saveTemplateResult.value = await workbench.client.createTemplateFromBase(withIncludeBatchWorkflow({
       baseId,
       name,
       sheetIds: [sheetId],
       fieldIds: [...saveTemplateFieldIds.value],
       visibility: saveTemplateShare.value ? 'tenant' : 'private',
-    })
+    }, saveTemplateIncludeBatch.value))
     // A10 phase 1(客户反馈 2026-09-24 #8):存成功了,模板面板的列表要能看见它——
     // 面板此刻正开着就立刻重拉;没开着就打一个"需要刷新"的标记,下次 openTemplateLibrary 会重拉
     // (旧逻辑只在 templates.value.length === 0 时才拉,面板加载过一次之后就再也不会重拉了)。
@@ -5958,6 +6146,8 @@ async function onInstallTemplate(template: MetaTemplate) {
     rememberWorkbenchBaseOpen(result.base.id)
     showTemplateLibrary.value = false
     showSuccess(fmtTemplateInstalled(result.template.name, isZh.value))
+    const openedSheet = result.sheets[0]
+    if (openedSheet?.batchWorkflowPending === true) requestImportedBatchSetup(openedSheet.id)
   } catch (e: any) {
     if (isCurrent()) showError(e.message ?? wb('toast.templateInstallFailed', isZh.value))
   } finally {

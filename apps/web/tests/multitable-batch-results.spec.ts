@@ -278,7 +278,11 @@ describe('batch result handling', () => {
     const workflow = { templateId: 'owners', ownerFieldId: 'owner', groupFieldIds: ['owner'] }
     vi.spyOn(multitableClient, 'getBatchResultConfig').mockResolvedValue({ version: 8, fields: [{ id: 'result', type: 'longText', required: true }], workflow })
     vi.spyOn(multitableClient, 'listApprovalTemplates').mockResolvedValue({ data: [{ id: 'owners', name: 'Owner workflow', status: 'published' }] })
-    vi.spyOn(multitableClient, 'getBatchWorkflowTemplate').mockResolvedValue({ supportsOwners: true } as ReturnType<typeof definition>)
+    vi.spyOn(multitableClient, 'getBatchWorkflowTemplate').mockResolvedValue({
+      supportsOwners: true,
+      definitionId: 'owners-published',
+      template: { approvalGraph: { nodes: [] } },
+    } as ReturnType<typeof definition>)
     const save = vi.spyOn(multitableClient, 'saveBatchResultConfig').mockResolvedValue({ version: 9, fields: [], workflow })
     const host = document.createElement('div'); document.body.append(host)
     app = createApp({ render: () => h(MetaBatchResultConfig, { sheetId: 'sheet', fields: [...context().handling!.fields, { id: 'owner', name: 'Owner', type: 'person' }] }) }); app.mount(host)
@@ -288,7 +292,7 @@ describe('batch result handling', () => {
     expect((document.querySelector('[data-testid="batch-config-owner"]') as HTMLSelectElement).value).toBe('owner')
     expect((document.querySelector('.batch-result-config__groups input[value="owner"]') as HTMLInputElement).checked).toBe(true)
     await click('Save configuration')
-    expect(save).toHaveBeenCalledWith('sheet', { version: 8, fields: [{ id: 'result', required: true }], workflow })
+    expect(save).toHaveBeenCalledWith('sheet', { version: 8, fields: [{ id: 'result', required: true }], workflow, definitionId: 'owners-published' })
   })
 })
 
@@ -477,7 +481,8 @@ describe('published workflow result column overrides', () => {
     await select(mode(3), 'none')
     await click('Save configuration')
     expect(save).toHaveBeenCalledWith('sheet', { version: 3, fields: [{ id: 'result', required: true }], workflow,
-      handlerResults: { definitionId: 'published', byNode: { second: [{ id: 'count', required: true }], third: [] } } })
+      handlerResults: { definitionId: 'published', byNode: { second: [{ id: 'count', required: true }], third: [] } },
+      definitionId: 'published' })
     expect([...document.querySelectorAll<HTMLSelectElement>('.batch-result-config__step select')].map(input => input.value)).toEqual(['inherit', 'custom', 'none'])
     expect(trial().disabled).toBe(false)
   })
@@ -498,7 +503,8 @@ describe('published workflow result column overrides', () => {
     expect(trial().disabled).toBe(true)
     await click('Save configuration')
     expect(save).toHaveBeenCalledWith('sheet', { version: 4, fields: [{ id: 'result', required: true }], workflow,
-      handlerResults: { definitionId: 'published', byNode: { second: [{ id: 'result', required: true }] } } })
+      handlerResults: { definitionId: 'published', byNode: { second: [{ id: 'result', required: true }] } },
+      definitionId: 'published' })
     expect(trial().disabled).toBe(false)
   })
 
@@ -518,7 +524,7 @@ describe('published workflow result column overrides', () => {
     await select('[data-testid="batch-config-template"]', 'other')
     await click('Clear all handler overrides')
     await click('Save configuration')
-    expect(save).toHaveBeenCalledWith('sheet', { version: 4, fields: [{ id: 'result', required: true }], workflow: otherWorkflow, handlerResults: null })
+    expect(save).toHaveBeenCalledWith('sheet', { version: 4, fields: [{ id: 'result', required: true }], workflow: otherWorkflow, handlerResults: null, definitionId: 'other-version' })
   })
 
   it('keeps an unavailable configured result field visible until explicitly removed', async () => {

@@ -1949,6 +1949,7 @@ exec npx vitest run \
   multitable-batch-push \
   multitable-batch-results \
   multitable-batch-workflow-dry-run \
+  multitable-batch-config-reuse \
   multitable-button-field-config \
   multitable-button-run-client \
   multitable-calendar-drag-reschedule \

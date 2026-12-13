@@ -13438,7 +13438,7 @@ export interface paths {
         };
         /**
          * Save batch workflow and result configuration
-         * @description Requires table read and automation management. The caller must be able to edit the selected result columns. Saving configuration grants no result-write permissions. A successful save increments the version.
+         * @description Requires table read and automation management. The caller must be able to edit the selected result columns. Saving configuration grants no result-write permissions. A successful save increments the version and consumes any pending imported proposal atomically. An optional reviewed definitionId fences concurrent publication; failed saves retain the proposal.
          */
         put: {
             parameters: {
@@ -13842,7 +13842,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List built-in multitable templates */
+        /** List built-in and visible custom multitable templates */
         get: {
             parameters: {
                 query?: never;
@@ -13861,6 +13861,8 @@ export interface paths {
                         "application/json": {
                             ok?: boolean;
                             data?: {
+                                /** @description Custom templates could not be read; built-in templates remain available. */
+                                customTemplatesUnavailable?: boolean;
                                 templates?: components["schemas"]["MultitableTemplate"][];
                             };
                         };
@@ -13871,7 +13873,11 @@ export interface paths {
             };
         };
         put?: never;
-        post?: never;
+        /**
+         * Save selected table structure with optional batch workflow settings
+         * @description Saves a private custom template by default. Sharing is explicit. Captures configuration only, never records, history or permissions. With includeBatchWorkflow, all structural fields are restricted to the actor's native readable-field set and every workflow binding must be retained. A missing or stale published workflow/configuration is rejected.
+         */
+        post: operations["saveMultitableTemplate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -13887,7 +13893,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Install a built-in multitable template as a new base */
+        /**
+         * Install an accessible multitable template as a new base
+         * @description Workflow-bearing templates install only pending configuration proposals. Structural creation and proposal storage are atomic; explicit review and native configuration save are required before activation. No records or runtime workflow instances are copied or started.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -23158,7 +23167,59 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** @description Optional configuration-only payload for same-instance reuse. Template descriptors use local field IDs; pending installed proposals use destination field IDs. Workflow/definition IDs refer to existing native publications. No records, source sheet IDs, permissions, assignee IDs or form values are copied. Installation only stores a proposal for explicit review. */
+        MultitableTemplateBatchWorkflow: {
+            /** @enum {integer} */
+            version: 1;
+            /** Format: uuid */
+            definitionId: string | null;
+            fields: components["schemas"]["MultitableBatchResultField"][];
+            workflow: {
+                templateId?: string | null;
+                groupFieldIds?: string[];
+                ownerFieldId?: string | null;
+            };
+            handlerResults: {
+                /**
+                 * Format: uuid
+                 * @description Must match the captured published definition.
+                 */
+                definitionId: string;
+                /** @description Absent nodes inherit defaults. Empty lists explicitly request no per-record results. */
+                byNode: {
+                    [key: string]: components["schemas"]["MultitableBatchResultField"][];
+                };
+            } | null;
+        };
+        MultitableTemplateSaveRequest: {
+            baseId: string;
+            name?: string;
+            description?: string;
+            category?: string;
+            icon?: string;
+            color?: string;
+            workspaceId?: string;
+            /**
+             * @default private
+             * @enum {string}
+             */
+            visibility: "private" | "tenant";
+            /** @description Omit for readable sheets in the base; explicit empty selection is rejected. */
+            sheetIds?: string[];
+            /** @description Optional narrowing selection; explicit empty selection is rejected. */
+            fieldIds?: string[];
+            /**
+             * @description Requires exactly one selected sheet, schema and automation management, readable selected fields and an accessible published default workflow. All bound fields must remain selected and compatible.
+             * @default false
+             */
+            includeBatchWorkflow: boolean;
+        };
+        MultitableTemplateSaveResult: {
+            template: components["schemas"]["MultitableTemplate"];
+            warnings: string[];
+        };
         MultitableTemplateSheet: {
+            batchWorkflow?: components["schemas"]["MultitableTemplateBatchWorkflow"];
             id: string;
             name: string;
             description?: string | null;
@@ -23166,6 +23227,13 @@ export interface components {
             views: components["schemas"]["MultitableTemplateView"][];
         };
         MultitableTemplate: {
+            /** @description Present for saved custom templates. */
+            custom?: boolean;
+            createdBy?: string | null;
+            /** Format: date-time */
+            createdAt?: string | null;
+            /** @enum {string} */
+            visibility?: "private" | "tenant";
             id: string;
             name: string;
             description: string;
@@ -23177,7 +23245,13 @@ export interface components {
         MultitableTemplateInstallResult: {
             template: components["schemas"]["MultitableTemplate"];
             base: components["schemas"]["MultitableBase"];
-            sheets: components["schemas"]["MultitableSheet"][];
+            sheets: (components["schemas"]["MultitableSheet"] & {
+                /**
+                 * @description A saved workflow proposal needs explicit review and native configuration save. Not an active workflow configuration.
+                 * @enum {boolean}
+                 */
+                batchWorkflowPending?: true;
+            })[];
             fields: components["schemas"]["MultitableField"][];
             views: components["schemas"]["MultitableView"][];
         };
@@ -24095,6 +24169,11 @@ export interface components {
         MultitableBatchResultConfigRequest: {
             /** @description Current configuration version or zero before the first save. */
             version: number;
+            /**
+             * Format: uuid
+             * @description Optional reviewed published definition. When supplied for a configured workflow, saving locks and checks the current publication; a mismatch fails without saving or consuming the proposal. Omit for legacy callers.
+             */
+            definitionId?: string | null;
             /** @description Replacement default result columns with distinct field IDs. */
             fields: components["schemas"]["MultitableBatchResultFieldInput"][];
             /** @description Omit to preserve saved settings. Supply an object to replace them. Omitted keys clear the corresponding setting. */
@@ -24115,6 +24194,8 @@ export interface components {
             } | null;
         };
         MultitableBatchResultConfig: {
+            /** @description Pending imported settings using destination field IDs. Current fields/workflow remain active settings; loading this proposal does not activate it. Successful explicit configuration save consumes it atomically. */
+            proposal?: components["schemas"]["MultitableTemplateBatchWorkflow"];
             version: number;
             fields: components["schemas"]["MultitableBatchResultField"][];
             workflow: components["schemas"]["MultitableBatchWorkflowSettings"];
@@ -30977,6 +31058,46 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["NotificationError"];
                 };
+            };
+        };
+    };
+    saveMultitableTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MultitableTemplateSaveRequest"];
+            };
+        };
+        responses: {
+            /** @description Saved template and structural conversion warnings */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["MultitableTemplateSaveResult"];
+                    };
+                };
+            };
+            400: components["responses"]["ValidationError"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Required configuration storage is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

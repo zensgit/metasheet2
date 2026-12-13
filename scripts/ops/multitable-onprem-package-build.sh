@@ -132,6 +132,7 @@ REQUIRED_PATHS=(
   "scripts/ops/bridge-agent-readonly-scheduled-task.ps1"
   "scripts/ops/fixtures/bridge-agent-readonly"
   "docs/operations/k3-poc-onprem-preflight-runbook.md"
+  "docs/operations/multitable-batch-configuration-reuse.md"
   "docs/operations/integration-k3wise-onprem-operator-handoff-checklist.md"
   "docs/operations/integration-k3wise-internal-trial-runbook.md"
   "docs/operations/integration-k3wise-live-gate-execution-package.md"
