@@ -360,3 +360,30 @@ node scripts/ops/render-qian-purchase-worksheet.mjs > /path/to/worksheet.html
 本地版本 `c841f8949` 已通过 472 项针对性检查，含 52 项 PostgreSQL 零跳过用例。另跑双端合成浏览器验收，3 条原始记录里有 2 条未完成的外购记录，其中 1 条未回复。看板追问重新核对项目数据 4 次，预览和建表均只包含该交集里的 1 条。填写截止日并刷新后，跟进表连续 3 问分别重读并验证了清单、条数及负责人，来源记录的内容和版本均未变。本次未部署，未读客户数据或调用企业模型。
 
 [看板交集](../../artifacts/qian-pilot-20261213/purchase-conversation/conditions.png) · [截止日引导](../../artifacts/qian-pilot-20261213/purchase-conversation/deadline.png) · [逾期清单](../../artifacts/qian-pilot-20261213/purchase-conversation/list.png) · [追问条数](../../artifacts/qian-pilot-20261213/purchase-conversation/count.png) · [追问负责人](../../artifacts/qian-pilot-20261213/purchase-conversation/owners.png) · [本地验收报告](../../artifacts/qian-pilot-20261213/purchase-conversation/summary.json)
+
+## 小千自然语言理解离线回归 · 2026-12-13
+
+本地版本 `468680746` 将原 48 道合成单轮题扩为 [200 道](../../scripts/ops/fixtures/qian-assistant-model-cases.json)，原编号与语义保留。中文和英文各 100 道，标准与口语问法各占一半。单轮只检查项目看板的本地路由。多轮挂载实际 Vue 组件，以[固定合成数据](../../scripts/ops/fixtures/qian-nlu-business.json)和模拟接口核对行、条数、负责人、权限变化与请求内容。
+
+| 检查项 | 本地结果 |
+| --- | --- |
+| 11 类可回答问题 | 直接命中 26/150，标准问法 25/75，口语问法 1/75 |
+| 6 类应澄清问题 | 1/50 明确提示澄清，本地误接收 0 次 |
+| 尚需模型判断 | 124 道可回答题和 49 道应澄清题，均未判对错 |
+| [项目看板](../../scripts/ops/fixtures/qian-nlu-board-dialogues.json) | 30 组、129 轮通过 |
+| [跟进表](../../scripts/ops/fixtures/qian-nlu-follow-up-dialogues.json) | 20 组、64 轮通过 |
+
+用例 `board-029` 从显式选择外购开始，未回复项为 A、C，追问“这里面还有哪些没做完”后只剩 A，计数为 1。选定目标后仅预览 A，取消预览并要求批量标记完成时未提交写入。回放也覆盖账号、项目、视图切换以及行、列、读取权限变化。已选的多轮用例全部通过，只说明这些受测路径符合预期。
+
+在仓库根目录运行以下命令。第一条生成交互报告、机器可读结果和清单。第二条检查评分、覆盖完整性及脱敏。现有助理 CI 已配置离线检查，两条前端测试流程也包含对话回放。
+
+```sh
+pnpm verify:qian-nlu --output-dir artifacts/qian-nlu
+node --test scripts/ops/qian-assistant-model-eval.test.mjs scripts/ops/qian-nlu-eval.test.mjs
+```
+
+按清单中的 ID 回到题库定位，轮次从 1 开始。缺口标记为 `REQUIRES_MODEL`。跳过、重复、漏跑、结果不符或非预期请求都会使回归失败。多轮目标为 95%，每轮业务结果和权限检查要求全部通过。错误轮次之后的内容不计为已验证，报告仅累计通过整组的轮数。
+
+本次未调用企业模型。已有获准获取的离线响应时，可在第一条命令追加 `--responses /path/to/captured-responses.json`，在独立目录生成报告。文件沿用[原评测格式](../../scripts/ops/qian-assistant-model-eval.mjs)，`responses` 数组须按 200 个题号提供唯一的 `id`、`available`、`intent` 和 `latencyMs`。模型回放按可回答题的标准问法 ≥95%、口语问法 ≥90%、应澄清题误接收 0、响应全部可用且 P95 ≤3000 毫秒检查。来源和延迟均为输入文件声明，实际企业模型质量仍待核验。
+
+[交互报告](../../artifacts/qian-pilot-20261213/nlu/report.html) · [评分结果](../../artifacts/qian-pilot-20261213/nlu/report.json) · [缺口与错误清单](../../artifacts/qian-pilot-20261213/nlu/findings.csv)

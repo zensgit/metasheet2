@@ -154,7 +154,7 @@ export function renderReport({ ok, codes, single, dialogues, model, findings, ta
 <body><main><header><div><h1>小千 · 自然语言理解评估</h1>
   <p>备料助理 · 中英文合成用例 · 仅检查本地行为与所提供的响应</p></div>
   <strong class="${ok ? 'good' : 'bad'}">离线回归${ok ? '通过' : '未通过'}</strong></header>
-  ${codes.length ? `<section class="bad"><code>${codes.map(codeText).join(' · ')}</code></section>` : ''}
+${codes.length ? `<section class="bad"><code>${codes.map(codeText).join(' · ')}</code></section>` : ''}
   <div class="overview"><section>
     <h2>本地单轮<span>直接命中 / 题数</span></h2>
     <div class="summary"><b>${number(supported.correct)} / ${number(supported.total)}</b> 可回答题直接命中
