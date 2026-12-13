@@ -1,0 +1,95 @@
+{
+  "schema": "metasheet-local-configuration-reuse-delivery/v1",
+  "status": "complete",
+  "generatedAt": "2026-12-13T15:16:00.778Z",
+  "baseline": "afd121174",
+  "sourceCommit": "a67605d5911a65d6cb9b310b1cdc866c3ddc501b",
+  "modelRoles": {
+    "implementation": "Grok 4.7 (observed high)",
+    "integration": "Codex",
+    "independentReview": "Astra ultra; no remaining concrete P1/P2 in reviewed scope"
+  },
+  "artifacts": [
+    {
+      "file": "metasheet-config-reuse-candidate-v2.5.0-20261213-a67605d59.tgz",
+      "bytes": 20608996,
+      "sha256": "42eb3a6f25cf72b0788b553be8fe3967d1ea23704454471abc83de4ec2761cdd"
+    },
+    {
+      "file": "metasheet-config-reuse-candidate-v2.5.0-20261213-a67605d59.zip",
+      "bytes": 22823290,
+      "sha256": "4775dbd802279cace7cd29de7be93f260f726702a02647922f7b02a0ae68f8aa"
+    }
+  ],
+  "checks": {
+    "backendUnit": 120,
+    "backendRealDb": 62,
+    "frontendRequiredExecutions": 19302,
+    "frontendRequiredInvocations": 20,
+    "ciContracts": 31,
+    "webManifest": 29,
+    "packageContracts": 95,
+    "frontendCcAndIdentity": 51,
+    "backendBuild": "passed",
+    "frontendTypecheck": "passed",
+    "frontendBuild": "passed",
+    "openapiAndSdk": "passed",
+    "expectedDbMissing": "3 suites refuse absent URL",
+    "sourceUpgrade": "523 to 524; 23 tables preserved",
+    "sourceFreshMigrations": 524,
+    "packagedFreshMigrations": 524,
+    "guardedRollback": "refused nonempty; empty down/up passed",
+    "archiveVerification": "TGZ and ZIP passed; real PowerShell ZipFile smoke on macOS",
+    "frozenDependencyInstall": "pnpm 9.15.9 passed",
+    "payloadByteEquality": "TGZ and ZIP match source build; runtime receipt records per-tree hashes",
+    "openapiParity": 2
+  },
+  "scenarios": [
+    {
+      "scenario": "purchase",
+      "setup": "evidence/browser/reuse-purchase-2026-12-13T15-13-00-640Z/receipt.json",
+      "setupSha256": "3d1b961a163e39b0598bfa286a13cdfc033fbbabb646502d1ef148122d02b801",
+      "workflow": "evidence/browser/workflow-purchase-2026-12-13T15-13-13-899Z/receipt.json",
+      "workflowSha256": "5c5c2422024044193d98ec9fa2f2a383cd42e58bbb468bf1320144da11a165cb"
+    },
+    {
+      "scenario": "dispatch",
+      "setup": "evidence/browser/reuse-dispatch-2026-12-13T15-13-21-274Z/receipt.json",
+      "setupSha256": "cb22c0292cb9aaad259468277071c004bbd856408c18c743642ffd72b879d0d7",
+      "workflow": "evidence/browser/workflow-workorder-2026-12-13T15-13-32-172Z/receipt.json",
+      "workflowSha256": "184bb8246dfaafc4bf73f587aa596bbb4eeb88b70d689735386581d218983fc3"
+    },
+    {
+      "scenario": "inspection",
+      "setup": "evidence/browser/reuse-inspection-2026-12-13T15-13-39-913Z/receipt.json",
+      "setupSha256": "1b948ec45b7e40dbc5add683576ebb47c69e49b832639de32570f7c82b444fdd",
+      "workflow": "evidence/browser/workflow-inspection-2026-12-13T15-13-44-127Z/receipt.json",
+      "workflowSha256": "8afa049f2bd2233b2b2426ceef1d3d3f3e0f0b6fc037fd5aafba86fd05dcf56d"
+    }
+  ],
+  "ui": {
+    "records": 7,
+    "completedInstances": 4,
+    "resultEntries": 9,
+    "pageErrors": 0,
+    "externalRequests": 0,
+    "reviewScreenshotsInspected": [
+      "purchase 1440/390",
+      "dispatch 1440/390",
+      "inspection 1440/390"
+    ]
+  },
+  "boundaries": {
+    "sameInstanceOnly": true,
+    "localSyntheticOnly": true,
+    "deployments": 0,
+    "pushes": 0,
+    "merges": 0,
+    "customerDataAccess": false,
+    "windowsNativeInstallRun": false
+  },
+  "operatorGuide": "../../docs/operations/multitable-batch-configuration-reuse.md",
+  "runtimeReceipt": "evidence/package-runtime-receipt.json",
+  "completedAt": "2026-12-13T15:18:36.351Z",
+  "cleanup": "evidence/cleanup-receipt.json"
+}

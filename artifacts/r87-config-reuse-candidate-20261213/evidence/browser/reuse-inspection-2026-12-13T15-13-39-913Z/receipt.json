@@ -1,0 +1,428 @@
+{
+  "status": "passed",
+  "scenario": "inspection",
+  "origin": "http://127.0.0.1:5198",
+  "source": {
+    "baseId": "base_45c0e495-8b14-4555-a8b6-104f9f025536",
+    "sheetId": "sheet_6df8df14-4988-4250-aa39-d328d77d35ff",
+    "viewId": "view_56fd5a37-2c78-4a07-9b05-ab7d188dff4e",
+    "capabilities": {
+      "canRead": true,
+      "canCreateRecord": true,
+      "canEditRecord": true,
+      "canDeleteRecord": true,
+      "canManageFields": true,
+      "canManageSheetAccess": false,
+      "canManageViews": true,
+      "canComment": false,
+      "canManageAutomation": true,
+      "canExport": true,
+      "canSendNotification": true,
+      "canSubmitApproval": true,
+      "pitResetEnabled": false,
+      "sheetRevertEnabled": false,
+      "personalViewsEnabled": false,
+      "canDeleteSheet": true,
+      "canCopySheet": true
+    }
+  },
+  "actions": [
+    "从现有表保存配置方案",
+    "保存私有配置模板",
+    "从模板新建空表",
+    "核对人员流程结果列后启用",
+    "新增记录：复用配电标识",
+    "填写事项：复用配电标识",
+    "保存事项",
+    "关闭记录详情",
+    "新增记录：复用消防通道",
+    "填写事项：复用消防通道",
+    "保存事项",
+    "关闭记录详情"
+  ],
+  "assertions": [
+    "Saved private descriptor uses local field bindings and contains no source rows, record IDs or person assignments",
+    "Installation creates an empty table and correctly remapped pending settings; active configuration is empty",
+    "Explicit review is required; native save activates exactly the mapped settings and consumes the proposal",
+    "Imported columns retained unchanged; 2 business records created and readback verified"
+  ],
+  "screenshots": [
+    "save-proposal-1440.png",
+    "review-proposal-1440.png",
+    "review-proposal-390.png",
+    "04-prepared-inspection-1440.png"
+  ],
+  "pageErrors": [],
+  "blockedExternal": [],
+  "uiWrites": [
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/templates",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/templates/mtpl_35c2d208e8864b769fef63c8/install",
+      "status": 201
+    },
+    {
+      "method": "PUT",
+      "path": "/api/multitable/sheets/sheet_9d9e7005736706b79eacd8e1/batch-result-config",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/records",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/records",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    }
+  ],
+  "sourceConfig": {
+    "fields": [
+      {
+        "id": "fld_c3ab67bc-f9da-439f-ab0a-4be382b87abc",
+        "type": "string",
+        "required": true
+      }
+    ],
+    "version": 1,
+    "workflow": {
+      "templateId": "4f5bd61c-2112-4213-8fd9-54e64c78a6b0",
+      "ownerFieldId": null,
+      "groupFieldIds": []
+    },
+    "handlerResults": {
+      "byNode": {
+        "step_mxlu0e6b_ril1yok7": [
+          {
+            "id": "fld_4bf4c074-fc37-4301-84e4-bebab2670e61",
+            "type": "string",
+            "required": true
+          }
+        ]
+      },
+      "definitionId": "2883c2e6-434c-48a9-b34a-0f0f7baf1e54"
+    }
+  },
+  "sourceView": {
+    "id": "sheet_6df8df14-4988-4250-aa39-d328d77d35ff",
+    "fields": [
+      {
+        "id": "fld_84803907-4a68-4df7-9e78-dd1f9cf761bf",
+        "name": "巡检事项",
+        "type": "string",
+        "order": 1,
+        "property": {}
+      },
+      {
+        "id": "fld_c3ab67bc-f9da-439f-ab0a-4be382b87abc",
+        "name": "整改结果",
+        "type": "string",
+        "order": 2,
+        "property": {}
+      },
+      {
+        "id": "fld_4bf4c074-fc37-4301-84e4-bebab2670e61",
+        "name": "核验结果",
+        "type": "string",
+        "order": 3,
+        "property": {}
+      }
+    ],
+    "rows": [
+      {
+        "id": "rec_e5e6299b-334b-45b7-88a1-e41c919b0a30",
+        "version": 4,
+        "data": {
+          "fld_4bf4c074-fc37-4301-84e4-bebab2670e61": "核验结果：验收通过",
+          "fld_84803907-4a68-4df7-9e78-dd1f9cf761bf": "配电箱标识缺失",
+          "fld_c3ab67bc-f9da-439f-ab0a-4be382b87abc": "整改结果：验收通过"
+        },
+        "locked": false,
+        "lockedBy": null,
+        "lockedAt": null
+      },
+      {
+        "id": "rec_e523b473-d1e5-49b5-ae67-5820410f70e4",
+        "version": 4,
+        "data": {
+          "fld_4bf4c074-fc37-4301-84e4-bebab2670e61": "核验结果：验收通过",
+          "fld_84803907-4a68-4df7-9e78-dd1f9cf761bf": "消防通道杂物",
+          "fld_c3ab67bc-f9da-439f-ab0a-4be382b87abc": "整改结果：验收通过"
+        },
+        "locked": false,
+        "lockedBy": null,
+        "lockedAt": null
+      }
+    ],
+    "view": {
+      "id": "view_56fd5a37-2c78-4a07-9b05-ab7d188dff4e",
+      "sheetId": "sheet_6df8df14-4988-4250-aa39-d328d77d35ff",
+      "name": "默认视图",
+      "type": "grid",
+      "filterInfo": {},
+      "sortInfo": {},
+      "groupInfo": {},
+      "hiddenFieldIds": [],
+      "config": {}
+    },
+    "meta": {
+      "capabilityOrigin": {
+        "source": "global-rbac",
+        "hasSheetAssignments": false
+      },
+      "permissions": {
+        "fieldPermissions": {
+          "fld_84803907-4a68-4df7-9e78-dd1f9cf761bf": {
+            "visible": true,
+            "readOnly": false
+          },
+          "fld_c3ab67bc-f9da-439f-ab0a-4be382b87abc": {
+            "visible": true,
+            "readOnly": false
+          },
+          "fld_4bf4c074-fc37-4301-84e4-bebab2670e61": {
+            "visible": true,
+            "readOnly": false
+          }
+        },
+        "rowActions": {
+          "canEdit": true,
+          "canDelete": true,
+          "canComment": false
+        },
+        "viewPermissions": {
+          "view_56fd5a37-2c78-4a07-9b05-ab7d188dff4e": {
+            "canAccess": true,
+            "canConfigure": true,
+            "canDelete": true
+          }
+        }
+      }
+    }
+  },
+  "savedTemplate": {
+    "id": "mtpl_35c2d208e8864b769fef63c8",
+    "name": "巡检整改复用验收 1797174821190",
+    "description": "",
+    "category": "Custom",
+    "icon": "table",
+    "color": "#2563eb",
+    "sheets": [
+      {
+        "id": "s1",
+        "name": "巡检整改",
+        "views": [
+          {
+            "id": "v1",
+            "name": "默认视图",
+            "type": "grid"
+          }
+        ],
+        "fields": [
+          {
+            "id": "f1",
+            "name": "巡检事项",
+            "type": "string",
+            "order": 0,
+            "property": {}
+          },
+          {
+            "id": "f2",
+            "name": "整改结果",
+            "type": "string",
+            "order": 1,
+            "property": {}
+          },
+          {
+            "id": "f3",
+            "name": "核验结果",
+            "type": "string",
+            "order": 2,
+            "property": {}
+          }
+        ],
+        "description": null,
+        "batchWorkflow": {
+          "version": 1,
+          "definitionId": "2883c2e6-434c-48a9-b34a-0f0f7baf1e54",
+          "fields": [
+            {
+              "id": "f2",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "workflow": {
+            "templateId": "4f5bd61c-2112-4213-8fd9-54e64c78a6b0",
+            "groupFieldIds": [],
+            "ownerFieldId": null
+          },
+          "handlerResults": {
+            "definitionId": "2883c2e6-434c-48a9-b34a-0f0f7baf1e54",
+            "byNode": {
+              "step_mxlu0e6b_ril1yok7": [
+                {
+                  "id": "f3",
+                  "type": "string",
+                  "required": true
+                }
+              ]
+            }
+          }
+        }
+      }
+    ],
+    "custom": true,
+    "createdBy": "r87-package-requester",
+    "createdAt": "2026-12-13T15:13:41.419Z",
+    "visibility": "private"
+  },
+  "context": {
+    "sheetId": "sheet_9d9e7005736706b79eacd8e1",
+    "viewId": "view_259062f7dce6bd1de321328d",
+    "baseId": "base_456f20a4-36ee-4283-a5fa-dbe59f8f1e22"
+  },
+  "sheetUrl": "http://127.0.0.1:5198/multitable/sheet_9d9e7005736706b79eacd8e1/view_259062f7dce6bd1de321328d",
+  "fields": [
+    {
+      "id": "fld_2802a6b96e3ba582ae50a57a",
+      "sheetId": "sheet_9d9e7005736706b79eacd8e1",
+      "name": "巡检事项",
+      "type": "string",
+      "property": {},
+      "order": 0
+    },
+    {
+      "id": "fld_b9ddd9a52a687a287b689f25",
+      "sheetId": "sheet_9d9e7005736706b79eacd8e1",
+      "name": "整改结果",
+      "type": "string",
+      "property": {},
+      "order": 1
+    },
+    {
+      "id": "fld_6a359db05b1239161834aa13",
+      "sheetId": "sheet_9d9e7005736706b79eacd8e1",
+      "name": "核验结果",
+      "type": "string",
+      "property": {},
+      "order": 2
+    }
+  ],
+  "pending": {
+    "fields": [],
+    "version": 0,
+    "workflow": {},
+    "handlerResults": null,
+    "proposal": {
+      "version": 1,
+      "definitionId": "2883c2e6-434c-48a9-b34a-0f0f7baf1e54",
+      "fields": [
+        {
+          "id": "fld_b9ddd9a52a687a287b689f25",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "workflow": {
+        "templateId": "4f5bd61c-2112-4213-8fd9-54e64c78a6b0",
+        "groupFieldIds": [],
+        "ownerFieldId": null
+      },
+      "handlerResults": {
+        "definitionId": "2883c2e6-434c-48a9-b34a-0f0f7baf1e54",
+        "byNode": {
+          "step_mxlu0e6b_ril1yok7": [
+            {
+              "id": "fld_6a359db05b1239161834aa13",
+              "type": "string",
+              "required": true
+            }
+          ]
+        }
+      }
+    }
+  },
+  "config": {
+    "fields": [
+      {
+        "id": "fld_b9ddd9a52a687a287b689f25",
+        "required": true,
+        "type": "string"
+      }
+    ],
+    "version": 1,
+    "workflow": {
+      "templateId": "4f5bd61c-2112-4213-8fd9-54e64c78a6b0",
+      "groupFieldIds": [],
+      "ownerFieldId": null
+    },
+    "handlerResults": {
+      "definitionId": "2883c2e6-434c-48a9-b34a-0f0f7baf1e54",
+      "byNode": {
+        "step_mxlu0e6b_ril1yok7": [
+          {
+            "id": "fld_6a359db05b1239161834aa13",
+            "required": true,
+            "type": "string"
+          }
+        ]
+      }
+    }
+  },
+  "recordIds": [
+    "rec_db8ee716-560f-421d-99d6-2ca01733dcf9",
+    "rec_b7154237-1acf-4ff6-90d5-e93ffad9e4fd"
+  ],
+  "rows": [
+    {
+      "id": "rec_db8ee716-560f-421d-99d6-2ca01733dcf9",
+      "version": 2,
+      "data": {
+        "fld_2802a6b96e3ba582ae50a57a": "复用配电标识"
+      }
+    },
+    {
+      "id": "rec_b7154237-1acf-4ff6-90d5-e93ffad9e4fd",
+      "version": 2,
+      "data": {
+        "fld_2802a6b96e3ba582ae50a57a": "复用消防通道"
+      }
+    }
+  ]
+}

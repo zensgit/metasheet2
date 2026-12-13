@@ -1,0 +1,9 @@
+{
+  "ok": true,
+  "invocations": 20,
+  "passedTestExecutions": 19302,
+  "sourceFiles": 2213,
+  "sourceInventorySha256": "f314afb4b6e056dd6a357f702e0334da0bb1648b9fc2b8ba10960ff3f1b82e6e",
+  "sourceUnchanged": true,
+  "logSha256": "c14afc4a9c46378045db069b3afe5f5e2071c5abb3c8f73e5a80dbd2d07852c2"
+}

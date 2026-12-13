@@ -1,0 +1,87 @@
+{
+  "ok": true,
+  "migrations": 524,
+  "payload": {
+    "apps/web/dist": {
+      "files": 178,
+      "inventorySha256": "29bbb5b8d17f94ff9b2e8dae3b1007bd422e3350442c88f7c05d63a87089e265"
+    },
+    "packages/core-backend/dist": {
+      "files": 1648,
+      "inventorySha256": "10d42253a887d38691d996e83b903d96731e9b4b8ce94e78534cdd61fe4cb2fa"
+    },
+    "packages/core-backend/src/db/migrations": {
+      "files": 449,
+      "inventorySha256": "b8681cce4643a4fcdc7ed2ce8ce8046937d4c72a881f3626a9de264ee4fc9267"
+    },
+    "packages/openapi/dist-sdk": {
+      "files": 14,
+      "inventorySha256": "568ab7eb52f29e558bdef3cec964e12fd566b95bd07874f349bdecfd6e38d03b"
+    },
+    "docs/operations/multitable-batch-configuration-reuse.md": {
+      "bytes": 3376,
+      "sha256": "8a705089f94f98eb50127c3fc38b52afccb0de52e73cb28929504100753722f7"
+    }
+  },
+  "zipPayloadMatched": true,
+  "scenarios": [
+    {
+      "scenario": "purchase",
+      "groups": [
+        {
+          "status": "approved",
+          "recordCount": 2,
+          "resultCounts": [
+            2
+          ]
+        }
+      ],
+      "setupReceiptSha256": "3d1b961a163e39b0598bfa286a13cdfc033fbbabb646502d1ef148122d02b801",
+      "workflowReceiptSha256": "5c5c2422024044193d98ec9fa2f2a383cd42e58bbb468bf1320144da11a165cb"
+    },
+    {
+      "scenario": "dispatch",
+      "groups": [
+        {
+          "status": "approved",
+          "recordCount": 2,
+          "resultCounts": [
+            2
+          ]
+        },
+        {
+          "status": "approved",
+          "recordCount": 1,
+          "resultCounts": [
+            1
+          ]
+        }
+      ],
+      "setupReceiptSha256": "cb22c0292cb9aaad259468277071c004bbd856408c18c743642ffd72b879d0d7",
+      "workflowReceiptSha256": "184bb8246dfaafc4bf73f587aa596bbb4eeb88b70d689735386581d218983fc3"
+    },
+    {
+      "scenario": "inspection",
+      "groups": [
+        {
+          "status": "approved",
+          "recordCount": 2,
+          "resultCounts": [
+            2,
+            2
+          ]
+        }
+      ],
+      "setupReceiptSha256": "1b948ec45b7e40dbc5add683576ebb47c69e49b832639de32570f7c82b444fdd",
+      "workflowReceiptSha256": "8afa049f2bd2233b2b2426ceef1d3d3f3e0f0b6fc037fd5aafba86fd05dcf56d"
+    }
+  ],
+  "healthBuild": {
+    "commit": "a67605d5911a65d6cb9b310b1cdc866c3ddc501b",
+    "imageTag": "codex/r87-before-site",
+    "imageDigest": null,
+    "source": "provenance-file",
+    "created": "2026-12-13T15:10:09Z"
+  },
+  "isolation": "Extracted candidate package, fresh frozen-lockfile dependency install, separate synthetic PostgreSQL database, loopback only; source scenarios preserved."
+}

@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "migrations": 524,
+  "pendingProposals": 0,
+  "database": "r87_config_reuse_fresh",
+  "log": "migrate-fresh.log",
+  "migrationSource": {
+    "path": "packages/core-backend/src/db/migrations/zzzz20261213110000_multitable_batch_config_proposals.ts",
+    "sha256": "3253d9bff6a7097dbe16fbf710b4106480d8e4a7845c0270b24cf91f46d97222"
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "ok": true,
+  "migrationsBefore": 523,
+  "migrationsAfter": 524,
+  "addedMigrations": [
+    "zzzz20261213110000_multitable_batch_config_proposals"
+  ],
+  "preservedTables": 23,
+  "sha256": "ec1a98929a78b7abf6714b317dde8f51706a658c9f226fb51d65c2a0c2ce97c1",
+  "rowCounts": {
+    "meta_bases": 9,
+    "meta_sheets": 290,
+    "meta_fields": 2882,
+    "meta_views": 9,
+    "meta_records": 680,
+    "approval_templates": 18,
+    "approval_template_versions": 21,
+    "approval_published_definitions": 22,
+    "approval_instances": 34,
+    "approval_assignments": 45,
+    "approval_records": 92,
+    "users": 4,
+    "user_permissions": 50,
+    "user_roles": 9,
+    "spreadsheet_permissions": 0,
+    "record_permissions": 0,
+    "field_permissions": 0,
+    "multitable_batch_pushes": 47,
+    "multitable_batch_push_groups": 54,
+    "multitable_batch_results": 66,
+    "multitable_batch_result_configs": 5,
+    "meta_multitable_custom_templates": 0,
+    "meta_multitable_template_installs": 0
+  },
+  "retroactiveProposals": 0,
+  "migrationSource": {
+    "path": "packages/core-backend/src/db/migrations/zzzz20261213110000_multitable_batch_config_proposals.ts",
+    "sha256": "3253d9bff6a7097dbe16fbf710b4106480d8e4a7845c0270b24cf91f46d97222"
+  }
+}

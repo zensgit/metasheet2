@@ -1,0 +1,11 @@
+{
+  "ok": true,
+  "database": "r87_config_reuse_package_fresh",
+  "initialState": "empty database created from template0",
+  "runner": "node packages/core-backend/dist/src/db/migrate.js",
+  "migrations": 524,
+  "sourceCommit": "a67605d5911a65d6cb9b310b1cdc866c3ddc501b",
+  "runnerSha256": "ff01c477dabb469dcee24ce3f14db3a9a8628a0a7fb013f64fb4b10d6561c946",
+  "newMigrationSourceSha256": "3253d9bff6a7097dbe16fbf710b4106480d8e4a7845c0270b24cf91f46d97222",
+  "logSha256": "3e57aada88ae365cb1a36ae9715dfc8b707702562bfe870d27c7eda00a141582"
+}

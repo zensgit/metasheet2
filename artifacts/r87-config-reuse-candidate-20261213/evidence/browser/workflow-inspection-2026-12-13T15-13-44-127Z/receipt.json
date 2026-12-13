@@ -1,0 +1,394 @@
+{
+  "mode": "inspection",
+  "input": "/Users/chauhua/Documents/GitHub/metasheet/metasheet2-r87-before-site/tmp/r87-config-reuse-20261213/reuse-inspection-2026-12-13T15-13-39-913Z/receipt.json",
+  "status": "passed",
+  "sheetId": "sheet_9d9e7005736706b79eacd8e1",
+  "viewId": "view_259062f7dce6bd1de321328d",
+  "templateId": "4f5bd61c-2112-4213-8fd9-54e64c78a6b0",
+  "planId": "b367512f-32ad-415a-bba5-a72913e78985",
+  "completed": [
+    "56af9077-b8eb-4b33-8215-11e17bda744d"
+  ],
+  "assertions": [
+    "Imported configuration persisted without recreating flows or reselecting bindings",
+    "Rehearsal returns expected grouping with no history or row changes",
+    "All groups complete; all configured source result columns match UI saves"
+  ],
+  "actions": [
+    "登录 requester",
+    "登录 handler",
+    "登录 reviewer",
+    "试跑并确认没有批次或来源数据写入",
+    "正式预览并下推",
+    "办理回填 整改结果",
+    "办理回填 核验结果"
+  ],
+  "screenshots": [
+    "dry-run-1440.png",
+    "formal-preview-1440.png",
+    "results-整改结果-56af9077-b8eb-4b33-8215-11e17bda744d.png",
+    "results-核验结果-56af9077-b8eb-4b33-8215-11e17bda744d.png"
+  ],
+  "pageErrors": [],
+  "external": [],
+  "uiWrites": [
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/sheets/sheet_9d9e7005736706b79eacd8e1/batch-workflow-dry-run",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/sheets/sheet_9d9e7005736706b79eacd8e1/batch-pushes/preview",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/batch-pushes/b367512f-32ad-415a-bba5-a72913e78985/route-preview",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/batch-pushes/b367512f-32ad-415a-bba5-a72913e78985/groups/dbc41828-e175-4cc7-922c-c0a8a80f1a69/send",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/approvals/56af9077-b8eb-4b33-8215-11e17bda744d/mark-read",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/batch-push-context/56af9077-b8eb-4b33-8215-11e17bda744d/results",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/approvals/56af9077-b8eb-4b33-8215-11e17bda744d/actions",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/approvals/56af9077-b8eb-4b33-8215-11e17bda744d/mark-read",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/batch-push-context/56af9077-b8eb-4b33-8215-11e17bda744d/results",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/approvals/56af9077-b8eb-4b33-8215-11e17bda744d/actions",
+      "status": 200
+    }
+  ],
+  "fields": [
+    {
+      "id": "fld_2802a6b96e3ba582ae50a57a",
+      "name": "巡检事项",
+      "type": "string",
+      "order": 0,
+      "property": {}
+    },
+    {
+      "id": "fld_b9ddd9a52a687a287b689f25",
+      "name": "整改结果",
+      "type": "string",
+      "order": 1,
+      "property": {}
+    },
+    {
+      "id": "fld_6a359db05b1239161834aa13",
+      "name": "核验结果",
+      "type": "string",
+      "order": 2,
+      "property": {}
+    }
+  ],
+  "recordIds": [
+    "rec_db8ee716-560f-421d-99d6-2ca01733dcf9",
+    "rec_b7154237-1acf-4ff6-90d5-e93ffad9e4fd"
+  ],
+  "config": {
+    "fields": [
+      {
+        "id": "fld_b9ddd9a52a687a287b689f25",
+        "type": "string",
+        "required": true
+      }
+    ],
+    "version": 1,
+    "workflow": {
+      "templateId": "4f5bd61c-2112-4213-8fd9-54e64c78a6b0",
+      "ownerFieldId": null,
+      "groupFieldIds": []
+    },
+    "handlerResults": {
+      "byNode": {
+        "step_mxlu0e6b_ril1yok7": [
+          {
+            "id": "fld_6a359db05b1239161834aa13",
+            "type": "string",
+            "required": true
+          }
+        ]
+      },
+      "definitionId": "2883c2e6-434c-48a9-b34a-0f0f7baf1e54"
+    }
+  },
+  "dryRun": {
+    "configVersion": 1,
+    "definitionId": "2883c2e6-434c-48a9-b34a-0f0f7baf1e54",
+    "recordCount": 2,
+    "groupFields": [],
+    "resultFields": [
+      {
+        "id": "fld_b9ddd9a52a687a287b689f25",
+        "name": "整改结果",
+        "type": "string",
+        "required": true
+      }
+    ],
+    "handlerResultSteps": [
+      {
+        "nodeKey": "handle",
+        "nodeName": "现场整改",
+        "fields": [
+          {
+            "id": "fld_b9ddd9a52a687a287b689f25",
+            "name": "整改结果",
+            "type": "string",
+            "required": true
+          }
+        ]
+      },
+      {
+        "nodeKey": "step_mxlu0e6b_ril1yok7",
+        "nodeName": "整改核验",
+        "fields": [
+          {
+            "id": "fld_6a359db05b1239161834aa13",
+            "name": "核验结果",
+            "type": "string",
+            "required": true
+          }
+        ]
+      }
+    ],
+    "groups": [
+      {
+        "position": 0,
+        "values": [],
+        "recordIds": [
+          "rec_db8ee716-560f-421d-99d6-2ca01733dcf9",
+          "rec_b7154237-1acf-4ff6-90d5-e93ffad9e4fd"
+        ],
+        "ownerIds": null,
+        "error": null,
+        "preview": {
+          "route": [
+            {
+              "nodeKey": "handle",
+              "nodeType": "handler",
+              "nodeLabel": "现场整改",
+              "assignees": [
+                {
+                  "id": "r87-package-handler",
+                  "name": "备料办理人",
+                  "assignmentType": "user"
+                }
+              ]
+            },
+            {
+              "nodeKey": "step_mxlu0e6b_ril1yok7",
+              "nodeType": "handler",
+              "nodeLabel": "整改核验",
+              "assignees": [
+                {
+                  "id": "r87-package-reviewer",
+                  "name": "备料审核人",
+                  "assignmentType": "user"
+                }
+              ]
+            }
+          ],
+          "totalSteps": 0,
+          "truncated": false
+        }
+      }
+    ]
+  },
+  "plan": {
+    "id": "b367512f-32ad-415a-bba5-a72913e78985",
+    "sheetId": "sheet_9d9e7005736706b79eacd8e1",
+    "groupFieldIds": [],
+    "fields": [
+      {
+        "id": "fld_2802a6b96e3ba582ae50a57a",
+        "name": "巡检事项",
+        "type": "string"
+      },
+      {
+        "id": "fld_b9ddd9a52a687a287b689f25",
+        "name": "整改结果",
+        "type": "string"
+      },
+      {
+        "id": "fld_6a359db05b1239161834aa13",
+        "name": "核验结果",
+        "type": "string"
+      }
+    ],
+    "workflow": {
+      "templateId": "4f5bd61c-2112-4213-8fd9-54e64c78a6b0",
+      "definitionId": "2883c2e6-434c-48a9-b34a-0f0f7baf1e54",
+      "ownerFieldId": null,
+      "groupFieldIds": [],
+      "resultConfigVersion": 1
+    },
+    "groups": [
+      {
+        "id": "dbc41828-e175-4cc7-922c-c0a8a80f1a69",
+        "position": 0,
+        "values": [],
+        "records": [
+          {
+            "id": "rec_db8ee716-560f-421d-99d6-2ca01733dcf9",
+            "label": "复用配电标识",
+            "data": {
+              "fld_2802a6b96e3ba582ae50a57a": "复用配电标识"
+            },
+            "changed": false
+          },
+          {
+            "id": "rec_b7154237-1acf-4ff6-90d5-e93ffad9e4fd",
+            "label": "复用消防通道",
+            "data": {
+              "fld_2802a6b96e3ba582ae50a57a": "复用消防通道"
+            },
+            "changed": false
+          }
+        ],
+        "instanceId": "56af9077-b8eb-4b33-8215-11e17bda744d",
+        "status": "pending",
+        "errorCode": null,
+        "hasRequest": true,
+        "ownerIds": null
+      }
+    ]
+  },
+  "finalPlan": {
+    "id": "b367512f-32ad-415a-bba5-a72913e78985",
+    "sheetId": "sheet_9d9e7005736706b79eacd8e1",
+    "groupFieldIds": [],
+    "fields": [
+      {
+        "id": "fld_2802a6b96e3ba582ae50a57a",
+        "name": "巡检事项",
+        "type": "string"
+      },
+      {
+        "id": "fld_b9ddd9a52a687a287b689f25",
+        "name": "整改结果",
+        "type": "string"
+      },
+      {
+        "id": "fld_6a359db05b1239161834aa13",
+        "name": "核验结果",
+        "type": "string"
+      }
+    ],
+    "workflow": {
+      "templateId": "4f5bd61c-2112-4213-8fd9-54e64c78a6b0",
+      "definitionId": "2883c2e6-434c-48a9-b34a-0f0f7baf1e54",
+      "ownerFieldId": null,
+      "groupFieldIds": [],
+      "resultConfigVersion": 1
+    },
+    "groups": [
+      {
+        "id": "dbc41828-e175-4cc7-922c-c0a8a80f1a69",
+        "position": 0,
+        "values": [],
+        "records": [
+          {
+            "id": "rec_db8ee716-560f-421d-99d6-2ca01733dcf9",
+            "label": "复用配电标识",
+            "data": {
+              "fld_2802a6b96e3ba582ae50a57a": "复用配电标识",
+              "fld_6a359db05b1239161834aa13": "核验结果：验收通过",
+              "fld_b9ddd9a52a687a287b689f25": "整改结果：验收通过"
+            },
+            "changed": true
+          },
+          {
+            "id": "rec_b7154237-1acf-4ff6-90d5-e93ffad9e4fd",
+            "label": "复用消防通道",
+            "data": {
+              "fld_2802a6b96e3ba582ae50a57a": "复用消防通道",
+              "fld_6a359db05b1239161834aa13": "核验结果：验收通过",
+              "fld_b9ddd9a52a687a287b689f25": "整改结果：验收通过"
+            },
+            "changed": true
+          }
+        ],
+        "instanceId": "56af9077-b8eb-4b33-8215-11e17bda744d",
+        "status": "approved",
+        "errorCode": null,
+        "hasRequest": true,
+        "ownerIds": null
+      }
+    ]
+  }
+}

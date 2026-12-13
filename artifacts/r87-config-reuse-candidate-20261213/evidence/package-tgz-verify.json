@@ -1,0 +1,41 @@
+{
+  "ok": true,
+  "packageFile": "artifacts/r87-config-reuse-candidate-20261213/metasheet-config-reuse-candidate-v2.5.0-20261213-a67605d59.tgz",
+  "packageName": "metasheet-config-reuse-candidate-v2.5.0-20261213-a67605d59",
+  "archiveType": "tgz",
+  "packageRootInArchive": "metasheet-config-reuse-candidate-v2.5.0-20261213-a67605d59",
+  "extractMode": "preserved",
+  "extractRoot": "/tmp/metasheet-r87-config-reuse-tgz/metasheet-config-reuse-candidate-v2.5.0-20261213-a67605d59",
+  "checks": [
+    {
+      "name": "checksum",
+      "status": "PASS"
+    },
+    {
+      "name": "required-content",
+      "status": "PASS",
+      "requiredCount": 156
+    },
+    {
+      "name": "deployability-contract",
+      "status": "PASS",
+      "artifactKind": "deployable-onprem-app-package",
+      "deployMode": "fresh-extract-or-existing-root-apply",
+      "directReplaceSafe": false,
+      "nodeModulesBundled": false
+    },
+    {
+      "name": "no-github-links",
+      "status": "PASS"
+    },
+    {
+      "name": "loopback",
+      "status": "PASS"
+    },
+    {
+      "name": "stock-prep-manual-rows",
+      "status": "PASS"
+    }
+  ],
+  "generatedAt": "2026-12-13T15:10:52Z"
+}

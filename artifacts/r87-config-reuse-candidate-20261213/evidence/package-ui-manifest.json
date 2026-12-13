@@ -1,0 +1,20 @@
+{
+  "scenarios": [
+    {
+      "scenario": "purchase",
+      "setup": "/Users/chauhua/Documents/GitHub/metasheet/metasheet2-r87-before-site/tmp/r87-config-reuse-20261213/reuse-purchase-2026-12-13T15-13-00-640Z/receipt.json",
+      "workflow": "/Users/chauhua/Documents/GitHub/metasheet/metasheet2-r87-before-site/tmp/r87-config-reuse-20261213/workflow-purchase-2026-12-13T15-13-13-899Z/receipt.json"
+    },
+    {
+      "scenario": "dispatch",
+      "setup": "/Users/chauhua/Documents/GitHub/metasheet/metasheet2-r87-before-site/tmp/r87-config-reuse-20261213/reuse-dispatch-2026-12-13T15-13-21-274Z/receipt.json",
+      "workflow": "/Users/chauhua/Documents/GitHub/metasheet/metasheet2-r87-before-site/tmp/r87-config-reuse-20261213/workflow-workorder-2026-12-13T15-13-32-172Z/receipt.json"
+    },
+    {
+      "scenario": "inspection",
+      "setup": "/Users/chauhua/Documents/GitHub/metasheet/metasheet2-r87-before-site/tmp/r87-config-reuse-20261213/reuse-inspection-2026-12-13T15-13-39-913Z/receipt.json",
+      "workflow": "/Users/chauhua/Documents/GitHub/metasheet/metasheet2-r87-before-site/tmp/r87-config-reuse-20261213/workflow-inspection-2026-12-13T15-13-44-127Z/receipt.json"
+    }
+  ],
+  "packageRoot": "/tmp/metasheet-r87-config-reuse-tgz/metasheet-config-reuse-candidate-v2.5.0-20261213-a67605d59"
+}

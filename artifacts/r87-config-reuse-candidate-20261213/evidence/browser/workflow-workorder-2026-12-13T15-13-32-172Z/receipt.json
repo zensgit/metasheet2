@@ -1,0 +1,525 @@
+{
+  "mode": "workorder",
+  "input": "/Users/chauhua/Documents/GitHub/metasheet/metasheet2-r87-before-site/tmp/r87-config-reuse-20261213/reuse-dispatch-2026-12-13T15-13-21-274Z/receipt.json",
+  "status": "passed",
+  "sheetId": "sheet_2706192370ad3ebc7560b386",
+  "viewId": "view_9314ab6c0593d6020502485f",
+  "templateId": "0bc71f8f-6742-44cd-919c-257a50aaf07f",
+  "planId": "9c77ccde-cfcc-4e8a-b02e-946f70480fae",
+  "completed": [
+    "78dfcdd6-d686-4034-96f5-486b33934aa9",
+    "3843db4b-277b-461d-95c4-a5c395b95a2c"
+  ],
+  "assertions": [
+    "Imported configuration persisted without recreating flows or reselecting bindings",
+    "Rehearsal returns expected grouping with no history or row changes",
+    "All groups complete; all configured source result columns match UI saves"
+  ],
+  "actions": [
+    "登录 requester",
+    "登录 handler",
+    "登录 reviewer",
+    "试跑并确认没有批次或来源数据写入",
+    "正式预览并下推",
+    "办理回填 办理结果",
+    "办理回填 办理结果"
+  ],
+  "screenshots": [
+    "dry-run-1440.png",
+    "formal-preview-1440.png",
+    "results-办理结果-78dfcdd6-d686-4034-96f5-486b33934aa9.png",
+    "results-办理结果-3843db4b-277b-461d-95c4-a5c395b95a2c.png"
+  ],
+  "pageErrors": [],
+  "external": [],
+  "uiWrites": [
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/sheets/sheet_2706192370ad3ebc7560b386/batch-workflow-dry-run",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/sheets/sheet_2706192370ad3ebc7560b386/batch-pushes/preview",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/batch-pushes/9c77ccde-cfcc-4e8a-b02e-946f70480fae/route-preview",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/batch-pushes/9c77ccde-cfcc-4e8a-b02e-946f70480fae/groups/b5701cef-1014-4edd-9316-013a9ce44618/send",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/batch-pushes/9c77ccde-cfcc-4e8a-b02e-946f70480fae/groups/bbf57a18-ebe9-412e-8c88-18f75af7abc9/send",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/approvals/78dfcdd6-d686-4034-96f5-486b33934aa9/mark-read",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/batch-push-context/78dfcdd6-d686-4034-96f5-486b33934aa9/results",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/approvals/78dfcdd6-d686-4034-96f5-486b33934aa9/actions",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/approvals/3843db4b-277b-461d-95c4-a5c395b95a2c/mark-read",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/batch-push-context/3843db4b-277b-461d-95c4-a5c395b95a2c/results",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/approvals/3843db4b-277b-461d-95c4-a5c395b95a2c/actions",
+      "status": 200
+    }
+  ],
+  "fields": [
+    {
+      "id": "fld_0a4ca6b76cafafd33d7a9332",
+      "name": "工单名称",
+      "type": "string",
+      "order": 0,
+      "property": {}
+    },
+    {
+      "id": "fld_b00f378771b3f8b3c52c4313",
+      "name": "项目",
+      "type": "string",
+      "order": 1,
+      "property": {}
+    },
+    {
+      "id": "fld_428eba9fb61769aaf91651be",
+      "name": "负责人",
+      "type": "person",
+      "order": 2,
+      "property": {
+        "limitSingleRecord": true
+      }
+    },
+    {
+      "id": "fld_5b844c5c00d8c1b441cce7f3",
+      "name": "办理结果",
+      "type": "string",
+      "order": 3,
+      "property": {}
+    }
+  ],
+  "recordIds": [
+    "rec_d6301ae8-576b-4daa-b292-6abf16bd7bba",
+    "rec_71631e9d-60cc-484f-9205-20e63c771fda",
+    "rec_0879e598-7c65-4303-a49d-933f203d7416"
+  ],
+  "config": {
+    "fields": [
+      {
+        "id": "fld_5b844c5c00d8c1b441cce7f3",
+        "type": "string",
+        "required": true
+      }
+    ],
+    "version": 1,
+    "workflow": {
+      "templateId": "0bc71f8f-6742-44cd-919c-257a50aaf07f",
+      "ownerFieldId": "fld_428eba9fb61769aaf91651be",
+      "groupFieldIds": [
+        "fld_428eba9fb61769aaf91651be"
+      ]
+    },
+    "handlerResults": null
+  },
+  "dryRun": {
+    "configVersion": 1,
+    "definitionId": "c843895d-c725-48de-a2ee-f772aab8de2e",
+    "recordCount": 3,
+    "groupFields": [
+      {
+        "id": "fld_428eba9fb61769aaf91651be",
+        "name": "负责人",
+        "type": "person"
+      }
+    ],
+    "resultFields": [
+      {
+        "id": "fld_5b844c5c00d8c1b441cce7f3",
+        "name": "办理结果",
+        "type": "string",
+        "required": true
+      }
+    ],
+    "handlerResultSteps": [
+      {
+        "nodeKey": "handle",
+        "nodeName": "工单办理",
+        "fields": [
+          {
+            "id": "fld_5b844c5c00d8c1b441cce7f3",
+            "name": "办理结果",
+            "type": "string",
+            "required": true
+          }
+        ]
+      }
+    ],
+    "groups": [
+      {
+        "position": 0,
+        "values": [
+          [
+            "r87-package-handler"
+          ]
+        ],
+        "recordIds": [
+          "rec_d6301ae8-576b-4daa-b292-6abf16bd7bba",
+          "rec_71631e9d-60cc-484f-9205-20e63c771fda"
+        ],
+        "ownerIds": [
+          "r87-package-handler"
+        ],
+        "error": null,
+        "preview": {
+          "route": [
+            {
+              "nodeKey": "handle",
+              "nodeType": "handler",
+              "nodeLabel": "工单办理",
+              "assignees": [
+                {
+                  "id": "r87-package-handler",
+                  "name": "备料办理人",
+                  "assignmentType": "user"
+                }
+              ]
+            }
+          ],
+          "totalSteps": 0,
+          "truncated": false
+        }
+      },
+      {
+        "position": 1,
+        "values": [
+          [
+            "r87-package-reviewer"
+          ]
+        ],
+        "recordIds": [
+          "rec_0879e598-7c65-4303-a49d-933f203d7416"
+        ],
+        "ownerIds": [
+          "r87-package-reviewer"
+        ],
+        "error": null,
+        "preview": {
+          "route": [
+            {
+              "nodeKey": "handle",
+              "nodeType": "handler",
+              "nodeLabel": "工单办理",
+              "assignees": [
+                {
+                  "id": "r87-package-reviewer",
+                  "name": "备料审核人",
+                  "assignmentType": "user"
+                }
+              ]
+            }
+          ],
+          "totalSteps": 0,
+          "truncated": false
+        }
+      }
+    ]
+  },
+  "plan": {
+    "id": "9c77ccde-cfcc-4e8a-b02e-946f70480fae",
+    "sheetId": "sheet_2706192370ad3ebc7560b386",
+    "groupFieldIds": [
+      "fld_428eba9fb61769aaf91651be"
+    ],
+    "fields": [
+      {
+        "id": "fld_0a4ca6b76cafafd33d7a9332",
+        "name": "工单名称",
+        "type": "string"
+      },
+      {
+        "id": "fld_b00f378771b3f8b3c52c4313",
+        "name": "项目",
+        "type": "string"
+      },
+      {
+        "id": "fld_428eba9fb61769aaf91651be",
+        "name": "负责人",
+        "type": "person"
+      },
+      {
+        "id": "fld_5b844c5c00d8c1b441cce7f3",
+        "name": "办理结果",
+        "type": "string"
+      }
+    ],
+    "workflow": {
+      "templateId": "0bc71f8f-6742-44cd-919c-257a50aaf07f",
+      "definitionId": "c843895d-c725-48de-a2ee-f772aab8de2e",
+      "ownerFieldId": "fld_428eba9fb61769aaf91651be",
+      "groupFieldIds": [
+        "fld_428eba9fb61769aaf91651be"
+      ]
+    },
+    "groups": [
+      {
+        "id": "b5701cef-1014-4edd-9316-013a9ce44618",
+        "position": 0,
+        "values": [
+          [
+            "r87-package-handler"
+          ]
+        ],
+        "records": [
+          {
+            "id": "rec_d6301ae8-576b-4daa-b292-6abf16bd7bba",
+            "label": "复用设备检修",
+            "data": {
+              "fld_0a4ca6b76cafafd33d7a9332": "复用设备检修",
+              "fld_428eba9fb61769aaf91651be": [
+                "r87-package-handler"
+              ],
+              "fld_b00f378771b3f8b3c52c4313": "复用设备维护"
+            },
+            "changed": false
+          },
+          {
+            "id": "rec_71631e9d-60cc-484f-9205-20e63c771fda",
+            "label": "复用设备保养",
+            "data": {
+              "fld_0a4ca6b76cafafd33d7a9332": "复用设备保养",
+              "fld_428eba9fb61769aaf91651be": [
+                "r87-package-handler"
+              ],
+              "fld_b00f378771b3f8b3c52c4313": "复用设备维护"
+            },
+            "changed": false
+          }
+        ],
+        "instanceId": "78dfcdd6-d686-4034-96f5-486b33934aa9",
+        "status": "pending",
+        "errorCode": null,
+        "hasRequest": true,
+        "ownerIds": [
+          "r87-package-handler"
+        ]
+      },
+      {
+        "id": "bbf57a18-ebe9-412e-8c88-18f75af7abc9",
+        "position": 1,
+        "values": [
+          [
+            "r87-package-reviewer"
+          ]
+        ],
+        "records": [
+          {
+            "id": "rec_0879e598-7c65-4303-a49d-933f203d7416",
+            "label": "复用环境巡查",
+            "data": {
+              "fld_0a4ca6b76cafafd33d7a9332": "复用环境巡查",
+              "fld_428eba9fb61769aaf91651be": [
+                "r87-package-reviewer"
+              ],
+              "fld_b00f378771b3f8b3c52c4313": "复用设备维护"
+            },
+            "changed": false
+          }
+        ],
+        "instanceId": "3843db4b-277b-461d-95c4-a5c395b95a2c",
+        "status": "pending",
+        "errorCode": null,
+        "hasRequest": true,
+        "ownerIds": [
+          "r87-package-reviewer"
+        ]
+      }
+    ]
+  },
+  "finalPlan": {
+    "id": "9c77ccde-cfcc-4e8a-b02e-946f70480fae",
+    "sheetId": "sheet_2706192370ad3ebc7560b386",
+    "groupFieldIds": [
+      "fld_428eba9fb61769aaf91651be"
+    ],
+    "fields": [
+      {
+        "id": "fld_0a4ca6b76cafafd33d7a9332",
+        "name": "工单名称",
+        "type": "string"
+      },
+      {
+        "id": "fld_b00f378771b3f8b3c52c4313",
+        "name": "项目",
+        "type": "string"
+      },
+      {
+        "id": "fld_428eba9fb61769aaf91651be",
+        "name": "负责人",
+        "type": "person"
+      },
+      {
+        "id": "fld_5b844c5c00d8c1b441cce7f3",
+        "name": "办理结果",
+        "type": "string"
+      }
+    ],
+    "workflow": {
+      "templateId": "0bc71f8f-6742-44cd-919c-257a50aaf07f",
+      "definitionId": "c843895d-c725-48de-a2ee-f772aab8de2e",
+      "ownerFieldId": "fld_428eba9fb61769aaf91651be",
+      "groupFieldIds": [
+        "fld_428eba9fb61769aaf91651be"
+      ]
+    },
+    "groups": [
+      {
+        "id": "b5701cef-1014-4edd-9316-013a9ce44618",
+        "position": 0,
+        "values": [
+          [
+            "r87-package-handler"
+          ]
+        ],
+        "records": [
+          {
+            "id": "rec_d6301ae8-576b-4daa-b292-6abf16bd7bba",
+            "label": "复用设备检修",
+            "data": {
+              "fld_0a4ca6b76cafafd33d7a9332": "复用设备检修",
+              "fld_428eba9fb61769aaf91651be": [
+                "r87-package-handler"
+              ],
+              "fld_5b844c5c00d8c1b441cce7f3": "办理结果：验收通过",
+              "fld_b00f378771b3f8b3c52c4313": "复用设备维护"
+            },
+            "changed": true
+          },
+          {
+            "id": "rec_71631e9d-60cc-484f-9205-20e63c771fda",
+            "label": "复用设备保养",
+            "data": {
+              "fld_0a4ca6b76cafafd33d7a9332": "复用设备保养",
+              "fld_428eba9fb61769aaf91651be": [
+                "r87-package-handler"
+              ],
+              "fld_5b844c5c00d8c1b441cce7f3": "办理结果：验收通过",
+              "fld_b00f378771b3f8b3c52c4313": "复用设备维护"
+            },
+            "changed": true
+          }
+        ],
+        "instanceId": "78dfcdd6-d686-4034-96f5-486b33934aa9",
+        "status": "approved",
+        "errorCode": null,
+        "hasRequest": true,
+        "ownerIds": [
+          "r87-package-handler"
+        ]
+      },
+      {
+        "id": "bbf57a18-ebe9-412e-8c88-18f75af7abc9",
+        "position": 1,
+        "values": [
+          [
+            "r87-package-reviewer"
+          ]
+        ],
+        "records": [
+          {
+            "id": "rec_0879e598-7c65-4303-a49d-933f203d7416",
+            "label": "复用环境巡查",
+            "data": {
+              "fld_0a4ca6b76cafafd33d7a9332": "复用环境巡查",
+              "fld_428eba9fb61769aaf91651be": [
+                "r87-package-reviewer"
+              ],
+              "fld_5b844c5c00d8c1b441cce7f3": "办理结果：验收通过",
+              "fld_b00f378771b3f8b3c52c4313": "复用设备维护"
+            },
+            "changed": true
+          }
+        ],
+        "instanceId": "3843db4b-277b-461d-95c4-a5c395b95a2c",
+        "status": "approved",
+        "errorCode": null,
+        "hasRequest": true,
+        "ownerIds": [
+          "r87-package-reviewer"
+        ]
+      }
+    ]
+  }
+}

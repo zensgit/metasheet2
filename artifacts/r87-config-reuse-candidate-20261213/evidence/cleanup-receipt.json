@@ -1,0 +1,12 @@
+{
+  "applicationProcessesStopped": [
+    61155,
+    62018
+  ],
+  "grokCurrentIdentitySessionsClosed": true,
+  "grokSessionsBeforeRestore": 0,
+  "grokAllowedRootRestored": "/Users/chauhua/Documents/GitHub/Jive/worktrees",
+  "grokWebAddress": "127.0.0.1:47653",
+  "postgres": "owned PG16 stopped; data directory preserved",
+  "completedAt": "2026-12-13T15:17:09.285Z"
+}

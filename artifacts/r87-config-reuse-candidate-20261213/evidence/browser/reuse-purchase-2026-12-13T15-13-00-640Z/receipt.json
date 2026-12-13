@@ -1,0 +1,450 @@
+{
+  "status": "passed",
+  "scenario": "purchase",
+  "origin": "http://127.0.0.1:5198",
+  "source": {
+    "baseId": "base_a5c3be8a-46c5-4e9c-bd74-d8f7d20d1344",
+    "sheetId": "sheet_de1038dd-5986-4072-a938-638a96cf7b9f",
+    "viewId": "view_5950fc24-acbe-47c2-a4fd-1a5936140413",
+    "capabilities": {
+      "canRead": true,
+      "canCreateRecord": true,
+      "canEditRecord": true,
+      "canDeleteRecord": true,
+      "canManageFields": true,
+      "canManageSheetAccess": false,
+      "canManageViews": true,
+      "canComment": false,
+      "canManageAutomation": true,
+      "canExport": true,
+      "canSendNotification": true,
+      "canSubmitApproval": true,
+      "pitResetEnabled": false,
+      "sheetRevertEnabled": false,
+      "personalViewsEnabled": false,
+      "canDeleteSheet": true,
+      "canCopySheet": true
+    }
+  },
+  "actions": [
+    "从现有表保存配置方案",
+    "保存私有配置模板",
+    "从模板新建空表",
+    "核对人员流程结果列后启用",
+    "新增记录：复用办公纸张",
+    "填写事项：复用办公纸张",
+    "保存事项",
+    "填写采购数量",
+    "保存采购数量",
+    "关闭记录详情",
+    "新增记录：复用打印耗材",
+    "填写事项：复用打印耗材",
+    "保存事项",
+    "填写采购数量",
+    "保存采购数量",
+    "关闭记录详情",
+    "选中全部业务样本记录",
+    "打开现有批量填写修改",
+    "批量选择项目列",
+    "批量填写项目",
+    "预览批量修改",
+    "确认批量修改项目",
+    "完成批量修改"
+  ],
+  "assertions": [
+    "Saved private descriptor uses local field bindings and contains no source rows, record IDs or person assignments",
+    "Installation creates an empty table and correctly remapped pending settings; active configuration is empty",
+    "Explicit review is required; native save activates exactly the mapped settings and consumes the proposal",
+    "Existing bulk fill UI set project on all records; preview and save succeeded",
+    "Imported columns retained unchanged; 2 business records created and readback verified"
+  ],
+  "screenshots": [
+    "save-proposal-1440.png",
+    "review-proposal-1440.png",
+    "review-proposal-390.png",
+    "03-bulk-project-preview-1440.png",
+    "04-prepared-purchase-1440.png"
+  ],
+  "pageErrors": [],
+  "blockedExternal": [],
+  "uiWrites": [
+    {
+      "method": "POST",
+      "path": "/api/auth/login",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/templates",
+      "status": 201
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/templates/mtpl_ac26f522dbb84b2d8f89a03f/install",
+      "status": 201
+    },
+    {
+      "method": "PUT",
+      "path": "/api/multitable/sheets/sheet_92b0e0f4f45e8a9b80595d57/batch-result-config",
+      "status": 200
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/method-probe",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/records",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/records",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "path": "/api/multitable/patch",
+      "status": 200
+    }
+  ],
+  "sourceConfig": {
+    "fields": [
+      {
+        "id": "fld_b201cfda-0851-4e78-9a01-46ba2e5b2d1e",
+        "type": "string",
+        "required": true
+      }
+    ],
+    "version": 1,
+    "workflow": {
+      "templateId": "18ea0645-2539-4402-8c99-b1b0ddede63e",
+      "ownerFieldId": null,
+      "groupFieldIds": []
+    },
+    "handlerResults": null
+  },
+  "sourceView": {
+    "id": "sheet_de1038dd-5986-4072-a938-638a96cf7b9f",
+    "fields": [
+      {
+        "id": "fld_292895cd-edc7-43e2-bfc3-d389226ea154",
+        "name": "采购事项",
+        "type": "string",
+        "order": 1,
+        "property": {}
+      },
+      {
+        "id": "fld_58d325b0-42d9-4b0f-b3ee-8dc6ef599dfd",
+        "name": "项目",
+        "type": "string",
+        "order": 2,
+        "property": {}
+      },
+      {
+        "id": "fld_b28dfda4-a180-4116-8c9d-9c623525f47a",
+        "name": "采购数量",
+        "type": "number",
+        "order": 3,
+        "property": {
+          "thousands": false
+        }
+      },
+      {
+        "id": "fld_b201cfda-0851-4e78-9a01-46ba2e5b2d1e",
+        "name": "采购结果",
+        "type": "string",
+        "order": 4,
+        "property": {}
+      }
+    ],
+    "rows": [
+      {
+        "id": "rec_5de603d5-48b5-4bd9-82a8-c7d7a958c9ba",
+        "version": 5,
+        "data": {
+          "fld_292895cd-edc7-43e2-bfc3-d389226ea154": "办公纸张",
+          "fld_58d325b0-42d9-4b0f-b3ee-8dc6ef599dfd": "办公物资采购",
+          "fld_b201cfda-0851-4e78-9a01-46ba2e5b2d1e": "采购结果：验收通过",
+          "fld_b28dfda4-a180-4116-8c9d-9c623525f47a": 2
+        },
+        "locked": false,
+        "lockedBy": null,
+        "lockedAt": null
+      },
+      {
+        "id": "rec_48d0a6be-d465-4451-97e3-52f19ede83a4",
+        "version": 5,
+        "data": {
+          "fld_292895cd-edc7-43e2-bfc3-d389226ea154": "打印耗材",
+          "fld_58d325b0-42d9-4b0f-b3ee-8dc6ef599dfd": "办公物资采购",
+          "fld_b201cfda-0851-4e78-9a01-46ba2e5b2d1e": "采购结果：验收通过",
+          "fld_b28dfda4-a180-4116-8c9d-9c623525f47a": 3
+        },
+        "locked": false,
+        "lockedBy": null,
+        "lockedAt": null
+      }
+    ],
+    "view": {
+      "id": "view_5950fc24-acbe-47c2-a4fd-1a5936140413",
+      "sheetId": "sheet_de1038dd-5986-4072-a938-638a96cf7b9f",
+      "name": "默认视图",
+      "type": "grid",
+      "filterInfo": {},
+      "sortInfo": {},
+      "groupInfo": {},
+      "hiddenFieldIds": [],
+      "config": {}
+    },
+    "meta": {
+      "capabilityOrigin": {
+        "source": "global-rbac",
+        "hasSheetAssignments": false
+      },
+      "permissions": {
+        "fieldPermissions": {
+          "fld_292895cd-edc7-43e2-bfc3-d389226ea154": {
+            "visible": true,
+            "readOnly": false
+          },
+          "fld_58d325b0-42d9-4b0f-b3ee-8dc6ef599dfd": {
+            "visible": true,
+            "readOnly": false
+          },
+          "fld_b28dfda4-a180-4116-8c9d-9c623525f47a": {
+            "visible": true,
+            "readOnly": false
+          },
+          "fld_b201cfda-0851-4e78-9a01-46ba2e5b2d1e": {
+            "visible": true,
+            "readOnly": false
+          }
+        },
+        "rowActions": {
+          "canEdit": true,
+          "canDelete": true,
+          "canComment": false
+        },
+        "viewPermissions": {
+          "view_5950fc24-acbe-47c2-a4fd-1a5936140413": {
+            "canAccess": true,
+            "canConfigure": true,
+            "canDelete": true
+          }
+        }
+      }
+    }
+  },
+  "savedTemplate": {
+    "id": "mtpl_ac26f522dbb84b2d8f89a03f",
+    "name": "采购申请复用验收 1797174783928",
+    "description": "",
+    "category": "Custom",
+    "icon": "table",
+    "color": "#2563eb",
+    "sheets": [
+      {
+        "id": "s1",
+        "name": "采购申请",
+        "views": [
+          {
+            "id": "v1",
+            "name": "默认视图",
+            "type": "grid"
+          }
+        ],
+        "fields": [
+          {
+            "id": "f1",
+            "name": "采购事项",
+            "type": "string",
+            "order": 0,
+            "property": {}
+          },
+          {
+            "id": "f2",
+            "name": "项目",
+            "type": "string",
+            "order": 1,
+            "property": {}
+          },
+          {
+            "id": "f3",
+            "name": "采购数量",
+            "type": "number",
+            "order": 2,
+            "property": {
+              "thousands": false
+            }
+          },
+          {
+            "id": "f4",
+            "name": "采购结果",
+            "type": "string",
+            "order": 3,
+            "property": {}
+          }
+        ],
+        "description": null,
+        "batchWorkflow": {
+          "version": 1,
+          "definitionId": "154a830a-7204-446e-845d-00d32af29f25",
+          "fields": [
+            {
+              "id": "f4",
+              "type": "string",
+              "required": true
+            }
+          ],
+          "workflow": {
+            "templateId": "18ea0645-2539-4402-8c99-b1b0ddede63e",
+            "groupFieldIds": [],
+            "ownerFieldId": null
+          },
+          "handlerResults": null
+        }
+      }
+    ],
+    "custom": true,
+    "createdBy": "r87-package-requester",
+    "createdAt": "2026-12-13T15:13:04.110Z",
+    "visibility": "private"
+  },
+  "context": {
+    "sheetId": "sheet_92b0e0f4f45e8a9b80595d57",
+    "viewId": "view_089d2589a45bec62f41fc11e",
+    "baseId": "base_c38d9760-5e55-473c-8298-405116a65408"
+  },
+  "sheetUrl": "http://127.0.0.1:5198/multitable/sheet_92b0e0f4f45e8a9b80595d57/view_089d2589a45bec62f41fc11e",
+  "fields": [
+    {
+      "id": "fld_c0c1b594c69d817d30392af9",
+      "sheetId": "sheet_92b0e0f4f45e8a9b80595d57",
+      "name": "采购事项",
+      "type": "string",
+      "property": {},
+      "order": 0
+    },
+    {
+      "id": "fld_9581420329e8436b79afa3d7",
+      "sheetId": "sheet_92b0e0f4f45e8a9b80595d57",
+      "name": "项目",
+      "type": "string",
+      "property": {},
+      "order": 1
+    },
+    {
+      "id": "fld_73c7fc60026c69937c10cc88",
+      "sheetId": "sheet_92b0e0f4f45e8a9b80595d57",
+      "name": "采购数量",
+      "type": "number",
+      "property": {
+        "thousands": false
+      },
+      "order": 2
+    },
+    {
+      "id": "fld_3eb2cefdb5ee57e167c24f4b",
+      "sheetId": "sheet_92b0e0f4f45e8a9b80595d57",
+      "name": "采购结果",
+      "type": "string",
+      "property": {},
+      "order": 3
+    }
+  ],
+  "pending": {
+    "fields": [],
+    "version": 0,
+    "workflow": {},
+    "handlerResults": null,
+    "proposal": {
+      "version": 1,
+      "definitionId": "154a830a-7204-446e-845d-00d32af29f25",
+      "fields": [
+        {
+          "id": "fld_3eb2cefdb5ee57e167c24f4b",
+          "type": "string",
+          "required": true
+        }
+      ],
+      "workflow": {
+        "templateId": "18ea0645-2539-4402-8c99-b1b0ddede63e",
+        "groupFieldIds": [],
+        "ownerFieldId": null
+      },
+      "handlerResults": null
+    }
+  },
+  "config": {
+    "fields": [
+      {
+        "id": "fld_3eb2cefdb5ee57e167c24f4b",
+        "required": true,
+        "type": "string"
+      }
+    ],
+    "version": 1,
+    "workflow": {
+      "templateId": "18ea0645-2539-4402-8c99-b1b0ddede63e",
+      "groupFieldIds": [],
+      "ownerFieldId": null
+    },
+    "handlerResults": null
+  },
+  "recordIds": [
+    "rec_1b4a4bb3-922d-44a2-aa16-206b444fabd6",
+    "rec_2b979cb3-2ce3-4d55-bd3a-fcea21e5e26c"
+  ],
+  "rows": [
+    {
+      "id": "rec_1b4a4bb3-922d-44a2-aa16-206b444fabd6",
+      "version": 4,
+      "data": {
+        "fld_73c7fc60026c69937c10cc88": 2,
+        "fld_9581420329e8436b79afa3d7": "复用办公采购",
+        "fld_c0c1b594c69d817d30392af9": "复用办公纸张"
+      }
+    },
+    {
+      "id": "rec_2b979cb3-2ce3-4d55-bd3a-fcea21e5e26c",
+      "version": 4,
+      "data": {
+        "fld_73c7fc60026c69937c10cc88": 3,
+        "fld_9581420329e8436b79afa3d7": "复用办公采购",
+        "fld_c0c1b594c69d817d30392af9": "复用打印耗材"
+      }
+    }
+  ]
+}
