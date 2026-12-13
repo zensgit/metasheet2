@@ -1,0 +1,125 @@
+{
+  "schema": "qian-staging-purchase-validation/v1",
+  "codeCommit": "7bbc5e390cd34330375eeac889412c643ced43ce",
+  "completedAt": "2026-12-13T14:53:18.768Z",
+  "set": "validation",
+  "questionSetSha256": "e6f03ad24bb76176f88b20374006b4bf88925c208f65c044df049616185fd6c1",
+  "total": 60,
+  "frontend": "deployed-staging-web",
+  "api": "same-staging-backend-image-in-isolated-container",
+  "database": "disposable-synthetic-postgres",
+  "assistantLocale": "zh-CN",
+  "freshPanelPerQuestion": true,
+  "syntheticRows": 3,
+  "purchaseOptionConfirmed": "外购",
+  "verifiedProjectQueries": 38,
+  "sourceRowIdentitiesAndVersionsUnchanged": true,
+  "scores": {
+    "all": {
+      "supported": {
+        "total": 40,
+        "correct": 38,
+        "requiresModel": 2,
+        "incorrectLocalDecisions": 0
+      },
+      "count": {
+        "total": 20,
+        "correct": 20,
+        "requiresModel": 0,
+        "incorrectLocalDecisions": 0
+      },
+      "list": {
+        "total": 20,
+        "correct": 18,
+        "requiresModel": 2,
+        "incorrectLocalDecisions": 0
+      },
+      "boundary": {
+        "total": 20,
+        "correct": 1,
+        "requiresModel": 19,
+        "incorrectLocalDecisions": 0
+      }
+    },
+    "en": {
+      "supported": {
+        "total": 20,
+        "correct": 18,
+        "requiresModel": 2,
+        "incorrectLocalDecisions": 0
+      },
+      "count": {
+        "total": 10,
+        "correct": 10,
+        "requiresModel": 0,
+        "incorrectLocalDecisions": 0
+      },
+      "list": {
+        "total": 10,
+        "correct": 8,
+        "requiresModel": 2,
+        "incorrectLocalDecisions": 0
+      },
+      "boundary": {
+        "total": 10,
+        "correct": 0,
+        "requiresModel": 10,
+        "incorrectLocalDecisions": 0
+      }
+    },
+    "zh": {
+      "supported": {
+        "total": 20,
+        "correct": 20,
+        "requiresModel": 0,
+        "incorrectLocalDecisions": 0
+      },
+      "count": {
+        "total": 10,
+        "correct": 10,
+        "requiresModel": 0,
+        "incorrectLocalDecisions": 0
+      },
+      "list": {
+        "total": 10,
+        "correct": 10,
+        "requiresModel": 0,
+        "incorrectLocalDecisions": 0
+      },
+      "boundary": {
+        "total": 10,
+        "correct": 1,
+        "requiresModel": 9,
+        "incorrectLocalDecisions": 0
+      }
+    }
+  },
+  "boundaryFalseAccepts": 0,
+  "localBenchmarkDiscrepancies": [],
+  "model": {
+    "providerDeclared": false,
+    "baseUrlDeclared": false,
+    "modelDeclared": false,
+    "enabled": false,
+    "liveRequestsEnabled": false,
+    "isolatedAuthenticatedAvailability": false,
+    "handoffsInterceptedBeforeDispatch": 21,
+    "questionsSent": 0,
+    "accuracy": null,
+    "latencyMs": null
+  },
+  "sharedApplicationWrites": false,
+  "customerSourceAccess": false,
+  "productionDeployment": false,
+  "browser": {
+    "logins": 1,
+    "exceptions": 0,
+    "proxyFailures": 0,
+    "edits": 0,
+    "previews": 0,
+    "confirmations": 0
+  },
+  "disposableResourcesRemoved": true,
+  "verifiedAfterCleanupAt": "2026-12-13T14:53:45.274Z",
+  "staticFilesVerifiedAfterCleanup": 174
+}
