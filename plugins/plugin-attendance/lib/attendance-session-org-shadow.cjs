@@ -334,6 +334,11 @@ function classifyAttendanceSessionOrgRequestV1(input) {
   const txn = TXN_WORDS.includes(input.txn) ? input.txn : 'na'
 
   const categories = { claim: claim === null ? 'absent' : 'present', selector, legacy, proposed, row, derivation, txn }
+  if (slot?.row?.applicant) {
+    categories.applicant = slot.row.applicant
+    categories.actor_posture = slot.actorPosture || 'unreached'
+    categories.w4_posture = slot.w4Posture || 'unreached'
+  }
   // ADR §3.5: trivial = claim present, selector absent or equal, today's org equal to the claim,
   // and (where observed) row or derived org equal to the claim. A blank selector passes the session
   // leg, but it is not listed as trivial, so it is counted and sampled.
@@ -346,7 +351,8 @@ function classifyAttendanceSessionOrgRequestV1(input) {
 }
 
 function fingerprintOf(categories) {
-  return CATEGORY_ORDER.map((key) => `${key}=${categories[key]}`).join(';')
+  const keys = categories.applicant ? [...CATEGORY_ORDER, 'applicant', 'actor_posture', 'w4_posture'] : CATEGORY_ORDER
+  return keys.map((key) => `${key}=${categories[key]}`).join(';')
 }
 
 /**
@@ -1117,10 +1123,17 @@ class AttendanceSessionOrgShadowRecorderV1 {
       if (store && store.slot) {
         store.slot.row = null
         store.slot.derivation = null
+        store.slot.actorPosture = null
+        store.slot.w4Posture = null
       }
     } catch (error) {
       this.warn('observe', 'Attendance session-org shadow observation failed', error)
     }
+  }
+
+  observePosture(key, value) {
+    const slot = sessionOrgShadowStorage.getStore()?.slot
+    if (slot) slot[key] = value
   }
 
   /** In-transaction observation point: memory only, never throws into the business transaction. */
@@ -1361,9 +1374,19 @@ function observeAttendanceSessionOrgShadowRouteV1(recorder, observation) {
 }
 
 /** Row observation point (T1r): the org column of the request row the adapter just fetched. */
-function observeAttendanceSessionOrgShadowRowV1(recorder, rowOrgId) {
+function observeAttendanceSessionOrgShadowRowV1(recorder, rowOrgId, applicantId, actorId) {
   if (!recorder) return
-  recorder.observePoint('row', { orgId: typeof rowOrgId === 'string' ? rowOrgId : null })
+  recorder.observePoint('row', {
+    orgId: typeof rowOrgId === 'string' ? rowOrgId : null,
+    applicant: typeof actorId === 'string' ? (applicantId === actorId ? 'self' : 'other') : null,
+  })
+}
+
+function observeAttendanceSessionOrgShadowActorV1(recorder, posture) {
+  if (!recorder) return
+  if (['self', 'platform_admin', 'attendance_admin', 'operator'].includes(posture)) {
+    recorder.observePosture('actorPosture', posture)
+  }
 }
 
 /**
@@ -1396,6 +1419,12 @@ function wrapAttendanceRequestAdaptersForSessionOrgShadowV1(adapters, recorder) 
     const prepareIdentity = adapter.prepareIdentity
     wrapped[kind] = Object.freeze({
       ...adapter,
+      ...(kind === 'request_create' ? {} : {
+        observeFreshWritePosture(posture) {
+          if (posture === 'legacy_projection_only') recorder.observePosture('w4Posture', 'legacy')
+          else if (posture === 'shadow' || posture === 'authoritative') recorder.observePosture('w4Posture', 'canonical')
+        },
+      }),
       prepareIdentity: function prepareIdentityAfterSessionOrgShadowAttemptReset(...args) {
         recorder.beginAttempt()
         return prepareIdentity.apply(adapter, args)
@@ -1503,6 +1532,7 @@ module.exports = {
   armAttendanceSessionOrgShadowRequestV1,
   observeAttendanceSessionOrgShadowRouteV1,
   observeAttendanceSessionOrgShadowRowV1,
+  observeAttendanceSessionOrgShadowActorV1,
   observeAttendanceSessionOrgShadowDerivationV1,
   wrapAttendanceRequestAdaptersForSessionOrgShadowV1,
   attendanceRequestBoundaryConfigForSessionOrgShadowV1,

@@ -1354,6 +1354,8 @@ export default defineConfig({
       // Two-point wired: excluded here, whole-file run in plugin-tests.yml.
       'tests/integration/attendance-session-org-shadow.db.test.ts',
       'tests/integration/attendance-self-service-session-org.db.test.ts',
+      'tests/integration/attendance-report-session-org.db.test.ts',
+      'tests/integration/attendance-admin-config-session-org.db.test.ts',
       // #4556 W7-1b: OD-W7-10(a)'s four-cell matrix at the recompute route.
       // Seeds prior COMPLETED calculations with specific `context_snapshot.selector`
       // values against real CHECK constraints and deferred triggers, walks the
@@ -1442,6 +1444,7 @@ export default defineConfig({
       'tests/integration/attendance-timezone-policy-routes.db.test.ts',
       'tests/integration/attendance-business-trip.db.test.ts',
       'tests/integration/attendance-multitimezone-browser.db.test.ts',
+      'tests/integration/attendance-timezone-display-browser.db.test.ts',
       'tests/integration/attendance-timezone-policy-write-routes.db.test.ts',
       'tests/integration/attendance-timezone-target-routes.db.test.ts',
       'tests/integration/attendance-timezone-read-context.db.test.ts',

@@ -200,7 +200,7 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'scripts/ops/readonly-inventory-20260916/verify/fixture-legacy.sql': { sites: { write: 1, factWrite: 3 }, state: 'ops-script' },
   'scripts/ops/readonly-inventory-20260916/verify/fixture-modern.sql': { sites: { write: 1, factWrite: 3 }, state: 'ops-script' },
   'scripts/ops/staging-attendance-ae4-result-edit-smoke.mjs': { sites: { write: 2, factWrite: 2 }, state: 'ops-script' },
-  'scripts/ops/staging-attendance-c5-delivery-smoke.ts': { sites: { write: 2, factWrite: 8 }, state: 'ops-script' },
+  'scripts/ops/staging-attendance-c5-delivery-smoke.ts': { sites: { write: 2, factWrite: 10 }, state: 'ops-script' },
   'scripts/ops/staging-attendance-dispatch-d5-smoke.mjs': { sites: { write: 2, factWrite: 1 }, state: 'ops-script' },
   'scripts/ops/staging-attendance-makeup-punch-mp6-smoke.mjs': { sites: { write: 2, factWrite: 2 }, state: 'ops-script' },
   'scripts/ops/staging-attendance-manual-missed-punch-reminder-hmr5-smoke.mjs': { sites: { write: 2, factWrite: 4 }, state: 'ops-script' },

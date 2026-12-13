@@ -33,6 +33,7 @@ import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../../plugins/plugin-attendance/lib/attendance-session-org.cjs'
 
 const BASE_URL = (process.env.BASE_URL || process.env.BASE || '').replace(/\/$/, '')
 const DATABASE_URL = process.env.DATABASE_URL || ''
@@ -46,6 +47,7 @@ if (!BASE_URL || !DATABASE_URL) {
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url))
 const require = createRequire(import.meta.url)
 const attendancePlugin = require(path.join(repoRoot, 'plugins/plugin-attendance/index.cjs'))
+const enforceSessionOrg = readAttendanceSessionOrgEnforceFlagV1()
 const autoShiftTests = attendancePlugin.__attendanceAutoShiftForTests
 const runner = autoShiftTests?.runAttendanceAutoShiftAutoWriteOnce
 const systemRoleTag = autoShiftTests?.AUTO_SHIFT_AUTO_WRITE_SYSTEM_ROLE_TAG || 'system:attendance-auto-shift'
@@ -397,6 +399,7 @@ async function main() {
   const pluginDb = createPluginDb(pool)
   const firstRun = await runner(pluginDb, {
     orgId: ORG_ID,
+    enforceSessionOrg,
     now: RUN_NOW,
     logger: console,
     emitEvent: () => undefined,
@@ -428,6 +431,7 @@ async function main() {
 
   const secondRun = await runner(pluginDb, {
     orgId: ORG_ID,
+    enforceSessionOrg,
     now: RUN_NOW,
     logger: console,
     emitEvent: () => undefined,
