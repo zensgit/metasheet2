@@ -604,3 +604,38 @@ pnpm verify:qian-model --set validation
 ```
 
 [跨页统计](../../artifacts/qian-pilot-20261213/project-purchase-query/zh-project-total.png) · [组合查询](../../artifacts/qian-pilot-20261213/project-purchase-query/zh-purchase-combination.png) · [验证摘要](../../artifacts/qian-pilot-20261213/project-purchase-query/summary.json) · [跨系统验收](../../artifacts/qian-pilot-20261213/project-purchase-query/cross-system.json) · [隔离数据库用例](../../packages/core-backend/tests/integration/business-assistant-follow-up-realdb.test.ts#L147)
+
+## 采购口语查询与日期复核 · 2026-12-13
+
+在当前项目问“外购明细里，采购回复空着的有几行？”，小千会显示命中行数。改问“咱们这单，哪些物料的采购状态还是未完成？”，结果切换到未完成清单。选择外购项后，已提供项目查询能力的服务端会统计当前视图内本人可见的全部项目记录。旧服务端仍标明首批最多 200 行的范围。两个浏览器场景均使用合成数据。
+
+[手机端跨页统计](../../artifacts/qian-pilot-20261213/spoken-read-review/zh-spoken-project-count.png) · [英文首批统计](../../artifacts/qian-pilot-20261213/spoken-read-review/en-spoken-window-count.png) · [首测和回归摘要](../../artifacts/qian-pilot-20261213/spoken-read-review/summary.json)
+
+修复 `29260581e` 将带时刻的采购回复日期换算为原表显示的业务日。请求仍只接受 `YYYY-MM-DD`。隔离 PostgreSQL 的上海跨午夜用例在 5 条记录中准确匹配目标日的 3 条。另有上海、纽约两组单测。口语解析截至 `a39146ea7`，人员计数、跨项目和修改状态的指令均有拒绝直查的反例。
+
+### 本地直接回答
+
+只有采购状态和展示方式都正确才计入命中。基线为 `58a505b0e`。下表分母只包含可回答题。各题组难度不同，不按轮次合并成一个准确率。
+
+| 合成题组 | 基线 | 本轮首次查看答案前 | 定版回放 | 如何解读 |
+|---|---:|---:|---:|---|
+| 原验证集 | 9/40 | 已知题 | 38/40 | 计数 20/20，清单 18/20 |
+| 新题 fresh | 1/32 | 2/32 | 30/32 | 首测后改进外购明细和字段词序 |
+| 复核 audit | 6/24 | 9/24 | 23/24 | 首测后补齐看板和采购字段说法 |
+| 最后抽查 smoke | 20/24 | 20/24 | 20/24 | 未据此调规则，中文 12/12，英文 8/12 |
+
+最后抽查的 4 道英文题未直接回答。新旧版本在这组题上持平，现有结果不足以推断真实用户所有陌生问法都会改善。两层本地路由在原 110 道及新增 32 道反例中零误接收。50 组对话共 193 轮通过。新增回归已接入业务助手 CI，以下为本地复测入口。
+
+```sh
+node scripts/ops/qian-purchase-fresh-eval.mjs
+node --test scripts/ops/qian-purchase-fresh-eval.test.mjs scripts/ops/business-assistant-realdb.test.mjs
+pnpm verify:qian-nlu --output-dir tmp/qian-spoken-review
+```
+
+前端 897 项、后端单测及注册检查 102 项、隔离 PostgreSQL 5 套 66 项、Chromium 17 项、Node 193 项、Python 15 项通过。前后端类型检查、定向 ESLint 与生产构建通过，前端仍有压缩后超过 500 kB 的分块提示。隔离联调中受限预览返回 403，3 行来源记录保持不变，临时服务已关闭。
+
+### 后续分工和发布条件
+
+按 R-95 将合成样例和普通测试拆成书面小任务，优先用 Grok 4.7 `medium`。本轮接受了 8 道反例。两次代码任务分别在 `high` 和 `medium` 下超时，解析实现由 Codex 完成。一般回归用 Codex `medium`，语义、权限和数据库复核用 `high`。下一轮优先用独立英文问法验证未直接回答的情形，保留另批未见题作验收。
+
+本地企业模型预检为 `disabled`，60 道试测题发送 0 道，准确率和时延仍待实测。本轮无新增迁移。部署前仍需核对跟进截止日迁移。企业模型试测、真实客户数据和部署分别等待负责人授权。

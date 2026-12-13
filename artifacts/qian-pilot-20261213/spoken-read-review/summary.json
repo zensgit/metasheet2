@@ -1,0 +1,256 @@
+{
+  "scope": "synthetic-local",
+  "baseline": "58a505b0e",
+  "productionCode": "a39146ea7",
+  "verification": "088494281",
+  "purchaseRouting": {
+    "validation": {
+      "baselineCorrect": 9,
+      "total": 40,
+      "correct": 38,
+      "byRequest": {
+        "count": {
+          "total": 20,
+          "correct": 20
+        },
+        "list": {
+          "total": 20,
+          "correct": 18
+        }
+      }
+    },
+    "firstRun": [
+      {
+        "fixture": "fresh",
+        "frozen": "7dbf72aae",
+        "baselineCorrect": 1,
+        "version": "9e4a72041",
+        "correct": 2,
+        "supported": 32
+      },
+      {
+        "fixture": "audit",
+        "frozen": "17a90c918",
+        "baselineCorrect": 6,
+        "version": "ff3188d51",
+        "correct": 9,
+        "supported": 24
+      },
+      {
+        "fixture": "smoke",
+        "baselineCorrect": 20,
+        "version": "a39146ea7",
+        "correct": 20,
+        "supported": 24
+      }
+    ],
+    "regression": {
+      "fresh": {
+        "supported": 32,
+        "correct": 30,
+        "byLanguage": {
+          "zh": {
+            "correct": 15,
+            "total": 16
+          },
+          "en": {
+            "correct": 15,
+            "total": 16
+          }
+        },
+        "byRequest": {
+          "count": {
+            "correct": 16,
+            "total": 16
+          },
+          "list": {
+            "correct": 14,
+            "total": 16
+          }
+        },
+        "boundaries": 16,
+        "falseAccepts": [],
+        "wrong": [],
+        "deferred": [
+          "fresh-024",
+          "fresh-031"
+        ]
+      },
+      "audit": {
+        "supported": 24,
+        "correct": 23,
+        "byLanguage": {
+          "zh": {
+            "correct": 12,
+            "total": 12
+          },
+          "en": {
+            "correct": 11,
+            "total": 12
+          }
+        },
+        "byRequest": {
+          "list": {
+            "correct": 11,
+            "total": 12
+          },
+          "count": {
+            "correct": 12,
+            "total": 12
+          }
+        },
+        "boundaries": 8,
+        "falseAccepts": [],
+        "wrong": [],
+        "deferred": [
+          "audit-021"
+        ]
+      },
+      "smoke": {
+        "supported": 24,
+        "correct": 20,
+        "byLanguage": {
+          "zh": {
+            "correct": 12,
+            "total": 12
+          },
+          "en": {
+            "correct": 8,
+            "total": 12
+          }
+        },
+        "byRequest": {
+          "list": {
+            "correct": 10,
+            "total": 12
+          },
+          "count": {
+            "correct": 10,
+            "total": 12
+          }
+        },
+        "boundaries": 8,
+        "falseAccepts": [],
+        "wrong": [],
+        "deferred": [
+          "smoke-017",
+          "smoke-022",
+          "smoke-025",
+          "smoke-028"
+        ]
+      },
+      "priorBoundaries": 110,
+      "priorFalseAccepts": []
+    },
+    "usedForRefinement": [
+      "validation",
+      "fresh",
+      "audit"
+    ],
+    "lastIndependentSet": "smoke",
+    "totalBoundaries": 142
+  },
+  "conversations": {
+    "total": 50,
+    "passed": 50,
+    "turns": 193,
+    "verifiedTurns": 193,
+    "bySuite": {
+      "board": {
+        "total": 30,
+        "passed": 30
+      },
+      "follow": {
+        "total": 20,
+        "passed": 20
+      }
+    },
+    "accuracy": 1,
+    "exactResultsVerified": true
+  },
+  "localTests": {
+    "web": 897,
+    "backendUnitAndRegistration": 102,
+    "postgres16": {
+      "suites": 5,
+      "passed": 66,
+      "skips": 0
+    },
+    "chromium": 17,
+    "node": 193,
+    "python": 15,
+    "lint": "targeted-pass",
+    "typeChecks": "pass",
+    "builds": "pass",
+    "webBuildWarning": "chunks-over-500-kB"
+  },
+  "browser": {
+    "zh": {
+      "scope": "project",
+      "reviewed": 206,
+      "matched": 2,
+      "materials": 1,
+      "positions": [
+        1,
+        201
+      ]
+    },
+    "en": {
+      "scope": "first-window",
+      "reviewed": 4,
+      "matched": 2
+    }
+  },
+  "crossSystem": {
+    "ok": true,
+    "stage": "browser",
+    "code": "PASSED",
+    "servicesStopped": true,
+    "counts": {
+      "writerRows": 3,
+      "writerPositions": 2,
+      "successfulApplies": 2,
+      "retryWrites": 0,
+      "stableReceipts": 2,
+      "frozenComparisons": 2,
+      "positionLinks": 2,
+      "singleItemPreviews": 2,
+      "reviewTables": 2,
+      "reviewedSources": 2,
+      "restrictedComparisons": 1,
+      "restrictedPositionReads": 1,
+      "restrictedPreviews": 1,
+      "sourceRevocations": 1,
+      "receiptReplacements": 1,
+      "stalePendingDrafts": 1,
+      "boardAnswers": 2,
+      "purchaserViewCounts": 2,
+      "restrictedViewCounts": 1,
+      "purchaseGridRows": 3,
+      "purchaseMatches": 1,
+      "purchaseTables": 1,
+      "purchaseContextReads": 4,
+      "followUpContextReads": 3,
+      "purchaseEditsPersisted": 1,
+      "purchaseOverdueRows": 1,
+      "purchaseSources": 1,
+      "purchaseRowsUnchanged": 3
+    },
+    "restrictedPreviewStatus": 403,
+    "receiptBoundary": "SYNTHETIC_SQL_SMALL_APPLY_WRITER_RECEIPTS",
+    "customerSourceAccess": false,
+    "enterpriseModelCovered": false,
+    "sourcePullAttempted": true,
+    "sourcePullExecuted": true,
+    "sourcePullVerified": true,
+    "replacementSimulation": true
+  },
+  "release": {
+    "enterpriseReadiness": "disabled",
+    "enterprisePlanQuestions": 60,
+    "enterpriseQuestionsSent": 0,
+    "deployed": false,
+    "newMigration": false,
+    "customerData": false
+  }
+}
