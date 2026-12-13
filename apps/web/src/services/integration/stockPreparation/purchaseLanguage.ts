@@ -1,4 +1,4 @@
-import { englishRequest, enWhich, spokenEnglishCondition, type PurchaseCondition as Condition } from './purchaseEnglish'
+import { englishRequest, enWhich, purchaseOrderRow, spokenEnglishCondition, type PurchaseCondition as Condition } from './purchaseEnglish'
 
 // Read-only language. A fresh query needs a purchase subject. Relative phrases can
 // only refine an existing selection, so the panel can ask for missing context.
@@ -83,7 +83,7 @@ const zhWhich = /(?:一共|总共|总计|合计)?(?:还|都)?(?:剩下?|有)?(?:
 export function isPurchaseCountRequest(text: string): boolean {
   if (/哪些|哪几/.test(text)) return false
   return /多少|(?:^|[^哪这那])几[个行条项单笔件]|数(?:一数|数|一下|下)|统计|算(?:一下|下)|行数|条数|记录数|(?:报|给我)个数/.test(text)
-    || /\btotal for (?:rows|lines|entries)\b/i.test(text)
+    || /\btotal\s+for\s+(?:rows|lines|entries)\b/i.test(text)
     || /\b(?:how\s+many|count|tally|number\s+(?:of|for)|just\s+need\s+a\s+number)\b/i.test(text)
 }
 
@@ -226,6 +226,12 @@ function chineseRequest(text: string) {
 }
 
 function parseSingleRead(text: string, zh: boolean): PurchaseRead | undefined {
+  // The number of a single PO line may be its identifier. Resolve this
+  // ambiguity before folding singular and plural row nouns together.
+  if (!zh && /\bnumber\s+(?:of|for)\s/.test(text)) {
+    const row = purchaseOrderRow.exec(text.replace(/\s+/g, ' '))?.[0]
+    if (row && !row.endsWith('s')) return
+  }
   // 个采购 may refer to people. A row noun such as 采购单 disambiguates it.
   if (zh && /(?:几|多少)个采购(?!单|项|件|记录|明细|物料|订单|任务)/.test(text)) return
   const request = zh ? chineseRequest(text) : englishRequest(text)
