@@ -83,6 +83,10 @@ describe('purchase reads on the current project board', () => {
     ['Show the parts the buying team still has to mark as done.', 'unfinished_purchases', false],
     ['How many purchases are still missing the completion check mark?', 'unfinished_purchases', true],
     ['Count the purchase order lines that have not been closed out.', 'unfinished_purchases', true],
+    ["Can I see the rows purchasing hasn't checked off the purchase as complete?", 'unfinished_purchases', false],
+    ['Point me to the purchased items with no response recorded by the buying team.', 'unanswered_purchases', false],
+    ['On this project, can I get a number for the bought-in parts with no answer from purchasing?', 'unanswered_purchases', true],
+    ['How many of the externally sourced parts have nothing entered for the procurement response?', 'unanswered_purchases', true],
   ] as const)('distinguishes a row count from a list for %s', (text, intent, count) => {
     expect(routeBoardQuestion(text)).toEqual({ kind: 'question', intent })
     expect(isPurchaseCountRequest(text)).toBe(count)
@@ -119,6 +123,13 @@ describe('purchase reads on the current project board', () => {
     'What do we still need to buy and what has been paid for?',
     'How much is still left to buy?',
     'Buy the remaining parts for me.',
+    'Where purchases are still left to buy?',
+    'Where purchases have yet to receive a reply?',
+    'On the other project’s prep sheet, which purchase lines still need to be finished?',
+    'What is left to buy? Show me the costs.',
+    'How many have no purchasing reply? Show me the buyers.',
+    'Which purchases have no response recorded by the warehouse team?',
+    'How many of the purchases have a blank reply date from the purchasing team?',
     "What's still left to purchase under this contract?",
     'Show what was left to buy yesterday.',
     "Which items hasn't purchasing replied to and marked done?",

@@ -1,6 +1,7 @@
+import { englishRequest, enWhich, spokenEnglishCondition, type PurchaseCondition as Condition } from './purchaseEnglish'
+
 // Read-only language. A fresh query needs a purchase subject. Relative phrases can
 // only refine an existing selection, so the panel can ask for missing context.
-type Condition = 'unanswered' | 'unfinished'
 type PurchaseRead = { kind: 'command'; command: Condition | 'count' }
   | { kind: 'question'; intent: 'unanswered_purchases' | 'unfinished_purchases' }
 
@@ -76,14 +77,13 @@ const enRelative = /^(?:(?:of|among|out of) (?:these|those|them)(?: items| purch
 // unchecked completion boxes are different filters. Dates and other columns
 // must not leak through, even when they contain the same words.
 const zhWhich = /(?:一共|总共|总计|合计)?(?:还|都)?(?:剩下?|有)?(?:哪些|哪几[个行条项单件笔]|什么|啥|多少[个行条项单笔件]?|几[个行条项单笔件])/
-const enWhich = /^(?:which|what|where|what's|any|how many|(?:show|list|find|identify|give|pull up|display|bring up|include|count)(?: me)?|(?:have you )?got a list)(?: of)? /
 
 // Presentation only, after the router has checked the full request and scope.
 // “哪几条” requests a list, and “这几条” refers to the existing selection.
 export function isPurchaseCountRequest(text: string): boolean {
   if (/哪些|哪几/.test(text)) return false
   return /多少|(?:^|[^哪这那])几[个行条项单笔件]|数(?:一数|数|一下|下)|统计|算(?:一下|下)|行数|条数|记录数|(?:报|给我)个数/.test(text)
-    || /\b(?:how\s+many|count|tally|number\s+of|just\s+need\s+a\s+number)\b/i.test(text)
+    || /\b(?:how\s+many|count|tally|number\s+(?:of|for)|just\s+need\s+a\s+number)\b/i.test(text)
 }
 
 function chineseField(text: string): Condition | undefined {
@@ -191,7 +191,6 @@ function englishFrame(frame: string, relative: boolean, state: string): boolean 
 
 const zhCurrent = /^(?:(?:咱们?|我们)?(?:这个|当前|本|这)项目|备料主表|(?:这块)?看板上|(?:咱们?|我们)?这单(?=里|中|的|[，,]))(?:里|中|的)?[，, ]*/
 const zhNow = /^(?:现在|目前|眼下|到现在为止|这儿)[，, ]*/
-const enCurrent = /^(?:for|in|on) (?:this|the current) (?:project|job|board),? /
 
 // Fold only the row noun, not a supplier, a date or another project's scope.
 // Keep one purchase subject even if both the row and its field name refer to it.
@@ -225,85 +224,6 @@ function chineseRequest(text: string) {
     .replace(/的(外购件|物料|记录)吗$/, '的$1')
 }
 
-// Match one complete line subject after the request verb. A bare "items" or
-// "orders" still needs a purchase-specific predicate. Leave unknown modifiers
-// in the frame so a query for a subset never becomes a project-wide read.
-const lineNoun = /(?:items?|lines?|parts?|rows?|order lines?|orders?|records?|materials?|requests?)/
-const buying = /(?:purchase|purchasing|procurement)/
-const external = /(?:external|outside|outsourced)/
-const sourced = /(?:externally (?:sourced|purchased)|bought-in|buy-in|purchased|outsourced)/
-const purchaseSubject = new RegExp("^(?:this (?:project|job)'s |the current (?:project|job)'s |"
-  + '(?:all |every )?(?:the |our )?(?:current-project )?)'
-  + '(?:(?:' + external.source + ' )?(?:purchases|' + buying.source + ' ' + lineNoun.source + ')'
-  + '|' + sourced.source + ' ' + lineNoun.source
-  + "|outside buys|" + lineNoun.source + " we're buying in)"
-  + '(?: (?:for|in|on) (?:this|the current) (?:job|project))?(?= |$)')
-
-function englishRequest(text: string) {
-  const request = text.replace(/[’‘]/g, "'").replace(/\s+/g, ' ').replace(/\baren't\b/, 'are not')
-    .replace(/^(?:i|we) just need a number[.,] (?=how many )/, '')
-    .replace(/\b(items|parts|lines|rows) (?:on|for) (?:this|the current) (?:project|job) /, '$1 ')
-    .replace(/\b(reply|response) from (?:the )?buyers?\b/, '$1 from purchasing')
-    .replace(/\bbuyer (reply|response) (box|field|column)\b/, 'purchasing $1 $2')
-    .replace(/\bthe buying team (?=hasn't|has not)/, 'purchasing ')
-    .replace(enCurrent, '')
-    .replace(/^(?:please )?(?:(?:could|would|can) you (?:please )?)?/, '').replace(/,? please$/, '')
-    .replace(/^(?:can|could) i see /, 'show ')
-    .replace(/^(?:(?:i'd like|i would like|i want) to (?:see|know|check)|let me see) /, 'show ')
-    .replace(/^(?:i need|i'd like|i want|(?:can|could) i get) (?:a |the )?list of /, 'list ')
-    .replace(/^tally(?: up)? /, 'count ')
-    .replace(/^(?:tell|show|give) me (how many|which|what|where) /, '$1 ')
-    .replace(/^(?:(?:what is|what's|give me|tell me|show me|i need|show) )?(?:the |a )?(?:total |quick )?(?:number of|count (?:of|for)) /, 'how many ')
-    .replace(/^(?:show|count) how many /, 'how many ')
-    .replace(/^(?:right now|currently|at the moment),? |,? (?:right now|at the moment)$/, '')
-    .replace(enCurrent, '')
-    .replace(/ (?:in|for|on) (?:this|the current) (?:project|job)$/, '')
-    .replace(/^anything (?:the )?/, 'what ')
-    .replace(/\b(?:haven't we|have we not) /, 'we have not ')
-    .replace(/\bwe still (?=haven't|have not)/, 'we ')
-    .replace(/\b(ticked off) as (?:complete|done)(?= yet$|$)/, '$1')
-    .replace(/\bmarked (incomplete|unfinished) for (?:procurement|purchasing)$/, 'marked $1')
-    .replace(/^what (hasn't|has not) (?:the )?(purchasing|procurement)(?: team)? /, 'what $2 $1 ')
-  const prefix = enWhich.exec(request)?.[0] ?? ''
-  return prefix + request.slice(prefix.length).replace(purchaseSubject, 'purchases')
-}
-
-// In a question the auxiliary can precede the team instead of following it.
-// Match the row, actor and predicate separately, keeping every other restriction
-// in the input. "Which buyers" and "how many units" are never row subjects.
-const buyer = /(?:the |our )?(?:(?:purchasing|procurement)(?: team)?|buying team|buyers?)/
-const negative = /(?:hasn't|haven't|(?:has|have) (?:still )?not)/
-const replyAction = /(?:answered|replied(?: to)?|responded(?: to)?|got(?:ten)? back to us (?:on|about))/
-const missingReply = new RegExp('^(?:'
-  + '(?:' + negative.source + ' ' + buyer.source + '|' + buyer.source + ' (?:still )?' + negative.source + ') (?:yet )?' + replyAction.source
-  + '|(?:has|have) ' + buyer.source + ' (?:still )?not (?:yet )?' + replyAction.source
-  + '|' + buyer.source + ' (?:has|have) yet to (?:answer|respond to|reply to)'
-  + '|(?:are we |we are |are )?(?:still )?waiting (?:for|on) ' + buyer.source + ' to (?:answer|respond|reply|get back to us)(?: on| about)?'
-  + ')(?: yet)?$')
-const pendingCompletion = new RegExp('^' + buyer.source
-  + ' (?:still )?(?:has|have|needs?) to mark (?:as )?(?:done|complete)$')
-
-function spokenEnglishCondition(text: string, relative: boolean): Condition | undefined {
-  const prefix = enWhich.exec(text)?.[0]
-  if (!relative && !prefix) return
-  const body = text.slice(prefix?.length ?? 0)
-  const row = /^(?:all )?(?:the |our )?(purchases|items|parts|lines|rows|materials|records) (?:that |which )?/.exec(body)
-  if (!row && !relative && prefix !== 'what ' && prefix !== "what's ") return
-  const predicate = body.slice(row?.[0].length ?? 0)
-  if (missingReply.test(predicate)) return 'unanswered'
-  if (pendingCompletion.test(predicate)) return 'unfinished'
-  if (/^(?:are |is )?(?:still )?(?:left |remaining )to (?:buy|purchase)$/.test(predicate)
-    || /^(?:are |is )?(?:still )?to be (?:bought|purchased)$/.test(predicate)
-    || /^(?:(?:do )?we )?(?:still )?(?:need|have) to (?:buy|purchase|be bought|be purchased)$/.test(predicate)
-    || /^(?:are |is )?(?:still )?(?:left|remaining) for (?:purchasing|procurement)$/.test(predicate)) return 'unfinished'
-
-  // A reply or completion predicate without a buyer requires a purchase row.
-  if (row?.[1] !== 'purchases' && !relative) return
-  if (/^(?:have|has) yet to (?:get|receive) (?:a |any )?(?:response|reply)$/.test(predicate)) return 'unanswered'
-  if (/^(?:are )?(?:still )?(?:missing|without) (?:the |a )?completion (?:check ?mark|tick)$/.test(predicate)
-    || /^(?:have not|haven't|are not|aren't) (?:yet )?(?:been )?closed out(?: yet)?$/.test(predicate)) return 'unfinished'
-}
-
 function parseSingleRead(text: string, zh: boolean): PurchaseRead | undefined {
   // 个采购 may refer to people. A row noun such as 采购单 disambiguates it.
   if (zh && /(?:几|多少)个采购(?!单|项|件|记录|明细|物料|订单|任务)/.test(text)) return
@@ -312,7 +232,7 @@ function parseSingleRead(text: string, zh: boolean): PurchaseRead | undefined {
   // Keep these distinct from "show open purchases" and "which rows have …".
   const local = request.replace(zh ? zhRelative : enRelative, '')
   const relative = local !== request
-  if (!zh && (/^(?:open|empty|blank) /.test(local) || (!relative && /^have /.test(local)))) return
+  if (!zh && (/^(?:open|empty|blank|where purchases) /.test(local) || (!relative && /^have /.test(local)))) return
   if (zh && /空着吧$/.test(text) && !zhWhich.test(text)) return
   if (zh ? /^(?:现在)?(?:一共|总共|总计|合计)?(?:还有|有|还剩下?|剩下?|算下来)(?:多少|几)(?:个|条|项|笔|单)?$/.test(local)
     : /^how many(?: of (?:these|them|those))?(?: are)? (?:there|left|remaining)$/.test(request)
