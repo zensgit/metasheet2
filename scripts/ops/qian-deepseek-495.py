@@ -113,6 +113,14 @@ def checked_intent(intent, question):
         return 'clarify'
     if intent == 'unanswered_purchases' and UNCHECKED_READ.fullmatch(question.strip()):
         return 'unfinished_purchases'
+    if re.search(r'\black(?:ing)?\b', question, re.I):
+        if intent == 'unanswered_purchases' and re.fullmatch(
+            r'(?:which|what|how many|list|show)(?: of)? (?:the |our )?(?:purchased |purchase |procurement )?'
+            r'(?:parts|items|rows|lines|purchases) (?:still )?lack(?:ing)? a (?:reply|response) '
+            r'from (?:the |our )?(?:buyers?|purchasing|procurement)[?.]?', question.strip(), re.I,
+        ):
+            return intent
+        return 'clarify'
     reply = REPLY.search(question)
     completion = COMPLETION.search(question)
     if intent == 'unanswered_purchases' and reply and not completion and re.search(
@@ -128,6 +136,25 @@ def checked_intent(intent, question):
     return 'clarify'
 
 
+# Remove introductory wording only for inference. Scope checks always use
+# the original question, even when the classifier sees a shorter version.
+INTRO = re.compile(
+    r"^(?:i (?:just )?need a (?:number|count)[.]\s+|(?:can|could|would) you (?:please )?(?=show |list |count |pull up )|"
+    r"for (?:this|the current) (?:project|job),\s+|(?:麻烦你?|请问|能不能|帮我|我想看看|我看下进度|我报个数就行)[，, ]*)",
+    re.I,
+)
+
+
+def inference_prompt(labels, prompt):
+    if labels is not PURCHASE_LABELS:
+        return prompt
+    question = json.loads(prompt[len(PURCHASE_PROMPT):])
+    shortened = INTRO.sub('', question, count=1)
+    if shortened == question or not shortened.strip():
+        return prompt
+    return PURCHASE_PROMPT + json.dumps(shortened, ensure_ascii=False)
+
+
 def complete(labels, prompt):
     props = request('/props')
     model = props['model_alias']
@@ -136,7 +163,7 @@ def complete(labels, prompt):
     slots = request('/slots')
     if len(slots) != 1 or slots[0]['is_processing']:
         raise RuntimeError()
-    chat = {'messages': [{'role': 'user', 'content': prompt}],
+    chat = {'messages': [{'role': 'user', 'content': inference_prompt(labels, prompt)}],
             'chat_template_kwargs': {'enable_thinking': False}}
     rendered = request('/apply-template', chat)['prompt']
     tokens = request('/tokenize', {'content': rendered, 'add_special': False, 'parse_special': True})['tokens']
@@ -145,6 +172,11 @@ def complete(labels, prompt):
         raise ValueError()
     reply = request('/v1/chat/completions', dict(chat, model=model, temperature=0,
                     stream=False, cache_prompt=True, max_tokens=1, grammar="root ::= [" + "".join(labels) + "]"), timeout=58)
+    # Log only aggregate timings and token counts, never prompts or token IDs.
+    timing = reply.get('timings') or {}
+    if isinstance(timing, dict):
+        print('prefill', *(timing.get(k) if type(timing.get(k)) in (int, float) else -1
+                           for k in ('cache_n', 'prompt_n', 'prompt_ms')), flush=True)
     choice = reply['choices'][0]
     if reply['model'] != model or choice['finish_reason'] not in ('stop', 'length'):
         raise ValueError()

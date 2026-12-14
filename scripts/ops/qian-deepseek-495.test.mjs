@@ -108,3 +108,26 @@ for question in json.load(sys.stdin) + [
         assert check(vote, question) == 'clarify', question
 `, script], { input: JSON.stringify(boundaries) })
 })
+
+test('495 compacts only purchase introductions and keeps the original scope for validation', () => {
+  const script = fileURLToPath(new URL('qian-deepseek-495.py', import.meta.url))
+  execFileSync('python3', ['-c', `
+import json, runpy, sys, types
+sys.modules['keychain495'] = types.SimpleNamespace(request=None)
+b = runpy.run_path(sys.argv[1])
+prefix = b['PURCHASE_PROMPT']
+format_prompt = lambda q: prefix + json.dumps(q, ensure_ascii=False)
+for intro, text in [('I just need a number. ', 'How many purchases have no reply?'),
+                    ('我看下进度，', '昨天的采购还有几项没完成？'),
+                    ('Could you ', 'list incomplete purchases for next week?')]:
+    full = format_prompt(intro + text)
+    assert b['inference_prompt'](b['PURCHASE_LABELS'], full) == format_prompt(text)
+    assert b['inference_prompt'](b['BOARD_LABELS'], full) == full
+    assert b['inference_prompt'](b['VIEW_LABELS'], full) == full
+check = b['checked_intent']
+q = 'Which of our purchased parts still lack a response from the buyer?'
+assert check('unanswered_purchases', q) == 'unanswered_purchases'
+assert check('unanswered_purchases', q.replace('buyer', 'supplier in Boston')) == 'clarify'
+assert check('unanswered_purchases', q.replace('?', ' on Monday?')) == 'clarify'
+`, script])
+})
