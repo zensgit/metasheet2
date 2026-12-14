@@ -115,11 +115,11 @@ describe('useAttendanceDefaultRulePreflight', () => {
     expect(preflight.notice.value).toBeNull()
   })
 
-  it('exposes 403 as forbidden even when the body cannot be read', async () => {
+  it('treats a preview 403 as unknown even when the body cannot be read', async () => {
     const request = vi.fn<AttendanceDefaultRulePreflightRequest>(async () => jsonResponse(403, { ok: false, error: { code: 'FORBIDDEN', message: 'secret' } }, true))
     const { preflight } = createHarness(request)
     const result = await preflight.check({ name: 'Default' })
-    expect(result).toEqual({ kind: 'forbidden' })
+    expect(result).toEqual({ kind: 'unknown' })
     expect(preflight.notice.value).toBeNull()
     expect(JSON.stringify(result)).not.toContain('secret')
   })
@@ -132,6 +132,23 @@ describe('useAttendanceDefaultRulePreflight', () => {
     const { preflight } = createHarness(request)
     const result = await preflight.check({ name: 'Default' })
     expect(result).toEqual({ kind: 'unknown' })
+    expect(preflight.notice.value).toBeNull()
+  })
+
+  it('clears a blocked notice when a later check is unknown', async () => {
+    const request = vi.fn<AttendanceDefaultRulePreflightRequest>()
+    request.mockResolvedValueOnce(jsonResponse(200, previewData({
+      evaluatedUsers: 6,
+      conflictingUsers: 3,
+      startedContext: 1,
+      tripContext: 1,
+      invalidTargetContext: 1,
+    })))
+    request.mockRejectedValueOnce(new Error('ATTENDANCE_SESSION_CHANGED_RELOAD_REQUIRED'))
+    const { preflight } = createHarness(request)
+    await preflight.check({ name: 'Default' })
+    expect(preflight.notice.value).toEqual(blockedCounts())
+    expect(await preflight.check({ name: 'Default' })).toEqual({ kind: 'unknown' })
     expect(preflight.notice.value).toBeNull()
   })
 

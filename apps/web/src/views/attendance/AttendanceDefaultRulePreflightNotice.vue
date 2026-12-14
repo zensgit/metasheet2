@@ -57,8 +57,8 @@ const startedBody = computed(() => props.tr(
 ))
 
 const otherBody = computed(() => props.tr(
-  'This change conflicts with approved business trips or employee timezone settings, so the server refuses it. Waiting will not help: adjust the rule (for example the working hours) or resolve those trips or settings first.',
-  '这项修改会与已批准的出差安排或员工时区配置冲突，系统会拒绝保存。等待不能解决，请调整规则（例如上下班时间），或先处理相关的出差安排或时区配置。',
+  'This change conflicts with approved business trips or employee timezone settings, so the server refuses it. Adjust the rule (for example the working hours), resolve those trips or settings first, or save after the related trips have ended.',
+  '这项修改会与已批准的出差安排或员工时区配置冲突，系统会拒绝保存。请调整规则（例如上下班时间），或先处理相关的出差安排或时区配置，也可以在相关出差结束后再保存。',
 ))
 
 const body = computed(() => ((props.counts?.startedContext ?? 0) > 0 ? startedBody.value : otherBody.value))

@@ -15,7 +15,6 @@ export interface AttendanceDefaultRulePreflightCounts {
 export type AttendanceDefaultRulePreflightResult =
   | { kind: 'clear' }
   | { kind: 'blocked'; counts: AttendanceDefaultRulePreflightCounts }
-  | { kind: 'forbidden' }
   | { kind: 'unknown' }
   | { kind: 'stale' }
 
@@ -100,7 +99,8 @@ export function useAttendanceDefaultRulePreflight(options: {
       notice.value = result.counts
       return
     }
-    if (result.kind === 'clear') notice.value = null
+    // A failed check is not a current block. Leave the form free to save.
+    if (result.kind === 'clear' || result.kind === 'unknown') notice.value = null
   }
 
   function abortInflight(): void {
@@ -118,65 +118,67 @@ export function useAttendanceDefaultRulePreflight(options: {
     })
   }
 
-  async function run(payload: unknown): Promise<AttendanceDefaultRulePreflightResult> {
+  function releaseController(controller: AbortController): void {
+    if (activeTimer) {
+      clearTimeout(activeTimer)
+      activeTimer = 0
+    }
+    if (activeController === controller) activeController = null
+  }
+
+  function check(
+    payload: unknown,
+    whenUnblocked?: (result: AttendanceDefaultRulePreflightResult) => void,
+  ): Promise<AttendanceDefaultRulePreflightResult> {
+    if (disposed) return Promise.resolve({ kind: 'unknown' })
+    if (inflight) return inflight
+    const epoch = formEpoch
     const timeoutMs = options.timeoutMs
     const controller = new AbortController()
     activeController = controller
-    try {
-      if (timeoutMs) {
-        activeTimer = setTimeout(() => controller.abort(), timeoutMs)
-      }
+    if (timeoutMs) activeTimer = setTimeout(() => controller.abort(), timeoutMs)
+    checking.value = true
+    const finish = (result: AttendanceDefaultRulePreflightResult): AttendanceDefaultRulePreflightResult => {
+      releaseController(controller)
+      inflight = null
+      checking.value = false
       if (disposed) return { kind: 'unknown' }
-      const response = await request(ATTENDANCE_DEFAULT_RULE_PREVIEW_PATH, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      })
-      if (disposed || controller.signal.aborted) return { kind: 'unknown' }
-      if (response.status === 403) return { kind: 'forbidden' }
-      if (response.status !== 200) return { kind: 'unknown' }
-      let body: unknown
-      try {
-        body = await response.json()
-      } catch {
-        return { kind: 'unknown' }
-      }
+      if (epoch !== formEpoch) return { kind: 'stale' }
+      publish(result, epoch)
+      // Start the PUT on this turn. The guarded response already spent its own
+      // turns, and another reaction leaves the screen on the old rule.
+      if (whenUnblocked && (result.kind === 'clear' || result.kind === 'unknown')) whenUnblocked(result)
+      return result
+    }
+    const classify = (body: unknown): AttendanceDefaultRulePreflightResult => {
+      if (disposed) return { kind: 'unknown' }
       const counts = readCounts(body)
       if (!counts) return { kind: 'unknown' }
       if (counts.conflictingUsers > 0) return { kind: 'blocked', counts }
       return { kind: 'clear' }
-    } catch {
-      return { kind: 'unknown' }
-    } finally {
-      if (activeTimer) {
-        clearTimeout(activeTimer)
-        activeTimer = 0
-      }
-      if (activeController === controller) activeController = null
     }
-  }
-
-  function check(payload: unknown): Promise<AttendanceDefaultRulePreflightResult> {
-    if (disposed) return Promise.resolve({ kind: 'unknown' })
-    if (inflight) return inflight
-    const epoch = formEpoch
-    checking.value = true
-    inflight = (async () => {
-      try {
-        const result = await run(payload)
-        // Dispose wins: the caller must not publish, and a new view may preview again.
-        if (disposed) return { kind: 'unknown' }
-        // The answer describes the form from when this request started.
-        if (epoch !== formEpoch) return { kind: 'stale' }
-        publish(result, epoch)
-        return result
-      } finally {
-        inflight = null
-        checking.value = false
-      }
-    })()
-    return inflight
+    let promise: Promise<AttendanceDefaultRulePreflightResult>
+    try {
+      promise = request(ATTENDANCE_DEFAULT_RULE_PREVIEW_PATH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      }).then((response) => {
+        // The PUT owns 403. An empty gateway 403 must not hide the admin surface.
+        if (disposed || controller.signal.aborted || response.status !== 200) return finish({ kind: 'unknown' })
+        return response.json().then(
+          (body: unknown) => finish(classify(body)),
+          () => finish({ kind: 'unknown' }),
+        )
+      }, () => finish({ kind: 'unknown' }))
+    } catch {
+      releaseController(controller)
+      checking.value = false
+      return Promise.resolve({ kind: 'unknown' })
+    }
+    inflight = promise
+    return promise
   }
 
   return { checking, notice, check, dismiss }

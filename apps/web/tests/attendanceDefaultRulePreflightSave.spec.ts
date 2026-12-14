@@ -79,6 +79,7 @@ describe('default rule save preflight', () => {
   let container: HTMLDivElement | null = null
   let originalScrollIntoView: PropertyDescriptor | undefined
   let previewResult: () => Promise<Response> | Response = () => jsonResponse(200, previewBody(0, 0))
+  let putStatus = 200
 
   const calls: Array<{ url: string, method: string, body: string | null }> = []
 
@@ -101,6 +102,7 @@ describe('default rule save preflight', () => {
     vi.clearAllMocks()
     calls.length = 0
     previewResult = () => jsonResponse(200, previewBody(0, 0))
+    putStatus = 200
     silenceAttendanceHeroClock()
     useLocale().setLocale('zh-CN')
     window.localStorage.clear()
@@ -113,6 +115,9 @@ describe('default rule save preflight', () => {
       calls.push({ url, method, body })
       if (url.includes('/api/attendance/timezone-policy/default-rule-preview')) return previewResult()
       if (url.includes('/api/attendance/rules/default') && method === 'PUT') {
+        if (putStatus === 403) {
+          return jsonResponse(403, { ok: false, error: { code: 'FORBIDDEN', message: 'secret-put' } })
+        }
         const sent = body ? JSON.parse(body) as Record<string, unknown> : {}
         return jsonResponse(200, {
           ok: true,
@@ -277,6 +282,57 @@ describe('default rule save preflight', () => {
       expect(putCalls()).toHaveLength(1)
     })
     expect(container!.querySelector('[data-default-rule-preflight]')).toBeNull()
+  }, 30000)
+
+  it('does not send the preview after the session guard is stale', async () => {
+    await mountAdmin()
+    const state = app!._instance!.setupState as unknown as {
+      attendanceSessionGuard: { invalidate: () => void }
+    }
+    state.attendanceSessionGuard.invalidate()
+    await nextTick()
+    saveButton().click()
+    await flushUi()
+    expect(previewCalls()).toHaveLength(0)
+    expect(putCalls()).toHaveLength(0)
+    expect(container!.textContent).toContain('保存规则失败')
+    expect(container!.textContent).toContain('代码: ATTENDANCE_SESSION_CHANGED_RELOAD_REQUIRED')
+  }, 30000)
+
+  it('sends the PUT when the preview is 403, and a PUT 403 still blocks admin', async () => {
+    previewResult = () => jsonResponse(403, {
+      ok: false,
+      error: { code: 'FORBIDDEN', message: 'secret-preview' },
+    })
+    putStatus = 403
+    await mountAdmin()
+    saveButton().click()
+    await flushUi()
+    expect(putCalls()).toHaveLength(1)
+    expect(previewCalls()).toHaveLength(1)
+    expect(container!.textContent).toContain('需要管理员权限才能管理考勤设置。')
+    expect(container!.textContent).not.toContain('secret-preview')
+    expect(container!.textContent).not.toContain('secret-put')
+  }, 30000)
+
+  it('clears the blocked notice when a recheck cannot finish', async () => {
+    let step = 0
+    previewResult = () => {
+      step += 1
+      if (step === 1) return jsonResponse(200, previewBody(3, 3, 0, 0))
+      return jsonResponse(503, { ok: false, error: { code: 'ATTENDANCE_TIMEZONE_PREVIEW_UNAVAILABLE' } })
+    }
+    await mountAdmin()
+    saveButton().click()
+    await flushUi()
+    expect(container!.querySelector('[data-default-rule-preflight]')).toBeTruthy()
+    container!.querySelector<HTMLButtonElement>('[data-default-rule-preflight-recheck]')!.click()
+    await flushUi()
+    expect(previewCalls()).toHaveLength(2)
+    expect(putCalls()).toHaveLength(0)
+    expect(container!.textContent).toContain('无法完成检查。可以直接点击保存，服务器会再次校验。')
+    expect(container!.querySelector('[data-default-rule-preflight]')).toBeNull()
+    expect(container!.textContent).not.toContain('保存前检查：暂不能保存')
   }, 30000)
 
   it('rechecks the current form and does not PUT', async () => {

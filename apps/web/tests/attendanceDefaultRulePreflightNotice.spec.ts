@@ -100,7 +100,8 @@ describe('AttendanceDefaultRulePreflightNotice', () => {
       invalidTargetContext: 1,
     }), zh)
     expect(text('[data-default-rule-preflight-title]')).toBe('暂不能保存：2 名员工受影响')
-    expect(text('[data-default-rule-preflight-body]')).toBe('这项修改会与已批准的出差安排或员工时区配置冲突，系统会拒绝保存。等待不能解决，请调整规则（例如上下班时间），或先处理相关的出差安排或时区配置。')
+    expect(text('[data-default-rule-preflight-body]')).toBe('这项修改会与已批准的出差安排或员工时区配置冲突，系统会拒绝保存。请调整规则（例如上下班时间），或先处理相关的出差安排或时区配置，也可以在相关出差结束后再保存。')
+    expect(text('[data-default-rule-preflight-body]')).not.toContain('等待不能解决')
     expect(text('[data-default-rule-preflight-body]')).not.toContain('班次已经开始')
     expect(container!.querySelector('[data-default-rule-preflight-started]')).toBeNull()
     expect(container!.querySelector('[data-default-rule-preflight-extra]')).toBeNull()

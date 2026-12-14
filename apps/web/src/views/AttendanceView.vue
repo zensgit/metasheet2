@@ -26288,6 +26288,7 @@ const {
 } = useAttendanceDefaultRulePreflight({
   form: ruleForm,
   timeoutMs: ATTENDANCE_ADMIN_REQUEST_TIMEOUT_MS,
+  request: (path, init) => apiFetch(path, init),
 })
 
 function buildDefaultRuleSavePayload() {
@@ -26331,9 +26332,12 @@ async function recheckDefaultRulePreflight(): Promise<void> {
       reportBlockedDefaultRuleSave()
       return
     }
-    if (preflight.kind === 'forbidden') {
-      adminForbidden.value = true
-      throw createForbiddenError()
+    if (preflight.kind === 'unknown') {
+      setStatus(tr(
+        'The check could not finish. You can click Save; the server checks again.',
+        '无法完成检查。可以直接点击保存，服务器会再次校验。',
+      ))
+      return
     }
     // Replace the stale "cannot save" line once nobody blocks the save any more.
     if (preflight.kind === 'clear') {
@@ -26351,7 +26355,14 @@ async function saveRule() {
   ruleLoading.value = true
   try {
     const payload = buildDefaultRuleSavePayload()
-    const preflight = await checkDefaultRulePreflight(payload)
+    const startPut = () => apiFetchWithTimeout('/api/attendance/rules/default', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }, ATTENDANCE_ADMIN_REQUEST_TIMEOUT_MS)
+    let putStarted: Promise<Response> | null = null
+    const preflight = await checkDefaultRulePreflight(payload, () => {
+      putStarted = startPut()
+    })
     if (preflight.kind === 'stale') {
       reportStaleDefaultRuleCheck()
       return
@@ -26360,14 +26371,7 @@ async function saveRule() {
       reportBlockedDefaultRuleSave()
       return
     }
-    if (preflight.kind === 'forbidden') {
-      adminForbidden.value = true
-      throw createForbiddenError()
-    }
-    const response = await apiFetchWithTimeout('/api/attendance/rules/default', {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }, ATTENDANCE_ADMIN_REQUEST_TIMEOUT_MS)
+    const response = await (putStarted ?? startPut())
     if (response.status === 403) {
       adminForbidden.value = true
       throw createForbiddenError()
