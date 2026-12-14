@@ -2822,6 +2822,34 @@ describe('UserManagementView', () => {
         expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('新建成员')
       })
 
+      it('keeps the previous administrator’s note and member suggestions out of the next invitation', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        const base = apiFetchMock.getMockImplementation()!
+        apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+          if (input !== '/api/admin/users/profile-options') return base(input, init)
+          if (authState.adminId === 'second-admin') return createJsonResponse({ ok: false }, 403)
+          return createJsonResponse({ ok: true, data: { departments: ['Production'], positions: ['Assembler'] } })
+        })
+        const options = () => Array.from(container!.querySelectorAll<HTMLOptionElement>(
+          '#create-department-options option, #create-position-options option',
+        ), option => option.value)
+        const note = () => field<HTMLTextAreaElement>('textarea[aria-label="邀请附言（可选）"]')
+        findButtonByText(container!, '邀请用户').click()
+        await flushUi()
+        expect(options()).toEqual(['Production', 'Assembler'])
+        note().value = '原账号的附言'
+        note().dispatchEvent(new Event('input', { bubbles: true }))
+        await flushUi()
+        authState.adminId = 'second-admin'
+        publishOrg('beta')
+        signalSwitch()
+        await flushUi(20)
+        findButtonByText(container!, '邀请用户').click()
+        await flushUi()
+        expect({ note: note().value, options: options() }).toEqual({ note: '', options: [] })
+      })
+
       it('drops the former account’s invite choices at sign-out and reloads for the next administrator', async () => {
         const reads = mountCatalogues()
         await flushUi(20)

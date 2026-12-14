@@ -3317,10 +3317,7 @@ function toggleRowMenu(userId: string): void {
 
 async function loadProfileOptions(session: InviteSession): Promise<boolean> {
   if (!inviteStillCurrent(session)) return false
-  profileOptions.value = {
-    departments: [...new Set(users.value.flatMap(user => user.department ? [user.department] : []))],
-    positions: [...new Set(users.value.flatMap(user => user.position ? [user.position] : []))],
-  }
+  profileOptions.value = { departments: [], positions: [] }
   try {
     const response = await apiFetch('/api/admin/users/profile-options', { assertSession: checkInviteRequest(session) })
     const { data: raw } = await readJson(response)
@@ -3329,7 +3326,7 @@ async function loadProfileOptions(session: InviteSession): Promise<boolean> {
       profileOptions.value = { departments: data.departments, positions: data.positions }
       return true
     }
-  } catch { /* The editable fields keep the options from the visible members. */ }
+  } catch { /* Keep manual entry available without reusing the previous member list. */ }
   return false
 }
 
@@ -3642,6 +3639,7 @@ function syncInviteSession(): boolean {
   batchCreatePreview.value = null
   pasteEmails.value = ''
   pasteRoleId.value = ''
+  inviteNote.value = ''
   if (batchReportFromInvite.value) storeBatchReport(null, 'other')
   if (pending) {
     activeCreate.value = null
@@ -5967,7 +5965,7 @@ async function downloadImportTemplate(kind: 'csv' | 'xlsx'): Promise<void> {
     ...attendanceShifts.value.map(shift => ['默认班次', shift.name, shift.id, shift.orgId]),
   ]
   if (attendanceOrgOptionsFailed.value) reference.push(['所属组织', '组织列表暂不可用，请刷新后重新下载。'])
-  if (!profileComplete) reference.push(['部门与岗位', '完整目录暂不可用。本次只列出当前成员页出现过的值。'])
+  if (!profileComplete) reference.push(['部门与岗位', '目录暂不可用。请手动填写部门和岗位。'])
   if (!rolesLoaded) reference.push(['角色', '角色目录暂不可用，请刷新后重新下载。'])
   if (attendanceSetupLoadError.value) reference.push(['考勤', attendanceSetupLoadError.value])
   const downloadCsv = () => downloadText('user-import-template.csv', buildImportTemplateCsv(reference), 'text/csv;charset=utf-8')
