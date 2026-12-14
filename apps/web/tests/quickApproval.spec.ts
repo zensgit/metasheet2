@@ -3,7 +3,10 @@ import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue'
 import TodoCenterView from '../src/todo/views/TodoCenterView.vue'
 
 const { read, request } = vi.hoisted(() => ({ read: vi.fn(), request: vi.fn() }))
-vi.mock('../src/todo/api', () => ({ getTodoItems: read }))
+vi.mock('../src/todo/api', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/todo/api')>(),
+  getTodoItems: read,
+}))
 vi.mock('../src/utils/api', () => ({ apiFetch: request }))
 vi.mock('../src/todo/useTodoCountsRealtime', () => ({ useTodoCountsRealtime: () => ({}) }))
 vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ isZh: ref(true) }) }))
