@@ -190,6 +190,10 @@ def prompt(q):
     return b['inference_prompt'](b['PURCHASE_LABELS'], b['PURCHASE_PROMPT'] + json.dumps(q, ensure_ascii=False))
 for q, expected in [
     ('这项目采购还有几条没收尾', 'unfinished_purchases'),
+    ('On this project, which parts still await purchasing completion', 'unfinished_purchases'),
+    ('Right now, list lines waiting for procurement to finish', 'unfinished_purchases'),
+    ('For this job, which items have heard nothing back from our buyers', 'unanswered_purchases'),
+    ('这项目里还没勾选采购完成的明细还有几条', 'unfinished_purchases'),
     ('请找出采购完成框没打勾的物料', 'unfinished_purchases'),
     ('How many lines are left for procurement to finish', 'unfinished_purchases'),
     ("Show the parts our buyers haven't responded to yet", 'unanswered_purchases'),

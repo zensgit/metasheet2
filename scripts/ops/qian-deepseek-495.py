@@ -28,7 +28,7 @@ BOARD_LABELS = dict(zip('ABCDEFGHIJKZ', (
     'missing_components', 'handoff_status', 'warehouse_status', 'clarify',
 )))
 PURCHASE_LABELS = {key: BOARD_LABELS[key] for key in 'ABZ'}
-PURCHASE_PROMPT = 'A未回复 B未完成 Z其它:'
+PURCHASE_PROMPT = '采购分类 A没回复 B未完成 Z其他、限定或操作。只答字母:'
 PURCHASE_TOPIC = re.compile(
     r'采购|外购|外采|买料|请购|供货商|供应商|物料|外协|订货|下单|采购单'
     r'|\b(purchas\w*|procur\w*|buy\w*|po|supplier\w*|vendor\w*|order\w*|sourcing)\b', re.I,
@@ -112,21 +112,30 @@ EXTRA_SCOPE = re.compile(
 PENDING_ZH = re.compile(
     r'(?:(?:这|这个|当前|本)项目(?:里|中|的)?|本单|这单里?|目前|现在)?'
     r'(?:请|帮我|麻烦)?(?:查一下|列出|找出|看看|统计|数一下)?'
-    r'(?:采购还有(?:几|多少)[条行项]没(?:收尾|办好)|哪些采购项还?没(?:办好|办完|完成)|(?:外购件?|物料|明细)?(?:还没标记采购完成|采购(?:完成(?:这|那)?(?:一?栏|列|框|复选框)?'
+    r'(?:采购还有(?:几|多少)[条行项]没(?:收尾|办好)|哪些采购项还?没(?:办好|办完|完成)'
+    r'|(?:外购件?|物料|明细)?(?:还没(?:标记|勾选)采购完成|采购(?:完成(?:这|那)?(?:一?栏|列|框|复选框)?'
     r'(?:还)?(?:未|没)(?:打勾|勾选|选中|勾上)|(?:还|尚|仍|到现在还)?(?:未|没|没有)'
     r'(?:收尾|办好|办完|办结|完成|完结|搞定))))'
     r'(?:的(?:外购件|采购项|物料|记录|条目|明细|行|料)?)?'
     r'(?:还?有(?:几|多少)[行项条]|一共(?:有)?(?:几|多少)[行项条]|有?哪些|是哪几条|能列一下吗)?[？?。]?'
 )
+# Restrict lead-ins to the current project. A dated or named project
+# must remain in the original question and cannot authorize a correction.
+CURRENT_READ = r'(?:(?:for |on )this (?:job|project), |right now, )?(?:how many|which|show|list) (?:the )?'
 PENDING_EN = re.compile(
-    r'(?:for this (?:job|project), )?(?:how many|which|show|list) (?:the )?(?:rows|lines|parts|items) '
+    CURRENT_READ + r'(?:rows|lines|parts|items) '
     r'(?:(?:are )?(?:still )?(?:left for|waiting for|need) (?:purchasing|procurement|buyers) to (?:finish|wrap up)'
     r'|(?:are )?(?:still )?(?:not marked (?:complete|done)|unfinished) by (?:purchasing|procurement|buyers)'
+    r'|(?:still )?await (?:procurement|purchasing) completion'
+    r'|are (?:still )?unfinished on the (?:purchasing|procurement) side'
     r'|(?:have|with) (?:the )?(?:purchase|procurement) completion (?:box|checkbox) (?:still )?unchecked)[?.]?', re.I,
 )
 REPLY_EN = re.compile(
-    r'(?:for this (?:job|project), )?(?:how many|which|show|list) (?:the )?(?:purchasing |purchase )?'
+    CURRENT_READ + r'(?:purchasing |purchase )?'
     r'(?:rows|parts|items|lines) (?:have we heard nothing back from procurement about'
+    r'|have heard nothing back from (?:purchasing|procurement|our buyers)'
+    r'|(?:still )?lack a (?:reply|response) from (?:our buyers|purchasing|procurement)'
+    r'|are (?:still )?waiting for (?:purchasing|procurement|our buyers) to (?:respond|reply)'
     r'|(?:are )?(?:still )?missing a (?:procurement |purchasing )?(?:response|reply)'
     r"|(?:our )?(?:buyers|purchasing|procurement) (?:haven't|hasn't) responded to yet"
     r'|(?:has|have) (?:procurement|purchasing|our buyers) yet to get back to us about)[?.]?', re.I,
