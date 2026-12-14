@@ -434,9 +434,6 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     const seeded = await importCommit(employee.userId, [{ day: plainDay, in: '09:00', out: '18:00' }])
     expect(seeded.status, seeded.raw).toBe(200)
     const plainId = String((await recordOn(employee.userId, plainDay)).record?.id)
-    const enabled = (await live.pool.query(`SELECT t.tgenabled FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
-      WHERE c.relname='attendance_records' AND t.tgname='trg_ar_frozen_timezone_guard'`)).rows
-    expect(enabled).toEqual([{ tgenabled: 'O' }])
     const constraint = { code: '23514', constraint: 'attendance_records_frozen_timezone_guard' }
     await expect(live.pool.query("UPDATE attendance_records SET timezone='Asia/Tokyo' WHERE id=$1", [recordId])).rejects.toMatchObject(constraint)
     await expect(live.pool.query(`INSERT INTO attendance_records (user_id, org_id, work_date, timezone, status, is_workday)
@@ -446,6 +443,10 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expect(live.pool.query('UPDATE attendance_records SET updated_at=now() WHERE id=$1', [recordId])).resolves.toBeDefined()
     await expect(live.pool.query("UPDATE attendance_records SET timezone='Asia/Tokyo' WHERE id=$1", [plainId])).resolves.toBeDefined()
     expect((await recordOn(employee.userId, day)).record?.timezone).toBe('UTC')
+    // Checked last, so a missing trigger shows as the refusals above failing first.
+    const enabled = (await live.pool.query(`SELECT t.tgenabled FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+      WHERE c.relname='attendance_records' AND t.tgname='trg_ar_frozen_timezone_guard'`)).rows
+    expect(enabled).toEqual([{ tgenabled: 'O' }])
   })
 
   caseIt('C12 an import on a frozen day keeps its rule set and today\'s calendar; only the zone is pinned', async () => {
