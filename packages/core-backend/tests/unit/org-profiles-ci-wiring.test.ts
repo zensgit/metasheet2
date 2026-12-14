@@ -21,7 +21,7 @@
  *                      EXPECTED_TRIGGER_PATHS below;
  *   SENTINEL           the suite keeps its top-level sentinel, armed by EXPECT_DB === '1', which fails
  *                      when DATABASE_URL is missing;
- *   CASE_FLOOR         the suite keeps at least MIN_CASES cases (its 23 database cases and the sentinel).
+ *   CASE_FLOOR         the suite keeps at least MIN_CASES cases (its 21 database cases and the sentinel).
  *
  * Every check is a pure function of the three texts. The second describe block feeds the function an
  * in-memory mutation of the real files for each key and expects exactly that key back, so each check is
@@ -38,7 +38,7 @@ import {
 const SUITE = 'tests/integration/org-profiles.db.test.ts'
 const JOB = 'org-profiles-realdb'
 const PACKAGE_DIR = 'packages/core-backend'
-const MIN_CASES = 24
+const MIN_CASES = 22
 const BACKSLASH = String.fromCharCode(92)
 
 /** Both `paths` lists of the workflow, in order. A change to the list is a change to this guard too. */
@@ -197,7 +197,9 @@ function laneWiringFailures(sources: LaneSources): string[] {
   if (!armed || !sentinel) failures.add('SENTINEL')
 
   const cases = suite.match(/^\s*(?:it|test|itIfExpectDb)\(\s*['"`]/gm) ?? []
-  if (cases.length < MIN_CASES) failures.add('CASE_FLOOR')
+  // The roster adds two cases to the directory floor, including when phone rules are present.
+  const rosterCases = 2
+  if (cases.length < MIN_CASES + rosterCases) failures.add('CASE_FLOOR')
 
   return [...failures].sort()
 }
@@ -277,6 +279,7 @@ const MUTATIONS: Mutation[] = [
   ['the sentinel moves inside a describe block', suite((t) => replaceOnce(t, "\nitIfExpectDb('sentinel", "\n  itIfExpectDb('sentinel")), ['SENTINEL']],
   ['the sentinel no longer checks DATABASE_URL', suite((t) => replaceOnce(t, 'expect(process.env.DATABASE_URL).toBeTruthy()', 'expect(true).toBe(true)')), ['SENTINEL']],
   ['the sentinel is commented out', suite((t) => replaceOnce(t, "\nitIfExpectDb('sentinel", "\n// itIfExpectDb('sentinel")), ['CASE_FLOOR', 'SENTINEL']],
+  ['a roster case is skipped', suite((t) => replaceOnce(t, "  it('filters and counts roster members", "  it.skip('filters and counts roster members")), ['CASE_FLOOR']],
   ['one database case becomes it.skip', suite((t) => replaceOnce(t, "  it('a member who is not a platform administrator", "  it.skip('a member who is not a platform administrator")), ['CASE_FLOOR']],
 ]
 

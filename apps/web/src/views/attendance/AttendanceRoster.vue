@@ -2,12 +2,12 @@
   <details class="roster" @toggle="toggle">
     <summary>人员花名册</summary>
     <form @submit.prevent="search">
-      <label>姓名或工号<input v-model.trim="keyword" type="search" maxlength="100"></label>
-      <label>当前组织的职能部门<select v-model="filter" @change="search">
+      <label>姓名或工号<input v-model.trim="keyword" :disabled="saving" type="search" maxlength="100"></label>
+      <label>当前组织的职能部门<select v-model="filter" :disabled="saving" @change="search">
         <option value="all">全部部门（{{ groups.reduce((n, g) => n + g.count, 0) }}）</option>
         <option v-for="g in groups" :key="groupKey(g)" :value="groupKey(g)">{{ g.department || '未分配部门' }}（{{ g.count }}）</option>
       </select></label>
-      <button>查询</button>
+      <button :disabled="saving">查询</button>
     </form>
     <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="loading">正在读取…</p>
@@ -19,17 +19,17 @@
           <tbody><tr v-for="person in items" :key="person.id">
             <td>{{ person.name || '—' }}</td><td>{{ person.employeeNo || '—' }}</td><td>{{ person.position || '—' }}</td>
             <td>{{ person.department || '未分配部门' }}</td>
-            <td><button v-if="person.editable" type="button" @click="edit(person)">修改部门</button></td>
+            <td><button v-if="person.editable" type="button" :disabled="saving" @click="edit(person)">修改部门</button></td>
           </tr></tbody>
         </table>
       </div>
       <nav v-if="page > 1 || page * size < total">
-        <button :disabled="page === 1" @click="turn(-1)">上一页</button> 第 {{ page }} 页
-        <button :disabled="page * size >= total" @click="turn(1)">下一页</button>
+        <button :disabled="saving || page === 1" @click="turn(-1)">上一页</button> 第 {{ page }} 页
+        <button :disabled="saving || page * size >= total" @click="turn(1)">下一页</button>
       </nav>
     </template>
     <form v-if="editing" @submit.prevent="save">
-      <label>{{ editing.name }}的正式部门<input v-model.trim="draft" list="roster-departments" maxlength="100" placeholder="留空表示未分配"></label>
+      <label>{{ editing.name }}的正式部门<input v-model.trim="draft" :disabled="saving" list="roster-departments" maxlength="100" placeholder="留空表示未分配"></label>
       <datalist id="roster-departments"><option v-for="g in groups.filter(g => g.department)" :key="groupKey(g)" :value="g.department ?? ''" /></datalist>
       <span>保存后同步到用户管理和通讯录。</span>
       <button :disabled="saving">保存</button><button type="button" @click="editing = null" :disabled="saving">取消</button>

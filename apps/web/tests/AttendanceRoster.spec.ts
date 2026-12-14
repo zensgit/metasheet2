@@ -97,3 +97,48 @@ it('clears a previous access error when the roster reopens with read access', as
     expect(root.querySelector('[role="status"]')).toBeNull()
   } finally { app.unmount() }
 })
+
+it('keeps the original employee and draft locked until the department save returns', async () => {
+  const fetch = vi.mocked(apiFetch).mockReset()
+  let finish!: (value: Response) => void
+  const pending = new Promise<Response>(resolve => { finish = resolve })
+  const items = [
+    { id: 'one', name: '甲', department: null, editable: true },
+    { id: 'two', name: '乙', department: '质检', editable: true },
+  ]
+  fetch.mockImplementation(async (_url, options) => options?.method === 'PUT' ? pending
+    : Response.json({ ok: true, data: { items, total: 3, pageSize: 2, groups: [] } }))
+  const app = createApp(AttendanceRoster)
+  const root = document.createElement('div')
+  app.mount(root)
+  try {
+    root.querySelector('details')!.open = true
+    const rows = () => root.querySelectorAll<HTMLButtonElement>('td button')
+    await vi.waitFor(() => expect(rows()).toHaveLength(2))
+    rows()[0].click()
+    await nextTick()
+    const input = root.querySelector<HTMLInputElement>('input[list]')!
+    input.value = '生产'
+    input.dispatchEvent(new Event('input'))
+    input.form!.dispatchEvent(new Event('submit'))
+    await nextTick()
+    rows()[1].click()
+    await nextTick()
+    expect(input.form!.textContent).toContain('甲的正式部门')
+    expect(input.value).toBe('生产')
+    expect(input.disabled).toBe(true)
+    expect(root.querySelector('select')!.disabled).toBe(true)
+    expect(root.querySelector('button:not(:disabled)')).toBeNull()
+    input.form!.dispatchEvent(new Event('submit'))
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch).toHaveBeenLastCalledWith('/api/attendance-admin/roster/one/department', {
+      assertSession: expect.any(Function), method: 'PUT', body: JSON.stringify({ expected: null, department: '生产' }),
+    })
+    finish(Response.json({ ok: true, data: { saved: true } }))
+    await vi.waitFor(() => expect(rows()[1]?.disabled).toBe(false))
+    rows()[1].click()
+    await nextTick()
+    expect(root.textContent).toContain('乙的正式部门')
+    expect(root.querySelector<HTMLInputElement>('input[list]')!.value).toBe('质检')
+  } finally { app.unmount() }
+})
