@@ -28,7 +28,7 @@ BOARD_LABELS = dict(zip('ABCDEFGHIJKZ', (
     'missing_components', 'handoff_status', 'warehouse_status', 'clarify',
 )))
 PURCHASE_LABELS = {key: BOARD_LABELS[key] for key in 'ABZ'}
-PURCHASE_PROMPT = '采购分类 A没回复 B未完成 Z其他、限定或操作。只答字母:'
+PURCHASE_PROMPT = 'A未回复 B未完成 Z其它:'
 PURCHASE_TOPIC = re.compile(
     r'采购|外购|外采|买料|请购|供货商|供应商|物料|外协|订货|下单|采购单'
     r'|\b(purchas\w*|procur\w*|buy\w*|po|supplier\w*|vendor\w*|order\w*|sourcing)\b', re.I,
@@ -106,6 +106,37 @@ EXTRA_SCOPE = re.compile(
 )
 
 
+# A model can confuse a missing reply with a missing completion mark.
+# Permit correction only on a full, single-status read with a procurement
+# subject. Unknown qualifiers and write verbs must never be stripped.
+PENDING_ZH = re.compile(
+    r'(?:(?:这|这个|当前|本)项目(?:里|中|的)?|本单|这单里?|目前|现在)?'
+    r'(?:请|帮我|麻烦)?(?:查一下|列出|找出|看看|统计|数一下)?'
+    r'(?:采购还有(?:几|多少)[条行项]没(?:收尾|办好)|哪些采购项还?没(?:办好|办完|完成)|(?:外购件?|物料|明细)?(?:还没标记采购完成|采购(?:完成(?:这|那)?(?:一?栏|列|框|复选框)?'
+    r'(?:还)?(?:未|没)(?:打勾|勾选|选中|勾上)|(?:还|尚|仍|到现在还)?(?:未|没|没有)'
+    r'(?:收尾|办好|办完|办结|完成|完结|搞定))))'
+    r'(?:的(?:外购件|采购项|物料|记录|条目|明细|行|料)?)?'
+    r'(?:还?有(?:几|多少)[行项条]|一共(?:有)?(?:几|多少)[行项条]|有?哪些|是哪几条|能列一下吗)?[？?。]?'
+)
+PENDING_EN = re.compile(
+    r'(?:for this (?:job|project), )?(?:how many|which|show|list) (?:the )?(?:rows|lines|parts|items) '
+    r'(?:(?:are )?(?:still )?(?:left for|waiting for|need) (?:purchasing|procurement|buyers) to (?:finish|wrap up)'
+    r'|(?:are )?(?:still )?(?:not marked (?:complete|done)|unfinished) by (?:purchasing|procurement|buyers)'
+    r'|(?:have|with) (?:the )?(?:purchase|procurement) completion (?:box|checkbox) (?:still )?unchecked)[?.]?', re.I,
+)
+REPLY_EN = re.compile(
+    r'(?:for this (?:job|project), )?(?:how many|which|show|list) (?:the )?(?:purchasing |purchase )?'
+    r'(?:rows|parts|items|lines) (?:have we heard nothing back from procurement about'
+    r'|(?:are )?(?:still )?missing a (?:procurement |purchasing )?(?:response|reply)'
+    r"|(?:our )?(?:buyers|purchasing|procurement) (?:haven't|hasn't) responded to yet"
+    r'|(?:has|have) (?:procurement|purchasing|our buyers) yet to get back to us about)[?.]?', re.I,
+)
+
+
+def pending_read(question):
+    return PENDING_ZH.fullmatch(question) or PENDING_EN.fullmatch(question)
+
+
 def checked_intent(intent, question):
     # Distinguish a question about outstanding checks from "check off ..."
     # as an instruction. Require the buyer, row noun and entire predicate.
@@ -125,9 +156,13 @@ def checked_intent(intent, question):
     if intent not in ('unanswered_purchases', 'unfinished_purchases'):
         return intent
     if EXTRA_SCOPE.search(question) or re.search(
-        r'交期|交货日期|预计到货|承诺日期|\b(?:delivery date|amount|currency|CNY|USD)\b', question, re.I,
+        r'下周|月底|交货|批量|最早|催一催|交期|预计到货|承诺日期|\b(?:delivery date|amount|currency|CNY|USD)\b', question, re.I,
     ):
         return 'clarify'
+    if pending_read(question.strip()):
+        return 'unfinished_purchases'
+    if REPLY_EN.fullmatch(question.strip()) and PURCHASE_TOPIC.search(question):
+        return 'unanswered_purchases'
     if intent == 'unanswered_purchases' and UNCHECKED_READ.fullmatch(question.strip()):
         return 'unfinished_purchases'
     if re.search(r'\black(?:ing)?\b', question, re.I):
@@ -178,6 +213,10 @@ def inference_prompt(labels, prompt):
     question = json.loads(prompt[len(PURCHASE_PROMPT):])
     # Canonicalize only complete questions about a single unmarked field.
     # Never reduce a request carrying a supplier, date, amount or instruction.
+    if pending_read(question.strip()):
+        return PURCHASE_PROMPT + '"采购未完成？"'
+    if REPLY_EN.fullmatch(question.strip()) and PURCHASE_TOPIC.search(question):
+        return PURCHASE_PROMPT + '"采购未回复？"'
     if UNCHECKED_READ.fullmatch(question.strip()):
         return PURCHASE_PROMPT + '"采购完成没勾选？"'
     shortened = INTRO.sub('', question, count=1)

@@ -178,3 +178,27 @@ for q in examples:
         assert b['checked_intent']('unfinished_purchases',q+scope)=='clarify'
 `, script])
 })
+
+test('compact purchase reads preserve an explicit abstention and never strip a scope', () => {
+  const script = fileURLToPath(new URL('qian-deepseek-495.py', import.meta.url))
+  execFileSync('python3', ['-c', `
+import json, runpy, sys, types
+sys.modules['keychain495'] = types.SimpleNamespace(request=None)
+b = runpy.run_path(sys.argv[1])
+check = b['checked_intent']
+def prompt(q):
+    return b['inference_prompt'](b['PURCHASE_LABELS'], b['PURCHASE_PROMPT'] + json.dumps(q, ensure_ascii=False))
+for q, expected in [
+    ('这项目采购还有几条没收尾', 'unfinished_purchases'),
+    ('请找出采购完成框没打勾的物料', 'unfinished_purchases'),
+    ('How many lines are left for procurement to finish', 'unfinished_purchases'),
+    ("Show the parts our buyers haven't responded to yet", 'unanswered_purchases'),
+]:
+    assert check('clarify', q) == 'clarify'
+    for vote in ('unfinished_purchases', 'unanswered_purchases'):
+        assert check(vote, q) == expected
+        for scope in ('，按金额排序', '，下周交货', ' by supplier', ' across all projects', ' and delete them'):
+            assert check(vote, q + scope) == 'clarify'
+            assert prompt(q + scope) != prompt(q)
+`, script])
+})

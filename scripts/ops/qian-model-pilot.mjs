@@ -18,6 +18,10 @@ const validation = {
   fixture: './fixtures/qian-nlu-purchase-validation.json', size: 60,
   digest: validationQuestionDigest,
 }
+const fresh = {
+  fixture: './fixtures/qian-p36-fresh.json', size: 100,
+  digest: '9ced6242e5dc08ba0b68124f1204e6df61ca0daa23eb0c1a6dc0669f9ce7695a',
+}
 const transfer = {
   fixture: './fixtures/qian-p33-transfer.json', size: 100,
   digest: 'e505b4dc3992d7ed8dc6f0133ec4cd035eae020c524a5693a789b7caf03bb75b',
@@ -93,6 +97,7 @@ export async function runPilot(args, { fetchImpl = fetch, readIdentity = readTes
     if (Object.values(values).some(entries => entries.length !== 1 || !entries[0].trim())) return error('INVALID_ARGUMENTS')
     if (values.set) {
       if (values.set[0] === 'holdout') selected = holdout
+      else if (values.set[0] === 'fresh36') selected = fresh
       else if (values.set[0] === 'transfer') selected = transfer
       else if (values.set[0] === 'validation') selected = validation
       else return error('INVALID_ARGUMENTS')

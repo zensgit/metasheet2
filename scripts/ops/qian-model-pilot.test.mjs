@@ -340,3 +340,22 @@ test('segment outside the selected set fails before sign-in or claiming approval
   }
   assert.equal(fetchImpl.mock.callCount(), 0)
 })
+
+test('fresh36 pins new questions including context and filter expectations', async t => {
+  const load = name => JSON.parse(readFileSync(new URL('./fixtures/' + name + '.json', import.meta.url)))
+  const rows = load('qian-p36-fresh')
+  const offline = await runPilot(['--set', 'fresh36'], safeOnly(t))
+  assert.equal(offline.questionSetSha256, questionSetSha256(rows))
+  assert.equal(offline.maxQuestions, 100)
+  const normalize = text => text.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]/gu, '')
+  const previous = new Set([...cases, ...holdout, ...validation, ...load('qian-p33-transfer')].map(row => normalize(row.question)))
+  assert.equal(rows.filter(row => row.board).length, 30)
+  assert.equal(rows.filter(row => row.turn).length, 10)
+  assert.equal(rows.filter(row => row.expectedIntent !== 'clarify').length, 60)
+  for (const [i, row] of rows.entries()) {
+    assert.equal(row.id, 'trial-' + String(i + 1).padStart(3, '0'))
+    assert(!previous.has(normalize(row.question)))
+    previous.add(normalize(row.question))
+    if (row.board) assert.equal(row.expectedIntent, 'clarify')
+  }
+})
