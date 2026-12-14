@@ -1858,7 +1858,11 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         await firstPullApplied(st)
         st.state.data = options.secondSource || CF.project({ orders: [{ part: 'S-001', qty: 10 }, { part: 'N-001', qty: 1 }], parts: CF.PARTS.slice(), boms: { 'S-001': [{ part: 'PART-A', usage: 2 }, { part: 'PART-B', usage: 3 }], 'PART-A': [{ part: 'PART-C', usage: 4 }] } })
         const dry = await st.dryRun()
-        expect((await st.apply(st.users.puller, dry.body.data.dryRunToken)).statusCode).toBe(200)
+        expect([dry.statusCode, status(dry)]).toEqual([200, 'ready'])
+        const applied = await st.apply(st.users.puller, dry.body.data.dryRunToken)
+        // A partial apply can also return HTTP 200. Require a complete second pull
+        // before evaluating which rows were retired and whether the pilot can run.
+        expect([applied.statusCode, status(applied)]).toEqual([200, 'succeeded'])
       })
       const { installed } = await installBand(st, st.users.admin)
       expect(installed).toMatchObject({ resolved: true, historyStatus: 'backfilled' })
