@@ -24,7 +24,7 @@ const USER_FACT_TABLES = [
   'role_permissions', 'permissions',
 ]
 const FACT_WRITE = new RegExp(`\\b(?:INSERT INTO|UPDATE|DELETE FROM)\\s+(?:ONLY\\s+)?(?:${USER_FACT_TABLES.join('|')})\\b(?!\\.)`)
-const FACT_HELPER = /\b(?:assignUserRoles|unassignUserRoles|grantNamespaceAdmissions|writeUserNamespaceAdmission|disableNamespaceAdmissionsWithoutRoles|writeAuthorizationException|revokeLockedLegacyUserPermission|syncLegacyAdminProfile|supersedeDeprovisionEvidenceForAccessGraphWrite)\s*\(/
+const FACT_HELPER = /\b(?:assignUserRoles|unassignUserRoles|grantNamespaceAdmissions|writeUserNamespaceAdmission|disableNamespaceAdmissionsWithoutRoles|writeAuthorizationException|revokeLockedLegacyUserPermission|syncLegacyAdminProfile|supersedeDeprovisionEvidenceForAccessGraphWrite|upsertDingTalkGrants)\s*\(/
 const DECLARATION = /\bdeclare(?:UsersForAccessGraphWrite|UserAccess)\(/
 const OPENS = /\b[A-Za-z]*[Tt]ransaction\(\s*(?:[\w.]+,\s*)?async \(|\basync function \w+\(/g
 
@@ -152,9 +152,20 @@ describe('callers of the helpers that lock a user row without declaring it', () 
     expect(read('routes/roles.ts').match(/await transaction\(async \(client\) => \{/g)).toHaveLength(3)
   })
 
-  it('the entries of the credential chain that lock the row of their user: five callers, each after a declaration of that user', () => {
+  it('the entries of the credential chain that lock the row of their user: six callers, each after a declaration of that user', () => {
     const routes = classify('routes/admin-users.ts', /await guardAdminLegacyGrantSwitch(?:Set)?\(client, /g, ['declares-before', 'declares-before'])
     expect(check('routes/admin-users.ts', routes)).toEqual([])
+    const memberFile = 'directory/member-comparison.ts'
+    const grant = classify(memberFile, /await guardAdminLegacyGrantSwitch\(client, /g, ['declares-before'])
+    expect(check(memberFile, grant)).toEqual([])
+    expect(grant[0].before.split('\n').map(line => line.trim())).toEqual([
+      'await transaction(async (client) => {',
+      'await declareUsersForAccessGraphWrite(client, [userId])',
+      'await lockUsersForAccessGraphWrite(client, [userId])',
+      'await assertCurrent(client, evidence.id!)',
+      'await assertUsersCanEnableDingTalkGrant(client, [userId])',
+    ])
+    expect(grant[0].body).toMatch(/await guardAdminLegacyGrantSwitch\(client, \{\s*userId,\s*actorId,\s*enabled: true,\s*\}\)\s+await upsertDingTalkGrants\(client, \[userId\], true, actorId\)/)
     const recycle = classify('admin/user-recycle.ts', /await sealExactAndCredentialSessions\(client, /g, ['declares-before'])
     expect(check('admin/user-recycle.ts', recycle)).toEqual([])
     const unbind = classify('directory/directory-sync.ts', /await sealExactAndCredentialSessions\(client, /g, ['declares-before'])
@@ -166,7 +177,8 @@ describe('callers of the helpers that lock a user row without declaring it', () 
     expect(chain).toMatch(/async function reselectHeldUser\(client: QueryClient, userId: string\): Promise<void> \{\n  requireDeclaredForWrite\(\[userId\]\)\n/)
     expect(chain).toContain('  requireDeclaredForWrite(prelockIds)\n')
     const entries = /\b(?:guardAdminLegacyGrantSwitch|guardAdminLegacyGrantSwitchSet|sealExactAndCredentialSessions|finishDeprovisionCredentials|applySelectedCredentialLegs)\(/
-    const elsewhere = walk(SRC).filter((file) => !['routes/admin-users.ts', 'admin/user-recycle.ts', 'directory/directory-sync.ts', 'directory/deprovision-ledger.ts', 'auth/strict-credential-chain.ts'].includes(file))
+    expect(read(memberFile).match(new RegExp(entries.source, 'g'))).toHaveLength(1)
+    const elsewhere = walk(SRC).filter((file) => !['routes/admin-users.ts', 'admin/user-recycle.ts', 'directory/directory-sync.ts', 'directory/deprovision-ledger.ts', 'auth/strict-credential-chain.ts', memberFile].includes(file))
       .filter((file) => entries.test(read(file)))
     expect(elsewhere).toEqual([])
   })

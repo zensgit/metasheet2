@@ -3097,6 +3097,8 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
       }
       let row
       try {
+        // Detect a missing receipt migration in the begin transaction, before this run writes a stock row.
+        if (input.prepareBomReviewReceipts === true) executionRow.bom_review_receipts = null
         row = firstRow(await trx.insertOne(REFRESH_STORE_TABLES.execution, executionRow))
       } catch (error) {
         throw translate(error, 'execution_begin')
@@ -3252,6 +3254,10 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
         abort_code: input.abortCode || null,
         error_codes: Array.isArray(input.errorCodes) ? input.errorCodes : null,
         updated_at: at,
+      }
+      if (input.bomReviewReceipts) {
+        if (row.lane !== 'small_apply' || input.status !== 'succeeded') throw inputInvalid('receipts require a succeeded small apply', 'bomReviewReceipts')
+        finishSet.bom_review_receipts = input.bomReviewReceipts
       }
       if (selfVerified) {
         // `verified_closed / nothing_landed / self_verified` (migration 106's self-verified shape); TRANSPARENT to

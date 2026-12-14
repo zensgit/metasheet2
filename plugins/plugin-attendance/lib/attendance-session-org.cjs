@@ -26,8 +26,8 @@
 //   - ATTENDANCE_SESSION_ORG_ENFORCE_V1: on only for the exact literal 'true' (no trim, no case
 //     folding). While the build-complete constant is false, setting it makes activation throw, so the
 //     whole attendance plugin stays down rather than half-enforcing.
-//   - ATTENDANCE_JOB_ORG_FANOUT_V1: exact literal 'true'. AOI-0 only reports it on the status line;
-//     the job fan-out it will gate lands in AOI-4.
+//   - ATTENDANCE_JOB_ORG_FANOUT_V1: exact literal 'true'. Independently enables per-org ticks
+//     for scheduled auto-shift auto-write and report digest. Reported on the activation status line.
 //
 // Values-free by construction: nothing here logs or returns an org id that the caller did not
 // already hold, and no message carries an environment value.
@@ -162,7 +162,8 @@ function resolveAttendanceSessionOrgSessionLegV1(req, res, claimOnly = false) {
 /**
  * Builds the resolver for one activation. `enforce` is read once, at activation; `buildComplete` is
  * the build-complete constant, read through the module export by the caller; `legacyKinds` maps
- * each route kind to today's value function for that kind, `(req, res) => result`. The legacy leg
+ * each route kind to today's value function for that kind. Auto-absence also supplies its
+ * validated body so only its legacy reader sees the original untrimmed org value. The legacy leg
  * returns that function's result untouched (sync or async), so a migrated route answers and queries
  * exactly as before while enforcement is off. A kind that is not registered is a programming error
  * on either leg.
@@ -174,7 +175,7 @@ function resolveAttendanceSessionOrgSessionLegV1(req, res, claimOnly = false) {
  * @param {{
  *   enforce: boolean,
  *   buildComplete: boolean,
- *   legacyKinds: Record<string, (req: object, res: object) => unknown>,
+ *   legacyKinds: Record<string, (req: object, res: object, validatedBody?: object) => unknown>,
  * }} options
  */
 function createAttendanceSessionOrgResolverV1({ enforce, buildComplete, legacyKinds }) {
@@ -192,10 +193,10 @@ function createAttendanceSessionOrgResolverV1({ enforce, buildComplete, legacyKi
     }
     registry.set(kind, legacy)
   }
-  return function resolveAttendanceSessionOrgV1(req, res, kind) {
+  return function resolveAttendanceSessionOrgV1(req, res, kind, validatedBody) {
     const legacy = registry.get(kind)
     if (!legacy) throw new Error('Attendance session-org kind is not registered')
-    if (!enforce) return legacy(req, res)
+    if (!enforce) return validatedBody === undefined ? legacy(req, res) : legacy(req, res, validatedBody)
     // These two self reads retain their own selector contracts. Only the org source changes.
     return resolveAttendanceSessionOrgSessionLegV1(req, res, kind === 'leaveBalanceSelf' || kind === 'rulesSelf')
   }

@@ -1929,6 +1929,83 @@ export function useMultitableGrid(opts: {
     }
   }
 
+  // Commit exactly the previewed cells/versions; the existing API writes all columns of each row atomically.
+  async function patchBulkChanges(changes: Array<{ recordId: string; fieldId: string; value?: unknown; expectedVersion?: number }>) {
+    const checkSession = captureWriteGuard()
+    if (rangePending || activeGridWrites) throw new Error('RANGE_BUSY')
+    const sheetId = opts.sheetId.value
+    const viewId = opts.viewId.value
+    const loadRequestId = latestLoadRequestId
+    const contextId = rangeContextId
+    if (!sheetId || !changes.length || changes.length > 10000) throw new Error('BULK_INVALID')
+    const seen = new Set<string>()
+    const versions = new Map<string, number>()
+    const captured = changes.map(change => {
+      const key = JSON.stringify([change.recordId, change.fieldId])
+      if (seen.has(key) || !Number.isSafeInteger(change.expectedVersion) || change.expectedVersion! < 0
+        || (versions.has(change.recordId) && versions.get(change.recordId) !== change.expectedVersion)) throw new Error('BULK_INVALID')
+      seen.add(key)
+      versions.set(change.recordId, change.expectedVersion!)
+      return { ...change, value: cloneRangeValue(change.value) }
+    })
+    activeGridWrites++
+    try {
+      checkSession()
+      const result = await client.patchRecords({ sheetId, viewId: viewId || undefined, partialSuccess: true, changes: captured })
+      checkSession()
+      const statuses = new Set<string>()
+      for (const item of result.updated ?? []) {
+        if (!versions.has(item.recordId) || statuses.has(item.recordId) || !Number.isSafeInteger(item.version)
+          || item.version <= versions.get(item.recordId)!) throw new Error('BULK_INVALID_RESPONSE')
+        statuses.add(item.recordId)
+      }
+      for (const item of result.failed ?? []) {
+        if (!versions.has(item.recordId) || statuses.has(item.recordId)) throw new Error('BULK_INVALID_RESPONSE')
+        statuses.add(item.recordId)
+      }
+      const updated = [...new Set((result.updated ?? []).map(item => item.recordId))]
+      const failed = (result.failed ?? []).map(item => ({ recordId: item.recordId, reason: item.message || item.code || fallback('grid.errorPatchFailed') }))
+      for (const recordId of versions.keys()) {
+        if (!updated.includes(recordId) && !failed.some(item => item.recordId === recordId)) failed.push({ recordId, reason: fallback('grid.errorPatchFailed') })
+      }
+      const sameContext = () => opts.sheetId.value === sheetId && opts.viewId.value === viewId && latestLoadRequestId === loadRequestId && rangeContextId === contextId
+      let refreshRequired = false
+      if (sameContext()) {
+        const live = new Map(rows.value.map(row => [row.id, row.version]))
+        const applicable = new Set((result.updated ?? []).filter(item => live.has(item.recordId) && live.get(item.recordId)! <= item.version).map(item => item.recordId))
+        const data = new Map<string, Record<string, unknown>>()
+        for (const change of captured) if (applicable.has(change.recordId)) data.set(change.recordId, { ...data.get(change.recordId), [change.fieldId]: change.value })
+        for (const row of result.records ?? []) if (applicable.has(row.recordId)) data.set(row.recordId, { ...data.get(row.recordId), ...row.data })
+        const filterSummaries = <T>(summaries: Record<string, T> | undefined) => summaries
+          ? Object.fromEntries(Object.entries(summaries).filter(([id]) => applicable.has(id))) : undefined
+        applyPatchResult({ ...result, updated: (result.updated ?? []).filter(item => applicable.has(item.recordId)), records: [...data].map(([recordId, values]) => ({ recordId, data: values })),
+          linkSummaries: filterSummaries(result.linkSummaries), attachmentSummaries: filterSummaries(result.attachmentSummaries) })
+        lastBatchId.value = result.batchId ?? null
+        if (updated.length) clearEditHistory()
+        const personFields = new Set(fields.value.filter(field => field.type === 'person').map(field => field.id))
+        const refreshIds = [...new Set(captured.filter(cell => applicable.has(cell.recordId) && personFields.has(cell.fieldId)).map(cell => cell.recordId))]
+        for (let offset = 0; offset < refreshIds.length && sameContext(); offset += 4) {
+          await Promise.all(refreshIds.slice(offset, offset + 4).map(async recordId => {
+            try {
+              const context = await client.getRecord(recordId, { sheetId, viewId: viewId || undefined })
+              checkSession()
+              if (!sameContext()) return
+              const current = rows.value.find(row => row.id === recordId)
+              if (context.record.id !== recordId || !Number.isSafeInteger(context.record.version)) throw new Error('BULK_INVALID_RESPONSE')
+              if (current && current.version <= context.record.version) {
+                rows.value = rows.value.map(row => row.id === recordId ? context.record : row)
+                replaceRecordPersonSummaries(recordId, context.personSummaries)
+                replaceRecordLinkSummaries(recordId, context.linkSummaries)
+                replaceRecordAttachmentSummaries(recordId, context.attachmentSummaries)
+              }
+            } catch { refreshRequired = true }
+          }))
+        }
+      }
+      return { updated, failed, ...(refreshRequired ? { refreshRequired: true } : {}) }
+    } finally { activeGridWrites-- }
+  }
+
   async function patchRange(changes: RangeChange[]): Promise<PatchResult> {
     const checkSession = captureWriteGuard()
     if (rangePending || activeGridWrites) throw new Error('RANGE_BUSY')
@@ -2381,7 +2458,7 @@ export function useMultitableGrid(opts: {
     addFilterGroup, updateFilterGroup, removeFilterGroup,
     applySortFilter,
     setViewerFilter, clearViewerFilter, setManualRowsOnly,
-    createRecord, duplicateRecord, deleteRecord, patchCell, bulkPatch, patchRange,
+    createRecord, duplicateRecord, deleteRecord, patchCell, bulkPatch, patchBulkChanges, patchRange,
     // A3: exposed as the single echo-application seam for the AI shortcut
     // run adapter (useAiShortcut synthesizes a PatchResult and feeds it here).
     applyPatchResult,

@@ -27,6 +27,11 @@ on:
       - 'apps/web/src/approvals/approvalFormCommands.ts'
       - 'apps/web/src/approvals/graphLayout.ts'
       - 'apps/web/src/approvals/detailField.ts'
+      - 'apps/web/src/views/approval/StockPrepFlowContext.vue'
+      - 'apps/web/src/views/approval/ApprovalHandlerFields.vue'
+      - 'apps/web/src/views/approval/handlerFields.ts'
+      - 'apps/web/tests/stock-prep-flow-context.spec.ts'
+      - 'apps/web/tests/approval-detail-handler.spec.ts'
       - 'apps/web/src/approvals/commonTemplatePresets.ts'
       - 'apps/web/src/approvals/templateAuthoring.ts'
       - 'apps/web/src/approvals/amountAutoSum.ts'
@@ -542,6 +547,11 @@ on:
       - 'apps/web/src/approvals/approvalFormCommands.ts'
       - 'apps/web/src/approvals/graphLayout.ts'
       - 'apps/web/src/approvals/detailField.ts'
+      - 'apps/web/src/views/approval/StockPrepFlowContext.vue'
+      - 'apps/web/src/views/approval/ApprovalHandlerFields.vue'
+      - 'apps/web/src/views/approval/handlerFields.ts'
+      - 'apps/web/tests/stock-prep-flow-context.spec.ts'
+      - 'apps/web/tests/approval-detail-handler.spec.ts'
       - 'apps/web/src/approvals/commonTemplatePresets.ts'
       - 'apps/web/src/approvals/templateAuthoring.ts'
       - 'apps/web/src/approvals/amountAutoSum.ts'
@@ -1058,6 +1068,9 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Run handler and original-material context checks
+        run: pnpm --filter @metasheet/web exec vitest run tests/approval-detail-handler.spec.ts tests/stock-prep-flow-context.spec.ts --reporter=dot
 
       - name: Run Canvas V2 command canaries
         # Always-on canaries (Canvas V2 core + residual PLAN 6fa2fbf6 / wave-3 after files landed on main).

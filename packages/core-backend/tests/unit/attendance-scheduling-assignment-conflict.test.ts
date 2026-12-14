@@ -563,7 +563,7 @@ describe('attendance scheduling assignment conflict guard', () => {
       shiftId: 'shift-a',
       startDate: '2026-06-01',
       endDate: '2026-06-30',
-    })
+    }, false)
 
     expect(result.ok).toBe(true)
     expect(result.data.wouldCreate.map((item: any) => item.userId)).toEqual(['user-create'])
@@ -655,7 +655,7 @@ describe('attendance scheduling assignment conflict guard', () => {
       shiftId: 'shift-a',
       startDate: '2026-06-01',
       endDate: '2026-06-30',
-    })
+    }, false)
 
     expect(result.ok).toBe(true)
     expect(result.data.created.map((item: any) => item.userId)).toEqual(['user-a', 'user-b'])
@@ -679,7 +679,7 @@ describe('attendance scheduling assignment conflict guard', () => {
       shiftId: 'shift-a',
       startDate: '2026-06-01',
       endDate: null,
-    })).rejects.toMatchObject({ status: 400, code: 'VALIDATION_ERROR' })
+    }, false)).rejects.toMatchObject({ status: 400, code: 'VALIDATION_ERROR' })
     expect(db.query).not.toHaveBeenCalled()
   })
 
@@ -717,7 +717,7 @@ describe('attendance scheduling assignment conflict guard', () => {
       shiftId: 'shift-a',
       startDate: '2026-06-01',
       endDate: '2026-06-30',
-    })
+    }, false)
 
     expect(result).toMatchObject({
       ok: false,
@@ -813,7 +813,7 @@ describe('attendance scheduling assignment conflict guard', () => {
       shiftId: 'shift-a',
       startDate: '2026-06-01',
       endDate: '2026-06-30',
-    })
+    }, false)
 
     expect(result.ok).toBe(true)
     expect(result.data.created.map((item: any) => item.userId)).toEqual(['user-create'])
@@ -867,7 +867,7 @@ describe('attendance scheduling assignment conflict guard', () => {
       shiftId: 'shift-a',
       startDate: '2026-06-01',
       endDate: '2026-06-30',
-    })
+    }, false)
 
     expect(result).toMatchObject({
       ok: false,

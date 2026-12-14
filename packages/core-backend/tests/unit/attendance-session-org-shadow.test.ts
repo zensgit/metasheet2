@@ -327,6 +327,33 @@ describe('classification (pure)', () => {
 })
 
 describe('recorder: counters, dedupe, cap and the identities', () => {
+  it('AOI-8 counts borrows by closed call site and scheduled skips without issuing SQL on the observation path', async () => {
+    const now = () => Date.UTC(2026, 5, 1, 12)
+    const fake = createFakeDb({ now })
+    const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: fake.db, now })
+    recorder.observeRuleBorrow('default-rule-display')
+    expect(fake.transactions).toHaveLength(0)
+    expect(await recorder.flush()).toEqual({ ok: true }) // calibrates the pending observation
+    recorder.observeRuleBorrow('default-rule-display')
+    recorder.observeRuleBorrow('work-context')
+    recorder.observeRuleBorrow('unregistered-input')
+    recorder.observeReportRuleSkip()
+    expect(fake.transactions).toHaveLength(1)
+    expect(await recorder.flush()).toEqual({ ok: true })
+    const bySite = (site: string, count: number) => ({
+      day: '2026-06-01', route_family: 'default_rule_borrow', fingerprint: `call_site=${site}`,
+      outcome: 'reached', categories: { call_site: site }, count,
+    })
+    expect(fake.rowsFor(null, 'default_rule_borrow')).toEqual([
+      bySite('default-rule-display', 2), bySite('unknown', 1), bySite('work-context', 1),
+    ])
+    expect(fake.rowsFor(null, 'default_rule_required')).toEqual([
+      { ...bySite('scheduled-report', 1), route_family: 'default_rule_required' },
+    ])
+    expect(fake.samples.size).toBe(0)
+    expect(fake.counters.size).toBe(4)
+  })
+
   it('identities hold exactly: attempted = trivial + deduped + dropped + started; started = written + duplicate + failed + abandoned + in flight', async () => {
     const fake = createFakeDb({ memberships: { u1: [ORG], u2: [ORG, OTHER] } })
     const recorder = await calibratedRecorder(fake)
@@ -1341,6 +1368,61 @@ describe('in-transaction observation: the slot carrier', () => {
     expect(JSON.stringify([...fake.samples.values()])).not.toContain(ORG)
   })
 
+  it('samples each operator and W4 posture separately for the same actor and foreign row', async () => {
+    const fake = createFakeDb()
+    const recorder = await calibratedRecorder(fake)
+    const { adapters } = shadow.attendanceRequestBoundaryConfigForSessionOrgShadowV1({
+      request_decision: { prepareIdentity: vi.fn() },
+    }, recorder)
+    const observed = [
+      [false, 'platform_admin', 'shadow', 'canonical'],
+      [false, 'operator', 'shadow', 'canonical'],
+      [false, 'operator', 'legacy_projection_only', 'legacy'],
+      [true, 'operator', 'legacy_projection_only', 'legacy'],
+    ] as const
+    for (const [applicant, actorPosture, writePosture] of observed) {
+      await decide(recorder, { execute() {
+        adapters.request_decision.observeFreshWritePosture(writePosture)
+        shadow.observeAttendanceSessionOrgShadowRowV1(recorder, OTHER, applicant ? 'actor' : 'subject', 'actor')
+        shadow.observeAttendanceSessionOrgShadowActorV1(recorder, actorPosture)
+      } }, ORG)
+      await recorder.whenIdleForTesting()
+    }
+    await recorder.flush()
+    expect(fake.tally(DECISION)).toMatchObject({ attempted: 4, written: 4, deduped: 0 })
+    const samples = [...fake.samples.values()]
+    expect(samples).toHaveLength(observed.length)
+    for (const [index, [applicant, actorPosture, , w4Posture]] of observed.entries()) {
+      expect(samples[index].categories).toMatchObject({
+        row: 'different', applicant: applicant ? 'self' : 'other', actor_posture: actorPosture, w4_posture: w4Posture,
+      })
+    }
+  })
+
+  it('a fresh row observation on retry cannot reuse the previous actor or W4 posture', async () => {
+    const fake = createFakeDb()
+    const recorder = await calibratedRecorder(fake)
+    const config = shadow.attendanceRequestBoundaryConfigForSessionOrgShadowV1({
+      request_decision: { prepareIdentity: vi.fn() },
+    }, recorder)
+    await expect(decide(recorder, { execute() {
+      config.onTransactionAttemptStart()
+      config.adapters.request_decision.observeFreshWritePosture('shadow')
+      shadow.observeAttendanceSessionOrgShadowRowV1(recorder, OTHER, 'actor', 'actor')
+      shadow.observeAttendanceSessionOrgShadowActorV1(recorder, 'platform_admin')
+      config.onTransactionAttemptStart()
+      // A row fetch on the last attempt supplies its applicant, but neither posture.
+      shadow.observeAttendanceSessionOrgShadowRowV1(recorder, OTHER, 'subject', 'actor')
+      throw new Error('row access refused')
+    } }, ORG)).rejects.toThrow('row access refused')
+    await recorder.whenIdleForTesting()
+    await recorder.flush()
+    expect(fake.tally(DECISION)).toMatchObject({ attempted: 1, written: 1 })
+    expect([...fake.samples.values()][0].categories).toMatchObject({
+      applicant: 'other', actor_posture: 'unreached', w4_posture: 'unreached', txn: 'rollback',
+    })
+  })
+
   it('a forced retry is counted once, with the value of the last pass (the slot holds values, not counts)', async () => {
     const fake = createFakeDb()
     currentRecorder = await calibratedRecorder(fake)
@@ -1367,7 +1449,9 @@ describe('in-transaction observation: the slot carrier', () => {
     const boundary = {
       async execute() {
         await adapters.request_decision.prepareIdentity('trx-1', { attempt: 1 }, {})
-        shadow.observeAttendanceSessionOrgShadowRowV1(currentRecorder, ORG)
+        adapters.request_decision.observeFreshWritePosture('shadow')
+        shadow.observeAttendanceSessionOrgShadowRowV1(currentRecorder, ORG, 'subject', 'actor')
+        shadow.observeAttendanceSessionOrgShadowActorV1(currentRecorder, 'platform_admin')
         await adapters.request_decision.prepareIdentity('trx-2', { attempt: 2 }, {})
         return { kind: 'replay', response: { ok: true } }
       },
@@ -1378,7 +1462,11 @@ describe('in-transaction observation: the slot carrier', () => {
     await currentRecorder.whenIdleForTesting()
     await currentRecorder.flush()
     expect(fake.tally(DECISION)).toMatchObject({ attempted: 1, trivial: 0, started: 1 })
-    expect(fake.rowsFor(null, DECISION).find((row) => row.outcome === 'started')!.categories).toMatchObject({ row: 'unreached', txn: 'commit' })
+    const categories = fake.rowsFor(null, DECISION).find((row) => row.outcome === 'started')!.categories
+    expect(categories).toMatchObject({ row: 'unreached', txn: 'commit' })
+    expect(categories).not.toHaveProperty('applicant')
+    expect(categories).not.toHaveProperty('actor_posture')
+    expect(categories).not.toHaveProperty('w4_posture')
   })
 
   it('H4: the boundary config\'s attempt hook clears the slot before an attempt that fails before its body, so the result is never an earlier attempt\'s', async () => {

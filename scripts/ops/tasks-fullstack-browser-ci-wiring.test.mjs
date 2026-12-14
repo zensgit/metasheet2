@@ -125,12 +125,12 @@ test('install, check, migrate, wait for health, seed, walk and verify in order w
   ].join(' '))
   assert.equal(checkout.uses, 'actions/checkout@v4')
   assert.deepEqual(project.env, {
-    WORK_BASE: 'b14e409b257dab812e495978b2eb657905a22edc',
-    WORK_HEAD: '31a012786ed0012fab1eaac7189329c0a8fbe879',
-    HANDLER_HEAD: '253679817782a5d92c6bf02e8a4af783fe04ac9b',
-    QUICK_BASE: 'e903ed522976bbe1cfca1623ace09ba0d119fe0f',
-    QUICK_HEAD: 'c87e32da11b16b80693a6a6cc4a94c3e2c8d6e51',
-    REVIEWED_TREE: 'c5020be6a65184e473fa2e8dd6b69d2a490f8767',
+    WORK_BASE: '35d39d477fa877b0259c31791a295f2dca3fc1da',
+    WORK_HEAD: '8e110937e342441ca2a1e1adfa1865bf40b9ae52',
+    HANDLER_HEAD: 'd8e6d68084d3aa13bd59fefc9db5a6aa204a0746',
+    QUICK_BASE: '35d39d477fa877b0259c31791a295f2dca3fc1da',
+    QUICK_HEAD: '9c1df8cb04c278ad5dbfa8f17ee95058e7c7c476',
+    REVIEWED_TREE: 'f95db1d498f3d37d27bd7ab7df1d09581cd2b185',
   })
   assert.deepEqual(project.run.trim().split('\n'), [
     'git fetch --no-tags --depth=1 origin "$WORK_BASE" "$WORK_HEAD" "$HANDLER_HEAD" "$QUICK_BASE" "$QUICK_HEAD"',

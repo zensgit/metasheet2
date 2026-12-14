@@ -63,6 +63,7 @@ import {
   type ManualRowsSheet,
 } from './stock-preparation-manual-rows-gate'
 import { manualRowKeyFor } from './stock-preparation-manual-rows'
+import { resolveManualParentBinding, linkManualParent } from './stock-preparation-parent-identity'
 import { pullBatchBandStampOf } from './stock-preparation-pull-batch-band'
 import { publishMultitableSheetRealtime } from './realtime-publish'
 import { mintOperation, sealOperation } from './operation-ledger'
@@ -742,7 +743,9 @@ export class RecordService {
       // 人工补充行, the parent pair (ADR §12.3 P3 – P5): both columns or neither, text or null, never a name without a
       // 图号, never the new row's own 图号. Judged on the data as submitted, before anything is written; the values
       // themselves are stored as submitted (the loop below does not rewrite a `string` cell).
-      if (manualSheet) assertManualRowParentPairForCreate(manualSheet, data)
+      if (manualSheet) assertManualRowParentPairForCreate(manualSheet, data, !!manualRow?.binding)
+      const stableParent = manualSheet && manualRow?.binding
+        ? await resolveManualParentBinding(query, manualSheet, recordId, data, manualRow.binding) : null
 
       const fieldById = buildCreateFieldGuardMap(fieldRes.rows)
       const linkUpdates = new Map<string, { ids: string[]; cfg: LinkFieldConfig }>()
@@ -979,6 +982,8 @@ export class RecordService {
            RETURNING version`,
           [recordId, sheetId, JSON.stringify(patch), actorId],
         )
+
+      if (stableParent) await linkManualParent(query, sheetId, recordId, stableParent.id)
 
       if (linkUpdates.size > 0) {
         // Bidirectional / mirror links (design 2026-06-14 §4): a forward link write here changes what the

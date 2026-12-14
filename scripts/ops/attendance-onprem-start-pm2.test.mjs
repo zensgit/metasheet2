@@ -210,7 +210,7 @@ function combinedOutput(result) {
   return `${result.stdout || ''}\n${result.stderr || ''}`
 }
 
-function runStartPm2(fixture) {
+function runStartPm2(fixture, args = []) {
   const shell = requireSelectedShell()
   const env = { ...process.env }
   if (isWindowsPowershell(shell)) {
@@ -236,6 +236,7 @@ function runStartPm2(fixture) {
       startScriptPath,
       '-RootDir',
       fixture.root,
+      ...args,
     ],
     {
       cwd: fixture.root,
@@ -262,6 +263,44 @@ function runStartPm2(fixture) {
     verbs: verbsOf(invocations),
   }
 }
+
+test(`${shellLabel}: upgrade and restart agree on the chosen app.env and all seven YiDa settings`, (t) => {
+  const fixture = createFixture(t)
+  const selected = path.join(fixture.root, 'approved.env')
+  const flags = [
+    'OWNER_SEND', 'MULTI_TARGET', 'SHEET_SOURCE', 'CONNECTION_TEST',
+    'FORM_FIELDS_READ', 'SAVED_CONNECTIONS', 'SETUP_DRAFTS',
+  ].map((name) => `INTEGRATION_YIDA_${name}_ENABLED`)
+  const settings = Object.fromEntries(flags.map((key, index) => [key, index % 2 ? 'TRUE' : 'true']))
+  settings.DATABASE_URL = 'postgresql://dummy@127.0.0.1/approved'
+  const toEnv = (values) => Object.entries(values).map(([key, value]) => `${key}=${value}`).join('\n')
+  writeUtf8(selected, toEnv(settings))
+  writeUtf8(path.join(fixture.root, 'app.env'), toEnv({ ...settings, DATABASE_URL: 'postgresql://dummy@127.0.0.1/root-other' }))
+  writeUtf8(path.join(fixture.root, 'docker', 'app.env'), toEnv({ ...settings, DATABASE_URL: 'postgresql://dummy@127.0.0.1/docker-other' }))
+  const pm2Env = { ...settings, env: settings, status: 'online' }
+  const running = matchingApp(fixture.root, pm2Env).map((app) => ({ ...app, pid: 1234 }))
+  writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(running)) })
+
+  let result = runStartPm2(fixture, ['-VerifyUpgradeConfig'])
+  assert.notEqual(result.status, 0)
+  assert.match(combinedOutput(result), /PACKAGE_PM2_CONFIG_MISMATCH: DATABASE_URL/)
+  assert.doesNotMatch(combinedOutput(result), /postgresql:\/\//)
+  assert.deepEqual(verbsOf(readInvocations(fixture.logPath)), ['jlist'])
+
+  result = runStartPm2(fixture, ['-EnvFile', selected, '-VerifyUpgradeConfig', '-ReadUpgradeBackendPid'])
+  assert.equal(result.status, 0, combinedOutput(result))
+  assert.match(combinedOutput(result), /^1234\r?$/m)
+  result = runStartPm2(fixture, ['-EnvFile', selected, '-VerifyStartedConfig'])
+  assert.equal(result.status, 0, combinedOutput(result))
+  assert.deepEqual(verbsOf(readInvocations(fixture.logPath)), ['jlist', 'jlist', 'jlist', 'restart', 'jlist', 'save'])
+
+  writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(matchingApp(fixture.root, {
+    ...pm2Env, env: { ...settings, [flags.at(-1)]: 'false' },
+  }))) })
+  result = runStartPm2(fixture, ['-EnvFile', selected, '-VerifyUpgradeConfig'])
+  assert.notEqual(result.status, 0)
+  assert.match(combinedOutput(result), /PACKAGE_PM2_CONFIG_MISMATCH: INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED/)
+})
 
 function assertReady(run) {
   assert.equal(run.status, 0, run.output)

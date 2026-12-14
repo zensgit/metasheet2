@@ -113,6 +113,15 @@ function enumerateProjections(file: string, src: string): Projection[] {
  */
 type Disposition = 'PRE-MASKED' | 'MASKED-DOWNSTREAM' | 'WRITE-PATH' | 'INTERNAL'
 const ALLOWLIST: Record<string, Record<string, { disposition: Disposition; reason: string }>> = {
+  'multitable/batch-result-receipts.ts': {
+    'data: row.data': {
+      disposition: 'WRITE-PATH',
+      reason:
+        'prepareBatchResultReceipt serializes a resultSaveSchema request row for idempotency comparison ' +
+        'and receipt storage. The save route validates the submitted fields and rechecks write authority ' +
+        'before insertion. Its acknowledgement returns record IDs and errors only.',
+    },
+  },
   'multitable/authz-version-protocol.ts': {
     'data: row.data': {
       disposition: 'INTERNAL',

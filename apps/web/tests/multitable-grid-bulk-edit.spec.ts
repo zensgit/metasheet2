@@ -60,7 +60,7 @@ describe('MetaGridTable bulk-edit affordances', () => {
 
     const buttons = Array.from(container.querySelectorAll('.meta-grid__bulk-bar .meta-grid__bulk-btn')) as HTMLButtonElement[]
     const labels = buttons.map((btn) => btn.textContent?.trim())
-    expect(labels).toContain('Set field')
+    expect(labels).toContain('Bulk fill / edit')
     expect(labels).toContain('Clear field')
     expect(labels).toContain('Delete selected')
     app.unmount()
@@ -75,7 +75,7 @@ describe('MetaGridTable bulk-edit affordances', () => {
 
     const buttons = Array.from(container.querySelectorAll('.meta-grid__bulk-bar .meta-grid__bulk-btn')) as HTMLButtonElement[]
     const labels = buttons.map((btn) => btn.textContent?.trim())
-    expect(labels).not.toContain('Set field')
+    expect(labels).not.toContain('Bulk fill / edit')
     expect(labels).not.toContain('Clear field')
     app.unmount()
   })
@@ -89,7 +89,7 @@ describe('MetaGridTable bulk-edit affordances', () => {
     await nextTick()
 
     const setBtn = Array.from(container.querySelectorAll('.meta-grid__bulk-bar .meta-grid__bulk-btn'))
-      .find((btn) => btn.textContent?.trim() === 'Set field') as HTMLButtonElement
+      .find((btn) => btn.textContent?.trim() === 'Bulk fill / edit') as HTMLButtonElement
     setBtn.click()
     await nextTick()
 
@@ -158,11 +158,11 @@ describe('MetaGridTable bulk-edit affordances', () => {
       container.querySelectorAll('.meta-grid__bulk-bar .meta-grid__bulk-btn'),
     ) as HTMLButtonElement[]
     const labels = buttons.map((btn) => btn.textContent?.trim())
-    expect(labels).toContain('Set field')
+    expect(labels).toContain('Bulk fill / edit')
     expect(labels).toContain('Clear field')
     expect(labels).not.toContain('Delete selected')
 
-    const setBtn = buttons.find((btn) => btn.textContent?.trim() === 'Set field') as HTMLButtonElement
+    const setBtn = buttons.find((btn) => btn.textContent?.trim() === 'Bulk fill / edit') as HTMLButtonElement
     setBtn.click()
     await nextTick()
 
@@ -199,7 +199,7 @@ describe('MetaGridTable bulk-edit affordances', () => {
       container.querySelectorAll('.meta-grid__bulk-bar .meta-grid__bulk-btn'),
     ) as HTMLButtonElement[]
 
-    const setBtn = buttons.find((btn) => btn.textContent?.trim() === 'Set field') as HTMLButtonElement
+    const setBtn = buttons.find((btn) => btn.textContent?.trim() === 'Bulk fill / edit') as HTMLButtonElement
     setBtn.click()
     await nextTick()
 
