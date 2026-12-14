@@ -1,23 +1,27 @@
 import { Router } from 'express'
 import { auditLog } from '../audit/audit'
-import { transaction } from '../db/pg'
+import { transaction } from '../auth/user-access-transaction'
+import { declareUserAccess, isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_HTTP_STATUS } from '../auth/user-access-lock'
 import { authenticate } from '../middleware/auth'
 import { rbacGuard } from '../rbac/rbac'
 import { listUserPermissions, type RbacPermissionQueryFn } from '../rbac/service'
 import { jsonError, jsonOk } from '../util/response'
 
 const pageSize = 30
-const active = `FROM users u JOIN user_orgs m ON m.user_id=u.id
+const active = `JOIN user_orgs m ON m.user_id=u.id
   WHERE m.org_id=$1 AND m.is_active AND u.is_active AND u.activation_status='activated'
   AND u.role IS DISTINCT FROM 'disabled' AND u.deleted_at IS NULL AND u.purged_at IS NULL`
 const shared = `EXISTS (SELECT FROM user_orgs other WHERE other.user_id=u.id AND other.org_id<>$1 AND other.is_active)`
 
 async function editAccess(id: string, org: string, run: RbacPermissionQueryFn, lock: boolean) {
   const actor = await run(`SELECT (u.role='admin' OR EXISTS (SELECT FROM user_roles WHERE user_id=u.id AND role_id='admin')) AS admin
-    ${active} AND u.id=$2 ${lock ? 'FOR SHARE OF u,m' : ''}`, [org, id])
+    FROM users u ${active} AND u.id=$2 ${lock ? 'FOR SHARE OF u,m' : ''}`, [org, id])
   if (!actor.rows.length) return null
   const admin = (actor.rows[0] as { admin: boolean }).admin
-  return { admin, edit: admin || (await listUserPermissions(id, run)).includes('attendance:roster-edit') }
+  if (admin) return { admin, edit: true }
+  const permissions = await listUserPermissions(id, run)
+  const canAdminister = ['attendance:admin', 'attendance:*', '*:*'].some(code => permissions.includes(code))
+  return { admin, edit: canAdminister && permissions.includes('attendance:roster-edit') }
 }
 
 export function attendanceRosterRouter() {
@@ -41,7 +45,7 @@ export function attendanceRosterRouter() {
         if (!access) return null
         const result = await client.query(`WITH roster AS (
           SELECT u.id,u.name,u.employee_no AS "employeeNo",u.position,u.department,
-            ($6::boolean AND ($7::boolean OR NOT ${shared})) AS editable ${active}),
+            ($6::boolean AND ($7::boolean OR NOT ${shared})) AS editable FROM users u ${active}),
           matches AS (SELECT * FROM roster WHERE
             ($2='' OR strpos(lower(name),lower($2))>0 OR strpos(lower("employeeNo"),lower($2))>0)
             AND ($3='' OR trim(department)=$3) AND (NOT $4 OR nullif(trim(department),'') IS NULL))
@@ -68,11 +72,13 @@ export function attendanceRosterRouter() {
     const target = req.params.id
     const actor = String(req.user!.id)
     try {
-      const status = await transaction(async client => {
-        await client.query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')
+      const status = await transaction(async (client) => {
+        // Membership may change while waiting for the user keys. Read it after acquiring them.
+        await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+        await declareUserAccess(client, { shared: [actor], exclusive: [target] })
         const access = await editAccess(actor, org, client.query, true)
         if (!access?.edit) return 403
-        const member = await client.query(`SELECT u.department,${shared} AS shared ${active} AND u.id=$2 FOR UPDATE OF u,m`, [org,target])
+        const member = await client.query(`SELECT u.department,${shared} AS shared FROM users u ${active} AND u.id=$2 FOR UPDATE OF u,m`, [org,target])
         if (!member.rows.length) return 404
         if (member.rows[0].shared && !access.admin) return 403
         if (member.rows[0].department !== b.expected) return 409
@@ -85,6 +91,7 @@ export function attendanceRosterRouter() {
       await auditLog({ actorId: actor, actorType: 'user', action: 'update', resourceType: 'attendance-roster-department', resourceId: target })
       return jsonOk(res, { saved: true })
     } catch (err) {
+      if (isUserAccessBusyError(err)) return jsonError(res, USER_ACCESS_BUSY_HTTP_STATUS, USER_ACCESS_BUSY_HTTP_CODE)
       if (['40001','40P01'].includes((err as { code?: string }).code ?? '')) return jsonError(res, 409, 'DEPARTMENT_CHANGED')
       return jsonError(res, 503, 'ROSTER_UNAVAILABLE')
     }

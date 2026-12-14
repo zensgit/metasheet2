@@ -927,8 +927,12 @@ describe('migrations', () => {
     expect(traversalProblems([...migrations.files, raising], AUTHORIZATION_INPUT_FROZEN_MIGRATIONS, sourceOf, writing.size + 1)).toEqual([`${raising}: missing world lock try form`, `${raising}: grants class-raising code users:write`])
     // A traversal that visits nothing, or only the frozen files, or loses a writing migration, is a failure.
     expect(traversalProblems([], AUTHORIZATION_INPUT_FROZEN_MIGRATIONS, sourceOf, writing.size).length).toBeGreaterThan(0)
-    expect(traversalProblems([...AUTHORIZATION_INPUT_FROZEN_MIGRATIONS], AUTHORIZATION_INPUT_FROZEN_MIGRATIONS, sourceOf, writing.size)).toEqual(['checked 0 of 0 migrations outside the frozen list'])
-    expect(traversalProblems(migrations.files, AUTHORIZATION_INPUT_FROZEN_MIGRATIONS, sourceOf, writing.size + 1)).toEqual([`checked 0 writing migrations, expected 1`])
+    const nonfrozenWriting = writing.size - AUTHORIZATION_INPUT_FROZEN_MIGRATIONS.length
+    expect(traversalProblems([...AUTHORIZATION_INPUT_FROZEN_MIGRATIONS], AUTHORIZATION_INPUT_FROZEN_MIGRATIONS, sourceOf, writing.size)).toEqual([
+      'checked 0 of 0 migrations outside the frozen list',
+      ...(nonfrozenWriting === 0 ? [] : [`checked 0 writing migrations, expected ${nonfrozenWriting}`]),
+    ])
+    expect(traversalProblems(migrations.files, AUTHORIZATION_INPUT_FROZEN_MIGRATIONS, sourceOf, writing.size + 1)).toEqual([`checked ${nonfrozenWriting} writing migrations, expected ${nonfrozenWriting + 1}`])
     // Appending the raising file to the frozen list skips the rule but breaks the pin.
     const absorbed = [...AUTHORIZATION_INPUT_FROZEN_MIGRATIONS, raising]
     expect(migrationRuleProblems(files, absorbed, sourceOf).problems.filter((p) => p.startsWith(raising))).toEqual([])

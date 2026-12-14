@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { lockSharedAccessSubjects } from '../../src/admin/platform-actor-authority'
 import { AuditRepository } from '../../src/audit/AuditRepository'
 import { authService, type User } from '../../src/auth/AuthService'
+import { deriveUserAccessLockKey, USER_ACCESS_LOCK_NAMESPACE } from '../../src/auth/user-access-lock'
 import { jwtAuthMiddleware } from '../../src/auth/jwt-middleware'
 import { db } from '../../src/db/db'
 import { runPackageMigration } from '../../src/db/package-migration-plan'
@@ -320,6 +321,29 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
       expect((await save(ADMIN, null, '维修')).status).toBe(403)
       expect((await save(OTHER, null, '维修')).status).toBe(404)
       expect((await save(MEMBER, '维修', null)).status).toBe(200)
+
+      // Neither a new organization nor a revoked permission can be missed while waiting.
+      for (const change of ['membership', 'permission']) {
+        const writer = await sideTransaction()
+        try {
+          await writer.client.query('SELECT pg_advisory_xact_lock($1::int4, $2::int4)', [
+            USER_ACCESS_LOCK_NAMESPACE, deriveUserAccessLockKey(MEMBER),
+          ])
+          const pending = save(MEMBER, null, '质检').then(response => response.status)
+          await waitForLockWaits('pg_advisory_xact_lock(')
+          if (change === 'membership') {
+            await writer.client.query('UPDATE user_orgs SET is_active = true WHERE user_id=$1 AND org_id=$2', [MEMBER, ORG_B])
+          } else {
+            await writer.client.query("DELETE FROM role_permissions WHERE role_id=$1 AND permission_code='attendance:admin'", [role])
+          }
+          await writer.client.query('COMMIT')
+          expect(await pending, change).toBe(403)
+          expect((await raw.query('SELECT department FROM users WHERE id=$1', [MEMBER])).rows).toEqual([{ department: null }])
+        } finally {
+          await writer.end()
+          await setMembership(MEMBER, ORG_B, false)
+        }
+      }
     } finally {
       await raw.query("DELETE FROM user_namespace_admissions WHERE user_id=$1 AND namespace='attendance'", [MEMBER])
       await raw.query('DELETE FROM user_roles WHERE role_id=$1', [role])
