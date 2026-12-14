@@ -15,6 +15,15 @@ describe('task response validation', () => {
     expect(() => assertTaskResponse('GET', '/api/tasks', 401, { ok: 1 })).toThrow('Response mismatch')
   })
 
+  it.each([401, 403, 500])('requires an actual error for a %i response even with a permissive shared schema', (status) => {
+    const validate = (body: unknown) => assertTaskResponse('GET', '/api/todo/items', status, body)
+    validate({ ok: false, error: { code: 'DENIED', message: 'Unavailable' } })
+    if (status === 403) validate({ error: 'FORBIDDEN' })
+    for (const body of [{}, { error: {} }, { error: ' ' }, { error: { code: '' } }, { ok: true, error: { code: 'DENIED' } }]) {
+      expect(() => validate(body)).toThrow('Response mismatch for GET /api/todo/items ' + status)
+    }
+  })
+
   it('rejects incomplete task details and null titles', () => {
     const task = {
       id: 'sample', title: 'Example', status: 'open', completionMode: 'all', createdBy: 'creator',

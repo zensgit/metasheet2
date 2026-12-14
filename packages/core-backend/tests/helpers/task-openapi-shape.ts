@@ -17,4 +17,12 @@ export function assertTaskResponse(method: string, path: string, status: number,
     const failures = validate.errors?.map(error => error.keyword).join(', ')
     throw new Error(`Response mismatch for ${method} ${path} ${status} (${failures})`)
   }
+  // Shared error schemas allow an empty object. The task APIs must identify the failure.
+  if (status === 401 || status === 403 || status === 500) {
+    const { ok, error } = body as { ok?: boolean; error?: string | { code?: unknown } }
+    const code = typeof error === 'string' ? error : error?.code
+    if (ok === true || typeof code !== 'string' || !code.trim()) {
+      throw new Error(`Response mismatch for ${method} ${path} ${status} (error)`)
+    }
+  }
 }
