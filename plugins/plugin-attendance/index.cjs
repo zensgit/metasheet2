@@ -5347,6 +5347,13 @@ function formatAttendanceRecordReportDateTime(value, timezone) {
   return value ? formatDateTimeForCsv(value, timezone) : ''
 }
 
+const ATTENDANCE_RECORD_SEGMENT_PUNCH_META_KEYS = Object.freeze({
+  punch_in_2: Object.freeze(['clockIn2', 'clock_in_2', '上班2打卡时间']),
+  punch_out_2: Object.freeze(['clockOut2', 'clock_out_2', '下班2打卡时间']),
+  punch_in_3: Object.freeze(['clockIn3', 'clock_in_3', '上班3打卡时间']),
+  punch_out_3: Object.freeze(['clockOut3', 'clock_out_3', '下班3打卡时间']),
+})
+
 function getAttendanceRecordReportFieldValue(row, fieldCode) {
   const timezone = row?.timezone
   const workDate = normalizeDateOnly(row?.work_date) ?? String(row?.work_date ?? '').slice(0, 10)
@@ -5373,6 +5380,7 @@ function getAttendanceRecordReportFieldValue(row, fieldCode) {
         workDate,
         firstInAt: row?.first_in_at,
         lastOutAt: row?.last_out_at,
+        segmentPunches: Object.values(ATTENDANCE_RECORD_SEGMENT_PUNCH_META_KEYS).map(keys => readAttendanceRecordMeta(row, keys)),
       }, { resolveTimeZone, getTimeZoneOffset, formatTimeZoneOffsetForCsv })
     case 'attendance_timezone_source':
       return overtimeOnly ? null : formatAttendanceTimezoneSourceLabel(row?.timezone_source ?? 'legacy_record')
@@ -5427,13 +5435,10 @@ function getAttendanceRecordReportFieldValue(row, fieldCode) {
     case 'punch_out_1':
       return formatAttendanceRecordReportDateTime(row?.last_out_at, timezone)
     case 'punch_in_2':
-      return formatAttendanceRecordReportDateTime(readAttendanceRecordMeta(row, ['clockIn2', 'clock_in_2', '上班2打卡时间']), timezone)
     case 'punch_out_2':
-      return formatAttendanceRecordReportDateTime(readAttendanceRecordMeta(row, ['clockOut2', 'clock_out_2', '下班2打卡时间']), timezone)
     case 'punch_in_3':
-      return formatAttendanceRecordReportDateTime(readAttendanceRecordMeta(row, ['clockIn3', 'clock_in_3', '上班3打卡时间']), timezone)
     case 'punch_out_3':
-      return formatAttendanceRecordReportDateTime(readAttendanceRecordMeta(row, ['clockOut3', 'clock_out_3', '下班3打卡时间']), timezone)
+      return formatAttendanceRecordReportDateTime(readAttendanceRecordMeta(row, ATTENDANCE_RECORD_SEGMENT_PUNCH_META_KEYS[fieldCode]), timezone)
     case 'punch_result_in_1':
       return firstNonEmptyValue(readAttendanceRecordMeta(row, ['punchResultIn1', 'punch_result_in_1', '上班1打卡结果']))
     case 'punch_result_out_1':

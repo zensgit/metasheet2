@@ -100,7 +100,7 @@ function withTimezoneExportColumns(fields) {
 }
 
 function instantOrNull(value) {
-  if (value == null || value === '') return null
+  if (!value) return null
   const date = value instanceof Date ? value : new Date(value)
   return Number.isNaN(date.getTime()) ? null : date
 }
@@ -129,20 +129,19 @@ function formatAttendanceTimezoneExportLabel(input, deps) {
   const zone = resolveTimeZone(input && input.timezone, null)
   if (!zone) return null
   const offsetText = (date) => formatTimeZoneOffsetForCsv(getTimeZoneOffset(date, zone))
-  const labels = []
-  const firstIn = instantOrNull(input.firstInAt)
-  const lastOut = instantOrNull(input.lastOutAt)
-  if (firstIn) labels.push(offsetText(firstIn))
-  if (lastOut) labels.push(offsetText(lastOut))
+  const instants = [input.firstInAt, input.lastOutAt, ...(input.segmentPunches || [])]
+    .map(instantOrNull)
+    .filter(Boolean)
+    .sort((earlier, later) => earlier.getTime() - later.getTime())
   let offset
-  if (labels.length === 0) {
+  if (instants.length === 0) {
     const noon = localNoonDate(input.workDate, zone, getTimeZoneOffset)
     if (!noon) return null
     offset = offsetText(noon)
-  } else if (labels.length === 2 && labels[0] !== labels[1]) {
-    offset = labels[0] + '→' + labels[1]
   } else {
-    offset = labels[0]
+    const before = offsetText(instants[0])
+    const after = offsetText(instants[instants.length - 1])
+    offset = before === after ? before : before + '→' + after
   }
   if (OFFSET_ONLY_ZONE_ID.test(zone)) return offset
   const place = ATTENDANCE_TIMEZONE_CITY_LABELS_ZH[zone]

@@ -10,7 +10,10 @@ const {
   withTimezoneExportColumns,
 } = require('../../../../plugins/plugin-attendance/lib/attendance-timezone-export-columns.cjs')
 const { parseImportAbsoluteDate } = require('../../../../plugins/plugin-attendance/lib/attendance-import-calendar.cjs')
-const { getAttendanceRecordReportFieldValue } = require('../../../../plugins/plugin-attendance/index.cjs').__attendanceReportFieldCatalogForTests
+const {
+  getAttendanceRecordReportFieldValue,
+  buildAttendanceImportMultiPunchMeta,
+} = require('../../../../plugins/plugin-attendance/index.cjs').__attendanceReportFieldCatalogForTests
 class HttpError extends Error {
   constructor(public status: number, public code: string) { super(code) }
 }
@@ -236,6 +239,122 @@ describe('attendance readonly timezone context', () => {
     expect(timezoneLabel({ timezone: 'Pacific/Tongatapu', work_date: '2002-01-26' })).toBe('+14:00 · Pacific/Tongatapu')
   })
 
+  describe('segment punches in the export timezone label', () => {
+    const nyNight = {
+      work_date: '2026-10-31',
+      timezone: 'America/New_York',
+      first_in_at: '2026-11-01T02:00:00.000Z',
+      last_out_at: '2026-11-01T05:00:00.000Z',
+    }
+    const cell = (row: Record<string, unknown>, fieldCode: string) => getAttendanceRecordReportFieldValue(row, fieldCode)
+
+    it('covers every punch cell on a New York night shift that crosses the fallback', () => {
+      const row = {
+        ...nyNight,
+        meta: { clockIn2: '2026-11-01T07:00:00.000Z', clockOut2: '2026-11-01T11:00:00.000Z' },
+      }
+      expect(cell(row, 'punch_in_1')).toBe('2026-10-31T22:00:00-04:00')
+      expect(cell(row, 'punch_out_1')).toBe('2026-11-01T01:00:00-04:00')
+      expect(cell(row, 'punch_in_2')).toBe('2026-11-01T02:00:00-05:00')
+      expect(cell(row, 'punch_out_2')).toBe('2026-11-01T06:00:00-05:00')
+      expect(cell(row, 'attendance_timezone')).toBe('-04:00→-05:00 · 纽约')
+    })
+
+    it('builds the later New York segments with the real import meta helper', () => {
+      const source: Record<string, string> = {
+        '上班2打卡时间': '2026-11-01T02:00:00-05:00',
+        '下班2打卡时间': '2026-11-01T06:00:00-05:00',
+      }
+      const meta = buildAttendanceImportMultiPunchMeta({
+        valueFor: (key: string) => source[key],
+        workDate: '2026-10-31',
+        timezone: 'America/New_York',
+      })
+      expect(meta.clockIn2).toBe('2026-11-01T07:00:00.000Z')
+      expect(cell({
+        ...nyNight,
+        first_in_at: new Date('2026-11-01T02:00:00.000Z'),
+        last_out_at: new Date('2026-11-01T05:00:00.000Z'),
+        meta,
+      }, 'attendance_timezone')).toBe('-04:00→-05:00 · 纽约')
+    })
+
+    it('covers a New York spring-forward shift that starts before the gap', () => {
+      const row = {
+        work_date: '2026-03-07',
+        timezone: 'America/New_York',
+        first_in_at: '2026-03-08T03:00:00.000Z',
+        last_out_at: '2026-03-08T06:30:00.000Z',
+        meta: { clockIn2: '2026-03-08T07:30:00.000Z', clockOut2: '2026-03-08T10:00:00.000Z' },
+      }
+      expect(cell(row, 'punch_in_2')).toBe('2026-03-08T03:30:00-04:00')
+      expect(cell(row, 'attendance_timezone')).toBe('-05:00→-04:00 · 纽约')
+    })
+
+    it('covers a Berlin fallback that the later punches cross', () => {
+      const row = {
+        work_date: '2026-10-24',
+        timezone: 'Europe/Berlin',
+        first_in_at: '2026-10-24T20:00:00.000Z',
+        last_out_at: '2026-10-25T00:30:00.000Z',
+        meta: { clockIn2: '2026-10-25T01:45:00.000Z', clockOut2: '2026-10-25T05:00:00.000Z' },
+      }
+      expect(cell(row, 'attendance_timezone')).toBe('+02:00→+01:00 · 柏林')
+    })
+
+    it('reads snake_case and Chinese segment aliases into the timezone label', () => {
+      const snake = { ...nyNight, meta: { clock_out_2: '2026-11-01T11:00:00.000Z' } }
+      expect(cell(snake, 'punch_out_2')).toBe('2026-11-01T06:00:00-05:00')
+      expect(cell(snake, 'attendance_timezone')).toBe('-04:00→-05:00 · 纽约')
+      const chinese = { ...nyNight, meta: { '下班3打卡时间': '2026-11-01T11:00:00.000Z' } }
+      expect(cell(chinese, 'punch_out_3')).toBe('2026-11-01T06:00:00-05:00')
+      expect(cell(chinese, 'attendance_timezone')).toBe('-04:00→-05:00 · 纽约')
+    })
+
+    it('uses a later segment when the first segment is empty instead of local noon', () => {
+      const row = {
+        work_date: '2026-11-01',
+        timezone: 'America/New_York',
+        first_in_at: null,
+        last_out_at: null,
+        meta: { clockIn2: '2026-11-01T05:30:00.000Z' },
+      }
+      expect(cell(row, 'punch_in_2')).toBe('2026-11-01T01:30:00-04:00')
+      expect(cell(row, 'attendance_timezone')).toBe('-04:00 · 纽约')
+    })
+
+    it('sorts out-of-order punches before printing the offset arrow', () => {
+      expect(cell({
+        work_date: '2026-11-01',
+        timezone: 'America/New_York',
+        first_in_at: '2026-11-01T06:30:00.000Z',
+        last_out_at: '2026-11-01T05:30:00.000Z',
+      }, 'attendance_timezone')).toBe('-04:00→-05:00 · 纽约')
+    })
+
+    it('drops falsy segment punches so they do not invent an arrow', () => {
+      const row = { ...nyNight, meta: { clockIn2: 0, clockOut2: false } }
+      expect(cell(row, 'punch_in_2')).toBe('')
+      expect(cell(row, 'punch_out_2')).toBe('')
+      expect(cell(row, 'attendance_timezone')).toBe('-04:00 · 纽约')
+    })
+
+    it('keeps an unparsed clock string in the cell and out of the offset', () => {
+      const row = { ...nyNight, meta: { clockIn2: '09:00', clockOut2: '', clockIn3: null } }
+      expect(cell(row, 'punch_in_2')).toBe('09:00')
+      expect(cell(row, 'attendance_timezone')).toBe('-04:00 · 纽约')
+    })
+
+    it('uses a clock-out-only punch instead of local noon', () => {
+      expect(cell({
+        work_date: '2026-11-01',
+        timezone: 'America/New_York',
+        first_in_at: null,
+        last_out_at: '2026-11-01T05:30:00.000Z',
+      }, 'attendance_timezone')).toBe('-04:00 · 纽约')
+    })
+  })
+
   it('never prints UTC or GMT in a place label, export key, or Chinese header', () => {
     const zones = [
       ...Object.keys(ATTENDANCE_TIMEZONE_CITY_LABELS_ZH),
@@ -245,7 +364,8 @@ describe('attendance readonly timezone context', () => {
     ]
     for (const timezone of zones) {
       const text = timezoneLabel({ timezone, work_date: '2026-01-15', first_in_at: '2026-01-15T12:00:00Z' })
-      expect(String(text ?? '')).not.toMatch(/UTC|GMT/i)
+      expect(text, timezone).toEqual(expect.any(String))
+      expect(text, timezone).not.toMatch(/UTC|GMT/i)
     }
     for (const column of ATTENDANCE_TIMEZONE_EXPORT_COLUMNS) {
       expect(column.code).not.toMatch(/UTC|GMT/i)

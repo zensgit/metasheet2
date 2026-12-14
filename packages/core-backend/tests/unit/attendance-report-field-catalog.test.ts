@@ -1170,8 +1170,10 @@ describe('attendance report field catalog multitable foundation', () => {
       work_minutes: 480,
     }, forcedFields)
     expect(utcItem.attendance_timezone).toBe('+00:00')
+    expect(utcItem.punch_in_1).toBe('2026-05-13T09:00:00+00:00')
+    expect(utcItem.punch_out_1).toBe('2026-05-13T18:00:00+00:00')
+    expect(utcItem.punch_times).toBe('2026-05-13T09:00:00+00:00 / 2026-05-13T18:00:00+00:00')
     expect(forcedFields.filter((field: { code: string, exportKey?: string }) => (field.exportKey || field.code) === 'punch_in_1')).toHaveLength(1)
-    expect(Object.keys(utcItem).filter(key => key === 'punch_in_1')).toHaveLength(1)
     expect(utcItem).not.toHaveProperty('first_in_at')
     expect(utcItem).not.toHaveProperty('last_out_at')
     expect(utcItem).not.toHaveProperty('timezone')

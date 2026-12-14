@@ -333,10 +333,15 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     const headers = lines[0].split(',')
     const values = lines[1].split(',')
     const identity = Object.fromEntries(headers.map((key, index) => [key, values[index]]))
-    const inOffset = identity.punch_in_1.match(/([+-]\d{2}:\d{2})$/)?.[1]
-    const outOffset = identity.punch_out_1.match(/([+-]\d{2}:\d{2})$/)?.[1]
+    const offsetOf = (iso: string) => new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York', timeZoneName: 'longOffset',
+    }).formatToParts(new Date(iso)).find(part => part.type === 'timeZoneName')!.value.slice(3)
+    const inOffset = offsetOf(instant(-2, 14))
+    const outOffset = offsetOf(instant(-2, 22))
     const zoneLabel = inOffset === outOffset ? `${inOffset} · 纽约` : `${inOffset}→${outOffset} · 纽约`
     expect(parseImportAbsoluteDate(identity.punch_in_1)?.toISOString().slice(0, 19)).toBe(instant(-2, 14).slice(0, 19))
+    expect(identity.punch_in_1.endsWith(inOffset)).toBe(true)
+    expect(identity.punch_out_1.endsWith(outOffset)).toBe(true)
     expect(identity).toMatchObject({
       work_date: day(-2),
       attendance_timezone: zoneLabel,
@@ -917,6 +922,7 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     const source = companion.rows[0].frame_snapshot.timezoneContext.source
     expect(source).toEqual(expect.any(String))
     expect(source).not.toBe('legacy_record')
+    expect(companion.rows[0].timezone).toBe('UTC')
 
     const recordsOnEnd = async () => (await live.pool.query(
       'SELECT id FROM attendance_records WHERE org_id=$1 AND user_id=$2 AND work_date=$3',
@@ -964,18 +970,14 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
         } else {
           expect(detail.id).toBe(d === start ? companion.rows[0].id : endRecordId)
         }
-        const zone = d === start ? String(companion.rows[0].timezone) : reportOnly ? '' : 'UTC'
         const sourceCode = d === start ? source : reportOnly ? null : 'legacy_record'
         const sourceText: Record<string, string> = {
           system_default: '系统默认', trip: '已批准出差', employee_override: '员工配置',
           calculation_group: '考勤组', legacy_record: '历史记录（来源版本未知）',
         }
-        const { getAttendanceRecordReportFieldValue } = require('../../../../plugins/plugin-attendance/index.cjs').__attendanceReportFieldCatalogForTests
         const identity = {
           attendance_timezone_source: sourceCode == null ? null : sourceText[sourceCode] ?? sourceCode,
-          attendance_timezone: reportOnly ? null : zone === 'UTC' ? '+00:00' : getAttendanceRecordReportFieldValue({
-            timezone: zone, work_date: d, first_in_at: companion.rows[0].first_in_at, last_out_at: companion.rows[0].last_out_at,
-          }, 'attendance_timezone'),
+          attendance_timezone: reportOnly ? null : '+00:00',
         }
         expect(json.find((r: { work_date: string }) => r.work_date === d)).toMatchObject({ ...values, ...identity })
         expect(csv.find(r => r.work_date === d)).toMatchObject({
@@ -1152,20 +1154,22 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     const codeCsv = parseCsv(await csvResponse.text())
     const labelCsv = parseCsv(await labelResponse.text())
     const forbidden = /UTC|GMT/i
-    const millisZ = /\.\d{3}Z/
+    const zuluClock = /\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?Z/
+    const scannedCell = /^(punch_(in|out)_[123]|punch_times|attendance_timezone(_source)?)$/
     for (const column of ['work_date', 'punch_in_1', 'punch_out_1']) {
       expect(codeCsv.columns.filter(name => name === column)).toHaveLength(1)
-      expect(column).not.toMatch(forbidden)
     }
     for (const oldKey of ['first_in_at', 'last_out_at', 'timezone', 'timezone_source']) {
       expect(codeCsv.columns).not.toContain(oldKey)
     }
     for (const name of ['日期', '上班1打卡时间', '下班1打卡时间', '考勤时区', '时区来源']) {
       expect(labelCsv.columns.filter(column => column === name)).toHaveLength(1)
-      expect(name).not.toMatch(forbidden)
     }
+    for (const header of codeCsv.columns) expect(header).not.toMatch(forbidden)
+    for (const header of labelCsv.columns) expect(header).not.toMatch(forbidden)
     expect(exported.body.data.items).toHaveLength(4)
     expect(codeCsv.rows).toHaveLength(4)
+    const scanned = new Set<string>()
     for (const item of exported.body.data.items as Array<Record<string, unknown>>) {
       const want = expected[String(item.work_date)]
       expect(item).toMatchObject(want)
@@ -1179,13 +1183,17 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
         const jsonValue = item[key]
         expect(csvRow![key]).toBe(jsonValue == null ? '' : String(jsonValue))
       }
-      for (const key of Object.keys(want)) {
-        expect(String(item[key])).not.toMatch(forbidden)
-        expect(String(item[key])).not.toMatch(millisZ)
-        expect(csvRow![key]).not.toMatch(forbidden)
-        expect(csvRow![key]).not.toMatch(millisZ)
+      for (const key of new Set([...Object.keys(item), ...Object.keys(csvRow!)])) {
+        if (!scannedCell.test(key)) continue
+        scanned.add(key)
+        for (const value of [item[key], csvRow![key]]) {
+          const text = value == null ? '' : String(value)
+          expect(text, key).not.toMatch(forbidden)
+          expect(text, key).not.toMatch(zuluClock)
+        }
       }
     }
+    expect(scanned.has('punch_times')).toBe(true)
     expect(await state()).toEqual(before)
   })
 
