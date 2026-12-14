@@ -274,7 +274,9 @@ describe('parallel organization timers and the unchanged production W4 handoff',
     }
     const emit = vi.fn()
     const db = { query: vi.fn(async () => { throw new Error('SCHEDULER_MUST_USE_W4') }) }
-    const run = (orgId: string) => execute(db, {orgId,workDate:'2026-09-22',w4Boundary:boundary,initiator:'cron',emit})
+    const run = (orgId: string) => execute(db, {
+      orgId, workDate: '2026-09-22', w4Boundary: boundary, initiator: 'cron', emit, enforceSessionOrg: false,
+    })
     const scheduler = createDailyCalendarScheduler({
       strictTime: {validateIanaTimezone:validateAttendanceIanaTimezoneV1,resolveLocalWallTime:resolveAttendanceLocalWallTimeV1},
       warn: vi.fn(), now: () => instant,

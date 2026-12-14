@@ -759,6 +759,10 @@ describe('G-07 the edit transaction\'s re-check — P5 on the locked, merged row
     await expect(assertManualRowEditInTransaction(query, sheet, row.id, { [code]: 'SYN-P', [name]: null })).rejects.toMatchObject({ reason: 'lock_missing', message: MANUAL_ROW_PARENT_LOCK_MISSING_MESSAGE })
     // the lock is gone for good on the fake now; an edit of the six is still fine
     await expect(assertManualRowEditInTransaction(query, sheet, row.id, { [ph(S.PREG, 'material')]: 'SYN' })).resolves.toBeUndefined()
+    // The association writer also needs the transactional sheet for a patch with no parent reference.
+    const rechecked = await assertManualRowEditInTransaction(query, sheet, row.id, { [ph(S.PREG, 'material')]: 'SYN' }, false)
+    expect(rechecked.sheetId).toBe(sheet.sheetId)
+    expect(rechecked).not.toBe(sheet)
   })
 })
 

@@ -440,6 +440,8 @@ import './services/notification-adapter-bootstrap'
 import { meNotificationPreferencesRouter } from './routes/me-notification-preferences'
 import { adminDirectoryOrgTransfersRouter } from './routes/admin-directory-org-transfers'
 import { configureUserAccessBatchCapacity } from './auth/user-access-capacity'
+import { startHandoffNoticeRecovery } from './multitable/stock-preparation-row-handoff'
+import { stockPrepProjectSheetsEnabledForManualRows } from './multitable/stock-preparation-manual-rows-gate'
 import { startDirectorySyncScheduler, stopDirectorySyncScheduler } from './directory/directory-sync-scheduler'
 import { canaryRoutes } from './routes/canary-routes'
 import { CanaryRouter } from './canary/CanaryRouter'
@@ -467,6 +469,7 @@ import { createMultitableAiRoutes } from './routes/multitable-ai'
 import { QueueServiceImpl } from './services/QueueService'
 import { createMultitableButtonRoutes } from './routes/multitable-button'
 import { createMultitableRecordApprovalRoutes } from './routes/multitable-record-approvals'
+import { createMultitableBatchPushRoutes } from './routes/multitable-batch-push'
 import { createMultitableRecordTaskRoutes } from './routes/multitable-record-tasks'
 import { createMultitableCopySheetRoutes } from './routes/multitable-copy-sheet'
 import { apiTokensRouter } from './routes/api-tokens'
@@ -688,6 +691,8 @@ export class MetaSheetServer {
   // the durable boot asserts THIS bit.
   private automationServiceReady = false
   private apiGateway?: APIGateway
+  private stopHandoffNoticeRecovery?: () => Promise<void>
+  private stopHandoffFlowRecovery?: () => Promise<void>
   private yjsCleanupTimer?: NodeJS.Timeout
   /** The orderly stop of the realtime record documents; set where they are started. */
   private stopYjsDocuments?: () => Promise<'done' | 'out-of-time' | 'failed'>
@@ -2009,7 +2014,7 @@ export class MetaSheetServer {
     // "the server honoured my override" from "a hop stripped the header and a same-path POST twin
     // ran instead". Same-origin fetches could read it regardless; cross-origin ones cannot.
     this.app.use(cors({
-      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID'],
+      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID', 'X-Stock-Prep-Board-Assistant'],
     }))
 
     // Once the stop has begun, a request that arrives on a connection kept open is answered 503
@@ -2376,6 +2381,7 @@ export class MetaSheetServer {
     // Record-level submit-for-approval (multitable x approval phase 2):
     //   POST/GET /sheets/:sheetId/records/:recordId/approvals. See routes/multitable-record-approvals.ts.
     this.app.use('/api/multitable', createMultitableRecordApprovalRoutes())
+    this.app.use('/api/multitable', createMultitableBatchPushRoutes())
     // 「复制数据表（含数据）」S1 (design-lock ADR docs/development/multitable-copy-sheet-with-data-adr-20260926.md):
     //   POST /sheets/:sheetId/copy + /copy/dry-run — session auth only (CS-1). See routes/multitable-copy-sheet.ts.
     this.app.use('/api/multitable', createMultitableCopySheetRoutes())
@@ -4185,6 +4191,10 @@ export class MetaSheetServer {
     // completion listeners remain attached, so a terminal event emitted by already-admitted work is not lost.
     const approvalProducerDrains: Array<Promise<unknown>> = []
     approvalProducerDrains.push(this.observeShutdownTask(this.closeHttpServerForShutdown()))
+    if (this.stopHandoffFlowRecovery) {
+      approvalProducerDrains.push(this.observeShutdownTask(this.stopHandoffFlowRecovery()))
+      this.stopHandoffFlowRecovery = undefined
+    }
     // Right after the listener closed: fence new requests, then end the remaining client connections
     // once the documents have drained, within the connection cap. Clear timers on every exit.
     const clientConnections = this.closeClientConnectionsForShutdown(yjsDocumentsStopping)
@@ -4381,6 +4391,8 @@ export class MetaSheetServer {
         }
       })())
     }
+
+    if (this.stopHandoffNoticeRecovery) shutdownTasks.push(this.stopHandoffNoticeRecovery())
 
     shutdownTasks.push((async () => {
       try {
@@ -4806,6 +4818,16 @@ export class MetaSheetServer {
           // a throwing logger must not turn into an unhandled rejection
         }
       })
+
+    if (stockPrepProjectSheetsEnabledForManualRows()) {
+      const noticePool = poolManager.get()
+      this.stopHandoffNoticeRecovery = startHandoffNoticeRecovery(noticePool.query.bind(noticePool), err =>
+        this.logger.warn('Stock-preparation handoff delivery recovery failed', { code: (err as {code?:string})?.code }))
+      const { startHandoffFlowRecovery } = await import('./multitable/stock-preparation-handoff-flow')
+      const { createStockPreparationHandoffFlowDependencies } = await import('./routes/stock-preparation-row-handoffs')
+      this.stopHandoffFlowRecovery = startHandoffFlowRecovery(createStockPreparationHandoffFlowDependencies(), err =>
+        this.logger.warn('Stock-preparation handoff flow recovery failed', { code: (err as {code?:string})?.code }))
+    }
 
     // COMPOSITION ROOT of batch runs: first-stage limit approved by the owner on December 9.
     configureUserAccessBatchCapacity(3000)

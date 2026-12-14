@@ -94,7 +94,7 @@ describe('MetaGridTable i18n', () => {
     expect(bar).toBeTruthy()
     const text = bar!.textContent ?? ''
     expect(text).toContain('已选择 1 条')
-    expect(text).toContain('设置字段')
+    expect(text).toContain('批量填写/修改')
     expect(text).toContain('清空字段')
     expect(text).toContain('删除所选')
     expect(text).toContain('清除')

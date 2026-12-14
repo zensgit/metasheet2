@@ -308,6 +308,9 @@ export interface RecordPatchInput {
   capabilities: MultitableCapabilities
   sheetScope?: SheetPermissionScope
   access: AccessInfo
+  /** Explicit row grants, refreshed by preWriteGuard while holding row-authority locks.
+   * Optional: existing callers retain their original sheet-level authorization checks. */
+  recordPermissionScopes?: Awaited<ReturnType<typeof import('./permission-service').loadRecordPermissionScopeMap>>
   /**
    * Write origin. Default (unset or `'rest'`) triggers post-commit Yjs
    * invalidation so any persisted Y.Doc state for the affected records
@@ -417,6 +420,8 @@ export interface RecordWriteHelpers {
     access: AccessInfo,
     createdBy: string | null | undefined,
     action: 'edit' | 'delete',
+    recordPermissionScopes?: RecordPatchInput['recordPermissionScopes'],
+    recordId?: string,
   ) => boolean
   filterRecordDataByFieldIds: (data: unknown, allowedFieldIds: Set<string>) => Record<string, unknown>
   extractLookupRollupData: (fields: UniverMetaField[], rowData: Record<string, unknown>) => Record<string, unknown>
@@ -730,6 +735,7 @@ export class RecordWriteService {
    */
   async patchRecords(input: RecordPatchInput): Promise<RecordPatchResult> {
     if (input.preWriteGuard && input.documentWrite) throw new Error('Cannot combine preWriteGuard and documentWrite')
+    if (input.recordPermissionScopes && !input.preWriteGuard) throw new Error('Record grants require a transactional authorization guard')
     const {
       sheetId,
       changesByRecord,
@@ -963,13 +969,17 @@ export class RecordWriteService {
         // guards below (lock, link-target, dedup, validation) still run.
         if (
           !authorizationPreValidated &&
-          !h.ensureRecordWriteAllowed(
+          !(input.recordPermissionScopes ? h.ensureRecordWriteAllowed(
+            capabilities, sheetScope, access,
+            typeof recordRow?.created_by === 'string' ? recordRow.created_by : null,
+            'edit', input.recordPermissionScopes, recordId,
+          ) : h.ensureRecordWriteAllowed(
             capabilities,
             sheetScope,
             access,
             typeof recordRow?.created_by === 'string' ? recordRow.created_by : null,
             'edit',
-          )
+          ))
         ) {
           throw new RecordValidationError(`Record editing is not allowed for ${recordId}`)
         }

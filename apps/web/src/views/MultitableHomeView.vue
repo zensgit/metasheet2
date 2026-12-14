@@ -29,6 +29,18 @@
         <button class="multitable-home__primary" :disabled="creating">
           {{ creating ? '创建中...' : '创建并打开' }}
         </button>
+        <label class="multitable-home__seed-option">
+          <input
+            v-model="seedExampleData"
+            type="checkbox"
+            :disabled="creating"
+            :aria-describedby="!seedExampleData ? 'home-blank-sheet-hint' : undefined"
+          />
+          添加示例字段和记录
+        </label>
+        <p v-if="!seedExampleData" id="home-blank-sheet-hint" class="multitable-home__seed-hint">
+          空白表创建后，请从“字段”管理开始配置。
+        </p>
       </form>
     </section>
 
@@ -261,6 +273,7 @@ const openingBaseId = ref<string | null>(null)
 const errorMessage = ref('')
 const templateError = ref('')
 const newBaseName = ref('')
+const seedExampleData = ref(true)
 const baseSearch = ref('')
 const shownIds = ref(new Set<string>())
 function toggleBaseId(id: string) {
@@ -473,13 +486,14 @@ async function installAndRemember(template: MetaTemplate): Promise<void> {
 async function createBaseAndOpen(): Promise<void> {
   const isCurrent = captureBaseSession()
   if (creating.value || !isCurrent()) return
+  const seed = seedExampleData.value
   creating.value = true
   errorMessage.value = ''
   try {
     const name = newBaseName.value.trim() || 'Untitled Base'
     const { base } = await multitableClient.createBase({ name })
     if (!isCurrent()) return
-    const { sheet } = await multitableClient.createSheet({ baseId: base.id, name: 'Sheet 1', seed: true })
+    const { sheet } = await multitableClient.createSheet({ baseId: base.id, name: 'Sheet 1', seed })
     if (!isCurrent()) return
     const context = await multitableClient.loadContext({ baseId: base.id, sheetId: sheet.id })
     if (!isCurrent()) return
@@ -586,8 +600,26 @@ onMounted(loadHomeData)
 
 .multitable-home__create-form {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   min-width: min(460px, 100%);
+}
+
+.multitable-home__seed-option,
+.multitable-home__seed-hint {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 13px;
+}
+
+.multitable-home__seed-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.multitable-home__seed-hint {
+  color: #64748b;
 }
 
 .multitable-home__input {

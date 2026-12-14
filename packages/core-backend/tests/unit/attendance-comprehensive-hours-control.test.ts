@@ -277,7 +277,7 @@ describe('attendance comprehensive working-hours control helpers', () => {
       period: { type: 'custom_range', from: '2026-05-04', to: '2026-05-05' },
       policyDraft: { capHours: 12, enforcement: 'block' },
       metric: 'planned',
-    })
+    }, false)
 
     expect(result).toMatchObject({
       ok: true,
@@ -335,7 +335,7 @@ describe('attendance comprehensive working-hours control helpers', () => {
       capMinutes: 600,
       metric: 'actual',
       enforcement: 'warn',
-    })
+    }, false)
 
     expect(result).toMatchObject({
       ok: true,
@@ -463,7 +463,7 @@ describe('attendance comprehensive working-hours control helpers', () => {
       userId: 'user-a',
       period: { type: 'week' },
       capMinutes: 600,
-    })).resolves.toMatchObject({
+    }, false)).resolves.toMatchObject({
       ok: false,
       status: 400,
       error: { code: 'INVALID_PERIOD_TYPE' },
@@ -481,7 +481,7 @@ describe('attendance comprehensive working-hours control helpers', () => {
       userId: 'user-a',
       period: { type: 'custom_range', from: '2026-05-04', to: '2026-05-05' },
       capMinutes: 600,
-    })).resolves.toMatchObject({
+    }, false)).resolves.toMatchObject({
       ok: false,
       status: 503,
       error: { code: 'DB_NOT_READY' },
