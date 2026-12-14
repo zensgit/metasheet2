@@ -636,8 +636,8 @@ describe('top bar: enterprise profile', () => {
     // The more menu, the account menu, and 最近 keep their existing entries.
     expect(memberHrefs(zh, 'more')).not.toContain('/admin/org-profile')
     expect(memberHrefs(zh, 'account')).not.toContain('/admin/org-profile')
-    expect(Array.from(zh.querySelectorAll('.nav-actions > :not(.nav-assistant-slot:empty)')).map((child) => child.getAttribute('data-shell-nav-menu')))
-      .toEqual(['recent', 'account'])
+    expect(Array.from(zh.querySelectorAll('.nav-actions > :not(.nav-assistant-slot:empty)')).map((child) => child.getAttribute('data-shell-nav-menu') ?? child.getAttribute('aria-label')))
+      .toEqual(['recent', '通讯录', 'account'])
     unmountShell()
 
     shell.locale.value = 'en'
@@ -900,6 +900,9 @@ describe('top bar: the account menu', () => {
     expect(button?.getAttribute('aria-label')).toBe('问小千')
     expect(button?.textContent?.trim()).toBe('问小千')
     expect(root.querySelectorAll('button[aria-label="问小千"]')).toHaveLength(1)
+    const actions = root.querySelector('.nav-actions') as HTMLElement
+    expect(Array.from(actions.children).slice(1).map(child => child.getAttribute('data-shell-nav-menu') ?? child.getAttribute('aria-label')))
+      .toEqual(['recent', '通讯录', 'account'])
 
     available.value = false
     await flush()
@@ -907,11 +910,11 @@ describe('top bar: the account menu', () => {
     expect(root.querySelector('button[aria-label="问小千"]')).toBeNull()
   })
 
-  it('shows only Recent and Account when the page has no assistant and the enterprise chip is absent', async () => {
+  it('shows Recent, directory search and Account when the page has no assistant and the enterprise chip is absent', async () => {
     const root = await mountShell()
 
     const actions = root.querySelector('.nav-actions') as HTMLElement
-    expect(Array.from(actions.querySelectorAll(':scope > :not(.nav-assistant-slot:empty)')).map((child) => child.getAttribute('data-shell-nav-menu'))).toEqual(['recent', 'account'])
+    expect(Array.from(actions.querySelectorAll(':scope > :not(.nav-assistant-slot:empty)')).map((child) => child.getAttribute('data-shell-nav-menu') ?? child.getAttribute('aria-label'))).toEqual(['recent', '通讯录', 'account'])
   })
 
   // The avatar (2026-12-05) is decoration: hidden from assistive technology, its character drawn

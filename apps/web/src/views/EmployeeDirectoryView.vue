@@ -1,0 +1,190 @@
+<template>
+  <component :is="quickSearch ? 'section' : 'main'" class="directory" :class="{ compact: quickSearch }">
+    <router-link v-if="!quickSearch" to="/home">我的应用</router-link>
+    <h1 v-if="!quickSearch">内部通讯录</h1>
+    <form class="filters" @submit.prevent="search">
+      <label>查找同事<input :autofocus="quickSearch" v-model.trim="keyword" type="search" maxlength="100" placeholder="输入姓名、部门或岗位"></label>
+      <label>部门<select aria-label="部门" v-model="department" @change="search">
+        <option value="">全部部门</option>
+        <option v-for="name in departments" :key="name">{{ name }}</option>
+      </select></label>
+      <button>查询</button>
+    </form>
+    <p v-if="message" role="status">{{ message }}</p>
+    <p v-if="loading" role="status">正在读取通讯录…</p>
+    <p v-else-if="readError" role="alert">{{ readError }} <button class="secondary" @click="load">重试</button></p>
+    <template v-else>
+      <p v-if="!members.length">没有找到符合条件的成员。</p>
+      <template v-else>
+        <p class="count">共 {{ total }} 位成员</p>
+        <ul class="members">
+          <li v-for="member in members" :key="member.id">
+            <h2>{{ member.name || '未填写姓名' }}</h2>
+            <p>{{ [member.department, member.position].filter(Boolean).join(' · ') || '部门及岗位待补充' }}</p>
+            <div v-if="member.workEmail" class="contact">
+              <span>工作邮箱</span><a :href="'mailto:' + encodeURIComponent(member.workEmail)">{{ member.workEmail }}</a>
+            </div>
+            <form v-if="canPublish && editing === member.id" class="editor" @submit.prevent="publish(member)">
+              <label>本组织可见的工作邮箱<input v-model.trim="email" type="email" maxlength="254" placeholder="留空以撤下邮箱"></label>
+              <button :disabled="saving">保存</button>
+              <button class="secondary" type="button" :disabled="saving" @click="editing = ''">取消</button>
+            </form>
+            <button v-else-if="canPublish" class="link" @click="edit(member)">{{ member.workEmail ? '编辑工作邮箱' : '公布工作邮箱' }}</button>
+          </li>
+        </ul>
+      </template>
+      <nav v-if="page > 1 || total > pageSize" aria-label="通讯录分页">
+        <button class="secondary" :disabled="page === 1" @click="turn(-1)">上一页</button>
+        <span>第 {{ page }} 页</span>
+        <button class="secondary" :disabled="page * pageSize >= total" @click="turn(1)">下一页</button>
+      </nav>
+    </template>
+  </component>
+</template>
+
+<script setup lang="ts">
+import { onMounted, onUnmounted, ref } from 'vue'
+import { apiFetch } from '../utils/api'
+import { onAuthSessionSwitch, readAuthSessionSignature } from '../composables/authPrincipal'
+
+const props = defineProps<{ quickSearch?: boolean }>()
+
+type Member = { id: string; name: string | null; department: string | null; position: string | null; workEmail: string | null }
+const members = ref<Member[]>([])
+const departments = ref<string[]>([])
+const keyword = ref('')
+const department = ref('')
+const total = ref(0)
+const page = ref(1)
+const pageSize = ref(30)
+const loading = ref(true)
+const readError = ref('')
+const canPublish = ref(false)
+const editing = ref('')
+const email = ref('')
+const message = ref('')
+const saving = ref(false)
+let appliedKeyword = ''
+let generation = 0
+let session = readAuthSessionSignature()
+
+function directoryRequest() {
+  const owner = session
+  const request = generation
+  const current = () => request === generation && owner === readAuthSessionSignature()
+  function assertSession() {
+    if (!current()) throw new Error('DIRECTORY_SESSION_CHANGED')
+  }
+  return { current, assertSession }
+}
+
+async function load() {
+  generation++
+  const { current, assertSession } = directoryRequest()
+  loading.value = true
+  members.value = []
+  canPublish.value = false
+  editing.value = ''
+  readError.value = ''
+  try {
+    const params = new URLSearchParams({ q: appliedKeyword, department: department.value, page: String(page.value) })
+    const response = await apiFetch('/api/employee-directory?' + params, { cache: 'no-store', assertSession })
+    const payload = await response.json()
+    if (!current()) return
+    if (!response.ok || !payload.ok) {
+      readError.value = response.status === 409 ? '请先选择当前组织。' : response.status === 403 ? '当前账号不属于此组织或已停用。' : '暂时无法读取通讯录。'
+      departments.value = []
+      return
+    }
+    departments.value = payload.data.departments
+    if (department.value && !departments.value.includes(department.value)) {
+      department.value = ''
+      page.value = 1
+      return void load()
+    }
+    if (page.value > 1 && !payload.data.items.length) {
+      page.value = 1
+      return void load()
+    }
+    members.value = payload.data.items
+    total.value = payload.data.total
+    pageSize.value = payload.data.pageSize
+    canPublish.value = !props.quickSearch && payload.data.canPublish === true
+  } catch {
+    if (current()) readError.value = '暂时无法读取通讯录。'
+  } finally {
+    if (current()) loading.value = false
+  }
+}
+function search() {
+  page.value = 1
+  message.value = ''
+  appliedKeyword = keyword.value
+  void load()
+}
+function turn(step: number) { page.value += step; void load() }
+function edit(member: Member) { editing.value = member.id; email.value = member.workEmail ?? ''; message.value = '' }
+async function publish(member: Member) {
+  const owner = session
+  const { current, assertSession } = directoryRequest()
+  if (saving.value || !current()) return
+  saving.value = true
+  try {
+    const response = await apiFetch('/api/employee-directory/' + encodeURIComponent(member.id) + '/work-email', {
+      assertSession, method: 'PUT', body: JSON.stringify({ workEmail: email.value || null, expected: member.workEmail }),
+    })
+    if (!current()) return
+    message.value = response.ok ? '工作邮箱已更新。' : response.status === 409 ? '工作邮箱已被修改，请核对最新值。' : '工作邮箱未保存。'
+    await load()
+  } catch {
+    if (current()) message.value = '未取得保存回执，请刷新后核对。'
+  } finally {
+    if (owner === session) saving.value = false
+  }
+}
+function syncSession() {
+  const next = readAuthSessionSignature()
+  if (session === next) return
+  session = next
+  departments.value = []
+  department.value = keyword.value = email.value = ''
+  saving.value = false
+  search()
+}
+function focused() { syncSession(); if (!loading.value && !editing.value) void load() }
+const unsubscribe = onAuthSessionSwitch(syncSession)
+onMounted(() => {
+  window.addEventListener('storage', syncSession)
+  window.addEventListener('focus', focused)
+  void load()
+})
+onUnmounted(() => {
+  generation++
+  session = ''
+  unsubscribe()
+  window.removeEventListener('storage', syncSession)
+  window.removeEventListener('focus', focused)
+})
+</script>
+
+<style scoped>
+.directory { max-width: 70rem; margin: 0 auto; padding: clamp(16px, 4vw, 48px); color: #223047; }
+.directory.compact { padding: 0; }
+.directory h1 { margin: 12px 0 22px; }
+.directory a, .link { color: #2455a4; }
+.filters, nav, .editor { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
+label { display: grid; gap: 6px; font-size: .9rem; }
+.filters label { max-width: 100%; grid-template-columns: minmax(0, 1fr); }
+input, select, button { font: inherit; padding: 8px 12px; border-radius: 6px; border: 1px solid #bdc9d6; }
+button { background: #205298; color: white; cursor: pointer; }
+.secondary { color: #28384c; background: white; }
+button:disabled { opacity: .5; cursor: default; }
+.members { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,17rem),1fr)); gap: 12px; }
+.members li { padding: 16px; border: 1px solid #d9e1eb; border-radius: 8px; overflow-wrap: anywhere; }
+h2 { font-size: 1.15rem; margin: 0; }
+.contact { display: grid; gap: 4px; }
+.link { border: none; background: none; padding: 10px 0 0; }
+.editor { margin-top: 12px; }
+.count { color: #516278; }
+nav { align-items: center; }
+</style>

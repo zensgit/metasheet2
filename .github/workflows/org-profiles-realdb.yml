@@ -40,6 +40,7 @@ on:
     # until it has run once via a trigger it responds to. The `paths` filter keeps it off unrelated PRs.
     paths:
       - 'packages/core-backend/src/routes/org-profile.ts'
+      - 'packages/core-backend/src/routes/employee-directory.ts'
       - 'packages/core-backend/src/org-profile/**'
       - 'packages/core-backend/src/services/imageMagicBytes.ts'
       - 'packages/core-backend/src/util/response.ts'
@@ -75,6 +76,7 @@ on:
     branches: [main]
     paths:
       - 'packages/core-backend/src/routes/org-profile.ts'
+      - 'packages/core-backend/src/routes/employee-directory.ts'
       - 'packages/core-backend/src/org-profile/**'
       - 'packages/core-backend/src/services/imageMagicBytes.ts'
       - 'packages/core-backend/src/util/response.ts'
