@@ -482,6 +482,33 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expectHealthy(employee, frozenDay, 'UTC', 'Asia/Shanghai')
   })
 
+  caseIt('C13 rejecting an untokened request on a frozen day does not need an active requester', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    await freezeDay(employee, day)
+    punchClock.setOnlinePunchInstantForTests(at(day, '19:00'))
+    const created = await call('/api/attendance/requests', employee.token, {
+      orgId: live.orgId, workDate: day, requestType: 'time_correction',
+      requestedInAt: at(day, '09:00'), requestedOutAt: at(day, '18:00'),
+      reason: 'synthetic untokened correction to reject', operationId: randomUUID(),
+    })
+    expect(created.status, created.raw).toBe(201)
+    const requestId = created.json.data.request.id
+    await live.pool.query("UPDATE attendance_requests SET metadata = metadata - 'timezoneContextV1' WHERE id=$1 AND org_id=$2", [requestId, live.orgId])
+    const before = await rows(employee.userId)
+    // Reject writes no attendance record, so it needs no frozen target and no active requester.
+    await live.pool.query('UPDATE user_orgs SET is_active=false WHERE user_id=$1 AND org_id=$2', [employee.userId, live.orgId])
+    try {
+      const rejected = await call(`/api/attendance/requests/${requestId}/reject`, admin.token, { orgId: live.orgId, comment: 'synthetic rejection' })
+      expect(rejected.status, rejected.raw).toBe(200)
+    } finally {
+      await live.pool.query('UPDATE user_orgs SET is_active=true WHERE user_id=$1 AND org_id=$2', [employee.userId, live.orgId])
+    }
+    const request = (await live.pool.query('SELECT status FROM attendance_requests WHERE id=$1 AND org_id=$2', [requestId, live.orgId])).rows
+    expect(request).toEqual([{ status: 'rejected' }])
+    expect(await rows(employee.userId)).toEqual(before)
+  })
+
   // Last: enabling the policy is org-wide and is not undone.
   caseIt('C6 multi-timezone ON: an employee-override zone stays on the frozen day', async () => {
     const employee = await employeeUser()

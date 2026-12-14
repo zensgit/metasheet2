@@ -35173,7 +35173,7 @@ module.exports = {
         // Old pending requests do not carry a timezone token. A frozen day (a
         // companion exists) supplies that authority without rewriting the request.
         target = await attendanceTimezoneRuntime.readUntokenedRequestTarget(trx,{
-          orgId:identity.orgId,userId:String(row.user_id),workDate:row.work_date,
+          orgId:identity.orgId,userId:String(row.user_id),workDate:row.work_date,action:rawInput.action,
         })
         if (!target) return
       }
