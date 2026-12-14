@@ -56,17 +56,25 @@ jobs:
         env:
           RELOAD_BASE: 74f1f45bb4baf0dce39d892d6926112da344a5e4
           RELOAD_FIX: bc56e2986bc91817fcba47d5eb021993818b8944
+          # Workbench blobs on main f8c62e7efb and the verified test merge of #7210 into it.
+          WORKBENCH_BASE: 5f50768bf3ecf90d0cf90da96a291faad58e6d35
+          WORKBENCH_FIXED: b643180ebd1ab3e5048fa214b0223a5880a150f5
           TEST_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=3 origin "$RELOAD_FIX"
           test "$(git rev-parse "$RELOAD_FIX~2")" = "$RELOAD_BASE"
-          files=(apps/web/src/multitable/composables/useMultitableGrid.ts apps/web/src/multitable/views/MultitableWorkbench.vue apps/web/src/shared/comments/composables/useMultitableComments.ts)
-          if ! git diff --quiet "$RELOAD_FIX" -- "${files[@]}"; then
-            git diff --quiet "$RELOAD_BASE" -- "${files[@]}"
-            git diff "$RELOAD_BASE" "$RELOAD_FIX" -- "${files[@]}" | git apply
+          workbench=apps/web/src/multitable/views/MultitableWorkbench.vue
+          composables=(apps/web/src/multitable/composables/useMultitableGrid.ts apps/web/src/shared/comments/composables/useMultitableComments.ts)
+          matches_product() {
+            git diff --quiet "$1" -- "${composables[@]}" &&
+              [[ -f "$workbench" && ! -L "$workbench" && ! -x "$workbench" && $(git hash-object "$workbench") == "$2" ]]
+          }
+          if ! matches_product "$RELOAD_FIX" "$WORKBENCH_FIXED"; then
+            matches_product "$RELOAD_BASE" "$WORKBENCH_BASE"
+            git diff "$RELOAD_BASE" "$RELOAD_FIX" -- "${composables[@]}" "$workbench" | git apply
           fi
-          git diff --quiet "$RELOAD_FIX" -- "${files[@]}"
+          matches_product "$RELOAD_FIX" "$WORKBENCH_FIXED"
           echo "Tests $TEST_HEAD with reload implementation $RELOAD_FIX" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@v4
         with:
