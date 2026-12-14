@@ -1,5 +1,8 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import express from 'express'
-import { Kysely, PostgresDialect } from 'kysely'
+import { Kysely, PostgresDialect, sql } from 'kysely'
 import { Pool, type PoolClient } from 'pg'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -8,6 +11,7 @@ import { AuditRepository } from '../../src/audit/AuditRepository'
 import { authService, type User } from '../../src/auth/AuthService'
 import { jwtAuthMiddleware } from '../../src/auth/jwt-middleware'
 import { db } from '../../src/db/db'
+import { runPackageMigration } from '../../src/db/package-migration-plan'
 import * as orgProfilesMigration from '../../src/db/migrations/zzzz20261205140000_create_org_profiles'
 import * as logosMigration from '../../src/db/migrations/zzzz20261208120000_create_org_profile_logos'
 import { orgProfileRouter } from '../../src/routes/org-profile'
@@ -666,5 +670,78 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
     }
     // The table the rest of the database uses was not touched.
     expect(await storedProfile(ORG_G)).toMatchObject({ name: 'Org Gamma Ltd', version: 1 })
+  })
+
+  it('applies only a plan for this PostgreSQL target and preserves logos on atomic rollback refusal', async () => {
+    const fixtures = await mkdtemp(join(tmpdir(), 'ms2-migration-plan-'))
+    const schemas = ['a', 'b'].map((suffix) => `${MIGRATION_SCHEMA}_${suffix}`)
+    const connectionString = process.env.DATABASE_URL!
+    const [a, b] = schemas.map((schema) => new Kysely<unknown>({ dialect: new PostgresDialect({
+      pool: new Pool({ connectionString, max: 1, options: `-c search_path=${schema}` }),
+    }) })) as [Kysely<unknown>, Kysely<unknown>]
+    const names = {
+      '01_profiles': orgProfilesMigration,
+      '02_logos': logosMigration,
+      '03_marker': {
+        up: async (target: Kysely<unknown>) => { await sql`CREATE TABLE recovery_marker (id int PRIMARY KEY)`.execute(target) },
+        down: async (target: Kysely<unknown>) => { await sql`DROP TABLE recovery_marker`.execute(target) },
+      },
+    }
+    const baseline = { getMigrations: async () => ({ '01_profiles': orgProfilesMigration }) }
+    const provider = { getMigrations: async () => names }
+    const planFile = join(fixtures, 'approved.json')
+    const writePlan = (value: unknown) => writeFile(planFile, JSON.stringify(value))
+    const ledger = (target: typeof a) => runPackageMigration(target, provider, connectionString, { type: 'ledger' })
+    const upgrade = (target: typeof a) => runPackageMigration(target, provider, connectionString, { type: 'plan', direction: 'up' })
+    const apply = (target: typeof a, direction: 'up' | 'down') =>
+      runPackageMigration(target, provider, connectionString, { type: 'apply', file: planFile, direction })
+    try {
+      for (const schema of schemas) await raw.query(`CREATE SCHEMA ${schema}`)
+      for (const target of [a, b]) {
+        await writePlan(await runPackageMigration(target, baseline, connectionString, { type: 'plan', direction: 'up' }))
+        await runPackageMigration(target, baseline, connectionString, { type: 'apply', file: planFile, direction: 'up' })
+      }
+      const beforeA = String(await ledger(a))
+      const beforeB = String(await ledger(b))
+      expect(beforeA).not.toBe(beforeB)
+      const approvedA = await upgrade(a)
+      await writePlan(approvedA)
+      await expect(apply(b, 'up')).rejects.toThrow('PACKAGE_MIGRATION_TARGET_MISMATCH')
+      await expect(runPackageMigration(a, baseline, connectionString, { type: 'apply', file: planFile, direction: 'up' }))
+        .rejects.toThrow('PACKAGE_MIGRATION_PLAN_CHANGED')
+      // A different transaction applied only one of the two approved names while the plan was waiting.
+      const mid = { getMigrations: async () => ({ '01_profiles': orgProfilesMigration, '02_logos': logosMigration }) }
+      await writePlan(await runPackageMigration(a, mid, connectionString, { type: 'plan', direction: 'up' }))
+      await runPackageMigration(a, mid, connectionString, { type: 'apply', file: planFile, direction: 'up' })
+      await writePlan(approvedA)
+      await expect(apply(a, 'up')).rejects.toThrow('PACKAGE_MIGRATION_PLAN_CHANGED')
+      expect((await sql<{ relation: string | null }>`SELECT to_regclass('recovery_marker') AS relation`.execute(a)).rows[0]?.relation).toBeNull()
+      await writePlan(await upgrade(a))
+      await apply(a, 'up')
+      await writePlan(await upgrade(b))
+      await apply(b, 'up')
+
+      await expect(runPackageMigration(b, provider, connectionString, { type: 'plan', direction: 'down', after: beforeA }))
+        .rejects.toThrow('PACKAGE_MIGRATION_ROLLBACK_LEDGER_MISMATCH')
+      await writePlan(await runPackageMigration(a, provider, connectionString, { type: 'plan', direction: 'down', after: beforeA }))
+      await expect(apply(b, 'down')).rejects.toThrow('PACKAGE_MIGRATION_TARGET_MISMATCH')
+      const upgradedA = await ledger(a)
+      await sql`INSERT INTO org_profiles (org_id, name, version) VALUES ('test-org', 'Test Org', 1)`.execute(a)
+      const logo = Buffer.from(LOGO_PNG, 'base64')
+      await sql`INSERT INTO org_profile_logos (org_id, content_type, bytes, sha256, width, height, updated_by)
+        VALUES ('test-org', 'image/png', ${logo}, ${'a'.repeat(64)}, 16, 16, 'tester')`.execute(a)
+      await expect(apply(a, 'down')).rejects.toMatchObject({ code: '55000', message: 'ORG_PROFILE_LOGOS_DOWN_REFUSED' })
+      expect(await ledger(a)).toBe(upgradedA)
+      expect((await sql`SELECT 1 FROM recovery_marker`.execute(a)).rows).toEqual([])
+      expect((await sql`SELECT bytes FROM org_profile_logos`.execute(a)).rows).toEqual([{ bytes: logo }])
+
+      await writePlan(await runPackageMigration(b, provider, connectionString, { type: 'plan', direction: 'down', after: beforeB }))
+      await apply(b, 'down')
+      expect(await ledger(b)).toBe(beforeB)
+    } finally {
+      await Promise.all([a.destroy(), b.destroy()])
+      for (const schema of schemas) await raw.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`)
+      await rm(fixtures, { recursive: true, force: true })
+    }
   })
 })

@@ -185,7 +185,7 @@ describeIfDatabase('W4C-2 Gate D3 — authoritative scheduled writer (real DB)',
         spies.buildShadowFrozenContext += 1
         const injected = faultFor('buildShadowFrozenContext', String((args as { userId: string }).userId))
         if (injected !== null) throw injected
-        return adapters.buildW4ShadowFrozenContextV1(trx, args)
+        return adapters.buildW4ShadowFrozenContextV1(trx, { ...args, enforceSessionOrg: false })
       },
       // W7-1b: the boundary now reaches the frozen context through the ISSUANCE
       // SEAM, which is a required adapter. This fixture routes THROUGH this

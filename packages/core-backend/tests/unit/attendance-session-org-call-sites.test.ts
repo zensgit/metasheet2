@@ -14,8 +14,7 @@ const coreRedemptionPath = fileURLToPath(new URL('../../src/services/ApprovalPro
 const source = readFileSync(indexPath, 'utf8')
 
 type Status =
-  | { status: 'wrapped'; slice: 'AOI-0' | 'AOI-1' }
-  | { status: 'pending'; slice: 'AOI-5' }
+  | { status: 'wrapped'; slice: 'AOI-0' | 'AOI-1' | 'AOI-5' }
   | { status: 'not_wrapped'; because: string }
 
 // key = `${entry}|${kind}|${routeVariant}`; kind/variant '-' when the call passes a prepared object
@@ -53,9 +52,9 @@ const EXPECTED: Record<string, Status & { route: string }> = {
     status: 'not_wrapped',
     because: 'T1 route: the route org goes to the adapter and the row fetch filters AND org_id, so the row org is the route org; the route-level classification already sees it',
   },
-  'execute|request_pending_edit|null': { route: 'PUT /api/attendance/requests/:id', status: 'pending', slice: 'AOI-5' },
+  'execute|request_pending_edit|null': { route: 'PUT /api/attendance/requests/:id', status: 'wrapped', slice: 'AOI-5' },
   'execute|request_decision|null': { route: 'POST /api/attendance/requests/:id/approve|reject', status: 'wrapped', slice: 'AOI-0' },
-  'execute|request_cancel|null': { route: 'POST /api/attendance/requests/:id/cancel, DELETE /api/attendance/requests/:id', status: 'pending', slice: 'AOI-5' },
+  'execute|request_cancel|null': { route: 'POST /api/attendance/requests/:id/cancel, DELETE /api/attendance/requests/:id', status: 'wrapped', slice: 'AOI-5' },
 }
 
 type Site = { key: string; line: number; enclosingCall: string | null }
@@ -114,7 +113,7 @@ describe('AOI-0 call-site list: request boundary entries in the attendance plugi
     const keys = sites.map((site) => site.key)
     expect(new Set(keys).size, 'two sites share a key; split the key before classifying').toBe(keys.length)
     const unknown = keys.filter((key) => !(key in EXPECTED))
-    expect(unknown, 'new call site: classify it as wrapped, pending (slice) or not_wrapped (because) in EXPECTED').toEqual([])
+    expect(unknown, 'new call site: classify it as wrapped (slice) or not_wrapped (because) in EXPECTED').toEqual([])
     const missing = Object.keys(EXPECTED).filter((key) => !keys.includes(key))
     expect(missing, 'a listed call site is gone: update EXPECTED with the change').toEqual([])
   })
@@ -128,15 +127,14 @@ describe('AOI-0 call-site list: request boundary entries in the attendance plugi
         expect(site.enclosingCall, `${site.key} at index.cjs:${site.line} is listed ${expected.status}`).not.toBe('runAttendanceSessionOrgShadowSlotV1')
       }
     }
-    // AOI-0 decision, AOI-1 creation (three sites), AOI-5 edit/cancel (pending).
-    expect(Object.values(EXPECTED).filter((entry) => entry.status === 'wrapped')).toHaveLength(4)
-    expect(Object.values(EXPECTED).filter((entry) => entry.status === 'pending')).toHaveLength(2)
+    // AOI-0 decision, AOI-1 creation (three sites), AOI-5 edit/cancel.
+    expect(Object.values(EXPECTED).filter((entry) => entry.status === 'wrapped')).toHaveLength(6)
     expect(Object.values(EXPECTED).filter((entry) => entry.status === 'not_wrapped')).toHaveLength(6)
   })
 
-  it('the four slots cover the decision row and the three Lock-11 creation routes', () => {
+  it('the six slots cover the T1r adapters and the three Lock-11 creation routes', () => {
     const runners = source.match(/runAttendanceSessionOrgShadowSlotV1\(/g) ?? []
-    expect(runners).toHaveLength(4)
+    expect(runners).toHaveLength(6)
     const decisionHandlerAt = source.indexOf('async function resolveRequest(req,')
     expect(decisionHandlerAt).toBeGreaterThan(-1)
     const decisionAt = source.indexOf('runAttendanceSessionOrgShadowSlotV1(', decisionHandlerAt)
@@ -155,8 +153,8 @@ describe('AOI-0 call-site list: request boundary entries in the attendance plugi
     }
   })
 
-  it('row observations stay in the decision and cancel adapters, derivation in the stamp and route observation in the shared route wrapper', () => {
-    expect(source.match(/observeAttendanceSessionOrgShadowRowV1\(/g)).toHaveLength(2)
+  it('row observations stay in the edit, decision and cancel adapters, derivation in the stamp and route observation in the shared route wrapper', () => {
+    expect(source.match(/observeAttendanceSessionOrgShadowRowV1\(/g)).toHaveLength(3)
     expect(source.match(/observeAttendanceSessionOrgShadowDerivationV1\(/g)).toHaveLength(1)
     expect(source.match(/observeAttendanceSessionOrgShadowRouteV1\(/g)).toHaveLength(1)
     const derivationAt = source.indexOf('observeAttendanceSessionOrgShadowDerivationV1(')
@@ -164,10 +162,10 @@ describe('AOI-0 call-site list: request boundary entries in the attendance plugi
     expect(stampFunctionAt).toBeGreaterThan(-1)
     expect(source.slice(stampFunctionAt + 10, derivationAt)).not.toMatch(/\n\s*(async\s+)?function\s/)
     const observationAt = source.indexOf('observeAttendanceSessionOrgShadowRouteV1(')
-    const resolverAt = source.lastIndexOf('function resolveSelfServiceRoute(', observationAt)
+    const resolverAt = source.lastIndexOf('function resolveAttendanceRouteScope(', observationAt)
     expect(resolverAt).toBeGreaterThan(-1)
     expect(source.slice(resolverAt + 10, observationAt)).not.toMatch(/\n\s*(async\s+)?function\s/)
-    expect(source).toContain("resolveSelfServiceRoute(req, res, 'POST /api/attendance/punch', 'punch')")
+    expect(source).toContain("resolveAttendanceRouteScope(req, res, 'POST /api/attendance/punch', 'punch')")
   })
 
   it('the boundary handed to the core (cancel-round redemption) is the shadow-wrapped one: no-session calls are counted, not sampled', () => {

@@ -13,6 +13,7 @@ import {
 import { loadDatabaseFreshRecoveryAccess } from '../multitable/recovery-authorization-stability'
 import { canReadApprovalInstance } from '../services/approval-instance-readability'
 import {
+  canWithdrawUnreleasedHandoff,
   enqueueHandoffFlow,
   readHandoffFlows,
   reconcileHandoffFlows,
@@ -304,6 +305,7 @@ async function detail(req: Request, q: QueryFn, deps: Dependencies, s: Scope, id
   const items = await loadItems(q, id)
   const flows = await readHandoffFlows(q, id)
   const waitingForEntry = !!flows.entry && flows.entry.status !== 'released'
+  const canWithdrawWhileWaiting = waitingForEntry && await canWithdrawUnreleasedHandoff(q, flows.entry)
   const step = batch.steps[batch.step_index]
   const events = (
     await q(
@@ -378,7 +380,7 @@ async function detail(req: Request, q: QueryFn, deps: Dependencies, s: Scope, id
       permission.canHandle = false
       permission.canCorrect = false
       permission.canVoid = false
-      permission.canWithdraw = permission.canWithdraw && flows.entry?.status === 'returned'
+      permission.canWithdraw = permission.canWithdraw && canWithdrawWhileWaiting
     }
     if (item.status === 'active' && (!record.writable || record.approval || !record.available))
       canComplete = false
@@ -563,14 +565,21 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
           const actor = (await tx('SELECT actor_id FROM stock_prep_row_handoff_flows WHERE id=$1', [prior.id])).rows[0] as { actor_id: string } | undefined
           if (!actor || (!authorized.admin && actor.actor_id !== s.actor)) denied()
           await admitHandoffSelection(tx, authorized, items.filter((item) => item.status === 'active').map((item) => item.record_id))
-          flowId = await enqueueHandoffFlow(tx, { batchId: id, actorId: actor.actor_id, phase: input.phase, retryOf: prior.id })
+          const current = (deps.config ?? deploymentHandoffConfig)()
+          const config = current.configured && current.tenantId === batch.tenant_id
+            ? (input.phase === 'entry' ? current.entryFlow : current.completionCc)
+            : undefined
+          flowId = await enqueueHandoffFlow(tx, {
+            batchId: id, actorId: actor.actor_id, phase: input.phase, retryOf: prior.id, config,
+          })
           await tx('UPDATE stock_prep_row_handoffs SET version=version+1 WHERE id=$1', [id])
           await tx(`INSERT INTO stock_prep_row_handoff_events(operation_id,batch_id,actor_id,fingerprint,action,step_key)
             VALUES($1,$2,$3,$4,'flow_retry',$5)`, [op.id, id, op.actor, op.fingerprint, batch.steps[batch.step_index].key])
           return
         }
         const waitingForEntry = !!flows.entry && flows.entry.status !== 'released'
-        if (waitingForEntry && !(mode === 'change' && (body as RowInput).action === 'withdraw' && flows.entry?.status === 'returned'))
+        if (waitingForEntry && !(mode === 'change' && (body as RowInput).action === 'withdraw' &&
+          await canWithdrawUnreleasedHandoff(tx, flows.entry)))
           conflict('本次交接正在等待流程放行')
         if (mode === 'complete') {
           if (!batch.steps[batch.step_index].handlerUserIds.includes(s.actor)) denied()

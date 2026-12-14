@@ -297,14 +297,45 @@ suite('stock-preparation selected batch to native approval instance', () => {
     ).toEqual([{ recipient: reviewer }])
   })
 
-  it('concurrent creation plus dropped response binds one instance, freezes 3 IDs, and releases only once before downstream approval', async () => {
+  it('applies legacy material visibility to the shared summary and independent responses', async () => {
+    const templateId = await template([{
+      key: 'collect',
+      type: 'handler',
+      config: {
+        assigneeSources: [{ kind: 'static_user', userIds: [requester, reviewer] }],
+        handlerMode: 'all',
+        handlerWorkMode: 'independent',
+      },
+    }])
+    const selected = await batch()
+    const flowId = await enqueue(selected.id, {
+      templateId, nodeKey: 'collect', releaseOn: 'handler_completed', formDataMapping: { summary: 'batch.summary' },
+    })
+    await reconcileHandoffFlows(deps, flowId)
+    const instanceId = (await readHandoffFlows(q, selected.id)).entry!.instanceId!
+    await product.dispatchAction(instanceId,
+      { action: 'handle', fieldWrites: { summary: 'Checked' } },
+      { userId: reviewer, roles: ['user'] },
+    )
+    const bridge = new ApprovalBridgeService()
+    expect((await bridge.getApproval(instanceId, requester))?.independentHandlerResults)
+      .toMatchObject([{ actorId: reviewer, values: { summary: 'Checked' } }])
+
+    // A legacy binding can contain row identifiers in every field mapped from batch.summary.
+    await q("UPDATE approval_instances SET metadata=metadata-'stockPreparationMaterialIdsExcluded' WHERE id=$1", [instanceId])
+    const masked = await bridge.getApproval(instanceId, requester)
+    expect(masked?.formSnapshot).toEqual({})
+    expect(masked).not.toHaveProperty('independentHandlerResults')
+  })
+
+  it('concurrent creation plus dropped response binds one instance, summarizes three rows, and releases only once', async () => {
     const templateId = await template([reviewNode('review'), reviewNode('later', requester)])
     const selected = await batch()
     const id = await enqueue(selected.id, {
       templateId,
       nodeKey: 'review',
       releaseOn: 'human_approved',
-      formDataMapping: { summary: '{{batch.recordIds}}' },
+      formDataMapping: { summary: 'batch.summary' },
     })
     const read = vi
       .spyOn(ApprovalProductService.prototype, 'getApproval')
@@ -322,10 +353,11 @@ suite('stock-preparation selected batch to native approval instance', () => {
     expect(native.rows).toEqual([
       expect.objectContaining({
         id: first.instanceId,
-        form_snapshot: { summary: JSON.stringify(selected.ids) },
+        form_snapshot: { summary: '3 项物料' },
         metadata: expect.objectContaining({
           stockPreparationHandoffId: selected.id,
           stockPreparationFlowId: id,
+          stockPreparationMaterialIdsExcluded: true,
         }),
       }),
     ])
@@ -550,6 +582,7 @@ suite('stock-preparation selected batch to native approval instance', () => {
         actorId: requester,
         phase: 'entry',
         retryOf: previous,
+        config: { templateId, nodeKey: 'review', releaseOn: 'human_approved' },
       }),
     )
     expect(retry).not.toBe(previous)

@@ -56,6 +56,9 @@ const AOI0_HELPER_TOKENS = [
   'attendanceImportOrgSelectorValues', 'resolveAttendanceFixedScheduleRouteActorContext', 'resolveHolidayWritePayload',
   'readAttendanceSessionOrgSelectorsV1', 'resolveAttendanceFixedScheduleSelfRouteIdentity', 'resolveAttendanceRecordReadIdentity',
 ]
+const DISPLAY_RULE_OPTION = 'allowBuiltinRuleForDisplay:'
+const LENIENT_RULE_MODE = "loadDefaultRule(..., 'lenient')"
+const AOI8_TOKENS = [DISPLAY_RULE_OPTION, LENIENT_RULE_MODE]
 const FORM_NAMES = ['request-org-member', 'request-org-binding', 'org-header-read', 'helper-call', 'attendanceOrgId']
 // The 15 core files classified by the ADR census, plus the three that the round-3 request-shaped rule
 // adds: each reads `request.orgId` on a typed operation input named `request` (not an HTTP request).
@@ -103,7 +106,7 @@ describe('AOI ratchet: pins equal the source, cell by cell', () => {
   it('uses the ADR token lists (23 plugin + 6 helpers x 3 groups, 15 core, 13 discovery) plus the core getOrgId( row, the forms and the helpers', () => {
     expect(pins.schema).toBe(ratchet.PIN_SCHEMA)
     expect(ratchet.PIN_SCHEMA).toBe(4)
-    expect(pins.tokens.plugin).toEqual([...ADR_PLUGIN_TOKENS, ...AOI0_HELPER_TOKENS])
+    expect(pins.tokens.plugin).toEqual([...ADR_PLUGIN_TOKENS, ...AOI0_HELPER_TOKENS, ...AOI8_TOKENS])
     expect(pins.tokens.core).toEqual(ADR_CORE_TOKENS)
     expect(pins.tokens.discovery).toEqual(ADR_DISCOVERY_TOKENS)
     expect(pins.tokens.coreExtra).toEqual(['getOrgId('])
@@ -160,11 +163,152 @@ describe('AOI ratchet: pins equal the source, cell by cell', () => {
     expect(ratchet.renderPins(repoRoot, pins)).toBe(readFileSync(new URL('./attendance-org-isolation-ratchet.pins.json', import.meta.url), 'utf8').replace(/\r\n/g, '\n'))
   }, HEAVY)
 
-  it('carries no waiver, seal waiver or scan exclusion at introduction', () => {
-    expect(pins.waivers).toEqual([])
+  it('pins three direct AOI-8 helper options and six direct lenient rule reads', () => {
+    expect(pins.waivers).toEqual([
+      expect.objectContaining({ cell: 'plugin.ix|' + DISPLAY_RULE_OPTION, from: 0, to: 3 }),
+      expect.objectContaining({ cell: 'plugin.ix|' + LENIENT_RULE_MODE, from: 0, to: 6 }),
+    ])
+    expect(measured.plugin.ix[DISPLAY_RULE_OPTION]).toBe(3)
+    expect(measured.plugin.ix[LENIENT_RULE_MODE]).toBe(6)
+    expect(ratchet.countToken(`
+      resolveWorkContext({allowBuiltinRuleForDisplay: true})
+      resolveEffectiveCalendar(db, {['allowBuiltinRuleForDisplay']: !userId})
+      buildWorkContextPrefetch(db, {'allowBuiltinRuleForDisplay': true})
+    `, DISPLAY_RULE_OPTION)).toBe(3)
+    expect(ratchet.countToken(`
+      loadDefaultRule(db, org, 'site', 'lenient', posture)
+      loadDefaultRule(db, org, 'lenient', mode, posture)
+      someOtherCall(db, org, 'site', 'lenient', posture)
+    `, LENIENT_RULE_MODE)).toBe(1)
     expect(pins.sealWaivers).toEqual([])
     expect(pins.exclusions).toEqual([])
   })
+
+  it.each([
+    ['spread', 'resolveEffectiveCalendar(db, {...shared})'],
+    ['shared constant', 'const shared = {allowBuiltinRuleForDisplay: true}; resolveWorkContext(shared); resolveWorkContext(shared)'],
+    ['variable argument', 'buildWorkContextPrefetch(db, suppliedOptions)'],
+    ['member assignment', 'input.allowBuiltinRuleForDisplay = true'],
+    ['computed key variable', "const key = 'allowBuiltinRuleForDisplay'; resolveWorkContext({[key]: true})"],
+    ['shorthand variable', 'resolveWorkContext({allowBuiltinRuleForDisplay})'],
+    ['wrong argument', 'resolveEffectiveCalendar({allowBuiltinRuleForDisplay: true}, {})'],
+    ['unrelated call', 'otherHelper({allowBuiltinRuleForDisplay: true})'],
+  ])('refuses an indirect AOI-8 display option through %s', (_name, source) => {
+    expect(() => ratchet.countToken(source, DISPLAY_RULE_OPTION)).toThrow(/rule helper.*failing closed/)
+  })
+})
+
+describe('AOI-2 report resolver route set', () => {
+  it('rejects moving the resolver from a census route to a different registration', () => {
+    const oldCall = "await resolveAttendanceReportOrgV1(req, res, 'GET /api/attendance/report-fields')"
+    const settingsHandler = "      '/api/attendance/settings',\n      withPermission('attendance:admin', async (_req, res) => {"
+    expect(indexText).toContain(oldCall)
+    expect(indexText).toContain(settingsHandler)
+
+    const moved = indexText
+      .replace(oldCall, "'fixture-org'")
+      .replace(settingsHandler, settingsHandler
+        + "\n        await resolveAttendanceReportOrgV1(_req, res, 'GET /api/attendance/settings')")
+
+    expect(evaluateCommitted({ [IX]: moved }).problems).toEqual([
+      'AOI-2 report resolver route set changed. Missing pairs [GET /api/attendance/report-fields]. '
+      + 'Extra pairs [GET /api/attendance/settings]. '
+      + 'A later slice reusing resolveAttendanceReportOrgV1 must extend REPORT_RESOLVER_ROUTES in the same commit.',
+    ])
+  }, HEAVY)
+})
+
+describe('AOI-3 admin config resolver route set', () => {
+  const registration = '    context.api.http.addRoute' + '('
+  const aliases = ['approval-flows', 'leave-types', 'overtime-rules', 'payroll-cycles', 'payroll-templates', 'scheduler-scopes']
+    .map(path => `POST /api/attendance/${path}/:id/update`)
+
+  it.each([
+    ...['payroll-cycles/:id', 'payroll-cycles/:cycleId', 'Payroll-Cycles/:id', 'payroll-cycles/:id/'].map(path => ({
+      key: 'GET /api/attendance/payroll-cycles/:id', method: 'GET', path,
+      sql: `await db.query('SELECT * FROM attendance_payroll_cycles WHERE id = $1', [req.params.${path.split(':')[1].replace('/', '')}])`,
+      before: `${registration}\n      'GET',\n      '/api/attendance/payroll-cycles/:id',`,
+    })),
+    {
+      key: 'POST /api/attendance/leave-types/:id/update', method: 'POST', path: 'leave-types/:id/update',
+      sql: "await db.query('UPDATE attendance_leave_types SET name = $2 WHERE id = $1 RETURNING *', [req.params.id, req.body.name])",
+      before: "    addAttendanceIdUpdateRoute(context,\n      'PUT',\n      '/api/attendance/leave-types/:id',",
+    },
+    {
+      key: 'POST /api/attendance/scheduler-scopes/:id/update', method: 'POST', path: 'Scheduler-Scopes/:scopeId/update/',
+      sql: "await db.query('SELECT 1')",
+      before: "    addAttendanceIdUpdateRoute(context,\n      'PUT',\n      '/api/attendance/scheduler-scopes/:id',",
+    },
+  ])('rejects an earlier duplicate at $method /api/attendance/$path', ({ key, method, path, sql, before }) => {
+    expect(indexText).toContain(before)
+    const duplicate = `${registration}
+      '${method}',
+      '/api/attendance/${path}',
+      withPermission('attendance:admin', async (req, res) => {
+        const rows = ${sql}
+        res.json({ ok: true, data: rows[0] })
+      })
+    )
+
+`
+    expect(evaluateCommitted({ [IX]: indexText.replace(before, duplicate + before) }).problems).toEqual([
+      `AOI-3 admin config mount registered 2 times: ${key}.`,
+    ])
+  }, HEAVY)
+
+  it('rejects losing both shared update mounts even if an extra route calls the resolver', () => {
+    const update = "await resolveAttendanceAdminConfigOrgV1(req, res, 'PUT /api/attendance/leave-types/:id')"
+    const settings = "      '/api/attendance/settings',\n      withPermission('attendance:admin', async (_req, res) => {"
+    expect(indexText).toContain(update)
+    expect(indexText).toContain(settings)
+    const moved = indexText.replace(update, "'fixture-org'").replace(settings, settings
+      + "\n        await resolveAttendanceAdminConfigOrgV1(_req, res, 'GET /api/attendance/settings')")
+    expect(evaluateCommitted({ [IX]: moved }).problems).toEqual([
+      'AOI-3 admin config resolver route set changed. Missing pairs [POST /api/attendance/leave-types/:id/update, '
+      + 'PUT /api/attendance/leave-types/:id]. Extra pairs [GET /api/attendance/settings].',
+    ])
+  }, HEAVY)
+
+  it('rejects reporting a POST alias whose registration no longer forwards the PUT handler', () => {
+    const forwarded = "('POST', path + '/update', handler)"
+    expect(indexText).toContain(forwarded)
+    const changed = indexText.replace(forwarded, "('POST', path + '/update', otherHandler)")
+    expect(evaluateCommitted({ [IX]: changed }).problems).toEqual([
+      `AOI-3 admin config resolver route set changed. Missing pairs [${aliases.join(', ')}]. Extra pairs [].`,
+    ])
+  }, HEAVY)
+
+  it.each([
+    ['conditional forwarding', `    if (path !== '/api/attendance/leave-types/:id') {
+      ${registration.trimStart()}'POST', path + '/update', handler)
+    }`],
+    ['handler reassignment', `    if (path === '/api/attendance/overtime-rules/:id') {
+      handler = async (_req, res) => res.json({ ok: true, data: null })
+    }
+${registration}'POST', path + '/update', handler)`],
+  ])('rejects crediting the POST alias after %s', (_mutation, replacement) => {
+    const forwarded = `${registration}'POST', path + '/update', handler)`
+    expect(indexText).toContain(forwarded)
+    expect(evaluateCommitted({ [IX]: indexText.replace(forwarded, replacement) }).problems).toEqual([
+      `AOI-3 admin config resolver route set changed. Missing pairs [${aliases.join(', ')}]. Extra pairs [].`,
+    ])
+  }, HEAVY)
+
+  it('rejects crediting the update helper when a later declaration overrides it', () => {
+    const register = registration.trimStart()
+    const overwritten = appendIx(
+      'function addAttendanceIdUpdateRoute(context, method, path, handler) {',
+      `  ${register}method, path, handler)`,
+      "  if (method === 'PUT' && typeof path === 'string' && path.endsWith('/:id') && path !== '/api/attendance/leave-types/:id') {",
+      `    ${register}'POST', path + '/update', handler)`,
+      '  }',
+      '}',
+    )
+    const mounts = [...aliases, ...aliases.map(path => path.replace('POST', 'PUT').replace(/\/update$/, ''))]
+    expect(evaluateCommitted(overwritten).problems).toEqual([
+      `AOI-3 admin config resolver route set changed. Missing pairs [${mounts.join(', ')}]. Extra pairs [].`,
+    ])
+  }, HEAVY)
 })
 
 describe('AOI ratchet I1(a): the plugin file set is git ls-files plus require/import targets', () => {
@@ -1088,7 +1232,7 @@ describe('AOI ratchet: trades between comments and code', () => {
 
   it('header trade: deleting an x-org-id comment and adding a real header read raises the literal cell and the form cell', () => {
     const lines = indexText.split('\n')
-    const onlyHeader = (line: string) => [...ADR_PLUGIN_TOKENS, ...AOI0_HELPER_TOKENS].filter((token) => line.includes(token)).join() === 'x-org-id'
+    const onlyHeader = (line: string) => [...ADR_PLUGIN_TOKENS, ...AOI0_HELPER_TOKENS, ...AOI8_TOKENS].filter((token) => line.includes(token)).join() === 'x-org-id'
     const commentIndex = lineCommentWith(lines, onlyHeader)
     expect(commentIndex).toBeGreaterThan(0)
     lines[commentIndex] = "        const tradedHeaderOrg = req.headers['x-org-id']"

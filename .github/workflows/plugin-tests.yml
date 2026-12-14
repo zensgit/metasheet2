@@ -3207,6 +3207,8 @@ jobs:
             tests/integration/attendance-org-resolution-shadow.db.test.ts \
             tests/integration/attendance-session-org-shadow.db.test.ts \
             tests/integration/attendance-self-service-session-org.db.test.ts \
+            tests/integration/attendance-report-session-org.db.test.ts \
+            tests/integration/attendance-admin-config-session-org.db.test.ts \
             tests/integration/scratch-database-drain.db.test.ts \
             --reporter=dot
           # Global calendar policy validates every organization's live sources. Its
@@ -3217,6 +3219,7 @@ jobs:
             tests/integration/attendance-timezone-policy-routes.db.test.ts \
             tests/integration/attendance-business-trip.db.test.ts \
             tests/integration/attendance-multitimezone-browser.db.test.ts \
+            tests/integration/attendance-timezone-display-browser.db.test.ts \
             tests/integration/attendance-timezone-policy-write-routes.db.test.ts \
             tests/integration/attendance-timezone-target-routes.db.test.ts \
             tests/integration/attendance-timezone-read-context.db.test.ts \

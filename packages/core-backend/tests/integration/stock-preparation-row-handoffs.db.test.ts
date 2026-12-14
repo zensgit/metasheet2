@@ -15,6 +15,7 @@ import { getObjectFieldId, getObjectViewId } from '../../src/multitable/provisio
 import { MANUAL_ROW_KEY_V1_PREFIX } from '../../src/multitable/stock-preparation-manual-rows'
 import { ApprovalProductService } from '../../src/services/ApprovalProductService'
 import { reconcileHandoffFlows } from '../../src/multitable/stock-preparation-handoff-flow'
+import { ApprovalBridgeService } from '../../src/services/ApprovalBridgeService'
 import { createStockPreparationHandoffFlowDependencies } from '../../src/routes/stock-preparation-row-handoffs'
 
 const suite = process.env.DATABASE_URL ? describe.sequential : describe.skip
@@ -552,19 +553,19 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     ).toEqual({ status: 'failed' })
   })
 
-  it('keeps the original rows waiting for a native decision, then releases B and starts the frozen completion CC', async () => {
+  it('gates handoff on a native decision, protects the material list, and recovers blocked entry and CC', async () => {
     const product = new ApprovalProductService()
-    const makeTemplate = async (suffix: string, type: 'approval' | 'cc') => {
+    const makeTemplate = async (suffix: string, type: 'approval' | 'cc', automatic = false) => {
       const template = await product.createTemplate({
         key: `handoff-flow-${seed}-${suffix}`,
         name: `合成交接-${suffix}`,
         visibilityScope: { type: 'all', ids: [] },
-        formSchema: { fields: [] },
+        formSchema: { fields: [{ id: 'summary', label: '物料件数', type: 'text' }] },
         approvalGraph: {
           nodes: [
             { key: 'start', type: 'start', name: '开始', config: {} },
             { key: 'work', type, name: '办理', config: type === 'approval'
-              ? { assigneeSources: [{ kind: 'static_user', userIds: [x] }], approvalMode: 'single', emptyAssigneePolicy: 'error' }
+              ? { assigneeSources: [{ kind: 'static_user', userIds: [automatic ? a : x] }], approvalMode: 'single', emptyAssigneePolicy: 'error' }
               : { targetType: 'user', targetIds: [x] } },
             { key: 'end', type: 'end', name: '结束', config: {} },
           ],
@@ -572,7 +573,10 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
         },
       })
       flowTemplateIds.push(template.id)
-      await product.publishTemplate(template.id, { policy: { allowRevoke: true } })
+      await product.publishTemplate(template.id, { policy: {
+        allowRevoke: true,
+        ...(automatic ? { autoApproval: { mergeWithRequester: true, actorMode: 'original_approver' } } : {}),
+      } })
       return template.id
     }
     const entryTemplate = await makeTemplate('entry', 'approval')
@@ -583,7 +587,7 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
         { key: 'prep_entry', handlerUserIds: [a] },
         { key: 'process', handlerUserIds: [b], editableFieldKeys: ['material'] },
       ],
-      entryFlow: { templateId: entryTemplate, releaseOn: 'human_approved', nodeKey: 'work' },
+      entryFlow: { templateId: entryTemplate, releaseOn: 'human_approved', nodeKey: 'work', formDataMapping: { summary: 'batch.summary' } },
       completionCc: { templateId: ccTemplate },
     }
     const previousConfig = await import('node:fs/promises').then(fs => fs.readFile(conf, 'utf8'))
@@ -607,6 +611,8 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
 
       const instanceId = batch.flows.entry.instanceId
       const contextPath = '/api/multitable/stock-prep-flow-context/' + instanceId
+      const approval = new ApprovalBridgeService()
+      expect((await approval.getApproval(instanceId, x))?.formSnapshot).toEqual({ summary: '3 项物料' })
       const context = await get(contextPath, x).set('x-test-readonly', '1').set('x-test-sheet-only', '1').expect(200)
       expect(context.body.data.rows.map((item: { recordId: string }) => item.recordId)).toEqual(selected)
       expect(context.body.data).not.toHaveProperty('canHandle')
@@ -619,6 +625,14 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
         expect(masked.rows.map((item: { recordId: string }) => item.recordId)).toEqual([selected[0], selected[2]])
         expect(masked.fields.map((field: { id: string }) => field.id)).not.toContain(fields.material)
         expect(masked.rows.every((item: { values: Record<string, unknown> }) => !(fields.material in item.values))).toBe(true)
+        // A historical approval stored the identifier list before the repair. Its frozen inputs
+        // remain available to execution but the list, detail and action echoes cannot render them.
+        await q(`UPDATE approval_instances SET form_snapshot=$2::jsonb,
+          metadata=metadata-'stockPreparationMaterialIdsExcluded' WHERE id=$1`, [instanceId, JSON.stringify({ summary: selected.join('\n') })])
+        expect((await approval.getApproval(instanceId, x))?.formSnapshot).toEqual({})
+        expect((await product.getApproval(instanceId, x))?.formSnapshot).toEqual({})
+        const inbox = await approval.listApprovals({ actorId: x, tab: 'todo' })
+        expect(inbox.data.find((item) => item.id === instanceId)?.formSnapshot).toEqual({})
       } finally {
         await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND subject_id=$2', [sheet, x])
         await q('DELETE FROM field_permissions WHERE sheet_id=$1 AND subject_id=$2', [sheet, x])
@@ -673,6 +687,46 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
       expect((await post(path + '/' + returned.id + '/retry-flow', a, {
         operationId: randomUUID(), expectedVersion: returned.version, phase: 'entry', expectedFlowId: returned.flows.entry.id,
       })).status).toBe(409)
+
+      const automaticTemplate = await makeTemplate('automatic', 'approval', true)
+      writeFileSync(conf, JSON.stringify({ ...config, entryFlow: { ...config.entryFlow, templateId: automaticTemplate },
+        completionCc: { templateId: randomUUID() } }))
+      const blockedIds = ['z', 'y', 'x'].map((suffix) => `${sheet}-blocked-${suffix}`)
+      for (const id of blockedIds) await q('INSERT INTO meta_records(id,sheet_id,data,created_by,version) VALUES($1,$2,$3::jsonb,$4,1)',
+        [id, sheet, JSON.stringify({ [fields.material]: id, [fields.active]: true, [fields.idempotencyKey]: MANUAL_ROW_KEY_V1_PREFIX + id }), a])
+      const createBlocked = async (ids: string[]) => {
+        const result = (await post(path, a, { operationId: randomUUID(), recordIds: ids }).expect(200)).body.data
+        await reconcileHandoffFlows(createStockPreparationHandoffFlowDependencies(), result.flows.entry.id)
+        const blocked = (await get(path + '/' + result.id, a).expect(200)).body.data
+        expect(blocked.flows.entry).toMatchObject({ status: 'blocked', errorCode: 'HANDOFF_FLOW_NO_NODE_EVIDENCE' })
+        return blocked
+      }
+      const toWithdraw = await createBlocked(blockedIds.slice(0, 1))
+      expect(toWithdraw.rows[0].canWithdraw).toBe(true)
+      await mutate(toWithdraw.id, blockedIds[0], a, toWithdraw.rows[0].version, 'withdraw').expect(200)
+
+      const blocked = await createBlocked(blockedIds)
+      writeFileSync(conf, JSON.stringify(config))
+      const retry = (current: typeof blocked, phase: 'entry' | 'completion_cc', actor: string) => post(path + '/' + current.id + '/retry-flow', actor, {
+        operationId: randomUUID(), expectedVersion: current.version, phase, expectedFlowId: (phase === 'entry' ? current.flows.entry : current.flows.completionCc).id,
+      })
+      let corrected = (await retry(blocked, 'entry', a).expect(200)).body.data
+      expect(corrected.flows.entry).toMatchObject({ templateId: entryTemplate, status: 'pending', attemptNo: 2 })
+      expect(corrected.rows.map((item: { recordId: string }) => item.recordId)).toEqual(blockedIds)
+      await product.dispatchAction(corrected.flows.entry.instanceId, { action: 'approve' }, { userId: x, roles: [] })
+      await reconcileHandoffFlows(createStockPreparationHandoffFlowDependencies(), corrected.flows.entry.id)
+      corrected = (await get(path + '/' + corrected.id, b).expect(200)).body.data
+      for (const id of blockedIds) corrected = (await mutate(corrected.id, id, b, row(corrected, id).version, 'skip').expect(200)).body.data
+      corrected = (await post(path + '/' + corrected.id + '/complete', b, {
+        operationId: randomUUID(), expectedVersion: corrected.version,
+      }).expect(200)).body.data
+      expect(corrected.flows.completionCc).toMatchObject({ status: 'blocked', errorCode: 'HANDOFF_FLOW_TEMPLATE_UNAVAILABLE' })
+      const recovered = (await retry(corrected, 'completion_cc', b).expect(200)).body.data
+      expect(recovered.flows.completionCc).toMatchObject({ status: 'completed', templateId: ccTemplate, attemptNo: 2 })
+      await retry(corrected, 'completion_cc', b).expect(409)
+      expect((await q(`SELECT count(*)::int AS count FROM approval_records r
+        JOIN stock_prep_row_handoff_flows f ON f.instance_id=r.instance_id
+        WHERE f.batch_id=$1 AND f.phase='completion_cc' AND r.action='cc'`, [corrected.id])).rows).toEqual([{ count: 1 }])
     } finally {
       writeFileSync(conf, previousConfig)
     }

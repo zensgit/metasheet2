@@ -6,6 +6,7 @@
  */
 
 import { Logger } from '../core/logger'
+import { loadLegacyHandoffFormMasks, maskLegacyHandoffForm } from './stock-prep-approval-form-visibility'
 import { pool } from '../db/pg'
 import {
   createPlmApprovalInstanceId,
@@ -1013,12 +1014,14 @@ export class ApprovalBridgeService {
       outcomeUnseenInstanceIds = new Set(outcomeResult.rows.map((row) => row.id))
     }
 
+    const handoffMasks = await loadLegacyHandoffFormMasks(pool.query.bind(pool), instancesResult.rows)
     const data = instancesResult.rows.map((row) => {
       const dto = toUnifiedDTO(
         row,
         assignmentsByInstance.get(row.id) || [],
         row.published_definition_id ? runtimeGraphsByDefinition.get(row.published_definition_id) ?? null : null,
       )
+      dto.formSnapshot = maskLegacyHandoffForm(dto.formSnapshot ?? null, handoffMasks.get(row.id))
       if (readInstanceIds) {
         dto.isRead = readInstanceIds.has(row.id)
       }
@@ -1186,15 +1189,17 @@ export class ApprovalBridgeService {
       const frozen = versionResult.rows[0]?.form_schema
       if (frozen) dto.formSchema = frozen as unknown as FormSchema
     }
+    const queryFn = (sql: string, params?: unknown[]) => pool!.query(sql, params)
+    const handoffMask = (await loadLegacyHandoffFormMasks(queryFn, [row])).get(row.id)
     // Personal submissions remain separate from the shared form. Apply the same active-node
     // mask as the revision API and only include known fields from the pinned schema.
-    if (viewerUserId && dto.formSchema && detailRuntimeGraph) {
+    if (viewerUserId && dto.formSchema && detailRuntimeGraph && handoffMask !== null) {
       const keys = (detailRuntimeGraph.nodes ?? []).flatMap(node =>
         node?.type === 'handler' && typeof node.key === 'string'
         && (node.config as { handlerWorkMode?: string } | undefined)?.handlerWorkMode === 'independent' ? [node.key] : [])
       if (keys.length) {
         const access = resolveFieldAccessAtNodes(detailRuntimeGraph, collectActiveNodeKeys(row.current_node_key, row.metadata))
-        const visible = dto.formSchema.fields.filter(field => access.get(field.id) !== 'hidden'
+        const visible = dto.formSchema.fields.filter(field => !handoffMask?.has(field.id) && access.get(field.id) !== 'hidden'
           && !['detail', 'attachment', 'record-link', 'department', 'explanation'].includes(field.type)).map(field => field.id)
         const results = await pool.query<NonNullable<UnifiedApprovalDTO['independentHandlerResults']>[number]>(
           `SELECT v.node_key AS "nodeKey", v.node_entry_epoch AS "entryEpoch",
@@ -1212,9 +1217,8 @@ export class ApprovalBridgeService {
     }
     // FWB-0 Layer 2 P1-1: redact stored linked record ids unless the viewer has fresh target authz.
     if (dto?.formSnapshot) {
-      const queryFn = (sql: string, params?: unknown[]) => pool!.query(sql, params)
       dto.formSnapshot = await projectRecordLinkFormSnapshotForViewer(
-        dto.formSnapshot,
+        maskLegacyHandoffForm(dto.formSnapshot, handoffMask),
         dto.formSchema ?? null,
         viewerUserId,
         queryFn,

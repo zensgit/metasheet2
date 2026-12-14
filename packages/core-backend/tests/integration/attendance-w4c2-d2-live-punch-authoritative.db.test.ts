@@ -147,7 +147,7 @@ describeIfDatabase('W4C-2 Gate D2 — authoritative live_punch writer (real DB)'
       legacyAdapters: {
         applyLivePunchLegacy: (trx, args) => {
           spies.applyLivePunchLegacy += 1
-          return adapters.applyLivePunchProjectionLegacyV1(trx, args, (input: unknown) =>
+          return adapters.applyLivePunchProjectionLegacyV1(trx, { ...args, enforceSessionOrg: false }, (input: unknown) =>
             applyAttendanceInOutMergePolicyPureV1(
               input as Parameters<typeof applyAttendanceInOutMergePolicyPureV1>[0],
             ),
@@ -158,18 +158,18 @@ describeIfDatabase('W4C-2 Gate D2 — authoritative live_punch writer (real DB)'
           return adapters.insertLivePunchEventV1(trx, args)
         },
         deriveLivePunchWorkDateResolution: (trx, args) =>
-          adapters.deriveLivePunchWorkDateResolutionV1(trx, args),
+          adapters.deriveLivePunchWorkDateResolutionV1(trx, { ...args, enforceSessionOrg: false }),
         applyScheduledAbsenceLegacy: async () => [],
         resolveLiveCandidate: (trx, args) => adapters.resolveW4LiveCandidateInTransactionV1(trx, args),
         resolveScheduledCandidate: async () => ({ kind: 'unresolved' as const }),
-        buildShadowFrozenContext: (trx, args) => adapters.buildW4ShadowFrozenContextV1(trx, args),
+        buildShadowFrozenContext: (trx, args) => adapters.buildW4ShadowFrozenContextV1(trx, { ...args, enforceSessionOrg: false }),
         // W7-1b: the issuance seam is now a REQUIRED adapter (folded into the
         // same fail-closed gate). With no posture row — this suite never writes
         // one — the real seam takes the legacy arm, so this fixture reproduces
         // exactly that and the suite keeps measuring what it already measured.
         issueFrozenContext: async (trx, args) => ({
           arm: 'legacy' as const,
-          context: await adapters.buildW4ShadowFrozenContextV1(trx, args),
+          context: await adapters.buildW4ShadowFrozenContextV1(trx, { ...args, enforceSessionOrg: false }),
           reason: null,
         }),
       },
@@ -281,6 +281,7 @@ describeIfDatabase('W4C-2 Gate D2 — authoritative live_punch writer (real DB)'
         },
       }
       return (await adapters.deriveLivePunchWorkDateResolutionV1(shaped, {
+        enforceSessionOrg: false,
         orgId: seed.orgId,
         userId: seed.userId,
         occurredAt: occurredAtResolved,
@@ -339,6 +340,7 @@ describeIfDatabase('W4C-2 Gate D2 — authoritative live_punch writer (real DB)'
       })
       if (resolution?.kind === 'resolved' && resolution?.shiftId) {
         context = await adapters.buildW4ShadowFrozenContextV1(shaped, {
+          enforceSessionOrg: false,
           orgId: seed.orgId,
           userId: seed.userId,
           workDate: String(resolution.workDate),

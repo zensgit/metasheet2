@@ -622,7 +622,10 @@ function globalHistoryFlagsInSource() {
   // only survives in a comment or a message is not mistaken for a reader, and a new reader file joins the
   // population by itself. Today the family is exactly the shadow switch, the enforce switch and the job
   // fan-out switch; the plugin's older env flags (no `_V1` suffix) stay out of scope.
-  const attendanceSessionOrg = grepAttendancePluginEnvReads('ATTENDANCE_[A-Z_0-9]+_V1')
+  const attendanceSessionOrg = [
+    ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', attendancePluginSourceFiles()),
+    ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', [ATTENDANCE_CORE_MEMBERSHIP]),
+  ]
   return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
 }
 
@@ -780,6 +783,7 @@ test('leave cancel-round launch flag: registered against the plugin reader, exac
 // Attendance org isolation (ADR census-and-adr v3.1 §3.4, AOI-0). Reads of the plugin's `_V1` switches in the
 // entry file and every non-test lib file: `process.env.NAME` only, so a name in a comment or a message is not a
 // reader. Node's own file APIs, not grep, so the scan reads the same bytes on every platform.
+const ATTENDANCE_CORE_MEMBERSHIP = 'packages/core-backend/src/attendance/notification-membership.ts'
 const ATTENDANCE_PLUGIN_LIB_DIR = 'plugins/plugin-attendance/lib'
 const ATTENDANCE_SESSION_ORG_LIB = `${ATTENDANCE_PLUGIN_LIB_DIR}/attendance-session-org.cjs`
 
@@ -791,10 +795,10 @@ function attendancePluginSourceFiles() {
   return [ATTENDANCE_PLUGIN_SOURCE, ...libFiles]
 }
 
-function grepAttendancePluginEnvReads(namePattern) {
+function grepAttendanceEnvReads(namePattern, files) {
   const pattern = new RegExp(`process\\.env\\.(${namePattern})(?![A-Z_0-9])`, 'g')
   const names = new Set()
-  for (const file of attendancePluginSourceFiles()) {
+  for (const file of files) {
     const text = readFileSync(path.join(REPO_ROOT, file), 'utf8')
     for (const match of text.matchAll(pattern)) names.add(match[1])
   }
@@ -808,11 +812,27 @@ function readAttendanceLibFunctionBody(file, name) {
 }
 
 test('attendance org isolation: the _V1 read scan finds exactly the three registered switches', () => {
-  assert.deepEqual(grepAttendancePluginEnvReads('ATTENDANCE_[A-Z_0-9]+_V1'), [
+  assert.deepEqual(grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', [ATTENDANCE_CORE_MEMBERSHIP]), ['ATTENDANCE_SESSION_ORG_ENFORCE_V1'])
+  assert.deepEqual(grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', attendancePluginSourceFiles()), [
     'ATTENDANCE_JOB_ORG_FANOUT_V1',
     'ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1',
     'ATTENDANCE_SESSION_ORG_ENFORCE_V1',
   ])
+})
+
+test('attendance org isolation: core reads only the registered enforce switch at its canonical site', () => {
+  const coreDir = 'packages/core-backend/src'
+  const flags = 'ATTENDANCE_SESSION_ORG_ENFORCE_V1|ATTENDANCE_SESSION_ORG_SHADOW_V2|ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1'
+  const reads = new RegExp(`\\bprocess\\s*\\.\\s*env\\s*(?:\\.\\s*(${flags})(?![\\w$])|\\[\\s*(['"])(${flags})\\2\\s*\\])`, 'g')
+  const hits = []
+  for (const filename of readdirSync(path.join(REPO_ROOT, coreDir), { recursive: true })) {
+    if (!/\.(?:[cm]?[jt]sx?|vue)$/.test(filename)) continue
+    const file = `${coreDir}/${filename.split(path.sep).join('/')}`
+    for (const match of readRepoSource(file).matchAll(reads)) {
+      hits.push([file, match[1] ?? match[3]])
+    }
+  }
+  assert.deepEqual(hits, [[ATTENDANCE_CORE_MEMBERSHIP, 'ATTENDANCE_SESSION_ORG_ENFORCE_V1']])
 })
 
 test('attendance org isolation: enforce and job fan-out switches are exact literal true at their readers', () => {
@@ -828,7 +848,12 @@ test('attendance org isolation: enforce and job fan-out switches are exact liter
     assert.equal(spec.danger, 'high')
     assert.deepEqual(spec.dependsOn, [], 'neither switch depends on the other (ADR §2.6, §3.4)')
     assert.deepEqual(spec.conflictsWith, [])
-    assert.equal(spec.source, `${ATTENDANCE_SESSION_ORG_LIB}#${reader}`)
+    const sources = [`${ATTENDANCE_SESSION_ORG_LIB}#${reader}`]
+    if (key === 'ATTENDANCE_SESSION_ORG_ENFORCE_V1') {
+      sources.push(`${ATTENDANCE_CORE_MEMBERSHIP}#${reader}`)
+      assert.ok(readRepoSource(ATTENDANCE_CORE_MEMBERSHIP).includes(`export function ${reader}(): boolean {\n  return process.env.${key} === 'true'\n}`))
+    }
+    assert.deepEqual(spec.source.split('; '), sources)
     // The reader's own comparison, read from source: a reader that trims, folds case or goes through the
     // plugin's lenient parseBoolean fails here.
     assert.equal(readAttendanceLibFunctionBody(ATTENDANCE_SESSION_ORG_LIB, reader), `return process.env.${key} === 'true'`)

@@ -29,7 +29,7 @@
         <a v-if="flow.instanceId" :href="'/approvals/' + encodeURIComponent(flow.instanceId)">{{ t('查看流程及原始物料', 'View workflow and original materials') }}</a>
         <button v-if="flow.phase === 'entry' ? batch.canRetryEntryFlow : batch.canRetryCompletionCc"
           :disabled="busy" @click="retryFlow(flow)">{{ t('重试本流程', 'Retry workflow') }}</button>
-        <p v-if="flow.status === 'blocked'">{{ t('流程未能继续，请核对模板与相关人员的当前权限后重试。', 'The workflow could not continue. Check its template and current participant access, then retry.') }}</p>
+        <p v-if="flow.status === 'blocked'">{{ t('流程未能继续，请核对当前模板配置和人员权限后重试。可撤回的物料会显示撤回操作。', 'The workflow could not continue. Check the current template configuration and participant access before retrying. Materials that can be withdrawn show a Withdraw action.') }}</p>
         <p v-else-if="flow.status === 'returned' && flow.phase === 'entry'">{{ t('流程已退回，可重新发起，或撤回原物料。', 'The workflow was returned. Retry it or withdraw the original materials.') }}</p>
       </div>
       <ul>
