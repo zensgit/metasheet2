@@ -14,6 +14,7 @@ type Parameter = {
 }
 type Operation = {
   operationId?: string
+  requestBody?: { required?: boolean }
   security?: Array<Record<string, string[]>>
   parameters?: Parameter[]
   responses?: Record<string, { content?: Record<string, { schema?: unknown }> }>
@@ -140,6 +141,29 @@ describe('Task OpenAPI parity', () => {
   beforeAll(() => {
     routes = readRoutes()
     source = readSource()
+  })
+
+  it('accepts an optional pending completion condition and documents stale or malformed writes', () => {
+    const ajv = new Ajv({ strict: false, validateFormats: false })
+    ajv.addSchema(source, 'tasks')
+    const valid = ajv.getSchema('tasks#/paths/~1api~1tasks~1{id}~1complete/post/requestBody/content/application~1json/schema')
+    expect(valid).toBeTypeOf('function')
+    const pending = { version: 1, completionMode: 'all' }
+    expect(valid!({})).toBe(true)
+    expect(valid!({ pending })).toBe(true)
+    expect(valid!({ pending: { ...pending, completionMode: 'any' } })).toBe(true)
+    for (const value of [
+      null, [], {}, { version: 1 }, { completionMode: 'all' }, { ...pending, completionMode: 'other' },
+      ...[0, -1, 1.5, '1', Number.MAX_SAFE_INTEGER + 1].map(version => ({ ...pending, version })),
+    ]) {
+      expect(valid!({ pending: value })).toBe(false)
+    }
+    const operation = source.paths['/api/tasks/{id}/complete'].post as Operation
+    expect(operation.requestBody?.required).toBe(false)
+    for (const status of ['409', '422']) {
+      expect(operation.responses?.[status]?.content?.['application/json']?.schema)
+        .toEqual({ $ref: '#/components/schemas/TaskError' })
+    }
   })
 
   it('rejects enabling daily reminders while explicitly clearing the time zone', () => {

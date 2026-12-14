@@ -32630,9 +32630,20 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description For completion from My to-dos, send pending with the observed version and mode. This requires read and write access and an unfinished assignment for the caller. Omit pending for regular completion. */
+        requestBody?: {
+            content: {
+                "application/json": {
+                    pending?: {
+                        version: number;
+                        /** @enum {string} */
+                        completionMode: "all" | "any";
+                    };
+                };
+            };
+        };
         responses: {
-            /** @description Task completion state and version */
+            /** @description Task completion state and version. In all mode, done can be false after the caller succeeds while other assignments remain open. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -32660,7 +32671,16 @@ export interface operations {
                     "application/json": components["schemas"]["TaskError"];
                 };
             };
-            /** @description Unprocessable entity */
+            /** @description PENDING_CHANGED when the version, mode, open state or assignment has changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description INVALID_PENDING for malformed conditions or ORG_MISSING for a session without an organization */
             422: {
                 headers: {
                     [name: string]: unknown;
