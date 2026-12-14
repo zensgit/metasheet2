@@ -484,11 +484,6 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /api/approvals/{id}/inbox-decision:
-    parameters:
-      - in: path
-        name: id
-        required: true
-        schema: { type: string }
     get:
       operationId: previewApprovalInboxDecision
       tags: [Approvals]
@@ -496,6 +491,11 @@ paths:
       description: Requires current approval read and act rights in the session organization. Open the detail page if a preview is unavailable.
       security:
         - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
       responses:
         '200':
           description: Current decision and its exact binding
@@ -521,6 +521,11 @@ paths:
       description: Send the unchanged binding from the preview. A rejection ends the application. Check details before retrying after an uncertain result.
       security:
         - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
       requestBody:
         required: true
         content:

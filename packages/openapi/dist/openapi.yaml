@@ -15639,12 +15639,6 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /api/approvals/{id}/inbox-decision:
-    parameters:
-      - in: path
-        name: id
-        required: true
-        schema:
-          type: string
     get:
       operationId: previewApprovalInboxDecision
       tags:
@@ -15655,6 +15649,12 @@ paths:
         organization. Open the detail page if a preview is unavailable.
       security:
         - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
       responses:
         '200':
           description: Current decision and its exact binding
@@ -15698,6 +15698,12 @@ paths:
         application. Check details before retrying after an uncertain result.
       security:
         - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
       requestBody:
         required: true
         content:
