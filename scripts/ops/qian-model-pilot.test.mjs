@@ -284,3 +284,24 @@ test('capture digest binds question order and wording while preserving legacy of
   assert.equal(evaluate(cases, { responses }).counts.responses.missing, 200)
   assert.equal(evaluate(cases, capture).counts.responses.missing, 200)
 })
+
+test('transfer binds a separate 100-question synthetic set with unique IDs and questions', async t => {
+  const rows = JSON.parse(readFileSync(new URL('./fixtures/qian-p33-transfer.json', import.meta.url)))
+  const digest = questionSetSha256(rows)
+  const offline = await runPilot(['--set', 'transfer'], safeOnly(t))
+  assert.equal(offline.questionSetSha256, digest)
+  assert.equal(offline.maxQuestions, 100)
+  assert.equal(offline.attempted, 0)
+  const normalize = q => q.toLowerCase().normalize('NFKC').replace(/[\s\p{P}]/gu, '')
+  const previous = new Set([...cases, ...holdout, ...validation].map(r => normalize(r.question)))
+  const responses = rows.map(({ id, question, expectedIntent }, i) => {
+    assert.equal(id, 'trial-' + String(i + 1).padStart(3, '0'))
+    assert(!previous.has(normalize(question)))
+    previous.add(normalize(question))
+    return { id, intent: expectedIntent, latencyMs: 1, available: true }
+  })
+  const capture = { execution: 'synthetic', questionSetSha256: digest, responses }
+  assert.equal(evaluate(rows, capture).ok, true)
+  assert.equal(evaluate(rows, { ...capture, questionSetSha256: validationDigest }).ok, false)
+  assert.equal(evaluate(rows, { ...capture, responses: responses.slice(1) }).ok, false)
+})

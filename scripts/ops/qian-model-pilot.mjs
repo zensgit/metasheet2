@@ -18,6 +18,10 @@ const validation = {
   fixture: './fixtures/qian-nlu-purchase-validation.json', size: 60,
   digest: validationQuestionDigest,
 }
+const transfer = {
+  fixture: './fixtures/qian-p33-transfer.json', size: 100,
+  digest: 'e505b4dc3992d7ed8dc6f0133ec4cd035eae020c524a5693a789b7caf03bb75b',
+}
 const scope = 'qian-synthetic-only'
 const defaultIntervalMs = 2100 // Below the default 30 requests per minute.
 const error = code => ({ ok: false, codes: [code], attempted: 0 })
@@ -85,6 +89,7 @@ export async function runPilot(args, { fetchImpl = fetch, readIdentity = readTes
     if (Object.values(values).some(entries => entries.length !== 1 || !entries[0].trim())) return error('INVALID_ARGUMENTS')
     if (values.set) {
       if (values.set[0] === 'holdout') selected = holdout
+      else if (values.set[0] === 'transfer') selected = transfer
       else if (values.set[0] === 'validation') selected = validation
       else return error('INVALID_ARGUMENTS')
     }

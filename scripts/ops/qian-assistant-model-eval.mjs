@@ -26,9 +26,9 @@ export function questionSetSha256(cases) {
 // legacy captures that predate the question digest.
 export function rulesForCases(cases) {
   const first = cases?.[0]?.id
-  const prefix = (typeof first === 'string' && first.match(/^(?:probe|check)-/)?.[0]) || 'qian-'
+  const prefix = (typeof first === 'string' && first.match(/^(?:probe|check|trial)-/)?.[0]) || 'qian-'
   const requiresDigest = prefix !== 'qian-'
-  const maxQuestions = requiresDigest ? 60 : 200
+  const maxQuestions = prefix === 'trial-' ? 100 : requiresDigest ? 60 : 200
   return {
     maxQuestions,
     requiresDigest,
@@ -36,7 +36,7 @@ export function rulesForCases(cases) {
       if (typeof id !== 'string' || !id.startsWith(prefix)) return false
       const serial = id.slice(prefix.length)
       return /^[0-9]{3}$/.test(serial)
-        && (prefix !== 'check-' || (Number(serial) >= 1 && Number(serial) <= maxQuestions))
+        && ((prefix !== 'check-' && prefix !== 'trial-') || (Number(serial) >= 1 && Number(serial) <= maxQuestions))
     },
   }
 }
