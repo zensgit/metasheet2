@@ -63,6 +63,12 @@ describe('AttendanceView server clock and aligned rules', () => {
     return [...container.querySelectorAll('.attendance__calendar-cell--today')]
       .map(cell => cell.getAttribute('title')?.split(' · ')[0])
   }
+  function calendarTitle() { return container.querySelector('.attendance__calendar-label')?.textContent }
+  function lastHistoryRange() {
+    const query = requests.filter(url => url.pathname === '/api/attendance/records' && url.searchParams.get('pageSize') !== '1')
+      .at(-1)?.searchParams
+    return [query?.get('from'), query?.get('to')]
+  }
   function button(label: string) {
     const found = [...container.querySelectorAll('button')].find(el => el.textContent?.trim() === label)
     expect(found, label).toBeTruthy()
@@ -134,6 +140,65 @@ describe('AttendanceView server clock and aligned rules', () => {
     expect(time()).toBe('10:00:01')
     expect(calendarTodayDates()).toEqual(['2026-04-15'])
     expect(requests.filter(url => url.pathname === '/api/attendance/records' && url.searchParams.get('pageSize') === '1')).toHaveLength(1)
+  })
+  it.each([
+    { ruleZone: 'America/Los_Angeles', deviceLocal: '2026-06-01T11:00:00', workDate: '2026-05-31', month: 'May 2026',
+      historyFrom: '2026-05-02', visibleRange: ['2026-04-27', '2026-05-31'] },
+    { ruleZone: 'Asia/Taipei', deviceLocal: '2026-05-31T20:00:00', workDate: '2026-06-01', month: 'June 2026',
+      historyFrom: '2026-05-01', visibleRange: ['2026-06-01', '2026-07-05'] },
+  ])('issue #6038: opens the $ruleZone work month with its record highlighted across a month boundary', async ({ ruleZone, deviceLocal, workDate, month, historyFrom, visibleRange }) => {
+    // The same instant falls on Sunday in Los Angeles and on the first Monday
+    // of June in Taipei. Local wall dates also make the case portable across CI zones.
+    vi.setSystemTime(new Date(deviceLocal))
+    serverEpoch = Date.parse('2026-06-01T03:00:00Z') - mono
+    zone = ruleZone
+    const record = { id: 'month-end-punch', user_id: 'clock-user', work_date: workDate, status: 'late', work_minutes: 397 }
+    const original = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (...args) => {
+      const url = new URL(String(args[0]), 'http://fixture.invalid')
+      if (url.pathname !== '/api/attendance/records') return original(...args)
+      requests.push(url)
+      const items = url.searchParams.get('from')! <= workDate && workDate <= url.searchParams.get('to')! ? [record] : []
+      return response({ ok: true, data: { items, total: items.length } })
+    })
+    await mount()
+    expect(greeting()).toContain(workDate)
+    expect(calendarTitle()).toBe(month)
+    expect(calendarTodayDates()).toEqual([workDate])
+    const todayCell = container.querySelector('.attendance__calendar-cell--today')!
+    expect(todayCell.classList.contains('attendance__calendar-cell--muted')).toBe(false)
+    expect(todayCell.classList.contains('attendance__calendar-cell--late')).toBe(true)
+    expect(todayCell.getAttribute('title')).toContain('397 min')
+    expect(lastHistoryRange()).toEqual([historyFrom, '2026-06-01'])
+    const calendar = requests.filter(url => url.pathname === '/api/attendance/effective-calendar').at(-1)?.searchParams
+    expect([calendar?.get('from'), calendar?.get('to')]).toEqual(visibleRange)
+  })
+  it.each([false, true])('at attendance month rollover follows the work date until the employee selects a month (selected=%s)', async selected => {
+    vi.setSystemTime(new Date('2026-05-31T23:59:59'))
+    serverEpoch = Date.parse('2026-05-31T15:59:59Z') - mono
+    await mount()
+    expect(calendarTitle()).toBe('May 2026')
+    if (selected) {
+      button('Prev').click(); await flush()
+      expect(calendarTitle()).toBe('April 2026')
+    }
+    await tick(1_000)
+    expect(greeting()).toContain('2026-06-01')
+    expect(calendarTitle()).toBe(selected ? 'April 2026' : 'June 2026')
+    button('Refresh').click(); await flush()
+    expect(calendarTitle()).toBe(selected ? 'April 2026' : 'June 2026')
+    if (selected) expect(lastHistoryRange()).toEqual(['2026-04-01', '2026-04-30'])
+  })
+  it('applies a manually entered history end date to the calendar month on Refresh', async () => {
+    await mount()
+    const end = container.querySelector<HTMLInputElement>('#attendance-to-date')!
+    end.value = '2026-05-09'
+    end.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(calendarTitle()).toBe('April 2026')
+    button('Refresh').click(); await flush()
+    expect(calendarTitle()).toBe('May 2026')
+    expect(lastHistoryRange()[1]).toBe('2026-05-09')
   })
   it('explains calendar failure without exposing the server message and clears it on refresh', async () => {
     const original = vi.mocked(apiFetch).getMockImplementation()!

@@ -3945,9 +3945,82 @@ components:
         - id
         - name
         - type
+    MultitableTemplateBatchWorkflow:
+      type: object
+      additionalProperties: false
+      required: [version, definitionId, fields, workflow, handlerResults]
+      description: >-
+        Optional configuration-only payload for same-instance reuse. Template descriptors use local
+        field IDs; pending installed proposals use destination field IDs. Workflow/definition IDs
+        refer to existing native publications. No records, source sheet IDs, permissions, assignee
+        IDs or form values are copied. Installation only stores a proposal for explicit review.
+      properties:
+        version: { type: integer, enum: [1] }
+        definitionId: { type: string, nullable: true, format: uuid }
+        fields:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/MultitableBatchResultField' }
+        workflow:
+          type: object
+          additionalProperties: false
+          properties:
+            templateId: { type: string, nullable: true, minLength: 1, maxLength: 200 }
+            groupFieldIds: { type: array, maxItems: 3, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 200 } }
+            ownerFieldId: { type: string, nullable: true, minLength: 1, maxLength: 200 }
+        handlerResults:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [definitionId, byNode]
+          properties:
+            definitionId: { type: string, format: uuid, description: Must match the captured published definition. }
+            byNode:
+              type: object
+              maxProperties: 50
+              description: Absent nodes inherit defaults. Empty lists explicitly request no per-record results.
+              additionalProperties:
+                type: array
+                maxItems: 20
+                items: { $ref: '#/components/schemas/MultitableBatchResultField' }
+    MultitableTemplateSaveRequest:
+      type: object
+      additionalProperties: false
+      required: [baseId]
+      properties:
+        baseId: { type: string, minLength: 1, maxLength: 50 }
+        name: { type: string, minLength: 1, maxLength: 255 }
+        description: { type: string, maxLength: 500 }
+        category: { type: string, minLength: 1, maxLength: 64 }
+        icon: { type: string, minLength: 1, maxLength: 64 }
+        color: { type: string, minLength: 1, maxLength: 32 }
+        workspaceId: { type: string, minLength: 1, maxLength: 100 }
+        visibility: { type: string, enum: [private, tenant], default: private }
+        sheetIds:
+          type: array
+          maxItems: 50
+          description: Omit for readable sheets in the base; explicit empty selection is rejected.
+          items: { type: string, minLength: 1, maxLength: 50 }
+        fieldIds:
+          type: array
+          maxItems: 500
+          description: Optional narrowing selection; explicit empty selection is rejected.
+          items: { type: string, minLength: 1, maxLength: 100 }
+        includeBatchWorkflow:
+          type: boolean
+          default: false
+          description: Requires exactly one selected sheet, schema and automation management, readable selected fields and an accessible published default workflow. All bound fields must remain selected and compatible.
+    MultitableTemplateSaveResult:
+      type: object
+      required: [template, warnings]
+      properties:
+        template: { $ref: '#/components/schemas/MultitableTemplate' }
+        warnings: { type: array, items: { type: string } }
     MultitableTemplateSheet:
       type: object
       properties:
+        batchWorkflow:
+          $ref: '#/components/schemas/MultitableTemplateBatchWorkflow'
         id:
           type: string
         name:
@@ -3971,6 +4044,10 @@ components:
     MultitableTemplate:
       type: object
       properties:
+        custom: { type: boolean, description: Present for saved custom templates. }
+        createdBy: { type: string, nullable: true }
+        createdAt: { type: string, nullable: true, format: date-time }
+        visibility: { type: string, enum: [private, tenant] }
         id:
           type: string
         name:
@@ -4005,7 +4082,14 @@ components:
         sheets:
           type: array
           items:
-            $ref: '#/components/schemas/MultitableSheet'
+            allOf:
+              - $ref: '#/components/schemas/MultitableSheet'
+              - type: object
+                properties:
+                  batchWorkflowPending:
+                    type: boolean
+                    enum: [true]
+                    description: A saved workflow proposal needs explicit review and native configuration save. Not an active workflow configuration.
         fields:
           type: array
           items:
@@ -4547,11 +4631,218 @@ components:
           $ref: '#/components/schemas/MultitableCapabilityOrigin'
         permissions:
           $ref: '#/components/schemas/MultitableScopedPermissions'
+    StockPreparationManualParentRef:
+      oneOf:
+        - type: object
+          required: [kind]
+          additionalProperties: false
+          properties:
+            kind: { type: string, enum: [new] }
+        - type: object
+          required: [kind, id]
+          additionalProperties: false
+          properties:
+            kind: { type: string, enum: [parent] }
+            id: { type: string, format: uuid }
+        - type: object
+          required: [kind, id]
+          additionalProperties: false
+          properties:
+            kind: { type: string, enum: [record] }
+            id: { type: string }
+    StockPreparationManualParentOption:
+      type: object
+      required: [kind, code, name]
+      properties:
+        kind: { type: string, enum: [parent, component] }
+        code: { type: string, description: Empty when the drawing number is pending. }
+        name: { type: string, nullable: true }
+        childCount: { type: integer, minimum: 0 }
+        parentId: { type: string, format: uuid, description: Stable identity scoped to this sheet. }
+        recordId: { type: string, description: Material record used to establish a stable parent. }
+        childRecordId: { type: string, description: A visible child that can locate the parent for numbering. }
+    StockPrepHandoffField:
+      type: object
+      required: [id, name, type, value]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        type: { type: string, enum: [string, longText, number, boolean, date] }
+        value:
+          oneOf: [{ type: string, nullable: true }, { type: number }, { type: boolean }]
+    StockPrepHandoffSummary:
+      type: object
+      required: [id, projectNo, stepKey, status]
+      properties:
+        id: { type: string, format: uuid }
+        projectNo: { type: string }
+        stepKey: { type: string }
+        status: { type: string, enum: [open, completed] }
+    StockPrepHandoffFlow:
+      type: object
+      additionalProperties: false
+      required: [id, phase, attemptNo, templateId, releaseOn, nodeKey, status, instanceId, errorCode]
+      properties:
+        id: { type: string, format: uuid }
+        phase: { type: string, enum: [entry, completion_cc] }
+        attemptNo: { type: integer, minimum: 1 }
+        templateId: { type: string }
+        releaseOn: { type: string, nullable: true, enum: [handler_completed, human_approved, null] }
+        nodeKey: { type: string, nullable: true }
+        status: { type: string, enum: [creating, pending, released, returned, blocked, completed] }
+        instanceId: { type: string, format: uuid, nullable: true }
+        errorCode: { type: string, nullable: true }
+    StockPrepHandoffFlows:
+      type: object
+      additionalProperties: false
+      required: [entry, completionCc]
+      properties:
+        entry:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/StockPrepHandoffFlow' }]
+        completionCc:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/StockPrepHandoffFlow' }]
+    StockPrepFlowContext:
+      type: object
+      additionalProperties: false
+      required: [batchId, sheetId, viewId, projectNo, fields, rows]
+      description: Read-only original selection, intersected with the viewer's current sheet, row and field access.
+      properties:
+        batchId: { type: string, format: uuid }
+        sheetId: { type: string }
+        viewId: { type: string }
+        projectNo: { type: string }
+        fields:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, name, type]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              type: { type: string }
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [recordId, values]
+            properties:
+              recordId: { type: string }
+              values: { type: object, additionalProperties: true }
+    StockPrepHandoffDetail:
+      allOf:
+        - $ref: '#/components/schemas/StockPrepHandoffSummary'
+        - type: object
+          required: [sheetId, version, canComplete, notification, rows, flows, canRetryEntryFlow, canRetryCompletionCc]
+          properties:
+            sheetId: { type: string }
+            version: { type: integer, minimum: 1 }
+            canComplete: { type: boolean }
+            flows: { $ref: '#/components/schemas/StockPrepHandoffFlows' }
+            canRetryEntryFlow: { type: boolean }
+            canRetryCompletionCc: { type: boolean }
+            notification:
+              type: object
+              required: [status, stepKey]
+              properties:
+                status: { type: string, enum: [pending, sent, failed, not_configured] }
+                stepKey: { type: string, nullable: true }
+            rows:
+              type: array
+              items:
+                type: object
+                required: [recordId, displayName, correctableSteps, missing, status, version, recordVersion, canHandle, canWithdraw, canCorrect, canVoid, editableFields, steps, audit]
+                properties:
+                  displayName: { type: string, nullable: true }
+                  recordId: { type: string }
+                  missing: { type: boolean, description: The selected source is missing or inactive. }
+                  status: { type: string, enum: [active, withdrawn, voided] }
+                  version: { type: integer }
+                  recordVersion: { type: integer, nullable: true }
+                  canHandle: { type: boolean }
+                  canWithdraw: { type: boolean }
+                  canCorrect: { type: boolean }
+                  canVoid: { type: boolean }
+                  editableFields:
+                    type: array
+                    items: { $ref: '#/components/schemas/StockPrepHandoffField' }
+                  correctableSteps:
+                    type: array
+                    items:
+                      type: object
+                      required: [stepKey, editableFields]
+                      properties:
+                        stepKey: { type: string }
+                        editableFields:
+                          type: array
+                          items: { $ref: '#/components/schemas/StockPrepHandoffField' }
+                  steps:
+                    type: array
+                    items:
+                      type: object
+                      required: [stepKey, status, result]
+                      properties:
+                        stepKey: { type: string }
+                        status: { type: string, enum: [pending, saved, skipped] }
+                        result: { type: string, nullable: true }
+                  audit:
+                    type: array
+                    items:
+                      type: object
+                      required: [action, at, actorId, stepKey, reason, result, changes]
+                      properties:
+                        action: { type: string }
+                        at: { type: string, format: date-time }
+                        changes:
+                          type: array
+                          items:
+                            type: object
+                            required: [fieldId, name, before, after]
+                            properties:
+                              fieldId: { type: string }
+                              name: { type: string }
+                              before: {}
+                              after: {}
+                        actorId: { type: string }
+                        stepKey: { type: string }
+                        reason: { type: string, nullable: true }
+                        result: { type: string, nullable: true }
+    StockPrepHandoffEnvelope:
+      type: object
+      required: [ok, data]
+      properties:
+        ok: { type: boolean }
+        data: { $ref: '#/components/schemas/StockPrepHandoffDetail' }
     MultitableCapabilities:
       type: object
       properties:
         canRead:
           type: boolean
+        stockPreparationManualRows:
+          type: object
+          required: [state, editableFieldIds, requiredFieldIds]
+          properties:
+            state: { type: string, enum: [allowed, disabled, unavailable] }
+            reason: { type: string }
+            editableFieldIds: { type: array, items: { type: string } }
+            requiredFieldIds: { type: array, items: { type: string } }
+            dialogFieldIds: { type: array, items: { type: string } }
+            allowUnnumberedParents: { type: boolean, description: The sheet allows a new manual parent to start with only its name. }
+            stableParentOptions: { type: boolean, description: Existing stable parent identities can be selected on this sheet. }
+            componentCodeFieldId: { type: string }
+            componentNameFieldId: { type: string }
+            parentFieldIds:
+              type: object
+              required: [code, name]
+              properties:
+                code: { type: string }
+                name: { type: string }
+        stockPreparationRowHandoffs:
+          type: boolean
+          description: Present and true on a readable registered stock-preparation sheet when project sheets are enabled.
         stockPreparationManualRowsFilter:
           type: boolean
           description: Present and true when a reader can use the manual supplementary row filter on the current sheet.
@@ -5198,6 +5489,14 @@ components:
       properties:
         allowRevoke:
           type: boolean
+        handlerDedup:
+          type: string
+          enum: [none, adjacent, historical]
+          description: |
+            Template-level handling reuse. Omitted or none requires each task to be
+            handled separately. Adjacent reuses a completed handling task by the same
+            user on consecutive handling nodes. Historical permits reuse across
+            intervening nodes in the current handling history.
         revokeBeforeNodeKeys:
           type: array
           items:
@@ -5315,6 +5614,10 @@ components:
     FormFieldGeneric:
       type: object
       properties:
+        simpleWorkflowStage:
+          type: string
+          enum: [request, handling]
+          description: Authoring hint for simple workflows; runtime validation uses required and node field permissions.
         id:
           type: string
         type:
@@ -5425,6 +5728,412 @@ components:
           detail: '#/components/schemas/FormFieldGeneric'
           date_range: '#/components/schemas/FormFieldGeneric'
           explanation: '#/components/schemas/FormFieldGeneric'
+    MultitableBatchField:
+      type: object
+      required: [id, name, type]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        type: { type: string }
+    MultitableBatchWorkflowSettings:
+      type: object
+      properties:
+        templateId: { type: string, nullable: true }
+        groupFieldIds:
+          type: array
+          maxItems: 3
+          uniqueItems: true
+          items: { type: string }
+        ownerFieldId: { type: string, nullable: true }
+    MultitableBatchPlanWorkflow:
+      allOf:
+        - $ref: '#/components/schemas/MultitableBatchWorkflowSettings'
+        - type: object
+          properties:
+            definitionId: { type: string, format: uuid, description: Published definition pinned for owner routing or per-handler results. }
+            resultConfigVersion: { type: integer, minimum: 0, description: Result configuration version pinned when per-handler results are configured. }
+    MultitableBatchPlanRequest:
+      type: object
+      additionalProperties: false
+      required: [operationId, recordIds]
+      properties:
+        operationId: { type: string, format: uuid, description: Client-generated plan ID. Reuse with the same ordered selection and grouping. }
+        recordIds: { type: array, minItems: 1, maxItems: 500, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 200 } }
+        groupFieldIds: { type: array, maxItems: 3, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 200 }, description: Omit to group all selected records together. }
+    MultitableBatchPlan:
+      type: object
+      required: [id, sheetId, groupFieldIds, fields, workflow, groups]
+      properties:
+        id: { type: string, format: uuid }
+        sheetId: { type: string }
+        groupFieldIds:
+          type: array
+          items: { type: string }
+        fields:
+          type: array
+          items: { $ref: '#/components/schemas/MultitableBatchField' }
+        workflow: { $ref: '#/components/schemas/MultitableBatchPlanWorkflow' }
+        groups:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/MultitableBatchGroup' }
+    MultitableBatchGroup:
+      type: object
+      required: [id, position, values, records, instanceId, status, errorCode, hasRequest, ownerIds]
+      properties:
+        id: { type: string, format: uuid }
+        position: { type: integer, minimum: 0 }
+        values: { type: array, items: {}, description: Normalized values in grouping-field order. }
+        records:
+          type: array
+          items:
+            type: object
+            required: [id, label, data, changed]
+            properties:
+              id: { type: string }
+              label: { type: string }
+              data: { type: object, additionalProperties: true, description: Current data masked to readable fields. }
+              changed: { type: boolean, description: Current record version differs from the saved snapshot. }
+        instanceId: { type: string, format: uuid, nullable: true }
+        status: { type: string, description: Bound approval status or draft/failed for an unsent group. }
+        errorCode: { type: string, nullable: true }
+        hasRequest: { type: boolean, description: A prepared request has a pinned definition ID. }
+        ownerIds: { type: array, nullable: true, items: { type: string }, description: Null without owner routing and empty when group owners are missing or disagree. }
+    MultitableBatchHistoryItem:
+      type: object
+      required: [id, createdAt, groupCount, sentCount]
+      properties:
+        id: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        groupCount: { type: integer, minimum: 1 }
+        sentCount: { type: integer, minimum: 0 }
+    MultitableBatchHistoryPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/MultitableBatchHistoryItem' }
+        nextCursor: { type: string, nullable: true, description: Opaque cursor for the next page or null at the end of history. }
+    MultitableBatchApprovalRequest:
+      type: object
+      additionalProperties: false
+      required: [templateId, definitionId]
+      properties:
+        templateId: { type: string, minLength: 1, maxLength: 200 }
+        definitionId: { type: string, format: uuid, description: Active definition from the published workflow form. }
+        formData:
+          type: object
+          additionalProperties: true
+          description: Request form values, treated as empty when omitted. With owner routing, batch_handler_users is server-managed.
+    MultitableBatchRoutePreviewRequest:
+      type: object
+      additionalProperties: false
+      required: [templateId, definitionId, groupIds]
+      properties:
+        templateId: { type: string, minLength: 1, maxLength: 200 }
+        definitionId: { type: string, format: uuid, description: Active definition from the published workflow form. }
+        formData:
+          type: object
+          additionalProperties: true
+          description: Request form values, treated as empty when omitted. With owner routing, batch_handler_users is server-managed.
+        groupIds: { type: array, minItems: 1, maxItems: 100, items: { type: string, format: uuid } }
+    MultitableBatchRoutePreview:
+      type: object
+      required: [route, totalSteps, truncated]
+      properties:
+        totalSteps: { type: integer }
+        truncated: { type: boolean, description: The first-pass route walk stopped before resolution completed. }
+        route:
+          type: array
+          items:
+            type: object
+            required: [nodeKey, nodeType, nodeLabel, assignees]
+            properties:
+              nodeKey: { type: string }
+              nodeType: { type: string, enum: [start, approval, cc, condition, parallel, end, handler] }
+              nodeLabel: { type: string }
+              resolveError: { type: string }
+              assignees:
+                type: array
+                items:
+                  type: object
+                  required: [id, name, assignmentType]
+                  properties:
+                    id: { type: string }
+                    name: { type: string }
+                    assignmentType: { type: string, enum: [user, role] }
+    MultitableBatchResultFieldInput:
+      type: object
+      additionalProperties: false
+      required: [id, required]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 200 }
+        required: { type: boolean, description: Whether every record requires a nonempty value for this field. }
+    MultitableBatchResultField:
+      type: object
+      required: [id, type, required]
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [string, longText, number, boolean, date, dateTime, select, multiSelect] }
+        required: { type: boolean }
+    MultitableBatchResultConfigRequest:
+      type: object
+      additionalProperties: false
+      required: [version, fields]
+      properties:
+        version: { type: integer, minimum: 0, description: Current configuration version or zero before the first save. }
+        definitionId:
+          type: string
+          nullable: true
+          format: uuid
+          description: Optional reviewed published definition. When supplied for a configured workflow, saving locks and checks the current publication; a mismatch fails without saving or consuming the proposal. Omit for legacy callers.
+        fields:
+          type: array
+          maxItems: 20
+          description: Replacement default result columns with distinct field IDs.
+          items: { $ref: '#/components/schemas/MultitableBatchResultFieldInput' }
+        workflow:
+          type: object
+          additionalProperties: false
+          description: Omit to preserve saved settings. Supply an object to replace them. Omitted keys clear the corresponding setting.
+          properties:
+            templateId: { type: string, nullable: true, minLength: 1, maxLength: 200 }
+            groupFieldIds: { type: array, maxItems: 3, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 200 } }
+            ownerFieldId: { type: string, nullable: true, minLength: 1, maxLength: 200, description: Must be a person column included in groupFieldIds and use a compatible published template. }
+        handlerResults:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [definitionId, byNode]
+          description: Omit to preserve the existing mapping. Use null to clear it or supply an object to replace the entire mapping for the active configured definition.
+          properties:
+            definitionId: { type: string, format: uuid }
+            byNode:
+              type: object
+              maxProperties: 50
+              description: Keys are handler node keys in the active definition (1–200 characters). Each entry replaces the defaults with distinct fields. An omitted node inherits fields. An empty list disables result requirements for that node.
+              additionalProperties:
+                type: array
+                maxItems: 20
+                items: { $ref: '#/components/schemas/MultitableBatchResultFieldInput' }
+    MultitableBatchResultConfig:
+      type: object
+      required: [version, fields, workflow, handlerResults]
+      properties:
+        proposal:
+          allOf:
+            - $ref: '#/components/schemas/MultitableTemplateBatchWorkflow'
+          description: Pending imported settings using destination field IDs. Current fields/workflow remain active settings; loading this proposal does not activate it. Successful explicit configuration save consumes it atomically.
+        version: { type: integer, minimum: 0 }
+        fields:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/MultitableBatchResultField' }
+        workflow: { $ref: '#/components/schemas/MultitableBatchWorkflowSettings' }
+        handlerResults:
+          type: object
+          nullable: true
+          required: [definitionId, byNode]
+          properties:
+            definitionId: { type: string, format: uuid }
+            byNode:
+              type: object
+              maxProperties: 50
+              description: Each node entry replaces the default fields, including an empty list. Nodes without an entry inherit the default fields.
+              additionalProperties:
+                type: array
+                maxItems: 20
+                items: { $ref: '#/components/schemas/MultitableBatchResultField' }
+    MultitableBatchIndependentResult:
+      type: object
+      additionalProperties: false
+      required: [nodeKey, entryEpoch, actorId, rows]
+      properties:
+        nodeKey: { type: string }
+        nodeName: { type: string, description: Handler name from the published definition used by this instance. }
+        entryEpoch: { type: integer, minimum: 1 }
+        actorId: { type: string }
+        rows:
+          type: array
+          description: Latest answers in source order for this completed seat. Values respect the current read mask and frozen column types.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, data]
+            properties:
+              id: { type: string }
+              skip: { type: boolean, enum: [true] }
+              data: { type: object, additionalProperties: true, description: Empty for skips and checks without result columns. }
+    MultitableBatchContext:
+      type: object
+      nullable: true
+      required: [groupId, sheetId, fields, rows, changedRecordIds, handling]
+      properties:
+        groupId: { type: string, format: uuid }
+        sheetId: { type: string }
+        fields:
+          type: array
+          items: { $ref: '#/components/schemas/MultitableBatchField' }
+        rows:
+          type: array
+          items:
+            type: object
+            required: [id, version, data]
+            properties:
+              id: { type: string }
+              version: { type: integer, minimum: 0 }
+              data: { type: object, additionalProperties: true, description: Current data masked to readable fields. }
+        changedRecordIds: { type: array, items: { type: string } }
+        independentResults:
+          type: array
+          description: Present when independent seats have completed. Pending and transferred-away drafts remain private.
+          items: { $ref: '#/components/schemas/MultitableBatchIndependentResult' }
+        handling:
+          type: object
+          nullable: true
+          required: [fields, requiredFieldIds, round, editableRecordIds, savedRecordIds, blockedReason]
+          properties:
+            fields:
+              type: array
+              items: { $ref: '#/components/schemas/MultitableField' }
+            requiredFieldIds: { type: array, items: { type: string } }
+            round:
+              type: object
+              nullable: true
+              required: [nodeKey, entryEpoch]
+              description: Active handler seat and node-entry round for the current caller, when available.
+              properties:
+                nodeKey: { type: string }
+                entryEpoch: { type: integer, minimum: 1 }
+            editableRecordIds: { type: array, items: { type: string } }
+            independent: { type: boolean, enum: [true], description: Each handler must save or skip every row separately. }
+            savedRecordIds: { type: array, items: { type: string }, description: Saved rows for the active round. Independent mode includes only this caller and excludes skips. }
+            skippedRecordIds: { type: array, items: { type: string }, description: Rows skipped by this caller in the current independent round. }
+            personalResults:
+              type: object
+              description: Current caller's latest answers by record ID for the independent round. Skipped rows are omitted.
+              additionalProperties: { type: object, additionalProperties: true }
+            personalOperationIds:
+              type: object
+              description: Latest operation ID by record ID for this caller's saved and skipped rows. Supply it when replacing a prior answer.
+              additionalProperties: { type: string, format: uuid }
+            blockedReason: { type: string, nullable: true, enum: [result_fields_unavailable, source_write_denied, null] }
+    MultitableBatchResultSaveRequest:
+      type: object
+      additionalProperties: false
+      required: [operationId, nodeKey, entryEpoch, rows]
+      properties:
+        operationId: { type: string, format: uuid, description: Client-generated receipt key. Reuse per row only for an exact retry by the same caller. }
+        nodeKey: { type: string, minLength: 1, maxLength: 200 }
+        entryEpoch: { type: integer, minimum: 1 }
+        rows:
+          type: array
+          minItems: 1
+          maxItems: 500
+          description: Distinct records from the bound group.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, version, data]
+            properties:
+              id: { type: string, minLength: 1, maxLength: 200 }
+              version: { type: integer, minimum: 0, description: Expected current record version. }
+              skip: { type: boolean, enum: [true], description: Mark this row skipped in independent mode. Requires empty data. }
+              previousOperationId: { type: string, format: uuid, description: Required to replace an existing personal save or skip. Omit on first save and for shared results. }
+              data: { type: object, additionalProperties: true, description: Exactly the effective result columns by field ID. Send an empty object for skips or checks without result columns. }
+    MultitableBatchResultOutcome:
+      type: object
+      required: [updated, failed]
+      properties:
+        updated: { type: array, items: { type: string }, description: IDs of committed rows and exact receipt replays. }
+        failed:
+          type: array
+          items:
+            type: object
+            required: [recordId, reason, code]
+            properties:
+              recordId: { type: string }
+              reason: { type: string }
+              code: { type: string }
+    MultitableBatchDryRunField:
+      type: object
+      required: [id, name, type, required]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        type: { type: string }
+        required: { type: boolean, description: Whether every record requires this writeback value. }
+    MultitableBatchWorkflowForm:
+      type: object
+      required: [supportsOwners, definitionId, template]
+      properties:
+        supportsOwners: { type: boolean }
+        definitionId: { type: string, format: uuid }
+        template:
+          type: object
+          required: [id, name, status, activeVersionId, latestVersionId, servedVersionId, formSchema, approvalGraph]
+          properties:
+            id: { type: string }
+            name: { type: string }
+            status: { type: string, enum: [published] }
+            activeVersionId: { type: string }
+            latestVersionId: { type: string }
+            servedVersionId: { type: string, description: Always the active published version for this read. }
+            formSchema: { $ref: '#/components/schemas/FormSchema' }
+            approvalGraph: { $ref: '#/components/schemas/RuntimeGraph' }
+    MultitableBatchWorkflowDryRun:
+      type: object
+      required: [configVersion, definitionId, recordCount, groupFields, resultFields, handlerResultSteps, groups]
+      properties:
+        configVersion: { type: integer, minimum: 0 }
+        definitionId: { type: string, format: uuid }
+        recordCount: { type: integer, minimum: 1, maximum: 20 }
+        groupFields:
+          type: array
+          maxItems: 3
+          items: { $ref: '#/components/schemas/MultitableBatchField' }
+        resultFields:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/MultitableBatchDryRunField' }
+        handlerResultSteps:
+          type: array
+          description: Effective result columns for each handler node in the published workflow, including inherited defaults and empty overrides.
+          items:
+            type: object
+            required: [nodeKey, nodeName, fields]
+            properties:
+              nodeKey: { type: string }
+              nodeName: { type: string }
+              independent: { type: boolean, enum: [true], description: Each handler saves or skips each record even if no result columns are mapped. }
+              fields:
+                type: array
+                maxItems: 20
+                items: { $ref: '#/components/schemas/MultitableBatchDryRunField' }
+        groups:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            required: [position, values, recordIds, ownerIds, preview, error]
+            properties:
+              position: { type: integer, minimum: 0 }
+              values: { type: array, items: {} }
+              recordIds: { type: array, items: { type: string } }
+              ownerIds: { type: array, nullable: true, items: { type: string } }
+              error:
+                type: object
+                nullable: true
+                required: [code, message]
+                properties:
+                  code: { type: string }
+                  message: { type: string }
+              preview:
+                oneOf:
+                  - $ref: '#/components/schemas/MultitableBatchRoutePreview'
+                  - { type: object, nullable: true, enum: [null] }
     FormSchema:
       type: object
       properties:
@@ -5488,6 +6197,19 @@ components:
       properties:
         id:
           type: string
+        stockPreparationHandoffId:
+          type: string
+          format: uuid
+          description: Present only on a native instance bound by the stock-preparation handoff service.
+        stockPreparationFlowId:
+          type: string
+          format: uuid
+          description: Trusted native workflow binding used to discover the read-only original-row context.
+        attendanceRequestId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Stored request ID on attendance approval detail reads. Null when the associated request cannot be resolved.
         sourceSystem:
           type: string
         externalApprovalId:
@@ -5538,6 +6260,29 @@ components:
           type: object
           nullable: true
           additionalProperties: true
+        handlerOpinionRequired:
+          type: boolean
+          description: Whether the viewer's current handler node requires a completion comment.
+        handlerWorkMode:
+          type: string
+          enum: [independent]
+          description: Present when the viewer handles the current step independently.
+        independentHandlerResults:
+          type: array
+          description: Completed independent form answers visible to the viewer, grouped by handler and activation.
+          items:
+            type: object
+            required: [nodeKey, entryEpoch, actorId, actorName, values]
+            properties:
+              nodeKey: { type: string }
+              entryEpoch: { type: integer, minimum: 1 }
+              actorId: { type: string }
+              actorName: { type: string }
+              values: { type: object, additionalProperties: true }
+        version:
+          type: integer
+          minimum: 0
+          description: Instance version paired with the viewer's current handler form.
         fieldAccess:
           type: object
           nullable: true
@@ -5839,9 +6584,17 @@ components:
       properties:
         action:
           type: string
-          enum: [approve, reject, transfer, revoke, comment, return]
+          enum: [approve, reject, transfer, revoke, comment, return, handle]
         comment:
           type: string
+        fieldWrites:
+          type: object
+          additionalProperties: true
+          description: Edited values for fields writable at the current handler node.
+        expectedVersion:
+          type: integer
+          minimum: 0
+          description: Version read when the handler form was opened, checked before applying completion.
         targetUserId:
           type: string
         targetNodeKey:
@@ -5900,6 +6653,10 @@ components:
         - $ref: '#/components/schemas/ApprovalTemplateListItem'
         - type: object
           properties:
+            revision:
+              type: string
+              pattern: '^[a-f0-9]{64}$'
+              description: Opaque revision used to detect concurrent template edits and publishes.
             formSchema:
               $ref: '#/components/schemas/FormSchema'
             approvalGraph:
@@ -5929,6 +6686,10 @@ components:
     UpdateApprovalTemplateRequest:
       type: object
       properties:
+        expectedRevision:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: Optional template detail revision; a mismatch returns 409 without applying changes.
         key:
           type: string
         name:
@@ -5949,6 +6710,10 @@ components:
     PublishApprovalTemplateRequest:
       type: object
       properties:
+        expectedRevision:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: Optional template detail revision; a mismatch returns 409 without publishing.
         policy:
           $ref: '#/components/schemas/RuntimePolicy'
       required: [policy]

@@ -479,24 +479,25 @@ describe('AOI-2 record writes through HTTP and PostgreSQL', () => {
 
     it('overtime segmentation requires an org default after the frozen timezone-target read succeeds', async () => {
       const actor = await requestActor()
-      const today = new Date().toISOString().slice(0, 10)
+      // Both fixture timestamps must be past even when CI starts before 09:00 UTC.
+      const workDate = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
       const settings = await snapshotAttendanceSettingsRow(pool)
       try {
         await fixture.configure(operator.token, {
           overtimeSegmentation: { enabled: true }, punchPolicy: { unscheduled: { mode: 'allow' } },
         })
-        punchClock.setOnlinePunchInstantForTests(today + 'T09:00:00Z')
+        punchClock.setOnlinePunchInstantForTests(workDate + 'T09:00:00Z')
         const punched = await fixture.request('/api/attendance/punch', actor.token, { eventType: 'check_in' })
         expect(punched.status, punched.body.error?.code).toBe(200)
         const overtimeRuleId = randomUUID()
         await pool.query("INSERT INTO attendance_overtime_rules (id, org_id, name, rounding_minutes) VALUES ($1, $2, 'fixture', 1)",
           [overtimeRuleId, actor.orgId])
         await withoutDefault(actor.orgId, async () => {
-          const target = await fixture.request('/api/attendance/timezone-context/me?workDate=' + today, actor.token, undefined, 'GET')
+          const target = await fixture.request('/api/attendance/timezone-context/me?workDate=' + workDate, actor.token, undefined, 'GET')
           expect(target.status, target.body.error?.code).toBe(200)
           expect(target.body.data.frozen).toBe(true)
           const created = await fixture.request('/api/attendance/requests', actor.token, {
-            requestType: 'overtime', workDate: today, requestedInAt: today + 'T09:00:00Z', requestedOutAt: today + 'T10:00:00Z',
+            requestType: 'overtime', workDate, requestedInAt: workDate + 'T09:00:00Z', requestedOutAt: workDate + 'T10:00:00Z',
             reason: 'fixture', overtimeRuleId,
           })
           expectRequired(created)

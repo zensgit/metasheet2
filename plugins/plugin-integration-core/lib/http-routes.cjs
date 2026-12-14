@@ -2344,7 +2344,7 @@ const STOCK_PREPARATION_PROJECT_OVERVIEW_REFRESH_AUDIT_ACTION = 'project_overvie
 // closed allowlist `{ confirmProjectNo, policy }`, and its audit row REUSES 088's `project_fields_update` — the switch
 // is a project-level setting of the sheet, and a new action would need a new CHECK-constraint migration (the ADR's
 // 「不需要迁移」) — with one of these two closed modes, one per value the switch is SET to.
-const VALID_STOCK_PREPARATION_MANUAL_ROWS_SWITCH_BODY_KEYS = new Set(['confirmProjectNo', 'policy'])
+const VALID_STOCK_PREPARATION_MANUAL_ROWS_SWITCH_BODY_KEYS = new Set(['confirmProjectNo', 'policy', 'setting'])
 const STOCK_PREPARATION_MANUAL_ROWS_AUDIT_MODES = Object.freeze({
   allowed: 'manual_rows_allowed',
   disabled: 'manual_rows_disabled',
@@ -2926,7 +2926,10 @@ function stockPreparationManualRowsSwitchRequest(req) {
   if (!STOCK_PREP_MANUAL_ROWS_POLICIES.includes(body.policy)) {
     throw new HttpRouteError(400, 'STOCK_PREP_MANUAL_ROWS_POLICY_INVALID', "policy must be 'allowed' or 'disabled'", { field: 'policy' })
   }
-  return { projectNo, policy: body.policy }
+  if (body.setting !== undefined && body.setting !== 'unnumberedParents') {
+    throw new HttpRouteError(400, 'STOCK_PREP_MANUAL_ROWS_POLICY_INVALID', 'Unknown manual-row setting', { field: 'setting' })
+  }
+  return { projectNo, policy: body.policy, setting: body.setting }
 }
 
 /** 人工补充行 B4: the switch read of a project that has no registry row — a state, never an error. */
@@ -2965,6 +2968,7 @@ function stockPreparationManualRowsResponse({ projectNo, row, key, lastPull, vie
     viewId: viewId || null,
     manualRowsSupported: supported,
     keyColumn: key.present ? 'present' : 'missing',
+    ...(key.allowUnnumberedParents ? { allowUnnumberedParents: true } : {}),
     policy: key.present ? key.policy : null,
     policySource: key.present ? key.source : null,
     keyLocked: key.present ? key.locked === true : null,
@@ -13404,7 +13408,7 @@ function requireStockPreparationAudit() {
       const user = requireAccess(req, STOCK_PREP_ADMIN)
       requireProjectSheetsEnabled()
       const audit = requireStockPreparationAudit()
-      const { projectNo, policy } = stockPreparationManualRowsSwitchRequest(req)
+      const { projectNo, policy, setting } = stockPreparationManualRowsSwitchRequest(req)
       const scope = await resolveOperatorValueScope({
         user,
         authenticatedTenantId: req.authenticatedTenantId,
@@ -13436,7 +13440,7 @@ function requireStockPreparationAudit() {
       try {
         outcome = await store.withActiveRowLocked({ tenantId, projectNo }, async (locked) => ({
           row: locked,
-          change: await setManualRowsPolicy({ provisioning, projectId: targetProjectId, objectId: locked.objectId, policy }),
+          change: await setManualRowsPolicy({ provisioning, projectId: targetProjectId, objectId: locked.objectId, policy, setting }),
         }))
       } catch (error) {
         // An archive that committed after the read above: the lock's re-read refuses it — in this route's words.
@@ -13450,10 +13454,12 @@ function requireStockPreparationAudit() {
           projectId: projectNo,
           action: STOCK_PREPARATION_PROJECT_FIELDS_UPDATE_AUDIT_ACTION,
           subjectId: row.sheetId,
-          mode: STOCK_PREPARATION_MANUAL_ROWS_AUDIT_MODES[policy],
+          mode: setting === 'unnumberedParents' ? 'manual_unnumbered_parents' : STOCK_PREPARATION_MANUAL_ROWS_AUDIT_MODES[policy],
           actor,
           detail: {
             objectId: row.objectId,
+            ...(setting === 'unnumberedParents' ? { previouslyAllowed: change.before.allowUnnumberedParents === true,
+              requestedAllowed: policy === 'allowed' } : {}),
             fromPolicy: change.before.policy,
             fromSource: change.before.source,
             // What the READ-BACK shows (`unreadable` when the column could not be read back at all), and whether it
@@ -13470,7 +13476,9 @@ function requireStockPreparationAudit() {
         // The caller passed the ADMIN gate, so `may.set` is the state alone here.
         ...stockPreparationManualRowsResponse({ projectNo, row, key: change.after, lastPull, viewId: handles.viewId, callerMaySet: true }),
         written: change.written === true,
-        changed: change.before.policy !== change.after.policy,
+        changed: setting === 'unnumberedParents'
+          ? change.before.allowUnnumberedParents !== change.after.allowUnnumberedParents
+          : change.before.policy !== change.after.policy,
       })
     },
 

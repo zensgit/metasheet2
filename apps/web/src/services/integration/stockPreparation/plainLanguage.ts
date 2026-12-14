@@ -4547,6 +4547,10 @@ export const STOCK_PREP_AUDIT_ACTION_MODE_PLAIN: Record<string, Record<string, S
   // (http-routes.cjs STOCK_PREPARATION_MANUAL_ROWS_AUDIT_MODES). Read by action alone it said 「改了一个项目的项目级信息」;
   // the S3 mode `updated` (负责人 / 备注 / 计划完成) keeps that line.
   project_fields_update: Object.freeze({
+    manual_unnumbered_parents: Object.freeze({
+      zh: '更改了这张备料表的无图号父组件设置',
+      en: 'Changed the setting for parent components without drawing numbers on this preparation sheet',
+    }),
     manual_rows_allowed: Object.freeze({
       zh: '为一个项目的备料表打开了「允许人工补充行」',
       en: "Allowed manual supplementary rows on a project's stock-preparation sheet",
@@ -4828,6 +4832,8 @@ export const STOCK_PREP_MANUAL_ROWS_PLAIN: Record<string, StockPrepPlainEntry> =
     zhNext: '请照页面上显示的项目号原样再输入一次(字母大小写也要一致)。',
     enNext: 'Type the project number exactly as shown (letter case included) and try again.',
   }),
+  result_parents_allowed: Object.freeze({ zh: '本表允许先建父组件，之后再补录图号。', en: 'Parents on this sheet can receive a drawing number later.' }),
+  result_parents_disabled: Object.freeze({ zh: '本表新建父组件须填写图号。', en: 'New parents on this sheet require a drawing number.' }),
   result_not_permitted: Object.freeze({
     zh: '只有备料主管理员(或平台管理员)可以修改这个开关。',
     en: 'Only a stock-prep administrator (or a platform administrator) can change this switch.',
