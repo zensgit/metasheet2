@@ -220,250 +220,268 @@
     >
       <button class="user-admin__modal-backdrop" type="button" aria-label="关闭窗口" @click="closeInvite()" />
       <section class="user-admin__panel user-admin__panel--create">
-        <div class="user-admin__section-head">
+        <header class="onboarding-header">
+          <span class="onboarding-icon" aria-hidden="true"><Message v-if="onboardingMode === 'invite'" /><UserIcon v-else /></span>
           <div>
             <h2>{{ onboardingTitle }}</h2>
-            <p v-show="inviteTab === 'single'" class="user-admin__hint">{{ onboardingMode === 'invite' ? '填写姓名和邮箱后生成邀请链接。请复制并发给对方，可在待处理邀请中重发或撤销。' : '填写姓名，以及邮箱、登录名或手机号中的至少一项。' }}</p>
-            <p v-show="inviteTab === 'single'" class="user-admin__hint" data-create-user-rule="login-name">{{ createUserRuleHints.loginName }}</p>
-            <p v-show="inviteTab === 'single'" class="user-admin__hint" data-create-user-rule="password">{{ createUserRuleHints.password }}</p>
+            <p v-show="inviteTab === 'single'">{{ onboardingMode === 'invite' ? '填写姓名和邮箱后生成邀请链接，可在待处理邀请中重发或撤销。' : '姓名必填，邮箱、手机号和登录名至少填写一项。' }}</p>
           </div>
-          <button class="user-admin__button user-admin__button--secondary" type="button" @click="closeInvite()">关闭</button>
-        </div>
-        <p v-if="status && inviteOpen" role="status" class="user-admin__status" :class="{ 'user-admin__status--error': statusTone === 'error' }">{{ status }}</p>
+          <button class="onboarding-close" type="button" aria-label="关闭" title="关闭" @click="closeInvite()"><Close /></button>
+        </header>
         <div v-show="onboardingMode === 'invite'" class="user-admin__tabs" role="tablist" aria-label="邀请方式">
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'single' }" type="button" @click="inviteTab = 'single'">单个邀请</button>
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'import' }" type="button" data-testid="batch-import-tab" @click="showBatchImportTab()">批量导入</button>
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'paste' }" type="button" data-testid="paste-emails-tab" @click="inviteTab = 'paste'">粘贴邮箱</button>
         </div>
-      <div v-show="inviteTab === 'single'">
-      <UserOnboardingTemplates v-if="inviteOpen" :key="templateRevision" :scope="templateScope" :snapshot="templateSnapshot" :apply-settings="applyTemplate" />
-      <div class="user-admin__create-grid">
-        <input v-model.trim="createForm.name" class="user-admin__search" type="text" placeholder="姓名" />
-        <input v-model.trim="createForm.email" class="user-admin__search" type="email" :placeholder="onboardingMode === 'invite' ? '邮箱（必填）' : '邮箱（可选）'" :required="onboardingMode === 'invite'" />
-        <input
-          v-model.trim="createForm.username"
-          class="user-admin__search"
-          type="text"
-          placeholder="登录名（可选，小写字母/数字）"
-          aria-label="登录名（可选）"
-        />
-        <input v-model.trim="createForm.mobile" class="user-admin__search" type="text" placeholder="手机号（可选）" />
-        <input v-model.trim="createForm.employeeNo" class="user-admin__search" type="text" placeholder="员工号（可选）" />
-        <label>部门（可选，可选择或输入）
-          <input v-model.trim="createForm.department" list="create-department-options" class="user-admin__search" type="text" placeholder="部门（可选）" />
-          <datalist id="create-department-options"><option v-for="value in profileOptions.departments" :key="value" :value="value" /></datalist>
-        </label>
-        <label>岗位（可选，可选择或输入）
-          <input v-model.trim="createForm.position" list="create-position-options" class="user-admin__search" type="text" placeholder="岗位（可选）" />
-          <datalist id="create-position-options"><option v-for="value in profileOptions.positions" :key="value" :value="value" /></datalist>
-        </label>
-        <label>入职日期（可选）
-          <input v-model="createForm.hireDate" class="user-admin__search" type="date" aria-label="入职日期（可选）" />
-        </label>
-        <select
-          v-model="createForm.attendanceGroupId"
-          class="user-admin__select"
-          :disabled="attendanceSetupLoading || attendanceGroups.length === 0"
-          aria-label="考勤组（可选）"
-        >
-          <option value="">考勤组（可选）</option>
-          <option v-for="group in attendanceGroups" :key="group.id" :value="group.id">
-            {{ group.name }}{{ group.code ? ` · ${group.code}` : '' }}
-          </option>
-        </select>
-        <select
-          v-model="createForm.defaultShiftId"
-          class="user-admin__select"
-          :disabled="attendanceSetupLoading || attendanceShifts.length === 0"
-          aria-label="默认班次（可选）"
-        >
-          <option value="">默认班次（可选）</option>
-          <option v-for="shift in attendanceShifts" :key="shift.id" :value="shift.id">
-            {{ shift.name }}{{ formatShiftOptionTime(shift) }}
-          </option>
-        </select>
-        <label>默认班次生效日期（可选）
-        <input
-          v-model="createForm.defaultShiftStartDate"
-          class="user-admin__search"
-          type="date"
-          aria-label="默认班次生效日期（可选）"
-          :disabled="!createForm.defaultShiftId"
-        />
-          <small>选择班次后可填。留空取入职日期，两者都空则取当天（UTC）。</small>
-        </label>
-        <div class="user-admin__org-field" data-create-user-org-field>
-          <label>所属组织（可选）
-          <select
-            v-model="createForm.attendanceOrgId"
-            class="user-admin__select"
-            :disabled="attendanceOrgOptionsLoading"
-            aria-label="所属组织（可选）"
-            data-create-user-org-select
-          >
-            <option value="">不指定组织（不写入组织归属）</option>
-            <option v-if="unverifiedInviteMembership" :value="createForm.attendanceOrgId" disabled>
-              {{ orgOptionLabel(createForm.attendanceOrgId) }}
-            </option>
-            <option v-for="orgId in attendanceOrgOptions" :key="orgId" :value="orgId">
-              {{ orgOptionLabel(orgId) }}
-            </option>
-          </select>
-          </label>
-          <button
-            v-if="createForm.attendanceOrgId"
-            class="user-admin__button user-admin__button--secondary"
-            type="button"
-            data-create-user-org-clear
-            @click="createForm.attendanceOrgId = ''"
-          >
-            清除组织
-          </button>
+        <p v-if="status && inviteOpen" role="status" class="user-admin__status" :class="{ 'user-admin__status--error': statusTone === 'error' }">{{ status }}</p>
+        <div v-show="inviteTab === 'single'" class="onboarding-single">
+          <div ref="onboardingScroll" class="onboarding-scroll">
+            <p v-if="createdTemporaryPassword" class="user-admin__status">
+              新用户临时密码：{{ createdTemporaryPassword }}
+            </p>
+            <div v-if="createdAttendanceOnboardingTarget" class="user-admin__preset user-admin__attendance-next" data-attendance-onboarding-next-step>
+              <p v-if="createdAttendanceResult" data-testid="created-attendance-result">{{ createdAttendanceResult }}</p>
+              <strong>下一步：补齐考勤配置</strong>
+              <p>{{ createdAttendanceOnboardingSummary }}</p>
+              <div class="user-admin__role-actions">
+                <router-link
+                  class="user-admin__button user-admin__button--secondary user-admin__button-link"
+                  :to="buildAttendanceAdminSectionLocation('attendance-admin-groups')"
+                >
+                  考勤组成员
+                </router-link>
+                <router-link
+                  class="user-admin__button user-admin__button--secondary user-admin__button-link"
+                  :to="buildAttendanceAdminSectionLocation('attendance-admin-assignments')"
+                >
+                  班次分配
+                </router-link>
+                <router-link
+                  class="user-admin__button user-admin__button--secondary user-admin__button-link"
+                  :to="buildAttendanceAdminSectionLocation('attendance-admin-approval-flows')"
+                >
+                  审批流
+                </router-link>
+              </div>
+            </div>
+            <p v-if="createdOnboarding?.acceptInviteUrl" class="user-admin__hint">
+              首次设置密码链接：
+              <a :href="createdOnboarding.acceptInviteUrl" target="_blank" rel="noreferrer">{{ createdOnboarding.acceptInviteUrl }}</a>
+            </p>
+            <pre v-if="createdInviteMessage" class="user-admin__invite">{{ createdInviteMessage }}</pre>
+            <div class="onboarding-layout">
+              <div class="onboarding-profile">
+                <h3><Postcard aria-hidden="true" />基本信息</h3>
+                <UserOnboardingTemplates v-if="inviteOpen" :key="templateRevision" :scope="templateScope" :snapshot="templateSnapshot" :apply-settings="applyTemplate" />
+                <div class="onboarding-fields">
+                  <label><span>姓名 <b aria-hidden="true">*</b></span>
+                    <input v-model.trim="createForm.name" class="user-admin__search" type="text" placeholder="请输入姓名" required />
+                  </label>
+                  <label>员工号
+                    <input v-model.trim="createForm.employeeNo" class="user-admin__search" type="text" placeholder="例如 00128" />
+                  </label>
+                  <label><span>邮箱 <b v-if="onboardingMode === 'invite'" aria-hidden="true">*</b></span>
+                    <input v-model.trim="createForm.email" class="user-admin__search" type="email" placeholder="name@example.com" :required="onboardingMode === 'invite'" />
+                  </label>
+                  <label>手机号
+                    <input v-model.trim="createForm.mobile" class="user-admin__search" type="tel" placeholder="请输入手机号" />
+                  </label>
+                  <label>登录名
+                    <input v-model.trim="createForm.username" class="user-admin__search" type="text" placeholder="例如 zhang.san" aria-label="登录名（可选）" aria-describedby="onboarding-login-rule" />
+                  </label>
+                  <p class="user-admin__hint" id="onboarding-login-rule" data-create-user-rule="login-name">{{ createUserRuleHints.loginName }}</p>
+                  <label>入职日期
+                    <input v-model="createForm.hireDate" class="user-admin__search" type="date" aria-label="入职日期（可选）" />
+                  </label>
+                </div>
+                <h3><OfficeBuilding aria-hidden="true" />组织与考勤</h3>
+                <div class="onboarding-fields">
+                  <div class="user-admin__org-field" data-create-user-org-field>
+                    <label>所属组织
+                      <select
+                        v-model="createForm.attendanceOrgId"
+                        class="user-admin__select"
+                        :disabled="attendanceOrgOptionsLoading"
+                        aria-label="所属组织（可选）"
+                        data-create-user-org-select
+                      >
+                        <option value="">不指定组织（不写入组织归属）</option>
+                        <option v-if="unverifiedInviteMembership" :value="createForm.attendanceOrgId" disabled>
+                          {{ orgOptionLabel(createForm.attendanceOrgId) }}
+                        </option>
+                        <option v-for="orgId in attendanceOrgOptions" :key="orgId" :value="orgId">
+                          {{ orgOptionLabel(orgId) }}
+                        </option>
+                      </select>
+                    </label>
+                    <button
+                      v-if="createForm.attendanceOrgId"
+                      class="onboarding-clear"
+                      type="button"
+                      data-create-user-org-clear
+                      @click="createForm.attendanceOrgId = ''"
+                    >
+                      清除组织
+                    </button>
+                  </div>
+                  <label>部门
+                    <input v-model.trim="createForm.department" list="create-department-options" class="user-admin__search" type="text" placeholder="选择或输入部门" />
+                    <datalist id="create-department-options"><option v-for="value in profileOptions.departments" :key="value" :value="value" /></datalist>
+                  </label>
+                  <label>岗位
+                    <input v-model.trim="createForm.position" list="create-position-options" class="user-admin__search" type="text" placeholder="选择或输入岗位" />
+                    <datalist id="create-position-options"><option v-for="value in profileOptions.positions" :key="value" :value="value" /></datalist>
+                  </label>
+                  <label>考勤组
+                    <select
+                      v-model="createForm.attendanceGroupId"
+                      class="user-admin__select"
+                      :disabled="attendanceSetupLoading || attendanceGroups.length === 0"
+                      aria-label="考勤组（可选）"
+                    >
+                      <option value="">请选择考勤组</option>
+                      <option v-for="group in attendanceGroups" :key="group.id" :value="group.id">
+                        {{ group.name }}{{ group.code ? ` · ${group.code}` : '' }}
+                      </option>
+                    </select>
+                  </label>
+                  <label>默认班次
+                    <select
+                      v-model="createForm.defaultShiftId"
+                      class="user-admin__select"
+                      :disabled="attendanceSetupLoading || attendanceShifts.length === 0"
+                      aria-label="默认班次（可选）"
+                    >
+                      <option value="">请选择默认班次</option>
+                      <option v-for="shift in attendanceShifts" :key="shift.id" :value="shift.id">
+                        {{ shift.name }}{{ formatShiftOptionTime(shift) }}
+                      </option>
+                    </select>
+                  </label>
+                  <label>班次生效日期
+                    <input v-model="createForm.defaultShiftStartDate" class="user-admin__search" type="date" aria-label="默认班次生效日期（可选）" :disabled="!createForm.defaultShiftId" aria-describedby="onboarding-shift-rule" />
+                  </label>
+                </div>
+                <p id="onboarding-shift-rule" class="user-admin__hint">班次生效日期默认为入职日期，两者都留空则采用当天（UTC）。</p>
+                <p v-if="attendanceSetupLoadError" class="user-admin__hint">
+                  {{ attendanceSetupLoadError }}
+                  <router-link to="/attendance?tab=admin">核对考勤配置与权限</router-link>
+                </p>
+                <p v-if="attendanceOrgHint" class="user-admin__hint" data-create-user-org-hint>{{ attendanceOrgHint }}</p>
+                <p v-if="attendanceOnboardingOrgNote" class="user-admin__hint" data-create-user-attendance-org-note>
+                  {{ attendanceOnboardingOrgNote }}
+                </p>
+              </div>
+              <div class="onboarding-access">
+                <h3><Lock aria-hidden="true" />账号与权限</h3>
+                <div class="onboarding-fields">
+                  <label>初始密码
+                    <input v-model.trim="createForm.password" class="user-admin__search" type="password" autocomplete="new-password" placeholder="留空自动生成临时密码" aria-describedby="onboarding-password-rule" />
+                    <small id="onboarding-password-rule" data-create-user-rule="password">{{ createUserRuleHints.password }}首次登录需修改临时密码。</small>
+                  </label>
+                  <label>分配角色
+                    <select v-model="createForm.roleId" class="user-admin__select" @change="clearConflictingPreset">
+                      <option value="">普通成员（不额外分配角色）</option>
+                      <option v-for="role in roleCatalog" :key="role.id" :value="role.id">{{ role.name }} ({{ role.id }})</option>
+                    </select>
+                  </label>
+                </div>
+                <details class="user-admin__advanced">
+                  <summary>高级设置</summary>
+                  <label>访问预设
+                    <select v-model="createForm.presetId" class="user-admin__select">
+                      <option value="">不使用预设</option>
+                      <option v-for="preset in accessPresets" :key="preset.id" :value="preset.id">{{ preset.name }}</option>
+                    </select>
+                    <small>套用预设的角色、直接权限和推荐首页。插件仍需单独勾选。</small>
+                  </label>
+                  <label>账号角色（旧版字段）
+                    <select v-model="createForm.role" class="user-admin__select">
+                      <option v-for="value in displayRoles" :key="value" :value="value">{{ value }}</option>
+                    </select>
+                    <small>通常保留 user。选择 admin 会授予平台管理员权限。</small>
+                  </label>
+                </details>
+                <div v-if="selectedPreset" class="user-admin__preset">
+                  <strong>{{ selectedPreset.name }}</strong>
+                  <p>{{ selectedPreset.description }}</p>
+                  <small>推荐入口：{{ selectedPreset.homePath }}</small>
+                  <div data-testid="preset-direct-permissions">
+                    <strong>预设自带的权限</strong>
+                    <p v-if="selectedPreset.permissions.length > 0">{{ selectedPreset.permissions.join('、') }}</p>
+                    <p v-else>这个预设没有单独列出权限。</p>
+                  </div>
+                  <div data-testid="preset-inherited-permissions">
+                    <strong>角色继承的权限</strong>
+                    <p v-if="!createForm.roleId">未选择角色，没有角色继承的权限。</p>
+                    <p v-else-if="!presetInheritedPreview.known">角色目录里没有这个角色，不能把预设自带的权限说成角色继承。</p>
+                    <p v-else-if="presetInheritedPreview.codes.length === 0">这个角色没有列出继承权限。</p>
+                    <p v-else>{{ presetInheritedPreview.codes.join('、') }}</p>
+                  </div>
+                </div>
+                <fieldset v-if="namespaceAdmissionCapability === 'ready'" class="onboarding-plugins" data-testid="create-admission-namespaces">
+                  <legend>插件使用权限</legend>
+                  <p v-for="note in createAdmissionOffer.notes" :key="note" class="user-admin__hint" data-testid="create-admission-unknown">{{ note }}</p>
+                  <p v-if="attendancePluginOfferBlocked" class="user-admin__hint" data-testid="attendance-plugin-offer-blocked">
+                    没有可勾选的考勤插件。请到
+                    <router-link to="/admin/roles">角色管理</router-link>
+                    确认「考勤员工」包含考勤读取和考勤写入，然后重新加载本页。
+                  </p>
+                  <p v-else-if="createAdmissionOffer.namespaces.length === 0 && createAdmissionOffer.notes.length === 0" class="user-admin__hint">当前没有可开通的插件。</p>
+                  <label v-for="namespace in createAdmissionOffer.namespaces" :key="namespace" class="user-admin__toggle">
+                    <input
+                      type="checkbox"
+                      :checked="checkedCreateNamespaces().includes(namespace)"
+                      :disabled="namespace === 'attendance' && !attendanceSetupReady"
+                      @change="toggleCreateAdmission(namespace, $event)"
+                    />
+                    <span>
+                      {{ namespace === 'attendance' && employeeAttendancePreset ? '开通员工考勤' : admissionNamespaceTitle(namespace) }}
+                      <small class="user-admin__code">{{ namespace }}</small>
+                      <small v-if="namespace === 'attendance' && employeeAttendancePreset">可查看本人考勤、上下班打卡和申请补卡。</small>
+                      <small v-else-if="admissionNamespaceDetail(namespace)">{{ admissionNamespaceDetail(namespace) }}</small>
+                    </span>
+                  </label>
+                </fieldset>
+                <p v-else-if="namespaceAdmissionCapability === 'unavailable'" class="user-admin__hint" data-testid="namespace-admission-capability">
+                  {{ EXPLICIT_ADMISSION_CREATE_UNAVAILABLE }}
+                </p>
+                <button
+                  v-if="namespaceAdmissionCapability === 'unavailable'"
+                  class="user-admin__button user-admin__button--secondary"
+                  type="button"
+                  data-testid="retry-access-presets"
+                  @click="void loadAccessPresets()"
+                >
+                  重试加载
+                </button>
+                <label v-if="onboardingMode === 'invite'" class="user-admin__note-label">
+                  <span>附言（可选）</span>
+                  <textarea
+                    v-model="inviteNote"
+                    class="user-admin__search user-admin__note"
+                    rows="3"
+                    placeholder="只附在复制的邀请文案末尾，不会提交到服务器"
+                    aria-label="邀请附言（可选）"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+          <footer class="onboarding-footer">
+            <label class="user-admin__toggle">
+              <input v-model="createForm.isActive" type="checkbox" />
+              <span>创建后立即启用</span>
+            </label>
+            <button v-if="createdInviteMessage" class="user-admin__button user-admin__button--secondary" type="button" @click="void copyInviteMessage()">
+              {{ onboardingMode === 'invite' ? '复制邀请文案' : '复制登录说明' }}
+            </button>
+            <button class="user-admin__button user-admin__button--secondary" type="button" @click="closeInvite()">取消</button>
+            <button class="user-admin__button" type="button" :disabled="busy || namespaceAdmissionCapability !== 'ready' || unverifiedInviteMembership" @click="void requestCreateUser()">
+              {{ onboardingMode === 'invite' ? '生成邀请' : '确认创建' }}
+            </button>
+          </footer>
         </div>
-        <label>初始密码（可选）
-          <input v-model.trim="createForm.password" class="user-admin__search" type="password" autocomplete="new-password" placeholder="可选：初始密码" />
-          <small>留空自动生成随机临时密码，首次登录需修改。</small>
-        </label>
-        <label>分配角色
-          <select v-model="createForm.roleId" class="user-admin__select" @change="clearConflictingPreset">
-            <option value="">普通成员（不额外分配角色）</option>
-            <option v-for="role in roleCatalog" :key="role.id" :value="role.id">{{ role.name }} ({{ role.id }})</option>
-          </select>
-        </label>
-        <details class="user-admin__advanced">
-          <summary>高级设置</summary>
-          <label>访问预设
-            <select v-model="createForm.presetId" class="user-admin__select">
-              <option value="">不使用预设</option>
-              <option v-for="preset in accessPresets" :key="preset.id" :value="preset.id">{{ preset.name }}</option>
-            </select>
-            <small>套用预设的角色、直接权限和推荐首页。插件仍需单独勾选。</small>
-          </label>
-          <label>账号角色（旧版字段）
-            <select v-model="createForm.role" class="user-admin__select">
-              <option v-for="value in displayRoles" :key="value" :value="value">{{ value }}</option>
-            </select>
-            <small>通常保留 user。选择 admin 会授予平台管理员权限。</small>
-          </label>
-        </details>
-        <label class="user-admin__toggle">
-          <input v-model="createForm.isActive" type="checkbox" />
-          <span>创建后立即启用</span>
-        </label>
-      </div>
-      <fieldset v-if="namespaceAdmissionCapability === 'ready'" class="user-admin__create-grid" data-testid="create-admission-namespaces">
-        <legend>新用户的插件使用权限</legend>
-        <p v-for="note in createAdmissionOffer.notes" :key="note" class="user-admin__hint" data-testid="create-admission-unknown">{{ note }}</p>
-        <p v-if="attendancePluginOfferBlocked" class="user-admin__hint" data-testid="attendance-plugin-offer-blocked">
-          没有可勾选的考勤插件。请到
-          <router-link to="/admin/roles">角色管理</router-link>
-          确认「考勤员工」包含考勤读取和考勤写入，然后重新加载本页。
-        </p>
-        <p v-else-if="createAdmissionOffer.namespaces.length === 0 && createAdmissionOffer.notes.length === 0" class="user-admin__hint">没有可勾选的插件使用。</p>
-        <label v-for="namespace in createAdmissionOffer.namespaces" :key="namespace" class="user-admin__toggle">
-          <input
-            type="checkbox"
-            :checked="checkedCreateNamespaces().includes(namespace)"
-            :disabled="namespace === 'attendance' && !attendanceSetupReady"
-            @change="toggleCreateAdmission(namespace, $event)"
-          />
-          <span>
-            {{ namespace === 'attendance' && employeeAttendancePreset ? '开通员工考勤' : admissionNamespaceTitle(namespace) }}
-            <small v-if="namespace === 'attendance' && employeeAttendancePreset">可查看本人考勤、上下班打卡和申请补卡。</small>
-            <small v-else-if="admissionNamespaceDetail(namespace)">{{ admissionNamespaceDetail(namespace) }}</small>
-            <small class="user-admin__code">{{ namespace }}</small>
-          </span>
-        </label>
-      </fieldset>
-      <p v-else-if="namespaceAdmissionCapability === 'unavailable'" class="user-admin__hint" data-testid="namespace-admission-capability">
-        {{ EXPLICIT_ADMISSION_CREATE_UNAVAILABLE }}
-      </p>
-      <button
-        v-if="namespaceAdmissionCapability === 'unavailable'"
-        class="user-admin__button user-admin__button--secondary"
-        type="button"
-        data-testid="retry-access-presets"
-        @click="void loadAccessPresets()"
-      >
-        重试加载
-      </button>
-      <p v-if="attendanceSetupLoadError" class="user-admin__hint">
-        {{ attendanceSetupLoadError }}
-        <router-link to="/attendance?tab=admin">核对考勤配置与权限</router-link>
-      </p>
-      <p v-if="attendanceOrgHint" class="user-admin__hint" data-create-user-org-hint>{{ attendanceOrgHint }}</p>
-      <p v-if="attendanceOnboardingOrgNote" class="user-admin__hint" data-create-user-attendance-org-note>
-        {{ attendanceOnboardingOrgNote }}
-      </p>
-      <div class="user-admin__role-actions">
-        <button class="user-admin__button" type="button" :disabled="busy || namespaceAdmissionCapability !== 'ready' || unverifiedInviteMembership" @click="void requestCreateUser()">
-          {{ onboardingMode === 'invite' ? '生成邀请' : '确认创建' }}
-        </button>
-        <button v-if="createdInviteMessage" class="user-admin__button user-admin__button--secondary" type="button" @click="void copyInviteMessage()">
-          {{ onboardingMode === 'invite' ? '复制邀请文案' : '复制登录说明' }}
-        </button>
-      </div>
-      <p v-if="createdTemporaryPassword" class="user-admin__status">
-        新用户临时密码：{{ createdTemporaryPassword }}
-      </p>
-      <div v-if="createdAttendanceOnboardingTarget" class="user-admin__preset user-admin__attendance-next" data-attendance-onboarding-next-step>
-        <p v-if="createdAttendanceResult" data-testid="created-attendance-result">{{ createdAttendanceResult }}</p>
-        <strong>下一步：补齐考勤配置</strong>
-        <p>{{ createdAttendanceOnboardingSummary }}</p>
-        <div class="user-admin__role-actions">
-          <router-link
-            class="user-admin__button user-admin__button--secondary user-admin__button-link"
-            :to="buildAttendanceAdminSectionLocation('attendance-admin-groups')"
-          >
-            考勤组成员
-          </router-link>
-          <router-link
-            class="user-admin__button user-admin__button--secondary user-admin__button-link"
-            :to="buildAttendanceAdminSectionLocation('attendance-admin-assignments')"
-          >
-            班次分配
-          </router-link>
-          <router-link
-            class="user-admin__button user-admin__button--secondary user-admin__button-link"
-            :to="buildAttendanceAdminSectionLocation('attendance-admin-approval-flows')"
-          >
-            审批流
-          </router-link>
-        </div>
-      </div>
-      <div v-if="selectedPreset" class="user-admin__preset">
-        <strong>{{ selectedPreset.name }}</strong>
-        <p>{{ selectedPreset.description }}</p>
-        <small>推荐入口：{{ selectedPreset.homePath }}</small>
-        <div data-testid="preset-direct-permissions">
-          <strong>预设自带的权限</strong>
-          <p v-if="selectedPreset.permissions.length > 0">{{ selectedPreset.permissions.join('、') }}</p>
-          <p v-else>这个预设没有单独列出权限。</p>
-        </div>
-        <div data-testid="preset-inherited-permissions">
-          <strong>角色继承的权限</strong>
-          <p v-if="!createForm.roleId">未选择角色，没有角色继承的权限。</p>
-          <p v-else-if="!presetInheritedPreview.known">角色目录里没有这个角色，不能把预设自带的权限说成角色继承。</p>
-          <p v-else-if="presetInheritedPreview.codes.length === 0">这个角色没有列出继承权限。</p>
-          <p v-else>{{ presetInheritedPreview.codes.join('、') }}</p>
-        </div>
-      </div>
-      <p v-if="createdOnboarding?.acceptInviteUrl" class="user-admin__hint">
-        首次设置密码链接：
-        <a :href="createdOnboarding.acceptInviteUrl" target="_blank" rel="noreferrer">{{ createdOnboarding.acceptInviteUrl }}</a>
-      </p>
-      <pre v-if="createdInviteMessage" class="user-admin__invite">{{ createdInviteMessage }}</pre>
-        <label v-if="onboardingMode === 'invite'" class="user-admin__note-label">
-          <span>附言（可选）</span>
-          <textarea
-            v-model="inviteNote"
-            class="user-admin__search user-admin__note"
-            rows="3"
-            placeholder="只附在复制的邀请文案末尾，不会提交到服务器"
-            aria-label="邀请附言（可选）"
-          />
-        </label>
-      </div>
       <div v-if="batchTemporaryPasswords.length" class="user-admin__preset" data-testid="batch-temporary-passwords">
         <strong>临时密码只显示这一次</strong>
         <p class="user-admin__hint">复制后会从页面上清除。请交给对应的人，不要留在聊天记录里。</p>
@@ -1497,6 +1515,7 @@ import {
 } from './adminUserBatch'
 import { copyText } from '../utils/clipboard'
 import { importOnboardingRows } from './importOnboardingRows'
+import { Close, Lock, Message, OfficeBuilding, Postcard, User as UserIcon } from '@element-plus/icons-vue'
 import UserOnboardingTemplates from './UserOnboardingTemplates.vue'
 import { readOnboardingSettings, type OnboardingSettings } from './userOnboardingSettings'
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
@@ -3330,7 +3349,13 @@ async function loadProfileOptions(session: InviteSession): Promise<boolean> {
   return false
 }
 
+const onboardingScroll = ref<HTMLElement | null>(null)
+watch([inviteOpen, createdOnboarding, createdTemporaryPassword], () => {
+  if (inviteOpen.value && onboardingScroll.value) onboardingScroll.value.scrollTop = 0
+}, { flush: 'post' })
+
 function openInvite(mode: 'create' | 'invite'): void {
+  if (statusScope === 'page') setStatus('')
   onboardingMode.value = mode
   inviteTab.value = 'single'
   createdOnboarding.value = null
@@ -6668,26 +6693,13 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.user-admin__create-grid > label:not(.user-admin__toggle),
-.user-admin__advanced label, .user-admin__org-field > label {
+.user-admin__create-grid > label:not(.user-admin__toggle) {
   display: grid;
   gap: 4px;
   align-content: start;
   min-width: 0;
 }
-.user-admin__advanced summary { cursor: pointer; }
-.user-admin__advanced label { margin-top: 8px; }
 .user-admin__create-grid small { color: var(--el-text-color-secondary, #596579); }
-
-.user-admin__org-field {
-  display: flex;
-  gap: 8px;
-  align-items: end;
-}
-
-.user-admin__org-field > label { flex: 1; }
-.user-admin__org-field .user-admin__button { white-space: nowrap; }
-.user-admin__org-field .user-admin__select { min-width: 0; width: 100%; }
 
 .user-admin {
   display: grid;
@@ -6861,10 +6873,6 @@ onUnmounted(() => {
 
 .user-admin__layout > * {
   min-width: 0;
-}
-
-.user-admin__panel--create {
-  gap: 16px;
 }
 
 .user-admin__preset,
@@ -7310,34 +7318,6 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--ms-text-1) 28%, transparent);
 }
 
-.user-admin__modal {
-  display: none;
-}
-
-.user-admin__modal--open {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  display: grid;
-  place-items: center;
-  padding: var(--ms-space-5);
-}
-
-.user-admin__modal-backdrop {
-  position: absolute;
-  inset: 0;
-  border: 0;
-  background: color-mix(in srgb, var(--ms-text-1) 35%, transparent);
-}
-
-.user-admin__modal--open .user-admin__panel--create {
-  position: relative;
-  z-index: 1;
-  width: min(960px, 100%);
-  max-height: min(860px, calc(100vh - 48px));
-  overflow: auto;
-}
-
 .user-admin__note-label {
   display: grid;
   gap: 6px;
@@ -7622,3 +7602,5 @@ onUnmounted(() => {
   }
 }
 </style>
+
+<style scoped src="./userOnboarding.css"></style>

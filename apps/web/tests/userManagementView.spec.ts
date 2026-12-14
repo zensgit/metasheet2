@@ -1973,6 +1973,36 @@ describe('UserManagementView', () => {
     expect(container?.textContent).not.toContain('用户资料已更新')
   })
 
+  it('keeps field labels, account rules and actions available in both single-user forms', async () => {
+    await mountMembers()
+    for (const mode of ['创建用户', '邀请用户']) {
+      findButtonByText(container!, mode).click()
+      await flushUi()
+      const panel = container!.querySelector<HTMLElement>('.user-admin__panel--create')!
+      expect(Array.from(panel.querySelectorAll('h3'), heading => heading.textContent?.trim()))
+        .toEqual(['基本信息', '组织与考勤', '账号与权限'])
+      const fields = panel.querySelectorAll<HTMLInputElement | HTMLSelectElement>('.onboarding-fields input, .onboarding-fields select')
+      expect(fields).toHaveLength(14)
+      for (const field of fields) {
+        expect(field.labels?.[0]?.textContent?.trim()).toBeTruthy()
+      }
+      expect(panel.querySelector('input[type="email"]')?.hasAttribute('required')).toBe(mode === '邀请用户')
+      for (const rule of ['login-name', 'password']) {
+        const hint = panel.querySelector<HTMLElement>(`[data-create-user-rule="${rule}"]`)!
+        expect(hint.id).toBeTruthy()
+        expect(panel.querySelector(`input[aria-describedby~="${hint.id}"]`)).toBeTruthy()
+      }
+      const footer = panel.querySelector<HTMLElement>('footer')!
+      expect(footer.textContent).toContain(mode === '邀请用户' ? '生成邀请' : '确认创建')
+      const scroll = panel.querySelector<HTMLElement>('.onboarding-scroll')!
+      expect(scroll.scrollTop).toBe(0)
+      scroll.scrollTop = 320
+      findButtonByText(footer, '取消').click()
+      await flushUi()
+      expect(container!.querySelector('.user-admin__modal--open')).toBeNull()
+    }
+  })
+
   it('keeps role setup simple and saves only reusable template fields', async () => {
     await mountMembers()
     findButtonByText(container!, '创建用户').click()
@@ -1988,7 +2018,7 @@ describe('UserManagementView', () => {
     details.open = true
     details.dispatchEvent(new Event('toggle'))
     await flushUi()
-    set(panel.querySelector<HTMLInputElement>('[placeholder="姓名"]')!, 'Private Name')
+    set(panel.querySelector<HTMLInputElement>('[placeholder="请输入姓名"]')!, 'Private Name')
     set(panel.querySelector<HTMLInputElement>('[autocomplete="new-password"]')!, 'Private-Password')
     const position = panel.querySelector<HTMLInputElement>('[list="create-position-options"]')!
     set(position, '质检')
@@ -2037,12 +2067,12 @@ describe('UserManagementView', () => {
     await flushUi(20)
 
     const inputs = Array.from(container!.querySelectorAll('.user-admin__panel--create input'))
-    const nameInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '姓名') as HTMLInputElement | undefined
+    const nameInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '请输入姓名') as HTMLInputElement | undefined
     const usernameInput = inputs.find((candidate) => candidate.getAttribute('aria-label') === '登录名（可选）') as HTMLInputElement | undefined
-    const mobileInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '手机号（可选）') as HTMLInputElement | undefined
-    const employeeNoInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '员工号（可选）') as HTMLInputElement | undefined
-    const departmentInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '部门（可选）') as HTMLInputElement | undefined
-    const positionInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '岗位（可选）') as HTMLInputElement | undefined
+    const mobileInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '请输入手机号') as HTMLInputElement | undefined
+    const employeeNoInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '例如 00128') as HTMLInputElement | undefined
+    const departmentInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '选择或输入部门') as HTMLInputElement | undefined
+    const positionInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '选择或输入岗位') as HTMLInputElement | undefined
     const hireDateInput = inputs.find((candidate) => candidate.getAttribute('aria-label') === '入职日期（可选）') as HTMLInputElement | undefined
     const groupSelect = container!.querySelector<HTMLSelectElement>('select[aria-label="考勤组（可选）"]')
     const shiftSelect = container!.querySelector<HTMLSelectElement>('select[aria-label="默认班次（可选）"]')
@@ -2152,9 +2182,9 @@ describe('UserManagementView', () => {
       await flushUi(20)
 
       const inputs = Array.from(container!.querySelectorAll<HTMLInputElement>('.user-admin__panel--create input'))
-      const nameInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '姓名')
+      const nameInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '请输入姓名')
       const usernameInput = inputs.find((candidate) => candidate.getAttribute('aria-label') === '登录名（可选）')
-      const passwordInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '可选：初始密码')
+      const passwordInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '留空自动生成临时密码')
       if (!nameInput || !usernameInput || !passwordInput) throw new Error('Create-user form inputs not found')
       for (const [input, value] of [[nameInput, fields.name], [usernameInput, fields.username], [passwordInput, fields.password]] as const) {
         input.value = value
@@ -2185,7 +2215,7 @@ describe('UserManagementView', () => {
       expect(passwordRule).toContain('大写字母、小写字母和数字')
       expect(passwordRule).toContain('不能包含 123456、password')
       const usernameInput = container!.querySelector<HTMLInputElement>('.user-admin__panel--create input[aria-label="登录名（可选）"]')
-      expect(usernameInput?.getAttribute('placeholder')).toBe('登录名（可选，小写字母/数字）')
+      expect(usernameInput?.getAttribute('placeholder')).toBe('例如 zhang.san')
     })
 
     it('renders the weak-pattern password failure as a Chinese sentence instead of the English server message', async () => {
@@ -2267,7 +2297,7 @@ describe('UserManagementView', () => {
 
     async function fillRequiredAndSubmit(): Promise<Record<string, unknown>> {
       const inputs = Array.from(container!.querySelectorAll<HTMLInputElement>('.user-admin__panel--create input'))
-      const nameInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '姓名')
+      const nameInput = inputs.find((candidate) => candidate.getAttribute('placeholder') === '请输入姓名')
       const usernameInput = inputs.find((candidate) => candidate.getAttribute('aria-label') === '登录名（可选）')
       if (!nameInput || !usernameInput) throw new Error('Create-user form inputs not found')
       nameInput.value = '组织测试'
@@ -2426,7 +2456,7 @@ describe('UserManagementView', () => {
       const group = () => field<HTMLSelectElement>('select[aria-label="考勤组（可选）"]')
       const shift = () => field<HTMLSelectElement>('select[aria-label="默认班次（可选）"]')
       const start = () => field<HTMLInputElement>('input[aria-label="默认班次生效日期（可选）"]')
-      const name = () => field<HTMLInputElement>('input[placeholder="姓名"]')
+      const name = () => field<HTMLInputElement>('input[placeholder="请输入姓名"]')
       const creates = () => apiFetchMock.mock.calls.filter(([url, opts]) => url === '/api/admin/users' && opts?.method === 'POST')
 
       it.each(['account', 'tenant hint'])('isolates saved template options across a change of %s', async change => {
@@ -6781,7 +6811,7 @@ describe('UserManagementView authorization handlers', () => {
       }],
     })
     const root = await mount()
-    const nameInput = Array.from(root.querySelectorAll<HTMLInputElement>('.user-admin__panel--create input')).find((input) => input.placeholder === '姓名')
+    const nameInput = Array.from(root.querySelectorAll<HTMLInputElement>('.user-admin__panel--create input')).find((input) => input.placeholder === '请输入姓名')
     if (!nameInput) throw new Error('name input missing')
     nameInput.value = '林岚'
     nameInput.dispatchEvent(new Event('input', { bubbles: true }))
@@ -6834,7 +6864,7 @@ describe('UserManagementView authorization handlers', () => {
   }
 
   async function chooseCreatePreset(root: HTMLElement, label: string, presetId: string): Promise<void> {
-    const nameInput = Array.from(root.querySelectorAll<HTMLInputElement>('.user-admin__panel--create input')).find((input) => input.placeholder === '姓名')
+    const nameInput = Array.from(root.querySelectorAll<HTMLInputElement>('.user-admin__panel--create input')).find((input) => input.placeholder === '请输入姓名')
     if (!nameInput) throw new Error('name input missing')
     nameInput.value = '林岚'
     nameInput.dispatchEvent(new Event('input', { bubbles: true }))
@@ -6862,7 +6892,7 @@ describe('UserManagementView authorization handlers', () => {
     const offer = root.querySelector('[data-testid="create-admission-namespaces"]')
     expect(offer?.textContent).toContain('考勤')
     expect(offer?.textContent).toContain('可查看本人考勤、上下班打卡和申请补卡。')
-    expect(offer?.textContent).not.toContain('没有可勾选的插件使用')
+    expect(offer?.textContent).not.toContain('当前没有可开通的插件')
     const box = Array.from(offer?.querySelectorAll('input') ?? []).find((input) => input.parentElement?.textContent?.includes('考勤'))
     if (!(box instanceof HTMLInputElement)) throw new Error('attendance checkbox missing')
     expect(box.checked).toBe(true)
@@ -6895,7 +6925,7 @@ describe('UserManagementView authorization handlers', () => {
     expect(root.textContent).toContain('邀请用户需要有效的邮箱地址')
     expect(root.querySelector('[data-testid="admin-authorization-dialog"]')).toBeNull()
     expect(postCalls()).toEqual([])
-    const email = root.querySelector<HTMLInputElement>('[placeholder="邮箱（必填）"]')!
+    const email = root.querySelector<HTMLInputElement>('.user-admin__panel--create input[type="email"][required]')!
     email.value = 'invite@example.test'
     email.dispatchEvent(new Event('input', { bubbles: true }))
     await flushUi()
@@ -7021,7 +7051,7 @@ describe('UserManagementView authorization handlers', () => {
     expect(blocked?.textContent).toContain('没有可勾选的考勤插件')
     expect(blocked?.textContent).toContain('考勤读取和考勤写入')
     expect(blocked?.querySelector('a')?.getAttribute('href')).toBe('/admin/roles')
-    expect(root.querySelector('[data-testid="create-admission-namespaces"]')?.textContent).not.toContain('没有可勾选的插件使用')
+    expect(root.querySelector('[data-testid="create-admission-namespaces"]')?.textContent).not.toContain('当前没有可开通的插件')
     expect(root.querySelector('[data-testid="create-admission-namespaces"] input')).toBeNull()
   })
 
@@ -7314,7 +7344,7 @@ describe('UserManagementView authorization handlers', () => {
     capability = true
     ;(root.querySelector('[data-testid="retry-access-presets"]') as HTMLButtonElement).click()
     await waitForCondition(() => !findButtonByText(root, '确认创建').disabled)
-    const nameInput = Array.from(root.querySelectorAll<HTMLInputElement>('.user-admin__panel--create input')).find((input) => input.placeholder === '姓名')
+    const nameInput = Array.from(root.querySelectorAll<HTMLInputElement>('.user-admin__panel--create input')).find((input) => input.placeholder === '请输入姓名')
     if (!nameInput) throw new Error('name input missing')
     nameInput.value = '林岚'
     nameInput.dispatchEvent(new Event('input', { bubbles: true }))
