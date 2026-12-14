@@ -1294,6 +1294,8 @@ html, body {
 
   .nav-actions {
     order: 2;
+    max-width: 100%;
+    flex-wrap: wrap;
   }
 
   .nav-links {
