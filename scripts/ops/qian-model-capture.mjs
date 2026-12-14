@@ -42,7 +42,7 @@ export async function captureCases({
   const policyPath = origin + '/api/multitable/sheets/' + sheetId + '/business-assistant'
   async function request(question) {
     const timeout = AbortSignal.timeout(question ? 65000 : 30000)
-    const headers = { Authorization: 'Bearer ' + accessToken, Accept: 'application/json' }
+    const headers = { Connection: 'close', Authorization: 'Bearer ' + accessToken, Accept: 'application/json' }
     if (question) headers['Content-Type'] = 'application/json'
     const response = await fetchImpl(question ? policyPath + '/stock-preparation-interpret' : policyPath, {
       method: question ? 'POST' : 'GET', headers, redirect: 'error', cache: 'no-store',

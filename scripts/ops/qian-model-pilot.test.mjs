@@ -305,3 +305,38 @@ test('transfer binds a separate 100-question synthetic set with unique IDs and q
   assert.equal(evaluate(rows, { ...capture, questionSetSha256: validationDigest }).ok, false)
   assert.equal(evaluate(rows, { ...capture, responses: responses.slice(1) }).ok, false)
 })
+
+test('an approved segment pins its first question, keeps the full digest and cannot be replayed', async t => {
+  const rows = JSON.parse(readFileSync(new URL('./fixtures/qian-p33-transfer.json', import.meta.url)))
+  const digest = questionSetSha256(rows)
+  const { args, approval, output } = setup(t, { questionSetSha256: digest, startQuestion: 46 })
+  const replies = [
+    { success: true, data: { user: { id: plan.testUserId }, passwordChangeRequired: false, token: 'synthetic-session' } },
+    { ok: true, data: { enabled: true, mode: 'inherit' } },
+    { ok: true, data: { available: true, intent: 'clarify' } },
+  ]
+  const fetchImpl = t.mock.fn(() => Response.json(replies.shift()))
+  const io = { fetchImpl, readIdentity: () => identity }
+  const command = ['--set', 'transfer', ...args]
+  const result = await runPilot(command, io)
+  assert(result.ok && !result.complete)
+  assert.equal(result.startQuestion, 46)
+  assert.equal(JSON.parse(readFileSync(approval + '.used', 'utf8')).startQuestion, 46)
+  assert.deepEqual(JSON.parse(fetchImpl.mock.calls[2].arguments[1].body), { question: rows[45].question })
+  const capture = JSON.parse(readFileSync(join(output, 'responses.json'), 'utf8'))
+  assert.equal(capture.questionSetSha256, digest)
+  assert.deepEqual(capture.responses.map(row => row.id), ['trial-046'])
+  assert.deepEqual((await runPilot(command, io)).codes, ['APPROVAL_ALREADY_USED'])
+  assert.equal(fetchImpl.mock.callCount(), 3)
+})
+
+test('segment outside the selected set fails before sign-in or claiming approval', async t => {
+  const fetchImpl = t.mock.fn()
+  for (const startQuestion of [null, 0, -1, '2', 1.1, 200, 201]) {
+    const { args, approval } = setup(t, { startQuestion, maxQuestions: 2 })
+    const result = await runPilot(args, { fetchImpl, readIdentity: () => identity })
+    assert.deepEqual(result.codes, ['INVALID_APPROVAL'])
+    assert(!existsSync(approval + '.used'))
+  }
+  assert.equal(fetchImpl.mock.callCount(), 0)
+})

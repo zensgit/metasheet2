@@ -34,7 +34,7 @@ function readApproval(path, selected) {
     if (!stat.isFile() || stat.size > 8192 || stat.nlink !== 1 || (stat.mode & 0o077)
       || stat.uid !== process.getuid()) throw new Error('PRIVATE_APPROVAL_REQUIRED')
     const plan = JSON.parse(readFileSync(file, 'utf8'))
-    const keys = ['scope', 'origin', 'sheetId', 'testUserId', 'maxQuestions', 'questionSetSha256', 'expiresAt', 'intervalMs']
+    const keys = ['scope', 'origin', 'sheetId', 'testUserId', 'maxQuestions', 'questionSetSha256', 'expiresAt', 'intervalMs', 'startQuestion']
     if (!plan || Object.keys(plan).some(key => !keys.includes(key))
       || plan.scope !== scope || plan.questionSetSha256 !== selected.digest
       || !validTarget(plan.origin, plan.sheetId)
@@ -43,9 +43,13 @@ function readApproval(path, selected) {
       || typeof plan.expiresAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(plan.expiresAt)
       || new Date(plan.expiresAt).toISOString() !== plan.expiresAt.replace(/(T\d\d:\d\d:\d\d)Z$/, '$1.000Z')
       || !(Date.parse(plan.expiresAt) > Date.now())) throw new Error('INVALID_APPROVAL')
+    // A disjoint segment requires its own one-use approval and destination.
+    const startQuestion = plan.startQuestion === undefined ? 1 : plan.startQuestion
+    if (!Number.isSafeInteger(startQuestion) || startQuestion < 1
+      || startQuestion - 1 + plan.maxQuestions > selected.size) throw new Error('INVALID_RANGE')
     const intervalMs = plan.intervalMs === undefined ? defaultIntervalMs : plan.intervalMs
     if (!Number.isInteger(intervalMs) || intervalMs < defaultIntervalMs || intervalMs > 60000) throw new Error('INVALID_INTERVAL')
-    return { ...plan, intervalMs, expiresAt: Date.parse(plan.expiresAt), receipt: canonical + '.used' }
+    return { ...plan, startQuestion, intervalMs, expiresAt: Date.parse(plan.expiresAt), receipt: canonical + '.used' }
   } finally {
     closeSync(file)
   }
@@ -117,6 +121,7 @@ export async function runPilot(args, { fetchImpl = fetch, readIdentity = readTes
     return error('INVALID_APPROVAL')
   }
   const summary = {
+    ...(plan?.startQuestion > 1 ? { startQuestion: plan.startQuestion } : {}),
     scope, questionSetSha256: selected.digest, maxQuestions: plan?.maxQuestions ?? cases.length,
     intervalMs: plan?.intervalMs ?? defaultIntervalMs, enterpriseAcceptance: 'OWNER_CONFIRMATION_REQUIRED',
   }
@@ -154,7 +159,7 @@ export async function runPilot(args, { fetchImpl = fetch, readIdentity = readTes
   }
   if (!accessToken) return error('TEST_LOGIN_FAILED')
   const result = await captureCases({
-    cases: cases.slice(0, plan.maxQuestions), origin: plan.origin, sheetId: plan.sheetId, accessToken,
+    cases: cases.slice(plan.startQuestion - 1, plan.startQuestion - 1 + plan.maxQuestions), origin: plan.origin, sheetId: plan.sheetId, accessToken,
     expiresAt: plan.expiresAt, intervalMs: plan.intervalMs, fetchImpl, signal,
     onObservation: rows => checkpoint(input.output, rows, selected.digest),
   })
