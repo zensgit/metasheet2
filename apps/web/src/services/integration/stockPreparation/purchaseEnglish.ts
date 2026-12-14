@@ -159,6 +159,13 @@ export function spokenEnglishCondition(text: string, relative: boolean): Purchas
   const row = /^(?:all )?(?:the |our )?(purchases|items|parts|lines|rows|materials|records) (?:that |which |where )?/.exec(body)
   if (!row && !relative && prefix !== 'what ' && prefix !== "what's ") return
   const predicate = body.slice(row?.[0].length ?? 0)
+  // Elliptical replies require a purchase subject. Keep dates, named
+  // suppliers and additional predicates outside the accepted grammar.
+  if (row?.[1] === 'purchases') {
+    if (/^(?:are we |we are )(?:still )?waiting (?:on|for) (?:a |an |the )?(?:reply|response|answer) (?:for|on|about)$/.test(predicate)
+      || /^(?:still )?lack(?:ing)? (?:a |the )?(?:reply|response)(?: from (?:purchasing|procurement))?$/.test(predicate)) return 'unanswered'
+    if (/^(?:still )?(?:marked|flagged) (?:as )?(?:incomplete|unfinished)$/.test(predicate)) return 'unfinished'
+  }
   if (row && emptyBuyerField.test(predicate)) return 'unanswered'
   if (missingReply.test(predicate)
     || /^(?:still )?(?:have|with) (?:a )?(?:blank|empty) (?:reply|response) from (?:purchasing|procurement)$/.test(predicate)) return 'unanswered'
