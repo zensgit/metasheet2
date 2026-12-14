@@ -34,6 +34,14 @@
             v-if="canManageTemplates"
             type="primary"
             class="ms-ml-12"
+            data-testid="template-center-simple-workflow"
+            @click="$router.push('/approval-templates/quick-start')"
+          >
+            {{ t.simpleWorkflowSetup }}
+          </el-button>
+          <el-button
+            v-if="canManageTemplates"
+            class="ms-ml-12"
             data-testid="template-center-new-button"
             @click="createTemplate"
           >

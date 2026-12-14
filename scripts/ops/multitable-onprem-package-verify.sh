@@ -189,7 +189,7 @@ function verify_windows_entrypoints() {
   if search_fixed_string 'start "" /min cmd /c' "$remote_script"; then
     die "deploy-remote.bat must not fire deploy.bat as a background `start \"\"` process; it must invoke deploy.bat synchronously so the captured apply exit can become the wrapper's exit code"
   fi
-  search_fixed_string 'call "%~dp0deploy.bat" "%~1" >> "%~dp0output\logs\deploy-remote.log" 2>&1' "$remote_script" || die "deploy-remote.bat must invoke deploy.bat synchronously and redirect stdout/stderr into deploy-remote.log"
+  search_fixed_string 'call "%~dp0deploy.bat" "%~1" "%~2" >> "%~dp0output\logs\deploy-remote.log" 2>&1' "$remote_script" || die "deploy-remote.bat must forward the plan to deploy.bat and append stdout/stderr to deploy-remote.log"
   search_fixed_string 'set "APPLY_EXIT=%ERRORLEVEL%"' "$remote_script" || die "deploy-remote.bat must capture deploy.bat's ERRORLEVEL into APPLY_EXIT"
   search_fixed_string '[multitable-onprem-deploy-remote] apply exit=%APPLY_EXIT%' "$remote_script" || die "deploy-remote.bat must emit a parseable apply exit marker to deploy-remote.log and stdout"
   search_fixed_string 'exit /b %APPLY_EXIT%' "$remote_script" || die "deploy-remote.bat must propagate the captured APPLY_EXIT as its own exit code so the outer scheduled-task Last Result matches the apply outcome"

@@ -55,13 +55,13 @@ jobs:
           github.head_ref == 'codex/task-line-409-e2e-20261214' &&
           github.base_ref == 'codex/multitable-editing-e2e-20261213'
         env:
-          RELOAD_BASE: 74f1f45bb4baf0dce39d892d6926112da344a5e4
-          RELOAD_FIX: bc56e2986bc91817fcba47d5eb021993818b8944
+          RELOAD_BASE: 35d39d477fa877b0259c31791a295f2dca3fc1da
+          RELOAD_FIX: 193b05713c2808740980791230141ae60dec4b74
           TEST_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=3 origin "$RELOAD_FIX"
-          test "$(git rev-parse "$RELOAD_FIX~2")" = "$RELOAD_BASE"
+          test "$(git rev-parse "$RELOAD_FIX^2")" = "$RELOAD_BASE"
           grid=apps/web/src/multitable/composables/useMultitableGrid.ts
           workbench=apps/web/src/multitable/views/MultitableWorkbench.vue
           comments=apps/web/src/shared/comments/composables/useMultitableComments.ts

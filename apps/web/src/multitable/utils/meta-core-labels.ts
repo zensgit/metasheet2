@@ -208,8 +208,8 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   // W1 G-10: '数据表格' normalized to the dictionary noun '数据表' (Sheet) — avoids a second word
   // for the same concept next to 'rail.treeLabel' ('数据表与视图') and the workbench toasts.
   'grid.aria': { en: 'Data grid', zh: '数据表' },
-  'grid.setField': { en: 'Set field', zh: '设置字段' },
-  'grid.setFieldAria': { en: 'Set field on selected records', zh: '为所选记录设置字段' },
+  'grid.setField': { en: 'Bulk fill / edit', zh: '批量填写/修改' },
+  'grid.setFieldAria': { en: 'Bulk fill or edit selected records', zh: '批量填写或修改所选记录' },
   'grid.clearField': { en: 'Clear field', zh: '清空字段' },
   'grid.clearFieldAria': { en: 'Clear field on selected records', zh: '清空所选记录的字段' },
   'grid.deleteSelected': { en: 'Delete selected', zh: '删除所选' },

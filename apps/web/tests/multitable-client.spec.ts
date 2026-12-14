@@ -11,6 +11,25 @@ import {
 import type { AutomationRule } from '../src/multitable/types'
 
 describe('MultitableApiClient', () => {
+  it('loads bound material context and preserves a null unbound result', async () => {
+    const data = { batchId: 'b', sheetId: 's', viewId: 'v', projectNo: 'qa', fields: [], rows: [] }
+    const fetchFn = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: null })))
+    const client = new MultitableApiClient({ fetchFn })
+    await expect(client.getStockPrepFlowContext('instance /1')).resolves.toEqual(data)
+    await expect(client.getStockPrepFlowContext('ordinary')).resolves.toBeNull()
+    expect(fetchFn.mock.calls[0][0]).toBe('/api/multitable/stock-prep-flow-context/instance%20%2F1')
+  })
+
+  it('retries only the pinned handoff flow and version', async () => {
+    const data = { id: 'batch', version: 4 }
+    const fetchFn = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, data })))
+    const client = new MultitableApiClient({ fetchFn })
+    await expect(client.retryStockPrepFlow('sheet', 'batch', 'op', 3, 'entry', 'attempt')).resolves.toEqual(data)
+    expect(fetchFn.mock.calls[0][0]).toBe('/api/multitable/sheets/sheet/stock-prep-handoffs/batch/retry-flow')
+    expect(JSON.parse(fetchFn.mock.calls[0][1].body)).toEqual({ operationId: 'op', expectedVersion: 3, phase: 'entry', expectedFlowId: 'attempt' })
+  })
+
   // 客户反馈 2026-10-21 item 1 (review round 1): the DingTalk person-recipient preflight wire contract.
   it('posts typed recipient ids to the preflight and keeps only strict booleans per id', async () => {
     const items = [

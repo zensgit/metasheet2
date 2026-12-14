@@ -56,8 +56,9 @@ vi.mock('../src/composables/useMobileViewport', () => ({
 }))
 
 const mockCanAct = ref(true)
+const mockAccess = ref({ isAdmin: false, permissions: [] as string[] })
 vi.mock('../src/approvals/permissions', () => ({
-  useApprovalPermissions: () => ({ canAct: mockCanAct }),
+  useApprovalPermissions: () => ({ canAct: mockCanAct, permissions: mockAccess }),
 }))
 
 const elMessage = vi.hoisted(() => ({
@@ -271,6 +272,7 @@ describe('ApprovalDetailView — canDecideCurrentNode gates the decision verbs',
     setActivePinia(createPinia())
     mockRouteParams.id = 'apv_a'
     mockCanAct.value = true
+    mockAccess.value = { isAdmin: false, permissions: [] }
     mockIsMobile.value = false
     mockHasFeature.mockReset()
     mockHasFeature.mockReturnValue(false)
@@ -332,6 +334,51 @@ describe('ApprovalDetailView — canDecideCurrentNode gates the decision verbs',
     for (const testid of DECISION_BUTTONS) {
       expect((q(container!, testid) as HTMLButtonElement).disabled, testid).toBe(false)
     }
+  })
+
+  it.each([false, true])('an old attendance detail opens the stored request and hides generic decisions (mobile: %s)', async mobile => {
+    mockIsMobile.value = mobile
+    mockAccess.value.permissions = ['attendance:approve', 'attendance:read']
+    getApprovalMock.mockResolvedValue(instance('apv_a', {
+      workflowKey: 'attendance.request', attendanceRequestId: 'linked-request',
+      formSnapshot: { attendanceRequestId: 'different-request' },
+    }))
+    await mountView()
+    expect(renderedDecisionButtons(container!)).toEqual([])
+    const open = q(container!, 'approval-open-attendance')!
+    expect(open.textContent).toContain('去考勤办理')
+    open.click()
+    expect(pushSpy).toHaveBeenCalledWith({ name: 'attendance', query: { section: 'attendance-overview-requests', requestId: 'linked-request' } })
+    expect(dispatchActionMock).not.toHaveBeenCalled()
+  })
+
+  it('a reader can open the attendance list when the persisted link is missing', async () => {
+    mockAccess.value.permissions = ['attendance:read']
+    getApprovalMock.mockResolvedValue(instance('apv_a', {
+      workflowKey: 'attendance.request', attendanceRequestId: null, formSnapshot: { attendanceRequestId: 'stale-request' },
+    }))
+    await mountView()
+    expect(container!.textContent).toContain('未找到关联的考勤申请')
+    expect(renderedDecisionButtons(container!)).toEqual([])
+    const open = q(container!, 'approval-open-attendance')!
+    expect(open.textContent).toContain('查看考勤申请')
+    open.click()
+    expect(pushSpy).toHaveBeenCalledWith({ name: 'attendance', query: { section: 'attendance-overview-requests' } })
+  })
+
+  it('a generic approvals grant alone offers guidance without promising attendance access', async () => {
+    getApprovalMock.mockResolvedValue(instance('apv_a', { workflowKey: 'attendance.request', attendanceRequestId: 'linked-request' }))
+    await mountView()
+    expect(container!.textContent).toContain('这笔申请由审批人在考勤页面办理')
+    expect(renderedDecisionButtons(container!)).toEqual([])
+    expect(q(container!, 'approval-open-attendance')).toBeNull()
+  })
+
+  it('an ordinary approval still has its own decision controls even with a similarly named form field', async () => {
+    getApprovalMock.mockResolvedValue(instance('apv_a', { workflowKey: 'expense', formSnapshot: { attendanceRequestId: 'field-value' } }))
+    await mountView()
+    expect(renderedDecisionButtons(container!)).toEqual([...DECISION_BUTTONS])
+    expect(q(container!, 'approval-open-attendance')).toBeNull()
   })
 
   it('with the server saying false, NO decision verb renders — even though canAct is true', async () => {

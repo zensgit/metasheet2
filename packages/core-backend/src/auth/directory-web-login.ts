@@ -40,7 +40,7 @@ export async function readDirectoryWebLogin(exchange = false, reader: LoginReade
 
 export function webLoginStatus<T extends { available: boolean }>(legacy: T, selected: Awaited<ReturnType<typeof readDirectoryWebLogin>>) {
   return selected ? { ...legacy, configured: true, available: true, corpId: selected.config.corpId,
-    autoLinkEmail: false, autoProvision: false, unavailableReason: null, missingEnv: [] } : legacy
+    requireGrant: true, autoLinkEmail: false, autoProvision: false, unavailableReason: null, missingEnv: [] } : legacy
 }
 
 export async function webLoginSelection(id: string) {

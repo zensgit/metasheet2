@@ -59,7 +59,7 @@ const q = (sql: string, params?: unknown[]) => poolManager.get().query(sql, para
 type StatementEvent = { sql: string; inTransaction: boolean }
 // The scoped db over the HOST's plugin database binding shape (autocommit `query`, `transaction` on its own client), with
 // an optional `hook` awaited before every statement (a thrown hook fails that statement).
-function hostLikeDb(hook: (event: StatementEvent) => Promise<void> | void = () => {}) {
+function hostLikeDb(hook: (event: StatementEvent) => Promise<void> | void = () => {}, beforeCommit = () => {}) {
   return createDb({
     database: {
       query: async (sql: string, params?: unknown[]) => {
@@ -78,6 +78,7 @@ function hostLikeDb(hook: (event: StatementEvent) => Promise<void> | void = () =
             commit: async () => {},
             rollback: async () => {},
           })
+          beforeCommit()
           await client.query('COMMIT')
           return result
         } catch (error) {
@@ -133,6 +134,27 @@ export function defineStockPreparationExecutionIntentRealDbCases(): void {
       await q(`DELETE FROM ${RT.intent} WHERE tenant_id = $1`, [TENANT])
       await q(`DELETE FROM ${RT.execution} WHERE tenant_id = $1`, [TENANT])
       await q(`DELETE FROM ${RT.state} WHERE tenant_id = $1`, [TENANT])
+    })
+
+    test('Qian publishes private receipts only when the success transaction commits and refuses a second finish', async () => {
+      const scope = scopeOf('qian')
+      const store = storeOn()
+      const execution = await store.beginExecution(beginInput(scope, { prepareBomReviewReceipts: true }))
+      const key = 'b'.repeat(32)
+      const receipts = { [key]: { recordId: 'synthetic-record', runId: 'synthetic-run', writtenAt: '2026-01-01T00:00:00.000Z',
+        sourceContentDigest: 'c'.repeat(32), externalSystemId: 'synthetic-source' } }
+      const finish = { ...scope, executionId: execution.id, status: 'succeeded', written: 1, attemptedWrites: 1, bomReviewReceipts: receipts }
+      const read = async () => (await q(`SELECT status, bom_review_receipts FROM ${RT.execution} WHERE id=$1`, [execution.id])).rows[0]
+      const before = { status: 'running', bom_review_receipts: null }
+      expect(await read()).toEqual(before)
+      const interrupted = storeOn(hostLikeDb(undefined, () => { throw new Error('synthetic commit interruption') }))
+      await expect(interrupted.finishExecution(finish)).rejects.toThrow()
+      expect(await read()).toEqual(before)
+      const completed = await store.finishExecution(finish)
+      expect(JSON.stringify(completed)).not.toContain('synthetic-record')
+      expect(await read()).toEqual({ status: 'succeeded', bom_review_receipts: receipts })
+      await expect(store.finishExecution({ ...finish, bomReviewReceipts: {} })).rejects.toThrow()
+      expect((await read()).bom_review_receipts).toEqual(receipts)
     })
 
     test('S9R-106 migration 106: the columns, the default, the intent table, every new CHECK (23514 by name), the chunk UNIQUE (23505), and the legacy backfill re-runs over a legacy close with every constraint validated', async () => {
