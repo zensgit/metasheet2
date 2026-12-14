@@ -79,7 +79,7 @@ describe('project board assistant', () => {
     const { root, ask } = await openPanel()
     ask('给我看看全公司的采购报价')
     await nextTick()
-    expect(root.textContent).toContain('请选择下方的常用问题')
+    expect(root.textContent).toContain('只支持当前项目')
     expect(read).not.toHaveBeenCalled()
   })
 

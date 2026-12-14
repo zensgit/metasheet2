@@ -85,7 +85,7 @@ def validated_prompt(body):
         raise ValueError()
     if kind == 'brief':
         options = BRIEF_ACTIONS[question]
-        return options, '采购管理简报，写一句行动建议：' + question
+        return options, '采购建议首字：' + question
     if kind == 'board':
         if PURCHASE_TOPIC.search(question) or REPLY.search(question) or COMPLETION.search(question):
             if not re.search(r'仓库|交接|归档|变更|改版|缺件|\b(warehouse|archive|handoff|bom)\b', question, re.I):
@@ -276,10 +276,14 @@ def complete(labels, prompt):
     if len(tokens) > 96:
         raise ValueError()
     brief = isinstance(labels, list)
-    grammar = ('root ::= ' + ' | '.join(json.dumps(x, ensure_ascii=False) for x in labels)
-               if brief else 'root ::= [' + ''.join(labels) + ']')
+    # Each approved pair has distinct initials. Decode just the initial,
+    # then expand locally, without accepting arbitrary generated prose.
+    choices = {sentence[0]: sentence for sentence in labels} if brief else labels
+    if len(choices) != len(labels):
+        raise ValueError()
+    grammar = 'root ::= [' + ''.join(choices) + ']'
     reply = request('/v1/chat/completions', dict(chat, model=model, temperature=0,
-                    stream=False, cache_prompt=True, max_tokens=28 if brief else 1, grammar=grammar), timeout=58)
+                    stream=False, cache_prompt=True, max_tokens=1, grammar=grammar), timeout=58)
     # Log only aggregate timings and token counts, never prompts or token IDs.
     timing = reply.get('timings') or {}
     if isinstance(timing, dict):
@@ -289,9 +293,9 @@ def complete(labels, prompt):
     if reply['model'] != model or choice['finish_reason'] not in ('stop', 'length'):
         raise ValueError()
     token = choice['message']['content'].strip()
-    if brief and token not in labels:
+    if brief and token not in choices:
         raise ValueError()
-    text = token if brief else labels[token]
+    text = choices[token]
     raw = text
     if not brief and labels is not VIEW_LABELS:
         prefix = PURCHASE_PROMPT if labels is PURCHASE_LABELS else BOARD_PROMPT

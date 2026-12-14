@@ -631,6 +631,12 @@ function submit() {
   }
   const state = procurement.value
   const report = state?.data.kind === 'answer' ? state.data.report : undefined
+  const blocked = /[“”"]/.test(question.value) ? undefined : purchaseLimit(question.value)
+  if (blocked && (state?.data.kind === 'answer' || /跨项目|删除|发送|下单/.test(question.value))) {
+    reset()
+    notice.value = blocked
+    return
+  }
   const next = reportFollowUp(question.value, report?.suppliers.map(g => g.supplier) ?? [],
     state?.data.kind === 'answer' && !!state.filters.supplier)
   if (next?.kind === 'query') return void ask(next.intent, { filters: next.filters, showCount: true })
@@ -655,7 +661,8 @@ function submit() {
   question.value = submitted
   const limit = purchaseLimit(submitted)
   if (limit) notice.value = limit
-  else if (purchase?.kind === 'clarify') {
+  else if (purchase?.kind === 'clarify' || prior?.data.kind === 'answer'
+    && (prior.filters.supplier || prior.filters.report) && /供应商|交期|交货|未完成|本周|下周|紧急|关注|跟进/.test(submitted)) {
     notice.value = 'purchase-clarify'
     // Discard the rows. Retain only the previous definition until the input,
     // principal, or board changes. Restoring always makes a new authorized read.

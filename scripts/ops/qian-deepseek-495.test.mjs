@@ -227,3 +227,30 @@ for value, instruction in [('soon',prefix+'!'), ('soon extra',prefix), ({'focus'
         pass
 `, script])
 })
+
+test('briefs expand a single permitted initial and reject unknown model output', () => {
+  const script = fileURLToPath(new URL('qian-deepseek-495.py', import.meta.url))
+  execFileSync('python3', ['-c', `
+import runpy,sys,types
+def request(path, body=None, **kwargs):
+    if path == '/props': return {'model_alias': b['MODEL_FILE']}
+    if path == '/slots': return [{'is_processing':False}]
+    if path == '/apply-template': return {'prompt':'test'}
+    if path == '/tokenize': return {'tokens':[1]}
+    assert body['max_tokens']==1 and body['grammar']=='root ::= ['+''.join(s[0] for s in pair)+']'
+    return {'model':b['MODEL_FILE'],'usage':{'prompt_tokens':1,'completion_tokens':1},
+        'choices':[{'finish_reason':'length','message':{'content':token}}]}
+sys.modules['keychain495']=types.SimpleNamespace(request=request)
+b=runpy.run_path(sys.argv[1])
+for pair in b['BRIEF_ACTIONS'].values():
+    for sentence in pair:
+        token=sentence[0]
+        assert b['complete'](pair,'test')['choices'][0]['message']['content']==sentence
+    token='?'
+    try:
+        b['complete'](pair,'test')
+        raise AssertionError()
+    except ValueError:
+        pass
+`, script])
+})

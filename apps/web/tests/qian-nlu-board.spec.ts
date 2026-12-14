@@ -118,7 +118,7 @@ type Turn = { question: string; expect: string; intent?: string; rows: string[];
 type Board = Awaited<ReturnType<typeof mountBoard>>
 const hints: Record<string, string> = {
   choose: '哪个选项代表外购', choice: '请先选择代表外购的选项', query: '请先查询当前项目',
-  batch: '归档快照还是现场拉取', disabled: '暂时无法解析输入的问题', unavailable: '当前无法读取此项目',
+  write: '未执行修改或发送', batch: '归档快照还是现场拉取', disabled: '暂时无法解析输入的问题', unavailable: '当前无法读取此项目',
   missing: '无法读取所需字段 · 采购回复', permission: '需要视图配置权限', combined: '暂不能保存为共享筛选视图',
   empty: '只有确定命中的采购项', deadline: '逾期按跟进截止日判断',
 }

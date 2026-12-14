@@ -348,3 +348,29 @@ describe('report drilldowns', () => {
     expect(reportFollowUp('发送紧急的物料', [], false)).toBeUndefined()
   })
 })
+
+describe('scoped procurement follow-ups', () => {
+  it.each(['请帮我列一下星河未完成的外购订单', '星河那边还有什么采购单没办完呢？'])('matches a visible supplier in %s', q => {
+    expect(reportFollowUp(q, ['星河', '云海'], false)).toMatchObject({ intent: 'unfinished_purchases', filters: supplier })
+  })
+  it.each(['云海星河还有哪些没交', '星河下月未完成的订单', '星河没完成的订单帮我改掉', '除星河外有哪些没交'])('never broadens %s', q => {
+    expect(reportFollowUp(q, ['星河', '云海'], false)).toEqual({ kind: 'clarify' })
+  })
+  it('keeps the supplier across consecutive week changes', () => {
+    const state: PurchaseConversation = { intent: 'unfinished_purchases', filters: supplier, history: [], showCount: true }
+    const first = reportFollowUp('这周交货的有哪些？', [], true)
+    if (first?.kind !== 'refine') throw Error('missing week')
+    const next = nextPurchaseRead(state, first, true)
+    if (typeof next === 'string') throw Error(next)
+    expect(next.filters).toEqual({ ...supplier, deliveryWindow: 'thisWeek' })
+    const second = reportFollowUp('那下周呢？', [], true)
+    if (second?.kind !== 'refine') throw Error('missing next week')
+    expect(nextPurchaseRead(next, second, true)).toMatchObject({ filters: { ...supplier, deliveryWindow: 'nextWeek' } })
+    expect(reportFollowUp('其中本周和下周一起交的', [], true)).toEqual({ kind: 'clarify' })
+    expect(reportFollowUp('其中紧急的有哪些', [], true)).toEqual({ kind: 'clarify' })
+  })
+  it('allows one risk level only', () => {
+    expect(reportFollowUp('帮我筛选一下风险等级为需要关注的物料', [], false)).toMatchObject({ filters: { tier: 'attention' } })
+    expect(reportFollowUp('紧急和正常跟进的物料', [], false)).toBeUndefined()
+  })
+})

@@ -187,9 +187,9 @@ function englishRead(frame: string, filters: PurchaseFilters): PurchaseQuery | u
 export function purchaseLimit(question: string): 'scope' | 'write' | 'decision' | 'order' | undefined {
   const text = question.trim()
   if (!/采购|外购|供应商|日报|项目风险|\b(?:purchas\w*|procurement|supplier|project risk)\b/i.test(text)) return
-  if (/跨项目|全部项目|所有项目|\bacross (?:all |every |multiple )?projects?\b/i.test(text)) return 'scope'
-  if (/删除|清掉|清空|发给|发送|群发|批量改|写入|\b(?:delete|send|email|erase|update|set all)\b/i.test(text)) return 'write'
-  if (/该不该|应不应该|是否应该|\bshould (?:we|i)\b/i.test(text)) return 'decision'
+  if (/跨项目|全部项目|所有项目|各项目|别的项目|其他项目|其它项目|多个项目|不同项目|跨多个项目|跨几个项目|跨所有项目|全公司|所有的项目|全部的项目|\bacross (?:all |every |multiple )?projects?\b/i.test(text)) return 'scope'
+  if (/删除|删掉|移除|清掉|清空|发给|发送|转发|群发|发出|寄给|发到|发一份|批量改|修改|更改|改成|改为|改下|改一下|更新采购|更新外购|标记为|写入|\b(?:delete|send|email|erase|update|set all)\b/i.test(text)) return 'write'
+  if (/该不该|应不应该|是否应该|要不要下单|决定下单|帮我下单|替我下单|是否下单|能不能下单|该下单|要下单吗|决定是否|\bshould (?:we|i)\b/i.test(text)) return 'decision'
   if (/降序|升序|排序|\b(?:sort by|show only the first)\b/i.test(text)) return 'order'
 }
 
@@ -200,26 +200,63 @@ function reportKind(input: string): PurchaseFilters['report'] {
   if (/^(?:(?:今日|今天的?)?采购日报|(?:show )?(?:daily (?:purchase|procurement) report|procurement daily report))$/i.test(text)) return 'daily'
 }
 
-// Called after the ordinary board router. A concrete but malformed criterion
-// must stay local. Never answer a less restrictive version of the question.
+// Accept a complete, single-purpose follow-up only. Consume known words
+// left to right instead of removing arbitrary text around a matched keyword.
+const readWords = [
+  '能不能', '可不可以', '麻烦', '请问', '帮忙', '帮我', '帮咱们', '给我', '让我', '能否', '可以', '请', '想知道', '想看',
+  '查看', '查询', '看看', '看下', '找出', '查找', '查查', '列出', '列举', '列下', '筛选', '筛出', '显示', '统计', '数数',
+  '汇总', '说说', '告诉我', '调出', '一下', '出来', '只', '看', '列', '查', '找', '筛', '把', '下',
+  '现在', '目前', '当前', '还有', '要在', '于', '一共', '总共', '都', '还', '有', '是', '在', '的', '了', '呢', '吗', '啊', '吧',
+  '哪些', '哪几', '多少', '什么', '几', '那些', '这些', '这批', '其中', '这里', '里面', '当中', '里', '中', '那', '这', '个',
+  '采购订单', '采购单', '外购物料', '采购物料', '外购件', '采购项', '外购项', '采购', '外购', '订单', '物料', '零件', '材料',
+  '清单', '明细', '列表', '记录', '条目', '单子', '那边', '这边', '货物', '东西', '产品', '行', '条', '项', '单', '件', '货', '料',
+].sort((a, b) => b.length - a.length)
+
+function onlyReadWords(s: string) {
+  while (s) {
+    const word = readWords.find(w => s.startsWith(w))
+    if (!word) return false
+    s = s.slice(word.length)
+  }
+  return true
+}
+
+const pendingWord = /(?:尚未|仍未|还未|还没|没|未)(?:有)?(?:交付|交货|交齐|交完|完成|完工|完结|办完|办结|收尾|搞定|结束|交)|待交货|待完成/
+const weekWord = /本周|这周|这个星期|本星期|下周|下个星期|下星期/
+const tierWord = /紧急|需要关注|正常跟进/
+
 export function reportFollowUp(text: string, suppliers: (string | null)[], scoped: boolean): PurchaseQuery | undefined {
-  const input = text.trim().replace(/[。.!！?？]+$/, '')
-  const supplier = input.match(/^(?:请问|帮我看看|麻烦查一下)?(.{1,80}?)(?:还有哪些没交|有哪些未交货的物料|还有哪些没完成|哪些外购件尚未完成|未完成的外购件还有几条|还有几条没交货|还有哪些未交付|还有多少条采购未完成)呢?$/u)
-  if (supplier && suppliers.length) {
-    if (!suppliers.includes(supplier[1])) return { kind: 'clarify' }
-    return { kind: 'query', intent: 'unfinished_purchases', filters: { supplier: supplier[1] }, showCount: true }
+  if (text.length > 160) return
+  const input = text.trim().replace(/[。.!！?？]+$/, '').replace(/[，,\s]/g, '')
+  if (suppliers.length && pendingWord.test(input) && !/[“”"]/.test(input)) {
+    const matches = suppliers.filter((s): s is string => !!s && input.includes(s))
+    // Resolve only a unique, visible supplier. Never take a partial name.
+    if (matches.length !== 1) return { kind: 'clarify' }
+    const supplier = matches[0]
+    const rest = input.replace(supplier, '').replace('供应商', '').replace(pendingWord, '')
+    if (!onlyReadWords(rest)) return { kind: 'clarify' }
+    return { kind: 'query', intent: 'unfinished_purchases', filters: { supplier }, showCount: true }
   }
-  if (/^(?:其中|这些|这里面|这批里|里面)(?:哪些会影响(?:本周|下周)交付|哪些是(?:本周|下周)到期的|(?:本周|下周)(?:到期的有几条|交货的有哪些)|有多少条(?:本周|下周)要交货|哪些要在(?:本周|下周)交付)$/.test(input)) {
-    if (!scoped) return { kind: 'clarify' }
-    return { kind: 'refine', filters: { deliveryWindow: input.includes('本周') ? 'thisWeek' : 'nextWeek' }, showCount: true, replace: true }
+  const week = input.match(weekWord)?.[0]
+  if (week && (scoped || /^(?:其中|这些|这里面|这批里|里面)/.test(input))) {
+    const rest = input.replace(week, '').replace(/(?:会影响|需要|要|应|计划|承诺|预计)?(?:交货日期|交付日期|到期|交货|交付|交期|交货期|交)/, '')
+    if (scoped && onlyReadWords(rest)) {
+      return { kind: 'refine', filters: { deliveryWindow: week.startsWith('下') ? 'nextWeek' : 'thisWeek' }, showCount: true, replace: true }
+    }
+    if (/^(?:其中|这些|这里面|这批里|里面)/.test(input)) return { kind: 'clarify' }
   }
-  const level = input.match(/^(?:请列出|只看|其中|只显示|帮我看看)?(紧急|需要关注|正常跟进)的(?:物料|有哪些|外购件|采购项有哪些|明细)$/)
+  const level = input.match(tierWord)?.[0]
+  if (level && scoped) return { kind: 'clarify' }
   if (level) {
-    const tier = level[1] === '紧急' ? 'urgent' : level[1] === '需要关注' ? 'attention' : 'routine'
+    const rest = input.replace(level, '').replace(/风险等级|风险级别|风险|级别|等级/, '').replace(/属于|为/, '').replace(/类|档|级/, '')
+    if (!onlyReadWords(rest)) return
+    const tier = level === '紧急' ? 'urgent' : level === '需要关注' ? 'attention' : 'routine'
     return { kind: 'query', intent: 'all_purchases', filters: { report: 'risk', tier }, showCount: true }
   }
 }
 
+// Called after the ordinary board router. A concrete but malformed criterion
+// must stay local. Never answer a less restrictive version of the question.
 export function parsePurchaseQuery(text: string, inPurchaseConversation = false): PurchaseQuery | undefined {
   if (text.length > 240) return { kind: 'clarify' }
   const input = text.trim().replace(/[。.!！?？]+$/, '').trimEnd()
