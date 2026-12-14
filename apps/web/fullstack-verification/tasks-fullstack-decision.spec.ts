@@ -81,6 +81,13 @@ test('personal approvals preserve details, cancel without writing and confirm ea
       const submit = button('submit')
       const comment = button('comment')
       const link = (href: string) => page.locator(`a[data-testid="todo-center-item"][href="${href}"]`)
+      const refreshInbox = async () => {
+        const [response] = await Promise.all([
+          page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/todo/items'),
+          page.evaluate(() => window.dispatchEvent(new Event('focus'))),
+        ])
+        return response
+      }
       await page.goto('/todo')
       await expect(link(approve)).toBeVisible()
       await expect(link(reject)).toBeVisible()
@@ -118,6 +125,25 @@ test('personal approvals preserve details, cancel without writing and confirm ea
           expect(writes.length).toBe(0)
           expect((await detail()).status).toBe('pending')
           expect((await history()).items.map(row => row.action)).toEqual(['created'])
+
+          await open()
+          await button('reject').click()
+          await comment.fill('权限回收前草稿')
+          expect((await admin<{ roleHeld: boolean }>(roles + 'unassign', { roleId: key })).roleHeld).toBe(false)
+          try {
+            expect((await refreshInbox()).status()).toBe(403)
+            await expect(link(href)).toHaveCount(0)
+            await expect(dialog).toBeHidden()
+            await expect(dialog.locator('.qa-title')).toHaveCount(0)
+            await expect(comment).toHaveCount(0)
+            expect(writes.length).toBe(0)
+            expect((await detail()).status).toBe('pending')
+          } finally {
+            expect((await admin<{ roleHeld: boolean }>(roles + 'assign', { roleId: key })).roleHeld).toBe(true)
+          }
+          await page.reload()
+          await expect(link(href)).toBeVisible()
+          await expect(dialog).toBeHidden()
         }
 
         const expected = await open()
@@ -134,9 +160,43 @@ test('personal approvals preserve details, cancel without writing and confirm ea
         await expect(submit).toBeEnabled()
         expect(writes.length).toBe(accepting ? 0 : 1)
         expect((await detail()).status).toBe('pending')
+
+        const target = localOrigin(process.env.TASKS_TEST_API_URL) + endpoint
+        let release!: () => void
+        const hold = new Promise<void>(resolve => { release = resolve })
+        let postedStatus = 0
+        // Let the server commit, but keep the browser waiting while focus refreshes the inbox.
+        await page.route(target, async route => {
+          if (route.request().method() !== 'POST') return route.fallback()
+          const response = await route.fetch({ maxRetries: 0 })
+          postedStatus = response.status()
+          await hold
+          await route.fulfill({ response })
+        })
+        const waitForRefresh = async () => {
+          await submit.click()
+          await expect.poll(() => postedStatus).toBe(200)
+          expect((await detail()).status).toBe(accepting ? 'approved' : 'rejected')
+          const inbox = await refreshInbox()
+          expect(inbox.status()).toBe(200)
+          expect((await inbox.json()).sources.approval).toBe('ok')
+          if (accepting) await expect(link(reject)).toBeVisible()
+          await expect(link(href)).toHaveCount(0)
+          await expect(dialog).toBeVisible()
+          await expect(dialog.locator('.qa-title')).toHaveCount(0)
+          await expect(comment).toHaveCount(0)
+          await expect(submit).toHaveCount(0)
+          await expect(dialog.getByRole('status')).toHaveText(/正在提交|Submitting/)
+          await page.keyboard.press('Escape')
+          await expect(dialog).toBeVisible()
+          expect(writes.filter(url => url === endpoint).length).toBe(1)
+        }
         const [response] = await Promise.all([
-          page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === endpoint),
-          submit.click(),
+          page.waitForResponse(r => r.request().method() === 'POST' && r.url() === target),
+          waitForRefresh().finally(async () => {
+            release()
+            await page.unrouteAll({ behavior: 'wait' })
+          }),
         ])
         expect(response.status()).toBe(200)
         expect(await response.json()).toEqual({ ok: true })
@@ -158,7 +218,8 @@ test('personal approvals preserve details, cancel without writing and confirm ea
         expect((await counts()).count).toBe(before.count + (accepting ? 1 : 0))
         expect(writes.filter(url => url === endpoint).length).toBe(1)
       }
-      expect(reads.length).toBe(3)
+      const previews = [approve, approve, approve, reject].map(href => '/api' + href + '/inbox-decision')
+      expect(isDeepStrictEqual(reads, previews)).toBe(true)
       expect(writes.length).toBe(2)
     } finally {
       await context.close()

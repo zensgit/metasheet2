@@ -123,7 +123,8 @@ test('install, check, migrate, wait for health, seed, walk and verify in order w
     "&& github.event.pull_request.head.repo.full_name == github.repository",
     "&& ((github.event.pull_request.number == 7225 && github.base_ref == 'codex/tasks-fullstack-browser-20261213')",
     "|| (github.event.pull_request.number == 7230 && github.base_ref == 'codex/task-line-b1-browser-20261214')",
-    "|| (github.event.pull_request.number == 7235 && github.base_ref == 'codex/task-line-b3-browser-20261214'))",
+    "|| (github.event.pull_request.number == 7235 && github.base_ref == 'codex/task-line-b3-browser-20261214')",
+    "|| (github.head_ref == 'codex/task-line-decision-e2e-20261214' && github.base_ref == 'codex/task-line-b5-browser-20261214'))",
   ].join(' '))
   assert.equal(checkout.uses, 'actions/checkout@v4')
   assert.deepEqual(project.env, {
