@@ -1182,10 +1182,10 @@ describe('Attendance self-service dashboard', () => {
     it.each([
       { state: 'zero memberships', prefill: '', reply: membershipList(), shown: false },
       { state: 'one membership', prefill: 'org-a', reply: membershipList('org-a'), shown: false },
-      { state: 'two memberships', prefill: 'default', reply: membershipList('org-a', 'org-b'), shown: true },
-      { state: 'pending membership request', prefill: 'default', reply: new Promise<Response>(() => {}), shown: true },
-      { state: 'failed membership request', prefill: 'default', reply: jsonResponse(503, {}), shown: true },
-      { state: 'unavailable membership list', prefill: 'default', reply: jsonResponse(200, { success: true, data: {} }), shown: true },
+      { state: 'two memberships', prefill: 'org-a', reply: membershipList('org-a', 'org-b'), shown: true },
+      { state: 'pending membership request', prefill: '', reply: new Promise<Response>(() => {}), shown: true },
+      { state: 'failed membership request', prefill: '', reply: jsonResponse(503, {}), shown: true },
+      { state: 'unavailable membership list', prefill: '', reply: jsonResponse(200, { success: true, data: {} }), shown: true },
     ])('gates both Org ID filters and keeps the server-requested trace org field with $state', async ({ prefill, reply, shown }) => {
       authMockState.sessionOrgId = prefill
       mockMemberships(reply)
@@ -1243,8 +1243,11 @@ describe('Attendance self-service dashboard', () => {
       input!.value = 'org-typo'
       input!.dispatchEvent(new Event('input'))
       await flushUi()
+      input!.focus()
       release(membershipList('org-a'))
       await flushUi()
+      expect(orgIdInput(reports, '.attendance__filters-more')).toBe(input)
+      expect(document.activeElement).toBe(input)
       vi.mocked(apiFetch).mockClear()
       findButton(reports, 'Reload report').click()
       await flushUi()
@@ -1304,6 +1307,16 @@ describe('Attendance self-service dashboard', () => {
         const queries = orgIdQueries(endpoint)
         expect(queries.length, mode).toBeGreaterThan(0)
         for (const query of queries) expect.soft(query.getAll('orgId'), mode).toEqual(['org-a'])
+        if (mode === 'reports') {
+          vi.mocked(apiFetch).mockClear()
+          findButton(root, 'Export CSV').click()
+          await flushUi()
+          findButton(root, 'Export Excel').click()
+          await flushUi()
+          const exports = orgIdQueries('/api/attendance/export?')
+          expect(exports.length, 'export requests').toBeGreaterThan(0)
+          for (const query of exports) expect.soft(query.getAll('orgId'), 'export').toEqual(['org-a'])
+        }
       }
     })
 

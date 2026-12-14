@@ -81,6 +81,7 @@ describe('AttendanceSessionOrgSwitcher', () => {
     mountSwitcher({ orgs: ['org-a'], modelValue: 'org-a', hasUsableClaim: true })
     await nextTick()
     expect(hint()).not.toContain('Org ID filter')
+    expect(hint()).toBe('Session organization.')
 
     app!.unmount()
     container!.remove()
@@ -95,6 +96,7 @@ describe('AttendanceSessionOrgSwitcher', () => {
     })
     await nextTick()
     expect(hint()).not.toContain('组织 ID 筛选框')
+    expect(hint()).toBe('会话组织。')
   })
 
   it('asks a claimless single member with no selection to choose an organization', async () => {

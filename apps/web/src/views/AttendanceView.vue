@@ -15637,7 +15637,7 @@ const {
 const orgIdAtMembershipLoad = ref<string | null>(null)
 watch(sessionOrgsLoaded, (loaded) => {
   orgIdAtMembershipLoad.value = loaded ? orgId.value.trim() : null
-}, { flush: 'sync' })
+}, { flush: 'sync', immediate: true })
 const showOrgIdField = computed(() => !sessionOrgsLoaded.value
   || sessionOrgIds.value.length > 1
   || (Boolean(orgIdAtMembershipLoad.value) && !sessionOrgIds.value.includes(orgIdAtMembershipLoad.value as string)))
