@@ -388,10 +388,12 @@ export function toUnifiedDTO(
       })
     : undefined
   const handoffId = row.metadata?.stockPreparationHandoffId
+  const batchGroupId = row.metadata?.multitableBatchGroupId
   const flowId = row.metadata?.stockPreparationFlowId
   const boundId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
   return {
     id: row.id,
+    ...(row.source_system === 'platform' && typeof batchGroupId === 'string' && boundId.test(batchGroupId) ? { multitableBatchGroupId: batchGroupId } : {}),
     ...(row.source_system === 'platform' && typeof handoffId === 'string' && boundId.test(handoffId)
       && typeof flowId === 'string' && boundId.test(flowId)
       ? { stockPreparationHandoffId: handoffId, stockPreparationFlowId: flowId } : {}),

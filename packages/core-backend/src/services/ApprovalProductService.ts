@@ -2,6 +2,9 @@ import { canAccessBoundHandoffOrg, canReadApprovalInstance } from './approval-in
 import { acquireBusinessTripRequestPrefixV1 } from '../attendance/attendance-business-trip-locks'
 import crypto from 'crypto'
 import { pool } from '../db/pg'
+import { batchResultManualNodes, batchResultsComplete } from '../multitable/batch-results'
+import type { BatchQuery } from '../multitable/batch-push'
+import { loadApprovalUserRoleIds } from './approval-actor-roles'
 import type {
   ApprovalActionRequest,
   ApprovalActionType,
@@ -913,9 +916,10 @@ type AdminJumpEventPayload = {
 
 /** Trusted domain hooks run on the very transaction which creates the platform instance.
  * They are supplied by server code, never read from the HTTP create request. */
-export interface ApprovalCreateTransactionBinding {
+export type ApprovalCreateTransactionBinding = ({
   readonly stockPreparationHandoffId: string
   readonly stockPreparationFlowId: string
+} | { readonly multitableBatchGroupId: string }) & {
   lock(query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>): Promise<void>
   bind(
     query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>,
@@ -964,7 +968,7 @@ function throwAsServiceError(error: unknown): never {
 }
 
 async function guardAttendanceCentralMutationOrThrow(
-  client: ApprovalDbClient,
+  client: Pick<ApprovalDbClient, 'query'>,
   instance: ApprovalInstanceRow,
 ): Promise<void> {
   try {
@@ -2104,6 +2108,9 @@ function normalizeFormField(
   if (value.props !== undefined && !isRecord(value.props)) {
     failValidation(context, `formSchema.fields[${index}].props must be an object`)
   }
+  if (value.simpleWorkflowStage !== undefined && value.simpleWorkflowStage !== 'request' && value.simpleWorkflowStage !== 'handling') {
+    failValidation(context, `formSchema.fields[${index}].simpleWorkflowStage must be request or handling`)
+  }
 
   // FWB-0 Layer 2: record-link is top-level only; pin non-blank props.baseId + props.sheetId.
   // OpenAPI RecordLinkFieldProps is additionalProperties:false — only baseId/sheetId allowed.
@@ -2452,6 +2459,7 @@ function normalizeFormField(
                   ? { props: { ...value.props } }
                   : {}),
     ...(visibilityRule ? { visibilityRule } : {}),
+    ...(value.simpleWorkflowStage !== undefined ? { simpleWorkflowStage: value.simpleWorkflowStage } : {}),
     ...detail,
   } as FormSchema['fields'][number]
 }
@@ -4828,9 +4836,18 @@ export function toApprovalTemplateListItemDTO(row: TemplateRow): ApprovalTemplat
   }
 }
 
+// Include the active definition ID: publishing a different policy for the SAME version
+// must invalidate editors too. Metadata and draft changes are covered by the parent row.
+function templateRevision(template: TemplateRow, publishedDefinition: PublishedDefinitionRow | null): string {
+  return crypto.createHash('sha256').update(JSON.stringify([
+    toApprovalTemplateListItemDTO(template), publishedDefinition?.id ?? null,
+  ])).digest('hex')
+}
+
 function toApprovalTemplateDetailDTO(bundle: TemplateBundle): ApprovalTemplateDetailDTO {
   return {
     ...toApprovalTemplateListItemDTO(bundle.template),
+    revision: templateRevision(bundle.template, bundle.publishedDefinition),
     formSchema: asFormSchema(bundle.version.form_schema),
     approvalGraph: asApprovalGraph(bundle.version.approval_graph),
     // L6-P1 carrier fix — the active published definition's policy, or null pre-publish. Every
@@ -4893,11 +4910,13 @@ export function toUnifiedApprovalDTO(
     : undefined
 
   const handoffId = row.metadata?.stockPreparationHandoffId
+  const batchGroupId = row.metadata?.multitableBatchGroupId
   const flowId = row.metadata?.stockPreparationFlowId
   const boundId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 
   return {
     id: row.id,
+    ...(row.source_system === 'platform' && typeof batchGroupId === 'string' && boundId.test(batchGroupId) ? { multitableBatchGroupId: batchGroupId } : {}),
     ...(row.source_system === 'platform' && typeof handoffId === 'string' && boundId.test(handoffId)
       && typeof flowId === 'string' && boundId.test(flowId)
       ? { stockPreparationHandoffId: handoffId, stockPreparationFlowId: flowId } : {}),
@@ -6214,6 +6233,33 @@ export function cancelRoundSeatArmsWithinFence(assignments: ReadonlyArray<{ assi
 }
 
 export class ApprovalProductService {
+  /** Source-result writes share the runtime's seats, frozen graph and round resolver. */
+  async batchResultHandler(query: BatchQuery, instanceId: string, userId: string, lock = false) {
+    const client = { query: query as typeof pool.query }
+    const instance = (await client.query<ApprovalInstanceRow>(
+      `SELECT * FROM approval_instances WHERE id=$1 AND COALESCE(source_system,'platform')='platform' ${lock ? 'FOR UPDATE' : ''}`, [instanceId],
+    )).rows[0]
+    if (!instance || instance.status !== 'pending' || !instance.published_definition_id || !instance.metadata?.multitableBatchGroupId) {
+      throw new ServiceError('Batch handling is not active', 409, 'BATCH_HANDLER_INACTIVE')
+    }
+    await guardAttendanceCentralMutationOrThrow(client, instance)
+    assertCancelRoundActionAllowed(instance, 'handle')
+    const graph = (await client.query<PublishedDefinitionRow>('SELECT * FROM approval_published_definitions WHERE id=$1', [instance.published_definition_id])).rows[0]
+    if (!graph) throw new ServiceError('Batch runtime unavailable', 409, 'BATCH_HANDLER_INACTIVE')
+    const runtime = asRuntimeGraph(graph.runtime_graph)
+    const roles = await loadApprovalUserRoleIds(userId, client)
+    const assignments = (await client.query<ApprovalAssignmentRow>(
+      'SELECT * FROM approval_assignments WHERE instance_id=$1 AND is_active=TRUE ORDER BY created_at ASC', [instanceId],
+    )).rows
+    const active = new Set(collectActiveNodeKeys(instance.current_node_key, instance.metadata))
+    const seat = assignments.find(row => row.node_key && active.has(row.node_key) && runtime.nodes.some(node => node.key === row.node_key && node.type === 'handler') && assignmentMatchesActor(row, userId, roles))
+    if (!seat?.node_key || runtime.nodes.find(node => node.key === seat.node_key)?.type !== 'handler') {
+      throw new ServiceError('An active handler seat is required', 403, 'APPROVAL_ASSIGNMENT_REQUIRED')
+    }
+    const entryEpoch = await this.currentNodeEntryEpoch(client, instanceId, seat.node_key)
+    if (entryEpoch === null) throw new ServiceError('Batch round unavailable', 409, 'BATCH_HANDLER_INACTIVE')
+    return { nodeKey: seat.node_key, entryEpoch }
+  }
   /**
    * Wave 2 WP5 slice 1 — optional metrics service injection so tests can
    * pass a stub. Production default uses the process-wide singleton.
@@ -6334,7 +6380,7 @@ export class ApprovalProductService {
 
   private async loadHandlerDedupContext(
     client: { query: typeof pool.query },
-    instance: { id: string; template_version_id: string | null },
+    instance: { id: string; template_version_id: string | null; metadata?: Record<string, unknown> },
     graph: RuntimeGraph,
     form: Record<string, unknown>,
     submission?: HandlerSubmission,
@@ -6382,6 +6428,9 @@ export class ApprovalProductService {
       .map((node) => ({ nodeKey: node.key, required: requiredHandlerFields(graph, node.key) }))
       .filter(({ required }) => required.size)
     const blockedNodeKeys = new Set<string>()
+    if (instance.metadata?.multitableBatchGroupId) {
+      for (const key of await batchResultManualNodes(client.query.bind(client), instance.id, graph.nodes.filter(node => node.type === 'handler').map(node => node.key))) blockedNodeKeys.add(key)
+    }
     if (requiredNodes.length) {
       const result = await client.query<{ form_schema: FormSchema }>(
         'SELECT form_schema FROM approval_template_versions WHERE id = $1', [instance.template_version_id],
@@ -6765,6 +6814,9 @@ export class ApprovalProductService {
 
   async getTemplate(id: string, actor?: ApprovalTemplateVisibilityActor): Promise<ApprovalTemplateDetailDTO | null> {
     const bundle = await this.loadTemplateBundle(id, undefined, 'latest', actor)
+    // The latest version can be an unpublished draft. Its policy still comes from
+    // the active definition, just as in the update response, not from that draft.
+    if (bundle) bundle.publishedDefinition = await this.loadActivePublishedDefinition(pool, bundle.template)
     return bundle ? toApprovalTemplateDetailDTO(bundle) : null
   }
 
@@ -7030,6 +7082,7 @@ export class ApprovalProductService {
       if (!template) {
         throw new ServiceError('Approval template not found', 404, 'APPROVAL_TEMPLATE_NOT_FOUND')
       }
+      await this.assertTemplateRevision(client, template, request.expectedRevision)
 
       if (Object.keys(metadataPatch).length > 0) {
         const setClauses: string[] = []
@@ -7189,6 +7242,7 @@ export class ApprovalProductService {
       if (!template) {
         throw new ServiceError('Approval template not found', 404, 'APPROVAL_TEMPLATE_NOT_FOUND')
       }
+      await this.assertTemplateRevision(client, template, request.expectedRevision)
       if (!template.latest_version_id) {
         throw new ServiceError('Approval template has no version to publish', 400, 'APPROVAL_TEMPLATE_VERSION_NOT_FOUND')
       }
@@ -8925,10 +8979,11 @@ export class ApprovalProductService {
     const requestNo = await this.allocateRequestNo()
 
     const instanceMetadata: Record<string, unknown> = { templateKey: bundle.template.key }
-    if (binding) {
+    if (binding && 'stockPreparationHandoffId' in binding) {
       instanceMetadata.stockPreparationHandoffId = binding.stockPreparationHandoffId
       instanceMetadata.stockPreparationFlowId = binding.stockPreparationFlowId
     }
+    if (binding && 'multitableBatchGroupId' in binding) instanceMetadata.multitableBatchGroupId = binding.multitableBatchGroupId
     if (designatedFallbackEligibilitySnapshot) {
       instanceMetadata.designatedFallbackEligibility = designatedFallbackEligibilitySnapshot
     }
@@ -12934,6 +12989,9 @@ export class ApprovalProductService {
         // still active (the read fails closed on empty/mixed), and stamp the handle record with it so a
         // later re-entry (a fresh epoch) never re-counts this submission.
         const handlerNodeEpoch = await this.currentNodeEntryEpoch(client, id, currentNodeKey)
+        if (instance.metadata?.multitableBatchGroupId && !await batchResultsComplete(client.query.bind(client), id, currentNodeKey, handlerNodeEpoch)) {
+          throw new ServiceError('Save the results for every batch record before completing handling', 422, 'BATCH_RESULTS_INCOMPLETE')
+        }
         // Lock-7 L7-C step (2) "apply" — the masked field write. `applyHandlerFieldWrites` masks each
         // write at the actor's SINGLE claimed node, validates against the FROZEN version schema, and
         // UPDATEs form_snapshot IN PLACE (OD-L7-6(a)); any refusal throws values-free and rolls the
@@ -14415,6 +14473,17 @@ export class ApprovalProductService {
    * policy with a hardcoded absence right before a republish reads it back off. Returns null for
    * a template that has never been published (`active_version_id` absent).
    */
+  private async assertTemplateRevision(client: ApprovalDbClient, template: TemplateRow, expected: string | undefined): Promise<void> {
+    if (expected === undefined) return // Existing API clients retain their contract.
+    if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) {
+      throw new ServiceError('Invalid template revision', 400, 'APPROVAL_TEMPLATE_REVISION_INVALID')
+    }
+    const definition = await this.loadActivePublishedDefinition(client, template)
+    if (templateRevision(template, definition) !== expected) {
+      throw new ServiceError('Approval template changed; reload before saving or publishing', 409, 'APPROVAL_TEMPLATE_REVISION_CONFLICT')
+    }
+  }
+
   private async loadActivePublishedDefinition(
     client: { query: typeof pool.query },
     template: TemplateRow,

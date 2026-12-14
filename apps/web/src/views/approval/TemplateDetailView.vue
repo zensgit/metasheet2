@@ -20,6 +20,11 @@
           {{ t.startApproval }}
         </el-button>
         <el-button
+          v-if="canManageTemplates && simpleEditable"
+          data-testid="template-detail-simple-edit-button"
+          @click="router.push(`/approval-templates/${template.id}/simple-edit`)"
+        >{{ t.simpleEdit }}</el-button>
+        <el-button
           v-if="canManageTemplates"
           data-testid="template-detail-edit-button"
           @click="editTemplate"
@@ -807,6 +812,7 @@ import {
 import { describeFieldVisibilityRule } from '../../approvals/fieldVisibility'
 import { templateArchiveConfirmMessage, templateUnarchiveConfirmMessage } from '../../approvals/templateArchiveConfirm'
 import { useLocale } from '../../composables/useLocale'
+import { simpleWorkflowFromTemplate } from '../../approvals/simpleWorkflow'
 import {
   ZH,
   EN,
@@ -842,6 +848,7 @@ const { isZh } = useLocale()
 const t = computed(() => (isZh.value ? ZH : EN))
 
 const template = computed(() => store.activeTemplate)
+const simpleEditable = computed(() => !!template.value && !!simpleWorkflowFromTemplate(template.value))
 // PageHeader requires a non-optional title; before the template loads (or on error) fall back to
 // generic copy — the original hand-rolled `<h1 v-if="template">` rendered nothing at all here.
 const headerTitle = computed(() => template.value?.name ?? t.value.headerFallback)
