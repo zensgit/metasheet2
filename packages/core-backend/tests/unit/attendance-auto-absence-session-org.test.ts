@@ -127,10 +127,12 @@ it('the manual route hands the job only the selected values and activation servi
   const w4LiveScheduledBoundary = { executeScheduledRun: vi.fn() }
   runInNewContext(call![1], {
     runAutoAbsenceForOrgDate: runJob, db, targetOrgId: SESSION, workDate,
+    attendanceSessionOrgEnforce: true,
     logger, emitEvent, w4LiveScheduledBoundary, scope: { userId: actor, orgId: SESSION },
     req: { synthetic: 'request' }, res: { synthetic: 'response' }, getUserId: () => actor,
   })
   expect(runJob.mock.calls).toEqual([[db, {
+    enforceSessionOrg: true,
     orgId: SESSION, workDate, logger, emit: emitEvent, skipDedup: true, w4Boundary: w4LiveScheduledBoundary,
     initiator: 'admin_run', adminActorId: actor,
   }]])

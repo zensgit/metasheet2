@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { Client } from 'pg'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as cleaningAuthority from '../../src/attendance/attendance-multitable-cleaning-authority'
 import { getObjectFieldId, getObjectSheetId } from '../../src/multitable/provisioning'
 import { attachOwnedPoolTerminationHandler } from '../helpers/scratch-database'
 import {
   createP11ScratchDatabase, dropP11ScratchDatabase, migrateP11ScratchDatabase, p11MainPool,
 } from '../helpers/settlement-coordination-inertness-harness'
-import { createOnlinePunchDbFixture } from '../utils/attendance-online-punch-db'
+import { createOnlinePunchDbFixture, punchClock, punchPlugin } from '../utils/attendance-online-punch-db'
+import { restoreAttendanceSettingsRow, snapshotAttendanceSettingsRow } from '../utils/attendance-settings-row'
 import { seedAuthoritativePrior } from '../utils/attendance-record-calculation-prior'
 
 // The W4 ledgers are append-only. Use the existing migrated-scratch lifecycle so the
@@ -213,6 +214,301 @@ describe('AOI-2 record writes through HTTP and PostgreSQL', () => {
       }
     }
   }, 60_000)
+
+  describe('AOI-8 missing org default', () => {
+    const required = 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED'
+    function expectRequired(result: Awaited<ReturnType<typeof fixture.request>>) {
+      expect(result.status, result.body.error?.code).toBe(422)
+      expect(result.body.error.code).toBe(required)
+    }
+
+    async function withoutDefault(orgId: string, run: () => Promise<void>) {
+      const hidden = await pool.query<{ id: string }>(
+        'UPDATE attendance_rules SET is_default = false WHERE org_id = $1 AND is_default RETURNING id', [orgId],
+      )
+      try {
+        expect(hidden.rows).toHaveLength(1)
+        await run()
+      } finally {
+        await pool.query('UPDATE attendance_rules SET is_default = true WHERE id = ANY($1::uuid[])',
+          [hidden.rows.map(row => row.id)])
+      }
+    }
+
+    let caseOrgId: string | undefined
+    let caseUsers: string[] = []
+    async function caseMember(orgId: string) {
+      const { userId } = await fixture.user()
+      caseUsers.push(userId)
+      await pool.query('UPDATE user_orgs SET org_id = $2 WHERE user_id = $1 AND org_id = $3', [userId, orgId, fixture.orgId])
+      await pool.query("UPDATE users SET activation_status = 'activated' WHERE id = $1", [userId])
+      const minted = await fixture.request(`/api/auth/dev-token?userId=${userId}&tenantId=${orgId}&roles=viewer&perms=attendance:read,attendance:write`, undefined, undefined, 'GET')
+      expect(minted.status).toBe(200)
+      return { orgId, userId, token: minted.body.token as string }
+    }
+    async function requestActor() {
+      // Use a legacy-posture org unique to this case. Cleanup knows the key even
+      // if setup throws between inserting a user and inserting its rule.
+      caseOrgId = randomUUID()
+      const actor = await caseMember(caseOrgId)
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')", [actor.userId])
+      await pool.query(`INSERT INTO attendance_rules
+        (id, org_id, name, timezone, timezone_version, work_start_time, work_end_time, working_days, is_default)
+        VALUES ($1, $2, 'fixture', 'UTC', 1, '09:00', '18:00', '[0,1,2,3,4,5,6]'::jsonb, true)`, [randomUUID(), caseOrgId])
+      return actor
+    }
+    afterEach(async () => {
+      if (!caseOrgId) return
+      const orgId = caseOrgId
+      const users = caseUsers
+      caseOrgId = undefined
+      caseUsers = []
+      const org = [orgId]
+      const approvals = await pool.query('SELECT id FROM approval_instances WHERE org_id = $1', org)
+      const ids = [approvals.rows.map(row => row.id)]
+      try {
+        // Request deletion cascades the swap/dispatch detail before their
+        // assignments and groups are removed. Frozen companions protect a live
+        // punch parent until database teardown, even in legacy posture.
+        await pool.query('DELETE FROM attendance_requests WHERE org_id = $1', org)
+        await pool.query('DELETE FROM approval_assignments WHERE instance_id = ANY($1::text[])', ids)
+        await pool.query('DELETE FROM approval_records WHERE instance_id = ANY($1::text[])', ids)
+        await pool.query('DELETE FROM approval_instances WHERE org_id = $1', org)
+        for (const table of ['attendance_shift_assignments', 'attendance_schedule_group_members', 'attendance_schedule_groups',
+          'attendance_shifts', 'attendance_approval_flows', 'attendance_leave_types', 'attendance_overtime_rules', 'attendance_events']) {
+          await pool.query(`DELETE FROM ${table} WHERE org_id = $1`, org)
+        }
+        await pool.query(`DELETE FROM attendance_records r WHERE r.org_id = $1
+          AND NOT EXISTS (SELECT 1 FROM attendance_timezone_context_companions c WHERE c.record_id = r.id)
+          AND NOT EXISTS (SELECT 1 FROM attendance_record_calculations c WHERE c.attendance_record_id = r.id)`, org)
+      } finally {
+        await pool.query('DELETE FROM attendance_rules WHERE org_id = $1', org)
+        for (const table of ['user_orgs', 'user_permissions', 'user_roles', 'user_namespace_admissions']) {
+          await pool.query(`DELETE FROM ${table} WHERE user_id = ANY($1::text[])`, [users])
+        }
+        await pool.query('DELETE FROM users WHERE id = ANY($1::text[])', [users])
+        expect((await pool.query(`SELECT
+          (SELECT count(*)::int FROM attendance_rules WHERE org_id = $1) AS rules,
+          (SELECT count(*)::int FROM user_orgs WHERE org_id = $1) AS members,
+          (SELECT count(*)::int FROM attendance_scheduled_runs WHERE org_id = $1) AS runs`, org)).rows)
+          .toEqual([{ rules: 0, members: 0, runs: 0 }])
+      }
+    })
+
+    // All three refusals operate on the same immutable prior. Its calculation,
+    // segments and canonical FK parent are removed by the scratch DB drop.
+    let writeTarget: Target
+    beforeAll(async () => {
+      const day = new Date(Date.now() - ++workDayOffset * 86_400_000).toISOString().slice(0, 10)
+      writeTarget = await prepareTarget(memberA, day, true)
+    }, 60_000)
+    afterAll(async () => {
+      if (writeTarget?.projectionId) await pool.query('DELETE FROM meta_records WHERE id = $1', [writeTarget.projectionId])
+    })
+
+    it.each(['manual_edit', 'cleaning', 'current_policy'] as const)('%s returns 422 before changing the record or audit', async kind => {
+      const target = writeTarget
+      const before = await snapshot(target)
+      await withoutDefault(target.orgId, async () => {
+        const result = kind === 'current_policy'
+          ? await fixture.request('/api/attendance/records/' + target.recordId + '/recompute', memberA.token, {
+            policy: 'current_policy', expectedCalculationId: target.calculationId, expectedCalculationVersion: 1, operationId: randomUUID(),
+          })
+          : await apply(kind, target)
+        expectRequired(result)
+      })
+      expect(await snapshot(target)).toEqual(before)
+    }, 60_000)
+
+    it.each(['leave', 'missed_check_in'] as const)('legacy pending %s without a frozen target rolls back final approval and writes no event', async requestType => {
+      const actor = await requestActor()
+      const workDate = '2026-11-10'
+      const body: Record<string, unknown> = { workDate, requestType }
+      if (requestType === 'leave') {
+        body.leaveTypeId = randomUUID()
+        body.minutes = 60
+        await pool.query("INSERT INTO attendance_leave_types (id, org_id, code, name) VALUES ($1, $2, 'fixture', 'fixture')",
+          [body.leaveTypeId, actor.orgId])
+      } else {
+        body.requestedInAt = workDate + 'T00:00:00Z'
+      }
+      await pool.query("UPDATE attendance_rules SET timezone = 'Asia/Tokyo' WHERE org_id = $1", [actor.orgId])
+      const created = await fixture.request('/api/attendance/requests', actor.token, body)
+      expect(created.status, created.body.error?.code).toBe(201)
+      const id = created.body.data.request.id
+      await pool.query("UPDATE attendance_requests SET metadata = metadata - 'timezoneContextV1' WHERE id = $1", [id])
+      const approve = () => fixture.request('/api/attendance/requests/' + id + '/approve', actor.token, {})
+      const events = () => pool.query('SELECT event_type, timezone FROM attendance_events WHERE org_id = $1 AND user_id = $2',
+        [actor.orgId, actor.userId])
+      await withoutDefault(actor.orgId, async () => {
+        expectRequired(await approve())
+        expect((await events()).rows).toEqual([])
+        const state = await pool.query(
+          'SELECT r.status AS request, a.status AS approval FROM attendance_requests r JOIN approval_instances a ON a.id = r.approval_instance_id WHERE r.id = $1', [id],
+        )
+        expect(state.rows).toEqual([{ request: 'pending', approval: 'pending' }])
+      })
+      const retried = await approve()
+      expect(retried.status, retried.body.error?.code).toBe(200)
+      expect((await events()).rows).toEqual([{ event_type: 'adjustment', timezone: 'Asia/Tokyo' }])
+    }, 60_000)
+
+    it('outdoor punch final approval requires the org default before materializing the punch', async () => {
+      const actor = await requestActor()
+      const settings = await snapshotAttendanceSettingsRow(pool)
+      try {
+        await pool.query("INSERT INTO attendance_approval_flows (id, org_id, name, request_type, steps, is_active) VALUES ($1, $2, 'fixture', 'outdoor_punch', '[]', true)",
+          [randomUUID(), actor.orgId])
+        await fixture.configure(operator.token, {
+          geoFence: null,
+          ipAllowlist: [],
+          punchPolicy: {
+            unscheduled: { mode: 'allow' },
+            outdoor: { requireApproval: true, requireNote: false, requirePhoto: false, approvalFlowId: '' },
+          },
+        })
+        const created = await fixture.request('/api/attendance/punch', actor.token, { eventType: 'check_in', meta: { outdoor: true } })
+        expect(created.status, created.body.error?.code).toBe(202)
+        const approve = () => fixture.request('/api/attendance/requests/' + created.body.data.request.id + '/approve', actor.token, {})
+        await withoutDefault(actor.orgId, async () => {
+          expectRequired(await approve())
+          expect((await pool.query('SELECT id FROM attendance_events WHERE org_id = $1', [actor.orgId])).rows).toEqual([])
+        })
+        const retried = await approve()
+        expect(retried.status, retried.body.error?.code).toBe(200)
+        const events = await pool.query('SELECT event_type, source, timezone FROM attendance_events WHERE org_id = $1', [actor.orgId])
+        expect(events.rows).toEqual([{ event_type: 'check_in', source: 'outdoor_approval', timezone: 'UTC' }])
+      } finally {
+        await restoreAttendanceSettingsRow(pool, settings)
+        punchPlugin.resetAttendanceSettingsCacheForTests()
+      }
+    }, 60_000)
+
+    async function scheduleDecisionFixture(type: 'shift_swap' | 'schedule_dispatch') {
+      const actor = await requestActor()
+      const subject = await caseMember(actor.orgId)
+      const shift = randomUUID()
+      await pool.query("INSERT INTO attendance_shifts (id, org_id, name, work_start_time, work_end_time) VALUES ($1, $2, 'fixture', '09:00', '18:00')",
+        [shift, actor.orgId])
+      await pool.query("INSERT INTO attendance_approval_flows (id, org_id, name, request_type, steps, is_active) VALUES ($1, $2, 'fixture', $3, '[]'::jsonb, true)",
+        [randomUUID(), actor.orgId, type])
+      const firstDate = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
+      return { actor, subject, shift, firstDate }
+    }
+
+    it('shift-swap final approval keeps the source-change guard 503 with enforcement on and off', async () => {
+      const { actor, subject, shift, firstDate } = await scheduleDecisionFixture('shift_swap')
+      const nextDate = new Date(Date.parse(firstDate) + 86_400_000).toISOString().slice(0, 10)
+      const first = randomUUID()
+      const second = randomUUID()
+      await pool.query(`INSERT INTO attendance_shift_assignments
+        (id, org_id, user_id, shift_id, start_date, end_date, slot_index, is_active, publish_status, assignment_kind)
+        VALUES ($1, $2, $3, $4, $5, $5, 0, true, 'published', 'regular'),
+               ($6, $2, $7, $4, $8, $8, 0, true, 'published', 'regular')`,
+      [first, actor.orgId, actor.userId, shift, firstDate, second, subject.userId, nextDate])
+      const created = await fixture.request('/api/attendance/shift-swap-requests', actor.token, {
+        requesterAssignmentId: first, counterpartyAssignmentId: second,
+      })
+      expect(created.status, created.body.error?.code).toBe(201)
+      const id = created.body.data.request.id
+      const consent = await fixture.request('/api/attendance/shift-swap-requests/' + id + '/accept', subject.token, {})
+      expect(consent.status, consent.body.error?.code).toBe(200)
+      const approve = () => fixture.request('/api/attendance/requests/' + id + '/approve', actor.token, {})
+      await withoutDefault(actor.orgId, async () => {
+        // Both active source assignments must exist for a swap. The timezone
+        // source-change prefix checks them before the approval adapter executes.
+        const enforced = await approve()
+        expect(enforced.status, enforced.body.error?.code).toBe(503)
+        expect(enforced.body.error.code).toBe('ATTENDANCE_TIMEZONE_DEFAULT_MISSING')
+        try {
+          await activate(false)
+          const legacy = await approve()
+          expect(legacy.status).toBe(enforced.status)
+          expect(legacy.body).toEqual(enforced.body)
+        } finally {
+          await activate(true)
+        }
+        expect((await pool.query('SELECT status FROM attendance_requests WHERE id = $1', [id])).rows)
+          .toEqual([{ status: 'pending' }])
+        const active = await pool.query('SELECT id FROM attendance_shift_assignments WHERE org_id = $1 AND is_active', [actor.orgId])
+        expect(active.rows.map(row => row.id).sort()).toEqual([first, second].sort())
+      })
+    }, 60_000)
+
+    it('schedule_dispatch final approval writes an assignment without an org default', async () => {
+      const { actor, subject, shift, firstDate } = await scheduleDecisionFixture('schedule_dispatch')
+      const group = randomUUID()
+      await pool.query("INSERT INTO attendance_schedule_groups (id, org_id, name, code, source, is_active) VALUES ($1, $2, 'fixture', 'fixture', 'manual', true)",
+        [group, actor.orgId])
+      const created = await fixture.request('/api/attendance/schedule-dispatch-requests', actor.token, {
+        userId: subject.userId, targetScheduleGroupId: group, targetShiftId: shift, startDate: firstDate, endDate: firstDate,
+      })
+      expect(created.status, created.body.error?.code).toBe(201)
+      const id = created.body.data.request.id
+      await withoutDefault(actor.orgId, async () => {
+        const approved = await fixture.request('/api/attendance/requests/' + id + '/approve', actor.token, {})
+        expect(approved.status, approved.body.error?.code).toBe(200)
+        expect(approved.body.data.status).toBe('approved')
+        const assignments = await pool.query('SELECT user_id FROM attendance_shift_assignments WHERE org_id = $1 AND producer_ref_id = $2 AND is_active',
+          [actor.orgId, id])
+        expect(assignments.rows).toEqual([{ user_id: subject.userId }])
+        expect((await pool.query('SELECT id FROM attendance_events WHERE org_id = $1', [actor.orgId])).rows).toEqual([])
+      })
+    }, 60_000)
+
+    it('makeup creation for a fresh date returns the required 422 at timezone-target preparation', async () => {
+      const actor = await requestActor()
+      const today = new Date().toISOString().slice(0, 10)
+      const settings = await snapshotAttendanceSettingsRow(pool)
+      try {
+        await fixture.configure(operator.token, { makeupPunchPolicy: { enabled: true, timezone: 'UTC' } })
+        await withoutDefault(actor.orgId, async () => {
+          const target = await fixture.request('/api/attendance/timezone-context/me?workDate=' + today, actor.token, undefined, 'GET')
+          expectRequired(target)
+          const created = await fixture.request('/api/attendance/requests', actor.token, {
+            requestType: 'missed_check_in', workDate: today, requestedInAt: today + 'T09:00:00Z', reason: 'fixture',
+          })
+          expectRequired(created)
+          expect((await pool.query('SELECT id FROM attendance_requests WHERE org_id = $1', [actor.orgId])).rows).toEqual([])
+        })
+      } finally {
+        await restoreAttendanceSettingsRow(pool, settings)
+        punchPlugin.resetAttendanceSettingsCacheForTests()
+      }
+    }, 60_000)
+
+    it('overtime segmentation requires an org default after the frozen timezone-target read succeeds', async () => {
+      const actor = await requestActor()
+      const today = new Date().toISOString().slice(0, 10)
+      const settings = await snapshotAttendanceSettingsRow(pool)
+      try {
+        await fixture.configure(operator.token, {
+          overtimeSegmentation: { enabled: true }, punchPolicy: { unscheduled: { mode: 'allow' } },
+        })
+        punchClock.setOnlinePunchInstantForTests(today + 'T09:00:00Z')
+        const punched = await fixture.request('/api/attendance/punch', actor.token, { eventType: 'check_in' })
+        expect(punched.status, punched.body.error?.code).toBe(200)
+        const overtimeRuleId = randomUUID()
+        await pool.query("INSERT INTO attendance_overtime_rules (id, org_id, name, rounding_minutes) VALUES ($1, $2, 'fixture', 1)",
+          [overtimeRuleId, actor.orgId])
+        await withoutDefault(actor.orgId, async () => {
+          const target = await fixture.request('/api/attendance/timezone-context/me?workDate=' + today, actor.token, undefined, 'GET')
+          expect(target.status, target.body.error?.code).toBe(200)
+          expect(target.body.data.frozen).toBe(true)
+          const created = await fixture.request('/api/attendance/requests', actor.token, {
+            requestType: 'overtime', workDate: today, requestedInAt: today + 'T09:00:00Z', requestedOutAt: today + 'T10:00:00Z',
+            reason: 'fixture', overtimeRuleId,
+          })
+          expectRequired(created)
+          expect((await pool.query('SELECT id FROM attendance_requests WHERE org_id = $1', [actor.orgId])).rows).toEqual([])
+        })
+      } finally {
+        punchClock.setOnlinePunchInstantForTests(null)
+        await restoreAttendanceSettingsRow(pool, settings)
+        punchPlugin.resetAttendanceSettingsCacheForTests()
+      }
+    }, 60_000)
+  })
 
   it.each(routes)('%s %s scopes the write and gives foreign ids the missing-row response', async (_id, kind) => {
     const [own, foreign] = await pair(kind)

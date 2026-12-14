@@ -336,6 +336,10 @@ function createAttendanceCleaningApplyHandler(deps) {
       const known = {
         ATTENDANCE_CLEANING_DISABLED: 403,
         ATTENDANCE_CLEANING_FORBIDDEN: 403,
+        ...(deps.sessionOrgEnforced ? {
+          ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED: 422,
+          W4C3C_RECORD_ORG_OUTSIDE_W4_DOMAIN: 422,
+        } : {}),
         ATTENDANCE_CLEANING_CONFLICT: 409,
         ATTENDANCE_CLEANING_BUSY: 409,
         ATTENDANCE_CLEANING_OUTCOME_UNKNOWN: 503,
