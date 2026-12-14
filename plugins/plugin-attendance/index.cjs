@@ -30688,12 +30688,13 @@ module.exports = {
 	            defaultRule: ruleOverride,
 	            enforceSessionOrg: attendanceSessionOrgEnforce,
 	          })
-	          // A frozen day takes its frozen rule, workday and holiday (and so its zone) as new objects.
+	          // A frozen day keeps only its frozen zone; the import's rule set, today's working day and
+	          // holiday still apply. New objects: the shared rule is never changed in place.
 	          const frozenWrite = frozenWriteKeys === null || frozenWriteKeys.has(`${rowUserId}:${workDate}`)
 	            ? await readAttendanceFrozenWriteContext(trx, { orgId, userId: rowUserId, workDate })
 	            : null
 	          const context = frozenWrite
-	            ? { ...resolvedContext, rule: frozenWrite.rule, isWorkingDay: frozenWrite.isWorkingDay, holiday: frozenWrite.holiday }
+	            ? { ...resolvedContext, rule: { ...resolvedContext.rule, timezone: frozenWrite.timezone } }
 	            : resolvedContext
 
 	          const mapped = applyFieldMappings(row.fields ?? {}, mapping)
