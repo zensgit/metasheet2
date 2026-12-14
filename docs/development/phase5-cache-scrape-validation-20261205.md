@@ -82,3 +82,9 @@ GitHub 运行元数据显示，两次采集都是 schedule 事件，工作流源
 | 独立审阅 | 无阻断项，已补测 other_sample 和正分母时的 null |
 
 Plugin System Tests 的 unit 作业在依赖安装后运行两份契约测试。用本地合成 HTTP 响应验证，零分母、低于 80% 和必需延迟缺样均阻断。定时采集的实际原因仍需含诊断字段的新工件。
+
+### #7240 工作流契约回归
+
+首次运行 49302875302 的 contracts 作业有 8 项失败，unit 被跳过。新增步骤改变了 unit 步骤清单。本地 Node 20.20.2 复现 21/29 通过后，在安装日志步骤之后精确校验新增命令，再对原 129 步执行原有比对。禁用、漏跑一份和重复执行均须被拒绝。
+
+`node --test scripts/ops/plugin-tests-parallel-contract.test.mjs scripts/ops/phase5-*.test.mjs` 通过 57/57，0 跳过。独立审阅通过。复用本地依赖执行 `pnpm validate:all` 时，插件、lint 和后端类型检查通过，前端在 `apps/web/vite.config.ts:28` 因两版 Vite 类型冲突报 TS2769。本次未改动前端或依赖锁文件。
