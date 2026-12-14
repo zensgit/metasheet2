@@ -205,40 +205,63 @@ async function run({ mode, value, root, port = 8900, pm2 = runPm2, health = boun
     throw new Error('the effective config file ' + config.file + ' must hold each of the seven keys as ' + wanted + ' first; not yet: ' + fileWrong.join(', ') + '; nothing changed')
   }
   if (wanted === 'true' && before.status !== 'online') throw new Error(NAME + ' is not online; nothing changed')
-  // On Windows other casings of the seven are the same variable: PM2 merges environments and cannot
-  // drop a key, so every casing it holds is set to the wanted value as well.
-  const env = { ...envOf(app), ...Object.fromEntries(Object.keys(envOf(app)).filter(key => isSwitch(key, caseInsensitive)).map(key => [key, wanted])),
-    ...Object.fromEntries(KEYS.map(key => [key, wanted])) }
-  pm2(['restart', String(app.pm_id), '--update-env'], env)
-  let after = null
-  let healthy = false
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    await sleep(2000)
-    // While PM2 restarts the process a read can fail or be incomplete: read again next round.
-    let now
-    try {
-      now = snapshot(instance(root, pm2), caseInsensitive)
-    } catch {
-      continue
-    }
-    after = now
-    const restarted = now.status === 'online' && Number.isInteger(now.pid) && now.pid > 0 && now.pid !== before.pid &&
-      (before.status !== 'online' || now.restarts > before.restarts)
-    // The 200 must come from that process, and PM2 must still run it afterwards.
-    if (restarted && await health(port, now.pid) === 200) {
-      let still = null
-      try { still = snapshot(instance(root, pm2), caseInsensitive) } catch { still = null }
-      if (still && still.status === 'online' && still.pid === now.pid && still.restarts === now.restarts) {
-        healthy = true
-        break
+  // Restart the instance with `env` as the PM2 CLI environment and wait for a new online process
+  // that answers /health 200 itself and that PM2 still runs afterwards.
+  async function restartAndWait(env, from) {
+    pm2(['restart', String(from.pmId), '--update-env'], env)
+    let after = null
+    let healthy = false
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      await sleep(2000)
+      // While PM2 restarts the process a read can fail or be incomplete: read again next round.
+      let now
+      try {
+        now = snapshot(instance(root, pm2), caseInsensitive)
+      } catch {
+        continue
+      }
+      after = now
+      const restarted = now.status === 'online' && Number.isInteger(now.pid) && now.pid > 0 && now.pid !== from.pid &&
+        (from.status !== 'online' || now.restarts > from.restarts)
+      // The 200 must come from that process, and PM2 must still run it afterwards.
+      if (restarted && await health(port, now.pid) === 200) {
+        let still = null
+        try { still = snapshot(instance(root, pm2), caseInsensitive) } catch { still = null }
+        if (still && still.status === 'online' && still.pid === now.pid && still.restarts === now.restarts) {
+          healthy = true
+          break
+        }
       }
     }
+    // The verdict uses one more strict read of PM2: still the process that answered.
+    if (after) {
+      const confirmed = after
+      after = snapshot(instance(root, pm2), caseInsensitive)
+      if (healthy && (after.status !== 'online' || after.pid !== confirmed.pid || after.restarts !== confirmed.restarts)) healthy = false
+    }
+    return { after, healthy }
   }
-  // The verdict uses one more strict read of PM2: still the process that answered.
-  if (after) {
-    const confirmed = after
-    after = snapshot(instance(root, pm2), caseInsensitive)
-    if (healthy && (after.status !== 'online' || after.pid !== confirmed.pid || after.restarts !== confirmed.restarts)) healthy = false
+
+  // 1. The seven, spelled exactly. Other casings stay out of this CLI environment: on Windows a process
+  //    environment holds one spelling per name, so with both present the exact one may not arrive.
+  const own = envOf(app)
+  const env1 = { ...Object.fromEntries(Object.entries(own).filter(([key]) => !isSwitch(key, caseInsensitive))),
+    ...Object.fromEntries(KEYS.map(key => [key, wanted])) }
+  let { after, healthy } = await restartAndWait(env1, before)
+  // 2. On Windows, an old other casing still in the PM2 record (PM2 merges and cannot drop a key) is
+  //    set to the wanted value by one more restart whose CLI environment carries that casing and not
+  //    the exact name, so that this spelling is the one that arrives. The exact names already hold
+  //    the wanted value in the record and are kept by the merge.
+  //    One spelling per name per round (a name could have been left in more than one other casing).
+  for (let round = 0; round < 4 && healthy && after; round++) {
+    const stale = Object.keys(after.switchCaseVariants).filter(key => after.switchCaseVariants[key] !== wanted)
+    if (!stale.length) break
+    const pick = {}
+    for (const key of stale) if (!pick[key.toUpperCase()]) pick[key.toUpperCase()] = key
+    const current = envOf(instance(root, pm2))
+    const env2 = { ...Object.fromEntries(Object.entries(current).filter(([key]) => !isSwitch(key, caseInsensitive))),
+      ...Object.fromEntries(Object.values(pick).map(key => [key, wanted])) }
+    ;({ after, healthy } = await restartAndWait(env2, after))
   }
   log(JSON.stringify({ before, after, healthy }, null, 2))
   const wrong = KEYS.filter(key => !after || after.switches[key] !== wanted)
