@@ -222,8 +222,9 @@
       </div>
 
       <div class="nav-actions">
+        <span v-if="showRecentMenu" ref="assistantLauncherTarget" class="nav-assistant-slot" />
         <!-- 最近 / Recent (2026-12-05): what this person opened recently — apps, multitable bases
-             and the plugin pages of 更多 — first in the account area. Platform bar only: the two
+             and the plugin pages of 更多. Platform bar only: the two
              focused bars keep their own short lists. The menu stores ids per user and resolves
              names and access when it opens (components/layout/ShellRecentMenu.vue). -->
         <ShellRecentMenu
@@ -343,6 +344,7 @@ import { canSeeTasksEntry } from './tasks/tasksAccess'
 import ShellChromeBoundary from './components/ShellChromeBoundary.vue'
 import ShellNavMenu from './components/layout/ShellNavMenu.vue'
 import ShellOrgChip from './components/layout/ShellOrgChip.vue'
+import { assistantLauncherTargetKey } from './components/AssistantLauncher.vue'
 import ShellRecentMenu from './components/layout/ShellRecentMenu.vue'
 import { isPlatformAppAccessible, isPlatformAppFeatureEnabled, type PlatformAppSummary } from './composables/usePlatformApps'
 import { setMultitableApiErrorLocaleResolver } from './multitable/api/client'
@@ -393,6 +395,8 @@ const showOrgChip = computed(() => showNav.value && !isPublicRoute.value)
 const {
   items: orgItems, currentOrgId, switching: switchingOrg, error: orgSwitchError, available, requestSwitch, refreshProfiles,
 } = useShellOrgSwitcher(showOrgChip, () => route.path)
+const assistantLauncherTarget = ref<HTMLElement | null>(null)
+provide(assistantLauncherTargetKey, assistantLauncherTarget)
 provide(shellOrgSwitcherAvailableKey, available)
 provideOrgOptionLabels(orgItems)
 provide(shellOrgProfilesRefreshKey, refreshProfiles)
@@ -887,6 +891,8 @@ html, body {
   gap: 12px;
   min-width: 0;
 }
+
+.nav-assistant-slot { display: contents; }
 
 /* 70px is the trigger around the name: 4px padding, the 28px avatar and an 8px gap before it;
    an 8px gap, the 12px caret and 10px padding after it. `max-width: max-content` is what stops

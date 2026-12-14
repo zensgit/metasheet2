@@ -13,7 +13,7 @@ function parseImportAbsoluteDate(value) {
   return Number.isNaN(date.getTime()) ? null : date
 }
 
-async function normalizeImportCalendarRows({ db, orgId, payload, rows, coalesce, fallbackUserId }, helpers) {
+async function normalizeImportCalendarRows({ db, orgId, payload, rows, coalesce, fallbackUserId, enforceSessionOrg, deferCalendarErrors }, helpers) {
   const {
     loadDefaultRule, loadAttendanceGroupRuleSetMap, loadRuleSetConfigById,
     resolveAttendanceGroupKey, normalizeRuleOverride, toWorkDate, normalizeDateOnly,
@@ -43,7 +43,21 @@ async function normalizeImportCalendarRows({ db, orgId, payload, rows, coalesce,
     const instant = parseImportAbsoluteDate(row.workDate)
     let workDate = coalesce ? normalizeDateOnly(row.workDate) : row.workDate
     if (instant) {
-      baseRule ??= await loadDefaultRule(db, orgId)
+      try {
+        baseRule ??= await loadDefaultRule(db, orgId, 'import-calendar', 'strict', enforceSessionOrg)
+      } catch (error) {
+        if (!deferCalendarErrors || !enforceSessionOrg || !(error instanceof HttpError)
+          || error.status !== 422 || error.code !== 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED') throw error
+        // The caller must authorize every subject and possible date before exposing this calendar error.
+        // Keep all original rows here, including those that could otherwise coalesce.
+        const scopeRows = rows.flatMap(input => {
+          const instant = parseImportAbsoluteDate(input.workDate)
+          if (!instant) return [input]
+          const utcDay = instant.toISOString().slice(0, 10)
+          return [-1, 0, 1].map(offset => ({ ...input, workDate: addDaysToDateKey(utcDay, offset) }))
+        })
+        return { rows, calendarError: error, scopeRows }
+      }
       const groupKey = resolveAttendanceGroupKey(row)
       if (!payload.ruleSetId && groupKey) {
         groupRules ??= await loadAttendanceGroupRuleSetMap(db, orgId)

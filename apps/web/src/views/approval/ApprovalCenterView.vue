@@ -700,6 +700,7 @@ import { ElMessage } from 'element-plus'
 import type { UnifiedApprovalDTO, ApprovalStatus } from '../../types/approval'
 import { useApprovalStore } from '../../approvals/store'
 import { useApprovalPermissions } from '../../approvals/permissions'
+import { attendanceRequestIdOf, attendanceRequestQuery, isAttendanceApproval } from '../../approvals/attendanceRequestLink'
 import {
   APPROVAL_EXPORT_UNEXPECTED_RESPONSE,
   ApprovalApiError,
@@ -1028,7 +1029,7 @@ function waitClass(createdAt: string): string {
 // approve/reject would 409). Exclude it from the approve/reject action surface entirely so no inert
 // control is offered (M7). This gate feeds the checkbox `:selectable`, the inline 通过/驳回 (`v-if`),
 // and the batch selection (`rows.filter(isRowBatchSelectable)`), so all three surfaces are covered.
-// The handler row stays VISIBLE (informational); the member 办理 surface itself is P5.
+// A handler row opens its detail page, where the assigned member can submit the task.
 function isHandlerNodeRow(row: UnifiedApprovalDTO): boolean {
   return row.currentNodeType === 'handler'
 }
@@ -1491,7 +1492,6 @@ const createdRange = ref<[string, string] | null>(null)
 const filtersExpanded = ref(false)
 const currentPage = ref(1)
 const pageSize = ref(10)
-const attendanceRequestsSection = 'attendance-overview-requests'
 
 const advancedFilterCount = computed(() => [
   statusFilter.value,
@@ -1781,26 +1781,6 @@ function handlePageChange(page: number) {
   currentPage.value = page
   clearPendingSelection()
   loadCurrentTab()
-}
-
-function isAttendanceApproval(row: UnifiedApprovalDTO): boolean {
-  return row.workflowKey === 'attendance.request'
-    || row.formSnapshot?.attendanceRequestId !== undefined
-}
-
-function attendanceRequestIdOf(row: UnifiedApprovalDTO): string | null {
-  const rawRequestId = row.formSnapshot?.attendanceRequestId
-  if (rawRequestId === undefined || rawRequestId === null) return null
-  const requestId = String(rawRequestId).trim()
-  return requestId ? requestId : null
-}
-
-function attendanceRequestQuery(row?: UnifiedApprovalDTO): Record<string, string> {
-  const query: Record<string, string> = { section: attendanceRequestsSection }
-  if (!row) return query
-  const requestId = attendanceRequestIdOf(row)
-  if (requestId) query.requestId = requestId
-  return query
 }
 
 function handleRowClick(row: UnifiedApprovalDTO) {

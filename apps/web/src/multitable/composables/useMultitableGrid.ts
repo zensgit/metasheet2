@@ -715,13 +715,21 @@ export function useMultitableGrid(opts: {
   const recordWriteQueues = new Map<string, RecordWriteQueue>()
   let rangeContextId = 0
   let loadedRangeContextId = -1
-  // Invalidate immediately, including an away/back roundtrip hidden by Vue's batched watcher.
-  watch([opts.sheetId, opts.viewId], () => { rangeContextId++ }, { flush: 'sync' })
+  const manualRowsOnly = ref(false)
+  const manualFilterResetCount = ref(0)
 
   // Pagination
   const page = ref<MetaPage>({ offset: 0, limit: initialPageSize, total: 0, hasMore: false })
   const currentPage = computed(() => Math.floor(page.value.offset / pageSize.value) + 1)
   const totalPages = computed(() => Math.max(1, Math.ceil(page.value.total / pageSize.value)))
+  // Invalidate immediately, including an away/back roundtrip hidden by Vue's batched watcher.
+  watch([opts.sheetId, opts.viewId], () => {
+    rangeContextId++
+    if (manualRowsOnly.value) {
+      resetManualRowsScope(false)
+      manualFilterResetCount.value++
+    }
+  }, { flush: 'sync' })
 
   // Field visibility
   const hiddenFieldIds = ref<string[]>([])
@@ -865,6 +873,9 @@ export function useMultitableGrid(opts: {
     if (!sid) return
     const requestId = ++latestLoadRequestId
     const contextId = rangeContextId
+    const onlyManual = manualRowsOnly.value
+    const isCurrentRequest = () => requestId === latestLoadRequestId && sid === opts.sheetId.value
+      && vid === opts.viewId.value && onlyManual === manualRowsOnly.value
     if (opts.resolvePageSize && pageSizeResolvedFor !== sid) {
       pageSizeResolvedFor = sid
       const resolved = clampGridPageSize(opts.resolvePageSize(sid) ?? DEFAULT_PAGE_SIZE)
@@ -897,6 +908,7 @@ export function useMultitableGrid(opts: {
       // (Both are awaited: an own write with nothing to send resolves at once, and must not cut the wait short.)
       if (writesAhead) await settleWithin(Promise.all([writesAhead, ownWrite]), SORT_FILTER_WRITE_WAIT_MS)
       else if (ownWrite) await ownWrite
+      if (!isCurrentRequest()) return
       const loadIdentity = readGridWriteIdentity()
       const data = await client.loadView({
         sheetId: sid,
@@ -906,8 +918,9 @@ export function useMultitableGrid(opts: {
         includeLinkSummaries: true,
         search: searchQuery.value || undefined,
         viewerFilter: viewerFilterParam.value,
+        manualRowsOnly: onlyManual || undefined,
       })
-      if (requestId !== latestLoadRequestId) return
+      if (!isCurrentRequest()) return
       const serverPage = data.page
       const serverRows = data.rows ?? []
       if (serverPage && !serverRows.length && offset > 0 && offset >= serverPage.total) {
@@ -949,7 +962,7 @@ export function useMultitableGrid(opts: {
       else resetViewState()
       if (contextId === rangeContextId) loadedRangeContextId = contextId
     } catch (e: any) {
-      if (requestId !== latestLoadRequestId) return
+      if (!isCurrentRequest()) return
       error.value = e.message ?? fallback('grid.errorLoadViewData')
       // This reset superseded any append in flight (whose own `finally` therefore leaves the flag alone) and will
       // not land to clear it: clear it here, or scrolling stays blocked until some later reset succeeds.
@@ -992,29 +1005,33 @@ export function useMultitableGrid(opts: {
   // clean reset-to-page-1 rather than a broken middle-window — no per-call-site change needed.
   async function loadMore() {
     const sid = opts.sheetId.value
+    const vid = opts.viewId.value
     if (!sid) return
     // Dedup rapid scroll (already appending) + don't race a full reset (loading) + nothing more to fetch.
     if (loadingMore.value || loading.value || !canLoadMore.value) return
 
     const requestId = ++latestLoadRequestId
     const appendToken = appendGeneration
+    const onlyManual = manualRowsOnly.value
     loadingMore.value = true
     const startCount = rows.value.length
     try {
       const data = await client.loadView({
         sheetId: sid,
-        viewId: opts.viewId.value || undefined,
+        viewId: vid || undefined,
         limit: pageSize.value,
         offset: startCount,
         includeLinkSummaries: true,
         search: searchQuery.value || undefined,
         viewerFilter: viewerFilterParam.value,
+        manualRowsOnly: onlyManual || undefined,
       })
       // A reset (filter/sort/search/view/sheet change, or a mutation reload) bumped the id while we were
       // in flight → DROP this page. Appending it would mix stale, cross-filter rows onto the fresh set,
       // breaking the "masked/filtered/sorted per fetch" contract. The reset already replaced rows.
       // A grouping change since (appendGeneration) drops it too: grouped page 1 is one page, not two.
-      if (requestId !== latestLoadRequestId || appendToken !== appendGeneration) return
+      if (requestId !== latestLoadRequestId || appendToken !== appendGeneration
+        || sid !== opts.sheetId.value || vid !== opts.viewId.value || onlyManual !== manualRowsOnly.value) return
       const serverPage = data.page
       const serverRows = data.rows ?? []
 
@@ -1912,6 +1929,83 @@ export function useMultitableGrid(opts: {
     }
   }
 
+  // Commit exactly the previewed cells/versions; the existing API writes all columns of each row atomically.
+  async function patchBulkChanges(changes: Array<{ recordId: string; fieldId: string; value?: unknown; expectedVersion?: number }>) {
+    const checkSession = captureWriteGuard()
+    if (rangePending || activeGridWrites) throw new Error('RANGE_BUSY')
+    const sheetId = opts.sheetId.value
+    const viewId = opts.viewId.value
+    const loadRequestId = latestLoadRequestId
+    const contextId = rangeContextId
+    if (!sheetId || !changes.length || changes.length > 10000) throw new Error('BULK_INVALID')
+    const seen = new Set<string>()
+    const versions = new Map<string, number>()
+    const captured = changes.map(change => {
+      const key = JSON.stringify([change.recordId, change.fieldId])
+      if (seen.has(key) || !Number.isSafeInteger(change.expectedVersion) || change.expectedVersion! < 0
+        || (versions.has(change.recordId) && versions.get(change.recordId) !== change.expectedVersion)) throw new Error('BULK_INVALID')
+      seen.add(key)
+      versions.set(change.recordId, change.expectedVersion!)
+      return { ...change, value: cloneRangeValue(change.value) }
+    })
+    activeGridWrites++
+    try {
+      checkSession()
+      const result = await client.patchRecords({ sheetId, viewId: viewId || undefined, partialSuccess: true, changes: captured })
+      checkSession()
+      const statuses = new Set<string>()
+      for (const item of result.updated ?? []) {
+        if (!versions.has(item.recordId) || statuses.has(item.recordId) || !Number.isSafeInteger(item.version)
+          || item.version <= versions.get(item.recordId)!) throw new Error('BULK_INVALID_RESPONSE')
+        statuses.add(item.recordId)
+      }
+      for (const item of result.failed ?? []) {
+        if (!versions.has(item.recordId) || statuses.has(item.recordId)) throw new Error('BULK_INVALID_RESPONSE')
+        statuses.add(item.recordId)
+      }
+      const updated = [...new Set((result.updated ?? []).map(item => item.recordId))]
+      const failed = (result.failed ?? []).map(item => ({ recordId: item.recordId, reason: item.message || item.code || fallback('grid.errorPatchFailed') }))
+      for (const recordId of versions.keys()) {
+        if (!updated.includes(recordId) && !failed.some(item => item.recordId === recordId)) failed.push({ recordId, reason: fallback('grid.errorPatchFailed') })
+      }
+      const sameContext = () => opts.sheetId.value === sheetId && opts.viewId.value === viewId && latestLoadRequestId === loadRequestId && rangeContextId === contextId
+      let refreshRequired = false
+      if (sameContext()) {
+        const live = new Map(rows.value.map(row => [row.id, row.version]))
+        const applicable = new Set((result.updated ?? []).filter(item => live.has(item.recordId) && live.get(item.recordId)! <= item.version).map(item => item.recordId))
+        const data = new Map<string, Record<string, unknown>>()
+        for (const change of captured) if (applicable.has(change.recordId)) data.set(change.recordId, { ...data.get(change.recordId), [change.fieldId]: change.value })
+        for (const row of result.records ?? []) if (applicable.has(row.recordId)) data.set(row.recordId, { ...data.get(row.recordId), ...row.data })
+        const filterSummaries = <T>(summaries: Record<string, T> | undefined) => summaries
+          ? Object.fromEntries(Object.entries(summaries).filter(([id]) => applicable.has(id))) : undefined
+        applyPatchResult({ ...result, updated: (result.updated ?? []).filter(item => applicable.has(item.recordId)), records: [...data].map(([recordId, values]) => ({ recordId, data: values })),
+          linkSummaries: filterSummaries(result.linkSummaries), attachmentSummaries: filterSummaries(result.attachmentSummaries) })
+        lastBatchId.value = result.batchId ?? null
+        if (updated.length) clearEditHistory()
+        const personFields = new Set(fields.value.filter(field => field.type === 'person').map(field => field.id))
+        const refreshIds = [...new Set(captured.filter(cell => applicable.has(cell.recordId) && personFields.has(cell.fieldId)).map(cell => cell.recordId))]
+        for (let offset = 0; offset < refreshIds.length && sameContext(); offset += 4) {
+          await Promise.all(refreshIds.slice(offset, offset + 4).map(async recordId => {
+            try {
+              const context = await client.getRecord(recordId, { sheetId, viewId: viewId || undefined })
+              checkSession()
+              if (!sameContext()) return
+              const current = rows.value.find(row => row.id === recordId)
+              if (context.record.id !== recordId || !Number.isSafeInteger(context.record.version)) throw new Error('BULK_INVALID_RESPONSE')
+              if (current && current.version <= context.record.version) {
+                rows.value = rows.value.map(row => row.id === recordId ? context.record : row)
+                replaceRecordPersonSummaries(recordId, context.personSummaries)
+                replaceRecordLinkSummaries(recordId, context.linkSummaries)
+                replaceRecordAttachmentSummaries(recordId, context.attachmentSummaries)
+              }
+            } catch { refreshRequired = true }
+          }))
+        }
+      }
+      return { updated, failed, ...(refreshRequired ? { refreshRequired: true } : {}) }
+    } finally { activeGridWrites-- }
+  }
+
   async function patchRange(changes: RangeChange[]): Promise<PatchResult> {
     const checkSession = captureWriteGuard()
     if (rangePending || activeGridWrites) throw new Error('RANGE_BUSY')
@@ -2299,11 +2393,32 @@ export function useMultitableGrid(opts: {
     return loadViewData(offset)
   }
 
+  function resetManualRowsScope(enabled: boolean) {
+    // Reset the visible query immediately. A previous page or an append in flight belongs to the old scope.
+    manualRowsOnly.value = enabled
+    rows.value = []
+    rowActionOverrides.value = {}
+    page.value = { offset: 0, limit: pageSize.value, total: 0, hasMore: false }
+  }
+
+  function setManualRowsOnly(enabled: boolean): Promise<void> {
+    if (enabled === manualRowsOnly.value || !opts.sheetId.value) return Promise.resolve()
+    resetManualRowsScope(enabled)
+    if (sortFilterDirty.value) discardUnappliedSortFilterEdits()
+    return loadViewData(0)
+  }
+
   // --- Watch sheet/view changes ---
 
   watch(
-    [opts.sheetId, opts.viewId],
-    () => {
+    [opts.sheetId, opts.viewId, manualFilterResetCount],
+    ([sheetId, viewId], [previousSheetId, previousViewId]) => {
+      if (sheetId === previousSheetId && viewId === previousViewId) {
+        // A same-tick roundtrip only needs a read when it cleared manual-only mode. Keep this view's history.
+        if (sortFilterDirty.value) discardUnappliedSortFilterEdits()
+        if (sheetId) void loadViewData(0)
+        return
+      }
       // Drop the previous view's sort/filter when the view changes (客户反馈 2026-09-24 #5): until the load's
       // syncFromView lands — or forever, if the load fails — the toolbar and header arrows would otherwise show
       // the OLD view's rules. This watcher is pre-flush, so a caller that switches the view and calls
@@ -2328,7 +2443,7 @@ export function useMultitableGrid(opts: {
     // A1 infinite-scroll accumulation state
     loadingMore, accumulationCapped,
     sortRules, filterRules, filterConjunction, nestedFilterNodes, filterGroups, sortFilterDirty,
-    viewerFilter, viewerFilterParam,
+    viewerFilter, viewerFilterParam, manualRowsOnly,
     groupFieldId, groupFieldIds, groupField, groupFields,
     editHistory, historyIndex, canUndo, canRedo,
     searchQuery,
@@ -2342,8 +2457,8 @@ export function useMultitableGrid(opts: {
     addFilterRule, updateFilterRule, removeFilterRule, clearFilters,
     addFilterGroup, updateFilterGroup, removeFilterGroup,
     applySortFilter,
-    setViewerFilter, clearViewerFilter,
-    createRecord, duplicateRecord, deleteRecord, patchCell, bulkPatch, patchRange,
+    setViewerFilter, clearViewerFilter, setManualRowsOnly,
+    createRecord, duplicateRecord, deleteRecord, patchCell, bulkPatch, patchBulkChanges, patchRange,
     // A3: exposed as the single echo-application seam for the AI shortcut
     // run adapter (useAiShortcut synthesizes a PatchResult and feeds it here).
     applyPatchResult,

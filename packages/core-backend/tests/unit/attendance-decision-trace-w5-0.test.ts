@@ -19,7 +19,7 @@
  *  - make the ⑤ unknown-source branch carry a placeholder `reasonCode` ⇒ key-set test red.
  *  - collapse `identityPosture` 'unknown'/'inactive' into one branch ⇒ identity tests red.
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { QueryResult, QueryResultRow } from 'pg'
 import {
   ATTENDANCE_APPROVER_SOURCE_KINDS,
@@ -149,6 +149,41 @@ describe('W5-0 identity resolution (§5.1 auditRef.actor, owner P2-b)', () => {
 })
 
 describe('① today_status', () => {
+  it.each([
+    ['true', 'none', 'undeterminable', 0],
+    ['false', 'global_default_rule', 'current_live_no_history', 1],
+  ] as const)('AOI-8 trace with enforce=%s and only a shared rule cites %s', async (flag, ref, posture, sharedReads) => {
+    vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', flag)
+    try {
+      const orgRules: QueryResultRow[] = []
+      const respond = makeMockQuery([
+        { match: /FROM attendance_current_records/, rows: [{ id: 'r1', status: 'normal', meta: {} }] },
+        { match: /FROM attendance_rules WHERE org_id = \$1/, rows: orgRules },
+        { match: /FROM attendance_rules WHERE org_id = 'default'/, rows: [{ late_grace_minutes: 15, early_grace_minutes: 5 }] },
+      ])
+      const ruleReads: Array<{ sql: string; params?: unknown[] }> = []
+      const query: AttendanceDecisionTraceQueryFn = <T extends QueryResultRow>(sql: string, params?: unknown[]) => {
+        if (sql.includes('FROM attendance_rules WHERE org_id')) ruleReads.push({ sql, params })
+        return respond<T>(sql, params)
+      }
+      const trace = await buildTodayStatusTrace('org1', 'user1', '2026-07-01', query)
+      expect(trace.basis.find((env) => env.source.kind === 'rule_live')).toEqual({
+        source: { kind: 'rule_live', ref }, version: { posture },
+      })
+      expect(ruleReads.map(({ params }) => params)).toEqual(sharedReads ? [['org1'], []] : [['org1']])
+      expect(ruleReads.filter(({ sql }) => sql.includes("org_id = 'default'"))).toHaveLength(sharedReads)
+      orgRules.push({ late_grace_minutes: 10, early_grace_minutes: 12 })
+      ruleReads.length = 0
+      const own = await buildTodayStatusTrace('org1', 'user1', '2026-07-01', query)
+      expect(own.basis.find((env) => env.source.kind === 'rule_live')).toEqual({
+        source: { kind: 'rule_live', ref: 'org_default_rule' }, version: { posture: 'current_live_no_history' },
+      })
+      expect(ruleReads.map(({ params }) => params)).toEqual([['org1']])
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('record absent ⇒ 200-shaped undeterminable trace, reasonCode KEY ABSENT (not null/placeholder)', async () => {
     const q = makeMockQuery([{ match: /FROM attendance_current_records/, rows: [] }, ...NO_RULE_HANDLERS])
     const trace = await buildTodayStatusTrace('org1', 'user1', '2026-07-01', q)

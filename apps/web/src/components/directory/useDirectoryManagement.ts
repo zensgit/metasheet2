@@ -13,6 +13,7 @@ import {
 } from '../../views/directoryConfigPickerOptions'
 import { adminAccessRefusalMessage } from '../../utils/adminAccessRefusal'
 import { apiFetch } from '../../utils/api'
+import { describeCreateUserError, getCreateUserRuleHints } from '../../utils/createUserValidationCopy'
 import {
   DINGTALK_REDIRECT_URI_REQUIREMENT,
   formatDingTalkLoginEnvList,
@@ -21,9 +22,18 @@ import {
 } from '../../utils/dingtalkLoginConfig'
 import { subscribeToLocationChanges } from '../../utils/browserLocation'
 
+export interface DirectoryIntakePreviewMember {
+  externalUserId: string
+  name: string
+  departmentNames?: string[]
+  bindingState?: 'unbound' | 'linked' | 'manual_unbound' | 'needs_review'
+  localAccountLabel?: string | null
+}
+
 export function useDirectoryManagement() {
 
 type DirectoryIntegration = {
+  provider: string
   orgId?: string
   id: string
   name: string
@@ -90,7 +100,8 @@ type DirectorySyncPreview = {
   autoAdmissionCandidateCount: number
   autoAdmissionSkippedMissingEmailCount: number
   autoAdmissionExcludedCount: number
-  sampledNewAccounts: Array<{ externalUserId: string; name: string }>
+  sampledOwnedAccounts?: DirectoryIntakePreviewMember[]
+  sampledNewAccounts: DirectoryIntakePreviewMember[]
   sampledDeactivations: Array<{ externalUserId: string; name: string; linked: boolean }>
 }
 
@@ -2173,26 +2184,6 @@ function readApiErrorCode(payload: unknown): string {
   return typeof error?.code === 'string' ? error.code : ''
 }
 
-// #6259: the admit-user route answers a login-name rule failure with 400 INVALID_USERNAME and
-// `details.rule === 'login_name_ascii'` (English message unchanged). Localise by that code, never by
-// the English prose. Copy matches the create-user form (UserManagementView, #6257); when #6257's
-// shared copy module lands this can call it instead. Unknown codes return null (server message kept).
-const DIRECTORY_ADMISSION_LOGIN_NAME_RULE_COPY = '登录名只能用小写字母、数字和 . _ -，3–64 位且至少一个字母；中文姓名请填「姓名」栏'
-const DIRECTORY_ADMISSION_LOGIN_NAME_HINT = '登录名：只能用小写字母、数字和 . _ -，3–64 位且至少一个字母；中文姓名请填「姓名」栏。'
-
-function describeDirectoryAdmissionError(payload: unknown): string | null {
-  const error = payload && typeof payload === 'object'
-    ? (payload as { error?: { code?: unknown; details?: unknown } }).error
-    : undefined
-  const details = error?.details && typeof error.details === 'object' && !Array.isArray(error.details)
-    ? error.details as Record<string, unknown>
-    : null
-  if (error?.code === 'INVALID_USERNAME' && details?.rule === 'login_name_ascii') {
-    return DIRECTORY_ADMISSION_LOGIN_NAME_RULE_COPY
-  }
-  return null
-}
-
 async function readJson(response: Response): Promise<any> {
   try {
     return await response.json()
@@ -3154,12 +3145,6 @@ async function previewSync() {
   }
 }
 
-function formatPreviewSample(entries: Array<{ externalUserId: string; name: string }>, total: number): string {
-  if (entries.length === 0) return '无'
-  const summary = entries.map((entry) => `${entry.name} (${entry.externalUserId})`).join('，')
-  return total > entries.length ? `${summary} 等 ${total} 人` : summary
-}
-
 function formatPreviewDeactivationSample(
   entries: Array<{ externalUserId: string; name: string; linked: boolean }>,
   total: number,
@@ -3899,15 +3884,20 @@ function onReviewSelectionChange(accountId: string, event: Event) {
   updateReviewSelection(accountId, target instanceof HTMLInputElement ? target.checked : false)
 }
 
-function focusReviewAccount(item: DirectoryReviewItem) {
+async function focusDirectoryAccount(integrationId: string, accountId: string, externalUserId: string) {
+  if (selectedIntegration.value?.id !== integrationId) return
   setDirectoryTab('accounts')
   accountStatusFilter.value = 'all'
-  focusedAccountId.value = item.account.id
+  focusedAccountId.value = accountId
   pendingFocusedAccountScroll.value = true
-  accountQuery.value = item.account.externalUserId
+  accountQuery.value = externalUserId
+  accountPage.value = 1
+  await loadAccounts(integrationId)
+}
+
+function focusReviewAccount(item: DirectoryReviewItem) {
   if (selectedIntegration.value) {
-    accountPage.value = 1
-    void loadAccounts(selectedIntegration.value.id)
+    void focusDirectoryAccount(selectedIntegration.value.id, item.account.id, item.account.externalUserId)
   }
 }
 
@@ -4302,7 +4292,7 @@ async function createAndBindDirectoryAccountUser(account: DirectoryAccount, cont
     if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
     if (!response.ok || body?.ok !== true) {
       // #6259: known input-rule codes render Chinese copy; anything else keeps the server message.
-      throw new Error(describeDirectoryAdmissionError(body) ?? readApiError(body, '创建本地用户并绑定失败'))
+      throw new Error(describeCreateUserError(body?.error, 'zh') ?? readApiError(body, '创建本地用户并绑定失败'))
     }
     const data = body?.data as Record<string, unknown> | undefined
     const createdUser = readCreatedLocalUserOption(data ?? {}, nextDraft)
@@ -4959,9 +4949,7 @@ return {
   selectIntegration,
   readApiError,
   readApiErrorCode,
-  DIRECTORY_ADMISSION_LOGIN_NAME_RULE_COPY,
-  DIRECTORY_ADMISSION_LOGIN_NAME_HINT,
-  describeDirectoryAdmissionError,
+  DIRECTORY_ADMISSION_LOGIN_NAME_HINT: getCreateUserRuleHints('zh').loginName,
   readJson,
   loadIntegrations,
   readBindingDraft,
@@ -5034,7 +5022,6 @@ return {
   readActiveRunId,
   buildSyncInProgressMessage,
   previewSync,
-  formatPreviewSample,
   formatPreviewDeactivationSample,
   confirmAsyncSyncDiscardsOnboardingPackets,
   stopRunPolling,
@@ -5077,6 +5064,7 @@ return {
   selectVisibleReviewItems,
   selectVisibleRecommendedReviewItems,
   onReviewSelectionChange,
+  focusDirectoryAccount,
   focusReviewAccount,
   applyInitialDirectoryNavigationBeforeLoads,
   handleDirectoryNavigationChange,

@@ -1,5 +1,6 @@
 import { query as defaultQuery } from '../db/pg'
 import { Logger } from '../core/logger'
+import { ACTIVE_ATTENDANCE_ORG_MEMBERS_SQL, INACTIVE_RECIPIENT_ERROR } from '../attendance/notification-membership'
 import { resolveAttendanceDefaultDeliveryChannel } from './AttendanceNotificationDeliveryWorker'
 
 /**
@@ -30,6 +31,7 @@ export interface CompTimeExpiryReminderResult {
 }
 
 export interface CompTimeExpiryReminderServiceOptions {
+  enforceSessionOrg: boolean
   query?: CompTimeExpiryReminderQuery
   lookaheadDays?: number
   now?: () => Date
@@ -53,7 +55,6 @@ const SOURCE_TYPE = 'comp_time_expiry_reminder'
 // (ATTENDANCE_NOTIFICATION_DEFAULT_CHANNEL), defaulting to the in-app work-notification channel —
 // unchanged until configured. Allowlist-validated inside the resolver, so it is safe to interpolate.
 const DELIVERY_CHANNEL = resolveAttendanceDefaultDeliveryChannel()
-const INACTIVE_RECIPIENT_ERROR = 'recipient_inactive_or_missing'
 
 export function clampCompTimeExpiryReminderLookaheadDays(value: number | undefined): number {
   const n = Number(value)
@@ -78,13 +79,22 @@ const CANDIDATE_SQL = `
 `
 
 export class CompTimeExpiryReminderService {
+  private readonly candidateSql: string
+  private readonly enforceSessionOrg: boolean
   private readonly query: CompTimeExpiryReminderQuery
   private readonly lookaheadDays: number
   private readonly now: () => Date
   private readonly logger: Logger
   private running = false
 
-  constructor(options: CompTimeExpiryReminderServiceOptions = {}) {
+  constructor(options: CompTimeExpiryReminderServiceOptions) {
+    if (typeof options?.enforceSessionOrg !== 'boolean') {
+      throw new TypeError('Comp-time expiry reminder requires an explicit membership policy')
+    }
+    this.enforceSessionOrg = options.enforceSessionOrg
+    this.candidateSql = this.enforceSessionOrg
+      ? `${CANDIDATE_SQL} AND (b.org_id, b.user_id) IN (${ACTIVE_ATTENDANCE_ORG_MEMBERS_SQL})`
+      : CANDIDATE_SQL
     this.query = options.query ?? (defaultQuery as CompTimeExpiryReminderQuery)
     this.lookaheadDays = clampCompTimeExpiryReminderLookaheadDays(options.lookaheadDays)
     this.now = options.now ?? (() => new Date())
@@ -94,7 +104,7 @@ export class CompTimeExpiryReminderService {
   async scanCandidates(): Promise<CompTimeExpiryReminderCandidate[]> {
     const asOf = this.now().toISOString()
     const { rows } = await this.query<CandidateRow>(
-      `${CANDIDATE_SQL}
+      `${this.candidateSql}
        ORDER BY b.expires_at ASC, b.id ASC`,
       [asOf, this.lookaheadDays],
     )
@@ -110,9 +120,13 @@ export class CompTimeExpiryReminderService {
 
   async produceDeliveries(): Promise<number> {
     const asOf = this.now().toISOString()
+    const recipientFilter = this.enforceSessionOrg
+      ? `
+         WHERE (c.org_id, c.recipient_user_id) IN (${ACTIVE_ATTENDANCE_ORG_MEMBERS_SQL})`
+      : ''
     const { rows } = await this.query<{ id: string }>(
       `WITH candidate_balances AS (
-         ${CANDIDATE_SQL}
+         ${this.candidateSql}
        ),
        candidate_recipients AS (
          SELECT b.org_id, b.user_id, b.balance_id, b.expires_at, b.window_date, b.remaining_minutes,
@@ -154,7 +168,7 @@ export class CompTimeExpiryReminderService {
                 ) AS group_ids,
                 COALESCE(bool_or(u.is_active IS TRUE), false) AS is_active
          FROM candidate_recipients c
-         LEFT JOIN users u ON u.id = c.recipient_user_id
+         LEFT JOIN users u ON u.id = c.recipient_user_id${recipientFilter}
          GROUP BY c.org_id, c.user_id, c.balance_id, c.expires_at, c.window_date, c.remaining_minutes, c.recipient_user_id
        )
        INSERT INTO attendance_notification_deliveries
