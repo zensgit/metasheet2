@@ -5,7 +5,7 @@ export type PurchaseFilters = AssistantPurchaseQuery['filters']
 type PurchaseStatus = Exclude<AssistantPurchaseQuery['intent'], 'all_purchases'>
 export type PurchaseFilterCommand =
   | { kind: 'refine'; filters: PurchaseFilters; showCount: boolean; status?: PurchaseStatus; replace?: true }
-  | { kind: 'remove'; field: 'supplier' | 'replyDate' }
+  | { kind: 'remove'; field: 'supplier' | 'replyDate' | 'delivery' }
 
 type PurchaseQuery =
   | { kind: 'query'; intent: AssistantPurchaseQuery['intent']; filters: PurchaseFilters; showCount: boolean }
@@ -33,13 +33,31 @@ function readConditions(input: string, filters: PurchaseFilters): string | undef
     filters.supplier = name
     input = input.replace(supplier[0], '@')
   }
+  // Extract the quoted supplier before reading amounts or dates inside its name.
+  const sum = /(?:的)?(?:采购)?金额(?:合计|总计|一共|总共)?(?:是|为|有)?多少(?:元|钱)?$|^(?:what is the |what's the |show the )?total (?:purchase )?amount (?:in cny )?(?:of|for) /i
+  if (sum.test(input)) {
+    filters.sumCny = true
+    input = input.replace(sum, '')
+  }
+  const delivery = /(?:承诺交期|交期|交货日期)|\b(?:promised )?delivery date\b/i
+  const promised = delivery.test(input)
+  if (promised) {
+    if (dateClause.test(input)) return
+    input = input.replace(delivery, value => /[a-z]/i.test(value) ? 'reply date' : '回复日期')
+    if (!dateClause.test(input)) return
+  }
   const date = dateClause.exec(input)
   if (date) {
     const [, zh, en, from, to] = date
     if (!to && (zh === '从' || zh === '自' || en?.toLowerCase() === 'from')) return
     if (!validDay(from) || (to && (!validDay(to) || from > to))) return
-    filters.replyDateFrom = from
-    filters.replyDateTo = to ?? from
+    if (promised) {
+      filters.deliveryFrom = from
+      filters.deliveryTo = to ?? from
+    } else {
+      filters.replyDateFrom = from
+      filters.replyDateTo = to ?? from
+    }
     input = input.replace(date[0], '#')
   }
   return input.toLowerCase().replace(/\s+/g, ' ').replace(/ ?[，,] ?/g, ',')
@@ -152,10 +170,16 @@ export function parsePurchaseQuery(text: string, inPurchaseConversation = false)
   if (/^(?:(?:去掉|移除|取消)(?:采购)?回复日期(?:条件|筛选|筛选条件)|remove (?:the )?reply date filter)$/i.test(input)) {
     return { kind: 'remove', field: 'replyDate' }
   }
+  if (/^(?:(?:去掉|移除|取消)(?:承诺)?交期(?:条件|筛选)|remove (?:the )?delivery date filter)$/i.test(input)) {
+    return { kind: 'remove', field: 'delivery' }
+  }
+  if (/^(?:(?:其中|这些|这批|它们)(?:的)?(?:采购)?金额(?:合计|总计|一共|总共)?(?:是|为|有)?多少(?:元|钱)?|(?:what is the |what's the )?total amount (?:of|for) (?:these|those|them))$/i.test(input)) {
+    return { kind: 'refine', filters: { sumCny: true }, showCount: false }
+  }
   const purchaseDate = (inPurchaseConversation || purchaseOrderRow.test(input) || /采购|外购|外采|\bpurchas\w*|procurement/i.test(input))
     && /\d{4}[-/年]\d{1,2}[-/月]\d/.test(input)
   const missingSupplier = /(?:\b(?:from|for|with|only|filter by) (?:supplier|vendor)|(?:只看|改看|其中|采购单|外购件),?供应商)$/i.test(input)
-  const details = purchaseDate || missingSupplier || /回复日期|\breply date\b|供应商(?!分(?:开|组)|还|回复|答复)\s*\S|\b(?:supplier|vendor)(?:[:="“]|\s+(?!reply\b|response\b)\S)/i.test(input)
+  const details = /交期|交货日期|金额|总价|多少钱|\b(?:amount|delivery date|total cost)\b/i.test(input) || purchaseDate || missingSupplier || /回复日期|\breply date\b|供应商(?!分(?:开|组)|还|回复|答复)\s*\S|\b(?:supplier|vendor)(?:[:="“]|\s+(?!reply\b|response\b)\S)/i.test(input)
   if (/[\p{Cc}\p{Cf}]/u.test(input)) return details ? { kind: 'clarify' } : undefined
   const filters: PurchaseFilters = {}
   // Explicitly changing a filter targets one field. Do not interpret a
@@ -170,7 +194,7 @@ export function parsePurchaseQuery(text: string, inPurchaseConversation = false)
   if (!frame) return details ? { kind: 'clarify' } : undefined
   if (replacement !== input && !/^(?:改看|switch to )[@#]$/.test(frame)) return { kind: 'clarify' }
   const read = chineseRead(frame, filters) ?? englishRead(frame, filters)
-  if (read && (filters.supplier || filters.replyDateFrom
+  if (read && (filters.supplier || filters.replyDateFrom || filters.deliveryFrom || filters.sumCny
     || (read.kind === 'query' && read.intent === 'unanswered_unfinished_purchases')
     || (read.kind === 'refine' && read.status === 'unanswered_unfinished_purchases'))) return read
   const statuses = frame.match(/(?:未|没(?:有)?)(?:完成|回复)|\b(?:unanswered|unfinished|incomplete)\b/g)

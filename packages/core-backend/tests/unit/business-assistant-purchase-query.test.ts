@@ -10,7 +10,7 @@ vi.mock('../../src/multitable/business-assistant-procurement-source', async impo
   ...await importOriginal<typeof import('../../src/multitable/business-assistant-procurement-source')>(),
   resolveAssistantProcurementContext: async () => ({
     view: { name: 'Synthetic' }, fieldMap: new Map(), display: {}, viewPermission: {}, options: ['外购'],
-    bindings: { makeOrBuy: 'choice', procurementReplyDate: 'day', procurementDone: 'done' },
+    bindings: { ext_amount_cny: 'amount', ext_delivery_date: 'delivery', ext_supplier: 'vendor', makeOrBuy: 'choice', procurementReplyDate: 'day', procurementDone: 'done' },
   }),
   loadProcurementViewRows: async () => ({
     fitsDraftWindow: true,
@@ -19,7 +19,11 @@ vi.mock('../../src/multitable/business-assistant-procurement-source', async impo
       start: '2026-12-12T16:00:00.000Z', end: Date.parse('2026-12-13T15:59:59.999Z'),
       before: '2026-12-12T15:59:59.999Z', after: '2026-12-13T16:00:00.000Z',
       invalid: '2026-12-32', empty: null,
-    }).map(([id, day]) => ({ id, data: { choice: '外购', done: false, day } })),
+    }).map(([id, day]) => ({ id, data: {
+      choice: '外购', done: false, day, vendor: 'Star',
+      delivery: id === 'start' ? '2026-12-15' : id === 'end' ? '2026-12-16' : '2026-12-20',
+      amount: id === 'start' ? 0.1 : id === 'end' ? 0.2 : null,
+    } })),
   }),
 }))
 
@@ -48,6 +52,8 @@ describe('purchase query input', () => {
   })
 
   it.each([
+    { deliveryFrom: '2026-02-29' }, { deliveryFrom: '2026-12-20', deliveryTo: '2026-12-19' },
+    { sumCny: false }, { sumCny: 'true' },
     { supplier: '' }, { supplier: ' ' }, { supplier: '星河\n' }, { supplier: 'a'.repeat(121) },
     { replyDateFrom: '0000-01-01' }, { replyDateTo: '2026-02-29' }, { replyDateTo: '2026-01-01T00:00:00Z' },
     { replyDateFrom: '2026/12/13' }, { replyDateTo: 1797091200000 },
@@ -103,6 +109,14 @@ describe('supplier binding is limited to the registered customer-pack column', (
     expect(await resolveProcurementFieldBindings(query, 'sheet', [{ ...column, type: 'number' }], allowed, 'purchaseQuery')).toEqual({})
   })
 
+  it.each([['ext_amount_cny', 'number'], ['ext_delivery_date', 'date']])('limits %s to visible registered read bindings', async (key, type) => {
+    const id = getObjectFieldId(project, object, key)
+    const fields = [{ ...column, id, type }]
+    expect(await resolveProcurementFieldBindings(query, 'sheet', fields, new Set([id]), 'purchaseQuery')).toEqual({ [key]: id })
+    expect(await resolveProcurementFieldBindings(query, 'sheet', fields, new Set(), 'purchaseQuery')).toEqual({})
+    expect(await resolveProcurementFieldBindings(query, 'sheet', fields, new Set([id]))).toEqual({})
+  })
+
   it.each([
     { ownership: 'plm_system' }, { preserveOnRefresh: false }, { extension: false },
     { packId: '' }, { packId: 'unregistered id' }, { packVersion: 0 }, { packVersion: '1' },
@@ -110,4 +124,18 @@ describe('supplier binding is limited to the registered customer-pack column', (
     const field = { ...column, property: { stockPreparation: { ...stamp, ...patch } } }
     expect(await resolveProcurementFieldBindings(query, 'sheet', [field], allowed, 'purchaseQuery')).toEqual({})
   })
+})
+
+it('sums exact cents on confirmed supplier matches using the promised date, never the reply date', async () => {
+  vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED', 'true')
+  try {
+    const read = (to: string, supplier = 'Star') => queryAssistantPurchases(vi.fn(), { userId: 'reader', permissions: [], isAdminRole: false }, {
+      sheetId: 'sheet', viewId: 'view', projectNo: 'SYN', purchaseOption: '外购', intent: 'all_purchases',
+      fieldId: 'choice', projectFieldId: 'project',
+      filters: { supplier, deliveryFrom: '2026-12-15', deliveryTo: to, sumCny: true },
+    })
+    expect(await read('2026-12-16')).toMatchObject({ matched: 2, amountCnyCents: 30, canSaveView: false })
+    expect(await read('2026-12-16', 'Other')).toMatchObject({ matched: 0, amountCnyCents: 0 })
+    expect(await read('2026-12-20')).toMatchObject({ amountCnyCents: null })
+  } finally { vi.unstubAllEnvs() }
 })

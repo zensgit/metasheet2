@@ -77,7 +77,7 @@
           </div>
         </template>
         <div v-else-if="notice === 'purchase-clarify'" data-testid="purchase-clarify">
-          <p>{{ t('未执行查询。请用双引号标出供应商全名，回复日期用年-月-日，多个条件取交集。', 'No query ran. Quote the full supplier name and use YYYY-MM-DD for reply dates. All filters must match.') }}</p>
+          <p>{{ t('未执行查询。请用双引号标出供应商全名，交期或回复日期用年-月-日。金额按人民币行金额合计。', 'No query ran. Quote the full supplier name and use YYYY-MM-DD for delivery or reply dates. Amounts sum CNY line values.') }}</p>
           <p>{{ purchaseExample }}</p>
           <button v-if="restorable" type="button" data-testid="purchase-restore" :disabled="busy || creating" @click="restorePurchase">
             {{ t('按上次筛选重新查询', 'Run previous filters again') }}
@@ -143,6 +143,7 @@ v-for="(item, index) in changes.data.evidence" :key="item.id" type="button"
               {{ t('当前条件', 'Current filters') }} · {{ label(PURCHASE_CONDITIONS[procurement.intent]) }}
               <template v-if="purchaseOptionLabel"> · {{ purchaseOptionLabel }}</template>
               <span v-if="procurement.filters.supplier" class="board-assistant__criterion">{{ t('供应商', 'Supplier') }} · {{ procurement.filters.supplier }}</span>
+              <span v-if="deliveryPeriod" class="board-assistant__criterion">{{ t('承诺交期', 'Promised delivery') }} · {{ deliveryPeriod }}</span>
               <span v-if="replyPeriod" class="board-assistant__criterion">{{ t('回复日期', 'Reply date') }} · {{ replyPeriod }}</span>
             </strong>
             <div class="board-assistant__context-actions">
@@ -163,7 +164,7 @@ v-for="(item, index) in changes.data.evidence" :key="item.id" type="button"
             {{ t('数据量超过助理的读取上限，无法核实完整结果。请缩小来源表范围后再查。', 'The source exceeds the assistant scan limit. Narrow the source table before requesting a total.') }}
           </p>
           <p v-else-if="procurement.data.kind === 'filter_unavailable'" data-testid="purchase-filter-unavailable">
-            {{ t('当前视图无法核实筛选条件。请确认已配置供应商或采购回复日期列，并且你有权查看。', 'The filter is unavailable. Check whether the supplier or purchase reply date field is configured and visible to you.') }}
+            {{ t('当前视图无法核实筛选条件。请确认所需的供应商、采购回复日期、承诺交期或行采购金额列已配置且可见。', 'The filter is unavailable. Check access to the requested supplier, reply date, promised delivery or CNY amount columns.') }}
           </p>
           <template v-else-if="procurement.data.kind === 'choose'">
             <p>{{ t('本项目的哪个选项代表外购？', 'Which option means purchased for this project?') }}</p>
@@ -182,6 +183,10 @@ v-for="option in procurement.data.options" :key="option" type="button"
               <span v-if="procurement.data.distinctMaterials !== null" class="board-assistant__materials">
                 {{ t('命中记录涉及', 'Matching records cover') }} {{ procurement.data.distinctMaterials }} {{ t('种物料。', 'distinct materials.') }}
               </span>
+            </p>
+            <p v-if="procurement.filters.sumCny" data-testid="purchase-amount">
+              <strong v-if="procurement.data.amountCnyCents != null">{{ t('采购金额合计', 'Purchase total') }} · ¥{{ formatCny(procurement.data.amountCnyCents) }}</strong>
+              <span v-else>{{ t('部分金额或采购状态无法核实，未计算合计。', 'Some amounts or purchase statuses are uncertain. No total was calculated.') }}</span>
             </p>
             <small>{{ t('来源：项目备料视图', 'Source: stock-preparation view') }} · {{ projectNo }} · {{ procurement.data.viewName }}
               · {{ t('读取于', 'Read at') }} {{ procurement.readAt.toLocaleTimeString(locale) }}</small>
@@ -243,6 +248,7 @@ v-for="option in procurement.data.options" :key="option" type="button"
       <h3>{{ t('常用问题', 'Common questions') }}</h3>
       <details class="board-assistant__help">
         <summary>{{ t('如何按供应商和回复日期查询？', 'How do I filter by supplier and reply date?') }}</summary>
+        <p>{{ t('例如：供应商“星河”的外购件金额合计多少？可接着问“只看交期从2026-12-15到2026-12-20”。交期指承诺交货日期。', 'Try: Total amount for purchases from supplier “Star”. Then ask “Only delivery date from 2026-12-15 to 2026-12-20”. Delivery means promised delivery.') }}</p>
         <p>{{ t('供应商全名要加双引号。日期按采购回复日期筛选，包含起止两天。', 'Put the full supplier name in double quotes. Both ends of the purchase reply date range are included.') }}</p>
         <p>{{ purchaseExample }}</p>
       </details>
@@ -329,6 +335,14 @@ const changes = shallowRef<{ intent: ChangeQuestionId; data: ChangeExplanation; 
 const procurement = shallowRef<ProcurementState | null>(null)
 type PreviousFilters = PurchaseConversation & Pick<ProcurementState, 'tenantId' | 'target'> & { choice: PurchaseChoice }
 const restorable = shallowRef<PreviousFilters | null>(null)
+function formatCny(cents: number) {
+  const digits = String(cents).padStart(3, '0')
+  return digits.slice(0, -2) + '.' + digits.slice(-2)
+}
+const deliveryPeriod = computed(() => {
+  const { deliveryFrom, deliveryTo } = procurement.value?.filters ?? {}
+  return deliveryFrom === deliveryTo ? deliveryFrom : [deliveryFrom, deliveryTo].join(' – ')
+})
 const replyPeriod = computed(() => {
   const { replyDateFrom, replyDateTo } = procurement.value?.filters ?? {}
   if (replyDateFrom === replyDateTo) return replyDateFrom
@@ -353,6 +367,7 @@ const followUpQuestions = computed(() => {
   if (current.intent === 'unanswered_unfinished_purchases') {
     prompts.push(t('去掉未完成条件', 'Remove the unfinished filter'), t('去掉未回复条件', 'Remove the unanswered filter'))
   }
+  if (current.filters.deliveryFrom) prompts.push(t('去掉交期条件', 'Remove the delivery date filter'))
   if (current.filters.supplier) prompts.push(t('去掉供应商条件', 'Remove the supplier filter'))
   if (current.filters.replyDateFrom || current.filters.replyDateTo) prompts.push(t('去掉回复日期条件', 'Remove the reply date filter'))
   if (!current.showCount) prompts.push(t('还有几条？', 'How many are left?'))

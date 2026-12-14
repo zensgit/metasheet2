@@ -16,11 +16,13 @@ const requiredShape = {
   warehouseDone: ['boolean', 'human_preserved'],
 } as const
 
-// The optional supplier is a customer-pack column. It is never part of the
+// Optional customer-pack columns are never part of the
 // default assistant projection or a writable follow-up source.
 const purchaseQueryShape = {
   ...requiredShape,
   ext_supplier: ['string', 'human_preserved'],
+  ext_delivery_date: ['date', 'human_preserved'],
+  ext_amount_cny: ['number', 'human_preserved'],
 } as const
 
 const bomReviewShape = {
@@ -78,7 +80,7 @@ export async function resolveProcurementFieldBindings(
     const field = byId.get(id)
     const stanza = normalizeProperty(normalizeProperty(field?.property)?.stockPreparation)
     if (field?.type !== type || stanza?.ownership !== ownership) continue
-    if (key === 'ext_supplier' && (stanza.extension !== true || stanza.preserveOnRefresh !== true
+    if (key.startsWith('ext_') && (stanza.extension !== true || stanza.preserveOnRefresh !== true
       || typeof stanza.packId !== 'string' || !/^[a-z][a-z0-9-]{1,31}$/.test(stanza.packId)
       || !Number.isSafeInteger(stanza.packVersion) || Number(stanza.packVersion) < 1)) continue
     if (key === 'makeOrBuy') {

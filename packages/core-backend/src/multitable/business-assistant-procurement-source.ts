@@ -113,6 +113,8 @@ export async function resolveAssistantProcurementContext(
     const extra = []
     if (source.filters.supplier) extra.push(bindings.ext_supplier)
     if (source.filters.replyDateFrom || source.filters.replyDateTo) extra.push(bindings.procurementReplyDate)
+    if (source.filters.deliveryFrom || source.filters.deliveryTo) extra.push(bindings.ext_delivery_date)
+    if (source.filters.sumCny) extra.push(bindings.ext_amount_cny)
     if (extra.some(id => !id || !display[id]?.visible)) {
       throw new EmptyTableError(422, 'PURCHASE_FILTER_UNAVAILABLE', 'A requested purchase filter is unavailable')
     }

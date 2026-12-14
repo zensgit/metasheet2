@@ -237,3 +237,32 @@ describe('compound purchase follow-ups', () => {
     expect(nextPurchaseRead(next, 'undo_filter', false)).toEqual(prior)
   })
 })
+
+describe('purchase totals over promised delivery dates', () => {
+  it.each([
+    '供应商“星河”交期从2026-12-15到2026-12-20未完成的外购件金额合计多少？',
+    'Total amount for unfinished purchases from supplier "星河" with delivery date from 2026-12-15 to 2026-12-20.',
+  ])('preserves all requested dimensions for %s', text => {
+    expect(routeBoardQuestion(text).kind).toBe('unrecognized')
+    expect(parsePurchaseQuery(text)).toMatchObject({
+      kind: 'query', intent: 'unfinished_purchases',
+      filters: { supplier: '星河', deliveryFrom: '2026-12-15', deliveryTo: '2026-12-20', sumCny: true },
+    })
+  })
+  it.each(['交期2026-02-29的外购件有几条？', '修改外购件金额', 'Total amount in USD for purchases',
+    '交期从2026-12-21到2026-12-20的外购件金额多少？', '交期2026-12-16回复日期2026-12-13的外购件有几条？'])('declines %s', text => {
+    expect(parsePurchaseQuery(text)).toEqual({ kind: 'clarify' })
+  })
+  it('intersects a second delivery period, then restores the original scope', () => {
+    const current: PurchaseConversation = {
+      intent: 'all_purchases', filters: { ...supplier, sumCny: true, deliveryFrom: '2026-12-15', deliveryTo: '2026-12-20' },
+      history: [], showCount: false,
+    }
+    const command = parsePurchaseQuery('只看交期从2026-12-17到2026-12-25', true)
+    if (command?.kind !== 'refine') throw new Error('expected relative delivery filter')
+    const next = nextPurchaseRead(current, command, false)
+    if (typeof next === 'string') throw new Error(next)
+    expect(next.filters).toEqual({ ...current.filters, deliveryFrom: '2026-12-17' })
+    expect(nextPurchaseRead(next, 'undo_filter', false)).toEqual(current)
+  })
+})

@@ -11,6 +11,8 @@ function changeFilter(
   next: Selection,
 ): PurchaseConversation {
   const unchanged = intent === next.intent && filters.supplier === next.filters.supplier
+    && filters.deliveryFrom === next.filters.deliveryFrom && filters.deliveryTo === next.filters.deliveryTo
+    && filters.sumCny === next.filters.sumCny
     && filters.replyDateFrom === next.filters.replyDateFrom && filters.replyDateTo === next.filters.replyDateTo
   return { ...next, history: unchanged ? history : [...history, { intent, showCount, filters }] }
 }
@@ -33,6 +35,10 @@ export function nextPurchaseRead(
       if (command.field === 'supplier') {
         if (!filters.supplier) return 'not_filtered'
         delete updated.supplier
+      } else if (command.field === 'delivery') {
+        if (!filters.deliveryFrom && !filters.deliveryTo) return 'not_filtered'
+        delete updated.deliveryFrom
+        delete updated.deliveryTo
       } else {
         if (!filters.replyDateFrom && !filters.replyDateTo) return 'not_filtered'
         delete updated.replyDateFrom
@@ -40,7 +46,15 @@ export function nextPurchaseRead(
       }
     } else {
       if (command.status) next = command.replace ? command.status : addStatus(intent, command.status)
-      const { supplier, replyDateFrom, replyDateTo } = command.filters
+      const { supplier, replyDateFrom, replyDateTo, deliveryFrom, deliveryTo, sumCny } = command.filters
+      if (sumCny) updated.sumCny = true
+      if (deliveryFrom && deliveryTo) {
+        updated.deliveryFrom = !command.replace && filters.deliveryFrom && filters.deliveryFrom > deliveryFrom
+          ? filters.deliveryFrom : deliveryFrom
+        updated.deliveryTo = !command.replace && filters.deliveryTo && filters.deliveryTo < deliveryTo
+          ? filters.deliveryTo : deliveryTo
+        if (updated.deliveryFrom > updated.deliveryTo) return 'no_overlap'
+      }
       if (supplier) {
         if (!command.replace && filters.supplier && filters.supplier !== supplier) return 'no_overlap'
         updated.supplier = supplier

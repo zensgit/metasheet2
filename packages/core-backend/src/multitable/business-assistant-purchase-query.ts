@@ -14,9 +14,13 @@ const calendarDay = z.string().date().refine(day => !day.startsWith('0000-'))
 const fieldId = z.string().min(1).max(50)
 const filters = z.object({
   supplier: z.string().refine(isCleanDisplayName).pipe(z.string().trim().min(1).max(120)).optional(),
+  deliveryFrom: calendarDay.optional(),
+  deliveryTo: calendarDay.optional(),
+  sumCny: z.literal(true).optional(),
   replyDateFrom: calendarDay.optional(),
   replyDateTo: calendarDay.optional(),
-}).strict().refine(f => !f.replyDateFrom || !f.replyDateTo || f.replyDateFrom <= f.replyDateTo)
+}).strict().refine(f => !f.deliveryFrom || !f.deliveryTo || f.deliveryFrom <= f.deliveryTo)
+  .refine(f => !f.replyDateFrom || !f.replyDateTo || f.replyDateFrom <= f.replyDateTo)
 
 // Keep the broader query vocabulary separate from the follow-up and shared-view schemas.
 export const assistantPurchaseQuerySchema = z.lazy(() => assistantProcurementSourceSchema.extend({
@@ -27,14 +31,23 @@ export type AssistantPurchaseQuery = z.infer<typeof assistantPurchaseQuerySchema
 
 const text = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null
 
-function matchesFilters(filter: AssistantPurchaseQuery['filters'], supplier: unknown, replyDate: unknown, timeZone: string): boolean {
-  if (filter.supplier && text(supplier) !== filter.supplier) return false
-  if (!filter.replyDateFrom && !filter.replyDateTo) return true
+// A stored line amount is already the full CNY amount. Never multiply by
+// quantity or silently round a value with more than two decimal places.
+function cents(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+  const [whole, fraction = ''] = String(value).split('.')
+  if (!/^\d+$/.test(whole) || !/^\d{0,2}$/.test(fraction)) return null
+  const result = Number(whole + fraction.padEnd(2, '0'))
+  return Number.isSafeInteger(result) ? result : null
+}
+
+function within(value: unknown, from: string | undefined, to: string | undefined, timeZone: string): boolean {
+  if (!from && !to) return true
   // Stored dates can be instants. Compare the same business day as the grid, keeping request bounds strict.
-  const day = formatDateOnlyValue(replyDate, timeZone)
+  const day = formatDateOnlyValue(value, timeZone)
   return day !== null && calendarDay.safeParse(day).success
-    && (!filter.replyDateFrom || filter.replyDateFrom <= day)
-    && (!filter.replyDateTo || day <= filter.replyDateTo)
+    && (!from || from <= day)
+    && (!to || day <= to)
 }
 
 // Mirror the board's explicit status rules. Undetermined rows are evidence only.
@@ -73,6 +86,8 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
   let reliableMaterials = Boolean(materialId)
   let reviewed = 0
   let matched = 0
+  let totalCents = 0
+  let incomplete = false
   type Evidence = { row: typeof rows[number]; group: NonNullable<ReturnType<typeof classify>> }
   const confirmed: Evidence[] = []
   const uncertain: Evidence[] = []
@@ -81,7 +96,9 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
     const cell = (id?: string) => id ? row.data[id] : undefined
     if (cell(bindings.active) === false) continue
     reviewed++
-    if (!matchesFilters(filters, cell(bindings.ext_supplier), cell(bindings.procurementReplyDate), timeZone)) continue
+    if (filters.supplier && text(cell(bindings.ext_supplier)) !== filters.supplier) continue
+    if (!within(cell(bindings.procurementReplyDate), filters.replyDateFrom, filters.replyDateTo, timeZone)) continue
+    if (!within(cell(bindings.ext_delivery_date), filters.deliveryFrom, filters.deliveryTo, timeZone)) continue
     const group = classify(source, options, cell(bindings.makeOrBuy), cell(bindings.procurementReply), cell(bindings.procurementDone))
     if (!group) continue
     evidenceCount++
@@ -89,6 +106,11 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
       if (uncertain.length < procurementPageSize) uncertain.push({ row, group })
     } else {
       matched++
+      if (filters.sumCny) {
+        const amount = cents(cell(bindings.ext_amount_cny))
+        if (amount === null || !Number.isSafeInteger(totalCents + amount)) incomplete = true
+        else totalCents += amount
+      }
       if (confirmed.length < procurementPageSize) confirmed.push({ row, group })
       const material = text(cell(materialId))
       if (material) materials.add(material)
@@ -105,6 +127,7 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
   const canCreateFollowUp = fitsDraftWindow && intent !== 'all_purchases' && Object.keys(filters).length === 0
   return {
     sheetId, viewId, projectNo, viewName: view.name, reviewed, matched, truncated,
+    ...(filters.sumCny ? { amountCnyCents: incomplete || evidenceCount !== matched ? null : totalCents } : {}),
     distinctMaterials: reliableMaterials ? materials.size : null,
     canCreateFollowUp,
     canSaveView: canCreateFollowUp && intent !== 'unanswered_unfinished_purchases' && viewPermission.canConfigure === true,

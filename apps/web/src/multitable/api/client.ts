@@ -2285,7 +2285,7 @@ export type AssistantPurchaseQuery = Omit<AssistantPurchaseFollowUpSource, 'inte
   intent: AssistantPurchaseFollowUpSource['intent'] | 'all_purchases'
   fieldId: string
   projectFieldId: string
-  filters: { supplier?: string; replyDateFrom?: string; replyDateTo?: string }
+  filters: { supplier?: string; replyDateFrom?: string; replyDateTo?: string; deliveryFrom?: string; deliveryTo?: string; sumCny?: true }
 }
 
 export interface BusinessAssistantAiFieldsExplanation {

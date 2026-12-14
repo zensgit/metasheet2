@@ -66,6 +66,7 @@ type ProcurementResult =
     windowMayBePartial?: boolean
     viewName: string
     reviewed: number
+    amountCnyCents?: number | null
     matched: number
     distinctMaterials: number | null
     rows: FollowUpRow[]
@@ -128,11 +129,14 @@ const confirmedGroups: Record<PurchaseReadIntent, readonly string[]> = {
 }
 
 function projectAnswer(
-  result: unknown, projectNo: string, choice: PurchaseChoice, intent: PurchaseReadIntent, filtered: boolean,
+  result: unknown, projectNo: string, choice: PurchaseChoice, intent: PurchaseReadIntent, filters: PurchaseFilters,
 ): ProcurementResult {
   const unavailable = { kind: 'unavailable' } as const
   if (!result || typeof result !== 'object') return unavailable
   const data = result as Record<string, unknown>
+  const filtered = Object.keys(filters).length > 0
+  const amount = data.amountCnyCents
+  if (filters.sumCny && amount !== null && !isCount(amount)) return unavailable
   const { reviewed, matched, distinctMaterials, truncated, viewName, rows } = data
   if (data.sheetId !== choice.sheetId || data.viewId !== choice.viewId || data.projectNo !== projectNo
     || typeof viewName !== 'string' || !isCount(reviewed) || !isCount(matched) || matched > reviewed
@@ -156,6 +160,7 @@ function projectAnswer(
   const canCreateFollowUp = !filtered && !truncated && reviewed <= PROCUREMENT_PAGE_SIZE
     && intent !== 'all_purchases' && data.canCreateFollowUp === true
   return {
+    ...(filters.sumCny ? { amountCnyCents: isCount(amount) ? amount : null } : {}),
     kind: 'answer', choice, projectTotal: true, truncated, viewName, reviewed, matched, distinctMaterials,
     rows, canCreateFollowUp, canSaveView: canCreateFollowUp && data.canSaveView === true,
   }
@@ -186,7 +191,7 @@ export async function readProcurementFollowUp(
         sheetId, viewId, projectNo, intent, filters, fieldId: choice.fieldId,
         projectFieldId: choice.projectFieldId, purchaseOption: choice.value,
       })
-      return isCurrent() ? projectAnswer(result, projectNo, choice, intent, filtered) : { kind: 'unavailable' }
+      return isCurrent() ? projectAnswer(result, projectNo, choice, intent, filters) : { kind: 'unavailable' }
     } catch (error) {
       if (!isCurrent()) return { kind: 'unavailable' }
       const code = failureCode(error)
