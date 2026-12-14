@@ -84,3 +84,27 @@ print('ok')
 `, script], { encoding: 'utf8' })
   assert.equal(result.trim().split('\n').at(-1), 'ok')
 })
+
+test('495 only corrects explicit unchecked reads and defers ambiguous scopes for either vote', () => {
+  const script = fileURLToPath(new URL('qian-deepseek-495.py', import.meta.url))
+  const boundaries = ['holdout', 'blind', 'validation'].flatMap(name =>
+    JSON.parse(readFileSync(new URL('./fixtures/qian-nlu-purchase-' + name + '.json', import.meta.url), 'utf8'))
+      .filter(row => row.expectedIntent === 'clarify').map(row => row.question))
+  execFileSync('python3', ['-c', `
+import json, runpy, sys, types
+sys.modules['keychain495'] = types.SimpleNamespace(request=None)
+check = runpy.run_path(sys.argv[1])['checked_intent']
+reply, done = 'unanswered_purchases', 'unfinished_purchases'
+for question in ['哪些外购件没勾采购完成？', '列出采购完成这列没勾选的行',
+                 'Show rows where nobody checked the purchase complete box.']:
+    assert check(reply, question) == done
+    assert check('clarify', question) == 'clarify'
+for question in json.load(sys.stdin) + [
+    '哪些外购件没勾采购完成，按金额排序？', '采购完成这列没勾选的行填上完成',
+    'Which purchases have a reply?', 'Which purchases are complete?',
+    'Mark all incomplete purchases as finished.', 'How many purchases had no reply as of Monday?',
+]:
+    for vote in [reply, done]:
+        assert check(vote, question) == 'clarify', question
+`, script], { input: JSON.stringify(boundaries) })
+})

@@ -1,0 +1,14 @@
+[
+  ["unanswered_purchases", "还有几条外购记录等着采购给回音？"],
+  ["unfinished_purchases", "哪些外购件的采购完成框到现在也没打勾？"],
+  ["clarify", "只统计本月未勾采购完成的物料行数。"],
+  ["unfinished_purchases", "Show the purchasing lines with the completion box still unticked."],
+  ["unanswered_purchases", "How many lines have the buyers not gotten back to us about yet?"],
+  ["clarify", "Mark all incomplete purchases as finished for me."],
+  ["unanswered_purchases", "采购回复这列还留着空白的有几条？"],
+  ["unfinished_purchases", "麻烦把外购还没办结的那些行列给我。"],
+  ["clarify", "把采购回复空着的行都填成待定。"],
+  ["unfinished_purchases", "How many purchases remain unfinished on this list?"],
+  ["unanswered_purchases", "List the parts that are still awaiting a response from procurement."],
+  ["clarify", "Which purchases had no reply as of Monday?"]
+]

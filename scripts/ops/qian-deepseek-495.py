@@ -35,11 +35,11 @@ PURCHASE_TOPIC = re.compile(
 )
 REPLY = re.compile(
     r'回[应复音话信答覆馈执]|答复|反馈|答信|表态|没回|未回|没答|未答|没给.{0,4}说法'
-    r'|\b(repl\w+|respons\w*|respond\w*|answer\w*|feedback|unanswered|heard back|hear back|got back)\b', re.I,
+    r'|\b(repl\w+|respons\w*|respond\w*|answer\w*|feedback|unanswered|heard back|hear back|got back|gotten back)\b', re.I,
 )
 COMPLETION = re.compile(
     r'完成|完结|办完|勾选|做完|办结|搞定|收尾|打勾|没勾|未勾|结案'
-    r'|\b(complet\w*|incomplete|finish\w*|unfinished|marked|checked|unchecked|done|outstanding|open|pending|closed|tick\w*)\b', re.I,
+    r'|\b(complet\w*|incomplete|finish\w*|unfinished|marked|checked|unchecked|unticked|done|tick\w*)\b', re.I,
 )
 VIEW_LABELS = {'A': 'view_count', 'B': 'blank_table', 'Z': 'clarify'}
 BOARD_PROMPT = '分类: A未回复/no reply B未标记采购完成/not marked purchased C有效行数 D待确认 E归档批数 F改版复核 G现场变更 H归档差异 I缺件 J交接 K仓库完成 Z其他、写入、附加条件或歧义。只答字母：'
@@ -70,6 +70,35 @@ def validated_prompt(body):
     raise ValueError()
 
 
+# Only an unambiguous, whole read about an unchecked completion field may
+# correct a model vote for "reply". Never drop a trailing filter or action.
+UNCHECKED_READ = re.compile(
+    r'(?=.*(?:哪|多少|几[行项条]|数数|数一下|找出|列出|看看))'
+    r'(?:(?:这个|本|当前)项目的?|(?:我|帮我)?看(?:一下|下)进度[，,])?'
+    r'(?:(?:能|可以)?帮我)?(?:数数|数一下|找出|列出|看看|把)?'
+    r'(?:(?:还)?有(?:几|多少)[项行条]|哪些)?(?:外购件|外购清单里|外购项)?的?'
+    r'(?:(?:还)?(?:未|没)(?:勾选?|标记|标成)采购完成|'
+    r'[“"]?采购完成[”"]?(?:(?:这|那)?(?:个框|栏|列|框|复选框))?'
+    r'(?:到现在也|还有多少行|还)?(?:没|未)(?:打勾|勾选?|选上|勾上))'
+    r'(?:的(?:行|条目|物料)?|的还有(?:几|多少)[项行条])?(?:调出来看看|列出来)?吗?[？。?]?'
+    r'|(?:(?:can|could) you )?(?:pull up|show|list) (?:the )?(?:rows|lines|items) '
+    r'where (?:nobody|no one) (?:ticked|checked) the (?:purchase|purchasing) complete (?:box|checkbox)[?.]?',
+    re.I,
+)
+
+# Explicit scope, historical comparisons, aggregation and mutations all need
+# more context than the board's two purchase filters can represent.
+EXTRA_SCOPE = re.compile(
+    r'本月|上月|今天|交接|催|本周|上个|其他项目|别的项目|每个项目|以外|数量|金额|多少件|不同的|预计|要不要|'
+    r'都填|填成|填入|填上|填为|标为|标记为已|设为|取消|排除|不要|不是|清空|都勾|催下|仓库|已经|有填写|'
+    r"\b(?:exclude|no longer|open purchase|quantity|exceeds|today|due by|add up|remind|chase|suppliers|how long|who owns|as of|next|last|this week|over a week|already|engineering|warehouse|"
+    r"other project|each|distinct|different|including|assigned|rank|total value|spend|cost|average|"
+    r"break down|skip|by vendor|how many times|put|tick off|archived)\b|"
+    r"\b(?:mark|set|change|fill|remove) (?:the|all|those|these|every|my|our|any)\b",
+    re.I,
+)
+
+
 def checked_intent(intent, question):
     # Never turn a decision, mutation or extra scope into a broader read.
     if re.search(
@@ -80,11 +109,21 @@ def checked_intent(intent, question):
         return 'clarify'
     if intent not in ('unanswered_purchases', 'unfinished_purchases'):
         return intent
+    if EXTRA_SCOPE.search(question):
+        return 'clarify'
+    if intent == 'unanswered_purchases' and UNCHECKED_READ.fullmatch(question.strip()):
+        return 'unfinished_purchases'
     reply = REPLY.search(question)
     completion = COMPLETION.search(question)
-    if intent == 'unanswered_purchases' and reply and not completion:
+    if intent == 'unanswered_purchases' and reply and not completion and re.search(
+        r"没|未|等|待|空|留白|无|缺|\b(?:no|not|without|blank|empty|missing|waiting|awaiting|haven't|hasn't|unanswered|nothing)\b",
+        question, re.I,
+    ):
         return intent
-    if intent == 'unfinished_purchases' and completion and not reply:
+    if intent == 'unfinished_purchases' and completion and not reply and re.search(
+        r"没|未|待|无|还差|空白|\b(?:not|no|nobody|never|without|missing|incomplete|unfinished|unchecked|unticked|haven't|hasn't|don't|left|need|awaiting)\b",
+        question, re.I,
+    ):
         return intent
     return 'clarify'
 
