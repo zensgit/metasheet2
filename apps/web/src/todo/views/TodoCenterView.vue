@@ -297,8 +297,8 @@ function cancelRoundSubtypeLabel(): string {
   return isZh.value ? '撤销申请' : 'Cancellation request'
 }
 
-const SOURCE_LABELS_ZH: Record<string, string> = { approval: '审批', task: '任务' }
-const SOURCE_LABELS_EN: Record<string, string> = { approval: 'Approvals', task: 'Tasks' }
+const SOURCE_LABELS_ZH: Record<string, string> = { approval: '审批', handler: '办理', task: '任务' }
+const SOURCE_LABELS_EN: Record<string, string> = { approval: 'Approvals', handler: 'Process steps', task: 'Tasks' }
 
 function hasSession(): boolean {
   try {
@@ -432,11 +432,18 @@ const unsubscribeAuthPrincipal = onAuthPrincipalChange(() => {
   })
 })
 
+// Another handler can finish the step without notifying a former assignee.
+function refreshProcessSteps(): void {
+  if (acceptPushes && groups.value.some(group => group.source === 'handler')) void refresh()
+}
+
 onMounted(() => {
+  window.addEventListener('focus', refreshProcessSteps)
   void refresh()
 })
 
 onUnmounted(() => {
+  window.removeEventListener('focus', refreshProcessSteps)
   disposed = true
   closeTaskSignalWindow()
   unsubscribeAuthPrincipal()

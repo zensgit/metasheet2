@@ -489,6 +489,23 @@ describe('todo center view', () => {
   // ───────────────────────────────────────────────────────────────────────────
   // TASK SOURCE — the group, and the folded refresh on task count signals.
   // ───────────────────────────────────────────────────────────────────────────
+  it.each([[true, '办理'], [false, 'Process steps']] as const)('labels process steps separately and refreshes them on focus (%s)', async (zh, heading) => {
+    mocks.isZh = zh
+    getTodoItemsSpy.mockResolvedValueOnce({
+      items: rows('handler', 1),
+      sources: { approval: 'ok', handler: 'ok' },
+    }).mockResolvedValue({ items: [], sources: { approval: 'ok', handler: 'ok' } })
+    const root = await mountView()
+    const group = groupOf(root, 'handler')
+    expect(group?.querySelector('h2')?.textContent).toBe(heading)
+    expect(group?.querySelector('[data-router-link-to="/approvals/handler-0"]')?.textContent).toContain('handler 0')
+    expect(groupOf(root, 'approval')?.querySelector('[data-router-link-to]')).toBeNull()
+    window.dispatchEvent(new Event('focus'))
+    await flushUi()
+    expect(groupOf(root, 'handler')?.querySelector('[data-router-link-to]')).toBeNull()
+    expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+  })
+
   it('renders a task source under the 任务 heading with links to the task pages', async () => {
     getTodoItemsSpy.mockResolvedValue({
       items: [{ source: 'task', id: 'task-1', title: '复核物料', href: '/tasks/task-1', updatedAt: '2026-09-18T00:00:00.000Z' }],

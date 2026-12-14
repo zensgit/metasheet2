@@ -156,6 +156,37 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
   let finalTok = ''
   let gateTok = ''
   let otherTok = ''
+  let h1Inbox: string
+  let h2Inbox: string
+  let otherInbox: string
+
+  async function memberToken(userId: string, perms = 'approvals:read,approvals:act', tenantId?: string): Promise<string> {
+    const params = new URLSearchParams({ userId, roles: 'user', perms })
+    if (tenantId) params.set('tenantId', tenantId)
+    const response = await fetch(base + '/api/auth/dev-token?' + params.toString())
+    expect(response.status).toBe(200)
+    return ((await response.json()) as { token: string }).token
+  }
+
+  async function expectHandlerTodo(token: string, id: string, present: boolean): Promise<void> {
+    const [list, count] = await Promise.all([
+      req(base, '/api/todo/items?sources=handler', token),
+      req(base, '/api/todo/count?sources=handler', token),
+    ])
+    expect(list.status).toBe(200)
+    expect(count.status).toBe(200)
+    const { items, sources } = await list.json() as { items: Array<{ id: string }>; sources: Record<string, string> }
+    expect(sources).toEqual({ handler: 'ok' })
+    expect(await count.json()).toEqual({ count: items.length, sources: { handler: 'ok' } })
+    // Other instances from this suite may still be open for the same member.
+    expect(items.filter(item => item.id === id)).toEqual(present ? [{
+      source: 'handler',
+      id,
+      title: expect.stringMatching(/\S/),
+      href: `/approvals/${encodeURIComponent(id)}`,
+      updatedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+    }] : [])
+  }
 
   async function createTemplate(key: string, graph: unknown, formSchema: unknown = FORM_SCHEMA): Promise<Response> {
     return req(base, '/api/approval-templates', reqTok, {
@@ -228,6 +259,10 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
     finalTok = await tok(base, FINAL)
     gateTok = await tok(base, GATE)
     otherTok = await tok(base, OTHER)
+    // tok() has already seeded each active member in the default organization.
+    h1Inbox = await memberToken(H1, 'approvals:read', 'default')
+    h2Inbox = await memberToken(H2, 'approvals:read', 'default')
+    otherInbox = await memberToken(OTHER, 'approvals:read', 'default')
   })
 
   afterAll(async () => {
@@ -641,6 +676,8 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
     const handlerSeat = beforeSeats.find((s) => s.node_key === 'handler_h')!
     expect(handlerSeat.assignee_id).toBe(H1)
     const activationEpoch = Number(handlerSeat.entry_epoch)
+    await expectHandlerTodo(h1Inbox, iid, true)
+    await expectHandlerTodo(otherInbox, iid, false)
     // Transfer H1 → OTHER.
     const tr = await act(iid, h1Tok, { action: 'transfer', targetUserId: OTHER })
     expect(tr.status, await tr.clone().text()).toBe(200)
@@ -650,6 +687,8 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
     const transferredSeat = afterSeats.find((s) => s.node_key === 'handler_h')!
     // epoch PRESERVED (transfer is a same-round mutation, not an activation).
     expect(Number(transferredSeat.entry_epoch)).toBe(activationEpoch)
+    await expectHandlerTodo(h1Inbox, iid, false)
+    await expectHandlerTodo(otherInbox, iid, true)
     // positive control: the ACTIVATION that first placed the handler seat carried a HIGHER epoch than
     // the gate's activation — i.e. activation DOES bump. Prove via the gate approve record's epoch delta.
     const handleRecordsBefore = await records(iid, 'transfer')
@@ -661,17 +700,25 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
     // 或签 'any' — first H1 submit completes the node and advances.
     const tidAny = await createPublished(`${KEYPFX}-g12-any`, handlerThenApprovalGraph({ assigneeSources: staticUser([H1, H2]), handlerMode: 'any' }))
     const iidAny = await createInstance(tidAny)
+    await expectHandlerTodo(h1Inbox, iidAny, true)
+    await expectHandlerTodo(h2Inbox, iidAny, true)
     expect((await act(iidAny, h1Tok, { action: 'handle' })).status).toBe(200)
     expect((await instanceRow(iidAny)).current_node_key).toBe('approval_final') // advanced on first
+    await expectHandlerTodo(h1Inbox, iidAny, false)
+    await expectHandlerTodo(h2Inbox, iidAny, false)
     // 会签 'all' — first H1 submit keeps it pending; second H2 submit completes.
     const tidAll = await createPublished(`${KEYPFX}-g12-all`, handlerThenApprovalGraph({ assigneeSources: staticUser([H1, H2]), handlerMode: 'all' }))
     const iidAll = await createInstance(tidAll)
+    await expectHandlerTodo(h1Inbox, iidAll, true)
     expect((await act(iidAll, h1Tok, { action: 'handle' })).status).toBe(200)
     const mid = await instanceRow(iidAll)
     expect(mid.current_node_key).toBe('handler_h') // still pending — not every seat submitted
     expect(mid.status).toBe('pending')
+    await expectHandlerTodo(h1Inbox, iidAll, false)
+    await expectHandlerTodo(h2Inbox, iidAll, true)
     expect((await act(iidAll, h2Tok, { action: 'handle' })).status).toBe(200)
     expect((await instanceRow(iidAll)).current_node_key).toBe('approval_final') // now advanced
+    await expectHandlerTodo(h2Inbox, iidAll, false)
   })
 
   // ── opinionRequired — blank comment 422; a comment succeeds ───────────────────────────────────
@@ -733,6 +780,7 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
     const round1Seats = (await activeAssignees(iid)).filter((s) => s.node_key === 'handler_H')
     expect(round1Seats.map((s) => s.assignee_id).sort()).toEqual([H1, H2].sort())
     const epoch1 = Number(round1Seats[0].entry_epoch)
+    await expectHandlerTodo(h1Inbox, iid, true)
     // Both 会签 seats submit → advance to approval_B.
     expect((await act(iid, h1Tok, { action: 'handle' })).status).toBe(200)
     expect((await act(iid, h2Tok, { action: 'handle' })).status).toBe(200)
@@ -742,26 +790,25 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
     const ret = await act(iid, finalTok, { action: 'return', targetNodeKey: 'approval_A' })
     expect(ret.status, await ret.clone().text()).toBe(200)
     expect((await instanceRow(iid)).current_node_key).toBe('approval_A')
+    await expectHandlerTodo(h1Inbox, iid, false)
     // Approve A AGAIN → the handler RE-activates: fresh seats, a HIGHER epoch than round 1.
     expect((await act(iid, gateTok, { action: 'approve' })).status).toBe(200)
     const round2Seats = (await activeAssignees(iid)).filter((s) => s.node_key === 'handler_H')
     expect(round2Seats.map((s) => s.assignee_id).sort()).toEqual([H1, H2].sort())
     expect(Number(round2Seats[0].entry_epoch)).toBeGreaterThan(epoch1)
+    await expectHandlerTodo(h1Inbox, iid, true)
     // G-12 CONTROL: H1 submits ONCE in the new round → the node STAYS pending; the two prior-round
     // 'handle' records must NOT satisfy the new 会签 round. Then H2 submits → advance.
     expect((await act(iid, h1Tok, { action: 'handle' })).status).toBe(200)
     expect((await instanceRow(iid)).current_node_key).toBe('handler_H')
+    await expectHandlerTodo(h1Inbox, iid, false)
+    await expectHandlerTodo(h2Inbox, iid, true)
     expect((await act(iid, h2Tok, { action: 'handle' })).status).toBe(200)
     expect((await instanceRow(iid)).current_node_key).toBe('approval_B')
+    await expectHandlerTodo(h2Inbox, iid, false)
   })
 
   it('a normal handler submits editable fields and completes into the recipient CC list', async () => {
-    async function memberToken(userId: string): Promise<string> {
-      const params = new URLSearchParams({ userId, roles: 'user', perms: 'approvals:read,approvals:act' })
-      const response = await fetch(base + '/api/auth/dev-token?' + params.toString())
-      expect(response.status).toBe(200)
-      return ((await response.json()) as { token: string }).token
-    }
     const member = await memberToken(H1)
     const recipient = await memberToken(OTHER)
     const graph = {
@@ -1239,12 +1286,16 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
     expect(revokeAfter.status, await revokeAfter.clone().text()).toBe(409)
     expect(errorCode((await revokeAfter.json()) as ErrorBody)).toBe('APPROVAL_REVOKE_WINDOW_CLOSED')
     expect((await instanceRow(iid)).status).toBe('pending') // NOT revoked — work has begun
+    await expectHandlerTodo(h2Inbox, iid, true)
     // positive control: a fresh instance with NO handler submission is still revocable.
     const tid2 = await createPublished(`${KEYPFX}-revoke-ok`, handlerThenApprovalGraph({ assigneeSources: staticUser([H1, H2]), handlerMode: 'all' }))
     const iid2 = await createInstance(tid2)
+    await expectHandlerTodo(h2Inbox, iid2, true)
     const revokeBefore = await act(iid2, reqTok, { action: 'revoke' })
     expect(revokeBefore.status, await revokeBefore.clone().text()).toBe(200)
     expect((await instanceRow(iid2)).status).toBe('revoked')
+    await expectHandlerTodo(h2Inbox, iid2, false)
+    await expectHandlerTodo(h2Inbox, iid, true)
   })
 
   // ── G-15 — dedup / auto-approval exemption (§2.4) — a requester's handler seat is never merged ─
