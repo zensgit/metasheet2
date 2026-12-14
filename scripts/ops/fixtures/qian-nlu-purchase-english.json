@@ -1,0 +1,338 @@
+[
+  {
+    "id": "eng-001",
+    "language": "en",
+    "question": "On the materials list, how many of the purchases still need to be finished?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-002",
+    "language": "en",
+    "question": "Which purchase lines have a buyer's reply already?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "eng-003",
+    "language": "en",
+    "question": "I'd like to see what's left to finish on the buying side for this project.",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-004",
+    "language": "en",
+    "question": "Which of the open purchase lines are missing a reply too?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "eng-005",
+    "language": "en",
+    "question": "Can you show me the pending ones?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "eng-006",
+    "language": "en",
+    "question": "What purchase work is still open here? I'd like to see the rows.",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-007",
+    "language": "en",
+    "question": "What are the buy-in items we haven't had an answer from the purchasing team about yet?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-008",
+    "language": "en",
+    "question": "Can you count the outside buys that are still in progress or haven't been started?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-009",
+    "language": "en",
+    "question": "Could you pull up the lines where the buying team hasn't checked off the purchase as complete?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-010",
+    "language": "en",
+    "question": "I just need the number of buy-in rows that aren't marked complete.",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-011",
+    "language": "en",
+    "question": "How many rows on the materials sheet still need purchasing to reply?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-012",
+    "language": "en",
+    "question": "Who owns the purchases that are still open?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "eng-013",
+    "language": "en",
+    "question": "Any purchase rows with no word from the buyers yet? Show me those.",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-014",
+    "language": "en",
+    "question": "How many rows on this project's prep sheet still have the purchase completion box unticked?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-015",
+    "language": "en",
+    "question": "How many purchase lines have a reply but aren't complete?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "eng-016",
+    "language": "en",
+    "question": "What outside purchases do we still need to finish up?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-017",
+    "language": "en",
+    "question": "Show me only the unfinished buys for fasteners.",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "eng-018",
+    "language": "en",
+    "question": "How many purchase rows are still open across all our projects?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "eng-019",
+    "language": "en",
+    "question": "Can you show me the purchase rows where the done box is still empty?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-020",
+    "language": "en",
+    "question": "Can you pull up the outside purchases with nothing in the purchasing reply column?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-021",
+    "language": "en",
+    "question": "How many purchase lines haven't been marked done yet?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-022",
+    "language": "en",
+    "question": "Where on this project's materials sheet are we missing a purchasing response?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-023",
+    "language": "en",
+    "question": "Give me the list of externally sourced items where purchasing isn't marked complete.",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-024",
+    "language": "en",
+    "question": "How many externally sourced lines are left for purchasing to wrap up?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-025",
+    "language": "en",
+    "question": "Could I get a list of the items we're buying in that still have a blank reply from purchasing?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-026",
+    "language": "en",
+    "question": "Which outside purchase rows are waiting for a reply and due by Friday?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "eng-027",
+    "language": "en",
+    "question": "What's the outstanding spend on the purchases we haven't finished?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "eng-028",
+    "language": "en",
+    "question": "I need to see the material prep rows where the buying team hasn't left a reply yet.",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-029",
+    "language": "en",
+    "question": "Which purchase lines are we still waiting to hear back from purchasing on?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-030",
+    "language": "en",
+    "question": "Which purchases were still open at the end of last month?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "eng-031",
+    "language": "en",
+    "question": "On this project, how many buy-in rows have no procurement answer on record?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-032",
+    "language": "en",
+    "question": "How many of these purchase lines had no reply before yesterday's handover?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "eng-033",
+    "language": "en",
+    "question": "What's going on with buying for this project?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "eng-034",
+    "language": "en",
+    "question": "How many of the items we're buying in have nothing entered for the purchasing reply?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-035",
+    "language": "en",
+    "question": "Can I get a number for the outside-buy lines we haven't heard back from the buyers about?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-036",
+    "language": "en",
+    "question": "Can you tell me how many purchase rows still have to be checked off as done?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-037",
+    "language": "en",
+    "question": "Point me to the externally sourced lines that still have no reply recorded by procurement.",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-038",
+    "language": "en",
+    "question": "What's the count of outside purchase rows with the reply field still blank?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-039",
+    "language": "en",
+    "question": "Can you tally the lines procurement hasn't responded to on this project's purchase list?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-040",
+    "language": "en",
+    "question": "What's the total number of open purchase lines on this project?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-041",
+    "language": "en",
+    "question": "Could you give me a count of the purchase rows the buying team hasn't replied to?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-042",
+    "language": "en",
+    "question": "Can you add up the number of pieces we're buying on the open purchase lines?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "eng-043",
+    "language": "en",
+    "question": "Which buy-in items still aren't marked as complete?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-044",
+    "language": "en",
+    "question": "Mark the rest of the purchase rows as done, please.",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "eng-045",
+    "language": "en",
+    "question": "Are we short of anything on the buy-in side?",
+    "expectedIntent": "clarify",
+    "request": null
+  },
+  {
+    "id": "eng-046",
+    "language": "en",
+    "question": "How many purchase lines are still waiting for a reply from the buying team?",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count"
+  },
+  {
+    "id": "eng-047",
+    "language": "en",
+    "question": "Which lines on the materials sheet still have some purchasing left to do?",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list"
+  },
+  {
+    "id": "eng-048",
+    "language": "en",
+    "question": "Can you send the buyers a reminder about the purchase rows they haven't replied to?",
+    "expectedIntent": "clarify",
+    "request": null
+  }
+]

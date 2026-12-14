@@ -88,6 +88,7 @@ function mockFormFields(): FormField[] {
 function mockTemplateDetail(id: string): ApprovalTemplateDetailDTO {
   return {
     ...mockTemplateListItem(1),
+    revision: 'mock-revision',
     id,
     category: '请假',
     status: 'published',

@@ -23,9 +23,13 @@ import {
   validateApprovalNodeEdits,
 } from '../src/approvals/approvalNodeEdit'
 import {
+  buildUpdateTemplatePayload,
+  draftFromTemplate,
   isComplexApprovalGraph,
   unsupportedTemplateAuthoringReason,
+  validateTemplateApprovalFlow,
 } from '../src/approvals/templateAuthoring'
+import { buildSimpleWorkflow, newSimpleWorkflow, SIMPLE_WORKFLOW_POLICY } from '../src/approvals/simpleWorkflow'
 import { appendHandlerNode } from '../src/approvals/graphTopologyEdit'
 import {
   HANDLER_ASSIGNEE_SOURCE_KINDS,
@@ -56,6 +60,68 @@ function template(graph: ApprovalGraph): ApprovalTemplateDetailDTO {
     formSchema: FORM_SCHEMA as any, approvalGraph: graph,
   }
 }
+
+describe('independent handler authoring', () => {
+  const graph = handlerGraph({
+    assigneeSources: [{ kind: 'static_user', userIds: ['a', 'b'] }],
+    handlerMode: 'all', handlerWorkMode: 'independent',
+    fieldPermissions: [{ fieldId: 'amount', access: 'editable' }],
+  })
+
+  it.each([false, true])('keeps a simple independent template intact on an advanced rename (dynamic owners %s)', batchOwners => {
+    const simple = newSimpleWorkflow(batchOwners)
+    simple.name = '项目验收'
+    simple.steps[0].workMode = 'independent'
+    if (!batchOwners) simple.steps[0].userIds = ['one', 'two']
+    const input = { ...template(graph), ...buildSimpleWorkflow(simple), policy: SIMPLE_WORKFLOW_POLICY }
+    expect(unsupportedTemplateAuthoringReason(input)).toBeNull()
+    const draft = draftFromTemplate(input)
+    draft.name = '设备验收'
+    expect(validateTemplateApprovalFlow(draft)).toEqual([])
+    const output = buildUpdateTemplatePayload(draft)
+    expect(output.approvalGraph).toEqual(input.approvalGraph)
+    expect(output.formSchema).toMatchObject(input.formSchema)
+  })
+
+  it('retains independent results through advanced editing, rejecting any submission and deduplication', () => {
+    expect(unsupportedTemplateAuthoringReason(template(graph))).toBeNull()
+    const draft = draftFromTemplate(template(graph))
+    const edits = draft.approvalNodeEdits!
+    expect(edits.handler_h.handlerWorkMode).toBe('independent')
+    expect(validateTemplateApprovalFlow(draft)).toEqual([])
+    expect(applyApprovalNodeEditsToGraph(graph, edits)).toEqual(graph)
+    edits.handler_h.opinionRequired = true
+    expect(applyApprovalNodeEditsToGraph(graph, edits).nodes[1].config).toMatchObject({
+      handlerWorkMode: 'independent', opinionRequired: true, handlerMode: 'all',
+    })
+    edits.handler_h.handlerMode = 'any'
+    expect(validateApprovalNodeEdits(edits).join(' ')).toContain('需全员提交')
+    edits.handler_h.handlerMode = 'all'
+    draft.handlerDedup = 'adjacent'
+    expect(validateTemplateApprovalFlow(draft).join(' ')).toContain('每步分别办理')
+  })
+
+  it('allows one form-user source and protects it, or one group of distinct fixed users', () => {
+    const edits = approvalNodeEditsFromGraph(graph)
+    const edit = edits.handler_h
+    edit.assigneeSources = [{ kind: 'form_field_user', fieldId: 'owner' }]
+    expect(validateApprovalNodeEdits(edits)).toEqual([])
+    for (const access of ['required', 'editable'] as const) {
+      edit.fieldPermissions = [{ fieldId: 'owner', access }]
+      expect(validateApprovalNodeEdits(edits).join(' ')).toContain('不能修改办理人来源字段')
+    }
+    edit.fieldPermissions = [{ fieldId: 'owner', access: 'readonly' }]
+    expect(validateApprovalNodeEdits(edits)).toEqual([])
+    edit.assigneeSources.push({ kind: 'static_user', userIds: ['a', 'b'] })
+    expect(validateApprovalNodeEdits(edits).join(' ')).toContain('独立并行办理只能选择')
+    edit.assigneeSources = [{ kind: 'requester' }]
+    expect(validateApprovalNodeEdits(edits).join(' ')).toContain('独立并行办理只能选择')
+    for (const userIds of [['a'], ['a', 'a'], ['a', ' '], ['a', 'b', 'a']]) {
+      edit.assigneeSources = [{ kind: 'static_user', userIds }]
+      expect(validateApprovalNodeEdits(edits).join(' ')).toContain('独立并行办理只能选择')
+    }
+  })
+})
 
 describe('Lock-3 G-13 — handler assignee-source registry exact set', () => {
   it('the registry roster for `handler` equals the declared HANDLER_ASSIGNEE_SOURCE_KINDS constant by exact set equality', () => {

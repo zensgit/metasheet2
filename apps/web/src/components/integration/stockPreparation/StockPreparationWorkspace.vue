@@ -99,8 +99,12 @@
            than two means switching between them changes a PROP, not a component — the view is not
            torn down and rebuilt, its directory read is not paid twice, and `?tab=project-board` with
            no number still renders the home page exactly as every existing link and spec expects. -->
+      <StockPreparationOccurrenceReview
+        v-if="stockReviewKey && (effectiveKey === 'home' || effectiveKey === 'project-board')"
+        :review-key="stockReviewKey" :scope="scope" @open-project="handleProjectNoSelect"
+      />
       <StockPreparationProjectBoardView
-        v-if="effectiveKey === 'home' || effectiveKey === 'project-board'"
+        v-else-if="effectiveKey === 'home' || effectiveKey === 'project-board'"
         :scope="scope"
         :project-no="effectiveKey === 'home' ? '' : selectedProjectNo"
         @navigate-stage="handleNavigateStage"
@@ -273,6 +277,7 @@ import StockPreparationSnapshotDiffView from './StockPreparationSnapshotDiffView
 import StockPreparationMappingConfirmView from './StockPreparationMappingConfirmView.vue'
 import StockPreparationUnitConfirmView from './StockPreparationUnitConfirmView.vue'
 import StockPreparationConfirmationQueueView from './StockPreparationConfirmationQueueView.vue'
+import StockPreparationOccurrenceReview from './StockPreparationOccurrenceReview.vue'
 import StockPreparationProjectBoardView from './StockPreparationProjectBoardView.vue'
 import StockPreparationProjectQueryView from './StockPreparationProjectQueryView.vue'
 import StockPreparationRefreshQueueView from './StockPreparationRefreshQueueView.vue'
@@ -910,6 +915,7 @@ const effectiveKey = computed<StockPreparationViewKey | null>(() => activeView.v
 // projectId is an internal MetaSheet handle — kept in state/URL, never rendered (values-free).
 const route = useRoute()
 const router = useRouter()
+const stockReviewKey = computed(() => typeof route.query?.bomReview === 'string' ? route.query.bomReview : '')
 
 /**
  * 项目查询's OWN four URL state bits (P2-1) — the shell's half of that contract.
@@ -961,6 +967,7 @@ function hasStaleProjectQueryState(): boolean {
  */
 function shellQueryBase(): LocationQueryRaw {
   const query: LocationQueryRaw = { ...route.query }
+  delete query.bomReview
   if (effectiveKey.value === 'project-query') return query
   for (const key of PROJECT_QUERY_STATE_KEYS) delete query[key]
   if (query.tab === 'project-query') delete query.tab
@@ -1051,6 +1058,7 @@ const confirmationQueueEl = ref<InstanceType<typeof StockPreparationConfirmation
 
 /** A rail click. The rail decides nothing — it names a key and this is what acts on it. */
 function handleRailSelect(key: string): void {
+  if (stockReviewKey.value) void router.replace({ query: { ...shellQueryBase(), tab: key } })
   activeKey.value = key as StockPreparationViewKey
   // 今天要处理 MEANS 「没有项目打开」, so picking it clears the state bit that says otherwise.
   // Without this the URL keeps `?projectNo=` while the panel shows the task list, and the next

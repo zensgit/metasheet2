@@ -144,7 +144,7 @@ const text = computed(() => {
       identifier: '账号',
       password: '密码',
       language: '语言',
-      identifierPlaceholder: '邮箱、手机号或用户名',
+      identifierPlaceholder: '邮箱、手机号或登录名',
       passwordPlaceholder: '请输入密码',
       submit: '登录',
       submitting: '登录中...',

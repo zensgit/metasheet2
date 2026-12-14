@@ -518,7 +518,7 @@ describeDb('W4C-2 canonical live/scheduled boundary wiring (real DB, route-level
           // P1 remediation (#4612 gate2): the function's param is `requestTimezone`,
           // NOT `timezone` — see the module comment above
           // `deriveLegacyLivePunchAttributionV1` in index.cjs.
-          args: { orgId: string; userId: string; occurredAt: Date; requestTimezone: string },
+          args: { orgId: string; userId: string; occurredAt: Date; requestTimezone: string; enforceSessionOrg: boolean },
         ) => Promise<unknown>
         HttpError: new (status: number, code: string, message: string) => Error & { status: number; code: string }
       }
@@ -562,6 +562,7 @@ describeDb('W4C-2 canonical live/scheduled boundary wiring (real DB, route-level
       // 13:30 hits both A (06-14) and B (12-16) — same overlap recipe as the W2
       // resolver's own "ambiguous (no row-order)" leg.
       await seam.deriveLegacyLivePunchAttributionV1(pluginShaped(client), {
+        enforceSessionOrg: false,
         orgId: ambigOrg,
         userId: ambigUser,
         occurredAt: new Date('2026-07-17T13:30:00.000Z'),
@@ -586,6 +587,7 @@ describeDb('W4C-2 canonical live/scheduled boundary wiring (real DB, route-level
     let controlError: unknown
     try {
       controlResult = await seam.deriveLegacyLivePunchAttributionV1(pluginShaped(controlClient), {
+        enforceSessionOrg: false,
         orgId: ambigOrg,
         userId: cleanUser,
         occurredAt: new Date('2026-07-17T13:30:00.000Z'),

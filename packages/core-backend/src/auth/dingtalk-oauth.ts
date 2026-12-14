@@ -1548,7 +1548,7 @@ async function resolveLocalUser(dtUser: DingTalkUserInfo, context: OAuthLoginCon
   externalOrigin: ClosedExternalOrigin | null
   requiresEmptyScope?: true
 }> {
-  const requireGrant = shouldRequireGrant()
+  const requireGrant = Boolean(context.source.webLoginRevision) || shouldRequireGrant()
   const identityUser = await findIdentityUser(dtUser, { query }, context)
   if (identityUser) {
     assertLocalUserLoginAllowed(identityUser)

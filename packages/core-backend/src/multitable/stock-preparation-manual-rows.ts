@@ -99,6 +99,16 @@ export function isManualRowDeleteExempt({ createdBy, key }: { createdBy?: unknow
 // ── the switch (ADR §4) ─────────────────────────────────────────────────────────────────────────────
 
 export const MANUAL_ROWS_POLICY_PROPERTY_KEY = 'stockPreparationManualRows' as const
+export const UNNUMBERED_PARENTS_PROPERTY_KEY = 'stockPreparationUnnumberedParents'
+
+export function hasUnnumberedParentSetting(property: unknown): boolean {
+  return typeof asPropertyObject(property)?.[UNNUMBERED_PARENTS_PROPERTY_KEY] === 'boolean'
+}
+
+export function allowUnnumberedParents(property: unknown): boolean {
+  return asPropertyObject(property)?.[UNNUMBERED_PARENTS_PROPERTY_KEY] === true
+}
+
 export const MANUAL_ROWS_POLICY_ALLOWED = 'allowed' as const
 export const MANUAL_ROWS_POLICY_DISABLED = 'disabled' as const
 export type ManualRowsPolicy = typeof MANUAL_ROWS_POLICY_ALLOWED | typeof MANUAL_ROWS_POLICY_DISABLED
@@ -136,8 +146,8 @@ export function manualRowsPolicyOfProperty(property: unknown): ManualRowsPolicy 
 
 /** The person field-write entry (`POST /fields`, `PATCH /fields/:fieldId`): a person can never SET the key. */
 export function stripManualRowPolicyKey(property: Record<string, unknown>): Record<string, unknown> {
-  if (!Object.prototype.hasOwnProperty.call(property, MANUAL_ROWS_POLICY_PROPERTY_KEY)) return property
-  const { [MANUAL_ROWS_POLICY_PROPERTY_KEY]: _dropped, ...rest } = property
+  if (!(MANUAL_ROWS_POLICY_PROPERTY_KEY in property) && !(UNNUMBERED_PARENTS_PROPERTY_KEY in property)) return property
+  const { [MANUAL_ROWS_POLICY_PROPERTY_KEY]: _dropped, [UNNUMBERED_PARENTS_PROPERTY_KEY]: _unnumbered, ...rest } = property
   return rest
 }
 
@@ -150,9 +160,15 @@ export function stripManualRowPolicyKey(property: Record<string, unknown>): Reco
  */
 export function withManualRowPolicyKey(sanitized: Record<string, unknown>, source: unknown): Record<string, unknown> {
   const policy = manualRowsPolicyValueOf(source)
-  if (policy === null) return stripManualRowPolicyKey(sanitized)
-  if (sanitized[MANUAL_ROWS_POLICY_PROPERTY_KEY] === policy) return sanitized
-  return { ...sanitized, [MANUAL_ROWS_POLICY_PROPERTY_KEY]: policy }
+  const stored = asPropertyObject(source)?.[UNNUMBERED_PARENTS_PROPERTY_KEY]
+  const enabled = typeof stored === 'boolean' ? stored : undefined
+  if ((policy === null ? !(MANUAL_ROWS_POLICY_PROPERTY_KEY in sanitized) : sanitized[MANUAL_ROWS_POLICY_PROPERTY_KEY] === policy)
+    && (enabled === undefined ? !(UNNUMBERED_PARENTS_PROPERTY_KEY in sanitized) : sanitized[UNNUMBERED_PARENTS_PROPERTY_KEY] === enabled)) return sanitized
+  return {
+    ...stripManualRowPolicyKey(sanitized),
+    ...(policy === null ? {} : { [MANUAL_ROWS_POLICY_PROPERTY_KEY]: policy }),
+    ...(enabled === undefined ? {} : { [UNNUMBERED_PARENTS_PROPERTY_KEY]: enabled }),
+  }
 }
 
 /**
@@ -160,9 +176,7 @@ export function withManualRowPolicyKey(sanitized: Record<string, unknown>, sourc
  * the body said, the STORED value (normalized) is carried onto the next property; a field without one gets none.
  */
 export function carryManualRowPolicy(storedProperty: unknown, nextProperty: Record<string, unknown>): Record<string, unknown> {
-  const next = stripManualRowPolicyKey(nextProperty)
-  const policy = manualRowsPolicyValueOf(storedProperty)
-  return policy === null ? next : { ...next, [MANUAL_ROWS_POLICY_PROPERTY_KEY]: policy }
+  return withManualRowPolicyKey(stripManualRowPolicyKey(nextProperty), storedProperty)
 }
 
 // ── the template's columns, by what a manual row may do with them (ADR §3.2 / §3.3) ───────────────

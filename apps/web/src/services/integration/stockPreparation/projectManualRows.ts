@@ -73,6 +73,7 @@ export interface StockPrepManualRowsState {
    * Whether the host offers manual rows on this sheet at all: false on an adopted older sandbox sheet (not the
    * registered project-sheet shape), where the switch would change nothing. Null only while 'absent'.
    */
+  allowUnnumberedParents?: true
   manualRowsSupported: boolean | null
   keyColumn: 'present' | 'missing' | null
   policy: StockPrepManualRowsPolicy | null
@@ -176,6 +177,7 @@ export function clampStockPrepManualRowsState(raw: unknown): StockPrepManualRows
     sheetId: handleOf(raw.sheetId),
     viewId: handleOf(raw.viewId),
     manualRowsSupported,
+    ...(raw.allowUnnumberedParents === true ? { allowUnnumberedParents: true as const } : {}),
     keyColumn,
     policy: keyColumn === 'present' ? policy : null,
     policySource: keyColumn === 'present' ? policySource : null,
@@ -213,7 +215,7 @@ export class StockPreparationManualRowsCallError extends Error {
 
 export interface StockPreparationManualRowsApi {
   get(projectNo: string): Promise<StockPrepManualRowsState>
-  set(projectNo: string, confirmProjectNo: string, policy: StockPrepManualRowsPolicy): Promise<StockPrepManualRowsSetResult>
+  set(projectNo: string, confirmProjectNo: string, policy: StockPrepManualRowsPolicy, setting?: 'unnumberedParents'): Promise<StockPrepManualRowsSetResult>
 }
 
 async function readEnvelope<T>(response: Response | undefined, route: string, clamp: (raw: unknown) => T | null): Promise<T> {
@@ -246,12 +248,12 @@ export function createStockPreparationManualRowsApi(scope: IntegrationScope): St
       const response = await apiFetch(`${BASE}/projects/${encodeURIComponent(projectNo)}/target/manual-rows${suffix}`)
       return readEnvelope(response, route, clampStockPrepManualRowsState)
     },
-    async set(projectNo: string, confirmProjectNo: string, policy: StockPrepManualRowsPolicy) {
+    async set(projectNo: string, confirmProjectNo: string, policy: StockPrepManualRowsPolicy, setting?: 'unnumberedParents') {
       const route = 'POST …/projects/:projectNo/target/manual-rows'
       const response = await apiFetch(`${BASE}/projects/${encodeURIComponent(projectNo)}/target/manual-rows`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirmProjectNo, policy }),
+        body: JSON.stringify({ confirmProjectNo, policy, setting }),
       })
       return readEnvelope(response, route, clampStockPrepManualRowsSetResult)
     },
@@ -300,11 +302,13 @@ export async function setStockPreparationManualRows(
   projectNo: string,
   typedProjectNo: string,
   policy: StockPrepManualRowsPolicy,
+  setting?: 'unnumberedParents',
 ): Promise<StockPrepManualRowsSetOutcome> {
   if (!deps.api || !deps.canSet) return { kind: 'not_permitted' }
   if (!stockPrepProjectNumbersMatch(projectNo, typedProjectNo)) return { kind: 'mismatch' }
   try {
-    return { kind: 'done', result: await deps.api.set(projectNo.trim(), typedProjectNo.trim(), policy) }
+    const args = [projectNo.trim(), typedProjectNo.trim(), policy] as const
+    return { kind: 'done', result: setting ? await deps.api.set(...args, setting) : await deps.api.set(...args) }
   } catch (error) {
     const status = error instanceof StockPreparationManualRowsCallError ? error.status : 0
     const code = error instanceof StockPreparationManualRowsCallError ? error.code : null
