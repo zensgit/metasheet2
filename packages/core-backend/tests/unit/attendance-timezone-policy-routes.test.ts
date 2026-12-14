@@ -364,10 +364,10 @@ describe('default rule save preview', () => {
     }
     const columns = [...put.matchAll(/(?:JSON\.stringify\()?payload\.(\w+)\)?,/g)].map(match => match[1])
     expect(columns.slice().sort()).toEqual(Object.keys(fallback).sort())
-    const f = fixture([[], [defaultRow], [], [], []], undefined, ports)
+    const f = fixture([[], [defaultRow], [], [], [], []], undefined, ports)
     expect(await f.runWrite(path, {})).toEqual(impact(0))
     expect(f.rolledBack).toHaveBeenCalledOnce()
-    const [, , , update, insert] = f.query.mock.calls
+    const [, , , , update, insert] = f.query.mock.calls
     expect(update).toEqual([put.match(/'(UPDATE attendance_rules[^']+)'/)![1], ['org-a']])
     const normalize = (sql: string) => sql.replace(/\s+/g, ' ').trim()
     expect(normalize(insert[0])).toBe(normalize(put.match(/`(INSERT INTO attendance_rules[^`]+)`/)![1]))
@@ -390,7 +390,7 @@ describe('default rule save preview', () => {
       .mockRejectedValueOnce(new AttendanceTimezonePolicyError('ATTENDANCE_TIMEZONE_INVALID_ZONE', 422))
       .mockResolvedValueOnce(verifyStarted).mockResolvedValueOnce(verifyTrip).mockResolvedValueOnce(verifyOK)
     const authorize = vi.fn(async (_input: { query: unknown }) => true)
-    const f = fixture([[], [defaultRow], members(['d', 'b', 'a', 'b', 'c']), [], []], undefined,
+    const f = fixture([[], [defaultRow], members(['d', 'b', 'a', 'b', 'c']), [], [], []], undefined,
       { ...ports, authorizeManage: authorize, prepareTimezoneSourceChange: prepare })
     const body = { orgId: 'ignored', name: 'Changed', timezone: 'Asia/Shanghai', workStartTime: '10:15',
       workEndTime: '19:15', lateGraceMinutes: 0, earlyGraceMinutes: 2, severeLateThresholdMinutes: 6,
@@ -405,21 +405,22 @@ describe('default rule save preview', () => {
       expect(input).toMatchObject({ now, orgId: 'org-a', mutation: { kind: 'default_rule_create', timezone: body.timezone } })
       expect(input.query).toBe(authorize.mock.calls[0][0].query)
     }
-    expect(prepare.mock.invocationCallOrder[3]).toBeLessThan(f.query.mock.invocationCallOrder[3])
-    expect(f.query.mock.calls[4][1]).toEqual([expect.any(String), 'org-a', 'Changed', 'Asia/Shanghai',
+    expect(f.query.mock.calls[3][1]).toEqual(['org-a', now, ['a', 'b', 'c', 'd']])
+    expect(prepare.mock.invocationCallOrder[3]).toBeLessThan(f.query.mock.invocationCallOrder[4])
+    expect(f.query.mock.calls[5][1]).toEqual([expect.any(String), 'org-a', 'Changed', 'Asia/Shanghai',
       '10:15', '19:15', 0, 2, 6, 8, 3, '[6,0]'])
     for (const verify of [verifyStarted, verifyTrip, verifyOK]) {
       expect(verify).toHaveBeenCalledOnce()
-      expect(verify.mock.invocationCallOrder[0]).toBeGreaterThan(f.query.mock.invocationCallOrder[4])
+      expect(verify.mock.invocationCallOrder[0]).toBeGreaterThan(f.query.mock.invocationCallOrder[5])
     }
   })
 
   it('passes an omitted timezone to prepare and inserts the UTC fallback', async () => {
     const prepare = vi.fn(ports.prepareTimezoneSourceChange)
-    const f = fixture([[], [defaultRow], members(['a']), [], []], undefined, { ...ports, prepareTimezoneSourceChange: prepare })
+    const f = fixture([[], [defaultRow], members(['a']), [], [], []], undefined, { ...ports, prepareTimezoneSourceChange: prepare })
     expect(await f.runWrite(path, { lateGraceMinutes: 0 })).toEqual(impact(1))
     expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ mutation: { kind: 'default_rule_create', timezone: undefined } }))
-    expect(f.query.mock.calls[4][1][3]).toBe('UTC')
+    expect(f.query.mock.calls[5][1][3]).toBe('UTC')
   })
 
   it.each([undefined, null, [], { extra: 1 }, { orgId: 7 }, { name: null }, { workStartTime: 9 },
@@ -435,7 +436,7 @@ describe('default rule save preview', () => {
     'accepts exactly the strict W4 write validator decision for %j', async timezone => {
       let accepted = true
       try { validateAttendanceIanaTimezoneV1(timezone) } catch { accepted = false }
-      const f = fixture([[], [defaultRow], [], [], []], undefined, ports)
+      const f = fixture([[], [defaultRow], [], [], [], []], undefined, ports)
       expect(await f.runWrite(path, { timezone })).toEqual(accepted ? impact(0) : invalid)
     })
 
@@ -458,6 +459,47 @@ describe('default rule save preview', () => {
     expect(await absent.runWrite(path, {})).toEqual(unavailable)
     expect(absent.transaction).not.toHaveBeenCalled()
   })
+  it('rolls back before the dry-run write when a trip owner is outside the active-member scan', async () => {
+    vi.useFakeTimers()
+    const now = new Date('2026-01-06T00:00:00Z')
+    vi.setSystemTime(now)
+    const prepare = vi.fn(ports.prepareTimezoneSourceChange)
+    const f = fixture([[], [defaultRow], members(['a']), [{ '?column?': 1 }], [], []], undefined,
+      { ...ports, prepareTimezoneSourceChange: prepare })
+    expect(await f.runWrite(path, { workEndTime: '19:00' })).toEqual(unavailable)
+    expect(f.query).toHaveBeenCalledTimes(4)
+    expect(f.query).toHaveBeenLastCalledWith(expect.stringContaining('AND NOT (user_id::text = ANY($3::text[])) LIMIT 1'),
+      ['org-a', now, ['a']])
+    expect(prepare).not.toHaveBeenCalled()
+    expect(f.rolledBack).toHaveBeenCalledWith(expect.objectContaining({ status: 503, code: 'ATTENDANCE_TIMEZONE_PREVIEW_UNAVAILABLE' }))
+  })
+  it.each(['prepare', 'verify'] as const)('rolls back before the next member when the %s phase exhausts the budget', async phase => {
+    vi.useFakeTimers()
+    const budgetMs = 10
+    const firstVerify = vi.fn(async () => {
+      if (phase === 'verify') vi.setSystemTime(Date.now() + budgetMs + 1)
+    })
+    const secondVerify = vi.fn(async () => {})
+    const prepare = vi.fn()
+      .mockImplementationOnce(async () => {
+        if (phase === 'prepare') vi.setSystemTime(Date.now() + budgetMs + 1)
+        return firstVerify
+      })
+      .mockResolvedValueOnce(secondVerify)
+    const f = fixture([], undefined, { ...ports, prepareTimezoneSourceChange: prepare, defaultRulePreviewBudgetMsForTests: budgetMs })
+    f.query.mockImplementationOnce(async () => {
+      vi.setSystemTime(Date.now() + 5000) // Waiting for the org lock is outside the budget.
+      return []
+    }).mockResolvedValueOnce([defaultRow]).mockResolvedValueOnce(members(['a', 'b']))
+      .mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([])
+
+    expect(await f.runWrite(path, {})).toEqual(unavailable)
+    expect(prepare).toHaveBeenCalledTimes(phase === 'prepare' ? 1 : 2)
+    expect(firstVerify).toHaveBeenCalledTimes(phase === 'prepare' ? 0 : 1)
+    expect(secondVerify).not.toHaveBeenCalled()
+    expect(f.rolledBack).toHaveBeenCalledOnce()
+    expect(f.rolledBack).toHaveBeenCalledWith(expect.objectContaining({ status: 503, code: 'ATTENDANCE_TIMEZONE_PREVIEW_UNAVAILABLE' }))
+  })
   it.each(['prepare', 'verify', 'insert', 'masked SQL error'])('discards counts and rolls back on a failure during %s', async failure => {
     const unexpected = Object.assign(new Error('private value'), { status: 409, code: 'PRIVATE_VALUE' })
     const prepare = vi.fn(async ({ query }: { query: (sql: string) => Promise<unknown> }) => {
@@ -470,7 +512,7 @@ describe('default rule save preview', () => {
         }
       }
     })
-    const f = fixture([[], [defaultRow], members(['a']), [], ...(failure === 'insert' ? [] : [[]])], undefined,
+    const f = fixture([[], [defaultRow], members(['a']), [], [], ...(failure === 'insert' ? [] : [[]])], undefined,
       { ...ports, prepareTimezoneSourceChange: prepare })
     f.query.mockRejectedValueOnce(new Error('private SQL detail'))
     expect(await f.runWrite(path, {})).toEqual(unavailable)
@@ -478,7 +520,7 @@ describe('default rule save preview', () => {
   })
 
   it('only releases counts when the transaction propagates the rollback sentinel', async () => {
-    const f = fixture([[], [defaultRow], [], [], []], undefined, ports)
+    const f = fixture([[], [defaultRow], [], [], [], []], undefined, ports)
     f.transaction.mockImplementationOnce(async work => {
       try { await work({ query: f.query }) } catch { throw new Error('transaction failed') }
     })
@@ -509,7 +551,8 @@ describe('default rule save preview', () => {
     })
     const f = fixture([], undefined, { ...ports, prepareTimezoneSourceChange: runtime.prepareTimezoneSourceChange })
     f.query.mockImplementation(async (sql: string, values: string[]) => {
-      if (sql.includes('pg_advisory_xact_lock') || sql.includes('FROM attendance_timezone_policies') || sql.includes('FROM attendance_records')) return []
+      if (sql.includes('pg_advisory_xact_lock') || sql.includes('FROM attendance_timezone_policies')
+        || sql.includes('FROM attendance_records') || sql.includes('FROM attendance_business_trip_arrangements')) return []
       if (sql.includes('FROM user_orgs uo JOIN users')) return members(['a'])
       if (sql.includes('FROM attendance_rules')) return rule ? [rule] : []
       if (sql.startsWith('UPDATE attendance_rules')) { rule = undefined; return [] }

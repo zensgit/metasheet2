@@ -151,10 +151,10 @@ describe('default rule preview agrees with the real PUT at the same server insta
     expect(await snapshot()).toEqual(before)
     return response
   }
-  async function expectSave(body: Record<string, unknown>, code?: string) {
+  async function expectSave(body: Record<string, unknown>, code?: string, refusalStatus = 409) {
     const saved = await put(body)
     try {
-      if (code) expect(saved).toMatchObject({ status: 409, body: { ok: false, error: { code } } })
+      if (code) expect(saved).toMatchObject({ status: refusalStatus, body: { ok: false, error: { code } } })
       else expect(saved).toMatchObject({ status: 200, body: { ok: true, data: { ...body, isDefault: true } } })
     } finally {
       if (saved.status === 200) await restoreDefaultRule()
@@ -169,6 +169,20 @@ describe('default rule preview agrees with the real PUT at the same server insta
     await expectSave(body, code)
   }
   const noConflicts = { startedContext: 0, tripContext: 0, invalidTargetContext: 0 }
+  async function withInactiveEmployee(run: () => Promise<void>) {
+    const values = [live.orgId, employee.userId]
+    const deactivated = await live.pool.query(
+      'UPDATE user_orgs SET is_active=false WHERE org_id=$1 AND user_id=$2 AND is_active=true', values,
+    )
+    try {
+      expect(deactivated.rowCount).toBe(1)
+      await run()
+    } finally {
+      if (deactivated.rowCount === 1) {
+        await live.pool.query('UPDATE user_orgs SET is_active=true WHERE org_id=$1 AND user_id=$2', values)
+      }
+    }
+  }
   beforeAll(async () => {
     // The shared fixture seeded seven working days for the policy-preview cases.
     await restoreDefaultRule()
@@ -232,49 +246,82 @@ describe('default rule preview agrees with the real PUT at the same server insta
       }
     })
   })
+  it('excludes an inactive employee without a trip from the evaluated count', async () => {
+    punchClock.setOnlinePunchInstantForTests(quiet)
+    await withInactiveEmployee(async () => {
+      const response = await preview({ workEndTime: '19:00' })
+      expect(response.status, response.body.error?.code).toBe(200)
+      expect(response.body).toEqual({ ok: true, data: {
+        evaluatedUsers: activeMembers - 1, conflictingUsers: 0, conflictCounts: noConflicts,
+      } })
+    })
+  })
+  async function withApprovedEmployeeTrip({ now, workDate }: { now: string, workDate: string }, run: () => Promise<void>) {
+    await live.pool.query("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'attendance:write')", [employee.userId])
+    let flowId: string | undefined
+    try {
+      punchClock.setOnlinePunchInstantForTests(now)
+      tripClock.setBusinessTripInstantForTests(now)
+      const flow = await live.request('/api/attendance/approval-flows', admin.token, {
+        orgId: live.orgId, name: 'Default rule preview trip', requestType: 'business_trip', steps: [{ approverUserIds: [admin.userId] }],
+      })
+      expect(flow.status, flow.body.error?.code).toBe(201)
+      flowId = flow.body.data.id
+      expect((await live.pool.query(
+        'SELECT org_id, request_type, is_active FROM attendance_approval_flows WHERE id=$1', [flowId],
+      )).rows).toEqual([{ org_id: live.orgId, request_type: 'business_trip', is_active: true }])
+      const made = await live.request('/api/attendance/business-trip-requests', employee.token, {
+        destinationTimezone: 'UTC', startAt: workDate + 'T09:00:00Z', endAt: workDate + 'T18:00:00Z',
+        approvalFlowId: flowId, operationId: randomUUID(),
+      })
+      expect(made.status, made.body.error?.code).toBe(201)
+      const requestId = made.body.data.request.id
+      const cursor = await live.pool.query(`SELECT a.version,a.current_node_key FROM attendance_requests r JOIN approval_instances a
+        ON a.id=r.approval_instance_id AND a.org_id=r.org_id WHERE r.org_id=$1 AND r.id=$2`, [live.orgId, requestId])
+      expect(cursor.rows).toHaveLength(1)
+      const approved = await live.request('/api/attendance/requests/' + requestId + '/approve', admin.token, {
+        operationId: randomUUID(), expectedApprovalVersion: Number(cursor.rows[0].version), expectedApprovalNode: String(cursor.rows[0].current_node_key),
+      })
+      expect(approved).toMatchObject({ status: 200, body: { data: { status: 'approved' } } })
+      expect((await live.pool.query(
+        'SELECT user_id FROM attendance_business_trip_arrangements WHERE org_id=$1 AND request_id=$2',
+        [live.orgId, requestId],
+      )).rows).toEqual([{ user_id: employee.userId }])
+      await run()
+    } finally {
+      try {
+        tripClock.setBusinessTripInstantForTests(null)
+        if (flowId) {
+          const path = '/api/attendance/approval-flows/' + flowId + '?orgId=' + live.orgId
+          const removed = await live.request(path, admin.token, undefined, 'DELETE')
+          expect(removed.status, removed.body.error?.code).toBe(200)
+        }
+      } finally {
+        await live.pool.query("DELETE FROM user_permissions WHERE user_id=$1 AND permission_code='attendance:write'", [employee.userId])
+      }
+    }
+  }
   it('counts only the member whose approved trip end cuts the proposed longer shift', async () => {
     await withPolicy(false, async () => {
-      // The approved trip ends before the other scenarios' clocks.
-      const now = '2026-01-04T20:00:00.000Z'
-      await live.pool.query("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'attendance:write')", [employee.userId])
-      let flowId: string | undefined
-      try {
-        punchClock.setOnlinePunchInstantForTests(now)
-        tripClock.setBusinessTripInstantForTests(now)
-        const flow = await live.request('/api/attendance/approval-flows', admin.token, {
-          orgId: live.orgId, name: 'Default rule preview trip', requestType: 'business_trip', steps: [{ approverUserIds: [admin.userId] }],
-        })
-        expect(flow.status, flow.body.error?.code).toBe(201)
-        flowId = flow.body.data.id
-        expect((await live.pool.query(
-          'SELECT org_id, request_type, is_active FROM attendance_approval_flows WHERE id=$1', [flowId],
-        )).rows).toEqual([{ org_id: live.orgId, request_type: 'business_trip', is_active: true }])
-        const made = await live.request('/api/attendance/business-trip-requests', employee.token, {
-          destinationTimezone: 'UTC', startAt: '2026-01-05T09:00:00Z', endAt: '2026-01-05T18:00:00Z',
-          approvalFlowId: flowId, operationId: randomUUID(),
-        })
-        expect(made.status, made.body.error?.code).toBe(201)
-        const requestId = made.body.data.request.id
-        const cursor = await live.pool.query(`SELECT a.version,a.current_node_key FROM attendance_requests r JOIN approval_instances a
-          ON a.id=r.approval_instance_id AND a.org_id=r.org_id WHERE r.org_id=$1 AND r.id=$2`, [live.orgId, requestId])
-        expect(cursor.rows).toHaveLength(1)
-        const approved = await live.request('/api/attendance/requests/' + requestId + '/approve', admin.token, {
-          operationId: randomUUID(), expectedApprovalVersion: Number(cursor.rows[0].version), expectedApprovalNode: String(cursor.rows[0].current_node_key),
-        })
-        expect(approved).toMatchObject({ status: 200, body: { data: { status: 'approved' } } })
+      await withApprovedEmployeeTrip({ now: '2026-01-04T20:00:00.000Z', workDate: '2026-01-05' }, async () => {
         await compare({ workEndTime: '19:00' }, { ...noConflicts, tripContext: 1 }, 'ATTENDANCE_TRIP_PARTIAL_SHIFT')
-      } finally {
-        try {
-          tripClock.setBusinessTripInstantForTests(null)
-          if (flowId) {
-            const path = '/api/attendance/approval-flows/' + flowId + '?orgId=' + live.orgId
-            const removed = await live.request(path, admin.token, undefined, 'DELETE')
-            expect(removed.status, removed.body.error?.code).toBe(200)
-          }
-        } finally {
-          await live.pool.query("DELETE FROM user_permissions WHERE user_id=$1 AND permission_code='attendance:write'", [employee.userId])
-        }
-      }
+      })
+    })
+  })
+  it('returns unavailable for an inactive employee with an unexpired trip while the PUT refuses', async () => {
+    await withPolicy(true, async () => {
+      // Use a separate trip date. Both approved arrangements end before the cleanup clock.
+      await withApprovedEmployeeTrip({ now: '2026-01-06T00:00:00.000Z', workDate: '2026-01-06' }, async () => {
+        await withInactiveEmployee(async () => {
+          const body = { workEndTime: '19:00' }
+          expect(await preview(body)).toMatchObject({ status: 503, body: { ok: false,
+            error: { code: 'ATTENDANCE_TIMEZONE_PREVIEW_UNAVAILABLE' } } })
+          // The PUT scans the trip, and the enabled loader requires an active membership.
+          const before = await snapshot()
+          await expectSave(body, 'ATTENDANCE_TIMEZONE_MEMBER_REQUIRED', 403)
+          expect(await snapshot()).toEqual(before)
+        })
+      })
     })
   })
 })

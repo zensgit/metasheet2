@@ -4106,13 +4106,6 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
-                };
-                /** @description Conflicting organization context */
-                409: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
                     content: {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
@@ -4126,7 +4119,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Missing organization default or preview unavailable */
+                /** @description Preview unavailable due to a missing default, an unexpired trip outside the active membership, a time budget overrun, or a source failure. */
                 503: {
                     headers: {
                         [name: string]: unknown;

@@ -24,6 +24,7 @@ const INSERT_DEFAULT_SQL = `INSERT INTO attendance_rules
   (id, org_id, name, timezone, work_start_time, work_end_time, late_grace_minutes, early_grace_minutes, severe_late_threshold_minutes, absence_late_threshold_minutes, rounding_minutes, working_days, is_default)
   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, true)
   RETURNING *`
+const DEFAULT_RULE_PREVIEW_BUDGET_MS = 3000
 
 const minutes = z.number().int().min(0)
 const ruleInput = z.object({
@@ -61,7 +62,14 @@ function previewUnavailable() {
   return new AttendanceTimezonePolicyError('ATTENDANCE_TIMEZONE_PREVIEW_UNAVAILABLE', 503)
 }
 
-function registerAttendanceTimezonePolicyRoutes({ addRoute, withPermission, resolveActor, db, authorizeManage, prepareTimezoneSourceChange, previewTimezonePolicyChange, HttpError }) {
+function registerAttendanceTimezonePolicyRoutes({
+  addRoute, withPermission, resolveActor, db, authorizeManage, prepareTimezoneSourceChange,
+  previewTimezonePolicyChange, HttpError, defaultRulePreviewBudgetMsForTests,
+}) {
+  const previewBudgetMs = process.env.NODE_ENV === 'test'
+    ? defaultRulePreviewBudgetMsForTests ?? DEFAULT_RULE_PREVIEW_BUDGET_MS
+    : DEFAULT_RULE_PREVIEW_BUDGET_MS
+
   async function read(req, res, employee) {
     const actor = resolveActor(req, res)
     if (!actor) return
@@ -249,14 +257,24 @@ function registerAttendanceTimezonePolicyRoutes({ addRoute, withPermission, reso
           }
         }
         await lockAttendanceTimezoneOrg(query, orgId)
+        const lockAcquiredAt = Date.now()
+        function assertWithinBudget() {
+          if (Date.now() - lockAcquiredAt > previewBudgetMs) throw previewUnavailable()
+        }
         if (await authorizeManage({ query, trx, orgId, actorId }) !== true) {
           throw new AttendanceTimezonePolicyError('ATTENDANCE_TIMEZONE_FORBIDDEN', 403)
         }
         const defaults = await query('SELECT id FROM attendance_rules WHERE org_id=$1 AND is_default=true', [orgId])
         if (!defaults.rows.length) throw previewUnavailable() // The PUT needs the separate recovery guard.
+        const now = getOnlinePunchServerInstant()
         const members = await query(`SELECT uo.user_id FROM user_orgs uo JOIN users u ON u.id=uo.user_id
           WHERE uo.org_id=$1 AND uo.is_active=true AND u.is_active=true ORDER BY uo.user_id`, [orgId])
         const users = [...new Set(members.rows.map(row => String(row.user_id)))].sort()
+        // The PUT's org-wide trip guard also reads unexpired arrangements owned by inactive members.
+        const tripsOutsideMemberScan = await query(`SELECT 1 FROM attendance_business_trip_arrangements
+          WHERE org_id=$1 AND effective_end_at > $2 AND start_at < effective_end_at
+          AND NOT (user_id::text = ANY($3::text[])) LIMIT 1`, [orgId, now, users])
+        if (tripsOutsideMemberScan.rows.length > 0) throw previewUnavailable()
         const result = { evaluatedUsers: users.length, conflictingUsers: 0,
           conflictCounts: { startedContext: 0, tripContext: 0, invalidTargetContext: 0 } }
         function countConflict(error) {
@@ -267,9 +285,9 @@ function registerAttendanceTimezonePolicyRoutes({ addRoute, withPermission, reso
           else if (error.code?.startsWith('ATTENDANCE_TRIP_')) result.conflictCounts.tripContext++
           else result.conflictCounts.invalidTargetContext++
         }
-        const now = getOnlinePunchServerInstant()
         const verifications = []
         for (const userId of users) {
+          assertWithinBudget()
           try {
             const verify = await prepareTimezoneSourceChange({ query, orgId, userIds: [userId], now, mutation })
             if (typeof verify !== 'function') throw previewUnavailable()
@@ -277,6 +295,7 @@ function registerAttendanceTimezonePolicyRoutes({ addRoute, withPermission, reso
           } catch (error) { countConflict(error) }
         }
 
+        assertWithinBudget()
         await query(CLEAR_DEFAULT_SQL, [orgId])
         await query(INSERT_DEFAULT_SQL, [
           randomUUID(), orgId, rule.name, rule.timezone, rule.workStartTime, rule.workEndTime,
@@ -284,8 +303,10 @@ function registerAttendanceTimezonePolicyRoutes({ addRoute, withPermission, reso
           rule.absenceLateThresholdMinutes, rule.roundingMinutes, JSON.stringify(rule.workingDays),
         ])
         for (const verify of verifications) {
+          assertWithinBudget()
           try { await verify() } catch (error) { countConflict(error) }
         }
+        assertWithinBudget()
         if (sqlFailed || !defaultRuleImpact.safeParse(result).success) throw previewUnavailable()
         throw new DefaultRulePreviewRollback(result)
       })

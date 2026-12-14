@@ -26718,10 +26718,7 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "description": "Header or query organization selector mismatch"
-          },
-          "409": {
-            "description": "Conflicting organization context",
+            "description": "Header or query organization selector mismatch",
             "content": {
               "application/json": {
                 "schema": {
@@ -26741,7 +26738,7 @@
             }
           },
           "503": {
-            "description": "Missing organization default or preview unavailable",
+            "description": "Preview unavailable due to a missing default, an unexpired trip outside the active membership, a time budget overrun, or a source failure.",
             "content": {
               "application/json": {
                 "schema": {
