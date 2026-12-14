@@ -1,0 +1,280 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, nextTick, ref, type App } from 'vue'
+import { routerKey } from 'vue-router'
+import AttendanceView from '../src/views/AttendanceView.vue'
+import { apiFetch } from '../src/utils/api'
+import { useLocale } from '../src/composables/useLocale'
+
+vi.mock('../src/composables/usePlugins', () => ({
+  usePlugins: () => ({
+    plugins: ref([{ name: 'plugin-attendance', status: 'active' }]),
+    views: ref([]),
+    navItems: ref([]),
+    loading: ref(false),
+    error: ref(null),
+    fetchPlugins: vi.fn().mockResolvedValue(undefined),
+  }),
+}))
+
+vi.mock('../src/utils/api', () => ({
+  apiFetch: vi.fn(),
+}))
+
+function jsonResponse(status: number, payload: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => payload,
+    text: async () => JSON.stringify(payload),
+    blob: async () => new Blob([JSON.stringify(payload)], { type: 'application/json' }),
+  } as unknown as Response
+}
+
+function previewBody(conflictingUsers: number, startedContext = conflictingUsers, tripContext = 0, invalidTargetContext = 0) {
+  return {
+    ok: true,
+    data: {
+      evaluatedUsers: 6,
+      conflictingUsers,
+      conflictCounts: { startedContext, tripContext, invalidTargetContext },
+    },
+  }
+}
+
+function createAttendanceApp(...args: Parameters<typeof createApp>): ReturnType<typeof createApp> {
+  const instance = createApp(...args)
+  instance.provide(routerKey, undefined)
+  return instance
+}
+
+async function flushUi(cycles = 8): Promise<void> {
+  for (let index = 0; index < cycles; index += 1) {
+    await Promise.resolve()
+    await nextTick()
+  }
+}
+
+const nativeSetInterval = window.setInterval.bind(window)
+let heroClockSilenced = false
+
+function silenceAttendanceHeroClock(): void {
+  if (heroClockSilenced) return
+  heroClockSilenced = true
+  window.setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    if (typeof handler === 'function' && timeout === 1000 && String(handler).includes('heroClockNow')) {
+      return 0 as unknown as ReturnType<typeof setInterval>
+    }
+    return nativeSetInterval(handler, timeout as number, ...(args as []))
+  }) as typeof window.setInterval
+}
+
+function restoreAttendanceHeroClock(): void {
+  if (!heroClockSilenced) return
+  window.setInterval = nativeSetInterval
+  heroClockSilenced = false
+}
+
+describe('default rule save preflight', () => {
+  let app: App<Element> | null = null
+  let container: HTMLDivElement | null = null
+  let originalScrollIntoView: PropertyDescriptor | undefined
+  let previewResult: () => Promise<Response> | Response = () => jsonResponse(200, previewBody(0, 0))
+
+  const calls: Array<{ url: string, method: string, body: string | null }> = []
+
+  function previewCalls() {
+    return calls.filter((call) => call.url.includes('/api/attendance/timezone-policy/default-rule-preview'))
+  }
+
+  function putCalls() {
+    return calls.filter((call) => call.method === 'PUT' && call.url.includes('/api/attendance/rules/default'))
+  }
+
+  function saveButton(): HTMLButtonElement {
+    const section = container?.querySelector<HTMLElement>('#attendance-admin-default-rule')
+    const button = section?.querySelector<HTMLButtonElement>('.attendance__btn--primary')
+    if (!button) throw new Error('save button missing')
+    return button
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    calls.length = 0
+    previewResult = () => jsonResponse(200, previewBody(0, 0))
+    silenceAttendanceHeroClock()
+    useLocale().setLocale('zh-CN')
+    window.localStorage.clear()
+    window.localStorage.setItem('metasheet_locale', 'zh-CN')
+    window.history.replaceState({}, '', '/attendance')
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      const method = String(init?.method || 'GET').toUpperCase()
+      const body = typeof init?.body === 'string' ? init.body : null
+      calls.push({ url, method, body })
+      if (url.includes('/api/attendance/timezone-policy/default-rule-preview')) return previewResult()
+      if (url.includes('/api/attendance/rules/default') && method === 'PUT') {
+        const sent = body ? JSON.parse(body) as Record<string, unknown> : {}
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            name: sent.name,
+            timezone: sent.timezone,
+            workStartTime: sent.workStartTime,
+            workEndTime: sent.workEndTime,
+            lateGraceMinutes: sent.lateGraceMinutes,
+            earlyGraceMinutes: sent.earlyGraceMinutes,
+            roundingMinutes: sent.roundingMinutes,
+            workingDays: sent.workingDays,
+          },
+        })
+      }
+      return jsonResponse(200, { ok: true, data: { items: [], summary: null } })
+    })
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    })
+  })
+
+  afterEach(() => {
+    app?.unmount()
+    container?.remove()
+    app = null
+    container = null
+    restoreAttendanceHeroClock()
+    useLocale().setLocale('en')
+    if (originalScrollIntoView) {
+      Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScrollIntoView)
+    } else {
+      Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+    }
+  })
+
+  async function mountAdmin(): Promise<void> {
+    app = createAttendanceApp(AttendanceView, {
+      mode: 'admin',
+      initialSectionId: 'attendance-admin-default-rule',
+    })
+    app.mount(container!)
+    await flushUi()
+    await vi.waitFor(() => {
+      expect(saveButton().disabled).toBe(false)
+    }, { timeout: 10000 })
+  }
+
+  it('shows the blocked notice and does not PUT', async () => {
+    previewResult = () => jsonResponse(200, previewBody(3, 2, 1, 0))
+    await mountAdmin()
+    saveButton().click()
+    await flushUi()
+    expect(previewCalls()).toHaveLength(1)
+    expect(putCalls()).toHaveLength(0)
+    const notice = container!.querySelector('[data-default-rule-preflight]')
+    expect(notice?.getAttribute('role')).toBe('alert')
+    expect(notice?.textContent).toContain('暂不能保存：3 名员工的班次受影响')
+    expect(container!.textContent).toContain('保存前检查：暂不能保存，详情见规则下方提示。')
+  }, 30000)
+
+  it('sends one PUT with the same body when the preview is clear', async () => {
+    previewResult = () => jsonResponse(200, previewBody(0, 0))
+    await mountAdmin()
+    saveButton().click()
+    await vi.waitFor(() => {
+      expect(putCalls()).toHaveLength(1)
+    })
+    expect(previewCalls()).toHaveLength(1)
+    expect(JSON.parse(putCalls()[0].body || '')).toEqual(JSON.parse(previewCalls()[0].body || ''))
+    expect(container!.textContent).toContain('规则已更新。')
+  }, 30000)
+
+  it.each([404, 503])('still PUTs when the preview answers %s', async (status) => {
+    previewResult = () => jsonResponse(status, {
+      ok: false,
+      error: { code: 'ATTENDANCE_TIMEZONE_PREVIEW_UNAVAILABLE', message: 'secret-preview-text' },
+    })
+    await mountAdmin()
+    saveButton().click()
+    await vi.waitFor(() => {
+      expect(putCalls()).toHaveLength(1)
+    })
+    expect(previewCalls()).toHaveLength(1)
+    expect(container!.textContent).not.toContain('secret-preview-text')
+  }, 30000)
+
+  it('hides the notice when a default-rule field changes', async () => {
+    previewResult = () => jsonResponse(200, previewBody(3, 2, 1, 0))
+    await mountAdmin()
+    saveButton().click()
+    await flushUi()
+    expect(container!.querySelector('[data-default-rule-preflight]')).toBeTruthy()
+    const input = container!.querySelector<HTMLInputElement>('#attendance-rule-name')
+    expect(input).toBeTruthy()
+    input!.value = '周末规则'
+    input!.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(container!.querySelector('[data-default-rule-preflight]')).toBeNull()
+  }, 30000)
+
+  it('sends one preview for two quick clicks', async () => {
+    let release: (response: Response) => void = () => {}
+    previewResult = () => new Promise<Response>((resolve) => {
+      release = resolve
+    })
+    await mountAdmin()
+    const button = saveButton()
+    button.click()
+    button.click()
+    await nextTick()
+    expect(previewCalls()).toHaveLength(1)
+    expect(putCalls()).toHaveLength(0)
+    expect(button.textContent).toContain('检查中...')
+    release(jsonResponse(200, previewBody(3, 3, 0, 0)))
+    await flushUi()
+    expect(previewCalls()).toHaveLength(1)
+    expect(putCalls()).toHaveLength(0)
+  }, 30000)
+
+  it('drops the notice after a successful save when the second preview is unknown', async () => {
+    let step = 0
+    previewResult = () => {
+      step += 1
+      if (step === 1) return jsonResponse(200, previewBody(3, 3, 0, 0))
+      return jsonResponse(404, { ok: false, error: { code: 'NOT_FOUND' } })
+    }
+    await mountAdmin()
+    saveButton().click()
+    await flushUi()
+    expect(container!.querySelector('[data-default-rule-preflight]')).toBeTruthy()
+    expect(putCalls()).toHaveLength(0)
+    saveButton().click()
+    await vi.waitFor(() => {
+      expect(putCalls()).toHaveLength(1)
+    })
+    expect(container!.querySelector('[data-default-rule-preflight]')).toBeNull()
+  }, 30000)
+
+  it('rechecks the current form and does not PUT', async () => {
+    let step = 0
+    previewResult = () => {
+      step += 1
+      return jsonResponse(200, previewBody(step === 1 ? 3 : 0, step === 1 ? 3 : 0))
+    }
+    await mountAdmin()
+    saveButton().click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-default-rule-preflight-recheck]')!.click()
+    await vi.waitFor(() => {
+      expect(previewCalls()).toHaveLength(2)
+    })
+    await flushUi()
+    expect(putCalls()).toHaveLength(0)
+    const first = JSON.parse(previewCalls()[0].body || '') as { name: string }
+    const second = JSON.parse(previewCalls()[1].body || '') as { name: string }
+    expect(second.name).toBe(first.name)
+    expect(container!.querySelector('[data-default-rule-preflight]')).toBeNull()
+  }, 30000)
+})

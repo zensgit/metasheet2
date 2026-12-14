@@ -4433,8 +4433,15 @@
                 </label>
               </div>
               <button class="attendance__btn attendance__btn--primary" :disabled="ruleLoading" @click="saveRule">
-                {{ ruleLoading ? tr('Saving...', '保存中...') : tr('Save rule', '保存规则') }}
+                {{ defaultRulePreflightChecking ? tr('Checking...', '检查中...') : (ruleLoading ? tr('Saving...', '保存中...') : tr('Save rule', '保存规则')) }}
               </button>
+              <AttendanceDefaultRulePreflightNotice
+                v-if="defaultRulePreflightNotice"
+                :tr="tr"
+                :counts="defaultRulePreflightNotice"
+                @recheck="recheckDefaultRulePreflight"
+                @dismiss="dismissDefaultRulePreflight"
+              />
             </div>
 
             <div
@@ -10585,6 +10592,8 @@ import AttendanceSetupTemplatePrefillDialog from './attendance/AttendanceSetupTe
 // an ops env gate. Pure modules + one display component; no behaviour change (see the module headers).
 import AttendanceScheduledFeatureStatus from './attendance/AttendanceScheduledFeatureStatus.vue'
 import AttendanceTimezonePolicyPanel from './attendance/AttendanceTimezonePolicyPanel.vue'
+import AttendanceDefaultRulePreflightNotice from './attendance/AttendanceDefaultRulePreflightNotice.vue'
+import { useAttendanceDefaultRulePreflight } from './attendance/useAttendanceDefaultRulePreflight'
 import { attendanceTimezoneErrorMessage } from './attendance/attendanceTimezoneError'
 import AttendanceBusinessTripRequestCard from './attendance/AttendanceBusinessTripRequestCard.vue'
 import AttendanceRequestTimezoneFields from './attendance/AttendanceRequestTimezoneFields.vue'
@@ -26271,19 +26280,70 @@ async function loadRule() {
   }
 }
 
-async function saveRule() {
+const {
+  checking: defaultRulePreflightChecking,
+  notice: defaultRulePreflightNotice,
+  check: checkDefaultRulePreflight,
+  dismiss: dismissDefaultRulePreflight,
+} = useAttendanceDefaultRulePreflight({
+  form: ruleForm,
+  timeoutMs: ATTENDANCE_ADMIN_REQUEST_TIMEOUT_MS,
+})
+
+function buildDefaultRuleSavePayload() {
+  return {
+    name: ruleForm.name,
+    timezone: ruleForm.timezone,
+    workStartTime: ruleForm.workStartTime,
+    workEndTime: ruleForm.workEndTime,
+    lateGraceMinutes: Number(ruleForm.lateGraceMinutes) || 0,
+    earlyGraceMinutes: Number(ruleForm.earlyGraceMinutes) || 0,
+    roundingMinutes: Number(ruleForm.roundingMinutes) || 0,
+    workingDays: readAttendanceWorkingDays(ruleForm.workingDays, tr),
+    orgId: normalizedOrgId(),
+  }
+}
+
+function reportBlockedDefaultRuleSave(): void {
+  setStatus(tr(
+    'Pre-save check: cannot save now; see the notice below the rule.',
+    '保存前检查：暂不能保存，详情见规则下方提示。',
+  ))
+}
+
+async function recheckDefaultRulePreflight(): Promise<void> {
+  if (ruleLoading.value) return
   ruleLoading.value = true
   try {
-    const payload = {
-      name: ruleForm.name,
-      timezone: ruleForm.timezone,
-      workStartTime: ruleForm.workStartTime,
-      workEndTime: ruleForm.workEndTime,
-      lateGraceMinutes: Number(ruleForm.lateGraceMinutes) || 0,
-      earlyGraceMinutes: Number(ruleForm.earlyGraceMinutes) || 0,
-      roundingMinutes: Number(ruleForm.roundingMinutes) || 0,
-      workingDays: readAttendanceWorkingDays(ruleForm.workingDays, tr),
-      orgId: normalizedOrgId(),
+    const preflight = await checkDefaultRulePreflight(buildDefaultRuleSavePayload())
+    if (preflight.kind === 'blocked') {
+      reportBlockedDefaultRuleSave()
+      return
+    }
+    if (preflight.kind === 'forbidden') {
+      adminForbidden.value = true
+      throw createForbiddenError()
+    }
+  } catch (error: any) {
+    setStatusFromError(error, tr('Failed to save rule', '保存规则失败'), 'save-rule')
+  } finally {
+    ruleLoading.value = false
+  }
+}
+
+async function saveRule() {
+  if (ruleLoading.value) return
+  ruleLoading.value = true
+  try {
+    const payload = buildDefaultRuleSavePayload()
+    const preflight = await checkDefaultRulePreflight(payload)
+    if (preflight.kind === 'blocked') {
+      reportBlockedDefaultRuleSave()
+      return
+    }
+    if (preflight.kind === 'forbidden') {
+      adminForbidden.value = true
+      throw createForbiddenError()
     }
     const response = await apiFetchWithTimeout('/api/attendance/rules/default', {
       method: 'PUT',
@@ -26315,6 +26375,7 @@ async function saveRule() {
     ruleSavedState.value = classifyAttendanceDefaultRule(rule, payload.orgId ?? rule.orgId)
     ruleLoadFailed.value = false
     setStatus(tr('Rule updated.', '规则已更新。'))
+    dismissDefaultRulePreflight()
   } catch (error: any) {
     setStatusFromError(error, tr('Failed to save rule', '保存规则失败'), 'save-rule')
   } finally {
