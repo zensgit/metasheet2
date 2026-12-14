@@ -1,0 +1,474 @@
+// A day whose timezone context is frozen (it has a companion row) keeps that zone
+// through every legacy writer: the admin result edit, the import commit, untokened
+// and outdoor_punch approvals. Converted from a local real-PostgreSQL reproduction:
+// before the fix those writers re-zoned the record to today's rule while the companion
+// kept the frozen zone, and the record list, the export and every org-wide source
+// change then failed with 409 until the day was repaired.
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
+import { createOnlinePunchDbFixture, punchClock } from '../utils/attendance-online-punch-db'
+
+if (!process.env.ATTENDANCE_TEST_DATABASE_URL) throw new Error('ATTENDANCE_TIMEZONE_FROZEN_WRITERS_REAL_DATABASE_REQUIRED')
+const requireCjs = createRequire(import.meta.url)
+const companionStore = requireCjs('../../../../plugins/plugin-attendance/lib/attendance-timezone-companion-store.cjs') as {
+  assertFrozenRecordTimezones?: (
+    trx: { query: (sql: string, values?: unknown[]) => Promise<unknown[]> },
+    HttpError: new (status: number, code: string, message: string) => Error,
+    input: { orgId: string, writes: Array<{ recordId: string, timezone: string }> },
+  ) => Promise<void>
+}
+const plugin = requireCjs('../../../../plugins/plugin-attendance/index.cjs') as {
+  __attendanceW4c2LivePunchAdaptersForTests: {
+    applyLivePunchProjectionLegacyV1: (trx: unknown, args: Record<string, unknown>, merge: unknown) => Promise<unknown>
+  }
+}
+
+const live = createOnlinePunchDbFixture({ retainHistoryInIsolatedDatabase: true })
+const FROZEN_CONFLICT = 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT'
+
+// Every case owns its own past work date, later than the previous case's, so the punch
+// seam clock only moves forward and no case touches another case's day. The result
+// edit window (180 days by default) is measured against the real clock. Zones without
+// DST only.
+const today = new Date().toISOString().slice(0, 10)
+const shift = (date: string, days: number) => new Date(Date.parse(date + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10)
+const at = (date: string, time: string) => `${date}T${time}:00.000Z`
+let nextCaseDay = shift(today, -100)
+function caseDay() { const day = nextCaseDay; nextCaseDay = shift(nextCaseDay, 6); return day }
+let holidayOffset = 30
+const caseIt = (name: string, fn: () => Promise<void>) => it(name, fn, 240_000)
+
+class TestHttpError extends Error {
+  constructor(public status: number, public code: string, message: string) { super(message) }
+}
+
+describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)', () => {
+  let admin: Awaited<ReturnType<typeof live.user>>
+
+  async function call(route: string, token: string, body?: Record<string, unknown>, method = 'POST') {
+    const response = await fetch(live.getBaseUrl() + route, {
+      method,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    const raw = await response.text()
+    let json: any = null
+    try { json = JSON.parse(raw) } catch { json = null }
+    return { status: response.status, json, raw }
+  }
+  const codeOf = (response: { json: any }) => response.json?.error?.code ?? null
+
+  async function employeeUser() {
+    const employee = await live.user(false)
+    await live.pool.query("UPDATE users SET activation_status='activated' WHERE id=ANY($1::text[])", [[employee.userId, admin.userId]])
+    await live.pool.query("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'attendance:write')", [employee.userId])
+    return employee
+  }
+
+  async function rows(userId: string) {
+    const records = (await live.pool.query(`SELECT id, work_date::text AS work_date, timezone, status,
+        (meta ? 'manual_result_edit') AS has_manual_marker
+      FROM attendance_records WHERE org_id=$1 AND user_id=$2 ORDER BY work_date`, [live.orgId, userId])).rows
+    const companions = (await live.pool.query(`SELECT record_id, work_date::text AS work_date, timezone,
+        frame_snapshot->'context'->'rule'->>'timezone' AS rule_timezone
+      FROM attendance_timezone_context_companions WHERE org_id=$1 AND user_id=$2 ORDER BY work_date`, [live.orgId, userId])).rows
+    return { records, companions }
+  }
+  async function recordOn(userId: string, day: string) {
+    const { records, companions } = await rows(userId)
+    return { record: records.find(row => row.work_date === day), companion: companions.find(row => row.work_date === day) }
+  }
+
+  async function saveDefault(timezone: string, clock: string) {
+    punchClock.setOnlinePunchInstantForTests(clock)
+    const loaded = await call(`/api/attendance/rules/default?orgId=${live.orgId}`, admin.token, undefined, 'GET')
+    expect(loaded.status, loaded.raw).toBe(200)
+    const rule = loaded.json.data
+    const body: Record<string, unknown> = {
+      name: rule.name, timezone, workStartTime: rule.workStartTime, workEndTime: rule.workEndTime,
+      lateGraceMinutes: Number(rule.lateGraceMinutes) || 0, earlyGraceMinutes: Number(rule.earlyGraceMinutes) || 0,
+      roundingMinutes: Number(rule.roundingMinutes) || 0, workingDays: rule.workingDays, orgId: live.orgId,
+    }
+    if (rule.severeLateThresholdMinutes !== undefined) body.severeLateThresholdMinutes = rule.severeLateThresholdMinutes
+    if (rule.absenceLateThresholdMinutes !== undefined) body.absenceLateThresholdMinutes = rule.absenceLateThresholdMinutes
+    return call('/api/attendance/rules/default', admin.token, body, 'PUT')
+  }
+  async function mustSaveDefault(timezone: string, clock: string) {
+    const saved = await saveDefault(timezone, clock)
+    expect(saved.status, saved.raw).toBe(200)
+  }
+
+  async function punch(token: string, eventType: 'check_in' | 'check_out', instant: string, meta?: Record<string, unknown>) {
+    punchClock.setOnlinePunchInstantForTests(instant)
+    return call('/api/attendance/punch', token, { orgId: live.orgId, eventType, operationId: randomUUID(), ...(meta ? { meta } : {}) })
+  }
+
+  // Punch day D under the UTC default rule: 09:00Z in, 17:15Z out (early leave).
+  async function freezeDay(employee: { token: string, userId: string }, day: string, times = { in: '09:00', out: '17:15' }) {
+    await mustSaveDefault('UTC', at(shift(day, -1), '20:00'))
+    const inResp = await punch(employee.token, 'check_in', at(day, times.in))
+    expect(inResp.status, inResp.raw).toBe(200)
+    const outResp = await punch(employee.token, 'check_out', at(day, times.out))
+    expect(outResp.status, outResp.raw).toBe(200)
+    const { record, companion } = await recordOn(employee.userId, day)
+    expect(companion?.record_id).toBe(record?.id)
+    return { recordId: String(record?.id), companionZone: String(companion?.timezone) }
+  }
+
+  async function resultEdit(recordId: string, targetStatus = 'normal') {
+    return call('/api/attendance/anomaly-result-edits', admin.token, {
+      orgId: live.orgId, recordId, expectedCalculationId: null, expectedCalculationVersion: null,
+      targetStatus, reason: 'synthetic frozen writer check', evidence: [], idempotencyKey: randomUUID(),
+    })
+  }
+
+  async function importCommit(userId: string, importRows: Array<{ day: string, in: string, out: string }>) {
+    const prepared = await call('/api/attendance/import/prepare', admin.token, { orgId: live.orgId })
+    expect(prepared.status, prepared.raw).toBe(200)
+    return call('/api/attendance/import/commit', admin.token, {
+      orgId: live.orgId, userId, mode: 'override', idempotencyKey: 'frozen-writers-' + randomUUID(),
+      commitToken: prepared.json.data.commitToken,
+      rows: importRows.map(row => ({ userId, workDate: row.day, fields: { firstInAt: at(row.day, row.in), lastOutAt: at(row.day, row.out) } })),
+    })
+  }
+
+  async function importCommitAsync(userId: string, day: string, times: { in: string, out: string }) {
+    const prepared = await call('/api/attendance/import/prepare', admin.token, { orgId: live.orgId })
+    expect(prepared.status, prepared.raw).toBe(200)
+    const started = await call('/api/attendance/import/commit-async', admin.token, {
+      orgId: live.orgId, userId, mode: 'override', idempotencyKey: 'frozen-writers-async-' + randomUUID(),
+      commitToken: prepared.json.data.commitToken,
+      rows: [{ userId, workDate: day, fields: { firstInAt: at(day, times.in), lastOutAt: at(day, times.out) } }],
+    })
+    expect(started.status, started.raw).toBe(200)
+    const jobId = started.json.data.job.id
+    const deadline = Date.now() + 60_000
+    for (;;) {
+      const job = await call(`/api/attendance/import/jobs/${jobId}?orgId=${live.orgId}`, admin.token, undefined, 'GET')
+      expect(job.status, job.raw).toBe(200)
+      if (['completed', 'failed', 'canceled'].includes(job.json.data.status)) return job.json.data
+      if (Date.now() > deadline) throw new Error('import job did not finish: ' + job.json.data.status)
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
+  }
+
+  // The day reads and every org-wide source change succeed, and the stored zone is the frozen one.
+  async function expectHealthy(employee: { token: string, userId: string }, day: string, frozenZone: string, currentZone: string) {
+    const { record, companion } = await recordOn(employee.userId, day)
+    expect(record?.timezone).toBe(frozenZone)
+    if (companion) expect(companion.timezone).toBe(record?.timezone)
+    const list = await call(`/api/attendance/records?orgId=${live.orgId}&from=${day}&to=${day}`, employee.token, undefined, 'GET')
+    expect(list.status, list.raw).toBe(200)
+    expect(list.json.data.items.map((item: { timezone: string }) => item.timezone)).toEqual([frozenZone])
+    const adminList = await call(`/api/attendance/records?orgId=${live.orgId}&userId=${employee.userId}&from=${day}&to=${day}`, admin.token, undefined, 'GET')
+    expect(adminList.status, adminList.raw).toBe(200)
+    expect(adminList.json.data.items.map((item: { timezone: string }) => item.timezone)).toEqual([frozenZone])
+    const csv = await call(`/api/attendance/export?format=csv&from=${day}&to=${day}&header=code`, employee.token, undefined, 'GET')
+    expect(csv.status, csv.raw).toBe(200)
+    const exported = await call(`/api/attendance/export?format=json&from=${day}&to=${day}`, employee.token, undefined, 'GET')
+    expect(exported.status, exported.raw).toBe(200)
+    expect(exported.json.data.items.map((item: { timezone: string }) => item.timezone)).toEqual([frozenZone])
+    const other = currentZone === 'UTC' ? 'Asia/Shanghai' : 'UTC'
+    const quiet = at(shift(day, 1), '20:00')
+    const same = await saveDefault(currentZone, quiet)
+    expect(same.status, same.raw).toBe(200)
+    const changed = await saveDefault(other, quiet)
+    expect(changed.status, changed.raw).toBe(200)
+    punchClock.setOnlinePunchInstantForTests(quiet)
+    const holiday = await call('/api/attendance/holidays', admin.token, {
+      date: shift(today, holidayOffset++), name: 'synthetic frozen writer holiday', isWorkingDay: false,
+    })
+    expect(holiday.status, holiday.raw).toBeLessThan(300)
+    const nextIn = await punch(employee.token, 'check_in', at(shift(day, 2), '09:00'))
+    expect(nextIn.status, nextIn.raw).toBe(200)
+    const nextOut = await punch(employee.token, 'check_out', at(shift(day, 2), '18:30'))
+    expect(nextOut.status, nextOut.raw).toBe(200)
+  }
+
+  async function tamperZone(recordId: string, timezone: string) {
+    const client = await live.pool.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query("SET LOCAL session_replication_role = 'replica'")
+      await client.query('UPDATE attendance_records SET timezone=$1 WHERE id=$2 AND org_id=$3', [timezone, recordId, live.orgId])
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally { client.release() }
+  }
+
+  beforeAll(async () => {
+    punchClock.setOnlinePunchInstantForTests(at(shift(nextCaseDay, -2), '20:00'))
+    admin = await live.start()
+    await live.pool.query("UPDATE users SET activation_status='activated' WHERE id=$1", [admin.userId])
+  }, 180_000)
+
+  afterAll(async () => {
+    punchClock.setOnlinePunchInstantForTests(null)
+    await live.stop()
+  }, 60_000)
+
+  caseIt('C1 result edit after a default-rule zone change keeps the frozen zone', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    const { recordId } = await freezeDay(employee, day)
+    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
+    const edit = await resultEdit(recordId)
+    expect(edit.status, edit.raw).toBe(200)
+    const { record } = await recordOn(employee.userId, day)
+    expect(record).toMatchObject({ timezone: 'UTC', status: 'normal', has_manual_marker: true })
+    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
+  })
+
+  caseIt('C2 import commit after a default-rule zone change computes in the frozen zone', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    await freezeDay(employee, day)
+    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
+    // 08:50Z-18:05Z is on time for 09:00-18:00 UTC and late for 09:00-18:00 Asia/Shanghai.
+    const committed = await importCommit(employee.userId, [{ day, in: '08:50', out: '18:05' }])
+    expect(committed.status, committed.raw).toBe(200)
+    const { record } = await recordOn(employee.userId, day)
+    expect(record).toMatchObject({ timezone: 'UTC', status: 'normal' })
+    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
+  })
+
+  caseIt('C2b async import commit after a zone change computes in the frozen zone', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    await freezeDay(employee, day)
+    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
+    // The async path re-checks full-import authority from durable grants: attendance
+    // namespace admission plus a role that carries attendance:import.
+    const importRole = 'frozen_writer_importer_' + randomUUID()
+    await live.pool.query("INSERT INTO roles (id,name) VALUES ($1,'frozen writer importer')", [importRole])
+    await live.pool.query("INSERT INTO role_permissions (role_id,permission_code) VALUES ($1,'attendance:import')", [importRole])
+    await live.pool.query('INSERT INTO user_roles (user_id,role_id) VALUES ($1,$2)', [admin.userId, importRole])
+    await live.pool.query(`INSERT INTO user_namespace_admissions (user_id,namespace,enabled,source)
+      VALUES ($1,'attendance',true,'test_fixture') ON CONFLICT DO NOTHING`, [admin.userId])
+    const job = await importCommitAsync(employee.userId, day, { in: '08:50', out: '18:05' })
+    expect(job.status, JSON.stringify(job)).toBe('completed')
+    const { record } = await recordOn(employee.userId, day)
+    expect(record).toMatchObject({ timezone: 'UTC', status: 'normal' })
+    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
+  })
+
+  caseIt('C3 untokened time_correction approval on a frozen day keeps the frozen zone', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    await freezeDay(employee, day)
+    punchClock.setOnlinePunchInstantForTests(at(day, '19:00'))
+    const created = await call('/api/attendance/requests', employee.token, {
+      orgId: live.orgId, workDate: day, requestType: 'time_correction',
+      requestedInAt: at(day, '09:00'), requestedOutAt: at(day, '18:00'),
+      reason: 'synthetic untokened correction', operationId: randomUUID(),
+    })
+    expect(created.status, created.raw).toBe(201)
+    const requestId = created.json.data.request.id
+    // An old pending request carries no timezone token (same precedent as the legacy-repair suite).
+    await live.pool.query("UPDATE attendance_requests SET metadata = metadata - 'timezoneContextV1' WHERE id=$1 AND org_id=$2", [requestId, live.orgId])
+    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
+    const approved = await call(`/api/attendance/requests/${requestId}/approve`, admin.token, { orgId: live.orgId })
+    expect(approved.status, approved.raw).toBe(200)
+    const { record } = await recordOn(employee.userId, day)
+    expect(record?.timezone).toBe('UTC')
+    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
+  })
+
+  caseIt('C4 outdoor_punch approval on a frozen day keeps the frozen zone', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    const flow = await call('/api/attendance/approval-flows', admin.token, { orgId: live.orgId, name: 'frozen writer outdoor', requestType: 'outdoor_punch', isActive: true, steps: [] })
+    expect(flow.status, flow.raw).toBeLessThan(300)
+    await live.configure(admin.token, { punchPolicy: { outdoor: { requireApproval: true, requireNote: false, requirePhoto: false } } })
+    try {
+      await mustSaveDefault('UTC', at(shift(day, -1), '20:00'))
+      const inResp = await punch(employee.token, 'check_in', at(day, '09:00'))
+      expect(inResp.status, inResp.raw).toBe(200)
+      const outdoor = await punch(employee.token, 'check_out', at(day, '17:15'), { outdoor: true })
+      expect(outdoor.status, outdoor.raw).toBeLessThan(300)
+      const pending = (await live.pool.query(`SELECT id FROM attendance_requests WHERE org_id=$1 AND user_id=$2
+        AND request_type='outdoor_punch' AND status='pending'`, [live.orgId, employee.userId])).rows
+      expect(pending).toHaveLength(1)
+      const before = await recordOn(employee.userId, day)
+      expect(before.companion?.timezone).toBe('UTC')
+      await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
+      const approved = await call(`/api/attendance/requests/${pending[0].id}/approve`, admin.token, { orgId: live.orgId })
+      expect(approved.status, approved.raw).toBe(200)
+      const { record } = await recordOn(employee.userId, day)
+      expect(record?.timezone).toBe('UTC')
+    } finally {
+      await live.configure(admin.token, { punchPolicy: { outdoor: { requireApproval: false } } })
+    }
+    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
+  })
+
+  caseIt('C5 a shift with its own zone does not re-zone a day frozen in the policy zone', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    const created = await call('/api/attendance/shifts', admin.token, {
+      orgId: live.orgId, name: 'frozen writer tokyo shift', timezone: 'Asia/Tokyo', start_time: '09:00', end_time: '18:00',
+      is_overnight: false, late_grace_minutes: 0, early_grace_minutes: 0, rounding_minutes: 0, working_days: [0, 1, 2, 3, 4, 5, 6],
+    })
+    expect(created.status, created.raw).toBe(201)
+    const assigned = await call('/api/attendance/assignments', admin.token, {
+      orgId: live.orgId, userId: employee.userId, shiftId: String(created.json.data.id), startDate: day, endDate: day, isActive: true,
+    })
+    expect(assigned.status, assigned.raw).toBe(201)
+    const { recordId, companionZone } = await freezeDay(employee, day)
+    expect(companionZone).toBe('UTC')
+    const edit = await resultEdit(recordId)
+    expect(edit.status, edit.raw).toBe(200)
+    expect((await recordOn(employee.userId, day)).record?.timezone).toBe(companionZone)
+    const committed = await importCommit(employee.userId, [{ day, in: '08:50', out: '18:05' }])
+    expect(committed.status, committed.raw).toBe(200)
+    expect((await recordOn(employee.userId, day)).record?.timezone).toBe(companionZone)
+    await expectHealthy(employee, day, companionZone, 'UTC')
+  })
+
+  caseIt('C7 a day without a companion keeps today\'s behaviour, also in a mixed import batch', async () => {
+    const employee = await employeeUser()
+    const frozenDay = caseDay()
+    const plainDay = shift(frozenDay, 1)
+    await freezeDay(employee, frozenDay)
+    const seeded = await importCommit(employee.userId, [{ day: plainDay, in: '09:30', out: '18:05' }])
+    expect(seeded.status, seeded.raw).toBe(200)
+    const plain = await recordOn(employee.userId, plainDay)
+    expect(plain.record?.timezone).toBe('UTC')
+    expect(plain.companion).toBeUndefined()
+    await mustSaveDefault('Asia/Shanghai', at(plainDay, '20:00'))
+    // Frozen day first: its zone must not leak into the next row of the same batch.
+    const mixed = await importCommit(employee.userId, [
+      { day: frozenDay, in: '08:50', out: '18:05' },
+      { day: plainDay, in: '09:30', out: '18:05' },
+    ])
+    expect(mixed.status, mixed.raw).toBe(200)
+    expect((await recordOn(employee.userId, frozenDay)).record).toMatchObject({ timezone: 'UTC', status: 'normal' })
+    const reimported = await recordOn(employee.userId, plainDay)
+    expect(reimported.record?.timezone).toBe('Asia/Shanghai')
+    expect(reimported.companion).toBeUndefined()
+    // 09:30Z is late for 09:00 Asia/Shanghai (01:00Z): the day is an editable anomaly.
+    expect(reimported.record?.status).not.toBe('normal')
+    const edit = await resultEdit(String(reimported.record?.id))
+    expect(edit.status, edit.raw).toBe(200)
+    expect((await recordOn(employee.userId, plainDay)).record?.timezone).toBe('Asia/Shanghai')
+    const list = await call(`/api/attendance/records?orgId=${live.orgId}&from=${plainDay}&to=${plainDay}`, employee.token, undefined, 'GET')
+    expect(list.status, list.raw).toBe(200)
+    expect(list.json.data.items[0].attendanceTimeContext?.timezoneSource ?? 'legacy_record').toBe('legacy_record')
+    expect((await recordOn(employee.userId, plainDay)).companion).toBeUndefined()
+    await expectHealthy(employee, frozenDay, 'UTC', 'Asia/Shanghai')
+  })
+
+  caseIt('C8 an already diverged day heals on its next edit and on its next import', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    const { recordId } = await freezeDay(employee, day)
+    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
+    // Manufacture the pre-fix damage (record re-zoned to today's rule) without the guard trigger.
+    await tamperZone(recordId, 'Asia/Shanghai')
+    const broken = await call(`/api/attendance/records?orgId=${live.orgId}&from=${day}&to=${day}`, employee.token, undefined, 'GET')
+    expect(broken.status, broken.raw).toBe(409)
+    expect(codeOf(broken)).toBe('ATTENDANCE_TIMEZONE_STORED_CONTEXT_INVALID')
+    const refused = await saveDefault('UTC', at(day, '21:00'))
+    expect(refused.status, refused.raw).toBe(409)
+    expect(codeOf(refused)).toBe('ATTENDANCE_TIMEZONE_FROZEN_WINDOW_INVALID')
+    const edit = await resultEdit(recordId)
+    expect(edit.status, edit.raw).toBe(200)
+    expect((await recordOn(employee.userId, day)).record?.timezone).toBe('UTC')
+    await tamperZone(recordId, 'Asia/Shanghai')
+    const committed = await importCommit(employee.userId, [{ day, in: '08:50', out: '18:05' }])
+    expect(committed.status, committed.raw).toBe(200)
+    expect((await recordOn(employee.userId, day)).record?.timezone).toBe('UTC')
+    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
+  })
+
+  caseIt('C9 the plugin guard refuses only a write that changes a frozen zone', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    const { recordId } = await freezeDay(employee, day)
+    const plainDay = shift(day, 1)
+    const seeded = await importCommit(employee.userId, [{ day: plainDay, in: '09:00', out: '18:00' }])
+    expect(seeded.status, seeded.raw).toBe(200)
+    const plainId = String((await recordOn(employee.userId, plainDay)).record?.id)
+    const guard = companionStore.assertFrozenRecordTimezones
+    expect(typeof guard).toBe('function')
+    const trx = { query: async (sql: string, values?: unknown[]) => (await live.pool.query(sql, values ?? [])).rows }
+    await expect(guard!(trx, TestHttpError, { orgId: live.orgId, writes: [{ recordId, timezone: 'Asia/Tokyo' }] }))
+      .rejects.toMatchObject({ status: 409, code: FROZEN_CONFLICT })
+    await expect(guard!(trx, TestHttpError, { orgId: live.orgId, writes: [{ recordId, timezone: 'UTC' }] })).resolves.toBeUndefined()
+    await expect(guard!(trx, TestHttpError, { orgId: live.orgId, writes: [{ recordId: plainId, timezone: 'Asia/Tokyo' }] })).resolves.toBeUndefined()
+    await expect(guard!(trx, TestHttpError, { orgId: live.orgId, writes: [] })).resolves.toBeUndefined()
+  })
+
+  caseIt('C10 the single-row upsert refuses to re-zone a frozen day with the plugin code', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    await freezeDay(employee, day)
+    const before = await rows(employee.userId)
+    const client = await live.pool.connect()
+    let failure: any = null
+    try {
+      await client.query('BEGIN')
+      const trx = { query: async (sql: string, values?: unknown[]) => (await client.query(sql, values ?? [])).rows }
+      await plugin.__attendanceW4c2LivePunchAdaptersForTests.applyLivePunchProjectionLegacyV1(trx, {
+        orgId: live.orgId, userId: employee.userId, workDate: day, eventType: 'check_out',
+        occurredAt: at(day, '17:30'), source: 'manual', location: null, meta: null,
+        timezone: 'Asia/Tokyo', requestTimezone: 'UTC', isWorkday: true, enforceSessionOrg: false,
+      }, null)
+    } catch (error) { failure = error } finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
+    expect(failure).toMatchObject({ status: 409, code: FROZEN_CONFLICT })
+    expect(await rows(employee.userId)).toEqual(before)
+  })
+
+  caseIt('C11 the database refuses any statement that re-zones a frozen record', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    const { recordId } = await freezeDay(employee, day)
+    const plainDay = shift(day, 1)
+    const seeded = await importCommit(employee.userId, [{ day: plainDay, in: '09:00', out: '18:00' }])
+    expect(seeded.status, seeded.raw).toBe(200)
+    const plainId = String((await recordOn(employee.userId, plainDay)).record?.id)
+    const enabled = (await live.pool.query(`SELECT t.tgenabled FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+      WHERE c.relname='attendance_records' AND t.tgname='trg_ar_frozen_timezone_guard'`)).rows
+    expect(enabled).toEqual([{ tgenabled: 'O' }])
+    const constraint = { code: '23514', constraint: 'attendance_records_frozen_timezone_guard' }
+    await expect(live.pool.query("UPDATE attendance_records SET timezone='Asia/Tokyo' WHERE id=$1", [recordId])).rejects.toMatchObject(constraint)
+    await expect(live.pool.query(`INSERT INTO attendance_records (user_id, org_id, work_date, timezone, status, is_workday)
+      VALUES ($1,$2,$3,'Asia/Tokyo','normal',true)
+      ON CONFLICT (user_id, work_date, org_id) DO UPDATE SET timezone = EXCLUDED.timezone`, [employee.userId, live.orgId, day])).rejects.toMatchObject(constraint)
+    await expect(live.pool.query("UPDATE attendance_records SET timezone='UTC' WHERE id=$1", [recordId])).resolves.toBeDefined()
+    await expect(live.pool.query('UPDATE attendance_records SET updated_at=now() WHERE id=$1', [recordId])).resolves.toBeDefined()
+    await expect(live.pool.query("UPDATE attendance_records SET timezone='Asia/Tokyo' WHERE id=$1", [plainId])).resolves.toBeDefined()
+    expect((await recordOn(employee.userId, day)).record?.timezone).toBe('UTC')
+  })
+
+  // Last: enabling the policy is org-wide and is not undone.
+  caseIt('C6 multi-timezone ON: an employee-override zone stays on the frozen day', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    await mustSaveDefault('UTC', at(shift(day, -1), '20:00'))
+    await live.pool.query('INSERT INTO attendance_timezone_policies(org_id,enabled,updated_by) VALUES($1,true,$2)', [live.orgId, admin.userId])
+    await live.pool.query(`INSERT INTO attendance_employee_timezone_overrides
+      (org_id,user_id,timezone,effective_from,effective_to,created_by,updated_by)
+      VALUES($1,$2,'Asia/Tokyo',$3,NULL,$4,$4)`, [live.orgId, employee.userId, at(shift(day, -3), '00:00'), admin.userId])
+    // 09:00-18:00 Asia/Tokyo is 00:00Z-09:00Z: in on time, out early.
+    const inResp = await punch(employee.token, 'check_in', at(day, '00:00'))
+    expect(inResp.status, inResp.raw).toBe(200)
+    const outResp = await punch(employee.token, 'check_out', at(day, '08:15'))
+    expect(outResp.status, outResp.raw).toBe(200)
+    const { record, companion } = await recordOn(employee.userId, day)
+    expect(companion).toMatchObject({ timezone: 'Asia/Tokyo', rule_timezone: 'Asia/Tokyo', record_id: record?.id })
+    const edit = await resultEdit(String(record?.id))
+    expect(edit.status, edit.raw).toBe(200)
+    expect((await recordOn(employee.userId, day)).record?.timezone).toBe('Asia/Tokyo')
+    const committed = await importCommit(employee.userId, [{ day, in: '00:00', out: '09:05' }])
+    expect(committed.status, committed.raw).toBe(200)
+    expect((await recordOn(employee.userId, day)).record).toMatchObject({ timezone: 'Asia/Tokyo', status: 'normal' })
+    await expectHealthy(employee, day, 'Asia/Tokyo', 'UTC')
+  })
+})
