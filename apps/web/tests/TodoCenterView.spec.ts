@@ -669,6 +669,33 @@ describe('todo center view', () => {
       quick.viewer.mockReset().mockResolvedValue('me')
     })
 
+    it.each(['late detail', 'confirmation'])('retires a %s when a refresh removes task access', async scenario => {
+      let finish!: (value: unknown) => void
+      if (scenario === 'late detail') {
+        quick.get.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      } else {
+        quick.get.mockResolvedValueOnce({ kind: 'ok', task: { ...detail, completionMode: 'any' } })
+      }
+      const root = await mountView()
+      button(root).click()
+      await flushUi(10)
+      expect(quick.get).toHaveBeenCalledTimes(1)
+      if (scenario === 'confirmation') expect(confirm(root)).not.toBeNull()
+
+      getTodoItemsSpy.mockResolvedValueOnce({ items: [], sources: { approval: 'ok' } })
+      capturedOnCountsUpdated!({ count: 0, sources: { approval: 'ok' } })
+      await flushUi(8)
+      expect(root.querySelector('a[href="/tasks/tsk_1"]')).toBeNull()
+
+      capturedOnCountsUpdated!({ count: 1, sources: { task: 'ok' } })
+      await flushUi(8)
+      if (scenario === 'late detail') finish({ kind: 'ok', task: detail })
+      await flushUi(10)
+      expect(quick.post).not.toHaveBeenCalled()
+      expect(confirm(root)).toBeNull()
+      expect(button(root).disabled).toBe(false)
+    })
+
     it('keeps details separate and reloads personal pending even if the team is not done', async () => {
       const root = await mountView()
       expect(button(root).closest('a')).toBeNull()

@@ -391,6 +391,7 @@ function applyResult(response: TodoItemsResponse | null): void {
     groups.value = []
     return
   }
+  if (!('task' in response.sources)) reset()
   loadFailed.value = false
   groups.value = Object.entries(response.sources).map(([source, status]) => ({
     source,

@@ -9,3 +9,7 @@ A user can complete their own pending assignment from a task row. The title stil
 | B2.3 Result | A successful personal completion may leave an all-mode task open. Refresh the list and counts for the current viewer. Preserve search, source and sort when integrated with the work center. A failed refresh never implies an empty list. |
 | B2.4 Races | One in-flight operation. On access loss, conflict or an uncertain response, re-read without repeating the write. Account changes and unmount retire old requests, including delayed authorization failures. |
 | B2.5 Evidence | Focused task and to-do tests, real database negative controls, Chromium, Firefox and WebKit with synthetic users. Verify both main and the work center combination. |
+
+### B5 · Retire actions when a source disappears
+
+A current, successful inbox read that no longer offers the task source retires pending task detail reads and confirmations. A late detail response cannot submit, and a restored row with the same ID needs a new confirmation. Ignore superseded reads. The server remains responsible for authorizing every write.
