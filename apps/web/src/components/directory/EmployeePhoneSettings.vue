@@ -3,7 +3,7 @@
     <header>
       <div>
         <small>{{ member ? '员工通讯录 · 个人设置' : '员工通讯录 · 企业设置' }}</small>
-        <h2 id="phone-title">{{ member ? (member.name || '未填写姓名') + '的手机号' : '企业手机号设置' }}</h2>
+        <h2 id="phone-title">{{ member ? (member.name || '未填写姓名') + '的手机号' : groupsMode ? '部门与角色规则' : '企业手机号设置' }}</h2>
         <small v-if="member">成员 ID {{ member.id }}</small>
       </div>
       <button type="button" :disabled="busy === 'PUT'" @click="cancel">取消</button>
@@ -11,7 +11,10 @@
     <div ref="content" class="content">
       <p v-if="busy === 'GET'" role="status">正在读取当前设置…</p>
       <fieldset v-else-if="settings" :disabled="!!busy">
-        <template v-if="member">
+        <EmployeePhoneGroups
+          v-if="'groups' in settings" ref="groupEditor" v-model="settings.groups"
+          :catalog="settings" :levels="levels" />
+        <template v-else-if="member">
           <section>
             <h3>通讯录号码 <small>{{ settings.published ? '已公布' : '未公布' }}</small></h3>
             <div class="row">
@@ -30,7 +33,7 @@
             <h3>可见范围</h3>
             <div class="row">
               <select v-model="scope" aria-label="可见范围">
-                <option value="inherit">沿用企业默认（{{ levels[settings.defaultLevel] }}）</option>
+                <option value="inherit">沿用分组及企业规则</option>
                 <option value="custom">设置个人例外</option>
               </select>
               <label v-if="scope === 'custom'">其他人
@@ -39,8 +42,9 @@
                 </select>
               </label>
             </div>
-            <p v-if="scope === 'inherit' && settings.rule" class="warning">保存将删除个人例外并恢复企业默认，可能扩大可见范围。</p>
-            <p v-if="scope === 'custom'">个人例外覆盖企业默认。名单外的同事按“其他人”显示。</p>
+            <p v-if="scope === 'inherit' && settings.rule" class="warning">保存将删除个人例外，可能扩大可见范围。</p>
+            <p v-if="scope === 'inherit'">优先使用部门与角色规则，未命中时才恢复企业默认（{{ levels[settings.defaultLevel] }}）。</p>
+            <p v-if="scope === 'custom'">个人例外覆盖分组和企业规则。名单外的同事按“其他人”显示。</p>
             <div v-for="(viewer, i) in scope === 'custom' ? rule.viewers : []" :key="viewer.id" class="entry">
               <span>{{ labels.get(viewer.id) || viewer.id }}</span>
               <select v-model="viewer.level" aria-label="查看权限">
@@ -76,12 +80,19 @@
           <select v-model="defaultLevel" aria-label="企业默认">
             <option v-for="(label, level) in levels" :key="level" :value="level">{{ label }}</option>
           </select>
-          <p>仅影响本组织已公布且没有个人例外的号码。脱敏时只显示末四位，无法直接拨号。</p>
+          <p>仅影响已公布、没有个人例外且未命中分组规则的号码。脱敏时只显示末四位，无法直接拨号。</p>
         </section>
       </fieldset>
       <section v-if="preview" class="preview" role="status">
         <h3>保存后{{ member ? '的可见人数' : '的可见人次' }}</h3>
         <div class="counts"><span v-for="(label, level) in levels" :key="level">{{ label }} <b>{{ preview[level] }}</b></span></div>
+        <p v-if="preview.conflicts" class="warning">规则冲突 {{ preview.conflicts }} 人次，按更严格的方式显示。</p>
+        <p v-if="preview.empty" class="warning">空交集 {{ preview.empty }} 张名片，规则叠加后无人可见。</p>
+        <p v-if="preview.unresolved" class="warning">关系不明 {{ preview.unresolved }} 人次，号码已按隐藏处理。</p>
+        <template v-if="(preview.reconfirm ?? 0) > 0">
+          <p class="warning">有 {{ preview.reconfirm }} 项角色授权需要重新确认</p>
+          <label><input v-model="reviewed" type="checkbox" :disabled="!!busy">我已重新核对并确认角色授权</label>
+        </template>
         <p v-if="preview.viewerLevel">{{ labels.get(viewerId) }}，{{ resultText[preview.viewerLevel] }}。</p>
         <p :class="{ warning: preview.expanded > 0 }">可见范围扩大 {{ preview.expanded }}，缩小 {{ preview.reduced }}。请核对后再保存。</p>
       </section>
@@ -89,8 +100,8 @@
     </div>
     <footer>
       <button v-if="!settings" :disabled="!!busy" @click="load">重新读取</button>
-      <button v-else-if="preview" class="primary" :disabled="!!busy" @click="submit('PUT')">确认保存</button>
-      <button v-else class="primary" :disabled="!!busy" @click="submit('POST')">预览影响</button>
+      <button v-else-if="preview" class="primary" :disabled="!!busy || groupEditor?.invalid || !approved" @click="submit('PUT')">确认保存</button>
+      <button v-else class="primary" :disabled="!!busy || groupEditor?.invalid" @click="submit('POST')">预览影响</button>
     </footer>
   </dialog>
 </template>
@@ -98,6 +109,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { apiFetch } from '../../utils/api'
+import EmployeePhoneGroups, { type GroupSettings } from './EmployeePhoneGroups.vue'
 
 const levels = { hidden: '隐藏', masked: '脱敏', full: '完整' }
 const resultText = { hidden: '看不到号码', masked: '只能看到末四位', full: '可查看完整号码' }
@@ -105,14 +117,18 @@ type Level = keyof typeof levels
 type Person = { id: string; name: string | null; department: string | null; position: string | null }
 type Rule = { other: Level; viewers: { id: string; level: Level }[] }
 type Settings = { version: number; published: boolean; defaultLevel: Level; rule: Rule | null }
-type Preview = Record<Level, number> & { proof: string; expanded: number; reduced: number; viewerLevel?: Level }
+type Preview = Record<Level, number> & {
+  proof: string; expanded: number; reduced: number; viewerLevel?: Level
+  conflicts?: number; empty?: number; unresolved?: number; reconfirm?: number
+}
 
-const props = defineProps<{ member?: Person; people: Person[]; current: () => boolean }>()
+const props = defineProps<{ groupsMode?: boolean; member?: Person; people: Person[]; current: () => boolean }>()
 const emit = defineEmits<{ cancel: [stale: boolean]; saved: [] }>()
 let cardStale = false
 const dialog = ref<HTMLDialogElement>()
 const content = ref<HTMLElement>()
-const settings = ref<Settings>()
+const settings = ref<Settings | GroupSettings>()
+const groupEditor = ref<InstanceType<typeof EmployeePhoneGroups>>()
 const defaultLevel = ref<Level>('hidden')
 const rule = ref<Rule>({ other: 'hidden', viewers: [] })
 const scope = ref<'inherit' | 'custom'>('inherit')
@@ -126,6 +142,9 @@ const page = ref(1)
 const pages = ref(1)
 const busy = ref('')
 const preview = ref<Preview>()
+const reviewed = ref(false)
+const approved = computed(() => !!preview.value && ((preview.value.reconfirm ?? 0) === 0 || reviewed.value))
+watch(preview, () => { reviewed.value = false }, { flush: 'sync' })
 const error = ref('')
 const path = '/api/employee-directory/phone-settings'
 const controller = new AbortController()
@@ -137,6 +156,7 @@ const options = { cache: 'no-store', signal: controller.signal, assertSession } 
 
 const draft = computed(() => {
   const version = settings.value?.version
+  if (settings.value && 'groups' in settings.value) return { version, groups: settings.value.groups }
   if (!props.member) return { version, defaultLevel: defaultLevel.value }
   return {
     version, memberId: props.member.id, viewerId: viewerId.value || undefined,
@@ -157,10 +177,16 @@ async function load() {
   busy.value = 'GET'
   error.value = ''
   try {
-    const response = await apiFetch(path + (props.member ? '?memberId=' + encodeURIComponent(props.member.id) : ''), options)
+    const query = props.groupsMode ? '?scope=groups' : props.member ? '?memberId=' + encodeURIComponent(props.member.id) : ''
+    const response = await apiFetch(path + query, options)
     const payload = await response.json()
     if (!current()) return
     if (!response.ok || !payload.ok) throw new Error('SETTINGS_UNAVAILABLE')
+    if (props.groupsMode) {
+      if (!Array.isArray(payload.data?.groups)) throw new Error('SETTINGS_UNAVAILABLE')
+      settings.value = payload.data
+      return
+    }
     const data: Settings = payload.data
     settings.value = data
     defaultLevel.value = data.defaultLevel
@@ -198,7 +224,7 @@ async function search(next: number) {
 }
 
 async function submit(method: 'POST' | 'PUT') {
-  if (busy.value || !settings.value || (method === 'PUT' && !preview.value)) return
+  if (busy.value || !settings.value || groupEditor.value?.invalid || (method === 'PUT' && !approved.value)) return
   if (action.value === 'publish' && !/^\+?[0-9]{7,15}$/.test(phone.value)) {
     error.value = '请输入 7 至 15 位数字，可在开头添加 + 号。'
     return

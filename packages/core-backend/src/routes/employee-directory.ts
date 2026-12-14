@@ -1,6 +1,9 @@
 import { Router, type Request, type Response } from 'express'
 import { activeMembers, actorQuery } from '../employee-directory/members'
 import { directoryPhoneEnabled, directoryCard } from '../employee-directory/phone-policy'
+import { prepareGroups } from '../employee-directory/phone-groups'
+import { phoneRelations } from '../employee-directory/phone-relations'
+import { parseGroups } from '../employee-directory/phone-selectors'
 import { phoneSettings, PhoneSettingsError } from '../employee-directory/phone-settings'
 import { query } from '../db/pg'
 import { authenticate } from '../middleware/auth'
@@ -27,7 +30,11 @@ export function employeeDirectoryRouter() {
     try {
       const enabled = directoryPhoneEnabled()
       const phoneFields = enabled ? `, contacts.directory_phone, contacts.phone_rule,
-        (SELECT default_level FROM directory_phone_policies WHERE org_id = $1) AS default_level` : ''
+        (SELECT COALESCE(group_default,default_level) FROM directory_phone_policies WHERE org_id = $1) AS default_level` : ''
+      const rules = enabled ? `, (SELECT group_rules FROM directory_phone_policies WHERE org_id=$1) AS groups,
+        (SELECT group_bindings FROM directory_phone_policies WHERE org_id=$1) AS bindings,
+        CASE WHEN EXISTS (SELECT 1 FROM directory_phone_policies WHERE org_id=$1 AND group_rules <> '[]'::jsonb)
+          THEN (${phoneRelations}) END AS relations` : ''
       const result = await query(`WITH members AS (${activeMembers}), actor AS (${actorQuery()}),
         visible AS (SELECT members.id, members.name, members.department, members.position, contacts.work_email AS "workEmail"${phoneFields}
           FROM members LEFT JOIN directory_member_contacts contacts ON contacts.user_id = members.id AND contacts.org_id = $1
@@ -38,12 +45,14 @@ export function employeeDirectoryRouter() {
         SELECT actor.manager AS "canPublish", (SELECT count(*)::int FROM matches) AS total,
           ARRAY(SELECT DISTINCT department FROM visible WHERE trim(department) <> '' ORDER BY department) AS departments,
           COALESCE((SELECT json_agg(p ORDER BY p.name,p.id) FROM
-            (SELECT * FROM matches ORDER BY name,id LIMIT $5 OFFSET $6) p),'[]'::json) AS items
+            (SELECT * FROM matches ORDER BY name,id LIMIT $5 OFFSET $6) p),'[]'::json) AS items${rules}
         FROM actor`, [req.authenticatedTenantId, req.user!.id, q.trim(), department, PAGE_SIZE, (Number(page) - 1) * PAGE_SIZE])
       if (!result.rows.length) return jsonError(res, 403, 'SESSION_ORG_NOT_MEMBER')
-      const data = result.rows[0]
+      const { groups, bindings, relations, ...data } = result.rows[0]
       if (enabled) {
-        data.items = data.items.map((row: Record<string, unknown>) => directoryCard(row, String(req.user!.id)))
+        const parsed = parseGroups(groups)
+        const policy = parsed && relations ? prepareGroups(parsed, relations, bindings) : parsed ? undefined : null
+        data.items = data.items.map((row: Record<string, unknown>) => directoryCard(row, String(req.user!.id), policy))
         if (data.canPublish) data.canManagePhone = true
       }
       return jsonOk(res, { ...data, page: Number(page), pageSize: PAGE_SIZE })

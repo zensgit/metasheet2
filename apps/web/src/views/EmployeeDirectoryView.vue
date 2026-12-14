@@ -10,6 +10,7 @@
       </select></label>
       <button :disabled="saving">查询</button>
       <button v-if="canManagePhone" type="button" class="secondary phone-default" :disabled="saving" @click="openPhone()">企业手机号设置</button>
+      <button v-if="canManagePhone" type="button" class="secondary" :disabled="saving" @click="openPhone(undefined, true)">部门与角色规则</button>
     </form>
     <p v-if="message" role="status">{{ message }}</p>
     <p v-if="loading" role="status">正在读取通讯录…</p>
@@ -49,7 +50,7 @@
       </nav>
     </template>
     <EmployeePhoneSettings
-      v-if="phoneEdit" :member="phoneEdit.member" :people="members"
+      v-if="phoneEdit" :groups-mode="phoneEdit.groupsMode" :member="phoneEdit.member" :people="members"
       :current="phoneEdit.current" @cancel="cancelPhoneEdit" @saved="phoneSaved" />
   </component>
 </template>
@@ -90,7 +91,7 @@ const loading = ref(true)
 const readError = ref('')
 const canPublish = ref(false)
 const canManagePhone = ref(false)
-const phoneEdit = ref<{ member?: Member; current: () => boolean } | null>(null)
+const phoneEdit = ref<{ member?: Member; groupsMode: boolean; current: () => boolean } | null>(null)
 const editing = ref('')
 const email = ref('')
 const message = ref('')
@@ -189,11 +190,11 @@ async function load() {
     if (current()) loading.value = false
   }
 }
-function openPhone(member?: Member) {
+function openPhone(member?: Member, groupsMode = false) {
   const { current } = directoryRequest()
   if (!current()) return syncSession()
   message.value = ''
-  phoneEdit.value = { member, current }
+  phoneEdit.value = { member, groupsMode, current }
 }
 function cancelPhoneEdit(stale: boolean) {
   phoneEdit.value = null

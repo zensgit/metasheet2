@@ -127,6 +127,7 @@ it.each([true, false])('only links validated full numbers and never renders malf
   expect(root.textContent?.includes('成员 ID')).toBe(!compact)
   expect(!!button('管理手机号')).toBe(!compact)
   expect(!!button('企业手机号设置')).toBe(!compact)
+  expect(!!button('部门与角色规则')).toBe(!compact)
 })
 
 const fullNumber = '+10000000000'
@@ -362,7 +363,7 @@ it('locks the email draft and competing editors while publishing a work email', 
   await nextTick()
   expect(request.mock.calls[1][1]?.method).toBe('PUT')
   expect(draft.disabled).toBe(true)
-  for (const label of ['公布工作邮箱', '管理手机号', '企业手机号设置', '下一页', '查询']) {
+  for (const label of ['公布工作邮箱', '管理手机号', '企业手机号设置', '部门与角色规则', '下一页', '查询']) {
     expect(button(label).disabled).toBe(true)
     button(label).click()
   }
@@ -588,6 +589,164 @@ it('keeps an existing number private in the editor and warns before reverting to
   button('取消').click()
   await nextTick()
   expect(request).toHaveBeenCalledTimes(3)
+})
+
+const deptId = '11111111-1111-4111-8111-111111111111'
+const groupSettings = {
+  version: 5, unresolved: 1, groups: [],
+  departments: [{ id: deptId, name: '制造部' }, { id: '22222222-2222-4222-8222-222222222222', name: '制造部' }],
+  roles: [
+    { id: 'quality', name: '质检员', members: [{ id: 'a', name: '甲' }, { id: 'b', name: '乙' }] },
+    { id: 'lead', name: '组长', members: [{ id: 'a', name: '甲' }] },
+  ],
+}
+const groupImpact = { ...impact, conflicts: 2, empty: 1, unresolved: 3 }
+
+async function openGroups() {
+  manage()
+  await vi.waitFor(() => expect(button('部门与角色规则')).toBeTruthy())
+  button('部门与角色规则').click()
+  await vi.waitFor(() => expect(button('添加规则')).toBeTruthy())
+  expect(String(request.mock.calls[1][0])).toContain('/phone-settings?scope=groups')
+  expect(root.querySelector('dialog input[type=tel]')).toBeNull()
+}
+
+it('requires explicit role members, previews conflicts and only saves the previewed group rules', async () => {
+  request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply(groupSettings))
+    .mockResolvedValueOnce(reply(groupImpact)).mockResolvedValueOnce(reply(groupImpact))
+    .mockResolvedValueOnce(reply({ saved: true, version: 6 })).mockResolvedValueOnce(phoneList())
+  await openGroups()
+  expect(root.querySelector('dialog')?.textContent).toContain('关系失效')
+  button('添加规则').click()
+  await nextTick()
+  expect(button('预览影响').disabled).toBe(true)
+  const deptLabels = Array.from(root.querySelectorAll('select[aria-label="名片部门"] option')).map(o => o.textContent)
+  expect(new Set(deptLabels).size).toBe(3)
+  await select('名片部门', deptId)
+  await select('查看范围', 'role')
+  await select('查看角色', 'quality')
+  const boxes = () => Array.from(root.querySelectorAll<HTMLInputElement>('dialog input[type=checkbox]'))
+  expect(boxes().map(box => box.checked)).toEqual([false, false])
+  expect(button('预览影响').disabled).toBe(true)
+  boxes()[0].checked = true
+  boxes()[0].dispatchEvent(new Event('change'))
+  await nextTick()
+  await select('查看角色', 'lead')
+  expect(boxes().map(box => box.checked)).toEqual([false])
+  boxes()[0].checked = true
+  boxes()[0].dispatchEvent(new Event('change'))
+  await select('显示方式', 'full')
+  button('添加查看范围').click()
+  await nextTick()
+  expect(button('预览影响').disabled).toBe(false)
+  button('预览影响').click()
+  await vi.waitFor(() => expect(button('确认保存')).toBeTruthy())
+  const dialog = root.querySelector('dialog')!
+  expect(dialog.textContent).toContain('规则冲突 2')
+  expect(dialog.textContent).toContain('空交集 1')
+  expect(dialog.textContent).toContain('关系不明 3')
+  await select('其他人', 'masked')
+  expect(button('确认保存')).toBeUndefined()
+  button('预览影响').click()
+  await vi.waitFor(() => expect(button('确认保存')).toBeTruthy())
+  button('确认保存').click()
+  await vi.waitFor(() => expect(root.querySelector('dialog')).toBeNull())
+  const body = {
+    version: 5,
+    groups: [{ owner: { kind: 'department', id: deptId }, viewers: [
+      { kind: 'role', id: 'lead', members: ['a'], level: 'full' },
+      { kind: 'sameDepartment', level: 'hidden' },
+    ], other: 'masked' }],
+  }
+  expect(request.mock.calls.slice(3, 5).map(([, init]) => JSON.parse(String(init?.body))))
+    .toEqual([body, { ...body, proof: impact.proof }])
+})
+
+it('blocks stale role members, previews clearing multiple groups and discards a stale proof', async () => {
+  const group = { owner: { kind: 'role', id: 'lead', members: ['departed'] }, viewers: [{ kind: 'manager', level: 'full' }], other: 'hidden' }
+  request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply({
+    ...groupSettings, groups: [group, { ...group, owner: { kind: 'all' } }],
+  })).mockResolvedValueOnce(reply(groupImpact)).mockResolvedValueOnce(Response.json({ ok: false }, { status: 409 }))
+  await openGroups()
+  expect(button('预览影响').disabled).toBe(true)
+  expect(root.querySelector('dialog')?.textContent).toContain('成员已失效')
+  button('重新勾选').click()
+  await nextTick()
+  const box = root.querySelector<HTMLInputElement>('dialog input[type="checkbox"]')!
+  expect(box.checked).toBe(false)
+  expect(button('预览影响').disabled).toBe(true)
+  box.checked = true
+  box.dispatchEvent(new Event('change'))
+  await nextTick()
+  expect(button('预览影响').disabled).toBe(false)
+  button('清空规则').click()
+  await nextTick()
+  expect(root.querySelector('dialog')?.textContent).toContain('恢复企业默认')
+  button('预览影响').click()
+  await vi.waitFor(() => expect(button('确认保存')).toBeTruthy())
+  expect(JSON.parse(String(request.mock.calls[2][1]?.body))).toEqual({ version: 5, groups: [] })
+  button('确认保存').click()
+  await vi.waitFor(() => expect(button('重新读取')).toBeTruthy())
+  expect(button('确认保存')).toBeUndefined()
+})
+
+it('requires reselecting a returning role member independently in every previously saved scope', async () => {
+  const role = { kind: 'role', id: 'lead', members: ['a'] }
+  request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply({
+    ...groupSettings,
+    roles: [{ id: 'lead', name: '组长', members: [{ id: 'a', name: '甲', needsReview: true }] }],
+    groups: [{ owner: role, viewers: [{ ...role, level: 'full' }], other: 'hidden' }],
+  }))
+  await openGroups()
+  const resetButtons = () => Array.from(root.querySelectorAll('button')).filter(b => b.textContent === '重新勾选')
+  const boxes = () => root.querySelectorAll<HTMLInputElement>('.checks input')
+  expect(resetButtons()).toHaveLength(2)
+  expect(button('预览影响').disabled).toBe(true)
+  resetButtons()[0].click()
+  await nextTick()
+  expect(boxes()[0].checked).toBe(false)
+  boxes()[0].checked = true
+  boxes()[0].dispatchEvent(new Event('change'))
+  await nextTick()
+  expect(resetButtons()).toHaveLength(1)
+  expect(button('预览影响').disabled).toBe(true)
+  for (const value of [false, true]) {
+    boxes()[1].checked = value
+    boxes()[1].dispatchEvent(new Event('change'))
+    await nextTick()
+  }
+  expect(resetButtons()).toHaveLength(0)
+  expect(button('预览影响').disabled).toBe(false)
+})
+
+it('requires a separate confirmation for each preview that renews role access', async () => {
+  const group = { owner: { kind: 'all' }, viewers: [{ kind: 'role', id: 'lead', members: ['a'], level: 'full' }], other: 'hidden' }
+  const preview = { ...groupImpact, reconfirm: 2 }
+  request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply({ ...groupSettings, groups: [group] }))
+    .mockResolvedValueOnce(reply(preview)).mockResolvedValueOnce(reply(preview))
+    .mockResolvedValueOnce(reply({ saved: true, version: 6 })).mockResolvedValueOnce(phoneList())
+  await openGroups()
+  for (const other of ['hidden', 'masked']) {
+    await select('其他人', other)
+    expect(button('确认保存')).toBeUndefined()
+    button('预览影响').click()
+    await vi.waitFor(() => expect(button('确认保存')).toBeTruthy())
+    expect(root.querySelector('.preview')?.textContent).toContain('有 2 项角色授权需要重新确认')
+    const acknowledge = root.querySelector<HTMLInputElement>('.preview input[type="checkbox"]')!
+    expect(acknowledge.checked).toBe(false)
+    expect(button('确认保存').disabled).toBe(true)
+    button('确认保存').click()
+    expect(request.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
+    acknowledge.checked = true
+    acknowledge.dispatchEvent(new Event('change'))
+    await nextTick()
+    expect(button('确认保存').disabled).toBe(false)
+  }
+  button('确认保存').click()
+  await vi.waitFor(() => expect(root.querySelector('dialog')).toBeNull())
+  expect(JSON.parse(String(request.mock.calls[4][1]?.body))).toEqual({
+    version: 5, groups: [{ ...group, other: 'masked' }], proof: preview.proof,
+  })
 })
 
 it('focuses the selected email editor and returns to that member even with identical names and phone controls', async () => {
