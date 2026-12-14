@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { Logger } from '../../src/core/logger'
+import { getWorkdayCalendarRegistry } from '../../src/core/workday-calendar-port'
 import type { AttendanceW4LiveScheduledBoundaryV1 } from '../../src/attendance/w4c2-live-scheduled-boundary'
 import { attachOwnedPoolTerminationHandler } from '../helpers/scratch-database'
 import {
@@ -158,6 +159,325 @@ describe('AOI-3 admin config through HTTP and PostgreSQL', () => {
       }
     }
   }, 60_000)
+
+  describe('AOI-8 org without a default rule', () => {
+    const foreignRule = randomUUID()
+    const groupId = randomUUID()
+    const shiftId = randomUUID()
+    const day = '2040-02-14' // Tuesday, a built-in working day
+    const range = 'from=' + day + '&to=' + day
+    const required = 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED'
+    const expectRequired = (reply: Awaited<ReturnType<typeof send>>) => {
+      expect(reply.status, reply.body.error?.code).toBe(422)
+      expect(reply.body.error.code).toBe(required)
+    }
+    const queryDb = { query: async (sql: string, binds?: unknown[]) => (await pool.query(sql, binds)).rows }
+
+    beforeAll(async () => {
+      expect((await pool.query('SELECT id FROM attendance_rules WHERE org_id=$1 AND is_default', [other.orgId])).rows).toEqual([])
+      await pool.query(
+        `INSERT INTO attendance_rules
+           (id, org_id, name, timezone, working_days, severe_late_threshold_minutes, absence_late_threshold_minutes, is_default)
+         VALUES ($1, 'default', 'foreign fixture', 'Asia/Tokyo', '[0]', 75, 90, true)`, [foreignRule],
+      )
+      await pool.query("INSERT INTO attendance_groups (id,org_id,name) VALUES ($1,$2,'AOI-8 group')", [groupId, other.orgId])
+      await pool.query('INSERT INTO attendance_group_members (group_id,org_id,user_id) VALUES ($1,$2,$3)', [groupId, other.orgId, other.userId])
+      await pool.query("INSERT INTO attendance_shifts (id,org_id,name) VALUES ($1,$2,'AOI-8 shift')", [shiftId, other.orgId])
+    })
+
+    afterAll(async () => {
+      await pool.query('DELETE FROM attendance_group_members WHERE group_id=$1', [groupId])
+      await pool.query('DELETE FROM attendance_groups WHERE id=$1', [groupId])
+      await pool.query('DELETE FROM attendance_shifts WHERE id=$1', [shiftId])
+      await pool.query('DELETE FROM attendance_rules WHERE id=$1', [foreignRule])
+    })
+
+    it('GET rules/default returns the built-in rule without a foreign id and still borrows with enforcement off', async () => {
+      const missing = await send(other, 'GET', 'rules/default')
+      expect(missing.status).toBe(200)
+      expect(missing.body.data).toEqual({
+        orgId: other.orgId, name: 'Default', timezone: 'UTC', workStartTime: '09:00', workEndTime: '18:00',
+        lateGraceMinutes: 10, earlyGraceMinutes: 10, severeLateThresholdMinutes: 30, absenceLateThresholdMinutes: 60,
+        roundingMinutes: 5, workingDays: [1, 2, 3, 4, 5], isDefault: true,
+      })
+      const own = await send(actor, 'GET', 'rules/default')
+      expect(own.status).toBe(200)
+      expect(own.body.data).toMatchObject({ id: expect.any(String), orgId: actor.orgId })
+      try {
+        await activate(false)
+        const borrowed = await send(other, 'GET', 'rules/default')
+        expect(borrowed.status).toBe(200)
+        expect(borrowed.body.data).toMatchObject({ id: foreignRule, orgId: 'default', timezone: 'Asia/Tokyo', workingDays: [0] })
+        expect((await send(actor, 'GET', 'rules/default')).raw).toBe(own.raw)
+      } finally {
+        await activate(true)
+      }
+    })
+
+    it.each(['rules/me', 'timezone-policy'])('GET %s keeps its existing 422 code', async route => {
+      expectRequired(await send(other, 'GET', route))
+    })
+
+    it('GET effective-calendar stays strict for a fresh self date', async () => {
+      expectRequired(await send(other, 'GET', 'effective-calendar?' + range + '&userId=' + other.userId))
+    })
+
+    it.each(['groupId', 'orgOnly'])('GET effective-calendar uses the built-in calendar in %s mode', async mode => {
+      const selector = mode === 'groupId' ? 'groupId=' + groupId : 'orgOnly=true'
+      const response = await send(other, 'GET', 'effective-calendar?' + range + '&' + selector)
+      expect(response.status, response.body.error?.code).toBe(200)
+      expect(response.body.data).toMatchObject({ mode, timezone: 'UTC', items: [{ date: day, effective: { isWorkingDay: true } }] })
+    })
+
+    it('POST effective-calendar/preview renders the built-in calendar', async () => {
+      const result = await send(other, 'POST', 'effective-calendar/preview', { from: day, to: day, orgOnly: true })
+      expect(result.status, result.body.error?.code).toBe(200)
+      expect(result.body.data).toMatchObject({ mode: 'orgOnly', timezone: 'UTC', items: [{ date: day, effective: { isWorkingDay: true } }] })
+    })
+
+    it('team availability renders a member in a group without a stored rule', async () => {
+      const result = await send(other, 'GET', 'team-availability?' + range + '&groupId=' + groupId)
+      expect(result.status, result.body.error?.code).toBe(200)
+      expect(result.body.data).toMatchObject({
+        members: 1, items: [{ date: day, userId: other.userId, state: 'scheduled' }],
+        summary: [{ date: day, scheduled: 1, rest: 0, availableFormal: 1 }],
+      })
+    })
+
+    it('rule-set and comprehensive-hours previews calculate using the built-in working day', async () => {
+      const ruleSet = await send(other, 'POST', 'rule-sets/preview', {
+        events: [{ userId: other.userId, eventType: 'check_in', occurredAt: day + 'T09:00:00Z', workDate: day }],
+      })
+      expect(ruleSet.status, ruleSet.body.error?.code).toBe(200)
+      expect(ruleSet.body.data.preview).toMatchObject([{ workDate: day, isWorkingDay: true }])
+      const hours = await send(other, 'POST', 'comprehensive-hours/preview', {
+        metric: 'planned', enforcement: 'warn', capMinutes: 1000, userId: other.userId,
+        period: { type: 'custom_range', from: day, to: day },
+      })
+      expect(hours.status, hours.body.error?.code).toBe(200)
+      expect(hours.body.data.rows).toMatchObject([{ userId: other.userId, plannedMinutes: 540 }])
+    })
+
+    it('the shift-cap projection computes the explicit shift without requiring a stored rule', async () => {
+      const priorSettings = await snapshotAttendanceSettingsRow(pool)
+      try {
+        await fixture.configure(operatorToken, {
+          shiftCompliance: { enforcement: 'block', dailyMaxMinutes: 60 },
+        })
+        const result = await send(other, 'POST', 'assignments', {
+          userId: other.userId, shiftId, startDate: day, endDate: day,
+        })
+        expect(result.status, result.body.error?.code).toBe(422)
+        expect(result.body.error).toMatchObject({ code: 'SHIFT_COMPLIANCE_CAP_EXCEEDED', projectedMinutes: 540 })
+        expect((await pool.query('SELECT id FROM attendance_shift_assignments WHERE shift_id=$1', [shiftId])).rows).toEqual([])
+      } finally {
+        await pool.query('DELETE FROM attendance_shift_assignments WHERE shift_id=$1', [shiftId])
+        await restoreAttendanceSettingsRow(pool, priorSettings)
+        punchPlugin.resetAttendanceSettingsCacheForTests()
+      }
+    })
+
+    it.each([
+      ['preview', day + 'T23:00:00Z'], // R28257r: normalize the absolute import instant
+      ['preview', day], // R43506: pre-normalized import day
+      ['commit', day], // R29464: commit worker
+    ])('import %s for %s requires an org rule', async (operation, workDate) => {
+      const result = await send(other, 'POST', 'import/' + operation, {
+        rows: [{ workDate, userId: other.userId, fields: { checkIn: '09:00' } }],
+      })
+      expectRequired(result)
+      expect((await pool.query('SELECT id FROM attendance_import_batches WHERE org_id=$1', [other.orgId])).rows).toEqual([])
+    })
+
+    it('import preview still uses the borrowed Tokyo rule for the date and punch instant with enforcement off', async () => {
+      try {
+        await activate(false)
+        const preview = await send(other, 'POST', 'import/preview', {
+          rows: [{ userId: other.userId, workDate: day + 'T23:00:00Z', fields: { firstInAt: '09:00' } }],
+        })
+        expect(preview.status, preview.body.error?.code).toBe(200)
+        expect(preview.body.data.items).toMatchObject([{
+          userId: other.userId, workDate: '2040-02-15', firstInAt: '2040-02-15T00:00:00.000Z', isWorkday: false,
+        }])
+      } finally {
+        await activate(true)
+      }
+    })
+
+    it('dispatch creation in shadow posture requires an org rule for the unfrozen attribution snapshot', async () => {
+      // The rollout-state audit is immutable. Use a dedicated org in this suite's disposable DB.
+      const orgId = randomUUID()
+      const scheduleGroupId = randomUUID()
+      const targetShiftId = randomUUID()
+      const flowId = randomUUID()
+      const priorAllowlist = process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED
+      const workDate = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
+      try {
+        await pool.query('INSERT INTO user_orgs (user_id,org_id,is_active) VALUES ($1,$2,true)', [other.userId, orgId])
+        const minted = await fixture.request(
+          '/api/auth/dev-token?userId=' + other.userId + '&tenantId=' + orgId + '&roles=viewer&perms=attendance:admin',
+          undefined, undefined, 'GET',
+        )
+        expect(minted.status).toBe(200)
+        await pool.query(
+          `INSERT INTO attendance_calculation_rollout_state
+             (org_id,state,engine_version,reason_code,actor_id,version,scope)
+           VALUES ($1,'legacy','AOI-8','TEST_FIXTURE',$2,1,'synthetic_staging')`, [orgId, other.userId],
+        )
+        await pool.query(
+          "UPDATE attendance_calculation_rollout_state SET state='shadow', prior_state='legacy', version=2 WHERE org_id=$1",
+          [orgId],
+        )
+        process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED = orgId
+        await pool.query(
+          "INSERT INTO attendance_schedule_groups (id,org_id,name,code,source,is_active) VALUES ($1,$2,'AOI-8 target','target','manual',true)",
+          [scheduleGroupId, orgId],
+        )
+        await pool.query("INSERT INTO attendance_shifts (id,org_id,name) VALUES ($1,$2,'AOI-8 target')", [targetShiftId, orgId])
+        await pool.query(
+          "INSERT INTO attendance_approval_flows (id,org_id,name,request_type,steps,is_active) VALUES ($1,$2,'AOI-8','schedule_dispatch','[]',true)",
+          [flowId, orgId],
+        )
+        const response = await fixture.request('/api/attendance/schedule-dispatch-requests', minted.body.token, {
+          operationId: randomUUID(), userId: other.userId, targetScheduleGroupId: scheduleGroupId,
+          targetShiftId, startDate: workDate, endDate: workDate, approvalFlowId: flowId,
+        })
+        expectRequired(response)
+        expect((await pool.query('SELECT id FROM attendance_requests WHERE org_id=$1', [orgId])).rows).toEqual([])
+        expect((await pool.query('SELECT id FROM approval_instances WHERE org_id=$1', [orgId])).rows).toEqual([])
+      } finally {
+        if (priorAllowlist === undefined) delete process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED
+        else process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED = priorAllowlist
+        const client = await pool.connect()
+        try {
+          await client.query('BEGIN')
+          const { rows: [state] } = await client.query(`
+            SELECT current_database() AS database,
+                   EXISTS (SELECT 1 FROM attendance_request_calculation_snapshots WHERE org_id=$1) AS has_snapshot`, [orgId])
+          expect(state.database).toBe(scratch.name)
+          if (state.has_snapshot) {
+            // A successful shadow create leaves an immutable FK child of the request.
+            const table = 'attendance_request_calculation_snapshots'
+            const guard = 'trg_attendance_request_calculation_snapshots_deny_mutation'
+            await client.query(`ALTER TABLE ${table} DISABLE TRIGGER ${guard}`)
+            await client.query(`DELETE FROM ${table} WHERE org_id=$1`, [orgId])
+            await client.query(`ALTER TABLE ${table} ENABLE TRIGGER ${guard}`)
+          }
+          await client.query('DELETE FROM attendance_schedule_dispatch_requests WHERE org_id=$1', [orgId])
+          await client.query('DELETE FROM attendance_requests WHERE org_id=$1', [orgId])
+          await client.query('DELETE FROM approval_assignments WHERE instance_id IN (SELECT id FROM approval_instances WHERE org_id=$1)', [orgId])
+          await client.query('DELETE FROM approval_records WHERE instance_id IN (SELECT id FROM approval_instances WHERE org_id=$1)', [orgId])
+          await client.query('DELETE FROM approval_instances WHERE org_id=$1', [orgId])
+          await client.query('DELETE FROM attendance_approval_flows WHERE id=$1', [flowId])
+          await client.query('DELETE FROM attendance_schedule_groups WHERE id=$1', [scheduleGroupId])
+          await client.query('DELETE FROM attendance_shifts WHERE id=$1', [targetShiftId])
+          await client.query('DELETE FROM user_orgs WHERE org_id=$1 AND user_id=$2', [orgId, other.userId])
+          await client.query('COMMIT')
+        } catch (error) {
+          await client.query('ROLLBACK')
+          throw error
+        } finally {
+          client.release()
+        }
+      }
+    })
+
+    it('the report sync worker, unframed live punch and legacy absence worker fail before writing', async () => {
+      const plugin = requireCjs('../../../../plugins/plugin-attendance/index.cjs')
+      const error = { status: 422, code: required }
+      const { runAttendanceReportSyncScheduledTriggerForOrg } = plugin.__attendanceReportFieldCatalogForTests
+      const at = new Date(day + 'T09:00:00Z')
+      await expect(runAttendanceReportSyncScheduledTriggerForOrg(
+        {}, queryDb, other.orgId, console, { cadence: 'daily' }, at, undefined, { enforceSessionOrg: true },
+      ))
+        .rejects.toMatchObject(error)
+      await expect(plugin.__attendanceW4c2LegacyAttributionForTests.deriveLegacyLivePunchAttributionV1(queryDb, {
+        orgId: other.orgId, userId: other.userId, occurredAt: at, requestTimezone: 'UTC', enforceSessionOrg: true,
+      })).rejects.toMatchObject(error)
+      await expect(plugin.__attendanceWorkDateResolverForTests.runAutoAbsenceForOrgDate(queryDb, {
+        orgId: other.orgId, workDate: day, skipDedup: true, enforceSessionOrg: true,
+      })).rejects.toMatchObject(error)
+      expect((await pool.query('SELECT id FROM plugin_attendance_report_sync_jobs WHERE org_id=$1', [other.orgId])).rows).toEqual([])
+      expect((await pool.query('SELECT id FROM attendance_records WHERE org_id=$1', [other.orgId])).rows).toEqual([])
+    })
+
+    it('live punch and manual auto-absence return the same 422 through the timezone runtime', async () => {
+      const permission = await pool.query(
+        "INSERT INTO user_permissions (user_id,permission_code) VALUES ($1,'attendance:write') ON CONFLICT DO NOTHING RETURNING user_id",
+        [other.userId],
+      )
+      try {
+        expectRequired(await send(other, 'POST', 'punch', { eventType: 'check_in', operationId: randomUUID() }))
+        expectRequired(await send(other, 'POST', 'auto-absence/run', { workDate: '2024-02-06' }))
+        expect((await pool.query('SELECT id FROM attendance_events WHERE org_id=$1', [other.orgId])).rows).toEqual([])
+        expect((await pool.query('SELECT run_id FROM attendance_scheduled_runs WHERE org_id=$1', [other.orgId])).rows).toEqual([])
+      } finally {
+        if (permission.rowCount) await pool.query(
+          "DELETE FROM user_permissions WHERE user_id=$1 AND permission_code='attendance:write'", [other.userId],
+        )
+      }
+    })
+
+    it('freezes the built-in lateness thresholds for a legacy shift', async () => {
+      const { buildW4ShadowFrozenContextV1 } = requireCjs('../../../../plugins/plugin-attendance/index.cjs').__attendanceW4c2LivePunchAdaptersForTests
+      const result = await buildW4ShadowFrozenContextV1(queryDb, {
+        orgId: other.orgId, userId: other.userId, shiftId, workDate: day, timezone: 'UTC', isWorkday: true, enforceSessionOrg: true,
+      })
+      expect(result).toMatchObject({ severeLateThresholdMinutes: 30, absenceLateThresholdMinutes: 60 })
+    })
+
+    it('the approval SLA provider throws 422 and core logs the failure and stores the elapsed deadline', async () => {
+      const at = new Date(day + 'T23:30:00Z')
+      const { ApprovalMetricsService } = await import('../../src/services/ApprovalMetricsService')
+      const provider = getWorkdayCalendarRegistry().get()
+      expect(provider).toBeDefined()
+      await expect(provider!.resolve(other.orgId, at)).rejects.toMatchObject({ status: 422, code: required })
+      const instanceId = randomUUID()
+      const warn = vi.spyOn(Logger.prototype, 'warn')
+      try {
+        await pool.query("INSERT INTO approval_instances (id, status, org_id) VALUES ($1,'pending',$2)", [instanceId, other.orgId])
+        await new ApprovalMetricsService().recordInstanceStart({
+          instanceId, templateId: null, tenantId: other.orgId, startedAt: at,
+          calendarSla: { orgId: other.orgId, afterMinutes: 120 },
+        })
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('provider threw'))
+        const due = new Date(at.getTime() + 120 * 60_000)
+        expect((await pool.query('SELECT sla_due_at,current_node_deadline_at FROM approval_metrics WHERE instance_id=$1', [instanceId])).rows)
+          .toEqual([{ sla_due_at: due, current_node_deadline_at: due }])
+      } finally {
+        warn.mockRestore()
+        await pool.query('DELETE FROM approval_instances WHERE id=$1', [instanceId])
+      }
+    })
+
+    it('core decision trace reports an undeterminable rule under enforce and the shared source with enforce off', async () => {
+      const recordId = randomUUID()
+      const trace = () => send(other, 'GET', 'decision-trace?category=today_status&workDate=' + day)
+      try {
+        await pool.query(
+          `INSERT INTO attendance_records (id, org_id, user_id, work_date, status, is_workday)
+           VALUES ($1,$2,$3,$4,'normal',true)`, [recordId, other.orgId, other.userId, day],
+        )
+        const enforced = await trace()
+        expect(enforced.status, enforced.body.error?.code).toBe(200)
+        expect(enforced.body.data).toMatchObject({
+          conclusion: { status: 'normal' }, confidence: 'undeterminable',
+          basis: expect.arrayContaining([{ source: { kind: 'rule_live', ref: 'none' }, version: { posture: 'undeterminable' } }]),
+        })
+
+        vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'false')
+        const legacy = await trace()
+        expect(legacy.status, legacy.body.error?.code).toBe(200)
+        expect(legacy.body.data).toMatchObject({
+          conclusion: { status: 'normal' }, confidence: 'partial',
+          basis: expect.arrayContaining([{ source: { kind: 'rule_live', ref: 'global_default_rule' }, version: { posture: 'current_live_no_history' } }]),
+        })
+      } finally {
+        vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
+        await pool.query('DELETE FROM attendance_records WHERE id=$1', [recordId])
+      }
+    })
+  })
 
   it('auto-absence run and abandon enforce the session org, including for foreign run IDs', async () => {
     const workDate = '2024-02-05'

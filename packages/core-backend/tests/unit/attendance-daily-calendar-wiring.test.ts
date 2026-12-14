@@ -40,7 +40,7 @@ function harness(enabled = true, boundary: object | null = {}) {
   }
   const runtime = runInNewContext(`${['clearAutoAbsenceSchedule', 'clearHolidaySyncSchedule', 'scheduleAutoAbsence', 'scheduleHolidaySync'].map(fn).join('\n')}; ({ scheduleAutoAbsence, scheduleHolidaySync })`, context)
   const db = { query: vi.fn(async () => [{ org_id: 'daily-org', timezone: 'America/Los_Angeles' }]) }
-  runtime.scheduleAutoAbsence({ db, logger, emit, w4Boundary: boundary, strictTime })
+  runtime.scheduleAutoAbsence({ enforceSessionOrg: false, db, logger, emit, w4Boundary: boundary, strictTime })
   return { runtime, db, logger, emit, writer, holiday, options, start, stop }
 }
 afterEach(() => { vi.useRealTimers() })
@@ -69,7 +69,7 @@ describe('daily calendar production wiring', () => {
     await h.options[0].runPlan(callbackInput, () => true)
     expect(h.writer.mock.calls).toEqual(['2026-03-08', '2026-03-07', '2026-03-06'].map(workDate => [h.db, {
       orgId: 'daily-org', workDate, rule: plan.rule, logger: h.logger, emit: h.emit,
-      w4Boundary: boundary, initiator: 'cron',
+      w4Boundary: boundary, initiator: 'cron', enforceSessionOrg: false,
     }]))
     expect(h.logger.warn.mock.calls).toEqual([['Attendance daily calendar skipped', { code: 'DAILY_CALENDAR_ORG_DATE_FAILED' }]])
   })

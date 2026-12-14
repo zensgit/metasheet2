@@ -43,6 +43,7 @@ describe('attendance result edit helpers', () => {
     }
 
     await expect(helpers.applyAttendanceResultEdit(trx, {
+      enforceSessionOrg: false,
       orgId: 'org-1',
       recordId: '11111111-1111-4111-8111-111111111111',
       targetStatus: 'normal',
