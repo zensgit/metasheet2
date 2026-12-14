@@ -12852,18 +12852,27 @@ watch(() => schedulerScopeForm.subjectType, () => {
 function resolveBrowserTimezone(): string {
   try {
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone?.trim() || ''
-    if (isAttendanceDefaultRulePlaceholderTimezone(timezone)) return ''
     new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format()
     return timezone
   } catch {
-    return ''
+    return 'UTC'
   }
 }
 const defaultTimezone = resolveBrowserTimezone()
+const browserPlaceTimezone = isAttendanceDefaultRulePlaceholderTimezone(defaultTimezone) ? '' : defaultTimezone
 function attendanceTimezoneOptions(savedValue?: string | null) {
   const normalizedSaved = savedValue?.trim() ?? ''
+  let preferredSaved = ''
+  if (isAttendanceInternalTimezone(normalizedSaved)) {
+    try {
+      new Intl.DateTimeFormat('en-US', { timeZone: normalizedSaved }).format()
+      preferredSaved = normalizedSaved
+    } catch {
+      // Invalid model text remains untouched instead of being formatted as an option.
+    }
+  }
   return buildTimezoneOptions(
-    [defaultTimezone, 'UTC', 'Asia/Shanghai', 'America/Los_Angeles', 'America/New_York'],
+    [preferredSaved, defaultTimezone, 'UTC', 'Asia/Shanghai', 'America/Los_Angeles', 'America/New_York'],
     new Date(),
     isZh.value ? 'zh' : 'en',
   ).filter((option) => !isAttendanceInternalTimezone(option.value) || option.value === normalizedSaved)
@@ -26318,10 +26327,10 @@ async function loadRule() {
     const savedState = classifyAttendanceDefaultRule(rule, requestedOrgId)
     ruleForm.name = rule.name || 'Default'
     ruleForm.timezone = savedState && savedState.source !== 'stored'
-      ? resolveAttendanceDefaultRuleTimezonePrefill(savedState, defaultTimezone)
+      ? resolveAttendanceDefaultRuleTimezonePrefill(savedState, browserPlaceTimezone)
       : rule.timezone || defaultTimezone
     rulePrefillTimezone.value = savedState
-      && savedState.source !== 'stored'
+      && (savedState.source === 'builtin' || savedState.source === 'borrowed')
       && isAttendanceDefaultRulePlaceholderTimezone(savedState.timezone)
       ? ruleForm.timezone
       : ''

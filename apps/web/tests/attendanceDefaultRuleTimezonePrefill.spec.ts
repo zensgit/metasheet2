@@ -259,34 +259,31 @@ describe('default rule timezone prefill', () => {
     expect(container!.textContent).toContain('请先选择组织所在地的时区。')
   }, 30000)
 
-  it('prefills an unconfirmed UTC rule and refuses UTC without a confirmed saved value', async () => {
+  it('leaves an unconfirmed own UTC rule empty and refuses a grace-only save', async () => {
     window.localStorage.removeItem('tenantId')
-    ruleGetData = { ...loadedRule('UTC', true), id: 'rule-platform', orgId: 'default' }
+    ruleGetData = loadedRule('UTC', true)
     await mountAdmin()
-    expect(timezoneField().dataset.attendanceTimezoneValue).toBe('Asia/Bangkok')
+    expect(timezoneField().dataset.attendanceTimezoneValue).toBe('')
     expect(statusLine().dataset.source).toBe('unconfirmed')
-    expect(statusLine().textContent).toContain('时区已按你电脑所在地预填为')
+    expect(statusLine().textContent?.trim()).toBe('本组织的默认规则时区无法确认。请选择组织所在地的时区后保存。')
 
-    const state = app!._instance!.setupState as unknown as {
-      ruleForm: { timezone: string }
-      recheckDefaultRulePreflight: () => Promise<void>
-    }
-    state.ruleForm.timezone = 'UTC'
+    const grace = container!.querySelector<HTMLInputElement>('#attendance-rule-late-grace')!
+    grace.value = '11'
+    grace.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
     const requestCount = saveRequests().length
     saveButton().click()
     await flushUi()
     expect(saveRequests()).toHaveLength(requestCount)
+    expect(timezoneField().dataset.attendanceTimezoneValue).toBe('')
     expect(container!.textContent).toContain('请先选择组织所在地的时区。')
-    await state.recheckDefaultRulePreflight()
-    expect(saveRequests()).toHaveLength(requestCount)
   }, 30000)
 
   it('refuses Save after the initial GET fails in a UTC browser', async () => {
     browserTimezone = 'UTC'
     ruleGetStatus = 500
     await mountAdmin()
-    expect(timezoneField().dataset.attendanceTimezoneValue).toBe('')
+    expect(timezoneField().dataset.attendanceTimezoneValue).toBe('UTC')
     expect(statusLine().dataset.source).toBe('load-failed')
 
     const requestCount = saveRequests().length
@@ -296,18 +293,20 @@ describe('default rule timezone prefill', () => {
     expect(container!.textContent).toContain('请先选择组织所在地的时区。')
   }, 30000)
 
-  it('keeps stored UTC in the holiday-sync picker options and field', async () => {
-    settingsGetData = { holidaySync: { auto: { timezone: 'UTC' } } }
+  it.each(['UTC', 'Etc/UTC'])('keeps stored %s in the holiday-sync picker options and field', async (timezone) => {
+    settingsGetData = { holidaySync: { auto: { timezone } } }
     await mountAdmin()
     const field = container!.querySelector<HTMLInputElement>('#attendance-holiday-sync-auto-tz')!
-    await vi.waitFor(() => expect(field.dataset.attendanceTimezoneValue).toBe('UTC'))
-    expect(field.value).toBe(formatTimezoneLabel('UTC', new Date(), 'zh'))
-    expect(await optionValues(field)).toContain('UTC')
+    await vi.waitFor(() => expect(field.dataset.attendanceTimezoneValue).toBe(timezone))
+    expect(field.value).toBe(formatTimezoneLabel(timezone, new Date(), 'zh'))
+    expect(await optionValues(field)).toContain(timezone)
   }, 30000)
 
-  it('renders with an invalid browser zone and leaves the default-rule field empty', async () => {
-    browserTimezone = 'Not/AZone'
+  it.each(['UTC', 'Not/AZone'])('keeps the new-shift default at UTC with browser zone %s while default-rule prefill stays empty', async (zone) => {
+    browserTimezone = zone
     await mountAdmin()
+    const shiftField = container!.querySelector<HTMLInputElement>('#attendance-shift-timezone')!
+    expect(shiftField.dataset.attendanceTimezoneValue).toBe('UTC')
     expect(timezoneField().dataset.attendanceTimezoneValue).toBe('')
     expect(statusLine().textContent?.trim()).toBe('本组织还没有保存默认规则。请选择组织所在地的时区后保存。')
     expect(await optionValues()).not.toContain('Not/AZone')
