@@ -1,5 +1,7 @@
-import type { Request, Response } from 'express'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createHash, randomUUID } from 'node:crypto'
+import type { IRoute, Request, Response } from 'express'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { grantNamespaceAdmissions } from '../../src/rbac/namespace-admission'
 import { declarationFault, declarationsCameFirst, declarationTimeouts, expectedDeclaration, lockWaitRanOut, expectedExclusiveDeclaration, recordingTransactionClient, type RecordedDeclaration } from '../helpers/user-access-declaration'
 import { UserAccessDeadlineError } from '../../src/auth/user-access-lock'
 import { UserAccessOutcomeUnknownError } from '../../src/auth/user-access-transaction'
@@ -22,6 +24,7 @@ const state = vi.hoisted(() => ({
 
 const pgMocks = vi.hoisted(() => ({
   query: vi.fn(),
+  capture: undefined as undefined | Array<[source: 'pool' | 'transaction', sql: string, binds?: unknown[]]>,
   /** Every statement the routes issued (pool and transaction), in order — D21 version bumps included. */
   statements: [] as string[],
   /** The query function transaction() hands its client (the bump-answering wrapper below). */
@@ -45,7 +48,9 @@ const auditMocks = vi.hoisted(() => ({
 
 const namespaceAdmissionMocks = vi.hoisted(() => ({
   deriveDelegatedAdminNamespace: vi.fn(),
-  grantNamespaceAdmissions: vi.fn(async () => [] as string[]),
+  grantNamespaceAdmissions: vi.fn<Parameters<typeof grantNamespaceAdmissions>, ReturnType<typeof grantNamespaceAdmissions>>(
+    async () => [],
+  ),
   disableNamespaceAdmissionsWithoutRoles: vi.fn(),
   isNamespaceAdmissionControlledResource: vi.fn(),
   listRoleNamespaces: vi.fn(),
@@ -125,6 +130,7 @@ vi.mock('../../src/integration/db/connection-pool', async () => {
         purged_at: null,
       })
       return work({ query: async (sql, params) => {
+        pgMocks.capture?.push(['transaction', sql, params])
         const asksBirthRow = sql === 'SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)) AS acquired'
           || (sql.includes('FROM users') && sql.includes('FOR UPDATE') && sql.includes('to_jsonb(users)'))
           || sql === 'SELECT id::text AS id FROM roles WHERE id = $1::text FOR SHARE'
@@ -184,7 +190,10 @@ vi.mock('../../src/db/pg', () => {
   }
   pgMocks.clientQuery = query
   return {
-    query,
+    query: (sql: string, params?: unknown[]) => {
+      pgMocks.capture?.push(['pool', sql, params])
+      return query(sql, params)
+    },
     // W4-PRE-1: POST /api/admin/users now wraps its write sequence in transaction() (the
     // user_orgs atomicity requirement, §3.3). The handler's client.query is backed by the SAME
     // pgMocks.query mock so every existing test's call-order/count scripting (mockResolvedValueOnce
@@ -325,18 +334,20 @@ async function invokeRoute(
   path: string,
   options: {
     query?: Record<string, unknown>
+    headers?: Record<string, string>
     params?: Record<string, string>
     body?: Record<string, unknown>
   } = {},
 ) {
   const router = adminUsersRouter()
-  const layer = router.stack.find((entry) => entry.route?.path === path && entry.route?.methods?.[method])
+  type RegisteredRoute = IRoute & { methods?: Partial<Record<typeof method, boolean>> }
+  const layer = router.stack.find(({ route }) => route?.path === path && (route as RegisteredRoute).methods?.[method])
   if (!layer?.route?.stack) throw new Error(`Route ${method.toUpperCase()} ${path} not found`)
 
   const req = {
     method: method.toUpperCase(),
     url: path,
-    headers: {},
+    headers: options.headers ?? {},
     query: options.query ?? {},
     params: options.params ?? {},
     body: options.body ?? {},
@@ -5105,10 +5116,7 @@ describe('admin-users routes', () => {
 
     expect(response.statusCode, JSON.stringify(response.body)).toBe(200)
     expect(namespaceAdmissionMocks.grantNamespaceAdmissions).toHaveBeenCalledTimes(1)
-    const admissionOptions = namespaceAdmissionMocks.grantNamespaceAdmissions.mock.calls[0]?.[1] as {
-      namespaces: string[]
-      source?: string
-    }
+    const admissionOptions = namespaceAdmissionMocks.grantNamespaceAdmissions.mock.calls[0]?.[1]
     expect(admissionOptions.namespaces).toEqual(['attendance'])
     expect(admissionOptions.source).toBe('admin_create')
     expect(namespaceAdmissionMocks.writeUserNamespaceAdmission).not.toHaveBeenCalled()
@@ -5231,11 +5239,138 @@ describe('admin-users routes', () => {
     })
 
     expect(response.statusCode, JSON.stringify(response.body)).toBe(200)
-    const admissionOptions = namespaceAdmissionMocks.grantNamespaceAdmissions.mock.calls[0]?.[1] as {
-      namespaces: string[]
-    }
+    const admissionOptions = namespaceAdmissionMocks.grantNamespaceAdmissions.mock.calls[0]?.[1]
     expect(admissionOptions.namespaces).toEqual(['attendance'])
     expect(namespaceAdmissionMocks.writeUserNamespaceAdmission).not.toHaveBeenCalled()
+  })
+
+  describe('attendance org on user creation', () => {
+    const session = 'org-aoi9-session'
+    const other = 'org-aoi9-other'
+    const group = '00000000-0000-4000-8000-000000000901'
+    const shift = '00000000-0000-4000-8000-000000000902'
+    const user = { username: 'aoi9-synthetic', name: 'AOI9 Fixture', password: `Fixture9-${randomUUID()}` }
+    const assignment = { attendanceGroupId: group, defaultShiftId: shift, defaultShiftStartDate: '2026-01-15' }
+
+    beforeEach(() => {
+      state.authenticatedTenantId = session
+      rbacMocks.isAdmin.mockResolvedValue(true)
+      bcryptMocks.hash.mockResolvedValue('fixture-hash')
+      vi.stubEnv('PUBLIC_APP_URL', '')
+      vi.stubEnv('APP_BASE_URL', '')
+      vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
+      pgMocks.capture = []
+      pgMocks.query.mockImplementation(async (sql: string, binds?: unknown[]) => {
+        if (sql.includes('FROM directory_integrations')) {
+          const known = binds?.[0] === session || binds?.[0] === other
+          return { rows: known ? [{ found: 1 }] : [] }
+        }
+        if (sql.includes('FROM attendance_groups')) return { rows: [{ id: group, name: 'group-9' }] }
+        if (sql.includes('FROM attendance_shifts')) return { rows: [{ id: shift, name: 'shift-9', segment_count: 1 }] }
+        if (sql.includes('INSERT INTO attendance_group_members')) return { rows: [{ memberId: 'member-9' }] }
+        if (sql.includes('INSERT INTO attendance_shift_assignments')) return { rows: [{ assignmentId: binds?.[0] }] }
+        if (sql.includes('FROM users') && sql.includes('WHERE id = $1')) return { rows: [{ id: binds?.[0] }] }
+        return { rows: [] }
+      })
+    })
+
+    afterEach(() => {
+      pgMocks.capture = undefined
+      vi.unstubAllEnvs()
+    })
+
+    it.each(['body.orgId', 'query.orgId', 'x-org-id', 'user.orgId', 'user.workspaceId'] as const)(
+      'uses the session without reading %s under enforce',
+      async (selector) => {
+        const body = { ...user, ...assignment }
+        const query = {}
+        const headers = {}
+        const locations = {
+          'body.orgId': [body, 'orgId'],
+          'query.orgId': [query, 'orgId'],
+          'x-org-id': [headers, 'x-org-id'],
+          'user.orgId': [state.authUser, 'orgId'],
+          'user.workspaceId': [state.authUser, 'workspaceId'],
+        } as const
+        const [target, key] = locations[selector]
+        const read = vi.fn(() => other)
+        Object.defineProperty(target, key, { enumerable: true, get: read })
+        const res = await invokeRoute('post', '/api/admin/users', { body, query, headers })
+
+        expect(read).not.toHaveBeenCalled()
+        expect(res.statusCode).toBe(200)
+        expect(res.body).toMatchObject({ data: { attendanceOnboarding: { orgId: session } } })
+        expect(pgMocks.query).toHaveBeenCalledWith(
+          expect.stringContaining('INSERT INTO user_orgs'), [expect.any(String), session],
+        )
+        expect(pgMocks.query).toHaveBeenCalledWith(
+          expect.stringContaining('INSERT INTO attendance_group_members'), [session, group, expect.any(String)],
+        )
+        expect(pgMocks.query).toHaveBeenCalledWith(
+          expect.stringContaining('INSERT INTO attendance_shift_assignments'),
+          [expect.any(String), session, expect.any(String), shift, assignment.defaultShiftStartDate],
+        )
+      },
+    )
+
+    it.each([
+      ['missing session with an anchored explicit org', undefined, other, 403, 'SESSION_ORG_REQUIRED',
+        'An authenticated session organization is required'],
+      ['conflicting anchored explicit org', session, other, 400, 'ATTENDANCE_ORG_CONFLICT',
+        'attendanceOrgId conflicts with the org resolved from attendanceGroupId/defaultShiftId'],
+      ['unrecognized explicit org', session, 'org-aoi9-missing', 404, 'ATTENDANCE_ORG_NOT_FOUND',
+        'attendanceOrgId does not match a known org'],
+    ] as const)('rejects %s before birth', async (_label, claim, explicit, status, code, message) => {
+      state.authenticatedTenantId = claim
+      const res = await invokeRoute('post', '/api/admin/users', {
+        body: { ...user, attendanceGroupId: group, attendanceOrgId: explicit },
+      })
+      expect(res.statusCode).toBe(status)
+      expect(JSON.stringify(res.body)).toBe(JSON.stringify({ ok: false, error: { code, message } }))
+      const anchorReads = pgMocks.capture?.filter(([, sql]) => sql.includes('FROM directory_integrations'))
+      expect(anchorReads?.map(([, , binds]) => binds)).toEqual(claim ? [[explicit]] : [])
+      expect(pgMocks.capture?.some(([source]) => source === 'transaction')).toBe(false)
+      expect(pgMocks.capture?.some(([, sql]) => /\b(?:INSERT|UPDATE|DELETE)\b/.test(sql))).toBe(false)
+    })
+
+    // Hash the ordered pool/client SQL (including whitespace), binds, status and JSON body
+    // from main a78ec4822. Only the two independently generated UUIDs are substituted.
+    const selectorDigest = '4bead85625666c20d932359c505e483ff90073116e9130692c1cc05f155d8852'
+    const defaultDigest = 'c59377f55e6ba658f6c89cc7de672b096cba8c076b3b68d0564213781e173e69'
+    const membershipDigest = '17fd503df4c60b6609a251535dea11f4c91addeb6d2a1e35509613ab158b99c5'
+    const noAttendanceDigest = 'd3568502c613a86b4323f5bbe3f20d1c0c62186302a90826816059927c6ed756'
+    it.each([
+      ['off', 'selector with group and shift', session, { ...assignment, orgId: other }, other, selectorDigest],
+      ['off', 'default with group and shift', session, assignment, 'default', defaultDigest],
+      ['off', 'membership only', session, { attendanceOrgId: other }, other, membershipDigest],
+      ['on', 'membership only', session, { attendanceOrgId: other }, other, membershipDigest],
+      ['off', 'tenantless membership only', undefined, { attendanceOrgId: other }, other, membershipDigest],
+      ['on', 'tenantless membership only', undefined, { attendanceOrgId: other }, other, membershipDigest],
+      ['off', 'no attendance', session, {}, null, noAttendanceDigest],
+      ['on', 'no attendance', session, {}, null, noAttendanceDigest],
+    ] as const)('matches main SQL, binds and response for enforce %s, %s', async (mode, _label, claim, fields, org, expected) => {
+      state.authenticatedTenantId = claim
+      vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', String(mode === 'on'))
+      const res = await invokeRoute('post', '/api/admin/users', { body: { ...user, ...fields } })
+      expect(res.statusCode).toBe(200)
+      const { data } = res.body as {
+        data: {
+          user: { id: string }
+          attendanceOnboarding: { orgId: string; defaultShift: { assignmentId: string } | null } | null
+        }
+      }
+      expect(data.attendanceOnboarding?.orgId ?? null).toBe(org)
+      const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      expect(data.user.id).toMatch(uuid)
+      let bytes = JSON.stringify([pgMocks.capture, res.statusCode, res.body]).replaceAll(data.user.id, '<user-id>')
+      const assignmentId = data.attendanceOnboarding?.defaultShift?.assignmentId
+      if ('defaultShiftId' in fields) {
+        expect(assignmentId).toMatch(uuid)
+        expect(assignmentId).not.toBe(data.user.id)
+        bytes = bytes.replaceAll(assignmentId!, '<assignment-id>')
+      }
+      expect(createHash('sha256').update(bytes).digest('hex')).toBe(expected)
+    })
   })
 
   it('creates attendance group membership and default shift assignment during user provisioning', async () => {

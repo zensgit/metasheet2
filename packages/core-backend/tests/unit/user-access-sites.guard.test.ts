@@ -110,6 +110,22 @@ describe('user access site ledger', () => {
     expect(Object.entries(USER_ACCESS_SITE_LEDGER).filter(([, entry]) => entry.anchors && entry.state !== 'synthetic-disposable')).toEqual([])
   })
 
+  it('the Qian fixture checks its empty test database before seeding users and grants, then locks only the stock record for a mutation', () => {
+    const file = 'scripts/ops/qian-cross-system-fixture.mjs'
+    const text = fs.readFileSync(path.join(REPO_ROOT, file), 'utf8')
+    expect(USER_ACCESS_SITE_LEDGER[file].state).toBe('ops-script')
+    expect(userAuthorizationFactTablesWritten(text)).toEqual([
+      'permissions', 'role_permissions', 'roles', 'user_namespace_admissions', 'user_orgs', 'user_roles',
+    ])
+    const seed = text.slice(text.indexOf('async function seedDatabase('), text.indexOf('export function fixtureMutationIdentity('))
+    const check = seed.indexOf("database.occupied === false, 'EMPTY_FIXTURE_DATABASE_REQUIRED'")
+    expect(check).toBeGreaterThan(-1)
+    expect(seed.slice(0, check)).toMatch(/SELECT current_database\(\) AS name, EXISTS \(\s+SELECT 1 FROM users/)
+    expect(countUserAccessSites(seed.slice(check))).toEqual({ write: 1, factWrite: 8 })
+    // The scanner conservatively counts a locking query that joins users even with an explicit OF list.
+    expect(text).toMatch(/JOIN users u ON u\.id=b\.owner_id[^;`]*FOR UPDATE OF r`/)
+  })
+
   it('a file whose sites are inside a complete set opens no transaction, asks before every row lock, and is reached from the callers named', () => {
     const INSIDE: Record<string, { entry: string; callers: string[] }> = {
       'packages/core-backend/src/directory/deprovision-ledger.ts': { entry: 'applyDirectoryDeprovisionCandidate', callers: ['packages/core-backend/src/directory/directory-sync.ts'] },

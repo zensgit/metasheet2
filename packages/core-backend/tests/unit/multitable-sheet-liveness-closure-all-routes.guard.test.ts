@@ -1135,6 +1135,21 @@ function batchContextRoute(...steps: string[]): Exemption {
   }
 }
 
+// The three item endpoints use the same transactional source-and-target check before egress or mutation.
+function guardedFollowUp(operation: string) {
+  return {
+    reason: 'The item operation resolves scopedItems, which requires a live target grid and a live, readable registered procurement source.',
+    stillTrue: (h: { code: string }) => {
+      const module = 'multitable/business-assistant-follow-up.ts'
+      const scoped = functionCode(module, 'scopedItems')
+      return h.code.includes(operation + '(') && functionCode(module, operation).includes('scopedItems(')
+        && scoped.includes('targetAccess(') && scoped.includes('resolveAssistantProcurementSource(')
+        && functionCode(module, 'targetAccess').includes('s.deleted_at IS NULL')
+        && functionCode('multitable/business-assistant-procurement-source.ts', 'resolveAssistantProcurementContext').includes("sheetLiveness !== 'live'")
+    },
+  }
+}
+
 const COVERED: Record<string, CoveredFile> = {
   [BATCH_ROUTES]: {
     minHandlers: 13,
@@ -1203,6 +1218,14 @@ const COVERED: Record<string, CoveredFile> = {
       },
     },
   },
+  'routes/business-assistant-follow-up.ts': {
+    minHandlers: 5, minInScope: 3, exempt: {
+      'GET /sheets/:sheetId/business-assistant/follow-up': guardedFollowUp('listFollowUp'),
+      'GET /sheets/:sheetId/business-assistant/follow-up/items/:id/source': guardedFollowUp('openFollowUpSource'),
+      'PATCH /sheets/:sheetId/business-assistant/follow-up/items/:id': guardedFollowUp('patchFollowUpItem'),
+    },
+  },
+  'routes/business-assistant.ts': { minHandlers: 4, minInScope: 4, exempt: {} },
   'routes/api-tokens.ts': {
     minHandlers: 15,
     minInScope: 7,

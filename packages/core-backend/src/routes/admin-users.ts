@@ -152,6 +152,7 @@ import {
 import { visibleUserPredicate } from '../admin/user-visibility'
 import { registerAdminUserRecycleRoutes } from './admin-user-recycle'
 import { jsonError, jsonOk, parsePagination } from '../util/response'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { AttendanceW4OperationError } from '../attendance/w4c0-operation-contract'
 import { Logger } from '../core/logger'
 import { getCorrelationId } from '../context/request-context'
@@ -5024,17 +5025,18 @@ export function adminUsersRouter(): Router {
         }
       }
 
-      // W4-PRE-1b item D: the group/shift-derived resolution below is UNCHANGED — every
-      // existing caller that never sends `attendanceOrgId` gets byte-identical behavior. The
-      // new explicit param is evaluated independently and merged in afterward, so it can also
-      // stand alone (no group/shift required) — closing the circular dependency the owner named
-      // (the ONLY prior way to write `user_orgs` from this route required a group/shift ID,
-      // which itself needs a pre-existing org to belong to).
-      const derivedAttendanceOrgId = cleanAttendanceGroupId || cleanDefaultShiftId
-        ? resolveAttendanceOnboardingOrgId(req)
-        : null
+      // Group and shift onboarding follows the session under enforce. An explicit org alone
+      // is a platform-admin membership grant and keeps its independent authority below.
+      let attendanceOrgId: string | null = null
+      if (cleanAttendanceGroupId || cleanDefaultShiftId) {
+        attendanceOrgId = readAttendanceSessionOrgEnforceFlagV1()
+          ? readAuthenticatedTenantId(req)
+          : resolveAttendanceOnboardingOrgId(req)
+        if (!attendanceOrgId) {
+          return jsonError(res, 403, 'SESSION_ORG_REQUIRED', 'An authenticated session organization is required')
+        }
+      }
 
-      let attendanceOrgId = derivedAttendanceOrgId
       if (cleanExplicitAttendanceOrgId) {
         // The owner's item-D text is "支持显式 attendanceOrgId（不依赖考勤组/班次）⇒ canonical
         // surface 变为真无条件" — it does not itself say how an unrecognized org id should be
@@ -5052,7 +5054,7 @@ export function adminUsersRouter(): Router {
         if (orgAnchor.rows.length === 0) {
           return jsonError(res, 404, 'ATTENDANCE_ORG_NOT_FOUND', 'attendanceOrgId does not match a known org')
         }
-        if (derivedAttendanceOrgId && derivedAttendanceOrgId !== cleanExplicitAttendanceOrgId) {
+        if (attendanceOrgId && attendanceOrgId !== cleanExplicitAttendanceOrgId) {
           return jsonError(
             res,
             400,
