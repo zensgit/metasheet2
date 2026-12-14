@@ -17,6 +17,7 @@
  * that a predicate failure does not trigger the org-guidance UI.
  */
 import { apiFetch } from '../utils/api'
+import { todoSessionGuard } from '../todo/session'
 
 export type TaskStatus = 'open' | 'done'
 export type CompletionMode = 'all' | 'any'
@@ -2040,7 +2041,7 @@ function isPersonOption(value: unknown): value is PersonOption {
 async function readPeople(path: string, mode: 'search' | 'resolve'): Promise<SearchPeopleResult> {
   let response: Response
   try {
-    response = await apiFetch(path)
+    response = await apiFetch(path, { assertSession: todoSessionGuard() })
   } catch {
     return { kind: 'error', status: 0 }
   }

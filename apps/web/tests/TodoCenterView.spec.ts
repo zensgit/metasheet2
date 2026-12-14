@@ -659,7 +659,7 @@ describe('todo center view', () => {
     tasks[104].title = '采购 ＡＢＣ[1] 清单'
     const approval = { ...rows('approval', 1)[0], title: '出差 Abc[1] 申请' }
     getTodoItemsSpy.mockResolvedValue({ items: [approval, ...tasks.slice(0, 100)], sources: { approval: 'ok', task: 'ok' } })
-    getTaskPageSpy.mockResolvedValue({ items: tasks.slice(100), total: 105 })
+    getTaskPageSpy.mockResolvedValue({ items: tasks.slice(99), total: 105 })
     const root = await mountView()
     const links = () => Array.from(root.querySelectorAll('a'), a => a.getAttribute('href')).sort()
     const counts = () => ['all', 'approval', 'task'].map(key =>
@@ -718,7 +718,7 @@ describe('todo center view', () => {
     await search(root, 'task 100')
     expect(root.querySelectorAll('a')).toHaveLength(0)
     expect(root.querySelector('[data-testid="todo-no-match"]')).toBeNull()
-    finish({ items: tasks.slice(100), total: 101 })
+    finish({ items: tasks.slice(99), total: 101 })
     await flushUi()
     expect(root.querySelector('a')?.getAttribute('href')).toBe(tasks[100].href)
   })
@@ -737,7 +737,7 @@ describe('todo center view', () => {
   it('keeps failed and unavailable sources distinct from a confirmed miss, including on retry', async () => {
     const tasks = rows('task', 101)
     getTodoItemsSpy.mockResolvedValue({ items: tasks.slice(0, 100), sources: { task: 'ok', approval: 'unavailable' } })
-    getTaskPageSpy.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ items: tasks.slice(100), total: 101 })
+    getTaskPageSpy.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ items: tasks.slice(99), total: 101 })
     const root = await mountView()
     await search(root, 'task 100')
     expect(root.querySelector('[data-testid="todo-no-match"]')).toBeNull()
@@ -759,11 +759,11 @@ describe('todo center view', () => {
     const early = { ...tasks[204], dueDate: '2026-01-02', dueTime: null }
     const approval = { ...rows('approval', 1)[0], id: early.id, dueAt: '2026-01-03T12:00:00Z' }
     getTodoItemsSpy.mockResolvedValue({ items: [...tasks.slice(0, 100), approval], sources: { approval: 'ok', task: 'ok' } })
-    getTaskPageSpy.mockResolvedValueOnce({ items: tasks.slice(100, 200), total: 205 })
-      .mockResolvedValueOnce({ items: [...tasks.slice(200, 204), early], total: 205 })
+    getTaskPageSpy.mockResolvedValueOnce({ items: tasks.slice(99, 199), total: 205 })
+      .mockResolvedValueOnce({ items: [...tasks.slice(198, 204), early], total: 205 })
     const root = await mountView()
     await flushUi()
-    expect(getTaskPageSpy.mock.calls.map(call => call[0])).toEqual([100, 200])
+    expect(getTaskPageSpy.mock.calls.map(call => call[0])).toEqual([99, 198])
     const links = () => Array.from(root.querySelectorAll('[data-testid="todo-center-item"]'), el => el.getAttribute('href'))
     expect(root.querySelector('[data-testid="todo-filter-all"]')?.textContent).toContain('206')
     expect(links()).toHaveLength(100)
@@ -809,7 +809,7 @@ describe('todo center view', () => {
       await router.push('/todo')
       const tasks = rows('task', total)
       getTodoItemsSpy.mockResolvedValue({ items: tasks.slice(0, 100), sources: { task: 'ok' } })
-      getTaskPageSpy.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ items: tasks.slice(100), total })
+      getTaskPageSpy.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ items: tasks.slice(99), total })
       const root = await mountView()
       root.classList.add('app-main')
       expect(root.scrollTop).toBe(0)
@@ -840,7 +840,7 @@ describe('todo center view', () => {
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce({ items: tasks, sources: { task: 'ok' } })
     getTaskPageSpy.mockResolvedValueOnce({ items: tasks, total: 400 })
-      .mockResolvedValueOnce({ items: [], total: 100 })
+      .mockResolvedValueOnce({ items: tasks.slice(99), total: 100 })
     const root = await mountView()
     expect(getTaskPageSpy).toHaveBeenCalledTimes(1)
     root.querySelector<HTMLElement>('[data-testid="todo-more-failed"] button')!.click()
@@ -851,9 +851,26 @@ describe('todo center view', () => {
     expect(root.querySelector('[data-testid="todo-more-failed"]')).toBeNull()
   })
 
-  it('verifies exactly 100 items using one empty page without reporting truncation', async () => {
+  it('offers a refresh when completion on page one would hide the last matching title', async () => {
+    const tasks = rows('task', 101)
+    tasks[100].title = 'Last matching title'
+    const remaining = tasks.slice(1)
+    getTodoItemsSpy.mockResolvedValueOnce({ items: tasks.slice(0, 100), sources: { task: 'ok' } })
+      .mockResolvedValueOnce({ items: remaining, sources: { task: 'ok' } })
+    getTaskPageSpy.mockImplementation(async (offset: number) => ({ items: remaining.slice(offset), total: 100 }))
+    const root = await mountView()
+    await search(root, 'last matching')
+    expect(root.querySelector('[data-testid="todo-more-failed"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="todo-no-match"]')).toBeNull()
+    root.querySelector<HTMLElement>('[data-testid="todo-more-failed"] button')!.click()
+    await flushUi(8)
+    expect(root.querySelector('[data-testid="todo-more-failed"]')).toBeNull()
+    expect(root.querySelector('[data-testid="todo-center-item"]')?.textContent).toContain('Last matching title')
+  })
+
+  it('verifies exactly 100 items using the last row without reporting truncation', async () => {
     getTodoItemsSpy.mockResolvedValue({ items: rows('task', 100), sources: { task: 'ok' } })
-    getTaskPageSpy.mockResolvedValue({ items: [], total: 100 })
+    getTaskPageSpy.mockResolvedValue({ items: rows('task', 100).slice(99), total: 100 })
     const root = await mountView()
     expect(getTaskPageSpy).toHaveBeenCalledTimes(1)
     expect(root.querySelector('[data-testid="todo-more-failed"]')).toBeNull()
@@ -865,7 +882,7 @@ describe('todo center view', () => {
     getTodoItemsSpy.mockResolvedValue({ items: tasks.slice(0, 100), sources: { task: 'ok' } })
     if (overlap) getTaskPageSpy.mockResolvedValueOnce({ items: [tasks[0]], total: 101 })
     else getTaskPageSpy.mockRejectedValueOnce(new Error('unavailable'))
-    getTaskPageSpy.mockResolvedValueOnce({ items: [tasks[100]], total: 101 })
+    getTaskPageSpy.mockResolvedValueOnce({ items: tasks.slice(99), total: 101 })
     const root = await mountView()
     expect(root.querySelectorAll('[data-testid="todo-center-item"]')).toHaveLength(100)
     expect(root.querySelector('[data-testid="todo-filter-all"]')?.textContent).not.toContain('100')
@@ -892,14 +909,14 @@ describe('todo center view', () => {
     expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
   })
 
-  it('does not read another page after an account change during offset 100', async () => {
+  it('does not read another page after an account change during the continuation read', async () => {
     localStorage.setItem(TOKEN_KEYS[0], 'viewer-one')
     getTodoItemsSpy.mockResolvedValue({ items: rows('task', 100), sources: { task: 'ok' } })
     let finish!: (value: unknown) => void
     getTaskPageSpy.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     const root = await mountView()
     localStorage.setItem(TOKEN_KEYS[0], 'viewer-two')
-    finish({ items: rows('task', 200).slice(100), total: 205 })
+    finish({ items: rows('task', 200).slice(99, 199), total: 205 })
     await flushUi()
     expect(getTaskPageSpy).toHaveBeenCalledTimes(1)
     expect(root.querySelectorAll('[data-testid="todo-center-item"]')).toHaveLength(0)

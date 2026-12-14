@@ -34,21 +34,21 @@ export async function loadAdditionalTasks(
 ): Promise<{ items: PendingItem[], incomplete: boolean }> {
   const seen = new Set<string>()
   const items: PendingItem[] = []
-  let incomplete = absorb(first, seen, items)
+  const incomplete = absorb(first, seen, items)
 
-  if (first.length > PAGE_SIZE) return { items, incomplete: true }
+  if (incomplete || first.length > PAGE_SIZE) return { items, incomplete: true }
   if (first.length !== PAGE_SIZE) return { items, incomplete }
 
   onFirst(items)
-  let offset = PAGE_SIZE
   let total: number | null = null
 
-  while (total === null || offset < total) {
+  while (total === null || items.length < total) {
     if (!current()) return { items, incomplete: true }
 
     let response: Awaited<ReturnType<typeof read>>
     try {
-      response = await read(offset)
+      // Repeat the boundary row so a task completed on an earlier page cannot silently skip a match.
+      response = await read(items.length - 1)
     } catch {
       return { items, incomplete: true }
     }
@@ -65,21 +65,13 @@ export async function loadAdditionalTasks(
     if (total === null) total = response.total
     else if (response.total !== total) return { items, incomplete: true }
 
-    const before = items.length
-    incomplete = absorb(response.items, seen, items) || incomplete
-    const rawCount = response.items.length
-
-    // A full page that adds no ids is not progress, even when total is still ahead.
-    if (rawCount === PAGE_SIZE && items.length === before) {
+    const anchor = response.items[0]
+    if (!isTaskRow(anchor) || anchor.id !== items[items.length - 1].id) {
       return { items, incomplete: true }
     }
-
-    if (rawCount < PAGE_SIZE) {
-      return { items, incomplete: incomplete || items.length !== total }
-    }
-
-    offset += rawCount
+    if (absorb(response.items.slice(1), seen, items)) return { items, incomplete: true }
+    if (response.items.length < PAGE_SIZE) break
   }
 
-  return { items, incomplete: incomplete || total === null || items.length !== total }
+  return { items, incomplete: items.length !== total }
 }

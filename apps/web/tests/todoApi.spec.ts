@@ -127,6 +127,18 @@ describe('todo center api client', () => {
     expect(localStorage.getItem('auth_token')).toBe('replacement')
   })
 
+  it.each(['resolve', 'search'] as const)('ignores a late people %s response before it can sign out the new session', async (mode) => {
+    const { resolvePeople, searchPeople } = await import('../src/tasks/tasksApi')
+    let settle!: (response: Response) => void
+    fetchMock.mockReturnValueOnce(new Promise(resolve => { settle = resolve }))
+    const pending = mode === 'resolve' ? resolvePeople(['member']) : searchPeople('member')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    localStorage.setItem('auth_token', 'replacement')
+    settle(new Response(null, { status: 401 }))
+    await expect(pending).resolves.toEqual({ kind: 'error', status: 0 })
+    expect(localStorage.getItem('auth_token')).toBe('replacement')
+  })
+
   it('continues all-open tasks by offset and ignores a late 401 from a previous session', async () => {
     let settle!: (response: Response) => void
     fetchMock.mockReturnValueOnce(new Promise(resolve => { settle = resolve }))
