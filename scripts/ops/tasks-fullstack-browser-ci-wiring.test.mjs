@@ -114,7 +114,17 @@ test('install, check, migrate, wait for health, seed, walk and verify in order w
   const [checkout, project, node, pnpm, npmrc, install, wiring, types, credentials, migrate, start, health,
     seed, browsers, walk, verify, upload] = job.steps
   assert.equal(job.steps.length, 17)
-  for (const step of job.steps.slice(0, -2)) assert.equal(step.if, undefined)
+  for (const step of job.steps.slice(0, -2)) {
+    if (step !== project) assert.equal(step.if, undefined)
+  }
+  assert.equal(project.if, [
+    "github.event_name == 'pull_request'",
+    "&& github.event.pull_request.draft == true",
+    "&& github.event.pull_request.head.repo.full_name == github.repository",
+    "&& ((github.event.pull_request.number == 7225 && github.base_ref == 'codex/tasks-fullstack-browser-20261213')",
+    "|| (github.event.pull_request.number == 7230 && github.base_ref == 'codex/task-line-b1-browser-20261214')",
+    "|| (github.event.pull_request.number == 7235 && github.base_ref == 'codex/task-line-b3-browser-20261214'))",
+  ].join(' '))
   assert.equal(checkout.uses, 'actions/checkout@v4')
   assert.deepEqual(project.env, {
     WORK_BASE: 'b14e409b257dab812e495978b2eb657905a22edc',
@@ -122,8 +132,8 @@ test('install, check, migrate, wait for health, seed, walk and verify in order w
     HANDLER_HEAD: '253679817782a5d92c6bf02e8a4af783fe04ac9b',
     QUICK_BASE: 'e903ed522976bbe1cfca1623ace09ba0d119fe0f',
     QUICK_HEAD: '4260e6e08d8bf2e6a0d6536b7cfc3459be58e1bd',
-    DECISION_HEAD: 'ca984126b1b074a49cae5512a519996237b49ade',
-    REVIEWED_TREE: 'a1f5e4199f2348b5307296e9d57928a92cdedf38',
+    DECISION_HEAD: 'ac7f23bc994873c1a8f63d2ebb063d2081b7ef6f',
+    REVIEWED_TREE: '5c80b725b690fe478e734561c77e906febce0de4',
   })
   assert.deepEqual(project.run.trim().split('\n'), [
     'git fetch --no-tags --depth=1 origin "$WORK_BASE" "$WORK_HEAD" "$HANDLER_HEAD" "$QUICK_BASE" "$QUICK_HEAD" "$DECISION_HEAD"',
