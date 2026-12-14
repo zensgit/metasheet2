@@ -339,8 +339,10 @@
                       class="user-admin__select"
                       :disabled="attendanceSetupLoading || attendanceGroups.length === 0"
                       aria-label="考勤组（可选）"
+                      :aria-invalid="(missingGroup && !attendanceSetupLoading) || undefined"
                     >
                       <option value="">请选择考勤组</option>
+                      <option v-if="missingGroup && !attendanceSetupLoading" :value="createForm.attendanceGroupId" disabled>原考勤组不可用</option>
                       <option v-for="group in attendanceGroups" :key="group.id" :value="group.id">
                         {{ group.name }}{{ group.code ? ` · ${group.code}` : '' }}
                       </option>
@@ -352,24 +354,24 @@
                       class="user-admin__select"
                       :disabled="attendanceSetupLoading || attendanceShifts.length === 0"
                       aria-label="默认班次（可选）"
+                      :aria-invalid="(missingShift && !attendanceSetupLoading) || undefined"
                     >
                       <option value="">请选择默认班次</option>
+                      <option v-if="missingShift && !attendanceSetupLoading" :value="createForm.defaultShiftId" disabled>原班次不可用</option>
                       <option v-for="shift in attendanceShifts" :key="shift.id" :value="shift.id">
                         {{ shift.name }}{{ formatShiftOptionTime(shift) }}
                       </option>
                     </select>
                   </label>
                   <label>班次生效日期
-                    <input v-model="createForm.defaultShiftStartDate" class="user-admin__search" type="date" aria-label="默认班次生效日期（可选）" :disabled="!createForm.defaultShiftId" aria-describedby="onboarding-shift-rule" />
+                    <input v-model="createForm.defaultShiftStartDate" class="user-admin__search" type="date" aria-label="默认班次生效日期（可选）" :disabled="!createForm.defaultShiftId || missingShift" aria-describedby="onboarding-shift-rule" />
                   </label>
                 </div>
-                <p v-if="unverifiedAttendance" class="user-admin__hint" role="status">
-                  <template v-if="attendanceSetupLoading">正在核对考勤配置…</template>
-                  <template v-else>
-                    已选{{ missingGroup && missingShift ? '考勤组和班次' : missingGroup ? '考勤组' : '班次' }}不可用，请重新选择或清除。
-                    <button class="user-admin__button user-admin__button--secondary" type="button" @click="clearUnavailableAttendance">清除失效选项</button>
-                  </template>
-                </p>
+                <p v-if="unverifiedAttendance && attendanceSetupLoading" class="user-admin__hint" role="status">正在核对考勤配置…</p>
+                <div v-else-if="unverifiedAttendance" class="onboarding-unavailable" role="status">
+                  <span>请重新选择{{ missingGroup && missingShift ? '考勤组和班次' : missingGroup ? '考勤组' : '班次' }}。</span>
+                  <button type="button" @click="clearUnavailableAttendance">清除失效选项</button>
+                </div>
                 <p id="onboarding-shift-rule" class="user-admin__hint">班次生效日期默认为入职日期，两者都留空则采用当天（UTC）。</p>
                 <p v-if="attendanceSetupLoadError" class="user-admin__hint">
                   {{ attendanceSetupLoadError }}

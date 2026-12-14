@@ -123,6 +123,29 @@
 }
 .onboarding-layout .user-admin__hint { margin-top: 8px; }
 .onboarding-profile select:not([data-create-user-org-select]):has(option[value=""]:checked) { color: #74849a; }
+.onboarding-profile select[aria-invalid="true"] { color: #8a460d; border-color: #e1af62; }
+.onboarding-unavailable {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: #fff7e9;
+  color: #83420b;
+  font-size: 13px;
+}
+.onboarding-unavailable button {
+  flex: none;
+  min-height: 34px;
+  border: 0;
+  background: none;
+  color: #2457c5;
+  font: inherit;
+  cursor: pointer;
+}
+.onboarding-unavailable button:hover { text-decoration: underline; }
 .user-admin__org-field { position: relative; }
 .onboarding-clear {
   position: absolute;

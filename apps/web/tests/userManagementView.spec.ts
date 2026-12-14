@@ -2552,6 +2552,17 @@ describe('UserManagementView', () => {
         await reopenCreate()
         const submit = findButtonByText(container!, '确认创建')
         expect(submit.disabled).toBe(true)
+        for (const [select, missing, label] of [
+          [group(), lost !== 'shifts', '原考勤组不可用'],
+          [shift(), lost !== 'groups', '原班次不可用'],
+        ] as const) {
+          expect(select.getAttribute('aria-invalid')).toBe(missing ? 'true' : null)
+          if (missing) {
+            expect(select.selectedOptions[0].textContent).toBe(label)
+            expect(select.selectedOptions[0].disabled).toBe(true)
+          }
+        }
+        expect(start().disabled).toBe(lost !== 'groups')
         submit.click()
         await flushUi()
         expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).toBeNull()
