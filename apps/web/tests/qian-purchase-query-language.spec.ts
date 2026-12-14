@@ -1,3 +1,4 @@
+import followUps from '../../../scripts/ops/fixtures/qian-p39-fresh.json'
 import { describe, expect, it } from 'vitest'
 import { routeBoardQuestion } from '../src/services/integration/stockPreparation/boardAssistant'
 import { nextPurchaseRead, type PurchaseConversation } from '../src/services/integration/stockPreparation/purchaseConversation'
@@ -388,6 +389,20 @@ describe('purchase decisions and real-world milestones', () => {
     expect(reportFollowUp('星河有哪些外购项没做完？', ['星河'], false)).toMatchObject({ intent: 'unfinished_purchases' })
     for (const step of ['到货', '验收', '付款', '入库']) {
       expect(reportFollowUp('星河有哪些外购项没完成' + step, ['星河'], false)).toEqual({ kind: 'clarify' })
+    }
+  })
+})
+
+describe('frozen multi-turn regression', () => {
+  it.each(followUps.filter(q => q.group !== 'limit'))('retains the drilldown for $id', q => {
+    const parsed = reportFollowUp(q.question, q.group === 'supplier' ? ['星河', '云海'] : [], q.group === 'window')
+    if (q.group === 'window') {
+      expect(parsed).toMatchObject({ kind: 'refine', filters: { deliveryWindow: q.expected.window } })
+    } else if (q.group === 'supplier') {
+      expect(parsed).toMatchObject({ kind: 'query', filters: { supplier: q.expected.supplier } })
+    } else {
+      const tier = q.expected.tier === '紧急' ? 'urgent' : q.expected.tier === '正常跟进' ? 'routine' : 'attention'
+      expect(parsed).toMatchObject({ kind: 'query', filters: { tier, report: 'risk' } })
     }
   })
 })
