@@ -74,32 +74,43 @@ def validated_prompt(body):
 # correct a model vote for "reply". Never drop a trailing filter or action.
 UNCHECKED_READ = re.compile(
     r'(?=.*(?:哪|多少|几[行项条]|数数|数一下|找出|列出|看看))'
-    r'(?:(?:这个|本|当前)项目的?|(?:我|帮我)?看(?:一下|下)进度[，,])?'
+    r'(?:(?:这个|本|当前)项目的?|现在|目前|(?:我|帮我)?看(?:一下|下)进度[，,])?'
     r'(?:(?:能|可以)?帮我)?(?:数数|数一下|找出|列出|看看|把)?'
     r'(?:(?:还)?有(?:几|多少)[项行条]|哪些)?(?:外购件|外购清单里|外购项)?的?'
     r'(?:(?:还)?(?:未|没)(?:勾选?|标记|标成)采购完成|'
-    r'[“"]?采购完成[”"]?(?:(?:这|那)?(?:个框|栏|列|框|复选框))?'
+    r'[“"]?采购完成[”"]?(?:(?:这|那|的)?(?:个框|一?[栏列]|框|复选框))?'
     r'(?:到现在也|还有多少行|还)?(?:没|未)(?:打勾|勾选?|选上|勾上))'
-    r'(?:的(?:行|条目|物料)?|的还有(?:几|多少)[项行条])?(?:调出来看看|列出来)?吗?[？。?]?'
-    r'|(?:(?:can|could) you )?(?:pull up|show|list) (?:the )?(?:rows|lines|items) '
-    r'where (?:nobody|no one) (?:ticked|checked) the (?:purchase|purchasing) complete (?:box|checkbox)[?.]?',
+    r'(?:的(?:行|条目|物料)?|的还?有(?:哪?几|多少)[项行条]|的是?哪些(?:行|物料|项)?)?(?:调出来看看|列出来)?吗?[？。?]?'
+    r'|(?:count|list|show|which|how many) (?:the )?(?:purchase|purchasing|procurement) (?:lines|rows|items) '
+    r'with (?:their |the )?completion (?:box|boxes|checkboxes) (?:still )?(?:unticked|unchecked)[?.]?'
+    r'|(?:(?:can|could) you )?(?:bring up|pull up|show|list) (?:the )?(?:rows|lines|items) '
+    r'where (?:nobody|no one) (?:has )?(?:ticked|checked) (?:the )?(?:purchase|purchasing) complete(?: (?:box|checkbox))?[?.]?',
     re.I,
 )
 
 # Explicit scope, historical comparisons, aggregation and mutations all need
 # more context than the board's two purchase filters can represent.
 EXTRA_SCOPE = re.compile(
-    r'本月|上月|今天|交接|催|本周|上个|其他项目|别的项目|每个项目|以外|数量|金额|多少件|不同的|预计|要不要|'
+    r'预算|花多少|多少钱|单价|费用|总价|合计金额|本月|上月|今天|交接|催|本周|上个|其他项目|别的项目|每个项目|以外|数量|金额|多少件|不同的|预计|要不要|'
     r'都填|填成|填入|填上|填为|标为|标记为已|设为|取消|排除|不要|不是|清空|都勾|催下|仓库|已经|有填写|'
     r"\b(?:exclude|no longer|open purchase|quantity|exceeds|today|due by|add up|remind|chase|suppliers|how long|who owns|as of|next|last|this week|over a week|already|engineering|warehouse|"
+    r"(?:unticked|unchecked|incomplete|unfinished|unanswered) (?:for|by|from|before|after) (?!this (?:job|project)\b)\w+|"
     r"other project|each|distinct|different|including|assigned|rank|total value|spend|cost|average|"
-    r"break down|skip|by vendor|how many times|put|tick off|archived)\b|"
-    r"\b(?:mark|set|change|fill|remove) (?:the|all|those|these|every|my|our|any)\b",
+    r"group|grouped|sort|sorted|summarize|aggregate|per buyer|by buyer|budget|break down|skip|by vendor|how many times|put|tick off|archived)\b|"
+    r"\b(?:mark|set|change|fill|remove) (?:the|all|those|these|every|my|our|any|each|unfinished|incomplete|empty)\b",
     re.I,
 )
 
 
 def checked_intent(intent, question):
+    # Distinguish a question about outstanding checks from "check off ..."
+    # as an instruction. Require the buyer, row noun and entire predicate.
+    if intent == 'unfinished_purchases' and re.fullmatch(
+        r'(?:which|how many|what) (?:items|parts|rows|lines) are (?:the |our )?'
+        r'(?:buyers|purchasing|procurement) yet to (?:check|tick) off as (?:complete|done)[?]?',
+        question.strip(), re.I,
+    ):
+        return intent
     # Never turn a decision, mutation or extra scope into a broader read.
     if re.search(
         r'应该|建议|值得|下单|补货|库存|库里|跨项目|几个项目|上回|昨天|按供应商|只看|统一填|勾去掉|删除|写入|修改|催单|供应商分|分组|按.{1,8}排序|只列|前[一二三四五六七八九十0-9]|逾期|上次|上一批|上周|其它项目|所有项目|一起统计|有回复但|全部改'
@@ -121,7 +132,17 @@ def checked_intent(intent, question):
         ):
             return intent
         return 'clarify'
-    reply = REPLY.search(question)
+    # Keep additional colloquial evidence confined to the purchase vote.
+    # Do not change which questions are sent to the compact classifier.
+    if intent == 'unfinished_purchases' and re.fullmatch(
+        r'(?:目前|现在|当前)?采购(?:还|仍)?在(?:办理|处理)中的(?:物料|明细|外购件|行)(?:有)?(?:哪些|几条|多少行)[？?]?'
+        r'|(?:for this (?:job|project), )?(?:how many|which) (?:external )?purchases '
+        r'(?:are (?:still )?waiting (?:for completion|to be (?:finished|completed))|have yet to be marked (?:complete|done))[?]?'
+        r'|(?:list|show|which) (?:the )?(?:parts|rows|items) (?:that )?(?:still )?need (?:procurement|purchasing) to (?:wrap up|finish)[?.]?',
+        question.strip(), re.I,
+    ):
+        return intent
+    reply = REPLY.search(question) or re.search(r'采购(?:还|仍)?没给(?:消息|答复)', question)
     completion = COMPLETION.search(question)
     if intent == 'unanswered_purchases' and reply and not completion and re.search(
         r"没|未|等|待|空|留白|无|缺|\b(?:no|not|without|blank|empty|missing|waiting|awaiting|haven't|hasn't|unanswered|nothing)\b",

@@ -131,3 +131,31 @@ assert check('unanswered_purchases', q.replace('buyer', 'supplier in Boston')) =
 assert check('unanswered_purchases', q.replace('?', ' on Monday?')) == 'clarify'
 `, script])
 })
+
+test('495 preserves the difference between a pending check, an instruction and an aggregation', () => {
+  const script = fileURLToPath(new URL('qian-deepseek-495.py', import.meta.url))
+  execFileSync('python3', ['-c', `
+import runpy, sys, types
+sys.modules['keychain495'] = types.SimpleNamespace(request=None)
+check = runpy.run_path(sys.argv[1])['checked_intent']
+reply, done = 'unanswered_purchases', 'unfinished_purchases'
+assert check(done, 'Which items are the buyers yet to check off as done?') == done
+assert check(done, 'Which purchases have yet to be marked done?') == done
+assert check(done, 'How many external purchases are waiting for completion?') == done
+assert check(done, '当前采购还在处理中的明细有几条？') == done
+assert check(reply, '采购完成这一列没勾上的是哪些行？') == done
+assert check(reply, 'Show purchase rows with completion boxes unchecked.') == done
+assert check(reply, '这批料采购还没给消息的有几项？') == reply
+for q in [
+    'Check off as done the remaining purchase rows.',
+    'Which items are the buyers yet to check off as done last month?',
+    'Group purchases with no reply by buyer.',
+    'Sort the unfinished purchases by date.',
+    '采购未完成的总价是多少？',
+    'Show purchase rows with completion boxes unchecked for Alice.',
+    '目前采购还在办理中的物料按供应商排序',
+]:
+    for vote in [reply, done]:
+        assert check(vote, q) == 'clarify', q
+`, script])
+})
