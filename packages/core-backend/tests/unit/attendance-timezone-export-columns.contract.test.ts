@@ -259,7 +259,20 @@ describe('forced attendance timezone export columns', () => {
     expect(fields).toEqual(before)
   })
 
-  it('never includes removed legacy export keys, even when configured', () => {
+  it('no longer forces the removed legacy export keys', () => {
+    const out = withTimezoneExportColumns([{ code: 'employee_name', name: '姓名' }])
+    expect(exportColumns(out)).toEqual([
+      { key: 'employee_name', name: '姓名' },
+      ...FORCED_COLUMNS.map(([key, name]) => ({ key, name })),
+    ])
+    for (const key of LEGACY_KEYS) {
+      expect(out.some((field: ReportField) => exportKey(field) === key)).toBe(false)
+    }
+  })
+
+  // A tenant's own configured field that happens to use a retired code is the tenant's
+  // column: it is neither dropped nor renamed, and it is no longer filled from the UTC getter.
+  it('passes a configured field with a retired legacy code through unchanged', () => {
     const fields: ReportField[] = [
       { code: 'employee_name', name: '姓名' },
       ...LEGACY_KEYS.map(code => ({ code, name: `Legacy ${code}` })),
@@ -267,10 +280,18 @@ describe('forced attendance timezone export columns', () => {
     const out = withTimezoneExportColumns(fields)
     expect(exportColumns(out)).toEqual([
       { key: 'employee_name', name: '姓名' },
+      ...LEGACY_KEYS.map(key => ({ key, name: `Legacy ${key}` })),
       ...FORCED_COLUMNS.map(([key, name]) => ({ key, name })),
     ])
     for (const key of LEGACY_KEYS) {
-      expect(out.some((field: ReportField) => exportKey(field) === key)).toBe(false)
+      const value = fieldValue({
+        work_date: '2026-11-04',
+        timezone: 'UTC',
+        first_in_at: '2026-11-04T01:00:00.000Z',
+        last_out_at: '2026-11-04T10:00:00.000Z',
+        timezone_source: 'system_default',
+      }, key)
+      expect(String(value ?? '')).not.toMatch(/\.\d{3}Z$|^UTC$|^system_default$/)
     }
   })
 })
