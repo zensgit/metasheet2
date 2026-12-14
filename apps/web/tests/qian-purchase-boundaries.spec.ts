@@ -4,6 +4,12 @@ import { isPurchaseCountRequest } from '../src/services/integration/stockPrepara
 
 describe('purchase reads on the current project board', () => {
   it.each([
+    ['还有几条外购记录等着采购给回音？', 'unanswered_purchases'],
+    ['哪些外购件的采购完成框到现在也没打勾？', 'unfinished_purchases'],
+    ['采购回复这列还留着空白的有几条？', 'unanswered_purchases'],
+    ['麻烦把外购还没办结的那些行列给我。', 'unfinished_purchases'],
+    ['Show the purchasing lines with the completion box still unticked.', 'unfinished_purchases'],
+    ['How many purchases remain unfinished on this list?', 'unfinished_purchases'],
     ['采购哪些还没回复？', 'unanswered_purchases'],
     ['Which purchase orders have no reply?', 'unanswered_purchases'],
     ['采购进度里还有哪些标成未完成的？', 'unfinished_purchases'],
@@ -340,6 +346,10 @@ describe('purchase reads on the current project board', () => {
     'List unfinished purchase lines by due date.',
     // Negated and positive states must not collapse to their inverse.
     '不要列出还没回复的采购项。',
+    'How many purchases remain unfinished on the other list?',
+    '只统计本月未勾采购完成的物料行数。',
+    '把采购回复空着的行都填成待定。',
+    'Which purchases had no reply as of Monday?',
     'Exclude purchases awaiting a response.',
     '外购件里哪些不是未完成的？',
     'Which purchases are no longer unfinished?',

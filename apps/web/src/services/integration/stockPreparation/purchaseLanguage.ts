@@ -23,7 +23,7 @@ const states: Record<Condition, { zh: RegExp; en: RegExp }> = {
   unanswered: {
     zh: chineseStatus(
       /(?:尚未|未|没(?:有)?)(?:收到|得到|等到|等来|给出|给|有)?(?:(?:采购|厂家|供应商)的?)?(?:任何)?(?:回复|答复|回应|回音|回信|回话|反馈|消息|回)/,
-      /(?:在等(?:待)?|等待|等着|等|待)(?:供应商|厂家|采购)?(?:回复|答复|回音|回信|反馈|回话)/,
+      /(?:在等(?:待)?|等待|等着|等|待)(?:(?:供应商|厂家|采购)(?:给个?)?)?(?:回复|答复|回音|回信|反馈|回话)/,
       /(?:未|没(?:有)?)填(?:写)?(?:回复|反馈)/,
       /(?:回复|反馈)(?:栏|列)?(?:还是|仍然|还|仍)?(?:为空|空着|空白|缺失|没填|是空的)/,
       /(?:没(?:有)?|尚未|未)填(?:写)?采购(?:回复|反馈)/,
@@ -56,6 +56,8 @@ const states: Record<Condition, { zh: RegExp; en: RegExp }> = {
       /待(?:完成|办结)|(?:在|正在)(?:办理|处理中|进行中)/,
     ),
     en: englishStatus(
+      /with (?:the |a )?completion (?:box|checkbox) (?:still )?(?:unticked|unchecked)/,
+      /remain (?:unfinished|incomplete)(?: on (?:this|the current) list)?/,
       /unfinished|incomplete|open|pending completion|outstanding|hanging open/,
       /not (?:yet )?(?:marked (?:as )?)?(?:done|complete|completed|finished|closed)/,
       /(?:we )?(?:haven't|have not|hasn't|has not) (?:yet )?(?:been )?(?:wrapped up|ticked off|finished|completed|closed|marked (?:as )?(?:done|complete|completed|finished))/,
@@ -88,12 +90,12 @@ export function isPurchaseCountRequest(text: string): boolean {
 }
 
 function chineseField(text: string): Condition | undefined {
-  const field = /[“"]?(?:外购|采购)(回复|反馈|完成)[”"]?(?:(?:这|那)?(?:一?[列栏格]|字段|标记|复选框|勾选框|个框))?/.exec(text)
+  const field = /[“"]?(?:外购|采购)(回复|反馈|完成)[”"]?(?:(?:这|那)?(?:一?[列栏格]|字段|标记|复选框|勾选框|个框|框))?/.exec(text)
   if (!field) return
   const done = field[1] === '完成'
   const predicate = done
     ? /(?:尚未|未|没(?:有)?)(?:打[勾钩]|勾(?:选|上)?|选[中上]|打上[勾钩])/
-    : /(?:是空的|是空白的?|为空|空着|空白|留空(?=的|有多少)|(?:尚未|未|没(?:有)?)(?:填(?:写)?|写东西)|缺失|没有内容)/
+    : /(?:留着空白|是空的|是空白的?|为空|空着|空白|留空(?=的|有多少)|(?:尚未|未|没(?:有)?)(?:填(?:写)?|写东西)|缺失|没有内容)/
   const frame = text.replace(field[0], '#').replace(predicate, '@')
     .replace(/的(?:那几条|所有行)$/, '的行').replace(zhWhich, '哪些')
     .replace(/的?(?:备料明细|记录|明细|行)(?=哪些$)/, '')
@@ -101,8 +103,8 @@ function chineseField(text: string): Condition | undefined {
     .replace(/^#状态(?=@)/, '#')
     .replace(/的是哪些$/, '的哪些')
   if ((!done && /^(?:还|仍)?@哪些#$/.test(frame))
-    || /^#[，, ]*(?:哪些)?(?:还|仍|还是|仍然)?@的?(?:哪些)?$/.test(frame)
-    || /^(?:哪些)?(?:采购项|外购件|物料|行|记录|明细)?的?#(?:还|仍|还是|仍然)?@的?(?:备料明细|行|记录|物料|外购件)?(?:哪些)?$/.test(frame)) {
+    || /^#[，, ]*(?:哪些)?(?:还|仍|还是|仍然|到现在也?)?@的?(?:哪些)?$/.test(frame)
+    || /^(?:哪些)?(?:采购项|外购件|物料|行|记录|明细)?的?#(?:还|仍|还是|仍然|到现在也?)?@的?(?:备料明细|行|记录|物料|外购件)?(?:哪些)?$/.test(frame)) {
     return done ? 'unfinished' : 'unanswered'
   }
 }
@@ -214,7 +216,7 @@ function chineseRequest(text: string) {
     .replace(/(?:物料|零件|料)的采购状态(?:还是|仍是|是|为)(?=未完成)/, '采购')
     .replace(/[呀啊嘛呢吧呗啦了]+$/, '')
     .replace(/[，, ]+列(?:一下|下|出来)$/, '')
-    .replace(/^把(.+?)(?:列(?:一下|出来|给我看(?:看|下))|(?:调|拉|找)出来(?:给我)?看(?:看|下))$/, '$1')
+    .replace(/^把(.+?)(?:列(?:一下|出来|给我(?:看(?:看|下))?)|(?:调|拉|找)出来(?:给我)?看(?:看|下))$/, '$1')
     .replace(zhCurrent, '').replace(/^所有(?=尚未|未|没|外购)/, '')
     .replace(/[，, ]+(?=(?:一共|总共|总计|合计)?还?(?:有|剩下?)?(?:多少|几)[行条项单笔个件]?$)/, '')
     .replace(/(有多少|有几)([行条项单笔个件])吗$/, '$1$2')
