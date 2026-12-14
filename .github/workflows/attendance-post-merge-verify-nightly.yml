@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 180
     env:
       BRANCH: main
+      API_BASE: ${{ vars.ATTENDANCE_API_BASE }}
+      LOCALE_ZH_WEB_URL: ${{ vars.ATTENDANCE_WEB_BASE_URL }}
       OUTPUT_ROOT: output/playwright/attendance-post-merge-verify/nightly-${{ github.run_id }}-${{ github.run_attempt }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:

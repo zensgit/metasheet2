@@ -139,7 +139,7 @@
                 <MetaCellRenderer
                   v-else
                   :field="field"
-                  :value="item.row.data[field.id]"
+                  :value="cellDisplayValue(item.row, field.id)"
                   :link-summaries="props.linkSummaries?.[item.row.id]?.[field.id]"
                   :person-summaries="props.personSummaries?.[item.row.id]?.[field.id]"
                   :attachment-summaries="props.attachmentSummaries?.[item.row.id]?.[field.id]"
@@ -147,6 +147,10 @@
                   :fetch-record="props.fetchRecord"
                   @run="emit('run-button', { recordId: item.row.id, field })"
                 />
+                <small
+                  v-if="!isEditing(item.row.id, field.id) && demandDateFor(item.row.id, field.id)"
+                  class="meta-grid__demand-date-source"
+                >{{ demandDateSource(item.row.id, field.id) }}</small>
                 <button
                   v-if="resolveRowActions(item.row.id).canComment && focusRow === item.navIndex && focusCol === ci"
                   type="button"
@@ -338,7 +342,7 @@
                 <MetaCellRenderer
                   v-else
                   :field="field"
-                  :value="row.data[field.id]"
+                  :value="cellDisplayValue(row, field.id)"
                   :link-summaries="props.linkSummaries?.[row.id]?.[field.id]"
                   :person-summaries="props.personSummaries?.[row.id]?.[field.id]"
                   :attachment-summaries="props.attachmentSummaries?.[row.id]?.[field.id]"
@@ -346,6 +350,10 @@
                   :fetch-record="props.fetchRecord"
                   @run="emit('run-button', { recordId: row.id, field })"
                 />
+                <small
+                  v-if="!isEditing(row.id, field.id) && demandDateFor(row.id, field.id)"
+                  class="meta-grid__demand-date-source"
+                >{{ demandDateSource(row.id, field.id) }}</small>
                 <button
                   v-if="resolveRowActions(row.id).canComment && focusRow === ri && focusCol === ci"
                   type="button"
@@ -569,6 +577,7 @@ import {
 } from '../utils/comment-affordance'
 import { isSystemField } from '../utils/system-fields'
 import { workbenchLabel } from '../utils/workbench-labels'
+import type { GridDemandDates } from '../composables/useStockPrepDemandDates'
 import { manualRowLabel } from '../utils/manual-row-labels'
 import { isManualSupplementMarked } from '../utils/manual-rows'
 import { isFieldAlwaysReadOnly, isFieldHumanWriteLocked } from '../utils/field-permissions'
@@ -635,6 +644,7 @@ const props = defineProps<{
    *  `allowed` of a registered project sheet, where `canCreate` is off; absent / false ⇒ unchanged. */
   manualRowCreate?: boolean
   manualRowFilterAvailable?: boolean
+  effectiveDemandDates?: GridDemandDates | null
   manualRowsOnly?: boolean
   manualRowFilterError?: boolean
   rangeContextKey?: string
@@ -1549,6 +1559,22 @@ const isEditable = (recordId: string, f: MetaField) =>
 const isManualSupplementRow = (recordId: string) => isManualSupplementMarked(props.rowActionOverrides?.[recordId])
 const isEditing = (rid: string, fid: string) => editCell.value?.recordId === rid && editCell.value?.fieldId === fid
 
+function demandDateFor(recordId: string, fieldId: string) {
+  const projection = props.effectiveDemandDates
+  return projection?.fieldId === fieldId ? projection.byRecord.get(recordId) : undefined
+}
+
+function cellDisplayValue(row: MetaRecord, fieldId: string) {
+  const date = demandDateFor(row.id, fieldId)
+  return date ? date.effectiveDemandDate : row.data[fieldId]
+}
+
+function demandDateSource(recordId: string, fieldId: string) {
+  const date = demandDateFor(recordId, fieldId)
+  if (!date || !date.valid || date.status === 'needs_review') return manualRowLabel('date.needsReview', isZh.value)
+  return manualRowLabel(date.status === 'manual' ? 'date.manual' : 'date.calculated', isZh.value)
+}
+
 function cellStyle(rid: string, fid: string, ci?: number, ri?: number) {
   const frozen = typeof ci === 'number' && isFrozen(ci)
   const frozenRow = typeof ri === 'number' && isFrozenRow(ri)
@@ -2412,6 +2438,7 @@ thead .meta-grid__check-col {
 .meta-grid__row-pin--on { opacity: 0.9; }
 .meta-grid__row:hover { background: var(--ms-bg-page, #f5f6f8); }
 .meta-grid__row--selected, .meta-grid__row--focused { background: #ecf5ff; }
+.meta-grid__demand-date-source { margin-inline-start: 4px; color: var(--text-secondary, #555); }
 .meta-grid__cell { position: relative; padding: 6px 12px; border-bottom: 1px solid #eee; overflow: hidden; text-overflow: ellipsis; cursor: default; }
 .meta-grid__cell--editing { padding: 2px 4px; background: #fff; }
 .meta-grid__cell--readonly { color: #666; }

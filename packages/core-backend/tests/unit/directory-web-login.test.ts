@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { callbackUri, readDirectoryWebLogin, saveWebLoginSelection, webLoginSelection } from '../../src/auth/directory-web-login'
+import { callbackUri, readDirectoryWebLogin, saveWebLoginSelection, webLoginSelection, webLoginStatus } from '../../src/auth/directory-web-login'
 
 const mocks = vi.hoisted(() => ({ query: vi.fn(), strict: vi.fn(), decrypt: vi.fn() }))
 vi.mock('../../src/db/pg', () => ({
@@ -20,7 +20,17 @@ describe('directory web login selection', () => {
   })
   it('preserves the environment flow when there is no selection', async () => {
     mocks.query.mockResolvedValue({ rows: [] })
-    expect(await readDirectoryWebLogin()).toBeNull()
+    const selection = await readDirectoryWebLogin()
+    expect(selection).toBeNull()
+    const legacy = { available: true, requireGrant: false }
+    expect(webLoginStatus(legacy, selection)).toBe(legacy)
+  })
+  it('reports that the selected application requires a personal grant', async () => {
+    mocks.query.mockResolvedValue({ rows: [stored] })
+    expect(webLoginStatus({ available: false, requireGrant: false }, await readDirectoryWebLogin())).toEqual({
+      configured: true, available: true, corpId: 'c1', requireGrant: true,
+      autoLinkEmail: false, autoProvision: false, unavailableReason: null, missingEnv: [],
+    })
   })
   it('reserves secret decryption for the code exchange', async () => {
     mocks.query.mockResolvedValue({ rows: [stored] })
