@@ -15632,7 +15632,15 @@ const {
   errorMessage: sessionOrgError, orgs: sessionOrgIds, currentOrgId: sessionOrgId,
   orgsLoaded: sessionOrgsLoaded, loadSessionOrgs, switchSessionOrg,
 } = useSessionOrg()
-const showOrgIdField = computed(() => !sessionOrgsLoaded.value || sessionOrgIds.value.length > 1)
+// AOI-6a: snapshot the Org ID value when the membership list arrives; a non-empty value that is not a
+// membership keeps the box visible so the user can see and clear it. Requests are unchanged either way.
+const orgIdAtMembershipLoad = ref<string | null>(null)
+watch(sessionOrgsLoaded, (loaded) => {
+  orgIdAtMembershipLoad.value = loaded ? orgId.value.trim() : null
+}, { flush: 'sync' })
+const showOrgIdField = computed(() => !sessionOrgsLoaded.value
+  || sessionOrgIds.value.length > 1
+  || (Boolean(orgIdAtMembershipLoad.value) && !sessionOrgIds.value.includes(orgIdAtMembershipLoad.value as string)))
 const targetUserId = ref('')
 
 const {
