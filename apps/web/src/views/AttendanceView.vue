@@ -22197,6 +22197,10 @@ function classifyStatusError(
     message = makeupCopy.message
     if (makeupCopy.hint) meta.hint = makeupCopy.hint
     if (makeupCopy.action) meta.action = makeupCopy.action
+  } else if (code === 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT') {
+    message = attendanceTimezoneErrorMessage(code, tr) ?? rawMessage
+    meta.hint = tr('Try again when no employee is on a scheduled shift, for example at night or at the weekend when nobody is scheduled.', '可在全部员工下班后（例如没有排班的夜间或周末）再保存。')
+    meta.action = defaultAction
   } else if (code === 'ATTENDANCE_TIMEZONE_REQUEST_RANGE_CONFLICT') {
     message = tr('This leave spans multiple attendance dates or shifts. Please split it into separate requests.', '该请假跨越多个考勤日期或班次，请拆分申请')
   } else if (code === 'COMMIT_TOKEN_INVALID' || code === 'COMMIT_TOKEN_REQUIRED') {
@@ -22323,10 +22327,14 @@ function classifyStatusError(
         ? 'reload-reports'
         : 'reload-admin'
   } else if (status === 409 || code === 'DUPLICATE_REQUEST' || code === 'ALREADY_EXISTS') {
+    const requestContext = context === 'request-submit' || context === 'request-resolve' || context === 'request-cancel'
+    const requestListHint = requestContext || code === 'DUPLICATE_REQUEST' || code === 'ALREADY_EXISTS' || code === 'DUPLICATE_SCHEDULE_DISPATCH_REQUEST'
     message = context === 'request-submit'
       ? tr('A request for the same date and type already exists.', '同一天同类型的申请已存在。')
       : rawMessage
-    meta.hint = tr('Refresh the request list and continue from the existing item.', '请刷新申请列表，并基于已有申请继续处理。')
+    meta.hint = requestListHint
+      ? tr('Refresh the request list and continue from the existing item.', '请刷新申请列表，并基于已有申请继续处理。')
+      : tr('Refresh the data and try again.', '请刷新数据后重试。')
     meta.action = context === 'request-submit' ? 'reload-requests' : defaultAction
   } else if (status >= 500 || code === 'SERVICE_UNAVAILABLE' || code === 'DB_NOT_READY') {
     if (!message) message = fallbackMessage
@@ -26298,6 +26306,11 @@ async function saveRule() {
       // The line under the timezone field sends admins here to save a default rule; a known
       // timezone refusal (e.g. upgrade prerequisites) says why instead of a bare "failed".
       const timezoneRefusal = attendanceTimezoneErrorMessage(data?.error?.code, tr)
+      if (timezoneRefusal && data?.error?.code === 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT') {
+        const error = createApiError(response, data, timezoneRefusal)
+        error.message = timezoneRefusal
+        throw error
+      }
       if (timezoneRefusal) throw new Error(timezoneRefusal)
       throw createApiError(response, data, tr('Failed to save rule', '保存规则失败'))
     }
@@ -28812,6 +28825,14 @@ async function loadShifts() {
   }
 }
 
+// Shift and group writes keep the server's own reason, except for the started-shift refusal,
+// whose raw code would otherwise reach the banner. Other timezone codes keep their old text:
+// the default-rule wording (e.g. DEFAULT_MISSING) does not fit a shift or group edit.
+function startedShiftRefusalMessage(data: unknown): string | null {
+  const code = (data as { error?: { code?: unknown } } | null)?.error?.code
+  return code === 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT' ? attendanceTimezoneErrorMessage(code, tr) : null
+}
+
 async function saveShift() {
   if (shiftSegmentValidationErrors.value.length > 0) {
     setStatus(shiftSegmentValidationErrors.value[0]!, 'error')
@@ -28860,7 +28881,7 @@ async function saveShift() {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to save shift', '保存班次失败')))
+      throw new Error(startedShiftRefusalMessage(data) ?? readErrorMessage(data, tr('Failed to save shift', '保存班次失败')))
     }
     adminForbidden.value = false
     await loadShifts()
@@ -29713,7 +29734,7 @@ async function copyAttendanceGroup(item: AttendanceGroup) {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to copy attendance group', '复制考勤组失败')))
+      throw new Error(startedShiftRefusalMessage(data) ?? readErrorMessage(data, tr('Failed to copy attendance group', '复制考勤组失败')))
     }
     adminForbidden.value = false
     const copiedGroup = data.data as AttendanceGroup | undefined
@@ -29814,7 +29835,7 @@ async function saveAttendanceGroup() {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to save attendance group', '保存考勤分组失败')))
+      throw new Error(startedShiftRefusalMessage(data) ?? readErrorMessage(data, tr('Failed to save attendance group', '保存考勤分组失败')))
     }
     adminForbidden.value = false
     // W4-2: a successful group save persists the (possibly template-prefilled) content — the
@@ -30228,7 +30249,7 @@ async function deleteAttendanceGroup(id: string) {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to delete attendance group', '删除考勤分组失败')))
+      throw new Error(startedShiftRefusalMessage(data) ?? readErrorMessage(data, tr('Failed to delete attendance group', '删除考勤分组失败')))
     }
     adminForbidden.value = false
     if (props.routeGroupContext?.group.id === id) {
