@@ -70,6 +70,7 @@ export function useMultitableWorkbench(opts?: {
   // Slice 3: view ids the server reports as having a personal override for this actor (from /context).
   // Drives the FE "My view" toggle's initial state so it reflects the persisted server row, not local guesswork.
   const personalOverrideViewIds = ref<string[]>([])
+  const businessAssistantFollowUpViewId = ref<string | null>(null)
 
   const activeBaseId = ref(opts?.initialBaseId ?? '')
   const activeSheetId = ref(opts?.initialSheetId ?? '')
@@ -165,6 +166,7 @@ export function useMultitableWorkbench(opts?: {
       fieldPermissions: toRaw(fieldPermissions.value),
       viewPermissions: toRaw(viewPermissions.value),
       personalOverrideViewIds: toRaw(personalOverrideViewIds.value),
+      businessAssistantFollowUpViewId: businessAssistantFollowUpViewId.value,
     })
   }
 
@@ -181,6 +183,7 @@ export function useMultitableWorkbench(opts?: {
     views: MetaView[]
     capabilities: MetaCapabilities
     capabilitiesSheetId: string | null
+    businessAssistantFollowUpViewId: string | null
     capabilityOrigin: MetaCapabilityOrigin | null
     fieldPermissions: Record<string, MetaFieldPermission>
     viewPermissions: Record<string, MetaViewPermission>
@@ -196,6 +199,7 @@ export function useMultitableWorkbench(opts?: {
       views: [...views.value],
       capabilities: { ...capabilities.value },
       capabilitiesSheetId: capabilitiesSheetId.value,
+      businessAssistantFollowUpViewId: businessAssistantFollowUpViewId.value,
       capabilityOrigin: capabilityOrigin.value ? { ...capabilityOrigin.value } : null,
       fieldPermissions: { ...fieldPermissions.value },
       viewPermissions: { ...viewPermissions.value },
@@ -214,6 +218,7 @@ export function useMultitableWorkbench(opts?: {
     views.value = [...snapshot.views]
     capabilities.value = { ...snapshot.capabilities }
     capabilitiesSheetId.value = snapshot.capabilitiesSheetId
+    businessAssistantFollowUpViewId.value = snapshot.businessAssistantFollowUpViewId
     capabilityOrigin.value = snapshot.capabilityOrigin ? { ...snapshot.capabilityOrigin } : null
     fieldPermissions.value = { ...snapshot.fieldPermissions }
     viewPermissions.value = { ...snapshot.viewPermissions }
@@ -230,12 +235,14 @@ export function useMultitableWorkbench(opts?: {
       fieldPermissions?: Record<string, MetaFieldPermission>
       viewPermissions?: Record<string, MetaViewPermission>
       personalOverrideViewIds?: string[]
+      businessAssistantFollowUpViewId?: string
     },
     preferredViewId?: string | null,
   ) {
     sheets.value = filterVisibleSheets(ctx.sheets ?? sheets.value)
     views.value = ctx.views ?? []
     personalOverrideViewIds.value = ctx.personalOverrideViewIds ?? []
+    businessAssistantFollowUpViewId.value = ctx.businessAssistantFollowUpViewId ?? null
     capabilities.value = ctx.capabilities ?? { ...EMPTY_CAPABILITIES }
     capabilityOrigin.value = ctx.capabilityOrigin ?? null
     fieldPermissions.value = ctx.fieldPermissions ?? {}
@@ -329,6 +336,7 @@ export function useMultitableWorkbench(opts?: {
         fieldPermissions: ctx?.fieldPermissions ?? null,
         viewPermissions: ctx?.viewPermissions ?? null,
         personalOverrideViewIds: ctx?.personalOverrideViewIds ?? null,
+        businessAssistantFollowUpViewId: ctx?.businessAssistantFollowUpViewId ?? null,
       })
       if (
         lastAppliedSheetMeta
@@ -571,6 +579,7 @@ export function useMultitableWorkbench(opts?: {
     fieldPermissions,
     viewPermissions,
     personalOverrideViewIds,
+    businessAssistantFollowUpViewId,
     activeView,
     loading,
     error,

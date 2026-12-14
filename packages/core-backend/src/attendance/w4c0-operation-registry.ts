@@ -1111,10 +1111,34 @@ async function releaseCleaningSessionFences(
   if (uncertain) throw new AttendanceCleaningConnectionUncertainError()
 }
 
+/**
+ * Attendance org isolation AOI-0 (shadow v2): an observer of the runner's attempts. `onAttemptStart`
+ * is called synchronously at the start of every attempt, before that attempt's first statement
+ * (session fences, `BEGIN`, both `set_config`), so an attempt that fails before its body still
+ * counts as a new attempt. It can neither delay nor change an attempt: it is not awaited, and a
+ * throw from it is swallowed. Without an observer nothing is called; the request boundary passes one
+ * only when the plugin's shadow recorder exists.
+ */
+export interface AttendanceResultOperationAttemptObserverV1 {
+  readonly onAttemptStart: () => void
+}
+
+function notifyAttendanceResultOperationAttemptStartV1(
+  observer: AttendanceResultOperationAttemptObserverV1 | undefined,
+): void {
+  if (observer === undefined || typeof observer.onAttemptStart !== 'function') return
+  try {
+    observer.onAttemptStart()
+  } catch {
+    // An observer never changes the transaction.
+  }
+}
+
 export async function runAttendanceResultOperationTransactionV1<T>(
   connection: AttendanceW4TransactionClientV1,
   body: (trx: AttendanceW4TransactionClientV1) => Promise<T>,
   options?: { readonly attendanceCleaningAuthority: true; readonly attendanceCleaningSheetIds: readonly string[] },
+  observer?: AttendanceResultOperationAttemptObserverV1,
 ): Promise<T> {
   if (options !== undefined && (options.attendanceCleaningAuthority !== true
     || !Array.isArray(options.attendanceCleaningSheetIds) || options.attendanceCleaningSheetIds.length < 1
@@ -1132,6 +1156,7 @@ export async function runAttendanceResultOperationTransactionV1<T>(
   let attempt = 0
   // W4_TRANSACTION_MAX_RETRIES retries => up to (1 + retries) attempts.
   for (;;) {
+    notifyAttendanceResultOperationAttemptStartV1(observer)
     const held: string[] = []
     const sessionFenced = options?.attendanceCleaningSheetIds !== undefined
     try {

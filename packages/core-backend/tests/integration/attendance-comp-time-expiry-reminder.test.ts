@@ -103,6 +103,7 @@ describeDb('C5-1b comp-time expiry reminder producer (real DB)', () => {
       exhaustedBalanceId = await insertBalance('exhausted', 'comp_time', 0, '2026-07-04T12:00:00.000Z', 'exhausted')
 
       const svc = new CompTimeExpiryReminderService({
+        enforceSessionOrg: false,
         query: serviceQuery,
         now: () => new Date('2026-07-01T00:00:00.000Z'),
         lookaheadDays: 7,
@@ -194,6 +195,101 @@ describeDb('C5-1b comp-time expiry reminder producer (real DB)', () => {
       await pool.query('DELETE FROM attendance_group_members WHERE org_id = $1', [org]).catch(() => undefined)
       await pool.query('DELETE FROM attendance_groups WHERE org_id = $1', [org]).catch(() => undefined)
       await pool.query('DELETE FROM users WHERE id = ANY($1::text[])', [[subject, ownerActive, subOwnerInactive]]).catch(() => undefined)
+    }
+  })
+
+  it('excludes transferred subjects and managers at enqueue and preserves the same lots with policy off', async () => {
+    const client = await pool.connect()
+    const suffix = randomUUID()
+    const org = `org-a-${suffix}`
+    const secondOrg = `org-b-${suffix}`
+    const group = randomUUID()
+    const subject = `subject-${suffix}`
+    const owner = `owner-${suffix}`
+    const movedSubject = `moved-subject-${suffix}`
+    const movedOwner = `moved-owner-${suffix}`
+    const inactiveMembership = `inactive-membership-${suffix}`
+    const inactiveUser = `inactive-user-${suffix}`
+    const caseVariant = `case-variant-${suffix}`
+    const subjects = [subject, movedSubject, inactiveMembership, inactiveUser, caseVariant]
+    const managers = [owner, movedOwner, inactiveMembership, inactiveUser, caseVariant]
+    try {
+      await client.query('BEGIN')
+      await client.query(
+        "INSERT INTO attendance_groups (id, org_id, name, attendance_type) VALUES ($1,$2,'expiry-members','scheduled_shift')",
+        [group, org],
+      )
+      for (const id of new Set([...subjects, ...managers])) {
+        await client.query(
+          `INSERT INTO users (id, email, password_hash, name, role, is_active)
+           VALUES ($1,$2,'hash',$1,'user',$3)`,
+          [id, `${id}@example.test`, id !== inactiveUser],
+        )
+        await client.query(
+          'INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1,$2,$3)',
+          [id, id === caseVariant ? org.toUpperCase() : org, id !== inactiveMembership],
+        )
+      }
+      for (const id of subjects) {
+        await client.query(
+          'INSERT INTO attendance_group_members (id, org_id, group_id, user_id) VALUES ($1,$2,$3,$4)',
+          [randomUUID(), org, group, id],
+        )
+        await client.query(
+          `INSERT INTO attendance_leave_balances
+             (org_id, user_id, leave_type_code, amount_minutes, remaining_minutes, source_type, source_key, expires_at, status)
+           VALUES ($1,$2,'comp_time',60,60,'manual_grant',$3,'2033-07-04T12:00:00Z','active')`,
+          [org, id, `lot-${id}`],
+        )
+      }
+      for (const id of managers) {
+        await client.query(
+          'INSERT INTO attendance_group_managers (id, org_id, group_id, user_id, role) VALUES ($1,$2,$3,$4,$5)',
+          [randomUUID(), org, group, id, id === owner ? 'owner' : 'sub_owner'],
+        )
+      }
+      // Both transfers keep the old group's roles and the old org's expiring lot.
+      await client.query(
+        'UPDATE user_orgs SET org_id = $1 WHERE org_id = $2 AND user_id = ANY($3::text[])',
+        [secondOrg, org, [movedSubject, movedOwner]],
+      )
+
+      const query: CompTimeExpiryReminderQuery = async (sql, params) => client.query(sql, params)
+      const run = async (enforceSessionOrg: boolean) => {
+        const service = new CompTimeExpiryReminderService({
+          query,
+          enforceSessionOrg,
+          now: () => new Date('2033-07-01T00:00:00Z'),
+        })
+        await service.run()
+        return (await client.query(
+          `SELECT recipient_user_id AS recipient, status, last_error, payload
+           FROM attendance_notification_deliveries WHERE org_id = $1 ORDER BY recipient_user_id`,
+          [org],
+        )).rows
+      }
+      const enforced = await run(true)
+      expect(enforced.map((row) => row.recipient).sort()).toEqual([subject, owner].sort())
+      for (const row of enforced) {
+        expect(row).toMatchObject({ status: 'pending', last_error: null, payload: { subjectUserId: subject } })
+      }
+      expect(JSON.stringify(enforced)).not.toContain(movedSubject)
+      await client.query('DELETE FROM attendance_notification_deliveries WHERE org_id = $1', [org])
+      const legacy = await run(false)
+      for (const id of subjects) {
+        const rows = legacy.filter((row) => row.payload.subjectUserId === id)
+        expect(rows.map((row) => row.recipient).sort()).toEqual([...new Set([id, ...managers])].sort())
+        for (const row of rows) {
+          expect(row).toMatchObject(row.recipient === inactiveUser
+            ? { status: 'skipped', last_error: 'recipient_inactive_or_missing' }
+            : { status: 'pending', last_error: null })
+        }
+      }
+      const memberRows = legacy.filter((row) => row.payload.subjectUserId === subject && [subject, owner].includes(row.recipient))
+      expect(memberRows).toEqual(enforced)
+    } finally {
+      await client.query('ROLLBACK')
+      client.release()
     }
   })
 })

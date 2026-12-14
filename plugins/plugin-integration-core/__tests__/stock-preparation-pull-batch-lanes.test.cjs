@@ -16,6 +16,7 @@
 //   LN-05  ON, ready: the preview says so, the create leg stamps BOTH physical cells, the link is finished by value and
 //          the batch closed; a no-create apply answers no_creates and opens nothing; a later pull's new part is 本次 =
 //          首次 = 第2批 while the batch-1 row keeps 第1批 (E10: never re-stamped)
+//   LN-05b Two allocations a millisecond apart across process-local midnight use consecutive calendar days.
 //   LN-06  ON, installing ⇒ the preview answers the reason; apply / large approve / large chunk refuse 409 with nothing
 //          written and the job untouched
 //   LN-07  ON, _sheet absent or pending ⇒ history_pending, unstamped, no ledger write
@@ -108,7 +109,8 @@ function untouchableStore() {
  * 本次拉取). `bandless`: the host's getFieldId answers no id for the band (the derivation degrades to "no band").
  */
 function mount({ ledger = 'real', band = true, sheet = 'born_empty', bandless = false, computed = false, wrapStore = null, logger } = {}) {
-  const clock = pbKit.createClock('2026-11-08T01:00:00.000Z')
+  // Batch labels use the process-local calendar. Anchor the fixture at 09:00 local in every TZ.
+  const clock = pbKit.createClock(new Date(2026, 10, 8, 9).toISOString())
   const ledgerDb = pbKit.createFakePullBatchDb({ clock })
   const lockEnv = lockKit.createInMemoryProjectWriteLock()
   // ONE database in production: the holder assert reads the lease row inside the ledger's transaction.
@@ -357,7 +359,7 @@ test('LN-05 ON, ready: the create leg stamps both physical cells; finished by va
       assert.deepEqual(again.applied.body.data.pullBatch, { stamped: false, reason: 'no_creates' })
       assert.equal(h.ledgerDb.rows(pbKit.T.batch).length, 1)
       // A later pull with a NEW part: 本次 = 首次 = 第2批 on the new row; the first row is never re-stamped (E10).
-      h.clock.set('2026-11-09T01:00:00.000Z')
+      h.clock.set(new Date(2026, 10, 9, 9).toISOString())
       addSecondPart(h)
       const later = await pull(h)
       assert.equal(later.applied.statusCode, 200, JSON.stringify(later.applied.body))
@@ -379,6 +381,26 @@ test('LN-05 ON, ready: the create leg stamps both physical cells; finished by va
   } finally { h.restore() }
 })
 
+test('LN-05b batch labels and ledger days roll over at process-local midnight', async () => {
+  const h = mount()
+  try {
+    await withSwitch('true', async () => {
+      const midnight = new Date(2026, 10, 9)
+      h.clock.set(new Date(midnight.getTime() - 1).toISOString())
+      const first = await pull(h)
+      assert.equal(first.applied.statusCode, 200, JSON.stringify(first.applied.body))
+      assert.equal(first.applied.body.data.pullBatch.label, '第1批（2026-11-08）')
+
+      h.clock.advance(1)
+      addSecondPart(h)
+      const second = await pull(h)
+      assert.equal(second.applied.statusCode, 200, JSON.stringify(second.applied.body))
+      assert.equal(second.applied.body.data.pullBatch.label, '第2批（2026-11-09）')
+      assert.deepEqual(h.ledgerDb.rows(pbKit.T.batch).map((row) => row.display_day), ['2026-11-08', '2026-11-09'])
+    })
+  } finally { h.restore() }
+})
+
 test('a reparented prepared row keeps its values and first batch when the pull routes stamp the new batch', async () => {
   const h = mount()
   try {
@@ -388,7 +410,10 @@ test('a reparented prepared row keeps its values and first batch when the pull r
       assert.equal(first.applied.statusCode, 200, JSON.stringify(first.applied.body))
       assert.equal(first.applied.body.data.pullBatch.batchNo, 1)
       const old = (await sheetRows(h)).find((row) => row.data[h.physical('componentSourceId')] === 'PART-SYN')
-      const prepCells = { [h.physical('materialType')]: 'synthetic-metal', [h.physical('blankType')]: 'synthetic-bar' }
+      const prepCells = {
+        [h.physical('materialType')]: 'synthetic-metal', [h.physical('blankType')]: 'synthetic-bar',
+        [h.physical('demandDate')]: '2028-02-29', [h.physical('leadTimeDays')]: 0,
+      }
 
       // Add versioned PATCH behaviour to this mount's host fake so a subsequent query sees committed cells.
       const queryRecords = h.records.queryRecords

@@ -24,8 +24,13 @@
  * No-DB, no fixtures: this runs in the ungated `src/attendance/__tests__` set.
  */
 import crypto from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { ATTENDANCE_W4C2_LIVE_PUNCH_PAYLOAD_FINGERPRINT_DOMAIN_V1 } from '../w4c2-live-scheduled-boundary'
+import {
+  ATTENDANCE_W4C2_LIVE_PUNCH_PAYLOAD_FINGERPRINT_DOMAIN_V1,
+  mapLivePunchEvidenceRowsV1,
+} from '../w4c2-live-scheduled-boundary'
 
 describe('W4C-2 Gate D2 — live-punch payload fingerprint domain', () => {
   const DOMAIN = ATTENDANCE_W4C2_LIVE_PUNCH_PAYLOAD_FINGERPRINT_DOMAIN_V1
@@ -62,5 +67,89 @@ describe('W4C-2 Gate D2 — live-punch payload fingerprint domain', () => {
       path.join(__dirname, '..', 'w4c2-live-scheduled-boundary.ts'),
     )
     expect(source.includes(0x00)).toBe(false)
+  })
+})
+
+/**
+ * W4 live punch evidence: an approval's `adjustment` audit row is not a punch.
+ *
+ * When a missed-punch, correction, leave or overtime request is finally approved, the plugin writes
+ * one `attendance_events` row with `event_type = 'adjustment'`, `source = 'request'` and
+ * `occurred_at` = the approval time. That row is an audit record. The decision trace reads it on
+ * its own, and the W4 design lock admits only `attendance_event`, `outdoor_approval` and `import`
+ * as `kind: 'punch'` sources. The old mapping turned every row that was not `check_out` into a
+ * `check_in`, so each approval added a check-in at the approval time.
+ *
+ * There are two lines of defence, and each one has its own test here:
+ *  - the row mapper drops any row whose `event_type` is not exactly `check_in` / `check_out`;
+ *  - the evidence SELECT keeps only those two event types.
+ * The real-DB leg in `attendance-w4c2-d2-live-punch-authoritative.db.test.ts` checks both together.
+ */
+describe('W4C-2 live punch evidence — approval adjustment audit rows are not punches', () => {
+  const row = (id: unknown, eventType: unknown, occurredAt: unknown, source: unknown): Record<string, unknown> => ({
+    id,
+    event_type: eventType,
+    occurred_at: occurredAt,
+    source,
+  })
+
+  it('drops an approval adjustment/request audit row instead of recording it as a check-in', () => {
+    const evidence = mapLivePunchEvidenceRowsV1([
+      row('evt-in', 'check_in', '2026-05-04T01:05:00.000Z', 'mobile'),
+      row('evt-adjustment', 'adjustment', '2026-05-04T06:00:00.000Z', 'request'),
+      row('evt-out', 'check_out', '2026-05-04T10:00:00.000Z', 'mobile'),
+    ])
+    expect(evidence.map((entry) => entry.ref)).toEqual(['evt-in', 'evt-out'])
+    expect(evidence.filter((entry) => 'direction' in entry && entry.direction === 'check_in')).toHaveLength(1)
+  })
+
+  it('maps check_in and check_out rows to their own direction as punch evidence, in row order, with a UTC instant', () => {
+    expect(
+      mapLivePunchEvidenceRowsV1([
+        row(101, 'check_in', new Date('2026-05-04T01:05:00.000Z'), 'mobile'),
+        row('evt-out', 'check_out', '2026-05-04T18:00:00+08:00', 'web'),
+      ]),
+    ).toEqual([
+      { kind: 'punch', ref: '101', direction: 'check_in', occurredAt: '2026-05-04T01:05:00.000Z', source: 'attendance_event' },
+      { kind: 'punch', ref: 'evt-out', direction: 'check_out', occurredAt: '2026-05-04T10:00:00.000Z', source: 'attendance_event' },
+    ])
+  })
+
+  it('keeps the outdoor_approval source on an approved outdoor punch, which is a real check_in/check_out row', () => {
+    expect(
+      mapLivePunchEvidenceRowsV1([
+        row('evt-outdoor-in', 'check_in', '2026-05-04T01:00:00.000Z', 'outdoor_approval'),
+        row('evt-outdoor-out', 'check_out', '2026-05-04T10:30:00.000Z', 'outdoor_approval'),
+      ]),
+    ).toEqual([
+      { kind: 'punch', ref: 'evt-outdoor-in', direction: 'check_in', occurredAt: '2026-05-04T01:00:00.000Z', source: 'outdoor_approval' },
+      { kind: 'punch', ref: 'evt-outdoor-out', direction: 'check_out', occurredAt: '2026-05-04T10:30:00.000Z', source: 'outdoor_approval' },
+    ])
+  })
+
+  it('drops every event_type that is not exactly check_in or check_out (unknown, empty, null, missing, other case, padded)', () => {
+    const evidence = mapLivePunchEvidenceRowsV1([
+      row('evt-unknown', 'break_start', '2026-05-04T04:00:00.000Z', 'mobile'),
+      row('evt-empty', '', '2026-05-04T04:01:00.000Z', 'mobile'),
+      row('evt-null', null, '2026-05-04T04:02:00.000Z', 'mobile'),
+      { id: 'evt-missing', occurred_at: '2026-05-04T04:03:00.000Z', source: 'mobile' },
+      row('evt-upper', 'CHECK_IN', '2026-05-04T04:04:00.000Z', 'mobile'),
+      row('evt-padded', ' check_out', '2026-05-04T04:05:00.000Z', 'mobile'),
+      row('evt-kept', 'check_out', '2026-05-04T10:00:00.000Z', 'mobile'),
+    ])
+    expect(evidence.map((entry) => entry.ref)).toEqual(['evt-kept'])
+  })
+
+  it('the evidence SELECT itself keeps only check_in and check_out rows and hands them to the mapper', () => {
+    const source = readFileSync(join(__dirname, '..', 'w4c2-live-scheduled-boundary.ts'), 'utf8').replace(/\r\n/g, '\n')
+    const start = source.indexOf('async function loadLivePunchEvidence(')
+    expect(start).toBeGreaterThan(-1)
+    const end = source.indexOf('\n}\n', start)
+    expect(end).toBeGreaterThan(start)
+    const body = source.slice(start, end).replace(/\s+/g, ' ')
+    expect(body).toContain(
+      "FROM attendance_events WHERE user_id = $1 AND org_id = $2 AND work_date = $3 AND event_type IN ('check_in', 'check_out') ORDER BY occurred_at, id",
+    )
+    expect(body).toContain('return mapLivePunchEvidenceRowsV1(result.rows)')
   })
 })

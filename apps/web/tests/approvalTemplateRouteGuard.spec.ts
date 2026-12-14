@@ -81,6 +81,8 @@ describe('approval-template authoring routes require approval-templates:manage (
 
   for (const [name, path] of [
     ['approval-template-create', '/approval-templates/new'],
+    ['approval-simple-workflow', '/approval-templates/quick-start'],
+    ['approval-simple-workflow-edit', '/approval-templates/:id/simple-edit'],
     ['approval-template-edit', '/approval-templates/:id/edit'],
   ] as const) {
     it(`${name} (${path}) is auth-gated to exactly approval-templates:manage`, () => {

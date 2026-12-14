@@ -8,6 +8,9 @@ export const loginAuthorityManifest: Record<string, string[]> = {
   "apps/web/src/multitable/components/MetaApiTokenManager.vue": [
     "script > createToken",
   ],
+  "apps/web/src/multitable/components/MetaBulkFillDialog.vue": [
+    "2 × script > refreshToken",
+  ],
   "apps/web/src/multitable/components/MetaRecordApprovalPanel.vue": [
     "8 × script > refreshToken",
   ],
@@ -19,6 +22,9 @@ export const loginAuthorityManifest: Record<string, string[]> = {
   ],
   "apps/web/src/multitable/utils/meta-automation-labels.ts": [
     "automationCardActionSummary > dynamic update [rawField]",
+  ],
+  "apps/web/src/multitable/views/MultitableWorkbench.vue": [
+    "4 × script > refreshToken",
   ],
   "apps/web/src/views/IntegrationWorkbenchView.vue": [
     "script > dynamic update",
@@ -80,6 +86,9 @@ export const loginAuthorityManifest: Record<string, string[]> = {
     "renewOrdinarySession > createToken",
     "renewOrdinarySession > createUserSession",
     "switchOrdinarySessionOrg > renewOrdinarySession",
+  ],
+  "packages/core-backend/src/auth/admin-dingtalk-grants.ts": [
+    "upsertDingTalkGrants > insert user_external_auth_grants",
   ],
   "packages/core-backend/src/auth/admin-grant-browser-context.ts": [
     "adminGrantBrowserStatements > dynamic insert into [bindings]",
@@ -262,6 +271,9 @@ export const loginAuthorityManifest: Record<string, string[]> = {
     "createLocalAccount > insert directory_accounts",
     "updateLocalAccount > update directory_accounts",
   ],
+  "packages/core-backend/src/directory/single-member-intake.ts": [
+    "claimDingTalkDirectoryMember > insert directory_accounts",
+  ],
   "packages/core-backend/src/gateway/APIGateway.ts": [
     "createAuthMiddleware > member login",
   ],
@@ -281,6 +293,10 @@ export const loginAuthorityManifest: Record<string, string[]> = {
   "packages/core-backend/src/multitable/authz-version-protocol.ts": [
     "2 × module > dynamic insert into [SHEET_PERMISSION_VERSIONS_TABLE]",
     "2 × module > dynamic insert into [SUBJECT_AUTHORIZATION_VERSIONS_TABLE]",
+  ],
+  "packages/core-backend/src/multitable/batch-config-proposals.ts": [
+    "deletePendingBatchConfigProposal > dynamic delete from [BATCH_CONFIG_PROPOSALS_TABLE]",
+    "insertBatchConfigProposal > dynamic insert into [BATCH_CONFIG_PROPOSALS_TABLE]",
   ],
   "packages/core-backend/src/multitable/config-restore.ts": [
     "applyConfigRevert > dynamic update [table, sets.join(', '), params.length]",
@@ -335,6 +351,10 @@ export const loginAuthorityManifest: Record<string, string[]> = {
   "packages/core-backend/src/rbac/authorization-input-writers.ts": [
     "module > applyRecyclePurge",
   ],
+  "packages/core-backend/src/directory/member-comparison.ts": [
+    "applyDirectoryMemberBatch > guardAdminLegacyGrantSwitch",
+    "applyDirectoryMemberBatch > upsertDingTalkGrants",
+  ],
   "packages/core-backend/src/routes/admin-directory.ts": [
     "adminDirectoryRouter > post /deprovision-events/:eventId/compensate-orphan-deny",
     "adminDirectoryRouter > post /deprovision-events/:eventId/force-reactivate",
@@ -361,7 +381,6 @@ export const loginAuthorityManifest: Record<string, string[]> = {
     "post /api/admin/users/activate/bulk > activatePendingUser",
     "post /api/admin/users/dingtalk-grants/bulk > guardAdminLegacyGrantSwitchSet",
     "post /api/admin/users/dingtalk-grants/bulk > upsertDingTalkGrants",
-    "upsertDingTalkGrants > insert user_external_auth_grants",
   ],
   "packages/core-backend/src/routes/api-tokens.ts": [
     "apiTokensRouter > createToken",

@@ -87,9 +87,13 @@ import {
   isNonBlankString,
   manualRowParentPairProblem,
   manualRowsPolicyOfProperty,
+  allowUnnumberedParents,
+  hasUnnumberedParentSetting,
   type ManualRowParentPairProblem,
   type ManualRowTemplateClass,
 } from './stock-preparation-manual-rows'
+
+import type { ManualParentBinding } from './stock-preparation-parent-identity'
 
 export type ManualRowsQueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[]; rowCount?: number | null }>
 
@@ -287,6 +291,8 @@ export type ManualRowsSheet = Readonly<{
   hostProjectId: string
   hostObjectId: string
   derived: ManualRowsDerivedFieldIds
+  allowUnnumberedParents?: true
+  stableParentOptions?: true
   /** The plugin registry row's project number (the 项目号 stamp); null when it could not be read. */
   projectNo: string | null
 }>
@@ -355,7 +361,11 @@ export function evaluateManualRowsGate(input: {
   const derived = deriveManualRowsFieldIds(hostProjectId, hostObjectId)
   const row = target.row
   const projectNo = isNonBlankString(row.projectNo) ? row.projectNo : null
-  const sheet: ManualRowsSheet = Object.freeze({ sheetId, hostProjectId, hostObjectId, derived, projectNo })
+  const keyProperty = fields.find(field => field?.id === derived.key)?.property
+  const sheet: ManualRowsSheet = Object.freeze({ sheetId, hostProjectId, hostObjectId, derived, projectNo,
+    ...(hasUnnumberedParentSetting(keyProperty) ? { stableParentOptions: true as const } : {}),
+    ...(allowUnnumberedParents(keyProperty) ? { allowUnnumberedParents: true as const } : {}),
+  })
 
   // (b) and the derivation agree: exactly ONE key column, and it is the one the host registry row derives.
   const keyFieldIds = resolvePlmKeyFieldIds(fields)
@@ -520,9 +530,10 @@ export class StockPrepManualRowParentRefusedError extends Error {
 const hasOwn = (data: Readonly<Record<string, unknown>>, fieldId: string) => Object.prototype.hasOwnProperty.call(data, fieldId)
 
 /** P3 + P4 over the pair a request body (physical field id → value) names; null when it is acceptable or not named. */
-export function manualRowParentPairProblemOf(sheet: ManualRowsSheet, data: Readonly<Record<string, unknown>>): ManualRowParentPairProblem | null {
+export function manualRowParentPairProblemOf(sheet: ManualRowsSheet, data: Readonly<Record<string, unknown>>, stableParent = false): ManualRowParentPairProblem | null {
   const { code, name } = sheet.derived.parent
-  return manualRowParentPairProblem({ hasCode: hasOwn(data, code), hasName: hasOwn(data, name), code: data[code], name: data[name] })
+  const problem = manualRowParentPairProblem({ hasCode: hasOwn(data, code), hasName: hasOwn(data, name), code: data[code], name: data[name] })
+  return stableParent && problem === 'name_without_code' ? null : problem
 }
 
 /**
@@ -530,8 +541,8 @@ export function manualRowParentPairProblemOf(sheet: ManualRowsSheet, data: Reado
  * the create route before anything is written AND by RecordService.createRecord's manual-row branch inside the create
  * transaction, so no caller that reaches the branch can store a pair these rules refuse.
  */
-export function assertManualRowParentPairForCreate(sheet: ManualRowsSheet, data: Readonly<Record<string, unknown>>): void {
-  const problem = manualRowParentPairProblemOf(sheet, data)
+export function assertManualRowParentPairForCreate(sheet: ManualRowsSheet, data: Readonly<Record<string, unknown>>, stableParent = false): void {
+  const problem = manualRowParentPairProblemOf(sheet, data, stableParent)
   if (problem) throw new StockPrepManualRowParentRefusedError(problem)
   if (isManualRowSelfParent(data[sheet.derived.parent.code], data[sheet.derived.componentCode])) {
     throw new StockPrepManualRowParentRefusedError('self_parent')
@@ -565,7 +576,11 @@ export type ManualRowsContextBlock = {
    * parent (403 — rule P5 would compare with a cell they may not read; a new row can still be given a parent). An id
    * only — never a value.
    */
+  allowUnnumberedParents?: true
+  stableParentOptions?: true
   componentCodeFieldId?: string
+  /** Readable own name used with the drawing number when adding a child under the selected row. */
+  componentNameFieldId?: string
 }
 
 function explicitlyRequired(property: unknown): boolean {
@@ -647,8 +662,7 @@ export async function loadManualRowParentPairVerdict(
  * without the callback the key is never sent. No statement beyond the two registry reads the block already cost.
  *
  * `actorCanReadField`: the route's answer to "may THIS actor read this column?" (layer-2 ∧ layer-3). It is asked about
- * ONE column, the row's own 图号, and only once `parentFieldIds` is being sent: `componentCodeFieldId` accompanies the
- * pair when the column exists on the sheet and the answer is yes. Without the callback the key is never sent.
+ * the row's own drawing number and, for the add-child shortcut, its own name. Both accompany a writable parent pair.
  */
 export async function resolveManualRowsContextBlock(
   query: ManualRowsQueryFn,
@@ -669,9 +683,16 @@ export async function resolveManualRowsContextBlock(
   if (pairVerdict.kind === 'allowed' && actorCanWriteParentPair(pairVerdict.sheet)) {
     const { derived } = pairVerdict.sheet
     block.parentFieldIds = { code: derived.parent.code, name: derived.parent.name }
+    if (pairVerdict.sheet.stableParentOptions) block.stableParentOptions = true
+    if (pairVerdict.sheet.allowUnnumberedParents) block.allowUnnumberedParents = true
     // The row's own 图号, beside the pair and never without it: the column must exist, and the actor must be able to read it.
     const componentCodeExists = fields.some((field) => field?.id === derived.componentCode)
-    if (componentCodeExists && actorCanReadField?.(derived.componentCode) === true) block.componentCodeFieldId = derived.componentCode
+    if (componentCodeExists && actorCanReadField?.(derived.componentCode) === true) {
+      block.componentCodeFieldId = derived.componentCode
+      if (block.state === 'allowed' && fields.some((field) => field.id === derived.componentName) && actorCanReadField(derived.componentName)) {
+        block.componentNameFieldId = derived.componentName
+      }
+    }
   }
   return block
 }
@@ -750,12 +771,13 @@ export type ManualRowCreateExtension = Readonly<{
   hostProjectId: string
   hostObjectId: string
   origin: ManualRowCreateOrigin
+  binding?: ManualParentBinding
 }>
 
 const MINTED_MANUAL_ROW_EXTENSIONS = new WeakSet<object>()
 
-export function mintManualRowCreateExtension(sheet: ManualRowsSheet, origin: ManualRowCreateOrigin): ManualRowCreateExtension {
-  const extension = Object.freeze({ sheetId: sheet.sheetId, hostProjectId: sheet.hostProjectId, hostObjectId: sheet.hostObjectId, origin })
+export function mintManualRowCreateExtension(sheet: ManualRowsSheet, origin: ManualRowCreateOrigin, binding?: ManualParentBinding): ManualRowCreateExtension {
+  const extension = Object.freeze({ sheetId: sheet.sheetId, hostProjectId: sheet.hostProjectId, hostObjectId: sheet.hostObjectId, origin, ...(binding ? { binding } : {}) })
   MINTED_MANUAL_ROW_EXTENSIONS.add(extension)
   return extension
 }
@@ -805,12 +827,26 @@ export async function assertManualRowCreateInTransaction(
  *     first's committed value and is refused (422 `self_parent`). A patch that names neither column is not judged, so
  *     an unrelated edit never fails on a row's existing cells.
  */
+export function assertManualRowEditInTransaction(
+  query: ManualRowsQueryFn,
+  sheet: ManualRowsSheet,
+  recordId: string,
+  changes?: Readonly<Record<string, unknown>>,
+): Promise<void>
+export function assertManualRowEditInTransaction(
+  query: ManualRowsQueryFn,
+  sheet: ManualRowsSheet,
+  recordId: string,
+  changes: Readonly<Record<string, unknown>>,
+  stableParent: boolean,
+): Promise<ManualRowsSheet>
 export async function assertManualRowEditInTransaction(
   query: ManualRowsQueryFn,
   sheet: ManualRowsSheet,
   recordId: string,
   changes: Readonly<Record<string, unknown>> = {},
-): Promise<void> {
+  stableParent?: boolean,
+): Promise<ManualRowsSheet | void> {
   const recordRes = await query('SELECT id, data, created_by FROM meta_records WHERE sheet_id = $1 AND id = $2 FOR UPDATE', [sheet.sheetId, recordId])
   const record = (Array.isArray(recordRes?.rows) ? recordRes.rows[0] : undefined) as Record<string, unknown> | undefined
   const fieldRes = await query('SELECT id, property FROM meta_fields WHERE sheet_id = $1', [sheet.sheetId])
@@ -832,7 +868,7 @@ export async function assertManualRowEditInTransaction(
     throw new StockPrepManualRowsRefusedError('not_manual_row')
   }
   // P3 / P4 again (the route already answered them before the transaction; this guard does not depend on that).
-  const pairProblem = manualRowParentPairProblemOf(fresh, changes)
+  const pairProblem = manualRowParentPairProblemOf(fresh, changes, stableParent)
   if (pairProblem) throw new StockPrepManualRowParentRefusedError(pairProblem)
   const parentCodeId = fresh.derived.parent.code
   const componentCodeId = fresh.derived.componentCode
@@ -840,6 +876,9 @@ export async function assertManualRowEditInTransaction(
     const merged = (fieldId: string) => (hasOwn(changes, fieldId) ? changes[fieldId] : data[fieldId])
     if (isManualRowSelfParent(merged(parentCodeId), merged(componentCodeId))) throw new StockPrepManualRowParentRefusedError('self_parent')
   }
+  // The association-aware writer needs the sheet re-read under the transaction's locks.
+  // Existing assertion-only callers receive no value on success.
+  if (stableParent !== undefined) return fresh
 }
 
 /**
@@ -934,6 +973,7 @@ export function manualRowCopyParentPair(input: {
   sourceData: Readonly<Record<string, unknown>>
   /** The copy's own 图号 as it will be written (undefined when the copy carries none). */
   copyComponentCode: unknown
+  stableParent?: boolean
   canRead: (fieldId: string) => boolean
   canWrite: (fieldId: string) => boolean
 }): Record<string, unknown> {
@@ -942,8 +982,9 @@ export function manualRowCopyParentPair(input: {
   if (![code, name].every((fieldId) => input.canRead(fieldId) && input.canWrite(fieldId))) return {}
   const sourceCode = input.sourceData[code] ?? null
   const sourceName = input.sourceData[name] ?? null
-  if (manualRowParentPairProblem({ hasCode: true, hasName: true, code: sourceCode, name: sourceName }) !== null) return {}
-  if (isBlankManualRowParentValue(sourceCode)) return {}
+  const problem = manualRowParentPairProblem({ hasCode: true, hasName: true, code: sourceCode, name: sourceName })
+  if (problem !== null && !(input.stableParent && problem === 'name_without_code')) return {}
+  if (isBlankManualRowParentValue(sourceCode) && !input.stableParent) return {}
   if (isManualRowSelfParent(sourceCode, input.copyComponentCode)) return {}
   return { [code]: sourceCode, [name]: sourceName }
 }
