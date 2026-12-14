@@ -1141,6 +1141,88 @@ describe('Attendance self-service dashboard', () => {
     expect(attention?.getAttribute('data-attendance-overview-attention-key')).not.toBe('punch_failure')
   })
 
+  describe('AOI-6a Org ID fields', () => {
+    const membershipList = (...orgs: string[]) => jsonResponse(200, {
+      success: true, data: { orgs, currentOrgId: null },
+    })
+
+    function mockMemberships(reply: Response | Promise<Response>) {
+      localStorage.setItem('auth_token', 'synthetic-session')
+      const overview = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        if (input === '/api/auth/session-orgs') return reply
+        if (String(input).startsWith('/api/attendance/decision-trace?')) {
+          return jsonResponse(400, { ok: false, error: { code: 'ORG_ID_REQUIRED' } })
+        }
+        return overview(input, init)
+      })
+    }
+
+    async function mountMode(mode: 'overview' | 'reports') {
+      app?.unmount()
+      app = createApp(AttendanceView, { mode })
+      app.mount(container!)
+      await flushUi()
+      return container!
+    }
+
+    function expectField(root: ParentNode, id: string, shown: boolean) {
+      expect.soft(Boolean(root.querySelector(`label[for="${id}"]`)), `${id} label`).toBe(shown)
+      expect.soft(Boolean(root.querySelector(`input#${id}`)), `${id} input`).toBe(shown)
+    }
+
+    it.each([
+      { state: 'zero memberships', reply: membershipList(), shown: false },
+      { state: 'one membership', reply: membershipList('org-a'), shown: false },
+      { state: 'two memberships', reply: membershipList('org-a', 'org-b'), shown: true },
+      { state: 'pending membership request', reply: new Promise<Response>(() => {}), shown: true },
+      { state: 'failed membership request', reply: jsonResponse(503, {}), shown: true },
+      { state: 'unavailable membership list', reply: jsonResponse(200, { success: true, data: {} }), shown: true },
+    ])('gates both Org ID filters and keeps the server-requested trace org field with $state', async ({ reply, shown }) => {
+      mockMemberships(reply)
+      const reports = await mountMode('reports')
+      expect(vi.mocked(apiFetch).mock.calls.some(([input]) => input === '/api/auth/session-orgs')).toBe(true)
+      const moreFilters = reports.querySelector('.attendance__filters-more')!
+      expect(moreFilters.querySelector('#attendance-user-id')).not.toBeNull()
+      expectField(moreFilters, 'attendance-org-id', shown)
+
+      const overview = await mountMode('overview')
+      const historyFilters = overview.querySelector('[data-attendance-history-filters]')!
+      expect(historyFilters.querySelector('#attendance-user-id')).not.toBeNull()
+      expectField(historyFilters, 'attendance-org-id', shown)
+      expect(overview.querySelector('[data-decision-trace-self-org]')).toBeNull()
+      overview.querySelector<HTMLButtonElement>('[data-decision-trace-self-load]')!.click()
+      await flushUi()
+      expect(overview.querySelector('[data-trace-error-kind="org_required"]')).not.toBeNull()
+      // Shown only because the server answered ORG_ID_REQUIRED; never hidden by the membership count.
+      expectField(overview, 'attendance-decision-trace-self-org', true)
+    })
+
+    it.each([
+      { hint: 'synthetic-tenant-hint', expected: ['synthetic-tenant-hint'] },
+      { hint: '', expected: [] },
+    ])('preserves report and history orgId with one membership and tenant hint $hint', async ({ hint, expected }) => {
+      authMockState.sessionOrgId = hint
+      mockMemberships(membershipList('org-a'))
+      for (const { mode, button, endpoint } of [
+        { mode: 'reports', button: 'Reload report', endpoint: '/api/attendance/reports/requests?' },
+        { mode: 'overview', button: 'Refresh', endpoint: '/api/attendance/records?' },
+      ] as const) {
+        const root = await mountMode(mode)
+        vi.mocked(apiFetch).mockClear()
+        findButton(root, button).click()
+        await flushUi()
+        const queries = vi.mocked(apiFetch).mock.calls
+          .map(([input]) => String(input))
+          .filter(url => url.startsWith(endpoint))
+          .map(url => new URLSearchParams(url.slice(endpoint.length)))
+          .filter(query => query.get('pageSize') !== '1') // Exclude the separate today-only lookup.
+        expect(queries.length, mode).toBeGreaterThan(0)
+        for (const query of queries) expect.soft(query.getAll('orgId'), mode).toEqual(expected)
+      }
+    })
+  })
+
   it('W2/4355 OD-O2: history filters start collapsed, expand without resetting values or firing new requests', async () => {
     app = createApp(AttendanceView, { mode: 'overview' })
     app.mount(container!)
