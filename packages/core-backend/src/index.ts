@@ -2014,7 +2014,7 @@ export class MetaSheetServer {
     // "the server honoured my override" from "a hop stripped the header and a same-path POST twin
     // ran instead". Same-origin fetches could read it regardless; cross-origin ones cannot.
     this.app.use(cors({
-      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID'],
+      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID', 'X-Stock-Prep-Board-Assistant'],
     }))
 
     // Once the stop has begun, a request that arrives on a connection kept open is answered 503

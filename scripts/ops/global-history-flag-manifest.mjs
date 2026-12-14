@@ -32,9 +32,10 @@
 /**
  * @typedef {Object} FlagSpec
  * @property {string} key
- * @property {'boolean'|'numeric'|'enum'|'list'} type - 'list' = comma-separated allowlist; like 'numeric'/'enum'
+ * @property {'boolean'|'numeric'|'enum'|'list'} type - 'list' = an allowlist (comma-separated by default); like 'numeric'/'enum'
  *   it is NOT a boolean, so isActivated()/isMisconfiguredTruthy() return false for it by construction and it
  *   can never participate in a dependsOn/conflicts rule (those evaluate activation).
+ * @property {'json-array'} [listEncoding] - count structured entries without printing their identifiers
  * @property {string} activationValue - exact string that activates a boolean flag (ignored for numeric/enum)
  * @property {boolean} [caseInsensitive] - true only for flags whose source call site lowercases+trims (e.g. PIT_RESET/PIT_UNDELETE/SHEET_REVERT)
  * @property {string[]} dependsOn - other flag keys that MUST also be active for this flag's gated effect to be safe/whole
@@ -47,6 +48,37 @@
 
 /** @type {FlagSpec[]} */
 export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
+  {
+    key: 'BUSINESS_ASSISTANT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose: 'Enables the multitable business assistant; each source sheet may further restrict its use.',
+    source: 'packages/core-backend/src/multitable/business-assistant-policy.ts#isBusinessAssistantEnabled',
+  },
+  {
+    key: 'STOCK_PREP_BOARD_ASSISTANT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Offer fixed project-board questions on successful authorized board reads.',
+    source: 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationOperatorProjectBoard',
+  },
+  {
+    key: 'QIAN_STOCK_REVIEW_TARGETS',
+    type: 'list',
+    listEncoding: 'json-array',
+    activationValue: 'JSON array of BOM review mappings, empty by default',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose: 'Maps a review to a specific BOM occurrence. The count describes configured entries, not validated targets.',
+    source: 'packages/core-backend/src/multitable/stock-preparation-bom-occurrence.ts#findBomOccurrenceTarget',
+  },
   {
     key: 'STOCK_PREPARATION_PROJECT_DELETE_ENABLED',
     type: 'boolean',
@@ -1377,7 +1409,7 @@ export function isMisconfiguredTruthy(spec, rawValue) {
 /**
  * Parse a `list`-typed flag value into its ENTRY COUNT — never into the entries themselves.
  *
- * Semantics are deliberately identical to the in-process parser these flags are read by:
+ * JSON arrays report their length only. For comma-separated lists the semantics are deliberately identical to the in-process parser these flags are read by:
  * `resolveTrustCheckpointSheetAllowlist` (packages/core-backend/src/multitable/trust-checkpoint-activation-authz.ts)
  * — split on `,`, trim each entry, drop empty entries. So `''`, `','`, `' , , '` and an absent
  * variable all count 0 (the fail-closed "nothing designated" state), while `'a,,b'` and `' a , b '`
@@ -1385,8 +1417,16 @@ export function isMisconfiguredTruthy(spec, rawValue) {
  * the TypeScript parser's unit suite uses; if the two ever diverge, the operator's count would stop
  * describing what the route actually honours.
  */
-export function countListEntries(rawValue) {
+export function countListEntries(rawValue, encoding) {
   if (typeof rawValue !== 'string') return 0
+  if (encoding === 'json-array') {
+    try {
+      const entries = JSON.parse(rawValue)
+      return Array.isArray(entries) ? entries.length : 0
+    } catch {
+      return 0
+    }
+  }
   return rawValue
     .split(',')
     .map((entry) => entry.trim())
@@ -1412,7 +1452,7 @@ export function countListEntries(rawValue) {
  * pre-existing `(absent)` marker.
  */
 export function renderFlagValueForOperator(spec, rawValue) {
-  if (isValueRedactedType(spec)) return `set(count=${countListEntries(rawValue)})`
+  if (isValueRedactedType(spec)) return `set(count=${countListEntries(rawValue, spec.listEncoding)})`
   return rawValue ?? '(absent)'
 }
 

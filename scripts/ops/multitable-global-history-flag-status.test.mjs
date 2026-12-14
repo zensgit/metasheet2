@@ -344,11 +344,28 @@ test('list flag: the count-only form still answers "designated or not" — 0 vs 
   )
 })
 
+test('BOM review status reports only the number of JSON mappings, including for invalid input', () => {
+  const key = 'QIAN_STOCK_REVIEW_TARGETS'
+  const targets = JSON.stringify([{ key: 'reviewOne', path: 'first,second' }, { key: 'reviewTwo' }])
+  for (const [raw, count] of [[targets, 2], ['[]', 0], ['{"key":"reviewOne"}', 0], ['[reviewOne,', 0]]) {
+    const snapshot = snapshotWithAllowlist()
+    snapshot.flags = collectFlagMapFromEnvText(`${key}=${raw}`)
+    assert.equal(snapshot.flags[key], raw)
+    const assessment = buildAssessment(snapshot)
+    const output = renderText(snapshot, assessment)
+    const payload = buildJsonPayload(snapshot, assessment)
+    assert.ok(output.includes(`${key}=set(count=${count})`))
+    assert.equal(payload.snapshot.flags[key], `set(count=${count})`)
+    assert.doesNotMatch(output + JSON.stringify(payload), /reviewOne|reviewTwo|first,second/)
+  }
+})
+
 test('redaction is generic over the manifest: EVERY list spec is redacted, and non-list values stay verbatim', () => {
   const listSpecs = Object.values(GLOBAL_HISTORY_FLAG_BY_KEY).filter((spec) => spec.type === 'list')
   assert.ok(listSpecs.length >= 1, 'expected at least one list-typed spec to exercise the redaction')
   for (const spec of listSpecs) {
-    assert.equal(renderFlagValueForOperator(spec, 'aaa,bbb'), 'set(count=2)')
+    const raw = spec.listEncoding === 'json-array' ? JSON.stringify([{ key: 'aaa' }, { key: 'bbb' }]) : 'aaa,bbb'
+    assert.equal(renderFlagValueForOperator(spec, raw), 'set(count=2)')
     assert.equal(renderFlagValueForOperator(spec, undefined), 'set(count=0)')
   }
   // Boolean / numeric / enum values ARE the operator's signal and carry no identifiers — verbatim.

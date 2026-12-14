@@ -202,6 +202,11 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'scripts/ops/dingtalk-lifecycle-staging-canary-remote.sh': { sites: { rowLock: 1, write: 2, watermarkWrite: 2, factWrite: 5 }, state: 'ops-script' },
   'scripts/ops/multitable-l1-battery.mjs': { sites: { write: 3, watermarkWrite: 1, factWrite: 17, factHelper: 1 }, state: 'ops-script' },
   'scripts/ops/multitable-onprem-bootstrap-admin.ps1': { sites: { write: 1, factWrite: 2 }, state: 'ops-script' },
+  'scripts/ops/qian-cross-system-fixture.mjs': {
+    sites: { rowLock: 1, write: 1, factWrite: 8 },
+    state: 'ops-script',
+    note: 'The runner supplies the loopback test database. The fixture seeds users and grants only in an empty database. The joined users query locks only the selected meta_records row.',
+  },
   'scripts/ops/readonly-inventory-20260916/verify/fixture-legacy.sql': { sites: { write: 1, factWrite: 3 }, state: 'ops-script' },
   'scripts/ops/readonly-inventory-20260916/verify/fixture-modern.sql': { sites: { write: 1, factWrite: 3 }, state: 'ops-script' },
   'scripts/ops/staging-attendance-ae4-result-edit-smoke.mjs': { sites: { write: 2, factWrite: 2 }, state: 'ops-script' },

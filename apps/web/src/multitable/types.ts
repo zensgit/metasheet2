@@ -312,6 +312,13 @@ export interface MetaViewData {
 }
 
 export interface MetaViewMeta {
+  stockPreparationBomReviewFields?: Partial<Record<
+    'projectNo' | 'active' | 'componentCode' | 'componentName' | 'parentComponentCode' | 'path', string
+  >>
+  stockPreparationProcurementFields?: Partial<Record<
+    'projectNo' | 'active' | 'makeOrBuy' | 'procurementReply' | 'procurementDone' | 'procurementReplyDate' | 'warehouseDone'
+    | 'componentSourceId' | 'componentCode' | 'componentName', string
+  >>
   warnings?: string[]
   computedFilterSort?: boolean
   ignoredSortFieldIds?: string[]
@@ -450,6 +457,7 @@ export interface MetaScopedPermissions {
 
 // --- Context (GET /api/multitable/context) ---
 export interface MetaContext {
+  businessAssistantFollowUpViewId?: string
   base?: MetaBase | null
   sheet?: MetaSheet | null
   sheets: MetaSheet[]
