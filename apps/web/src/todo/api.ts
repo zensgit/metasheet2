@@ -22,7 +22,7 @@
  */
 import { todoSessionGuard } from './session'
 import { resolveViewerTimeZone } from '../tasks/tasksApi'
-import { apiGet, type ApiFetchOptions } from '../utils/api'
+import { apiFetch, apiGet, type ApiFetchOptions } from '../utils/api'
 
 export type PendingSourceStatus = 'ok' | 'unavailable'
 
@@ -81,10 +81,15 @@ export async function getTodoItems(options?: TodoReadOptions): Promise<TodoItems
   return apiGet(todoPath('/api/todo/items', options), todoRequestOptions())
 }
 
+export class TaskPageAccessDenied extends Error {}
+
 // The aggregate returns the first task page. Continue the same all-open list,
 // never the personal overdue reminder endpoint.
 export async function getTodoTaskPage(offset: number): Promise<{ items: PendingItem[], total: number }> {
-  return apiGet(`/api/tasks/pending?limit=100&offset=${offset}`, todoRequestOptions())
+  const response = await apiFetch(`/api/tasks/pending?limit=100&offset=${offset}`, todoRequestOptions())
+  if (response.status === 403) throw new TaskPageAccessDenied()
+  if (!response.ok) throw new Error('TODO_TASK_PAGE_UNAVAILABLE')
+  return response.json()
 }
 
 export async function getTodoCount(options?: TodoReadOptions): Promise<TodoCountResponse> {

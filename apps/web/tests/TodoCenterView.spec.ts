@@ -654,6 +654,76 @@ describe('todo center view', () => {
     }))
   }
 
+  it.each([403, 500])('distinguishes HTTP %s on page three from an incomplete search', async status => {
+    const tasks = rows('task', 205)
+    const others = [...rows('handler', 1), ...rows('approval', 1)]
+    getTodoItemsSpy.mockResolvedValueOnce({
+      items: [...tasks.slice(0, 100), ...others], sources: { task: 'ok', handler: 'ok', approval: 'ok' },
+    }).mockResolvedValueOnce({ items: tasks.slice(0, 1), sources: { task: 'ok' } })
+    const { getTodoTaskPage } = await vi.importActual<typeof import('../src/todo/api')>('../src/todo/api')
+    let finish!: (response: Response) => void
+    const request = vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    try {
+      getTaskPageSpy.mockResolvedValueOnce({ items: tasks.slice(99, 199), total: tasks.length })
+        .mockImplementationOnce(getTodoTaskPage)
+      const root = await mountView()
+      await flushUi(8)
+      expect(request.mock.calls[0][0]).toMatch(/pending\?limit=100&offset=198$/)
+      root.querySelector<HTMLElement>('[data-testid="todo-filter-task"]')!.click()
+      await search(root, 'task 0')
+      expect(root.querySelector('a[href="/tasks/task-0"]')).not.toBeNull()
+      finish(new Response('', { status, statusText: '403' }))
+      await flushUi(15)
+      if (status === 500) {
+        expect(root.querySelector('[data-testid="todo-more-failed"] button')).not.toBeNull()
+        expect(root.querySelector('a[href="/tasks/task-0"]')).not.toBeNull()
+        expect(root.querySelector('[data-testid="todo-filter-task"]')?.getAttribute('aria-pressed')).toBe('true')
+        return
+      }
+      expect(root.querySelector('[data-testid="todo-filter-task"]')).toBeNull()
+      expect(root.querySelector('[data-testid="todo-filter-all"]')?.getAttribute('aria-pressed')).toBe('true')
+      expect(root.querySelector('[data-testid="todo-more-failed"]')).toBeNull()
+      expect(root.querySelector('a[href^="/tasks/"]')).toBeNull()
+      await search(root, 'task 123')
+      expect(root.querySelector('[data-testid="todo-no-match"]')).not.toBeNull()
+      await search(root, '')
+      expect(root.querySelector('[data-testid="todo-filter-all"] span')?.textContent).toBe('2')
+      expect(root.querySelector('a[href="/approvals/approval-0"]')).not.toBeNull()
+      expect(root.querySelector('a[href="/approvals/handler-0"]')).not.toBeNull()
+      window.dispatchEvent(new Event('focus'))
+      await flushUi()
+      expect(root.querySelector('a[href="/tasks/task-0"]')).not.toBeNull()
+    } finally {
+      request.mockRestore()
+    }
+  })
+
+  it('ignores a previous session’s late denial after a switch', async () => {
+    const { getTodoTaskPage } = await vi.importActual<typeof import('../src/todo/api')>('../src/todo/api')
+    const fresh = { ...rows('task', 1)[0], id: 'fresh', href: '/tasks/fresh', title: 'New inbox' }
+    localStorage.setItem('auth_token', 'before')
+    getTodoItemsSpy.mockResolvedValueOnce({ items: rows('task', 100), sources: { task: 'ok' } })
+      .mockResolvedValueOnce({ items: [fresh], sources: { task: 'ok' } })
+    let finish!: (response: Response) => void
+    const request = vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    try {
+      getTaskPageSpy.mockImplementationOnce(getTodoTaskPage)
+      const root = await mountView()
+      expect(request).toHaveBeenCalledOnce()
+      localStorage.setItem('auth_token', 'after')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flushUi(8)
+      expect(root.querySelector('a[href="/tasks/fresh"]')).not.toBeNull()
+      finish(new Response('', { status: 403 }))
+      await flushUi(12)
+      expect(root.querySelector('a[href="/tasks/fresh"]')).not.toBeNull()
+      expect(root.querySelector('a[href="/tasks/task-0"]')).toBeNull()
+      expect(root.querySelector('[data-testid="todo-more-failed"]')).toBeNull()
+    } finally {
+      request.mockRestore()
+    }
+  })
+
   it('removes a withdrawn process step before a slow task continuation returns', async () => {
     const tasks = rows('task', 101)
     let finish!: (value: unknown) => void
