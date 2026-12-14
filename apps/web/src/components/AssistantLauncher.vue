@@ -11,7 +11,7 @@
       aria-haspopup="dialog"
     >
       <ChatDotSquare class="assistant-launcher__icon" aria-hidden="true" focusable="false" />
-      <span v-if="!target">{{ label }}</span>
+      <span>{{ label }}</span>
     </button>
   </Teleport>
 </template>
@@ -53,19 +53,16 @@ defineExpose({ button })
   cursor: pointer;
 }
 .assistant-launcher--nav {
-  flex: 0 0 36px;
-  width: 36px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-weight: 600;
   height: 36px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  color: var(--ms-text-2);
-  background: transparent;
+  border-radius: 18px;
+  padding: 0 10px;
 }
 .assistant-launcher--nav:hover,
 .assistant-launcher--nav[aria-expanded="true"] {
-  color: var(--ms-text-1);
-  background: var(--el-color-info-light-9);
+  background: var(--el-color-primary-light-8);
 }
 .assistant-launcher:focus-visible { outline: 2px solid var(--ms-color-primary); outline-offset: 2px; }
 .assistant-launcher:disabled { cursor: default; opacity: .5; }

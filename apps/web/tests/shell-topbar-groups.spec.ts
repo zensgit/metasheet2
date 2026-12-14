@@ -898,7 +898,7 @@ describe('top bar: the account menu', () => {
     const host = menu(root, 'recent')?.previousElementSibling
     const button = host?.querySelector('button')
     expect(button?.getAttribute('aria-label')).toBe('问小千')
-    expect(button?.textContent?.trim()).toBe('')
+    expect(button?.textContent?.trim()).toBe('问小千')
     expect(root.querySelectorAll('button[aria-label="问小千"]')).toHaveLength(1)
 
     available.value = false
