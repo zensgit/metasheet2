@@ -38,6 +38,19 @@ jobs:
       OUTPUT: apps/web/verification-output/_tasks-fullstack
     steps:
       - uses: actions/checkout@v4
+      # Temporary acceptance of the work center and quick completion while both are drafts.
+      # Keep the PR's tests and workflow. Only project product sources onto this disposable runner.
+      - name: Verify and stage the reviewed work center sources
+        env:
+          WORK_BASE: b14e409b257dab812e495978b2eb657905a22edc
+          WORK_HEAD: da4b77a808afc93e90bb2888d14474b6b3c7f8fb
+          QUICK_HEAD: c87e32da11b16b80693a6a6cc4a94c3e2c8d6e51
+          REVIEWED_TREE: c74b209f3f09ae85972640db9724dc505bb8d7ac
+        run: |
+          git fetch --no-tags --depth=1 origin "$WORK_BASE" "$WORK_HEAD" "$QUICK_HEAD"
+          tree="$(git merge-tree --write-tree --merge-base="$WORK_BASE" "$QUICK_HEAD" "$WORK_HEAD")"
+          test "$tree" = "$REVIEWED_TREE"
+          git restore --source="$tree" --worktree -- apps/web/src packages/core-backend/src
       - uses: actions/setup-node@v4
         with:
           node-version: 20.x
@@ -98,7 +111,7 @@ jobs:
       - name: Verify single-attempt results and prepare safe diagnostics
         if: always()
         env:
-          EXPECTED: '27'
+          EXPECTED: '30'
         run: node apps/web/fullstack-verification/report.mjs
       # summary.json includes only service log counts and filtered failure traces.
       # Raw traces, logs and storage state can contain login requests or session data.

@@ -108,11 +108,23 @@ test('workflow only triggers for this lane or dispatch, with read-only access an
 })
 
 test('install, check, migrate, wait for health, seed, walk and verify in order without filters', () => {
-  const [checkout, node, pnpm, npmrc, install, wiring, types, credentials, migrate, start, health,
+  const [checkout, project, node, pnpm, npmrc, install, wiring, types, credentials, migrate, start, health,
     seed, browsers, walk, verify, upload] = job.steps
-  assert.equal(job.steps.length, 16)
+  assert.equal(job.steps.length, 17)
   for (const step of job.steps.slice(0, -2)) assert.equal(step.if, undefined)
   assert.equal(checkout.uses, 'actions/checkout@v4')
+  assert.deepEqual(project.env, {
+    WORK_BASE: 'b14e409b257dab812e495978b2eb657905a22edc',
+    WORK_HEAD: 'da4b77a808afc93e90bb2888d14474b6b3c7f8fb',
+    QUICK_HEAD: 'c87e32da11b16b80693a6a6cc4a94c3e2c8d6e51',
+    REVIEWED_TREE: 'c74b209f3f09ae85972640db9724dc505bb8d7ac',
+  })
+  assert.deepEqual(project.run.trim().split('\n'), [
+    'git fetch --no-tags --depth=1 origin "$WORK_BASE" "$WORK_HEAD" "$QUICK_HEAD"',
+    'tree="$(git merge-tree --write-tree --merge-base="$WORK_BASE" "$QUICK_HEAD" "$WORK_HEAD")"',
+    'test "$tree" = "$REVIEWED_TREE"',
+    'git restore --source="$tree" --worktree -- apps/web/src packages/core-backend/src',
+  ])
   assert.equal(node.uses, 'actions/setup-node@v4')
   assert.equal(node.with['node-version'], '20.x')
   assert.equal(pnpm.uses, 'pnpm/action-setup@v4')
