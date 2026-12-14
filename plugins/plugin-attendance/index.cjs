@@ -65,7 +65,8 @@ const { hasReversedLivePunchOrder } = require('./lib/attendance-live-punch-order
 const { CLIENT_TIMESTAMP_CODE, CLIENT_TIMESTAMP_MESSAGE, hasClientPunchTimestamp, getOnlinePunchServerInstant } = require('./lib/attendance-online-punch-clock.cjs')
 const { registerAttendanceTimezonePolicyRoutes } = require('./lib/attendance-timezone-policy-routes.cjs')
 const { registerAttendanceTimezoneTargetRoutes } = require('./lib/attendance-timezone-target-routes.cjs')
-const { createAttendanceTimezoneReadContext, withTimezoneExportColumns } = require('./lib/attendance-timezone-read-context.cjs')
+const { createAttendanceTimezoneReadContext } = require('./lib/attendance-timezone-read-context.cjs')
+const { withTimezoneExportColumns, formatAttendanceTimezoneExportLabel, formatAttendanceTimezoneSourceLabel } = require('./lib/attendance-timezone-export-columns.cjs')
 const { createAttendanceTimezoneRuntime } = require('./lib/attendance-timezone-runtime.cjs')
 const { authorizeAttendanceTimezoneManage } = require('./lib/attendance-timezone-manage-authority.cjs')
 const { createBusinessTripService, getBusinessTripServerInstant } = require('./lib/attendance-business-trip.cjs')
@@ -5366,17 +5367,15 @@ function getAttendanceRecordReportFieldValue(row, fieldCode) {
   }
 
   switch (fieldCode) {
-    case 'timezone':
-      return row?.timezone ?? null
-    case 'timezone_source':
-      return overtimeOnly ? null : row?.timezone_source ?? 'legacy_record'
-    case 'first_in_at':
-    case 'last_out_at': {
-      const value = row?.[fieldCode]
-      if (value === null || value === undefined) return null
-      const instant = new Date(value)
-      return Number.isFinite(instant.getTime()) ? instant.toISOString() : null
-    }
+    case 'attendance_timezone':
+      return formatAttendanceTimezoneExportLabel({
+        timezone,
+        workDate,
+        firstInAt: row?.first_in_at,
+        lastOutAt: row?.last_out_at,
+      }, { resolveTimeZone, getTimeZoneOffset, formatTimeZoneOffsetForCsv })
+    case 'attendance_timezone_source':
+      return overtimeOnly ? null : formatAttendanceTimezoneSourceLabel(row?.timezone_source ?? 'legacy_record')
     case 'work_date':
       return workDate
     case 'employee_name':

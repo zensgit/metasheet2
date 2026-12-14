@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 const require = createRequire(import.meta.url)
 const attendancePlugin = require('../../../../plugins/plugin-attendance/index.cjs')
 const helpers = attendancePlugin.__attendanceReportFieldCatalogForTests
+const { withTimezoneExportColumns } = require('../../../../plugins/plugin-attendance/lib/attendance-timezone-export-columns.cjs')
 
 describe('attendance report field catalog multitable foundation', () => {
   it('keeps the descriptor stable and covers DingTalk report field categories', () => {
@@ -1157,6 +1158,24 @@ describe('attendance report field catalog multitable foundation', () => {
     )
     const exportRow = { work_date: '2026-05-13', status: 'normal', is_workday: true, meta: {}, work_minutes: 480 }
     expect(() => helpers.buildAttendanceRecordReportExportItem(exportRow, exportFields)).not.toThrow()
+    const forcedFields = withTimezoneExportColumns(exportFields)
+    const utcItem = helpers.buildAttendanceRecordReportExportItem({
+      work_date: '2026-05-13',
+      timezone: 'UTC',
+      first_in_at: '2026-05-13T09:00:00.000Z',
+      last_out_at: '2026-05-13T18:00:00.000Z',
+      status: 'normal',
+      is_workday: true,
+      meta: {},
+      work_minutes: 480,
+    }, forcedFields)
+    expect(utcItem.attendance_timezone).toBe('+00:00')
+    expect(forcedFields.filter((field: { code: string, exportKey?: string }) => (field.exportKey || field.code) === 'punch_in_1')).toHaveLength(1)
+    expect(Object.keys(utcItem).filter(key => key === 'punch_in_1')).toHaveLength(1)
+    expect(utcItem).not.toHaveProperty('first_in_at')
+    expect(utcItem).not.toHaveProperty('last_out_at')
+    expect(utcItem).not.toHaveProperty('timezone')
+    expect(utcItem).not.toHaveProperty('timezone_source')
 
     // store-backed records mock (Map by physical row_key value) for upsert/skip/duplicate
     const store: Array<{ id: string; version: number; data: Record<string, unknown> }> = []

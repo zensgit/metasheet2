@@ -6,6 +6,7 @@ import { SUBJECT_AUTHORIZATION_VERSIONS_BUMP_SQL } from '../../src/multitable/au
 if (!process.env.ATTENDANCE_TEST_DATABASE_URL) throw new Error('ATTENDANCE_TIMEZONE_READ_CONTEXT_REAL_DATABASE_REQUIRED')
 const require = createRequire(import.meta.url)
 const { setBusinessTripInstantForTests } = require('../../../../plugins/plugin-attendance/lib/attendance-business-trip.cjs')
+const { parseImportAbsoluteDate } = require('../../../../plugins/plugin-attendance/lib/attendance-import-calendar.cjs')
 const live = createOnlinePunchDbFixture({ retainHistoryInIsolatedDatabase: true })
 const epoch = new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z').getTime()
 const day = (offset = 0) => new Date(epoch + offset * 86400000).toISOString().slice(0, 10)
@@ -332,16 +333,32 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     const headers = lines[0].split(',')
     const values = lines[1].split(',')
     const identity = Object.fromEntries(headers.map((key, index) => [key, values[index]]))
+    const inOffset = identity.punch_in_1.match(/([+-]\d{2}:\d{2})$/)?.[1]
+    const outOffset = identity.punch_out_1.match(/([+-]\d{2}:\d{2})$/)?.[1]
+    const zoneLabel = inOffset === outOffset ? `${inOffset} · 纽约` : `${inOffset}→${outOffset} · 纽约`
+    expect(parseImportAbsoluteDate(identity.punch_in_1)?.toISOString().slice(0, 19)).toBe(instant(-2, 14).slice(0, 19))
     expect(identity).toMatchObject({
-      work_date: day(-2), first_in_at: instant(-2, 14), last_out_at: instant(-2, 22),
-      timezone: 'America/New_York', timezone_source: 'legacy_record',
+      work_date: day(-2),
+      attendance_timezone: zoneLabel,
+      attendance_timezone_source: '历史记录（来源版本未知）',
     })
-    expect(exported.body.data.items[0]).toMatchObject({
-      timezone: 'America/New_York', timezone_source: 'legacy_record', work_date: day(-2),
-      first_in_at: instant(-2, 14), last_out_at: instant(-2, 22),
+    const item = exported.body.data.items[0]
+    expect(item).toMatchObject({
+      attendance_timezone: zoneLabel,
+      attendance_timezone_source: '历史记录（来源版本未知）',
+      work_date: day(-2),
+      punch_in_1: identity.punch_in_1,
     })
-    expect(exported.body.data.reportFields.map((field: { exportKey?: string, code: string }) => field.exportKey || field.code))
-      .toEqual(expect.arrayContaining(['timezone', 'timezone_source', 'work_date', 'first_in_at', 'last_out_at']))
+    for (const key of ['first_in_at', 'last_out_at', 'timezone', 'timezone_source']) {
+      expect(item).not.toHaveProperty(key)
+    }
+    const reportKeys = exported.body.data.reportFields.map((field: { exportKey?: string, code: string }) => field.exportKey || field.code)
+    for (const key of ['work_date', 'punch_in_1', 'punch_out_1', 'attendance_timezone', 'attendance_timezone_source']) {
+      expect(reportKeys).toContain(key)
+    }
+    for (const key of ['first_in_at', 'last_out_at', 'timezone', 'timezone_source']) {
+      expect(reportKeys).not.toContain(key)
+    }
     expect(await state()).toEqual(before)
   })
   it('rejects a foreign calendar subject even for an administrator, zero DML', async () => {
@@ -393,12 +410,14 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     const exportPath = '/api/attendance/export?from=' + day(-1) + '&to=' + day(-1)
     const exported = await get(exportPath + '&format=json', subject.token)
     expect(exported.status, exported.raw).toBe(200)
-    expect(exported.body.data.items[0]).toMatchObject({ work_date: day(-1), timezone: 'UTC', timezone_source: 'system_default' })
+    expect(exported.body.data.items[0]).toMatchObject({
+      work_date: day(-1), attendance_timezone: '+00:00', attendance_timezone_source: '系统默认',
+    })
     const csv = await fetch(live.getBaseUrl() + exportPath + '&format=csv&header=code', {
       headers: { Authorization: 'Bearer ' + subject.token },
     })
     expect(csv.status).toBe(200)
-    expect(await csv.text()).toContain('system_default')
+    expect(await csv.text()).toContain('系统默认')
 
     // A genuine record/companion timezone mismatch still fails closed in both
     // formats. Only this fixture's record changes; the frozen snapshot never does.
@@ -891,7 +910,7 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     expect(approved.status, approved.raw).toBe(200)
     // The approved request creates a real record + matching immutable context,
     // not a hand-built approximation of the export join (#7039).
-    const companion = await live.pool.query(`SELECT r.id,r.timezone,c.frame_snapshot FROM attendance_records r
+    const companion = await live.pool.query(`SELECT r.id,r.timezone,r.first_in_at,r.last_out_at,c.frame_snapshot FROM attendance_records r
       JOIN attendance_timezone_context_companions c ON r.id=c.record_id AND r.org_id=c.org_id
       WHERE r.org_id=$1 AND r.user_id=$2 AND r.work_date=$3`, [orgId, subject.userId, start])
     expect(companion.rows).toHaveLength(1)
@@ -945,14 +964,24 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
         } else {
           expect(detail.id).toBe(d === start ? companion.rows[0].id : endRecordId)
         }
+        const zone = d === start ? String(companion.rows[0].timezone) : reportOnly ? '' : 'UTC'
+        const sourceCode = d === start ? source : reportOnly ? null : 'legacy_record'
+        const sourceText: Record<string, string> = {
+          system_default: '系统默认', trip: '已批准出差', employee_override: '员工配置',
+          calculation_group: '考勤组', legacy_record: '历史记录（来源版本未知）',
+        }
+        const { getAttendanceRecordReportFieldValue } = require('../../../../plugins/plugin-attendance/index.cjs').__attendanceReportFieldCatalogForTests
         const identity = {
-          timezone_source: d === start ? source : reportOnly ? null : 'legacy_record',
-          timezone: d === start ? companion.rows[0].timezone : reportOnly ? null : 'UTC',
+          attendance_timezone_source: sourceCode == null ? null : sourceText[sourceCode] ?? sourceCode,
+          attendance_timezone: reportOnly ? null : zone === 'UTC' ? '+00:00' : getAttendanceRecordReportFieldValue({
+            timezone: zone, work_date: d, first_in_at: companion.rows[0].first_in_at, last_out_at: companion.rows[0].last_out_at,
+          }, 'attendance_timezone'),
         }
         expect(json.find((r: { work_date: string }) => r.work_date === d)).toMatchObject({ ...values, ...identity })
         expect(csv.find(r => r.work_date === d)).toMatchObject({
           ...Object.fromEntries(Object.entries(values).map(([k, v]) => [k, String(v)])),
-          timezone_source: identity.timezone_source ?? '', timezone: identity.timezone ?? '',
+          attendance_timezone_source: identity.attendance_timezone_source ?? '',
+          attendance_timezone: identity.attendance_timezone ?? '',
         })
       }
     }
@@ -1052,5 +1081,112 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
       projectionRecordId: endRow?.id, canonicalRecordId: endRecordId,
     }))
   }, 60000)
+
+  it('exports fixed local times for New York, Bangkok, UTC and a Tokyo overnight shift', async () => {
+    const subject = await live.user()
+    const inserted = [
+      ['2026-11-01', 'America/New_York', '2026-11-01T05:30:00.000Z', '2026-11-01T06:30:00.000Z'],
+      ['2026-11-03', 'Asia/Bangkok', '2026-11-03T02:00:00.000Z', '2026-11-03T11:00:00.000Z'],
+      ['2026-11-04', 'UTC', '2026-11-04T09:00:00.000Z', '2026-11-04T18:00:00.000Z'],
+      ['2026-11-05', 'Asia/Tokyo', '2026-11-05T13:00:00.000Z', '2026-11-05T21:00:00.000Z'],
+    ]
+    for (const [workDate, timezone, firstIn, lastOut] of inserted) {
+      await live.pool.query(
+        `INSERT INTO attendance_records(id,org_id,user_id,work_date,timezone,first_in_at,last_out_at,status,is_workday,work_minutes)
+         VALUES($1,$2,$3,$4,$5,$6,$7,'normal',true,480)`,
+        [randomUUID(), live.orgId, subject.userId, workDate, timezone, firstIn, lastOut],
+      )
+    }
+    const expected: Record<string, Record<string, string>> = {
+      '2026-11-01': {
+        work_date: '2026-11-01',
+        punch_in_1: '2026-11-01T01:30:00-04:00',
+        punch_out_1: '2026-11-01T01:30:00-05:00',
+        attendance_timezone: '-04:00→-05:00 · 纽约',
+        attendance_timezone_source: '历史记录（来源版本未知）',
+      },
+      '2026-11-03': {
+        work_date: '2026-11-03',
+        punch_in_1: '2026-11-03T09:00:00+07:00',
+        punch_out_1: '2026-11-03T18:00:00+07:00',
+        attendance_timezone: '+07:00 · 曼谷',
+        attendance_timezone_source: '历史记录（来源版本未知）',
+      },
+      '2026-11-04': {
+        work_date: '2026-11-04',
+        punch_in_1: '2026-11-04T09:00:00+00:00',
+        punch_out_1: '2026-11-04T18:00:00+00:00',
+        attendance_timezone: '+00:00',
+        attendance_timezone_source: '历史记录（来源版本未知）',
+      },
+      '2026-11-05': {
+        work_date: '2026-11-05',
+        punch_in_1: '2026-11-05T22:00:00+09:00',
+        punch_out_1: '2026-11-06T06:00:00+09:00',
+        attendance_timezone: '+09:00 · 东京',
+        attendance_timezone_source: '历史记录（来源版本未知）',
+      },
+    }
+    const before = await state()
+    const q = 'from=2026-11-01&to=2026-11-05'
+    const exported = await get('/api/attendance/export?format=json&' + q, subject.token)
+    expect(exported.status, exported.raw).toBe(200)
+    const csvResponse = await readWithoutBusinessDml(() => fetch(
+      live.getBaseUrl() + '/api/attendance/export?format=csv&header=code&' + q,
+      { headers: { Authorization: 'Bearer ' + subject.token } },
+    ))
+    expect(csvResponse.status).toBe(200)
+    const labelResponse = await readWithoutBusinessDml(() => fetch(
+      live.getBaseUrl() + '/api/attendance/export?format=csv&header=label&' + q,
+      { headers: { Authorization: 'Bearer ' + subject.token } },
+    ))
+    expect(labelResponse.status).toBe(200)
+    const parseCsv = (text: string) => {
+      const [header, ...lines] = text.replace(/^\uFEFF/, '').trimEnd().split(/\r?\n/)
+      const columns = header.split(',')
+      return {
+        columns,
+        rows: lines.map(line => Object.fromEntries(line.split(',').map((value, index) => [columns[index], value]))),
+      }
+    }
+    const codeCsv = parseCsv(await csvResponse.text())
+    const labelCsv = parseCsv(await labelResponse.text())
+    const forbidden = /UTC|GMT/i
+    const millisZ = /\.\d{3}Z/
+    for (const column of ['work_date', 'punch_in_1', 'punch_out_1']) {
+      expect(codeCsv.columns.filter(name => name === column)).toHaveLength(1)
+      expect(column).not.toMatch(forbidden)
+    }
+    for (const oldKey of ['first_in_at', 'last_out_at', 'timezone', 'timezone_source']) {
+      expect(codeCsv.columns).not.toContain(oldKey)
+    }
+    for (const name of ['日期', '上班1打卡时间', '下班1打卡时间', '考勤时区', '时区来源']) {
+      expect(labelCsv.columns.filter(column => column === name)).toHaveLength(1)
+      expect(name).not.toMatch(forbidden)
+    }
+    expect(exported.body.data.items).toHaveLength(4)
+    expect(codeCsv.rows).toHaveLength(4)
+    for (const item of exported.body.data.items as Array<Record<string, unknown>>) {
+      const want = expected[String(item.work_date)]
+      expect(item).toMatchObject(want)
+      for (const key of ['first_in_at', 'last_out_at', 'timezone', 'timezone_source']) {
+        expect(item).not.toHaveProperty(key)
+      }
+      const csvRow = codeCsv.rows.find(row => row.work_date === item.work_date)
+      expect(csvRow).toBeTruthy()
+      expect(Object.keys(csvRow!).sort()).toEqual(Object.keys(item).sort())
+      for (const key of Object.keys(item)) {
+        const jsonValue = item[key]
+        expect(csvRow![key]).toBe(jsonValue == null ? '' : String(jsonValue))
+      }
+      for (const key of Object.keys(want)) {
+        expect(String(item[key])).not.toMatch(forbidden)
+        expect(String(item[key])).not.toMatch(millisZ)
+        expect(csvRow![key]).not.toMatch(forbidden)
+        expect(csvRow![key]).not.toMatch(millisZ)
+      }
+    }
+    expect(await state()).toEqual(before)
+  })
 
 })
