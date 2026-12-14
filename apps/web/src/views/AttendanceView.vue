@@ -351,11 +351,17 @@
         <template #historyFilters>
           <label class="attendance__field attendance-ew__history-filter-control" for="attendance-from-date">
             <span>{{ tr('From', '开始') }}</span>
-            <AttendanceLocaleDateInput id="attendance-from-date" name="fromDate" v-model="fromDate" />
+            <AttendanceLocaleDateInput
+              id="attendance-from-date" name="fromDate" v-model="fromDate"
+              @update:model-value="overviewCalendarUsesHistoryRange = true"
+            />
           </label>
           <label class="attendance__field attendance-ew__history-filter-control" for="attendance-to-date">
             <span>{{ tr('To', '结束') }}</span>
-            <AttendanceLocaleDateInput id="attendance-to-date" name="toDate" v-model="toDate" />
+            <AttendanceLocaleDateInput
+              id="attendance-to-date" name="toDate" v-model="toDate"
+              @update:model-value="overviewCalendarUsesHistoryRange = true"
+            />
           </label>
           <label class="attendance__field attendance-ew__history-filter-control" for="attendance-org-id">
             <span>{{ tr('Org ID', '组织 ID') }}</span>
@@ -12647,6 +12653,7 @@ const statusMeta = ref<AttendanceStatusMeta | null>(null)
 const statusSource = ref<'punch' | null>(null)
 const punchFailureActive = computed(() => statusKind.value === 'error' && statusSource.value === 'punch')
 const calendarMonth = ref(new Date())
+const overviewCalendarUsesHistoryRange = ref(false)
 const pluginsLoaded = ref(false)
 const exporting = ref(false)
 const exportingXlsx = ref(false)
@@ -24007,7 +24014,7 @@ function consumeDefaultHistoryRangeAlignment(): boolean {
     return changed
   }
   const todayKey = todayWorkDateKey.value
-  if (!todayKey) return false
+  if (!todayKey || overviewCalendarUsesHistoryRange.value) return false
   defaultHistoryRangeAligned = true
   const aligned = alignDefaultHistoryRangeToRuleToday({
     fromDate: fromDate.value,
@@ -24019,9 +24026,6 @@ function consumeDefaultHistoryRangeAlignment(): boolean {
   if (!aligned.changed) return false
   fromDate.value = aligned.fromDate
   toDate.value = aligned.toDate
-  if (lastCalendarEffectiveRange.value) {
-    lastCalendarEffectiveRange.value = { from: aligned.fromDate, to: aligned.toDate }
-  }
   return true
 }
 
@@ -24036,7 +24040,9 @@ async function refreshAll(): Promise<boolean> {
   todayRecordState.value = 'loading'
   recordsPage.value = 1
   if (batch) beginReportsDatasetRefresh()
-  calendarMonth.value = new Date(`${toDate.value}T00:00:00`)
+  if (!showOverview.value || overviewCalendarUsesHistoryRange.value) {
+    calendarMonth.value = new Date(`${toDate.value}T00:00:00`)
+  }
   // PR2 review fix (Codex Blocking #1): commit the userId for the overview
   // calendar HERE — same moment summary/records/requests are refreshed —
   // instead of reacting to live targetUserId v-model edits. The watcher on
@@ -24065,7 +24071,7 @@ async function refreshAll(): Promise<boolean> {
     if ((!showReports.value || reportsQueryKey === currentReportsQueryKey.value) && consumeDefaultHistoryRangeAlignment()) {
       reportsQueryKey = currentReportsQueryKey.value
       if (batch) batch.queryKey = reportsQueryKey
-      calendarMonth.value = new Date(`${toDate.value}T00:00:00`)
+      if (!showOverview.value) calendarMonth.value = new Date(`${toDate.value}T00:00:00`)
       const reloaded = await Promise.allSettled([
         loadSummary(batch),
         loadRecords(batch),
@@ -24229,6 +24235,7 @@ async function reloadRequestsWithStatus() {
 }
 
 async function shiftMonth(delta: number) {
+  overviewCalendarUsesHistoryRange.value = true
   const next = new Date(calendarMonth.value)
   next.setMonth(next.getMonth() + delta, 1)
   const from = new Date(next.getFullYear(), next.getMonth(), 1)
@@ -31291,6 +31298,9 @@ let lastAvailableTodayDate = ''
 watch([todayWorkDateKey, attendanceSessionStale, showOverview], ([date]) => {
   const dayChanged = Boolean(date && lastAvailableTodayDate && date !== lastAvailableTodayDate)
   if (date) lastAvailableTodayDate = date
+  if (date && showOverview.value && attendanceSessionGuard.isCurrent() && !overviewCalendarUsesHistoryRange.value) {
+    calendarMonth.value = new Date(`${date}T00:00:00`)
+  }
   todayRecordLoadVersion += 1
   todayRecordState.value = 'loading'
   todayRecord.value = null

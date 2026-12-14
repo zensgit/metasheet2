@@ -47,7 +47,7 @@ type AttendanceVisibilityHelpers = {
   __attendanceMakeupPunchForTests: {
     deriveMakeupAnomalyFacts(
       db: { query(sql: string, params?: unknown[]): Promise<unknown[]> },
-      input: { orgId: string; userId: string; workDate: string },
+      input: { orgId: string; userId: string; workDate: string; enforceSessionOrg: boolean },
     ): Promise<string[]>
   }
   __attendanceWorkDateResolverForTests: {
@@ -1077,6 +1077,7 @@ describeIfDatabase('W4C-3a P09/P10/P24 route acceptance (real plugin routes, rea
     const facts = await getAttendanceVisibilityHelpers()
       .__attendanceMakeupPunchForTests
       .deriveMakeupAnomalyFacts(pluginRowsDb(), {
+        enforceSessionOrg: false,
         orgId: fixture.orgId,
         userId: fixture.actorId,
         workDate: retiredWorkDate,

@@ -279,35 +279,76 @@
     ],
     "sampledNewAccounts": [
       {
+        "bindingState": "needs_review",
+        "departmentNames": [
+          "Dept A",
+          "Dept A1"
+        ],
         "externalUserId": "a0g-u1",
+        "localAccountLabel": null,
         "name": "User 1"
       },
       {
+        "bindingState": "needs_review",
+        "departmentNames": [
+          "Dept A"
+        ],
         "externalUserId": "a0g-u2",
+        "localAccountLabel": null,
         "name": "User 2"
       },
       {
+        "bindingState": "needs_review",
+        "departmentNames": [
+          "Dept A"
+        ],
         "externalUserId": "a0g-u3",
+        "localAccountLabel": null,
         "name": "User 3"
       },
       {
+        "bindingState": "needs_review",
+        "departmentNames": [
+          "Dept A"
+        ],
         "externalUserId": "a0g-u4",
+        "localAccountLabel": null,
         "name": "User 4"
       },
       {
+        "bindingState": "needs_review",
+        "departmentNames": [
+          "Dept A"
+        ],
         "externalUserId": "a0g-u6",
+        "localAccountLabel": null,
         "name": "User 6"
       },
       {
+        "bindingState": "needs_review",
+        "departmentNames": [
+          "Dept A"
+        ],
         "externalUserId": "a0g-u8",
+        "localAccountLabel": null,
         "name": "User 8"
       },
       {
+        "bindingState": "needs_review",
+        "departmentNames": [
+          "Dept B"
+        ],
         "externalUserId": "a0g-u5",
+        "localAccountLabel": null,
         "name": "User 5"
       },
       {
+        "bindingState": "needs_review",
+        "departmentNames": [
+          "Dept B"
+        ],
         "externalUserId": "a0g-u7",
+        "localAccountLabel": null,
         "name": "User 7"
       }
     ],

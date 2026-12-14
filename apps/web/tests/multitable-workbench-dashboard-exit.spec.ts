@@ -506,6 +506,7 @@ function createGridMock() {
     resolveRowActions: vi.fn(() => null),
     loadViewData: vi.fn().mockResolvedValue(true),
     reloadCurrentPage: vi.fn(),
+    lastBatchId: ref<string | null>(null),
     dismissConflict: vi.fn(),
     retryConflict: vi.fn(),
     setColumnWidth: vi.fn(),

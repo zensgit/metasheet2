@@ -284,12 +284,16 @@ function assertParallelWorkflow(doc) {
       if (suite === 'approval-db' && step.id === 'approval-real-db-integration') {
         // Explicit additive suite: preserve the frozen original command byte-for-byte.
         const addition = '  tests/integration/directory-controlled-handover.db.test.ts \\\n'
+        const intakeAddition = '  tests/integration/directory-single-member-intake.db.test.ts \\\n'
+        const comparisonAddition = '  tests/integration/directory-member-comparison.db.test.ts \\\n'
         const predecessor = '  tests/integration/directory-org-transfer-source-freeze.db.test.ts \\\n'
         assert.equal(step.run.split(addition).length - 1, 1, 'Handover DB suite must run exactly once')
         assert.ok(step.run.includes(predecessor + addition), 'Keep the new whole-file suite at its reviewed position')
         const repairAddition = '  tests/integration/dingtalk-login-repair.db.test.ts \\\n'
         assert.equal(step.run.split(repairAddition).length - 1, 1, 'Login repair DB suite must run exactly once')
-        assert.ok(step.run.includes(addition + repairAddition), 'Keep the login repair suite at its reviewed position')
+        assert.equal(step.run.split(intakeAddition).length - 1, 1, 'Single-member intake DB suite must run exactly once')
+        assert.equal(step.run.split(comparisonAddition).length - 1, 1, 'Member comparison DB suite must run exactly once')
+        assert.ok(step.run.includes(addition + intakeAddition + comparisonAddition + repairAddition), 'Keep the intake, comparison and repair suites at their reviewed positions')
         const privilegeAddition = '  tests/integration/security-action-privilege.db.test.ts \\\n'
         assert.equal(step.run.split(privilegeAddition).length - 1, 1, 'Privilege classification DB suite must run exactly once')
         assert.ok(step.run.includes(repairAddition + privilegeAddition), 'Keep the privilege classification suite at its reviewed position')
@@ -370,6 +374,8 @@ function assertParallelWorkflow(doc) {
         assert.equal(step.run.split(notificationCapabilityProductionAddition).length - 1, 1, 'Notification production DB suite must run exactly once')
         assert.ok(step.run.includes(notificationVerificationProductionAddition + notificationCapabilityProductionAddition), 'Keep the notification production suite after its registered predecessor')
         step.run = step.run.replace(addition, '')
+        step.run = step.run.replace(intakeAddition, '')
+        step.run = step.run.replace(comparisonAddition, '')
         step.run = step.run.replace(repairAddition, '')
         step.run = step.run.replace(privilegeAddition, '')
         step.run = step.run.replace(intentAddition, '')
@@ -431,6 +437,17 @@ function assertParallelWorkflow(doc) {
         }
       }
       if (suite === 'multitable-db' && step.id === 'multitable-real-db-integration') {
+        const reviewedPredecessor = '  tests/integration/stock-preparation-fieldperm-write-gate-realdb.test.ts \\\n'
+        const reviewedSuite = '  tests/integration/stock-preparation-row-handoffs.db.test.ts \\\n'
+        const flowSuite = '  tests/integration/stock-preparation-handoff-flow.db.test.ts \\\n'
+        const migrationSuite = '  tests/integration/stock-preparation-row-handoff-migration.db.test.ts \\\n'
+        const requestApprovalSuite = '  tests/integration/stock-preparation-request-record-approval.db.test.ts \\\n'
+        assert.equal(step.run.split(reviewedSuite).length - 1, 1, 'Run stock-preparation-row-handoffs.db.test.ts once')
+        assert.equal(step.run.split(flowSuite).length - 1, 1, 'Run the native handoff flow proof once')
+        assert.equal(step.run.split(migrationSuite).length - 1, 1, 'Run the handoff rollback case once')
+        assert.equal(step.run.split(requestApprovalSuite).length - 1, 1, 'Run the request record approval proof once')
+        assert.ok(step.run.includes(reviewedPredecessor + reviewedSuite + flowSuite + migrationSuite + requestApprovalSuite), 'Keep the stock preparation handoff proofs together in the migrated database lane')
+        step.run = step.run.replace(reviewedSuite, '').replace(flowSuite, '').replace(migrationSuite, '').replace(requestApprovalSuite, '')
         // R-69 1b-ii (job lease): explicit additive suite — preserve the frozen original command byte-for-byte.
         const predecessor = '  tests/integration/multitable-automation-outbound-intent-realdb.test.ts \\\n'
         const leaseAddition = '  tests/integration/multitable-automation-job-lease-realdb.test.ts \\\n'
@@ -461,6 +478,11 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(deliveryAddition, '')
       }
       if (suite === 'attendance-db' && step.id === 'attendance-real-db-integration') {
+        const reviewedPredecessor = '  tests/integration/attendance-online-punch-replay.db.test.ts \\\n'
+        const reviewedSuite = '  tests/integration/attendance-approval-todo.db.test.ts \\\n'
+        assert.equal(step.run.split(reviewedSuite).length - 1, 1, 'Run attendance-approval-todo.db.test.ts once')
+        assert.ok(step.run.includes(reviewedPredecessor + reviewedSuite), 'Keep the suite next to its prerequisite in the real database lane')
+        step.run = step.run.replace(reviewedSuite, '')
         // AOI-0 (attendance org isolation): explicit additive suite. The session-org shadow v2 real-DB suite runs
         // whole-file right after the shadow v1 suite whose table v2 stops writing; the frozen original command is
         // otherwise preserved byte-for-byte.
@@ -481,6 +503,14 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(reportAddition, '')
         step.run = step.run.replace(selfServiceAddition, '')
         step.run = step.run.replace(sessionOrgShadowAddition, '')
+        // Timezone display browser suite: explicit additive suite. It runs whole-file in the attendance timezone
+        // command right after the multi-timezone browser suite it was split from; the frozen original command is
+        // otherwise preserved byte-for-byte.
+        const timezoneDisplayPredecessor = '  tests/integration/attendance-multitimezone-browser.db.test.ts \\\n'
+        const timezoneDisplayAddition = '  tests/integration/attendance-timezone-display-browser.db.test.ts \\\n'
+        assert.equal(step.run.split(timezoneDisplayAddition).length - 1, 1, 'Timezone display browser DB suite must run exactly once')
+        assert.ok(step.run.includes(timezoneDisplayPredecessor + timezoneDisplayAddition), 'Keep the timezone display browser suite right after the multi-timezone browser suite')
+        step.run = step.run.replace(timezoneDisplayAddition, '')
       }
       if (suite !== 'unit' && step.name === 'Upload install log on failure') {
         assert.equal(step.with.name, `install-log-${nodeMatrix}-${suite}`)
@@ -571,6 +601,7 @@ for (const file of [
   'tests/integration/role-delegation-namespace-admission-transaction.db.test.ts',
   'tests/integration/admin-user-batch-birth-transaction.db.test.ts',
   'tests/integration/admin-user-single-birth-transaction.db.test.ts',
+  'tests/integration/directory-member-comparison.db.test.ts',
 ]) test(`${file} has exact whole-file ownership and exclusion`, () => {
   const doc = parseYamlDocument(workflow)
   const occurrences = Object.entries(doc.jobs).flatMap(([job, config]) => (config.steps ?? []).flatMap(step =>
@@ -680,17 +711,18 @@ test('attendance template wiring rejects omissions, duplicates, wrong lanes and 
   }
 })
 
-for (const file of [
-  'tests/integration/attendance-session-org-shadow.db.test.ts',
-  'tests/integration/attendance-self-service-session-org.db.test.ts',
-  'tests/integration/attendance-report-session-org.db.test.ts',
-  'tests/integration/attendance-admin-config-session-org.db.test.ts',
+for (const [file, predecessor] of [
+  ['tests/integration/attendance-session-org-shadow.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-self-service-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-report-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-admin-config-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-timezone-display-browser.db.test.ts', 'tests/integration/attendance-multitimezone-browser.db.test.ts'],
 ]) {
   test(`${file} wiring rejects omissions, duplicates, relocation, wrong lanes and unknown additions`, () => {
     const exclusion = readFileSync(new URL('../../packages/core-backend/vitest.config.ts', import.meta.url), 'utf8')
     assert.ok(isQuotedInTestExclude(exclusion, file), file)
     const line = `  ${file} \\\n`
-    const anchor = '  tests/integration/attendance-punch-org-resolution.db.test.ts \\\n'
+    const anchor = `  ${predecessor} \\\n`
     const doc = parseYamlDocument(workflow)
     const attendanceStep = candidate => candidate.jobs['attendance-db'].steps.find(entry => entry.id === 'attendance-real-db-integration')
     const otherLane = candidate => candidate.jobs['runtime-db'].steps.find(entry => entry.run)
@@ -767,6 +799,7 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { browserGate(doc).run = browserGate(doc).run.replace(`${permissionBrowserMigration}\n`, '') },
     doc => { browserGate(doc).run = browserGate(doc).run.replace(`${permissionBrowserCaseCount}\n`, '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/directory-controlled-handover.db.test.ts \\\n', '') },
+    doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); step.run = step.run.replace('  tests/integration/directory-single-member-intake.db.test.ts \\\n', '') },
     doc => { const step = doc.jobs['runtime-db'].steps.find(step => step.id === lockProtocolStepId); assert.ok(step.run.includes(lockProtocolZeroSkipLine)); step.run = step.run.replace(lockProtocolZeroSkipLine, '') },
     doc => { const step = doc.jobs['runtime-db'].steps.find(step => step.id === lockProtocolStepId); assert.ok(step.run.endsWith(lockProtocolZeroSkipLine)); step.run = `${step.run.slice(0, -1)} || true\n` },
     doc => { const step = doc.jobs['runtime-db'].steps.find(step => step.id === lockProtocolStepId); assert.ok(step.run.includes(lockProtocolJsonReporter)); step.run = step.run.replace(lockProtocolJsonReporter, '') },
