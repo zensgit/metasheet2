@@ -9,7 +9,7 @@ import { jsonError, jsonOk } from '../util/response'
 const pageSize = 30
 const active = `FROM users u JOIN user_orgs m ON m.user_id=u.id
   WHERE m.org_id=$1 AND m.is_active AND u.is_active AND u.activation_status='activated'
-  AND u.deleted_at IS NULL AND u.purged_at IS NULL`
+  AND u.role IS DISTINCT FROM 'disabled' AND u.deleted_at IS NULL AND u.purged_at IS NULL`
 const shared = `EXISTS (SELECT FROM user_orgs other WHERE other.user_id=u.id AND other.org_id<>$1 AND other.is_active)`
 
 async function editAccess(id: string, org: string, run: RbacPermissionQueryFn, lock: boolean) {

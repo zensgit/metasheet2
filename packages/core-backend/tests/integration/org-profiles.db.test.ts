@@ -290,6 +290,15 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
     expect(filtered.body.data.groups).toEqual([{ department: null, count: 1 }, { department: '设计部', count: 1 }])
     expect(filtered.body.data.items[0].department).toBe('设计部')
     expect((await write(admin, MEMBER, '设计部', null)).status).toBe(200)
+    await raw.query("UPDATE users SET role='disabled' WHERE id=$1", [MEMBER])
+    try {
+      const hidden = await call('get', path + '?q=' + MEMBER, admin)
+      expect(hidden.body.data.items).toEqual([])
+      expect(hidden.body.data.groups).toEqual([{ department: null, count: 1 }])
+      expect((await write(admin, MEMBER, null, '其他')).status).toBe(404)
+    } finally {
+      await raw.query("UPDATE users SET role='user' WHERE id=$1", [MEMBER])
+    }
   })
 
   it('requires a separate live edit grant for a delegated roster maintainer', async () => {
