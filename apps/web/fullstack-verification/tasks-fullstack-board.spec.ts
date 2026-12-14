@@ -33,6 +33,9 @@ test('signing in from the login page shows the tasks navigation entry', async ({
   await expect(page).toHaveURL('/home')
   await showTasksEntry(page)
   await capture(page, info, 'signed-in')
+  await page.getByTestId('nav-tasks').click()
+  await expect(page).toHaveURL('/tasks')
+  await expect(page.getByTestId('tasks-create-form')).toBeVisible()
 })
 
 test.describe('task member', () => {
