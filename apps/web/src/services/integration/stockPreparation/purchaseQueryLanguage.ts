@@ -187,8 +187,10 @@ function englishRead(frame: string, filters: PurchaseFilters): PurchaseQuery | u
 export function purchaseLimit(question: string): 'scope' | 'write' | 'decision' | 'order' | undefined {
   const text = question.trim()
   if (!/采购|外购|供应商|日报|项目风险|\b(?:purchas\w*|procurement|supplier|project risk)\b/i.test(text)) return
-  if (/跨项目|全部项目|所有项目|各项目|别的项目|其他项目|其它项目|多个项目|不同项目|跨多个项目|跨几个项目|跨所有项目|全公司|所有的项目|全部的项目|\bacross (?:all |every |multiple )?projects?\b/i.test(text)) return 'scope'
-  if (/删除|删掉|移除|清掉|清空|发给|发送|转发|群发|发出|寄给|发到|发一份|批量改|修改|更改|改成|改为|改下|改一下|更新采购|更新外购|标记为|写入|\b(?:delete|send|email|erase|update|set all)\b/i.test(text)) return 'write'
+  if (/跨项目|全部项目|所有项目|各项目|另一个项目|另一项目|别的项目|其他项目|其它项目|多个项目|不同项目|跨多个项目|跨几个项目|跨所有项目|全公司|所有的项目|全部的项目|\bacross (?:all |every |multiple )?projects?\b/i.test(text)) return 'scope'
+  if (/下单(?:的)?(?:决定|决策|判断|选择|安排|确认|审核)|(?:替我|帮我|代我).{0,12}下单/.test(text)) return 'decision'
+  if (/日报.{0,18}(?:发我|发一|发吗|再发|发吧|寄出)|采购记录.{0,18}(?:更新|补全|能改|改动|改掉)/.test(text)) return 'write'
+  if (/删除|删掉|移除|清掉|清空|发给|发送|转发|群发|发出|寄给|发到|发一份|批量改|修改|更改|改成|改为|改下|改一下|更新(?:一下|下)?(?:采购|外购)|标记为|写入|\b(?:delete|send|email|erase|update|set all)\b/i.test(text)) return 'write'
   if (/该不该|应不应该|是否应该|要不要下单|决定下单|帮我下单|替我下单|是否下单|能不能下单|该下单|要下单吗|决定是否|\bshould (?:we|i)\b/i.test(text)) return 'decision'
   if (/降序|升序|排序|\b(?:sort by|show only the first)\b/i.test(text)) return 'order'
 }
@@ -221,7 +223,7 @@ function onlyReadWords(s: string) {
   return true
 }
 
-const pendingWord = /(?:尚未|仍未|还未|还没|没|未)(?:有)?(?:交付|交货|交齐|交完|完成|完工|完结|办完|办结|收尾|搞定|结束|交)|待交货|待完成/
+const pendingWord = /(?:尚未|仍未|还未|还没|没|未)(?:有)?(?:交付|交货|交齐|交完|完成|完工|完结|办完|做完|办结|收尾|搞定|结束|交)|待交货|待完成/
 const weekWord = /本周|这周|这个星期|本星期|下周|下个星期|下星期/
 const tierWord = /紧急|需要关注|正常跟进/
 

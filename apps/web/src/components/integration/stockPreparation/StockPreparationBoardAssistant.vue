@@ -34,7 +34,14 @@
             ? t('正在提交，请等待结果。', 'Saving. Wait for confirmation.')
             : t('请先完成或取消当前创建操作，再继续提问。', 'Finish or cancel the current draft before asking another question.') }}
         </p>
-        <p v-if="followUpHint === 'query'">{{ t('请先查询当前项目的未回复或未完成采购项。', 'First, ask which purchases in this project are awaiting a reply or are unfinished.') }}</p>
+        <div v-if="followUpHint === 'week-scope'" data-testid="week-scope">
+          <p>当前只看供应商“{{ procurement?.filters.supplier }}”。下方仍是上次结果，请选择本次查询范围。</p>
+          <div class="board-assistant__questions">
+            <button type="button" :disabled="busy || creating" @click="followUp(scopeWeek + '交货的有哪些')">保留当前筛选，查看{{ scopeWeek }}交货项</button>
+            <button type="button" :disabled="busy || creating" @click="followUp(scopeWeek + '供应商交付汇总')">查看项目全部供应商{{ scopeWeek }}交付汇总</button>
+          </div>
+        </div>
+        <p v-else-if="followUpHint === 'query'">{{ t('请先查询当前项目的未回复或未完成采购项。', 'First, ask which purchases in this project are awaiting a reply or are unfinished.') }}</p>
         <p v-else-if="followUpHint === 'nothing_to_undo'">{{ t('没有可以撤销的采购筛选。', 'There is no previous purchase filter to restore.') }}</p>
         <p v-else-if="followUpHint === 'not_filtered'">{{ t('当前没有这个筛选条件，结果保持不变。', 'That filter is not applied. The results are unchanged.') }}</p>
         <p v-else-if="followUpHint === 'no_overlap'" data-testid="purchase-no-overlap">
@@ -77,6 +84,19 @@
             </button>
           </div>
         </template>
+        <div v-else-if="notice === 'supplier-guide'">
+          <p>采购完成标记无法确认实际交付、验收、入库、结算或合同履约。请核对相应单据。若只需查看未完成的采购项，可在履约分析中点击供应商名称。</p>
+          <button type="button" :disabled="busy || creating" @click="followUp('供应商履约分析')">查看供应商履约分析</button>
+        </div>
+        <div v-else-if="notice === 'risk-guide'" data-testid="risk-guide">
+          <p>只看一个等级会遗漏其他风险。分级依据是采购完成状态、承诺交期和供应商回复，无法据此判断项目一定会延期。</p>
+          <p>未完成且逾期或今天到期的列为紧急。交期在未来七天窗口之外且已回复的未完成项正常跟进。其余未完成或状态不明的需要关注。</p>
+          <div class="board-assistant__questions">
+            <button v-for="level in ['紧急', '需要关注', '正常跟进']" :key="level" type="button"
+              :disabled="busy || creating" @click="followUp('只看' + level + '的物料')">只看{{ level }}</button>
+            <button type="button" :disabled="busy || creating" @click="followUp('项目风险分析')">查看全部风险</button>
+          </div>
+        </div>
         <div v-else-if="notice === 'purchase-clarify'" data-testid="purchase-clarify">
           <p>{{ t('未执行查询。请用双引号标出供应商全名，交期或回复日期用年-月-日。金额按人民币行金额合计。', 'No query ran. Quote the full supplier name and use YYYY-MM-DD for delivery or reply dates. Amounts sum CNY line values.') }}</p>
           <p>{{ purchaseExample }}</p>
@@ -375,8 +395,8 @@ const limitMessages = {
   decision: ['下单决策需要人工确认。可先查看项目风险分析。', 'Purchasing decisions require human review. Check project risks first.'],
   order: ['暂不支持指定排序或前几条筛选，未执行查询。', 'Custom sorting and top-N filters are unavailable. No query ran.'],
 } as const
-const notice = ref<keyof typeof limitMessages | 'unsupported' | 'unavailable' | 'interpretation-unavailable' | 'purchase-clarify' | 'batch' | null>(null)
-const followUpHint = ref<'query' | 'choice' | 'empty' | 'permission' | 'combined' | 'deadline'
+const notice = ref<keyof typeof limitMessages | 'risk-guide' | 'supplier-guide' | 'unsupported' | 'unavailable' | 'interpretation-unavailable' | 'purchase-clarify' | 'batch' | null>(null)
+const followUpHint = ref<'week-scope' | 'query' | 'choice' | 'empty' | 'permission' | 'combined' | 'deadline'
   | 'nothing_to_undo' | 'not_filtered' | 'read_only' | 'no_overlap' | null>(null)
 type ProcurementState = PurchaseConversation & {
   brief?: boolean
@@ -624,25 +644,48 @@ function handlePurchaseCommand(command: PurchaseCommand | PurchaseFilterCommand)
   })
 }
 
+const scopeWeek = computed(() => question.value.includes('下周') ? '下周' : '本周')
+
 function submit() {
   if (sessionChanged() || busy.value || creating.value) return
   if (/^(?:请)?生成管理摘要[。！!？?]?$/.test(question.value.trim())) {
     return void ask('all_purchases', { filters: { report: 'daily' }, brief: true, showCount: true })
   }
+  const submitted = question.value
   const state = procurement.value
   const report = state?.data.kind === 'answer' ? state.data.report : undefined
   const blocked = /[“”"]/.test(question.value) ? undefined : purchaseLimit(question.value)
   if (blocked && (state?.data.kind === 'answer' || /跨项目|删除|发送|下单/.test(question.value))) {
     reset()
+    question.value = submitted
     notice.value = blocked
+    return
+  }
+  if (state?.data.kind === 'answer' && state.filters.supplier && /供应商/.test(submitted)
+    && /交货|交期|交付日期/.test(submitted) && /本周/.test(submitted) !== /下周/.test(submitted)
+    && !/[“”"]/.test(submitted)) {
+    followUpHint.value = 'week-scope'
     return
   }
   const next = reportFollowUp(question.value, report?.suppliers.map(g => g.supplier) ?? [],
     state?.data.kind === 'answer' && !!state.filters.supplier)
   if (next?.kind === 'query') return void ask(next.intent, { filters: next.filters, showCount: true })
   if (next?.kind === 'refine') return handlePurchaseCommand(next)
+  if (report?.kind === 'suppliers' && next?.kind === 'clarify' && /验收|入库|到货|付款|结清|合同|履约|供货|交付|签收|收货|对账|结算/.test(submitted)) {
+    reset()
+    question.value = submitted
+    notice.value = 'supplier-guide'
+    return
+  }
+  if (report?.kind === 'risk' && /紧急|需要关注|正常跟进|风险等级|风险分级/.test(submitted)) {
+    reset()
+    question.value = submitted
+    notice.value = 'risk-guide'
+    return
+  }
   if (next?.kind === 'clarify') {
     reset()
+    question.value = submitted
     notice.value = 'purchase-clarify'
     return
   }
@@ -652,7 +695,6 @@ function submit() {
     const showCount = isProcurementQuestion(route.intent) && isPurchaseCountRequest(question.value)
     return void ask(route.intent, { showCount })
   }
-  const submitted = question.value
   const purchase = route.kind === 'unrecognized' ? parsePurchaseQuery(submitted, !!procurement.value) : undefined
   if (purchase?.kind === 'query') return void ask(purchase.intent, { filters: purchase.filters, showCount: purchase.showCount })
   if (purchase?.kind === 'refine' || purchase?.kind === 'remove') return handlePurchaseCommand(purchase)

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { routeBoardQuestion } from '../src/services/integration/stockPreparation/boardAssistant'
 import { nextPurchaseRead, type PurchaseConversation } from '../src/services/integration/stockPreparation/purchaseConversation'
-import { parsePurchaseQuery, reportFollowUp } from '../src/services/integration/stockPreparation/purchaseQueryLanguage'
+import { parsePurchaseQuery, purchaseLimit, reportFollowUp } from '../src/services/integration/stockPreparation/purchaseQueryLanguage'
 
 const supplier = { supplier: '星河' }
 const interval = { replyDateFrom: '2026-12-01', replyDateTo: '2026-12-13' }
@@ -372,5 +372,22 @@ describe('scoped procurement follow-ups', () => {
   it('allows one risk level only', () => {
     expect(reportFollowUp('帮我筛选一下风险等级为需要关注的物料', [], false)).toMatchObject({ filters: { tier: 'attention' } })
     expect(reportFollowUp('紧急和正常跟进的物料', [], false)).toBeUndefined()
+  })
+})
+
+describe('purchase decisions and real-world milestones', () => {
+  it.each([
+    ['能替我做采购下单决定吗？', 'decision'],
+    ['请查另一个项目采购项', 'scope'],
+    ['采购日报晚点再发吗？', 'write'],
+    ['帮我更新一下采购记录', 'write'],
+  ])('keeps %s local', (text, limit) => {
+    expect(purchaseLimit(text)).toBe(limit)
+  })
+  it('distinguishes pending purchase from receipt or settlement', () => {
+    expect(reportFollowUp('星河有哪些外购项没做完？', ['星河'], false)).toMatchObject({ intent: 'unfinished_purchases' })
+    for (const step of ['到货', '验收', '付款', '入库']) {
+      expect(reportFollowUp('星河有哪些外购项没完成' + step, ['星河'], false)).toEqual({ kind: 'clarify' })
+    }
   })
 })
