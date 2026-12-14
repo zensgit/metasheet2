@@ -4033,6 +4033,109 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/attendance/timezone-policy/default-rule-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Count active members who would block saving the default attendance rule
+         * @description Requires attendance:admin and management authority in the authenticated organization. Tries the replacement rule and rolls back. Omitted fields use the PUT defaults. The save rechecks guards at its own server instant.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        name?: string;
+                        /** @description Strict IANA timezone identifier */
+                        timezone?: string;
+                        workStartTime?: string;
+                        workEndTime?: string;
+                        lateGraceMinutes?: number;
+                        earlyGraceMinutes?: number;
+                        severeLateThresholdMinutes?: number;
+                        absenceLateThresholdMinutes?: number;
+                        roundingMinutes?: number;
+                        workingDays?: number[];
+                        /** @description Ignored. The authenticated organization is used. */
+                        orgId?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Each conflicting member contributes to exactly one conflict count. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: {
+                                evaluatedUsers: number;
+                                conflictingUsers: number;
+                                conflictCounts: components["schemas"]["AttendanceTimezoneConflictCounts"];
+                            };
+                        };
+                    };
+                };
+                /** @description VALIDATION_ERROR for an unknown field, invalid field value or invalid threshold order. The absence threshold must be at least the severe threshold, which must be at least the late grace period. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                /** @description Header or query organization selector mismatch */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Invalid organization context */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Preview unavailable due to a missing default, an unexpired trip outside the active membership, a time budget overrun, or a source failure. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/attendance/timezone-policy": {
         parameters: {
             query?: never;
@@ -21010,11 +21113,12 @@ export interface components {
             evaluatedUsers: number;
             affectedUsers: number;
             conflictingUsers: number;
-            conflictCounts: {
-                startedContext: number;
-                tripContext: number;
-                invalidTargetContext: number;
-            };
+            conflictCounts: components["schemas"]["AttendanceTimezoneConflictCounts"];
+        };
+        AttendanceTimezoneConflictCounts: {
+            startedContext: number;
+            tripContext: number;
+            invalidTargetContext: number;
         };
         AttendanceTimezonePolicyImpactResponse: {
             /** @enum {boolean} */

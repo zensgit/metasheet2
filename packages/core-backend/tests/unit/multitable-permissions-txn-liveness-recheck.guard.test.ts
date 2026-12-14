@@ -116,12 +116,14 @@ const RAW_LOCK_LEDGER = new Map<string, string>([])
  *
  * #6085 follow-up: the recognizer (`censusLocksSheetRow`) is main's plus two additions, (a) the
  * schema-qualified `public.meta_sheets` / `"public"."meta_sheets"` and (b) `JOIN meta_sheets <alias>` locked
- * `FOR … OF <alias>`. The three sites only those additions see are the last three entries, and each carries
- * a liveness verdict (`SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT` / `KNOWN_SHEET_LIVENESS_GAPS` below).
+ * `FOR … OF <alias>`. Each site detected only by these additions carries a liveness verdict
+ * (`SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT` / `KNOWN_SHEET_LIVENESS_GAPS` below).
  */
 const CLEANING_AUTHORITY_JOIN_LOCK = "attendance/attendance-multitable-cleaning-authority.ts :: SELECT sheet.id AS sheet_id, registry.project_id FROM meta_records projection JOIN meta_sheets sheet ON sheet.id = projection.sheet_id AND sheet.deleted_at IS NULL JOIN plugin_multitable_object_registry registry ON registry.sheet_id = sheet.id WHERE projection.id = $1 AND registry.plugin_name = 'plugin-attendance' AND registry.object_id = 'attendance_report_records' AND registry.project_id = $2 FOR SHARE OF sheet, registry"
 const DERIVED_PROCESSOR_SCOPE_LOCK = 'multitable/recovery-archive-derived-processor.ts :: SELECT sheet.id FROM public.meta_sheets sheet JOIN public.meta_bases base ON base.id=sheet.base_id WHERE sheet.id=ANY($1::text[]) AND sheet.deleted_at IS NULL AND base.deleted_at IS NULL ORDER BY base.id,sheet.id FOR SHARE OF base,sheet NOWAIT'
 const RESTORE_JOB_BLOCK_LOCK = "multitable/recovery-archive-restore-jobs.ts :: SELECT id FROM public.meta_sheets WHERE id = $1 AND recovery_writer_state = 'archiving' AND recovery_writer_owner_kind = 'restore_job' AND recovery_writer_owner_id = $2 AND recovery_writer_owner_fence = $3::bigint AND recovery_writer_lease_until > clock_timestamp() FOR UPDATE"
+const EMPTY_TABLE_REPLAY_JOIN_LOCK = 'multitable/business-assistant-empty-table.ts :: SELECT v.id FROM meta_views v JOIN meta_sheets s ON s.id = v.sheet_id WHERE v.id = $1 AND s.id = $2 AND s.base_id = $3 AND s.deleted_at IS NULL FOR SHARE OF v, s'
+const FOLLOW_UP_TARGET_JOIN_LOCK = "multitable/business-assistant-follow-up.ts :: SELECT s.base_id,t.actor_id,t.source,t.disclosure,t.field_ids,v.hidden_field_ids, s.system_kind,s.description,s.row_level_read_permissions_enabled,s.conditional_read_rules, v.filter_info,v.sort_info,v.group_info,s.grid_export_closure IS NULL AS grid_export_open FROM business_assistant_follow_up_tables t JOIN meta_sheets s ON s.id=t.sheet_id JOIN meta_views v ON v.id=t.view_id AND v.sheet_id=s.id WHERE t.tenant_id=$1 AND s.id=$2 AND v.id=$3 AND v.type='grid' AND s.deleted_at IS NULL AND NOT s.business_assistant_disabled FOR SHARE OF s,v,t"
 
 const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
   [
@@ -197,6 +199,16 @@ const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
     + 'owns its writer block (state, owner, fence, lease), else RECOVERY_ARCHIVE_RESTORE_JOB_BLOCK_LOST; a '
     + 'RECORD-restore path, not a permission write. It does not read `deleted_at`: SHEET-LIVENESS-GAP-1 below.',
   ],
+  [
+    EMPTY_TABLE_REPLAY_JOIN_LOCK,
+    'Empty-table replay locks the committed view and its live sheet in the draft transaction. '
+    + 'authorizeReplay refuses a missing row before returning the existing identifiers.',
+  ],
+  [
+    FOLLOW_UP_TARGET_JOIN_LOCK,
+    'Follow-up targetAccess locks the table registration, live sheet and grid view in the same '
+    + 'transaction as replay, item reads and item updates. A missing target stops the operation.',
+  ],
 ])
 
 /**
@@ -207,6 +219,8 @@ const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
 const SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT = new Map<string, string>([
   [CLEANING_AUTHORITY_JOIN_LOCK, 'sheet.deleted_at IS NULL'],
   [DERIVED_PROCESSOR_SCOPE_LOCK, 'sheet.deleted_at IS NULL'],
+  [EMPTY_TABLE_REPLAY_JOIN_LOCK, 's.deleted_at IS NULL'],
+  [FOLLOW_UP_TARGET_JOIN_LOCK, 's.deleted_at IS NULL'],
 ])
 
 /** One tracked gap, in the shape of an issue: what is missing under the lock, the candidate fix, who decides. */

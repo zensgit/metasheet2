@@ -1,3 +1,5 @@
+import type { AssistantPurchaseFollowUpSource, AssistantTableInput } from './businessAssistantDrafts'
+import type { BoardQuestionId } from '../../services/integration/stockPreparation/boardAssistant'
 /**
  * MultitableApiClient — typed wrapper for all /api/multitable/* endpoints.
  * Uses apiFetch from project utils; accepts optional fetchFn for tests.
@@ -106,7 +108,8 @@ import type {
   MetaRecordApprovalSubmission,
   MetaRecordApprovalDrift,
 } from '../types'
-import { apiFetch } from '../../utils/api'
+import { apiFetch, type ApiFetchOptions } from '../../utils/api'
+import { readAuthSessionSignature } from '../../composables/authPrincipal'
 import { notifyMultitableBeforeSend } from './beforeSend'
 import { apiCodeOwnedErrorMessage, apiDefaultErrorMessage, apiFieldValidationFallback } from '../utils/meta-api-error-labels'
 import type { ConditionalRuleDTO } from '../utils/conditional-rule-ops'
@@ -2287,6 +2290,30 @@ export interface AiBulkJobCancelData {
 }
 
 /** A11: GET /api/multitable/ai/availability — one bit, nothing else. */
+export interface BusinessAssistantCapabilities {
+  enabled: boolean
+  canManage: boolean
+  mode: 'inherit' | 'disabled'
+  purchaseQuery?: boolean
+}
+
+export type AssistantPurchaseQuery = Omit<AssistantPurchaseFollowUpSource, 'intent'> & {
+  intent: AssistantPurchaseFollowUpSource['intent'] | 'all_purchases'
+  fieldId: string
+  projectFieldId: string
+  filters: { supplier?: string; replyDateFrom?: string; replyDateTo?: string }
+}
+
+export interface BusinessAssistantAiFieldsExplanation {
+  fields: Array<{ id: string; name: string; task: 'summarize' | 'classify' | 'extract' | 'translate'; targetType: string; editable: boolean }>
+  modelAvailable: boolean
+}
+
+export interface BusinessAssistantInterpretation {
+  intent: 'view_count' | 'blank_table' | 'clarify'
+  available: boolean
+}
+
 export interface AiAvailability {
   available: boolean
 }
@@ -3287,6 +3314,100 @@ export class MultitableApiClient implements CommentsApiClient {
     manualRowsOnly?: true
   }): Promise<MetaViewData> {
     const res = await this.fetch(`/api/multitable/view${qs(params as Record<string, string | number | boolean | undefined>)}`)
+    return this.parseJson(res)
+  }
+
+  private async fetchAssistant(path: string, init: RequestInit = {}): Promise<Response> {
+    const session = readAuthSessionSignature()
+    const assertSession = () => {
+      if (session === 'invalid' || readAuthSessionSignature() !== session) throw new Error('Assistant session changed')
+    }
+    const options: ApiFetchOptions = { ...init, cache: 'no-store', suppressUnauthorizedRedirect: true, assertSession }
+    const response = await this.fetch(path, options)
+    assertSession()
+    return response
+  }
+
+  async readBomOccurrence(reviewKey: string): Promise<{ projectNo: string; sheetId: string; viewId: string; recordId: string; code: string }> {
+    const response = await this.fetchAssistant('/api/multitable/view' + qs({ assistant: 'true', assistantDetail: 'bomOccurrence', reviewKey }))
+    return this.parseJson(response)
+  }
+
+  async loadAssistantView(params: {
+    assistantDetail?: 'bomReviewFields' | 'bomReviewRows'
+    sheetId: string
+    viewId: string
+    search?: string
+    viewerFilter?: string
+    limit?: number
+    offset?: number
+  }): Promise<MetaViewData> {
+    const res = await this.fetchAssistant(`/api/multitable/view${qs({ ...params, assistant: 'true' })}`)
+    return this.parseJson(res)
+  }
+
+  async queryAssistantPurchases(request: AssistantPurchaseQuery): Promise<unknown> {
+    const res = await this.fetchAssistant('/api/multitable/business-assistant/purchase-query', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+    })
+    return this.parseJson(res)
+  }
+
+  async businessAssistantCapabilities(sheetId: string): Promise<BusinessAssistantCapabilities> {
+    const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant`)
+    return this.parseJson(res)
+  }
+
+  async setBusinessAssistantPolicy(sheetId: string, mode: BusinessAssistantCapabilities['mode']): Promise<BusinessAssistantCapabilities> {
+    const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }),
+    })
+    return this.parseJson(res)
+  }
+
+  async countAssistantView(params: { sheetId: string; viewId: string; search?: string; viewerFilter?: string }): Promise<{ count: number }> {
+    const res = await this.fetchAssistant(`/api/multitable/view${qs({ ...params, assistant: 'true', assistantDetail: 'count' })}`)
+    return this.parseJson(res)
+  }
+
+  async explainAssistantAiFields(sheetId: string, viewId: string): Promise<BusinessAssistantAiFieldsExplanation> {
+    const res = await this.fetchAssistant(`/api/multitable/view${qs({ sheetId, viewId, assistant: 'true', assistantDetail: 'aiFields' })}`)
+    return this.parseJson(res)
+  }
+
+  async assistantSummarySources(sheetId: string, viewId: string): Promise<{ fields: Array<{ id: string; name: string }>; modelAvailable: boolean }> {
+    const res = await this.fetchAssistant(`/api/multitable/view${qs({ sheetId, viewId, assistant: 'true', assistantDetail: 'summarySources' })}`)
+    return this.parseJson(res)
+  }
+
+  async createAssistantSummaryField(input: { sheetId: string; viewId: string; name: string; sourceFieldIds: string[]; requestId: string }): Promise<{ fieldId: string; name: string }> {
+    const { sheetId, name, ...assistantSummary } = input
+    const res = await this.fetchAssistant('/api/multitable/fields', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sheetId, name, assistantSummary }),
+    })
+    return this.parseJson(res)
+  }
+
+  async suggestAssistantTableStructure(sheetId: string, question: string): Promise<{
+    structure: Pick<AssistantTableInput, 'name' | 'fields' | 'kanbanField'> | null
+  }> {
+    const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/table-structure`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
+    })
+    return this.parseJson(res)
+  }
+
+  async interpretBusinessAssistant(sheetId: string, question: string): Promise<BusinessAssistantInterpretation> {
+    const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/interpret`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
+    })
+    return this.parseJson(res)
+  }
+
+  async interpretStockPreparationAssistant(sheetId: string, question: string): Promise<{ available: boolean; intent: BoardQuestionId | 'clarify' }> {
+    const res = await this.fetchAssistant(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/business-assistant/stock-preparation-interpret`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }),
+    })
     return this.parseJson(res)
   }
 
