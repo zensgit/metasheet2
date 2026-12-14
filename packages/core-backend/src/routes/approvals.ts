@@ -12,6 +12,9 @@ import { Logger } from '../core/logger'
 import { IPLMAdapter } from '../di/identifiers'
 import { randomUUID } from 'node:crypto'
 import { pool, query, transaction } from '../db/pg'
+import { readOnlyAuthorizationJwtAuth } from '../auth/jwt-middleware'
+import { assertInboxAccess, readInboxDecision } from '../services/approval-inbox-decision'
+import { parseInboxDecision } from '../services/inbox-decision-input'
 import { authenticate } from '../middleware/auth'
 import { rbacGuard, rbacGuardAny } from '../rbac/rbac'
 // Lock-1 §K1 fix-round P1 — the curated bind/unbind path is gated STRICTER than the rest of this
@@ -4272,6 +4275,35 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       handleApprovalsError(res, error, 'APPROVAL_CARD_ACTION_FAILED', 'Failed to submit card decision')
     }
   })
+
+  async function inboxDecision(req: Request, res: Response) {
+    res.set('Cache-Control', 'no-store')
+    const userId = resolveApprovalActorId(req)
+    const token = req.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1]
+    const orgId = req.authenticatedTenantId?.trim()
+    if (!userId || !token || !orgId) return res.status(403).json({ error: { code: 'APPROVAL_FORBIDDEN' } })
+    const id = req.params.id
+    const session = { orgId, token }
+    try {
+      if (req.method !== 'POST') return res.json(await readInboxDecision(pool, id, userId, session))
+      const input = parseInboxDecision(req.body)
+      if (!input) return res.status(400).json({ error: { code: 'VALIDATION_ERROR' } })
+      // Before even looking up the id. Dispatch repeats the check under the instance lock.
+      await assertInboxAccess(pool, userId, session)
+      await productService.dispatchAction(
+        id, { action: input.action, comment: input.comment },
+        { userId, userName: resolveApprovalActorName(req, userId), ip: req.ip, userAgent: req.get('user-agent') },
+        undefined, { ...session, expected: input.expected },
+      )
+      return res.json({ ok: true })
+    } catch (error) {
+      const status = error instanceof ServiceError && [400, 403, 404, 409, 422].includes(error.statusCode)
+        ? error.statusCode : 500
+      return res.status(status).json({ error: { code: 'APPROVAL_DECISION_UNAVAILABLE' } })
+    }
+  }
+  r.get('/api/approvals/:id/inbox-decision', readOnlyAuthorizationJwtAuth, rbacGuard('approvals:read'), inboxDecision)
+  r.post('/api/approvals/:id/inbox-decision', readOnlyAuthorizationJwtAuth, rbacGuard('approvals:act'), inboxDecision)
 
   r.post('/api/approvals/:id/actions', authenticate, rbacGuard('approvals', 'act'), async (req: Request, res: Response) => {
     try {

@@ -2259,6 +2259,7 @@ exec npx vitest run \
   tests/authorizationAuditFeed.spec.ts \
   todoApi \
   TodoCenterView \
+  quickApproval \
   todoCountsRealtime \
   ui-foundation-style-guard \
   uiFoundationTexture \

@@ -1,3 +1,5 @@
+import { readInboxDecision, type InboxSession } from './approval-inbox-decision'
+import type { InboxDecisionBinding } from './inbox-decision-input'
 import { canAccessBoundHandoffOrg, canReadApprovalInstance } from './approval-instance-readability'
 import { acquireBusinessTripRequestPrefixV1 } from '../attendance/attendance-business-trip-locks'
 import crypto from 'crypto'
@@ -12036,6 +12038,7 @@ export class ApprovalProductService {
     request: ApprovalActionRequest,
     actor: CreateApprovalActor & { ip?: string | null; userAgent?: string | null },
     settlementCoordinationHandover?: ApprovalSettlementCoordinationHandoverV1,
+    inboxDecision?: InboxSession & { expected: InboxDecisionBinding },
   ): Promise<UnifiedApprovalDTO> {
     if (!pool) throw new Error('Database not available')
     const handover = settlementCoordinationHandover
@@ -12111,6 +12114,9 @@ export class ApprovalProductService {
       const instance = instanceResult.rows[0]
       if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
         throw new ServiceError('Approval not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
+      }
+      if (inboxDecision) {
+        await readInboxDecision(client, id, actor.userId, inboxDecision, inboxDecision.expected)
       }
       // Settlement coordination: the handed-over mode exists for cancel-round instances only (r6.1
       // §3.4; every other dispatch keeps its own transaction). Refused here, before any write, so the

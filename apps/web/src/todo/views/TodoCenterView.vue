@@ -2,6 +2,8 @@
   <div class="todo-center" data-testid="todo-center">
     <h1 class="todo-center__title">{{ isZh ? '待办中心' : 'Todo Center' }}</h1>
 
+    <QuickApproval ref="decision" :is-zh="isZh" @refresh="refresh" />
+
     <p
       v-if="loadFailed"
       class="todo-center__status todo-center__status--failed"
@@ -44,6 +46,15 @@
                  silently resolve to a no-op/broken route — see `isSameOriginRelativeHref`'s docblock
                  below for why this is not an open-redirect fix (`router-link` never treats the string
                  as a URL to follow). -->
+            <button
+              v-if="item.source === 'approval' && item.actionable === true && item.navigable && !item.cancelRound
+                && item.workflowKey === 'approval-product-template' && item.href === '/approvals/' + encodeURIComponent(item.id)"
+              type="button"
+              class="todo-center__quick-approval"
+              data-testid="todo-approval-open"
+              :aria-label="(isZh ? '快捷审批 ' : 'Quick approval ') + item.title"
+              @click="openDecision(item.id)"
+            >{{ isZh ? '快捷审批' : 'Quick approval' }}</button>
             <span
               v-if="!item.navigable"
               class="todo-center__item-link todo-center__item-link--unlinkable"
@@ -212,9 +223,11 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { getTodoItems, type PendingItem, type PendingSourceStatus, type TodoItemsResponse } from '../api'
 import { useLocale } from '../../composables/useLocale'
-import { getAuthPrincipalKey, onAuthPrincipalChange } from '../../composables/authPrincipal'
+import { getAuthPrincipalKey, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { onTodoSessionChange } from '../session'
 import { useTodoCountsRealtime, type TodoCountsUpdatedPayload } from '../useTodoCountsRealtime'
 import { isCancelRoundWorkflow } from '../../approvals/cancelRound'
+import QuickApproval from '../QuickApproval.vue'
 import { TASKS_SIGNAL_WINDOW_MS } from '../../tasks/useTasksBadge'
 
 interface RenderableItem extends PendingItem {
@@ -357,6 +370,16 @@ function applyResult(response: TodoItemsResponse | null): void {
   }))
 }
 
+const decision = ref<InstanceType<typeof QuickApproval> | null>(null)
+let approvalSession = readAuthSessionSignature()
+
+function openDecision(id: string) {
+  const signature = approvalSession
+  void decision.value?.open(id, () => {
+    if (signature === 'invalid' || signature !== readAuthSessionSignature()) throw new Error('TODO_SESSION_CHANGED')
+  })
+}
+
 let generation = 0
 let disposed = false
 
@@ -414,13 +437,17 @@ try {
   // the list current.
 }
 
-const unsubscribeAuthPrincipal = onAuthPrincipalChange(() => {
+const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
+  acceptPushes = false
   closeTaskSignalWindow()
+  decision.value?.retire()
+  approvalSession = 'invalid'
   generation += 1
   groups.value = []
   loadFailed.value = false
   void Promise.resolve().then(() => {
     if (disposed) return
+    approvalSession = readAuthSessionSignature()
     if (!hasSession()) {
       // Sign-out CONFIRMED: retire any push landing on the still-open socket too, same as the REST
       // re-read is retired above.
@@ -508,6 +535,28 @@ defineExpose({ refresh })
 .todo-center__item-link--unlinkable {
   color: var(--el-text-color-secondary, #666);
   cursor: default;
+}
+
+.todo-center__item:has(.todo-center__quick-approval) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.todo-center__item:has(.todo-center__quick-approval) .todo-center__item-link {
+  flex: 1;
+  min-width: 0;
+}
+
+.todo-center__quick-approval {
+  order: 1;
+  flex: none;
+  background: transparent;
+  border: 1px solid var(--el-color-primary, #3465cd);
+  border-radius: 6px;
+  padding: 6px 10px;
+  color: var(--el-color-primary, #3465cd);
+  cursor: pointer;
 }
 
 .todo-center__item-main {
