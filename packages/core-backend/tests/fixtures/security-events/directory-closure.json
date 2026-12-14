@@ -6141,6 +6141,22 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/routes/attendance-roster.ts",
+      "symbol": "<module>",
+      "category": "audit-reference",
+      "ordinal": 1,
+      "sha256": "c46c39f1cf9be62a7abbb6c03051558600daac5bd5753e67690f4c761faa2448",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/attendance-roster.ts",
+      "symbol": "attendanceRosterRouter",
+      "category": "audit-call",
+      "ordinal": 1,
+      "sha256": "99ae8e972ab1990894810301289e352e29ba963aec2b12c846ad2a0429617a2b",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/routes/audit-logs.ts",
       "symbol": "auditLogsRouter",
       "category": "audit-sql-or-wrapper",

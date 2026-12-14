@@ -34,6 +34,7 @@
     "packages/core-backend/src/routes/approval-metrics.ts",
     "packages/core-backend/src/routes/approvals.ts",
     "packages/core-backend/src/routes/attendance-admin.ts",
+    "packages/core-backend/src/routes/attendance-roster.ts",
     "packages/core-backend/src/routes/audit-logs.ts",
     "packages/core-backend/src/routes/auth.ts",
     "packages/core-backend/src/routes/automation-test-run-sample.ts",
