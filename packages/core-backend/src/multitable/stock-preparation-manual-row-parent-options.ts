@@ -110,13 +110,14 @@ export type ManualRowParentOptionColumns = Readonly<{
  * count. Ordering is fixed and locale-independent: 'parent' entries first, then by 图号, then by 名称 (COLLATE "C");
  * every row of the result is a distinct (kind, 图号, 名称), so the order is total.
  */
-export const MANUAL_ROW_PARENT_OPTIONS_SQL = `
+function manualRowParentOptionsSql(source: 'meta_records' | 'legacy_records'): string {
+  return `
 WITH picked AS MATERIALIZED (
   SELECT data -> $2::text AS code_json,
          data -> $3::text AS name_json,
          data -> $4::text AS parent_code_json,
          data -> $5::text AS parent_name_json
-    FROM meta_records
+    FROM ${source}
    WHERE sheet_id = $1
      AND ($6::text IS NULL OR data ->> $6::text = 'true')
      AND NOT (id = ANY($7::text[]))
@@ -163,6 +164,56 @@ SELECT code, name, kind, child_count
  ORDER BY CASE WHEN kind = 'parent' THEN 0 ELSE 1 END, code COLLATE "C", name COLLATE "C" NULLS FIRST
  LIMIT $10::int`.trim()
 
+}
+
+export const MANUAL_ROW_PARENT_OPTIONS_SQL = manualRowParentOptionsSql('meta_records')
+
+/** Extend the authorized candidate query only for a sheet which has used the opt-in setting. */
+export const STABLE_MANUAL_ROW_PARENT_OPTIONS_SQL = `
+WITH legacy_records AS (
+  SELECT r.id,r.sheet_id,r.data - array_remove(ARRAY[
+      CASE WHEN p.id IS NOT NULL THEN $2::text END,
+      CASE WHEN l.parent_id IS NOT NULL THEN $4::text END
+    ], NULL::text) AS data
+  FROM meta_records r
+  LEFT JOIN stock_prep_manual_parents p ON p.sheet_id=r.sheet_id AND p.component_record_id=r.id
+  LEFT JOIN stock_prep_manual_parent_links l ON l.sheet_id=r.sheet_id AND l.record_id=r.id
+  WHERE r.sheet_id=$1
+), legacy AS (${manualRowParentOptionsSql('legacy_records')}),
+readable AS MATERIALIZED (
+  SELECT r.id, r.data, r.created_by FROM meta_records r
+  WHERE r.sheet_id=$1 AND NOT (r.id=ANY($7::text[]))
+    AND ($6::text IS NULL OR r.data->>$6::text='true')
+), identities AS (
+  SELECT COALESCE(p.code,'') AS code, p.name, 'parent'::text AS kind,
+         (SELECT COUNT(*)::int FROM stock_prep_manual_parent_links l
+          JOIN readable r ON r.id=l.record_id WHERE l.sheet_id=$1 AND l.parent_id=p.id) AS child_count,
+         p.id::text AS parent_id, NULL::text AS record_id,
+         (SELECT MIN(l.record_id COLLATE "C") FROM stock_prep_manual_parent_links l JOIN readable r ON r.id=l.record_id
+          WHERE l.sheet_id=$1 AND l.parent_id=p.id) AS child_record_id
+  FROM stock_prep_manual_parents p
+  WHERE p.sheet_id=$1 AND $4::text IS NOT NULL AND $5::text IS NOT NULL AND (
+    (p.component_record_id IS NOT NULL AND $2::text IS NOT NULL AND $3::text IS NOT NULL
+      AND EXISTS (SELECT 1 FROM readable WHERE id=p.component_record_id))
+    OR (p.component_record_id IS NULL AND EXISTS (
+      SELECT 1 FROM stock_prep_manual_parent_links l JOIN readable r ON r.id=l.record_id
+      WHERE l.sheet_id=$1 AND l.parent_id=p.id))
+  )
+), candidates AS (
+  SELECT code,name,kind,child_count,NULL::text AS parent_id,NULL::text AS record_id,NULL::text AS child_record_id FROM legacy
+  UNION ALL SELECT * FROM identities
+  UNION ALL SELECT '',r.data->>$3::text,'component',NULL,NULL,r.id,NULL
+  FROM readable r WHERE $12::boolean AND $2::text IS NOT NULL AND $3::text IS NOT NULL
+    AND r.data->>$11::text='manual:v1:'||r.id AND BTRIM(r.created_by,$8::text)<>''
+    AND BTRIM(COALESCE(r.data->>$2::text,''),$8::text)=''
+    AND jsonb_typeof(r.data->$3::text)='string' AND BTRIM(r.data->>$3::text,$8::text)<>''
+    AND NOT EXISTS (SELECT 1 FROM stock_prep_manual_parents p WHERE p.sheet_id=$1 AND p.component_record_id=r.id)
+)
+SELECT * FROM candidates WHERE $9::text='' OR strpos(LOWER(code),LOWER($9::text))>0
+  OR strpos(LOWER(COALESCE(name,'')),LOWER($9::text))>0
+ORDER BY CASE WHEN kind='parent' THEN 0 ELSE 1 END, code COLLATE "C", name COLLATE "C" NULLS FIRST,
+         parent_id NULLS LAST, record_id NULLS LAST LIMIT $10::int`
+
 export function manualRowParentOptionsParams(input: {
   sheetId: string
   columns: ManualRowParentOptionColumns
@@ -189,13 +240,16 @@ export function manualRowParentOptionsParams(input: {
 export type ManualRowParentOptionKind = 'parent' | 'component'
 
 /** One row of the candidate statement, as the driver returns it. */
-export type ManualRowParentOptionRow = { code?: unknown; name?: unknown; kind?: unknown; child_count?: unknown }
+export type ManualRowParentOptionRow = { code?: unknown; name?: unknown; kind?: unknown; child_count?: unknown; parent_id?: unknown; record_id?: unknown; child_record_id?: unknown }
 
 /** What the route answers per candidate. `name` null = the parent has no name, or the actor may not read the name column. */
 export type ManualRowParentOption = {
   code: string
   name: string | null
   kind: ManualRowParentOptionKind
+  parentId?: string
+  recordId?: string
+  childRecordId?: string
   /** Only for kind 'parent': the readable rows that carry this parent. */
   childCount?: number
 }
@@ -215,9 +269,13 @@ export function manualRowParentOptionKindOf(row: ManualRowParentOptionRow): Manu
  * no entry.
  */
 export function manualRowParentOptionOf(row: ManualRowParentOptionRow, code: unknown, name: unknown): ManualRowParentOption | null {
-  if (typeof code !== 'string' || code.trim() === '') return null
+  const stable = typeof row.parent_id === 'string' || typeof row.record_id === 'string'
+  if (typeof code !== 'string' || (stable ? typeof name !== 'string' || !name.trim() : !code.trim())) return null
   const kind = manualRowParentOptionKindOf(row)
   const option: ManualRowParentOption = { code, name: typeof name === 'string' && name.trim() !== '' ? name : null, kind }
+  if (typeof row.parent_id === 'string') option.parentId = row.parent_id
+  if (typeof row.record_id === 'string') option.recordId = row.record_id
+  if (typeof row.child_record_id === 'string') option.childRecordId = row.child_record_id
   if (kind === 'parent') {
     const count = Number(row.child_count)
     option.childCount = Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0

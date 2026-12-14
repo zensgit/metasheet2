@@ -667,6 +667,33 @@ describe('ApprovalDetailView — UI-6 detail tab anchors + audit-derived record 
       expect(autoRow.querySelector('.approval-detail__meta-badge--auto')?.textContent?.trim()).toBe('自动审批')
     })
 
+    it('shows deduplicated handler history as automatic handling in the table', async () => {
+      mockHistory.value = [
+        ...historyFixture(),
+        ...['handler-dedup-adjacent', 'handler-dedup-historical'].map((reason, index) => ({
+          id: `auto_handle_${index}`,
+          action: 'handle',
+          actorId: 'system:auto-approval',
+          actorName: 'system:auto-approval',
+          comment: null,
+          fromStatus: 'pending',
+          toStatus: 'pending',
+          occurredAt: '2026-07-01T11:00:00.000Z',
+          metadata: { nodeKey: 'handle_2', reason },
+        })),
+      ]
+      await mountView()
+      q(container!, 'approval-detail-record-view-table')!.click()
+      await flushUi()
+      const rows = recordTableRows(container!)
+      expect(rows).toHaveLength(4)
+      for (const row of rows.slice(-2)) {
+        expect(row.querySelector('[data-el-cell="审批人"]')?.textContent).toBe('系统自动办理')
+        expect(row.querySelector('[data-el-cell="审批结果/时间"]')?.textContent).toContain('自动办理')
+        expect(row.textContent).not.toContain('自动审批')
+      }
+    })
+
     it('parallel region: the timeline still groups by branch (untouched, EXCLUDED from this slice); the table renders a flat 1:1 projection instead', async () => {
       mockActiveApproval.value = baseInstance({ currentNodeKeys: ['approval_1', 'approval_2'] })
       await mountView()

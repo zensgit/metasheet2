@@ -30,6 +30,7 @@ import {
   D21_AUTHORIZATION_VERSION_MIGRATION,
   D21_AUTHORIZATION_VERSION_MIGRATION_SHA256,
   D21_PINNED_TRIGGER_STATEMENTS,
+  HANDOFF_RECIPIENT_PREDICATE_STATEMENT,
   DELEGATION_ACTIVATION_SCHEMA_MIGRATION,
   digestOfFiles,
   historicalMigrationFiles,
@@ -504,7 +505,7 @@ describe('the pinned trigger statements of the D21 migration (owner ruling 2026-
   const USER_ROLES_DROP_TEXT = 'DROP TRIGGER IF EXISTS trg_user_roles_zz_authz_subject_version ON public.user_roles'
 
   it('the pinned set is pinned: one file, its reviewed content, ten distinct statements, by count and by digest', () => {
-    expect(AUTHORIZATION_INPUT_PINNED_STATEMENT_SETS).toEqual([D21_PINNED_TRIGGER_STATEMENTS])
+    expect(AUTHORIZATION_INPUT_PINNED_STATEMENT_SETS).toEqual([D21_PINNED_TRIGGER_STATEMENTS, HANDOFF_RECIPIENT_PREDICATE_STATEMENT])
     expect(D21_PINNED_TRIGGER_STATEMENTS.file).toBe('packages/core-backend/src/db/migrations/zzzz20261106110500_add_authorization_version_rows.ts')
     expect(D21_PINNED_TRIGGER_STATEMENTS.sha256).toBe('a7b1c9b2d8420b1e7999dff3da86786ae1b4c95ca8f7394eb5ae1fe8faefe105')
     expect(D21_AUTHORIZATION_VERSION_MIGRATION_SHA256).toBe(D21_PINNED_TRIGGER_STATEMENTS.sha256)
@@ -514,6 +515,20 @@ describe('the pinned trigger statements of the D21 migration (owner ruling 2026-
     expect(new Set(statements.map((statement) => statement.text)).size).toBe(10)
     expect(statements.map((statement) => `${statement.kind}|${statement.at}`)).toEqual([...Array(5).fill('CREATE TRIGGER|text'), ...Array(5).fill('DROP TRIGGER|block')])
     expect(digestOfFiles(statements.map((statement) => JSON.stringify(statement)))).toBe('f22a61a3115d68a082e5a18fa9dfa4482955cfa2efea5e07dbfdcb2da04fcd16')
+  })
+
+  it('pins the read-only handoff recipient predicate to its complete migration and one reviewed statement', () => {
+    const pin = HANDOFF_RECIPIENT_PREDICATE_STATEMENT
+    const source = fs.readFileSync(path.join(REPO_ROOT, pin.file), 'utf8')
+    const checks = (file: string, text: string) => checkNewMigration(file, text, true).problems
+    const problem = 'unreadable CREATE FUNCTION: defines an object over an input table'
+    expect(migrationSourceDigest(source)).toBe('52cb4d7a0a1792c511625fc71c5e6ca9bc78228835298f19d8c97fafeb54443a')
+    expect(pin.statements).toHaveLength(1)
+    expect(checks(pin.file, source)).toEqual([])
+    expect(checkNewMigration(pin.file, source, true, AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS, []).problems).toEqual([problem])
+    expect(checks(NEW_TS, source)).toContain(problem)
+    expect(checks(pin.file, source.replace('LANGUAGE sql STABLE', 'LANGUAGE sql VOLATILE'))).toContain(problem)
+    expect(checks(pin.file, source.replace('AND u.is_active', ''))).toContain(problem)
   })
 
   it('RED — a synthesized file of exactly the ten under the pinned path is not the reviewed content: with the production sets it gives the ten problems', () => {

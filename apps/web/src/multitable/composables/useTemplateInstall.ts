@@ -10,6 +10,7 @@ import { useRouter } from 'vue-router'
 import { multitableClient } from '../api/client'
 import type { MetaSheet, MetaTemplate, MetaView } from '../types'
 import { AppRouteNames } from '../../router/types'
+import { installNavigationQuery } from '../utils/batch-config-reuse'
 
 export interface TemplateInstallSuccess {
   baseId: string
@@ -48,7 +49,8 @@ export function useTemplateInstall() {
       await router.push({
         name: AppRouteNames.MULTITABLE,
         params: { sheetId: sheet.id, viewId: view.id },
-        query: { baseId: result.base.id },
+        // batchSetup=1 only for the sheet we actually open, and only when that install stored a proposal.
+        query: installNavigationQuery(result.base.id, sheet),
       })
       return {
         status: 'installed-and-opened',

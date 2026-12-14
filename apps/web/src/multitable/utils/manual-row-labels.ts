@@ -7,7 +7,10 @@
 // these strings.
 
 export type ManualRowLabelKey =
+  | 'date.manual' | 'date.calculated' | 'date.needsReview'
+  | 'filter.onlyManual' | 'filter.showAll' | 'filter.empty' | 'filter.failed'
   // entries
+  | 'entry.copySibling' | 'entry.addChild' | 'parent.selectChild' | 'parent.selectComponent'
   | 'entry.create' | 'entry.copy' | 'entry.copyTitle'
   // the row mark (OQ3: 网格里，人工补充行的行首显示「人工补充」)
   | 'tag.manual' | 'tag.manualTitle'
@@ -34,6 +37,17 @@ export type ManualRowLabelKey =
   | 'parent.edit.saving' | 'parent.edit.saved' | 'parent.edit.failed' | 'parent.edit.pickRequired'
 
 const MANUAL_ROW_LABELS: Record<ManualRowLabelKey, { en: string; zh: string }> = {
+  'date.manual': { en: 'Manual override', zh: '人工指定' },
+  'date.calculated': { en: 'Calculated', zh: '自动计算' },
+  'date.needsReview': { en: 'Needs review', zh: '待核对' },
+  'filter.onlyManual': { en: 'Show manual supplementary rows only', zh: '只看人工补充行' },
+  'filter.showAll': { en: 'Show all', zh: '显示全部' },
+  'filter.empty': { en: 'No manual supplementary rows match this view.', zh: '当前视图没有符合条件的人工补充行' },
+  'filter.failed': { en: 'Could not load manual supplementary rows.', zh: '人工补充行加载失败' },
+  'entry.copySibling': { en: 'Copy as a manual sibling row', zh: '复制为同级人工行' },
+  'entry.addChild': { en: 'Add a child to this component', zh: '在此组件下新增子件' },
+  'parent.selectChild': { en: 'Please reselect a child row with an identifiable parent drawing number.', zh: '请重新选择能确认父组件图号的子件行。' },
+  'parent.selectComponent': { en: 'Please reselect a component with a drawing number.', zh: '请重新选择有图号的组件行。' },
   'entry.create': { en: 'Add manual supplementary row', zh: '新增人工补充行' },
   'entry.copy': { en: 'Copy as new row', zh: '复制为新行' },
   'entry.copyTitle': {
@@ -160,6 +174,12 @@ const MANUAL_ROW_LABELS: Record<ManualRowLabelKey, { en: string; zh: string }> =
 export function manualRowLabel(key: ManualRowLabelKey, isZh: boolean): string {
   const entry = MANUAL_ROW_LABELS[key]
   return isZh ? entry.zh : entry.en
+}
+
+export function manualRowDestinationText(parent: { code: string; name: string | null }, isZh: boolean): string {
+  if (!parent.code && parent.name?.trim()) return isZh ? '将添加到：' + parent.name + '（待补图号）' : 'Add to: ' + parent.name + ' (drawing number pending)'
+  const label = parent.name?.trim() ? `${parent.name} (${parent.code})` : parent.code
+  return isZh ? `将添加到：${label}` : `Add to: ${label}`
 }
 
 /** The 「请填写…」 line under a required dialog column left empty. The column name is the sheet's own (schema, not a value). */

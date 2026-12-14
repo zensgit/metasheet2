@@ -110,6 +110,7 @@ function makeWorker(
   extra: { leaseMs?: number; maxAttempts?: number } = {},
 ) {
   return new AttendanceNotificationDeliveryWorker({
+    enforceSessionOrg: false,
     query: harness.query,
     channels: [channel],
     workerId: WORKER_ID,
@@ -328,6 +329,7 @@ describe('lease headroom', () => {
     const build = (budget: number) => {
       const logger = { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() }
       new AttendanceNotificationDeliveryWorker({
+        enforceSessionOrg: false,
         query: h.query,
         channels: [channelReturning({ ok: true }, { maxSendDurationMs: budget })],
         quietHours: null,

@@ -99,6 +99,87 @@ export function readAdmissionNamespaceFact(value: unknown): { known: boolean; na
   return { known: true, namespaces: readAdmissionNamespaceList(value) }
 }
 
+/**
+ * Same exclusion as `packages/core-backend/src/rbac/namespace-admission.ts`
+ * `NON_NAMESPACED_PERMISSION_RESOURCES` plus the delegated-admin role suffix.
+ * A known-empty catalog list is not offered as "nothing to enable" when these
+ * grants still name a plugin.
+ */
+const NON_NAMESPACED_PERMISSION_RESOURCES = new Set([
+  'admin',
+  'approvals',
+  'audit',
+  'auth',
+  'cache',
+  'comments',
+  'demo',
+  'events',
+  'files',
+  'health',
+  'meta',
+  'metrics',
+  'multitable',
+  'notification',
+  'notifications',
+  'permission',
+  'permissions',
+  'role',
+  'roles',
+  'session',
+  'sessions',
+  'snapshot',
+  'snapshots',
+  'spreadsheet',
+  'spreadsheets',
+  'workflow',
+])
+
+function delegatedAdminNamespace(roleId: string): string | null {
+  const normalized = roleId.trim()
+  if (!normalized || normalized === 'admin' || !normalized.endsWith('_admin')) return null
+  const namespace = normalized.slice(0, -'_admin'.length).trim()
+  if (!namespace || namespace === '*' || NON_NAMESPACED_PERMISSION_RESOURCES.has(namespace)) return null
+  return namespace
+}
+
+function permissionNamespace(permissionCode: string): string | null {
+  const normalized = permissionCode.trim()
+  const separator = normalized.indexOf(':')
+  if (separator <= 0) return null
+  const resource = normalized.slice(0, separator).trim()
+  if (!resource || resource === '*' || NON_NAMESPACED_PERMISSION_RESOURCES.has(resource)) return null
+  return resource
+}
+
+/** Namespaces a role id and permission codes would enable. Sorted, duplicates removed. */
+export function namespacesImpliedByGrant(roleId: string, permissionCodes: readonly unknown[]): string[] {
+  const namespaces = new Set<string>()
+  const delegated = delegatedAdminNamespace(roleId)
+  if (delegated) namespaces.add(delegated)
+  for (const item of permissionCodes) {
+    if (typeof item !== 'string') continue
+    const namespace = permissionNamespace(item)
+    if (namespace) namespaces.add(namespace)
+  }
+  return [...namespaces].sort()
+}
+
+export function presentAdmissionNamespace(namespace: string): { title: string; detail: string } {
+  if (namespace === 'attendance') {
+    return {
+      title: '考勤',
+      detail: '可查看本人考勤、上下班打卡和申请补卡。',
+    }
+  }
+  return { title: namespace, detail: '' }
+}
+
+const PREVIEW_CATALOG_CHANGED_CODES = new Set(['ROLE_MODIFIED', 'STALE_PREVIEW'])
+
+export function authorizationPreviewFailureIsCatalogChange(code: string): boolean {
+  return PREVIEW_CATALOG_CHANGED_CODES.has(code)
+}
+
 export function readExplicitNamespaceAdmissionCapability(source: unknown): boolean {
   if (!isRecord(source)) return false
   const own = source.capabilities
@@ -433,6 +514,33 @@ export const AUTHORIZATION_NOT_CHECKED_MESSAGE = '这次授权已经提交，但
 export const AUTHORIZATION_PENDING_MESSAGE = '还不能确认这次授权是否已经提交。请只重新读取，不要再次提交。'
 
 export const AUTHORIZATION_PREVIEW_FAILED_MESSAGE = '服务器预览没有成功，本次没有提交。'
+
+/** Chinese reason for a preview that did not reach confirmation. Empty code keeps the generic sentence. */
+export function describeAuthorizationPreviewFailure(code: string): string {
+  if (!code) return AUTHORIZATION_PREVIEW_FAILED_MESSAGE
+  if (code === 'AUTHORIZATION_OPERATION_FENCE_UNAVAILABLE') {
+    return '授权预览没有执行：数据库结构没有通过授权操作校验。请让维护人员核对这项校验后再开通。本次没有提交。'
+  }
+  if (code === 'AUTHORIZATION_OPERATION_UNAVAILABLE' || code === 'AUTH_UNAVAILABLE') {
+    return '授权预览暂时不可用。请稍后重试。本次没有提交。'
+  }
+  if (code === 'AUTHORIZATION_INPUT_BUSY') {
+    return '授权数据正被其他操作占用。请稍后重试。本次没有提交。'
+  }
+  if (code === 'ADMISSION_CONFLICT') {
+    return '这次开通和另一项角色变更要修改同一项插件使用。请分开操作。本次没有提交。'
+  }
+  if (code === 'AUTHORIZATION_INPUT_INCOMPLETE') {
+    return '角色或准入数据不完整，预览没有通过。请刷新成员后再试。本次没有提交。'
+  }
+  if (code === 'SELF_WIDENING_FORBIDDEN') {
+    return '不能给自己开通插件使用。本次没有提交。'
+  }
+  if (code === 'NAMESPACE_NOT_SUPPORTED' || code === 'ADMISSION_NAMESPACE_NOT_DERIVED') {
+    return '这项插件使用不在当前角色和预设能开通的范围内。请核对角色权限后再试。本次没有提交。'
+  }
+  return `服务器预览没有成功（${code}）。本次没有提交。`
+}
 
 export const AUTHORIZATION_FORBIDDEN_MESSAGE = '没有执行这次授权的权限。本次没有提交。'
 

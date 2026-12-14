@@ -1342,7 +1342,7 @@
         <el-form-item label="办理模式">
           <el-select
             :model-value="handlerNodeMode(node.key)"
-            :disabled="readOnly"
+            :disabled="readOnly || approvalNodeEditFor(node.key)?.handlerWorkMode === 'independent'"
             class="ms-w-100pct"
             data-testid="handler-node-mode"
             @update:model-value="(mode: HandlerMode) => setHandlerNodeMode(node.key, mode)"
@@ -1350,6 +1350,9 @@
             <el-option label="会签（全部提交）" value="all" />
             <el-option label="或签（任一提交）" value="any" />
           </el-select>
+          <p v-if="approvalNodeEditFor(node.key)?.handlerWorkMode === 'independent'" class="template-authoring__hint">
+            独立并行办理。每人的答复单独保存，所有人提交后再进入下一环节。
+          </p>
         </el-form-item>
         <el-form-item label="办理意见">
           <el-checkbox

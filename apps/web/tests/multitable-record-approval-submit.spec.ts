@@ -49,6 +49,8 @@ import { createApp, h, nextTick, ref, type App } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import MetaRecordInspector from '../src/multitable/components/MetaRecordInspector.vue'
 import MetaRecordDrawer from '../src/multitable/components/MetaRecordDrawer.vue'
+import MetaRecordApprovalSubmitDialog from '../src/multitable/components/MetaRecordApprovalSubmitDialog.vue'
+import * as approvalApi from '../src/approvals/api'
 import {
   MultitableApiClient,
   isRecordApprovalInFlightError,
@@ -223,6 +225,104 @@ afterEach(() => {
   document.body.innerHTML = ''
   useLocale().setLocale('en')
   vi.restoreAllMocks()
+})
+
+describe('batch workflow recipient preview', () => {
+  it('rehearses repeatedly without reaching any creation callback, and discards stale previews on form edits', async () => {
+    const preview = vi.fn().mockResolvedValue({ route: [{ nodeKey: 'handle', nodeLabel: 'Rehearsal route', assignees: [] }], truncated: false })
+    const submitBatch = vi.fn()
+    const client = fakeApiClient()
+    const app = createApp({ render: () => h(MetaRecordApprovalSubmitDialog, { visible: true, sheetId: 'sheet', recordId: '', client: client as never,
+      previewOnly: true, submitBatch, previewBatch: preview, initialTemplateId: 'tpl_leave' }) })
+    const host = document.createElement('div'); document.body.append(host); app.mount(host); mountedApps.push(app)
+    await flushUi(8); setFieldValue('reason', 'Sample'); await flushUi()
+    const submit = document.querySelector<HTMLButtonElement>('[data-testid="record-approval-submit"]')!
+    for (let index = 0; index < 2; index++) { submit.click(); await flushUi(6) }
+    expect(preview).toHaveBeenCalledTimes(2)
+    expect(submitBatch).not.toHaveBeenCalled(); expect(client.submitRecordApproval).not.toHaveBeenCalled()
+    expect(submit.textContent).toContain('Run again')
+    expect(document.querySelector('[data-testid="batch-route-preview"]')).not.toBeNull()
+    setFieldValue('reason', 'Changed sample'); await flushUi()
+    expect(document.querySelector('[data-testid="batch-route-preview"]')).toBeNull()
+    expect(submit.textContent).toContain('Run rehearsal')
+  })
+
+  it('uses the explicit published form loader, hiding managed owners while a newer draft exists', async () => {
+    const client = fakeApiClient()
+    const loadTemplate = vi.fn().mockResolvedValue({ ...SIMPLE_FORM, activeVersionId: 'active', latestVersionId: 'unpublished', servedVersionId: 'active',
+      formFields: [...SIMPLE_FORM.formFields, { id: 'batch_handler_users', type: 'user', label: 'Managed owners', required: true }] })
+    const app = createApp({ render: () => h(MetaRecordApprovalSubmitDialog, { visible: true, sheetId: 'sheet', recordId: '', client: client as never,
+      previewOnly: true, previewBatch: vi.fn(), loadTemplate, initialTemplateId: 'tpl_leave', managedFieldIds: ['batch_handler_users'] }) })
+    const host = document.createElement('div'); document.body.append(host); app.mount(host); mountedApps.push(app)
+    await flushUi(8)
+    expect(client.getApprovalTemplate).not.toHaveBeenCalled()
+    expect(loadTemplate).toHaveBeenCalledWith('tpl_leave')
+    expect(document.querySelector('[data-testid="record-approval-template-draft-notice"]')).toBeNull()
+    expect(document.body.textContent).not.toContain('Managed owners')
+    setFieldValue('reason', 'Sample'); await flushUi()
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="record-approval-submit"]')!.disabled).toBe(false)
+  })
+
+  it('fails closed when rehearsal has no callback instead of falling through to submission', async () => {
+    const client = fakeApiClient()
+    const app = createApp({ render: () => h(MetaRecordApprovalSubmitDialog, { visible: true, sheetId: 'sheet', recordId: '', client: client as never, previewOnly: true, initialTemplateId: 'tpl_leave' }) })
+    const host = document.createElement('div'); document.body.append(host); app.mount(host); mountedApps.push(app)
+    await flushUi(8); setFieldValue('reason', 'Sample'); await flushUi()
+    document.querySelector<HTMLButtonElement>('[data-testid="record-approval-submit"]')!.click(); await flushUi(6)
+    expect(client.submitRecordApproval).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain('Unable to rehearse')
+  })
+
+  it('loads the exact configured template when it is outside the first list page', async () => {
+    const client = fakeApiClient({ listApprovalTemplates: vi.fn().mockResolvedValue({ data: [], total: 300 }),
+      getApprovalTemplate: vi.fn().mockResolvedValue({ ...SIMPLE_FORM, id: 'configured', name: 'Configured workflow', status: 'published' }) })
+    const app = createApp({ render: () => h(MetaRecordApprovalSubmitDialog, { visible: true, sheetId: 'sheet', recordId: '', client: client as never,
+      submitBatch: vi.fn(), initialTemplateId: 'configured', lockTemplate: true }) })
+    const host = document.createElement('div'); document.body.append(host); app.mount(host); mountedApps.push(app)
+    await flushUi(8)
+    const select = document.querySelector<HTMLSelectElement>('[data-testid="record-approval-template-select"]')!
+    expect(select.value).toBe('configured'); expect(select.disabled).toBe(true)
+    expect(client.getApprovalTemplate).toHaveBeenCalledWith('configured')
+    expect(document.querySelector('[data-testid="record-approval-field-reason"]')).not.toBeNull()
+  })
+  it('preselects the configured workflow, hides managed owners and previews actual groups through the batch callback', async () => {
+    const preview = vi.fn().mockResolvedValue({ route: [{ nodeKey: 'a:handle', nodeLabel: 'Group A', assignees: [{ id: 'a', name: 'Alex', assignmentType: 'user' }] }, { nodeKey: 'b:handle', nodeLabel: 'Group B', assignees: [{ id: 'b', name: 'Blair', assignmentType: 'user' }] }], truncated: false })
+    const submitBatch = vi.fn().mockResolvedValue(undefined)
+    const generic = vi.spyOn(approvalApi, 'previewApprovalRoute')
+    const client = fakeApiClient({ getApprovalTemplate: vi.fn().mockResolvedValue({ ...SIMPLE_FORM, formFields: [...SIMPLE_FORM.formFields, { id: 'batch_handler_users', type: 'user', label: 'Managed owners', required: true }] }) })
+    const app = createApp({ render: () => h(MetaRecordApprovalSubmitDialog, { visible: true, sheetId: 'sheet', recordId: '', client: client as never, submitBatch, previewBatch: preview, initialTemplateId: 'tpl_leave', lockTemplate: true, managedFieldIds: ['batch_handler_users'] }) })
+    const host = document.createElement('div'); document.body.append(host); app.mount(host); mountedApps.push(app)
+    await flushUi(8)
+    const select = document.querySelector<HTMLSelectElement>('[data-testid="record-approval-template-select"]')!
+    expect(select.value).toBe('tpl_leave'); expect(select.disabled).toBe(true)
+    expect(document.body.textContent).not.toContain('Managed owners')
+    setFieldValue('reason', 'Owner batch'); await flushUi()
+    document.querySelector<HTMLButtonElement>('[data-testid="record-approval-submit"]')!.click(); await flushUi(6)
+    expect(generic).not.toHaveBeenCalled(); expect(preview).toHaveBeenCalledWith({ templateId: 'tpl_leave', formData: { reason: 'Owner batch', urgent: false } })
+    expect(document.querySelector('[data-testid="batch-route-preview"]')?.textContent).toContain('Blair')
+    document.querySelector<HTMLButtonElement>('[data-testid="record-approval-submit"]')!.click(); await flushUi(6)
+    expect(submitBatch).toHaveBeenCalledWith({ templateId: 'tpl_leave', formData: { reason: 'Owner batch', urgent: false } })
+  })
+  it('previews recipients without submitting and invalidates that preview when form values change', async () => {
+    const preview = vi.spyOn(approvalApi, 'previewApprovalRoute').mockResolvedValue({ route: [{ nodeKey: 'handle', nodeLabel: 'Handle batch', assignees: [{ id: 'handler', name: 'Alex', assignmentType: 'user' }] }], truncated: false })
+    const submitBatch = vi.fn().mockResolvedValue(undefined)
+    const client = fakeApiClient()
+    const app = createApp({ render: () => h(MetaRecordApprovalSubmitDialog, { visible: true, sheetId: 'sheet', recordId: '', client: client as never, submitBatch }) })
+    const host = document.createElement('div'); document.body.append(host); app.mount(host); mountedApps.push(app)
+    await flushUi(6); await pickTemplate('tpl_leave'); setFieldValue('reason', 'Batch request'); await flushUi()
+    document.querySelector<HTMLButtonElement>('[data-testid="record-approval-submit"]')!.click(); await flushUi(6)
+    expect(preview).toHaveBeenCalledTimes(1)
+    expect(submitBatch).not.toHaveBeenCalled()
+    expect(document.querySelector('[data-testid="batch-route-preview"]')?.textContent).toContain('Alex')
+    setFieldValue('reason', 'Changed request'); await flushUi()
+    expect(document.querySelector('[data-testid="batch-route-preview"]')).toBeNull()
+    document.querySelector<HTMLButtonElement>('[data-testid="record-approval-submit"]')!.click(); await flushUi(6)
+    expect(preview).toHaveBeenCalledTimes(2)
+    expect(submitBatch).not.toHaveBeenCalled()
+    document.querySelector<HTMLButtonElement>('[data-testid="record-approval-submit"]')!.click(); await flushUi(6)
+    expect(submitBatch).toHaveBeenCalledWith({ templateId: 'tpl_leave', formData: { reason: 'Changed request', urgent: false } })
+    expect(client.submitRecordApproval).not.toHaveBeenCalled()
+  })
 })
 
 describe('记录抽屉 送审 entry (kebab gating)', () => {

@@ -351,11 +351,17 @@
         <template #historyFilters>
           <label class="attendance__field attendance-ew__history-filter-control" for="attendance-from-date">
             <span>{{ tr('From', '开始') }}</span>
-            <AttendanceLocaleDateInput id="attendance-from-date" name="fromDate" v-model="fromDate" />
+            <AttendanceLocaleDateInput
+              id="attendance-from-date" name="fromDate" v-model="fromDate"
+              @update:model-value="overviewCalendarUsesHistoryRange = true"
+            />
           </label>
           <label class="attendance__field attendance-ew__history-filter-control" for="attendance-to-date">
             <span>{{ tr('To', '结束') }}</span>
-            <AttendanceLocaleDateInput id="attendance-to-date" name="toDate" v-model="toDate" />
+            <AttendanceLocaleDateInput
+              id="attendance-to-date" name="toDate" v-model="toDate"
+              @update:model-value="overviewCalendarUsesHistoryRange = true"
+            />
           </label>
           <label class="attendance__field attendance-ew__history-filter-control" for="attendance-org-id">
             <span>{{ tr('Org ID', '组织 ID') }}</span>
@@ -4427,8 +4433,15 @@
                 </label>
               </div>
               <button class="attendance__btn attendance__btn--primary" :disabled="ruleLoading" @click="saveRule">
-                {{ ruleLoading ? tr('Saving...', '保存中...') : tr('Save rule', '保存规则') }}
+                {{ defaultRulePreflightChecking ? tr('Checking...', '检查中...') : (ruleLoading ? tr('Saving...', '保存中...') : tr('Save rule', '保存规则')) }}
               </button>
+              <AttendanceDefaultRulePreflightNotice
+                v-if="defaultRulePreflightNotice"
+                :tr="tr"
+                :counts="defaultRulePreflightNotice"
+                @recheck="recheckDefaultRulePreflight"
+                @dismiss="dismissDefaultRulePreflight"
+              />
             </div>
 
             <div
@@ -10579,6 +10592,8 @@ import AttendanceSetupTemplatePrefillDialog from './attendance/AttendanceSetupTe
 // an ops env gate. Pure modules + one display component; no behaviour change (see the module headers).
 import AttendanceScheduledFeatureStatus from './attendance/AttendanceScheduledFeatureStatus.vue'
 import AttendanceTimezonePolicyPanel from './attendance/AttendanceTimezonePolicyPanel.vue'
+import AttendanceDefaultRulePreflightNotice from './attendance/AttendanceDefaultRulePreflightNotice.vue'
+import { useAttendanceDefaultRulePreflight } from './attendance/useAttendanceDefaultRulePreflight'
 import { attendanceTimezoneErrorMessage } from './attendance/attendanceTimezoneError'
 import AttendanceBusinessTripRequestCard from './attendance/AttendanceBusinessTripRequestCard.vue'
 import AttendanceRequestTimezoneFields from './attendance/AttendanceRequestTimezoneFields.vue'
@@ -11707,6 +11722,8 @@ interface AttendanceRule {
   roundingMinutes: number
   workingDays: number[]
   isDefault?: boolean
+  severeLateThresholdMinutes?: number
+  absenceLateThresholdMinutes?: number
 }
 
 interface AttendanceRuleSet {
@@ -12647,6 +12664,7 @@ const statusMeta = ref<AttendanceStatusMeta | null>(null)
 const statusSource = ref<'punch' | null>(null)
 const punchFailureActive = computed(() => statusKind.value === 'error' && statusSource.value === 'punch')
 const calendarMonth = ref(new Date())
+const overviewCalendarUsesHistoryRange = ref(false)
 const pluginsLoaded = ref(false)
 const exporting = ref(false)
 const exportingXlsx = ref(false)
@@ -17337,6 +17355,11 @@ const ruleForm = reactive({
   roundingMinutes: 5,
   workingDays: '1,2,3,4,5',
 })
+// Not on ruleForm: the pre-save watch treats every ruleForm write as an edit.
+const defaultRuleLateThresholds = ref<{
+  severeLateThresholdMinutes?: number
+  absenceLateThresholdMinutes?: number
+}>({})
 
 const shiftForm = reactive({
   name: 'Standard Shift',
@@ -22190,6 +22213,10 @@ function classifyStatusError(
     message = makeupCopy.message
     if (makeupCopy.hint) meta.hint = makeupCopy.hint
     if (makeupCopy.action) meta.action = makeupCopy.action
+  } else if (code === 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT') {
+    message = attendanceTimezoneErrorMessage(code, tr) ?? rawMessage
+    meta.hint = tr('Try again when no employee is on a scheduled shift, for example at night or at the weekend when nobody is scheduled.', '可在全部员工下班后（例如没有排班的夜间或周末）再保存。')
+    meta.action = defaultAction
   } else if (code === 'ATTENDANCE_TIMEZONE_REQUEST_RANGE_CONFLICT') {
     message = tr('This leave spans multiple attendance dates or shifts. Please split it into separate requests.', '该请假跨越多个考勤日期或班次，请拆分申请')
   } else if (code === 'COMMIT_TOKEN_INVALID' || code === 'COMMIT_TOKEN_REQUIRED') {
@@ -22316,10 +22343,14 @@ function classifyStatusError(
         ? 'reload-reports'
         : 'reload-admin'
   } else if (status === 409 || code === 'DUPLICATE_REQUEST' || code === 'ALREADY_EXISTS') {
+    const requestContext = context === 'request-submit' || context === 'request-resolve' || context === 'request-cancel'
+    const requestListHint = requestContext || code === 'DUPLICATE_REQUEST' || code === 'ALREADY_EXISTS' || code === 'DUPLICATE_SCHEDULE_DISPATCH_REQUEST'
     message = context === 'request-submit'
       ? tr('A request for the same date and type already exists.', '同一天同类型的申请已存在。')
       : rawMessage
-    meta.hint = tr('Refresh the request list and continue from the existing item.', '请刷新申请列表，并基于已有申请继续处理。')
+    meta.hint = requestListHint
+      ? tr('Refresh the request list and continue from the existing item.', '请刷新申请列表，并基于已有申请继续处理。')
+      : tr('Refresh the data and try again.', '请刷新数据后重试。')
     meta.action = context === 'request-submit' ? 'reload-requests' : defaultAction
   } else if (status >= 500 || code === 'SERVICE_UNAVAILABLE' || code === 'DB_NOT_READY') {
     if (!message) message = fallbackMessage
@@ -24007,7 +24038,7 @@ function consumeDefaultHistoryRangeAlignment(): boolean {
     return changed
   }
   const todayKey = todayWorkDateKey.value
-  if (!todayKey) return false
+  if (!todayKey || overviewCalendarUsesHistoryRange.value) return false
   defaultHistoryRangeAligned = true
   const aligned = alignDefaultHistoryRangeToRuleToday({
     fromDate: fromDate.value,
@@ -24019,9 +24050,6 @@ function consumeDefaultHistoryRangeAlignment(): boolean {
   if (!aligned.changed) return false
   fromDate.value = aligned.fromDate
   toDate.value = aligned.toDate
-  if (lastCalendarEffectiveRange.value) {
-    lastCalendarEffectiveRange.value = { from: aligned.fromDate, to: aligned.toDate }
-  }
   return true
 }
 
@@ -24036,7 +24064,9 @@ async function refreshAll(): Promise<boolean> {
   todayRecordState.value = 'loading'
   recordsPage.value = 1
   if (batch) beginReportsDatasetRefresh()
-  calendarMonth.value = new Date(`${toDate.value}T00:00:00`)
+  if (!showOverview.value || overviewCalendarUsesHistoryRange.value) {
+    calendarMonth.value = new Date(`${toDate.value}T00:00:00`)
+  }
   // PR2 review fix (Codex Blocking #1): commit the userId for the overview
   // calendar HERE — same moment summary/records/requests are refreshed —
   // instead of reacting to live targetUserId v-model edits. The watcher on
@@ -24065,7 +24095,7 @@ async function refreshAll(): Promise<boolean> {
     if ((!showReports.value || reportsQueryKey === currentReportsQueryKey.value) && consumeDefaultHistoryRangeAlignment()) {
       reportsQueryKey = currentReportsQueryKey.value
       if (batch) batch.queryKey = reportsQueryKey
-      calendarMonth.value = new Date(`${toDate.value}T00:00:00`)
+      if (!showOverview.value) calendarMonth.value = new Date(`${toDate.value}T00:00:00`)
       const reloaded = await Promise.allSettled([
         loadSummary(batch),
         loadRecords(batch),
@@ -24229,6 +24259,7 @@ async function reloadRequestsWithStatus() {
 }
 
 async function shiftMonth(delta: number) {
+  overviewCalendarUsesHistoryRange.value = true
   const next = new Date(calendarMonth.value)
   next.setMonth(next.getMonth() + delta, 1)
   const from = new Date(next.getFullYear(), next.getMonth(), 1)
@@ -26253,6 +26284,7 @@ async function loadRule() {
     ruleForm.earlyGraceMinutes = rule.earlyGraceMinutes ?? 10
     ruleForm.roundingMinutes = rule.roundingMinutes ?? 5
     ruleForm.workingDays = Array.isArray(rule.workingDays) ? rule.workingDays.join(',') : '1,2,3,4,5'
+    rememberDefaultRuleLateThresholds(rule)
     ruleSavedState.value = classifyAttendanceDefaultRule(rule, requestedOrgId)
     ruleLoadFailed.value = false
   } catch (error: any) {
@@ -26264,24 +26296,116 @@ async function loadRule() {
   }
 }
 
-async function saveRule() {
+const {
+  checking: defaultRulePreflightChecking,
+  notice: defaultRulePreflightNotice,
+  check: checkDefaultRulePreflight,
+  dismiss: dismissDefaultRulePreflight,
+} = useAttendanceDefaultRulePreflight({
+  form: ruleForm,
+  timeoutMs: ATTENDANCE_ADMIN_REQUEST_TIMEOUT_MS,
+  request: (path, init) => apiFetch(path, init),
+})
+
+function wholeMinuteThreshold(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return undefined
+  return value
+}
+
+function rememberDefaultRuleLateThresholds(rule: AttendanceRule | null | undefined): void {
+  const severeLateThresholdMinutes = wholeMinuteThreshold(rule?.severeLateThresholdMinutes)
+  const absenceLateThresholdMinutes = wholeMinuteThreshold(rule?.absenceLateThresholdMinutes)
+  defaultRuleLateThresholds.value = {
+    ...(severeLateThresholdMinutes !== undefined ? { severeLateThresholdMinutes } : {}),
+    ...(absenceLateThresholdMinutes !== undefined ? { absenceLateThresholdMinutes } : {}),
+  }
+}
+
+function buildDefaultRuleSavePayload() {
+  const severeLateThresholdMinutes = defaultRuleLateThresholds.value.severeLateThresholdMinutes
+  const absenceLateThresholdMinutes = defaultRuleLateThresholds.value.absenceLateThresholdMinutes
+  return {
+    name: ruleForm.name,
+    timezone: ruleForm.timezone,
+    workStartTime: ruleForm.workStartTime,
+    workEndTime: ruleForm.workEndTime,
+    lateGraceMinutes: Number(ruleForm.lateGraceMinutes) || 0,
+    earlyGraceMinutes: Number(ruleForm.earlyGraceMinutes) || 0,
+    roundingMinutes: Number(ruleForm.roundingMinutes) || 0,
+    workingDays: readAttendanceWorkingDays(ruleForm.workingDays, tr),
+    orgId: normalizedOrgId(),
+    ...(severeLateThresholdMinutes !== undefined ? { severeLateThresholdMinutes } : {}),
+    ...(absenceLateThresholdMinutes !== undefined ? { absenceLateThresholdMinutes } : {}),
+  }
+}
+
+function reportBlockedDefaultRuleSave(): void {
+  setStatus(tr(
+    'Pre-save check: cannot save now; see the notice below the rule.',
+    '保存前检查：暂不能保存，详情见规则下方提示。',
+  ))
+}
+
+function reportStaleDefaultRuleCheck(): void {
+  setStatus(tr(
+    'The rule changed during the check. Click Save again.',
+    '检查期间规则已被修改，请再次点击保存。',
+  ))
+}
+
+async function recheckDefaultRulePreflight(): Promise<void> {
+  if (ruleLoading.value) return
   ruleLoading.value = true
   try {
-    const payload = {
-      name: ruleForm.name,
-      timezone: ruleForm.timezone,
-      workStartTime: ruleForm.workStartTime,
-      workEndTime: ruleForm.workEndTime,
-      lateGraceMinutes: Number(ruleForm.lateGraceMinutes) || 0,
-      earlyGraceMinutes: Number(ruleForm.earlyGraceMinutes) || 0,
-      roundingMinutes: Number(ruleForm.roundingMinutes) || 0,
-      workingDays: readAttendanceWorkingDays(ruleForm.workingDays, tr),
-      orgId: normalizedOrgId(),
+    const preflight = await checkDefaultRulePreflight(buildDefaultRuleSavePayload())
+    if (preflight.kind === 'stale') {
+      reportStaleDefaultRuleCheck()
+      return
     }
-    const response = await apiFetchWithTimeout('/api/attendance/rules/default', {
+    if (preflight.kind === 'blocked') {
+      reportBlockedDefaultRuleSave()
+      return
+    }
+    if (preflight.kind === 'unknown') {
+      setStatus(tr(
+        'The check could not finish. You can click Save; the server checks again.',
+        '无法完成检查。可以直接点击保存，服务器会再次校验。',
+      ))
+      return
+    }
+    // Replace the stale "cannot save" line once nobody blocks the save any more.
+    if (preflight.kind === 'clear') {
+      setStatus(tr('Pre-save check passed. You can save now.', '保存前检查通过，现在可以保存。'))
+    }
+  } catch (error: any) {
+    setStatusFromError(error, tr('Failed to save rule', '保存规则失败'), 'save-rule')
+  } finally {
+    ruleLoading.value = false
+  }
+}
+
+async function saveRule() {
+  if (ruleLoading.value) return
+  ruleLoading.value = true
+  try {
+    const payload = buildDefaultRuleSavePayload()
+    const startPut = () => apiFetchWithTimeout('/api/attendance/rules/default', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }, ATTENDANCE_ADMIN_REQUEST_TIMEOUT_MS)
+    let putStarted: Promise<Response> | null = null
+    const preflight = await checkDefaultRulePreflight(payload, () => {
+      putStarted = startPut()
+    })
+    if (preflight.kind === 'stale') {
+      reportStaleDefaultRuleCheck()
+      return
+    }
+    if (preflight.kind === 'blocked') {
+      reportBlockedDefaultRuleSave()
+      return
+    }
+    const response = await (putStarted ?? startPut())
     if (response.status === 403) {
       adminForbidden.value = true
       throw createForbiddenError()
@@ -26291,6 +26415,11 @@ async function saveRule() {
       // The line under the timezone field sends admins here to save a default rule; a known
       // timezone refusal (e.g. upgrade prerequisites) says why instead of a bare "failed".
       const timezoneRefusal = attendanceTimezoneErrorMessage(data?.error?.code, tr)
+      if (timezoneRefusal && data?.error?.code === 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT') {
+        const error = createApiError(response, data, timezoneRefusal)
+        error.message = timezoneRefusal
+        throw error
+      }
       if (timezoneRefusal) throw new Error(timezoneRefusal)
       throw createApiError(response, data, tr('Failed to save rule', '保存规则失败'))
     }
@@ -26303,11 +26432,13 @@ async function saveRule() {
     ruleForm.earlyGraceMinutes = rule.earlyGraceMinutes ?? ruleForm.earlyGraceMinutes
     ruleForm.roundingMinutes = rule.roundingMinutes ?? ruleForm.roundingMinutes
     ruleForm.workingDays = Array.isArray(rule.workingDays) ? rule.workingDays.join(',') : ruleForm.workingDays
+    rememberDefaultRuleLateThresholds(rule)
     // The PUT writes and returns this organization's own row, so it is the saved rule even when
     // the page has no organization hint (where a GET answer would stay unconfirmed).
     ruleSavedState.value = classifyAttendanceDefaultRule(rule, payload.orgId ?? rule.orgId)
     ruleLoadFailed.value = false
     setStatus(tr('Rule updated.', '规则已更新。'))
+    dismissDefaultRulePreflight()
   } catch (error: any) {
     setStatusFromError(error, tr('Failed to save rule', '保存规则失败'), 'save-rule')
   } finally {
@@ -28805,6 +28936,14 @@ async function loadShifts() {
   }
 }
 
+// Shift and group writes keep the server's own reason, except for the started-shift refusal,
+// whose raw code would otherwise reach the banner. Other timezone codes keep their old text:
+// the default-rule wording (e.g. DEFAULT_MISSING) does not fit a shift or group edit.
+function startedShiftRefusalMessage(data: unknown): string | null {
+  const code = (data as { error?: { code?: unknown } } | null)?.error?.code
+  return code === 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT' ? attendanceTimezoneErrorMessage(code, tr) : null
+}
+
 async function saveShift() {
   if (shiftSegmentValidationErrors.value.length > 0) {
     setStatus(shiftSegmentValidationErrors.value[0]!, 'error')
@@ -28853,7 +28992,7 @@ async function saveShift() {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to save shift', '保存班次失败')))
+      throw new Error(startedShiftRefusalMessage(data) ?? readErrorMessage(data, tr('Failed to save shift', '保存班次失败')))
     }
     adminForbidden.value = false
     await loadShifts()
@@ -29706,7 +29845,7 @@ async function copyAttendanceGroup(item: AttendanceGroup) {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to copy attendance group', '复制考勤组失败')))
+      throw new Error(startedShiftRefusalMessage(data) ?? readErrorMessage(data, tr('Failed to copy attendance group', '复制考勤组失败')))
     }
     adminForbidden.value = false
     const copiedGroup = data.data as AttendanceGroup | undefined
@@ -29807,7 +29946,7 @@ async function saveAttendanceGroup() {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to save attendance group', '保存考勤分组失败')))
+      throw new Error(startedShiftRefusalMessage(data) ?? readErrorMessage(data, tr('Failed to save attendance group', '保存考勤分组失败')))
     }
     adminForbidden.value = false
     // W4-2: a successful group save persists the (possibly template-prefilled) content — the
@@ -30221,7 +30360,7 @@ async function deleteAttendanceGroup(id: string) {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to delete attendance group', '删除考勤分组失败')))
+      throw new Error(startedShiftRefusalMessage(data) ?? readErrorMessage(data, tr('Failed to delete attendance group', '删除考勤分组失败')))
     }
     adminForbidden.value = false
     if (props.routeGroupContext?.group.id === id) {
@@ -31291,6 +31430,9 @@ let lastAvailableTodayDate = ''
 watch([todayWorkDateKey, attendanceSessionStale, showOverview], ([date]) => {
   const dayChanged = Boolean(date && lastAvailableTodayDate && date !== lastAvailableTodayDate)
   if (date) lastAvailableTodayDate = date
+  if (date && showOverview.value && attendanceSessionGuard.isCurrent() && !overviewCalendarUsesHistoryRange.value) {
+    calendarMonth.value = new Date(`${date}T00:00:00`)
+  }
   todayRecordLoadVersion += 1
   todayRecordState.value = 'loading'
   todayRecord.value = null

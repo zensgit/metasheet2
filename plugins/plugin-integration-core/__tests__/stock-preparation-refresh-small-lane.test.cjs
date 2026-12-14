@@ -1204,4 +1204,152 @@ test('SL-R7 (follow-up) the preview\'s re-consult fails closed: (a) it throws 50
   assert.equal(calls.consult, 2)
 })
 
+
+test('Qian publishes the actual stock record and stamps only on complete governed applies, including unchanged retries', async () => {
+  const w = await world()
+  const preview = await w.dryRun()
+  const sourceContentDigest = w.rows('state')[0].last_computation_source_content_digest
+  assert.match(sourceContentDigest, /^[0-9a-f]{32}$/)
+  const key = 'f'.repeat(32)
+  const rule = { ...SCOPE, key, viewId: 'synthetic-fill', externalSystemId: w.action.source.externalSystemId, sourceContentDigest, componentSourceId: 'PART-A',
+    parentSourceId: 'S-001', path: JSON.stringify(['S-001', 'PART-A']), sourceVersion: 'V1' }
+  const saved = process.env.QIAN_STOCK_REVIEW_TARGETS
+  process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify([rule])
+  try {
+    assert.equal(w.rows('execution').length, 0)
+    const success = await w.apply(preview.dryRunToken)
+    assert.equal(success.status, 'succeeded')
+    const actual = w.sheet.rows.find(r => r.data.componentSourceId === 'PART-A')
+    const expected = { recordId: actual.id, runId: actual.data.lastPlmRefreshRunId,
+      writtenAt: actual.data.lastPlmRefreshAt, sourceContentDigest, externalSystemId: rule.externalSystemId }
+    assert.deepEqual(w.rows('execution')[0].bom_review_receipts, { [key]: expected })
+    const again = await w.apply((await w.dryRun()).dryRunToken)
+    assert.equal(again.apply.written, 0)
+    assert.deepEqual(w.rows('execution')[1].bom_review_receipts, { [key]: expected })
+    process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify([{ ...rule, sourceContentDigest: '0'.repeat(32) }])
+    await w.apply((await w.dryRun()).dryRunToken)
+    assert.equal(w.rows('execution')[2].bom_review_receipts, null)
+  } finally {
+    if (saved === undefined) delete process.env.QIAN_STOCK_REVIEW_TARGETS
+    else process.env.QIAN_STOCK_REVIEW_TARGETS = saved
+  }
+})
+
+test('Qian resolves an update patch against the exact previously read stock row', () => {
+  const { bomReviewReceipts } = require('../lib/stock-preparation-bom-review-receipts.cjs')
+  const rule = { projectNo: 'PRJ', componentSourceId: 'part', parentSourceId: 'root', path: 'root/part',
+    sourceVersion: '1', externalSystemId: 'source', sourceContentDigest: 'b'.repeat(32), key: 'c'.repeat(32) }
+  const row = { ...rule, idempotencyKey: 'unique', sourceVersion: 1, active: true }
+  const prior = { ...row, lastPlmRefreshRunId: 'first', lastPlmRefreshAt: '2026-01-01T00:00:00.000Z' }
+  const decision = { decision: 'update', idempotencyKey: 'unique',
+    patch: { lastPlmRefreshRunId: 'second', lastPlmRefreshAt: '2026-02-01T00:00:00.000Z' } }
+  const input = { rules: [rule], dryRun: { refresh: { complete: true }, expansion: { rows: [row] },
+    existingRows: [prior], plan: { decisions: [decision] } }, recordRef: () => ({ id: 'actual' }),
+    applyResult: { status: 'succeeded', results: [{ index: 0, decision: 'update', status: 'updated', recordId: 'actual', idempotencyKey: 'unique' }] } }
+  assert.deepEqual(bomReviewReceipts(input)?.[rule.key], { recordId: 'actual', runId: 'second',
+    writtenAt: decision.patch.lastPlmRefreshAt, sourceContentDigest: rule.sourceContentDigest, externalSystemId: rule.externalSystemId })
+  input.applyResult.results[0].recordId = 'other'
+  assert.equal(bomReviewReceipts(input), undefined)
+})
+
+test('Qian withholds receipts after a partial write, duplicate source siblings or ambiguous registered positions', async () => {
+  const saved = process.env.QIAN_STOCK_REVIEW_TARGETS
+  try {
+    for (const scenario of ['partial', 'duplicate sibling', 'duplicate mapping']) {
+      const w = await world()
+      if (scenario === 'duplicate sibling') {
+        const lines = w.source.state.data.DN_PDM_BomDetailsInfo
+        lines.push({ ...lines[0], sort_id: '88' })
+      }
+      const preview = await w.dryRun()
+      const rule = { ...SCOPE, key: 'b'.repeat(32), viewId: 'synthetic-fill', externalSystemId: w.action.source.externalSystemId,
+        sourceContentDigest: w.rows('state')[0].last_computation_source_content_digest,
+        componentSourceId: 'PART-A', parentSourceId: 'S-001', path: JSON.stringify(['S-001', 'PART-A']), sourceVersion: 'V1' }
+      const rules = scenario === 'duplicate mapping' ? [rule, { ...rule, key: 'c'.repeat(32) }] : [rule]
+      process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify(rules)
+      if (scenario === 'partial') w.sheet.failCreates = 1
+      const applied = await w.apply(preview.dryRunToken)
+      assert.equal(applied.status, scenario === 'partial' ? 'partial' : 'succeeded', scenario)
+      assert.equal(w.rows('execution')[0].bom_review_receipts, null, scenario)
+    }
+  } finally {
+    if (saved === undefined) delete process.env.QIAN_STOCK_REVIEW_TARGETS
+    else process.env.QIAN_STOCK_REVIEW_TARGETS = saved
+  }
+})
+
+function namedBomWorld(w) {
+  const { PLM_STOCK_PREPARATION_BOM_READ_PLAN: legacy } = require('../lib/stock-preparation-bom-expansion.cjs')
+  const bomDetail = { ...legacy.bomDetail, relationshipIdField: 'LineId', relationshipConfigField: 'LineConfig' }
+  w.action = baseAction({ source: { readPlan: { ...legacy, bomDetail } } })
+  const lines = w.source.state.data.DN_PDM_BomDetailsInfo
+  for (const [i, line] of lines.entries()) Object.assign(line, { LineId: 'line-' + i, LineConfig: 'cfg-' + i })
+  const left = lines.find(row => row.part_id === 'PART-A')
+  lines.push({ ...left, LineId: 'right-id', LineConfig: 'right-cfg' })
+  return { left, right: lines.at(-1), lines }
+}
+
+test('Qian keeps identical frozen positions and their descendants distinct through a governed pull and retry', async () => {
+  const w = await world()
+  const { left, right, lines } = namedBomWorld(w)
+  const preview = await w.dryRun()
+  assert.equal(preview.status, 'ready', JSON.stringify(preview.summary))
+  const sourceContentDigest = w.rows('state')[0].last_computation_source_content_digest
+  const rules = [left, right].map((line, i) => ({ ...SCOPE, key: (i ? 'e' : 'd').repeat(32), viewId: 'synthetic-fill',
+    externalSystemId: w.action.source.externalSystemId, sourceContentDigest, componentSourceId: 'PART-A',
+    parentSourceId: 'S-001', path: JSON.stringify(['S-001', 'PART-A']), sourceVersion: 'V1',
+    sourceLineId: line.LineId, sourceLineConfig: line.LineConfig }))
+  const saved = process.env.QIAN_STOCK_REVIEW_TARGETS
+  process.env.QIAN_STOCK_REVIEW_TARGETS = JSON.stringify(rules)
+  try {
+    const applied = await w.apply(preview.dryRunToken)
+    assert.equal(applied.status, 'succeeded')
+    const twins = w.sheet.rows.filter(row => row.data.componentSourceId === 'PART-A')
+    const descendants = w.sheet.rows.filter(row => row.data.componentSourceId === 'PART-C')
+    assert.equal(twins.length, 2)
+    assert.equal(new Set(descendants.map(row => row.data.idempotencyKey)).size, 2)
+    const receipts = w.rows('execution')[0].bom_review_receipts
+    for (const rule of rules) {
+      const row = twins.find(row => JSON.parse(row.data.idempotencyKey).relationshipConfigs.at(-1) === rule.sourceLineConfig)
+      assert.equal(receipts[rule.key].recordId, row.id)
+      assert.equal(receipts[rule.key].idempotencyKey, row.data.idempotencyKey)
+      assert.equal(receipts[rule.key].sourceLineId, rule.sourceLineId)
+    }
+    lines.reverse()
+    const retry = await w.apply((await w.dryRun()).dryRunToken)
+    assert.equal(retry.apply.written, 0)
+    assert.deepEqual(w.rows('execution')[1].bom_review_receipts, receipts)
+    left.LineId = 'new-frozen-left'
+    const changed = await w.dryRun()
+    assert.notEqual(w.rows('state')[0].last_computation_source_content_digest, sourceContentDigest)
+    assert.equal(changed.status, 'ready')
+    const appliedRevision = await w.apply(changed.dryRunToken)
+    assert.equal(appliedRevision.apply.written, 0)
+    assert.equal(w.rows('execution')[2].bom_review_receipts, null)
+    w.action = baseAction()
+    await assert.rejects(w.dryRun(), /relationship identity differs/)
+  } finally {
+    if (saved === undefined) delete process.env.QIAN_STOCK_REVIEW_TARGETS
+    else process.env.QIAN_STOCK_REVIEW_TARGETS = saved
+  }
+})
+
+test('Qian refuses missing or reused source relationship identities and an in-place switch from legacy records', async () => {
+  for (const damage of ['missing', 'same ID', 'same config']) {
+    const w = await world()
+    const { left, right } = namedBomWorld(w)
+    if (damage === 'missing') delete right.LineId
+    if (damage === 'same ID') right.LineId = left.LineId
+    if (damage === 'same config') right.LineConfig = left.LineConfig
+    const preview = await w.dryRun()
+    assert.equal(preview.status, 'failed', damage)
+    assert.ok(!preview.dryRunToken)
+    assert.equal(w.sheet.writes(), 0)
+  }
+  const w = await world()
+  await w.firstPullApplied()
+  namedBomWorld(w)
+  await assert.rejects(w.dryRun(), /relationship identity differs/)
+})
+
 require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('stock-preparation-refresh-small-lane.test.cjs', tests)
