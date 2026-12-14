@@ -124,10 +124,10 @@ test('install, check, migrate, wait for health, seed, walk and verify in order w
   ].join(' '))
   assert.equal(checkout.uses, 'actions/checkout@v4')
   assert.deepEqual(project.env, {
-    WORK_BASE: 'b14e409b257dab812e495978b2eb657905a22edc',
-    WORK_HEAD: 'da4b77a808afc93e90bb2888d14474b6b3c7f8fb',
-    QUICK_HEAD: 'c87e32da11b16b80693a6a6cc4a94c3e2c8d6e51',
-    REVIEWED_TREE: 'c74b209f3f09ae85972640db9724dc505bb8d7ac',
+    WORK_BASE: '35d39d477fa877b0259c31791a295f2dca3fc1da',
+    WORK_HEAD: '92d91ce993ab5bea1ba65eacd0722fea80dda3e2',
+    QUICK_HEAD: '9c1df8cb04c278ad5dbfa8f17ee95058e7c7c476',
+    REVIEWED_TREE: 'be1770c5b39bfa442f0fcf56c0525b92056837d3',
   })
   assert.deepEqual(project.run.trim().split('\n'), [
     'git fetch --no-tags --depth=1 origin "$WORK_BASE" "$WORK_HEAD" "$QUICK_HEAD"',

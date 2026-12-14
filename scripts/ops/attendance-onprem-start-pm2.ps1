@@ -1,13 +1,30 @@
 param(
   [string]$RootDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
   [string]$Pm2AppName = 'metasheet-backend',
-  [string]$Pm2Env = 'production'
+  [string]$Pm2Env = 'production',
+  [string]$EnvFile = '',
+  [string]$ExpectedEnvHash = '',
+  [switch]$VerifyUpgradeConfig,
+  [switch]$ReadUpgradeBackendPid,
+  [switch]$VerifyStartedConfig
 )
 
 $ErrorActionPreference = 'Stop'
 $RetiredSensitiveEnvKeys = @(
   'METASHEET_C6_TEST_FAILURE_INJECTION_ENABLED',
   'INTEGRATION_CORE_C6_TEST_FAILURE_INJECTION_JSON'
+)
+$UpgradeConfigKeys = @(
+  'DATABASE_URL',
+  'SECRET_PROVIDER',
+  'PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGOPTIONS',
+  'INTEGRATION_YIDA_OWNER_SEND_ENABLED',
+  'INTEGRATION_YIDA_MULTI_TARGET_ENABLED',
+  'INTEGRATION_YIDA_SHEET_SOURCE_ENABLED',
+  'INTEGRATION_YIDA_CONNECTION_TEST_ENABLED',
+  'INTEGRATION_YIDA_FORM_FIELDS_READ_ENABLED',
+  'INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED',
+  'INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED'
 )
 
 function Resolve-RootDirPath {
@@ -26,6 +43,7 @@ function Resolve-RootDirPath {
 }
 
 $resolvedRoot = Resolve-RootDirPath -Candidate $RootDir
+if ($EnvFile) { $EnvFile = (Resolve-Path -LiteralPath $EnvFile).ProviderPath }
 Set-Location $resolvedRoot
 
 function Resolve-AppEnvFile {
@@ -37,7 +55,7 @@ function Resolve-AppEnvFile {
   )
 
   foreach ($candidate in $candidates) {
-    if (Test-Path $candidate) {
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
       return $candidate
     }
   }
@@ -48,7 +66,7 @@ function Resolve-AppEnvFile {
 function Import-AppEnvFile {
   param([string]$EnvFile)
 
-  foreach ($rawLine in Get-Content -Path $EnvFile) {
+  foreach ($rawLine in Get-Content -LiteralPath $EnvFile) {
     $line = $rawLine.Trim()
     if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith('#')) {
       continue
@@ -76,7 +94,7 @@ function Get-AppEnvKeySet {
   param([string]$EnvFile)
 
   $keys = @{}
-  foreach ($rawLine in Get-Content -Path $EnvFile) {
+  foreach ($rawLine in Get-Content -LiteralPath $EnvFile) {
     $line = $rawLine.Trim()
     if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith('#')) {
       continue
@@ -362,14 +380,81 @@ function Start-Pm2App {
   }
 }
 
-$envFile = Resolve-AppEnvFile -BaseDir $resolvedRoot
+function Assert-Pm2UpgradeConfiguration {
+  param([switch]$RequireOnline)
+
+  $inspection = Invoke-Pm2Inspection -Pm2Command $pm2Command -Arguments @('jlist')
+  try {
+    $json = ($inspection.Output | Out-String).Trim()
+    if ($inspection.ExitCode -ne 0 -or !$json.StartsWith('[')) { throw 'invalid jlist' }
+    $apps = @($json | ConvertFrom-Json | Where-Object { $_.name -ceq $Pm2AppName })
+  }
+  catch {
+    throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: unable to inspect the PM2 app'
+  }
+  if (!$RequireOnline -and !$apps.Count -and !(Test-Path -LiteralPath $expectedScriptPath)) { return }
+  if ($apps.Count -ne 1 -or !(Test-Pm2AppMatchesTarget -App $apps[0] -ExpectedScriptPath $expectedScriptPath -ExpectedCwd $resolvedRoot) -or
+      $apps[0].pm2_env.status -cne 'online') {
+    throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: expected one online backend bound to the install root'
+  }
+
+  foreach ($key in $UpgradeConfigKeys) {
+    $fileValue = [Environment]::GetEnvironmentVariable($key, 'Process')
+    $properties = @($apps[0].pm2_env.PSObject.Properties[$key])
+    if ($null -ne $apps[0].pm2_env.env) { $properties += $apps[0].pm2_env.env.PSObject.Properties[$key] }
+    $values = @($properties | Where-Object { $null -ne $_ })
+    if ((!$values.Count -and $null -ne $fileValue) -or @($values | Where-Object { $_.Value -cne $fileValue }).Count) {
+      throw "PACKAGE_PM2_CONFIG_MISMATCH: $key differs between the selected file and the backend"
+    }
+  }
+  Write-Host '[attendance-onprem-start-pm2] verified database configuration and seven YiDa settings against PM2'
+  if ($ReadUpgradeBackendPid) {
+    $backendPid = 0
+    if (![int]::TryParse([string]$apps[0].pid, [ref]$backendPid) -or $backendPid -le 0) {
+      throw 'PACKAGE_PM2_CONFIG_UNVERIFIED: PM2 backend PID is missing'
+    }
+    return $backendPid
+  }
+}
+
+if (!$envFile) { $envFile = Resolve-AppEnvFile -BaseDir $resolvedRoot }
+if ($ExpectedEnvHash -and (Get-FileHash -LiteralPath $envFile -Algorithm SHA256).Hash -ne $ExpectedEnvHash) {
+  throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed before PM2 configuration was read'
+}
 $envFileKeys = Get-AppEnvKeySet -EnvFile $envFile
+if ($VerifyUpgradeConfig -or $VerifyStartedConfig) {
+  $fallback = Join-Path $resolvedRoot 'docker\app.env'
+  $fallbackKeys = if (Test-Path -LiteralPath $fallback -PathType Leaf) { Get-AppEnvKeySet -EnvFile $fallback } else { @{} }
+  foreach ($key in $UpgradeConfigKeys) {
+    if (!$envFileKeys.ContainsKey($key)) {
+      if ($key -eq 'DATABASE_URL' -or $fallbackKeys.ContainsKey($key)) {
+        throw "PACKAGE_CONFIG_INCOMPLETE: $key must be resolved explicitly in the selected app.env"
+      }
+      Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue
+    }
+  }
+}
 Import-AppEnvFile -EnvFile $envFile
+if ($VerifyUpgradeConfig -or $VerifyStartedConfig) {
+  if ([string]::IsNullOrWhiteSpace($env:DATABASE_URL)) {
+    throw 'PACKAGE_CONFIG_INCOMPLETE: DATABASE_URL is required in the selected app.env'
+  }
+  if ($env:SECRET_PROVIDER -and $env:SECRET_PROVIDER -cne 'env') {
+    throw 'PACKAGE_CONFIG_UNVERIFIED: package apply requires DATABASE_URL from the env provider'
+  }
+}
 Clear-RetiredSensitiveEnvKeysAbsentFromFile -KeyNames $RetiredSensitiveEnvKeys -EnvFileKeys $envFileKeys
 Initialize-WindowsSystemToolPath
 Initialize-WindowsSystemProfileEnv
 
 $ecosystemConfig = Join-Path $resolvedRoot 'ecosystem.config.cjs'
+if ($VerifyUpgradeConfig) {
+  $expectedScriptPath = Join-Path $resolvedRoot 'packages\core-backend\dist\src\index.js'
+  if (!(Test-Path -LiteralPath $expectedScriptPath -PathType Leaf)) { return }
+  $pm2Command = Resolve-Pm2Command -BaseDir $resolvedRoot
+  Assert-Pm2UpgradeConfiguration
+  return
+}
 if (-not (Test-Path $ecosystemConfig)) {
   throw "ecosystem.config.cjs not found under $resolvedRoot"
 }
@@ -426,6 +511,11 @@ else {
       }
     }
   }
+}
+
+if ($VerifyStartedConfig) { Assert-Pm2UpgradeConfiguration -RequireOnline }
+if ($ExpectedEnvHash -and (Get-FileHash -LiteralPath $envFile -Algorithm SHA256).Hash -ne $ExpectedEnvHash) {
+  throw 'PACKAGE_CONFIG_CHANGED: selected app.env changed during PM2 verification'
 }
 
 & $pm2Command save

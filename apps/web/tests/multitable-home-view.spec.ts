@@ -497,11 +497,12 @@ describe('MultitableHomeView', () => {
     })
   })
 
-  it('creates a base with a seeded sheet before opening multitable', async () => {
+  it.each([true, false])('creates a base with the submitted seed=%s choice before opening multitable', async (seed) => {
     mocks.listBases.mockResolvedValue({ bases: [] })
     mocks.listTemplates.mockResolvedValue({ templates: [] })
-    mocks.createBase.mockResolvedValue({ base: { id: 'base_new', name: 'Project Tracker' } })
-    mocks.createSheet.mockResolvedValue({ sheet: { id: 'sheet_new', baseId: 'base_new', name: 'Sheet 1', seeded: true } })
+    let finishBase!: (result: { base: { id: string; name: string } }) => void
+    mocks.createBase.mockReturnValue(new Promise((resolve) => { finishBase = resolve }))
+    mocks.createSheet.mockResolvedValue({ sheet: { id: 'sheet_new', baseId: 'base_new', name: 'Sheet 1', seeded: seed } })
     mocks.loadContext.mockResolvedValue({
       base: { id: 'base_new', name: 'Project Tracker' },
       sheet: { id: 'sheet_new', baseId: 'base_new', name: 'Sheet 1' },
@@ -513,6 +514,14 @@ describe('MultitableHomeView', () => {
     const root = mountView()
     await flushUi()
 
+    const examples = root.querySelector<HTMLInputElement>('.multitable-home__seed-option input')!
+    expect(examples.checked).toBe(true)
+    expect(examples.disabled).toBe(false)
+    if (!seed) examples.click()
+    await flushUi()
+    expect(examples.checked).toBe(seed)
+    expect(root.querySelector('#home-blank-sheet-hint')?.textContent?.trim()).toBe(seed ? undefined : '空白表创建后，请从“字段”管理开始配置。')
+
     const input = root.querySelector('input[aria-label="Base name"]')
     expect(input).toBeInstanceOf(HTMLInputElement)
     ;(input as HTMLInputElement).value = 'Project Tracker'
@@ -522,13 +531,44 @@ describe('MultitableHomeView', () => {
     await flushUi()
 
     expect(mocks.createBase).toHaveBeenCalledWith({ name: 'Project Tracker' })
-    expect(mocks.createSheet).toHaveBeenCalledWith({ baseId: 'base_new', name: 'Sheet 1', seed: true })
+    expect(examples.disabled).toBe(true)
+    expect(mocks.createSheet).not.toHaveBeenCalled()
+    // A late form update must not alter the intent captured before createBase awaits.
+    examples.checked = !seed
+    examples.dispatchEvent(new Event('change'))
+    await flushUi()
+    finishBase({ base: { id: 'base_new', name: 'Project Tracker' } })
+    await flushUi(8)
+    expect(mocks.createSheet).toHaveBeenCalledWith({ baseId: 'base_new', name: 'Sheet 1', seed })
     expect(mocks.loadContext).toHaveBeenCalledWith({ baseId: 'base_new', sheetId: 'sheet_new' })
     expect(mocks.push).toHaveBeenCalledWith({
       name: AppRouteNames.MULTITABLE,
       params: { sheetId: 'sheet_new', viewId: 'view_new' },
       query: { baseId: 'base_new' },
     })
+    expect(examples.disabled).toBe(false)
+  })
+
+  it('does not create a sheet for the old account when the session changes during base creation', async () => {
+    signIn(USER_A)
+    mocks.listBases.mockResolvedValue({ bases: [] })
+    mocks.listTemplates.mockResolvedValue({ templates: [] })
+    let finishBase!: (result: { base: { id: string; name: string } }) => void
+    mocks.createBase.mockReturnValue(new Promise((resolve) => { finishBase = resolve }))
+    const root = mountView()
+    await flushUi()
+    root.querySelector<HTMLInputElement>('.multitable-home__seed-option input')!.click()
+    findButton(root, '创建并打开').click()
+    await flushUi()
+    expect(mocks.createBase).toHaveBeenCalledTimes(1)
+
+    signIn(USER_B)
+    finishBase({ base: { id: 'base_previous_user', name: 'Old session base' } })
+    await flushUi()
+
+    expect(mocks.createSheet).not.toHaveBeenCalled()
+    expect(mocks.loadContext).not.toHaveBeenCalled()
+    expect(mocks.push).not.toHaveBeenCalled()
   })
 
   // #5861 回归锁 —— 「使用模板」在途时的第二下点击不许再打一次 installTemplate。

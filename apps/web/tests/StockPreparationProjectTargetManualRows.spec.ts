@@ -346,6 +346,27 @@ describe('MR-PANEL — the section for an ADMIN', () => {
     expect(testid(root, 'stock-prep-project-manual-rows-archived')).toBeNull()
   })
 
+  it('confirms the drawing number setting for this project and leaves the manual-row switch available', async () => {
+    const { root, api } = mountSection(wire())
+    vi.mocked(api.set).mockResolvedValue(clampStockPrepManualRowsSetResult({
+      ...wire(), allowUnnumberedParents: true, written: true, changed: true,
+    })!)
+    await flush()
+    ;(testid(root, 'stock-prep-unnumbered-parent-set') as HTMLButtonElement).click()
+    await flush()
+    const input = testid(root, 'stock-prep-project-manual-rows-input') as HTMLInputElement
+    const confirm = testid(root, 'stock-prep-project-manual-rows-confirm') as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+    input.value = PROJECT
+    input.dispatchEvent(new Event('input'))
+    await flush()
+    confirm.click()
+    await flush()
+    expect(api.set).toHaveBeenCalledWith(PROJECT, PROJECT, 'allowed', 'unnumberedParents')
+    expect(testid(root, 'stock-prep-unnumbered-parent-set')?.textContent).toContain('关闭无图号父组件')
+    expect(testid(root, 'stock-prep-project-manual-rows-status')?.dataset.policySource).toBe('default')
+  })
+
   it('the typed confirmation: confirm disabled until the number matches; the POST read-back replaces the line; the result says so', async () => {
     const { root, api } = mountSection(wire())
     await flush()
@@ -958,7 +979,7 @@ describe('MR-COPY — the sentences', () => {
   })
 
   it('the audit modes: both switch modes read their own line under project_fields_update; the S3 mode keeps the action line; the action table is unchanged', () => {
-    expect(Object.keys(STOCK_PREP_AUDIT_ACTION_MODE_PLAIN.project_fields_update).sort()).toEqual(['manual_rows_allowed', 'manual_rows_disabled', 'pull_batch_settings_sheet_updated', 'pull_batch_settings_tenant_updated'])
+    expect(Object.keys(STOCK_PREP_AUDIT_ACTION_MODE_PLAIN.project_fields_update).sort()).toEqual(['manual_rows_allowed', 'manual_rows_disabled', 'manual_unnumbered_parents', 'pull_batch_settings_sheet_updated', 'pull_batch_settings_tenant_updated'])
     expect(stockPrepAuditActionPlain('project_fields_update', 'manual_rows_allowed')!.zh).toContain('打开了「允许人工补充行」')
     expect(stockPrepAuditActionPlain('project_fields_update', 'manual_rows_disabled')!.zh).toContain('关闭了「允许人工补充行」')
     expect(stockPrepAuditActionPlain('project_fields_update', 'updated')).toBe(STOCK_PREP_AUDIT_ACTION_PLAIN.project_fields_update)
