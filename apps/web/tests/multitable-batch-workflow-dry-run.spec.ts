@@ -93,6 +93,50 @@ describe('table configuration rehearsal', () => {
     expect(button.disabled).toBe(true); expect(host.textContent).toContain('Save your configuration changes')
   })
 
+  it('refreshes newly published workflows without replacing unsaved table settings or rebinding handler overrides', async () => {
+    const api = client()
+    Object.assign(api, {
+      getBatchResultConfig: vi.fn().mockResolvedValue({ ...config(), handlerResults: { definitionId: 'definition-1', byNode: { handle: [] } } }),
+      listApprovalTemplates: vi.fn().mockResolvedValue({ data: [{ id: 'flow', name: 'Flow' }] }),
+      getBatchWorkflowTemplate: vi.fn().mockResolvedValue({ supportsOwners: true, definitionId: 'definition-1', template: { approvalGraph: { nodes: [{ key: 'handle', name: 'Handle', type: 'handler' }] } } }),
+    })
+    mount(Config, { sheetId: 'sheet', selectedIds: ['a'], fields: [{ id: 'person', name: 'Owners', type: 'person' }, { id: 'result', name: 'Result', type: 'longText' }], client: api })
+    const details = host.querySelector('details')!; details.open = true; details.dispatchEvent(new Event('toggle')); await flush()
+    const result = host.querySelector<HTMLInputElement>('.batch-result-config__field input')!
+    result.click(); await flush()
+    vi.mocked(api.listApprovalTemplates).mockResolvedValue({ data: [{ id: 'flow', name: 'Flow' }, { id: 'new-flow', name: 'Newly published' }] } as never)
+    vi.mocked(api.getBatchWorkflowTemplate).mockResolvedValue({ supportsOwners: true, definitionId: 'definition-2', template: { approvalGraph: { nodes: [{ key: 'handle', name: 'Handle', type: 'handler' }] } } } as never)
+    host.querySelector<HTMLButtonElement>('[data-testid="batch-config-refresh-templates"]')!.click(); await flush()
+    expect(host.querySelector<HTMLSelectElement>('[data-testid="batch-config-template"]')!.textContent).toContain('Newly published')
+    expect(host.querySelector<HTMLSelectElement>('[data-testid="batch-config-template"]')!.value).toBe('flow')
+    expect(host.querySelector<HTMLSelectElement>('[data-testid="batch-config-owner"]')!.value).toBe('person')
+    expect(host.querySelector<HTMLInputElement>('.batch-result-config__groups input')!.checked).toBe(true)
+    expect(result.checked).toBe(false)
+    expect(api.getBatchResultConfig).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toContain('bound to a different published version')
+    expect(host.textContent).toContain('Save your configuration changes')
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="batch-config-dry-run"]')!.disabled).toBe(true)
+    expect([...host.querySelectorAll('button')].find(button => button.textContent === 'Save configuration')!.disabled).toBe(true)
+  })
+
+  it('retries a failed workflow refresh while keeping the selected workflow and unsaved results', async () => {
+    const api = client()
+    Object.assign(api, { getBatchResultConfig: vi.fn().mockResolvedValue(config()), listApprovalTemplates: vi.fn().mockResolvedValue({ data: [{ id: 'flow', name: 'Flow' }] }), getBatchWorkflowTemplate: vi.fn().mockResolvedValue({ supportsOwners: true }) })
+    mount(Config, { sheetId: 'sheet', fields: [{ id: 'person', name: 'Owners', type: 'person' }, { id: 'result', name: 'Result', type: 'longText' }], client: api })
+    const details = host.querySelector('details')!; details.open = true; details.dispatchEvent(new Event('toggle')); await flush()
+    host.querySelector<HTMLInputElement>('.batch-result-config__field input')!.click(); await flush()
+    const refresh = host.querySelector<HTMLButtonElement>('[data-testid="batch-config-refresh-templates"]')!
+    vi.mocked(api.listApprovalTemplates).mockRejectedValueOnce(new Error('offline'))
+    refresh.click(); await flush()
+    expect(host.textContent).toContain('Refresh workflows to retry')
+    expect(refresh.disabled).toBe(false)
+    refresh.click(); await flush()
+    expect(host.textContent).not.toContain('Refresh workflows to retry')
+    expect(host.querySelector<HTMLSelectElement>('[data-testid="batch-config-template"]')!.value).toBe('flow')
+    expect(host.querySelector<HTMLInputElement>('.batch-result-config__field input')!.checked).toBe(false)
+    expect(api.getBatchResultConfig).toHaveBeenCalledTimes(1)
+  })
+
   it('reads the explicit active form and carries rehearsal requests through the client without a send call', async () => {
     const api = new MultitableApiClient()
     const fetch = vi.spyOn(api as unknown as { fetch: (path: string, init?: RequestInit) => Promise<Response> }, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: { definitionId: 'definition', template: { id: 'flow', activeVersionId: 'active', latestVersionId: 'draft', servedVersionId: 'active', formSchema: { fields: [{ id: 'old', type: 'text', label: 'Published field' }] } } } }))).mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: outcome() })))
