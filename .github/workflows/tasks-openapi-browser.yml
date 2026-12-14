@@ -69,7 +69,8 @@ jobs:
           RBAC_OPTIONAL: ''
         run: |
           set -euo pipefail
-          export JWT_SECRET="$(openssl rand -hex 32)"
+          JWT_SECRET="$(openssl rand -hex 32)"
+          export JWT_SECRET
           echo "::add-mask::$JWT_SECRET"
           log="$(mktemp)"
           trap 'rm -f "$log"' EXIT

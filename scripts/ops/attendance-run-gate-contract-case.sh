@@ -98,6 +98,9 @@ if [[ "$CASE_ID" == "strict" ]]; then
     ./scripts/ops/attendance-auth-scripts.test.mjs \
     ./scripts/ops/resolve-attendance-smoke-token.test.mjs
 
+  info "running branch policy and nightly dispatch contracts"
+  node --test ./scripts/ops/attendance-branch-token-fallback-workflow-contract.test.mjs
+
   info "running strict import advanced-panel contract"
   node --test ./scripts/ops/attendance-strict-import-advanced-contract.test.mjs
 

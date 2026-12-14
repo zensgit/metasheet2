@@ -97,6 +97,7 @@ export interface ApprovalNodeSourceEdit {
   fieldPermissions?: NodeFieldPermission[]
   // Lock-3 §1.1 — handler-only. `handlerMode` absent ≡ 'all'; `opinionRequired` absent ≡ false.
   handlerMode?: HandlerMode
+  handlerWorkMode?: HandlerNodeConfig['handlerWorkMode']
   opinionRequired?: boolean
   // P1-C (T1-1) node-level SLA timeout — approval-node-only (§1.2 forbids `timeout` on a handler).
   // `undefined` = untouched (the seeded/preserved value, if any); `null` = explicitly cleared by the
@@ -561,6 +562,7 @@ export function approvalNodeEditsFromGraph(graph: ApprovalGraph | undefined): Ap
         nodeType: 'handler',
         assigneeSources: cloneJson(handlerConfig.assigneeSources),
         ...(handlerConfig.handlerMode !== undefined ? { handlerMode: handlerConfig.handlerMode } : {}),
+        ...(handlerConfig.handlerWorkMode !== undefined ? { handlerWorkMode: handlerConfig.handlerWorkMode } : {}),
         ...(handlerConfig.opinionRequired !== undefined ? { opinionRequired: handlerConfig.opinionRequired } : {}),
         ...(handlerConfig.fieldPermissions !== undefined ? { fieldPermissions: cloneJson(handlerConfig.fieldPermissions) } : {}),
         // Lock-5 §1.6: a handler carries the narrowed policy; seeding is identity here too.
@@ -632,6 +634,7 @@ export function applyApprovalNodeEditsToGraph(graph: ApprovalGraph, edits: Appro
       const config: Record<string, unknown> = { ...originalConfig, assigneeSources: cloneJson(edit.assigneeSources) }
       if (edit.handlerMode !== undefined) config.handlerMode = edit.handlerMode
       else delete config.handlerMode
+      if (edit.handlerWorkMode !== undefined) config.handlerWorkMode = edit.handlerWorkMode
       if (edit.opinionRequired !== undefined) config.opinionRequired = edit.opinionRequired
       else delete config.opinionRequired
       if (edit.fieldPermissions !== undefined && edit.fieldPermissions.length > 0) config.fieldPermissions = cloneJson(edit.fieldPermissions)
@@ -827,6 +830,22 @@ export function validateApprovalNodeEdits(
       // Lock-3 §1.1: handlerMode ∈ {'all','any'}; handler edits never carry approval-node keys.
       if (edit.handlerMode !== undefined && !(['all', 'any'] as const).includes(edit.handlerMode)) {
         errors.push(`办理节点 ${edit.nodeKey} 的办理模式无效`)
+      }
+      if (edit.handlerWorkMode === 'independent') {
+        if (edit.handlerMode === 'any') errors.push(`办理节点 ${edit.nodeKey} 的独立并行办理需全员提交`)
+        const [source] = edit.assigneeSources
+        const fixed = source.kind === 'static_user' && source.userIds.length >= 2
+          && source.userIds.every(id => id.trim().length > 0)
+          && new Set(source.userIds.map(id => id.trim())).size === source.userIds.length
+        if (edit.assigneeSources.length !== 1 || (!fixed && source.kind !== 'form_field_user')) {
+          errors.push(`办理节点 ${edit.nodeKey} 的独立并行办理只能选择至少两位不同的指定人员，或一个表单用户字段`)
+        }
+        if (source.kind === 'form_field_user' && edit.fieldPermissions?.some(permission =>
+          permission.fieldId.trim() === source.fieldId.trim() && (permission.access === 'editable' || permission.access === 'required'))) {
+          errors.push(`办理节点 ${edit.nodeKey} 的独立并行办理不能修改办理人来源字段`)
+        }
+      } else if (edit.handlerWorkMode !== undefined) {
+        errors.push(`办理节点 ${edit.nodeKey} 的办理方式无效`)
       }
       // Fix-round follow-up (gate P2-2's handler/nodeType note): mirrors backend
       // `APPROVAL_HANDLER_CONFIG_INVALID` (ApprovalProductService.ts :2449) — `timeout`/

@@ -253,7 +253,7 @@ describe('approval history routing', () => {
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ '?column?': 1 }] })
-      .mockResolvedValueOnce({ rows: [{ c: 5 }] })
+      .mockResolvedValueOnce({ rows: [{ c: 8 }] })
       .mockResolvedValueOnce({
         rows: [
           { id: 'r-human', action: 'approve', actor_id: 'u1', history_node_key_raw: 'approval_1', history_auto_approved_raw: null },
@@ -261,6 +261,9 @@ describe('approval history routing', () => {
           { id: 'r-odd-auto', action: 'approve', actor_id: 'u2', history_node_key_raw: 'approval_3', history_auto_approved_raw: 'true' },
           { id: 'r-odd-key', action: 'comment', actor_id: 'u3', history_node_key_raw: 42, history_auto_approved_raw: false },
           { id: 'r-blank-key', action: 'comment', actor_id: 'u4', history_node_key_raw: '   ', history_auto_approved_raw: 1 },
+          { id: 'r-auto-handle', action: 'handle', actor_id: 'system:handler-dedup', history_handler_reason_raw: 'handler-dedup-historical' },
+          { id: 'r-private-reason', action: 'handle', actor_id: 'u1', history_handler_reason_raw: 'private-internal-reason' },
+          { id: 'r-other-action', action: 'approve', actor_id: 'u1', history_handler_reason_raw: 'handler-dedup-adjacent' },
         ],
       })
 
@@ -271,6 +274,9 @@ describe('approval history routing', () => {
     const byId = new Map(items.map((item) => [item.id, item]))
     expect(byId.get('r-human')?.metadata).toEqual({ nodeKey: 'approval_1' })
     expect(byId.get('r-auto')?.metadata).toEqual({ nodeKey: 'approval_2', autoApproved: true })
+    expect(byId.get('r-auto-handle')?.metadata).toEqual({ reason: 'handler-dedup-historical' })
+    expect(byId.get('r-private-reason')).not.toHaveProperty('metadata')
+    expect(byId.get('r-other-action')).not.toHaveProperty('metadata')
     // Only the boolean true crosses; a string 'true' or a number is dropped.
     expect(byId.get('r-odd-auto')?.metadata).toEqual({ nodeKey: 'approval_3' })
     // A non-string or blank node key is dropped; with nothing left, no metadata key at all.

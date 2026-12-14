@@ -254,6 +254,8 @@ export interface AttendanceRequestOperationContextV1 {
 }
 
 export interface AttendanceRequestOperationAdapterV1<TState = unknown> {
+  /** Optional in-memory observer. The row's posture is known before fresh preparation can fail. */
+  observeFreshWritePosture?(posture: NonNullable<AttendanceRequestOperationContextV1['acceptedWritePosture']>): void
   /**
    * Read-only identity projection used by stable-ID preflight. It may read only
    * durable route identity (for example request org/subject), never mutable
@@ -829,9 +831,14 @@ async function runRequestOperationProtocolV1(
             external: mode?.externalTransaction === true,
           })
 
-          const prepareTimezone = () => adapter.prepareFreshTimezoneContext?.(
-            shapedTrx,identityPrepared,input.routeInput,operation,
-          )
+          const prepareTimezone = (posture: NonNullable<AttendanceRequestOperationContextV1['acceptedWritePosture']>) => {
+            try {
+              adapter.observeFreshWritePosture?.(posture)
+            } catch {
+              // Observation cannot refuse a business operation.
+            }
+            return adapter.prepareFreshTimezoneContext?.(shapedTrx,identityPrepared,input.routeInput,operation)
+          }
 
           let canonicalOrg = true
           try {
@@ -863,7 +870,7 @@ async function runRequestOperationProtocolV1(
           if (!canonicalOrg) {
             if (input.operationId !== null) fail('W4C3B_REQUEST_ORG_OUTSIDE_W4_DOMAIN')
             const verifyScheduleSource = await takeTripPrefix()
-            const verifyTimezone = await prepareTimezone()
+            const verifyTimezone = await prepareTimezone('legacy_projection_only')
             const legacyPrepared = await adapter.prepare(shapedTrx,input.routeInput,operation)
             const result = await adapter.execute(shapedTrx, legacyPrepared, Object.freeze({
               ...operation,
@@ -892,7 +899,7 @@ async function runRequestOperationProtocolV1(
             }
             if (posture.writePosture === 'legacy_projection_only') {
               const verifyScheduleSource = await takeTripPrefix()
-              const verifyTimezone = await prepareTimezone()
+              const verifyTimezone = await prepareTimezone('legacy_projection_only')
               const legacyPrepared = await adapter.prepare(shapedTrx,input.routeInput,operation)
               const result = await adapter.execute(shapedTrx, legacyPrepared, Object.freeze({
                 ...operation,
@@ -933,7 +940,7 @@ async function runRequestOperationProtocolV1(
           }
 
           const verifyScheduleSource = await takeTripPrefix()
-          const verifyTimezone = await prepareTimezone()
+          const verifyTimezone = await prepareTimezone(preflight.org.acceptedWritePosture)
           const prepared = await adapter.prepare(shapedTrx,input.routeInput,operation)
           if (input.operationId !== null && !preparedIdentityCongruent(identityPrepared, prepared)) {
             fail('W4C3B_REQUEST_IDENTITY_CHANGED', 409)

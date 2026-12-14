@@ -1,6 +1,7 @@
 import { ApprovalApiError } from './api'
 
 const AUTHORING_ERROR_MESSAGES: Readonly<Record<string, string>> = {
+  APPROVAL_TEMPLATE_REVISION_CONFLICT: '流程已被其他人修改或发布。当前填写内容已保留，请重新读取最新配置后再修改。',
   APPROVAL_ASSIGNEE_PARALLEL_DYNAMIC_CONFLICT: '多个并行分支的审批人可能重复，请调整审批人配置后重试',
   APPROVAL_CONDITION_BRANCH_RULES_EMPTY: '条件分支必须配置条件，默认分支请使用“其他情况”',
   APPROVAL_CONDITION_FORMULA_STATIC: '条件公式必须引用表单或发起人数据',

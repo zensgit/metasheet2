@@ -37,8 +37,9 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import ts from 'typescript'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { importEdgeViolations } from '../helpers/import-edge-allowlist'
 import { PRIVILEGE_GRANT_SOURCE_TABLES } from '../../src/auth/security-action-privilege'
 import {
@@ -88,6 +89,14 @@ import {
   tally,
 } from '../helpers/authorization-input-scan'
 import type { DynamicTarget, LiteralWrite } from '../helpers/authorization-input-scan'
+
+// Vitest 1.x debounces reporter updates for 10 ms. Give it time to flush results
+// during this CPU-bound suite, before a long sequence of scans starves worker IPC.
+let completedScans = 0
+afterEach(() => {
+  completedScans += 1
+  if (completedScans % 8 === 0) return delay(20)
+})
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..')
 const SRC = 'packages/core-backend/src'
@@ -1749,11 +1758,16 @@ function identitySlotProblems(file: string, source: string): string[] {
   const identityShared = "SELECT pg_advisory_xact_lock_shared(hashtext('directory:identity-maintenance'))"
   const identityExclusive = "SELECT pg_advisory_xact_lock(hashtext('directory:identity-maintenance'))"
   const identitySites: Array<{ literal: string; owner: string | undefined }> = []
+  const identitySourceUses: string[] = []
+  const identitySourceHelper = `${SRC}/directory/identity-source-lock.ts`
   let helperCalls = 0
   let identityUse = false
   const identityUses: ts.Node[] = []
   let sourceHelperImport = false
   const visit = (node: ts.Node) => {
+    if (ts.isIdentifier(node) && node.text === 'lockDirectoryIdentitySources') {
+      identitySourceUses.push(node.parent.getText(tree))
+    }
     if (ts.isStringLiteralLike(node) && node.text.includes('directory:identity-maintenance')) {
       const sql = blankSqlComments(node.text)
       const calls = sql.includes('directory:identity-maintenance') ? sql.matchAll(/\bpg_(?:try_)?advisory_(?:xact_)?lock(?:_shared)?\b/gi) : []
@@ -1775,7 +1789,7 @@ function identitySlotProblems(file: string, source: string): string[] {
     // Administrator confirmation uses the target integration's sync lock before retaining an owner.
     [`${SRC}/directory/account-owner-review.ts`]: 1,
     [`${SRC}/directory/connection-disable.ts`]: 2,
-    [`${SRC}/directory/controlled-handover.ts`]: 1,
+    [identitySourceHelper]: 1,
     [`${SRC}/directory/org-transfer-service.ts`]: 2,
     [`${SRC}/directory/directory-sync.ts`]: 1,
     [`${SRC}/directory/source-sync-freeze-lock.ts`]: 0,
@@ -1784,10 +1798,10 @@ function identitySlotProblems(file: string, source: string): string[] {
     if (identitySites.length !== 1 || identitySites[0].literal !== identityShared || identitySites[0].owner !== 'acquireLocks') problems.push('central shared R2 shape')
     if (!source.includes('await acquireSourceSyncFreezeLock({ query }, sourceId)')) problems.push('central R2F helper shape')
   } else {
-    const legacyOwner = file === `${SRC}/auth/dingtalk-identity-repair.ts` ? 'lock'
-      : file === `${SRC}/directory/controlled-handover.ts` ? 'lockPair' : undefined
-    if (legacyOwner) {
-      if (identitySites.length !== 1 || identitySites[0].literal !== identityExclusive || identitySites[0].owner !== legacyOwner) problems.push('legacy R2 shape')
+    const exclusiveOwner = file === `${SRC}/auth/dingtalk-identity-repair.ts` ? 'lock'
+      : file === identitySourceHelper ? 'lockDirectoryIdentitySources' : undefined
+    if (exclusiveOwner) {
+      if (identitySites.length !== 1 || identitySites[0].literal !== identityExclusive || identitySites[0].owner !== exclusiveOwner) problems.push('legacy R2 shape')
     } else if (identitySites.length !== 0) problems.push('identity R2 bypass')
   }
   if (file === ADMIN_GRANT_RECEIVING_READER_MODULE) problems.push(...preparedReaderIdentityProblems(tree, identityUses))
@@ -1795,12 +1809,33 @@ function identitySlotProblems(file: string, source: string): string[] {
   else if (file === ENTRY_OPTION_PORTS[0].file || file === ENTRY_OPTION_PORTS[2].file) problems.push(...entryPortIdentityProblems(file, source))
   else if (identityUse && file !== LOCK_MODULE && file !== ROLE_PLAN_MODULE) problems.push('identity slot production caller')
   if (helperCalls !== (helperSites[file] ?? 0) || (sourceHelperImport && !Object.hasOwn(helperSites, file))) problems.push('source helper sites')
+  if (file === identitySourceHelper) {
+    const locks = tree.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === 'lockDirectoryIdentitySources')
+    const statements = locks?.body?.statements.map(s => s.getText(tree))
+    if (identitySourceUses.length !== 1 || statements?.length !== 2 || statements[0] !== `await client.query("${identityExclusive}")`
+      || statements[1] !== 'for (const id of [...new Set(sourceIds)].sort()) await acquireSourceSyncFreezeLock(client, id)') problems.push('identity source lock order')
+  } else {
+    const calls: Record<string, string> = {
+      [`${SRC}/directory/controlled-handover.ts`]: 'lockDirectoryIdentitySources(c, [p.sourceIntegrationId, p.targetIntegrationId])',
+      [`${SRC}/directory/single-member-intake.ts`]: 'lockDirectoryIdentitySources(client, pair)',
+    }
+    const expected = calls[file] ? ['lockDirectoryIdentitySources', calls[file]] : []
+    if (identitySourceUses.length !== expected.length || identitySourceUses.some((use, i) => use !== expected[i])) problems.push('identity source lock callers')
+  }
   return problems
 }
 
 describe('identity slot acquisition is central and closed', () => {
   it('accepts the coherent production baseline', () => {
     for (const file of productionFiles) expect(identitySlotProblems(file, read(file)), file).toEqual([])
+  })
+
+  it('rejects a reordered maintenance lock, an omitted source, or an unregistered maintenance caller', () => {
+    const helper = `${SRC}/directory/identity-source-lock.ts`
+    const intake = `${SRC}/directory/single-member-intake.ts`
+    expect(identitySlotProblems(helper, read(helper).replace('[...new Set(sourceIds)].sort()', 'sourceIds'))).toContain('identity source lock order')
+    expect(identitySlotProblems(intake, read(intake).replace('lockDirectoryIdentitySources(client, pair)', 'lockDirectoryIdentitySources(client, [integrationId])'))).toContain('identity source lock callers')
+    expect(identitySlotProblems('other.ts', 'const alias = lockDirectoryIdentitySources')).toContain('identity source lock callers')
   })
 
   it('requires exactly one source sync lock in account ownership review', () => {

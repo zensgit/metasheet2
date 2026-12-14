@@ -297,6 +297,8 @@ export interface ApprovalNode {
 export interface HandlerNodeConfig {
   assigneeSources: ApprovalAssigneeSource[]
   handlerMode?: HandlerMode
+  /** Each handler submits a personal result. The shared form stays unchanged. */
+  handlerWorkMode?: 'independent'
   /** 办理意见; absent ≡ false (corpus C-7 default / OD-L3-3(a)). */
   opinionRequired?: boolean
   fieldPermissions?: NodeFieldPermission[]
@@ -755,10 +757,13 @@ export interface ApprovalGraph {
   edges: ApprovalEdge[]
 }
 
+export type HandlerDedupPolicy = 'none' | 'adjacent' | 'historical'
+
 export interface RuntimePolicy {
   allowRevoke: boolean
   revokeBeforeNodeKeys?: string[]
   autoApproval?: AutoApprovalPolicy
+  handlerDedup?: HandlerDedupPolicy
 }
 
 export interface AutoApprovalPolicy {
@@ -817,6 +822,8 @@ export interface FormFieldVisibilityRule {
 }
 
 export interface FormField {
+  /** Authoring hint only; required and node permissions control runtime validation. */
+  simpleWorkflowStage?: 'request' | 'handling'
   id: string
   type: FormFieldType
   label: string
@@ -978,6 +985,7 @@ export interface ApprovalAssignmentDTO {
 
 export interface UnifiedApprovalDTO {
   id: string
+  attendanceRequestId?: string | null
   sourceSystem: string
   externalApprovalId: string | null
   workflowKey: string | null
@@ -1149,10 +1157,11 @@ export interface ApprovalActionRequest {
    * version the write lands on. Passing it here makes it a real precondition again: the check and
    * the write happen in ONE transaction under ONE lock, the way the doors' inline DML used to.
    *
-   * Absent ⇒ no version check at all (`/actions`, the DingTalk card wrapper and the after-sales
-   * bridge have no version concept and never set it) — byte-identical to today for them.
+   * Callers that omit this precondition retain their existing behavior.
    */
   expectedVersion?: number
+  /** Version displayed by the handler form, checked under the instance lock after action eligibility. */
+  handlerVersion?: number
 }
 
 export interface ApprovalTemplateListItemDTO {
@@ -1185,6 +1194,7 @@ export interface ApprovalTemplateListItemDTO {
 }
 
 export interface ApprovalTemplateDetailDTO extends ApprovalTemplateListItemDTO {
+  revision: string
   formSchema: FormSchema
   approvalGraph: ApprovalGraph
   /**
@@ -1224,6 +1234,8 @@ export interface CreateApprovalTemplateRequest {
 }
 
 export interface UpdateApprovalTemplateRequest {
+  /** Optional compare-and-swap token from the template detail; checked under its row lock. */
+  expectedRevision?: string
   key?: string
   name?: string
   description?: string | null
@@ -1243,6 +1255,7 @@ export interface UpdateApprovalTemplateRequest {
 }
 
 export interface PublishApprovalTemplateRequest {
+  expectedRevision?: string
   policy: RuntimePolicy
   /**
    * B3-09 (模板治理 — 发布说明): optional free-text note captured on THIS publish action and

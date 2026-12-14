@@ -132,6 +132,13 @@ function buildParentIndex(rows) {
     const sourceId = optionalString(row && row.componentSourceId)
     if (sourceId && !index.has(sourceId)) index.set(sourceId, row)
   }
+  const positions = new Map()
+  if (rows.some(row => row?.sourceRelationship)) {
+    for (const row of rows) {
+      if (row?.idempotencyKey) positions.set(row.idempotencyKey, positions.has(row.idempotencyKey) ? null : row)
+    }
+  }
+  index.parentOccurrence = key => positions.get(key)
   return index
 }
 
@@ -146,6 +153,7 @@ function sourceIdentity(row) {
     material: optionalString(row && row.material),
     parentSourceId: optionalString(row && row.parentSourceId),
     path: optionalString(row && row.path),
+    ...(row?.sourceRelationship ? { sourceRelationship: row.sourceRelationship } : {}),
     rawQuantity: firstNumber(row, ['rawQuantity']),
     totalQuantity: firstNumber(row, ['totalQuantity']),
   }
@@ -165,9 +173,9 @@ function snapshotLineIdFor(snapshotBatchId, pathKey, fallbackSeed) {
 }
 
 function toSnapshotLine({ row, parentIndex, snapshotBatchId, defaultDesignUnit }) {
-  const pathKey = firstValue(row, ['pathKey', 'path', 'bomPath'])
+  const pathKey = row.sourceRelationship ? row.idempotencyKey : firstValue(row, ['pathKey', 'path', 'bomPath'])
   const parentSourceId = optionalString(row && row.parentSourceId)
-  const parent = parentSourceId ? parentIndex.get(parentSourceId) : null
+  const parent = row.sourceRelationship ? parentIndex.parentOccurrence(row.parentOccurrenceKey) : parentIndex.get(parentSourceId)
   const snapshotLineId = firstValue(row, ['snapshotLineId']) ||
     snapshotLineIdFor(snapshotBatchId, pathKey, stableJson(sourceIdentity(row)))
   return clean({

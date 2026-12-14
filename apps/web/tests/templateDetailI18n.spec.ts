@@ -48,6 +48,7 @@ import {
 } from 'vue'
 import { useLocale } from '../src/composables/useLocale'
 import { ZH, EN, MAP_PAIRS } from '../src/views/approval/templateDetailLabels'
+import { buildSimpleWorkflow, newSimpleWorkflow, SIMPLE_WORKFLOW_POLICY } from '../src/approvals/simpleWorkflow'
 
 const pushSpy = vi.fn().mockResolvedValue(undefined)
 
@@ -597,6 +598,49 @@ describe('TemplateDetailView — i18n retrofit (report item O-8 continuation, PR
     expect(root.querySelector('.ms-page-header__back')?.textContent).toContain('返回表单列表')
     expect(root.querySelector('[data-domain="approvalTemplate"]')?.textContent).toBe('已发布')
     expect(root.querySelector('.template-detail__section h2')?.textContent).toBe('表单字段')
+  })
+
+  it('labels each native serial leg, independent submissions and joint handling in both locales', async () => {
+    const draft = newSimpleWorkflow()
+    draft.name = 'Equipment request'
+    draft.steps[0].userIds = ['first', 'second']
+    draft.steps.push(
+      { ...draft.steps[0], id: 'verify', workMode: 'serial' },
+      { ...draft.steps[0], id: 'review', workMode: 'independent' },
+    )
+    mockActiveTemplate.value = buildTemplate({ ...buildSimpleWorkflow(draft), policy: SIMPLE_WORKFLOW_POLICY })
+    setLocale('zh-CN')
+    const root = await mountView()
+    const modes = () => [...root.querySelectorAll('.template-detail__node-mode')].map(item => item.textContent)
+    expect(modes()).toEqual(['多人共同办理', '串行办理', '串行办理', '独立并行'])
+    setLocale('en')
+    await nextTick()
+    expect(modes()).toEqual(['Joint handling', 'Sequential handling', 'Sequential handling', 'Independent parallel handling'])
+    mockActiveTemplate.value.policy = { ...SIMPLE_WORKFLOW_POLICY, allowRevoke: false }
+    await nextTick()
+    expect(root.querySelector('[data-testid="template-detail-simple-edit-button"]')).toBeNull()
+    expect(modes()).toEqual(['Independent parallel handling'])
+  })
+
+  it('localizes simple editing for a compatible workflow when the shell locale changes', async () => {
+    const draft = newSimpleWorkflow()
+    draft.name = 'Equipment request'
+    draft.steps[0].userIds = ['handler']
+    mockActiveTemplate.value = buildTemplate({ ...buildSimpleWorkflow(draft), policy: SIMPLE_WORKFLOW_POLICY })
+    setLocale('zh-CN')
+    const root = await mountView()
+    const simpleEdit = root.querySelector<HTMLButtonElement>('[data-testid="template-detail-simple-edit-button"]')!
+    expect(simpleEdit.textContent).toBe('简易编辑')
+
+    setLocale('en')
+    await nextTick()
+    expect(simpleEdit.textContent).toBe('Simple edit')
+    simpleEdit.click()
+    expect(pushSpy).toHaveBeenCalledWith('/approval-templates/tpl-1/simple-edit')
+
+    setLocale('zh-CN')
+    await nextTick()
+    expect(simpleEdit.textContent).toBe('简易编辑')
   })
 
   it('category edit: save toast and validation-free empty-clear toast follow the locale', async () => {
