@@ -9,6 +9,31 @@ const single = { replyDateFrom: '2026-12-13', replyDateTo: '2026-12-13' }
 
 describe('purchase query language on the project board', () => {
   it.each([
+    '其中既没回复也没完成的有几条？',
+    '那其中又未完成又未回复的有多少行？',
+    'How many of those are both unanswered and unfinished?',
+    'How many among them are both incomplete and unanswered?',
+  ])('intersects both statuses within the previous scope for %s', text => {
+    expect(routeBoardQuestion(text).kind).toBe('unrecognized')
+    const command = parsePurchaseQuery(text, true)
+    expect(command).toEqual({ kind: 'refine', status: 'unanswered_unfinished_purchases', filters: {}, showCount: true })
+    if (command?.kind !== 'refine') throw new Error('expected refinement')
+    const start: PurchaseConversation = { intent: 'all_purchases', filters: { ...supplier, ...interval }, history: [], showCount: false }
+    const next = nextPurchaseRead(start, command, true)
+    if (typeof next === 'string') throw new Error(next)
+    expect(next.filters).toEqual(start.filters)
+    expect(nextPurchaseRead(next, 'undo_filter', false)).toEqual(start)
+  })
+
+  it.each([
+    '其中未回复或未完成的有几条？',
+    'How many of those are both unanswered and unanswered?',
+    'Which of those are both incomplete and unanswered last week?',
+  ])('does not broaden an unsupported combination for %s', text => {
+    expect(parsePurchaseQuery(text, true)).toEqual({ kind: 'clarify' })
+  })
+
+  it.each([
     ['未完成的外购件，供应商为“星河”，回复日期从2026-12-01到2026-12-13有几条？', 'unfinished_purchases', { ...supplier, ...interval }, true],
     ['回复日期为2026-12-13的外购件中，供应商是“星河”的还有多少条没回复？', 'unanswered_purchases', { ...supplier, ...single }, true],
     ['请列出采购订单里回复日期为2026-12-13且供应商为“星河”且未完成的', 'unfinished_purchases', { ...supplier, ...single }, false],

@@ -255,6 +255,36 @@ describe('project board assistant', () => {
       expect(unexpectedRequest).not.toHaveBeenCalled()
     })
 
+    it('reuses only a short-lived proposed intent, rechecking board access on every turn', async () => {
+      read.mockResolvedValue({ ...board(), fillTarget: target })
+      unexpectedRequest.mockResolvedValue({ available: true, intent: 'unfinished_purchases' })
+      const { ask, root } = await openPanel(target)
+      const wait = async () => {
+        await nextTick()
+        await vi.waitFor(() => expect(root.querySelector('[data-testid=purchase-suggestion]')).toBeTruthy())
+      }
+      ask('show purchases needing attention')
+      await wait()
+      ask('Could you show purchases needing attention?')
+      await wait()
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(unexpectedRequest).toHaveBeenCalledTimes(1)
+      ask('show purchases needing attention today')
+      await wait()
+      expect(unexpectedRequest).toHaveBeenCalledTimes(2)
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 130_000)
+      try {
+        ask('show purchases needing attention')
+        await wait()
+        expect(unexpectedRequest).toHaveBeenCalledTimes(3)
+      } finally { clock.mockRestore() }
+      read.mockRejectedValueOnce(new Error('revoked'))
+      ask('show purchases needing attention')
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(5))
+      expect(root.querySelector('[data-testid=purchase-suggestion]')).toBeNull()
+      expect(followUp).not.toHaveBeenCalled()
+    })
+
     it.each([
       'Which parts have we not flagged as purchased?',
       'How many items have not been marked as purchased yet?',

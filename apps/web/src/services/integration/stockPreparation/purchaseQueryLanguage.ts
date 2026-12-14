@@ -51,7 +51,12 @@ function readStatus(parts: string[]): AssistantPurchaseQuery['intent'] | undefin
   const [value = '', extra] = parts.filter(Boolean)
   if (extra) return
   if (/^(?:全部|所有|all)?$/.test(value)) return 'all_purchases'
-  const states = value.split(/(?:并)?且| and /).map(state => state.replace(/^(?:还|仍然|仍)|^still /, ''))
+  // Paired conjunctions apply only to the two statuses. A disjunction,
+  // repeated status or additional predicate must not become an intersection.
+  const paired = value
+    .replace(/^(?:既|又)((?:没(?:有)?|未)(?:回复|完成))(?:也|又)((?:没(?:有)?|未)(?:回复|完成))$/, '$1且$2')
+    .replace(/^both (unanswered|unfinished|incomplete) and (unanswered|unfinished|incomplete)$/, '$1 and $2')
+  const states = paired.split(/(?:并)?且| and /).map(state => state.replace(/^(?:还|仍然|仍)|^still /, ''))
   const unanswered = states.some(state => /^(?:(?:未|尚未|没(?:有)?)回复|unanswered)$/.test(state))
   const unfinished = states.some(state => /^(?:(?:未|尚未|没(?:有)?)完成|unfinished|incomplete)$/.test(state))
   if (states.length === 2 && unanswered && unfinished) return 'unanswered_unfinished_purchases'
@@ -86,7 +91,7 @@ function chinesePredicate(part: string): string {
 function chineseRead(frame: string, filters: PurchaseFilters): PurchaseQuery | undefined {
   frame = frame.replace(/ *([@#]) */g, '$1')
   const request = frame.replace(/^(?:请)?(?:帮我)?(?:列出|查询|查看|查一下|查|统计(?:一下)?)?/, '')
-  const relative = /^(?:(?:其中|这些之中|这批里|这里面),?(?:再?只看)?|再?只看|追加筛选[:：]?|再加上?|改为只看|改成只看|改看|改查)/.exec(request)
+  const relative = /^(?:(?:那?其中|这些之中|这批里|这里面|这些里面),?(?:再?只看)?|再?只看|追加筛选[:：]?|再加上?|改为只看|改成只看|改看|改查)/.exec(request)
   const body = request.slice(relative?.[0].length ?? 0)
   // The answer counts visible rows, not distinct orders (单) or physical units (件).
   const question = /,?(?:有?哪些|有?哪几[条项行]|(?:一共|总共)?还?有(?:多少[条项行]?|几[条项行]))/.exec(body)
@@ -117,7 +122,7 @@ function englishRead(frame: string, filters: PurchaseFilters): PurchaseQuery | u
     .replace(/^((?:from|for) @|with #),((?:how many|which|count|show|list) .+)$/, '$2 $1')
   const showCount = /^(?:how many|count) /.test(request)
   const body = request.replace(/^(?:(?:list|show)(?: me)?|count|how many|which) /, '')
-  const relative = /^(?:only|(?:also )?filter by|add filter:|switch to|of (?:these|those|them)) /.exec(body)
+  const relative = /^(?:only|(?:also )?filter by|add filter:|switch to|(?:of|among) (?:these|those|them)) /.exec(body)
   const subject = body.slice(relative?.[0].length ?? 0)
   const [before, after, extra] = subject.split(/\b(?:purchases|purchase orders|purchased items)\b/)
   if (extra !== undefined || (!relative && after === undefined)) return

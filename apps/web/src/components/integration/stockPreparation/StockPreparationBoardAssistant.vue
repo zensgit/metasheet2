@@ -385,6 +385,24 @@ let generation = 0
 let questionVersion = 0
 let observedSession = readAuthSessionSignature()
 
+// One panel only. Cache a proposed filter, never a result, option or permission.
+// Fold courtesy wording only. Reject identifiers, numbers and quoted values.
+type SuggestedPurchase = 'unfinished_purchases' | 'unanswered_purchases'
+const recentSuggestions = new Map<string, { intent: SuggestedPurchase; expires: number }>()
+function suggestionKey(tenantId: string, input: string) {
+  if (!/^[a-zA-Z\p{Script=Han} ，,。.!！?？]+$/u.test(input) || input.length > 160) return
+  const text = input.trim().replace(/[。.!！?？]+$/, '')
+    .replace(/^(?:请问|麻烦你|请帮我)[，, ]*|^(?:(?:could|can|would) you )?(?:please )?(?=show |list |count )/i, '')
+    .replace(/ +/g, ' ')
+  if (!text || !/(?:采购|外购|\b(?:purchases?|purchasing|procurement|buyers?)\b)/i.test(text)) return
+  return JSON.stringify([tenantId, text])
+}
+
+function clearConversation() {
+  recentSuggestions.clear()
+  reset()
+}
+
 function reset() {
   observedSession = readAuthSessionSignature()
   generation++
@@ -405,7 +423,7 @@ function reset() {
   question.value = ''
 }
 
-watch(() => [props.projectNo, props.scope.tenantId, props.scope.workspaceId, props.target?.sheetId, props.target?.viewId, props.canReadPlan], reset, { flush: 'sync' })
+watch(() => [props.projectNo, props.scope.tenantId, props.scope.workspaceId, props.target?.sheetId, props.target?.viewId, props.canReadPlan], clearConversation, { flush: 'sync' })
 watch(question, () => {
   questionVersion++
   suggestion.value = null
@@ -415,7 +433,7 @@ watch(question, () => {
 }, { flush: 'sync' })
 function sessionChanged() {
   if (observedSession === readAuthSessionSignature()) return false
-  reset()
+  clearConversation()
   return true
 }
 const onSessionStorage = () => { sessionChanged() }
@@ -423,7 +441,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('storage', onSessionStorage)
   window.addEventListener('focus', onSessionStorage)
 }
-const stopSessionWatch = onAuthSessionSwitch(reset)
+const stopSessionWatch = onAuthSessionSwitch(clearConversation)
 onBeforeUnmount(() => {
   stopSessionWatch()
   if (typeof window !== 'undefined') {
@@ -436,7 +454,7 @@ onBeforeUnmount(() => {
 function close() {
   if (committing.value) return
   open.value = false
-  reset()
+  clearConversation()
 }
 
 function toggle() {
@@ -575,7 +593,17 @@ async function interpretQuestion(submitted: string) {
       return
     }
     const source = { tenantId: board.tenantId, target: { ...target } }
-    const result = suggestsPurchaseCompletion(submitted)
+    const key = suggestionKey(board.tenantId, submitted)
+    const cached = key && recentSuggestions.get(key)
+    if (cached && cached.expires > Date.now()) {
+      const item = BOARD_QUESTIONS.find(item => item.id === cached.intent)
+      if (item) {
+        suggestion.value = { item, question: submitted, session, ...source }
+        return
+      }
+    }
+    const local = suggestsPurchaseCompletion(submitted)
+    const result = local
       ? { available: true, intent: 'unfinished_purchases' as const }
       : await multitableClient.interpretStockPreparationAssistant(source.target.sheetId, submitted)
     if (!isCurrent()) return
@@ -589,6 +617,11 @@ async function interpretQuestion(submitted: string) {
       return
     }
     const item = BOARD_QUESTIONS.find(item => item.id === result.intent)
+    if (key && !local && item && isProcurementQuestion(item.id)) {
+      recentSuggestions.delete(key)
+      if (recentSuggestions.size >= 16) recentSuggestions.delete(recentSuggestions.keys().next().value!)
+      recentSuggestions.set(key, { intent: item.id, expires: Date.now() + 120_000 })
+    }
     if (item) suggestion.value = { item, question: submitted, session, ...source }
     else notice.value = 'unsupported'
   } catch {
