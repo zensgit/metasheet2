@@ -22328,10 +22328,11 @@ function classifyStatusError(
         : 'reload-admin'
   } else if (status === 409 || code === 'DUPLICATE_REQUEST' || code === 'ALREADY_EXISTS') {
     const requestContext = context === 'request-submit' || context === 'request-resolve' || context === 'request-cancel'
+    const requestListHint = requestContext || code === 'DUPLICATE_REQUEST' || code === 'ALREADY_EXISTS' || code === 'DUPLICATE_SCHEDULE_DISPATCH_REQUEST'
     message = context === 'request-submit'
       ? tr('A request for the same date and type already exists.', '同一天同类型的申请已存在。')
       : rawMessage
-    meta.hint = requestContext
+    meta.hint = requestListHint
       ? tr('Refresh the request list and continue from the existing item.', '请刷新申请列表，并基于已有申请继续处理。')
       : tr('Refresh the data and try again.', '请刷新数据后重试。')
     meta.action = context === 'request-submit' ? 'reload-requests' : defaultAction
@@ -26305,11 +26306,12 @@ async function saveRule() {
       // The line under the timezone field sends admins here to save a default rule; a known
       // timezone refusal (e.g. upgrade prerequisites) says why instead of a bare "failed".
       const timezoneRefusal = attendanceTimezoneErrorMessage(data?.error?.code, tr)
-      if (timezoneRefusal) {
+      if (timezoneRefusal && data?.error?.code === 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT') {
         const error = createApiError(response, data, timezoneRefusal)
         error.message = timezoneRefusal
         throw error
       }
+      if (timezoneRefusal) throw new Error(timezoneRefusal)
       throw createApiError(response, data, tr('Failed to save rule', '保存规则失败'))
     }
     const rule: AttendanceRule = data.data
@@ -28871,14 +28873,14 @@ async function saveShift() {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw createApiError(response, data, tr('Failed to save shift', '保存班次失败'))
+      throw new Error(attendanceTimezoneErrorMessage(data?.error?.code, tr) ?? readErrorMessage(data, tr('Failed to save shift', '保存班次失败')))
     }
     adminForbidden.value = false
     await loadShifts()
     resetShiftForm()
     setStatus(isEditing ? tr('Shift updated.', '班次已更新。') : tr('Shift created.', '班次已创建。'))
   } catch (error: any) {
-    setStatusFromError(error, tr('Failed to save shift', '保存班次失败'), 'save-settings')
+    setStatus(readErrorMessage(error, tr('Failed to save shift', '保存班次失败')), 'error')
   } finally {
     shiftSaving.value = false
   }
@@ -29724,7 +29726,7 @@ async function copyAttendanceGroup(item: AttendanceGroup) {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw createApiError(response, data, tr('Failed to copy attendance group', '复制考勤组失败'))
+      throw new Error(attendanceTimezoneErrorMessage(data?.error?.code, tr) ?? readErrorMessage(data, tr('Failed to copy attendance group', '复制考勤组失败')))
     }
     adminForbidden.value = false
     const copiedGroup = data.data as AttendanceGroup | undefined
@@ -29735,7 +29737,7 @@ async function copyAttendanceGroup(item: AttendanceGroup) {
     }
     setStatus(tr('Attendance group copied.', '考勤组已复制。'))
   } catch (error: any) {
-    setStatusFromError(error, tr('Failed to copy attendance group', '复制考勤组失败'), 'save-settings')
+    setStatus(readErrorMessage(error, tr('Failed to copy attendance group', '复制考勤组失败')), 'error')
   } finally {
     attendanceGroupCopyingId.value = null
   }
@@ -29825,7 +29827,7 @@ async function saveAttendanceGroup() {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw createApiError(response, data, tr('Failed to save attendance group', '保存考勤分组失败'))
+      throw new Error(attendanceTimezoneErrorMessage(data?.error?.code, tr) ?? readErrorMessage(data, tr('Failed to save attendance group', '保存考勤分组失败')))
     }
     adminForbidden.value = false
     // W4-2: a successful group save persists the (possibly template-prefilled) content — the
@@ -29843,7 +29845,7 @@ async function saveAttendanceGroup() {
     }
     setStatus(tr('Attendance group saved.', '考勤分组已保存。'))
   } catch (error: any) {
-    setStatusFromError(error, tr('Failed to save attendance group', '保存考勤分组失败'), 'save-settings')
+    setStatus(readErrorMessage(error, tr('Failed to save attendance group', '保存考勤分组失败')), 'error')
   } finally {
     attendanceGroupSaving.value = false
   }
@@ -30239,7 +30241,7 @@ async function deleteAttendanceGroup(id: string) {
     }
     const data = await response.json()
     if (!response.ok || !data.ok) {
-      throw new Error(readErrorMessage(data, tr('Failed to delete attendance group', '删除考勤分组失败')))
+      throw new Error(attendanceTimezoneErrorMessage(data?.error?.code, tr) ?? readErrorMessage(data, tr('Failed to delete attendance group', '删除考勤分组失败')))
     }
     adminForbidden.value = false
     if (props.routeGroupContext?.group.id === id) {

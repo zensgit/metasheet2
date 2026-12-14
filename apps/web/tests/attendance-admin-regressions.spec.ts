@@ -1026,6 +1026,86 @@ describe('Attendance admin regressions', () => {
     return section!
   }
 
+  it('shift save: duplicate-like failures keep the server reason without a settings retry', async () => {
+    useLocale().setLocale('zh-CN')
+    installShiftSegmentApi([])
+    const fallback = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url === '/api/attendance/shifts' && String(init?.method || 'GET').toUpperCase() === 'POST') {
+        return jsonResponse(409, { ok: false, error: { code: 'ALREADY_EXISTS', message: '同名班次已存在' } })
+      }
+      return fallback(input, init)
+    })
+    const section = await mountShiftAdmin()
+    section.querySelector<HTMLButtonElement>('.attendance__admin-actions .attendance__btn--primary')!.click()
+    await flushUi(6)
+
+    const status = container!.querySelector<HTMLElement>('.attendance__status-block--admin')!
+    expect(status.textContent).toContain('同名班次已存在')
+    expect(status.querySelector('button')).toBeNull()
+    expect(status.textContent).not.toContain('重试保存设置')
+    useLocale().setLocale('en')
+  })
+
+  it('shift save: started-shift timezone conflicts use the fixed message', async () => {
+    useLocale().setLocale('zh-CN')
+    installShiftSegmentApi([])
+    const fallback = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url === '/api/attendance/shifts' && String(init?.method || 'GET').toUpperCase() === 'POST') {
+        return jsonResponse(409, { ok: false, error: {
+          code: 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT',
+          message: 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT',
+        } })
+      }
+      return fallback(input, init)
+    })
+    const section = await mountShiftAdmin()
+    section.querySelector<HTMLButtonElement>('.attendance__admin-actions .attendance__btn--primary')!.click()
+    await flushUi(6)
+
+    const status = container!.querySelector<HTMLElement>('.attendance__status-block--admin')!
+    expect(status.textContent).toContain('有员工的班次已经开始（按当前或修改后的设置计算），这项改动会影响这些班次，系统已拒绝保存，没有做任何修改。请在这些班次结束后再保存。')
+    expect(status.textContent).not.toContain('ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT')
+    useLocale().setLocale('en')
+  })
+
+  it('group save: started-shift timezone conflicts use the fixed message', async () => {
+    useLocale().setLocale('zh-CN')
+    attendanceGroupsData = []
+    const fallback = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url === '/api/attendance/groups' && String(init?.method || 'GET').toUpperCase() === 'POST') {
+        return jsonResponse(409, { ok: false, error: {
+          code: 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT',
+          message: 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT',
+        } })
+      }
+      return fallback(input, init)
+    })
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(8)
+    container!.querySelector<HTMLButtonElement>('[data-admin-anchor="attendance-admin-groups"]')!.click()
+    await flushUi(4)
+
+    const section = container!.querySelector<HTMLElement>('#attendance-admin-groups')!
+    setInput(section, '#attendance-group-name', '新考勤组')
+    const saveButton = Array.from(section.querySelectorAll<HTMLButtonElement>('button'))
+      .find(button => button.textContent?.trim() === '创建考勤组')
+    expect(saveButton).toBeTruthy()
+    saveButton!.click()
+    await flushUi(6)
+
+    const status = container!.querySelector<HTMLElement>('.attendance__status-block--admin')!
+    expect(status.textContent).toContain('有员工的班次已经开始（按当前或修改后的设置计算），这项改动会影响这些班次，系统已拒绝保存，没有做任何修改。请在这些班次结束后再保存。')
+    expect(status.textContent).not.toContain('ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT')
+    useLocale().setLocale('en')
+  })
+
   it('normalizes legacy shifts, preserves ordered segments on edit, and exposes preview-only limits', async () => {
     const splitShift = attendanceShiftFixture({
       id: 'shift-split',
@@ -7219,6 +7299,56 @@ describe('Attendance admin regressions', () => {
     })
   })
 
+  it('schedule dispatch: duplicate requests keep the request-list hint', async () => {
+    useLocale().setLocale('zh-CN')
+    attendanceSettingsData = { multiShiftDay: { enabled: true, maxSlots: 2 } }
+    scheduleGroupsData = [{
+      id: 'sg-dispatch',
+      name: 'Branch A',
+      code: 'branch-a',
+      attendanceGroupId: 'group-a',
+      source: 'manual',
+      isActive: true,
+    }]
+    attendanceApprovalFlowsData = [
+      { id: 'flow-dispatch-active', name: 'Dispatch Flow', requestType: 'schedule_dispatch', isActive: true, steps: [] },
+    ]
+    const fallback = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.includes('/api/attendance/schedule-dispatch-requests') && String(init?.method || 'GET').toUpperCase() === 'POST') {
+        return jsonResponse(409, { ok: false, error: { code: 'DUPLICATE_SCHEDULE_DISPATCH_REQUEST', message: '已有相同调度申请' } })
+      }
+      return fallback(input, init)
+    })
+
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(8)
+    container!.querySelector<HTMLButtonElement>('[data-admin-anchor="attendance-admin-advanced-scheduling-workbench"]')!.click()
+    await flushUi(4)
+
+    const section = container!.querySelector<HTMLElement>('[data-attendance-schedule-dispatch]')!
+    setInput(section, '[data-attendance-schedule-dispatch-user]', 'user-dispatch')
+    const groupSelect = section.querySelector<HTMLSelectElement>('[data-attendance-schedule-dispatch-group]')!
+    groupSelect.value = 'sg-dispatch'
+    groupSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    const shiftSelect = section.querySelector<HTMLSelectElement>('[data-attendance-schedule-dispatch-shift]')!
+    shiftSelect.value = 'shift-day'
+    shiftSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    setInput(section, '[data-attendance-schedule-dispatch-start]', '2026-06-20')
+    setInput(section, '[data-attendance-schedule-dispatch-end]', '2026-06-21')
+    const flowSelect = section.querySelector<HTMLSelectElement>('[data-attendance-schedule-dispatch-flow]')!
+    flowSelect.value = 'flow-dispatch-active'
+    flowSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    section.querySelector<HTMLButtonElement>('[data-attendance-schedule-dispatch-create]')!.click()
+    await flushUi(8)
+
+    const status = container!.querySelector<HTMLElement>('.attendance__status-block--admin')!
+    expect(status.textContent).toContain('请刷新申请列表，并基于已有申请继续处理。')
+    useLocale().setLocale('en')
+  })
+
   it('shows employee schedule-dispatch requests read-only without loading the admin dispatch endpoint', async () => {
     attendanceRequestsData = [
       {
@@ -9959,6 +10089,52 @@ describe('Attendance admin regressions', () => {
     expect(importBatchesSection!.textContent).toContain('Engine: bulk')
   })
 
+  it('default rule: a default-missing 503 does not add an outage hint', async () => {
+    useLocale().setLocale('zh-CN')
+    window.localStorage.setItem('tenantId', 'org-1')
+    const defaultImpl = vi.mocked(apiFetch).getMockImplementation()
+    const rule = {
+      id: 'rule-org-1',
+      orgId: 'org-1',
+      name: 'Default',
+      timezone: 'Asia/Shanghai',
+      workStartTime: '09:00',
+      workEndTime: '18:00',
+      lateGraceMinutes: 10,
+      earlyGraceMinutes: 10,
+      roundingMinutes: 5,
+      workingDays: [1, 2, 3, 4, 5],
+      isDefault: true,
+    }
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.startsWith('/api/attendance/rules/default')) {
+        if (String(init?.method ?? 'GET').toUpperCase() === 'PUT') {
+          return jsonResponse(503, { ok: false, error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_MISSING' } })
+        }
+        return jsonResponse(200, { ok: true, data: rule })
+      }
+      if (!defaultImpl) return emptyAttendanceResponse()
+      return defaultImpl(input, init)
+    })
+
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(16)
+
+    const section = container!.querySelector('#attendance-rule-timezone')!.closest<HTMLElement>('.attendance__admin-section')!
+    const saveButton = Array.from(section.querySelectorAll<HTMLButtonElement>('button'))
+      .find(candidate => (candidate.textContent || '').trim() === '保存规则')
+    expect(saveButton).toBeTruthy()
+    saveButton!.click()
+    await flushUi(8)
+
+    const status = container!.querySelector<HTMLElement>('.attendance__status-block--admin')!
+    expect(status.textContent).toContain('已有考勤配置需要升级检查，暂时无法补建默认考勤规则。请管理员检查升级前置条件。')
+    expect(status.textContent).not.toContain('服务可能正在预热或临时不可用，请稍后重试。')
+    useLocale().setLocale('en')
+  })
+
   it('default rule: a started-shift timezone refusal shows the fixed reason and retry hint', async () => {
     useLocale().setLocale('zh-CN')
     window.localStorage.setItem('tenantId', 'org-1')
@@ -10137,7 +10313,7 @@ describe('Attendance admin regressions', () => {
     expect(container!.textContent).toContain('Nearby attendance assignments need a verified historical context')
     expect(container!.textContent).not.toContain('synthetic-sensitive-value')
     const status = container!.querySelector<HTMLElement>('.attendance__status-block--admin')
-    expect(status!.textContent).toContain('Refresh the data and try again.')
+    expect(status!.textContent).not.toContain('Refresh the data and try again.')
     expect(status!.textContent).not.toContain('Refresh the request list')
     expect(line().dataset.source).toBe('stored')
 
