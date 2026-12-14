@@ -10,6 +10,7 @@ on:
       - 'packages/core-backend/tests/e2e/playwright.config.ts'
       - 'packages/core-backend/tests/e2e/playwright.editing.config.ts'
       - 'packages/core-backend/tests/e2e/multitable-helpers.ts'
+      - 'packages/core-backend/tests/e2e/multitable-conflict-recovery.e2e.spec.ts'
       - 'packages/core-backend/tests/e2e/multitable-grid-editing.e2e.spec.ts'
       - 'packages/core-backend/tests/e2e/multitable-record-drawer.e2e.spec.ts'
       - 'packages/core-backend/tests/e2e/multitable-attachments.e2e.spec.ts'
@@ -46,21 +47,16 @@ jobs:
       DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/multitable_editing_test
     steps:
       - uses: actions/checkout@v4
-      # The test PR and the product fix both target main. Never update either
-      # ref from this job. Refuse a different implementation or a partial patch.
+      # Only this stacked draft needs the sibling fix on its temporary runner.
       - name: Verify the three product files with the pending reload fix
         if: >-
-          github.event_name == 'pull_request' && github.base_ref == 'main' &&
+          github.event_name == 'pull_request' && github.event.pull_request.draft == true &&
           github.event.pull_request.head.repo.full_name == github.repository &&
-          github.head_ref == 'codex/multitable-editing-e2e-20261213'
+          github.head_ref == 'codex/task-line-409-e2e-20261214' &&
+          github.base_ref == 'codex/multitable-editing-e2e-20261213'
         env:
           RELOAD_BASE: 74f1f45bb4baf0dce39d892d6926112da344a5e4
           RELOAD_FIX: bc56e2986bc91817fcba47d5eb021993818b8944
-          # Grid and workbench blobs on main 22d24f833b and its test merge with #7210.
-          GRID_BASE: dc6a9b2d729848f5330d96bab790743876c726fb
-          GRID_FIXED: 230d22e6e1423703827910c70411ca4971893c6b
-          WORKBENCH_BASE: 7636eceb6cae412e6c14d227584e1ddc6eab2907
-          WORKBENCH_FIXED: 6472902dad4dce6bc569339bdc82dc1701987aa6
           TEST_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
@@ -73,14 +69,15 @@ jobs:
             [[ -f "$1" && ! -L "$1" && ! -x "$1" && $(git hash-object "$1") == "$2" ]]
           }
           matches_product() {
-            matches_blob "$grid" "$2" && matches_blob "$workbench" "$3" &&
+            matches_blob "$grid" "$(git rev-parse --verify "$1:$grid")" &&
+              matches_blob "$workbench" "$(git rev-parse --verify "$1:$workbench")" &&
               matches_blob "$comments" "$(git rev-parse --verify "$1:$comments")"
           }
-          if ! matches_product "$RELOAD_FIX" "$GRID_FIXED" "$WORKBENCH_FIXED"; then
-            matches_product "$RELOAD_BASE" "$GRID_BASE" "$WORKBENCH_BASE"
+          if ! matches_product "$RELOAD_FIX"; then
+            matches_product "$RELOAD_BASE"
             git diff "$RELOAD_BASE" "$RELOAD_FIX" -- "$grid" "$workbench" "$comments" | git apply
           fi
-          matches_product "$RELOAD_FIX" "$GRID_FIXED" "$WORKBENCH_FIXED"
+          matches_product "$RELOAD_FIX"
           echo "Tests $TEST_HEAD with reload implementation $RELOAD_FIX" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/setup-node@v4
         with:

@@ -50,18 +50,20 @@ CI starts both services itself.
 The script obtains `AUTH_TOKEN` at runtime. Optionally provide `SECOND_AUTH_TOKEN` for another
 local identity. Otherwise the switch tests request a distinct development token.
 
-The four files exercise grid commits, cancellation and undo, drawer writes and conflicts,
+The five files exercise grid commits, cancellation and undo, drawer writes and conflicts,
 attachment uploads and removal, and account changes during queued edits. One drawer test uses
 a separate editor while the fixture owner denies read access to one row after a conflict.
 Reloading must hide that row and its conflict actions while the other row stays visible. The optional
 **Multitable editing end-to-end** workflow runs for editing test changes and manual dispatch.
 Each job uses a fresh database and one worker without retries. Install the selected engine
 and set `EDITING_BROWSER` to `chromium` (default), `firefox` or `webkit` to reproduce a job.
-The conflict case requires the reload fix in #7210. While the two PRs are open, the editing
-PR checks the grid, workbench and shared comment loader against the pinned fix in the
-temporary runner only. The three files must match the recorded base or the complete fix.
-The grid and workbench are pinned to their Git blobs before and after applying #7210
-on the reviewed main revision. This keeps row handoffs, bulk fill and batch push in the run.
+The recovery cases exercise offline retries after a real conflict, drawer dismissal during
+recovery, leaving a filtered view and preservation of independent drafts. Chromium and WebKit
+each require 25 cases. Firefox also exercises two cached offline paths for a total of 27.
+The recovery cases depend on #7210. Only the same-repository recovery draft targeting the
+editing test branch uses the pinned fix on the temporary runner. The grid, workbench and
+shared comment loader must all match the pinned base or all match the complete fix.
+Manual runs and PRs targeting main use the checked-out product code.
 A skipped or missing case fails the run. Exit codes are 0 for a complete pass, 1 for a failed
 check and 2 for setup failure.
 

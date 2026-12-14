@@ -117,9 +117,11 @@ describe('multitable E2E helper environment bootstrap', () => {
   })
 })
 
-const groups = [['grid-editing', 6], ['record-drawer', 6], ['attachments', 3], ['session-switch', 3]] as const
-
 function suites(projectName = 'chromium') {
+  const groups = [
+    ['grid-editing', 6], ['record-drawer', 6], ['attachments', 3], ['session-switch', 3],
+    ['conflict-recovery', projectName === 'firefox' ? 9 : 7],
+  ] as const
   return groups.map(([name, count]) => ({
     file: `multitable-${name}.e2e.spec.ts`,
     specs: Array.from({ length: count }, (_, i) => ({
@@ -145,7 +147,7 @@ function run(tune?: (rows: Rows) => void, code = '0', errors: string[] = [], opt
     tune?.(rows)
     writeFileSync(join(dir, 'results.json'), JSON.stringify({
       config: { workers: 1, projects: [{ name: configName, retries: 0 }], shard: null },
-      errors, stats: { expected: 18, unexpected: 0, skipped: 0, flaky: 0 }, suites: rows,
+      errors, stats: { expected: rows.reduce((sum, row) => sum + row.specs.length, 0), unexpected: 0, skipped: 0, flaky: 0 }, suites: rows,
     }))
     mkdirSync(join(dir, 'evidence'))
     const args = ['tests/e2e/editing-report.mjs', dir, code]
@@ -164,7 +166,7 @@ describe('editing report', () => {
     expect(got.status).toBe(0)
     expect(got.report.ok).toBe(true)
     expect(got.report.browser).toBe('chromium')
-    expect(got.report.cases).toHaveLength(18)
+    expect(got.report.cases).toHaveLength(25)
     expect(got.report.cases.every((item) => item.passed)).toBe(true)
   })
 
@@ -173,8 +175,15 @@ describe('editing report', () => {
     expect(got.status).toBe(0)
     expect(got.report.ok).toBe(true)
     expect(got.report.browser).toBe(browser)
-    expect(got.report.cases).toHaveLength(18)
+    expect(got.report.cases).toHaveLength(browser === 'firefox' ? 27 : 25)
     expect(got.report.cases.every((item) => item.passed)).toBe(true)
+  })
+
+  it('rejects a Firefox report missing its two cached recovery checks', () => {
+    const got = run((rows) => { rows[4].specs.splice(7) }, '0', [], { browser: 'firefox', projectName: 'firefox' })
+    expect(got.status).toBe(1)
+    expect(got.report.ok).toBe(false)
+    expect(got.report.cases).toHaveLength(25)
   })
 
   it('rejects an unsupported project even when the results match it', () => {
@@ -182,7 +191,7 @@ describe('editing report', () => {
     expect(got.status).toBe(1)
     expect(got.report.ok).toBe(false)
     expect(got.report.browser).toBeNull()
-    expect(got.report.cases).toHaveLength(18)
+    expect(got.report.cases).toHaveLength(25)
     expect(got.report.cases.every((item) => item.passed)).toBe(true)
   })
 
@@ -226,6 +235,7 @@ describe('editing report', () => {
     }, '0', []],
     ['duplicate id', (rows) => { rows[0].specs[1].id = rows[0].specs[0].id }, '0', []],
     ['retry', (rows) => { rows[2].specs[0].tests[0].results[0].retry = 1 }, '0', []],
+    ['missing recovery case', (rows) => { rows[4].specs.pop() }, '0', []],
     ['missing case', (rows) => { rows[3].specs.pop() }, '0', []],
     ['missing drawer case', (rows) => { rows[1].specs.pop() }, '0', []],
     ['runner error', undefined, '0', ['runner error']],
