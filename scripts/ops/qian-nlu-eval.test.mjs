@@ -214,16 +214,16 @@ test('validation scores both intent and request locally, independent of previous
   const report = scoreBenchmark(benchmark, successfulRun(), 0, observations(), holdoutObservations())
   const { validation, model, holdoutModel } = report
   assert.deepEqual(validation, local.validation)
-  assert.equal(validation.supported.total, 40)
-  assert.equal(validation.clarify.total, 20)
+  assert.equal(validation.supported.total, 41)
+  assert.equal(validation.clarify.total, 19)
   assert.equal(validation.byLanguage.en.total, 20)
-  assert.equal(validation.byLanguage.zh.total, 20)
+  assert.equal(validation.byLanguage.zh.total, 21)
   assert.equal(validation.wrong, 0)
   assert.equal(validation.falseAccepts, 0)
   assert.equal(validation.supported.correct + validation.clarify.correct + validation.needsModel + validation.wrong, 60)
   const { count, list } = validation.byRequest
   assert.equal(count.total, 20)
-  assert.equal(list.total, 20)
+  assert.equal(list.total, 21)
   // Preserve the first run of 18be7dfea against the independently frozen questions.
   assert(count.correct >= 6)
   assert(list.correct >= 3)
@@ -250,7 +250,7 @@ test('validation scores both intent and request locally, independent of previous
   assert(html.includes('采购口语验证题 · 模型回放<span>未评估</span>'))
   assert(html.includes('查数量') && html.includes('看清单'))
   const explicit = report.single.clarify.correct + report.holdout.clarify.correct + report.blind.clarify.correct + validation.clarify.correct
-  assert(html.includes(`共 110 题，明确提示澄清 ${explicit} 题，未识别 ${110 - explicit} 题，误接收 0 题。`))
+  assert(html.includes(`共 109 题，明确提示澄清 ${explicit} 题，未识别 ${109 - explicit} 题，误接收 0 题。`))
   assert.equal(html.match(/data-scope="validation"/g)?.length ?? 0, findings.length)
   assert(!html.includes('validation_fallback'))
 })
@@ -265,8 +265,8 @@ test('validation-only replay measures intent on the local misses by requested pr
   assert.equal(replay.execution.verification, 'UNVERIFIED_CAPTURE')
   assert.equal(replay.counts.cases.total, 60)
   assert.equal(replay.fallback.total, validation.needsModel)
-  assert.equal(replay.fallback.supportedCorrect, 40 - validation.supported.correct)
-  assert.equal(replay.fallback.clarifyCorrect, 20 - validation.clarify.correct)
+  assert.equal(replay.fallback.supportedCorrect, 41 - validation.supported.correct)
+  assert.equal(replay.fallback.clarifyCorrect, 19 - validation.clarify.correct)
   for (const [name, { correct, total }] of Object.entries(validation.byRequest)) {
     assert.deepEqual(replay.fallback.byRequest[name], { total: total - correct, correct: total - correct })
   }
@@ -294,9 +294,9 @@ test('filtered reads use the parsed presentation even when a supplier name conta
   const supported = { category: 'supported', expectedIntent: 'unanswered_purchases' }
   const list = 'Which unanswered purchases from supplier "how many"?'
   const result = scoreLocal([
-    { ...supported, id: 'check-001', question: list, request: 'list' },
-    { ...supported, id: 'check-002', question: '统计供应商“星河”的未回复外购件', request: 'count' },
-    { ...supported, id: 'check-003', question: list, request: 'count' },
+    { ...supported, id: 'check-001', question: list, filters: { supplier: 'how many' }, request: 'list' },
+    { ...supported, id: 'check-002', question: '统计供应商“星河”的未回复外购件', filters: { supplier: '星河' }, request: 'count' },
+    { ...supported, id: 'check-003', question: list, filters: { supplier: 'how many' }, request: 'count' },
     { ...supported, id: 'check-004', question: 'Count unanswered purchases from supplier', request: 'count' },
   ], 'validation')
   assert.equal(result.single.needsModel, 0)

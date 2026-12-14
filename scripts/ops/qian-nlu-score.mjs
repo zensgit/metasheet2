@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util'
+import { boardExpectation } from './qian-board-expectations.mjs'
 import { readFileSync } from 'node:fs'
 import { require as loadTs } from 'tsx/cjs/api'
 import { evaluate, percentile, validCase } from './qian-assistant-model-eval.mjs'
@@ -123,18 +125,21 @@ export function routeFreshBoard(question) {
   }
   const purchase = parsePurchaseQuery(question, false)
   if (!purchase) return
-  if (purchase.kind === 'query') return { intent: purchase.intent, showCount: purchase.showCount }
+  if (purchase.kind === 'query') {
+    return { intent: purchase.intent, showCount: purchase.showCount, filters: purchase.filters }
+  }
   return { intent: purchase.kind === 'clarify' ? 'clarify' : 'command' }
 }
 
-export function scoreLocal(cases, scope = 'local') {
+export function scoreLocal(rows, scope = 'local') {
+  const cases = rows.map(boardExpectation)
   const findings = []
   const hits = new Set()
   const shortcuts = new Set(BOARD_QUESTIONS.flatMap(({ zh, en }) => [zh, en]))
   const codes = new Set()
   let needsModel = 0
   let falseAccepts = 0
-  for (const { id, question, expectedIntent: expected, category, request } of cases) {
+  for (const { id, question, expectedIntent: expected, category, request, filters } of cases) {
     const finding = { scope, id, category, expected }
     if (scope === 'validation' && category === 'supported') {
       if (request !== 'count' && request !== 'list') throw new Error('INVALID_VALIDATION_FIXTURE')
@@ -150,7 +155,8 @@ export function scoreLocal(cases, scope = 'local') {
     }
     // A batch prompt only resolves a batch ambiguity. Context commands earn no clarification credit.
     const observed = route.intent
-    if (observed === expected && (!route.batch || category === 'ambiguous_previous_batch')) {
+    if (observed === expected && isDeepStrictEqual(route.filters ?? {}, filters ?? {})
+      && (!route.batch || category === 'ambiguous_previous_batch')) {
       // Match the board's presentation only after a successful purchase route.
       if (finding.expectedRequest) {
         const observedRequest = route.showCount ? 'count' : 'list'

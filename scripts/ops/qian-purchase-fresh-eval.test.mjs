@@ -52,9 +52,12 @@ test('checks the secondary purchase parser and scores both intent and presentati
 })
 
 test('no wrong answers or false accepts on the independent set and prior boundaries', () => {
-  const { fresh, audit, smoke, english, recheck, spot, transfer, office, priorBoundaries, priorFalseAccepts } = evaluateFresh()
-  assert.equal(priorBoundaries, 110)
+  const { fresh, audit, smoke, english, recheck, spot, transfer, office, priorBoundaries, priorReads, priorFalseAccepts } = evaluateFresh()
+  assert.equal(priorBoundaries, 109)
+  assert.equal(priorReads.supported, 1)
+  assert.equal(priorReads.correct, 1)
   assert.deepEqual(priorFalseAccepts, [])
+  assert.ok(!smoke.deferred.includes('smoke-029'))
   for (const [set, minimum, counts] of [
     [fresh, 31, 16], [audit, 24, 12], [smoke, 24, 12],
     [english, 31, 15], [recheck, 23, 12], [spot, 16, 8],
@@ -65,4 +68,16 @@ test('no wrong answers or false accepts on the independent set and prior boundar
     assert.ok(set.correct >= minimum, 'purchase reads regressed')
     assert.ok(set.byRequest.count.correct >= counts, 'purchase counts regressed')
   }
+})
+
+test('board-only reads require exact filters and keep intent-only expectations intact', () => {
+  const { boundaries, smoke } = readFresh()
+  const rows = [boundaries.find(row => row.id === 'check-041'), smoke.find(row => row.id === 'smoke-029')]
+  assert.equal(scoreFresh(rows).correct, 2)
+  assert.ok(rows.every(row => row.expectedIntent === 'clarify'))
+  const wrong = scoreFresh([
+    { ...rows[0], expectedIntent: 'unfinished_purchases', request: 'list', filters: {} },
+    { ...rows[1], expectedIntent: 'all_purchases', request: 'list', filters: { deliveryWindow: 'nextWeek' } },
+  ])
+  assert.deepEqual(wrong.wrong, ['check-041', 'smoke-029'])
 })
