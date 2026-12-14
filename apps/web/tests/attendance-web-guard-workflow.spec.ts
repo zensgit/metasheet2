@@ -472,6 +472,18 @@ describe('attendance web guard workflow contract', () => {
     }
   })
 
+  it('runs the department member comparison spec in both lanes when directory code or its spec changes', () => {
+    const spec = 'apps/web/tests/directoryMemberComparison.spec.ts'
+    const doc = loadYaml(workflow) as { on: { push: { paths: string[] } } }
+    expect(doc.on.push.paths).toContain('apps/web/src/components/directory/**')
+    expect(doc.on.push.paths).toContain(spec)
+    expect(workflow).toContain('apps/web/src/components/directory/*|')
+    expect(workflow).toContain(spec + '|')
+    expect(targetedRunCommand(workflow).trim().split(/\s+/)).toContain('directoryMemberComparison')
+    expect(requiredLaneExecCommand(readFileSync(resolve(process.cwd(), 'scripts/run-required-web-tests.sh'), 'utf8'))
+      .split(/\s+/)).toContain('directoryMemberComparison')
+  })
+
   // Attendance sections in the top bar (2026-12-05): the page's own row of section buttons is gone; the sections
   // are entries of the application top bar, defined once in src/views/attendance/attendanceShellSections.ts. Its
   // pure-module spec is registered here like any attendance spec (push.paths and the PR classifier: two occurrences

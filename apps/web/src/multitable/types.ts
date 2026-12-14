@@ -312,6 +312,13 @@ export interface MetaViewData {
 }
 
 export interface MetaViewMeta {
+  stockPreparationBomReviewFields?: Partial<Record<
+    'projectNo' | 'active' | 'componentCode' | 'componentName' | 'parentComponentCode' | 'path', string
+  >>
+  stockPreparationProcurementFields?: Partial<Record<
+    'projectNo' | 'active' | 'makeOrBuy' | 'procurementReply' | 'procurementDone' | 'procurementReplyDate' | 'warehouseDone'
+    | 'componentSourceId' | 'componentCode' | 'componentName', string
+  >>
   warnings?: string[]
   computedFilterSort?: boolean
   ignoredSortFieldIds?: string[]
@@ -360,6 +367,8 @@ export type MetaManualRowsUnavailableReason =
  * Every id list is SHEET-level; the web narrows them by the actor's field permissions (utils/manual-rows.ts, N5).
  */
 export interface MetaManualRowsContextBlock {
+  allowUnnumberedParents?: true
+  stableParentOptions?: true
   state: MetaManualRowsState
   /** Only with `unavailable`. */
   reason?: string
@@ -391,7 +400,12 @@ export interface MetaManualRowParentFieldIds {
 }
 
 /** ADR §12.6: one entry of GET /sheets/:sheetId/manual-rows/parent-options (values exactly as stored, never trimmed). */
+export type MetaManualParentRef = { kind: 'new' } | { kind: 'parent'; id: string } | { kind: 'record'; id: string }
+
 export interface MetaManualRowParentOption {
+  parentId?: string
+  recordId?: string
+  childRecordId?: string
   code: string
   name: string | null
   /** 'parent' = a 父组件 already used on some row (with `childCount`); 'component' = a row's own 图号 + 名称. */
@@ -419,6 +433,8 @@ export interface MetaBomRelationsBlock {
 
 /** The block as the web reads it (utils/manual-rows.ts readManualRowsBlock): every list present, malformed → unavailable. */
 export interface MetaManualRowsBlock {
+  allowUnnumberedParents?: true
+  stableParentOptions?: true
   state: MetaManualRowsState
   reason?: string
   editableFieldIds: string[]
@@ -441,6 +457,7 @@ export interface MetaScopedPermissions {
 
 // --- Context (GET /api/multitable/context) ---
 export interface MetaContext {
+  businessAssistantFollowUpViewId?: string
   base?: MetaBase | null
   sheet?: MetaSheet | null
   sheets: MetaSheet[]
@@ -706,6 +723,7 @@ export interface MetaCapabilities {
   stockPreparationManualRows?: MetaManualRowsContextBlock
   /** Whether the current sheet supports the manual-row filter for this reader. */
   stockPreparationManualRowsFilter?: true
+  stockPreparationRowHandoffs?: true
   /**
    * 备料 「查看子件」 / 「查看所有使用位置」 (owner question 2026-11-07): set by /context ONLY on a stock-preparation
    * main-template sheet, to any reader who may read the five columns (see MetaBomRelationsBlock). The record drawer then
@@ -975,12 +993,40 @@ export interface MetaTemplateView {
   config?: Record<string, unknown>
 }
 
+/** Template-local batch workflow descriptor. Field ids are template field ids, never source sheet ids. */
+export interface MetaTemplateBatchWorkflowField {
+  id: string
+  type: string
+  required: boolean
+}
+
+export interface MetaTemplateBatchWorkflow {
+  version: 1
+  definitionId: string | null
+  fields: MetaTemplateBatchWorkflowField[]
+  workflow: {
+    templateId?: string | null
+    groupFieldIds?: string[]
+    ownerFieldId?: string | null
+  }
+  handlerResults: {
+    definitionId: string
+    byNode: Record<string, MetaTemplateBatchWorkflowField[]>
+  } | null
+}
+
 export interface MetaTemplateSheet {
   id: string
   name: string
   description?: string | null
   fields: MetaTemplateField[]
   views: MetaTemplateView[]
+  /**
+   * Optional batch workflow captured with the table structure.
+   * Workflow and definition ids refer to this instance; they are not copied definitions.
+   * Absent on older templates.
+   */
+  batchWorkflow?: MetaTemplateBatchWorkflow
 }
 
 export interface MetaTemplate {
@@ -1034,6 +1080,12 @@ export interface CreateTemplateFromBaseInput {
    * 同样地,显式传 `[]` = 零匹配 → 400:一个「什么都没勾」的请求绝不会被放大成「全都要」。
    */
   fieldIds?: string[]
+  /**
+   * Opt-in capture of the single requested sheet's batch workflow configuration.
+   * Omit the property when false so older callers stay byte-compatible.
+   * True still requires the server's schema and automation gates; it never copies records.
+   */
+  includeBatchWorkflow?: boolean
 }
 
 export interface CreateTemplateFromBaseResult {
@@ -1050,7 +1102,11 @@ export interface InstallTemplateInput {
 export interface InstallTemplateResult {
   template: MetaTemplate
   base: MetaBase
-  sheets: MetaSheet[]
+  /**
+   * `batchWorkflowPending` is install-response only. It is not part of the persisted sheet schema.
+   * True means a proposal was stored and still needs review; the active batch config was not written.
+   */
+  sheets: Array<MetaSheet & { batchWorkflowPending?: boolean }>
   fields: MetaField[]
   views: MetaView[]
 }
@@ -1239,6 +1295,8 @@ export interface PatchRecordsInput {
 /** 人工补充行 (ADR adr-stock-prep-manual-rows-20261030 §3.4): PATCH /records/:recordId/manual-fields — the six fillable
  *  columns of ONE manual row; the answer has the /patch shape (`updated` carries the new version). */
 export interface PatchManualRowFieldsInput {
+  parentRef?: MetaManualParentRef
+  numberParentId?: string
   sheetId?: string
   expectedVersion?: number
   data: Record<string, unknown>
@@ -2002,6 +2060,8 @@ export interface MetaApprovalFormField {
 
 /** A template + its served (latest) version's form fields (GET /api/approval-templates/:id). */
 export interface MetaApprovalTemplateDetail {
+  /** Explicit version served by a published-form read; absent on the legacy latest-version read. */
+  servedVersionId?: string
   id: string
   name?: string
   status?: string

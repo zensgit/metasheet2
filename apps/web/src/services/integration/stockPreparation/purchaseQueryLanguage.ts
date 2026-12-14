@@ -1,0 +1,180 @@
+import type { AssistantPurchaseQuery } from '../../../multitable/api/client'
+import { purchaseOrderRow } from './purchaseEnglish'
+
+export type PurchaseFilters = AssistantPurchaseQuery['filters']
+type PurchaseStatus = Exclude<AssistantPurchaseQuery['intent'], 'all_purchases'>
+export type PurchaseFilterCommand =
+  | { kind: 'refine'; filters: PurchaseFilters; showCount: boolean; status?: PurchaseStatus; replace?: true }
+  | { kind: 'remove'; field: 'supplier' | 'replyDate' }
+
+type PurchaseQuery =
+  | { kind: 'query'; intent: AssistantPurchaseQuery['intent']; filters: PurchaseFilters; showCount: boolean }
+  | PurchaseFilterCommand
+  | { kind: 'clarify' }
+
+function validDay(value: string): boolean {
+  if (value.startsWith('0000-')) return false
+  const day = new Date(value + 'T00:00:00Z')
+  return Number.isFinite(day.getTime()) && day.toISOString().slice(0, 10) === value
+}
+
+// A supplier is an exact, case-sensitive value. Replace it before processing
+// punctuation, count words or status words that could be part of its name.
+const supplierClause = /(?:供应商(?:名称)?\s*(?:为|是|[:：=])?|\b(?:supplier|vendor)(?: is|[:=])?)\s*(?:"([^"“”]+)"|“([^"“”]+)”)/i
+const dateClause = /(?:(?:采购)?回复日期\s*(为|是|在|从|自|[:：])?|\b(?:a )?(?:purchase )?reply date(?: (on|is|of|from))?[: ]+)\s*(\d{4}-\d{2}-\d{2})(?:\s*(?:到|至|through |to )\s*(\d{4}-\d{2}-\d{2}))?/i
+
+function readConditions(input: string, filters: PurchaseFilters): string | undefined {
+  const supplier = supplierClause.exec(input)
+  // Only the parser can insert the two placeholders outside a quoted value.
+  if (/[@#]/.test(supplier ? input.replace(supplier[0], '') : input)) return
+  if (supplier) {
+    const name = (supplier[1] ?? supplier[2]).trim()
+    if (!name || name.length > 120) return
+    filters.supplier = name
+    input = input.replace(supplier[0], '@')
+  }
+  const date = dateClause.exec(input)
+  if (date) {
+    const [, zh, en, from, to] = date
+    if (!to && (zh === '从' || zh === '自' || en?.toLowerCase() === 'from')) return
+    if (!validDay(from) || (to && (!validDay(to) || from > to))) return
+    filters.replyDateFrom = from
+    filters.replyDateTo = to ?? from
+    input = input.replace(date[0], '#')
+  }
+  return input.toLowerCase().replace(/\s+/g, ' ').replace(/ ?[，,] ?/g, ',')
+}
+
+// Each part is bounded by a row noun or a question word. Accept only a
+// single complete status phrase, so an extra predicate cannot disappear.
+function readStatus(parts: string[]): AssistantPurchaseQuery['intent'] | undefined {
+  const [value = '', extra] = parts.filter(Boolean)
+  if (extra) return
+  if (/^(?:全部|所有|all)?$/.test(value)) return 'all_purchases'
+  // Paired conjunctions apply only to the two statuses. A disjunction,
+  // repeated status or additional predicate must not become an intersection.
+  const paired = value
+    .replace(/^(?:既|又)((?:没(?:有)?|未)(?:回复|完成))(?:也|又)((?:没(?:有)?|未)(?:回复|完成))$/, '$1且$2')
+    .replace(/^both (unanswered|unfinished|incomplete) and (unanswered|unfinished|incomplete)$/, '$1 and $2')
+  const states = paired.split(/(?:并)?且| and /).map(state => state.replace(/^(?:还|仍然|仍)|^still /, ''))
+  const unanswered = states.some(state => /^(?:(?:未|尚未|没(?:有)?)回复|unanswered)$/.test(state))
+  const unfinished = states.some(state => /^(?:(?:未|尚未|没(?:有)?)完成|unfinished|incomplete)$/.test(state))
+  if (states.length === 2 && unanswered && unfinished) return 'unanswered_unfinished_purchases'
+  if (states.length !== 1) return
+  if (unanswered) return 'unanswered_purchases'
+  if (unfinished) return 'unfinished_purchases'
+}
+
+function selection(
+  parts: string[], filters: PurchaseFilters, showCount: boolean, relative: boolean, replace: boolean,
+): PurchaseQuery | undefined {
+  const intent = readStatus(parts)
+  if (!intent) return
+  if (!relative) return { kind: 'query', filters, intent, showCount }
+  // "All" in a relative clause could mean clearing existing status filters.
+  if (intent === 'all_purchases' && parts.some(Boolean)) return
+  return {
+    kind: 'refine', filters, showCount,
+    ...(intent !== 'all_purchases' ? { status: intent } : {}),
+    ...(replace ? { replace: true } : {}),
+  }
+}
+
+// A recognized field can precede or follow a status, but it must not
+// splice together two fragments of an unrecognized word.
+function chinesePredicate(part: string): string {
+  return part.replace(/^(?:[@#](?:,|、|并且|且|和|的)?){1,2}/, '')
+    .replace(/(?:(?:,|、|并且|且|和|的)?[@#]){1,2}的?$/, '')
+    .replace(/的$/, '')
+}
+
+function chineseRead(frame: string, filters: PurchaseFilters): PurchaseQuery | undefined {
+  frame = frame.replace(/ *([@#]) */g, '$1')
+  const request = frame.replace(/^(?:请)?(?:帮我)?(?:列出|查询|查看|查一下|查|统计(?:一下)?)?/, '')
+  const relative = /^(?:(?:那?其中|这些之中|这批里|这里面|这些里面),?(?:再?只看)?|再?只看|追加筛选[:：]?|再加上?|改为只看|改成只看|改看|改查)/.exec(request)
+  const body = request.slice(relative?.[0].length ?? 0)
+  // The answer counts visible rows, not distinct orders (单) or physical units (件).
+  const question = /,?(?:有?哪些|有?哪几[条项行]|(?:一共|总共)?还?有(?:多少[条项行]?|几[条项行]))/.exec(body)
+  const showCount = question ? !question[0].includes('哪') : /^请?(?:帮我)?统计/.test(frame)
+  const subject = /(?:外购件|外购项|采购项|采购单|采购订单)(?:里|中)?,?/
+  if (!relative && !subject.test(body)) return
+  if (/(?:并?且|和|、|的|,){2}|,$/.test(body)) return
+  const parts = body.split(subject)
+  if (parts.length > 2) return
+  const predicates = parts.flatMap(part => question ? part.split(question[0]) : part)
+  if (predicates.length > parts.length + 1 || predicates.some(part => /^(?:并?且|和|、|的)|(?:且|和|、)的?$/.test(part))) return
+  return selection(predicates.map(chinesePredicate), filters, showCount, !!relative, !!relative?.[0].startsWith('改'))
+}
+
+// A supplier may follow "from". A date range needs both endpoints inside
+// the date clause, so "from reply date X" must never become one day.
+const englishFields = /^(?:(?:from|for|with) @|with #)(?:(?: |,)(?:and )?(?:(?:from|for|with) @|with #|[@#]))?$/
+
+function englishPredicate(part: string): string | undefined {
+  if (englishFields.test(part)) return ''
+  const fields = part.search(/ (?:from|for|with) /)
+  if (fields < 0) return part
+  if (englishFields.test(part.slice(fields + 1))) return part.slice(0, fields)
+}
+
+function englishRead(frame: string, filters: PurchaseFilters): PurchaseQuery | undefined {
+  const request = frame.replace(/^please /, '')
+    .replace(/^((?:from|for) @|with #),((?:how many|which|count|show|list) .+)$/, '$2 $1')
+  const showCount = /^(?:how many|count) /.test(request)
+  const body = request.replace(/^(?:(?:list|show)(?: me)?|count|how many|which) /, '')
+  const relative = /^(?:only|(?:also )?filter by|add filter:|switch to|(?:of|among) (?:these|those|them)) /.exec(body)
+  const subject = body.slice(relative?.[0].length ?? 0)
+  const [before, after, extra] = subject.split(/\b(?:purchases|purchase orders|purchased items)\b/)
+  if (extra !== undefined || (!relative && after === undefined)) return
+  const replace = relative?.[0] === 'switch to '
+  if (after === undefined && /^[@#](?: and [@#])?$/.test(before)) {
+    return selection([], filters, showCount, true, replace)
+  }
+  const [fields, predicate, repeated] = (after ?? before).trim().split(/\b(?:that )?are /)
+  if (repeated !== undefined || predicate?.startsWith('with ')) return
+  // A post-noun status needs "are". A bare filter value is valid only as
+  // a follow-up ("only supplier ..."), never as a complete predicate.
+  const bareStatus = after === undefined && predicate === undefined
+  if (!bareStatus && fields && !englishFields.test(fields.trim())) return
+  const status = englishPredicate(predicate ?? (bareStatus ? fields : ''))
+  if (status === undefined) return
+  return selection([after === undefined ? '' : before.trim(), status], filters, showCount, !!relative, replace)
+}
+
+// Called after the ordinary board router. A concrete but malformed criterion
+// must stay local. Never answer a less restrictive version of the question.
+export function parsePurchaseQuery(text: string, inPurchaseConversation = false): PurchaseQuery | undefined {
+  if (text.length > 240) return { kind: 'clarify' }
+  const input = text.trim().replace(/[。.!！?？]+$/, '').trimEnd()
+  if (/^(?:(?:去掉|移除|取消)供应商(?:条件|筛选|筛选条件)|remove (?:the )?(?:supplier|vendor) filter)$/i.test(input)) {
+    return { kind: 'remove', field: 'supplier' }
+  }
+  if (/^(?:(?:去掉|移除|取消)(?:采购)?回复日期(?:条件|筛选|筛选条件)|remove (?:the )?reply date filter)$/i.test(input)) {
+    return { kind: 'remove', field: 'replyDate' }
+  }
+  const purchaseDate = (inPurchaseConversation || purchaseOrderRow.test(input) || /采购|外购|外采|\bpurchas\w*|procurement/i.test(input))
+    && /\d{4}[-/年]\d{1,2}[-/月]\d/.test(input)
+  const missingSupplier = /(?:\b(?:from|for|with|only|filter by) (?:supplier|vendor)|(?:只看|改看|其中|采购单|外购件),?供应商)$/i.test(input)
+  const details = purchaseDate || missingSupplier || /回复日期|\breply date\b|供应商(?!分(?:开|组)|还|回复|答复)\s*\S|\b(?:supplier|vendor)(?:[:="“]|\s+(?!reply\b|response\b)\S)/i.test(input)
+  if (/[\p{Cc}\p{Cf}]/u.test(input)) return details ? { kind: 'clarify' } : undefined
+  const filters: PurchaseFilters = {}
+  // Explicitly changing a filter targets one field. Do not interpret a
+  // request to change the supplier or date on the records as a filter.
+  const replacement = input
+    .replace(/^(?:把)?供应商筛选(?:条件)?(?:换成|改成|改为)\s*(?=["“])/, '改看供应商')
+    .replace(/^(?:把)?((?:采购)?回复日期)筛选(?:条件)?(?:换成|改成|改为)\s*(?=从|自|\d)/, '改看$1')
+    .replace(/^change (?:the )?(supplier|vendor) filter to (?=["“])/i, 'switch to $1 ')
+    .replace(/^change (?:the )?reply date filter to (?=\d)/i, 'switch to reply date ')
+  // Only fold line nouns after extracting the supplier verbatim.
+  const frame = readConditions(replacement, filters)?.replace(purchaseOrderRow, 'purchases')
+  if (!frame) return details ? { kind: 'clarify' } : undefined
+  if (replacement !== input && !/^(?:改看|switch to )[@#]$/.test(frame)) return { kind: 'clarify' }
+  const read = chineseRead(frame, filters) ?? englishRead(frame, filters)
+  if (read && (filters.supplier || filters.replyDateFrom
+    || (read.kind === 'query' && read.intent === 'unanswered_unfinished_purchases')
+    || (read.kind === 'refine' && read.status === 'unanswered_unfinished_purchases'))) return read
+  const statuses = frame.match(/(?:未|没(?:有)?)(?:完成|回复)|\b(?:unanswered|unfinished|incomplete)\b/g)
+  const compound = statuses && statuses.length > 1
+    && (inPurchaseConversation || /采购|外购|其中|只看|改看|改查|\bpurchas\w*|^(?:only|switch to|how many of)\b/.test(frame))
+  if (compound || details || filters.supplier || filters.replyDateFrom) return { kind: 'clarify' }
+}

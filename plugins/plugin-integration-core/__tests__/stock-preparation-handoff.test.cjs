@@ -3442,8 +3442,41 @@ async function j5TheInertStatusPayloadCarriesEveryDeclaredKey() {
   )
 }
 
+function nativeFlowConfigurationIsStrictAndOptional() {
+  const config = chainConfig()
+  const original = parseStockPreparationHandoffConfig(config)
+  assert.equal(Object.hasOwn(original, 'entryFlow'), false)
+  assert.equal(Object.hasOwn(original, 'completionCc'), false)
+  const entryFlow = { templateId: '00000000-0000-4000-8000-000000000001', releaseOn: 'human_approved', nodeKey: 'review', formDataMapping: { summary: '{{batch.summary}}' } }
+  const completionCc = { templateId: '00000000-0000-4000-8000-000000000002', formDataMapping: { reference: '{{batch.url}}' } }
+  const parsed = parseStockPreparationHandoffConfig({
+    ...config,
+    [HANDOFF_CONFIG_KEY]: { ...config[HANDOFF_CONFIG_KEY], entryFlow, completionCc },
+  })
+  assert.deepEqual(parsed.entryFlow, entryFlow)
+  assert.deepEqual(parsed.completionCc, completionCc)
+  assert.ok(Object.isFrozen(parsed.entryFlow))
+  assert.ok(Object.isFrozen(parsed.entryFlow.formDataMapping))
+  for (const [field, value] of [
+    ['entryFlow', null],
+    ['entryFlow', { ...entryFlow, releaseOn: 'automatic' }],
+    ['entryFlow', { ...entryFlow, nodeKey: '' }],
+    ['entryFlow', { ...entryFlow, bypass: true }],
+    ['entryFlow', { ...entryFlow, formDataMapping: { summary: 1 } }],
+    ['entryFlow', { ...entryFlow, templateId: 'not-a-uuid' }],
+    ['completionCc', { ...completionCc, nodeKey: 'review' }],
+    ['completionCc', { ...completionCc, templateId: '' }],
+    ['completionCc', { ...completionCc, templateId: 'not-a-uuid' }],
+  ]) {
+    assert.throws(() => parseStockPreparationHandoffConfig({
+      ...config, [HANDOFF_CONFIG_KEY]: { ...config[HANDOFF_CONFIG_KEY], [field]: value },
+    }), { code: 'STOCK_PREPARATION_HANDOFF_CONFIG_INVALID' })
+  }
+}
+
 async function main() {
   const tests = [
+    ['native flow configuration stays optional and validates the closed shape', nativeFlowConfigurationIsStrictAndOptional],
     ['G1 absent config leaves every observable surface untouched', g1AbsentConfigLeavesEveryObservableSurfaceUntouched],
     ['G1 absent config refuses before touching the store', g1AbsentConfigRefusesBeforeTouchingTheStore],
     ['G2 a non-current handler (incl. platform admin) is refused', g2NonCurrentHandlerIsRefused],
