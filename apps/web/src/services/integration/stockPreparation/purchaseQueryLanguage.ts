@@ -188,6 +188,21 @@ function englishRead(frame: string, filters: PurchaseFilters): PurchaseQuery | u
 export function parsePurchaseQuery(text: string, inPurchaseConversation = false): PurchaseQuery | undefined {
   if (text.length > 240) return { kind: 'clarify' }
   const input = text.trim().replace(/[。.!！?？]+$/, '').trimEnd()
+  if (/^(?:(?:请)?分析(?:一下)?采购异常(?:情况)?|采购异常有哪些|(?:show|review) (?:purchasing|procurement) exceptions)$/i.test(input)) {
+    return { kind: 'query', intent: 'unfinished_purchases', filters: {}, showCount: true }
+  }
+  if (/^(?:(?:请)?分析采购逾期原因|采购为什么逾期了?|哪些采购逾期了?[，,]原因是什么|why are purchases overdue|explain overdue purchases)$/i.test(input)) {
+    return { kind: 'query', intent: 'unfinished_purchases', filters: { deliveryWindow: 'overdue' }, showCount: true }
+  }
+  const summary = /^(?:请统计|统计)?(本周|下周)(?:供应商交付汇总|各供应商交付情况|交货金额按供应商汇总)$|^按供应商汇总(本周|下周)交货金额$|^(?:summarize supplier deliveries|group delivery amounts by supplier for) (this week|next week)$/i.test(input)
+  if (summary) {
+    const deliveryWindow = /下周|next week/i.test(input) ? 'nextWeek' : 'thisWeek'
+    const sum = /金额|amounts/i.test(input)
+    return { kind: 'query', intent: 'all_purchases', showCount: !sum,
+      filters: { deliveryWindow, groupSupplier: true, ...(sum ? { sumCny: true } : {}) } }
+  }
+  if (/采购异常|采购逾期|供应商交付|\b(?:purchasing exceptions|procurement exceptions|supplier deliveries|overdue purchases)\b/i.test(input)
+    && !supplierClause.test(input) && !/^(?:show|list|which|how many|count) overdue purchases/i.test(input)) return { kind: 'clarify' }
   if (/^(?:(?:去掉|移除|取消)供应商(?:条件|筛选|筛选条件)|remove (?:the )?(?:supplier|vendor) filter)$/i.test(input)) {
     return { kind: 'remove', field: 'supplier' }
   }

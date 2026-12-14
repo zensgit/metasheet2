@@ -189,6 +189,16 @@ v-for="option in procurement.data.options" :key="option" type="button"
               {{ [procurement.data.deliveryPeriod.from, procurement.data.deliveryPeriod.to].filter(Boolean).join(' – ') }}
               · {{ procurement.data.deliveryPeriod.timeZone }}
             </small>
+            <div v-if="exceptionSummary" class="board-assistant__exceptions" data-testid="purchase-exceptions">
+              <strong>{{ t('采购异常核对 · 未完成外购件', 'Purchase exceptions · unfinished purchases') }}</strong>
+              <p v-if="exceptionSummary.partial">{{ t('下列状态仅统计已显示的记录。', 'Status counts cover the displayed rows only.') }}</p>
+              <p>{{ t('未回复', 'Awaiting reply') }} {{ exceptionSummary.waiting }} · {{ t('已回复未完成', 'Replied but unfinished') }} {{ exceptionSummary.replied }}</p>
+              <p v-if="exceptionSummary.unknown">{{ t('另有待核实记录', 'Other rows to verify') }} {{ exceptionSummary.unknown }}</p>
+              <p v-if="procurement.filters.deliveryWindow === 'overdue'">
+                {{ t('承诺交期早于今天且采购未完成才计为逾期。', 'Overdue requires a promised date before today and an unfinished purchase.') }}
+                {{ procurement.data.matched ? t('当前记录无法确认实际延误原因，请核实采购回复及供应商交期。', 'The cause is unconfirmed. Check the purchase reply and supplier commitment.') : t('没有确认逾期的外购件。', 'No confirmed overdue purchases.') }}
+              </p>
+            </div>
             <table v-if="procurement.data.supplierGroups?.length" class="board-assistant__suppliers">
               <thead><tr><th>{{ t('供应商', 'Supplier') }}</th><th>{{ t('行数', 'Rows') }}</th><th v-if="procurement.filters.sumCny">{{ t('金额（元）', 'CNY') }}</th></tr></thead>
               <tbody>
@@ -269,6 +279,9 @@ v-for="option in procurement.data.options" :key="option" type="button"
       </details>
       <div class="board-assistant__shortcuts">
         <button
+          v-for="prompt in analysisPrompts" :key="prompt" type="button" :disabled="busy || creating"
+          @click="followUp(prompt)">{{ prompt }}</button>
+        <button
           type="button" data-testid="purchase-all" :disabled="busy || creating"
           @click="followUp(t('全部外购件', 'Show all purchases'))"
         >{{ t('查看全部外购件', 'Show all purchases') }}</button>
@@ -316,6 +329,11 @@ const emit = defineEmits<{ 'open-multitable': [target: StockPreparationFillTarge
 const { locale } = useLocale()
 const t = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 const label = (pair: readonly [string, string]) => t(pair[0], pair[1])
+const analysisPrompts = computed(() => [
+  t('分析采购异常', 'Review procurement exceptions'),
+  t('分析采购逾期原因', 'Explain overdue purchases'),
+  t('本周供应商交付汇总', 'Summarize supplier deliveries this week'),
+])
 const purchaseExample = computed(() => t(
   '供应商“星河”，回复日期从2026-12-01到2026-12-13，未完成的外购件有几条？',
   'How many unfinished purchases from supplier "Star" with reply date from 2026-12-01 to 2026-12-13?',
@@ -402,6 +420,14 @@ const followUpSource = computed<AssistantPurchaseFollowUpSource | null>(() => {
   return { projectNo: props.projectNo, sheetId, viewId, purchaseOption: value, intent: state.intent }
 })
 
+const exceptionSummary = computed(() => {
+  const current = procurement.value
+  if (current?.intent !== 'unfinished_purchases' || current.data.kind !== 'answer') return null
+  const { rows, truncated, windowMayBePartial } = current.data
+  const waiting = rows.filter(row => row.group === 'unanswered_unfinished').length
+  const replied = rows.filter(row => row.group === 'replied_unfinished').length
+  return { waiting, replied, unknown: rows.length - waiting - replied, partial: truncated || windowMayBePartial }
+})
 const groupedRows = computed(() => {
   const data = procurement.value?.data
   if (data?.kind !== 'answer') return []
@@ -427,7 +453,10 @@ function suggestionKey(tenantId: string, input: string) {
     .replace(/^(?:请问|麻烦你|请帮我)[，, ]*|^(?:(?:could|can|would) you )?(?:please )?(?=show |list |count )/i, '')
     .replace(/ +/g, ' ')
   if (!text || !/(?:采购|外购|\b(?:purchases?|purchasing|procurement|buyers?)\b)/i.test(text)) return
-  return JSON.stringify([tenantId, text])
+  // Fold case only for generic English requests, never a supplier or project identifier.
+  const generic = /^(?:show|list|count|which|how many) (?:purchase|purchasing|procurement|purchases) [a-z ]+$/i.test(text)
+    && !/\b(?:supplier|vendor|project|for|from|by|named)\b/i.test(text)
+  return JSON.stringify([tenantId, generic ? text.toLowerCase() : text])
 }
 
 function clearConversation() {
@@ -829,6 +858,8 @@ async function ask(request: Question['id'] | PurchaseReadIntent | Interpretation
 </script>
 
 <style scoped>
+.board-assistant__exceptions { margin: 8px 0; padding: 10px 12px; border-left: 3px solid #487da0; background: rgba(77, 133, 165, 0.08); }
+.board-assistant__exceptions p { margin: 4px 0 0; }
 .board-assistant__suppliers { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .board-assistant__suppliers :is(th, td) { padding: 6px 8px; text-align: right; border-bottom: 1px solid #ccd8e3; }
 .board-assistant__suppliers :is(th, td):first-child { text-align: left; overflow-wrap: anywhere; }

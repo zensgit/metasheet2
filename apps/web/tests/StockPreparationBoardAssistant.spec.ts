@@ -186,6 +186,26 @@ describe('project board assistant', () => {
       return { ask, status, labels }
     }
 
+    it('distinguishes missing replies from replied purchases without inventing causes', async () => {
+      const { status } = await query('分析采购异常', 'unfinished_purchases', [
+        pending, { ...pending, id: 'b', group: 'replied_unfinished' },
+      ])
+      const summary = status.querySelector('[data-testid=purchase-exceptions]')
+      expect(summary?.textContent).toContain('未回复 1')
+      expect(summary?.textContent).toContain('已回复未完成 1')
+      expect(summary?.textContent).not.toContain('逾期')
+    })
+
+    it('labels partial status counts and distinguishes overdue evidence from a reason', async () => {
+      read.mockResolvedValue({ ...board(), fillTarget: target })
+      followUp.mockResolvedValueOnce({ ...answer, matched: 201, truncated: true, rows: [pending] })
+      const { ask, root } = await openPanel(target)
+      ask('Explain overdue purchases')
+      await vi.waitFor(() => expect(root.querySelector('[data-testid=purchase-exceptions]')?.textContent).toContain('无法确认实际延误原因'))
+      expect(root.textContent).toContain('仅统计已显示')
+      expect(unexpectedRequest).not.toHaveBeenCalled()
+    })
+
     it('answers the quantity question after choosing the purchase option and preserves the matching rows', async () => {
       const { status, labels } = await query('采购回复那一列，还有几行是空的？', 'unanswered_purchases', [
         { ...pending, group: 'unanswered' },
@@ -265,7 +285,7 @@ describe('project board assistant', () => {
       }
       ask('show purchases needing attention')
       await wait()
-      ask('Could you show purchases needing attention?')
+      ask('Could you SHOW PURCHASES needing attention?')
       await wait()
       expect(read).toHaveBeenCalledTimes(2)
       expect(unexpectedRequest).toHaveBeenCalledTimes(1)

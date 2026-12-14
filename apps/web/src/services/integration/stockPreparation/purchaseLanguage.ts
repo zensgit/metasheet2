@@ -282,6 +282,30 @@ const inclusive = [
   },
 ] as const
 
+// Only accept a complete row question with an explicit procurement predicate.
+// A date, supplier, extra condition or action must pass through the scoped parser.
+function projectStatusRead(text: string): PurchaseRead | undefined {
+  const en = /^(?:(?:for |on )this (?:project|job), |right now, )?(?:which|how many|show|list|count) (?:the )?(?:parts|items|rows|lines) (.+)$/.exec(text)
+  if (en) {
+    const predicate = en[1].replace(/^(?:are )?(?:still )?/, '')
+    if (/^(?:(?:have not heard back|have heard nothing back|(?:still )?lack a (?:reply|response)|have no (?:reply|response)) from (?:our buyers|procurement|purchasing)(?: yet)?|waiting for (?:procurement|purchasing|our buyers) to (?:reply|respond)|(?:missing|awaiting) a (?:purchasing|procurement) (?:reply|response))$/.test(predicate)) {
+      return purchaseRead('unanswered', false)
+    }
+    if (/^(?:(?:left for|need|waiting for) (?:our buyers|buyers|procurement|purchasing) to (?:finish|wrap up)|not marked (?:done|complete) by (?:procurement|purchasing)|await (?:purchasing|procurement) completion|have the (?:purchase|purchasing|procurement) completion (?:box|checkbox) unchecked|unfinished on the (?:purchasing|procurement) side)$/.test(predicate)) {
+      return purchaseRead('unfinished', false)
+    }
+  }
+  const zh = /^(?:(?:本|这|这个|当前)项目(?:里|中)?|这单里|目前|现在)?(.+)的(?:行|物料|采购项|明细|外购件|记录)(?:有?哪些|能列一下吗|是哪几条|(?:还有|有|一共)(?:几|多少)[条行项])$/.exec(text)
+  if (!zh) return
+  const status = zh[1]
+  if (/^(?:采购(?:还|仍|一直)?(?:未|尚未|没(?:有)?)(?:给)?(?:回复|反馈|回话|回信|答复|回应)|(?:尚未|还没)收到采购(?:回复|答复)|采购回复栏(?:还是|仍是)空白)$/.test(status)) {
+    return purchaseRead('unanswered', false)
+  }
+  if (/^(?:采购(?:还|仍|一直)?(?:尚未|未|没(?:有)?)(?:完成|办结|办完|办好|收尾)|采购完成(?:框|这栏|那栏)(?:还)?(?:没|未)(?:选中|勾选|打勾)|还没勾选采购完成)$/.test(status)) {
+    return purchaseRead('unfinished', false)
+  }
+}
+
 export function parsePurchaseRead(text: string): PurchaseRead | undefined {
   // The board router has already folded case and removed terminal punctuation.
   if (!text || text.length > 240 || /[#@]/.test(text)) return
@@ -292,5 +316,5 @@ export function parsePurchaseRead(text: string): PurchaseRead | undefined {
     const read = parseSingleRead(rest, zh)
     return read?.kind === 'question' && read.intent === qualifier.intent ? read : undefined
   }
-  return parseSingleRead(text, zh)
+  return parseSingleRead(text, zh) ?? projectStatusRead(text)
 }

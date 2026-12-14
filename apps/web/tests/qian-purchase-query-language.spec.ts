@@ -292,3 +292,24 @@ describe('promised delivery periods and supplier grouping', () => {
     expect(parsePurchaseQuery(q)).toEqual({ kind: 'clarify' })
   })
 })
+
+describe('purchase exceptions and supplier delivery summaries', () => {
+  it.each([
+    ['采购异常有哪些？', 'unfinished_purchases', {}],
+    ['Why are purchases overdue?', 'unfinished_purchases', { deliveryWindow: 'overdue' }],
+    ['统计下周各供应商交付情况', 'all_purchases', { deliveryWindow: 'nextWeek', groupSupplier: true }],
+    ['Group delivery amounts by supplier for this week', 'all_purchases', { deliveryWindow: 'thisWeek', groupSupplier: true, sumCny: true }],
+  ])('retains the entire read for %s', (question, intent, filters) => {
+    expect(parsePurchaseQuery(question)).toMatchObject({ kind: 'query', intent, filters })
+  })
+
+  it.each([
+    '本周供应商交付汇总，只看星河', '请分析采购异常并发送催单',
+    'Explain overdue purchases for a different project', 'Review procurement exceptions and delete them',
+    'On this job, which items are waiting for procurement to finish by Friday?',
+    '采购还没办好的明细有哪些，按金额排序？',
+  ])('does not drop extra constraints or actions from %s', question => {
+    expect(routeBoardQuestion(question).kind).not.toBe('question')
+    expect(parsePurchaseQuery(question)?.kind).not.toBe('query')
+  })
+})
