@@ -4369,7 +4369,7 @@
                     id="attendance-rule-timezone"
                     name="ruleTimezone"
                     v-model="ruleForm.timezone"
-                    :options="timezoneOptions"
+                    :options="defaultRuleTimezoneOptions"
                   />
                   <small
                     class="attendance__field-hint"
@@ -5326,7 +5326,7 @@
                         <AttendanceTimezoneSelect
                           id="attendance-group-timezone"
                           v-model="attendanceGroupForm.timezone"
-                          :options="timezoneOptions"
+                          :options="attendanceGroupTimezoneOptions"
                           data-attendance-group-timezone
                         />
                         <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ attendanceGroupTimezoneLabel }}</small>
@@ -6911,7 +6911,7 @@
                     id="attendance-payroll-template-timezone"
                     name="payrollTemplateTimezone"
                     v-model="payrollTemplateForm.timezone"
-                    :options="timezoneOptions"
+                    :options="payrollTemplateTimezoneOptions"
                   />
                   <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ payrollTemplateTimezoneLabel }}</small>
                 </label>
@@ -8975,7 +8975,7 @@
                     id="attendance-rotation-timezone"
                     name="rotationTimezone"
                     v-model="rotationRuleForm.timezone"
-                    :options="timezoneOptions"
+                    :options="rotationRuleTimezoneOptions"
                   />
                   <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ rotationRuleTimezoneLabel }}</small>
                 </label>
@@ -9407,7 +9407,7 @@
                     id="attendance-shift-timezone"
                     name="shiftTimezone"
                     v-model="shiftForm.timezone"
-                    :options="timezoneOptions"
+                    :options="shiftTimezoneOptions"
                   />
                   <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ shiftTimezoneLabel }}</small>
                 </label>
@@ -10679,8 +10679,11 @@ import { useAttendanceAdminConfig } from './attendance/useAttendanceAdminConfig'
 import {
   attendanceDefaultRuleTimezoneStatus,
   classifyAttendanceDefaultRule,
+  isAttendanceDefaultRulePlaceholderTimezone,
+  resolveAttendanceDefaultRuleTimezonePrefill,
   type AttendanceDefaultRuleState,
 } from './attendance/attendanceDefaultRuleSource'
+import { isAttendanceInternalTimezone } from './attendance/attendanceTimezones'
 import { resolveAttendanceOverviewAttention } from './attendance/attendanceOverviewPriority'
 import {
   buildCalendarPolicyOverrideDiagnostics,
@@ -12847,13 +12850,30 @@ watch(() => schedulerScopeForm.subjectType, () => {
   schedulerScopeForm.subjectRef = ''
 })
 const defaultTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-const timezoneOptions = computed(() =>
-  buildTimezoneOptions(
+function attendanceTimezoneOptions(savedValue?: string | null) {
+  const normalizedSaved = savedValue?.trim() ?? ''
+  return buildTimezoneOptions(
     [defaultTimezone, 'UTC', 'Asia/Shanghai', 'America/Los_Angeles', 'America/New_York'],
     new Date(),
     isZh.value ? 'zh' : 'en',
-  ),
-)
+  ).filter((option) => !isAttendanceInternalTimezone(option.value) || option.value === normalizedSaved)
+}
+const timezoneOptions = computed(() => attendanceTimezoneOptions())
+const defaultRuleTimezoneOptions = computed(() => attendanceTimezoneOptions(
+  ruleSavedState.value?.source === 'stored' ? ruleSavedState.value.timezone : null,
+))
+const rotationRuleTimezoneOptions = computed(() => attendanceTimezoneOptions(
+  rotationRules.value.find((rule) => rule.id === rotationRuleEditingId.value)?.timezone,
+))
+const shiftTimezoneOptions = computed(() => attendanceTimezoneOptions(
+  shifts.value.find((shift) => shift.id === shiftEditingId.value)?.timezone,
+))
+const attendanceGroupTimezoneOptions = computed(() => attendanceTimezoneOptions(
+  attendanceGroups.value.find((group) => group.id === attendanceGroupEditingId.value)?.timezone,
+))
+const payrollTemplateTimezoneOptions = computed(() => attendanceTimezoneOptions(
+  payrollTemplates.value.find((template) => template.id === payrollTemplateEditingId.value)?.timezone,
+))
 function selfServiceRuleTimezone(): string | null {
   const instant = heroClockNow.value ? serverClock.now(performance.now()) : null
   return !document.hidden && attendanceSessionGuard.isCurrent()
@@ -12936,12 +12956,14 @@ const recordsTimezoneContextHint = computed(() =>
 const holidaySyncAutoTimezoneLabel = computed(() => displayTimezone(settingsForm.holidaySyncAutoTimezone))
 // What the server holds for the default rule, not the zone currently picked in the form.
 const ruleSavedState = ref<AttendanceDefaultRuleState | null>(null)
+const rulePrefillTimezone = ref('')
 const ruleLoadFailed = ref(false)
 const ruleTimezoneStatus = computed(() => attendanceDefaultRuleTimezoneStatus(
   ruleSavedState.value,
   ruleLoadFailed.value,
   displayTimezone,
   tr,
+  rulePrefillTimezone.value,
 ))
 const attendanceGroupTimezoneLabel = computed(() => displayTimezone(attendanceGroupForm.timezone))
 const importTimezoneLabel = computed(() => displayTimezone(importForm.timezone))
@@ -26276,8 +26298,16 @@ async function loadRule() {
       throw new Error(readErrorMessage(data, tr('Failed to load rule', '加载规则失败')))
     }
     const rule: AttendanceRule = data.data
+    const savedState = classifyAttendanceDefaultRule(rule, requestedOrgId)
     ruleForm.name = rule.name || 'Default'
-    ruleForm.timezone = rule.timezone || defaultTimezone
+    ruleForm.timezone = savedState && (savedState.source === 'builtin' || savedState.source === 'borrowed')
+      ? resolveAttendanceDefaultRuleTimezonePrefill(savedState, defaultTimezone)
+      : rule.timezone || defaultTimezone
+    rulePrefillTimezone.value = savedState
+      && (savedState.source === 'builtin' || savedState.source === 'borrowed')
+      && isAttendanceDefaultRulePlaceholderTimezone(savedState.timezone)
+      ? ruleForm.timezone
+      : ''
     ruleForm.workStartTime = rule.workStartTime || '09:00'
     ruleForm.workEndTime = rule.workEndTime || '18:00'
     ruleForm.lateGraceMinutes = rule.lateGraceMinutes ?? 10
@@ -26285,10 +26315,11 @@ async function loadRule() {
     ruleForm.roundingMinutes = rule.roundingMinutes ?? 5
     ruleForm.workingDays = Array.isArray(rule.workingDays) ? rule.workingDays.join(',') : '1,2,3,4,5'
     rememberDefaultRuleLateThresholds(rule)
-    ruleSavedState.value = classifyAttendanceDefaultRule(rule, requestedOrgId)
+    ruleSavedState.value = savedState
     ruleLoadFailed.value = false
   } catch (error: any) {
     ruleSavedState.value = null
+    rulePrefillTimezone.value = ''
     ruleLoadFailed.value = true
     setStatusFromError(error, tr('Failed to load rule', '加载规则失败'), 'admin')
   } finally {
@@ -26353,8 +26384,25 @@ function reportStaleDefaultRuleCheck(): void {
   ))
 }
 
+function defaultRuleNeedsTimezoneChoice(): boolean {
+  const source = ruleSavedState.value?.source
+  return (source === 'builtin' || source === 'borrowed')
+    && isAttendanceDefaultRulePlaceholderTimezone(ruleForm.timezone)
+}
+
+function reportDefaultRuleTimezoneChoice(): void {
+  setStatus(tr(
+    "Please choose the organization's local timezone first.",
+    '请先选择组织所在地的时区。',
+  ), 'error')
+}
+
 async function recheckDefaultRulePreflight(): Promise<void> {
   if (ruleLoading.value) return
+  if (defaultRuleNeedsTimezoneChoice()) {
+    reportDefaultRuleTimezoneChoice()
+    return
+  }
   ruleLoading.value = true
   try {
     const preflight = await checkDefaultRulePreflight(buildDefaultRuleSavePayload())
@@ -26386,6 +26434,10 @@ async function recheckDefaultRulePreflight(): Promise<void> {
 
 async function saveRule() {
   if (ruleLoading.value) return
+  if (defaultRuleNeedsTimezoneChoice()) {
+    reportDefaultRuleTimezoneChoice()
+    return
+  }
   ruleLoading.value = true
   try {
     const payload = buildDefaultRuleSavePayload()
@@ -26436,6 +26488,7 @@ async function saveRule() {
     // The PUT writes and returns this organization's own row, so it is the saved rule even when
     // the page has no organization hint (where a GET answer would stay unconfirmed).
     ruleSavedState.value = classifyAttendanceDefaultRule(rule, payload.orgId ?? rule.orgId)
+    rulePrefillTimezone.value = ''
     ruleLoadFailed.value = false
     setStatus(tr('Rule updated.', '规则已更新。'))
     dismissDefaultRulePreflight()

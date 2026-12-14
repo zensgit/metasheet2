@@ -97,6 +97,11 @@ function normalizeTimezoneValue(value?: string | null): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+export function isAttendanceInternalTimezone(value?: string | null): boolean {
+  const normalized = normalizeTimezoneValue(value)
+  return normalized === 'UTC' || normalized === 'GMT' || normalized.startsWith('Etc/')
+}
+
 function resolveTimezoneGroupId(timezone: string): string {
   if (!timezone) return 'custom'
   if (timezone === 'UTC') return 'common'
@@ -108,10 +113,15 @@ function resolveTimezoneGroupId(timezone: string): string {
   return 'custom'
 }
 
-export function buildTimezoneOptions(currentValue?: string | null): string[] {
+export function buildTimezoneOptions(currentValue?: string | null, savedValue?: string | null): string[] {
   const normalized = normalizeTimezoneValue(currentValue)
-  const options = [...loadSupportedTimezones()]
-  if (normalized && !options.includes(normalized)) {
+  const normalizedSaved = normalizeTimezoneValue(savedValue)
+  const options = loadSupportedTimezones().filter((value) => (
+    !isAttendanceInternalTimezone(value) || value === normalizedSaved
+  ))
+  if (normalized && !options.includes(normalized) && (
+    !isAttendanceInternalTimezone(normalized) || normalized === normalizedSaved
+  )) {
     options.unshift(normalized)
   }
   return options
@@ -166,8 +176,9 @@ export function formatTimezoneOptionLabel(
 export function buildTimezoneOptionEntries(
   currentValue?: string | null,
   locale: TimezoneDisplayLocale = 'en',
+  savedValue?: string | null,
 ): TimezoneOptionEntry[] {
-  return buildTimezoneOptions(currentValue).map((value) => ({
+  return buildTimezoneOptions(currentValue, savedValue).map((value) => ({
     value,
     label: formatTimezoneOptionLabel(value, new Date(), locale),
   }))
@@ -176,8 +187,9 @@ export function buildTimezoneOptionEntries(
 export function buildTimezoneOptionGroups(
   currentValue?: string | null,
   locale: TimezoneDisplayLocale = 'en',
+  savedValue?: string | null,
 ): TimezoneOptionGroupEntry[] {
-  const options = buildTimezoneOptions(currentValue)
+  const options = buildTimezoneOptions(currentValue, savedValue)
   const normalizedCurrent = normalizeTimezoneValue(currentValue)
   const localTimezone = normalizeTimezoneValue(resolveLocalTimezone())
   const optionSet = new Set(options)

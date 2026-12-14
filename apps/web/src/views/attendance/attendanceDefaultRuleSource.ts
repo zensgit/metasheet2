@@ -1,3 +1,5 @@
+import { isAttendanceInternalTimezone } from './attendanceTimezones'
+
 type Translate = (en: string, zh: string) => string
 
 /**
@@ -5,8 +7,8 @@ type Translate = (en: string, zh: string) => string
  *
  * GET /api/attendance/rules/default never says "unset". When the organization has no saved
  * default rule it answers with the platform default organization's rule, or with the built-in
- * rule (timezone UTC, no id). The form used to show either one as "Current: UTC", so an
- * unset organization looked configured. The source is read from the response itself:
+ * rule (timezone UTC, no id). The source is read from the response itself so an unset
+ * organization cannot look configured:
  * - no `id`: no saved rule was read. Either nothing is saved, or the attendance tables are not
  *   upgraded yet; the server answers both with the built-in rule;
  * - an `id` from another organization: the platform default organization's rule is borrowed;
@@ -37,6 +39,28 @@ export function classifyAttendanceDefaultRule(
   return { source: 'stored', timezone }
 }
 
+export function isAttendanceDefaultRulePlaceholderTimezone(value?: string | null): boolean {
+  return !value?.trim() || isAttendanceInternalTimezone(value)
+}
+
+export function resolveAttendanceDefaultRuleTimezonePrefill(
+  state: AttendanceDefaultRuleState,
+  browserTimezone?: string | null,
+): string {
+  if ((state.source !== 'builtin' && state.source !== 'borrowed')
+    || !isAttendanceDefaultRulePlaceholderTimezone(state.timezone)) {
+    return state.timezone
+  }
+  const candidate = browserTimezone?.trim() ?? ''
+  if (isAttendanceDefaultRulePlaceholderTimezone(candidate)) return ''
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: candidate }).format()
+    return candidate
+  } catch {
+    return ''
+  }
+}
+
 /**
  * The line under the default-rule timezone field. It describes what the server holds, not the
  * value currently picked in the form, so editing the field never makes an unsaved zone look saved.
@@ -48,11 +72,27 @@ export function attendanceDefaultRuleTimezoneStatus(
   loadFailed: boolean,
   formatZone: (timezone: string) => string,
   tr: Translate,
+  prefilledTimezone?: string,
 ): string {
   if (!state) {
     return loadFailed
       ? tr('The saved rule could not be read. The timezone below is not the saved value.', '未能读取已保存的规则，下方时区不是已保存的值。')
       : tr('The saved rule has not been read yet.', '尚未读取已保存的规则。')
+  }
+  if ((state.source === 'builtin' || state.source === 'borrowed')
+    && isAttendanceDefaultRulePlaceholderTimezone(state.timezone)) {
+    const prefilled = prefilledTimezone?.trim() ?? ''
+    if (!prefilled) {
+      return tr(
+        'This organization has no saved default rule yet. Choose the timezone of its location and save.',
+        '本组织还没有保存默认规则。请选择组织所在地的时区后保存。',
+      )
+    }
+    const label = formatZone(prefilled)
+    return tr(
+      `This organization has no saved default rule yet. The timezone is prefilled from your computer's location (${label}); check it and save.`,
+      `本组织还没有保存默认规则。时区已按你电脑所在地预填为 ${label}，请确认后保存。`,
+    )
   }
   const zone = state.timezone ? formatZone(state.timezone) : '--'
   if (state.source === 'stored') return `${tr('Saved', '已保存')}: ${zone}`

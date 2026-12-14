@@ -10284,11 +10284,10 @@ describe('Attendance admin regressions', () => {
       .find(candidate => (candidate.textContent || '').trim() === label)!
     expect(ruleRequests.some(request => request.method === 'GET' && request.url.includes('orgId=org-1'))).toBe(true)
 
-    // Nothing saved: the built-in UTC is in effect, and the line says so instead of "Current: UTC".
+    // Nothing saved: the browser's place zone is only a prefill, never a saved organization value.
     expect(line().dataset.source).toBe('builtin')
-    expect(line().textContent).toContain('No saved default rule was read for this organization')
-    expect(line().textContent).toContain('UTC+00:00')
-    expect(line().textContent).toContain("New punches need this organization's own default rule")
+    expect(line().textContent).toContain('This organization has no saved default rule yet.')
+    expect(line().textContent).toContain("prefilled from your computer's location")
     expect(line().textContent).not.toContain('Saved:')
 
     ruleGet = 'borrowed'
@@ -10408,12 +10407,13 @@ describe('default rule source (pure)', () => {
       .toBe('Saved: <Asia/Shanghai>')
     const borrowed = attendanceDefaultRuleTimezoneStatus({ source: 'borrowed', timezone: 'Asia/Shanghai' }, false, zone, tr)
     expect(borrowed).toContain("prefilled from the platform default organization's rule (<Asia/Shanghai>)")
-    const builtin = attendanceDefaultRuleTimezoneStatus({ source: 'builtin', timezone: 'UTC' }, false, zone, tr)
-    expect(builtin).toContain('prefilled with the built-in timezone (<UTC>)')
-    expect(builtin).toContain('the database upgrade is not finished')
-    // A borrowed or built-in rule only prefills the form; new punches need a saved rule.
+    const builtin = attendanceDefaultRuleTimezoneStatus({ source: 'builtin', timezone: 'UTC' }, false, zone, tr, 'Asia/Bangkok')
+    expect(builtin).toBe("This organization has no saved default rule yet. The timezone is prefilled from your computer's location (<Asia/Bangkok>); check it and save.")
+    expect(attendanceDefaultRuleTimezoneStatus({ source: 'builtin', timezone: 'UTC' }, false, zone, tr, ''))
+      .toBe('This organization has no saved default rule yet. Choose the timezone of its location and save.')
+    // A borrowed place zone or built-in rule only prefills the form; new punches need a saved rule.
+    expect(borrowed).toContain("New punches need this organization's own default rule")
     for (const text of [borrowed, builtin]) {
-      expect(text).toContain("New punches need this organization's own default rule")
       expect(text).not.toMatch(/currently uses|falls back/)
     }
     expect(attendanceDefaultRuleTimezoneStatus({ source: 'unconfirmed', timezone: 'UTC' }, false, zone, tr))

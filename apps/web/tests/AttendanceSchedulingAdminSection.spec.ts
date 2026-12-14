@@ -64,6 +64,7 @@ interface SchedulingBindings {
   loadRule: () => MaybePromise<void>
   ruleForm: RuleFormState
   ruleLoading: Ref<boolean>
+  savedRuleTimezone?: Ref<string | null>
   saveRule: () => MaybePromise<void>
   rotationRules: Ref<AttendanceRotationRule[]>
   rotationRuleLoading: Ref<boolean>
@@ -125,6 +126,7 @@ function createSchedulingBindings(overrides: Partial<SchedulingBindings> = {}): 
       workingDays: '1,2,3,4,5',
     }),
     ruleLoading: ref(false),
+    savedRuleTimezone: ref('UTC'),
     saveRule: vi.fn(),
     rotationRules: ref<AttendanceRotationRule[]>([
       {

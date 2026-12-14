@@ -6,6 +6,7 @@ import { formatTimezoneLabel } from '../src/utils/timezones'
 import {
   buildTimezoneOptionEntries,
   buildTimezoneOptionGroups,
+  buildTimezoneOptions,
   formatTimezoneOffsetLabel,
   formatTimezoneOptionLabel,
   parseTimezoneOffsetQuery,
@@ -37,6 +38,20 @@ describe('attendanceTimezones', () => {
       value: 'Asia/Shanghai',
       label: 'Asia/Shanghai (UTC+08:00)',
     })
+  })
+
+  it('does not offer UTC-like values merely because they are in an unsaved form', () => {
+    expect(buildTimezoneOptions('UTC')).not.toContain('UTC')
+    expect(buildTimezoneOptions('Etc/GMT')).not.toContain('Etc/GMT')
+    expect(buildTimezoneOptionEntries('UTC').map((item) => item.value)).not.toContain('UTC')
+    expect(buildTimezoneOptionGroups('UTC').flatMap((group) => group.options).map((item) => item.value)).not.toContain('UTC')
+  })
+
+  it('offers only the UTC-like value that belongs to the saved record', () => {
+    expect(buildTimezoneOptions('UTC', 'UTC')).toContain('UTC')
+    expect(buildTimezoneOptions('Etc/GMT', 'Etc/GMT')).toContain('Etc/GMT')
+    expect(buildTimezoneOptions('Etc/GMT', 'UTC')).toContain('UTC')
+    expect(buildTimezoneOptions('Etc/GMT', 'UTC')).not.toContain('Etc/GMT')
   })
 
   it('parses offset queries used by the shared timezone field', () => {
