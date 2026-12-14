@@ -19,6 +19,7 @@ SLOT = threading.Lock()
 # Bind to the question-only templates in stock-preparation-intent.ts and
 # routes/business-assistant.ts. Unknown templates, including row prompts, fail closed.
 TEMPLATES = {
+    '52fc6fa5ecf233b59a2d4a02b7f46a2c38bc975a2f173b54971c37f3f13d92ef': 'brief',
     'de1c70d168c2a1f0cfb5a3bf59e0a1b0c298787f305890e50eb51214070fdc9d': 'board',
     '305a842e3f786cce65d062b1203b0d92afc255e939fd21f84469bee4e3c0a65a': 'view',
 }
@@ -41,6 +42,28 @@ COMPLETION = re.compile(
     r'完成|完结|办完|勾选|做完|办结|搞定|收尾|打勾|没勾|未勾|结案'
     r'|\b(complet\w*|incomplete|finish\w*|unfinished|marked|checked|unchecked|unticked|done|tick\w*)\b', re.I,
 )
+BRIEF_ACTIONS = {
+    'overdue': [
+        '优先核实逾期项的新交期。',
+        '请先跟进逾期物料的交期。'
+    ],
+    'soon': [
+        '优先确认近期到期物料的交付安排。',
+        '请先核对近期交付计划。'
+    ],
+    'verify': [
+        '先补核交期和采购状态。',
+        '请先核实记录中的不确定项。'
+    ],
+    'waiting': [
+        '优先跟进尚未回复的采购项。',
+        '请先核对未回复物料的进展。'
+    ],
+    'routine': [
+        '按计划核对后续采购进度。',
+        '继续跟踪采购进展。'
+    ]
+}
 VIEW_LABELS = {'A': 'view_count', 'B': 'blank_table', 'Z': 'clarify'}
 BOARD_PROMPT = '分类: A未回复/no reply B未标记采购完成/not marked purchased C有效行数 D待确认 E归档批数 F改版复核 G现场变更 H归档差异 I缺件 J交接 K仓库完成 Z其他、写入、附加条件或歧义。只答字母：'
 VIEW_PROMPT = '仅分类 A当前视图记录总数 B设计空白表 Z其他、含筛选或复制数据。只答字母：'
@@ -60,6 +83,9 @@ def validated_prompt(body):
         raise ValueError()
     if type(body['max_tokens']) is not int or body['max_tokens'] < 1:
         raise ValueError()
+    if kind == 'brief':
+        options = BRIEF_ACTIONS[question]
+        return options, '采购管理简报，写一句行动建议：' + question
     if kind == 'board':
         if PURCHASE_TOPIC.search(question) or REPLY.search(question) or COMPLETION.search(question):
             if not re.search(r'仓库|交接|归档|变更|改版|缺件|\b(warehouse|archive|handoff|bom)\b', question, re.I):
@@ -249,8 +275,11 @@ def complete(labels, prompt):
     # Reject requests that cannot fit the synchronous staging latency budget.
     if len(tokens) > 96:
         raise ValueError()
+    brief = isinstance(labels, list)
+    grammar = ('root ::= ' + ' | '.join(json.dumps(x, ensure_ascii=False) for x in labels)
+               if brief else 'root ::= [' + ''.join(labels) + ']')
     reply = request('/v1/chat/completions', dict(chat, model=model, temperature=0,
-                    stream=False, cache_prompt=True, max_tokens=1, grammar="root ::= [" + "".join(labels) + "]"), timeout=58)
+                    stream=False, cache_prompt=True, max_tokens=28 if brief else 1, grammar=grammar), timeout=58)
     # Log only aggregate timings and token counts, never prompts or token IDs.
     timing = reply.get('timings') or {}
     if isinstance(timing, dict):
@@ -259,14 +288,18 @@ def complete(labels, prompt):
     choice = reply['choices'][0]
     if reply['model'] != model or choice['finish_reason'] not in ('stop', 'length'):
         raise ValueError()
-    text = labels[choice['message']['content'].strip()]
+    token = choice['message']['content'].strip()
+    if brief and token not in labels:
+        raise ValueError()
+    text = token if brief else labels[token]
     raw = text
-    if labels is not VIEW_LABELS:
+    if not brief and labels is not VIEW_LABELS:
         prefix = PURCHASE_PROMPT if labels is PURCHASE_LABELS else BOARD_PROMPT
         question = json.loads(prompt[len(prefix):])
         text = checked_intent(text, question)
     usage = {k: reply['usage'][k] for k in ('prompt_tokens', 'completion_tokens')}
-    print('classification', raw, text, flush=True)
+    if not brief:
+        print('classification', raw, text, flush=True)
     return {'model': ALIAS, 'choices': [{'message': {'role': 'assistant', 'content': text},
             'finish_reason': 'stop', 'index': 0}], 'usage': usage}
 
@@ -294,7 +327,7 @@ class Handler(BaseHTTPRequestHandler):
         if not SLOT.acquire(blocking=False):
             return self.respond(503, {'error': 'Busy'})
         started = time.monotonic()
-        kind = 'view' if labels is VIEW_LABELS else 'board'
+        kind = 'brief' if isinstance(labels, list) else 'view' if labels is VIEW_LABELS else 'board'
         try:
             result = complete(labels, prompt)
             print(time.strftime('%FT%T'), kind, result['usage'], round(time.monotonic()-started, 2), flush=True)

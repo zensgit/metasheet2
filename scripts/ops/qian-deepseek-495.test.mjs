@@ -206,3 +206,24 @@ for q, expected in [
             assert prompt(q + scope) != prompt(q)
 `, script])
 })
+
+test('briefs accept only a fixed category with an exact instruction', () => {
+  const script = fileURLToPath(new URL('qian-deepseek-495.py', import.meta.url))
+  execFileSync('python3', ['-c', String.raw`
+import json, runpy, sys, types
+sys.modules['keychain495'] = types.SimpleNamespace(request=None)
+b = runpy.run_path(sys.argv[1])
+prefix = 'Qian procurement brief v1. Return one permitted action sentence for this category.'
+def parse(value, instruction=prefix):
+    return b['validated_prompt']({'messages': [{'role':'user', 'content':instruction+'\n'+json.dumps(value)}],
+        'model':b['ALIAS'], 'max_tokens':768})
+for focus in ['soon','waiting','overdue','routine','verify']:
+    assert parse(focus)[0] == b['BRIEF_ACTIONS'][focus]
+for value, instruction in [('soon',prefix+'!'), ('soon extra',prefix), ({'focus':'soon'},prefix)]:
+    try:
+        parse(value,instruction)
+        raise AssertionError()
+    except (ValueError, KeyError):
+        pass
+`, script])
+})

@@ -42,7 +42,9 @@ export const FOLLOW_UP_GROUPS = {
   unknown_reply: ['采购回复无法判定', 'Reply undetermined'],
 } as const
 export type FollowUpGroup = keyof typeof FOLLOW_UP_GROUPS
+type RiskTier = NonNullable<PurchaseFilters['tier']>
 export type PurchaseSignals = {
+  tier: RiskTier | null
   state: 'completed' | 'unknown' | 'overdue' | 'dueSoon' | 'undated' | 'later'
   response: 'replied' | 'awaiting' | 'unclearReply' | null
   due: string | null
@@ -54,6 +56,7 @@ export type PurchaseReport = {
   today: string
   through: string
   timeZone: string
+  tiers: Record<RiskTier, number>
   totals: Counts
   suppliers: Array<Counts & { supplier: string | null }>
 }
@@ -168,9 +171,16 @@ function validReport(r: PurchaseReport | undefined, kind: PurchaseReport['kind']
     || Date.parse(r.through) - Date.parse(r.today) !== 6 * 86400000
     || !r.timeZone || typeof r.timeZone !== 'string' || !validCounts(r.totals) || r.totals.total !== matched
     || !Array.isArray(r.suppliers) || r.suppliers.length > matched) return false
+  const tiers = r.tiers
+  if (!tiers || ![tiers.urgent, tiers.attention, tiers.routine].every(isCount)
+    || tiers.urgent + tiers.attention + tiers.routine !== matched - r.totals.completed) return false
+  const remaining = { ...tiers }
   for (const row of rows) {
     const s = row.signals
     if (!s || (s.due !== null && !validDay(s.due))) return false
+    const tier = s.state === 'completed' ? null : s.state === 'overdue' || (s.state === 'dueSoon' && s.due === r.today)
+      ? 'urgent' : s.state === 'later' && s.response === 'replied' ? 'routine' : 'attention'
+    if (s.tier !== tier || (tier && --remaining[tier] < 0)) return false
     if (s.state === 'completed' || s.state === 'unknown') {
       if (s.response !== null) return false
     } else if (s.state !== (!s.due ? 'undated' : s.due < r.today ? 'overdue' : s.due <= r.through ? 'dueSoon' : 'later')
@@ -235,6 +245,7 @@ function projectAnswer(
   }
   if (confirmed !== Math.min(matched, PROCUREMENT_PAGE_SIZE) || (!truncated && confirmed !== matched)) return unavailable
   const report = data.report as PurchaseReport | undefined
+  if (filters.tier && (filters.report !== 'risk' || report?.tiers?.[filters.tier] !== matched)) return unavailable
   if (filters.report && (intent !== 'all_purchases' || !validReport(report, filters.report, matched, rows))) return unavailable
   // Drafts use the original, bounded source definition. They cannot represent
   // an extra condition or evidence that only exists on a later page.

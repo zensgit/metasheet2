@@ -188,7 +188,12 @@ v-for="option in procurement.data.options" :key="option" type="button"
             <StockPreparationPurchaseReport
               v-if="procurement.data.report" :report="procurement.data.report" :rows="procurement.data.rows"
               :truncated="procurement.data.truncated" :zh="locale === 'zh-CN'" :disabled="creating"
+              :action-text="procurement.action" :tier="procurement.filters.tier"
+              @prompt="followUp" @supplier="supplier => ask('unfinished_purchases', { filters: { supplier }, showCount: true })"
               @inspect="openEvidence" />
+            <small v-if="procurement.filters.supplier && procurement.intent === 'unfinished_purchases'">
+              {{ t('按采购未完成统计。承诺交期不能证明实际到货，也不能确定项目会延期。', 'Open purchase records and promised dates cannot confirm receipt or predict delays.') }}
+            </small>
             <small v-if="procurement.data.deliveryPeriod">
               {{ procurement.filters.deliveryWindow === 'overdue' ? t('交期逾期且未完成，交期截至', 'Overdue and unfinished, due through') : t('承诺交期', 'Promised delivery') }}
               {{ [procurement.data.deliveryPeriod.from, procurement.data.deliveryPeriod.to].filter(Boolean).join(' – ') }}
@@ -313,7 +318,7 @@ import {
 } from '../../../services/integration/stockPreparation/boardAssistant'
 import { suggestsPurchaseCompletion } from '../../../services/integration/stockPreparation/purchaseEnglish'
 import { isPurchaseCountRequest } from '../../../services/integration/stockPreparation/purchaseLanguage'
-import { purchaseLimit, parsePurchaseQuery, type PurchaseFilterCommand, type PurchaseFilters } from '../../../services/integration/stockPreparation/purchaseQueryLanguage'
+import { reportFollowUp, purchaseLimit, parsePurchaseQuery, type PurchaseFilterCommand, type PurchaseFilters } from '../../../services/integration/stockPreparation/purchaseQueryLanguage'
 import { nextPurchaseRead, type PurchaseConversation } from '../../../services/integration/stockPreparation/purchaseConversation'
 import { readStockPreparationProjectBoard, type StockPreparationProjectBoard, type StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
 import {
@@ -374,6 +379,8 @@ const notice = ref<keyof typeof limitMessages | 'unsupported' | 'unavailable' | 
 const followUpHint = ref<'query' | 'choice' | 'empty' | 'permission' | 'combined' | 'deadline'
   | 'nothing_to_undo' | 'not_filtered' | 'read_only' | 'no_overlap' | null>(null)
 type ProcurementState = PurchaseConversation & {
+  brief?: boolean
+  action?: string | null
   tenantId: string
   target: StockPreparationFillTarget
   data: ProcurementFollowUp
@@ -619,6 +626,20 @@ function handlePurchaseCommand(command: PurchaseCommand | PurchaseFilterCommand)
 
 function submit() {
   if (sessionChanged() || busy.value || creating.value) return
+  if (/^(?:请)?生成管理摘要[。！!？?]?$/.test(question.value.trim())) {
+    return void ask('all_purchases', { filters: { report: 'daily' }, brief: true, showCount: true })
+  }
+  const state = procurement.value
+  const report = state?.data.kind === 'answer' ? state.data.report : undefined
+  const next = reportFollowUp(question.value, report?.suppliers.map(g => g.supplier) ?? [],
+    state?.data.kind === 'answer' && !!state.filters.supplier)
+  if (next?.kind === 'query') return void ask(next.intent, { filters: next.filters, showCount: true })
+  if (next?.kind === 'refine') return handlePurchaseCommand(next)
+  if (next?.kind === 'clarify') {
+    reset()
+    notice.value = 'purchase-clarify'
+    return
+  }
   const route = routeBoardQuestion(question.value)
   if (route.kind === 'command') return handlePurchaseCommand(route.command)
   if (route.kind === 'question') {
@@ -743,7 +764,7 @@ function acceptInterpretation(format?: 'list' | 'count') {
 function confirmOption(value: string) {
   const state = procurement.value
   if (state?.data.kind !== 'choose') return
-  void ask(state.intent, { choice: { ...state.data.source, value }, showCount: state.showCount, filters: state.filters })
+  void ask(state.intent, { brief: state.brief, choice: { ...state.data.source, value }, showCount: state.showCount, filters: state.filters })
 }
 
 function openEvidence(recordId: string) {
@@ -758,6 +779,7 @@ function navigateToRecord(target: StockPreparationFillTarget, id: string) {
 }
 
 interface AskOptions {
+  brief?: boolean
   choice?: PurchaseChoice
   previousScope?: Pick<ProcurementState, 'tenantId' | 'target'>
   filters?: PurchaseFilters
@@ -847,9 +869,22 @@ async function ask(request: Question['id'] | PurchaseReadIntent | Interpretation
         notice.value = 'unavailable'
         return
       }
+      const readAt = new Date()
+      let action: string | null | undefined
+      if (options.brief && data.kind === 'answer' && data.report?.kind === 'daily') {
+        const n = data.report.totals
+        const focus = n.overdue ? 'overdue' : n.dueSoon ? 'soon' : n.undated || n.unknown || n.unclearReply
+          ? 'verify' : n.awaiting ? 'waiting' : 'routine'
+        try {
+          action = (await multitableClient.procurementBrief(board.fillTarget.sheetId, focus)).action ?? null
+        } catch {
+          action = null
+        }
+        if (!isCurrent()) return
+      }
       procurement.value = {
-        intent, tenantId: board.tenantId, target: { ...board.fillTarget }, data,
-        readAt: new Date(), showCount: options.showCount === true,
+        brief: options.brief, action, intent, tenantId: board.tenantId, target: { ...board.fillTarget }, data,
+        readAt, showCount: options.showCount === true,
         filters, history: data.kind === 'answer' ? options.history ?? [] : [],
       }
       if (options.explainDeadline) followUpHint.value = 'deadline'

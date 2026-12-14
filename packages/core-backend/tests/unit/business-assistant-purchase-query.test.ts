@@ -174,17 +174,24 @@ describe('read-only purchasing reports', () => {
     expect(parse({ report: 'risk', supplier: 'Star' })).toBe(false)
     expect(parse({ report: 'suppliers' }, 'unfinished_purchases')).toBe(false)
     expect(parse({ report: 'send' })).toBe(false)
+    expect(parse({ tier: 'urgent' })).toBe(false)
+    expect(parse({ report: 'risk', tier: 'attention' })).toBe(true)
+    expect(parse({ report: 'daily', tier: 'urgent' })).toBe(false)
   })
 
   it('uses explicit states, a rolling seven-day window and a business time zone', () => {
     const signal = (done: unknown, reply: unknown, date: unknown) =>
       purchaseSignals(done, reply, date, '2026-12-14', '2026-12-20', 'Asia/Shanghai')
-    expect(signal(false, ' ', '2026-12-13T15:59:59Z')).toEqual({ state: 'overdue', response: 'awaiting', due: '2026-12-13' })
+    expect(signal(false, ' ', '2026-12-13T15:59:59Z')).toEqual({ state: 'overdue', tier: 'urgent', response: 'awaiting', due: '2026-12-13' })
     expect(signal(false, 'ok', '2026-12-13T16:00:00Z').state).toBe('dueSoon')
     expect(signal(false, 'ok', '2026-12-20').state).toBe('dueSoon')
     expect(signal(false, 'ok', '2026-12-21').state).toBe('later')
-    expect(signal(false, {}, '2026-02-30')).toEqual({ state: 'undated', response: 'unclearReply', due: null })
-    expect(signal(true, null, '2026-12-01').state).toBe('completed')
+    expect(signal(false, {}, '2026-02-30')).toEqual({ state: 'undated', tier: 'attention', response: 'unclearReply', due: null })
+    expect(signal(true, null, '2026-12-01').tier).toBeNull()
+    expect(signal(false, 'OK', '2026-12-14').tier).toBe('urgent')
+    expect(signal(false, null, '2026-12-27').tier).toBe('attention')
+    expect(signal(false, 'OK', '2026-12-27').tier).toBe('routine')
+    expect(signal(null, null, '2026-12-01').tier).toBe('attention')
     expect(signal(null, null, '2026-12-01').state).toBe('unknown')
   })
 
@@ -194,6 +201,11 @@ describe('read-only purchasing reports', () => {
     vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', 'Asia/Shanghai')
     const result = await queryAssistantPurchases(vi.fn(), { userId: 'reader', permissions: [], isAdminRole: false },
       { ...source, filters: { report: 'suppliers' } })
+    expect(result.report?.tiers).toEqual({ urgent: 2, attention: 7, routine: 0 })
+    const urgent = await queryAssistantPurchases(vi.fn(), { userId: 'reader', permissions: [], isAdminRole: false },
+      { ...source, filters: { report: 'risk', tier: 'urgent' } })
+    expect(urgent.rows.map(row => row.id)).toEqual(['start', 'end'])
+    expect(urgent.matched).toBe(2)
     expect(result.report?.totals).toMatchObject({ total: 9, overdue: 1, dueSoon: 8, awaiting: 9 })
     expect(result.report?.suppliers).toEqual([{ ...result.report?.totals, supplier: 'Star' }])
     expect(result.rows[0]).toMatchObject({ id: 'start', signals: { state: 'overdue' } })

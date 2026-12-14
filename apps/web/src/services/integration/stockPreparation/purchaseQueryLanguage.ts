@@ -202,6 +202,24 @@ function reportKind(input: string): PurchaseFilters['report'] {
 
 // Called after the ordinary board router. A concrete but malformed criterion
 // must stay local. Never answer a less restrictive version of the question.
+export function reportFollowUp(text: string, suppliers: (string | null)[], scoped: boolean): PurchaseQuery | undefined {
+  const input = text.trim().replace(/[。.!！?？]+$/, '')
+  const supplier = input.match(/^(?:请问|帮我看看|麻烦查一下)?(.{1,80}?)(?:还有哪些没交|有哪些未交货的物料|还有哪些没完成|哪些外购件尚未完成|未完成的外购件还有几条|还有几条没交货|还有哪些未交付|还有多少条采购未完成)呢?$/u)
+  if (supplier && suppliers.length) {
+    if (!suppliers.includes(supplier[1])) return { kind: 'clarify' }
+    return { kind: 'query', intent: 'unfinished_purchases', filters: { supplier: supplier[1] }, showCount: true }
+  }
+  if (/^(?:其中|这些|这里面|这批里|里面)(?:哪些会影响(?:本周|下周)交付|哪些是(?:本周|下周)到期的|(?:本周|下周)(?:到期的有几条|交货的有哪些)|有多少条(?:本周|下周)要交货|哪些要在(?:本周|下周)交付)$/.test(input)) {
+    if (!scoped) return { kind: 'clarify' }
+    return { kind: 'refine', filters: { deliveryWindow: input.includes('本周') ? 'thisWeek' : 'nextWeek' }, showCount: true, replace: true }
+  }
+  const level = input.match(/^(?:请列出|只看|其中|只显示|帮我看看)?(紧急|需要关注|正常跟进)的(?:物料|有哪些|外购件|采购项有哪些|明细)$/)
+  if (level) {
+    const tier = level[1] === '紧急' ? 'urgent' : level[1] === '需要关注' ? 'attention' : 'routine'
+    return { kind: 'query', intent: 'all_purchases', filters: { report: 'risk', tier }, showCount: true }
+  }
+}
+
 export function parsePurchaseQuery(text: string, inPurchaseConversation = false): PurchaseQuery | undefined {
   if (text.length > 240) return { kind: 'clarify' }
   const input = text.trim().replace(/[。.!！?？]+$/, '').trimEnd()

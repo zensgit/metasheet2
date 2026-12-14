@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { routeBoardQuestion } from '../src/services/integration/stockPreparation/boardAssistant'
 import { nextPurchaseRead, type PurchaseConversation } from '../src/services/integration/stockPreparation/purchaseConversation'
-import { parsePurchaseQuery } from '../src/services/integration/stockPreparation/purchaseQueryLanguage'
+import { parsePurchaseQuery, reportFollowUp } from '../src/services/integration/stockPreparation/purchaseQueryLanguage'
 
 const supplier = { supplier: '星河' }
 const interval = { replyDateFrom: '2026-12-01', replyDateTo: '2026-12-13' }
@@ -328,4 +328,23 @@ describe('read-only reports for the current project', () => {
       expect(parsePurchaseQuery(q)?.kind).not.toBe('query')
     },
   )
+})
+
+describe('report drilldowns', () => {
+  it('requires the full supplier name from the current report', () => {
+    expect(reportFollowUp('请问星河还有哪些没交？', ['星河'], false)).toMatchObject({
+      intent: 'unfinished_purchases', filters: supplier,
+    })
+    expect(reportFollowUp('星河还有哪些没交？', ['星河工业'], false)).toEqual({ kind: 'clarify' })
+    expect(reportFollowUp('删除星河还有哪些没交？', ['星河'], false)).toEqual({ kind: 'clarify' })
+  })
+  it('only narrows an existing supplier scope for a relative week', () => {
+    const q = '其中哪些会影响本周交付？'
+    expect(reportFollowUp(q, [], false)).toEqual({ kind: 'clarify' })
+    expect(reportFollowUp(q, [], true)).toMatchObject({ kind: 'refine', filters: { deliveryWindow: 'thisWeek' } })
+  })
+  it('recognizes a risk tier without accepting a send request', () => {
+    expect(reportFollowUp('只看紧急的物料', [], false)).toMatchObject({ filters: { tier: 'urgent', report: 'risk' } })
+    expect(reportFollowUp('发送紧急的物料', [], false)).toBeUndefined()
+  })
 })

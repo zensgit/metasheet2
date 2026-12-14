@@ -59,6 +59,23 @@ describe('business assistant interpretation only suggests an allowlisted operati
     }), expect.stringContaining(JSON.stringify('合成样例：我需要做个跟进表')))
   })
 
+  it('sends only a fixed focus and withholds unsupported brief text', async () => {
+    const brief = (body: object) => request(pinned.url()).post('/sheets/s1/business-assistant/procurement-brief').send(body)
+    const core = vi.mocked(runShortcutCore)
+    expect((await brief({ focus: 'soon', rows: [] })).status).toBe(400)
+    expect((await brief({ focus: 'untrusted' })).status).toBe(400)
+    expect(core).not.toHaveBeenCalled()
+    for (const text of ['请先核对近期交付计划。', '采购已全部完成', '优先核实逾期项的新交期。']) {
+      core.mockResolvedValueOnce({ kind: 'charged', result: { status: 'succeeded', text } } as never)
+      const result = await brief({ focus: 'soon' })
+      expect(result.body.data).toEqual({ action: text === '请先核对近期交付计划。' ? text : null })
+      expect(core.mock.calls.at(-1)?.[2]).toMatch(/\n"soon"$/)
+    }
+    vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED', 'false')
+    expect((await brief({ focus: 'soon' })).status).toBe(403)
+    expect(core).toHaveBeenCalledTimes(3)
+  })
+
   it('applies quota and secret refusals and never returns raw provider output', async () => {
     vi.mocked(runShortcutCore).mockResolvedValueOnce({ kind: 'quota_exhausted', reason: 'daily' })
       .mockResolvedValueOnce({ kind: 'unsafe_input', message: 'secret scanner' })

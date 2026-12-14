@@ -18,13 +18,27 @@
             <th>{{ t('状态未知', 'Unknown') }}</th>
           </tr></thead>
           <tbody><tr v-for="g in report.suppliers" :key="JSON.stringify(g.supplier)">
-            <td>{{ g.supplier ?? t('未填供应商', 'Unassigned') }}</td>
+            <td><button v-if="g.supplier" type="button" :disabled="disabled" @click="emit('supplier', g.supplier)">{{ g.supplier }}</button>
+              <span v-else>{{ g.supplier ?? t('未填供应商', 'Unassigned') }}</span></td>
             <td>{{ g.total }}</td><td>{{ g.completed }}</td><td>{{ g.awaiting }}</td>
             <td>{{ g.overdue }}</td><td>{{ (100 * g.overdue / g.total).toFixed(1) }}%</td><td>{{ g.unknown }}</td>
           </tr></tbody>
         </table>
       </div>
       <small>{{ t('逾期占比按该供应商全部可见外购行计算。采购完成标记不能证明实际到货。', 'Overdue share uses all visible purchased rows per supplier. Completion does not confirm receipt.') }}</small>
+    </template>
+    <div v-if="report.kind === 'risk'">
+      <strong v-if="tier">{{ t('当前分级', 'Current tier') }} · {{ labels[tier] }}</strong>
+      <template v-else>
+        <button v-for="(label, key) in labels" :key="key" type="button" :disabled="disabled"
+          @click="emit('prompt', '只看' + names[key] + '的物料')">{{ label }} {{ report.tiers[key] }}</button>
+      </template>
+      <small>{{ t('紧急为逾期或今日到期的未完成项。七天后到期且已回复的未完成项正常跟进，其余未完成或状态不明的需要关注。', 'Urgent means open and due today or overdue. Replied open items beyond the seven-day window are routine. Other open or unknown items need attention.') }}</small>
+    </div>
+    <template v-if="report.kind === 'daily' && zh">
+      <button v-if="actionText === undefined" type="button" :disabled="disabled" @click="emit('prompt', '生成管理摘要')">生成管理摘要</button>
+      <p v-else>管理摘要 · 共 {{ totals.total }} 条外购，已完成 {{ totals.completed }} 条，逾期 {{ totals.overdue }} 条，未来七天内到期（含今天）{{ totals.dueSoon }} 条。
+        {{ actionText ? '495 辅助建议 · ' + actionText : '495 暂不可用，仅展示核对结果。' }}</p>
     </template>
     <p v-if="report.kind === 'risk'">{{ t('按已逾期、近期到期、缺交期和状态待核实的顺序排查。仅依据采购记录，无法断定项目会延期。', 'Review overdue, upcoming, undated and unverified rows first. Purchase records alone cannot predict project delays.') }}</p>
     <p v-if="report.kind === 'daily'">{{ t('今日待办', 'Today’s priorities') }} · {{ action }}</p>
@@ -36,6 +50,7 @@
           <button type="button" :disabled="disabled" @click="emit('inspect', row.id)">{{ row.label || t('记录 ', 'Record ') + (i + 1) }}</button>
           <div v-if="row.signals">
             <span v-if="report.kind === 'suppliers'">{{ row.supplier ?? t('未填供应商', 'Unassigned') }} · </span>
+            <strong v-if="row.signals.tier">{{ labels[row.signals.tier] }} · </strong>
             {{ stateLabel[row.signals.state] }} {{ row.signals.due ?? '' }}
             <span v-if="row.signals.response"> · {{ replyLabel[row.signals.response] }}</span>
           </div>
@@ -49,8 +64,10 @@
 import { computed } from 'vue'
 import type { FollowUpRow, PurchaseReport } from '../../../services/integration/stockPreparation/procurementAssistant'
 
-const props = defineProps<{ report: PurchaseReport; rows: FollowUpRow[]; truncated?: boolean; zh: boolean; disabled: boolean }>()
-const emit = defineEmits<{ inspect: [id: string] }>()
+const names = { urgent: '紧急', attention: '需要关注', routine: '正常跟进' }
+const props = defineProps<{ tier?: keyof typeof names; actionText?: string | null; report: PurchaseReport; rows: FollowUpRow[]; truncated?: boolean; zh: boolean; disabled: boolean }>()
+const labels = computed(() => props.zh ? names : { urgent: 'Urgent', attention: 'Needs attention', routine: 'Routine' })
+const emit = defineEmits<{ prompt: [text: string]; supplier: [name: string]; inspect: [id: string] }>()
 const t = (zh: string, en: string) => props.zh ? zh : en
 const totals = computed(() => props.report.totals)
 const title = computed(() => ({

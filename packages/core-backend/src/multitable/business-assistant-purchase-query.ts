@@ -14,6 +14,7 @@ const calendarDay = z.string().date().refine(day => !day.startsWith('0000-'))
 const fieldId = z.string().min(1).max(50)
 const filters = z.object({
   supplier: z.string().refine(isCleanDisplayName).pipe(z.string().trim().min(1).max(120)).optional(),
+  tier: z.enum(['urgent', 'attention', 'routine']).optional(),
   report: z.enum(['risk', 'suppliers', 'daily']).optional(),
   groupSupplier: z.literal(true).optional(),
   deliveryWindow: z.enum(['thisWeek', 'nextWeek', 'throughMonthEnd', 'monthEnd', 'overdue']).optional(),
@@ -29,7 +30,11 @@ const filters = z.object({
 export const assistantPurchaseQuerySchema = z.lazy(() => assistantProcurementSourceSchema.extend({
   intent: z.enum(['all_purchases', 'unanswered_purchases', 'unfinished_purchases', 'unanswered_unfinished_purchases']),
   fieldId, projectFieldId: fieldId, filters,
-}).strict().refine(q => !q.filters.report || (q.intent === 'all_purchases' && Object.keys(q.filters).length === 1)))
+}).strict().refine(({ intent, filters: f }) => {
+  if (!f.report) return !f.tier
+  return intent === 'all_purchases' && (!f.tier || f.report === 'risk')
+    && Object.keys(f).every(key => key === 'report' || key === 'tier')
+}))
 export type AssistantPurchaseQuery = z.infer<typeof assistantPurchaseQuerySchema>
 
 const text = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null
@@ -98,7 +103,9 @@ export function purchaseSignals(done: unknown, reply: unknown, date: unknown, to
     : !due ? 'undated' : due < today ? 'overdue' : due <= through ? 'dueSoon' : 'later'
   const response = done !== false ? null : reply != null && typeof reply !== 'string'
     ? 'unclearReply' : text(reply) ? 'replied' : 'awaiting'
-  return { state, response, due } as const
+  const tier = state === 'completed' ? null : state === 'overdue' || (state === 'dueSoon' && due === today)
+    ? 'urgent' : state === 'later' && response === 'replied' ? 'routine' : 'attention'
+  return { state, response, due, tier } as const
 }
 
 type Signals = ReturnType<typeof purchaseSignals>
@@ -130,6 +137,7 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
   if (!today) throw new EmptyTableError(422, 'PURCHASE_FILTER_UNAVAILABLE', 'Business date unavailable')
   const through = new Date(Date.parse(today + 'T00:00:00Z') + 6 * 86400000).toISOString().slice(0, 10)
   const totals = emptyCounts()
+  const tiers = { urgent: 0, attention: 0, routine: 0 }
   const breakdown = new Map<string | null, ReturnType<typeof emptyCounts>>()
   const period = deliveryBounds(filters.deliveryWindow, today)
   const suppliers = new Map<string | null, { supplier: string | null; count: number; amountCnyCents?: number | null }>()
@@ -159,6 +167,9 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
     if (filters.deliveryWindow === 'overdue' && cell(bindings.procurementDone) !== false) continue
     const group = classify(source, options, cell(bindings.makeOrBuy), cell(bindings.procurementReply), cell(bindings.procurementDone))
     if (!group) continue
+    const signals = filters.report ? purchaseSignals(cell(bindings.procurementDone), cell(bindings.procurementReply),
+      cell(bindings.ext_delivery_date), today, through, timeZone) : undefined
+    if (filters.tier && signals?.tier !== filters.tier) continue
     evidenceCount++
     if (group.startsWith('unknown_')) {
       if (uncertain.length < procurementPageSize) uncertain.push({ row, group })
@@ -179,9 +190,8 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
         if (amount === null || !Number.isSafeInteger(totalCents + amount)) incomplete = true
         else totalCents += amount
       }
-      if (filters.report) {
-        const signals = purchaseSignals(cell(bindings.procurementDone), cell(bindings.procurementReply),
-          cell(bindings.ext_delivery_date), today, through, timeZone)
+      if (signals) {
+        if (signals.tier) tiers[signals.tier]++
         countSignals(totals, signals)
         if (filters.report === 'suppliers') {
           const name = text(cell(bindings.ext_supplier))
@@ -212,7 +222,7 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
   return {
     sheetId, viewId, projectNo, viewName: view.name, reviewed, matched, truncated,
     ...(filters.report ? { report: {
-      kind: filters.report, today, through, timeZone, totals,
+      kind: filters.report, today, through, timeZone, totals, tiers,
       suppliers: Array.from(breakdown, ([supplier, counts]) => ({ supplier, ...counts })),
     } } : {}),
     ...(period ? { deliveryPeriod: { ...period, today, timeZone } } : {}),
