@@ -70,6 +70,8 @@ vi.mock('vue-router', () => ({
 }))
 
 import StockPreparationProjectBoardView from '../src/components/integration/stockPreparation/StockPreparationProjectBoardView.vue'
+import { readOperationsAnswer } from '../src/services/integration/stockPreparation/operationsAssistant'
+vi.mock('../src/services/integration/stockPreparation/operationsAssistant', () => ({ readOperationsAnswer: vi.fn() }))
 import StockPreparationWorkspace from '../src/components/integration/stockPreparation/StockPreparationWorkspace.vue'
 import {
   canOpenStockPrepProjectBoard,
@@ -925,6 +927,47 @@ describe('项目备料页 — the operator project board', () => {
     expect(admitted['stock-prep:read+stock-prep:pull'], 'pull without operate confers nothing').toBe(false)
     expect(admitted['stock-prep:operate+stock-prep:pull'], 'pull without read confers nothing').toBe(false)
     expect(admitted['stock-prep:pull'], 'pull alone confers nothing').toBe(false)
+  })
+
+  it('offers board questions only after an opted-in board response', async () => {
+    routeApi()
+    expect((await mountBoard()).querySelector('[data-testid="open-stock-prep-assistant"]')).toBeNull()
+    remount()
+    routeApi({
+      board: () => new Response(JSON.stringify({ ok: true, data: boardPayload() }), {
+        headers: { 'X-Stock-Prep-Board-Assistant': '1' },
+      }),
+    })
+    expect((await mountBoard()).querySelector('[data-testid="open-stock-prep-assistant"]')).not.toBeNull()
+  })
+
+  it('keeps a missing-report question on project A away from the writable sync panel edited to B', async () => {
+    routeApi({ board: () => new Response(JSON.stringify({ ok: true, data: boardPayload() }), {
+      headers: { 'X-Stock-Prep-Board-Assistant': '1' },
+    }) })
+    vi.mocked(readOperationsAnswer).mockResolvedValueOnce({ kind: 'answer', source: { zh: '已有试算', en: 'Saved preview' },
+      lines: [{ zh: '当前没有完整缺件报告，正式拉取流程可能写表。', en: 'No complete report; the pull workflow may write rows.' }] })
+    const syncApi = syncApiDouble()
+    const root = await mountBoard({ syncApi })
+    const input = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-sync-project-no"]')!
+    input.value = 'SYN-OTHER-PROJECT'
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    const run = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-run"]')!
+    const focus = vi.spyOn(run, 'focus')
+    root.querySelector<HTMLButtonElement>('[data-testid="open-stock-prep-assistant"]')!.click()
+    await nextTick()
+    const panel = root.querySelector<HTMLElement>('[data-testid="stock-prep-assistant"]')!
+    Array.from(panel.querySelectorAll('button')).find(button => button.textContent?.includes('哪些 BOM 零件缺失'))!.click()
+    await flush()
+    expect(panel.textContent).toContain('正式拉取流程可能写表')
+    expect(panel.textContent).not.toContain('查看项目拉取预览入口')
+    expect(input.value).toBe('SYN-OTHER-PROJECT')
+    expect(readOperationsAnswer).toHaveBeenCalledWith('missing_components', expect.objectContaining({ projectNo: PROJECT_NO }), SCOPE, expect.any(Function))
+    expect(focus).not.toHaveBeenCalled()
+    expect(syncApi.dryRun).not.toHaveBeenCalled()
+    expect(syncApi.apply).not.toHaveBeenCalled()
+    expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/reconcile') || String(url).includes('/apply'))).toBe(false)
   })
 
   // ---- B-02 the handoff button is optional ---------------------------------------------------

@@ -14,6 +14,15 @@ type Conflict = {
 const sameOwnerIdentity = `(review.source_integration_id, review.org_id, review.corp_id, review.key_digest)
   = (excluded.source_integration_id, excluded.org_id, excluded.corp_id, excluded.key_digest)`
 
+// Reuse the recorded source and identity when an explicit single-member intake could move this row.
+// A pending or confirmed review on any target still protects the existing owner.
+export const directoryAccountHasOwnerReview = `EXISTS (
+  SELECT 1 FROM directory_account_owner_reviews r
+   WHERE r.account_id = a.id AND r.source_integration_id = a.integration_id
+     AND r.org_id = i.org_id AND r.corp_id = a.corp_id
+     AND r.key_digest = sha256(convert_to(a.external_key, 'UTF8'))
+)`
+
 // Pin the administrator's choice to the observed identity and both connections. No grant,
 // account link, or directory ownership is ever changed by retaining the existing source.
 export async function recordDirectoryAccountOwnerConflict(client: Client, conflict: Conflict): Promise<boolean> {

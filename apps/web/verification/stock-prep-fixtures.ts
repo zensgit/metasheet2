@@ -1419,7 +1419,9 @@ export async function installStockPrepRoutes(
   const calls: StockPrepApiCall[] = []
   const unmocked: string[] = []
 
-  await page.route('**/api/**', async (route) => {
+  // Vite also serves source modules such as /src/multitable/api/client.ts.
+  // Mock only the API root so those modules still load in the real browser.
+  await page.route(url => url.pathname.startsWith('/api/'), async (route) => {
     const request = route.request()
     const url = new URL(request.url())
     const method = request.method()
