@@ -1106,7 +1106,8 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     expect(authority).toContain('const ctx = await buildRecordPatchContext(req, query, group.sheet_id, source.access, auth.capabilities)')
     expect(authority).toContain('const grants = await loadRecordPermissionScopeMap(query, group.sheet_id, ids, source.access.userId!)')
     expect(authority).toContain('const fieldsWritable = group.result_fields.every(frozen => ctx.readableEchoFields.some(field => field.id === frozen.id && field.type === frozen.type) && !isFieldWriteForbidden(ctx.fieldPermissions[frozen.id]))')
-    expect(authority).toContain("const editable = fieldsWritable ? owners.filter(row => ensureRecordWriteAllowed(auth.capabilities, auth.sheetScope, source.access, row.created_by, 'edit', grants, row.id)).map(row => row.id) : []")
+    expect(authority).toContain("const writableIds = new Set(fieldsWritable ? owners.filter(row => ensureRecordWriteAllowed(auth.capabilities, auth.sheetScope, source.access, row.created_by, 'edit', grants, row.id)).map(row => row.id) : [])")
+    expect(authority).toContain('const editable = ids.filter(id => writableIds.has(id))')
 
     const route = source.split("router.post('/batch-push-context/:instanceId/results'")[1].split('\n  })')[0]
     const [before, guarded] = route.split('const preWriteGuard = async (q: BatchQuery) => {')

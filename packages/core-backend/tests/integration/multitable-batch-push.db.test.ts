@@ -371,6 +371,20 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
     }
   }, 15000)
 
+  it('returns editable IDs and saved IDs in the selected batch order even after reverse-order writes', async () => {
+    try {
+      for (const ids of [[records[1], records[0]], [records[0], records[1]]]) {
+        const { instance, context } = await resultBatch(ids)
+        expect(context.rows.map((row: { id: string }) => row.id)).toEqual(ids)
+        expect(context.handling.editableRecordIds).toEqual(ids)
+        const rows = context.rows.slice().reverse().map(({ id, version }: { id: string; version: number }) => ({ id, version, data: values() }))
+        const saved = await saveResults(instance, { operationId: randomUUID(), ...context.handling.round, rows })
+        expect(saved.body.data.failed).toEqual([])
+        expect((await stageContext(instance)).handling.savedRecordIds).toEqual(ids)
+      }
+    } finally { await configure([]) }
+  })
+
   it('honors explicit row write grants for own-only handlers and rechecks revocation transactionally', async () => {
     const { instance, context } = await resultBatch([records[0], records[1]])
     await q("DELETE FROM user_permissions WHERE user_id=$1 AND permission_code='multitable:write'", [handler])

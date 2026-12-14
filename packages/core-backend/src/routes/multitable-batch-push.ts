@@ -150,7 +150,9 @@ export function createMultitableBatchPushRoutes(): Router {
     const owners = (await query('SELECT id,created_by FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [group.sheet_id, ids])).rows as Array<{ id: string; created_by: string | null }>
     const fieldsWritable = group.result_fields.every(frozen => ctx.readableEchoFields.some(field => field.id === frozen.id && field.type === frozen.type)
       && !isFieldWriteForbidden(ctx.fieldPermissions[frozen.id]))
-    const editable = fieldsWritable ? owners.filter(row => ensureRecordWriteAllowed(auth.capabilities, auth.sheetScope, source.access, row.created_by, 'edit', grants, row.id)).map(row => row.id) : []
+    const writableIds = new Set(fieldsWritable ? owners.filter(row => ensureRecordWriteAllowed(auth.capabilities, auth.sheetScope, source.access, row.created_by, 'edit', grants, row.id)).map(row => row.id) : [])
+    // The owner query has no row order. Keep the frozen batch order after permission filtering.
+    const editable = ids.filter(id => writableIds.has(id))
     return { source, auth, ctx, editable, fieldsWritable, grants }
   }
 
@@ -625,9 +627,10 @@ export function createMultitableBatchPushRoutes(): Router {
           const authority = await resultAuthority(req, query, scoped, group.records.map(row => row.id))
           readable = source.fields.filter(field => authority.ctx.readableEchoFieldIds.has(field.id))
           const saved = round && !round.independent ? (await query('SELECT DISTINCT record_id FROM multitable_batch_results WHERE group_id=$1 AND node_key=$2 AND entry_epoch=$3', [group.id, round.nodeKey, round.entryEpoch])).rows as Array<{ record_id: string }> : []
+          const savedIds = new Set(saved.map(row => row.record_id))
           const progress = round?.independent
             ? await personalBatchResults(query, group, readable, round.nodeKey, round.entryEpoch, access.userId!)
-            : { savedRecordIds: saved.map(row => row.record_id) }
+            : { savedRecordIds: source.rows.map(row => row.id).filter(id => savedIds.has(id)) }
           const fields = authority.ctx.readableEchoFields.filter(field => scoped.result_fields.some(result => result.id === field.id && result.type === field.type))
           handling = { fields,
             requiredFieldIds: scoped.result_fields.filter(field => field.required && fields.some(current => current.id === field.id)).map(field => field.id),
