@@ -8,7 +8,7 @@ ENV_FILE="${ENV_FILE:-${DEPLOY_ROOT}/docker/app.env}"
 API_BASE="${API_BASE:-http://127.0.0.1/api}"
 BASE_URL="${BASE_URL:-http://127.0.0.1}"
 CHECK_NGINX="${CHECK_NGINX:-1}"
-EXTRACT_PARENT="${EXTRACT_PARENT:-${DEPLOY_ROOT}/output/deploy}"
+EXTRACT_PARENT="${EXTRACT_PARENT:-${TMPDIR:-/tmp}}"
 SERVICE_MANAGER="${SERVICE_MANAGER:-pm2}"
 INSTALL_DEPS="${INSTALL_DEPS:-1}"
 BUILD_WEB="${BUILD_WEB:-0}"
@@ -84,6 +84,41 @@ function cleanup() {
 }
 trap cleanup EXIT
 
+function migrate_staged_package() (
+  local -r staged_root="$1"
+  local -r approved_plan="$MIGRATION_PLAN"
+  local -r runtime_dir="${staged_root}/packages/core-backend/dist/src/db"
+
+  run env ENV_FILE="$ENV_FILE" REQUIRE_ATTENDANCE_ONLY="${REQUIRE_ATTENDANCE_ONLY:-0}" \
+    bash "${staged_root}/scripts/ops/attendance-onprem-env-check.sh"
+
+  if [[ "$INSTALL_DEPS" == "1" ]]; then
+    (cd "$staged_root" && run pnpm install --frozen-lockfile)
+  else
+    # Reuse the installed dependencies without allowing pnpm to mutate them.
+    for workspace in . packages/core-backend; do
+      local live_modules="${DEPLOY_ROOT}/${workspace}/node_modules"
+      if [[ -d "$live_modules" ]]; then
+        run ln -s "$live_modules" "${staged_root}/${workspace}/node_modules"
+      fi
+    done
+  fi
+
+  if [[ "$BUILD_BACKEND" == "1" ]]; then
+    (cd "$staged_root" && run pnpm --filter @metasheet/core-backend build)
+  fi
+  [[ -f "${runtime_dir}/migrate.js" ]] || die 'Staged backend migration entry point is missing'
+  # Match the installed runtime's working directory for relative secret-file paths.
+  if [[ -d "$DEPLOY_ROOT" ]]; then cd "$DEPLOY_ROOT"; fi
+  set +u
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
+  set -u
+  run env NODE_ENV=production node "${runtime_dir}/migrate.js" --apply-package-plan "$approved_plan" up
+)
+
 [[ -n "$PACKAGE_ARCHIVE" ]] || die "Usage: scripts/ops/multitable-onprem-apply-package.sh <package.zip|package.tgz>"
 [[ -f "$PACKAGE_ARCHIVE" ]] || die "Package archive not found: ${PACKAGE_ARCHIVE}"
 if [[ "$RUN_MIGRATIONS" == "1" ]]; then
@@ -93,8 +128,13 @@ if [[ "$RUN_MIGRATIONS" == "1" ]]; then
 fi
 
 PACKAGE_ARCHIVE="$(abs_path "$PACKAGE_ARCHIVE")"
-DEPLOY_ROOT="$(abs_path "$DEPLOY_ROOT")"
-mkdir -p "$DEPLOY_ROOT"
+DEPLOY_ROOT="$(realpath -m -- "$DEPLOY_ROOT")"
+EXTRACT_PARENT="$(realpath -m -- "$EXTRACT_PARENT")"
+[[ -f "$ENV_FILE" ]] || die "ENV_FILE not found: ${ENV_FILE}"
+ENV_FILE="$(abs_path "$ENV_FILE")"
+if [[ "$RUN_MIGRATIONS" == "1" && ( "$EXTRACT_PARENT" == "$DEPLOY_ROOT" || "$EXTRACT_PARENT" == "$DEPLOY_ROOT/"* ) ]]; then
+  die 'EXTRACT_PARENT must be outside the deployment root for a migration upgrade'
+fi
 mkdir -p "$EXTRACT_PARENT"
 
 extract_root="$(mktemp -d "${EXTRACT_PARENT%/}/package-apply-XXXXXX")"
@@ -108,12 +148,22 @@ package_root="$(find_package_root "$extract_root")"
 
 [[ -f "${package_root}/scripts/ops/multitable-onprem-package-upgrade.sh" ]] || die "Extracted package is missing multitable upgrade helper"
 
+if [[ "$RUN_MIGRATIONS" == "1" ]]; then
+  info 'Running approved migrations from staging before changing live files'
+  (cd "$package_root" && migrate_staged_package "$package_root")
+  info 'Approved migrations complete; activating the package'
+  # Dependency preflight installs a disposable tree. The live helper activates its own
+  # dependencies at the installation path. Removing staged symlinks leaves live deps intact.
+  find "$package_root" -name node_modules -prune -exec rm -rf -- {} +
+  RUN_MIGRATIONS=0
+  BUILD_BACKEND=0
+fi
+
 run mkdir -p "${DEPLOY_ROOT}/output/logs"
 run cp -R "${package_root}/." "${DEPLOY_ROOT}"
 run chmod +x "${DEPLOY_ROOT}/scripts/ops/"*.sh
 
-[[ -f "$ENV_FILE" ]] || die "ENV_FILE not found after package copy: ${ENV_FILE}"
-
+cd "$DEPLOY_ROOT"
 run env \
   ENV_FILE="$ENV_FILE" \
   API_BASE="$API_BASE" \

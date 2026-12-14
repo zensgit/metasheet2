@@ -55,6 +55,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $bootstrap `
 
 保留确认过的计划与日志中的 `Before upgrade: MIGRATION_LEDGER_SHA256=...`。安装器在同一个迁移事务内，比对实际 PostgreSQL 目标、迁移账本、批准的名单和当前 PM2 进程所持的数据库会话。重启后用同一份文件复核 PM2。通过后验证 `/health` 返回的新提交、`/api/plugins`，再逐项复核七个开关和三张原正式表单。业务验收使用测试副本和合成数据，三张正式表单使用本地读取核对。
 
+Linux 从安装目录之外暂存新包，并用暂存包执行获准的迁移。配置文件仍使用站点实际 `app.env`。迁移清单被拒时，旧安装目录和依赖保留原样。若迁移命令未返回成功，先核对同一数据库的账本，再决定是否生成新清单。设置 `EXTRACT_PARENT` 时指向安装目录之外有足够空间的目录。
+
 ## 恢复路径 A · 迁移失败且账本指纹相同
 
 安装器发现迁移账本与升级前相同时恢复 R88 文件与原来的 `node_modules`，随后重启旧服务并检查健康。要求看到 `Migration ledger unchanged; restored previous package files and workspace node_modules`。检查 `/health` 的 R88 提交、`/api/plugins`、七项开关及三张原绑定。若自动恢复失败，保留安装器日志与备份，确认账本指纹后按下方的目录恢复步骤替换 R88 安装目录。
