@@ -80,6 +80,8 @@ describe('default rule save preflight', () => {
   let originalScrollIntoView: PropertyDescriptor | undefined
   let previewResult: () => Promise<Response> | Response = () => jsonResponse(200, previewBody(0, 0))
   let putStatus = 200
+  let ruleGetData: Record<string, unknown> | null = null
+  let firstPutRulePatch: Record<string, unknown> | null = null
 
   const calls: Array<{ url: string, method: string, body: string | null }> = []
 
@@ -103,6 +105,8 @@ describe('default rule save preflight', () => {
     calls.length = 0
     previewResult = () => jsonResponse(200, previewBody(0, 0))
     putStatus = 200
+    ruleGetData = null
+    firstPutRulePatch = null
     silenceAttendanceHeroClock()
     useLocale().setLocale('zh-CN')
     window.localStorage.clear()
@@ -114,11 +118,16 @@ describe('default rule save preflight', () => {
       const body = typeof init?.body === 'string' ? init.body : null
       calls.push({ url, method, body })
       if (url.includes('/api/attendance/timezone-policy/default-rule-preview')) return previewResult()
+      if (url.includes('/api/attendance/rules/default') && method === 'GET') {
+        return jsonResponse(200, { ok: true, data: ruleGetData ?? { items: [], summary: null } })
+      }
       if (url.includes('/api/attendance/rules/default') && method === 'PUT') {
         if (putStatus === 403) {
           return jsonResponse(403, { ok: false, error: { code: 'FORBIDDEN', message: 'secret-put' } })
         }
         const sent = body ? JSON.parse(body) as Record<string, unknown> : {}
+        const savedCount = calls.filter((call) => call.method === 'PUT' && call.url.includes('/api/attendance/rules/default')).length
+        const patch = savedCount === 1 ? firstPutRulePatch : null
         return jsonResponse(200, {
           ok: true,
           data: {
@@ -130,6 +139,9 @@ describe('default rule save preflight', () => {
             earlyGraceMinutes: sent.earlyGraceMinutes,
             roundingMinutes: sent.roundingMinutes,
             workingDays: sent.workingDays,
+            ...(typeof sent.severeLateThresholdMinutes === 'number' ? { severeLateThresholdMinutes: sent.severeLateThresholdMinutes } : {}),
+            ...(typeof sent.absenceLateThresholdMinutes === 'number' ? { absenceLateThresholdMinutes: sent.absenceLateThresholdMinutes } : {}),
+            ...(patch ?? {}),
           },
         })
       }
@@ -357,5 +369,67 @@ describe('default rule save preflight', () => {
     // A clear recheck must replace the stale "cannot save" status line.
     expect(container!.textContent).toContain('保存前检查通过，现在可以保存。')
     expect(container!.textContent).not.toContain('保存前检查：暂不能保存')
+  }, 30000)
+
+  function loadedRule(extra: Record<string, unknown> = {}) {
+    return {
+      name: 'Default',
+      timezone: 'Asia/Shanghai',
+      workStartTime: '09:00',
+      workEndTime: '18:00',
+      lateGraceMinutes: 10,
+      earlyGraceMinutes: 10,
+      roundingMinutes: 5,
+      workingDays: [1, 2, 3, 4, 5],
+      ...extra,
+    }
+  }
+
+  it('sends the loaded severe-late and absence thresholds on the preview and the PUT', async () => {
+    ruleGetData = loadedRule({ severeLateThresholdMinutes: 45, absenceLateThresholdMinutes: 90 })
+    await mountAdmin()
+    saveButton().click()
+    await vi.waitFor(() => {
+      expect(putCalls()).toHaveLength(1)
+    })
+    const preview = JSON.parse(previewCalls()[0].body || '') as Record<string, unknown>
+    const put = JSON.parse(putCalls()[0].body || '') as Record<string, unknown>
+    expect(preview.severeLateThresholdMinutes).toBe(45)
+    expect(preview.absenceLateThresholdMinutes).toBe(90)
+    expect(put.severeLateThresholdMinutes).toBe(45)
+    expect(put.absenceLateThresholdMinutes).toBe(90)
+  }, 30000)
+
+  it('omits severe-late and absence thresholds when the loaded rule has none', async () => {
+    ruleGetData = loadedRule()
+    await mountAdmin()
+    saveButton().click()
+    await vi.waitFor(() => {
+      expect(putCalls()).toHaveLength(1)
+    })
+    const put = JSON.parse(putCalls()[0].body || '') as Record<string, unknown>
+    expect(put).not.toHaveProperty('severeLateThresholdMinutes')
+    expect(put).not.toHaveProperty('absenceLateThresholdMinutes')
+  }, 30000)
+
+  it('sends the thresholds returned by the previous save', async () => {
+    ruleGetData = loadedRule()
+    firstPutRulePatch = { severeLateThresholdMinutes: 50, absenceLateThresholdMinutes: 100 }
+    await mountAdmin()
+    saveButton().click()
+    await vi.waitFor(() => {
+      expect(putCalls()).toHaveLength(1)
+      expect(saveButton().disabled).toBe(false)
+    })
+    saveButton().click()
+    await vi.waitFor(() => {
+      expect(putCalls()).toHaveLength(2)
+    })
+    const preview = JSON.parse(previewCalls()[1].body || '') as Record<string, unknown>
+    const put = JSON.parse(putCalls()[1].body || '') as Record<string, unknown>
+    expect(preview.severeLateThresholdMinutes).toBe(50)
+    expect(preview.absenceLateThresholdMinutes).toBe(100)
+    expect(put.severeLateThresholdMinutes).toBe(50)
+    expect(put.absenceLateThresholdMinutes).toBe(100)
   }, 30000)
 })

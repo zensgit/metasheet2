@@ -11722,6 +11722,8 @@ interface AttendanceRule {
   roundingMinutes: number
   workingDays: number[]
   isDefault?: boolean
+  severeLateThresholdMinutes?: number
+  absenceLateThresholdMinutes?: number
 }
 
 interface AttendanceRuleSet {
@@ -17353,6 +17355,11 @@ const ruleForm = reactive({
   roundingMinutes: 5,
   workingDays: '1,2,3,4,5',
 })
+// Not on ruleForm: the pre-save watch treats every ruleForm write as an edit.
+const defaultRuleLateThresholds = ref<{
+  severeLateThresholdMinutes?: number
+  absenceLateThresholdMinutes?: number
+}>({})
 
 const shiftForm = reactive({
   name: 'Standard Shift',
@@ -26269,6 +26276,7 @@ async function loadRule() {
     ruleForm.earlyGraceMinutes = rule.earlyGraceMinutes ?? 10
     ruleForm.roundingMinutes = rule.roundingMinutes ?? 5
     ruleForm.workingDays = Array.isArray(rule.workingDays) ? rule.workingDays.join(',') : '1,2,3,4,5'
+    rememberDefaultRuleLateThresholds(rule)
     ruleSavedState.value = classifyAttendanceDefaultRule(rule, requestedOrgId)
     ruleLoadFailed.value = false
   } catch (error: any) {
@@ -26291,7 +26299,23 @@ const {
   request: (path, init) => apiFetch(path, init),
 })
 
+function wholeMinuteThreshold(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return undefined
+  return value
+}
+
+function rememberDefaultRuleLateThresholds(rule: AttendanceRule | null | undefined): void {
+  const severeLateThresholdMinutes = wholeMinuteThreshold(rule?.severeLateThresholdMinutes)
+  const absenceLateThresholdMinutes = wholeMinuteThreshold(rule?.absenceLateThresholdMinutes)
+  defaultRuleLateThresholds.value = {
+    ...(severeLateThresholdMinutes !== undefined ? { severeLateThresholdMinutes } : {}),
+    ...(absenceLateThresholdMinutes !== undefined ? { absenceLateThresholdMinutes } : {}),
+  }
+}
+
 function buildDefaultRuleSavePayload() {
+  const severeLateThresholdMinutes = defaultRuleLateThresholds.value.severeLateThresholdMinutes
+  const absenceLateThresholdMinutes = defaultRuleLateThresholds.value.absenceLateThresholdMinutes
   return {
     name: ruleForm.name,
     timezone: ruleForm.timezone,
@@ -26302,6 +26326,8 @@ function buildDefaultRuleSavePayload() {
     roundingMinutes: Number(ruleForm.roundingMinutes) || 0,
     workingDays: readAttendanceWorkingDays(ruleForm.workingDays, tr),
     orgId: normalizedOrgId(),
+    ...(severeLateThresholdMinutes !== undefined ? { severeLateThresholdMinutes } : {}),
+    ...(absenceLateThresholdMinutes !== undefined ? { absenceLateThresholdMinutes } : {}),
   }
 }
 
@@ -26393,6 +26419,7 @@ async function saveRule() {
     ruleForm.earlyGraceMinutes = rule.earlyGraceMinutes ?? ruleForm.earlyGraceMinutes
     ruleForm.roundingMinutes = rule.roundingMinutes ?? ruleForm.roundingMinutes
     ruleForm.workingDays = Array.isArray(rule.workingDays) ? rule.workingDays.join(',') : ruleForm.workingDays
+    rememberDefaultRuleLateThresholds(rule)
     // The PUT writes and returns this organization's own row, so it is the saved rule even when
     // the page has no organization hint (where a GET answer would stay unconfirmed).
     ruleSavedState.value = classifyAttendanceDefaultRule(rule, payload.orgId ?? rule.orgId)
