@@ -60,8 +60,8 @@ and set `EDITING_BROWSER` to `chromium` (default), `firefox` or `webkit` to repr
 The conflict case requires the reload fix in #7210. While the two PRs are open, the editing
 PR checks the grid, workbench and shared comment loader against the pinned fix in the
 temporary runner only. The three files must match the recorded base or the complete fix.
-The workbench is pinned to its Git blob before and after applying #7210 on the reviewed
-main revision so that the row handoff controls from main remain in the browser run.
+The grid and workbench are pinned to their Git blobs before and after applying #7210
+on the reviewed main revision. This keeps row handoffs, bulk fill and batch push in the run.
 A skipped or missing case fails the run. Exit codes are 0 for a complete pass, 1 for a failed
 check and 2 for setup failure.
 
