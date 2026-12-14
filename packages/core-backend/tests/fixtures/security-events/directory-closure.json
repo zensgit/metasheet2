@@ -6285,6 +6285,22 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/routes/employee-directory.ts",
+      "symbol": "<module>",
+      "category": "audit-reference",
+      "ordinal": 1,
+      "sha256": "c46c39f1cf9be62a7abbb6c03051558600daac5bd5753e67690f4c761faa2448",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/employee-directory.ts",
+      "symbol": "employeeDirectoryRouter",
+      "category": "audit-call",
+      "ordinal": 1,
+      "sha256": "0d04fc5a1110ca458427d80a29809182941eee90b71fb1946fcd131aea13b944",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/routes/federation.ts",
       "symbol": "<module>",
       "category": "audit-reference",
