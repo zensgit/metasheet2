@@ -132,6 +132,7 @@ REQUIRED_PATHS=(
   "scripts/ops/bridge-agent-readonly-scheduled-task.ps1"
   "scripts/ops/fixtures/bridge-agent-readonly"
   "docs/operations/k3-poc-onprem-preflight-runbook.md"
+  "docs/operations/multitable-batch-configuration-reuse.md"
   "docs/operations/integration-k3wise-onprem-operator-handoff-checklist.md"
   "docs/operations/integration-k3wise-internal-trial-runbook.md"
   "docs/operations/integration-k3wise-live-gate-execution-package.md"
@@ -312,7 +313,7 @@ function write_windows_entrypoints() {
 @echo off
 setlocal
 if "%~1"=="" (
-  echo Usage: deploy.bat ^<package.zip^|package.tgz^>
+  echo Usage: deploy.bat ^<package.zip^|package.tgz^> ^<approved-plan.json^>
   exit /b 64
 )
 REM Call the self-bootstrapping launcher so the FIRST apply on an upgrade uses
@@ -320,7 +321,7 @@ REM the freshest apply helper from inside the supplied package, not the stale
 REM helper sitting in the installed root. The launcher extracts to a staging
 REM temp dir, locates the staged apply helper, and invokes it with this
 REM installed root as -RootDir. See multitable-onprem-deploy-launcher.ps1.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\ops\multitable-onprem-deploy-launcher.ps1" -RootDir "%~dp0." -PackageArchive "%~1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\ops\multitable-onprem-deploy-launcher.ps1" -RootDir "%~dp0." -PackageArchive "%~1" -MigrationPlan "%~2"
 set "APPLY_EXIT=%ERRORLEVEL%"
 echo [multitable-onprem-deploy] apply exit=%APPLY_EXIT%
 exit /b %APPLY_EXIT%
@@ -338,11 +339,11 @@ EOF
 @echo off
 setlocal
 if "%~1"=="" (
-  echo Usage: deploy-remote.bat ^<package.zip^|package.tgz^>
+  echo Usage: deploy-remote.bat ^<package.zip^|package.tgz^> ^<approved-plan.json^>
   exit /b 64
 )
 if not exist "%~dp0output\logs" mkdir "%~dp0output\logs"
-call "%~dp0deploy.bat" "%~1" >> "%~dp0output\logs\deploy-remote.log" 2>&1
+call "%~dp0deploy.bat" "%~1" "%~2" >> "%~dp0output\logs\deploy-remote.log" 2>&1
 set "APPLY_EXIT=%ERRORLEVEL%"
 >> "%~dp0output\logs\deploy-remote.log" echo [multitable-onprem-deploy-remote] apply exit=%APPLY_EXIT%
 echo [multitable-onprem-deploy-remote] apply exit=%APPLY_EXIT%. See output\logs\deploy-remote.log
@@ -352,7 +353,7 @@ EOF
   cat > "${PACKAGE_ROOT}/deploy-${PACKAGE_RUN_LABEL}.bat" <<'EOF'
 @echo off
 setlocal
-call "%~dp0deploy.bat" "%~1"
+call "%~dp0deploy.bat" "%~1" "%~2"
 set "APPLY_EXIT=%ERRORLEVEL%"
 echo [multitable-onprem-deploy-label] apply exit=%APPLY_EXIT%
 exit /b %APPLY_EXIT%
@@ -388,7 +389,7 @@ function write_windows_first_hop_bootstrap_assets() {
 @echo off
 setlocal
 if "%~1"=="" (
-  echo Usage: ${PACKAGE_NAME}-deploy-bootstrap.bat ^<package.zip^|package.tgz^> [installed-root] [install-deps:0^|1] [run-migrations:0^|1]
+  echo Usage: ${PACKAGE_NAME}-deploy-bootstrap.bat ^<package.zip^|package.tgz^> [installed-root] [install-deps:0^|1] [run-migrations:0^|1] [approved-plan.json]
   exit /b 64
 )
 set "INSTALL_ROOT=%~2"
@@ -401,7 +402,7 @@ REM First-hop bootstrap sidecar. Use this from a release download when the
 REM already-installed deploy.bat/launcher is too old to stage the new package
 REM under C:\ms-tmp. It intentionally bypasses the installed launcher and runs
 REM the fresh launcher sidecar next to this .bat file.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0${PACKAGE_NAME}-deploy-bootstrap.ps1" -RootDir "%INSTALL_ROOT%" -PackageArchive "%~1" -InstallDeps "%INSTALL_DEPS%" -RunMigrations "%RUN_MIGRATIONS%"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0${PACKAGE_NAME}-deploy-bootstrap.ps1" -RootDir "%INSTALL_ROOT%" -PackageArchive "%~1" -InstallDeps "%INSTALL_DEPS%" -RunMigrations "%RUN_MIGRATIONS%" -MigrationPlan "%~5"
 set "APPLY_EXIT=%ERRORLEVEL%"
 echo [multitable-onprem-deploy-bootstrap] apply exit=%APPLY_EXIT%
 exit /b %APPLY_EXIT%
@@ -438,19 +439,19 @@ Fresh install:
     docs/deployment/multitable-windows-onprem-easy-start-20260319.md
 
 Upgrade / corrective reroll:
-  Copy the downloaded package archive to the target host. From the existing
-  deploy root, run:
-    deploy.bat <downloaded-package.zip>
+  Generate and confirm a migration plan using the matching bootstrap sidecar.
+  From the existing deploy root, run:
+    deploy.bat <downloaded-package.zip> <approved-plan.json>
 
   Windows deploy defaults staging to C:\ms-tmp when no override is supplied, so
   .zip and .tgz applies avoid deep %TEMP% / MAX_PATH failures by default. You
   can still pin a different short local root before running deploy.bat:
     mkdir C:\ms-tmp 2>NUL
     set "METASHEET_ONPREM_STAGING_ROOT=C:\ms-tmp"
-    deploy.bat <downloaded-package.zip>
+    deploy.bat <downloaded-package.zip> <approved-plan.json>
 
   Or run the PowerShell helper directly:
-    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ops\multitable-onprem-apply-package.ps1 -RootDir . -PackageArchive <downloaded-package.zip> -StagingRoot C:\ms-tmp
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ops\multitable-onprem-apply-package.ps1 -RootDir . -PackageArchive <downloaded-package.zip> -MigrationPlan <approved-plan.json> -StagingRoot C:\ms-tmp
 
 Dependency policy:
   node_modules are intentionally not bundled. The apply helper defaults to
@@ -683,7 +684,7 @@ Important:
   It intentionally preserves workspace-style runtime paths because the backend,
   frontend, plugins, migrations, and ops scripts are resolved from those
   locations. Do not hand-copy selected directories into a running installation.
-  For upgrades, run deploy.bat <package.zip|package.tgz> from the existing
+  For upgrades, run deploy.bat <package.zip|package.tgz> <approved-plan.json> from the existing
   deploy root, or use scripts/ops/multitable-onprem-apply-package.ps1.
 
 Install quickstart:
@@ -693,9 +694,9 @@ Package layout guide:
   docs/deployment/multitable-onprem-package-layout-20260319.md
 
 Server-side apply helpers:
-  deploy.bat <package.zip|package.tgz>
-  deploy-remote.bat <package.zip|package.tgz>
-  deploy-${PACKAGE_RUN_LABEL}.bat <package.zip|package.tgz>
+  deploy.bat <package.zip|package.tgz> <approved-plan.json>
+  deploy-remote.bat <package.zip|package.tgz> <approved-plan.json>
+  deploy-${PACKAGE_RUN_LABEL}.bat <package.zip|package.tgz> <approved-plan.json>
   bootstrap-admin.bat <admin-email> <admin-password> [admin-name]
   bootstrap-admin-${PACKAGE_RUN_LABEL}.bat <admin-email> <admin-password> [admin-name]
 
@@ -708,8 +709,10 @@ First-hop bootstrap sidecar:
   If an existing Windows install still has an old deploy.bat / launcher that
   fails before the new package can take over, download the release sidecar
   ${PACKAGE_NAME}-deploy-bootstrap.ps1 (or the .bat wrapper) next to the package
-  archive and run it from the existing install root:
-    powershell -NoProfile -ExecutionPolicy Bypass -File .\${PACKAGE_NAME}-deploy-bootstrap.ps1 -RootDir . -PackageArchive .\${PACKAGE_NAME}.zip
+  archive. From the existing install root, use the selected app.env to prepare
+  a read-only plan, confirm its database fingerprint and migrations, then apply:
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\${PACKAGE_NAME}-deploy-bootstrap.ps1 -RootDir . -PackageArchive .\${PACKAGE_NAME}.zip -EnvFile <app.env> -PlanMigrations -MigrationPlan <approved-plan.json>
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\${PACKAGE_NAME}-deploy-bootstrap.ps1 -RootDir . -PackageArchive .\${PACKAGE_NAME}.zip -EnvFile <app.env> -MigrationPlan <approved-plan.json>
   A no-dependency repair must explicitly disable migrations as the same atomic
   mode; either of these forms preserves existing node_modules and uses the
   rollback-protected package overlay:

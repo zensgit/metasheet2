@@ -29,7 +29,7 @@ type RunResult = { skipped: boolean; total: number; targetUsers: number; generat
 const plugin = punchPlugin as unknown as {
   __attendanceWorkDateResolverForTests: {
     runAutoAbsenceForOrgDate(db: { query(text: string, values?: unknown[]): Promise<unknown[]> }, options: {
-      orgId: string; workDate: string; skipDedup: boolean; initiator: 'cron';
+      orgId: string; workDate: string; skipDedup: boolean; initiator: 'cron'; enforceSessionOrg: boolean;
       w4Boundary: AttendanceW4LiveScheduledBoundaryV1; recoveryRunId?: string;
     }): Promise<RunResult>
   }
@@ -63,7 +63,7 @@ async function cronRun(workDate: string, recoveryRunId?: string) {
   expect(observed.boundary?.resolvesScheduledTimezone).toBe(true)
   return plugin.__attendanceWorkDateResolverForTests.runAutoAbsenceForOrgDate({
     query: async (text,values) => (await fixture.pool.query(text,values)).rows,
-  }, {orgId:fixture.orgId,workDate,skipDedup:true,initiator:'cron',
+  }, {enforceSessionOrg: false, orgId:fixture.orgId,workDate,skipDedup:true,initiator:'cron',
     w4Boundary:observed.boundary!,...(recoveryRunId === undefined ? {} : {recoveryRunId})})
 }
 async function records(workDate: string) {

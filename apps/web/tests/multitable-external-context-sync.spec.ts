@@ -45,7 +45,7 @@ function json(data: unknown) {
 // people sheet below. The differently-spelled-base case is kept as a resolver-agnostic regression
 // guard on the composable (the URL slug is caller data; nothing in this file may assume the server
 // hands the active triple back unchanged).
-function makeClient(opts: { contextBaseId: string; sheetId: string; viewIds: string[] }) {
+function makeClient(opts: { contextBaseId: string; sheetId: string; viewIds: string[]; businessAssistantFollowUpViewId?: string }) {
   const counters = { context: 0, fields: 0 }
   const fetchFn = vi.fn(async (input: string) => {
     if (input.startsWith('/api/multitable/context')) {
@@ -70,6 +70,7 @@ function makeClient(opts: { contextBaseId: string; sheetId: string; viewIds: str
         fieldPermissions: {},
         viewPermissions: {},
         personalOverrideViewIds: [],
+        businessAssistantFollowUpViewId: opts.businessAssistantFollowUpViewId,
       })
     }
     if (input.startsWith('/api/multitable/fields')) {
@@ -129,6 +130,18 @@ function makeRaceClient() {
 describe('#5750 external context sync converges on identical host re-sends', () => {
   beforeEach(() => {
     useLocale().setLocale('en')
+  })
+
+  it('clears the authorized follow-up view marker when refreshed context stops providing it', async () => {
+    const opts = { contextBaseId: 'base_ops', sheetId: 'sheet_follow_up', viewIds: ['view_grid'], businessAssistantFollowUpViewId: 'view_grid' as string | undefined }
+    const { client } = makeClient(opts)
+    const wb = useMultitableWorkbench({ client })
+    expect(await wb.loadSheetMeta('sheet_follow_up')).toBe(true)
+    expect(wb.businessAssistantFollowUpViewId.value).toBe('view_grid')
+
+    opts.businessAssistantFollowUpViewId = undefined
+    expect(await wb.loadSheetMeta('sheet_follow_up')).toBe(true)
+    expect(wb.businessAssistantFollowUpViewId.value).toBeNull()
   })
 
   it('converges when the requested base id equals the context base id and the view exists', async () => {

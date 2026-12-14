@@ -4,7 +4,16 @@ import Module from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { setTimeout as delay } from 'node:timers/promises'
+import { afterEach, describe, expect, it } from 'vitest'
+
+// Vitest 1.x debounces reporter updates for 10 ms. Give it time to flush results
+// during this CPU-bound suite, before a long sequence of scans starves worker IPC.
+let completedScans = 0
+afterEach(() => {
+  completedScans += 1
+  if (completedScans % 8 === 0) return delay(20)
+})
 
 // AOI-0 ratchet and discovery guard (ADR census-and-adr v3.1 §1.2), pin schema 4 (AOI-0 round 3,
 // ruling I1: counted on a parsed syntax tree). The pins live in attendance-org-isolation-ratchet.pins.json
@@ -47,6 +56,9 @@ const AOI0_HELPER_TOKENS = [
   'attendanceImportOrgSelectorValues', 'resolveAttendanceFixedScheduleRouteActorContext', 'resolveHolidayWritePayload',
   'readAttendanceSessionOrgSelectorsV1', 'resolveAttendanceFixedScheduleSelfRouteIdentity', 'resolveAttendanceRecordReadIdentity',
 ]
+const DISPLAY_RULE_OPTION = 'allowBuiltinRuleForDisplay:'
+const LENIENT_RULE_MODE = "loadDefaultRule(..., 'lenient')"
+const AOI8_TOKENS = [DISPLAY_RULE_OPTION, LENIENT_RULE_MODE]
 const FORM_NAMES = ['request-org-member', 'request-org-binding', 'org-header-read', 'helper-call', 'attendanceOrgId']
 // The 15 core files classified by the ADR census, plus the three that the round-3 request-shaped rule
 // adds: each reads `request.orgId` on a typed operation input named `request` (not an HTTP request).
@@ -94,7 +106,7 @@ describe('AOI ratchet: pins equal the source, cell by cell', () => {
   it('uses the ADR token lists (23 plugin + 6 helpers x 3 groups, 15 core, 13 discovery) plus the core getOrgId( row, the forms and the helpers', () => {
     expect(pins.schema).toBe(ratchet.PIN_SCHEMA)
     expect(ratchet.PIN_SCHEMA).toBe(4)
-    expect(pins.tokens.plugin).toEqual([...ADR_PLUGIN_TOKENS, ...AOI0_HELPER_TOKENS])
+    expect(pins.tokens.plugin).toEqual([...ADR_PLUGIN_TOKENS, ...AOI0_HELPER_TOKENS, ...AOI8_TOKENS])
     expect(pins.tokens.core).toEqual(ADR_CORE_TOKENS)
     expect(pins.tokens.discovery).toEqual(ADR_DISCOVERY_TOKENS)
     expect(pins.tokens.coreExtra).toEqual(['getOrgId('])
@@ -151,10 +163,38 @@ describe('AOI ratchet: pins equal the source, cell by cell', () => {
     expect(ratchet.renderPins(repoRoot, pins)).toBe(readFileSync(new URL('./attendance-org-isolation-ratchet.pins.json', import.meta.url), 'utf8').replace(/\r\n/g, '\n'))
   }, HEAVY)
 
-  it('carries no waiver, seal waiver or scan exclusion at introduction', () => {
-    expect(pins.waivers).toEqual([])
+  it('pins three direct AOI-8 helper options and six direct lenient rule reads', () => {
+    expect(pins.waivers).toEqual([
+      expect.objectContaining({ cell: 'plugin.ix|' + DISPLAY_RULE_OPTION, from: 0, to: 3 }),
+      expect.objectContaining({ cell: 'plugin.ix|' + LENIENT_RULE_MODE, from: 0, to: 6 }),
+    ])
+    expect(measured.plugin.ix[DISPLAY_RULE_OPTION]).toBe(3)
+    expect(measured.plugin.ix[LENIENT_RULE_MODE]).toBe(6)
+    expect(ratchet.countToken(`
+      resolveWorkContext({allowBuiltinRuleForDisplay: true})
+      resolveEffectiveCalendar(db, {['allowBuiltinRuleForDisplay']: !userId})
+      buildWorkContextPrefetch(db, {'allowBuiltinRuleForDisplay': true})
+    `, DISPLAY_RULE_OPTION)).toBe(3)
+    expect(ratchet.countToken(`
+      loadDefaultRule(db, org, 'site', 'lenient', posture)
+      loadDefaultRule(db, org, 'lenient', mode, posture)
+      someOtherCall(db, org, 'site', 'lenient', posture)
+    `, LENIENT_RULE_MODE)).toBe(1)
     expect(pins.sealWaivers).toEqual([])
     expect(pins.exclusions).toEqual([])
+  })
+
+  it.each([
+    ['spread', 'resolveEffectiveCalendar(db, {...shared})'],
+    ['shared constant', 'const shared = {allowBuiltinRuleForDisplay: true}; resolveWorkContext(shared); resolveWorkContext(shared)'],
+    ['variable argument', 'buildWorkContextPrefetch(db, suppliedOptions)'],
+    ['member assignment', 'input.allowBuiltinRuleForDisplay = true'],
+    ['computed key variable', "const key = 'allowBuiltinRuleForDisplay'; resolveWorkContext({[key]: true})"],
+    ['shorthand variable', 'resolveWorkContext({allowBuiltinRuleForDisplay})'],
+    ['wrong argument', 'resolveEffectiveCalendar({allowBuiltinRuleForDisplay: true}, {})'],
+    ['unrelated call', 'otherHelper({allowBuiltinRuleForDisplay: true})'],
+  ])('refuses an indirect AOI-8 display option through %s', (_name, source) => {
+    expect(() => ratchet.countToken(source, DISPLAY_RULE_OPTION)).toThrow(/rule helper.*failing closed/)
   })
 })
 
@@ -1192,7 +1232,7 @@ describe('AOI ratchet: trades between comments and code', () => {
 
   it('header trade: deleting an x-org-id comment and adding a real header read raises the literal cell and the form cell', () => {
     const lines = indexText.split('\n')
-    const onlyHeader = (line: string) => [...ADR_PLUGIN_TOKENS, ...AOI0_HELPER_TOKENS].filter((token) => line.includes(token)).join() === 'x-org-id'
+    const onlyHeader = (line: string) => [...ADR_PLUGIN_TOKENS, ...AOI0_HELPER_TOKENS, ...AOI8_TOKENS].filter((token) => line.includes(token)).join() === 'x-org-id'
     const commentIndex = lineCommentWith(lines, onlyHeader)
     expect(commentIndex).toBeGreaterThan(0)
     lines[commentIndex] = "        const tradedHeaderOrg = req.headers['x-org-id']"

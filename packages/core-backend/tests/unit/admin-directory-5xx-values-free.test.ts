@@ -31,6 +31,15 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const intake = vi.hoisted(() => vi.fn())
+vi.mock('../../src/directory/single-member-intake', () => ({ claimDingTalkDirectoryMember: intake }))
+
+const memberComparisonMocks = vi.hoisted(() => ({
+  readDirectoryMemberComparison: vi.fn(),
+  applyDirectoryMemberBatch: vi.fn(),
+}))
+vi.mock('../../src/directory/member-comparison', () => memberComparisonMocks)
+
 const syncMocks = vi.hoisted(() => ({
   acknowledgeDirectorySyncAlert: vi.fn(),
   admitDirectoryAccountUser: vi.fn(),
@@ -404,6 +413,29 @@ const CATCH_SITES: Site[] = [
     outcome: helper('DIRECTORY_SYNC_PREVIEW_FAILED', 'Failed to preview directory sync'),
   },
   {
+    owner: 'GET /integrations/:integrationId/member-comparison',
+    calls: [{ method: 'get', path: '/integrations/:integrationId/member-comparison', params: INTEGRATION }],
+    fail: rejectWith(memberComparisonMocks.readDirectoryMemberComparison),
+    outcome: helper('DIRECTORY_MEMBER_COMPARISON_FAILED', 'Failed to compare directory members'),
+  },
+  {
+    owner: 'POST /integrations/:integrationId/member-batch',
+    calls: [{
+      method: 'post',
+      path: '/integrations/:integrationId/member-batch',
+      params: INTEGRATION,
+      body: { action: 'create', members: [{ externalUserId: 'member-1', selectionKey: '0'.repeat(64) }] },
+    }],
+    fail: rejectWith(memberComparisonMocks.applyDirectoryMemberBatch),
+    outcome: helper('DIRECTORY_MEMBER_BATCH_FAILED', 'Failed to process directory member selection'),
+  },
+  {
+    owner: 'POST /integrations/:integrationId/single-member-intake',
+    calls: [{ method: 'post', path: '/integrations/:integrationId/single-member-intake', params: INTEGRATION, body: { externalUserId: 'member-1' } }],
+    fail: rejectWith(intake),
+    outcome: helper('DIRECTORY_SINGLE_MEMBER_INTAKE_FAILED', 'Failed to take in directory member'),
+  },
+  {
     owner: 'GET /integrations/:integrationId/runs',
     calls: [{ method: 'get', path: '/integrations/:integrationId/runs', params: INTEGRATION }],
     fail: rejectWith(syncMocks.listDirectorySyncRuns),
@@ -726,7 +758,7 @@ function collectStrings(value: unknown, out: string[] = []): string[] {
 const loggedTexts = (): string => collectStrings(warnSpy.mock.calls).join('\n')
 
 beforeEach(() => {
-  for (const group of [ownerReviewMocks, connectionMocks, syncMocks, webLoginMocks, alertDeliveryMocks, workNotificationMocks, workNotificationVerifyMocks, approvalCardMocks, evidenceMocks, schedulerMocks, auditMocks]) {
+  for (const group of [ownerReviewMocks, memberComparisonMocks, connectionMocks, syncMocks, webLoginMocks, alertDeliveryMocks, workNotificationMocks, workNotificationVerifyMocks, approvalCardMocks, evidenceMocks, schedulerMocks, auditMocks]) {
     for (const fn of Object.values(group)) fn.mockReset()
   }
   workNotificationVerifyMocks.buildDingTalkWorkNotificationVerifyAuditMeta.mockReturnValue({})
@@ -777,7 +809,7 @@ describe('routes/admin-directory.ts — every catch clause is enumerated (#6163 
     expect(clauses.filter((c) => !c.binding).map((c) => c.owner)).toEqual(BARE_CATCH_SITES.map((s) => s.owner))
     // The plain-text count, so a clause the AST walk could misread still has to be listed.
     expect(ROUTE_SOURCE.split('catch (').length - 1).toBe(CATCH_SITES.length)
-    expect(CATCH_SITES.length).toBe(42)
+    expect(CATCH_SITES.length).toBe(45)
   })
 
   it('every sendDirectoryFailure call in the route is a helper site of the table, with its code and literal fallback', () => {
