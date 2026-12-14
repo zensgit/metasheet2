@@ -194,6 +194,8 @@ export interface ApprovalNode {
 export interface HandlerNodeConfig {
   assigneeSources: ApprovalAssigneeSource[]
   handlerMode?: HandlerMode
+  /** Each handler submits their own answers. Omitted for the existing shared result set. */
+  handlerWorkMode?: 'independent'
   opinionRequired?: boolean
   fieldPermissions?: NodeFieldPermission[]
   // Lock-5 §1.6 L5-F / OD-L5-11(a) — a handler admits `allowTransfer` + `commentRequired` only.
@@ -519,6 +521,8 @@ export interface FormFieldVisibilityRule {
 }
 
 export interface FormField {
+  /** Authoring hint only; required and node permissions still control runtime validation. */
+  simpleWorkflowStage?: 'request' | 'handling'
   id: string
   type: FormFieldType
   label: string
@@ -581,6 +585,7 @@ export interface ApprovalAssignmentDTO {
 export interface UnifiedApprovalDTO {
   id: string
   stockPreparationHandoffId?: string
+  multitableBatchGroupId?: string
   stockPreparationFlowId?: string
   /** Stored request association on attendance approval detail reads. */
   attendanceRequestId?: string | null
@@ -605,6 +610,15 @@ export interface UnifiedApprovalDTO {
   formSchema?: FormSchema | null
   /** Whether the current handler node requires a completion comment. */
   handlerOpinionRequired?: boolean
+  /** Separate submissions for each handler, with the original form left intact. */
+  handlerWorkMode?: 'independent'
+  independentHandlerResults?: Array<{
+    nodeKey: string
+    entryEpoch: number
+    actorId: string
+    actorName: string
+    values: Record<string, unknown>
+  }>
   /** Version read for the current handler, sent back with a completion request. */
   version?: number
   /** Field access for the viewer's active seats. An empty map uses the editable field default. */
@@ -798,6 +812,7 @@ export interface ApprovalTemplateGroupReorderResultDTO {
 }
 
 export interface ApprovalTemplateDetailDTO extends ApprovalTemplateListItemDTO {
+  revision?: string
   formSchema: FormSchema
   approvalGraph: ApprovalGraph
   /**
@@ -860,6 +875,7 @@ export interface CreateApprovalTemplateRequest {
 }
 
 export interface UpdateApprovalTemplateRequest {
+  expectedRevision?: string
   key?: string
   name?: string
   description?: string | null
@@ -871,6 +887,7 @@ export interface UpdateApprovalTemplateRequest {
 }
 
 export interface PublishApprovalTemplateRequest {
+  expectedRevision?: string
   policy: RuntimePolicy
   /**
    * B3-09 (模板治理 — 发布说明): optional free-text note for THIS publish action. The server

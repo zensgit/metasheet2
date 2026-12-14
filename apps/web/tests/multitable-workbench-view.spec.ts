@@ -567,6 +567,7 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
           },
           'bulk-edit',
         ),
+        h('button', { 'data-bulk-fill': 'true', onClick: () => this.$emit('bulk-edit', { mode: 'set', recordIds: ['rec_1', 'rec_2'] }) }, 'bulk-fill'),
         h(
           'button',
           {
@@ -1659,6 +1660,7 @@ function createGridMock() {
     goToPage: vi.fn(),
     patchCell: vi.fn(),
     bulkPatch: vi.fn(),
+    patchBulkChanges: vi.fn(),
     createRecord: vi.fn(),
     deleteRecord: vi.fn(),
     mergeRemoteRecord: vi.fn().mockReturnValue(true),
@@ -2795,6 +2797,78 @@ describe('MultitableWorkbench view wiring', () => {
     expect(errorEl?.textContent).toContain('Alpha: locked')
     expect(errorEl?.textContent).not.toContain('rec_1')
     expect(showErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Alpha: locked'))
+  })
+
+  it('opens the multi-column fill dialog and retains its original selection and versions', async () => {
+    gridMock.patchBulkChanges.mockResolvedValue({ updated: ['rec_1'], failed: [{ recordId: 'rec_2', reason: 'Changed elsewhere' }] })
+    mountWorkbench()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-bulk-fill]')!.click()
+    await flushUi()
+    const select = document.body.querySelector<HTMLSelectElement>('.bulk-fill__entry select')!
+    select.value = 'fld_title'; select.dispatchEvent(new Event('change'))
+    await flushUi()
+    const input = document.body.querySelector<HTMLInputElement>('.bulk-fill__editor input')!
+    input.value = 'Together'; input.dispatchEvent(new Event('input'))
+    await flushUi()
+    const click = async (label: string) => {
+      Array.from(document.body.querySelectorAll<HTMLButtonElement>('.bulk-fill button')).find(button => button.textContent?.trim() === label)!.click()
+      await flushUi()
+    }
+    await click('Preview changes')
+    gridMock.rows.value = [{ id: 'rec_1', version: 7, data: { fld_title: 'Elsewhere' } }]
+    await flushUi()
+    await click('Apply changes')
+    expect(gridMock.patchBulkChanges).toHaveBeenCalledWith([
+      { recordId: 'rec_1', fieldId: 'fld_title', value: 'Together', expectedVersion: 1 },
+      { recordId: 'rec_2', fieldId: 'fld_title', value: 'Together', expectedVersion: 1 },
+    ])
+    await click('Retry failed only')
+    expect(gridMock.patchBulkChanges.mock.calls[1][0]).toEqual([{ recordId: 'rec_2', fieldId: 'fld_title', value: 'Together', expectedVersion: 1 }])
+  })
+
+  it('discards batch previews on denied reads but keeps them on a temporary failure', async () => {
+    gridMock.loadError = ref(null)
+    workbenchMock.capabilities.value.canSubmitApproval = true
+    workbenchMock.client.getBatchWorkflowSettings = vi.fn().mockResolvedValue({ groupFieldIds: [] })
+    mountWorkbench()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-select-rows]')!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-testid="batch-push-open"]')!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-bulk-fill]')!.click()
+    gridMock.loadError.value = { kind: 'failed' }
+    await flushUi()
+    expect(document.body.querySelector('.bulk-fill')).not.toBeNull()
+    expect(document.body.querySelector('.batch-push')).not.toBeNull()
+
+    gridMock.rows.value = []
+    gridMock.loadError.value = { kind: 'denied' }
+    await flushUi()
+    expect(document.body.querySelector('.bulk-fill')).toBeNull()
+    expect(document.body.querySelector('.batch-push')).toBeNull()
+    expect(container!.querySelector('[data-testid="batch-push-history"]')).toBeNull()
+    expect(container!.querySelector('[data-bulk-fill]')).toBeNull()
+
+    gridMock.loadError.value = null
+    await flushUi()
+    expect(container!.querySelector('[data-testid="batch-push-history"]')).not.toBeNull()
+    expect(container!.querySelector('[data-testid="batch-push-open"]')).toBeNull()
+    expect(document.body.querySelector('.batch-push')).toBeNull()
+    expect(document.body.querySelector('.bulk-fill')).toBeNull()
+  })
+
+  it('closes a bulk fill preview when its source sheet changes', async () => {
+    mountWorkbench()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-bulk-fill]')!.click()
+    await flushUi()
+    expect(document.body.querySelector('.bulk-fill')).not.toBeNull()
+    workbenchMock.activeSheetId.value = 'another-sheet'
+    await flushUi()
+    expect(document.body.querySelector('.bulk-fill')).toBeNull()
+    expect(gridMock.patchBulkChanges).not.toHaveBeenCalled()
   })
 
   it('syncs external base/sheet/view props after mount', async () => {

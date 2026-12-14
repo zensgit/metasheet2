@@ -19,10 +19,18 @@ export function handlerFieldStates(
   snapshot: Record<string, unknown> | null | undefined,
   access: Record<string, NodeFieldAccess> | null | undefined,
   writes: Record<string, unknown>,
+  independent = false,
 ): HandlerFieldState[] {
   if (!schema) return []
   const original = snapshot ?? {}
+  // A prefilled value is still part of the original visibility check. It cannot discharge
+  // an independent participant's own required answer.
   const effective = { ...original, ...writes }
+  if (independent) {
+    for (const [id, permission] of Object.entries(access ?? {})) {
+      if (permission === 'required' && !Object.prototype.hasOwnProperty.call(writes, id)) delete effective[id]
+    }
+  }
   const visible = new Set(getVisibleFormFields(schema, effective).map(field => field.id))
   const previouslyVisible = new Set(getVisibleFormFields(schema, original).map(field => field.id))
   return schema.fields.flatMap(field => {

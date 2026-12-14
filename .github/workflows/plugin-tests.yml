@@ -166,6 +166,10 @@ jobs:
       - name: Attendance legacy repair package contracts
         run: node --test scripts/ops/attendance-onprem-package-verify-migrations.test.mjs scripts/ops/onprem-package-runtime-closure.test.mjs
 
+      - name: Batch configuration reuse test-lane contract
+        id: batch-config-reuse-ci-contract
+        run: node --test scripts/ops/multitable-batch-config-reuse-ci-wiring.test.mjs
+
       # Dockerfile.frontend builds apps/web from listed COPYs, and the image build runs only on push to
       # main. No deps, no DB: fails the required `test` check if apps/web/src reaches a file the
       # builder stage does not copy (the #6315 YiDa panel's plugin-lib imports red main this way).
@@ -2279,6 +2283,11 @@ jobs:
             tests/integration/stock-preparation-handoff-flow.db.test.ts \
             tests/integration/stock-preparation-row-handoff-migration.db.test.ts \
             tests/integration/stock-preparation-request-record-approval.db.test.ts \
+            tests/integration/multitable-batch-push.db.test.ts \
+            tests/integration/multitable-batch-migration.db.test.ts \
+            tests/integration/multitable-batch-config-proposals.db.test.ts \
+            tests/integration/multitable-batch-config-reuse.db.test.ts \
+            tests/integration/multitable-batch-config-locks.db.test.ts \
             tests/integration/stock-preparation-prep-line-export-tenant-wall-realdb.test.ts \
             tests/integration/multitable-lock12-partialsuccess-shared-batch-realdb.test.ts \
             tests/integration/multitable-permmatrix-b3-mgmt-403-matrix-realdb.test.ts \

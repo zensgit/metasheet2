@@ -15,6 +15,7 @@ import type { EffectiveNodeOperations } from './approval-effective-node-operatio
 
 export interface UnifiedApprovalDTO {
   id: string
+  multitableBatchGroupId?: string
   stockPreparationHandoffId?: string
   stockPreparationFlowId?: string
   attendanceRequestId?: string | null
@@ -57,6 +58,14 @@ export interface UnifiedApprovalDTO {
   fieldAccess?: Record<string, NodeFieldAccess> | null
   /** Whether the current handler node requires a completion comment. */
   handlerOpinionRequired?: boolean
+  handlerWorkMode?: 'independent'
+  independentHandlerResults?: Array<{
+    nodeKey: string
+    entryEpoch: number
+    actorId: string
+    actorName: string
+    values: Record<string, unknown>
+  }>
   /** Version paired with the viewer's current handler form. */
   version?: number
   /**

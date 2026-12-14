@@ -29,6 +29,12 @@ export default defineConfig({
     // Most integration tests require database/external services and custom PluginLoader API.
     // Mock-DB integration tests (comment-flow, collab-ux-flow) can run without a live DB.
     exclude: [
+      // Native batch configuration reuse: executed whole-file in the required PostgreSQL lane.
+      'tests/integration/multitable-batch-push.db.test.ts',
+      'tests/integration/multitable-batch-migration.db.test.ts',
+      'tests/integration/multitable-batch-config-proposals.db.test.ts',
+      'tests/integration/multitable-batch-config-reuse.db.test.ts',
+      'tests/integration/multitable-batch-config-locks.db.test.ts',
       'tests/integration/directory-connection-disable.realdb.test.ts',
       'tests/integration/security-events-directory.db.test.ts',
       'tests/integration/security-events-schema.db.test.ts',

@@ -756,6 +756,7 @@ function normalizeApprovalTemplateDetail(body: unknown, fallbackId: string): Met
     ...(status ? { status } : {}),
     ...(activeVersionId ? { activeVersionId } : {}),
     ...(latestVersionId ? { latestVersionId } : {}),
+    ...(optionalStringValue(record.servedVersionId) ? { servedVersionId: optionalStringValue(record.servedVersionId) } : {}),
     formFields: rawFields
       .map((entry: unknown) => normalizeApprovalFormField(entry))
       .filter((entry): entry is MetaApprovalFormField => entry !== null),
@@ -2567,6 +2568,73 @@ export class MultitableApiClient implements CommentsApiClient {
    * dialog's whole job in that case is to point at the existing instance. Every other non-2xx keeps
    * the shared MultitableApiError shape (`.status`/`.code`) parseJson throws.
    */
+  async previewBatchPush(sheetId: string, body: { operationId: string; recordIds: string[]; groupFieldIds: string[] }): Promise<import('./batch-push').BatchPushPlan> {
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-pushes/preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }))
+  }
+
+  async listBatchPushes(sheetId: string): Promise<import('./batch-push').BatchPushSummary[]> {
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-pushes`))
+  }
+
+  async listBatchPushPage(sheetId: string, cursor?: string): Promise<import('./batch-push').BatchPushPage> {
+    const params = new URLSearchParams({ limit: '20' })
+    if (cursor) params.set('cursor', cursor)
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-pushes?${params}`))
+  }
+
+  async getBatchPush(pushId: string): Promise<import('./batch-push').BatchPushPlan> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}`))
+  }
+
+  async sendBatchPushGroup(pushId: string, groupId: string, body?: import('./batch-push').BatchPushRequest): Promise<import('./batch-push').BatchPushPlan> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/groups/${encodeURIComponent(groupId)}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }))
+  }
+
+  async refreshBatchPushGroup(pushId: string, groupId: string): Promise<import('./batch-push').BatchPushPlan> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/groups/${encodeURIComponent(groupId)}/refresh`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }))
+  }
+
+  async getBatchPushContext(instanceId: string): Promise<import('./batch-push').BatchPushContext | null> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-push-context/${encodeURIComponent(instanceId)}`))
+  }
+
+  async getBatchResultConfig(sheetId: string): Promise<import('./batch-push').BatchResultConfig> {
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-result-config`))
+  }
+
+  async saveBatchResultConfig(sheetId: string, body: { version: number; fields: Array<{ id: string; required: boolean }>; workflow?: Pick<import('./batch-push').BatchWorkflowConfig, 'templateId' | 'groupFieldIds' | 'ownerFieldId'>; handlerResults?: { definitionId: string; byNode: Record<string, Array<{ id: string; required: boolean }>> } | null; definitionId?: string | null }): Promise<import('./batch-push').BatchResultConfig> {
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-result-config`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }))
+  }
+
+  async getBatchWorkflowSettings(sheetId: string): Promise<import('./batch-push').BatchWorkflowConfig> {
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-push-settings`))
+  }
+
+  async getBatchWorkflowTemplate(sheetId: string, templateId: string): Promise<{ supportsOwners: boolean; definitionId: string; template: { name?: string; approvalGraph: { nodes: Array<{ key: string; name: string; type: string; config?: import('../../types/approval').ApprovalNodeConfig }> } } }> {
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-workflow-template/${encodeURIComponent(templateId)}`))
+  }
+
+  async previewBatchRoute(pushId: string, groupIds: string[], request: import('./batch-push').BatchPushRequest): Promise<Array<{ groupId: string; position: number; preview: import('../../approvals/api').ApprovalRoutePreview }>> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/route-preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...request, groupIds }) }))
+  }
+
+  async getBatchWorkflowForm(sheetId: string, templateId: string): Promise<{ definitionId: string; template: MetaApprovalTemplateDetail; independentNodeKeys?: string[] }> {
+    const body = await this.getBatchWorkflowTemplate(sheetId, templateId)
+    const nodes = body.template?.approvalGraph?.nodes
+    const independentNodeKeys = Array.isArray(nodes) ? nodes
+      .filter(({ type, config }) => type === 'handler' && config && 'handlerWorkMode' in config && config.handlerWorkMode === 'independent')
+      .map(node => node.key) : []
+    return { definitionId: body.definitionId, template: normalizeApprovalTemplateDetail(body.template, templateId), independentNodeKeys }
+  }
+
+  async dryRunBatchWorkflow(sheetId: string, request: import('./batch-push').BatchWorkflowDryRunRequest): Promise<import('./batch-push').BatchWorkflowDryRun> {
+    return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-workflow-dry-run`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request) }))
+  }
+
+  async saveBatchResults(instanceId: string, body: import('./batch-push').BatchResultSave): Promise<import('./batch-push').BatchResultOutcome> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-push-context/${encodeURIComponent(instanceId)}/results`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }))
+  }
+
   async submitRecordApproval(
     sheetId: string,
     recordId: string,

@@ -2835,7 +2835,7 @@ function handlerNodeMode(nodeKey: string): HandlerMode {
 }
 function setHandlerNodeMode(nodeKey: string, mode: HandlerMode): void {
   const edit = approvalNodeEditFor(nodeKey)
-  if (edit) edit.handlerMode = mode
+  if (edit && edit.handlerWorkMode !== 'independent') edit.handlerMode = mode
 }
 function handlerNodeOpinionRequired(nodeKey: string): boolean {
   return Boolean(approvalNodeEditFor(nodeKey)?.opinionRequired)

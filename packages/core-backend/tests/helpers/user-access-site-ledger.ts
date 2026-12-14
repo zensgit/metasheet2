@@ -168,6 +168,11 @@ export const USER_ACCESS_SITE_LEDGER: Readonly<Record<string, UserAccessLedgerEn
   'packages/core-backend/src/routes/admin-users.ts': { sites: { rowLock: 1, write: 3, factHelper: 7, lockHelper: 2, declaration: 6 }, state: 'declares', note: 'Declared: single and bulk grant switch, status change (subject exclusive, operator shared), password reset, the delegated role change (subject exclusive, operator shared) and the profile update that locks the user row. Not declared: the profile update of one statement, which locks no row first, and the transactions that lock the operator row and write no table of user facts: scope templates, delegation activation, member groups.' },
   'packages/core-backend/src/routes/attendance-admin.ts': { sites: { rowLock: 1 }, state: 'reader-unverified' },
   'packages/core-backend/src/routes/auth.ts': { sites: { rowLock: 1, write: 2, declaration: 2 }, state: 'declares', note: 'Declared: forced password change (exclusive) and the ordinary DingTalk session issue (shared, the account is only read). Not declared: the password sign-in session, registered by one statement of its own, and the last sign-in time write.' },
+  'packages/core-backend/src/routes/multitable-batch-push.ts': {
+    sites: { rowLock: 1 },
+    state: 'reader-unverified',
+    note: 'checkOwners takes a shared lock on active assignees in ID order during batch submission. It does not write user facts.',
+  },
   'packages/core-backend/src/routes/org-profile.ts': { sites: { rowLock: 1 }, state: 'reader-unverified', note: 'The profile update reads the acting user with FOR SHARE before updating the organization profile.' },
   'packages/core-backend/src/routes/roles.ts': { sites: { factWrite: 8, factHelper: 1, declaration: 3 }, state: 'declares', note: 'Declared, each as the first lock of its transaction: create and update (the operator, shared), delete (every member of the role, exclusive, and the operator, shared; the members are read before the transaction, held against the capacity limit together with the operator, and read again under the role row lock).' },
   'packages/core-backend/src/services/AttendanceCalculationGroupMembership.ts': { sites: { rowLock: 1 }, state: 'writer-unverified' },

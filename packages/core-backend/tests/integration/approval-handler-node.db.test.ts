@@ -270,6 +270,11 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
     const bad: Array<{ config: Record<string, unknown>; label: string }> = [
       { label: 'emptyAssigneePolicy:auto-approve', config: { assigneeSources: staticUser([H1]), emptyAssigneePolicy: 'auto-approve' } },
       { label: 'handlerMode:sequential', config: { assigneeSources: staticUser([H1]), handlerMode: 'sequential' } },
+      { label: 'unknown work mode', config: { assigneeSources: staticUser([H1, H2]), handlerWorkMode: 'unknown' } },
+      { label: 'independent any', config: { assigneeSources: staticUser([H1, H2]), handlerWorkMode: 'independent', handlerMode: 'any' } },
+      { label: 'only one fixed person', config: { assigneeSources: staticUser([H1]), handlerWorkMode: 'independent' } },
+      { label: 'duplicate fixed users', config: { assigneeSources: staticUser([H1, H1]), handlerWorkMode: 'independent' } },
+      { label: 'role without personal seats', config: { assigneeSources: [{ kind: 'static_role', roleIds: ['admin'] }], handlerWorkMode: 'independent' } },
       { label: 'handlerMode:threshold', config: { assigneeSources: staticUser([H1]), handlerMode: 'threshold' } },
       { label: 'approvalThreshold', config: { assigneeSources: staticUser([H1]), approvalThreshold: 2 } },
       { label: 'autoApprovalPolicy', config: { assigneeSources: staticUser([H1]), autoApprovalPolicy: { mergeWithRequester: true } } },
@@ -806,6 +811,38 @@ describeIfDatabase('Lock-3 handler node — real-DB authoring/dispatch acceptanc
     expect(((await pending.json()) as { data: Array<{ id: string }> }).data.map((row) => row.id)).not.toContain(iid)
     expect(await records(iid, 'handle')).toHaveLength(1)
     expect(await records(iid, 'approve')).toHaveLength(0)
+  })
+
+  it('accepts two independent responses from the same version, masks hidden answers downstream and rejects stale repeats', async () => {
+    const graph = linearHandlerGraph([
+      { key: 'collect', config: { assigneeSources: staticUser([H1, H2]), handlerWorkMode: 'independent',
+        fieldPermissions: [{ fieldId: 'reason', access: 'required' }] } },
+      { key: 'verify', config: { assigneeSources: staticUser([H2]), fieldPermissions: [{ fieldId: 'reason', access: 'hidden' }] } },
+      { key: 'notice', type: 'cc', config: { targetType: 'user', targetIds: [OTHER] } },
+    ])
+    const tid = await createPublished(`${KEYPFX}-personal-responses`, graph)
+    const iid = await createInstance(tid)
+    const detail = async (token: string) => {
+      const result = await req(base, `/api/approvals/${iid}`, token)
+      expect(result.status, await result.clone().text()).toBe(200)
+      return await result.json() as { version: number; independentHandlerResults?: unknown[] }
+    }
+    const { version } = await detail(h1Tok)
+    expect(await detail(h2Tok)).toMatchObject({ version, handlerWorkMode: 'independent', canDecideCurrentNode: true })
+    const handle = (reason: string) => ({ action: 'handle', expectedVersion: version, fieldWrites: { reason } })
+    expect((await act(iid, h1Tok, handle('first'))).status).toBe(200)
+    expect(await detail(h2Tok)).toMatchObject({ formSnapshot: { reason: 'r' }, independentHandlerResults: [{ actorId: H1, values: { reason: 'first' } }] })
+    expect((await act(iid, h2Tok, { action: 'handle', expectedVersion: version })).status).toBe(422)
+    expect((await act(iid, h2Tok, handle('second'))).status).toBe(200)
+    expect((await act(iid, h2Tok, handle('second'))).status).toBe(409)
+    const next = await detail(h2Tok)
+    expect(next).not.toHaveProperty('independentHandlerResults')
+    expect(next).not.toHaveProperty('handlerWorkMode')
+    expect((await act(iid, h2Tok, { action: 'handle', expectedVersion: next.version })).status).toBe(200)
+    const result = await detail(otherTok)
+    expect(result.independentHandlerResults).toHaveLength(2)
+    expect(result).toMatchObject({ status: 'approved', formSnapshot: { reason: 'r' } })
+    expect(await records(iid, 'handle')).toHaveLength(3)
   })
 
   it('a stale handler submission cannot complete the next node assigned to the same person', async () => {
