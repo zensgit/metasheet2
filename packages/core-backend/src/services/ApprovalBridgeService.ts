@@ -1190,14 +1190,18 @@ export class ApprovalBridgeService {
       if (frozen) dto.formSchema = frozen as unknown as FormSchema
     }
     const queryFn = (sql: string, params?: unknown[]) => pool!.query(sql, params)
-    const handoffMask = (await loadLegacyHandoffFormMasks(queryFn, [row])).get(row.id)
+    const handoffMasks = await loadLegacyHandoffFormMasks(queryFn, [row])
+    const handoffMask = handoffMasks.get(row.id)
     // Personal submissions remain separate from the shared form. Apply the same active-node
     // mask as the revision API and only include known fields from the pinned schema.
     if (viewerUserId && dto.formSchema && detailRuntimeGraph && handoffMask !== null) {
-      const keys = (detailRuntimeGraph.nodes ?? []).flatMap(node =>
-        node?.type === 'handler' && typeof node.key === 'string'
-        && (node.config as { handlerWorkMode?: string } | undefined)?.handlerWorkMode === 'independent' ? [node.key] : [])
-      if (keys.length) {
+      const independentNodeKeys: string[] = []
+      for (const node of detailRuntimeGraph.nodes ?? []) {
+        if (node?.type !== 'handler' || typeof node.key !== 'string') continue
+        const config = node.config as { handlerWorkMode?: string } | undefined
+        if (config?.handlerWorkMode === 'independent') independentNodeKeys.push(node.key)
+      }
+      if (independentNodeKeys.length) {
         const access = resolveFieldAccessAtNodes(detailRuntimeGraph, collectActiveNodeKeys(row.current_node_key, row.metadata))
         const visible = dto.formSchema.fields.filter(field => !handoffMask?.has(field.id) && access.get(field.id) !== 'hidden'
           && !['detail', 'attachment', 'record-link', 'department', 'explanation'].includes(field.type)).map(field => field.id)
@@ -1210,7 +1214,7 @@ export class ApprovalBridgeService {
             WHERE v.instance_id=$1 AND v.node_key=ANY($2::text[]) AND v.field_id=ANY($3::text[])
               AND r.action='handle' AND r.metadata->>'handlerWorkMode'='independent'
             GROUP BY v.node_key,v.node_entry_epoch,v.actor_id,r.actor_name,r.id ORDER BY r.id`,
-          [id, keys, visible],
+          [id, independentNodeKeys, visible],
         )
         if (results.rows.length) dto.independentHandlerResults = results.rows
       }
