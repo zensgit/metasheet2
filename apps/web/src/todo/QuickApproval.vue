@@ -28,8 +28,19 @@ function retire() {
   notice.value = ''
 }
 
+function retireUnlessEligible(stillEligible: (id: string) => boolean) {
+  if (!currentId || phase.value === 'done' || stillEligible(currentId)) return
+  if (phase.value === 'submitting') {
+    preview.value = null
+    action.value = null
+    comment.value = ''
+    return
+  }
+  retire()
+}
+
 onBeforeUnmount(retire)
-defineExpose({ open, retire })
+defineExpose({ open, retire, retireUnlessEligible })
 
 function needs(mode: Preview['commentRequired'], chosen: Decision) {
   return mode === 'always' || (mode === 'reject_only' && chosen === 'reject')
@@ -140,6 +151,7 @@ function cancel() {
         <button type="button" data-testid="todo-approval-cancel" :disabled="phase === 'submitting'" @click="cancel">{{ t('取消', 'Cancel') }}</button>
       </div>
     </form>
+    <p v-else-if="phase === 'submitting'" role="status">{{ t('正在提交…', 'Submitting…') }}</p>
     <button v-else type="button" data-testid="todo-approval-cancel" @click="cancel">
       {{ phase === 'loading' ? t('取消', 'Cancel') : t('关闭', 'Close') }}
     </button>

@@ -21,6 +21,7 @@ const reply = (data: unknown, status = 200) => ({ status, ok: status === 200, js
 const submitted = vi.fn()
 const root = document.createElement('div')
 let app: App
+let page: { refresh(): Promise<void> }
 let transport: () => Promise<unknown>
 
 async function flushUi() {
@@ -42,9 +43,15 @@ async function mount() {
     props: { to: { type: String, required: true } },
     setup(props, { slots }) { return () => h('a', { href: props.to }, slots.default?.()) },
   }))
-  app.mount(root)
+  page = app.mount(root) as unknown as typeof page
   await flushUi()
 }
+async function refreshWith(result: unknown) {
+  read.mockResolvedValueOnce(result)
+  await page.refresh()
+  await flushUi()
+}
+
 async function mountApproval(mode: string) {
   request.mockResolvedValueOnce(reply({ ...preview, commentRequired: mode }))
   await mount()
@@ -156,6 +163,73 @@ describe('inbox decisions', () => {
     expect(button('submit')).toBeNull()
     expect(submitted).toHaveBeenCalledTimes(1)
     expect(root.textContent).toContain(kind === 'conflict' ? '已变化' : '结果尚未确认')
+  })
+
+  it.each([
+    ['missing source', { items: [item], sources: {} }],
+    ['unavailable', { items: [item], sources: { approval: 'unavailable' } }],
+    ['removed row', { items: [], sources: { approval: 'ok' } }],
+    ['failed read', null],
+    ['read-only', { items: [{ ...item, actionable: false }], sources: { approval: 'ok' } }],
+    ['other approval', { items: [{ ...item, id: 'b', href: '/approvals/b' }], sources: { approval: 'ok' } }],
+    ['href mismatch', { items: [{ ...item, href: '/approvals/b' }], sources: { approval: 'ok' } }],
+  ] as const)('retires the preview after a refresh with %s', async (_name, result) => {
+    await mountApproval('never')
+    button('approve').click()
+    await fill('draft')
+    await refreshWith(result)
+    expect(root.querySelector('dialog')?.open).toBe(false)
+    expect(root.textContent).not.toContain(preview.title)
+    expect(root.querySelector('textarea')).toBeNull()
+    await refreshWith({ items: [item], sources: { approval: 'ok' } })
+    expect(button('submit')).toBeNull()
+    button('open').click()
+    await flushUi()
+    expect(button('submit').disabled).toBe(true)
+    expect(root.querySelector('textarea')?.value).toBe('')
+    expect(submitted).not.toHaveBeenCalled()
+  })
+
+  it('preserves a valid preview during a task outage', async () => {
+    await mountApproval('never')
+    button('approve').click()
+    await fill('draft')
+    await refreshWith({ items: [item], sources: { approval: 'ok', task: 'unavailable' } })
+    expect(button('submit').disabled).toBe(false)
+    expect(root.querySelector('textarea')?.value).toBe('draft')
+  })
+
+  it('ignores a late preview even if the same approval returns', async () => {
+    let finish!: (data: unknown) => void
+    request.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await mount()
+    button('open').click()
+    await refreshWith({ items: [], sources: {} })
+    await refreshWith({ items: [item], sources: { approval: 'ok' } })
+    finish(reply(preview))
+    await flushUi()
+    expect(root.querySelector('dialog')?.open).toBe(false)
+    expect(root.textContent).not.toContain(preview.title)
+    expect(submitted).not.toHaveBeenCalled()
+  })
+
+  it('hides a removed approval during submit and still reports its one outcome', async () => {
+    let finish!: (data: unknown) => void
+    await mountApproval('never')
+    transport = () => new Promise(resolve => { finish = resolve })
+    button('approve').click()
+    await fill('draft')
+    button('submit').click()
+    await refreshWith({ items: [], sources: { approval: 'ok' } })
+    expect(root.textContent).not.toContain(preview.title)
+    expect(root.querySelector('textarea')).toBeNull()
+    expect(button('submit')).toBeNull()
+    read.mockResolvedValue({ items: [], sources: { approval: 'ok' } })
+    finish(reply({ ok: true }))
+    await flushUi()
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(submitted).toHaveBeenCalledTimes(1)
+    expect(root.textContent).toContain('已提交')
   })
 
   it('does not exchange an old preview for a new principal before the storage event', async () => {

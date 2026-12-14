@@ -47,8 +47,7 @@
                  below for why this is not an open-redirect fix (`router-link` never treats the string
                  as a URL to follow). -->
             <button
-              v-if="item.source === 'approval' && item.actionable === true && item.navigable && !item.cancelRound
-                && item.workflowKey === 'approval-product-template' && item.href === '/approvals/' + encodeURIComponent(item.id)"
+              v-if="isQuickApprovalEligible(item)"
               type="button"
               class="todo-center__quick-approval"
               data-testid="todo-approval-open"
@@ -351,6 +350,7 @@ function applyResult(response: TodoItemsResponse | null): void {
     // not "one source could not be checked".
     loadFailed.value = true
     groups.value = []
+    retireIneligibleQuickApproval()
     return
   }
   loadFailed.value = false
@@ -368,6 +368,7 @@ function applyResult(response: TodoItemsResponse | null): void {
         return { ...item, navigable, cancelRound: isCancelRoundWorkflow(item) }
       }),
   }))
+  retireIneligibleQuickApproval()
 }
 
 const decision = ref<InstanceType<typeof QuickApproval> | null>(null)
@@ -377,6 +378,19 @@ function openDecision(id: string) {
   const signature = approvalSession
   void decision.value?.open(id, () => {
     if (signature === 'invalid' || signature !== readAuthSessionSignature()) throw new Error('TODO_SESSION_CHANGED')
+  })
+}
+
+function isQuickApprovalEligible(item: RenderableItem): boolean {
+  return item.source === 'approval' && item.actionable === true && item.navigable && !item.cancelRound
+    && item.workflowKey === 'approval-product-template' && item.href === '/approvals/' + encodeURIComponent(item.id)
+}
+
+function retireIneligibleQuickApproval(): void {
+  decision.value?.retireUnlessEligible(id => {
+    const approvalGroup = groups.value.find(group => group.source === 'approval')
+    if (!approvalGroup || approvalGroup.status !== 'ok') return false
+    return approvalGroup.items.some(item => item.id === id && isQuickApprovalEligible(item))
   })
 }
 

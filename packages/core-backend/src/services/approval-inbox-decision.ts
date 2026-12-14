@@ -56,8 +56,9 @@ export async function assertInboxAccess(
   const query = (sql: string, params?: unknown[]) => client.query(sql, params)
   if (locked) await lockRecordLinkActorAuthorityRowsOnQuery(query, userId)
   const lookups = strictGuardLookups(query)
-  if (!orgId || !await validateStrictSession(query, token, userId)
-    || await authService.resolveSessionTenantId(userId, orgId, client) !== orgId
+  // Membership lookup may wait for a row lock. Read session revocations after that wait.
+  if (!orgId || await authService.resolveSessionTenantId(userId, orgId, client) !== orgId
+    || !await validateStrictSession(query, token, userId)
     || !await evaluateRequestGuard(
       { user: { id: userId, permissions: await lookups.listPermissions(userId) } } as Request,
       'all', ['approvals:read', 'approvals:act'], lookups,

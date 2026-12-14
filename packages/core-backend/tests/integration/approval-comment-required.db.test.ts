@@ -281,29 +281,42 @@ describeIfDatabase('Lock-5 §1.3 — commentRequired: node-level, snapshot fallb
     expect([after.status, after.decisions, after.seats]).toEqual(['rejected', 1, 0])
   })
 
-  it('checks for session revocation after waiting for the assignment lock', async () => {
-    const { id, p, submit, state } = await inbox('locked', 'never')
+  it.each(['assignment', 'membership'])('checks for session revocation after waiting for the %s lock', async lock => {
+    const { id, p, submit, state } = await inbox('locked-' + lock, 'never')
     const before = await state()
     const client = await pool().getInternalPool().connect()
-    let pending: Promise<Response> | undefined
-    try {
-      await client.query('BEGIN')
-      await client.query('SELECT id FROM approval_assignments WHERE instance_id = $1 AND is_active FOR UPDATE', [id])
-      const { rows: [holder] } = await client.query('SELECT pg_backend_pid() AS pid')
-      pending = submit({ action: 'approve' })
+    const membership = lock === 'membership' ? await pool().getInternalPool().connect() : undefined
+    async function waitForLock(blocker: typeof client, table: string) {
+      const { rows: [holder] } = await blocker.query('SELECT pg_backend_pid() AS pid')
       await vi.waitFor(async () => {
         const { rows } = await pool().query(
           `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
              AND wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid))
-             AND query ILIKE '%approval_assignments%') AS waiting`, [holder.pid],
+             AND query ILIKE $2) AS waiting`, [holder.pid, '%' + table + '%'],
         )
         expect(rows[0].waiting).toBe(true)
       }, { timeout: 4000, interval: 20 })
-      await client.query('INSERT INTO user_session_revocations (user_id, revoked_after) VALUES ($1, clock_timestamp())', [p])
-      await client.query('COMMIT')
+    }
+    let pending: Promise<Response> | undefined
+    try {
+      await client.query('BEGIN')
+      await client.query('SELECT id FROM approval_assignments WHERE instance_id = $1 AND is_active FOR UPDATE', [id])
+      pending = submit({ action: 'approve' })
+      await waitForLock(client, 'approval_assignments')
+      if (membership) {
+        await membership.query('BEGIN')
+        await membership.query('SELECT user_id FROM user_orgs WHERE user_id = $1 FOR UPDATE', [p])
+        await client.query('COMMIT')
+        await waitForLock(membership, 'user_orgs')
+      }
+      const blocker = membership ?? client
+      await blocker.query('INSERT INTO user_session_revocations (user_id, revoked_after) VALUES ($1, clock_timestamp())', [p])
+      await blocker.query('COMMIT')
       expect((await pending).status).toBe(403)
       expect(await state()).toEqual(before)
     } finally {
+      await membership?.query('ROLLBACK')
+      membership?.release()
       await client.query('ROLLBACK')
       client.release()
       await pending
