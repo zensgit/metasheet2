@@ -512,7 +512,7 @@
           </div>
         </div>
         <div v-if="batchReport && batchReportFromInvite" class="user-admin__preset" data-testid="batch-import-report">
-          <strong>导入结果：成功 {{ batchReport.successCount }}，失败 {{ batchReport.failureCount }}</strong>
+          <strong>导入结果：{{ importCounts(batchReport) }}</strong>
           <p v-for="item in batchReport.results" :key="`${item.index}-${item.email}`">{{ item.email || '—' }}：{{ batchResultMessage(item) }}</p>
           <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="batchReport.failureCount === 0" @click="downloadFailedRows()">下载失败行</button>
         </div>
@@ -1910,7 +1910,7 @@ const inviteTab = ref<'single' | 'import' | 'paste'>('single')
 const inviteNote = ref('')
 const pasteEmails = ref('')
 const pasteRoleId = ref('')
-const importPreview = ref<ImportPreviewRow[]>([])
+const parsedImportRows = ref<ImportPreviewRow[]>([])
 const importInputGeneration = ref(0)
 const EXPLICIT_ADMISSION_CREATE_UNAVAILABLE = '当前服务还不能按你的选择开通插件使用，已暂停创建，避免创建时自动开通。请重试加载。'
 type BatchCreateTarget = {
@@ -2005,7 +2005,7 @@ type RecycleBinUser = {
   purgeAfter: string | null
 }
 const recycleUsers = ref<RecycleBinUser[]>([])
-type StoredBatchReport = { successCount: number; failureCount: number; results: Array<Record<string, unknown>>; dryRun?: boolean }
+type StoredBatchReport = { successCount: number; failureCount: number; unknownCount?: number; results: Array<Record<string, unknown>>; dryRun?: boolean }
 const batchReport = ref<StoredBatchReport | null>(null)
 const batchReportFromInvite = ref(false)
 const batchTemporaryPasswords = computed(() => (batchReport.value?.results || []).flatMap((item) => {
@@ -2306,6 +2306,18 @@ const createForm = ref(emptyCreateForm())
 const unverifiedInviteMembership = computed(() =>
   Boolean(createForm.value.attendanceOrgId) && !attendanceOrgOptions.value.includes(createForm.value.attendanceOrgId),
 )
+// A workbook can outlive the administrator's memberships. Keep explicit choices in
+// sync with the same options as the form, including while a confirmation is open.
+const importPreview = computed(() => parsedImportRows.value.map(row => {
+  const orgId = row.onboarding?.attendanceOrgId
+  if (!row.ok || !orgId) return row
+  if (attendanceOrgOptionsLoading.value) return { ...row, ok: false, message: '正在核对所属组织' }
+  if (attendanceOrgOptions.value.includes(orgId)) return row
+  const message = attendanceOrgOptionsFailed.value
+    ? '组织列表暂不可用，请重新下载模板刷新列表'
+    : '所属组织不在当前可选列表中'
+  return { ...row, ok: false, message }
+}))
 const selectedPreset = computed(() => accessPresets.value.find((preset) => preset.id === createForm.value.presetId) || null)
 // An unconfigured ordinary invite can use the existing self-service preset. An explicit
 // preset/role wins, and a locally broadened role must never become an automatic grant.
@@ -3665,7 +3677,7 @@ function syncInviteSession(): boolean {
   templateRevision.value++
   profileOptions.value = { departments: [], positions: [] }
   importInputGeneration.value++
-  importPreview.value = []
+  parsedImportRows.value = []
   batchCreatePreview.value = null
   pasteEmails.value = ''
   pasteRoleId.value = ''
@@ -4644,6 +4656,10 @@ function displayedApiError(payload: unknown, fallback: string): string {
     ? (payload as Record<string, unknown>).error
     : undefined
   return String((error as Record<string, unknown> | undefined)?.message || fallback)
+}
+
+function importCounts(report: StoredBatchReport): string {
+  return `成功 ${report.successCount}，失败 ${report.failureCount}` + (report.unknownCount ? `，待核对 ${report.unknownCount}` : '')
 }
 
 function batchResultMessage(item: Record<string, unknown>): string {
@@ -6033,13 +6049,13 @@ async function onImportFile(event: Event): Promise<void> {
   const generation = importInputGeneration.value + 1
   importInputGeneration.value = generation
   batchCreatePreview.value = null
-  importPreview.value = []
+  parsedImportRows.value = []
   let rows: Array<Record<string, string>>
   try {
     rows = normalizeImportRows(await rowsFromUpload(file))
   } catch (error) {
     if (!inviteStillCurrent(session) || generation !== importInputGeneration.value) return
-    importPreview.value = []
+    parsedImportRows.value = []
     input.value = ''
     const message = error instanceof Error && error.message.trim() ? error.message : '读取文件失败'
     setStatus(message, 'error')
@@ -6050,11 +6066,11 @@ async function onImportFile(event: Event): Promise<void> {
   storeBatchReport(null, 'other')
   input.value = ''
   if (limitMessage) {
-    importPreview.value = []
+    parsedImportRows.value = []
     setStatus(limitMessage, 'error')
     return
   }
-  importPreview.value = validateImportRows(rows, knownRoleIds.value, {
+  parsedImportRows.value = validateImportRows(rows, knownRoleIds.value, {
     roleId: roleCatalog.value, attendanceGroupId: attendanceGroups.value, defaultShiftId: attendanceShifts.value,
   })
 }
@@ -6082,7 +6098,7 @@ async function submitBatchCreate(items: Array<Record<string, unknown>>): Promise
     await loadUsers(creation)
     if (!inviteStillCurrent(session)) return
     setStatus(extended
-      ? `批量创建完成，成功 ${report.successCount}，失败 ${report.failureCount}`
+      ? `批量创建完成，${importCounts(report)}`
       : `批量邀请完成：成功 ${report.successCount}，失败 ${report.failureCount}`)
   } catch (error) {
     if (inviteStillCurrent(session)) setStatus(error instanceof Error ? error.message : '批量邀请失败', 'error')
@@ -6201,7 +6217,7 @@ async function submitBatchCreatePreview(): Promise<void> {
 }
 
 function downloadFailedRows(): void {
-  const failed = (batchReport.value?.results || []).filter((item) => item.ok !== true)
+  const failed = (batchReport.value?.results || []).filter((item) => item.ok !== true && item.code !== 'OUTCOME_UNKNOWN')
   const lines = [
     sanitizeCsvRow(['email', 'code', 'message']),
     ...failed.map((item) => sanitizeCsvRow([item.email, item.code, item.message])),

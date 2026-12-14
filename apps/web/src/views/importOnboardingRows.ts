@@ -19,9 +19,12 @@ export async function importOnboardingRows(items: Record<string, unknown>[], sam
         ...fields, orgId: item.orgId, email, name: item.name || email.split('@')[0], department: item.department,
         roleId: item.roleId, role: 'user', onboardingMode: 'create', admissionNamespaces: [],
       }) })
+      // Creation may have committed before the access snapshot failed to load.
+      if (response.status >= 500) throw new Error('OUTCOME_UNKNOWN')
       const payload = await response.json()
       if (!sameSession()) throw new Error()
-      if (response.ok && payload.ok === true && payload.data?.user?.id) {
+      if (response.ok) {
+        if (payload.ok !== true || !payload.data?.user?.id) throw new Error('OUTCOME_UNKNOWN')
         results.push({ index, email, ok: true, userId: payload.data.user.id, temporaryPassword: payload.data.temporaryPassword, message: '已创建' })
       } else {
         results.push({ index, email, ok: false, code: payload.error?.code, message: describeCreateUserError(payload.error, 'zh') || payload.error?.message || '创建失败' })
@@ -32,5 +35,6 @@ export async function importOnboardingRows(items: Record<string, unknown>[], sam
     }
   }
   const successCount = results.filter(row => row.ok).length
-  return { successCount, failureCount: results.length - successCount, results }
+  const unknownCount = results.filter(row => row.code === 'OUTCOME_UNKNOWN').length
+  return { successCount, failureCount: results.length - successCount - unknownCount, unknownCount, results }
 }

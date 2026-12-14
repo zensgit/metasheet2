@@ -2041,6 +2041,37 @@ describe('UserManagementView', () => {
     } finally { localStorage.removeItem(key) }
   })
 
+  it('keeps uncertain account creation receipts out of the failed-row download', async () => {
+    const fallback = createApiImplementation(callLog)
+    let writes = 0
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      if (String(input) === '/api/admin/users' && init?.method === 'POST') {
+        writes++
+        if (writes === 1) return createJsonResponse({ ok: false, error: { code: 'USER_CREATE_FAILED', message: 'snapshot read failed' } }, 500)
+        if (writes === 2) throw new Error('connection lost')
+        return createJsonResponse({ ok: false, error: { code: 'LOGIN_ALIAS_CONFLICT' } }, 409)
+      }
+      return fallback(input, init)
+    })
+    await mountMembers()
+    findButtonByText(container!, '邀请用户').click()
+    await flushUi()
+    findButtonByText(container!, '批量导入').click()
+    await uploadCsv('batch-import-file', '邮箱,岗位\nreview@example.test,质检\nlost@example.test,质检\nconflict@example.test,质检', 'users.csv')
+    findButtonByText(container!, '确认导入').click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-testid="batch-create-confirm"]')!.click()
+    await waitForCondition(() => !!container!.querySelector('[data-testid="batch-import-report"]'))
+    const report = container!.querySelector('[data-testid="batch-import-report"]')!
+    expect(writes).toBe(3)
+    expect(report.textContent).toContain('成功 0，失败 1，待核对 2')
+    expect(report.textContent?.match(/请先核对成员列表/g)).toHaveLength(2)
+    expect(report.textContent).not.toContain('snapshot read failed')
+    findButtonByText(container!, '下载失败行').click()
+    expect(createdBlobParts.join('')).toContain('conflict@example.test')
+    expect(createdBlobParts.join('')).not.toMatch(/review@example|lost@example/)
+  })
+
   it('submits extended workbook fields through the confirmed account creation flow', async () => {
     await mountMembers()
     findButtonByText(container!, '邀请用户').click()
@@ -2314,6 +2345,45 @@ describe('UserManagementView', () => {
       if (!createCall) throw new Error('Create-user request not found')
       return JSON.parse(String((createCall[1] as RequestInit | undefined)?.body)) as Record<string, unknown>
     }
+
+    it.each([{ sessionOrgs: ['org-alpha'] }, { sessionOrgs: 'fail' as const }])('excludes unverifiable explicit organizations from an import with $sessionOrgs', async options => {
+      mountWith(options)
+      await flushUi(20)
+      findButtonByText(container!, '邀请用户').click()
+      await flushUi()
+      findButtonByText(container!, '批量导入').click()
+      await uploadCsv('batch-import-file', '邮箱,所属组织,岗位\nstale@example.test,org-beta,装配\nvalid@example.test,,质检', 'members.csv')
+      expect(container!.querySelector('[data-testid="batch-import-panel"]')?.textContent).toContain('可导入 1 行，有问题 1 行')
+      findButtonByText(container!, '确认导入').click()
+      await flushUi()
+      const targets = container!.querySelectorAll('[data-testid="batch-create-target"]')
+      expect(targets).toHaveLength(1)
+      expect(targets[0].textContent).toContain('valid@example.test')
+      container!.querySelector<HTMLButtonElement>('[data-testid="batch-create-confirm"]')!.click()
+      await flushUi(20)
+      const writes = apiFetchMock.mock.calls.filter(([url, init]) => String(url) === '/api/admin/users' && (init as RequestInit)?.method === 'POST')
+      expect(writes.map(([, init]) => JSON.parse(String((init as RequestInit).body)))).toEqual([{
+        email: 'valid@example.test', name: 'valid', position: '质检', onboardingMode: 'create', role: 'user', admissionNamespaces: [],
+      }])
+    })
+
+    it('discards the import confirmation when refreshing the template removes an explicit organization', async () => {
+      const options = { sessionOrgs: ['org-alpha'] }
+      mountWith(options)
+      await flushUi(20)
+      findButtonByText(container!, '邀请用户').click()
+      await flushUi()
+      findButtonByText(container!, '批量导入').click()
+      await uploadCsv('batch-import-file', '邮箱,所属组织\nmember@example.test,org-alpha', 'members.csv')
+      findButtonByText(container!, '确认导入').click()
+      await flushUi()
+      expect(container!.querySelector('[data-testid="batch-create-confirm"]')).toBeTruthy()
+      options.sessionOrgs = ['org-beta']
+      findButtonByText(container!, '下载 CSV 模板').click()
+      await flushUi(20)
+      expect(container!.querySelector('[data-testid="batch-create-confirm"]')).toBeNull()
+      expect(findButtonByText(container!, '确认导入').disabled).toBe(true)
+    })
 
     it('lists the session orgs but never pre-selects one, even when it is the only option', async () => {
       mountWith({ sessionOrgs: ['org-alpha'] })
