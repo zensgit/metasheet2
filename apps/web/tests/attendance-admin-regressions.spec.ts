@@ -2173,7 +2173,11 @@ describe('Attendance admin regressions', () => {
     await flushUi(4)
     const section = container!.querySelector<HTMLElement>('#attendance-admin-annual-leave-policy')
     expect(section).toBeTruthy()
-    expect(section!.querySelector('[data-attendance-help="annual-policy"]')?.textContent).toContain('Attendance help')
+    useLocale().setLocale('en')
+    const help = section!.querySelector('[data-attendance-help="annual-policy"]')?.textContent ?? ''
+    expect(help).toContain('Attendance help')
+    expect(help).toContain('a zero offset (+00:00)')
+    expect(help).not.toMatch(/utc|gmt/i)
     expect(section!.textContent).toContain('ATTENDANCE_SCHEDULER_ENABLED')
     const tzInput = section!.querySelector<HTMLInputElement>('#attendance-annual-policy-tz')!
     expect(tzInput.getAttribute('data-attendance-timezone-value')).toBe('Asia/Shanghai') // hydrated on first screen via loadSettings, NOT a Reload click

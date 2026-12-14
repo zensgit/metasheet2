@@ -9,7 +9,7 @@
         <label for="attendance-trip-zone">{{ tr('Destination timezone', '目的地时区') }}</label>
         <select id="attendance-trip-zone" v-model="form.destinationTimezone" data-trip-zone>
           <option value="" disabled>{{ tr('Select timezone', '选择时区') }}</option>
-          <option v-for="zone in zones" :key="zone" :value="zone">{{ zoneOptionLabel(zone) }}</option>
+          <option v-for="zone in zoneChoices" :key="zone.value" :value="zone.value">{{ zone.label }}</option>
         </select>
         <div v-for="field in endpoints" :key="field.key" class="trip-card__endpoint">
           <label :for="'attendance-trip-' + field.key">{{ tr(field.en, field.zh) }}</label>
@@ -56,20 +56,48 @@ const props = defineProps<{
 }>()
 const guard = useAttendanceSessionGuard()
 const { isZh } = useLocale()
-function zoneOptionLabel(zone: string): string {
-  return formatTimezoneOptionLabel(zone, new Date(), isZh.value ? 'zh' : 'en')
+function optionAnchor(zone: string, start: string): Date {
+  if (!start) return new Date()
+  const resolved = resolveAttendanceWallTime(start, zone)
+  const instant = resolved.choices[0]?.instant
+  if (!instant) return new Date()
+  const at = new Date(instant)
+  return Number.isFinite(at.getTime()) ? at : new Date()
+}
+function leadingOffsetMinutes(label: string): number {
+  const match = /^([+-])(\d{2}):(\d{2})/.exec(label.trim())
+  if (!match) return Number.POSITIVE_INFINITY
+  const sign = match[1] === '-' ? -1 : 1
+  return sign * (Number(match[2]) * 60 + Number(match[3]))
 }
 const fetch = guard.wrapFetch(apiFetch)
 const open = ref(false)
 const submitting = ref(false)
 const message = ref('')
 const failed = ref(false)
-const zones = buildTimezoneOptions()
 const endpoints = [
   { key: 'startAt' as const, en: 'Start (destination local time)', zh: '开始（目的地当地时间）' },
   { key: 'endAt' as const, en: 'End (destination local time)', zh: '结束（目的地当地时间）' },
 ]
 const form = reactive({ destinationTimezone: '', startAt: '', endAt: '', reason: '' })
+const zoneChoices = computed(() => {
+  const locale = isZh.value ? 'zh' as const : 'en' as const
+  const start = form.startAt.trim()
+  const choices = buildTimezoneOptions().map(value => ({
+    value,
+    label: formatTimezoneOptionLabel(value, optionAnchor(value, start), locale),
+  }))
+  const collator = locale === 'zh' ? 'zh-CN' : 'en'
+  choices.sort((left, right) => {
+    const byOffset = leadingOffsetMinutes(left.label) - leadingOffsetMinutes(right.label)
+    if (byOffset !== 0) return byOffset
+    const leftPlace = left.label.includes(' · ') ? left.label.slice(left.label.indexOf(' · ') + 3) : ''
+    const rightPlace = right.label.includes(' · ') ? right.label.slice(right.label.indexOf(' · ') + 3) : ''
+    const byPlace = leftPlace.localeCompare(rightPlace, collator)
+    return byPlace !== 0 ? byPlace : left.value.localeCompare(right.value)
+  })
+  return choices
+})
 const selected = reactive({ startAt: '', endAt: '' })
 const resolved = computed(() => ({
   startAt: resolveAttendanceWallTime(form.startAt, form.destinationTimezone),

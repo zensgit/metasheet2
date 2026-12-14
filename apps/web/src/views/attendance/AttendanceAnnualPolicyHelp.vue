@@ -57,8 +57,8 @@ defineProps<{
           <p>
             {{
               tr(
-                'The menu shows a place name in Chinese. The saved value is still the IANA id, such as Asia/Shanghai. It sets the annual-leave calendar only: lot expiry is 1 January 00:00 in this zone, and the monthly scheduler uses it to decide which year and month “today” is. An invalid id is rejected so expiry is never silently stamped in UTC.',
-                '中文界面下列表显示地名（例如北京、台北）。提交给接口的仍是 IANA 标识，例如 Asia/Shanghai。它只决定年假日历：额度在该时区每年 1 月 1 日 00:00 到期；每月自动发放也用它判断「今天」属于哪一年、哪一月。非法标识会被拒绝，避免到期时间被悄悄算成 UTC。',
+                'The menu shows a place name in Chinese. The saved value is still the IANA id, such as Asia/Shanghai. It sets the annual-leave calendar only: lot expiry is 1 January 00:00 in this zone, and the monthly scheduler uses it to decide which year and month “today” is. An invalid id is rejected so expiry is never silently stamped in a zero offset (+00:00).',
+                '中文界面下列表显示地名（例如北京、台北）。提交给接口的仍是 IANA 标识，例如 Asia/Shanghai。它只决定年假日历：额度在该时区每年 1 月 1 日 00:00 到期；每月自动发放也用它判断「今天」属于哪一年、哪一月。非法标识会被拒绝，避免到期时间被悄悄算成零时区（+00:00）。',
               )
             }}
           </p>

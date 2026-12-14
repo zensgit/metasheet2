@@ -4,6 +4,8 @@ import { useLocale } from '../src/composables/useLocale'
 import AttendanceTimezoneSelect from '../src/views/attendance/AttendanceTimezoneSelect.vue'
 import { formatTimezoneLabel } from '../src/utils/timezones'
 import {
+  attendanceZoneDisplayId,
+  attendanceZoneHasNoPlace,
   buildTimezoneOptionEntries,
   buildTimezoneOptionGroups,
   buildTimezoneOptions,
@@ -36,6 +38,12 @@ describe('attendanceTimezones', () => {
     expect(formatTimezoneOptionLabel('Asia/Taipei', new Date('2026-06-01T00:00:00Z'), 'zh')).toBe('+08:00 · 台北')
     expect(formatTimezoneOptionLabel('UTC')).toBe('+00:00')
     expect(formatTimezoneOptionLabel('Etc/GMT-7', new Date('2026-06-01T00:00:00Z'), 'zh')).toBe('+07:00')
+    expect(formatTimezoneOptionLabel('utc', new Date('2026-06-01T00:00:00Z'), 'zh')).toBe('+00:00')
+    expect(formatTimezoneOptionLabel('etc/GMT-7', new Date('2026-06-01T00:00:00Z'), 'en')).toBe('+07:00')
+    expect(formatTimezoneOptionLabel('Etc/gmt+5', new Date('2026-06-01T00:00:00Z'), 'zh')).toBe('-05:00')
+    expect(attendanceZoneHasNoPlace('utc')).toBe(true)
+    expect(attendanceZoneHasNoPlace('Not/AZone')).toBe(false)
+    expect(formatTimezoneOptionLabel('utc', new Date('2026-06-01T00:00:00Z'), 'en')).not.toMatch(/utc|gmt/i)
 
     const options = buildTimezoneOptionEntries('Asia/Shanghai')
     const selected = options.find((item) => item.value === 'Asia/Shanghai')
@@ -88,6 +96,19 @@ describe('attendanceTimezones', () => {
     expect(timezoneChoiceMatchesQuery(shanghai, '北京')).toBe(true)
     expect(timezoneChoiceMatchesQuery(shanghai, 'shanghai')).toBe(true)
     expect(timezoneChoiceMatchesQuery(shanghai, 'Not/AZone')).toBe(false)
+  })
+
+  it('maps legacy Intl alias ids onto zh city names and keeps the stored id in English', () => {
+    const at = new Date('2026-06-01T06:00:00Z')
+    expect(formatTimezoneOptionLabel('Asia/Calcutta', at, 'zh')).toBe('+05:30 · 加尔各答')
+    expect(formatTimezoneOptionLabel('Asia/Saigon', at, 'zh')).toBe('+07:00 · 胡志明市')
+    expect(formatTimezoneOptionLabel('America/Buenos_Aires', at, 'zh')).toBe('-03:00 · 布宜诺斯艾利斯')
+    expect(formatTimezoneOptionLabel('Asia/Calcutta', at, 'en')).toBe('+05:30 · Asia/Calcutta')
+    expect(formatTimezoneOptionLabel('Asia/Katmandu', at, 'zh')).toBe('+05:45 · Asia/Katmandu')
+    expect(attendanceZoneDisplayId('Asia/Katmandu')).toBe('Asia/Kathmandu')
+    expect(attendanceZoneDisplayId('Asia/Rangoon')).toBe('Asia/Yangon')
+    expect(attendanceZoneDisplayId('Europe/Kiev')).toBe('Europe/Kyiv')
+    expect(formatTimezoneOptionLabel('Asia/Calcutta', at, 'zh')).not.toMatch(/utc|gmt/i)
   })
 
   it('groups timezone options into common and regional buckets', () => {
@@ -189,5 +210,23 @@ describe('AttendanceTimezoneSelect', () => {
 
     app.unmount()
     container.remove()
+  })
+
+  it('labels a recognized zone missing from the options, and keeps an invalid id raw', async () => {
+    useLocale().setLocale('en')
+    const utc = await mount('UTC')
+    const utcInput = utc.container.querySelector<HTMLInputElement>('#policy-timezone')!
+    expect(utcInput.value).toBe('+00:00')
+    expect(utcInput.value).not.toMatch(/utc|gmt/i)
+    expect(utcInput.getAttribute('data-attendance-timezone-value')).toBe('UTC')
+    utc.app.unmount()
+    utc.container.remove()
+
+    const invalid = await mount('Not/AZone')
+    const invalidInput = invalid.container.querySelector<HTMLInputElement>('#policy-timezone')!
+    expect(invalidInput.value).toBe('Not/AZone')
+    invalid.app.unmount()
+    invalid.container.remove()
+    useLocale().setLocale('en')
   })
 })

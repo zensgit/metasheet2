@@ -12,7 +12,7 @@ import {
 } from '../src/views/attendance/attendanceTimezones'
 import { resolveAttendanceWallTime } from '../src/views/attendance/attendanceWallTime'
 
-const FORBIDDEN = /UTC|GMT/
+const FORBIDDEN = /utc|gmt/i
 
 function day(date: string, zone: string) {
   return parseAttendanceDayTimeContext({
@@ -38,8 +38,15 @@ describe('attendance timezone labels never show the letters UTC or GMT', () => {
     expect(formatTimezoneOptionLabel('UTC', at, 'zh')).toBe('+00:00')
     expect(formatTimezoneOptionLabel('Etc/UTC', at, 'en')).toBe('+00:00')
     expect(formatTimezoneOptionLabel('Etc/GMT-7', at, 'zh')).toBe('+07:00')
+    expect(formatTimezoneOptionLabel('utc', at, 'zh')).toBe('+00:00')
+    expect(formatTimezoneOptionLabel('etc/utc', at, 'en')).toBe('+00:00')
+    expect(formatTimezoneOptionLabel('etc/GMT-7', at, 'zh')).toBe('+07:00')
+    expect(formatTimezoneOptionLabel('Etc/gmt+5', at, 'en')).toBe('-05:00')
     expect(formatAttendanceZoneLabel('UTC', '2026-06-01', true)).toBe('+00:00')
+    expect(formatAttendanceZoneLabel('utc', '2026-06-01', true)).toBe('+00:00')
     expect(formatAttendanceZoneLabel('Etc/GMT-7', '2026-06-01', false)).toBe('+07:00')
+    expect(formatAttendanceZoneLabel('etc/GMT-7', '2026-06-01', false)).toBe('+07:00')
+    expect(formatAttendanceZoneLabel('Etc/gmt+5', '2026-06-01', true)).toBe('-05:00')
     expect(formatAttendanceZoneLabel('America/New_York', '2026-03-08', true)).toContain('-05:00→-04:00')
     expect(formatAttendanceZoneLabel('America/New_York', '2026-03-08', true)).toContain('纽约')
   })
@@ -55,6 +62,9 @@ describe('attendance timezone labels never show the letters UTC or GMT', () => {
       { zone: 'UTC', date: '2026-06-01', instant: at, local: '2026-06-01T12:00:00' },
       { zone: 'Etc/UTC', date: '2026-06-01', instant: at, local: '2026-06-01T12:00:00' },
       { zone: 'Etc/GMT-7', date: '2026-06-01', instant: at, local: '2026-06-01T12:00:00' },
+      { zone: 'utc', date: '2026-06-01', instant: at, local: '2026-06-01T12:00:00' },
+      { zone: 'etc/GMT-7', date: '2026-06-01', instant: at, local: '2026-06-01T12:00:00' },
+      { zone: 'Etc/gmt+5', date: '2026-06-01', instant: at, local: '2026-06-01T12:00:00' },
     ]
     const labels: string[] = []
     for (const sample of cases) {

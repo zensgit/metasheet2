@@ -141,6 +141,32 @@ describe('AttendanceView server clock and aligned rules', () => {
     expect(calendarTodayDates()).toEqual(['2026-04-15'])
     expect(requests.filter(url => url.pathname === '/api/attendance/records' && url.searchParams.get('pageSize') === '1')).toHaveLength(1)
   })
+  function workWindow(): string {
+    return Array.from(container.querySelectorAll('[data-selfservice-card="rules"] .attendance__summary-item'))
+      .find(entry => ['Work window', '工作时间'].includes(entry.querySelector('span')?.textContent?.trim() ?? ''))
+      ?.querySelector('strong')?.textContent?.trim() ?? ''
+  }
+  it('labels the work window with the offset of the rule date', async () => {
+    useLocale().setLocale('en')
+    await mount()
+    expect(workWindow()).toBe('09:00-18:00 · +08:00 · Asia/Shanghai')
+    expect(workWindow()).not.toMatch(/utc|gmt/i)
+    app?.unmount()
+    zone = 'UTC'
+    await mount()
+    expect(workWindow()).toBe('09:00-18:00 · +00:00')
+    expect(workWindow()).not.toMatch(/utc|gmt/i)
+  })
+  it('anchors the hero timezone label at the server instant shown on the clock', async () => {
+    useLocale().setLocale('en')
+    vi.setSystemTime(new Date('2026-03-08T07:30:00Z'))
+    zone = 'America/New_York'
+    serverEpoch = Date.parse('2026-03-08T06:59:59.000Z') - mono
+    await mount()
+    expect(time()).toBe('01:59:59')
+    expect(timezone()).toBe('Attendance timezone: -05:00 · America/New_York · System default')
+    expect(timezone()).not.toMatch(/utc|gmt/i)
+  })
   it.each([
     { ruleZone: 'America/Los_Angeles', deviceLocal: '2026-06-01T11:00:00', workDate: '2026-05-31', month: 'May 2026',
       historyFrom: '2026-05-02', visibleRange: ['2026-04-27', '2026-05-31'] },

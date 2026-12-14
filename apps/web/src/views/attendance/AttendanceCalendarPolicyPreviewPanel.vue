@@ -111,7 +111,7 @@
 import AttendanceLocaleDateInput from './AttendanceLocaleDateInput.vue'
 import { computed, ref } from 'vue'
 import { useLocale } from '../../composables/useLocale'
-import { formatTimezoneOptionLabel } from './attendanceTimezones'
+import { formatAttendanceZoneRangeLabel } from './attendanceDayTimeContext'
 import {
   EffectiveCalendarFetchError,
   fetchEffectiveCalendar,
@@ -133,10 +133,6 @@ const props = defineProps<{
 
 const tr = props.tr
 const { isZh } = useLocale()
-function timezoneLabel(zone: string | null | undefined): string {
-  const normalized = String(zone || '').trim()
-  return normalized ? formatTimezoneOptionLabel(normalized, new Date(), isZh.value ? 'zh' : 'en') : ''
-}
 
 const today = () => new Date().toISOString().slice(0, 10)
 const previewFrom = ref(today())
@@ -148,6 +144,12 @@ const includeDraftOverrides = ref(true)
 const previewLoading = ref(false)
 const previewError = ref('')
 const previewResult = ref<CalendarEffectiveResponse | null>(null)
+function timezoneLabel(zone: string | null | undefined): string {
+  const normalized = String(zone || '').trim()
+  if (!normalized) return ''
+  const result = previewResult.value
+  return formatAttendanceZoneRangeLabel(normalized, result?.from, result?.to, isZh.value)
+}
 const hasDraftOverrides = computed(() => Array.isArray(props.draftOverrides))
 const draftOverrideCount = computed(() => props.draftOverrides?.length ?? 0)
 

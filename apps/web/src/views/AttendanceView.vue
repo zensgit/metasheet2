@@ -812,7 +812,7 @@
                 :step="recordRequestPrefill ? 0.001 : 60"
               />
               <small v-if="recordRequestPrefill" class="attendance__field-hint" data-record-request-timezone>
-                {{ requestTimezoneFieldLabel }}
+                {{ requestTimezoneInLabel }}
               </small>
             </label>
             <label v-if="!isShiftSwapRequest" class="attendance__field" for="attendance-request-out">
@@ -825,7 +825,7 @@
                 :step="recordRequestPrefill ? 0.001 : 60"
               />
               <small v-if="recordRequestPrefill" class="attendance__field-hint" data-record-request-timezone>
-                {{ requestTimezoneFieldLabel }}
+                {{ requestTimezoneOutLabel }}
               </small>
             </label>
             <p v-if="recordRequestPrefill" class="attendance__field-hint attendance__field--full" data-record-request-time-policy>
@@ -10919,6 +10919,7 @@ import { parseAttendanceCurrentTimeContext, currentAttendanceTimezone } from './
 import {
   attendanceDayTimezoneLabel,
   attendanceShiftVsDayTimezoneLabel,
+  formatAttendanceEndpointZoneLabel,
   formatAttendanceZoneLabel,
   parseAttendanceDayTimeContext,
   sameAttendanceTimezone,
@@ -12563,7 +12564,9 @@ const heroClockTimezone = computed(() => {
     employee_override: tr('Employee configuration', '员工配置'),
     calculation_group: tr('Attendance group', '考勤组'),
   }
-  const zoneLabel = formatTimezoneOptionLabel(zone, new Date(), isZh.value ? 'zh' : 'en')
+  const shown = heroClockNow.value
+  const at = shown && Number.isFinite(shown.getTime()) ? shown : new Date()
+  const zoneLabel = formatTimezoneOptionLabel(zone, at, isZh.value ? 'zh' : 'en')
   const label = tr(`Attendance timezone: ${zoneLabel}`, `考勤时区：${zoneLabel}`) + ' · ' + sources[context.timezoneSource]
   const boundary = context.nextEffectiveBoundary ? formatAttendanceDateTime(context.nextEffectiveBoundary, isZh.value ? 'zh-CN' : 'en-US', zone) : null
   return boundary ? label + ' · ' + tr(`Refresh at ${boundary}`, `生效边界：${boundary}`) : label
@@ -13185,7 +13188,7 @@ const reportRangeCalendarBasisLabel = computed(() => {
     return tr('Initial range uses the browser calendar until a record timezone is available.', '初始区间暂按浏览器日历，获得记录时区后对齐。')
   }
   if (reportRangeCalendarBasis.value === 'manual') return tr('Manually selected dates', '手动选择的日期')
-  return tr(`Range selected using record timezone: ${reportRangeCalendarBasis.value}`, `区间按记录时区选择：${reportRangeCalendarBasis.value}`)
+  return reportRangeRecordZoneLabel()
 })
 const reportsRecordTargetStale = computed(() => {
   const loaded = new URLSearchParams(loadedReportsQueryKey.value)
@@ -16794,6 +16797,10 @@ const statusActionBusy = computed(() => {
 const today = new Date()
 const fromDate = ref(toDateInput(new Date(Date.now() - 1000 * 60 * 60 * 24 * 30)))
 const toDate = ref(toDateInput(today))
+function reportRangeRecordZoneLabel(): string {
+  const zoneLabel = formatAttendanceZoneLabel(reportRangeCalendarBasis.value, fromDate.value || null, isZh.value)
+  return tr(`Range selected using record timezone: ${zoneLabel}`, `区间按记录时区选择：${zoneLabel}`)
+}
 const initialHistoryFromDate = fromDate.value
 const initialHistoryToDate = toDate.value
 let defaultHistoryRangeAligned = false
@@ -17087,6 +17094,30 @@ const requestTimezone = useAttendanceRequestTimezone({
   guard: attendanceSessionGuard,
   fetch: apiFetch,
 })
+
+function requestEndpointZoneLabel(field: 'inAt' | 'outAt', local: string): string {
+  const target = requestTimezone.target.value
+  if (!target) return ''
+  const fallback = formatAttendanceZoneLabel(target.timezone, target.workDate, isZh.value)
+  if (!local.trim()) return fallback
+  const result = requestTimezone.resolved.value[field]
+  let offset = ''
+  if (result.kind === 'unique') {
+    offset = result.choices[0]?.offsetLabel ?? ''
+  } else if (result.kind === 'fold' && result.choices.length > 0) {
+    const chosen = result.choices.find(choice => choice.instant === requestTimezone.selected[field])
+    if (chosen) {
+      offset = chosen.offsetLabel
+    } else {
+      const first = result.choices[0].offsetLabel
+      const last = result.choices[result.choices.length - 1].offsetLabel
+      offset = first === last ? first : `${first}→${last}`
+    }
+  }
+  return formatAttendanceEndpointZoneLabel(target.timezone, offset, isZh.value) || fallback
+}
+const requestTimezoneInLabel = computed(() => requestEndpointZoneLabel('inAt', requestForm.requestedInAt))
+const requestTimezoneOutLabel = computed(() => requestEndpointZoneLabel('outAt', requestForm.requestedOutAt))
 
 const scheduleDispatchForm = reactive({
   userId: '',
@@ -26711,12 +26742,15 @@ const selfRulesScheduleGroupSummary = computed(() =>
 )
 
 const selfRulesWorkWindowSummary = computed(() => {
-  const rule = selfRulesData.value?.runtimeRule
+  const data = selfRulesData.value
+  const rule = data?.runtimeRule
   const start = String(rule?.workStartTime || '').trim()
   const end = String(rule?.workEndTime || '').trim()
   const timezone = String(rule?.timezone || '').trim()
   const window = start && end ? `${start}-${end}` : tr('Default rule', '默认规则')
-  return timezone ? `${window} · ${timezone}` : window
+  if (!timezone) return window
+  const label = formatAttendanceZoneLabel(timezone, data?.resolvedForDate || null, isZh.value)
+  return label ? `${window} · ${label}` : window
 })
 
 const selfRulesPunchPolicySummary = computed(() => {

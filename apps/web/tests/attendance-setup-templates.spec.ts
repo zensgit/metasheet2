@@ -37,6 +37,7 @@
 // Wired into .github/workflows/attendance-web-guard.yml (run-list + relevant-change classifier).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App } from 'vue'
+import { useLocale } from '../src/composables/useLocale'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import AttendanceSetupReadiness from '../src/views/attendance/AttendanceSetupReadiness.vue'
 import AttendanceSetupTemplatePrefillDialog from '../src/views/attendance/AttendanceSetupTemplatePrefillDialog.vue'
@@ -692,6 +693,7 @@ describe('AttendanceView wiring — §5.2 template prefill contract (mounted)', 
     HTMLElement.prototype.scrollIntoView = vi.fn()
     window.localStorage.clear()
     window.localStorage.setItem('metasheet_locale', 'en')
+    useLocale().setLocale('en')
     window.history.replaceState({}, '', '/attendance')
     calls = []
     groupsFixture = () => [ORG_GROUP]
@@ -740,6 +742,7 @@ describe('AttendanceView wiring — §5.2 template prefill contract (mounted)', 
     app = null
     container = null
     attendanceSetupPrefillPending.value = false
+    useLocale().setLocale('en')
   })
 
   async function mountWizard(): Promise<void> {
@@ -908,7 +911,12 @@ describe('AttendanceView wiring — §5.2 template prefill contract (mounted)', 
     openTemplate('office-fixed')
     await flushUi()
     let confirm = dialog()!
-    expect(confirm.querySelector('[data-setup-template-timezone-org]')?.textContent).toContain('Asia/Shanghai')
+    expect(confirm.querySelector('[data-setup-template-timezone-org]')?.textContent).toContain('+08:00 · Asia/Shanghai')
+    expect(confirm.querySelector('[data-setup-template-timezone-org]')?.textContent).not.toMatch(/utc|gmt/i)
+    expect(confirm.querySelector('[data-setup-template-field-change="group.timezone"]')?.textContent).toContain('+08:00 · Asia/Shanghai')
+    expect(confirm.querySelector('[data-setup-template-field-change="shift.timezone"]')?.textContent).toContain('+08:00 · Asia/Shanghai')
+    expect(confirm.querySelector('[data-setup-template-field-change="group.timezone"]')?.textContent).not.toMatch(/utc|gmt/i)
+    expect(confirm.querySelector('[data-setup-template-field-change="shift.timezone"]')?.textContent).not.toMatch(/utc|gmt/i)
     const select = confirm.querySelector<HTMLInputElement>('[data-setup-template-timezone-select]')!
     expect(select.getAttribute('data-attendance-timezone-value')).toBe('Asia/Shanghai')
     expect(select.value).toContain('Asia/Shanghai')

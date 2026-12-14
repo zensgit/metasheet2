@@ -104,19 +104,81 @@ export function isAttendanceInternalTimezone(value?: string | null): boolean {
 }
 
 // Ids that name an offset, not a city. Etc/GMT-7 is POSIX: the sign is reversed, so it is +07:00.
+// Stored lower-case: `utc`, `etc/utc`, and `etc/GMT-7` are the same ids.
 const OFFSET_ONLY_ZONE_IDS = new Set([
-  'UTC', 'Etc/UTC', 'Etc/GMT', 'GMT',
-  'Etc/UCT', 'UCT', 'Universal', 'Etc/Universal',
-  'Zulu', 'Etc/Zulu',
-  'Etc/GMT0', 'GMT0', 'Etc/GMT+0', 'Etc/GMT-0', 'GMT+0', 'GMT-0',
-  'Greenwich', 'Etc/Greenwich',
+  'utc', 'etc/utc', 'etc/gmt', 'gmt',
+  'etc/uct', 'uct', 'universal', 'etc/universal',
+  'zulu', 'etc/zulu',
+  'etc/gmt0', 'gmt0', 'etc/gmt+0', 'etc/gmt-0', 'gmt+0', 'gmt-0',
+  'greenwich', 'etc/greenwich',
 ])
+
+const OFFSET_ONLY_GMT_PATTERN = /^(?:etc\/)?gmt[+-]\d{1,2}$/i
+
+/** Intl's canonical id when the zone is recognized; the raw string when it is not. */
+export function canonicalAttendanceZoneId(value?: string | null): string {
+  const zone = normalizeTimezoneValue(value)
+  if (!zone) return ''
+  try {
+    return new Intl.DateTimeFormat(undefined, { timeZone: zone }).resolvedOptions().timeZone || zone
+  } catch {
+    return zone
+  }
+}
+
+function isOffsetOnlyZoneId(zone: string): boolean {
+  const lower = zone.toLowerCase()
+  return OFFSET_ONLY_ZONE_IDS.has(lower) || OFFSET_ONLY_GMT_PATTERN.test(lower)
+}
 
 export function attendanceZoneHasNoPlace(value?: string | null): boolean {
   const zone = normalizeTimezoneValue(value)
   if (!zone) return true
-  if (OFFSET_ONLY_ZONE_IDS.has(zone)) return true
-  return /^(?:Etc\/)?GMT[+-]\d{1,2}$/.test(zone)
+  const canonical = canonicalAttendanceZoneId(zone)
+  return isOffsetOnlyZoneId(canonical) || isOffsetOnlyZoneId(zone)
+}
+
+/**
+ * Legacy ids that `Intl.supportedValuesOf('timeZone')` still lists. The zh city
+ * dictionary keys the canonical id. Display only: the stored value stays as given.
+ */
+const ATTENDANCE_ZONE_DISPLAY_ALIASES: Record<string, string> = {
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
+  'America/Buenos_Aires': 'America/Argentina/Buenos_Aires',
+  'Asia/Katmandu': 'Asia/Kathmandu',
+  'Asia/Rangoon': 'Asia/Yangon',
+  'Europe/Kiev': 'Europe/Kyiv',
+}
+
+/** Id used to look up a zh place name. Falls back to the original stored id. */
+export function attendanceZoneDisplayId(value?: string | null): string {
+  const zone = normalizeTimezoneValue(value)
+  if (!zone) return ''
+  const direct = ATTENDANCE_ZONE_DISPLAY_ALIASES[zone]
+  if (direct) return direct
+  const canonical = canonicalAttendanceZoneId(zone)
+  return ATTENDANCE_ZONE_DISPLAY_ALIASES[canonical] ?? zone
+}
+
+/** zh city when the dictionary has one; otherwise the original id. Empty when the id names no place. */
+export function attendanceZonePlaceName(zone: string, isZh: boolean): string {
+  const normalized = normalizeTimezoneValue(zone)
+  if (!normalized || attendanceZoneHasNoPlace(normalized)) return ''
+  if (!isZh) return normalized
+  return timezoneCityLabel(attendanceZoneDisplayId(normalized)) || normalized
+}
+
+/** True when Intl accepts the id. An unrecognized id stays raw text in the field. */
+export function isRecognizedAttendanceTimeZone(value?: string | null): boolean {
+  const zone = normalizeTimezoneValue(value)
+  if (!zone) return false
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: zone }).format()
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** Minutes east of UTC, written `+07:00` / `-05:30` / `+00:00`. No UTC or GMT letters. */
@@ -182,8 +244,7 @@ export function formatTimezoneOffsetLabel(timezone?: string | null, date = new D
 }
 
 function timezonePlaceName(timezone: string, locale: TimezoneDisplayLocale): string {
-  if (locale !== 'zh') return timezone
-  return timezoneCityLabel(timezone) || timezone
+  return attendanceZonePlaceName(timezone, locale === 'zh')
 }
 
 export function formatTimezoneOptionLabel(

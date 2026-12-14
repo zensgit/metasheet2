@@ -4,6 +4,9 @@ import {
   attendanceDayTimezoneLabel,
   attendanceShiftVsDayTimezoneLabel,
   attendanceTimezoneSourcePhrase,
+  formatAttendanceEndpointZoneLabel,
+  formatAttendanceZoneLabel,
+  formatAttendanceZoneRangeLabel,
   parseAttendanceDayTimeContext,
   sameAttendanceTimezone,
 } from '../src/views/attendance/attendanceDayTimeContext'
@@ -245,6 +248,37 @@ describe('shift vs day timezone: both offsets on a DST transition day', () => {
     expect(mergedLabel(date, 'UTC', true)).toBe('班次设置与当天考勤时区一致：+00:00，来自考勤组')
     expect(shiftLabel(date, 'Etc/UTC', false))
       .toBe('Shift setting: +00:00; attendance that day: attendance timezone unavailable')
+  })
+
+  it('reads a +14 local date at its own midday, not noon UTC on the next day', () => {
+    expect(formatAttendanceZoneLabel('Pacific/Tongatapu', '2002-01-26', false)).toBe('+14:00 · Pacific/Tongatapu')
+    expect(formatAttendanceZoneLabel('Pacific/Tongatapu', '2002-01-26', true)).toBe('+14:00 · Pacific/Tongatapu')
+    expect(formatAttendanceZoneLabel('Pacific/Tongatapu', '2002-01-26', false)).not.toMatch(/utc|gmt/i)
+  })
+
+  it('labels a range from the offsets of its ends and keeps a split day when those offsets match', () => {
+    expect(formatAttendanceZoneRangeLabel('America/New_York', '2026-03-01', '2026-03-15', true))
+      .toBe('-05:00→-04:00 · 纽约')
+    expect(formatAttendanceZoneRangeLabel('America/New_York', '2026-03-08', '2026-03-09', false))
+      .toBe('-05:00→-04:00 · America/New_York')
+    expect(formatAttendanceZoneRangeLabel('Asia/Shanghai', '2026-06-01', '2026-06-02', false))
+      .toBe('+08:00 · Asia/Shanghai')
+    expect(formatAttendanceZoneRangeLabel('America/New_York', '2026-03-01', '2026-03-15', true)).not.toMatch(/utc|gmt/i)
+  })
+
+  it('joins an endpoint offset with the place and drops the place when the id has none', () => {
+    expect(formatAttendanceEndpointZoneLabel('America/New_York', '-05:00', false)).toBe('-05:00 · America/New_York')
+    expect(formatAttendanceEndpointZoneLabel('UTC', '+00:00', true)).toBe('+00:00')
+    expect(formatAttendanceEndpointZoneLabel('America/New_York', '-05:00→-04:00', true)).toBe('-05:00→-04:00 · 纽约')
+  })
+
+  it('uses the zh city for a legacy alias id and keeps the stored id when the dictionary has no city', () => {
+    expect(formatAttendanceZoneLabel('Asia/Calcutta', '2026-06-01', true)).toBe('+05:30 · 加尔各答')
+    expect(formatAttendanceZoneLabel('Asia/Saigon', '2026-06-01', true)).toBe('+07:00 · 胡志明市')
+    expect(formatAttendanceZoneLabel('America/Buenos_Aires', '2026-06-01', true)).toBe('-03:00 · 布宜诺斯艾利斯')
+    expect(formatAttendanceZoneLabel('Asia/Calcutta', '2026-06-01', false)).toBe('+05:30 · Asia/Calcutta')
+    expect(formatAttendanceZoneLabel('Asia/Katmandu', '2026-06-01', true)).toBe('+05:45 · Asia/Katmandu')
+    expect(formatAttendanceZoneLabel('Europe/Kiev', '2026-06-01', false)).toContain('Europe/Kiev')
   })
 
   it('keeps one offset when there is no usable work date to take a day from', () => {
