@@ -370,6 +370,12 @@ export const STOCK_PREP_SOURCE_BLOCKER_PLAIN: Record<string, StockPrepPlainEntry
     zhNext: '多半是连到了空的测试库。换成有数据的那套再试 —— 继续往下做只会白做。',
     enNext: 'This is usually an empty test database. Point at the populated one and re-run; going further would waste the afternoon.',
   }),
+  bom_position_identities_unverified: Object.freeze({
+    zh: 'BOM 样本无法区分安装位置',
+    en: 'The BOM sample could not verify distinct mounting positions',
+    zhNext: '核对只读明细中的关系行 ID 和关系配置 ID。样本需要包含明细，每行两项都有值，同一 BOM 下各自唯一。',
+    enNext: 'Check the relationship ID and configuration ID in the read-only BOM details. The sample needs rows with both values, each unique within its BOM.',
+  }),
   no_bom_rows: Object.freeze({
     zh: 'BOM 表是空的',
     en: 'The BOM tables are empty',
