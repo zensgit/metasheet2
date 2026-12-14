@@ -10683,7 +10683,8 @@ import {
   resolveAttendanceDefaultRuleTimezonePrefill,
   type AttendanceDefaultRuleState,
 } from './attendance/attendanceDefaultRuleSource'
-import { formatTimezoneOptionLabel, isAttendanceInternalTimezone } from './attendance/attendanceTimezones'
+import { formatTimezoneOffsetLabel, formatTimezoneOptionLabel, isAttendanceInternalTimezone } from './attendance/attendanceTimezones'
+import { resolveTargetRequestInstant } from './attendance/attendanceTimezoneTarget'
 import { resolveAttendanceOverviewAttention } from './attendance/attendanceOverviewPriority'
 import {
   buildCalendarPolicyOverrideDiagnostics,
@@ -17109,9 +17110,26 @@ function requestEndpointZoneLabel(field: 'inAt' | 'outAt', local: string): strin
     if (chosen) {
       offset = chosen.offsetLabel
     } else {
-      const first = result.choices[0].offsetLabel
-      const last = result.choices[result.choices.length - 1].offsetLabel
-      offset = first === last ? first : `${first}→${last}`
+      const originals = readAttendanceRecordRequestPrefill(
+        recordRequestPrefill.value, getAuthPrincipalKey(), attendanceSessionGuard.orgId,
+      )
+      const original = field === 'inAt' ? originals?.requestedInAt : originals?.requestedOutAt
+      const kept = original
+        ? resolveTargetRequestInstant(local, target.timezone, undefined, original)
+        : null
+      const keptMs = kept ? Date.parse(kept) : Number.NaN
+      const keptChoice = Number.isFinite(keptMs)
+        ? result.choices.find(choice => Date.parse(choice.instant) === keptMs)
+        : undefined
+      if (keptChoice) {
+        offset = keptChoice.offsetLabel
+      } else if (Number.isFinite(keptMs)) {
+        offset = formatTimezoneOffsetLabel(target.timezone, new Date(keptMs))
+      } else {
+        const first = result.choices[0].offsetLabel
+        const last = result.choices[result.choices.length - 1].offsetLabel
+        offset = first === last ? first : `${first}→${last}`
+      }
     }
   }
   return formatAttendanceEndpointZoneLabel(target.timezone, offset, isZh.value) || fallback

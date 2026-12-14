@@ -115,13 +115,58 @@ const OFFSET_ONLY_ZONE_IDS = new Set([
 
 const OFFSET_ONLY_GMT_PATTERN = /^(?:etc\/)?gmt[+-]\d{1,2}$/i
 
+// One formatter per zone, reused for every instant. Building a new DateTimeFormat
+// per zone on each start edit was the 185–365 ms label rebuild.
+const attendanceZoneFormatters = new Map<string, Intl.DateTimeFormat>()
+const canonicalAttendanceZoneIds = new Map<string, string>()
+let supportedCanonicalZoneIds: Set<string> | null = null
+
+function supportedCanonicalZoneIdSet(): Set<string> {
+  if (supportedCanonicalZoneIds) return supportedCanonicalZoneIds
+  try {
+    const values = intlWithSupportedValues.supportedValuesOf?.('timeZone')
+    supportedCanonicalZoneIds = new Set(Array.isArray(values) ? values : [])
+  } catch {
+    supportedCanonicalZoneIds = new Set()
+  }
+  return supportedCanonicalZoneIds
+}
+
+function attendanceZoneFormatter(timeZone: string): Intl.DateTimeFormat {
+  let formatter = attendanceZoneFormatters.get(timeZone)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    })
+    attendanceZoneFormatters.set(timeZone, formatter)
+  }
+  return formatter
+}
+
 /** Intl's canonical id when the zone is recognized; the raw string when it is not. */
 export function canonicalAttendanceZoneId(value?: string | null): string {
   const zone = normalizeTimezoneValue(value)
   if (!zone) return ''
+  const cached = canonicalAttendanceZoneIds.get(zone)
+  if (cached !== undefined) return cached
+  // supportedValuesOf returns canonical ids, so a listed id does not need a formatter.
+  if (supportedCanonicalZoneIdSet().has(zone)) {
+    canonicalAttendanceZoneIds.set(zone, zone)
+    return zone
+  }
   try {
-    return new Intl.DateTimeFormat(undefined, { timeZone: zone }).resolvedOptions().timeZone || zone
+    const resolved = attendanceZoneFormatter(zone).resolvedOptions().timeZone || zone
+    canonicalAttendanceZoneIds.set(zone, resolved)
+    return resolved
   } catch {
+    canonicalAttendanceZoneIds.set(zone, zone)
     return zone
   }
 }
@@ -174,7 +219,7 @@ export function isRecognizedAttendanceTimeZone(value?: string | null): boolean {
   const zone = normalizeTimezoneValue(value)
   if (!zone) return false
   try {
-    new Intl.DateTimeFormat(undefined, { timeZone: zone }).format()
+    attendanceZoneFormatter(zone).format()
     return true
   } catch {
     return false
@@ -215,29 +260,32 @@ export function buildTimezoneOptions(currentValue?: string | null, savedValue?: 
   return options
 }
 
+function offsetSecondsAt(timeZone: string, date: Date): number | null {
+  const values = Object.fromEntries(
+    attendanceZoneFormatter(timeZone).formatToParts(date).map((part) => [part.type, part.value]),
+  )
+  const year = Number(values.year)
+  const month = Number(values.month)
+  const day = Number(values.day)
+  const hour = Number(values.hour)
+  const minute = Number(values.minute)
+  const second = Number(values.second)
+  if ([year, month, day, hour, minute, second].some((value) => Number.isNaN(value))) return null
+  const asUtc = Date.UTC(year, month - 1, day, hour, minute, second)
+  const offsetSeconds = Math.round((asUtc - Math.floor(date.getTime() / 1000) * 1000) / 1000)
+  return Number.isFinite(offsetSeconds) ? offsetSeconds : null
+}
+
 export function formatTimezoneOffsetLabel(timezone?: string | null, date = new Date()): string {
   const normalized = typeof timezone === 'string' ? timezone.trim() : ''
   if (!normalized) return ''
 
   try {
-    const timeZoneName = new Intl.DateTimeFormat('en-US', {
-      timeZone: normalized,
-      hour: '2-digit',
-      minute: '2-digit',
-      timeZoneName: 'shortOffset',
-    })
-      .formatToParts(date)
-      .find((part) => part.type === 'timeZoneName')
-      ?.value
-
-    if (!timeZoneName) return ''
-    if (timeZoneName === 'GMT' || timeZoneName === 'UTC') return '+00:00'
-
-    const match = timeZoneName.match(/^(?:GMT|UTC)([+-])(\d{1,2})(?::?(\d{2}))?$/)
-    if (!match) return ''
-
-    const [, sign, hours, minutes = '00'] = match
-    return `${sign}${hours.padStart(2, '0')}:${minutes.padStart(2, '0')}`
+    const offsetSeconds = offsetSecondsAt(normalized, date)
+    // A sub-minute offset (local mean time) used to come back from shortOffset
+    // with seconds, which the label parser rejected. Keep that blank.
+    if (offsetSeconds === null || offsetSeconds % 60 !== 0) return ''
+    return formatAttendanceOffsetMinutes(Math.trunc(offsetSeconds / 60))
   } catch {
     return ''
   }

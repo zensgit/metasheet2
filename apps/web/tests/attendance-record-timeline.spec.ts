@@ -555,6 +555,29 @@ describe('Attendance record timeline', () => {
     expect(container!.querySelector('[data-record-request-time-policy]')).toBeNull()
   })
 
+  it('keeps an untouched prefilled fall-back checkout on that instant offset', async () => {
+    useLocale().setLocale('en')
+    installAttendanceMock({
+      workDate: '2026-10-31',
+      recordTimezone: 'America/New_York',
+      timelineItems: [
+        { id: 'evt-in', userId: 'user-1', workDate: '2026-10-31', eventType: 'check_in', occurredAt: '2026-10-31T13:00:00.000Z', timezone: 'America/New_York' },
+        { id: 'evt-out', userId: 'user-1', workDate: '2026-10-31', eventType: 'check_out', occurredAt: '2026-11-01T05:30:00.000Z', timezone: 'America/New_York' },
+      ],
+    })
+    await mountReports()
+    findButton(container!, 'Details').click()
+    await flushUi()
+    findButton(container!, 'Use as Time correction').click()
+    await flushUi(24)
+    expect(container!.querySelector<HTMLInputElement>('#attendance-request-out')?.value).toContain('01:30')
+    const hints = Array.from(container!.querySelectorAll('[data-record-request-timezone]')).map(item => item.textContent?.trim())
+    expect(hints[1]).toBe('-04:00 · America/New_York')
+    expect(hints[1]).not.toContain('-05:00')
+    expect(hints[1]).not.toContain('→')
+    expect(hints.join(' ')).not.toMatch(/utc|gmt/i)
+  })
+
   it('anchors each record-correction hint at that endpoint when the work date changes offset', async () => {
     useLocale().setLocale('en')
     installAttendanceMock({

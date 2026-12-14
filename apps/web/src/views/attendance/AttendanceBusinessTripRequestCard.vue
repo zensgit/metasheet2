@@ -42,7 +42,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
+import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
 import { apiFetch } from '../../utils/api'
 import { randomUuid } from '../../utils/uuid'
 import { useAttendanceSessionGuard } from '../../composables/useAttendanceSessionGuard'
@@ -56,13 +56,38 @@ const props = defineProps<{
 }>()
 const guard = useAttendanceSessionGuard()
 const { isZh } = useLocale()
-function optionAnchor(zone: string, start: string): Date {
-  if (!start) return new Date()
+let tripFallbackStart: string | null = null
+let tripFallbackNow = new Date()
+
+/** One clock reading for every zone that has nothing to submit, taken when the start text changes. */
+function tripFallbackAnchor(start: string): Date {
+  if (start !== tripFallbackStart) {
+    tripFallbackStart = start
+    tripFallbackNow = new Date()
+  }
+  return tripFallbackNow
+}
+
+/**
+ * The instant this zone would submit for the start text: the confirmed fold choice
+ * when that instant is one of this zone's choices, otherwise the unique resolution.
+ * Empty, invalid, gap, and an unconfirmed fold have no submitted instant.
+ */
+function tripSubmittedInstant(zone: string, start: string, confirmed: string): string | null {
+  if (!start) return null
   const resolved = resolveAttendanceWallTime(start, zone)
-  const instant = resolved.choices[0]?.instant
-  if (!instant) return new Date()
+  if (resolved.kind === 'fold') {
+    return resolved.choices.some((choice) => choice.instant === confirmed) ? confirmed : null
+  }
+  if (resolved.kind === 'unique') return resolved.choices[0]?.instant ?? null
+  return null
+}
+
+function tripOptionAnchor(zone: string, start: string, confirmed: string, fallback: Date): Date {
+  const instant = tripSubmittedInstant(zone, start, confirmed)
+  if (!instant) return fallback
   const at = new Date(instant)
-  return Number.isFinite(at.getTime()) ? at : new Date()
+  return Number.isFinite(at.getTime()) ? at : fallback
 }
 function leadingOffsetMinutes(label: string): number {
   const match = /^([+-])(\d{2}):(\d{2})/.exec(label.trim())
@@ -80,12 +105,22 @@ const endpoints = [
   { key: 'endAt' as const, en: 'End (destination local time)', zh: '结束（目的地当地时间）' },
 ]
 const form = reactive({ destinationTimezone: '', startAt: '', endAt: '', reason: '' })
-const zoneChoices = computed(() => {
+const selected = reactive({ startAt: '', endAt: '' })
+const zoneChoices = shallowRef<Array<{ value: string; label: string }>>([])
+let zoneChoiceSignature = ''
+function rebuildZoneChoices(): void {
   const locale = isZh.value ? 'zh' as const : 'en' as const
   const start = form.startAt.trim()
-  const choices = buildTimezoneOptions().map(value => ({
+  const confirmed = selected.startAt
+  const zones = buildTimezoneOptions()
+  const fallback = tripFallbackAnchor(start)
+  const anchors = zones.map((zone) => tripOptionAnchor(zone, start, confirmed, fallback).getTime())
+  const signature = `${locale}|${anchors.join(',')}`
+  if (signature === zoneChoiceSignature) return
+  zoneChoiceSignature = signature
+  const choices = zones.map((value, index) => ({
     value,
-    label: formatTimezoneOptionLabel(value, optionAnchor(value, start), locale),
+    label: formatTimezoneOptionLabel(value, new Date(anchors[index] ?? fallback.getTime()), locale),
   }))
   const collator = locale === 'zh' ? 'zh-CN' : 'en'
   choices.sort((left, right) => {
@@ -96,9 +131,13 @@ const zoneChoices = computed(() => {
     const byPlace = leftPlace.localeCompare(rightPlace, collator)
     return byPlace !== 0 ? byPlace : left.value.localeCompare(right.value)
   })
-  return choices
-})
-const selected = reactive({ startAt: '', endAt: '' })
+  zoneChoices.value = choices
+}
+watch(
+  () => [form.startAt, selected.startAt, isZh.value] as const,
+  () => { rebuildZoneChoices() },
+  { immediate: true },
+)
 const resolved = computed(() => ({
   startAt: resolveAttendanceWallTime(form.startAt, form.destinationTimezone),
   endAt: resolveAttendanceWallTime(form.endAt, form.destinationTimezone),

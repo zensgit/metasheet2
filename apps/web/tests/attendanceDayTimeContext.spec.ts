@@ -256,7 +256,7 @@ describe('shift vs day timezone: both offsets on a DST transition day', () => {
     expect(formatAttendanceZoneLabel('Pacific/Tongatapu', '2002-01-26', false)).not.toMatch(/utc|gmt/i)
   })
 
-  it('labels a range from the offsets of its ends and keeps a split day when those offsets match', () => {
+  it('labels a range from every offset in the span and keeps a split day when the ends share a midday', () => {
     expect(formatAttendanceZoneRangeLabel('America/New_York', '2026-03-01', '2026-03-15', true))
       .toBe('-05:00→-04:00 · 纽约')
     expect(formatAttendanceZoneRangeLabel('America/New_York', '2026-03-08', '2026-03-09', false))
@@ -264,6 +264,17 @@ describe('shift vs day timezone: both offsets on a DST transition day', () => {
     expect(formatAttendanceZoneRangeLabel('Asia/Shanghai', '2026-06-01', '2026-06-02', false))
       .toBe('+08:00 · Asia/Shanghai')
     expect(formatAttendanceZoneRangeLabel('America/New_York', '2026-03-01', '2026-03-15', true)).not.toMatch(/utc|gmt/i)
+  })
+
+  it('includes a change on the last day and every change in a full year', () => {
+    expect(formatAttendanceZoneRangeLabel('America/Santiago', '2026-04-03', '2026-04-04', false))
+      .toBe('-03:00→-04:00 · America/Santiago')
+    expect(formatAttendanceZoneRangeLabel('America/New_York', '2026-01-01', '2026-12-31', true))
+      .toBe('-05:00/-04:00 · 纽约')
+    expect(formatAttendanceZoneRangeLabel('Asia/Shanghai', '2026-01-01', '2026-12-31', false))
+      .toBe('+08:00 · Asia/Shanghai')
+    expect(formatAttendanceZoneRangeLabel('America/Santiago', '2026-04-03', '2026-04-04', false)).not.toMatch(/utc|gmt/i)
+    expect(formatAttendanceZoneRangeLabel('America/New_York', '2026-01-01', '2026-12-31', true)).not.toMatch(/utc|gmt/i)
   })
 
   it('joins an endpoint offset with the place and drops the place when the id has none', () => {

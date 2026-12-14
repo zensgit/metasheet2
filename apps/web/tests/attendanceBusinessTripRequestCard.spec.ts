@@ -83,6 +83,18 @@ describe('business trip destination timezone form', () => {
     expect(f.root.querySelector('[data-trip-offset="startAt"]')?.textContent).not.toMatch(/utc|gmt/i)
     expect(send).not.toHaveBeenCalled()
   })
+  it('labels the selected zone with the confirmed later fold offset', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-07-01T15:00:00Z'))
+    const f = fixture()
+    await f.fill('America/New_York', '2026-11-01T01:30', '2026-11-01T03:00')
+    await f.edit('[data-trip-fold="startAt"]', '2026-11-01T06:30:00.000Z')
+    const ny = f.root.querySelector<HTMLOptionElement>('[data-trip-zone] option[value="America/New_York"]')
+    expect(ny?.textContent).toContain('-05:00')
+    expect(ny?.textContent).not.toContain('-04:00')
+    expect(ny?.textContent).not.toMatch(/utc|gmt/i)
+    vi.useRealTimers()
+  })
   it('anchors option labels at the entered start and sorts by offset, then place', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date('2026-12-14T15:00:00Z'))

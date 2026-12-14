@@ -219,10 +219,30 @@ function singleOffsetAtLocalMidday(zone: string, workDate: string): string {
   return formatAttendanceOffsetMinutes(getTimezoneOffsetMinutes(zone, at))
 }
 
+function nextCalendarDate(workDate: string): string | null {
+  const ms = calendarDayStartMs(workDate)
+  if (ms === null) return null
+  return new Date(ms + DAY_MS).toISOString().slice(0, 10)
+}
+
+/** Offsets a local calendar day actually runs on, earlier then later. A day with no change contributes its midday. */
+function offsetsOnLocalDay(zone: string, workDate: string): string[] {
+  const dayStartMs = calendarDayStartMs(workDate)
+  if (dayStartMs === null) return []
+  const change = offsetChangeInLocalDay(zone, dayStartMs)
+  if (change) {
+    const before = formatAttendanceOffsetMinutes(getTimezoneOffsetMinutes(zone, change.lastBefore))
+    const from = formatAttendanceOffsetMinutes(getTimezoneOffsetMinutes(zone, change.firstFrom))
+    if (before !== from) return [before, from]
+  }
+  return [singleOffsetAtLocalMidday(zone, workDate)]
+}
+
 /**
- * Label for a from→to range. Different local-midday offsets print `before→after · place`
- * (New York 2026-03-01 through 2026-03-15 is `-05:00→-04:00 · 纽约`). Equal offsets keep the
- * from-date label, so a range that starts on a split day still shows that day's arrow.
+ * Label for a from→to range, from every offset the span actually runs on.
+ * One offset: `-05:00 · 纽约`. One change: `-05:00→-04:00 · 纽约`.
+ * More than one change: the distinct offsets in first-seen order, joined by `/`
+ * (`-05:00/-04:00 · 纽约`). A single day stays the day label, including its own arrow.
  */
 export function formatAttendanceZoneRangeLabel(
   zone: string,
@@ -234,10 +254,24 @@ export function formatAttendanceZoneRangeLabel(
   const end = to && /^\d{4}-\d{2}-\d{2}$/.test(to) ? to : null
   if (!start || !end || start === end) return formatAttendanceZoneLabel(zone, start, isZh)
   try {
-    const startOffset = singleOffsetAtLocalMidday(zone, start)
-    const endOffset = singleOffsetAtLocalMidday(zone, end)
-    if (startOffset === endOffset) return formatAttendanceZoneLabel(zone, start, isZh)
-    return joinOffsetPlace(`${startOffset}→${endOffset}`, zonePlace(zone, isZh))
+    const sequence: string[] = []
+    const distinct: string[] = []
+    let cursor: string | null = start
+    while (cursor && cursor <= end) {
+      for (const offset of offsetsOnLocalDay(zone, cursor)) {
+        if (sequence[sequence.length - 1] !== offset) sequence.push(offset)
+        if (!distinct.includes(offset)) distinct.push(offset)
+      }
+      if (cursor === end) break
+      const next = nextCalendarDate(cursor)
+      if (!next || next <= cursor) break
+      cursor = next
+    }
+    const place = zonePlace(zone, isZh)
+    if (sequence.length === 1) return joinOffsetPlace(sequence[0], place)
+    if (sequence.length === 2) return joinOffsetPlace(`${sequence[0]}→${sequence[1]}`, place)
+    if (sequence.length > 2) return joinOffsetPlace(distinct.join('/'), place)
+    return formatAttendanceZoneLabel(zone, start, isZh)
   } catch {
     return formatAttendanceZoneLabel(zone, start, isZh)
   }
