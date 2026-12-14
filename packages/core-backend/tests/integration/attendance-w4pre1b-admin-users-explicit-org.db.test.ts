@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { randomUUID } from 'node:crypto'
 import net from 'net'
 import http from 'http'
 import { Pool } from 'pg'
@@ -70,27 +71,36 @@ describeIfDatabase('W4-PRE-1b item D (F6) — POST /api/admin/users explicit att
   let adminToken = ''
   const platformActorId = `${NS}-platform-admin`
   const claimOnlyActorId = `${NS}-claim-only`
-  const createdUserIds: string[] = []
+  const requestedEmails = new Set<string>()
   const freshOrg = `${NS}-fresh-org`
   const groupDerivedOrg = `${NS}-group-org`
   const conflictOrg = `${NS}-conflict-org`
 
-  async function devToken(userId: string): Promise<string> {
-    const res = await requestJson(`${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(userId)}&roles=admin&perms=${encodeURIComponent('*:*')}`)
-    const token = (res.body as { token?: string }).token
+  async function devToken(userId: string, tenantId?: string): Promise<string> {
+    const params = new URLSearchParams({ userId, roles: 'admin', perms: '*:*' })
+    if (tenantId) params.set('tenantId', tenantId)
+    const res = await requestJson(`${baseUrl}/api/auth/dev-token?${params}`)
+    const { token, payload } = res.body as { token?: string; payload?: { tenantId?: string } }
+    expect(payload?.tenantId).toBe(tenantId)
     if (!token) throw new Error('dev-token issuance failed')
     return token
   }
 
-  async function createUser(body: Record<string, unknown>, token = adminToken): Promise<HttpResponse> {
-    const res = await requestJson(`${baseUrl}/api/admin/users`, {
+  async function createUser(
+    body: Record<string, unknown>,
+    token = adminToken,
+    selectors: { queryOrgId?: string; headerOrgId?: string } = {},
+  ): Promise<HttpResponse> {
+    if (typeof body.email === 'string') requestedEmails.add(body.email)
+    const url = new URL('/api/admin/users', baseUrl)
+    if (selectors.queryOrgId) url.searchParams.set('orgId', selectors.queryOrgId)
+    const headers: Record<string, string> = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+    if (selectors.headerOrgId) headers['x-org-id'] = selectors.headerOrgId
+    return requestJson(url.toString(), {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(body),
     })
-    const userId = (res.body?.data as { user?: { id?: string } } | undefined)?.user?.id
-    if (userId) createdUserIds.push(userId)
-    return res
   }
 
   async function membershipRow(userId: string, orgId: string): Promise<{ is_active: boolean } | undefined> {
@@ -144,14 +154,27 @@ describeIfDatabase('W4-PRE-1b item D (F6) — POST /api/admin/users explicit att
     adminToken = await devToken(platformActorId)
   })
 
-  afterAll(async () => {
-    if (createdUserIds.length) {
-      await query(`DELETE FROM user_orgs WHERE user_id = ANY($1::text[])`, [createdUserIds])
-      await query(`DELETE FROM users WHERE id = ANY($1::text[])`, [createdUserIds])
+  afterEach(async () => {
+    // A failure after the birth transaction commits need not return the new user's ID.
+    const users = await query<{ id: string }>('SELECT id FROM users WHERE email = ANY($1::text[])', [[...requestedEmails]])
+    const ids = users.rows.map(row => row.id)
+    if (ids.length) {
+      await query('DELETE FROM attendance_shift_assignments WHERE user_id = ANY($1::text[])', [ids])
+      await query('DELETE FROM attendance_group_members WHERE user_id = ANY($1::text[])', [ids])
+      await query('DELETE FROM user_orgs WHERE user_id = ANY($1::text[])', [ids])
+      await query('DELETE FROM user_invites WHERE user_id = ANY($1::text[])', [ids])
+      await query("DELETE FROM audit_logs WHERE resource_type = 'user' AND resource_id = ANY($1::text[])", [ids])
+      await query('DELETE FROM users WHERE id = ANY($1::text[])', [ids])
+      await query('DELETE FROM subject_authorization_versions WHERE subject_id = ANY($1::text[])', [ids])
     }
+    requestedEmails.clear()
+  })
+
+  afterAll(async () => {
     await query(`DELETE FROM directory_integrations WHERE org_id = ANY($1::text[])`, [[freshOrg, groupDerivedOrg, conflictOrg]])
     await query('DELETE FROM user_sessions WHERE user_id = ANY($1::text[])', [[platformActorId, claimOnlyActorId]])
     await query('DELETE FROM users WHERE id = $1', [platformActorId])
+    await query('DELETE FROM subject_authorization_versions WHERE subject_id = ANY($1::text[])', [[platformActorId, claimOnlyActorId]])
     if (server) await server.stop()
   })
 
@@ -327,5 +350,147 @@ describeIfDatabase('W4-PRE-1b item D (F6) — POST /api/admin/users explicit att
     } finally {
       await query(`DELETE FROM attendance_groups WHERE id = $1`, [groupId])
     }
+  })
+
+  describe('AOI-9 attendance onboarding through the mounted admin endpoint', () => {
+    const sessionOrg = freshOrg
+    const otherOrg = conflictOrg
+    const email = `${NS}-aoi9@example.test`
+    const account = { email, name: 'Synthetic AOI-9 user' }
+    const groupIds: string[] = []
+    const shiftIds: string[] = []
+    let sessionToken: string
+
+    beforeAll(async () => {
+      await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [platformActorId, sessionOrg])
+      sessionToken = await devToken(platformActorId, sessionOrg)
+    })
+    beforeEach(() => {
+      vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
+    })
+    afterEach(async () => {
+      vi.unstubAllEnvs()
+      // Member and assignment foreign keys cascade even if a failed request did not leave a user.
+      await query('DELETE FROM attendance_groups WHERE id = ANY($1::uuid[])', [groupIds])
+      await query('DELETE FROM attendance_shifts WHERE id = ANY($1::uuid[])', [shiftIds])
+      groupIds.length = 0
+      shiftIds.length = 0
+    })
+    afterAll(async () => {
+      await query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [platformActorId, sessionOrg])
+    })
+
+    async function group(orgId: string): Promise<string> {
+      const id = randomUUID()
+      groupIds.push(id)
+      await query('INSERT INTO attendance_groups (id, org_id, name) VALUES ($1, $2, $3)', [id, orgId, `${NS}-group`])
+      return id
+    }
+
+    async function shift(orgId: string): Promise<string> {
+      const id = randomUUID()
+      shiftIds.push(id)
+      await query('INSERT INTO attendance_shifts (id, org_id, name) VALUES ($1, $2, $3)', [id, orgId, `${NS}-shift`])
+      return id
+    }
+
+    async function expectCreated(res: HttpResponse, orgId: string | null, groupId?: string, shiftId?: string) {
+      expect(res.status, res.body.error?.code).toBe(200)
+      const userId = (res.body.data?.user as { id: string }).id
+      expect((await query('SELECT id FROM users WHERE email = $1', [email])).rows).toEqual([{ id: userId }])
+      expect((await query('SELECT org_id, is_active FROM user_orgs WHERE user_id = $1', [userId])).rows)
+        .toEqual(orgId ? [{ org_id: orgId, is_active: true }] : [])
+      expect((await query('SELECT org_id, group_id FROM attendance_group_members WHERE user_id = $1', [userId])).rows)
+        .toEqual(groupId ? [{ org_id: orgId, group_id: groupId }] : [])
+      expect((await query('SELECT org_id, shift_id FROM attendance_shift_assignments WHERE user_id = $1', [userId])).rows)
+        .toEqual(shiftId ? [{ org_id: orgId, shift_id: shiftId }] : [])
+    }
+
+    async function expectRejected(res: HttpResponse, status: number, code: string) {
+      expect(res.status).toBe(status)
+      expect(res.body).toEqual({ ok: false, error: { code, message: expect.any(String) } })
+      expect((await query('SELECT id FROM users WHERE email = $1', [email])).rows).toEqual([])
+      expect((await query('SELECT user_id FROM user_login_aliases WHERE normalized_value = $1', [email])).rows).toEqual([])
+      expect((await query(
+        'SELECT user_id FROM user_orgs WHERE org_id = ANY($1::text[]) AND user_id <> $2',
+        [[sessionOrg, otherOrg], platformActorId],
+      )).rows).toEqual([])
+      expect((await query('SELECT id FROM attendance_group_members WHERE group_id = ANY($1::uuid[])', [groupIds])).rows).toEqual([])
+      expect((await query('SELECT id FROM attendance_shift_assignments WHERE shift_id = ANY($1::uuid[])', [shiftIds])).rows).toEqual([])
+    }
+
+    it.each([false, true])('writes the user, membership, group member and shift assignment with the session organization (explicit attendance org = %s)', async explicit => {
+      const attendanceGroupId = await group(sessionOrg)
+      const defaultShiftId = await shift(sessionOrg)
+      const res = await createUser({
+        ...account, attendanceGroupId, defaultShiftId, ...(explicit ? { attendanceOrgId: sessionOrg } : {}),
+      }, sessionToken)
+      await expectCreated(res, sessionOrg, attendanceGroupId, defaultShiftId)
+    })
+
+    it.each(['body.orgId', 'query.orgId', 'x-org-id'])('ignores a foreign %s with a session group', async selector => {
+      const attendanceGroupId = await group(sessionOrg)
+      const res = await createUser({
+        ...account, attendanceGroupId, ...(selector === 'body.orgId' ? { orgId: otherOrg } : {}),
+      }, sessionToken, {
+        queryOrgId: selector === 'query.orgId' ? otherOrg : undefined,
+        headerOrgId: selector === 'x-org-id' ? otherOrg : undefined,
+      })
+      await expectCreated(res, sessionOrg, attendanceGroupId)
+    })
+
+    it.each([false, true])('refuses a tenantless admin with a group (explicit attendance org = %s)', async explicit => {
+      const attendanceGroupId = await group(sessionOrg)
+      const res = await createUser({
+        ...account, attendanceGroupId, orgId: sessionOrg, ...(explicit ? { attendanceOrgId: sessionOrg } : {}),
+      }, adminToken)
+      await expectRejected(res, 403, 'SESSION_ORG_REQUIRED')
+    })
+
+    it('refuses a known explicit organization different from the session org with a group', async () => {
+      const attendanceGroupId = await group(otherOrg)
+      const res = await createUser({ ...account, attendanceOrgId: otherOrg, attendanceGroupId }, sessionToken)
+      await expectRejected(res, 400, 'ATTENDANCE_ORG_CONFLICT')
+    })
+
+    it('checks an explicit organization exists before checking conflict with the session org', async () => {
+      const attendanceGroupId = await group(sessionOrg)
+      const res = await createUser({ ...account, attendanceOrgId: `${NS}-unknown`, attendanceGroupId }, sessionToken)
+      await expectRejected(res, 404, 'ATTENDANCE_ORG_NOT_FOUND')
+    })
+
+    it('refuses a group belonging to another organization', async () => {
+      const attendanceGroupId = await group(otherOrg)
+      const res = await createUser({ ...account, orgId: otherOrg, attendanceGroupId }, sessionToken)
+      await expectRejected(res, 404, 'ATTENDANCE_GROUP_NOT_FOUND')
+    })
+
+    it('refuses a shift belonging to another organization when only a shift is supplied', async () => {
+      const defaultShiftId = await shift(otherOrg)
+      const res = await createUser({ ...account, orgId: otherOrg, defaultShiftId }, sessionToken)
+      await expectRejected(res, 404, 'DEFAULT_SHIFT_NOT_FOUND')
+    })
+
+    it.each(['true', 'false'])('grants explicit membership in another org without a group or shift (enforce = %s)', async mode => {
+      vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', mode)
+      const res = await createUser({ ...account, attendanceOrgId: otherOrg }, sessionToken)
+      await expectCreated(res, otherOrg)
+    })
+
+    it('creates an account without attendance inputs for a tenantless admin', async () => {
+      const res = await createUser(account, adminToken)
+      await expectCreated(res, null)
+      expect(res.body.data?.attendanceOnboarding).toBeNull()
+    })
+
+    it.each(['body.orgId', 'default'])('preserves the %s org source with enforcement off', async source => {
+      vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'false')
+      const orgId = source === 'body.orgId' ? otherOrg : 'default'
+      const attendanceGroupId = await group(orgId)
+      const res = await createUser({
+        ...account, attendanceGroupId, ...(source === 'body.orgId' ? { orgId } : {}),
+      }, sessionToken)
+      await expectCreated(res, orgId, attendanceGroupId)
+    })
   })
 })
