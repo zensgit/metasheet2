@@ -19,7 +19,17 @@ beforeAll(async () => {
   excluded = await live.user(false)
   await live.pool.query('UPDATE user_orgs SET org_id=$1 WHERE user_id=$2 AND org_id=$3', [randomUUID(), excluded.userId, live.orgId])
 }, 180_000)
-afterAll(async () => { await live.stop() }, 60_000)
+afterAll(async () => {
+  // The integration setup's file-level teardown can clear NODE_ENV before this hook.
+  const previousNodeEnv = process.env.NODE_ENV
+  process.env.NODE_ENV = 'test'
+  try {
+    await live.stop()
+  } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV
+    else process.env.NODE_ENV = previousNodeEnv
+  }
+}, 60_000)
 
 async function snapshot() {
   const rows: Record<string, unknown[]> = {}
@@ -227,29 +237,43 @@ describe('default rule preview agrees with the real PUT at the same server insta
       // The approved trip ends before the other scenarios' clocks.
       const now = '2026-01-04T20:00:00.000Z'
       await live.pool.query("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'attendance:write')", [employee.userId])
-      punchClock.setOnlinePunchInstantForTests(now)
-      tripClock.setBusinessTripInstantForTests(now)
+      let flowId: string | undefined
       try {
+        punchClock.setOnlinePunchInstantForTests(now)
+        tripClock.setBusinessTripInstantForTests(now)
         const flow = await live.request('/api/attendance/approval-flows', admin.token, {
-          name: 'Default rule preview trip', requestType: 'business_trip', steps: [{ approverUserIds: [admin.userId] }],
+          orgId: live.orgId, name: 'Default rule preview trip', requestType: 'business_trip', steps: [{ approverUserIds: [admin.userId] }],
         })
         expect(flow.status, flow.body.error?.code).toBe(201)
+        flowId = flow.body.data.id
+        expect((await live.pool.query(
+          'SELECT org_id, request_type, is_active FROM attendance_approval_flows WHERE id=$1', [flowId],
+        )).rows).toEqual([{ org_id: live.orgId, request_type: 'business_trip', is_active: true }])
         const made = await live.request('/api/attendance/business-trip-requests', employee.token, {
           destinationTimezone: 'UTC', startAt: '2026-01-05T09:00:00Z', endAt: '2026-01-05T18:00:00Z',
-          approvalFlowId: flow.body.data.id, operationId: randomUUID(),
+          approvalFlowId: flowId, operationId: randomUUID(),
         })
         expect(made.status, made.body.error?.code).toBe(201)
         const requestId = made.body.data.request.id
         const cursor = await live.pool.query(`SELECT a.version,a.current_node_key FROM attendance_requests r JOIN approval_instances a
           ON a.id=r.approval_instance_id AND a.org_id=r.org_id WHERE r.org_id=$1 AND r.id=$2`, [live.orgId, requestId])
+        expect(cursor.rows).toHaveLength(1)
         const approved = await live.request('/api/attendance/requests/' + requestId + '/approve', admin.token, {
-          operationId: randomUUID(), expectedApprovalVersion: Number(cursor.rows[0].version), expectedApprovalNode: cursor.rows[0].current_node_key,
+          operationId: randomUUID(), expectedApprovalVersion: Number(cursor.rows[0].version), expectedApprovalNode: String(cursor.rows[0].current_node_key),
         })
         expect(approved).toMatchObject({ status: 200, body: { data: { status: 'approved' } } })
         await compare({ workEndTime: '19:00' }, { ...noConflicts, tripContext: 1 }, 'ATTENDANCE_TRIP_PARTIAL_SHIFT')
       } finally {
-        tripClock.setBusinessTripInstantForTests(null)
-        await live.pool.query("DELETE FROM user_permissions WHERE user_id=$1 AND permission_code='attendance:write'", [employee.userId])
+        try {
+          tripClock.setBusinessTripInstantForTests(null)
+          if (flowId) {
+            const path = '/api/attendance/approval-flows/' + flowId + '?orgId=' + live.orgId
+            const removed = await live.request(path, admin.token, undefined, 'DELETE')
+            expect(removed.status, removed.body.error?.code).toBe(200)
+          }
+        } finally {
+          await live.pool.query("DELETE FROM user_permissions WHERE user_id=$1 AND permission_code='attendance:write'", [employee.userId])
+        }
       }
     })
   })
