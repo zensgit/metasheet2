@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO="${REPO:-${GITHUB_REPOSITORY:-zensgit/metasheet2}}"
 BRANCH="${BRANCH:-main}"
-REQUIRED_CHECKS_CSV="${REQUIRED_CHECKS_CSV:-contracts (strict),contracts (dashboard)}"
+REQUIRED_CHECKS_CSV="${REQUIRED_CHECKS_CSV:-}"
 REQUIRE_STRICT="${REQUIRE_STRICT:-true}"
 REQUIRE_ENFORCE_ADMINS="${REQUIRE_ENFORCE_ADMINS:-false}"
 REQUIRE_PR_REVIEWS="${REQUIRE_PR_REVIEWS:-true}"
@@ -45,7 +45,12 @@ fi
 owner="${REPO%%/*}"
 repo_name="${REPO##*/}"
 
-require_strict="$(bool_normalize "$REQUIRE_STRICT")"
+# Strictness is a policy value. A change in either direction warrants review.
+case "$(printf '%s' "$REQUIRE_STRICT" | tr '[:upper:]' '[:lower:]')" in
+  1|true|yes|on) require_strict=true ;;
+  0|false|no|off) require_strict=false ;;
+  *) die "INVALID_REQUIRE_STRICT" "expected a boolean strict setting" ;;
+esac
 require_enforce_admins="$(bool_normalize "$REQUIRE_ENFORCE_ADMINS")"
 require_pr_reviews="$(bool_normalize "$REQUIRE_PR_REVIEWS")"
 require_code_owner_reviews="$(bool_normalize "$REQUIRE_CODE_OWNER_REVIEWS")"
@@ -54,6 +59,11 @@ if [[ ! "$MIN_APPROVING_REVIEW_COUNT" =~ ^[0-9]+$ ]]; then
 fi
 min_approving_review_count="$MIN_APPROVING_REVIEW_COUNT"
 
+# Keep an independent baseline so removing a required check remains detectable.
+if [[ -z "$REQUIRED_CHECKS_CSV" ]]; then
+  policy_file="$(dirname "${BASH_SOURCE[0]}")/attendance-main-required-checks.txt"
+  REQUIRED_CHECKS_CSV="$(paste -sd, "$policy_file")" || die "INVALID_REQUIRED_CHECKS" "cannot read the required checks list"
+fi
 required_checks=()
 IFS=',' read -r -a raw_required_checks <<< "$REQUIRED_CHECKS_CSV"
 for raw in "${raw_required_checks[@]}"; do
@@ -102,7 +112,7 @@ function try_graphql_fallback() {
     .data.repository.branchProtectionRules.nodes[]? |
     [
       .pattern,
-      ((.requiresStrictStatusChecks // false) | tostring),
+      (.requiresStrictStatusChecks | if type == "boolean" then tostring else "unknown" end),
       ((.isAdminEnforced // false) | tostring),
       ((.requiresApprovingReviews // false) | tostring),
       ((.requiredApprovingReviewCount // 0) | tostring),
@@ -150,7 +160,7 @@ function try_graphql_fallback() {
     return 2
   fi
 
-  strict_current="${best_strict:-false}"
+  strict_current="$best_strict"
   enforce_admins_current="${best_enforce_admins:-false}"
   pr_reviews_required_current="${best_pr_reviews_required:-false}"
   approving_review_count_current="${best_approving_review_count:-0}"
@@ -190,13 +200,22 @@ if (( rc != 0 )); then
     die "API_FAILED" "failed to fetch branch protection: ${err_text:-unknown error}"
   fi
 else
-  strict_current="$(jq -r '.required_status_checks.strict // false' "$protection_json")"
+  strict_current="$(jq -r '.required_status_checks.strict | if type == "boolean" then tostring else "unknown" end' "$protection_json")"
   enforce_admins_current="$(jq -r '.enforce_admins.enabled // false' "$protection_json")"
-  pr_reviews_required_current="$(jq -r 'if (.required_pull_request_reviews == null) then false else true end' "$protection_json")"
   pr_reviews_required_current="$(jq -r 'if (.required_pull_request_reviews == null) then false else true end' "$protection_json")"
   approving_review_count_current="$(jq -r '.required_pull_request_reviews.required_approving_review_count // 0' "$protection_json")"
   code_owner_reviews_current="$(jq -r '.required_pull_request_reviews.require_code_owner_reviews // false' "$protection_json")"
-  mapfile -t contexts_current < <(jq -r '.required_status_checks.contexts[]? // empty' "$protection_json")
+  while IFS= read -r context; do
+    contexts_current+=("$context")
+  done < <(jq -r '.required_status_checks.contexts[]? // empty' "$protection_json")
+fi
+
+if [[ "$strict_current" != true && "$strict_current" != false ]]; then
+  die "STRICT_UNREADABLE" "cannot determine branch strictness"
+fi
+
+if (( ${#contexts_current[@]} == 0 )); then
+  die "REQUIRED_CHECKS_MISSING" "no required checks found on the branch"
 fi
 
 missing_checks=()
@@ -222,7 +241,7 @@ if (( ${#missing_checks[@]} > 0 )); then
 fi
 
 strict_ok=true
-if [[ "$require_strict" == "true" && "$strict_current" != "true" ]]; then
+if [[ "$require_strict" != "$strict_current" ]]; then
   strict_ok=false
 fi
 
@@ -311,6 +330,8 @@ fi
 
 if [[ "$require_strict" == "true" && "$strict_current" != "true" ]]; then
   die "STRICT_NOT_ENABLED" "required_status_checks.strict=false but REQUIRE_STRICT=true"
+elif [[ "$require_strict" == "false" && "$strict_current" == "true" ]]; then
+  die "STRICT_UNEXPECTED" "required_status_checks.strict=true but REQUIRE_STRICT=false"
 fi
 
 if [[ "$require_enforce_admins" == "true" && "$enforce_admins_current" != "true" ]]; then
