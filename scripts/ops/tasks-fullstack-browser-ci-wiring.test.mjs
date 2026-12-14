@@ -111,7 +111,17 @@ test('install, check, migrate, wait for health, seed, walk and verify in order w
   const [checkout, project, node, pnpm, npmrc, install, wiring, types, credentials, migrate, start, health,
     seed, browsers, walk, verify, upload] = job.steps
   assert.equal(job.steps.length, 17)
-  for (const step of job.steps.slice(0, -2)) assert.equal(step.if, undefined)
+  for (const step of job.steps.slice(0, -2)) {
+    if (step !== project) assert.equal(step.if, undefined)
+  }
+  assert.equal(project.if, [
+    "github.event_name == 'pull_request'",
+    "&& github.event.pull_request.draft == true",
+    "&& github.event.pull_request.head.repo.full_name == github.repository",
+    "&& ((github.event.pull_request.number == 7225 && github.base_ref == 'codex/tasks-fullstack-browser-20261213')",
+    "|| (github.event.pull_request.number == 7230 && github.base_ref == 'codex/task-line-b1-browser-20261214')",
+    "|| (github.event.pull_request.number == 7235 && github.base_ref == 'codex/task-line-b3-browser-20261214'))",
+  ].join(' '))
   assert.equal(checkout.uses, 'actions/checkout@v4')
   assert.deepEqual(project.env, {
     WORK_BASE: 'b14e409b257dab812e495978b2eb657905a22edc',

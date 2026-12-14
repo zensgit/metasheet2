@@ -41,6 +41,13 @@ jobs:
       # Temporary acceptance of the work center and quick completion while both are drafts.
       # Keep the PR's tests and workflow. Only project product sources onto this disposable runner.
       - name: Verify and stage the reviewed work center sources
+        if: >-
+          github.event_name == 'pull_request'
+          && github.event.pull_request.draft == true
+          && github.event.pull_request.head.repo.full_name == github.repository
+          && ((github.event.pull_request.number == 7225 && github.base_ref == 'codex/tasks-fullstack-browser-20261213')
+          || (github.event.pull_request.number == 7230 && github.base_ref == 'codex/task-line-b1-browser-20261214')
+          || (github.event.pull_request.number == 7235 && github.base_ref == 'codex/task-line-b3-browser-20261214'))
         env:
           WORK_BASE: b14e409b257dab812e495978b2eb657905a22edc
           WORK_HEAD: da4b77a808afc93e90bb2888d14474b6b3c7f8fb
