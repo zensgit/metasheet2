@@ -122,8 +122,8 @@ test('install, check, migrate, wait for health, seed, walk and verify in order w
     HANDLER_HEAD: '253679817782a5d92c6bf02e8a4af783fe04ac9b',
     QUICK_BASE: 'e903ed522976bbe1cfca1623ace09ba0d119fe0f',
     QUICK_HEAD: '4260e6e08d8bf2e6a0d6536b7cfc3459be58e1bd',
-    DECISION_HEAD: '5be475e9b3bf0d7d35953a7928ee187910e44a20',
-    REVIEWED_TREE: '70681cd868a4d6796ea5ca97b6e60f0363ff7aa8',
+    DECISION_HEAD: 'ca984126b1b074a49cae5512a519996237b49ade',
+    REVIEWED_TREE: 'a1f5e4199f2348b5307296e9d57928a92cdedf38',
   })
   assert.deepEqual(project.run.trim().split('\n'), [
     'git fetch --no-tags --depth=1 origin "$WORK_BASE" "$WORK_HEAD" "$HANDLER_HEAD" "$QUICK_BASE" "$QUICK_HEAD" "$DECISION_HEAD"',
