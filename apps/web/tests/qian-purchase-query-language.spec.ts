@@ -163,7 +163,7 @@ describe('purchase query language on the project board', () => {
 
   it.each([
     '查未完成', '全部外购件', '只看未回复的', '这几条里面还有哪些没完成？', '撤销上一步筛选',
-    '把没完成采购的料按供应商分开列出来好吗？', '外购件里哪些还没收到供应商回复？',
+    '外购件里哪些还没收到供应商回复？',
     'Which purchases are unfinished?', 'Show purchases waiting for a supplier reply.',
     'Show me the purchases with no reply yet and still open.',
   ])('leaves ordinary board questions to the original router for %s', text => {
@@ -264,5 +264,31 @@ describe('purchase totals over promised delivery dates', () => {
     if (typeof next === 'string') throw new Error(next)
     expect(next.filters).toEqual({ ...current.filters, deliveryFrom: '2026-12-17' })
     expect(nextPurchaseRead(next, 'undo_filter', false)).toEqual(current)
+  })
+})
+
+describe('promised delivery periods and supplier grouping', () => {
+  it.each([
+    ['本周交货的外购件有几条？', { deliveryWindow: 'thisWeek' }],
+    ['How many purchases are due this week?', { deliveryWindow: 'thisWeek' }],
+    ['Group purchases due next week by supplier', { deliveryWindow: 'nextWeek', groupSupplier: true }],
+    ['按供应商统计下周交货的外购件金额合计多少？', { deliveryWindow: 'nextWeek', groupSupplier: true, sumCny: true }],
+    ['月底当天交货的外购件有几条？', { deliveryWindow: 'monthEnd' }],
+    ['本月底前交货的外购件有哪些？', { deliveryWindow: 'throughMonthEnd' }],
+    ['哪些外购件交期逾期了？', { deliveryWindow: 'overdue' }],
+    ['Show overdue purchases', { deliveryWindow: 'overdue' }],
+  ])('reads %s', (q, filters) => {
+    expect(routeBoardQuestion(q).kind).toBe('unrecognized')
+    expect(parsePurchaseQuery(q)).toMatchObject({ kind: 'query', intent: 'all_purchases', filters })
+  })
+
+  it('keeps the pending status when grouping', () => {
+    expect(parsePurchaseQuery('把没完成采购的料按供应商分开列出来好吗？')).toMatchObject({
+      kind: 'query', intent: 'unfinished_purchases', filters: { groupSupplier: true },
+    })
+  })
+
+  it.each(['下周交货的外购件按金额排序', '修改本周交期', 'Show overdue purchases in all projects', '供应商“本周”下周交货的外购件按人分组'])('does not drop scope from %s', q => {
+    expect(parsePurchaseQuery(q)).toEqual({ kind: 'clarify' })
   })
 })

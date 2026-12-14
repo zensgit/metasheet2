@@ -50,6 +50,9 @@ export interface FollowUpRow {
   replyDate: string | null
 }
 
+type SupplierGroup = { supplier: string | null; count: number; amountCnyCents?: number | null }
+type DeliveryPeriod = { from?: string; to: string; today: string; timeZone: string }
+
 type ProcurementResult =
   | { kind: 'unavailable' }
   | { kind: 'too_large' | 'filter_unavailable' }
@@ -66,6 +69,8 @@ type ProcurementResult =
     windowMayBePartial?: boolean
     viewName: string
     reviewed: number
+    supplierGroups?: SupplierGroup[]
+    deliveryPeriod?: DeliveryPeriod
     amountCnyCents?: number | null
     matched: number
     distinctMaterials: number | null
@@ -143,6 +148,27 @@ function projectAnswer(
     || (distinctMaterials !== null && (!isCount(distinctMaterials) || distinctMaterials > matched))
     || !Array.isArray(rows) || rows.length > PROCUREMENT_PAGE_SIZE || rows.length > reviewed
     || typeof truncated !== 'boolean' || (truncated && (rows.length !== PROCUREMENT_PAGE_SIZE || reviewed <= rows.length))) return unavailable
+  const supplierGroups: SupplierGroup[] = []
+  if (filters.groupSupplier) {
+    if (!Array.isArray(data.supplierGroups) || data.supplierGroups.length > matched) return unavailable
+    const names = new Set<string | null>()
+    for (const item of data.supplierGroups) {
+      if (!item || (item.supplier !== null && typeof item.supplier !== 'string') || names.has(item.supplier)
+        || !isCount(item.count) || item.count === 0
+        || (filters.sumCny && item.amountCnyCents !== null && !isCount(item.amountCnyCents))) return unavailable
+      names.add(item.supplier)
+      supplierGroups.push({ supplier: item.supplier, count: item.count, amountCnyCents: filters.sumCny ? item.amountCnyCents : undefined })
+    }
+    if (supplierGroups.reduce((n, item) => n + item.count, 0) !== matched) return unavailable
+  }
+  let deliveryPeriod: DeliveryPeriod | undefined
+  if (filters.deliveryWindow) {
+    const period = data.deliveryPeriod as Partial<DeliveryPeriod> | undefined
+    const day = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
+    if (!period || !day(period.today) || !day(period.to) || typeof period.timeZone !== 'string'
+      || (filters.deliveryWindow === 'overdue' ? period.from !== undefined : !day(period.from))) return unavailable
+    deliveryPeriod = { today: period.today, from: period.from, to: period.to, timeZone: period.timeZone }
+  }
   const seen = new Set<string>()
   let confirmed = 0
   for (const row of rows) {
@@ -160,6 +186,8 @@ function projectAnswer(
   const canCreateFollowUp = !filtered && !truncated && reviewed <= PROCUREMENT_PAGE_SIZE
     && intent !== 'all_purchases' && data.canCreateFollowUp === true
   return {
+    ...(filters.groupSupplier ? { supplierGroups } : {}),
+    ...(deliveryPeriod ? { deliveryPeriod } : {}),
     ...(filters.sumCny ? { amountCnyCents: isCount(amount) ? amount : null } : {}),
     kind: 'answer', choice, projectTotal: true, truncated, viewName, reviewed, matched, distinctMaterials,
     rows, canCreateFollowUp, canSaveView: canCreateFollowUp && data.canSaveView === true,

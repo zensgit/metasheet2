@@ -12,6 +12,7 @@ function changeFilter(
 ): PurchaseConversation {
   const unchanged = intent === next.intent && filters.supplier === next.filters.supplier
     && filters.deliveryFrom === next.filters.deliveryFrom && filters.deliveryTo === next.filters.deliveryTo
+    && filters.deliveryWindow === next.filters.deliveryWindow && filters.groupSupplier === next.filters.groupSupplier
     && filters.sumCny === next.filters.sumCny
     && filters.replyDateFrom === next.filters.replyDateFrom && filters.replyDateTo === next.filters.replyDateTo
   return { ...next, history: unchanged ? history : [...history, { intent, showCount, filters }] }
@@ -35,8 +36,13 @@ export function nextPurchaseRead(
       if (command.field === 'supplier') {
         if (!filters.supplier) return 'not_filtered'
         delete updated.supplier
+      } else if (command.field === 'groupSupplier') {
+        if (!filters.groupSupplier) return 'not_filtered'
+        delete updated.groupSupplier
       } else if (command.field === 'delivery') {
-        if (!filters.deliveryFrom && !filters.deliveryTo) return 'not_filtered'
+        if (filters.deliveryWindow) {
+          delete updated.deliveryWindow
+        } else if (!filters.deliveryFrom && !filters.deliveryTo) return 'not_filtered'
         delete updated.deliveryFrom
         delete updated.deliveryTo
       } else {
@@ -47,8 +53,18 @@ export function nextPurchaseRead(
     } else {
       if (command.status) next = command.replace ? command.status : addStatus(intent, command.status)
       const { supplier, replyDateFrom, replyDateTo, deliveryFrom, deliveryTo, sumCny } = command.filters
+      if (command.filters.groupSupplier) updated.groupSupplier = true
+      if (command.filters.deliveryWindow) {
+        if (filters.deliveryWindow && filters.deliveryWindow !== command.filters.deliveryWindow && !command.replace) return 'no_overlap'
+        if (command.replace) {
+          delete updated.deliveryFrom
+          delete updated.deliveryTo
+        }
+        updated.deliveryWindow = command.filters.deliveryWindow
+      }
       if (sumCny) updated.sumCny = true
       if (deliveryFrom && deliveryTo) {
+        if (command.replace) delete updated.deliveryWindow
         updated.deliveryFrom = !command.replace && filters.deliveryFrom && filters.deliveryFrom > deliveryFrom
           ? filters.deliveryFrom : deliveryFrom
         updated.deliveryTo = !command.replace && filters.deliveryTo && filters.deliveryTo < deliveryTo

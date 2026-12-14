@@ -5,7 +5,7 @@ export type PurchaseFilters = AssistantPurchaseQuery['filters']
 type PurchaseStatus = Exclude<AssistantPurchaseQuery['intent'], 'all_purchases'>
 export type PurchaseFilterCommand =
   | { kind: 'refine'; filters: PurchaseFilters; showCount: boolean; status?: PurchaseStatus; replace?: true }
-  | { kind: 'remove'; field: 'supplier' | 'replyDate' | 'delivery' }
+  | { kind: 'remove'; field: 'supplier' | 'replyDate' | 'delivery' | 'groupSupplier' }
 
 type PurchaseQuery =
   | { kind: 'query'; intent: AssistantPurchaseQuery['intent']; filters: PurchaseFilters; showCount: boolean }
@@ -33,11 +33,35 @@ function readConditions(input: string, filters: PurchaseFilters): string | undef
     filters.supplier = name
     input = input.replace(supplier[0], '@')
   }
+  // Only consume complete grouping requests, never sorting or a named buyer.
+  input = input.replace(/^(?:把)?(没完成|未完成|没回复|未回复)采购的(?:料|物料|外购件)按供应商分开列出(?:来)?(?:好吗)?$/, '按供应商分组$1的外购件')
+  const grouping = /^(?:请)?按供应商(?:分组(?:统计)?|汇总|统计)[，, ]*|[，, ]*按供应商(?:分组(?:统计)?|汇总|统计)$| (?:grouped )?by supplier$|^group (.+) by supplier$/i
+  if (grouping.test(input)) {
+    filters.groupSupplier = true
+    input = input.replace(grouping, (_, body?: string) => body ?? '')
+  }
   // Extract the quoted supplier before reading amounts or dates inside its name.
   const sum = /(?:的)?(?:采购)?金额(?:合计|总计|一共|总共)?(?:是|为|有)?多少(?:元|钱)?$|^(?:what is the |what's the |show the )?total (?:purchase )?amount (?:in cny )?(?:of|for) /i
   if (sum.test(input)) {
     filters.sumCny = true
     input = input.replace(sum, '')
+  }
+  input = input.replace(/^(哪些|有多少行|有几条)(外购件|采购项)(?:的)?交期(?:已经|已)?逾期了?$/, '交期逾期的$2$1')
+    .replace(/^(?:采购|外购)(?:已)?逾期的(有哪些|有几条|有多少行)$/, '交期逾期的外购件$1')
+    .replace(/^(?:其中|只看)(?:已)?逾期的?(有哪些|有几条|有多少行)?$/, '只看交期逾期$1')
+    .replace(/^(本周|下周|本月底前|月底前|月底当天)(?:的)?(外购件|采购项)/, '$1交货的$2')
+  const relative = /(?:承诺交期|交期|交货日期)(?:为|在|是)?(本周|这周|下周|本月底前|月底前|本月底当天|月底当天|本月底|月底|已?逾期)|(本周|这周|下周|本月底前|月底前|本月底当天|月底当天|本月底|月底)(?:交货|到期|交付)|\b(?:due |with (?:a )?(?:promised )?delivery date )(this week|next week|by (?:the )?end of (?:this|the) month|on the last day of (?:this|the) month|overdue)\b|\b(overdue)\b/i
+  const match = relative.exec(input)
+  if (match) {
+    const term = (match[1] || match[2] || match[3] || match[4]).toLowerCase()
+    filters.deliveryWindow = /逾期|overdue/.test(term) ? 'overdue'
+      : /下周|next week/.test(term) ? 'nextWeek'
+      : /本周|这周|this week/.test(term) ? 'thisWeek'
+      : /当天|last day/.test(term) ? 'monthEnd' : 'throughMonthEnd'
+    if (match[3] || match[4]) {
+      input = input.replace(match[0], '').replace(/ +/g, ' ').trim().replace(/ (?:that )?are$/i, '')
+      if (/^(?:only|of these|of those|among them|switch to)$/i.test(input)) input += ' #'
+    } else input = input.replace(match[0], '#')
   }
   const delivery = /(?:承诺交期|交期|交货日期)|\b(?:promised )?delivery date\b/i
   const promised = delivery.test(input)
@@ -176,10 +200,15 @@ export function parsePurchaseQuery(text: string, inPurchaseConversation = false)
   if (/^(?:(?:其中|这些|这批|它们)(?:的)?(?:采购)?金额(?:合计|总计|一共|总共)?(?:是|为|有)?多少(?:元|钱)?|(?:what is the |what's the )?total amount (?:of|for) (?:these|those|them))$/i.test(input)) {
     return { kind: 'refine', filters: { sumCny: true }, showCount: false }
   }
+  if (/^(?:取消供应商分组|去掉供应商分组|remove supplier grouping)$/i.test(input)) return { kind: 'remove', field: 'groupSupplier' }
+  if (/^(?:(?:其中|这些)?按供应商(?:分组(?:统计)?|汇总|统计)|group (?:these|those|them) by supplier|group by supplier)$/i.test(input)) {
+    return { kind: 'refine', filters: { groupSupplier: true }, showCount: true }
+  }
+  if (/\b(?:reminders?|follow-ups?)\b/i.test(input) && /\boverdue\b/i.test(input)) return
   const purchaseDate = (inPurchaseConversation || purchaseOrderRow.test(input) || /采购|外购|外采|\bpurchas\w*|procurement/i.test(input))
     && /\d{4}[-/年]\d{1,2}[-/月]\d/.test(input)
   const missingSupplier = /(?:\b(?:from|for|with|only|filter by) (?:supplier|vendor)|(?:只看|改看|其中|采购单|外购件),?供应商)$/i.test(input)
-  const details = /交期|交货日期|金额|总价|多少钱|\b(?:amount|delivery date|total cost)\b/i.test(input) || purchaseDate || missingSupplier || /回复日期|\breply date\b|供应商(?!分(?:开|组)|还|回复|答复)\s*\S|\b(?:supplier|vendor)(?:[:="“]|\s+(?!reply\b|response\b)\S)/i.test(input)
+  const details = /本周|下周|月底|逾期|按供应商|交期|交货日期|金额|总价|多少钱|\b(?:amount|delivery date|total cost|this week|next week|overdue|by supplier|end of (?:this|the) month)\b/i.test(input) || purchaseDate || missingSupplier || /回复日期|\breply date\b|供应商(?!分(?:开|组)|还|回复|答复)\s*\S|\b(?:supplier|vendor)(?:[:="“]|\s+(?!reply\b|response\b)\S)/i.test(input)
   if (/[\p{Cc}\p{Cf}]/u.test(input)) return details ? { kind: 'clarify' } : undefined
   const filters: PurchaseFilters = {}
   // Explicitly changing a filter targets one field. Do not interpret a
@@ -194,7 +223,7 @@ export function parsePurchaseQuery(text: string, inPurchaseConversation = false)
   if (!frame) return details ? { kind: 'clarify' } : undefined
   if (replacement !== input && !/^(?:改看|switch to )[@#]$/.test(frame)) return { kind: 'clarify' }
   const read = chineseRead(frame, filters) ?? englishRead(frame, filters)
-  if (read && (filters.supplier || filters.replyDateFrom || filters.deliveryFrom || filters.sumCny
+  if (read && (filters.groupSupplier || filters.deliveryWindow || filters.supplier || filters.replyDateFrom || filters.deliveryFrom || filters.sumCny
     || (read.kind === 'query' && read.intent === 'unanswered_unfinished_purchases')
     || (read.kind === 'refine' && read.status === 'unanswered_unfinished_purchases'))) return read
   const statuses = frame.match(/(?:未|没(?:有)?)(?:完成|回复)|\b(?:unanswered|unfinished|incomplete)\b/g)

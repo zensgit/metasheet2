@@ -14,6 +14,8 @@ const calendarDay = z.string().date().refine(day => !day.startsWith('0000-'))
 const fieldId = z.string().min(1).max(50)
 const filters = z.object({
   supplier: z.string().refine(isCleanDisplayName).pipe(z.string().trim().min(1).max(120)).optional(),
+  groupSupplier: z.literal(true).optional(),
+  deliveryWindow: z.enum(['thisWeek', 'nextWeek', 'throughMonthEnd', 'monthEnd', 'overdue']).optional(),
   deliveryFrom: calendarDay.optional(),
   deliveryTo: calendarDay.optional(),
   sumCny: z.literal(true).optional(),
@@ -39,6 +41,20 @@ function cents(value: unknown): number | null {
   if (!/^\d+$/.test(whole) || !/^\d{0,2}$/.test(fraction)) return null
   const result = Number(whole + fraction.padEnd(2, '0'))
   return Number.isSafeInteger(result) ? result : null
+}
+
+// Arithmetic on calendar dates, independent of the server zone and DST.
+export function deliveryBounds(period: AssistantPurchaseQuery['filters']['deliveryWindow'], today: string) {
+  if (!period) return
+  const date = new Date(today + 'T00:00:00Z')
+  const shift = (days: number) => new Date(date.getTime() + days * 86400000).toISOString().slice(0, 10)
+  if (period === 'overdue') return { from: undefined, to: shift(-1) }
+  if (period === 'monthEnd' || period === 'throughMonthEnd') {
+    const to = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).toISOString().slice(0, 10)
+    return { from: period === 'monthEnd' ? to : today, to }
+  }
+  const monday = -(date.getUTCDay() + 6) % 7 + (period === 'nextWeek' ? 7 : 0)
+  return { from: shift(monday), to: shift(monday + 6) }
 }
 
 function within(value: unknown, from: string | undefined, to: string | undefined, timeZone: string): boolean {
@@ -77,6 +93,10 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
   const { sheetId, viewId, projectNo, intent, filters } = source
   const { rows, fitsDraftWindow } = await loadProcurementViewRows(query, session, context, source, 'aggregate')
   const timeZone = resolveMultitableBusinessTimezone()
+  const today = formatDateOnlyValue(Date.now(), timeZone)
+  if (!today) throw new EmptyTableError(422, 'PURCHASE_FILTER_UNAVAILABLE', 'Business date unavailable')
+  const period = deliveryBounds(filters.deliveryWindow, today)
+  const suppliers = new Map<string | null, { supplier: string | null; count: number; amountCnyCents?: number | null }>()
   const options = new Set(context.options)
   const visible = (id?: string) => id && display[id]?.visible ? id : undefined
   const materialId = visible(bindings.componentSourceId)
@@ -99,6 +119,8 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
     if (filters.supplier && text(cell(bindings.ext_supplier)) !== filters.supplier) continue
     if (!within(cell(bindings.procurementReplyDate), filters.replyDateFrom, filters.replyDateTo, timeZone)) continue
     if (!within(cell(bindings.ext_delivery_date), filters.deliveryFrom, filters.deliveryTo, timeZone)) continue
+    if (period && !within(cell(bindings.ext_delivery_date), period.from, period.to, timeZone)) continue
+    if (filters.deliveryWindow === 'overdue' && cell(bindings.procurementDone) !== false) continue
     const group = classify(source, options, cell(bindings.makeOrBuy), cell(bindings.procurementReply), cell(bindings.procurementDone))
     if (!group) continue
     evidenceCount++
@@ -106,8 +128,18 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
       if (uncertain.length < procurementPageSize) uncertain.push({ row, group })
     } else {
       matched++
+      const amount = filters.sumCny ? cents(cell(bindings.ext_amount_cny)) : null
+      if (filters.groupSupplier) {
+        const supplier = text(cell(bindings.ext_supplier))
+        const bucket = suppliers.get(supplier) ?? { supplier, count: 0, amountCnyCents: filters.sumCny ? 0 : undefined }
+        bucket.count++
+        if (filters.sumCny && bucket.amountCnyCents != null) {
+          bucket.amountCnyCents = amount === null || !Number.isSafeInteger(bucket.amountCnyCents + amount)
+            ? null : bucket.amountCnyCents + amount
+        }
+        suppliers.set(supplier, bucket)
+      }
       if (filters.sumCny) {
-        const amount = cents(cell(bindings.ext_amount_cny))
         if (amount === null || !Number.isSafeInteger(totalCents + amount)) incomplete = true
         else totalCents += amount
       }
@@ -127,6 +159,9 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
   const canCreateFollowUp = fitsDraftWindow && intent !== 'all_purchases' && Object.keys(filters).length === 0
   return {
     sheetId, viewId, projectNo, viewName: view.name, reviewed, matched, truncated,
+    ...(period ? { deliveryPeriod: { ...period, today, timeZone } } : {}),
+    ...(filters.groupSupplier ? { supplierGroups: Array.from(suppliers.values(), group =>
+      evidenceCount !== matched && filters.sumCny ? { ...group, amountCnyCents: null } : group) } : {}),
     ...(filters.sumCny ? { amountCnyCents: incomplete || evidenceCount !== matched ? null : totalCents } : {}),
     distinctMaterials: reliableMaterials ? materials.size : null,
     canCreateFollowUp,

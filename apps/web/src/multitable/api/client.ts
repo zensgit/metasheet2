@@ -2285,7 +2285,10 @@ export type AssistantPurchaseQuery = Omit<AssistantPurchaseFollowUpSource, 'inte
   intent: AssistantPurchaseFollowUpSource['intent'] | 'all_purchases'
   fieldId: string
   projectFieldId: string
-  filters: { supplier?: string; replyDateFrom?: string; replyDateTo?: string; deliveryFrom?: string; deliveryTo?: string; sumCny?: true }
+  filters: { supplier?: string; replyDateFrom?: string; replyDateTo?: string; deliveryFrom?: string; deliveryTo?: string; sumCny?: true
+    deliveryWindow?: 'thisWeek' | 'nextWeek' | 'throughMonthEnd' | 'monthEnd' | 'overdue'
+    groupSupplier?: true
+  }
 }
 
 export interface BusinessAssistantAiFieldsExplanation {

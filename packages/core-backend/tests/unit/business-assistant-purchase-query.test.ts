@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { assistantPurchaseQuerySchema, queryAssistantPurchases } from '../../src/multitable/business-assistant-purchase-query'
+import { assistantPurchaseQuerySchema, deliveryBounds, queryAssistantPurchases } from '../../src/multitable/business-assistant-purchase-query'
 import { assistantFollowUpSourceSchema } from '../../src/multitable/business-assistant-procurement-source'
 import { getObjectFieldId } from '../../src/multitable/provisioning'
 import { resolveProcurementFieldBindings } from '../../src/multitable/stock-preparation-procurement-bindings'
@@ -138,4 +138,25 @@ it('sums exact cents on confirmed supplier matches using the promised date, neve
     expect(await read('2026-12-16', 'Other')).toMatchObject({ matched: 0, amountCnyCents: 0 })
     expect(await read('2026-12-20')).toMatchObject({ amountCnyCents: null })
   } finally { vi.unstubAllEnvs() }
+})
+
+it('resolves Monday weeks, year rollover, leap days and overdue through yesterday', () => {
+  expect(deliveryBounds('thisWeek', '2026-12-20')).toEqual({ from: '2026-12-14', to: '2026-12-20' })
+  expect(deliveryBounds('nextWeek', '2026-12-28')).toEqual({ from: '2027-01-04', to: '2027-01-10' })
+  expect(deliveryBounds('monthEnd', '2028-02-01')).toEqual({ from: '2028-02-29', to: '2028-02-29' })
+  expect(deliveryBounds('throughMonthEnd', '2026-12-14')).toEqual({ from: '2026-12-14', to: '2026-12-31' })
+  expect(deliveryBounds('overdue', '2026-01-01')).toEqual({ to: '2025-12-31' })
+})
+
+it('aggregates only rows due before the current business day', async () => {
+  vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED', 'true')
+  vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', 'Asia/Shanghai')
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-15T16:00:00Z'))
+  try {
+    const result = await queryAssistantPurchases(vi.fn(), { userId: 'reader', permissions: [], isAdminRole: false }, {
+      sheetId: 'sheet', viewId: 'view', projectNo: 'SYN', purchaseOption: '外购', intent: 'all_purchases',
+      fieldId: 'choice', projectFieldId: 'project', filters: { groupSupplier: true, sumCny: true, deliveryWindow: 'overdue' },
+    })
+    expect(result).toMatchObject({ matched: 1, supplierGroups: [{ supplier: 'Star', count: 1, amountCnyCents: 10 }] })
+  } finally { now.mockRestore(); vi.unstubAllEnvs() }
 })

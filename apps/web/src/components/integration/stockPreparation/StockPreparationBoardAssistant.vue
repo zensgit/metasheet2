@@ -184,6 +184,20 @@ v-for="option in procurement.data.options" :key="option" type="button"
                 {{ t('命中记录涉及', 'Matching records cover') }} {{ procurement.data.distinctMaterials }} {{ t('种物料。', 'distinct materials.') }}
               </span>
             </p>
+            <small v-if="procurement.data.deliveryPeriod">
+              {{ procurement.filters.deliveryWindow === 'overdue' ? t('交期逾期且未完成，交期截至', 'Overdue and unfinished, due through') : t('承诺交期', 'Promised delivery') }}
+              {{ [procurement.data.deliveryPeriod.from, procurement.data.deliveryPeriod.to].filter(Boolean).join(' – ') }}
+              · {{ procurement.data.deliveryPeriod.timeZone }}
+            </small>
+            <table v-if="procurement.data.supplierGroups?.length" class="board-assistant__suppliers">
+              <thead><tr><th>{{ t('供应商', 'Supplier') }}</th><th>{{ t('行数', 'Rows') }}</th><th v-if="procurement.filters.sumCny">{{ t('金额（元）', 'CNY') }}</th></tr></thead>
+              <tbody>
+                <tr v-for="group in procurement.data.supplierGroups" :key="JSON.stringify(group.supplier)">
+                  <td>{{ group.supplier ?? t('未填供应商', 'Unassigned') }}</td><td>{{ group.count }}</td>
+                  <td v-if="procurement.filters.sumCny">{{ group.amountCnyCents == null ? '—' : formatCny(group.amountCnyCents) }}</td>
+                </tr>
+              </tbody>
+            </table>
             <p v-if="procurement.filters.sumCny" data-testid="purchase-amount">
               <strong v-if="procurement.data.amountCnyCents != null">{{ t('采购金额合计', 'Purchase total') }} · ¥{{ formatCny(procurement.data.amountCnyCents) }}</strong>
               <span v-else>{{ t('部分金额或采购状态无法核实，未计算合计。', 'Some amounts or purchase statuses are uncertain. No total was calculated.') }}</span>
@@ -248,6 +262,7 @@ v-for="option in procurement.data.options" :key="option" type="button"
       <h3>{{ t('常用问题', 'Common questions') }}</h3>
       <details class="board-assistant__help">
         <summary>{{ t('如何按供应商和回复日期查询？', 'How do I filter by supplier and reply date?') }}</summary>
+        <p>{{ t('试试“本周交货的外购件有几条？”或“按供应商统计下周交货的外购件金额合计多少？”。每周从周一开始，月底前包含今天，交期逾期指今天前应交且采购未完成。', 'Try “Group purchases due next week by supplier”. Weeks start on Monday. Overdue means unfinished and due before today.') }}</p>
         <p>{{ t('例如：供应商“星河”的外购件金额合计多少？可接着问“只看交期从2026-12-15到2026-12-20”。交期指承诺交货日期。', 'Try: Total amount for purchases from supplier “Star”. Then ask “Only delivery date from 2026-12-15 to 2026-12-20”. Delivery means promised delivery.') }}</p>
         <p>{{ t('供应商全名要加双引号。日期按采购回复日期筛选，包含起止两天。', 'Put the full supplier name in double quotes. Both ends of the purchase reply date range are included.') }}</p>
         <p>{{ purchaseExample }}</p>
@@ -367,7 +382,9 @@ const followUpQuestions = computed(() => {
   if (current.intent === 'unanswered_unfinished_purchases') {
     prompts.push(t('去掉未完成条件', 'Remove the unfinished filter'), t('去掉未回复条件', 'Remove the unanswered filter'))
   }
-  if (current.filters.deliveryFrom) prompts.push(t('去掉交期条件', 'Remove the delivery date filter'))
+  if (current.filters.groupSupplier) prompts.push(t('取消供应商分组', 'Remove supplier grouping'))
+  else prompts.push(t('按供应商分组', 'Group by supplier'))
+  if (current.filters.deliveryFrom || current.filters.deliveryWindow) prompts.push(t('去掉交期条件', 'Remove the delivery date filter'))
   if (current.filters.supplier) prompts.push(t('去掉供应商条件', 'Remove the supplier filter'))
   if (current.filters.replyDateFrom || current.filters.replyDateTo) prompts.push(t('去掉回复日期条件', 'Remove the reply date filter'))
   if (!current.showCount) prompts.push(t('还有几条？', 'How many are left?'))
@@ -812,6 +829,10 @@ async function ask(request: Question['id'] | PurchaseReadIntent | Interpretation
 </script>
 
 <style scoped>
+.board-assistant__suppliers { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.board-assistant__suppliers :is(th, td) { padding: 6px 8px; text-align: right; border-bottom: 1px solid #ccd8e3; }
+.board-assistant__suppliers :is(th, td):first-child { text-align: left; overflow-wrap: anywhere; }
+
 .board-assistant { line-height: 1.5; overflow-wrap: anywhere; }
 .board-assistant__form, .board-assistant__questions, .board-assistant__context-actions {
   display: flex;
