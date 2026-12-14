@@ -287,6 +287,7 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
         call('put', dir + '/' + id + '/work-email', token, { body: { expected, workEmail } })
       const address = 'work@example.test'
       expect((await write(admin, null, 'invalid')).status).toBe(400)
+      expect((await write(admin, address, 'work\u001f@example.test')).status).toBe(400)
       expect((await write(member, null, address)).status).toBe(403)
       expect((await write(tokenFor(ADMIN, 'admin', ORG_B), null, address)).status).toBe(404)
       expect((await write(admin, null, address)).status).toBe(200)

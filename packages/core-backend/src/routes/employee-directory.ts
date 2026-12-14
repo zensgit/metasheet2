@@ -55,7 +55,9 @@ export function employeeDirectoryRouter() {
   r.put('/api/employee-directory/:id/work-email', async (req, res) => {
     const body = req.body
     const emailValid = (value: unknown) => value === null || (typeof value === 'string' && value.length <= 254
-      && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(value) && !/[\x00-\x1f\x7f]/.test(value))
+      && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(value)
+      // eslint-disable-next-line no-control-regex -- Reject embedded ASCII controls in published addresses.
+      && !/[\x00-\x1f\x7f]/.test(value))
     if (Object.keys(req.query).length || !body || Object.keys(body).some(key => !['workEmail', 'expected'].includes(key))
       || !emailValid(body.workEmail) || !emailValid(body.expected)) return jsonError(res, 400, 'INVALID_WORK_EMAIL')
     try {
