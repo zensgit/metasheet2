@@ -139,16 +139,16 @@ describe('admin authorization confirmation', () => {
     expect(custom.fingerprint).not.toBe(removal.fingerprint)
   })
 
-  it('keeps create notes in user language and explains an empty platform-admin permission list', () => {
+  it.each([['admin', 'user'], ['', 'admin']])('explains platform-admin authority for RBAC %s and account role %s', (roleId, role) => {
     const created = buildCreateUserAuthorization({
       targetName: '林岚',
-      roleId: 'admin',
+      roleId,
       roleName: '平台管理员',
       directPermissionCodes: ['crm:read'],
       inheritedPermissionCodes: [],
       inheritedKnown: true,
       admissionNamespaces: [],
-      createPayload: { name: '林岚', admissionNamespaces: [] },
+      createPayload: { role, name: '林岚', admissionNamespaces: [] },
     })
     expect(created.notes.join('\n')).toContain('创建后不会开通插件使用。')
     expect(created.notes.join('\n')).toContain(PLATFORM_ADMIN_AUTHORITY_NOTE)

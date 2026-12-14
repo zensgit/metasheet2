@@ -1973,6 +1973,63 @@ describe('UserManagementView', () => {
     expect(container?.textContent).not.toContain('用户资料已更新')
   })
 
+  it('keeps role setup simple and saves only reusable template fields', async () => {
+    await mountMembers()
+    findButtonByText(container!, '创建用户').click()
+    await flushUi()
+    const panel = container!.querySelector<HTMLElement>('.user-admin__panel--create')!
+    expect(panel.querySelector<HTMLDetailsElement>('.user-admin__advanced')?.open).toBe(false)
+    expect(panel.textContent).not.toContain('预设模式')
+    const set = (input: HTMLInputElement, value: string) => {
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    const details = panel.querySelector<HTMLDetailsElement>('details.templates')!
+    details.open = true
+    details.dispatchEvent(new Event('toggle'))
+    await flushUi()
+    set(panel.querySelector<HTMLInputElement>('[placeholder="姓名"]')!, 'Private Name')
+    set(panel.querySelector<HTMLInputElement>('[autocomplete="new-password"]')!, 'Private-Password')
+    const position = panel.querySelector<HTMLInputElement>('[list="create-position-options"]')!
+    set(position, '质检')
+    set(details.querySelector('input')!, '新员工')
+    await flushUi()
+    findButtonByText(details, '保存新模板').click()
+    await flushUi()
+    const key = 'metasheet:user-onboarding:' + JSON.stringify(['admin-actor', ''])
+    try {
+      const saved = localStorage.getItem(key)!
+      expect(saved).toContain('质检')
+      expect(saved).not.toMatch(/Private|password|hireDate|email/i)
+      set(position, '')
+      findButtonByText(details, '套用模板').click()
+      await flushUi()
+      expect(position.value).toBe('质检')
+      findButtonByText(details, '删除模板').click()
+      await flushUi()
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual([])
+    } finally { localStorage.removeItem(key) }
+  })
+
+  it('submits extended workbook fields through the confirmed account creation flow', async () => {
+    await mountMembers()
+    findButtonByText(container!, '邀请用户').click()
+    await flushUi()
+    findButtonByText(container!, '批量导入').click()
+    await uploadCsv('batch-import-file', '姓名,邮箱,岗位,员工号,入职日期,所属组织,分配角色\n林岚,lin@example.test,质检,007,2026-12-08,org-alpha,CRM 管理员', '用户.csv')
+    findButtonByText(container!, '确认导入').click()
+    await flushUi()
+    const writes = () => apiFetchMock.mock.calls.filter(([url, init]) => String(url) === '/api/admin/users' && (init as RequestInit)?.method === 'POST')
+    expect(container!.querySelector('[data-testid="batch-create-target"]')?.textContent).toContain('所属组织')
+    expect(writes()).toHaveLength(0)
+    container!.querySelector<HTMLButtonElement>('[data-testid="batch-create-confirm"]')!.click()
+    await waitForCondition(() => writes().length === 1)
+    expect(JSON.parse(String((writes()[0][1] as RequestInit).body))).toEqual({
+      email: 'lin@example.test', name: '林岚', position: '质检', employeeNo: '007', hireDate: '2026-12-08', attendanceOrgId: 'org-alpha',
+      onboardingMode: 'create', role: 'user', roleId: 'crm_admin', admissionNamespaces: [],
+    })
+  })
+
   it('creates a no-email user with username/mobile and surfaces temporary-password onboarding', async () => {
     app = createApp(UserManagementView)
     registerRouterLink(app, true)
@@ -2025,8 +2082,8 @@ describe('UserManagementView', () => {
     shiftStartDateInput.dispatchEvent(new Event('input', { bubbles: true }))
     await flushUi(2)
 
-    await waitForCondition(() => !findButtonByText(container!, '创建用户').disabled)
-    findButtonByText(container!, '创建用户').click()
+    await waitForCondition(() => !findButtonByText(container!, '确认创建').disabled)
+    findButtonByText(container!, '确认创建').click()
     await confirmAdminAuthorization(container!)
     await waitForCondition(() => apiFetchMock.mock.calls.some((args) => String(args[0]) === '/api/admin/users' && (args[1] as RequestInit | undefined)?.method === 'POST'))
     await flushUi(8)
@@ -2034,6 +2091,7 @@ describe('UserManagementView', () => {
     const createCall = apiFetchMock.mock.calls.find((args) => String(args[0]) === '/api/admin/users' && (args[1] as RequestInit | undefined)?.method === 'POST')
     if (!createCall) throw new Error('Create-user request not found')
     expect(JSON.parse(String((createCall[1] as RequestInit | undefined)?.body))).toEqual({
+      onboardingMode: 'create',
       name: '林岚',
       email: '',
       username: 'linlan',
@@ -2103,8 +2161,8 @@ describe('UserManagementView', () => {
         input.dispatchEvent(new Event('input', { bubbles: true }))
       }
       await flushUi(2)
-      await waitForCondition(() => !findButtonByText(container!, '创建用户').disabled)
-      findButtonByText(container!, '创建用户').click()
+      await waitForCondition(() => !findButtonByText(container!, '确认创建').disabled)
+      findButtonByText(container!, '确认创建').click()
       await confirmAdminAuthorization(container!)
       await waitForCondition(() => Boolean(container!.querySelector('.user-admin__status--error')))
     }
@@ -2217,8 +2275,8 @@ describe('UserManagementView', () => {
       usernameInput.value = 'org.tester'
       usernameInput.dispatchEvent(new Event('input', { bubbles: true }))
       await flushUi(2)
-      await waitForCondition(() => !findButtonByText(container!, '创建用户').disabled)
-      findButtonByText(container!, '创建用户').click()
+      await waitForCondition(() => !findButtonByText(container!, '确认创建').disabled)
+      findButtonByText(container!, '确认创建').click()
       await confirmAdminAuthorization(container!)
       await waitForCondition(() => apiFetchMock.mock.calls.some((args) => String(args[0]) === '/api/admin/users' && (args[1] as RequestInit | undefined)?.method === 'POST'))
       await flushUi(8)
@@ -2296,6 +2354,7 @@ describe('UserManagementView', () => {
       await setSelectValue(orgSelect(), 'org-alpha')
       const body = await fillRequiredAndSubmit()
       expect(body.attendanceOrgId).toBe('org-alpha')
+      expect(body).not.toHaveProperty('orgId')
       // The form resets after a successful create: the org choice does not leak into the next user.
       expect(orgSelect().value).toBe('')
     })
@@ -2370,6 +2429,111 @@ describe('UserManagementView', () => {
       const name = () => field<HTMLInputElement>('input[placeholder="姓名"]')
       const creates = () => apiFetchMock.mock.calls.filter(([url, opts]) => url === '/api/admin/users' && opts?.method === 'POST')
 
+      it.each(['account', 'tenant hint'])('isolates saved template options across a change of %s', async change => {
+        mountCatalogues(undefined, true)
+        await flushUi(20)
+        findButtonByText(container!, '创建用户').click()
+        await flushUi()
+        const templates = field<HTMLDetailsElement>('details.templates')
+        templates.open = true
+        templates.dispatchEvent(new Event('toggle'))
+        const input = templates.querySelector('input')!
+        input.value = '原组织配置'
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await flushUi()
+        findButtonByText(templates, '保存新模板').click()
+        await flushUi()
+        expect(templates.querySelector('select')?.value).toBe('原组织配置')
+        const stored = localStorage.getItem('metasheet:user-onboarding:' + JSON.stringify(['admin-actor', 'alpha']))
+        expect(stored).toContain('原组织配置')
+        if (change === 'account') {
+          authState.adminId = 'other-admin'
+          publishOrg('alpha')
+          signalSwitch()
+        } else {
+          localStorage.setItem('tenantId', 'beta')
+          window.dispatchEvent(new StorageEvent('storage', { key: 'tenantId' }))
+        }
+        await flushUi(20)
+        expect(container!.textContent).not.toContain('原组织配置')
+        expect(field<HTMLInputElement>('details.templates input').value).toBe('')
+        expect(creates()).toHaveLength(0)
+      })
+
+      async function prepareExtendedImport(): Promise<HTMLButtonElement> {
+        findButtonByText(container!, '邀请用户').click()
+        await flushUi()
+        findButtonByText(container!, '批量导入').click()
+        await uploadCsv('batch-import-file', '邮箱,岗位\nfirst@example.test,装配\nsecond@example.test,质检', 'extended.csv')
+        findButtonByText(container!, '确认导入').click()
+        await flushUi()
+        expect(container!.querySelectorAll('[data-testid="batch-create-target"]')).toHaveLength(2)
+        return field<HTMLButtonElement>('[data-testid="batch-create-confirm"]')
+      }
+
+      it.each(['account', 'organization'])('discards the previous import preview when changing %s', async change => {
+        mountCatalogues()
+        await flushUi(20)
+        const confirm = await prepareExtendedImport()
+        if (change === 'account') authState.adminId = 'second-admin'
+        publishOrg(change === 'account' ? 'alpha' : 'beta')
+        signalSwitch()
+        await flushUi(20)
+        expect(container!.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+        expect(container!.textContent).not.toContain('first@example.test')
+        confirm.click()
+        await flushUi()
+        expect(creates()).toHaveLength(0)
+      })
+
+      it('invalidates a pending import confirmation even before the organization switch event', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        const confirm = await prepareExtendedImport()
+        publishOrg('beta')
+        publishOrg('alpha')
+        confirm.click()
+        await flushUi(20)
+        expect(container!.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
+        expect(creates()).toHaveLength(0)
+      })
+
+      it('stops an expanded import and ignores the late receipt when only the ordinary tenant hint changes', async () => {
+        mountCatalogues(undefined, true)
+        await flushUi(20)
+        const confirm = await prepareExtendedImport()
+        const previous = apiFetchMock.getMockImplementation()!
+        let release!: () => void
+        const held = new Promise<void>(resolve => { release = resolve })
+        apiFetchMock.mockImplementation(async (url: string, init?: ApiFetchOptions) => {
+          if (url === '/api/admin/users' && init?.method === 'POST') {
+            await held
+            return createJsonResponse({ ok: true, data: { user: { id: 'first' }, temporaryPassword: 'former-receipt' } })
+          }
+          return previous(url, init)
+        })
+        const original = new Headers(authHeaders())
+        const signature = readAuthSessionSignature()
+        confirm.click()
+        await flushUi()
+        expect(creates()).toHaveLength(1)
+        const check = (creates()[0][1] as ApiFetchOptions).assertSession
+        expect(check).toBeTypeOf('function')
+        check!(original)
+        localStorage.setItem('tenantId', 'beta')
+        localStorage.setItem('workspaceId', 'beta')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'tenantId' }))
+        await flushUi()
+        expect(readAuthSessionSignature()).toBe(signature)
+        expect(() => check!(original)).toThrow()
+        release()
+        await flushUi(20)
+        expect(creates()).toHaveLength(1)
+        expect(container!.textContent).not.toContain('former-receipt')
+        expect(container!.textContent).not.toContain('批量邀请完成')
+        expect(container!.querySelector('[data-testid="copy-batch-passwords"]')).toBeNull()
+      })
+
       it('reloads once and clears the old attendance arrangement while preserving unrelated input and explicit membership', async () => {
         const reads = mountCatalogues()
         await flushUi(20)
@@ -2380,7 +2544,7 @@ describe('UserManagementView', () => {
         start().value = '2026-12-10'
         start().dispatchEvent(new Event('input', { bubbles: true }))
         await setSelectValue(orgSelect(), 'alpha')
-        findButtonByText(container!, '创建用户').click()
+        findButtonByText(container!, '确认创建').click()
         await flushUi()
         expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).not.toBeNull()
         publishOrg('beta')
@@ -2436,7 +2600,7 @@ describe('UserManagementView', () => {
           return previous(url, init)
         })
         await setSelectValue(group(), 'beta-groups')
-        findButtonByText(container!, '创建用户').click()
+        findButtonByText(container!, '确认创建').click()
         await confirmAdminAuthorization(container!)
         await flushUi(20)
         expect(creates()).toHaveLength(1)
@@ -2447,7 +2611,7 @@ describe('UserManagementView', () => {
         mountCatalogues()
         await flushUi(20)
         await setSelectValue(group(), 'alpha-groups')
-        findButtonByText(container!, '创建用户').click()
+        findButtonByText(container!, '确认创建').click()
         await flushUi()
         const oldConfirm = field<HTMLButtonElement>('[data-testid="admin-authorization-confirm"]')
         publishOrg('beta')
@@ -2457,7 +2621,7 @@ describe('UserManagementView', () => {
         expect(group().value).toBe('')
         expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).toBeNull()
         await setSelectValue(group(), 'beta-groups')
-        findButtonByText(container!, '创建用户').click()
+        findButtonByText(container!, '确认创建').click()
         await confirmAdminAuthorization(container!)
         const body = JSON.parse(creates()[0][1].body)
         expect(body.attendanceGroupId).toBe('beta-groups')
@@ -2473,15 +2637,15 @@ describe('UserManagementView', () => {
           url === '/api/auth/session-orgs' ? createJsonResponse({}, 503) : previous(url, init))
         publishOrg('beta')
         // Discover the switch on the first Create click, before a storage event.
-        findButtonByText(container!, '创建用户').click()
+        findButtonByText(container!, '确认创建').click()
         await flushUi(20)
         expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).toBeNull()
         expect(orgSelect().value).toBe('alpha')
-        expect(findButtonByText(container!, '创建用户').disabled).toBe(true)
+        expect(findButtonByText(container!, '确认创建').disabled).toBe(true)
         field<HTMLButtonElement>('[data-create-user-org-clear]').click()
         await flushUi()
         expect(orgSelect().value).toBe('')
-        expect(findButtonByText(container!, '创建用户').disabled).toBe(false)
+        expect(findButtonByText(container!, '确认创建').disabled).toBe(false)
         expect(creates()).toHaveLength(0)
       })
 
@@ -2489,7 +2653,7 @@ describe('UserManagementView', () => {
         mountCatalogues()
         await flushUi(20)
         await setSelectValue(shift(), 'alpha-shifts')
-        findButtonByText(container!, '创建用户').click()
+        findButtonByText(container!, '确认创建').click()
         await flushUi()
         const confirm = field<HTMLButtonElement>('[data-testid="admin-authorization-confirm"]')
         const original = authHeaders()
@@ -2513,7 +2677,7 @@ describe('UserManagementView', () => {
           if (url === '/api/admin/users' && init?.method === 'POST') await held
           return previous(url, init)
         })
-        findButtonByText(container!, '创建用户').click()
+        findButtonByText(container!, '确认创建').click()
         await confirmAdminAuthorization(container!)
         expect(creates()).toHaveLength(1)
         publishOrg('beta')
@@ -2539,7 +2703,7 @@ describe('UserManagementView', () => {
           }
           return base(url, init)
         })
-        const createButton = () => findButtonByText(container!, '创建用户')
+        const createButton = () => findButtonByText(container!, '确认创建')
         createButton().click()
         await confirmAdminAuthorization(container!)
         expect(release).toHaveLength(1)
@@ -2593,7 +2757,7 @@ describe('UserManagementView', () => {
           }
           return base(url, init)
         })
-        findButtonByText(container!, '创建用户').click()
+        findButtonByText(container!, '确认创建').click()
         await confirmAdminAuthorization(container!)
         await flushUi(20)
         expect(reads).toEqual(['/api/admin/users', '/api/admin/invites', '/api/admin/users/user-created/member-admission'])
@@ -2632,7 +2796,7 @@ describe('UserManagementView', () => {
           }
           return base(url, init)
         })
-        findButtonByText(container!, '创建用户').click()
+        findButtonByText(container!, '确认创建').click()
         await confirmAdminAuthorization(container!)
         await flushUi(20)
         expect(reads).toHaveLength(3)
@@ -2652,7 +2816,7 @@ describe('UserManagementView', () => {
         expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('Alpha')
         name().value = '新建成员'
         name().dispatchEvent(new Event('input', { bubbles: true }))
-        findButtonByText(container!, '创建用户').click()
+        findButtonByText(container!, '确认创建').click()
         await confirmAdminAuthorization(container!)
         await flushUi(25)
         expect(container!.querySelector('[data-testid="selected-user-heading"]')?.textContent).toContain('新建成员')
@@ -2702,6 +2866,54 @@ describe('UserManagementView', () => {
         return container!.querySelector('[data-create-user-attendance-org-note]')?.textContent?.trim() ?? null
       }
 
+      it('sends both attendance context and separately selected membership for an extended import', async () => {
+        mountWith({ sessionOrgs: ['org-alpha'], attendanceGroupOrgId: 'org-alpha', attendanceShiftOrgId: 'org-alpha' })
+        await flushUi(20)
+        findButtonByText(container!, '邀请用户').click()
+        await flushUi()
+        findButtonByText(container!, '批量导入').click()
+        await uploadCsv('batch-import-file', '姓名,邮箱,考勤组,默认班次,所属组织,orgId\n林岚,lin@example.test,总装一组,早班,org-alpha,forged', 'attendance.csv')
+        findButtonByText(container!, '确认导入').click()
+        await flushUi()
+        container!.querySelector<HTMLButtonElement>('[data-testid="batch-create-confirm"]')!.click()
+        const creates = () => apiFetchMock.mock.calls.filter(([url, init]) => url === '/api/admin/users' && init?.method === 'POST')
+        await waitForCondition(() => creates().length === 1)
+        expect(readAuthorizationBody(creates()[0][1])).toEqual({
+          name: '林岚', email: 'lin@example.test', onboardingMode: 'create', role: 'user', admissionNamespaces: [],
+          attendanceGroupId: GROUP_ID, defaultShiftId: SHIFT_ID, orgId: 'org-alpha', attendanceOrgId: 'org-alpha',
+        })
+      })
+
+      it.each(['repeated page', 'changed total', 'overlapping pages'])('loads attendance options safely with %s', async scenario => {
+        const previous = apiFetchMock.getMockImplementation()!
+        const pages: string[] = []
+        const first = { id: GROUP_ID, name: '总装一组', orgId: 'org-alpha' }
+        const second = { id: '33333333-3333-4333-8333-333333333333', name: '总装二组', orgId: 'org-alpha' }
+        apiFetchMock.mockImplementation((url: string, init?: RequestInit) => {
+          if (!url.startsWith('/api/attendance/groups?')) return previous(url, init)
+          pages.push(url)
+          if (pages.length > 2) throw new Error('Unexpected third page')
+          const total = pages.length === 1 && scenario === 'changed total' ? 3 : 2
+          const items = pages.length === 1 || scenario === 'repeated page'
+            ? [first] : [{ ...first, name: '重复记录', orgId: 'org-beta' }, second]
+          return createJsonResponse({ ok: true, data: { items, total } })
+        })
+        await mountMembers()
+        expect(pages).toEqual(['/api/attendance/groups?page=1&pageSize=100', '/api/attendance/groups?page=2&pageSize=100'])
+        if (scenario === 'overlapping pages') {
+          const options = Array.from(groupSelect().options).slice(1).map(option => [option.value, option.textContent?.trim()])
+          expect(options).toEqual([[first.id, first.name], [second.id, second.name]])
+          await setSelectValue(groupSelect(), first.id)
+          expect((await fillRequiredAndSubmit()).orgId).toBe(first.orgId)
+          return
+        }
+        expect(container!.textContent).toContain('考勤配置选项暂不可用')
+        expect(Array.from(groupSelect().options, option => option.value)).toEqual([''])
+        expect(Array.from(shiftSelect().options, option => option.value)).toEqual([''])
+        expect(groupSelect().disabled).toBe(true)
+        expect(shiftSelect().disabled).toBe(true)
+      })
+
       it('shows nothing while no group or shift is picked', async () => {
         mountWith({ sessionOrgs: ['org-alpha'], attendanceGroupOrgId: 'org-alpha', attendanceShiftOrgId: 'org-alpha' })
         await flushUi(20)
@@ -2719,6 +2931,7 @@ describe('UserManagementView', () => {
 
         const body = await fillRequiredAndSubmit()
         expect(body.attendanceGroupId).toBe(GROUP_ID)
+        expect(body.orgId).toBe('org-alpha')
         expect(body).not.toHaveProperty('attendanceOrgId')
       })
 
@@ -2732,6 +2945,7 @@ describe('UserManagementView', () => {
 
         const body = await fillRequiredAndSubmit()
         expect(body.defaultShiftId).toBe(SHIFT_ID)
+        expect(body.orgId).toBe('org-alpha')
         expect(body).not.toHaveProperty('attendanceOrgId')
       })
 
@@ -2768,6 +2982,7 @@ describe('UserManagementView', () => {
         await setSelectValue(groupSelect(), GROUP_ID)
         expect(note()).toBeNull()
         const body = await fillRequiredAndSubmit()
+        expect(body).not.toHaveProperty('orgId')
         expect(body).not.toHaveProperty('attendanceOrgId')
       })
     })
@@ -4353,7 +4568,7 @@ describe('UserManagementView', () => {
     findButtonByText(container!, '邀请用户').click()
     await flushUi()
     expect(container!.querySelector('.user-admin__modal')?.classList.contains('user-admin__modal--open')).toBe(true)
-    expect(container!.querySelector('.user-admin__panel--create')?.textContent).toContain('一次邀请一名成员')
+    expect(container!.querySelector('.user-admin__panel--create')?.textContent).toContain('生成邀请链接')
 
     findButtonByText(container!, '待处理邀请').click()
     await flushUi()
@@ -6554,7 +6769,7 @@ describe('UserManagementView authorization handlers', () => {
     expect(root.querySelector('[data-testid="create-admission-namespaces"]')?.textContent).not.toContain('crm:read')
     expect((namespaceBox as HTMLInputElement).checked).toBe(false)
 
-    findButtonByText(root, '创建用户').click()
+    findButtonByText(root, '确认创建').click()
     await waitForCondition(() => Boolean(root.querySelector('[data-testid="admin-authorization-dialog"]')))
     expect(postCalls()).toEqual([])
     expect(root.querySelector('[data-testid="admin-authorization-dialog"]')?.textContent).not.toContain('admissionNamespaces')
@@ -6566,7 +6781,7 @@ describe('UserManagementView authorization handlers', () => {
     ;(namespaceBox as HTMLInputElement).checked = true
     namespaceBox?.dispatchEvent(new Event('change', { bubbles: true }))
     await flushUi()
-    findButtonByText(root, '创建用户').click()
+    findButtonByText(root, '确认创建').click()
     await confirmAdminAuthorization(root)
     await waitForCondition(() => postCalls().some((call) => call.url === '/api/admin/users'))
     const created = postCalls().find((call) => call.url === '/api/admin/users')
@@ -6623,24 +6838,40 @@ describe('UserManagementView authorization handlers', () => {
     const box = Array.from(offer?.querySelectorAll('input') ?? []).find((input) => input.parentElement?.textContent?.includes('考勤'))
     if (!(box instanceof HTMLInputElement)) throw new Error('attendance checkbox missing')
     expect(box.checked).toBe(true)
-    findButtonByText(root, '创建用户').click()
+    findButtonByText(root, '确认创建').click()
     await confirmAdminAuthorization(root)
     await waitForCondition(() => postCalls().some((call) => call.url === '/api/admin/users'))
     expect(postCalls().find((call) => call.url === '/api/admin/users')?.body.admissionNamespaces).toEqual(['attendance'])
   })
 
-  it.each([true, false])('applies only the chosen self-service permissions to a plain invite (enabled=%s)', async enabled => {
+  function installEmployeeAttendance(): void {
     install({
       presets: [attendanceEmployeePreset(['attendance'])],
       roleItems: [{ id: 'attendance_employee', name: '员工', permissions: ['attendance:read', 'attendance:write'], admissionNamespaces: ['attendance'] }],
     })
+  }
+
+  it.each([true, false])('applies only the chosen self-service permissions to a plain invite (enabled=%s)', async enabled => {
+    installEmployeeAttendance()
     const root = await mount()
+    findButtonByText(root, '邀请用户').click()
+    await flushUi()
     await chooseCreatePreset(root, '考勤员工', '')
     const selector = '[data-testid="create-admission-namespaces"] input'
     const box = root.querySelector<HTMLInputElement>(selector)!
     expect(box.checked).toBe(true)
     if (!enabled) { box.click(); await flushUi() }
-    findButtonByText(root, '创建用户').click()
+    const submit = findButtonByText(root, '生成邀请')
+    submit.click()
+    await flushUi()
+    expect(root.textContent).toContain('邀请用户需要有效的邮箱地址')
+    expect(root.querySelector('[data-testid="admin-authorization-dialog"]')).toBeNull()
+    expect(postCalls()).toEqual([])
+    const email = root.querySelector<HTMLInputElement>('[placeholder="邮箱（必填）"]')!
+    email.value = 'invite@example.test'
+    email.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    submit.click()
     await waitForCondition(() => Boolean(root.querySelector('[data-testid="admin-authorization-dialog"]')))
     expect(root.querySelector('[data-testid="admin-authorization-dialog"]')?.textContent).toContain(
       enabled ? 'attendance' : '不会开通插件使用',
@@ -6648,6 +6879,8 @@ describe('UserManagementView authorization handlers', () => {
     await confirmAdminAuthorization(root)
     await waitForCondition(() => postCalls().some(call => call.url === '/api/admin/users'))
     const body = postCalls().find(call => call.url === '/api/admin/users')!.body
+    expect(body.onboardingMode).toBe('invite')
+    expect(body.email).toBe('invite@example.test')
     expect(body.admissionNamespaces).toEqual(enabled ? ['attendance'] : [])
     expect(body.presetId).toBe(enabled ? 'attendance-employee' : undefined)
     expect(body.roleId).toBe(enabled ? 'attendance_employee' : undefined)
@@ -6655,6 +6888,45 @@ describe('UserManagementView authorization handlers', () => {
     // The common fixture returns a successful account creation and no active namespace.
     expect(root.querySelector('[data-testid="created-attendance-result"]')?.textContent).toContain('员工考勤未开通')
     expect(root.querySelector<HTMLInputElement>(selector)?.checked).toBe(true)
+  })
+
+  it.each([true, false])('restores the saved attendance choice from a template before confirming creation (enabled=%s)', async enabled => {
+    installEmployeeAttendance()
+    const root = await mount()
+    findButtonByText(root, '创建用户').click()
+    await flushUi()
+    const key = 'metasheet:user-onboarding:' + JSON.stringify(['admin-actor', ''])
+    onTestFinished(() => localStorage.removeItem(key))
+    const box = root.querySelector<HTMLInputElement>('[data-testid="create-admission-namespaces"] input')!
+    expect(box.checked).toBe(true)
+    if (!enabled) box.click()
+    const template = root.querySelector<HTMLDetailsElement>('details.templates')!
+    template.open = true
+    template.dispatchEvent(new Event('toggle'))
+    const input = template.querySelector('input')!
+    input.value = '员工配置'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    findButtonByText(template, '保存新模板').click()
+    await flushUi()
+    expect(JSON.parse(localStorage.getItem(key)!)[0].settings.admissionNamespaces).toEqual(enabled ? ['attendance'] : [])
+    box.click()
+    await flushUi()
+    expect(box.checked).toBe(!enabled)
+    findButtonByText(template, '套用模板').click()
+    await flushUi()
+    expect(template.textContent).toContain('已套用模板')
+    expect(box.checked).toBe(enabled)
+    findButtonByText(root, '确认创建').click()
+    await flushUi()
+    expect(postCalls()).toEqual([])
+    await confirmAdminAuthorization(root)
+    await waitForCondition(() => postCalls().some(call => call.url === '/api/admin/users'))
+    const body = postCalls().find(call => call.url === '/api/admin/users')!.body
+    expect(body.onboardingMode).toBe('create')
+    expect(body.admissionNamespaces).toEqual(enabled ? ['attendance'] : [])
+    expect(body.presetId).toBe(enabled ? 'attendance-employee' : undefined)
+    expect(body.roleId).toBe(enabled ? 'attendance_employee' : undefined)
   })
 
   it('keeps employee attendance unavailable when this administrator cannot read the attendance setup', async () => {
@@ -7006,20 +7278,20 @@ describe('UserManagementView authorization handlers', () => {
     })
     const root = await mount()
     expect(root.querySelector('[data-testid="namespace-admission-capability"]')?.textContent).toContain('已暂停创建')
-    expect(findButtonByText(root, '创建用户').disabled).toBe(true)
-    findButtonByText(root, '创建用户').click()
+    expect(findButtonByText(root, '确认创建').disabled).toBe(true)
+    findButtonByText(root, '确认创建').click()
     await flushUi()
     expect(postCalls()).toEqual([])
 
     capability = true
     ;(root.querySelector('[data-testid="retry-access-presets"]') as HTMLButtonElement).click()
-    await waitForCondition(() => !findButtonByText(root, '创建用户').disabled)
+    await waitForCondition(() => !findButtonByText(root, '确认创建').disabled)
     const nameInput = Array.from(root.querySelectorAll<HTMLInputElement>('.user-admin__panel--create input')).find((input) => input.placeholder === '姓名')
     if (!nameInput) throw new Error('name input missing')
     nameInput.value = '林岚'
     nameInput.dispatchEvent(new Event('input', { bubbles: true }))
     await flushUi()
-    findButtonByText(root, '创建用户').click()
+    findButtonByText(root, '确认创建').click()
     await confirmAdminAuthorization(root)
     await waitForCondition(() => postCalls().some((call) => call.url === '/api/admin/users'))
     expect(postCalls().find((call) => call.url === '/api/admin/users')?.body.admissionNamespaces).toEqual([])
@@ -7530,7 +7802,7 @@ describe('UserManagementView authorization handlers', () => {
 
     explicitCapability = true
     ;(root.querySelector('[data-testid="retry-access-presets"]') as HTMLButtonElement).click()
-    await waitForCondition(() => !findButtonByText(root, '创建用户').disabled)
+    await waitForCondition(() => !findButtonByText(root, '确认创建').disabled)
     findButtonByText(root, '确认导入').click()
     await flushUi()
     expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeTruthy()

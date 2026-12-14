@@ -3,7 +3,7 @@
     <header class="user-admin__header">
       <div>
         <h1>成员与授权</h1>
-        <p>查看成员、邀请新用户，并维护角色分配、插件准入、权限来源和管理范围。</p>
+        <p>创建、邀请和查看成员，并维护角色分配、插件准入、权限来源和管理范围。</p>
       </div>
 
       <div class="user-admin__actions">
@@ -12,7 +12,8 @@
         <router-link class="user-admin__link" data-testid="permission-source-link" :to="permissionSourceLocation">权限来源与例外</router-link>
         <router-link class="user-admin__link" to="/admin/directory">目录同步</router-link>
         <router-link class="user-admin__link" to="/admin/audit">管理审计</router-link>
-        <button class="user-admin__button" type="button" data-testid="open-invite-user" @click="openInvite()">
+        <button class="user-admin__button" type="button" data-testid="open-create-user" @click="openInvite('create')">创建用户</button>
+        <button class="user-admin__button user-admin__button--secondary" type="button" data-testid="open-invite-user" @click="openInvite('invite')">
           邀请用户
         </button>
       </div>
@@ -21,7 +22,7 @@
     <p v-if="!adminAllowed" class="user-admin__warning">
       当前账号不是平台管理员。页面可见，但后端接口会拒绝非管理员操作。
     </p>
-    <p v-if="status" class="user-admin__status" :class="{ 'user-admin__status--error': statusTone === 'error' }">
+    <p v-if="status && !inviteOpen" class="user-admin__status" :class="{ 'user-admin__status--error': statusTone === 'error' }">
       {{ status }}
     </p>
     <p v-if="foreignAuthorizationReceipt" class="user-admin__status user-admin__status--error" data-testid="authorization-foreign-receipt">
@@ -214,30 +215,31 @@
       :class="{ 'user-admin__modal--open': inviteOpen }"
       role="dialog"
       aria-modal="true"
-      aria-label="邀请用户"
+      :aria-label="onboardingTitle"
       :aria-hidden="inviteOpen ? 'false' : 'true'"
     >
-      <button class="user-admin__modal-backdrop" type="button" aria-label="关闭邀请" @click="closeInvite()" />
+      <button class="user-admin__modal-backdrop" type="button" aria-label="关闭窗口" @click="closeInvite()" />
       <section class="user-admin__panel user-admin__panel--create">
         <div class="user-admin__section-head">
           <div>
-            <h2>邀请用户</h2>
-            <p v-show="inviteTab === 'single'" class="user-admin__hint">一次邀请一名成员：填写邮箱和角色后创建账号。邀请文案可复制，并在「待处理邀请」里重发或撤销。</p>
-            <p v-show="inviteTab === 'single'" class="user-admin__hint">可选择自动生成临时密码，后续再在权限页补充直接权限。</p>
+            <h2>{{ onboardingTitle }}</h2>
+            <p v-show="inviteTab === 'single'" class="user-admin__hint">{{ onboardingMode === 'invite' ? '填写姓名和邮箱后生成邀请链接。请复制并发给对方，可在待处理邀请中重发或撤销。' : '填写姓名，以及邮箱、登录名或手机号中的至少一项。' }}</p>
             <p v-show="inviteTab === 'single'" class="user-admin__hint" data-create-user-rule="login-name">{{ createUserRuleHints.loginName }}</p>
             <p v-show="inviteTab === 'single'" class="user-admin__hint" data-create-user-rule="password">{{ createUserRuleHints.password }}</p>
           </div>
           <button class="user-admin__button user-admin__button--secondary" type="button" @click="closeInvite()">关闭</button>
         </div>
-        <div class="user-admin__tabs" role="tablist" aria-label="邀请方式">
+        <p v-if="status && inviteOpen" role="status" class="user-admin__status" :class="{ 'user-admin__status--error': statusTone === 'error' }">{{ status }}</p>
+        <div v-show="onboardingMode === 'invite'" class="user-admin__tabs" role="tablist" aria-label="邀请方式">
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'single' }" type="button" @click="inviteTab = 'single'">单个邀请</button>
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'import' }" type="button" data-testid="batch-import-tab" @click="showBatchImportTab()">批量导入</button>
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'paste' }" type="button" data-testid="paste-emails-tab" @click="inviteTab = 'paste'">粘贴邮箱</button>
         </div>
       <div v-show="inviteTab === 'single'">
+      <UserOnboardingTemplates v-if="inviteOpen" :key="templateRevision" :scope="templateScope" :snapshot="templateSnapshot" :apply-settings="applyTemplate" />
       <div class="user-admin__create-grid">
         <input v-model.trim="createForm.name" class="user-admin__search" type="text" placeholder="姓名" />
-        <input v-model.trim="createForm.email" class="user-admin__search" type="email" placeholder="邮箱（可选）" />
+        <input v-model.trim="createForm.email" class="user-admin__search" type="email" :placeholder="onboardingMode === 'invite' ? '邮箱（必填）' : '邮箱（可选）'" :required="onboardingMode === 'invite'" />
         <input
           v-model.trim="createForm.username"
           class="user-admin__search"
@@ -247,9 +249,17 @@
         />
         <input v-model.trim="createForm.mobile" class="user-admin__search" type="text" placeholder="手机号（可选）" />
         <input v-model.trim="createForm.employeeNo" class="user-admin__search" type="text" placeholder="员工号（可选）" />
-        <input v-model.trim="createForm.department" class="user-admin__search" type="text" placeholder="部门（可选）" />
-        <input v-model.trim="createForm.position" class="user-admin__search" type="text" placeholder="岗位（可选）" />
-        <input v-model="createForm.hireDate" class="user-admin__search" type="date" aria-label="入职日期（可选）" />
+        <label>部门（可选，可选择或输入）
+          <input v-model.trim="createForm.department" list="create-department-options" class="user-admin__search" type="text" placeholder="部门（可选）" />
+          <datalist id="create-department-options"><option v-for="value in profileOptions.departments" :key="value" :value="value" /></datalist>
+        </label>
+        <label>岗位（可选，可选择或输入）
+          <input v-model.trim="createForm.position" list="create-position-options" class="user-admin__search" type="text" placeholder="岗位（可选）" />
+          <datalist id="create-position-options"><option v-for="value in profileOptions.positions" :key="value" :value="value" /></datalist>
+        </label>
+        <label>入职日期（可选）
+          <input v-model="createForm.hireDate" class="user-admin__search" type="date" aria-label="入职日期（可选）" />
+        </label>
         <select
           v-model="createForm.attendanceGroupId"
           class="user-admin__select"
@@ -272,6 +282,7 @@
             {{ shift.name }}{{ formatShiftOptionTime(shift) }}
           </option>
         </select>
+        <label>默认班次生效日期（可选）
         <input
           v-model="createForm.defaultShiftStartDate"
           class="user-admin__search"
@@ -279,7 +290,10 @@
           aria-label="默认班次生效日期（可选）"
           :disabled="!createForm.defaultShiftId"
         />
+          <small>选择班次后可填。留空取入职日期，两者都空则取当天（UTC）。</small>
+        </label>
         <div class="user-admin__org-field" data-create-user-org-field>
+          <label>所属组织（可选）
           <select
             v-model="createForm.attendanceOrgId"
             class="user-admin__select"
@@ -295,6 +309,7 @@
               {{ orgOptionLabel(orgId) }}
             </option>
           </select>
+          </label>
           <button
             v-if="createForm.attendanceOrgId"
             class="user-admin__button user-admin__button--secondary"
@@ -305,26 +320,32 @@
             清除组织
           </button>
         </div>
-        <input v-model.trim="createForm.password" class="user-admin__search" type="text" placeholder="可选：初始密码" />
-        <select v-model="presetModeFilter" class="user-admin__select">
-          <option value="">预设模式（全部）</option>
-          <option value="platform">platform</option>
-          <option value="attendance">attendance</option>
-          <option value="plm-workbench">plm-workbench</option>
-        </select>
-        <select v-model="createForm.presetId" class="user-admin__select">
-          <option value="">选择访问预设（可选）</option>
-          <option v-for="preset in filteredAccessPresets" :key="preset.id" :value="preset.id">
-            {{ preset.name }} · {{ preset.productMode }}
-          </option>
-        </select>
-        <input v-model.trim="createForm.role" class="user-admin__search" type="text" placeholder="显示角色，默认 user" />
-        <select v-model="createForm.roleId" class="user-admin__select">
-          <option value="">初始 RBAC 角色（可选）</option>
-          <option v-for="role in roleCatalog" :key="role.id" :value="role.id">
-            {{ role.name }} ({{ role.id }})
-          </option>
-        </select>
+        <label>初始密码（可选）
+          <input v-model.trim="createForm.password" class="user-admin__search" type="password" autocomplete="new-password" placeholder="可选：初始密码" />
+          <small>留空自动生成随机临时密码，首次登录需修改。</small>
+        </label>
+        <label>分配角色
+          <select v-model="createForm.roleId" class="user-admin__select" @change="clearConflictingPreset">
+            <option value="">普通成员（不额外分配角色）</option>
+            <option v-for="role in roleCatalog" :key="role.id" :value="role.id">{{ role.name }} ({{ role.id }})</option>
+          </select>
+        </label>
+        <details class="user-admin__advanced">
+          <summary>高级设置</summary>
+          <label>访问预设
+            <select v-model="createForm.presetId" class="user-admin__select">
+              <option value="">不使用预设</option>
+              <option v-for="preset in accessPresets" :key="preset.id" :value="preset.id">{{ preset.name }}</option>
+            </select>
+            <small>套用预设的角色、直接权限和推荐首页。插件仍需单独勾选。</small>
+          </label>
+          <label>账号角色（旧版字段）
+            <select v-model="createForm.role" class="user-admin__select">
+              <option v-for="value in displayRoles" :key="value" :value="value">{{ value }}</option>
+            </select>
+            <small>通常保留 user。选择 admin 会授予平台管理员权限。</small>
+          </label>
+        </details>
         <label class="user-admin__toggle">
           <input v-model="createForm.isActive" type="checkbox" />
           <span>创建后立即启用</span>
@@ -370,16 +391,16 @@
         {{ attendanceSetupLoadError }}
         <router-link to="/attendance?tab=admin">核对考勤配置与权限</router-link>
       </p>
-      <p class="user-admin__hint" data-create-user-org-hint>{{ attendanceOrgHint }}</p>
+      <p v-if="attendanceOrgHint" class="user-admin__hint" data-create-user-org-hint>{{ attendanceOrgHint }}</p>
       <p v-if="attendanceOnboardingOrgNote" class="user-admin__hint" data-create-user-attendance-org-note>
         {{ attendanceOnboardingOrgNote }}
       </p>
       <div class="user-admin__role-actions">
         <button class="user-admin__button" type="button" :disabled="busy || namespaceAdmissionCapability !== 'ready' || unverifiedInviteMembership" @click="void requestCreateUser()">
-          创建用户
+          {{ onboardingMode === 'invite' ? '生成邀请' : '确认创建' }}
         </button>
-        <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="!createdInviteMessage" @click="void copyInviteMessage()">
-          复制邀请文案
+        <button v-if="createdInviteMessage" class="user-admin__button user-admin__button--secondary" type="button" @click="void copyInviteMessage()">
+          {{ onboardingMode === 'invite' ? '复制邀请文案' : '复制登录说明' }}
         </button>
       </div>
       <p v-if="createdTemporaryPassword" class="user-admin__status">
@@ -432,7 +453,7 @@
         <a :href="createdOnboarding.acceptInviteUrl" target="_blank" rel="noreferrer">{{ createdOnboarding.acceptInviteUrl }}</a>
       </p>
       <pre v-if="createdInviteMessage" class="user-admin__invite">{{ createdInviteMessage }}</pre>
-        <label class="user-admin__note-label">
+        <label v-if="onboardingMode === 'invite'" class="user-admin__note-label">
           <span>附言（可选）</span>
           <textarea
             v-model="inviteNote"
@@ -450,7 +471,7 @@
         <button class="user-admin__button" type="button" data-testid="copy-batch-passwords" @click="void copyAndClearBatchPasswords()">复制并清除</button>
       </div>
       <div v-show="inviteTab === 'import'" data-testid="batch-import-panel">
-        <p class="user-admin__hint">下载模板，填好姓名、邮箱、角色 ID 和部门后上传。先预览校验，再确认创建。一次最多 100 行。</p>
+        <p class="user-admin__hint">优先使用 Excel 模板，在「填写参考」查看本系统的部门、岗位、角色、考勤组和班次。填好「用户」表后上传，先预览再创建，每次最多 100 人。CSV 的参考列也会随文件下载。</p>
         <div class="user-admin__role-actions">
           <button class="user-admin__button user-admin__button--secondary" type="button" @click="downloadImportTemplate('csv')">下载 CSV 模板</button>
           <button class="user-admin__button user-admin__button--secondary" type="button" @click="void downloadImportTemplate('xlsx')">下载 Excel 模板</button>
@@ -496,6 +517,7 @@
         </p>
         <p v-for="(target, index) in batchCreatePreview.targets" :key="`${target.email}-${index}`" class="user-admin__hint" data-testid="batch-create-target">
           {{ target.email || '—' }}<template v-if="target.name">（{{ target.name }}）</template>：角色 {{ target.roleName }}<template v-if="target.roleId">（{{ target.roleId }}）</template>。
+          <template v-if="target.orgId">所属组织 {{ orgOptionLabel(target.orgId) }}。</template>
           角色继承权限：<template v-if="target.permissionsKnown && target.permissionCodes.length">{{ target.permissionCodes.join('、') }}</template><template v-else-if="target.permissionsKnown">无</template><template v-else>角色目录没有这份角色，不能把缺失列表当作没有继承权限。</template>
         </p>
         <div class="user-admin__role-actions">
@@ -1461,7 +1483,7 @@
 <script setup lang="ts">
 import MemberAdmissionListFilter from '../components/MemberAdmissionListFilter.vue'
 import {
-  buildImportTemplateCsv,
+  buildImportTemplateCsv, normalizeImportRows, USER_IMPORT_HEADERS,
   buildUpdateExportCsv,
   describeImportLimitExceeded,
   describeReimportReceipt,
@@ -1474,6 +1496,9 @@ import {
   type UpdatePreviewRow,
 } from './adminUserBatch'
 import { copyText } from '../utils/clipboard'
+import { importOnboardingRows } from './importOnboardingRows'
+import UserOnboardingTemplates from './UserOnboardingTemplates.vue'
+import { readOnboardingSettings, type OnboardingSettings } from './userOnboardingSettings'
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useAuth } from '../composables/useAuth'
 import { onAuthSessionSwitch, parseJwtPayload, readAuthSessionSignature, readStoredToken } from '../composables/authPrincipal'
@@ -1856,6 +1881,9 @@ function recycleText(key: UserRecycleLabelKey, vars: Record<string, string | num
   return userRecycleLabel(isZh.value, key, vars)
 }
 const inviteOpen = ref(false)
+const onboardingMode = ref<'create' | 'invite'>('create')
+const onboardingTitle = computed(() => onboardingMode.value === 'invite' ? '邀请用户' : '创建用户')
+const profileOptions = ref<{ departments: string[]; positions: string[] }>({ departments: [], positions: [] })
 const inviteTab = ref<'single' | 'import' | 'paste'>('single')
 const inviteNote = ref('')
 const pasteEmails = ref('')
@@ -1864,6 +1892,7 @@ const importPreview = ref<ImportPreviewRow[]>([])
 const importInputGeneration = ref(0)
 const EXPLICIT_ADMISSION_CREATE_UNAVAILABLE = '当前服务还不能按你的选择开通插件使用，已暂停创建，避免创建时自动开通。请重试加载。'
 type BatchCreateTarget = {
+  orgId: string
   email: string
   name: string
   roleId: string
@@ -2008,12 +2037,12 @@ const attendanceSetupLoadError = ref('')
 const attendanceOrgOptions = ref<string[]>([])
 const attendanceOrgOptionsLoading = ref(false)
 const attendanceOrgOptionsFailed = ref(false)
+const templateRevision = ref(0)
 let inviteSession = captureInviteSession()
 let inviteActor = inviteSession.actor
 let inviteDisposed = false
 // Display text only. The option value and the create payload stay the membership id.
 const orgOptionLabel = useOrgOptionLabel()
-const presetModeFilter = ref<'' | 'platform' | 'attendance' | 'plm-workbench'>('')
 const selectedNamespace = ref('')
 const selectedUserId = ref('')
 const retainedSelectionId = ref('')
@@ -2257,8 +2286,7 @@ const unverifiedInviteMembership = computed(() =>
 const selectedPreset = computed(() => accessPresets.value.find((preset) => preset.id === createForm.value.presetId) || null)
 // An unconfigured ordinary invite can use the existing self-service preset. An explicit
 // preset/role wins, and a locally broadened role must never become an automatic grant.
-const employeeAttendancePreset = computed(() => {
-  const form = createForm.value
+function selfServicePreset(form: Pick<OnboardingSettings, 'role' | 'roleId' | 'presetId'>) {
   if (form.role !== 'user' || (form.presetId && form.presetId !== 'attendance-employee')
     || (form.roleId && form.roleId !== 'attendance_employee')) return null
   const preset = accessPresets.value.find(item => item.id === 'attendance-employee')
@@ -2269,7 +2297,8 @@ const employeeAttendancePreset = computed(() => {
     || !selfPermissions.every(code => preset.permissions.includes(code))
     || ![...role.permissions, ...preset.permissions].every(code => selfPermissions.includes(code))) return null
   return preset
-})
+}
+const employeeAttendancePreset = computed(() => selfServicePreset(createForm.value))
 const employeeAttendanceEnabled = computed(() => attendanceSetupReady.value
   && namespaceAdmissionCapability.value === 'ready'
   && (employeeAttendanceChoice.value ?? Boolean(employeeAttendancePreset.value)))
@@ -2285,6 +2314,40 @@ const attendancePluginOfferBlocked = computed(() => {
     || roleId.startsWith('attendance_')
   return attendanceSelection && !createAdmissionOffer.value.namespaces.includes('attendance')
 })
+const displayRoles = computed(() => [...new Set(['user', 'admin', ...serverRoleOptions.value, ...accessPresets.value.map(item => item.role),
+  ...users.value.map(item => item.role)].filter(Boolean))])
+
+function templateScope(): string {
+  const id = currentPrincipalId()
+  if (!id || !inviteStillCurrent(inviteSession)) return ''
+  const org = inviteSession.headers?.['x-tenant-id'] ?? ''
+  return 'metasheet:user-onboarding:' + JSON.stringify([id, org])
+}
+
+function templateSnapshot(): OnboardingSettings {
+  return readOnboardingSettings({ ...createForm.value, admissionNamespaces: checkedCreateNamespaces() })
+}
+
+function applyTemplate(settings: OnboardingSettings): string {
+  const { admissionNamespaces, ...fields } = settings
+  const preset = accessPresets.value.find(item => item.id === fields.presetId) ?? null
+  const offer = offeredCreateNamespaces(preset ?? selfServicePreset(fields), fields.roleId)
+  if (!syncInviteSession() || (fields.presetId && !preset) || (fields.roleId && !catalogRole(fields.roleId))
+    || !displayRoles.value.includes(fields.role)
+    || (fields.attendanceOrgId && !attendanceOrgOptions.value.includes(fields.attendanceOrgId))
+    || (fields.attendanceGroupId && !attendanceGroups.value.some(item => item.id === fields.attendanceGroupId))
+    || (fields.defaultShiftId && !attendanceShifts.value.some(item => item.id === fields.defaultShiftId))
+    || namespaceAdmissionCapability.value !== 'ready'
+    || (admissionNamespaces.includes('attendance') && !attendanceSetupReady.value)
+    || admissionNamespaces.some(value => !offer.namespaces.includes(value))) {
+    return '模板中的选项尚未加载或已失效。请检查角色、预设、插件和考勤选项后重试。'
+  }
+  createForm.value.presetId = fields.presetId
+  Object.assign(createForm.value, fields)
+  employeeAttendanceChoice.value = admissionNamespaces.includes('attendance')
+  createAdmissionNamespaces.value = admissionNamespaces.filter(value => value !== 'attendance')
+  return '已套用模板，请核对配置并填写个人信息。'
+}
 const presetInheritedPreview = computed(() => presetInheritedState())
 const attendanceOrgHint = computed(() => {
   if (unverifiedInviteMembership.value) {
@@ -2295,7 +2358,7 @@ const attendanceOrgHint = computed(() => {
   if (!attendanceOrgOptionsLoading.value && attendanceOrgOptions.value.length === 0) {
     return '当前账号没有可选的组织；不指定组织时不会写入组织归属。'
   }
-  return '所属组织：选择后新用户会加入该组织；不指定则不写入组织归属。'
+  return ''
 })
 // W1-6 (owner ruling 2026-10-10, "顺带显示考勤组所属组织"): when an attendance group or default shift is
 // picked, the create route's existing group/shift branch (unchanged) writes the new user's org
@@ -2493,9 +2556,6 @@ const hasPlatformAdminAccess = computed(() => {
 const hasAttendanceAdminAccess = computed(() => {
   if (!access.value) return false
   return access.value.roles.includes('attendance_admin') || access.value.permissions.includes('attendance:admin')
-})
-const filteredAccessPresets = computed(() => {
-  return accessPresets.value.filter((preset) => !presetModeFilter.value || preset.productMode === presetModeFilter.value)
 })
 const hasProfileDraftChanges = computed(() => {
   if (!access.value) return false
@@ -3255,7 +3315,31 @@ function toggleRowMenu(userId: string): void {
   rowMenuUserId.value = rowMenuUserId.value === userId ? '' : userId
 }
 
-function openInvite(): void {
+async function loadProfileOptions(session: InviteSession): Promise<boolean> {
+  if (!inviteStillCurrent(session)) return false
+  profileOptions.value = {
+    departments: [...new Set(users.value.flatMap(user => user.department ? [user.department] : []))],
+    positions: [...new Set(users.value.flatMap(user => user.position ? [user.position] : []))],
+  }
+  try {
+    const response = await apiFetch('/api/admin/users/profile-options', { assertSession: checkInviteRequest(session) })
+    const { data: raw } = await readJson(response)
+    const data = raw as { departments?: string[]; positions?: string[] } | undefined
+    if (inviteStillCurrent(session) && response.ok && Array.isArray(data?.departments) && Array.isArray(data?.positions)) {
+      profileOptions.value = { departments: data.departments, positions: data.positions }
+      return true
+    }
+  } catch { /* The editable fields keep the options from the visible members. */ }
+  return false
+}
+
+function openInvite(mode: 'create' | 'invite'): void {
+  onboardingMode.value = mode
+  inviteTab.value = 'single'
+  createdOnboarding.value = null
+  createdTemporaryPassword.value = createdInviteMessage.value = ''
+  createdAttendanceOnboardingTarget.value = null
+  void loadProfileOptions(inviteSession)
   inviteOpen.value = true
   surface.value = 'members'
   dismissReimportOutcome()
@@ -3482,6 +3566,33 @@ function formatShiftOptionTime(shift: AttendanceShiftOption): string {
   return ` · ${shift.workStartTime}-${shift.workEndTime}`
 }
 
+async function attendanceOptions<T extends { id: string }>(
+  session: InviteSession,
+  resource: 'groups' | 'shifts',
+  normalize: (data: Record<string, unknown>) => T[],
+): Promise<T[]> {
+  const items = new Map<string, T>()
+  let expected: number | undefined
+  for (let page = 1; ; page++) {
+    const response = await apiFetch(`/api/attendance/${resource}?page=${page}&pageSize=100`, {
+      assertSession: checkInviteRequest(session),
+    })
+    const payload = await readJson(response)
+    if (!response.ok || payload.ok !== true) throw new Error('考勤选项暂不可用')
+    const previous = items.size
+    for (const item of normalize(payload)) {
+      if (!items.has(item.id)) items.set(item.id, item)
+    }
+    const total = (payload.data as { total?: number })?.total
+    if (page === 1 && total === undefined) return [...items.values()]
+    if (total === undefined || !Number.isSafeInteger(total) || total < items.size
+      || (expected !== undefined && expected !== total)) throw new Error('考勤选项总数无效或已变化')
+    if (items.size === total) return [...items.values()]
+    if (items.size === previous) throw new Error('考勤选项列表已变化')
+    expected = total
+  }
+}
+
 function captureInviteSession() {
   const signature = readAuthSessionSignature()
   const token = readStoredToken()
@@ -3524,6 +3635,14 @@ function syncInviteSession(): boolean {
   if (sameInviteSession(inviteSession, current)) return current.headers !== null
   const pending = activeCreate.value
   inviteSession = current
+  templateRevision.value++
+  profileOptions.value = { departments: [], positions: [] }
+  importInputGeneration.value++
+  importPreview.value = []
+  batchCreatePreview.value = null
+  pasteEmails.value = ''
+  pasteRoleId.value = ''
+  if (batchReportFromInvite.value) storeBatchReport(null, 'other')
   if (pending) {
     activeCreate.value = null
     pending.readbacks.abort()
@@ -3576,24 +3695,13 @@ async function loadAttendanceOnboardingOptions(session: InviteSession): Promise<
   attendanceSetupReady.value = false
   attendanceSetupLoadError.value = ''
   try {
-    const [groupsResponse, shiftsResponse] = await Promise.all([
-      apiFetch('/api/attendance/groups?page=1&pageSize=100', { assertSession: checkInviteRequest(session) }),
-      apiFetch('/api/attendance/shifts?page=1&pageSize=100', { assertSession: checkInviteRequest(session) }),
-    ])
-    const [groupsPayload, shiftsPayload] = await Promise.all([
-      readJson(groupsResponse),
-      readJson(shiftsResponse),
+    const [groups, shifts] = await Promise.all([
+      attendanceOptions(session, 'groups', normalizeAttendanceGroupOptions),
+      attendanceOptions(session, 'shifts', normalizeAttendanceShiftOptions),
     ])
     if (!inviteStillCurrent(session)) return
-    if (!groupsResponse.ok || groupsPayload.ok !== true) {
-      throw new Error(String((groupsPayload.error as Record<string, unknown> | undefined)?.message || '加载考勤组失败'))
-    }
-    if (!shiftsResponse.ok || shiftsPayload.ok !== true) {
-      throw new Error(String((shiftsPayload.error as Record<string, unknown> | undefined)?.message || '加载班次失败'))
-    }
-
-    attendanceGroups.value = normalizeAttendanceGroupOptions(groupsPayload)
-    attendanceShifts.value = normalizeAttendanceShiftOptions(shiftsPayload)
+    attendanceGroups.value = groups
+    attendanceShifts.value = shifts
     attendanceSetupReady.value = true
   } catch {
     if (!inviteStillCurrent(session)) return
@@ -3872,26 +3980,30 @@ async function loadUsers(creation?: InviteCreation): Promise<void> {
   }
 }
 
-async function loadRoles(): Promise<void> {
+async function loadRoles(session?: InviteSession): Promise<boolean> {
   try {
-    const response = await apiFetch('/api/admin/roles')
+    const response = session
+      ? await apiFetch('/api/admin/roles', { assertSession: checkInviteRequest(session) })
+      : await apiFetch('/api/admin/roles')
     const payload = await readJson(response)
+    if (session && !inviteStillCurrent(session)) return false
     if (!response.ok || payload.ok !== true) {
       throw new Error(displayedApiError(payload, '加载角色失败'))
     }
 
     const data = payload.data as { items?: RoleCatalogItem[] } | undefined
     roleCatalog.value = Array.isArray(data?.items) ? data.items : []
+    return true
   } catch (error) {
+    if (session && !inviteStillCurrent(session)) return false
     setStatus(error instanceof Error ? error.message : '加载角色失败', 'error')
+    return false
   }
 }
 
 async function loadAccessPresets(): Promise<void> {
   try {
-    const params = new URLSearchParams()
-    if (presetModeFilter.value) params.set('mode', presetModeFilter.value)
-    const response = await apiFetch(`/api/admin/access-presets${params.size ? `?${params.toString()}` : ''}`)
+    const response = await apiFetch('/api/admin/access-presets')
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
       throw new Error(displayedApiError(payload, '加载访问预设失败'))
@@ -4315,11 +4427,10 @@ function contributeReportedOrImplied(
   return true
 }
 
-function offeredCreateNamespaces(): { namespaces: string[]; notes: string[] } {
+function offeredCreateNamespaces(preset = selectedPreset.value ?? employeeAttendancePreset.value, roleId = createForm.value.roleId.trim()): { namespaces: string[]; notes: string[] } {
   const namespaces: string[] = []
   const notes: string[] = []
   let implied = false
-  const preset = selectedPreset.value ?? employeeAttendancePreset.value
   if (preset) {
     implied = contributeReportedOrImplied(
       preset,
@@ -4330,7 +4441,6 @@ function offeredCreateNamespaces(): { namespaces: string[]; notes: string[] } {
       notes,
     ) || implied
   }
-  const roleId = createForm.value.roleId.trim()
   if (roleId) {
     const role = catalogRole(roleId)
     if (!role) notes.push('所选角色没有出现在角色目录里，不能列出它会开通的插件范围。')
@@ -4375,7 +4485,11 @@ function checkedCreateNamespaces(): string[] {
 }
 
 function buildCreateRequestBody(): Record<string, unknown> {
+  const group = attendanceGroups.value.find(item => item.id === createForm.value.attendanceGroupId)
+  const shift = attendanceShifts.value.find(item => item.id === createForm.value.defaultShiftId)
   return {
+    orgId: group?.orgId || shift?.orgId || undefined,
+    onboardingMode: onboardingMode.value,
     name: createForm.value.name,
     email: createForm.value.email,
     username: createForm.value.username || undefined,
@@ -4517,6 +4631,10 @@ function toggleCreateAdmission(namespace: string, event: Event): void {
 
 function requestCreateUser(): void {
   if (!syncInviteSession() || unverifiedInviteMembership.value) return
+  if (onboardingMode.value === 'invite' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(createForm.value.email)) {
+    setStatus('邀请用户需要有效的邮箱地址。', 'error')
+    return
+  }
   if (busy.value || authorizationBusy.value) return
   if (namespaceAdmissionCapability.value !== 'ready') {
     setStatus('当前服务还不能按你的选择开通插件使用，已暂停创建，避免创建时自动开通。请重试加载。', 'error')
@@ -4954,9 +5072,13 @@ async function commitCreateUser(draft: AdminAuthorizationDraft, creation: Invite
     createForm.value = emptyCreateForm()
     createAdmissionNamespaces.value = []
     employeeAttendanceChoice.value = null
-    presetModeFilter.value = ''
     await Promise.all([loadUsers(creation), loadInviteRecords(creation.createdUserId, creation), loadMemberAdmission(creation.createdUserId, creation)])
-    if (inviteStillCurrent(session)) setStatus('用户已创建')
+    if (!inviteStillCurrent(session)) return
+    if (draft.createPayload?.onboardingMode === 'invite' && !createdOnboarding.value?.acceptInviteUrl) {
+      setStatus('账号已创建，但未取得可用的邀请链接。请保留登录说明并检查邀请记录。', 'error')
+    } else {
+      setStatus(draft.createPayload?.onboardingMode === 'invite' ? '邀请已生成，请复制邀请文案发给对方。' : '用户已创建')
+    }
   } catch (error) {
     if (inviteStillCurrent(session)) setStatus(error instanceof Error ? error.message : '创建用户失败', 'error')
   }
@@ -5007,10 +5129,10 @@ async function resendInvite(record: InviteLedgerRecord): Promise<void> {
 
 async function copyInviteMessage(): Promise<void> {
   if (!createdInviteMessage.value) return
-  const note = inviteNote.value.trim()
+  const note = onboardingMode.value === 'invite' ? inviteNote.value.trim() : ''
   const text = note ? `${createdInviteMessage.value}\n\n${note}` : createdInviteMessage.value
   if (await copyText(text)) {
-    setStatus('邀请文案已复制')
+    setStatus(createdOnboarding.value?.acceptInviteUrl ? '邀请文案已复制' : '登录说明已复制')
   } else {
     setStatus('复制邀请文案失败', 'error')
   }
@@ -5020,14 +5142,11 @@ watch(selectedPreset, (preset) => {
   if (!preset) return
   createForm.value.role = preset.role
   createForm.value.roleId = preset.roleId || ''
-})
+}, { flush: 'sync' })
 
-watch(presetModeFilter, async () => {
-  await loadAccessPresets()
-  if (createForm.value.presetId && !accessPresets.value.some((preset) => preset.id === createForm.value.presetId)) {
-    createForm.value.presetId = ''
-  }
-})
+function clearConflictingPreset(): void {
+  if (!createForm.value.roleId && selectedPreset.value?.roleId) createForm.value.presetId = ''
+}
 
 watch(() => createForm.value.defaultShiftId, (shiftId) => {
   if (shiftId && !createForm.value.defaultShiftStartDate && createForm.value.hireDate) {
@@ -5802,8 +5921,8 @@ async function readBatchPayload(response: Response): Promise<{ successCount: num
 async function rowsFromUpload(file: File): Promise<Array<Record<string, string>>> {
   if (file.name.toLowerCase().endsWith('.xlsx')) {
     const xlsx = await import('xlsx')
-    const book = xlsx.read(await file.arrayBuffer(), { type: 'array' })
-    const sheet = book.Sheets[book.SheetNames[0] || '']
+    const book = xlsx.read(await file.arrayBuffer(), { type: 'array', dateNF: 'yyyy-mm-dd' })
+    const sheet = book.Sheets[(book.Sheets['用户'] ? '用户' : book.SheetNames[0]) || '']
     const matrix = xlsx.utils.sheet_to_json<(string | number | null)[]>(sheet, { header: 1, raw: false })
     if (!matrix.length) return []
     const headers = (matrix[0] || []).map((cell) => String(cell || '').trim())
@@ -5826,26 +5945,54 @@ async function rowsFromUpload(file: File): Promise<Array<Record<string, string>>
   return parseCsv(text)
 }
 
-function downloadImportTemplate(kind: 'csv' | 'xlsx'): void {
-  if (kind === 'csv') {
-    downloadText('user-import-template.csv', buildImportTemplateCsv(), 'text/csv;charset=utf-8')
-    return
-  }
-  void import('xlsx').then((xlsx) => {
-    const sheet = xlsx.utils.aoa_to_sheet([
-      ['name', 'email', 'roleId', 'department'],
-      ['林岚', 'linlan@example.com', 'user', '装配车间'],
-    ])
+async function downloadImportTemplate(kind: 'csv' | 'xlsx'): Promise<void> {
+  if (!syncInviteSession()) return
+  const session = inviteSession
+  const [profileComplete, rolesLoaded] = await Promise.all([
+    loadProfileOptions(session), loadRoles(session), loadAttendanceOnboardingOptions(session), loadAttendanceOrgOptions(session),
+  ])
+  if (!inviteStillCurrent(session)) return
+  const reference = [
+    ['填写说明', '在用户列填写，每行一人；邮箱必填。姓名留空将使用邮箱前缀。'],
+    ['填写说明', '手机号、员工号及日期建议设为文本。日期格式 YYYY-MM-DD。'],
+    ['填写说明', '部门、岗位可复制已有值或填写新值。角色、考勤组、班次可填名称或 ID；重名时请复制 ID。'],
+    ['填写说明', '选择考勤组或班次会加入其所属组织。班次生效日期留空取入职日期，再留空取当天（UTC）。'],
+    ['填写说明', '批量创建生成随机临时密码，插件默认关闭。密码请在创建后单独交付。'],
+    ['填写说明', '需要加入内部通讯录时，可从参考中复制所属组织。仅填写部门不会建立组织成员关系。'],
+    ...attendanceOrgOptions.value.map(value => ['所属组织', value, value]),
+    ...profileOptions.value.departments.map(value => ['部门', value, value]),
+    ...profileOptions.value.positions.map(value => ['岗位', value, value]),
+    ...(rolesLoaded ? roleCatalog.value : []).map(role => ['分配角色', role.name, role.id]),
+    ...attendanceGroups.value.map(group => ['考勤组', group.name, group.id, group.orgId]),
+    ...attendanceShifts.value.map(shift => ['默认班次', shift.name, shift.id, shift.orgId]),
+  ]
+  if (attendanceOrgOptionsFailed.value) reference.push(['所属组织', '组织列表暂不可用，请刷新后重新下载。'])
+  if (!profileComplete) reference.push(['部门与岗位', '完整目录暂不可用。本次只列出当前成员页出现过的值。'])
+  if (!rolesLoaded) reference.push(['角色', '角色目录暂不可用，请刷新后重新下载。'])
+  if (attendanceSetupLoadError.value) reference.push(['考勤', attendanceSetupLoadError.value])
+  const downloadCsv = () => downloadText('user-import-template.csv', buildImportTemplateCsv(reference), 'text/csv;charset=utf-8')
+  if (kind === 'csv') { downloadCsv(); return }
+  try {
+    const xlsx = await import('xlsx')
+    if (!inviteStillCurrent(session)) return
     const book = xlsx.utils.book_new()
-    xlsx.utils.book_append_sheet(book, sheet, 'users')
+    const sheet = xlsx.utils.aoa_to_sheet([USER_IMPORT_HEADERS])
+    sheet['!cols'] = USER_IMPORT_HEADERS.map(() => ({ wch: 22 }))
+    xlsx.utils.book_append_sheet(book, sheet, '用户')
+    const guide = xlsx.utils.aoa_to_sheet([['类别', '名称或说明', '填写值', '所属组织'], ...reference])
+    guide['!cols'] = [{ wch: 16 }, { wch: 86 }, { wch: 40 }, { wch: 22 }]
+    xlsx.utils.book_append_sheet(book, guide, '填写参考')
     xlsx.writeFile(book, 'user-import-template.xlsx')
-  }).catch(() => {
-    downloadText('user-import-template.csv', buildImportTemplateCsv(), 'text/csv;charset=utf-8')
+  } catch {
+    if (!inviteStillCurrent(session)) return
+    downloadCsv()
     setStatus('Excel 模板暂不可用，已改为下载 CSV', 'error')
-  })
+  }
 }
 
 async function onImportFile(event: Event): Promise<void> {
+  if (!syncInviteSession()) return
+  const session = inviteSession
   const input = event.target
   if (!(input instanceof HTMLInputElement) || !input.files?.[0]) return
   const file = input.files[0]
@@ -5855,16 +6002,16 @@ async function onImportFile(event: Event): Promise<void> {
   importPreview.value = []
   let rows: Array<Record<string, string>>
   try {
-    rows = await rowsFromUpload(file)
+    rows = normalizeImportRows(await rowsFromUpload(file))
   } catch (error) {
-    if (generation !== importInputGeneration.value) return
+    if (!inviteStillCurrent(session) || generation !== importInputGeneration.value) return
     importPreview.value = []
     input.value = ''
     const message = error instanceof Error && error.message.trim() ? error.message : '读取文件失败'
     setStatus(message, 'error')
     return
   }
-  if (generation !== importInputGeneration.value) return
+  if (!inviteStillCurrent(session) || generation !== importInputGeneration.value) return
   const limitMessage = describeImportLimitExceeded(rows.length)
   storeBatchReport(null, 'other')
   input.value = ''
@@ -5873,7 +6020,9 @@ async function onImportFile(event: Event): Promise<void> {
     setStatus(limitMessage, 'error')
     return
   }
-  importPreview.value = validateImportRows(rows, knownRoleIds.value)
+  importPreview.value = validateImportRows(rows, knownRoleIds.value, {
+    roleId: roleCatalog.value, attendanceGroupId: attendanceGroups.value, defaultShiftId: attendanceShifts.value,
+  })
 }
 
 async function submitBatchCreate(items: Array<Record<string, unknown>>): Promise<void> {
@@ -5882,18 +6031,25 @@ async function submitBatchCreate(items: Array<Record<string, unknown>>): Promise
     setStatus(limitMessage, 'error')
     return
   }
+  const session = inviteSession
+  const assertSession = checkInviteRequest(session)
   bulkBusy.value = true
   try {
-    const response = await apiFetch('/api/admin/users/batch/create', {
-      method: 'POST',
-      body: JSON.stringify({ items }),
-    })
-    const report = await readBatchPayload(response)
+    const extended = items.some(item => item.onboarding)
+    const report = extended
+      ? await importOnboardingRows(items, () => inviteStillCurrent(session), assertSession)
+      : await readBatchPayload(await apiFetch('/api/admin/users/batch/create', {
+        assertSession, method: 'POST', body: JSON.stringify({ items }),
+      }))
+    if (!inviteStillCurrent(session)) return
     storeBatchReport(report, 'invite')
-    await loadUsers()
-    setStatus(`批量邀请完成：成功 ${report.successCount}，失败 ${report.failureCount}`)
+    await loadUsers({ session, readbacks: new AbortController(), createdUserId: null })
+    if (!inviteStillCurrent(session)) return
+    setStatus(extended
+      ? `批量创建完成，成功 ${report.successCount}，失败 ${report.failureCount}`
+      : `批量邀请完成：成功 ${report.successCount}，失败 ${report.failureCount}`)
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '批量邀请失败', 'error')
+    if (inviteStillCurrent(session)) setStatus(error instanceof Error ? error.message : '批量邀请失败', 'error')
   } finally {
     bulkBusy.value = false
   }
@@ -5905,6 +6061,8 @@ function importCreateItems(): Array<Record<string, unknown>> {
     email: row.email,
     roleId: row.roleId || undefined,
     department: row.department || undefined,
+    ...(row.orgId ? { orgId: row.orgId } : {}),
+    ...(row.onboarding ? { onboarding: row.onboarding } : {}),
   }))
 }
 
@@ -5917,6 +6075,7 @@ function pasteCreateItems(): Array<Record<string, unknown>> {
 
 function batchCreateLiveFingerprint(): string {
   return JSON.stringify({
+    scope: templateScope(),
     generation: importInputGeneration.value,
     importRows: importPreview.value.map((row) => ({
       index: row.index,
@@ -5924,6 +6083,8 @@ function batchCreateLiveFingerprint(): string {
       name: row.name,
       roleId: row.roleId,
       department: row.department,
+      orgId: row.orgId,
+      onboarding: row.onboarding,
       ok: row.ok,
     })),
     pastedEmails: pasteEmails.value,
@@ -5937,7 +6098,9 @@ function describeBatchCreateTarget(item: Record<string, unknown>): BatchCreateTa
   const roleId = typeof item.roleId === 'string' ? item.roleId : ''
   const role = roleId ? catalogRole(roleId) : undefined
   const fact = roleId ? membershipPermissionFact(roleId) : { known: true, codes: [] }
+  const membership = (item.onboarding as ImportPreviewRow['onboarding'])?.attendanceOrgId
   return {
+    orgId: membership || (typeof item.orgId === 'string' ? item.orgId : ''),
     email: typeof item.email === 'string' ? item.email : '',
     name: typeof item.name === 'string' ? item.name : '',
     roleId,
@@ -5957,7 +6120,7 @@ function refuseBatchCreateUntilCapabilityReady(): boolean {
 }
 
 function openBatchCreatePreview(source: 'import' | 'paste'): void {
-  if (bulkBusy.value || refuseBatchCreateUntilCapabilityReady()) return
+  if (!syncInviteSession() || bulkBusy.value || refuseBatchCreateUntilCapabilityReady()) return
   const items = source === 'import' ? importCreateItems() : pasteCreateItems()
   if (items.length === 0) return
   const limitMessage = describeImportLimitExceeded(items.length)
@@ -5986,6 +6149,7 @@ function submitPastedEmails(): void {
 }
 
 async function submitBatchCreatePreview(): Promise<void> {
+  if (!syncInviteSession()) return
   const preview = batchCreatePreview.value
   if (!preview || bulkBusy.value) return
   if (refuseBatchCreateUntilCapabilityReady() || preview.fingerprint !== batchCreateLiveFingerprint()) {
@@ -6506,16 +6670,26 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.user-admin__create-grid > label:not(.user-admin__toggle),
+.user-admin__advanced label, .user-admin__org-field > label {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  min-width: 0;
+}
+.user-admin__advanced summary { cursor: pointer; }
+.user-admin__advanced label { margin-top: 8px; }
+.user-admin__create-grid small { color: var(--el-text-color-secondary, #596579); }
+
 .user-admin__org-field {
   display: flex;
   gap: 8px;
-  align-items: center;
+  align-items: end;
 }
 
-.user-admin__org-field .user-admin__select {
-  flex: 1;
-  min-width: 0;
-}
+.user-admin__org-field > label { flex: 1; }
+.user-admin__org-field .user-admin__button { white-space: nowrap; }
+.user-admin__org-field .user-admin__select { min-width: 0; width: 100%; }
 
 .user-admin {
   display: grid;

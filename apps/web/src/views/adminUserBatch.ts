@@ -1,6 +1,16 @@
 import { sanitizeCsvCell, sanitizeCsvRow } from '../utils/csvFormulaCell'
 
-export const USER_IMPORT_HEADERS = ['name', 'email', 'roleId', 'department'] as const
+import { onboardingColumns, parseBatchOnboardingFields, type BatchOnboardingFields } from './batchOnboardingFields'
+
+const importLabels = { name: '姓名', email: '邮箱', roleId: '分配角色', department: '部门', ...onboardingColumns, attendanceGroupId: '考勤组', defaultShiftId: '默认班次' }
+export const USER_IMPORT_HEADERS = Object.values(importLabels)
+const referenceHeaders = ['参考类别', '参考名称或说明', '参考填写值', '参考所属组织']
+
+export function normalizeImportRows(rows: Record<string, string>[]) {
+  return rows.filter(row => !referenceHeaders.some(key => row[key]?.trim()) ||
+    Object.entries(row).some(([key, value]) => !referenceHeaders.includes(key) && value.trim())
+  ).map(row => Object.fromEntries(Object.entries(importLabels).map(([key, label]) => [key, row[label] || row[key] || ''])))
+}
 export const USER_UPDATE_HEADERS = ['userId', 'email', 'name', 'roleId', 'department', 'isActive', 'roleIds'] as const
 export const ADMIN_USER_BATCH_LIMIT = 100
 
@@ -21,6 +31,8 @@ function exportedRoleIds(roleIds: readonly string[] | null | undefined): string 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 export type ImportPreviewRow = {
+  orgId?: string
+  onboarding?: BatchOnboardingFields
   index: number
   name: string
   email: string
@@ -43,12 +55,11 @@ export type UpdatePreviewRow = {
   changes: Array<{ field: string; before: string; after: string }>
 }
 
-export function buildImportTemplateCsv(): string {
-  const rows = [
-    sanitizeCsvRow(USER_IMPORT_HEADERS),
-    sanitizeCsvRow(['林岚', 'linlan@example.com', 'user', '装配车间']),
-  ]
-  return `\ufeff${rows.join('\n')}\n`
+export function buildImportTemplateCsv(reference: string[][] = []): string {
+  const headers = [...USER_IMPORT_HEADERS, ...referenceHeaders]
+  const blanks = USER_IMPORT_HEADERS.map(() => '')
+  const rows = [headers, ...reference.map(line => [...blanks, ...line])]
+  return '\ufeff' + rows.map(row => sanitizeCsvRow(row)).join('\n') + '\n'
 }
 
 export function buildUpdateExportCsv(users: Array<{
@@ -97,9 +108,23 @@ export function parseCsv(text: string): Array<Record<string, string>> {
   })
 }
 
-export function validateImportRows(rows: Array<Record<string, string>>, knownRoleIds: ReadonlySet<string>): ImportPreviewRow[] {
+type CatalogOption = { id: string; name: string; orgId?: string }
+type ImportCatalog = Partial<Record<'roleId' | 'attendanceGroupId' | 'defaultShiftId', readonly CatalogOption[]>>
+
+export function validateImportRows(rows: Array<Record<string, string>>, knownRoleIds: ReadonlySet<string>, catalog: ImportCatalog = {}): ImportPreviewRow[] {
   const seen = new Set<string>()
-  return rows.map((row, index) => {
+  return rows.map((input, index) => {
+    const row = { ...input }
+    let catalogError = ''
+    for (const key of ['roleId', 'attendanceGroupId', 'defaultShiftId'] as const) {
+      const value = row[key]?.trim()
+      const choices = catalog[key]
+      if (!value || !choices || choices.some(item => item.id === value)) continue
+      const matches = choices.filter(item => item.name === value)
+      if (matches.length === 1) row[key] = matches[0].id
+      else if (matches.length > 1) catalogError = importLabels[key] + '名称重复，请复制填写参考中的 ID'
+      else if (key !== 'roleId') catalogError = importLabels[key] + '不在当前可选列表中'
+    }
     const email = (row.email || '').trim().toLowerCase()
     const name = (row.name || '').trim()
     const roleId = (row.roleId || '').trim()
@@ -120,7 +145,18 @@ export function validateImportRows(rows: Array<Record<string, string>>, knownRol
       message = '姓名需为 2–100 个字符'
     }
     if (email) seen.add(email)
-    return { index, name, email, roleId, department, ok, message }
+    if (catalogError) { ok = false; message = catalogError }
+    const parsed = parseBatchOnboardingFields(row)
+    if (ok && parsed.error !== undefined) { ok = false; message = parsed.error }
+    const groupOrg = catalog.attendanceGroupId?.find(group => group.id === parsed.fields?.attendanceGroupId)?.orgId
+    const shiftOrg = catalog.defaultShiftId?.find(shift => shift.id === parsed.fields?.defaultShiftId)?.orgId
+    const orgId = groupOrg || shiftOrg
+    if (ok && new Set([groupOrg, shiftOrg, parsed.fields?.attendanceOrgId].filter(Boolean)).size > 1) {
+      ok = false
+      message = '考勤组、默认班次和所属组织必须一致'
+    }
+    const extra = parsed.fields && Object.keys(parsed.fields).length ? { onboarding: parsed.fields } : {}
+    return { index, name, email, roleId, department, ...(orgId ? { orgId } : {}), ...extra, ok, message }
   })
 }
 
