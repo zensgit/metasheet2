@@ -25,7 +25,12 @@
         <p class="work-center-nav__note" data-testid="nav-work-center-partial" role="status">{{ partialText }}</p>
       </template>
       <router-link role="menuitem" class="nav-link" data-testid="nav-todo-center" to="/todo">
-        <span>{{ label('我的待办', 'My to-dos') }}</span>
+        <span>
+          {{ label('我的待办', 'My to-dos') }}
+          <small v-if="approvals && !publicRoute && handler">
+            {{ label(`含办理 ${handler}`, handler === 1 ? 'Includes 1 process step' : `Includes ${handler} process steps`) }}
+          </small>
+        </span>
         <span v-if="showTotal" class="work-center-nav__count">{{ totalText }}</span>
       </router-link>
       <router-link v-if="approvals" role="menuitem" class="nav-link" data-testid="nav-approvals" to="/approvals">
@@ -68,7 +73,7 @@ const props = defineProps<{
 const menu = ref<{ isOpen: boolean } | null>(null)
 
 const open = computed(() => menu.value?.isOpen ?? false)
-const { total, approval, task, partial } = useWorkCounts(props, open)
+const { total, approval, task, handler, partial } = useWorkCounts(props, open)
 const badge = ref<{ reminderScope: TaskBadgeScope | null } | null>(null)
 const reminder = computed(() => {
   if (!open.value) return null
