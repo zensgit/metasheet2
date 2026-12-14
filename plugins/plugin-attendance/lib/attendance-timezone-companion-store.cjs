@@ -155,6 +155,23 @@ function createAttendanceTimezoneCompanionStore({ HttpError, validateFrozenConte
     }
     return entries
   }
+  // A legacy writer's frozen frame for one day: same statement as assertTarget, no join
+  // to attendance_records, so a retired record's companion is found as well.
+  async function readFrozenForWorkDate(trx,{orgId,userId,workDate}) {
+    const rows = await trx.query(
+      'SELECT * FROM attendance_timezone_context_companions WHERE org_id=$1 AND user_id=$2 AND work_date=$3',
+      [orgId,userId,workDate],
+    )
+    if (rows.length > 1) fail('ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_INVALID')
+    return rows.length === 0 ? null : {recordId:rows[0].record_id,frame:restore(rows[0])}
+  }
+  // The (user, work date) keys of an import scope that have a frozen frame.
+  async function readFrozenKeys(trx,{orgId,userIds,from,to}) {
+    const rows = await trx.query(`SELECT user_id,work_date::text AS work_date
+      FROM attendance_timezone_context_companions
+      WHERE org_id=$1 AND user_id=ANY($2::text[]) AND work_date BETWEEN $3::date AND $4::date`,[orgId,userIds,from,to])
+    return new Set(rows.map(row => `${row.user_id}:${row.work_date}`))
+  }
   async function assertTarget(trx, frame) {
     const rows = await trx.query(
       'SELECT * FROM attendance_timezone_context_companions WHERE org_id=$1 AND user_id=$2 AND work_date=$3',
@@ -211,7 +228,21 @@ function createAttendanceTimezoneCompanionStore({ HttpError, validateFrozenConte
       frame.attributionWindow.startAt,frame.attributionWindow.endAt,frame.fingerprint,
       canonicalContextFingerprint(originalFreeze),calculations[0]?.id ?? null,JSON.stringify(frame),JSON.stringify(originalFreeze)])
   }
-  return { readLegacyFrozenV2, readEligibleLegacyRepair, readEligibleOpen, readForWorkDate, readForWorkDates, assertTarget, bindFirst }
+  return { readLegacyFrozenV2, readEligibleLegacyRepair, readEligibleOpen, readForWorkDate, readForWorkDates, readFrozenForWorkDate, readFrozenKeys, assertTarget, bindFirst }
 }
 
-module.exports = { createAttendanceTimezoneCompanionStore, isPreCompanionLegacyTarget, admitsPreCompanionLegacyTarget }
+// Fail closed before a legacy writer moves a frozen record to another zone. Callers pass
+// only the writes whose zone differs from the locked row, so ordinary writes add no query.
+async function assertFrozenRecordTimezones(trx, HttpError, { orgId, writes }) {
+  if (!Array.isArray(writes) || writes.length === 0) return
+  const rows = await trx.query(`SELECT record_id,timezone FROM attendance_timezone_context_companions
+    WHERE org_id=$1 AND record_id=ANY($2::uuid[])`,[orgId,writes.map(write => write.recordId)])
+  const frozen = new Map(rows.map(row => [String(row.record_id),row.timezone]))
+  for (const write of writes) {
+    if (frozen.has(String(write.recordId)) && frozen.get(String(write.recordId)) !== write.timezone) {
+      throw new HttpError(409,'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT','ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT')
+    }
+  }
+}
+
+module.exports = { createAttendanceTimezoneCompanionStore, isPreCompanionLegacyTarget, admitsPreCompanionLegacyTarget, assertFrozenRecordTimezones }

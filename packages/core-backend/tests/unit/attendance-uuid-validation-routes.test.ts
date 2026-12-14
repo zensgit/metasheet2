@@ -2597,6 +2597,7 @@ describe('attendance UUID route validation', () => {
       if (sql.includes('FROM attendance_holidays')) return []
       if (sql.includes('FROM attendance_rotation_assignments')) return []
       if (sql.includes('FROM attendance_shift_assignments')) return []
+      if (sql.includes('FROM attendance_timezone_context_companions')) return []
       throw new Error(`unexpected query: ${sql}`)
     })
 
@@ -2839,6 +2840,7 @@ describe('attendance UUID route validation', () => {
       if (sql.includes('INSERT INTO attendance_import_batches')) return []
       if (sql.includes('FROM attendance_holidays')) return []
       if (sql.includes('FROM attendance_shift_assignments')) return []
+      if (sql.includes('FROM attendance_timezone_context_companions')) return []
       if (sql.includes('FROM attendance_rotation_assignments')) return []
       if (sql.includes('FROM attendance_records') && sql.includes('last_out_at IS NULL')) return []
       if (sql.includes('FROM attendance_requests') && sql.includes("request_type = 'overtime'")) return []
@@ -3114,6 +3116,7 @@ describe('attendance UUID route validation', () => {
       if (sql.includes('SET LOCAL statement_timeout')) return []
       if (sql.includes('FROM attendance_holidays')) return []
       if (sql.includes('FROM attendance_shift_assignments')) return []
+      if (sql.includes('FROM attendance_timezone_context_companions')) return []
       if (sql.includes('FROM attendance_rotation_assignments')) return []
       if (sql.includes('FROM attendance_records') && sql.includes('last_out_at IS NULL')) return []
       if (sql.includes('FROM attendance_requests') && sql.includes("request_type = 'overtime'")) return []
@@ -3295,6 +3298,7 @@ describe('attendance UUID route validation', () => {
         if (sql.includes('INSERT INTO attendance_import_batches')) return []
         if (sql.includes('FROM attendance_holidays')) return []
         if (sql.includes('FROM attendance_shift_assignments')) return []
+        if (sql.includes('FROM attendance_timezone_context_companions')) return []
         if (sql.includes('FROM attendance_rotation_assignments')) return []
         if (sql.includes('FROM attendance_records') && sql.includes('last_out_at IS NULL')) return []
         if (sql.includes('FROM attendance_requests') && sql.includes("request_type = 'overtime'")) return []
@@ -3916,6 +3920,7 @@ describe('attendance UUID route validation', () => {
           if (sql.includes('SELECT name, code, rule_set_id FROM attendance_groups')) return []
           if (sql.includes('FROM attendance_holidays')) return []
           if (sql.includes('FROM attendance_shift_assignments')) return []
+          if (sql.includes('FROM attendance_timezone_context_companions')) return []
           if (sql.includes('FROM attendance_rotation_assignments')) return []
           if (sql.includes('FROM attendance_records') && sql.includes('last_out_at IS NULL')) return []
           if (sql.includes('FROM attendance_requests') && sql.includes("request_type = 'overtime'")) return []
@@ -5375,6 +5380,7 @@ describe('attendance UUID route validation', () => {
       if (sql.includes('FROM attendance_shift_segments')) return [{ total: 1 }]
       if (sql.includes('pg_advisory_xact_lock')) return []
       if (sql.includes('FROM attendance_shift_assignments')) return []
+      if (sql.includes('FROM attendance_timezone_context_companions')) return []
       if (sql.includes('FROM attendance_rotation_assignments')) return []
       if (sql.includes('INSERT INTO attendance_shift_assignments')) return [shiftAssignmentRow()]
       throw new Error(`unexpected query: ${sql}`)
@@ -5407,6 +5413,7 @@ describe('attendance UUID route validation', () => {
       if (sql.includes('FROM attendance_shift_segments')) return [{ total: 1 }]
       if (sql.includes('pg_advisory_xact_lock')) return []
       if (sql.includes('FROM attendance_shift_assignments')) return []
+      if (sql.includes('FROM attendance_timezone_context_companions')) return []
       if (sql.includes('FROM attendance_rotation_assignments')) return []
       if (sql.includes('INSERT INTO attendance_shift_assignments')) return [shiftAssignmentRow()]
       throw new Error(`unexpected query: ${sql}`)
@@ -6278,6 +6285,7 @@ describe('attendance UUID route validation', () => {
         if (sql.includes('FROM attendance_group_fixed_schedule_configs')) return []
         if (sql.includes('FROM attendance_group_members')) return []
         if (sql.includes('FROM attendance_shift_assignments')) return []
+        if (sql.includes('FROM attendance_timezone_context_companions')) return []
         throw new Error(`unexpected query: ${sql}`)
       })
       const res = await invokeRoute(routes, 'GET /api/attendance/groups/:groupId/fixed-schedule/effectiveness', {
