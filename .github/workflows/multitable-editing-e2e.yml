@@ -48,20 +48,23 @@ jobs:
       - uses: actions/checkout@v4
       # The test PR and the product fix both target main. Never update either
       # ref from this job. Refuse a different implementation or a partial patch.
-      - name: Verify the two product files with the pending reload fix
+      - name: Verify the three product files with the pending reload fix
         if: >-
           github.event_name == 'pull_request' && github.base_ref == 'main' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
           github.head_ref == 'codex/multitable-editing-e2e-20261213'
         env:
-          RELOAD_FIX: dde8d00d8e4115f2a8f7333a39a91fd954a8c8b5
+          RELOAD_BASE: 74f1f45bb4baf0dce39d892d6926112da344a5e4
+          RELOAD_FIX: bc56e2986bc91817fcba47d5eb021993818b8944
           TEST_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=2 origin "$RELOAD_FIX"
-          files=(apps/web/src/multitable/composables/useMultitableGrid.ts apps/web/src/multitable/views/MultitableWorkbench.vue)
+          git fetch --no-tags --depth=3 origin "$RELOAD_FIX"
+          test "$(git rev-parse "$RELOAD_FIX~2")" = "$RELOAD_BASE"
+          files=(apps/web/src/multitable/composables/useMultitableGrid.ts apps/web/src/multitable/views/MultitableWorkbench.vue apps/web/src/shared/comments/composables/useMultitableComments.ts)
           if ! git diff --quiet "$RELOAD_FIX" -- "${files[@]}"; then
-            git diff "$RELOAD_FIX^" "$RELOAD_FIX" -- "${files[@]}" | git apply
+            git diff --quiet "$RELOAD_BASE" -- "${files[@]}"
+            git diff "$RELOAD_BASE" "$RELOAD_FIX" -- "${files[@]}" | git apply
           fi
           git diff --quiet "$RELOAD_FIX" -- "${files[@]}"
           echo "Tests $TEST_HEAD with reload implementation $RELOAD_FIX" >> "$GITHUB_STEP_SUMMARY"

@@ -58,7 +58,8 @@ Reloading must hide that row and its conflict actions while the other row stays 
 Each job uses a fresh database and one worker without retries. Install the selected engine
 and set `EDITING_BROWSER` to `chromium` (default), `firefox` or `webkit` to reproduce a job.
 The conflict case requires the reload fix in #7210. While the two PRs are open, the editing
-PR checks the two product files against the pinned fix in the temporary runner only.
+PR checks the grid, workbench and shared comment loader against the pinned fix in the
+temporary runner only. The three files must match the recorded base or the complete fix.
 A skipped or missing case fails the run. Exit codes are 0 for a complete pass, 1 for a failed
 check and 2 for setup failure.
 
