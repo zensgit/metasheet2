@@ -8,6 +8,9 @@ export const loginAuthorityManifest: Record<string, string[]> = {
   "apps/web/src/multitable/components/MetaApiTokenManager.vue": [
     "script > createToken",
   ],
+  "apps/web/src/multitable/components/MetaBulkFillDialog.vue": [
+    "2 × script > refreshToken",
+  ],
   "apps/web/src/multitable/components/MetaRecordApprovalPanel.vue": [
     "8 × script > refreshToken",
   ],
@@ -19,6 +22,9 @@ export const loginAuthorityManifest: Record<string, string[]> = {
   ],
   "apps/web/src/multitable/utils/meta-automation-labels.ts": [
     "automationCardActionSummary > dynamic update [rawField]",
+  ],
+  "apps/web/src/multitable/views/MultitableWorkbench.vue": [
+    "4 × script > refreshToken",
   ],
   "apps/web/src/views/IntegrationWorkbenchView.vue": [
     "script > dynamic update",
@@ -287,6 +293,10 @@ export const loginAuthorityManifest: Record<string, string[]> = {
   "packages/core-backend/src/multitable/authz-version-protocol.ts": [
     "2 × module > dynamic insert into [SHEET_PERMISSION_VERSIONS_TABLE]",
     "2 × module > dynamic insert into [SUBJECT_AUTHORIZATION_VERSIONS_TABLE]",
+  ],
+  "packages/core-backend/src/multitable/batch-config-proposals.ts": [
+    "deletePendingBatchConfigProposal > dynamic delete from [BATCH_CONFIG_PROPOSALS_TABLE]",
+    "insertBatchConfigProposal > dynamic insert into [BATCH_CONFIG_PROPOSALS_TABLE]",
   ],
   "packages/core-backend/src/multitable/config-restore.ts": [
     "applyConfigRevert > dynamic update [table, sets.join(', '), params.length]",

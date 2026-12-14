@@ -112,6 +112,7 @@ import { DETAIL_EN, DETAIL_ZH } from './approvalDetailLabels'
 const props = defineProps<{
   schema?: FormSchema | null
   snapshot?: Record<string, unknown> | null
+  independent?: boolean
   fieldAccess?: Record<string, NodeFieldAccess> | null
   modelValue: Record<string, unknown>
   currentUserId: string | null
@@ -121,7 +122,7 @@ const datetimeDefaultTime = approvalDatetimeDefaultTime()
 const emit = defineEmits<{ (event: 'update:modelValue', value: Record<string, unknown>): void }>()
 const { isZh } = useLocale()
 const t = computed(() => isZh.value ? DETAIL_ZH : DETAIL_EN)
-const states = computed(() => handlerFieldStates(props.schema, props.snapshot, props.fieldAccess, props.modelValue))
+const states = computed(() => handlerFieldStates(props.schema, props.snapshot, props.fieldAccess, props.modelValue, props.independent))
 
 function update(id: string, value: unknown): void {
   if (props.disabled || !states.value.some(state => state.field.id === id && state.editable)) return

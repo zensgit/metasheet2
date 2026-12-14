@@ -74,6 +74,7 @@
     "packages/core-backend/src/routes/method-probe.ts",
     "packages/core-backend/src/routes/metrics-demo.ts",
     "packages/core-backend/src/routes/multitable-ai.ts",
+    "packages/core-backend/src/routes/multitable-batch-push.ts",
     "packages/core-backend/src/routes/multitable-button.ts",
     "packages/core-backend/src/routes/multitable-copy-sheet.ts",
     "packages/core-backend/src/routes/multitable-record-approvals.ts",

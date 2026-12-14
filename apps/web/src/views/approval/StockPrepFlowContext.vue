@@ -73,7 +73,9 @@ onBeforeUnmount(() => { ++revision; controller?.abort() })
 <style scoped>
 .stock-prep-context { margin-block: 1rem; }
 .stock-prep-context__scroll { overflow: auto; max-height: 24rem; }
-table { width: 100%; border-collapse: collapse; }
-th, td { padding: .4rem .6rem; text-align: start; border: 1px solid var(--el-border-color, #d1d5db); }
+table { width: max-content; min-width: 100%; border-collapse: collapse; }
+th, td { min-width: 8rem; max-width: 24rem; padding: .4rem .6rem; text-align: start; overflow-wrap: anywhere; border: 1px solid var(--el-border-color, #d1d5db); }
+th:first-child { min-width: 2.5rem; }
+thead th { white-space: nowrap; }
 p { color: var(--el-text-color-secondary, #606266); }
 </style>

@@ -338,6 +338,27 @@ describe('ApprovalDetailView handler submission', () => {
   it.each([undefined, null, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])('requires a nonnegative safe integer version: %s', async version => {
     await mountView({ version }); expect(query('approval-handle-button')).toBeNull()
   })
+  it('shows personal submissions separately and requires a new answer even if the original field is populated', async () => {
+    await mountView({
+      handlerWorkMode: 'independent', handlerOpinionRequired: false, formSnapshot: { note: 'Submitted request' },
+      independentHandlerResults: [{ actorId: 'peer', actorName: 'Other reviewer', nodeKey: 'handle_1', entryEpoch: 1, values: { note: 'Peer response' } }],
+    })
+    const results = query('approval-independent-results')!
+    expect(results.textContent).toContain('Individual form responses')
+    expect(results.textContent).toContain('Round 1')
+    expect(results.textContent).toContain('Other reviewer')
+    expect(results.textContent).toContain('Peer response')
+    expect(results.textContent).not.toContain('Submitted request')
+    await openHandle()
+    expect(confirm().disabled).toBe(true)
+    const selector = '[data-testid="approval-handler-field-note"] textarea'
+    expect((container.querySelector(selector) as HTMLTextAreaElement).value).toBe('')
+    await fill(selector, 'My review')
+    expect(confirm().disabled).toBe(false)
+    confirm().click()
+    await flushUi()
+    expect(dispatchActionMock).toHaveBeenCalledWith('apv_a', { action: 'handle', expectedVersion: 3, comment: undefined, fieldWrites: { note: 'My review' } })
+  })
   it('accepts version zero and submits that exact version', async () => {
     await mountView({ version: 0, handlerOpinionRequired: false, fieldAccess: {} }); await openHandle()
     confirm().click(); await flushUi()

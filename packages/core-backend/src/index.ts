@@ -469,6 +469,7 @@ import { createMultitableAiRoutes } from './routes/multitable-ai'
 import { QueueServiceImpl } from './services/QueueService'
 import { createMultitableButtonRoutes } from './routes/multitable-button'
 import { createMultitableRecordApprovalRoutes } from './routes/multitable-record-approvals'
+import { createMultitableBatchPushRoutes } from './routes/multitable-batch-push'
 import { createMultitableRecordTaskRoutes } from './routes/multitable-record-tasks'
 import { createMultitableCopySheetRoutes } from './routes/multitable-copy-sheet'
 import { apiTokensRouter } from './routes/api-tokens'
@@ -2380,6 +2381,7 @@ export class MetaSheetServer {
     // Record-level submit-for-approval (multitable x approval phase 2):
     //   POST/GET /sheets/:sheetId/records/:recordId/approvals. See routes/multitable-record-approvals.ts.
     this.app.use('/api/multitable', createMultitableRecordApprovalRoutes())
+    this.app.use('/api/multitable', createMultitableBatchPushRoutes())
     // 「复制数据表（含数据）」S1 (design-lock ADR docs/development/multitable-copy-sheet-with-data-adr-20260926.md):
     //   POST /sheets/:sheetId/copy + /copy/dry-run — session auth only (CS-1). See routes/multitable-copy-sheet.ts.
     this.app.use('/api/multitable', createMultitableCopySheetRoutes())

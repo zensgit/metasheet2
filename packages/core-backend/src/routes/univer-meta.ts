@@ -407,6 +407,7 @@ import {
   CUSTOM_TEMPLATE_DEFAULT_CATEGORY,
   CUSTOM_TEMPLATE_ID_PREFIX,
   createCustomTemplate,
+  customTemplateBatchWorkflowRejected,
   extractTemplateSheets,
   getCustomTemplate,
   isCustomTemplateId,
@@ -415,6 +416,9 @@ import {
   normalizeCustomTemplateVisibility,
   softDeleteCustomTemplate,
 } from '../multitable/custom-template-store'
+import { captureIncludedBatchWorkflow } from '../multitable/batch-config-capture'
+import { BatchPushError } from '../multitable/batch-push'
+import { MultitableTemplateBatchWorkflowError } from '../multitable/template-batch-workflow'
 import { Logger } from '../core/logger'
 import {
   queryRecordsWithCursor,
@@ -8757,17 +8761,19 @@ export interface RecoveryArchiveRouterDatabaseRuntime {
   readonly transactionDepthProbe: RecoveryArchivePreviewRuntime['transactionDepth']
 }
 
+export function createManualRecordWriter(req: Request): RecordWriteService {
+  const pool = poolManager.get()
+  const service = new RecordWriteService(pool, eventBus, createRecordWriteHelpers(req, pool))
+  if (yjsInvalidator) service.setPostCommitHooks([createYjsInvalidationPostCommitHook(yjsInvalidator)])
+  return service
+}
+
 export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router {
   const router = Router()
   router.use(stockPreparationRowHandoffsRouter({
     context: buildRecordPatchContext,
     writeError: sendManualRowWriteError,
-    writer(req) {
-      const pool = poolManager.get()
-      const service = new RecordWriteService(pool, eventBus, createRecordWriteHelpers(req, pool))
-      if (yjsInvalidator) service.setPostCommitHooks([createYjsInvalidationPostCommitHook(yjsInvalidator)])
-      return service
-    },
+    writer: createManualRecordWriter,
   }))
 
   const injectedRecoveryArchiveDatabase = options.recoveryArchiveDatabaseRuntime
@@ -9139,6 +9145,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // 超限由 zod 直接回 400 而不是静默截断(截断会让用户以为存全了)。
       sheetIds: z.array(z.string().min(1).max(50)).max(50).optional(),
       fieldIds: z.array(z.string().min(1).max(100)).max(500).optional(),
+      includeBatchWorkflow: z.boolean().optional(),
     })
     const parsed = schema.safeParse(req.body ?? {})
     if (!parsed.success) {
@@ -9178,6 +9185,59 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       const capabilities = deriveCapabilities(access.permissions, access.isAdminRole)
       if (!capabilities.canManageFields) return sendForbidden(res, SAVE_AS_TEMPLATE_FORBIDDEN_MESSAGE)
+
+      if (parsed.data.includeBatchWorkflow === true) {
+        if (!capabilities.canManageAutomation) {
+          return sendForbidden(res, 'Saving batch workflow settings with a template requires automation authority (workflow:write) as well as schema authority.')
+        }
+        if (!requestedSheetIds || requestedSheetIds.length !== 1) {
+          return res.status(400).json({
+            ok: false,
+            error: { code: 'VALIDATION_ERROR', message: 'includeBatchWorkflow requires exactly one selected table' },
+          })
+        }
+        const outcome = await pool.transaction(async ({ query }) => {
+          const captured = await captureIncludedBatchWorkflow({
+            req,
+            query,
+            requestAccess: access,
+            baseId,
+            sheetId: requestedSheetIds[0],
+            requestedFieldIds,
+            filterVisibleSheets: filterVisibleSheetRows,
+            loadReadableFieldIds: loadReadableRecordFieldIdsForAccess,
+            buildPatchContext: buildRecordPatchContext,
+          })
+          if (captured.ok === false) return captured
+          const template = await createCustomTemplate({
+            query: (sql, params) => query(sql, params),
+            id: `${CUSTOM_TEMPLATE_ID_PREFIX}${randomUUID().replace(/-/g, '').slice(0, 24)}`,
+            tenantId: resolveTemplateTenantId(req),
+            workspaceId: parsed.data.workspaceId?.trim() ?? null,
+            name: (parsed.data.name?.trim() || String(captured.baseRow.name ?? '').trim() || 'Untitled template').slice(0, 255),
+            description: (parsed.data.description ?? '').trim().slice(0, 500),
+            category: parsed.data.category?.trim() || CUSTOM_TEMPLATE_DEFAULT_CATEGORY,
+            icon: parsed.data.icon?.trim() || (typeof captured.baseRow.icon === 'string' && captured.baseRow.icon ? captured.baseRow.icon : 'table'),
+            color: parsed.data.color?.trim() || (typeof captured.baseRow.color === 'string' && captured.baseRow.color ? captured.baseRow.color : '#2563eb'),
+            sheets: captured.sheets,
+            createdBy: access.userId,
+            visibility: normalizeCustomTemplateVisibility(parsed.data.visibility),
+          })
+          return { ok: true as const, template, warnings: captured.warnings, sheetCount: captured.sheets.length }
+        })
+        if (outcome.ok === false) return res.status(outcome.status).json({ ok: false, error: outcome.error })
+        templateInstallLogger.info('[multitable.template.save-as]', {
+          templateId: outcome.template.id,
+          ok: true,
+          userId: access.userId,
+          sheetCount: outcome.sheetCount,
+          scopedSheets: requestedSheetIds.length,
+          scopedFields: requestedFieldIds?.size ?? null,
+          visibility: outcome.template.visibility,
+          includeBatchWorkflow: true,
+        })
+        return res.status(201).json({ ok: true, data: { template: outcome.template, warnings: outcome.warnings } })
+      }
 
       const baseResult = await pool.query(
         'SELECT id, name, icon, color FROM meta_bases WHERE id = $1 AND deleted_at IS NULL',
@@ -9286,6 +9346,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       })
       return res.status(201).json({ ok: true, data: { template, warnings: extracted.warnings } })
     } catch (err) {
+      if (err instanceof BatchPushError) {
+        return res.status(err.status).json({ ok: false, error: { code: err.code, message: err.message } })
+      }
+      if (err instanceof MultitableTemplateBatchWorkflowError) {
+        return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: err.message } })
+      }
       if (isCustomTemplateTableMissing(err)) {
         return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: CUSTOM_TEMPLATE_TABLE_MISSING_MESSAGE } })
       }
@@ -9382,6 +9448,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           access.userId,
         )
         if (!found) throw new MultitableTemplateNotFoundError(templateId)
+        if (customTemplateBatchWorkflowRejected(found)) throw new MultitableTemplateBatchWorkflowError()
         resolvedTemplate = found
       }
 
@@ -9486,6 +9553,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (err instanceof MultitableTemplateNotFoundError) {
         statusCode = 404
         errorCode = 'NOT_FOUND'
+        message = err.message
+      } else if (err instanceof MultitableTemplateBatchWorkflowError) {
+        statusCode = 400
+        errorCode = 'VALIDATION_ERROR'
         message = err.message
       } else if (isCustomTemplateTableMissing(err)) {
         statusCode = 503

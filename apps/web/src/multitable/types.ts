@@ -985,12 +985,40 @@ export interface MetaTemplateView {
   config?: Record<string, unknown>
 }
 
+/** Template-local batch workflow descriptor. Field ids are template field ids, never source sheet ids. */
+export interface MetaTemplateBatchWorkflowField {
+  id: string
+  type: string
+  required: boolean
+}
+
+export interface MetaTemplateBatchWorkflow {
+  version: 1
+  definitionId: string | null
+  fields: MetaTemplateBatchWorkflowField[]
+  workflow: {
+    templateId?: string | null
+    groupFieldIds?: string[]
+    ownerFieldId?: string | null
+  }
+  handlerResults: {
+    definitionId: string
+    byNode: Record<string, MetaTemplateBatchWorkflowField[]>
+  } | null
+}
+
 export interface MetaTemplateSheet {
   id: string
   name: string
   description?: string | null
   fields: MetaTemplateField[]
   views: MetaTemplateView[]
+  /**
+   * Optional batch workflow captured with the table structure.
+   * Workflow and definition ids refer to this instance; they are not copied definitions.
+   * Absent on older templates.
+   */
+  batchWorkflow?: MetaTemplateBatchWorkflow
 }
 
 export interface MetaTemplate {
@@ -1044,6 +1072,12 @@ export interface CreateTemplateFromBaseInput {
    * 同样地,显式传 `[]` = 零匹配 → 400:一个「什么都没勾」的请求绝不会被放大成「全都要」。
    */
   fieldIds?: string[]
+  /**
+   * Opt-in capture of the single requested sheet's batch workflow configuration.
+   * Omit the property when false so older callers stay byte-compatible.
+   * True still requires the server's schema and automation gates; it never copies records.
+   */
+  includeBatchWorkflow?: boolean
 }
 
 export interface CreateTemplateFromBaseResult {
@@ -1060,7 +1094,11 @@ export interface InstallTemplateInput {
 export interface InstallTemplateResult {
   template: MetaTemplate
   base: MetaBase
-  sheets: MetaSheet[]
+  /**
+   * `batchWorkflowPending` is install-response only. It is not part of the persisted sheet schema.
+   * True means a proposal was stored and still needs review; the active batch config was not written.
+   */
+  sheets: Array<MetaSheet & { batchWorkflowPending?: boolean }>
   fields: MetaField[]
   views: MetaView[]
 }
@@ -2014,6 +2052,8 @@ export interface MetaApprovalFormField {
 
 /** A template + its served (latest) version's form fields (GET /api/approval-templates/:id). */
 export interface MetaApprovalTemplateDetail {
+  /** Explicit version served by a published-form read; absent on the legacy latest-version read. */
+  servedVersionId?: string
   id: string
   name?: string
   status?: string

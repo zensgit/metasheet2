@@ -12531,6 +12531,1166 @@ export interface paths {
         patch: operations["patchMyNotificationPreference"];
         trace?: never;
     };
+    "/api/multitable/sheets/{sheetId}/batch-workflow-template/{templateId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the published workflow form and batch-owner compatibility
+         * @description Requires table read and either automation management or approval submission on the table, plus readable template scope. Always serves the active published form, even if a newer draft exists.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    sheetId: string;
+                    templateId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Published form and definition anchor */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["MultitableBatchWorkflowForm"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description Table or template access denied */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Source sheet unavailable */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description No published workflow available */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Unexpected batch workflow failure */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/batch-workflow-dry-run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rehearse batch grouping, recipients and writeback columns without writing business data
+         * @description Uses saved table configuration, the current requester and a pinned published workflow. Requires table read, automation management and approval submission, plus readable template scope and approval creation authority. Creates no batch, approval instance, notification or source write. Invalid groups are reported individually. Stale configuration, publication or source snapshots require a new rehearsal.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    sheetId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        recordIds: string[];
+                        templateId: string;
+                        configVersion: number;
+                        /** Format: uuid */
+                        definitionId: string;
+                        /** @description Sample form values treated as empty when omitted. With owner routing, batch_handler_users is server-managed. */
+                        formData?: {
+                            [key: string]: unknown;
+                        };
+                    };
+                };
+            };
+            responses: {
+                /** @description Read-only rehearsal with per-group previews or errors */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["MultitableBatchWorkflowDryRun"];
+                        };
+                    };
+                };
+                /** @description Invalid sample, configuration or owner override */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description Table, template, row or approval access denied */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Source records, sheet or requester unavailable */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Configuration, publication or source snapshot changed */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Workflow cannot be rehearsed with the supplied input */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Unexpected batch workflow failure */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/batch-push-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read saved batch workflow settings
+         * @description Requires table read and approval submission. A configured template must be readable and published. Returns an empty object when no settings are saved.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    sheetId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Saved workflow settings */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["MultitableBatchWorkflowSettings"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description Table or configured template access denied */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Source sheet unavailable */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Configured fields or published workflow unavailable */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Unexpected batch workflow failure */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/batch-pushes/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create or reload a batch push plan
+         * @description Saves the selected records, their versions and grouping as a plan owned by the caller. Requires table read, approval submission, readable source records and grouping fields, and readable scope for any configured template. Approval instances are created by the group send operation.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    sheetId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["MultitableBatchPlanRequest"];
+                };
+            };
+            responses: {
+                /** @description Current plan and group states */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["MultitableBatchPlan"];
+                        };
+                    };
+                };
+                /** @description Invalid selection or grouping, too many groups or invalid handler node */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description Table, source or configured template access denied */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Source records or sheet unavailable */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Operation ID conflict or unavailable or stale source or workflow configuration */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Unexpected batch workflow failure */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/batch-pushes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the caller's batch push history
+         * @description Requires table read and approval submission. Results are newest first. With neither query parameter, data is an array of up to 20 items. Supplying limit or cursor returns a page object. Cursor-only requests use a page size of 20.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Page size. Supplying this parameter selects the paged response. */
+                    limit?: number;
+                    /** @description Opaque nextCursor from a previous page. */
+                    cursor?: string;
+                };
+                header?: never;
+                path: {
+                    sheetId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description History array or page inside the response envelope */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["MultitableBatchHistoryItem"][] | components["schemas"]["MultitableBatchHistoryPage"];
+                        };
+                    };
+                };
+                /** @description Invalid history query or cursor */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description Table access or approval submission denied */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Source sheet unavailable */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Unexpected batch workflow failure */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/batch-pushes/{pushId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a batch push plan
+         * @description Requires plan ownership, table read, approval submission and readable source records and grouping fields.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    pushId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Current plan and group states */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["MultitableBatchPlan"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description Table or source access denied */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Plan or source unavailable to the caller */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Unexpected batch workflow failure */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/batch-pushes/{pushId}/route-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview approval routes for selected unsent groups
+         * @description Requires plan ownership, table and source read access, approval submission, readable template scope and approval creation authority. Resolves the first-pass route as the caller without preparing a request or creating an approval. Send validates the saved source versions and result configuration.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    pushId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["MultitableBatchRoutePreviewRequest"];
+                };
+            };
+            responses: {
+                /** @description Route previews in the requested group order */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: {
+                                /** Format: uuid */
+                                groupId: string;
+                                position: number;
+                                preview: components["schemas"]["MultitableBatchRoutePreview"];
+                            }[];
+                        };
+                    };
+                };
+                /** @description Invalid request or ineligible template or form values */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description Source or approval access denied */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Plan, unsent group, source or requester unavailable */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Publication or owner routing has changed */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Group owners or workflow input cannot be resolved */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Unexpected batch workflow failure */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/batch-pushes/{pushId}/groups/{groupId}/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send one batch group to approval
+         * @description Requires plan ownership, table and source read access, approval submission, readable template scope and approval creation authority. A new request requires the active definition ID. An empty object retries the exact prepared request. A group already bound to an approval can return that binding without creating a duplicate.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    pushId: string;
+                    groupId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": components["schemas"]["MultitableBatchApprovalRequest"] | Record<string, never>;
+                };
+            };
+            responses: {
+                /** @description Current plan and group states */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["MultitableBatchPlan"];
+                        };
+                    };
+                };
+                /** @description Invalid request or workflow input or no prepared request to retry */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description Source or approval access denied */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Plan, group, source or requester unavailable */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Prepared request, source snapshot, publication or result configuration conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Group owners or workflow input cannot be resolved */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Unexpected batch workflow failure */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/batch-pushes/{pushId}/groups/{groupId}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh the source snapshot of an unsent group
+         * @description Requires plan ownership, table and source read access and approval submission. Refreshes saved record versions and clears the last error for an unsent group. Membership and prepared request are preserved. Sent groups are returned as-is.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    pushId: string;
+                    groupId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Current plan and group states */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["MultitableBatchPlan"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description Table or source access denied */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Plan, group or source unavailable */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Owner field unavailable or group owners changed */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Group owners missing or ineligible */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Unexpected batch workflow failure */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/batch-result-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read batch result configuration
+         * @description Requires table read and automation management. An unconfigured sheet returns version zero with empty fields and workflow and null handlerResults.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    sheetId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Result configuration and workflow settings */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["MultitableBatchResultConfig"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description Table access denied or a configured field is hidden */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Source sheet unavailable */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Unexpected batch workflow failure */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        /**
+         * Save batch workflow and result configuration
+         * @description Requires table read and automation management. The caller must be able to edit the selected result columns. Saving configuration grants no result-write permissions. A successful save increments the version and consumes any pending imported proposal atomically. An optional reviewed definitionId fences concurrent publication; failed saves retain the proposal.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    sheetId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["MultitableBatchResultConfigRequest"];
+                };
+            };
+            responses: {
+                /** @description Result configuration and workflow settings */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["MultitableBatchResultConfig"];
+                        };
+                    };
+                };
+                /** @description Invalid fields, workflow settings or handler node keys */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description Table or configured template access denied */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Source sheet unavailable */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Configuration version changed or configured published definition unavailable or stale */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Unexpected batch workflow failure */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/batch-push-context/{instanceId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the source records and result handling context of an approval
+         * @description Requires approval read access to the instance plus read access to the bound source table and rows. Returns null data for a readable approval without a batch group. Handling reflects the caller's active seat and source write authority. Independent drafts are private to that seat. Completed independent answers are filtered by current read permissions.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    instanceId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Batch context or null */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["MultitableBatchContext"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description Approval read capability or source access denied */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Approval or source unavailable to the caller */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Unexpected batch workflow failure */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/batch-push-context/{instanceId}/results": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save per-record results for the current handler round
+         * @description New writes require source read and write authority for each record and field, approval action authority and the active handler seat. Rows commit separately. Shared handlers write the source. Independent handlers save personal answers or skips without changing source cells or versions. An exact retry can report a prior commit after the seat completes if source read access is retained.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    instanceId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["MultitableBatchResultSaveRequest"];
+                };
+            };
+            responses: {
+                /** @description Per-row outcomes. Validation, write permission, version and handler-round failures can appear in failed. A stale personal save returns BATCH_PERSONAL_RESULT_CHANGED for the row. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["MultitableBatchResultOutcome"];
+                        };
+                    };
+                };
+                /** @description Invalid request shape or row outside the group or no result fields for a shared node */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description Source read access denied */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Bound batch group or source unavailable */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Operation ID reused for a conflicting row receipt. Earlier rows in this request may already have committed. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Unexpected batch workflow failure */
+                500: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/multitable/bases": {
         parameters: {
             query?: never;
@@ -12682,7 +13842,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List built-in multitable templates */
+        /** List built-in and visible custom multitable templates */
         get: {
             parameters: {
                 query?: never;
@@ -12701,6 +13861,8 @@ export interface paths {
                         "application/json": {
                             ok?: boolean;
                             data?: {
+                                /** @description Custom templates could not be read; built-in templates remain available. */
+                                customTemplatesUnavailable?: boolean;
                                 templates?: components["schemas"]["MultitableTemplate"][];
                             };
                         };
@@ -12711,7 +13873,11 @@ export interface paths {
             };
         };
         put?: never;
-        post?: never;
+        /**
+         * Save selected table structure with optional batch workflow settings
+         * @description Saves a private custom template by default. Sharing is explicit. Captures configuration only, never records, history or permissions. With includeBatchWorkflow, all structural fields are restricted to the actor's native readable-field set and every workflow binding must be retained. A missing or stale published workflow/configuration is rejected.
+         */
+        post: operations["saveMultitableTemplate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -12727,7 +13893,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Install a built-in multitable template as a new base */
+        /**
+         * Install an accessible multitable template as a new base
+         * @description Workflow-bearing templates install only pending configuration proposals. Structural creation and proposal storage are atomic; explicit review and native configuration save are required before activation. No records or runtime workflow instances are copied or started.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -21998,7 +23167,59 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** @description Optional configuration-only payload for same-instance reuse. Template descriptors use local field IDs; pending installed proposals use destination field IDs. Workflow/definition IDs refer to existing native publications. No records, source sheet IDs, permissions, assignee IDs or form values are copied. Installation only stores a proposal for explicit review. */
+        MultitableTemplateBatchWorkflow: {
+            /** @enum {integer} */
+            version: 1;
+            /** Format: uuid */
+            definitionId: string | null;
+            fields: components["schemas"]["MultitableBatchResultField"][];
+            workflow: {
+                templateId?: string | null;
+                groupFieldIds?: string[];
+                ownerFieldId?: string | null;
+            };
+            handlerResults: {
+                /**
+                 * Format: uuid
+                 * @description Must match the captured published definition.
+                 */
+                definitionId: string;
+                /** @description Absent nodes inherit defaults. Empty lists explicitly request no per-record results. */
+                byNode: {
+                    [key: string]: components["schemas"]["MultitableBatchResultField"][];
+                };
+            } | null;
+        };
+        MultitableTemplateSaveRequest: {
+            baseId: string;
+            name?: string;
+            description?: string;
+            category?: string;
+            icon?: string;
+            color?: string;
+            workspaceId?: string;
+            /**
+             * @default private
+             * @enum {string}
+             */
+            visibility: "private" | "tenant";
+            /** @description Omit for readable sheets in the base; explicit empty selection is rejected. */
+            sheetIds?: string[];
+            /** @description Optional narrowing selection; explicit empty selection is rejected. */
+            fieldIds?: string[];
+            /**
+             * @description Requires exactly one selected sheet, schema and automation management, readable selected fields and an accessible published default workflow. All bound fields must remain selected and compatible.
+             * @default false
+             */
+            includeBatchWorkflow: boolean;
+        };
+        MultitableTemplateSaveResult: {
+            template: components["schemas"]["MultitableTemplate"];
+            warnings: string[];
+        };
         MultitableTemplateSheet: {
+            batchWorkflow?: components["schemas"]["MultitableTemplateBatchWorkflow"];
             id: string;
             name: string;
             description?: string | null;
@@ -22006,6 +23227,13 @@ export interface components {
             views: components["schemas"]["MultitableTemplateView"][];
         };
         MultitableTemplate: {
+            /** @description Present for saved custom templates. */
+            custom?: boolean;
+            createdBy?: string | null;
+            /** Format: date-time */
+            createdAt?: string | null;
+            /** @enum {string} */
+            visibility?: "private" | "tenant";
             id: string;
             name: string;
             description: string;
@@ -22017,7 +23245,13 @@ export interface components {
         MultitableTemplateInstallResult: {
             template: components["schemas"]["MultitableTemplate"];
             base: components["schemas"]["MultitableBase"];
-            sheets: components["schemas"]["MultitableSheet"][];
+            sheets: (components["schemas"]["MultitableSheet"] & {
+                /**
+                 * @description A saved workflow proposal needs explicit review and native configuration save. Not an active workflow configuration.
+                 * @enum {boolean}
+                 */
+                batchWorkflowPending?: true;
+            })[];
             fields: components["schemas"]["MultitableField"][];
             views: components["schemas"]["MultitableView"][];
         };
@@ -22745,6 +23979,11 @@ export interface components {
             maxSelections?: number;
         };
         FormFieldGeneric: {
+            /**
+             * @description Authoring hint for simple workflows; runtime validation uses required and node field permissions.
+             * @enum {string}
+             */
+            simpleWorkflowStage?: "request" | "handling";
             id: string;
             /**
              * @description discriminator enum property added by openapi-typescript
@@ -22796,6 +24035,336 @@ export interface components {
             visibilityRule?: components["schemas"]["FormFieldVisibilityRule"];
         };
         FormField: components["schemas"]["FormFieldRecordLink"] | components["schemas"]["FormFieldDepartment"] | components["schemas"]["FormFieldGeneric"];
+        MultitableBatchField: {
+            id: string;
+            name: string;
+            type: string;
+        };
+        MultitableBatchWorkflowSettings: {
+            templateId?: string | null;
+            groupFieldIds?: string[];
+            ownerFieldId?: string | null;
+        };
+        MultitableBatchPlanWorkflow: components["schemas"]["MultitableBatchWorkflowSettings"] & {
+            /**
+             * Format: uuid
+             * @description Published definition pinned for owner routing or per-handler results.
+             */
+            definitionId?: string;
+            /** @description Result configuration version pinned when per-handler results are configured. */
+            resultConfigVersion?: number;
+        };
+        MultitableBatchPlanRequest: {
+            /**
+             * Format: uuid
+             * @description Client-generated plan ID. Reuse with the same ordered selection and grouping.
+             */
+            operationId: string;
+            recordIds: string[];
+            /** @description Omit to group all selected records together. */
+            groupFieldIds?: string[];
+        };
+        MultitableBatchPlan: {
+            /** Format: uuid */
+            id: string;
+            sheetId: string;
+            groupFieldIds: string[];
+            fields: components["schemas"]["MultitableBatchField"][];
+            workflow: components["schemas"]["MultitableBatchPlanWorkflow"];
+            groups: components["schemas"]["MultitableBatchGroup"][];
+        };
+        MultitableBatchGroup: {
+            /** Format: uuid */
+            id: string;
+            position: number;
+            /** @description Normalized values in grouping-field order. */
+            values: unknown[];
+            records: {
+                id: string;
+                label: string;
+                /** @description Current data masked to readable fields. */
+                data: {
+                    [key: string]: unknown;
+                };
+                /** @description Current record version differs from the saved snapshot. */
+                changed: boolean;
+            }[];
+            /** Format: uuid */
+            instanceId: string | null;
+            /** @description Bound approval status or draft/failed for an unsent group. */
+            status: string;
+            errorCode: string | null;
+            /** @description A prepared request has a pinned definition ID. */
+            hasRequest: boolean;
+            /** @description Null without owner routing and empty when group owners are missing or disagree. */
+            ownerIds: string[] | null;
+        };
+        MultitableBatchHistoryItem: {
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            createdAt: string;
+            groupCount: number;
+            sentCount: number;
+        };
+        MultitableBatchHistoryPage: {
+            items: components["schemas"]["MultitableBatchHistoryItem"][];
+            /** @description Opaque cursor for the next page or null at the end of history. */
+            nextCursor: string | null;
+        };
+        MultitableBatchApprovalRequest: {
+            templateId: string;
+            /**
+             * Format: uuid
+             * @description Active definition from the published workflow form.
+             */
+            definitionId: string;
+            /** @description Request form values, treated as empty when omitted. With owner routing, batch_handler_users is server-managed. */
+            formData?: {
+                [key: string]: unknown;
+            };
+        };
+        MultitableBatchRoutePreviewRequest: {
+            templateId: string;
+            /**
+             * Format: uuid
+             * @description Active definition from the published workflow form.
+             */
+            definitionId: string;
+            /** @description Request form values, treated as empty when omitted. With owner routing, batch_handler_users is server-managed. */
+            formData?: {
+                [key: string]: unknown;
+            };
+            groupIds: string[];
+        };
+        MultitableBatchRoutePreview: {
+            totalSteps: number;
+            /** @description The first-pass route walk stopped before resolution completed. */
+            truncated: boolean;
+            route: {
+                nodeKey: string;
+                /** @enum {string} */
+                nodeType: "start" | "approval" | "cc" | "condition" | "parallel" | "end" | "handler";
+                nodeLabel: string;
+                resolveError?: string;
+                assignees: {
+                    id: string;
+                    name: string;
+                    /** @enum {string} */
+                    assignmentType: "user" | "role";
+                }[];
+            }[];
+        };
+        MultitableBatchResultFieldInput: {
+            id: string;
+            /** @description Whether every record requires a nonempty value for this field. */
+            required: boolean;
+        };
+        MultitableBatchResultField: {
+            id: string;
+            /** @enum {string} */
+            type: "string" | "longText" | "number" | "boolean" | "date" | "dateTime" | "select" | "multiSelect";
+            required: boolean;
+        };
+        MultitableBatchResultConfigRequest: {
+            /** @description Current configuration version or zero before the first save. */
+            version: number;
+            /**
+             * Format: uuid
+             * @description Optional reviewed published definition. When supplied for a configured workflow, saving locks and checks the current publication; a mismatch fails without saving or consuming the proposal. Omit for legacy callers.
+             */
+            definitionId?: string | null;
+            /** @description Replacement default result columns with distinct field IDs. */
+            fields: components["schemas"]["MultitableBatchResultFieldInput"][];
+            /** @description Omit to preserve saved settings. Supply an object to replace them. Omitted keys clear the corresponding setting. */
+            workflow?: {
+                templateId?: string | null;
+                groupFieldIds?: string[];
+                /** @description Must be a person column included in groupFieldIds and use a compatible published template. */
+                ownerFieldId?: string | null;
+            };
+            /** @description Omit to preserve the existing mapping. Use null to clear it or supply an object to replace the entire mapping for the active configured definition. */
+            handlerResults?: {
+                /** Format: uuid */
+                definitionId: string;
+                /** @description Keys are handler node keys in the active definition (1–200 characters). Each entry replaces the defaults with distinct fields. An omitted node inherits fields. An empty list disables result requirements for that node. */
+                byNode: {
+                    [key: string]: components["schemas"]["MultitableBatchResultFieldInput"][];
+                };
+            } | null;
+        };
+        MultitableBatchResultConfig: {
+            /** @description Pending imported settings using destination field IDs. Current fields/workflow remain active settings; loading this proposal does not activate it. Successful explicit configuration save consumes it atomically. */
+            proposal?: components["schemas"]["MultitableTemplateBatchWorkflow"];
+            version: number;
+            fields: components["schemas"]["MultitableBatchResultField"][];
+            workflow: components["schemas"]["MultitableBatchWorkflowSettings"];
+            handlerResults: {
+                /** Format: uuid */
+                definitionId: string;
+                /** @description Each node entry replaces the default fields, including an empty list. Nodes without an entry inherit the default fields. */
+                byNode: {
+                    [key: string]: components["schemas"]["MultitableBatchResultField"][];
+                };
+            } | null;
+        };
+        MultitableBatchIndependentResult: {
+            nodeKey: string;
+            /** @description Handler name from the published definition used by this instance. */
+            nodeName?: string;
+            entryEpoch: number;
+            actorId: string;
+            /** @description Latest answers in source order for this completed seat. Values respect the current read mask and frozen column types. */
+            rows: {
+                id: string;
+                /** @enum {boolean} */
+                skip?: true;
+                /** @description Empty for skips and checks without result columns. */
+                data: {
+                    [key: string]: unknown;
+                };
+            }[];
+        };
+        MultitableBatchContext: {
+            /** Format: uuid */
+            groupId: string;
+            sheetId: string;
+            fields: components["schemas"]["MultitableBatchField"][];
+            rows: {
+                id: string;
+                version: number;
+                /** @description Current data masked to readable fields. */
+                data: {
+                    [key: string]: unknown;
+                };
+            }[];
+            changedRecordIds: string[];
+            /** @description Present when independent seats have completed. Pending and transferred-away drafts remain private. */
+            independentResults?: components["schemas"]["MultitableBatchIndependentResult"][];
+            handling: {
+                fields: components["schemas"]["MultitableField"][];
+                requiredFieldIds: string[];
+                /** @description Active handler seat and node-entry round for the current caller, when available. */
+                round: {
+                    nodeKey: string;
+                    entryEpoch: number;
+                } | null;
+                editableRecordIds: string[];
+                /**
+                 * @description Each handler must save or skip every row separately.
+                 * @enum {boolean}
+                 */
+                independent?: true;
+                /** @description Saved rows for the active round. Independent mode includes only this caller and excludes skips. */
+                savedRecordIds: string[];
+                /** @description Rows skipped by this caller in the current independent round. */
+                skippedRecordIds?: string[];
+                /** @description Current caller's latest answers by record ID for the independent round. Skipped rows are omitted. */
+                personalResults?: {
+                    [key: string]: {
+                        [key: string]: unknown;
+                    };
+                };
+                /** @description Latest operation ID by record ID for this caller's saved and skipped rows. Supply it when replacing a prior answer. */
+                personalOperationIds?: {
+                    [key: string]: string;
+                };
+                /** @enum {string|null} */
+                blockedReason: "result_fields_unavailable" | "source_write_denied" | null;
+            } | null;
+        } | null;
+        MultitableBatchResultSaveRequest: {
+            /**
+             * Format: uuid
+             * @description Client-generated receipt key. Reuse per row only for an exact retry by the same caller.
+             */
+            operationId: string;
+            nodeKey: string;
+            entryEpoch: number;
+            /** @description Distinct records from the bound group. */
+            rows: {
+                id: string;
+                /** @description Expected current record version. */
+                version: number;
+                /**
+                 * @description Mark this row skipped in independent mode. Requires empty data.
+                 * @enum {boolean}
+                 */
+                skip?: true;
+                /**
+                 * Format: uuid
+                 * @description Required to replace an existing personal save or skip. Omit on first save and for shared results.
+                 */
+                previousOperationId?: string;
+                /** @description Exactly the effective result columns by field ID. Send an empty object for skips or checks without result columns. */
+                data: {
+                    [key: string]: unknown;
+                };
+            }[];
+        };
+        MultitableBatchResultOutcome: {
+            /** @description IDs of committed rows and exact receipt replays. */
+            updated: string[];
+            failed: {
+                recordId: string;
+                reason: string;
+                code: string;
+            }[];
+        };
+        MultitableBatchDryRunField: {
+            id: string;
+            name: string;
+            type: string;
+            /** @description Whether every record requires this writeback value. */
+            required: boolean;
+        };
+        MultitableBatchWorkflowForm: {
+            supportsOwners: boolean;
+            /** Format: uuid */
+            definitionId: string;
+            template: {
+                id: string;
+                name: string;
+                /** @enum {string} */
+                status: "published";
+                activeVersionId: string;
+                latestVersionId: string;
+                /** @description Always the active published version for this read. */
+                servedVersionId: string;
+                formSchema: components["schemas"]["FormSchema"];
+                approvalGraph: components["schemas"]["RuntimeGraph"];
+            };
+        };
+        MultitableBatchWorkflowDryRun: {
+            configVersion: number;
+            /** Format: uuid */
+            definitionId: string;
+            recordCount: number;
+            groupFields: components["schemas"]["MultitableBatchField"][];
+            resultFields: components["schemas"]["MultitableBatchDryRunField"][];
+            /** @description Effective result columns for each handler node in the published workflow, including inherited defaults and empty overrides. */
+            handlerResultSteps: {
+                nodeKey: string;
+                nodeName: string;
+                /**
+                 * @description Each handler saves or skips each record even if no result columns are mapped.
+                 * @enum {boolean}
+                 */
+                independent?: true;
+                fields: components["schemas"]["MultitableBatchDryRunField"][];
+            }[];
+            groups: {
+                position: number;
+                values: unknown[];
+                recordIds: string[];
+                ownerIds: string[] | null;
+                error: {
+                    code: string;
+                    message: string;
+                } | null;
+                preview: components["schemas"]["MultitableBatchRoutePreview"] | (never | null);
+            }[];
+        };
         FormSchema: {
             fields: components["schemas"]["FormField"][];
         };
@@ -22872,6 +24441,21 @@ export interface components {
             } | null;
             /** @description Whether the viewer's current handler node requires a completion comment. */
             handlerOpinionRequired?: boolean;
+            /**
+             * @description Present when the viewer handles the current step independently.
+             * @enum {string}
+             */
+            handlerWorkMode?: "independent";
+            /** @description Completed independent form answers visible to the viewer, grouped by handler and activation. */
+            independentHandlerResults?: {
+                nodeKey: string;
+                entryEpoch: number;
+                actorId: string;
+                actorName: string;
+                values: {
+                    [key: string]: unknown;
+                };
+            }[];
             /** @description Instance version paired with the viewer's current handler form. */
             version?: number;
             /**
@@ -23088,6 +24672,8 @@ export interface components {
             ids: string[];
         };
         ApprovalTemplateDetail: components["schemas"]["ApprovalTemplateListItem"] & {
+            /** @description Opaque revision used to detect concurrent template edits and publishes. */
+            revision?: string;
             formSchema: components["schemas"]["FormSchema"];
             approvalGraph: components["schemas"]["ApprovalGraph"];
         };
@@ -23101,6 +24687,8 @@ export interface components {
             approvalGraph: components["schemas"]["ApprovalGraph"];
         };
         UpdateApprovalTemplateRequest: {
+            /** @description Optional template detail revision; a mismatch returns 409 without applying changes. */
+            expectedRevision?: string;
             key?: string;
             name?: string;
             description?: string | null;
@@ -23110,6 +24698,8 @@ export interface components {
             approvalGraph?: components["schemas"]["ApprovalGraph"];
         };
         PublishApprovalTemplateRequest: {
+            /** @description Optional template detail revision; a mismatch returns 409 without publishing. */
+            expectedRevision?: string;
             policy: components["schemas"]["RuntimePolicy"];
         };
         ApprovalTemplateVersionDetail: {
@@ -29534,6 +31124,46 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["NotificationError"];
                 };
+            };
+        };
+    };
+    saveMultitableTemplate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MultitableTemplateSaveRequest"];
+            };
+        };
+        responses: {
+            /** @description Saved template and structural conversion warnings */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["MultitableTemplateSaveResult"];
+                    };
+                };
+            };
+            400: components["responses"]["ValidationError"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Required configuration storage is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
