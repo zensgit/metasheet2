@@ -7603,6 +7603,53 @@ describe('UserManagementView authorization handlers', () => {
     await flushUi()
   }
 
+  it('preserves role loading errors on open and clears the previous invitation validation on reopen', async () => {
+    install()
+    const base = apiFetchMock.getMockImplementation()!
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      if (String(input) === '/api/admin/roles') return createJsonResponse({ ok: false }, 503)
+      return base(input, init)
+    })
+    const root = await mount()
+    expect(root.textContent).toContain('加载角色失败')
+    findButtonByText(root, '邀请用户').click()
+    await flushUi()
+    const panel = root.querySelector<HTMLElement>('.user-admin__panel--create')!
+    expect(panel.textContent).toContain('加载角色失败')
+    findButtonByText(panel, '生成邀请').click()
+    await flushUi()
+    expect(panel.textContent).toContain('邀请用户需要有效的邮箱地址')
+    findButtonByText(panel, '取消').click()
+    await flushUi()
+    findButtonByText(root, '创建用户').click()
+    await flushUi()
+    expect(panel.textContent).not.toContain('邀请用户需要有效的邮箱地址')
+    expect(panel.textContent).toContain('加载角色失败')
+  })
+
+  it('keeps a pending batch confirmation only on its original tab', async () => {
+    install()
+    const root = await mount()
+    findButtonByText(root, '邀请用户').click()
+    await flushUi()
+    findButtonByText(root, '粘贴邮箱').click()
+    await setPasteEmails(root, 'first@example.test,second@example.test')
+    findButtonByText(root, '邀请这些邮箱').click()
+    await flushUi()
+    const preview = root.querySelector<HTMLElement>('[data-testid="batch-create-preview"]')!
+    expect(preview.style.display).not.toBe('none')
+    for (const tab of ['单个邀请', '批量导入']) {
+      findButtonByText(root, tab).click()
+      await flushUi()
+      expect(preview.style.display).toBe('none')
+    }
+    findButtonByText(root, '粘贴邮箱').click()
+    await flushUi()
+    expect(preview.style.display).not.toBe('none')
+    expect(preview.querySelectorAll('[data-testid="batch-create-target"]')).toHaveLength(2)
+    expect(batchCreatePosts()).toEqual([])
+  })
+
   it('cancels an import preview and drops it when the file or rows change before any create', async () => {
     install()
     allowBatchCreate()
@@ -7647,6 +7694,10 @@ describe('UserManagementView authorization handlers', () => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
     try {
       const root = await mount()
+      findButtonByText(root, '邀请用户').click()
+      await flushUi()
+      findButtonByText(root, '批量导入').click()
+      await flushUi()
       await uploadCsv(root, 'batch-import-file', 'name,email,roleId,department\n林岚,lin@example.com,crm_admin,装配\n', 'create.csv')
       findButtonByText(root, '确认导入').click()
       await flushUi()
@@ -7660,6 +7711,13 @@ describe('UserManagementView authorization handlers', () => {
         url: '/api/admin/users/batch/create',
         body: { items: [{ name: '林岚', email: 'lin@example.com', roleId: 'crm_admin', department: '装配' }] },
       }])
+      findButtonByText(root, '单个邀请').click()
+      await flushUi()
+      expect(root.querySelector('[data-testid="batch-temporary-passwords"]')).toBeNull()
+      expect(root.textContent).not.toContain('Temp#123456')
+      findButtonByText(root, '批量导入').click()
+      await flushUi()
+      expect(root.textContent).toContain('Temp#123456')
       ;(root.querySelector('[data-testid="copy-batch-passwords"]') as HTMLButtonElement).click()
       await waitForCondition(() => root.textContent?.includes('临时密码已复制，并从页面上清除') === true)
       expect(root.querySelector('[data-testid="batch-temporary-passwords"]')).toBeNull()
@@ -7904,6 +7962,10 @@ describe('UserManagementView authorization handlers', () => {
     install()
     allowBatchCreate()
     const root = await mount()
+    findButtonByText(root, '邀请用户').click()
+    await flushUi()
+    findButtonByText(root, '批量导入').click()
+    await flushUi()
     const slowA = deferredCsvFile('name,email,roleId,department\n林岚,import-a@example.com,crm_admin,装配\n', 'a.csv')
     const fastB = deferredCsvFile('name,email,roleId,department\n周宁,import-b@example.com,crm_admin,财务\n', 'b.csv')
     await chooseImportFile(root, slowA.file)

@@ -22,7 +22,7 @@
     <p v-if="!adminAllowed" class="user-admin__warning">
       当前账号不是平台管理员。页面可见，但后端接口会拒绝非管理员操作。
     </p>
-    <p v-if="status && !inviteOpen" class="user-admin__status" :class="{ 'user-admin__status--error': statusTone === 'error' }">
+    <p v-if="status && (!inviteOpen || statusScope !== 'invite')" class="user-admin__status" :class="{ 'user-admin__status--error': statusTone === 'error' }">
       {{ status }}
     </p>
     <p v-if="foreignAuthorizationReceipt" class="user-admin__status user-admin__status--error" data-testid="authorization-foreign-receipt">
@@ -233,7 +233,7 @@
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'import' }" type="button" data-testid="batch-import-tab" @click="showBatchImportTab()">批量导入</button>
           <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'paste' }" type="button" data-testid="paste-emails-tab" @click="inviteTab = 'paste'">粘贴邮箱</button>
         </div>
-        <p v-if="status && inviteOpen" role="status" class="user-admin__status" :class="{ 'user-admin__status--error': statusTone === 'error' }">{{ status }}</p>
+        <p v-if="status && inviteOpen && statusScope === 'invite'" role="status" class="user-admin__status" :class="{ 'user-admin__status--error': statusTone === 'error' }">{{ status }}</p>
         <div v-show="inviteTab === 'single'" class="onboarding-single">
           <div ref="onboardingScroll" class="onboarding-scroll">
             <p v-if="createdTemporaryPassword" class="user-admin__status">
@@ -384,6 +384,7 @@
                       <option value="">普通成员（不额外分配角色）</option>
                       <option v-for="role in roleCatalog" :key="role.id" :value="role.id">{{ role.name }} ({{ role.id }})</option>
                     </select>
+                    <small v-if="roleCatalogFailed" role="alert">加载角色失败，请刷新页面后再分配角色。</small>
                   </label>
                 </div>
                 <details class="user-admin__advanced">
@@ -482,7 +483,7 @@
             </button>
           </footer>
         </div>
-      <div v-if="batchTemporaryPasswords.length" class="user-admin__preset" data-testid="batch-temporary-passwords">
+      <div v-if="inviteOpen && inviteTab !== 'single' && batchTemporaryPasswords.length" class="user-admin__preset" data-testid="batch-temporary-passwords">
         <strong>临时密码只显示这一次</strong>
         <p class="user-admin__hint">复制后会从页面上清除。请交给对应的人，不要留在聊天记录里。</p>
         <p v-for="item in batchTemporaryPasswords" :key="`pwd-${item.index}`">{{ item.email || '—' }}：{{ item.temporaryPassword }}</p>
@@ -527,7 +528,7 @@
         </div>
         <p v-if="pastedEmailList.length" class="user-admin__hint">将邀请 {{ pastedEmailList.length }} 个邮箱。</p>
       </div>
-      <div v-if="batchCreatePreview" class="user-admin__confirm" role="dialog" aria-label="确认批量创建" data-testid="batch-create-preview">
+      <div v-if="batchCreatePreview" v-show="inviteTab === batchCreatePreview.source" class="user-admin__confirm" role="dialog" aria-label="确认批量创建" data-testid="batch-create-preview">
         <strong>确认创建这些账号</strong>
         <p class="user-admin__hint" data-testid="batch-create-effects">不写入直接权限。直接权限：无。插件使用默认都不开通。</p>
         <p v-if="batchCreateHoldsPlatformAdmin" class="user-admin__hint" data-testid="batch-create-platform-admin">
@@ -2044,6 +2045,7 @@ let userListGeneration = 0
 let selectionFilterVersion = 0
 const userListFilter = ref<UserListFilter>(readInitialUserNavigation().filter)
 const roleCatalog = ref<RoleCatalogItem[]>([])
+const roleCatalogFailed = ref(false)
 const accessPresets = ref<AccessPreset[]>([])
 const attendanceGroups = ref<AttendanceGroupOption[]>([])
 const attendanceShifts = ref<AttendanceShiftOption[]>([])
@@ -3002,7 +3004,7 @@ const directoryNavigationNotice = computed(() => {
   return '已从目录同步返回用户管理，可继续查看用户授权、钉钉身份和 openId 治理状态。'
 })
 
-let statusScope: 'page' | 'member' = 'page'
+const statusScope = ref<'page' | 'member' | 'invite'>('page')
 let statusMemberId = ''
 let busyToken: MemberToken | null = null
 
@@ -3037,7 +3039,7 @@ let reimportStatusOwned = false
 function setStatus(message: string, tone: 'info' | 'error' = 'info'): void {
   status.value = message
   statusTone.value = tone
-  statusScope = 'page'
+  statusScope.value = inviteOpen.value ? 'invite' : 'page'
   statusMemberId = ''
   reimportStatusOwned = false
 }
@@ -3048,7 +3050,7 @@ function setReimportStatus(message: string, tone: 'info' | 'error' = 'info'): vo
 }
 
 function clearReimportStatus(): void {
-  if (statusScope === 'member') {
+  if (statusScope.value === 'member') {
     reimportStatusOwned = false
     return
   }
@@ -3068,7 +3070,7 @@ function setMemberStatus(token: MemberToken, message: string, tone: 'info' | 'er
   reimportStatusOwned = false
   status.value = message
   statusTone.value = tone
-  statusScope = 'member'
+  statusScope.value = 'member'
   statusMemberId = token.userId
 }
 
@@ -3121,10 +3123,10 @@ function resetMemberScopedState(): void {
     managementBusy.value = false
     busyToken = null
   }
-  if (statusScope === 'member' && statusMemberId !== selectedUserId.value) {
+  if (statusScope.value === 'member' && statusMemberId !== selectedUserId.value) {
     status.value = ''
     statusTone.value = 'info'
-    statusScope = 'page'
+    statusScope.value = 'page'
     statusMemberId = ''
   }
   foreignAuthorizationReceipt.value = false
@@ -3355,7 +3357,7 @@ watch([inviteOpen, createdOnboarding, createdTemporaryPassword], () => {
 }, { flush: 'post' })
 
 function openInvite(mode: 'create' | 'invite'): void {
-  if (statusScope === 'page') setStatus('')
+  if (statusScope.value === 'invite') setStatus('')
   onboardingMode.value = mode
   inviteTab.value = 'single'
   createdOnboarding.value = null
@@ -4016,9 +4018,11 @@ async function loadRoles(session?: InviteSession): Promise<boolean> {
 
     const data = payload.data as { items?: RoleCatalogItem[] } | undefined
     roleCatalog.value = Array.isArray(data?.items) ? data.items : []
+    roleCatalogFailed.value = false
     return true
   } catch (error) {
     if (session && !inviteStillCurrent(session)) return false
+    roleCatalogFailed.value = true
     setStatus(error instanceof Error ? error.message : '加载角色失败', 'error')
     return false
   }
@@ -5456,6 +5460,7 @@ async function refreshRejectedAuthorizationReads(token: MemberToken): Promise<vo
     if (response.ok && payload.ok === true && !authorizationDetached.value && memberTokenCurrent(token)) {
       const data = payload.data as { items?: RoleCatalogItem[] } | undefined
       roleCatalog.value = Array.isArray(data?.items) ? data.items : []
+      roleCatalogFailed.value = false
     }
   } catch {
     // A failed catalog read must not replace the rejected outcome.
