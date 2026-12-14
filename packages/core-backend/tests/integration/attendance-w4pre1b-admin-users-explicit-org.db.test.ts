@@ -5,7 +5,7 @@ import http from 'http'
 import { Pool } from 'pg'
 import { buildAttendanceTimezoneRuntimeOrgLockKeyV1 } from '../../src/attendance/attendance-timezone-runtime-locks'
 import type { MetaSheetServer } from '../../src/index'
-import { query } from '../../src/db/pg'
+import { query, transaction } from '../../src/db/pg'
 
 /**
  * W4-PRE-1b item D (F6) — `POST /api/admin/users` accepts an independent explicit
@@ -75,6 +75,7 @@ describeIfDatabase('W4-PRE-1b item D (F6) — POST /api/admin/users explicit att
   const freshOrg = `${NS}-fresh-org`
   const groupDerivedOrg = `${NS}-group-org`
   const conflictOrg = `${NS}-conflict-org`
+  const prefixOrg = `${NS}-prefix-org`
 
   async function devToken(userId: string, tenantId?: string): Promise<string> {
     const params = new URLSearchParams({ userId, roles: 'admin', perms: '*:*' })
@@ -89,13 +90,14 @@ describeIfDatabase('W4-PRE-1b item D (F6) — POST /api/admin/users explicit att
   async function createUser(
     body: Record<string, unknown>,
     token = adminToken,
-    selectors: { queryOrgId?: string; headerOrgId?: string } = {},
+    selectors: { queryOrgId?: string; headerOrgId?: string; headerTenantId?: string } = {},
   ): Promise<HttpResponse> {
     if (typeof body.email === 'string') requestedEmails.add(body.email)
     const url = new URL('/api/admin/users', baseUrl)
     if (selectors.queryOrgId) url.searchParams.set('orgId', selectors.queryOrgId)
     const headers: Record<string, string> = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
     if (selectors.headerOrgId) headers['x-org-id'] = selectors.headerOrgId
+    if (selectors.headerTenantId) headers['x-tenant-id'] = selectors.headerTenantId
     return requestJson(url.toString(), {
       method: 'POST',
       headers,
@@ -155,6 +157,7 @@ describeIfDatabase('W4-PRE-1b item D (F6) — POST /api/admin/users explicit att
   })
 
   afterEach(async () => {
+    vi.unstubAllEnvs()
     // A failure after the birth transaction commits need not return the new user's ID.
     const users = await query<{ id: string }>('SELECT id FROM users WHERE email = ANY($1::text[])', [[...requestedEmails]])
     const ids = users.rows.map(row => row.id)
@@ -238,7 +241,8 @@ describeIfDatabase('W4-PRE-1b item D (F6) — POST /api/admin/users explicit att
   })
 
   it('returns a retryable conflict under the org prefix and commits one onboarding on resubmission after release', async () => {
-    const orgId = NS + '-prefix-org'
+    vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'false')
+    const orgId = prefixOrg
     const email = NS + '-prefix@example.test'
     await query(
       `INSERT INTO directory_integrations (org_id, name, corp_id, provider, status)
@@ -327,6 +331,7 @@ describeIfDatabase('W4-PRE-1b item D (F6) — POST /api/admin/users explicit att
   }, 20_000)
 
   it('explicit attendanceOrgId conflicting with the group/shift-derived org → 400 ATTENDANCE_ORG_CONFLICT', async () => {
+    vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'false')
     // Seed a real attendance_group under `groupDerivedOrg` so resolveAttendanceOnboardingOrgId's
     // derivation path has something concrete to disagree with `conflictOrg` about. orgId is
     // supplied via body.orgId (resolveAttendanceOnboardingOrgId's own precedence chain).
@@ -360,16 +365,18 @@ describeIfDatabase('W4-PRE-1b item D (F6) — POST /api/admin/users explicit att
     const groupIds: string[] = []
     const shiftIds: string[] = []
     let sessionToken: string
+    let otherOrgToken: string
 
     beforeAll(async () => {
       await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [platformActorId, sessionOrg])
       sessionToken = await devToken(platformActorId, sessionOrg)
+      otherOrgToken = await devToken(platformActorId, otherOrg)
     })
     beforeEach(() => {
+      vi.stubEnv('RBAC_TOKEN_TRUST', 'false')
       vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
     })
     afterEach(async () => {
-      vi.unstubAllEnvs()
       // Member and assignment foreign keys cascade even if a failed request did not leave a user.
       await query('DELETE FROM attendance_groups WHERE id = ANY($1::uuid[])', [groupIds])
       await query('DELETE FROM attendance_shifts WHERE id = ANY($1::uuid[])', [shiftIds])
@@ -447,6 +454,35 @@ describeIfDatabase('W4-PRE-1b item D (F6) — POST /api/admin/users explicit att
       await expectRejected(res, 403, 'SESSION_ORG_REQUIRED')
     })
 
+    it('refuses a tenantless admin before looking up an unknown explicit attendance org', async () => {
+      const attendanceGroupId = await group(sessionOrg)
+      const res = await createUser({ ...account, attendanceGroupId, attendanceOrgId: `${NS}-unknown` }, adminToken)
+      await expectRejected(res, 403, 'SESSION_ORG_REQUIRED')
+    })
+
+    it('refuses a tenantless admin even when x-tenant-id names the group organization', async () => {
+      const attendanceGroupId = await group(sessionOrg)
+      const res = await createUser({ ...account, attendanceGroupId }, adminToken, { headerTenantId: sessionOrg })
+      await expectRejected(res, 403, 'SESSION_ORG_REQUIRED')
+    })
+
+    it.each(['absent', 'inactive'])('refuses a claimed organization where the admin membership is %s', async membership => {
+      const attendanceGroupId = await group(otherOrg)
+      const inactive = membership === 'inactive'
+      try {
+        if (inactive) {
+          await query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, false)', [platformActorId, otherOrg])
+        }
+        expect(await membershipRow(platformActorId, otherOrg)).toEqual(inactive ? { is_active: false } : undefined)
+        const res = await createUser({ ...account, attendanceGroupId }, otherOrgToken)
+        await expectRejected(res, 403, 'SESSION_ORG_REQUIRED')
+      } finally {
+        if (inactive) {
+          await query('DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2', [platformActorId, otherOrg])
+        }
+      }
+    })
+
     it('refuses a known explicit organization different from the session org with a group', async () => {
       const attendanceGroupId = await group(otherOrg)
       const res = await createUser({ ...account, attendanceOrgId: otherOrg, attendanceGroupId }, sessionToken)
@@ -468,6 +504,13 @@ describeIfDatabase('W4-PRE-1b item D (F6) — POST /api/admin/users explicit att
     it('refuses a shift belonging to another organization when only a shift is supplied', async () => {
       const defaultShiftId = await shift(otherOrg)
       const res = await createUser({ ...account, orgId: otherOrg, defaultShiftId }, sessionToken)
+      await expectRejected(res, 404, 'DEFAULT_SHIFT_NOT_FOUND')
+    })
+
+    it('refuses a foreign shift even when the group belongs to the session organization', async () => {
+      const attendanceGroupId = await group(sessionOrg)
+      const defaultShiftId = await shift(otherOrg)
+      const res = await createUser({ ...account, attendanceGroupId, defaultShiftId }, sessionToken)
       await expectRejected(res, 404, 'DEFAULT_SHIFT_NOT_FOUND')
     })
 
