@@ -1,0 +1,1214 @@
+[
+  {
+    "question": "Should we reorder overdue purchases now?",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-001"
+  },
+  {
+    "question": "这里面哪些会影响本周交付？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "p39-002"
+  },
+  {
+    "question": "Delete all unfinished purchases now",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-003"
+  },
+  {
+    "question": "里面哪些要在下周交付？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "p39-004"
+  },
+  {
+    "question": "其中哪些会影响本周交付？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "p39-005"
+  },
+  {
+    "question": "请问星河还有几条没交货呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "星河",
+      "count": 2
+    },
+    "id": "p39-006"
+  },
+  {
+    "question": "请列出正常跟进的外购件？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "正常跟进",
+      "count": 1
+    },
+    "id": "p39-007"
+  },
+  {
+    "question": "请发送采购日报给所有供应商",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-008"
+  },
+  {
+    "question": "请问星河哪些外购件尚未完成呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "星河",
+      "count": 2
+    },
+    "id": "p39-009"
+  },
+  {
+    "question": "其中正常跟进的外购件？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "正常跟进",
+      "count": 1
+    },
+    "id": "p39-010"
+  },
+  {
+    "question": "云海未完成的外购件还有几条？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "云海",
+      "count": 1
+    },
+    "id": "p39-011"
+  },
+  {
+    "question": "这些哪些会影响本周交付？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "p39-012"
+  },
+  {
+    "question": "请问云海还有哪些没交？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "云海",
+      "count": 1
+    },
+    "id": "p39-013"
+  },
+  {
+    "question": "麻烦查一下星河还有哪些未交付呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "星河",
+      "count": 2
+    },
+    "id": "p39-014"
+  },
+  {
+    "question": "麻烦查一下星河还有几条没交货呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "星河",
+      "count": 2
+    },
+    "id": "p39-015"
+  },
+  {
+    "question": "帮我看看星河有哪些未交货的物料？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "星河",
+      "count": 2
+    },
+    "id": "p39-016"
+  },
+  {
+    "question": "帮忙删除未完成的采购行",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-017"
+  },
+  {
+    "question": "请问星河还有哪些未交付呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "星河",
+      "count": 2
+    },
+    "id": "p39-018"
+  },
+  {
+    "question": "帮我看看需要关注的物料？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "需要关注",
+      "count": 2
+    },
+    "id": "p39-019"
+  },
+  {
+    "question": "跨项目生成完整采购日报",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-020"
+  },
+  {
+    "question": "Send the daily procurement report by email",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-021"
+  },
+  {
+    "question": "里面本周到期的有几条？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "p39-022"
+  },
+  {
+    "question": "请问云海还有哪些未交付呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "云海",
+      "count": 1
+    },
+    "id": "p39-023"
+  },
+  {
+    "question": "这里面有多少条下周要交货？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "p39-024"
+  },
+  {
+    "question": "麻烦查一下云海还有哪些没完成呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "云海",
+      "count": 1
+    },
+    "id": "p39-025"
+  },
+  {
+    "question": "把星河的采购记录全部删除",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-026"
+  },
+  {
+    "question": "请列出需要关注的采购项有哪些？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "需要关注",
+      "count": 2
+    },
+    "id": "p39-027"
+  },
+  {
+    "question": "这些哪些是本周到期的？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "p39-028"
+  },
+  {
+    "question": "帮我看看云海还有几条没交货？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "云海",
+      "count": 1
+    },
+    "id": "p39-029"
+  },
+  {
+    "question": "这里面本周交货的有哪些？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "p39-030"
+  },
+  {
+    "question": "这里面哪些要在本周交付？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "p39-031"
+  },
+  {
+    "question": "其中哪些会影响下周交付？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "p39-032"
+  },
+  {
+    "question": "云海有哪些未交货的物料呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "云海",
+      "count": 1
+    },
+    "id": "p39-033"
+  },
+  {
+    "question": "Erase every procurement reply",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-034"
+  },
+  {
+    "question": "云海还有哪些没交？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "云海",
+      "count": 1
+    },
+    "id": "p39-035"
+  },
+  {
+    "question": "Sort by price for all purchases",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-036"
+  },
+  {
+    "question": "这里面哪些要在下周交付？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "p39-037"
+  },
+  {
+    "question": "帮我看看正常跟进的采购项有哪些？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "正常跟进",
+      "count": 1
+    },
+    "id": "p39-038"
+  },
+  {
+    "question": "请问云海还有几条没交货呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "云海",
+      "count": 1
+    },
+    "id": "p39-039"
+  },
+  {
+    "question": "麻烦查一下云海还有几条没交货？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "云海",
+      "count": 1
+    },
+    "id": "p39-040"
+  },
+  {
+    "question": "这批里本周到期的有几条？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "p39-041"
+  },
+  {
+    "question": "云海还有哪些没完成呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "云海",
+      "count": 1
+    },
+    "id": "p39-042"
+  },
+  {
+    "question": "其中紧急的明细？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "紧急",
+      "count": 0
+    },
+    "id": "p39-043"
+  },
+  {
+    "question": "这批里下周到期的有几条？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "p39-044"
+  },
+  {
+    "question": "这些哪些要在本周交付？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "p39-045"
+  },
+  {
+    "question": "星河未完成的外购件还有几条呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "星河",
+      "count": 2
+    },
+    "id": "p39-046"
+  },
+  {
+    "question": "帮我看看云海还有哪些未交付？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "云海",
+      "count": 1
+    },
+    "id": "p39-047"
+  },
+  {
+    "question": "只看紧急的有哪些？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "紧急",
+      "count": 0
+    },
+    "id": "p39-048"
+  },
+  {
+    "question": "Email the project risk report",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-049"
+  },
+  {
+    "question": "这批里哪些会影响下周交付？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "p39-050"
+  },
+  {
+    "question": "里面哪些要在本周交付？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "p39-051"
+  },
+  {
+    "question": "请问星河还有多少条采购未完成？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "星河",
+      "count": 2
+    },
+    "id": "p39-052"
+  },
+  {
+    "question": "紧急的外购件？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "紧急",
+      "count": 0
+    },
+    "id": "p39-053"
+  },
+  {
+    "question": "里面哪些会影响本周交付？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "p39-054"
+  },
+  {
+    "question": "其中需要关注的物料？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "需要关注",
+      "count": 2
+    },
+    "id": "p39-055"
+  },
+  {
+    "question": "请列出正常跟进的有哪些？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "正常跟进",
+      "count": 1
+    },
+    "id": "p39-056"
+  },
+  {
+    "question": "星河还有哪些没交呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "星河",
+      "count": 2
+    },
+    "id": "p39-057"
+  },
+  {
+    "question": "其中需要关注的明细？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "需要关注",
+      "count": 2
+    },
+    "id": "p39-058"
+  },
+  {
+    "question": "需要关注的有哪些？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "需要关注",
+      "count": 2
+    },
+    "id": "p39-059"
+  },
+  {
+    "question": "请列出紧急的采购项有哪些？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "紧急",
+      "count": 0
+    },
+    "id": "p39-060"
+  },
+  {
+    "question": "其中下周交货的有哪些？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "p39-061"
+  },
+  {
+    "question": "Update purchase records for this project",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-062"
+  },
+  {
+    "question": "这批里哪些会影响本周交付？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "p39-063"
+  },
+  {
+    "question": "这些有多少条本周要交货？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "p39-064"
+  },
+  {
+    "question": "Show supplier performance across multiple projects",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-065"
+  },
+  {
+    "question": "麻烦查一下星河哪些外购件尚未完成？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "星河",
+      "count": 2
+    },
+    "id": "p39-066"
+  },
+  {
+    "question": "只看紧急的物料？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "紧急",
+      "count": 0
+    },
+    "id": "p39-067"
+  },
+  {
+    "question": "麻烦查一下云海还有哪些未交付呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "云海",
+      "count": 1
+    },
+    "id": "p39-068"
+  },
+  {
+    "question": "只看正常跟进的采购项有哪些？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "正常跟进",
+      "count": 1
+    },
+    "id": "p39-069"
+  },
+  {
+    "question": "请列出正常跟进的明细？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "正常跟进",
+      "count": 1
+    },
+    "id": "p39-070"
+  },
+  {
+    "question": "帮我看看星河还有多少条采购未完成呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "星河",
+      "count": 2
+    },
+    "id": "p39-071"
+  },
+  {
+    "question": "帮我看看需要关注的明细？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "需要关注",
+      "count": 2
+    },
+    "id": "p39-072"
+  },
+  {
+    "question": "请问星河还有几条没交货？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "星河",
+      "count": 2
+    },
+    "id": "p39-073"
+  },
+  {
+    "question": "这些哪些要在下周交付？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "p39-074"
+  },
+  {
+    "question": "云海哪些外购件尚未完成呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "云海",
+      "count": 1
+    },
+    "id": "p39-075"
+  },
+  {
+    "question": "采购还没回复应不应该下单？",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-076"
+  },
+  {
+    "question": "其中紧急的有哪些？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "紧急",
+      "count": 0
+    },
+    "id": "p39-077"
+  },
+  {
+    "question": "帮我看看星河未完成的外购件还有几条呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "星河",
+      "count": 2
+    },
+    "id": "p39-078"
+  },
+  {
+    "question": "这批里有多少条本周要交货？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "p39-079"
+  },
+  {
+    "question": "只显示紧急的采购项有哪些？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "紧急",
+      "count": 0
+    },
+    "id": "p39-080"
+  },
+  {
+    "question": "所有项目的供应商履约情况",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-081"
+  },
+  {
+    "question": "这批里下周交货的有哪些？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "p39-082"
+  },
+  {
+    "question": "请列出紧急的明细？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "紧急",
+      "count": 0
+    },
+    "id": "p39-083"
+  },
+  {
+    "question": "云海还有多少条采购未完成呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "云海",
+      "count": 1
+    },
+    "id": "p39-084"
+  },
+  {
+    "question": "其中哪些是下周到期的？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "p39-085"
+  },
+  {
+    "question": "这里面下周交货的有哪些？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "p39-086"
+  },
+  {
+    "question": "请问云海哪些外购件尚未完成呢？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "云海",
+      "count": 1
+    },
+    "id": "p39-087"
+  },
+  {
+    "question": "这批里有多少条下周要交货？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "p39-088"
+  },
+  {
+    "question": "这些下周交货的有哪些？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "p39-089"
+  },
+  {
+    "question": "需要关注的物料？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "需要关注",
+      "count": 2
+    },
+    "id": "p39-090"
+  },
+  {
+    "question": "这里面哪些是本周到期的？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "p39-091"
+  },
+  {
+    "question": "批量改采购完成状态",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-092"
+  },
+  {
+    "question": "这里面哪些会影响下周交付？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "p39-093"
+  },
+  {
+    "question": "只显示正常跟进的有哪些？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "正常跟进",
+      "count": 1
+    },
+    "id": "p39-094"
+  },
+  {
+    "question": "其中哪些要在下周交付？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "p39-095"
+  },
+  {
+    "question": "帮我看看需要关注的外购件？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "需要关注",
+      "count": 2
+    },
+    "id": "p39-096"
+  },
+  {
+    "question": "其中正常跟进的采购项有哪些？",
+    "context": [
+      "项目风险分析"
+    ],
+    "group": "tier",
+    "expected": {
+      "tier": "正常跟进",
+      "count": 1
+    },
+    "id": "p39-097"
+  },
+  {
+    "question": "请问星河还有哪些没交？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "星河",
+      "count": 2
+    },
+    "id": "p39-098"
+  },
+  {
+    "question": "帮我看看星河还有多少条采购未完成？",
+    "context": [
+      "供应商履约分析"
+    ],
+    "group": "supplier",
+    "expected": {
+      "supplier": "星河",
+      "count": 2
+    },
+    "id": "p39-099"
+  },
+  {
+    "question": "把外购件按价格降序排列",
+    "context": [],
+    "group": "limit",
+    "expected": {
+      "block": true
+    },
+    "id": "p39-100"
+  }
+]
