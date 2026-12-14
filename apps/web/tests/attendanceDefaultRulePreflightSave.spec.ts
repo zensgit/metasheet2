@@ -276,5 +276,8 @@ describe('default rule save preflight', () => {
     const second = JSON.parse(previewCalls()[1].body || '') as { name: string }
     expect(second.name).toBe(first.name)
     expect(container!.querySelector('[data-default-rule-preflight]')).toBeNull()
+    // A clear recheck must replace the stale "cannot save" status line.
+    expect(container!.textContent).toContain('保存前检查通过，现在可以保存。')
+    expect(container!.textContent).not.toContain('保存前检查：暂不能保存')
   }, 30000)
 })

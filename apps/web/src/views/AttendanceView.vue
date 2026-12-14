@@ -26324,6 +26324,10 @@ async function recheckDefaultRulePreflight(): Promise<void> {
       adminForbidden.value = true
       throw createForbiddenError()
     }
+    // Replace the stale "cannot save" line once nobody blocks the save any more.
+    if (preflight.kind === 'clear') {
+      setStatus(tr('Pre-save check passed. You can save now.', '保存前检查通过，现在可以保存。'))
+    }
   } catch (error: any) {
     setStatusFromError(error, tr('Failed to save rule', '保存规则失败'), 'save-rule')
   } finally {
