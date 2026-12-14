@@ -34,7 +34,7 @@
           </template>
           <template v-else>
             <p data-testid="batch-push-summary">{{ tr(`共 ${plan.groups.length} 组，已下推 ${sentCount} 组。每组对应一个流程。`, `${plan.groups.length} groups; ${sentCount} sent. Each group has one workflow.`) }}</p>
-            <p>{{ plan.workflow?.ownerFieldId ? tr('按各组负责人分派；同组多位负责人共同办理。负责人变化后需重新建立批次。', 'Assign each group to its owners. Multiple owners handle it together. Owner changes require a new batch.') : tr('办理人由所选流程配置决定。下推后，本批次的记录范围和分组保持不变。', 'The selected workflow determines assignees. Batch membership and grouping stay fixed after preview.') }}</p>
+            <p>{{ plan.workflow?.ownerFieldId ? tr('按各组负责人分派，同组多位负责人的办理方式由流程决定。负责人变化后需重新建立批次。', 'Assign each group to its owners. The workflow determines how multiple owners handle it. Owner changes require a new batch.') : tr('办理人由所选流程配置决定。下推后，本批次的记录范围和分组保持不变。', 'The selected workflow determines assignees. Batch membership and grouping stay fixed after preview.') }}</p>
             <label><input type="checkbox" :checked="allUnsentSelected" :disabled="busy || sentCount === plan.groups.length" @change="toggleAll" />{{ tr('选择全部未下推组', 'Select all unsent groups') }}</label>
             <article v-for="group in plan.groups" :key="group.id" class="batch-push-group" :data-group-id="group.id">
               <label><input v-model="selectedGroups" type="checkbox" :value="group.id" :disabled="busy || !!group.instanceId" />
@@ -98,12 +98,12 @@ const selection = ref<string[]>([]); const mode = ref('together'); const groupFi
 const selectedGroups = ref<string[]>([]); const panel = ref<HTMLElement | null>(null)
 let disposed = false; let operationId = ''; let previewFingerprint = ''; let opener: HTMLElement | null = null
 let formGeneration = 0
-let loadedForm: { templateId: string; definitionId: string } | null = null
+let loadedForm: { templateId: string; definitionId: string; independentNodeKeys?: string[] } | null = null
 async function loadWorkflowForm(templateId: string) {
   const own = ++formGeneration
   loadedForm = null
   const response = await props.client.getBatchWorkflowForm(props.sheetId, templateId)
-  if (!disposed && own === formGeneration) loadedForm = { templateId, definitionId: response.definitionId }
+  if (!disposed && own === formGeneration) loadedForm = { templateId, definitionId: response.definitionId, independentNodeKeys: response.independentNodeKeys }
   return response.template
 }
 function pinnedRequest(request: BatchPushForm): BatchPushRequest {
@@ -265,7 +265,8 @@ async function previewSelected(request: BatchPushForm) {
   const previews = await props.client.previewBatchRoute(plan.value.id, [...newIds.value], pinnedRequest(request))
   if (disposed || loadedForm !== form) throw new Error(tr('流程已变化，请重新预览', 'Workflow changed. Preview it again'))
   return { truncated: previews.some(item => item.preview.truncated), route: previews.flatMap(item => item.preview.route.map(node => ({ ...node,
-    nodeKey: `${item.groupId}:${node.nodeKey}`, nodeLabel: `${tr(`第 ${item.position + 1} 组`, `Group ${item.position + 1}`)} · ${node.nodeLabel}`,
+    nodeKey: `${item.groupId}:${node.nodeKey}`,
+    nodeLabel: `${tr(`第 ${item.position + 1} 组`, `Group ${item.position + 1}`)} · ${node.nodeLabel}${form?.independentNodeKeys?.includes(node.nodeKey) ? tr(' · 独立并行', ' · Independent parallel') : ''}`,
   }))) }
 }
 async function closeForm() { if (!busy.value) { ++formGeneration; loadedForm = null; formVisible.value = false; await nextTick(); panel.value?.focus() } }

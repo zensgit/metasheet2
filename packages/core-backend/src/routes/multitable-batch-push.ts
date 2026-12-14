@@ -7,7 +7,9 @@ import { loadDatabaseFreshRecoveryAccess } from '../multitable/recovery-authoriz
 import { resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadRowLevelReadDenyEnabled, ensureRecordWriteAllowed } from '../multitable/permission-service'
 import { deriveRecordPermissions, isFieldWriteForbidden } from '../multitable/permission-derivation'
 import { loadReadableRecordFieldIdsForAccess, buildRecordPatchContext, createManualRecordWriter } from './univer-meta'
-import { BATCH_RESULT_TYPES, allBatchResultFields, effectiveBatchResultFields, emptyBatchResult, validBatchResultValue, type BatchHandlerResults, type BatchResultField } from '../multitable/batch-results'
+import { BATCH_RESULT_TYPES, allBatchResultFields, completedBatchResults, effectiveBatchResultFields, personalBatchResults, type BatchHandlerResults, type BatchResultField } from '../multitable/batch-results'
+import { batchResultChanges, prepareBatchResultReceipt, resultSaveSchema } from '../multitable/batch-result-receipts'
+import { ensureRecordNotLocked, type LockGuardRow } from '../multitable/record-lock'
 import { BATCH_OWNER_FIELD, batchOwnerIds, type BatchWorkflowConfig } from '../multitable/batch-workflow'
 import { loadBatchWorkflowTemplate as workflowTemplate } from '../multitable/batch-workflow-template'
 import { deletePendingBatchConfigProposal, InvalidStoredBatchConfigProposalError, readPendingBatchWorkflowProposal } from '../multitable/batch-config-proposals'
@@ -37,7 +39,6 @@ const resultConfigSchema = z.object({
   definitionId: z.string().uuid().nullable().optional(),
 }).strict()
 const dryRunSchema = sendSchema.extend({ recordIds: z.array(id).min(1).max(20), configVersion: z.number().int().min(0), definitionId: z.string().uuid() }).strict()
-const resultSaveSchema = z.object({ operationId: z.string().uuid(), nodeKey: id, entryEpoch: z.number().int().positive(), rows: z.array(z.object({ id, version: z.number().int().min(0), data: z.record(z.unknown()) }).strict()).min(1).max(500) }).strict()
 const historyQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(50).optional(), cursor: z.string().min(1).max(500).optional() }).strict()
 const historyCursorSchema = z.object({ id: z.string().uuid(), createdAt: z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?[+-]\d{2}(:\d{2})?$/).refine(value => Number.isFinite(Date.parse(value))) }).strict()
 const denied = () => { throw new BatchPushError(403, 'FORBIDDEN', '没有操作这些记录的权限') }
@@ -124,7 +125,7 @@ export function createMultitableBatchPushRoutes(): Router {
     const current = await workflowTemplate(query, request.templateId, userId)
     if (current.definitionId !== request.definitionId) throw new BatchPushError(409, 'BATCH_WORKFLOW_VERSION_CHANGED', '流程已重新发布，请重新读取流程并预览后下推')
   }
-  type ResultGroup = { id: string; sheet_id: string; records: Array<{ id: string }>; result_fields: BatchResultField[]; handler_results?: BatchHandlerResults | null }
+  type ResultGroup = { id: string; sheet_id: string; records: Array<{ id: string; version: number }>; result_fields: BatchResultField[]; handler_results?: BatchHandlerResults | null }
   type StoredConfig = { fields: BatchResultField[]; version: number; workflow: BatchWorkflowConfig; handler_results: BatchHandlerResults | null }
   function checkHandlerConfiguration(config: Pick<StoredConfig, 'handler_results'> | undefined, template: Awaited<ReturnType<typeof workflowTemplate>> | null) {
     if (!config?.handler_results) return
@@ -133,6 +134,13 @@ export function createMultitableBatchPushRoutes(): Router {
   }
   const resultGroup = async (query: BatchQuery, instanceId: string) => (await query(`SELECT g.*,p.sheet_id FROM multitable_batch_push_groups g
     JOIN multitable_batch_pushes p ON p.id=g.push_id WHERE g.instance_id=$1`, [instanceId])).rows[0] as ResultGroup | undefined
+  async function activeResultRound(query: BatchQuery, instanceId: string, actorId: string) {
+    try { return await product.batchResultHandler(query, instanceId, actorId) }
+    catch (error) {
+      if (![403, 409].includes((error as { statusCode?: number }).statusCode ?? 0)) throw error
+      return null
+    }
+  }
   async function resultAuthority(req: Request, query: BatchQuery, group: ResultGroup, ids: string[]) {
     const source = await loadBatchSources(query, await actor(req), group.sheet_id, ids, false)
     const auth = await resolveSheetCapabilitiesForAccess(query, group.sheet_id, source.access)
@@ -288,6 +296,7 @@ export function createMultitableBatchPushRoutes(): Router {
         })
         const resultFields = presentFields(config?.fields ?? [])
         const handlerResultSteps = template.template.approvalGraph.nodes.filter(node => node.type === 'handler').map(node => ({ nodeKey: node.key, nodeName: node.name,
+          ...(node.config?.handlerWorkMode === 'independent' ? { independent: true } : {}),
           fields: presentFields(effectiveBatchResultFields({ result_fields: config?.fields ?? [], handler_results: config?.handler_results }, node.key)) }))
         if (resultFields.length && !template.template.approvalGraph.nodes?.some(node => node.type === 'handler')) throw new BatchPushError(400, 'BATCH_HANDLER_REQUIRED', '已配置结果列，请选择包含办理环节的流程')
         const groups = []
@@ -346,61 +355,63 @@ export function createMultitableBatchPushRoutes(): Router {
       if (!storedGroup) return missing()
       const group = { ...storedGroup, result_fields: effectiveBatchResultFields(storedGroup, input.nodeKey) }
       await loadBatchSources(query, access, group.sheet_id, group.records.map(row => row.id), false)
-      if (!group.result_fields.length || input.rows.some(row => !group.records.some(member => member.id === row.id))) throw new BatchPushError(400, 'BATCH_RESULT_SCOPE', '请选择本批记录和已配置的结果列')
+      if (input.rows.some(row => !group.records.some(member => member.id === row.id))) throw new BatchPushError(400, 'BATCH_RESULT_SCOPE', '请选择本批记录和已配置的结果列')
+      // Choose a write path from the frozen graph only. The transaction checks the seat and mode again.
+      const active = await activeResultRound(query, req.params.instanceId, access.userId!)
+      if (active?.nodeKey === input.nodeKey && !active.independent && !group.result_fields.length) throw new BatchPushError(400, 'BATCH_RESULT_SCOPE', '请选择本批记录和已配置的结果列')
       const updated: string[] = []; const failed: Array<{ recordId: string; reason: string; code: string }> = []
       const historyBatchId = randomUUID()
       for (const row of input.rows) {
-        const receiptRequest = JSON.stringify({ instanceId: req.params.instanceId, nodeKey: input.nodeKey, entryEpoch: input.entryEpoch, version: row.version, data: row.data })
-        const replay = async (q: BatchQuery) => {
-          const saved = (await q(`SELECT actor_id,group_id,request=$3::jsonb AS matches FROM multitable_batch_results WHERE operation_id=$1 AND record_id=$2`, [input.operationId, row.id, receiptRequest])).rows[0] as { actor_id: string; group_id: string; matches: boolean } | undefined
-          if (!saved) return false
-          if (!saved.matches || saved.actor_id !== access.userId || saved.group_id !== group.id) throw new BatchPushError(409, 'BATCH_RESULT_REQUEST_CHANGED', '此保存请求已使用，请重新预览')
-          return true
-        }
+        const receipt = prepareBatchResultReceipt(req.params.instanceId, group.id, access.userId!, input, row)
         try {
           // An exact receipt can be recovered even after the seat completed. Read permission is
           // still required above; it reports the prior commit and never executes a new write.
-          if (await replay(query)) { updated.push(row.id); continue }
-          const fieldIds = Object.keys(row.data)
-          if (fieldIds.length !== group.result_fields.length || fieldIds.some(id => !group.result_fields.some(field => field.id === id))) throw new BatchPushError(400, 'BATCH_RESULT_SCOPE', '请填写已配置的结果列')
-          if (group.result_fields.some(field => field.required && emptyBatchResult(row.data[field.id]))) throw new BatchPushError(422, 'BATCH_RESULT_REQUIRED', '请填写每条记录的必填结果')
-          if (group.result_fields.some(field => !validBatchResultValue(field.type, row.data[field.id]))) throw new BatchPushError(400, 'BATCH_RESULT_TYPE', '结果值与字段类型不符')
+          if (await receipt.replay(query)) { updated.push(row.id); continue }
+          if (!active || active.nodeKey !== input.nodeKey || active.entryEpoch !== input.entryEpoch) throw new BatchPushError(409, 'BATCH_HANDLER_CHANGED', '办理环节已变化，请重新读取')
           const before = await resultAuthority(req, query, group, [row.id])
           if (!before.editable.includes(row.id)) denied()
           const recordPermissionScopes = new Map(before.grants)
-          await createManualRecordWriter(req).patchRecords({
+          const writer = createManualRecordWriter(req)
+          const changesByRecord = batchResultChanges(row, group.result_fields, !!active.independent, before.ctx.fieldById)
+          const preWriteGuard = async (q: BatchQuery) => {
+            const sheet = (await q('SELECT base_id FROM meta_sheets WHERE id=$1', [group.sheet_id])).rows[0] as { base_id: string } | undefined
+            if (!sheet) missing()
+            // Match the canonical base → sheet → actor → grants → row-auth lock order.
+            // Keep authority stable while waiting for the instance/record locks and committing.
+            await lockRecordLinkMultiTargetAuthorityPhasedOnQuery(q, { userId: access.userId!, targets: [{ baseId: sheet!.base_id, sheetId: group.sheet_id }] })
+            await acquireRecordLinkRowAuthLockOnQuery(q, group.sheet_id, row.id)
+            await q('SELECT id FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[]) ORDER BY id FOR SHARE', [group.sheet_id, group.result_fields.map(field => field.id)])
+            const round = await product.batchResultHandler(q, req.params.instanceId, access.userId!, true)
+            if (round.nodeKey !== input.nodeKey || round.entryEpoch !== input.entryEpoch || round.independent !== active.independent) throw new BatchPushError(409, 'BATCH_HANDLER_CHANGED', '办理环节已变化，请重新读取')
+            if (round.independent) {
+              const record = (await q('SELECT version,locked,locked_by,created_by FROM meta_records WHERE sheet_id=$1 AND id=$2 FOR SHARE', [group.sheet_id, row.id])).rows[0] as (LockGuardRow & { version: number }) | undefined
+              if (!record) return missing()
+              ensureRecordNotLocked(access.userId!, record, () => new RecordValidationError('Record is locked', 'FORBIDDEN'))
+              if (Number(record.version) !== row.version) throw new VersionConflictError(row.id, Number(record.version))
+            }
+            const fresh = await resultAuthority(req, q, group, [row.id])
+            if (!fresh.editable.includes(row.id) || (!fresh.source.access.isAdminRole && !hasPermission(fresh.source.access.permissions, 'approvals:act'))) denied()
+            recordPermissionScopes.clear()
+            for (const [id, scope] of fresh.grants) recordPermissionScopes.set(id, scope)
+            if (group.result_fields.some(field => JSON.stringify(fresh.ctx.fieldById.get(field.id)) !== JSON.stringify(before.ctx.fieldById.get(field.id)))) throw new BatchPushError(409, 'BATCH_RESULT_FIELD_CHANGED', '字段设置已变化，请重新读取后确认')
+            // Instance locking serializes row saves with completing/transferring the handler seat.
+            if (await receipt.replay(q)) throw new BatchPushError(409, 'BATCH_RESULT_REPLAY', '此记录已保存')
+            if (round.independent) await writer.validateChanges({ sheetId: group.sheet_id, fieldById: fresh.ctx.fieldById, changesByRecord })
+            await receipt.insert(q, !!round.independent)
+          }
+          if (active.independent) await pool.transaction(({ query }) => preWriteGuard(query))
+          else await writer.patchRecords({
             sheetId: group.sheet_id, actorId: access.userId!, fields: before.ctx.fields,
             visiblePropertyFields: before.ctx.readableEchoFields, visiblePropertyFieldIds: before.ctx.readableEchoFieldIds,
             attachmentFields: before.ctx.attachmentFields, fieldById: before.ctx.fieldById,
             capabilities: before.auth.capabilities, sheetScope: before.auth.sheetScope, access: before.source.access, batchId: historyBatchId,
-            recordPermissionScopes,
-            changesByRecord: new Map([[row.id, Object.entries(row.data).map(([fieldId, value]) => ({ fieldId, value, expectedVersion: row.version }))]]),
-            async preWriteGuard(q) {
-              const sheet = (await q('SELECT base_id FROM meta_sheets WHERE id=$1', [group.sheet_id])).rows[0] as { base_id: string } | undefined
-              if (!sheet) missing()
-              // Match the canonical base → sheet → actor → grants → row-auth lock order.
-              // Keep authority stable while waiting for the instance/record locks and committing.
-              await lockRecordLinkMultiTargetAuthorityPhasedOnQuery(q, { userId: access.userId!, targets: [{ baseId: sheet!.base_id, sheetId: group.sheet_id }] })
-              await acquireRecordLinkRowAuthLockOnQuery(q, group.sheet_id, row.id)
-              await q('SELECT id FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[]) ORDER BY id FOR SHARE', [group.sheet_id, group.result_fields.map(field => field.id)])
-              const round = await product.batchResultHandler(q, req.params.instanceId, access.userId!, true)
-              const fresh = await resultAuthority(req, q, group, [row.id])
-              if (!fresh.editable.includes(row.id) || (!fresh.source.access.isAdminRole && !hasPermission(fresh.source.access.permissions, 'approvals:act'))) denied()
-              recordPermissionScopes.clear()
-              for (const [id, scope] of fresh.grants) recordPermissionScopes.set(id, scope)
-              if (group.result_fields.some(field => JSON.stringify(fresh.ctx.fieldById.get(field.id)) !== JSON.stringify(before.ctx.fieldById.get(field.id)))) throw new BatchPushError(409, 'BATCH_RESULT_FIELD_CHANGED', '字段设置已变化，请重新读取后确认')
-              if (round.nodeKey !== input.nodeKey || round.entryEpoch !== input.entryEpoch) throw new BatchPushError(409, 'BATCH_HANDLER_CHANGED', '办理环节已变化，请重新读取')
-              // Instance locking serializes row saves with completing/transferring the handler seat.
-              if (await replay(q)) throw new BatchPushError(409, 'BATCH_RESULT_REPLAY', '此记录已保存')
-              await q(`INSERT INTO multitable_batch_results(operation_id,record_id,group_id,node_key,entry_epoch,actor_id,request)
-                VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)`, [input.operationId, row.id, group.id, round.nodeKey, round.entryEpoch, access.userId, receiptRequest])
-            },
+            recordPermissionScopes, changesByRecord, preWriteGuard,
           })
           updated.push(row.id)
         } catch (error) {
           // The receipt and source write share one transaction. Post-commit delivery errors or
           // duplicate concurrent requests recover this receipt instead of writing twice.
-          if (await replay(query)) { updated.push(row.id); continue }
+          if (await receipt.replay(query)) { updated.push(row.id); continue }
           const code = error instanceof BatchPushError ? error.code : error instanceof VersionConflictError ? 'VERSION_CONFLICT' : error instanceof RecordFieldForbiddenError ? error.code : error instanceof RecordValidationError ? error.code : 'BATCH_RESULT_FAILED'
           const reason = error instanceof BatchPushError ? error.message : error instanceof VersionConflictError ? '记录已变化，请重新读取后确认' : '保存失败，请核对字段类型、记录锁和办理权限'
           failed.push({ recordId: row.id, reason, code })
@@ -596,27 +607,31 @@ export function createMultitableBatchPushRoutes(): Router {
         const access = await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!)
         if (!access.userId || (!access.isAdminRole && !hasPermission(access.permissions, 'approvals:read'))) denied()
         if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId))) missing()
-        const group = (await query(`SELECT g.*,p.sheet_id FROM multitable_batch_push_groups g
-          JOIN multitable_batch_pushes p ON p.id=g.push_id WHERE g.instance_id=$1`, [req.params.instanceId])).rows[0] as (import('../multitable/batch-push').BatchGroup & { sheet_id: string }) | undefined
+        const group = await resultGroup(query, req.params.instanceId)
         if (!group) return null
         const source = await loadBatchSources(query, requestAccess, group.sheet_id, group.records.map(record => record.id), false)
-        const results = await resultGroup(query, req.params.instanceId)
+        const round = access.isAdminRole || hasPermission(access.permissions, 'approvals:act')
+          ? await activeResultRound(query, req.params.instanceId, access.userId!) : null
+        const scoped = { ...group, result_fields: round ? effectiveBatchResultFields(group, round.nodeKey)
+          : [...new Map(allBatchResultFields(group).map(field => [field.id, field])).values()] }
         let handling = null
-        if (results && allBatchResultFields(results).length) {
-          let round = null
-          if (access.isAdminRole || hasPermission(access.permissions, 'approvals:act')) {
-            try { round = await product.batchResultHandler(query, req.params.instanceId, access.userId!) }
-            catch (error) { if (![403, 409].includes((error as { statusCode?: number }).statusCode ?? 0)) throw error }
-          }
-          const scoped = { ...results, result_fields: round ? effectiveBatchResultFields(results, round.nodeKey) : [...new Map(allBatchResultFields(results).map(field => [field.id, field])).values()] }
-          const authority = await resultAuthority(req, query, scoped, results.records.map(row => row.id))
-          const saved = round ? (await query('SELECT DISTINCT record_id FROM multitable_batch_results WHERE group_id=$1 AND node_key=$2 AND entry_epoch=$3', [results.id, round.nodeKey, round.entryEpoch])).rows as Array<{ record_id: string }> : []
-          if (scoped.result_fields.length) handling = { fields: authority.ctx.readableEchoFields.filter(field => scoped.result_fields.some(result => result.id === field.id)),
-            requiredFieldIds: scoped.result_fields.filter(field => field.required && authority.ctx.readableEchoFieldIds.has(field.id)).map(field => field.id),
-            round, editableRecordIds: round ? authority.editable : [], savedRecordIds: saved.map(row => row.record_id),
+        let readable = source.fields
+        if (scoped.result_fields.length || round?.independent) {
+          const authority = await resultAuthority(req, query, scoped, group.records.map(row => row.id))
+          readable = source.fields.filter(field => authority.ctx.readableEchoFieldIds.has(field.id))
+          const saved = round && !round.independent ? (await query('SELECT DISTINCT record_id FROM multitable_batch_results WHERE group_id=$1 AND node_key=$2 AND entry_epoch=$3', [group.id, round.nodeKey, round.entryEpoch])).rows as Array<{ record_id: string }> : []
+          const progress = round?.independent
+            ? await personalBatchResults(query, group, readable, round.nodeKey, round.entryEpoch, access.userId!)
+            : { savedRecordIds: saved.map(row => row.record_id) }
+          const fields = authority.ctx.readableEchoFields.filter(field => scoped.result_fields.some(result => result.id === field.id && result.type === field.type))
+          handling = { fields,
+            requiredFieldIds: scoped.result_fields.filter(field => field.required && fields.some(current => current.id === field.id)).map(field => field.id),
+            round: round ? { nodeKey: round.nodeKey, entryEpoch: round.entryEpoch } : null, editableRecordIds: round ? authority.editable : [], ...progress,
             blockedReason: round && !authority.fieldsWritable ? 'result_fields_unavailable' : round && !authority.editable.length ? 'source_write_denied' : null }
         }
+        const independentResults = await completedBatchResults(query, req.params.instanceId, group, readable)
         return { groupId: group.id, sheetId: group.sheet_id, fields: source.fields, rows: source.rows, handling,
+          ...(independentResults.length ? { independentResults } : {}),
           changedRecordIds: source.rows.filter(row => group.records.find(record => record.id === row.id)?.version !== row.version).map(row => row.id) }
       })
       return res.json({ ok: true, data })

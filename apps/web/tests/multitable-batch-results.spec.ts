@@ -2,6 +2,8 @@ import { createApp, h, nextTick, reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { multitableClient } from '../src/multitable/api/client'
 import { useLocale } from '../src/composables/useLocale'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
+import * as directory from '../src/approvals/api'
 import type { BatchPushContext, BatchResultConfig } from '../src/multitable/api/batch-push'
 import BatchResultEditor from '../src/views/approval/BatchResultEditor.vue'
 import MetaBatchResultConfig from '../src/multitable/components/MetaBatchResultConfig.vue'
@@ -16,6 +18,12 @@ function context(): BatchPushContext {
     rows: ['a', 'b'].map(id => ({ id, version: 1, data: { name: id, result: 'Ready', count: 0, done: false } })),
     handling: { fields: [{ id: 'result', name: 'Result', type: 'longText' }, { id: 'count', name: 'Count', type: 'number' }, { id: 'done', name: 'Done', type: 'boolean' }], requiredFieldIds: ['result', 'count', 'done'], round: { nodeKey: 'handle', entryEpoch: 1 }, editableRecordIds: ['a', 'b'], savedRecordIds: [] },
   }
+}
+function independentContext(overrides: Partial<NonNullable<BatchPushContext['handling']>> = {}) {
+  const data = context()
+  data.fields.push({ id: 'result', name: 'Result', type: 'longText' })
+  data.handling = { ...data.handling!, independent: true, ...overrides }
+  return data
 }
 function mountEditor(data = context()) {
   const props = reactive({ instanceId: 'instance', context: data, isZh: false })
@@ -462,7 +470,166 @@ describe('batch context and result editor integration', () => {
   })
 })
 
+describe('independent batch results', () => {
+  it('starts with blank personal answers, skips a single row and keeps the other draft and its selection', async () => {
+    const save = vi.spyOn(multitableClient, 'saveBatchResults').mockResolvedValueOnce({ updated: ['a'], failed: [] })
+      .mockResolvedValueOnce({ updated: ['b'], failed: [] })
+    const afterSkip = independentContext({ skippedRecordIds: ['a'], personalOperationIds: { a: 'first' } })
+    const afterSave = independentContext({
+      skippedRecordIds: ['a'], savedRecordIds: ['b'], personalResults: { b: { result: 'Mine', count: 0, done: false } },
+    })
+    vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValueOnce(afterSkip).mockResolvedValueOnce(afterSave)
+    mountEditor(independentContext())
+    await flush()
+    expect(resultInput('a').value).toBe('')
+    expect(document.querySelector<HTMLSelectElement>('[data-result-row="b"] select')!.value).toBe('')
+    expect(document.body.textContent).not.toContain('Save results to table')
+    await editResult('b', 'Mine')
+    await select('[data-result-row="b"] select', 'false')
+    const count = document.querySelector<HTMLInputElement>('[data-result-row="b"] input[type="number"]')!
+    count.value = '0'
+    count.dispatchEvent(new Event('input', { bubbles: true }))
+    await click('Skip')
+    expect(save.mock.calls[0][1].rows).toEqual([{ id: 'a', version: 1, skip: true, data: {} }])
+    expect(resultInput('b').value).toBe('Mine')
+    expect(document.body.textContent).toContain('Saved 0, skipped 1.')
+    await click('Save my results')
+    expect(save.mock.calls[1][1].rows).toEqual([{ id: 'b', version: 1, data: { result: 'Mine', count: 0, done: false } }])
+    expect(document.body.textContent).toContain('My progress 2 / 2')
+    expect(button('Save my results').disabled).toBe(true)
+  })
+
+  it('restores only my receipts, replaces a skip with a new answer and clears prior answers on a new round', async () => {
+    const initial = independentContext({
+      savedRecordIds: ['a'], skippedRecordIds: ['b'],
+      personalResults: { a: { result: 'My saved result' } }, personalOperationIds: { a: 'saved', b: 'skipped' },
+    })
+    const save = vi.spyOn(multitableClient, 'saveBatchResults').mockResolvedValue({ updated: ['b'], failed: [] })
+    vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValue(independentContext({
+      savedRecordIds: ['a', 'b'], personalResults: { a: { result: 'My saved result' }, b: { result: 'Correction' } },
+    }))
+    const props = mountEditor(initial)
+    await flush()
+    expect(button('Save my results').disabled).toBe(true)
+    expect(resultInput('a').value).toBe('My saved result')
+    expect(resultInput('b').value).toBe('')
+    await editResult('b', 'Correction')
+    expect(document.body.textContent).toContain('My progress 1 / 2')
+    await click('Save my results')
+    expect(save.mock.calls[0][1].rows).toEqual([{ id: 'b', previousOperationId: 'skipped', version: 1, data: { result: 'Correction', count: null, done: null } }])
+    expect(document.body.textContent).toContain('Saved 2, skipped 0.')
+    props.context = independentContext({ round: { nodeKey: 'handle', entryEpoch: 2 } })
+    await flush()
+    expect(resultInput('b').value).toBe('')
+    expect(document.body.textContent).toContain('My progress 0 / 2')
+  })
+
+  it('keeps a draft bound to its original personal receipt until explicit conflict reload', async () => {
+    const original = independentContext({ personalOperationIds: { a: 'older' }, savedRecordIds: ['a', 'b'] })
+    const newer = independentContext({
+      personalOperationIds: { a: 'newer' }, savedRecordIds: ['a', 'b'],
+      personalResults: { a: { result: 'Other tab', count: 2, done: true } },
+    })
+    newer.rows[0].version = 4
+    const save = vi.spyOn(multitableClient, 'saveBatchResults').mockResolvedValue({ updated: [], failed: [{ recordId: 'a', reason: 'Reload', code: 'VERSION_CONFLICT' }] })
+    vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValue(newer)
+    const props = mountEditor(original)
+    await editResult('a', 'Draft')
+    props.context = newer
+    await flush()
+    await click('Save my results')
+    expect(save.mock.calls[0][1].rows).toEqual([{ id: 'a', version: 1, previousOperationId: 'older', data: { result: 'Draft', count: null, done: null } }])
+    await click('Reload unsuccessful records to edit')
+    await click('Save my results')
+    expect(save.mock.calls[1][1].rows).toEqual([{ id: 'a', version: 4, previousOperationId: 'newer', data: { result: 'Draft', count: 2, done: true } }])
+  })
+
+  it('can confirm or bulk skip with no fields and retry only failed skips while permission is still available', async () => {
+    const empty = { fields: [], requiredFieldIds: [] }
+    const save = vi.spyOn(multitableClient, 'saveBatchResults')
+      .mockResolvedValueOnce({ updated: ['a'], failed: [{ recordId: 'b', reason: 'Reload', code: 'VERSION_CONFLICT' }] })
+      .mockResolvedValueOnce({ updated: ['b'], failed: [] })
+      .mockResolvedValueOnce({ updated: ['a', 'b'], failed: [] })
+    const partial = independentContext({ ...empty, skippedRecordIds: ['a'] })
+    const skipped = independentContext({ ...empty, skippedRecordIds: ['a', 'b'], personalOperationIds: { a: 'one', b: 'two' } })
+    vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValueOnce(partial).mockResolvedValueOnce(skipped)
+      .mockResolvedValueOnce(independentContext({ ...empty, savedRecordIds: ['a', 'b'] }))
+    const props = mountEditor(independentContext(empty))
+    await flush()
+    expect(document.body.textContent).not.toContain('Bulk fill results')
+    await click('Skip selected')
+    const request = save.mock.calls[0][1]
+    expect(request.rows).toEqual(['a', 'b'].map(id => ({ id, version: 1, skip: true, data: {} })))
+    props.context = independentContext({ ...empty, editableRecordIds: ['a'], skippedRecordIds: ['a'] })
+    await flush()
+    expect(button('Retry unsuccessful records only').disabled).toBe(true)
+    props.context = partial
+    await flush()
+    await click('Retry unsuccessful records only')
+    expect(save.mock.calls[1][1]).toEqual({ ...request, rows: [request.rows[1]] })
+    expect(document.body.textContent).toContain('Saved 0, skipped 2.')
+    document.querySelector<HTMLInputElement>('.batch-results__actions input')!.click()
+    await flush()
+    await click('Confirm selected')
+    expect(save.mock.calls[2][1].rows).toEqual([
+      { id: 'a', version: 1, data: {}, previousOperationId: 'one' },
+      { id: 'b', version: 1, data: {}, previousOperationId: 'two' },
+    ])
+  })
+
+  it('drops personal drafts on a session switch even if the instance and step stay the same', async () => {
+    const prior = localStorage.getItem('auth_token')
+    const load = vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValue(independentContext())
+    try {
+      mountBatchContext()
+      await flush()
+      await editResult('a', 'Private draft')
+      localStorage.setItem('auth_token', 'another-session')
+      notifyAuthPrincipalChange()
+      await flush()
+      expect(load).toHaveBeenCalledTimes(2)
+      expect(resultInput('a').value).toBe('')
+    } finally {
+      if (prior === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', prior)
+    }
+  })
+
+  it('shows completed responses by person and round alongside the unmodified source, without raw identifiers', async () => {
+    vi.spyOn(directory, 'resolveApprovalDirectoryUsers').mockResolvedValue([{ id: 'private-user', name: 'Alex' }])
+    const data = independentContext({ round: null })
+    data.independentResults = [1, 2].map(entryEpoch => ({
+      nodeKey: 'private-node', nodeName: 'Review', entryEpoch, actorId: entryEpoch === 1 ? 'private-user' : 'other-user',
+      rows: [{ id: 'b', skip: true, data: {} }, { id: 'a', data: { result: 'Individual answer', hidden: 'Redacted text' } }],
+    }))
+    vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValue(data)
+    mountBatchContext()
+    await flush()
+    expect(document.querySelector('[data-testid="batch-result-editor"]')).toBeNull()
+    const reports = document.querySelectorAll('[data-testid="batch-independent-results"] details')
+    expect(reports).toHaveLength(2)
+    expect(reports[0].textContent).toContain('Review · Round 1 · Alex')
+    expect(reports[1].textContent).toContain('Review · Round 2 · Handler 2')
+    expect(reports[0].textContent).toContain('Saved 1, skipped 1')
+    expect(reports[0].querySelector('tbody td')!.textContent).toBe('2')
+    expect(reports[0].textContent).toContain('Individual answer')
+    expect(document.body.textContent).toContain('Ready')
+    expect(document.body.textContent).not.toMatch(/private-node|private-user|other-user|Redacted text/)
+  })
+})
+
 describe('published workflow result column overrides', () => {
+  it('marks independent steps and explains how empty personal results work', async () => {
+    const { template } = configApi({ version: 4, fields: [], workflow })
+    const published = definition('published')
+    Object.assign(published.template.approvalGraph.nodes[0], { config: { handlerWorkMode: 'independent' } })
+    template.mockResolvedValueOnce(published)
+    await mountConfig()
+    expect(document.body.textContent).toContain('first handler · Independent parallel handling')
+    expect(document.querySelector(mode(1))!.textContent).toContain('Confirm or skip only')
+    expect(document.querySelector(mode(2))!.textContent).toContain('No results')
+  })
+
   const fields = [{ id: 'result', type: 'longText', required: true }]
   it('roundtrips inherited, custom and no-result steps and dirties rehearsal when an override changes', async () => {
     const { save } = configApi({ version: 3, fields, workflow })

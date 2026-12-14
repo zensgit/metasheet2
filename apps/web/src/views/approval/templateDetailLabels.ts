@@ -87,6 +87,9 @@ export const ZH = {
   colRuleSummary: '规则说明',
 
   approvalGraphHeading: '审批流程',
+  serialHandling: '串行办理',
+  independentHandling: '独立并行',
+  sharedHandling: '多人共同办理',
   emptyApprovalNodes: '暂无审批节点',
 
   versionHistoryHeading: '版本历史',
@@ -188,6 +191,9 @@ export const EN: Record<keyof typeof ZH, string> = {
   colRuleSummary: 'Rule summary',
 
   approvalGraphHeading: 'Approval flow',
+  serialHandling: 'Sequential handling',
+  independentHandling: 'Independent parallel handling',
+  sharedHandling: 'Joint handling',
   emptyApprovalNodes: 'No approval nodes yet',
 
   versionHistoryHeading: 'Version history',

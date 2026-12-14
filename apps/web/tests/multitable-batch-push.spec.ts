@@ -89,6 +89,20 @@ describe('batch push selection and recovery', () => {
     expect(client.previewBatchRoute).toHaveBeenCalledWith('plan', ['A', 'B'], expect.objectContaining({ definitionId: 'published-definition' }))
     expect(client.sendBatchPushGroup).not.toHaveBeenCalled()
   })
+  it('labels independent handling in the preview for the selected publication only', async () => {
+    const { client } = setup()
+    const form = { definitionId: 'published-definition', independentNodeKeys: ['review'], template: { id: 'template', activeVersionId: 'published', latestVersionId: 'draft', servedVersionId: 'published', formFields: [] } }
+    client.getBatchWorkflowForm.mockResolvedValueOnce(form)
+    const previewBatchRoute = client.previewBatchRoute as unknown as ReturnType<typeof vi.fn>
+    previewBatchRoute.mockResolvedValue([{ groupId: 'A', position: 0, preview: { truncated: false, route: [{ nodeKey: 'review', nodeLabel: 'Review' }] } }])
+    await click('Push selected records (2)'); await click('Preview batches'); await click('Choose workflow and push (2 groups)')
+    const dialog = dialogState.props!
+    const body = { templateId: 'template', formData: {} }
+    await dialog.loadTemplate('template')
+    expect((await dialog.previewBatch(body)).route[0].nodeLabel).toBe('Group 1 · Review · Independent parallel')
+    await dialog.loadTemplate('template')
+    expect((await dialog.previewBatch(body)).route[0].nodeLabel).toBe('Group 1 · Review')
+  })
   it('defaults to a single batch and snapshots the selection before a grid refresh', async () => {
     const { client, props } = setup()
     await click('Push selected records (2)')

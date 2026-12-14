@@ -20,7 +20,7 @@ export function batchOwnerIds(values: unknown[]): string[] {
 }
 /** Only dedicated handler sources consume this field; handlers cannot overwrite it. */
 export function supportsBatchOwners(schema: { fields?: Array<{ id: string; type: string; props?: { selection?: string } }> }, graph: {
-  nodes?: Array<{ type: string; config?: { handlerMode?: string; assigneeSources?: Array<{ kind: string; fieldId?: string }>; fieldPermissions?: Array<{ fieldId: string; access: string }> } }>
+  nodes?: Array<{ type: string; config?: { handlerMode?: string; handlerWorkMode?: string; assigneeSources?: Array<{ kind: string; fieldId?: string }>; fieldPermissions?: Array<{ fieldId: string; access: string }> } }>
   policy?: { handlerDedup?: string }
 }): boolean {
   if (!schema.fields?.some(field => field.id === BATCH_OWNER_FIELD && field.type === 'user' && field.props?.selection === 'multi')) return false

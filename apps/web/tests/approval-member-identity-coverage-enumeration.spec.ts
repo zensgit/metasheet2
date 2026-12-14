@@ -460,16 +460,22 @@ const ALLOWLIST: AllowlistEntry[] = [
   ]),
   ...group('VALUES-FREE-FIXED', 'Batch source cell lookup uses a schema field ID; valueText routes person/user/createdBy/modifiedBy values through formatUserFieldValue and the directory resolver, with an unknown-user fallback. Mounted coverage below checks missing and resolved names.', [
     ['src/views/approval/BatchPushContext.vue', '{{ valueText(row.data[field.id], field.type) }}'],
+    ['src/views/approval/BatchPushContext.vue', "{{ row.skip ? '—' : valueText(row.data[field.id], field.type) }}"],
   ]),
   ...group('OUT-OF-SCOPE', 'Result column schema ID is tested for requiredness; the heading renders the authored column name and a required marker.', [
     ['src/views/approval/BatchResultEditor.vue', "{{ field.name }}{{ handling.requiredFieldIds.includes(field.id) ? ' *' : '' }}"],
   ]),
-  ...group('OUT-OF-SCOPE', 'Batch record ID is only a saved/editable lookup key; the returned text is the fixed Saved/Unsaved/Read only status.', [
-    ['src/views/approval/BatchResultEditor.vue', "{{ saved.has(row.id) ? tr('已回表', 'Saved') : tr('待保存', 'Unsaved') }}"],
+  ...group('OUT-OF-SCOPE', 'Batch record IDs index row numbers and fixed Saved, Skipped or Unsaved statuses. Only a number, placeholder or status reaches the page.', [
+    ['src/views/approval/BatchPushContext.vue', "{{ recordNumbers.get(row.id) ?? '—' }}"],
+    ['src/views/approval/BatchResultEditor.vue', '{{ rowStatus(row.id) }}'],
   ]),
   ...group('OUT-OF-SCOPE', 'Template entity IDs construct editor navigation URLs; they are not member identities or displayed person labels.', [
     ['src/views/approval/SimpleWorkflowView.vue', 'router.push(`/approval-templates/${route.params.id}/edit`)'],
     ['src/views/approval/TemplateDetailView.vue', 'router.push(`/approval-templates/${template.id}/simple-edit`)'],
+  ]),
+  ...group('OUT-OF-SCOPE', 'Workflow step keys group radio buttons when steps move and select a localized mode label on the timeline. Neither renders a member identity.', [
+    ['src/views/approval/SimpleWorkflowView.vue', ':name="`work-mode-${step.id}`"'],
+    ['src/views/approval/TemplateDetailView.vue', '{{ handlerModeLabels.get(node.key) }}'],
   ]),
   ...group('OUT-OF-SCOPE', 'Workflow title uses the authored draft name or the fixed untitled-workflow label.', [
     ['src/views/approval/SimpleWorkflowView.vue', "{{ draft.name || '未命名流程' }}"],
@@ -1178,7 +1184,12 @@ describe('generic workflow member identity displays', () => {
   })
 
   it('batch source person and audit fields show directory names or unknown-user labels without stored member IDs', async () => {
-    vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValue(personContext())
+    const context = personContext()
+    context.independentResults = [{
+      actorId: knownId, nodeKey: 'check', entryEpoch: 1,
+      rows: [{ id: 'identity-row', data: { owner: knownId, requester: [unknownId] } }],
+    }]
+    vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValue(context)
     mount(BatchPushContext, { instanceId: 'identity-instance', isZh: false })
     await flush()
     expect(directory.ensureUserNamesResolved).toHaveBeenCalledWith(expect.arrayContaining([knownId, unknownId]))
@@ -1187,6 +1198,9 @@ describe('generic workflow member identity displays', () => {
     names[knownId] = 'Resolved colleague'
     await flush()
     expect(host.textContent).toContain('Resolved colleague')
+    const summary = host.querySelector('[data-testid="batch-independent-results"]')!
+    expect(summary.querySelector('summary')!.textContent).toContain('Resolved colleague')
+    expect(summary.querySelector('tbody')!.textContent).toContain('Unknown user')
     expect(host.textContent).toContain('Unknown user')
     expect(host.textContent).not.toContain('Untrusted stored name')
     expectNoMemberIds()

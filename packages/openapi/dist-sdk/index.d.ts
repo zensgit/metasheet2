@@ -13532,7 +13532,7 @@ export interface paths {
         };
         /**
          * Read the source records and result handling context of an approval
-         * @description Requires approval read access to the instance plus read access to the bound source table and rows. Returns null data for a readable approval without a batch group. Handling reflects the caller's active seat and source write authority when available.
+         * @description Requires approval read access to the instance plus read access to the bound source table and rows. Returns null data for a readable approval without a batch group. Handling reflects the caller's active seat and source write authority. Independent drafts are private to that seat. Completed independent answers are filtered by current read permissions.
          */
         get: {
             parameters: {
@@ -13607,7 +13607,7 @@ export interface paths {
         put?: never;
         /**
          * Save per-record results for the current handler round
-         * @description New writes require source read and write authority for each record and field, approval action authority and the active handler seat. Rows commit independently. An exact receipt retry can report a prior commit after the seat completes if source read access is retained.
+         * @description New writes require source read and write authority for each record and field, approval action authority and the active handler seat. Rows commit separately. Shared handlers write the source. Independent handlers save personal answers or skips without changing source cells or versions. An exact retry can report a prior commit after the seat completes if source read access is retained.
          */
         post: {
             parameters: {
@@ -13624,7 +13624,7 @@ export interface paths {
                 };
             };
             responses: {
-                /** @description Per-row outcomes. Validation, write permission, version and handler-round failures can appear in failed. */
+                /** @description Per-row outcomes. Validation, write permission, version and handler-round failures can appear in failed. A stale personal save returns BATCH_PERSONAL_RESULT_CHANGED for the row. */
                 200: {
                     headers: {
                         [name: string]: unknown;
@@ -13637,7 +13637,7 @@ export interface paths {
                         };
                     };
                 };
-                /** @description Invalid request shape or row outside the group or no result fields for the supplied node */
+                /** @description Invalid request shape or row outside the group or no result fields for a shared node */
                 400: {
                     headers: {
                         [name: string]: unknown;
@@ -24208,6 +24208,23 @@ export interface components {
                 };
             } | null;
         };
+        MultitableBatchIndependentResult: {
+            nodeKey: string;
+            /** @description Handler name from the published definition used by this instance. */
+            nodeName?: string;
+            entryEpoch: number;
+            actorId: string;
+            /** @description Latest answers in source order for this completed seat. Values respect the current read mask and frozen column types. */
+            rows: {
+                id: string;
+                /** @enum {boolean} */
+                skip?: true;
+                /** @description Empty for skips and checks without result columns. */
+                data: {
+                    [key: string]: unknown;
+                };
+            }[];
+        };
         MultitableBatchContext: {
             /** Format: uuid */
             groupId: string;
@@ -24222,6 +24239,8 @@ export interface components {
                 };
             }[];
             changedRecordIds: string[];
+            /** @description Present when independent seats have completed. Pending and transferred-away drafts remain private. */
+            independentResults?: components["schemas"]["MultitableBatchIndependentResult"][];
             handling: {
                 fields: components["schemas"]["MultitableField"][];
                 requiredFieldIds: string[];
@@ -24231,8 +24250,25 @@ export interface components {
                     entryEpoch: number;
                 } | null;
                 editableRecordIds: string[];
-                /** @description Records with a saved result for the active round. */
+                /**
+                 * @description Each handler must save or skip every row separately.
+                 * @enum {boolean}
+                 */
+                independent?: true;
+                /** @description Saved rows for the active round. Independent mode includes only this caller and excludes skips. */
                 savedRecordIds: string[];
+                /** @description Rows skipped by this caller in the current independent round. */
+                skippedRecordIds?: string[];
+                /** @description Current caller's latest answers by record ID for the independent round. Skipped rows are omitted. */
+                personalResults?: {
+                    [key: string]: {
+                        [key: string]: unknown;
+                    };
+                };
+                /** @description Latest operation ID by record ID for this caller's saved and skipped rows. Supply it when replacing a prior answer. */
+                personalOperationIds?: {
+                    [key: string]: string;
+                };
                 /** @enum {string|null} */
                 blockedReason: "result_fields_unavailable" | "source_write_denied" | null;
             } | null;
@@ -24250,7 +24286,17 @@ export interface components {
                 id: string;
                 /** @description Expected current record version. */
                 version: number;
-                /** @description Values keyed by field ID for exactly the result columns effective at this node. */
+                /**
+                 * @description Mark this row skipped in independent mode. Requires empty data.
+                 * @enum {boolean}
+                 */
+                skip?: true;
+                /**
+                 * Format: uuid
+                 * @description Required to replace an existing personal save or skip. Omit on first save and for shared results.
+                 */
+                previousOperationId?: string;
+                /** @description Exactly the effective result columns by field ID. Send an empty object for skips or checks without result columns. */
                 data: {
                     [key: string]: unknown;
                 };
@@ -24300,6 +24346,11 @@ export interface components {
             handlerResultSteps: {
                 nodeKey: string;
                 nodeName: string;
+                /**
+                 * @description Each handler saves or skips each record even if no result columns are mapped.
+                 * @enum {boolean}
+                 */
+                independent?: true;
                 fields: components["schemas"]["MultitableBatchDryRunField"][];
             }[];
             groups: {
@@ -24390,6 +24441,21 @@ export interface components {
             } | null;
             /** @description Whether the viewer's current handler node requires a completion comment. */
             handlerOpinionRequired?: boolean;
+            /**
+             * @description Present when the viewer handles the current step independently.
+             * @enum {string}
+             */
+            handlerWorkMode?: "independent";
+            /** @description Completed independent form answers visible to the viewer, grouped by handler and activation. */
+            independentHandlerResults?: {
+                nodeKey: string;
+                entryEpoch: number;
+                actorId: string;
+                actorName: string;
+                values: {
+                    [key: string]: unknown;
+                };
+            }[];
             /** @description Instance version paired with the viewer's current handler form. */
             version?: number;
             /**

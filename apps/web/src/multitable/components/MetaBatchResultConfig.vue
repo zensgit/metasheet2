@@ -1,7 +1,7 @@
 <template>
   <details ref="panel" class="batch-result-config" @toggle="onToggle">
     <summary>{{ tr('批次下推与办理设置', 'Batch workflow settings') }}</summary>
-    <p>{{ tr('勾选办理人需要填写的列。保存结果时直接回写来源表，全部记录保存后才能完成办理；留空则不要求逐条填写。配置仅用于之后下推的批次。', 'Choose columns for handlers to fill. Saving writes to the source table; every record must be saved before completing the step. Leave empty to disable. Changes apply to future batches only.') }}</p>
+    <p>{{ tr('勾选办理人需要填写的列。串行和共同办理的结果直接回写来源表。独立并行办理的结果按人保存在流程中。配置仅用于之后下推的批次。', 'Choose columns for handlers to fill. Serial and shared steps write to the source table. Independent parallel steps keep each person’s results in the workflow. Changes apply to future batches only.') }}</p>
     <p v-if="loading" role="status">{{ tr('正在读取…', 'Loading…') }}</p>
     <fieldset v-if="config" :disabled="busy || loading">
       <p v-if="proposalInvalid" role="alert" data-testid="batch-config-proposal-invalid">{{ tr('待审方案无法读取，没有载入任何设置。可以选择仅保留表结构来清除它，不会自动套用。', 'The pending proposal could not be read, so nothing was loaded. You can keep only the table structure to clear it. It is not applied automatically.') }}</p>
@@ -47,11 +47,12 @@
           <option v-for="field in personFields" :key="field.id" :value="field.id">{{ field.name }}</option>
         </select>
       </label>
-      <p v-if="ownerFieldId">{{ tr('将按该负责人列分组；同组多位负责人共同办理。下推前可继续勾选需要发送的组。', 'Groups use this owner column. Multiple owners handle a group together. You can select which groups to send.') }}</p>
+      <p v-if="ownerFieldId">{{ tr('将按该负责人列分组，同组多位负责人的办理方式由流程决定。下推前可继续勾选需要发送的组。', 'Groups use this owner column. The workflow determines how multiple owners handle each group. You can select which groups to send.') }}</p>
       <p v-if="ownerFieldId && !templateChecking && !supportsOwners" role="alert">{{ tr('请选择支持“来自批次负责人”的已启用流程，或通过上方入口新建。', 'Select a published workflow supporting batch owners, or create one above.') }}</p>
       <p>{{ tr('默认分组（可选，最多 3 列；留空则选中的记录合为一批）', 'Default grouping (optional, up to 3 columns; empty means one batch)') }}</p>
       <div class="batch-result-config__groups"><label v-for="field in groupFields" :key="field.id"><input v-model="groupFieldIds" type="checkbox" :value="field.id" :disabled="field.id === ownerFieldId || (!groupFieldIds.includes(field.id) && groupFieldIds.length >= 3)" />{{ field.name }}</label><label v-for="id in unavailableGroupIds" :key="id"><input v-model="groupFieldIds" type="checkbox" :value="id" />{{ tr('不可用的分组列', 'Unavailable grouping column') }}</label></div>
-      <h5>{{ tr('默认结果回写列（最多 20 列）', 'Default writeback columns (up to 20)') }}</h5>
+      <h5>{{ tr('默认结果列（最多 20 列）', 'Default result columns (up to 20)') }}</h5>
+      <p v-if="independentSteps.length">{{ tr(`${independentSteps.join('、')} 采用独立并行。每人逐条保存或跳过，未设置结果列时逐条确认或跳过。全员办理后流程继续。`, `${independentSteps.join(', ')} · Independent parallel handling. Each person saves or skips every record, or confirms or skips if there are no result columns. The workflow continues when everyone finishes.`) }}</p>
       <div v-for="choice in fieldChoices(defaultFields)" :key="choice.id" class="batch-result-config__field">
         <label><input type="checkbox" :checked="!!choice.entry" :disabled="!choice.entry && defaultFields.length >= MAX_FIELDS" @change="toggleField(defaultFields, choice)" />{{ choice.label }}</label>
         <label v-if="choice.entry && choice.available"><input v-model="choice.entry.required" type="checkbox" />{{ tr('每条必填', 'Required per record') }}</label>
@@ -68,10 +69,11 @@
         <p>{{ tr('默认列适用于所有办理环节。最多可覆盖 50 个环节，每个列表最多 20 列。', 'Default columns apply to every handler. You can override up to 50 steps, with up to 20 columns per list.') }}</p>
         <div v-for="node in published.handlers" :key="node.key" class="batch-result-config__step">
           <label class="batch-result-config__label">{{ node.name || tr('未命名办理环节', 'Untitled handler') }}
+            <span v-if="node.independent">{{ tr('独立并行', 'Independent parallel') }}</span>
             <select :value="overrides.get(node.key)?.mode ?? 'inherit'" @change="setMode(node.key, $event)">
               <option value="inherit">{{ tr('使用默认列', 'Use default columns') }}</option>
               <option value="custom" :disabled="!overrides.has(node.key) && overrides.size >= MAX_OVERRIDES">{{ tr('自定义结果列', 'Custom columns') }}</option>
-              <option value="none" :disabled="!overrides.has(node.key) && overrides.size >= MAX_OVERRIDES">{{ tr('不填写结果', 'No results') }}</option>
+              <option value="none" :disabled="!overrides.has(node.key) && overrides.size >= MAX_OVERRIDES">{{ node.independent ? tr('仅确认或跳过', 'Confirm or skip only') : tr('不填写结果', 'No results') }}</option>
             </select>
           </label>
           <template v-if="overrides.get(node.key)?.mode === 'custom'">
@@ -96,7 +98,7 @@
     <p v-if="message" role="status">{{ message }}</p>
     <div v-if="config" class="batch-result-config__trial">
       <MtButton data-testid="batch-config-dry-run" :disabled="busy || loading || dirty || configurationBlocked || !selectedIds?.length || selectedIds.length > 20" @click="dryRunOpen = true">{{ tr('试跑选中记录', 'Rehearse selected records') }}</MtButton>
-      <p>{{ dirty ? tr('当前配置有修改，请先保存后试跑。', 'Save your configuration changes before rehearsing.') : tr(`已选 ${selectedIds?.length ?? 0} 条。在表格中勾选 1–20 条记录，可预览分组、接收人和回写列；不会启动流程。`, `${selectedIds?.length ?? 0} selected. Select 1–20 records in the table to preview groups, recipients and writeback columns without starting a workflow.`) }}</p>
+      <p>{{ dirty ? tr('当前配置有修改，请先保存后试跑。', 'Save your configuration changes before rehearsing.') : tr(`已选 ${selectedIds?.length ?? 0} 条。在表格中勾选 1–20 条记录，可预览分组、接收人和结果列，不会启动流程。`, `${selectedIds?.length ?? 0} selected. Select 1–20 records in the table to preview groups, recipients and result columns without starting a workflow.`) }}</p>
     </div>
     <p v-if="error" role="alert">{{ error }} <button :disabled="busy" @click="load">{{ tr('重新读取', 'Reload') }}</button></p>
   </details>
@@ -140,7 +142,9 @@ const templateChecking = ref(false)
 const templateListLoading = ref(false)
 const templateListError = ref('')
 const templateError = ref('')
-const published = ref<{ definitionId: string; handlers: Array<{ key: string; name: string }> } | null>(null)
+type PublishedHandler = { key: string; name: string; independent: boolean }
+const published = ref<{ definitionId: string; handlers: PublishedHandler[] } | null>(null)
+const independentSteps = computed(() => published.value?.handlers.filter(node => node.independent).map(node => node.name) ?? [])
 let templateGeneration = 0
 
 const config = ref<BatchResultConfig | null>(null)
@@ -328,8 +332,8 @@ function apiError(reason: unknown, fallback: string) {
 function reviewNodes(result: { template?: { approvalGraph?: { nodes?: WorkflowReviewNode[] } } } | null): WorkflowReviewNode[] {
   return Array.isArray(result?.template?.approvalGraph?.nodes) ? result.template.approvalGraph.nodes : []
 }
-function publishedHandlers(nodes: readonly WorkflowReviewNode[]): Array<{ key: string; name: string }> {
-  const handlers: Array<{ key: string; name: string }> = []
+function publishedHandlers(nodes: readonly WorkflowReviewNode[]): PublishedHandler[] {
+  const handlers: PublishedHandler[] = []
   const seen = new Set<string>()
   for (const node of nodes) {
     if (node?.type !== 'handler') continue
@@ -337,7 +341,7 @@ function publishedHandlers(nodes: readonly WorkflowReviewNode[]): Array<{ key: s
     if (!key || seen.has(key)) continue
     seen.add(key)
     const name = typeof node.name === 'string' ? node.name.trim() : ''
-    handlers.push({ key, name: name || tr('未命名办理环节', 'Untitled handler') })
+    handlers.push({ key, name: name || tr('未命名办理环节', 'Untitled handler'), independent: node.config?.handlerWorkMode === 'independent' })
   }
   return handlers
 }

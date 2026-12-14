@@ -34,10 +34,25 @@ export interface BatchResultConfig {
 export interface BatchResultHandling {
   fields: MetaField[]; requiredFieldIds: string[]; round: { nodeKey: string; entryEpoch: number } | null
   editableRecordIds: string[]; savedRecordIds: string[]
+  independent?: boolean
+  skippedRecordIds?: string[]
+  personalResults?: Record<string, Record<string, unknown>>
+  personalOperationIds?: Record<string, string>
   blockedReason?: 'result_fields_unavailable' | 'source_write_denied' | null
 }
-export interface BatchPushContext { groupId: string; sheetId: string; fields: BatchPushField[]; rows: MetaRecord[]; changedRecordIds: string[]; handling?: BatchResultHandling | null }
-export interface BatchResultSave { operationId: string; nodeKey: string; entryEpoch: number; rows: Array<{ id: string; version: number; data: Record<string, unknown> }> }
+export interface BatchIndependentResult {
+  nodeKey: string; nodeName?: string; entryEpoch: number; actorId: string
+  rows: Array<{ id: string; skip?: true; data: Record<string, unknown> }>
+}
+export interface BatchPushContext {
+  groupId: string; sheetId: string; fields: BatchPushField[]; rows: MetaRecord[]; changedRecordIds: string[]
+  handling?: BatchResultHandling | null
+  independentResults?: BatchIndependentResult[]
+}
+export interface BatchResultSave {
+  operationId: string; nodeKey: string; entryEpoch: number
+  rows: Array<{ id: string; version: number; data: Record<string, unknown>; skip?: true; previousOperationId?: string }>
+}
 export interface BatchResultOutcome { updated: string[]; failed: Array<{ recordId: string; reason: string; code: string }> }
 export interface BatchPushForm { templateId: string; formData: Record<string, unknown> }
 export interface BatchPushRequest extends BatchPushForm { definitionId: string }
@@ -45,7 +60,7 @@ export interface BatchWorkflowDryRunRequest extends BatchPushRequest { recordIds
 export interface BatchWorkflowDryRun {
   configVersion: number; definitionId: string; recordCount: number
   groupFields: BatchPushField[]; resultFields: Array<BatchPushField & { required: boolean }>
-  handlerResultSteps?: Array<{ nodeKey: string; nodeName: string; fields: Array<BatchPushField & { required: boolean }> }>
+  handlerResultSteps?: Array<{ nodeKey: string; nodeName: string; independent?: boolean; fields: Array<BatchPushField & { required: boolean }> }>
   groups: Array<{ position: number; values: unknown[]; recordIds: string[]; ownerIds: string[] | null
     preview: import('../../approvals/api').ApprovalRoutePreview | null; error: { code: string; message: string } | null }>
 }

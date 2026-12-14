@@ -41,6 +41,27 @@ describe('simple workflow readback', () => {
     expect(buildSimpleWorkflow(decoded).formSchema.fields[1].required).toBe(false)
   })
 
+  it('keeps every existing node binding when resaving a legacy chain or changing only the participant order', () => {
+    const draft = configured()
+    draft.steps[0].id = 'old_intake'
+    draft.steps.push({ ...draft.steps[0], id: 'old_review', userIds: ['reviewer'] })
+    const legacy = detail(draft)
+    for (const field of legacy.formSchema.fields) delete field.simpleWorkflowStage
+    const decoded = simpleWorkflowFromTemplate(legacy)!
+    expect(buildSimpleWorkflow(decoded).approvalGraph).toEqual(legacy.approvalGraph)
+    decoded.steps[0].workMode = 'serial'
+    decoded.steps[0].userIds.push('second')
+    const assigned = detail(decoded)
+    const bindings = new Map([['old_intake', 'first-result'], ['old_intake__serial_2', 'second-result'], ['old_review', 'review-result']])
+    const reloaded = simpleWorkflowFromTemplate(assigned)!
+    reloaded.steps[0].name = '已改名'
+    reloaded.steps[0].userIds.reverse()
+    const handlers = buildSimpleWorkflow(reloaded).approvalGraph.nodes.filter(node => node.type === 'handler')
+    expect(handlers.map(node => bindings.get(node.key))).toEqual(['first-result', 'second-result', 'review-result'])
+    reloaded.steps[1].id = 'old_intake__serial_2'
+    expect(() => buildSimpleWorkflow(reloaded)).toThrow('环节标识重复')
+  })
+
   it.each(['policy', 'permissions', 'field-props', 'options', 'branch', 'recipients', 'operation', 'archived', 'missing-policy'])('requires the full editor instead of dropping unsupported %s', kind => {
     const original = detail()
     if (kind === 'policy') original.policy!.autoApproval = { dedupeHistoricalApprover: true }
@@ -57,6 +78,75 @@ describe('simple workflow readback', () => {
 })
 
 describe('simple workflow runtime contract', () => {
+  it('preserves the existing shared handler graph when several people jointly fill one result', () => {
+    const draft = configured()
+    draft.steps[0].userIds = ['one', 'two']
+    const legacy = detail(draft)
+    draft.steps[0].workMode = 'shared'
+    expect(detail(draft)).toEqual(legacy)
+    const decoded = simpleWorkflowFromTemplate(legacy)!
+    expect(decoded.steps).toHaveLength(1)
+    expect(decoded.steps[0].workMode ?? 'shared').toBe('shared')
+    expect(legacy.approvalGraph.nodes[1].config).not.toHaveProperty('handlerWorkMode')
+  })
+
+  it('round-trips a serial chain and an independent handler without changing their field permissions or order', () => {
+    const draft = configured()
+    draft.steps[0].workMode = 'serial'
+    draft.steps[0].userIds = ['third', 'first', 'second']
+    draft.steps.push({ id: 'confirm', name: '确认', type: 'handler', workMode: 'independent',
+      userIds: ['first', 'second'], editableFieldIds: ['request_details', 'handling_result'] })
+    draft.ccUserIds = ['reader']
+    const original = detail(draft)
+    const { nodes, edges } = original.approvalGraph
+    const keys = ['start', 'handle', 'handle__serial_2', 'handle__serial_3', 'confirm', 'completion_notice', 'end']
+    expect(nodes.map(node => node.key)).toEqual(keys)
+    expect(edges.map(edge => [edge.source, edge.target])).toEqual(keys.slice(1).map((key, i) => [keys[i], key]))
+    for (const [index, userId] of draft.steps[0].userIds.entries()) {
+      expect(nodes[index + 1].config).toEqual({
+        handlerMode: 'all', assigneeSources: [{ kind: 'static_user', userIds: [userId] }],
+        fieldPermissions: [{ fieldId: 'request_details', access: 'readonly' }, { fieldId: 'handling_result', access: 'required' }],
+      })
+    }
+    expect(nodes[4].config).toEqual({
+      handlerMode: 'all', handlerWorkMode: 'independent',
+      assigneeSources: [{ kind: 'static_user', userIds: ['first', 'second'] }],
+      fieldPermissions: [{ fieldId: 'request_details', access: 'editable' }, { fieldId: 'handling_result', access: 'required' }],
+    })
+    const decoded = simpleWorkflowFromTemplate(original)!
+    expect(decoded.steps).toHaveLength(2)
+    expect(decoded.steps[0]).toMatchObject(draft.steps[0])
+    expect(decoded.steps[1]).toMatchObject(draft.steps[1])
+    expect(buildSimpleWorkflow(decoded).approvalGraph).toEqual(original.approvalGraph)
+    decoded.steps[0].userIds.reverse()
+    expect(buildSimpleWorkflow(decoded).approvalGraph.nodes.map(node => node.key)).toEqual(keys)
+    nodes[2].config!.fieldPermissions![0].access = 'editable'
+    expect(simpleWorkflowFromTemplate(original)).toBeNull()
+  })
+
+  it('allows independent batch owners with a protected owner field, and rejects a dynamic serial order', () => {
+    const draft = configured()
+    Object.assign(draft.steps[0], { workMode: 'independent', recipientMode: 'batch_owner', userIds: [] })
+    const original = detail(draft)
+    expect(original.approvalGraph.nodes[1].config).toMatchObject({
+      handlerMode: 'all', handlerWorkMode: 'independent',
+      assigneeSources: [{ kind: 'form_field_user', fieldId: 'batch_handler_users' }],
+      fieldPermissions: expect.arrayContaining([{ fieldId: 'batch_handler_users', access: 'readonly' }]),
+    })
+    expect(simpleWorkflowFromTemplate(original)?.steps[0]).toMatchObject(draft.steps[0])
+    draft.steps[0].workMode = 'serial'
+    expect(() => buildSimpleWorkflow(draft)).toThrow('串行办理需要指定负责人')
+  })
+
+  it.each(['serial', 'independent'] as const)('requires at least two distinct fixed recipients for %s', workMode => {
+    const draft = configured()
+    draft.steps[0].workMode = workMode
+    for (const ids of [['only'], ['one', 'one'], ['one', 'one '], ['one', '']]) {
+      draft.steps[0].userIds = ids
+      expect(() => buildSimpleWorkflow(draft)).toThrow('至少两位不同的负责人')
+    }
+  })
+
   it('uses the native form-user source for batch owners and protects it at every handler', () => {
     const draft = configured(); draft.steps[0].recipientMode = 'batch_owner'; draft.steps[0].userIds = []
     draft.steps.push({ id: 'followup', name: 'Follow up', type: 'handler', userIds: ['reviewer'], editableFieldIds: [] })
@@ -174,6 +264,9 @@ function enterName(name: string) {
 }
 function presetOption(value: 'direct' | 'approve_then_handle') {
   return host.querySelector<HTMLInputElement>(`input[name="simple-flow-preset"][value="${value}"]`)!
+}
+function workModeOption(value: 'serial' | 'independent' | 'shared') {
+  return host.querySelector<HTMLInputElement>(`input[name="work-mode-handle"][value="${value}"]`)!
 }
 function stepTypes() {
   return [...host.querySelectorAll<HTMLSelectElement>('[data-testid="simple-flow-step"] select')].map(select => select.value)
@@ -344,6 +437,79 @@ describe('simple workflow creation UI', () => {
 })
 
 describe('existing simple workflow editing UI', () => {
+  it('clears handling options on conversion to an approval and keeps other handlers independent', async () => {
+    route.params.id = 'existing-flow'
+    const draft = configured()
+    draft.steps[0].userIds = ['one', 'two']
+    draft.steps.push({ ...draft.steps[0], id: 'followup', workMode: 'independent' })
+    mocks.get.mockResolvedValue(detail(draft))
+    await mount()
+    button('下一步').click(); await flush()
+    workModeOption('serial').click(); await flush()
+    const type = host.querySelector<HTMLSelectElement>('[aria-label="第 1 环节类型"]')!
+    type.value = 'approval'
+    type.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush()
+    expect(workModeOption('serial')).toBeNull()
+    expect(host.querySelector<HTMLInputElement>('[name="work-mode-followup"][value=independent]')?.checked).toBe(true)
+    button('下一步').click(); await flush()
+    button('发布新版本').click(); await flush()
+    const { approvalGraph }: CreateApprovalTemplateRequest = mocks.update.mock.calls[0][1]
+    expect(approvalGraph.nodes.map(node => node.type)).toEqual(['start', 'approval', 'handler', 'end'])
+    expect(approvalGraph.nodes[1].config).not.toHaveProperty('handlerWorkMode')
+    expect(approvalGraph.nodes[2].config).toMatchObject({ handlerWorkMode: 'independent' })
+  })
+
+  it('can reorder a fixed serial workflow and preview the actual dispatch order', async () => {
+    route.params.id = 'existing-flow'
+    const draft = configured()
+    draft.steps[0].userIds = ['one', 'two']
+    mocks.get.mockResolvedValue(detail(draft))
+    await mount()
+    button('下一步').click(); await flush()
+    expect(workModeOption('shared').checked).toBe(true)
+    workModeOption('serial').click(); await flush()
+    expect(host.querySelector<HTMLInputElement>('[data-testid="simple-flow-step"] input[type=checkbox]')?.disabled).toBe(true)
+    host.querySelector<HTMLButtonElement>('button[aria-label="上移第 2 位负责人"]')!.click()
+    await flush()
+    button('下一步').click(); await flush()
+    const preview = host.querySelector('[aria-label="预览并启用"]')!
+    expect(preview.textContent).toContain('串行办理')
+    expect(preview.textContent).toContain(' → ')
+    expect(preview.textContent).not.toContain('one')
+    button('发布新版本').click(); await flush()
+    const { approvalGraph }: CreateApprovalTemplateRequest = mocks.update.mock.calls[0][1]
+    expect(approvalGraph.nodes.slice(1, 3).map(node => node.config?.assigneeSources)).toEqual([
+      [{ kind: 'static_user', userIds: ['two'] }], [{ kind: 'static_user', userIds: ['one'] }],
+    ])
+  })
+
+  it('requires distinct fixed owners for independent handling and keeps that choice locked during save and after conflict', async () => {
+    route.params.id = 'existing-flow'
+    let fail!: (error: unknown) => void
+    mocks.update.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject }))
+    await mount()
+    button('下一步').click(); await flush()
+    workModeOption('independent').click(); await flush()
+    button('下一步').click(); await flush()
+    expect(host.textContent).toContain('至少两位不同的负责人')
+    expect(mocks.update).not.toHaveBeenCalled()
+    host.querySelector<HTMLInputElement>('[data-testid="simple-flow-step"] input[type=checkbox]')!.click()
+    await flush()
+    expect(workModeOption('serial').disabled).toBe(true)
+    button('下一步').click(); await flush()
+    expect(host.querySelector('[aria-label="预览并启用"]')?.textContent).toContain('每人独立提交')
+    button('发布新版本').click(); await flush()
+    expect(mocks.update.mock.calls[0][1].approvalGraph.nodes[1].config).toMatchObject({
+      handlerMode: 'all', handlerWorkMode: 'independent', assigneeSources: [{ kind: 'form_field_user', fieldId: 'batch_handler_users' }],
+    })
+    expect(workModeOption('shared').matches(':disabled')).toBe(true)
+    fail({ code: 'APPROVAL_TEMPLATE_REVISION_CONFLICT' }); await flush()
+    expect(workModeOption('shared').matches(':disabled')).toBe(true)
+    expect(workModeOption('independent').checked).toBe(true)
+    expect(mocks.publish).not.toHaveBeenCalled()
+  })
+
   async function editName() {
     const input = host.querySelector<HTMLInputElement>('#simple-flow-name')!
     input.value = '更新后的通用流程'

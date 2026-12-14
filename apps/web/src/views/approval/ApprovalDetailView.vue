@@ -149,7 +149,7 @@
               <span class="approval-detail__label">{{ t.metaCreatedAt }}</span>
               <span>{{ formatDate(approval.createdAt) }}</span>
             </div>
-            <div class="approval-detail__meta-item">
+            <div v-if="(approval.totalSteps ?? 0) > 0" class="approval-detail__meta-item">
               <span class="approval-detail__label">{{ t.metaProgress }}</span>
               <span>{{ approval.currentStep ?? '-' }} / {{ approval.totalSteps ?? '-' }}</span>
             </div>
@@ -157,6 +157,17 @@
 
           <StockPrepFlowContext v-if="approval.stockPreparationHandoffId" :key="approval.id" :instance-id="approval.id" :is-zh="isZh" />
           <BatchPushContext v-if="approval.multitableBatchGroupId" :key="approval.id" :instance-id="approval.id" :is-zh="isZh" :version="approval.version" />
+          <section v-if="personalSubmissions.length" class="approval-detail__responses" data-testid="approval-independent-results">
+            <h3>{{ isZh ? '各办理人的表单答复' : 'Individual form responses' }}</h3>
+            <div v-for="result in personalSubmissions" :key="JSON.stringify([result.nodeKey, result.entryEpoch, result.actorId])">
+              <strong>{{ historyActorName(result) }}</strong>
+              <span class="approval-detail__label"> · {{ isZh ? `第 ${result.entryEpoch} 轮` : `Round ${result.entryEpoch}` }}</span>
+              <div v-for="field in result.fields" :key="field.key" class="approval-detail__field">
+                <span class="approval-detail__label">{{ field.label }}</span>
+                <span>{{ field.value }}</span>
+              </div>
+            </div>
+          </section>
           <el-divider />
 
           <div v-if="approval.formSnapshot" class="approval-detail__snapshot">
@@ -767,11 +778,15 @@
         data-testid="approval-handler-context-changed"
       />
       <el-form>
+        <p v-if="currentAction === 'handle' && approval?.handlerWorkMode === 'independent' && handlerContextCurrent">
+          {{ isZh ? '你提交的内容将按个人保存，原表单保持不变。每位办理人都要单独填写必填项。' : 'Your changes are saved as your own response. The original form stays unchanged. Each person must complete the required fields.' }}
+        </p>
         <ApprovalHandlerFields
           v-if="currentAction === 'handle' && handlerContextCurrent"
           v-model="handlerWrites"
           :schema="approval?.formSchema"
           :snapshot="approval?.formSnapshot"
+          :independent="approval?.handlerWorkMode === 'independent'"
           :field-access="approval?.fieldAccess"
           :current-user-id="currentUserId"
           :disabled="!actionsEnabled || inFlightAction !== null"
@@ -1627,6 +1642,12 @@ const detailTables = computed<Record<string, DetailDisplayTable>>(() => {
 // approval center's own attendance detection (`isAttendanceApproval` in ApprovalCenterView.vue).
 const ATTENDANCE_SNAPSHOT_INSTANT_KEYS = ['requestedInAt', 'requestedOutAt'] as const
 const isAttendanceSourcedApproval = computed(() => !!approval.value && isAttendanceApproval(approval.value))
+const personalSubmissions = computed(() => (approval.value?.independentHandlerResults ?? []).map(result => ({
+  ...result,
+  fields: buildDisplayFields(approval.value?.formSchema, result.values, {
+    isZh: isZh.value, resolveUserName: getResolvedUserName,
+  }).filter(field => Object.prototype.hasOwnProperty.call(result.values, field.key)),
+})))
 const displayFields = computed<DisplayField[]>(() =>
   buildDisplayFields(approval.value?.formSchema ?? null, approval.value?.formSnapshot ?? null, {
     attachmentPipelineEnabled: attachmentPipelineEnabled.value,
@@ -2003,6 +2024,9 @@ watch(
   () => {
     const ids: string[] = []
     for (const a of approval.value?.assignments ?? []) ids.push(a.assigneeId)
+    for (const result of approval.value?.independentHandlerResults ?? []) {
+      ids.push(result.actorId, ...collectFormUserIds(approval.value?.formSchema ?? null, result.values))
+    }
     for (const item of store.history) {
       const cancelled = item.metadata?.aggregateCancelled
       if (Array.isArray(cancelled)) for (const id of cancelled) ids.push(String(id))
@@ -2132,12 +2156,12 @@ const handlerDialogContext = ref<string | null>(null)
 const handlerReadContext = computed(() => {
   const detail = approval.value
   return detail ? JSON.stringify([detail.id, detail.currentNodeKey, detail.updatedAt,
-    detail.formSchema, detail.formSnapshot, detail.fieldAccess, detail.handlerOpinionRequired, detail.version]) : null
+    detail.formSchema, detail.formSnapshot, detail.fieldAccess, detail.handlerOpinionRequired, detail.handlerWorkMode, detail.version]) : null
 })
 const handlerContextCurrent = computed(() => handlerDialogContext.value !== null
   && handlerDialogContext.value === handlerReadContext.value && canHandle.value)
 const handlerStates = computed(() => handlerFieldStates(approval.value?.formSchema,
-  approval.value?.formSnapshot, approval.value?.fieldAccess, handlerWrites.value))
+  approval.value?.formSnapshot, approval.value?.fieldAccess, handlerWrites.value, approval.value?.handlerWorkMode === 'independent'))
 // B1-04, extended by P5-C-1: dialog-scoped failure message, now shared by ALL SIX member-action
 // dialogs (approve/reject/comment originally; transfer/add-sign/reduce-sign/return joined in
 // P5-C-1's failure-surfacing unification — see `handleMemberActionFailure` below). Cleared on
@@ -3549,6 +3573,23 @@ watch(
 .approval-detail__label {
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+
+.approval-detail__responses {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+  overflow-wrap: anywhere;
+}
+
+.approval-detail__responses h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.approval-detail__responses .approval-detail__field {
+  margin-top: 6px;
+  white-space: pre-wrap;
 }
 
 .approval-detail__snapshot {

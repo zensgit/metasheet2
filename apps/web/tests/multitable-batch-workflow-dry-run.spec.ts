@@ -52,6 +52,8 @@ describe('table configuration rehearsal', () => {
         { nodeKey: 'internal-first-key', nodeName: 'Fulfillment', fields: outcome().resultFields },
         { nodeKey: 'internal-second-key', nodeName: 'Inspection', fields: [{ id: 'count', name: 'Count checked', type: 'number', required: false }] },
         { nodeKey: 'internal-third-key', nodeName: 'Confirmation', fields: [] },
+        { nodeKey: 'individual', nodeName: 'Review', independent: true, fields: outcome().resultFields },
+        { nodeKey: 'confirm-only', nodeName: 'Check', independent: true, fields: [] },
       ],
     })
     mount(DryRun, { sheetId: 'sheet', recordIds: ['a', 'b'], config: config(), client: api })
@@ -60,6 +62,8 @@ describe('table configuration rehearsal', () => {
     await flush()
     expect([...host.querySelectorAll('[data-testid="batch-dry-run-handlers"] li')].map(item => item.textContent?.trim())).toEqual([
       'Fulfillment · Result (required per record)', 'Inspection · Count checked', 'Confirmation · No per-record writeback configured',
+      'Review · Independent parallel · Individual results stay in the workflow · Result (required per record)',
+      'Check · Independent parallel · Individual results stay in the workflow · Confirm or skip each record',
     ])
     expect(host.textContent).not.toContain('internal-first-key')
   })
@@ -145,5 +149,20 @@ describe('table configuration rehearsal', () => {
     await api.dryRunBatchWorkflow('sheet', body)
     expect(fetch.mock.calls[1][0]).toBe('/api/multitable/sheets/sheet/batch-workflow-dry-run')
     expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toEqual(body)
+  })
+
+  it('extracts independent handler keys alongside the published form without forwarding the graph to the form', async () => {
+    const api = new MultitableApiClient()
+    const approvalGraph = { nodes: [
+      { type: 'handler', key: 'shared' },
+      { type: 'handler', key: 'personal', config: { handlerWorkMode: 'independent' } },
+      { type: 'approval', key: 'approval', config: { handlerWorkMode: 'independent' } },
+    ] }
+    vi.spyOn(api, 'getBatchWorkflowTemplate').mockResolvedValue({
+      supportsOwners: true, definitionId: 'current', template: { approvalGraph: { nodes: approvalGraph.nodes.map(node => ({ ...node, name: node.key, config: { assigneeIds: [], ...node.config } })) } },
+    })
+    const result = await api.getBatchWorkflowForm('sheet', 'flow')
+    expect(result.independentNodeKeys).toEqual(['personal'])
+    expect(result.template).not.toHaveProperty('approvalGraph')
   })
 })

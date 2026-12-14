@@ -10915,6 +10915,60 @@
           }
         }
       },
+      "MultitableBatchIndependentResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "nodeKey",
+          "entryEpoch",
+          "actorId",
+          "rows"
+        ],
+        "properties": {
+          "nodeKey": {
+            "type": "string"
+          },
+          "nodeName": {
+            "type": "string",
+            "description": "Handler name from the published definition used by this instance."
+          },
+          "entryEpoch": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "actorId": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "array",
+            "description": "Latest answers in source order for this completed seat. Values respect the current read mask and frozen column types.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "data"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "skip": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ]
+                },
+                "data": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "description": "Empty for skips and checks without result columns."
+                }
+              }
+            }
+          }
+        }
+      },
       "MultitableBatchContext": {
         "type": "object",
         "nullable": true,
@@ -10971,6 +11025,13 @@
               "type": "string"
             }
           },
+          "independentResults": {
+            "type": "array",
+            "description": "Present when independent seats have completed. Pending and transferred-away drafts remain private.",
+            "items": {
+              "$ref": "#/components/schemas/MultitableBatchIndependentResult"
+            }
+          },
           "handling": {
             "type": "object",
             "nullable": true,
@@ -11019,12 +11080,42 @@
                   "type": "string"
                 }
               },
+              "independent": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ],
+                "description": "Each handler must save or skip every row separately."
+              },
               "savedRecordIds": {
                 "type": "array",
                 "items": {
                   "type": "string"
                 },
-                "description": "Records with a saved result for the active round."
+                "description": "Saved rows for the active round. Independent mode includes only this caller and excludes skips."
+              },
+              "skippedRecordIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Rows skipped by this caller in the current independent round."
+              },
+              "personalResults": {
+                "type": "object",
+                "description": "Current caller's latest answers by record ID for the independent round. Skipped rows are omitted.",
+                "additionalProperties": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              },
+              "personalOperationIds": {
+                "type": "object",
+                "description": "Latest operation ID by record ID for this caller's saved and skipped rows. Supply it when replacing a prior answer.",
+                "additionalProperties": {
+                  "type": "string",
+                  "format": "uuid"
+                }
               },
               "blockedReason": {
                 "type": "string",
@@ -11087,10 +11178,22 @@
                   "minimum": 0,
                   "description": "Expected current record version."
                 },
+                "skip": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ],
+                  "description": "Mark this row skipped in independent mode. Requires empty data."
+                },
+                "previousOperationId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "description": "Required to replace an existing personal save or skip. Omit on first save and for shared results."
+                },
                 "data": {
                   "type": "object",
                   "additionalProperties": true,
-                  "description": "Values keyed by field ID for exactly the result columns effective at this node."
+                  "description": "Exactly the effective result columns by field ID. Send an empty object for skips or checks without result columns."
                 }
               }
             }
@@ -11274,6 +11377,13 @@
                 },
                 "nodeName": {
                   "type": "string"
+                },
+                "independent": {
+                  "type": "boolean",
+                  "enum": [
+                    true
+                  ],
+                  "description": "Each handler saves or skips each record even if no result columns are mapped."
                 },
                 "fields": {
                   "type": "array",
@@ -11540,6 +11650,46 @@
           "handlerOpinionRequired": {
             "type": "boolean",
             "description": "Whether the viewer's current handler node requires a completion comment."
+          },
+          "handlerWorkMode": {
+            "type": "string",
+            "enum": [
+              "independent"
+            ],
+            "description": "Present when the viewer handles the current step independently."
+          },
+          "independentHandlerResults": {
+            "type": "array",
+            "description": "Completed independent form answers visible to the viewer, grouped by handler and activation.",
+            "items": {
+              "type": "object",
+              "required": [
+                "nodeKey",
+                "entryEpoch",
+                "actorId",
+                "actorName",
+                "values"
+              ],
+              "properties": {
+                "nodeKey": {
+                  "type": "string"
+                },
+                "entryEpoch": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "actorId": {
+                  "type": "string"
+                },
+                "actorName": {
+                  "type": "string"
+                },
+                "values": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
           },
           "version": {
             "type": "integer",
@@ -43624,7 +43774,7 @@
     "/api/multitable/batch-push-context/{instanceId}": {
       "get": {
         "summary": "Read the source records and result handling context of an approval",
-        "description": "Requires approval read access to the instance plus read access to the bound source table and rows. Returns null data for a readable approval without a batch group. Handling reflects the caller's active seat and source write authority when available.",
+        "description": "Requires approval read access to the instance plus read access to the bound source table and rows. Returns null data for a readable approval without a batch group. Handling reflects the caller's active seat and source write authority. Independent drafts are private to that seat. Completed independent answers are filtered by current read permissions.",
         "security": [
           {
             "bearerAuth": []
@@ -43706,7 +43856,7 @@
     "/api/multitable/batch-push-context/{instanceId}/results": {
       "post": {
         "summary": "Save per-record results for the current handler round",
-        "description": "New writes require source read and write authority for each record and field, approval action authority and the active handler seat. Rows commit independently. An exact receipt retry can report a prior commit after the seat completes if source read access is retained.",
+        "description": "New writes require source read and write authority for each record and field, approval action authority and the active handler seat. Rows commit separately. Shared handlers write the source. Independent handlers save personal answers or skips without changing source cells or versions. An exact retry can report a prior commit after the seat completes if source read access is retained.",
         "security": [
           {
             "bearerAuth": []
@@ -43735,7 +43885,7 @@
         },
         "responses": {
           "200": {
-            "description": "Per-row outcomes. Validation, write permission, version and handler-round failures can appear in failed.",
+            "description": "Per-row outcomes. Validation, write permission, version and handler-round failures can appear in failed. A stale personal save returns BATCH_PERSONAL_RESULT_CHANGED for the row.",
             "content": {
               "application/json": {
                 "schema": {
@@ -43760,7 +43910,7 @@
             }
           },
           "400": {
-            "description": "Invalid request shape or row outside the group or no result fields for the supplied node",
+            "description": "Invalid request shape or row outside the group or no result fields for a shared node",
             "content": {
               "application/json": {
                 "schema": {

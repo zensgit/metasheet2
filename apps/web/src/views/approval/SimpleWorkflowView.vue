@@ -50,8 +50,8 @@
         </section>
 
         <section v-show="section === 1" aria-label="安排环节">
-          <h2>按顺序安排环节</h2>
-          <p class="simple-flow__hint">只需办理时，保留一个办理环节即可。选择多位负责人时，需要每个人完成后再进入下一环节。</p>
+          <h2>安排环节和人员</h2>
+          <p class="simple-flow__hint">环节按顺序进行。每个办理环节都可以单独选择多人如何配合。</p>
           <article v-for="(step, index) in draft.steps" :key="step.id" class="simple-flow__step" data-testid="simple-flow-step">
             <div class="simple-flow__step-title">
               <strong>第 {{ index + 1 }} 环节</strong>
@@ -63,12 +63,35 @@
             </div>
             <div class="simple-flow__step-inputs">
               <label>环节名称<input v-model="step.name" :aria-label="`第 ${index + 1} 环节名称`" maxlength="100" /></label>
-              <label>需要做什么<select v-model="step.type" :aria-label="`第 ${index + 1} 环节类型`" @change="step.type === 'approval' && (step.recipientMode = 'fixed')"><option value="handler">填写并完成办理</option><option value="approval">同意或驳回</option></select></label>
+              <label>需要做什么<select v-model="step.type" :aria-label="`第 ${index + 1} 环节类型`" @change="resetHandlerOptions(step)"><option value="handler">填写并完成办理</option><option value="approval">同意或驳回</option></select></label>
             </div>
             <label class="simple-flow__label">{{ step.type === 'approval' ? '审批人' : '负责人' }}</label>
-            <label v-if="step.type === 'handler'" class="simple-flow__label"><input type="checkbox" :checked="step.recipientMode === 'batch_owner'" :disabled="busy" @change="step.recipientMode = ($event.target as HTMLInputElement).checked ? 'batch_owner' : 'fixed'" />来自批次负责人列（由表内下推设置指定）</label>
-            <p v-if="step.type === 'handler' && step.recipientMode === 'batch_owner'" class="simple-flow__hint">每批按来源表的负责人分派；同一条记录有多位负责人时，所有人均需完成办理。</p>
-            <SimpleWorkflowPeoplePicker v-else v-model="step.userIds" :placeholder="`选择第 ${index + 1} 环节${step.type === 'approval' ? '审批人' : '负责人'}`" :disabled="busy" @labels="rememberPeople" />
+            <label v-if="step.type === 'handler'" class="simple-flow__check"><input type="checkbox" :checked="step.recipientMode === 'batch_owner'" :disabled="busy || step.workMode === 'serial'" @change="step.recipientMode = ($event.target as HTMLInputElement).checked ? 'batch_owner' : 'fixed'" />来自批次负责人列（由表内下推设置指定）</label>
+            <SimpleWorkflowPeoplePicker v-if="step.recipientMode !== 'batch_owner'" v-model="step.userIds" :placeholder="`选择第 ${index + 1} 环节${step.type === 'approval' ? '审批人' : '负责人'}`" :disabled="busy || conflict" @labels="rememberPeople" />
+            <fieldset v-if="step.type === 'handler'" class="simple-flow__modes">
+              <legend>办理方式</legend>
+              <div class="simple-flow__preset-options">
+                <label v-for="mode in workModes" :key="mode.id" class="simple-flow__preset" :class="{ 'simple-flow__mode-selected': (step.workMode ?? 'shared') === mode.id }">
+                  <input type="radio" :name="`work-mode-${step.id}`" :value="mode.id"
+                    :checked="(step.workMode ?? 'shared') === mode.id"
+                    :disabled="mode.id === 'serial' && step.recipientMode === 'batch_owner'"
+                    @change="chooseMode(step, mode.id)" />
+                  <span><strong>{{ mode.label }}</strong><span class="simple-flow__preset-description">{{ mode.description }}</span></span>
+                </label>
+              </div>
+              <p v-if="step.workMode === 'independent'" class="simple-flow__hint"><template v-if="step.recipientMode !== 'batch_owner'">请选择至少两位负责人。</template>每人的答复单独保存在流程里，发起内容保持原样。批量办理时，逐行填写的结果不会覆盖来源表。</p>
+              <p v-if="step.recipientMode === 'batch_owner'" class="simple-flow__hint">按来源表分派给本批负责人。串行办理需要手动选人并安排顺序。</p>
+              <template v-if="step.workMode === 'serial'">
+                <p class="simple-flow__hint">选择至少两位负责人，可调整办理顺序。保存后，每人对应一个办理环节。</p>
+                <ol class="simple-flow__people">
+                  <li v-for="(id, position) in step.userIds" :key="id">
+                    <span>{{ position + 1 }}. {{ people[id] || '已选人员' }}</span>
+                    <button type="button" :disabled="position === 0" :aria-label="`上移第 ${position + 1} 位负责人`" @click="movePerson(step, position, -1)">上移</button>
+                    <button type="button" :disabled="position === step.userIds.length - 1" :aria-label="`下移第 ${position + 1} 位负责人`" @click="movePerson(step, position, 1)">下移</button>
+                  </li>
+                </ol>
+              </template>
+            </fieldset>
             <div v-if="step.type === 'handler'" class="simple-flow__editable">
               <strong>这个环节可以填写</strong>
               <label v-for="field in draft.fields" :key="field.id" class="simple-flow__check">
@@ -93,8 +116,10 @@
           <ol class="simple-flow__preview" data-testid="simple-flow-preview">
             <li><strong>发起</strong><p>{{ requestFieldSummary }}</p></li>
             <li v-for="step in draft.steps" :key="step.id">
-              <strong>{{ step.name }} · {{ step.type === 'approval' ? '审批' : '办理' }}</strong>
-              <p>{{ step.recipientMode === 'batch_owner' ? '来自批次负责人列' : peopleSummary(step.userIds) }}</p>
+              <strong>{{ step.name }} · {{ step.type === 'approval' ? '审批' : workModeLabel(step) }}</strong>
+              <p>{{ step.recipientMode === 'batch_owner' ? '来自批次负责人列' : peopleSummary(step.userIds, step.workMode === 'serial' ? ' → ' : '、') }}</p>
+              <p v-if="step.workMode === 'independent'">每人独立提交，全部完成后再进入下一环节。</p>
+              <p v-if="step.workMode === 'serial'">依次交给每位负责人。批量回填设置按环节位置保留，增减人员后请核对各环节的回填列。</p>
               <p v-if="step.type === 'handler'">{{ editableSummary(step) }}</p>
             </li>
             <li v-if="draft.ccUserIds.length"><strong>完成通知</strong><p>{{ peopleSummary(draft.ccUserIds) }}</p></li>
@@ -130,12 +155,17 @@ import SimpleWorkflowPeoplePicker from '../../approvals/components/SimpleWorkflo
 import { createTemplate, getTemplate, publishTemplate, updateTemplate } from '../../approvals/api'
 import { useApprovalPermissions } from '../../approvals/permissions'
 import { describeTemplateAuthoringError } from '../../approvals/templateAuthoringErrors'
-import { buildSimpleWorkflow, newSimpleWorkflow, simpleWorkflowFromTemplate, SIMPLE_WORKFLOW_POLICY, simpleWorkflowId, simpleWorkflowPresetSteps, validateSimpleWorkflow, type SimpleWorkflowPreset, type SimpleWorkflowStep } from '../../approvals/simpleWorkflow'
+import { buildSimpleWorkflow, newSimpleWorkflow, simpleHandlerMode, simpleWorkflowFromTemplate, SIMPLE_WORKFLOW_POLICY, simpleWorkflowId, simpleWorkflowPresetSteps, validateSimpleWorkflow, type SimpleHandlerWorkMode, type SimpleWorkflowPreset, type SimpleWorkflowStep } from '../../approvals/simpleWorkflow'
 
 const router = useRouter()
 const route = useRoute()
 const { canManageTemplates } = useApprovalPermissions()
 const sections = ['业务信息', '安排环节', '预览并启用']
+const workModes = [
+  { id: 'serial', label: '串行办理', description: '按指定顺序通知，上一位完成后再交给下一位。' },
+  { id: 'independent', label: '独立并行', description: '同时通知，各自填写和提交，全员完成后继续。' },
+  { id: 'shared', label: '多人共同办理', description: '一起填写一份结果，每个人都需确认完成。也适合单人办理。' },
+] as const
 const presets = [
   { id: 'direct', label: '直接办理', description: '发起后直接交给负责人办理。' },
   { id: 'approve_then_handle', label: '先审批后办理', description: '审批同意后，再交给负责人办理。' },
@@ -217,8 +247,27 @@ async function reload() {
 function rememberPeople(users: { id: string; name: string }[]) {
   for (const user of users) people.value[user.id] = user.name
 }
-function peopleSummary(ids: string[]) {
-  return ids.map(id => people.value[id] || '已选人员').join('、') || '尚未选择负责人'
+function peopleSummary(ids: string[], separator = '、') {
+  return ids.map(id => people.value[id] || '已选人员').join(separator) || '尚未选择负责人'
+}
+function workModeLabel(step: SimpleWorkflowStep) {
+  const selected = simpleHandlerMode(step)
+  return workModes.find(mode => mode.id === selected)?.label ?? '办理'
+}
+function resetHandlerOptions(step: SimpleWorkflowStep) {
+  if (step.type !== 'approval') return
+  step.recipientMode = 'fixed'
+  delete step.workMode
+}
+function chooseMode(step: SimpleWorkflowStep, mode: SimpleHandlerWorkMode) {
+  if (busy.value || conflict.value || step.type !== 'handler' || (mode === 'serial' && step.recipientMode === 'batch_owner')) return
+  if (mode === 'shared') delete step.workMode
+  else step.workMode = mode
+}
+function movePerson(step: SimpleWorkflowStep, index: number, delta: number) {
+  const target = index + delta
+  if (busy.value || conflict.value || step.workMode !== 'serial' || target < 0 || target >= step.userIds.length) return
+  ;[step.userIds[index], step.userIds[target]] = [step.userIds[target], step.userIds[index]]
 }
 function editableSummary(step: SimpleWorkflowStep) {
   const fields = draft.value.fields.filter(field => step.editableFieldIds.includes(field.id))
@@ -335,8 +384,15 @@ onBeforeUnmount(() => { generation++; window.removeEventListener('beforeunload',
 .simple-flow__hint { margin: 8px 0 16px; color: var(--ms-text-2, #526078); font-size: 14px; line-height: 1.6; }
 .simple-flow__presets { min-width: 0; margin: 0 0 20px; padding: 0; border: 0; }
 .simple-flow__presets legend { padding: 0; font-weight: 700; }
+.simple-flow__modes { min-width: 0; margin: 18px 0 0; padding: 0; border: 0; font-size: 14px; }
+.simple-flow__modes legend { padding: 0; margin-bottom: 8px; font-weight: 700; }
+.simple-flow__modes label:has(input:disabled) { opacity: .6; }
+.simple-flow__people { padding: 0; }
+.simple-flow__people li { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+.simple-flow__people span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .simple-flow__preset-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 10px; }
 .simple-flow label.simple-flow__preset { flex-direction: row; align-items: start; gap: 8px; padding: 12px; border: 1px solid var(--ms-border, #dce2eb); border-radius: 8px; }
+.simple-flow label.simple-flow__mode-selected { border-color: var(--ms-color-primary, #3370ff); background: var(--ms-bg-page, #f5f7fb); }
 .simple-flow__preset input { accent-color: var(--ms-color-primary, #3370ff); }
 .simple-flow__preset-description { display: block; margin-top: 4px; color: var(--ms-text-2, #526078); }
 .simple-flow__field { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) auto auto; gap: 10px; align-items: end; padding: 16px 0; border-bottom: 1px solid var(--ms-border-light, #edf0f5); margin-bottom: 12px; }

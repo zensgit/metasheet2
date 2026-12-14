@@ -297,6 +297,8 @@ export interface ApprovalNode {
 export interface HandlerNodeConfig {
   assigneeSources: ApprovalAssigneeSource[]
   handlerMode?: HandlerMode
+  /** Each handler submits a personal result. The shared form stays unchanged. */
+  handlerWorkMode?: 'independent'
   /** 办理意见; absent ≡ false (corpus C-7 default / OD-L3-3(a)). */
   opinionRequired?: boolean
   fieldPermissions?: NodeFieldPermission[]

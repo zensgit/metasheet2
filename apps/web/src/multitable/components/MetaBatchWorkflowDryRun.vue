@@ -8,10 +8,12 @@
       <section v-if="result" class="batch-dry-run" data-testid="batch-dry-run-result" aria-live="polite">
         <p><strong>{{ tr(`${result.recordCount} 条记录，共 ${result.groups.length} 组`, `${result.recordCount} records in ${result.groups.length} groups`) }}</strong></p>
         <template v-if="result.handlerResultSteps">
-          <h5 v-if="result.handlerResultSteps.length">{{ tr('各办理环节的回写列', 'Writeback columns by handler') }}</h5>
+          <h5 v-if="result.handlerResultSteps.length">{{ tr('各办理环节的结果列', 'Result columns by handler') }}</h5>
           <ul v-if="result.handlerResultSteps.length" data-testid="batch-dry-run-handlers">
             <li v-for="(step, index) in result.handlerResultSteps" :key="step.nodeKey">
-              <strong>{{ step.nodeName || tr(`办理环节 ${index + 1}`, `Handler ${index + 1}`) }}</strong> · {{ fieldLabels(step.fields) }}
+              <strong>{{ step.nodeName || tr(`办理环节 ${index + 1}`, `Handler ${index + 1}`) }}</strong>
+              <span v-if="step.independent"> · {{ tr('独立并行，个人结果仅保存在流程中', 'Independent parallel · Individual results stay in the workflow') }}</span>
+              · {{ step.independent && !step.fields.length ? tr('逐条确认或跳过', 'Confirm or skip each record') : fieldLabels(step.fields) }}
             </li>
           </ul>
         </template>

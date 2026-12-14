@@ -1616,7 +1616,7 @@ const BACKEND_PARALLEL_CONFIG_KEYS = ['branches', 'joinMode', 'joinNodeKey']
 // Any other key is silently dropped on save, so it must trip the backend-drop check (fail-closed).
 // Lock-5 §1.6: `nodeOperationPolicy` joins the handler allowlist (narrowed sub-key set, checked
 // separately in `complexNodeConfigHasBackendDrop` below).
-const BACKEND_HANDLER_CONFIG_KEYS = ['assigneeSources', 'handlerMode', 'opinionRequired', 'fieldPermissions', 'nodeOperationPolicy']
+const BACKEND_HANDLER_CONFIG_KEYS = ['assigneeSources', 'handlerMode', 'handlerWorkMode', 'opinionRequired', 'fieldPermissions', 'nodeOperationPolicy']
 const BACKEND_CONDITION_CONFIG_KEYS = ['branches', 'defaultEdgeKey']
 const BACKEND_CONDITION_BRANCH_KEYS = ['edgeKey', 'conjunction', 'rules', 'formula']
 const BACKEND_CONDITION_FORMULA_KEYS = ['expression']
@@ -2792,6 +2792,10 @@ export function validateTemplateApprovalFlow(
       ? new Set(draft.preservedGraph.nodes.filter((node) => node.type === 'approval').map((node) => node.key))
       : undefined
     errors.push(...validateApprovalNodeEdits(draft.approvalNodeEdits, draft.fields, parallelRegionNodeKeys, approvalNodeKeys))
+    if ((buildTemplateHandlerDedup(draft) ?? 'none') !== 'none'
+      && Object.values(draft.approvalNodeEdits).some(edit => edit.handlerWorkMode === 'independent')) {
+      errors.push('独立并行办理需要每位负责人提交，办理人去重请选择「每步分别办理」')
+    }
   }
   const userFieldsById = new Map(
     draft.fields

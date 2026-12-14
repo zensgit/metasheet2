@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { db } from '../../src/db/db'
 import { createMultitableBatchPushRoutes } from '../../src/routes/multitable-batch-push'
+import { ApprovalBridgeService } from '../../src/services/ApprovalBridgeService'
 import { ApprovalProductService } from '../../src/services/ApprovalProductService'
 import { RecordWriteService } from '../../src/multitable/record-write-service'
 import { down as downResults } from '../../src/db/migrations/zzzz20261213080000_multitable_batch_results'
@@ -744,6 +745,129 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
       for (const actorId of [handler, stranger]) await product.dispatchAction(instance, { action: 'handle' }, { userId: actorId, roles: ['user'] })
       expect((await q('SELECT status FROM approval_instances WHERE id=$1', [instance])).rows[0].status).toBe('approved')
     }, true)
+  })
+
+  async function independentWorkflow(run: () => Promise<void>) {
+    const original = await product.getTemplate(templateId)
+    const graph = {
+      nodes: [
+        { key: 'start', type: 'start' as const, config: {} },
+        { key: 'handle', type: 'handler' as const, name: 'Independent review', config: {
+          assigneeSources: [{ kind: 'static_user' as const, userIds: [handler, stranger] }],
+          handlerMode: 'all' as const, handlerWorkMode: 'independent' as const,
+          fieldPermissions: [{ fieldId: 'request_details', access: 'required' as const }],
+        } },
+        { key: 'end', type: 'end' as const, config: {} },
+      ],
+      edges: [{ key: 'begin', source: 'start', target: 'handle' }, { key: 'finish', source: 'handle', target: 'end' }],
+    }
+    try {
+      await product.updateTemplate(templateId, { approvalGraph: graph })
+      await expect(product.publishTemplate(templateId, { policy: { allowRevoke: true, handlerDedup: 'historical' } }))
+        .rejects.toMatchObject({ code: 'APPROVAL_HANDLER_CONFIG_INVALID' })
+      await product.publishTemplate(templateId, { policy: { allowRevoke: true, handlerDedup: 'none' } })
+      await run()
+    } finally {
+      await configure([])
+      await product.updateTemplate(templateId, { approvalGraph: original!.approvalGraph })
+      await product.publishTemplate(templateId, { policy: { allowRevoke: true } })
+    }
+  }
+
+  it('gives both independent handlers the original list, isolates drafts and skips, and accepts simultaneous submissions once', async () => {
+    await independentWorkflow(async () => {
+      const ids = records.slice(0, 3)
+      const source = await versions(ids)
+      await configure([{ id: resultField, required: true }])
+      const { instance } = await stageBatch(ids)
+      const bridge = new ApprovalBridgeService()
+      const participants = [handler, stranger]
+      const actor = (userId: string) => ({ userId, roles: ['user'] })
+      const [b, c] = await Promise.all(participants.map(id => stageContext(instance, id)))
+      expect(b.rows).toHaveLength(3)
+      expect(c.rows).toEqual(b.rows)
+      expect(b.handling).toMatchObject({ independent: true, savedRecordIds: [], skippedRecordIds: [] })
+      expect(c.handling).toEqual(b.handling)
+      const original = await bridge.getApproval(instance, handler)
+      expect(original?.handlerWorkMode).toBe('independent')
+      expect(original?.version).toEqual(expect.any(Number))
+      const expectedVersion = original!.version!
+      await expect(product.dispatchAction(instance, { action: 'transfer', targetUserId: stranger }, actor(handler)))
+        .rejects.toMatchObject({ code: 'APPROVAL_HANDLER_DUPLICATE_PARTICIPANT' })
+      const personal = (name: string, skipIndex: number) => ({
+        operationId: randomUUID(), ...b.handling.round,
+        rows: source.map(({ id, version }, i) => i === skipIndex
+          ? { id, version, data: {}, skip: true } : { id, version, data: { [resultField]: name } }),
+      })
+      const first = personal('Review B', 1)
+      const saved = await saveResults(instance, first)
+      expect(saved.body.data.updated, saved.text).toEqual(ids)
+      expect((await saveResults(instance, first)).body.data.updated).toEqual(ids)
+      const loaded = await stageContext(instance)
+      expect(loaded.handling).toMatchObject({ savedRecordIds: [ids[0], ids[2]], skippedRecordIds: [ids[1]],
+        personalResults: { [ids[0]]: { [resultField]: 'Review B' } } })
+      expect((await stageContext(instance, stranger))).toEqual(c)
+      await expect(product.dispatchAction(instance, { action: 'handle' }, actor(stranger))).rejects.toMatchObject({ code: 'BATCH_RESULTS_INCOMPLETE' })
+      await expect(product.dispatchAction(instance, { action: 'handle' }, actor(handler))).rejects.toMatchObject({ code: 'APPROVAL_HANDLER_REQUIRED_FIELD_EMPTY' })
+      const edit = { operationId: randomUUID(), ...b.handling.round,
+        rows: [{ ...first.rows[0], data: { [resultField]: 'Revised B' }, previousOperationId: first.operationId }] }
+      expect((await saveResults(instance, edit)).body.data.updated).toEqual([ids[0]])
+      const stale = await saveResults(instance, { ...edit, operationId: randomUUID() })
+      expect(stale.text).toContain('BATCH_PERSONAL_RESULT_CHANGED')
+      expect((await saveResults(instance, personal('Review C', 0), stranger)).body.data.updated).toEqual(ids)
+      expect((await stageContext(instance, stranger)).handling.skippedRecordIds).toEqual([ids[0]])
+      const complete = (id: string) => product.dispatchAction(instance,
+        { action: 'handle', handlerVersion: expectedVersion, fieldWrites: { request_details: id === handler ? 'B reply' : 'C reply' } }, actor(id))
+      await expect(product.dispatchAction(instance, { action: 'handle', handlerVersion: expectedVersion + 1 }, actor(handler)))
+        .rejects.toMatchObject({ code: 'APPROVAL_VERSION_CONFLICT' })
+      await Promise.all(participants.map(complete))
+      await expect(complete(handler)).rejects.toMatchObject({ code: 'APPROVAL_VERSION_CONFLICT' })
+      const detail = await bridge.getApproval(instance, sender)
+      expect(detail?.status).toBe('approved')
+      expect(detail?.formSnapshot).toMatchObject({ request_details: 'Synthetic batch' })
+      expect(detail?.independentHandlerResults).toHaveLength(2)
+      expect(detail?.independentHandlerResults).toEqual(expect.arrayContaining([
+        expect.objectContaining({ actorId: handler, values: { request_details: 'B reply' } }),
+        expect.objectContaining({ actorId: stranger, values: { request_details: 'C reply' } }),
+      ]))
+      const summary = (await stageContext(instance, sender)).independentResults
+      expect(summary).toHaveLength(2)
+      expect(summary.find((item: { actorId: string }) => item.actorId === handler).rows).toEqual([
+        { id: ids[0], data: { [resultField]: 'Revised B' } }, { id: ids[1], data: {}, skip: true },
+        { id: ids[2], data: { [resultField]: 'Review B' } },
+      ])
+      expect(summary.find((item: { actorId: string }) => item.actorId === stranger).rows[0]).toMatchObject({ skip: true })
+      expect(await versions(ids)).toEqual(source)
+      await q('UPDATE meta_fields SET property=$2::jsonb WHERE id=$1', [resultField, JSON.stringify({ hidden: true })])
+      try {
+        const redacted = (await stageContext(instance, sender)).independentResults
+        expect(redacted).toHaveLength(2)
+        expect(JSON.stringify(redacted)).not.toContain(resultField)
+      } finally { await q("UPDATE meta_fields SET property='{}'::jsonb WHERE id=$1", [resultField]) }
+      const events = await q("SELECT metadata->'aggregateComplete' AS done FROM approval_records WHERE instance_id=$1 AND action='handle' ORDER BY id", [instance])
+      expect(events.rows).toEqual([{ done: false }, { done: true }])
+    })
+  }, 20000)
+
+  it('requires an explicit check or skip per person even with no result columns, allowing either person to finish first', async () => {
+    await independentWorkflow(async () => {
+      await configure([])
+      const { instance } = await stageBatch()
+      const source = await versions(records.slice(0, 2))
+      const finish = (userId: string) => product.dispatchAction(instance, { action: 'handle', fieldWrites: { request_details: 'Reviewed' } }, { userId, roles: ['user'] })
+      for (const userId of [stranger, handler]) {
+        const context = await stageContext(instance, userId)
+        expect(context.handling.savedRecordIds).toEqual([])
+        await expect(finish(userId)).rejects.toMatchObject({ code: 'BATCH_RESULTS_INCOMPLETE' })
+        const saved = await saveResults(instance, { operationId: randomUUID(), ...context.handling.round,
+          rows: source.map(({ id, version }, i) => ({ id, version, data: {}, ...(i ? { skip: true } : {}) })) }, userId)
+        expect(saved.body.data.updated, saved.text).toHaveLength(2)
+        await finish(userId)
+        const detail = await new ApprovalBridgeService().getApproval(instance, sender)
+        expect(detail?.status).toBe(userId === stranger ? 'pending' : 'approved')
+      }
+      expect(await versions(records.slice(0, 2))).toEqual(source)
+    })
   })
 
   it('preserves scoped mappings for old config clients, rejects invalid scopes and fences config drift before binding', async () => {

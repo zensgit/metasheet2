@@ -206,6 +206,7 @@ export interface WorkflowReviewNode {
   name?: string
   type?: string
   config?: {
+    handlerWorkMode?: string
     assigneeSources?: ApprovalAssigneeSource[]
     assigneeType?: string
     assigneeIds?: string[]
@@ -318,6 +319,11 @@ export function reviewWorkflowRecipients(nodes: readonly WorkflowReviewNode[], i
           ? '这一环节没有写明具体成员。请用试跑确认实际接收人。'
           : 'This step does not name specific people. The rehearsal confirms the exact recipients.')
       }
+    }
+    if (node.type === 'handler' && node.config?.handlerWorkMode === 'independent') {
+      explanations.push(isZh
+        ? '独立并行办理。每人逐条确认或跳过，个人结果保存在流程中。'
+        : 'Independent parallel handling. Each person confirms or skips each record. Individual results stay in the workflow.')
     }
     lines.push({
       nodeKey: node.key?.trim() || `step-${index + 1}`,

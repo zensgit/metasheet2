@@ -1,28 +1,48 @@
 <template>
   <section class="batch-results" aria-label="逐条办理结果" data-testid="batch-result-editor">
     <h4>{{ tr('逐条办理结果', 'Results for each record') }}</h4>
-    <p v-if="handling?.round && !blockedMessage">{{ tr('填写后点击“保存结果并回表”，结果立即写入来源表。全部记录保存后，再点击流程的“办理”完成当前环节。', 'Save results to write them to the source table immediately. After every record is saved, use Handle to complete this workflow step.') }}</p>
-    <p v-if="handling?.round" role="status">{{ tr(`本环节已保存 ${saved.size} / ${rows.length} 条。`, `${saved.size} / ${rows.length} records saved in this step.`) }}</p>
+    <template v-if="handling?.round && handling.independent">
+      <p v-if="!blockedMessage">{{ tr('每人独立办理同一批记录。个人结果仅保存在本流程中，不会改动来源表。逐条保存或跳过后，点击“办理”完成自己的任务。', 'Each person handles the same records independently. Your results stay in this workflow and leave the source table unchanged. Save or skip every record, then use Handle to finish your task.') }}</p>
+      <p role="status">{{ tr(`我的进度 ${saved.size + skipped.size} / ${rows.length} 条，已保存 ${saved.size} 条，已跳过 ${skipped.size} 条。`, `My progress ${saved.size + skipped.size} / ${rows.length} records. Saved ${saved.size}, skipped ${skipped.size}.`) }}</p>
+    </template>
+    <template v-else-if="handling?.round">
+      <p v-if="!blockedMessage">{{ tr('填写后点击“保存结果并回表”，结果立即写入来源表。全部记录保存后，再点击流程的“办理”完成当前环节。', 'Save results to write them to the source table immediately. After every record is saved, use Handle to complete this workflow step.') }}</p>
+      <p role="status">{{ tr(`本环节已保存 ${saved.size} / ${rows.length} 条。`, `${saved.size} / ${rows.length} records saved in this step.`) }}</p>
+    </template>
     <p v-if="blockedMessage" role="alert">{{ blockedMessage }}</p>
     <p v-else-if="!handling?.round">{{ tr('当前没有可办理的环节。', 'There is no active handling step for you.') }}</p>
     <template v-if="handling?.round">
       <div v-if="!blockedMessage" class="batch-results__actions">
         <label><input type="checkbox" :checked="allSelected" :disabled="editingLocked || !editableIds.length" @change="selectAll" />{{ tr('全选可填写记录', 'Select editable records') }}</label>
-        <MtButton :disabled="editingLocked || !selected.length" @click="bulkOpen = true">{{ tr('批量填写结果', 'Bulk fill results') }}</MtButton>
-        <MtButton variant="primary" :disabled="editingLocked || !selected.length" @click="saveSelection">{{ busy ? tr('保存中…', 'Saving…') : tr('保存结果并回表', 'Save results to table') }}</MtButton>
+        <MtButton v-if="handling.fields.length" :disabled="editingLocked || !selected.length" @click="bulkOpen = true">{{ tr('批量填写结果', 'Bulk fill results') }}</MtButton>
+        <MtButton v-if="handling.independent" :disabled="editingLocked || !canSkipSelected" @click="saveSelection(selected, true)">{{ tr('跳过所选', 'Skip selected') }}</MtButton>
+        <MtButton variant="primary" :disabled="editingLocked || !selected.length" @click="saveSelection(selected)">{{ busy ? tr('保存中…', 'Saving…') : saveLabel }}</MtButton>
       </div>
-      <p v-if="!blockedMessage">{{ tr('批量填写先填入下方，保存后才回表。带 * 的结果每条必填；已保存的内容不会随流程撤销自动恢复。', 'Bulk fill updates the draft below; saving writes to the table. * marks required results. Revoking the workflow does not undo saved results.') }}</p>
+      <p v-if="!blockedMessage && handling.independent">{{ tr('跳过会立即替换该条个人结果。完成办理前，可重新勾选并保存。', 'Skipping immediately replaces your result. You can select and save a skipped record again before you finish.') }} {{ handling.requiredFieldIds.length ? tr('未跳过的记录须填写带 * 的结果。', '* marks required results for records you keep.') : '' }}</p>
+      <p v-else-if="!blockedMessage">{{ tr('批量填写先填入下方，保存后才回表。带 * 的结果每条必填；已保存的内容不会随流程撤销自动恢复。', 'Bulk fill updates the draft below; saving writes to the table. * marks required results. Revoking the workflow does not undo saved results.') }}</p>
       <div class="batch-results__scroll"><table :key="activeRound"><thead><tr><th>{{ tr('记录', 'Record') }}</th><th v-for="field in handling.fields" :key="field.id">{{ field.name }}{{ handling.requiredFieldIds.includes(field.id) ? ' *' : '' }}</th><th>{{ tr('状态', 'Status') }}</th></tr></thead>
         <tbody><tr v-for="(row, index) in rows" :key="row.id" :data-result-row="row.id">
           <td><label><input v-model="selected" type="checkbox" :value="row.id" :disabled="editingLocked || !editable(row.id)" />{{ recordLabel(row, index) }}</label></td>
-          <td v-for="field in handling.fields" :key="field.id"><fieldset :disabled="editingLocked || !editable(row.id)"><MetaCellEditor :field="field" :model-value="row.data[field.id]" @update:model-value="edit(row.id, field.id, $event)" /></fieldset></td>
-          <td>{{ saved.has(row.id) ? tr('已回表', 'Saved') : tr('待保存', 'Unsaved') }}<span v-if="!editable(row.id)"> · {{ tr('只读', 'Read only') }}</span></td>
+          <td v-for="field in handling.fields" :key="field.id">
+            <fieldset :disabled="editingLocked || !editable(row.id)">
+              <select v-if="handling.independent && field.type === 'boolean'" :aria-label="field.name" :value="row.data[field.id] ?? ''" @change="editBoolean(row.id, field.id, $event)">
+                <option value="">{{ tr('请选择', 'Choose') }}</option>
+                <option value="true">{{ tr('是', 'Yes') }}</option>
+                <option value="false">{{ tr('否', 'No') }}</option>
+              </select>
+              <MetaCellEditor v-else :field="field" :model-value="row.data[field.id]" @update:model-value="edit(row.id, field.id, $event)" />
+            </fieldset>
+          </td>
+          <td>
+            {{ rowStatus(row.id) }}<span v-if="!editable(row.id)"> · {{ tr('只读', 'Read only') }}</span>
+            <MtButton v-else-if="handling.independent && !skipped.has(row.id)" :disabled="editingLocked" @click="saveSelection([row.id], true)">{{ tr('跳过', 'Skip') }}</MtButton>
+          </td>
         </tr></tbody></table></div>
     </template>
     <p v-if="error" role="alert">{{ error }}</p>
     <div v-if="outcome" role="status"><p>{{ tr(`本次成功 ${outcome.updated.length} 条，失败 ${outcome.failed.length} 条。`, `Saved ${outcome.updated.length}; failed ${outcome.failed.length}.`) }}</p><p v-for="item in outcome.failed" :key="item.recordId">{{ labelById(item.recordId) }} · {{ item.reason }}</p></div>
     <div v-if="pending && !blockedMessage" class="batch-results__actions">
-      <MtButton :disabled="requestLocked" @click="submitPending">{{ tr('只重试未成功项', 'Retry unsuccessful records only') }}</MtButton>
+      <MtButton :disabled="requestLocked || !canRetry" @click="submitPending">{{ tr('只重试未成功项', 'Retry unsuccessful records only') }}</MtButton>
       <MtButton :disabled="requestLocked" @click="refreshFailed">{{ tr('重新读取未成功项后修改', 'Reload unsuccessful records to edit') }}</MtButton>
     </div>
     <MetaBulkFillDialog v-if="bulkOpen && !editingLocked && handling?.round && !blockedMessage" :visible="true" :fields="handling.fields" :rows="rows" :record-ids="selected" :can-edit="true" :sheet-id="context.sheetId" @cancel="bulkOpen = false" @apply="applyBulk" />
@@ -65,6 +85,10 @@ let resumeSourceRead: (() => void) | undefined
 
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
 const tr = (zh: string, en: string) => props.isZh ? zh : en
+const saveLabel = computed(() => {
+  if (!handling.value?.independent) return tr('保存结果并回表', 'Save results to table')
+  return handling.value.fields.length ? tr('保存个人结果', 'Save my results') : tr('确认所选', 'Confirm selected')
+})
 const blockedMessage = computed(() => {
   switch (handling.value?.blockedReason) {
     case 'result_fields_unavailable':
@@ -76,11 +100,20 @@ const blockedMessage = computed(() => {
   }
 })
 const pendingIds = computed(() => new Set(pending.value?.rows.map(row => row.id)))
-const saved = computed(() => {
-  const receipts = new Set([...(handling.value?.savedRecordIds ?? []), ...acknowledged.value])
+function cleanReceipts(ids: string[]) {
+  const receipts = new Set(ids)
   return new Set(rows.value.filter(row => receipts.has(row.id) && !draftFields.value.has(row.id) && !pendingIds.value.has(row.id)).map(row => row.id))
-})
+}
+const saved = computed(() => cleanReceipts([...(handling.value?.savedRecordIds ?? []), ...acknowledged.value]))
+const skipped = computed(() => cleanReceipts(handling.value?.skippedRecordIds ?? []))
+const canSkipSelected = computed(() => selected.value.some(id => !skipped.value.has(id)))
+function rowStatus(id: string) {
+  if (skipped.value.has(id)) return tr('已跳过', 'Skipped')
+  if (!saved.value.has(id)) return tr('待保存', 'Unsaved')
+  return tr(handling.value?.independent ? '已保存' : '已回表', 'Saved')
+}
 const editable = (id: string) => !!handling.value?.round && !blockedMessage.value && handling.value.editableRecordIds.includes(id)
+const canRetry = computed(() => !handling.value?.independent || pending.value?.rows.every(row => editable(row.id)))
 const editableIds = computed(() => rows.value.filter(row => editable(row.id)).map(row => row.id))
 const allSelected = computed(() => editableIds.value.length > 0 && editableIds.value.every(id => selected.value.includes(id)))
 function selectAll() {
@@ -88,7 +121,8 @@ function selectAll() {
 }
 function recordLabel(row: MetaRecord, index: number): string {
   const field = props.context.fields[0]
-  const value = row.data[field?.id]
+  const source = handling.value?.independent ? props.context.rows[index] : row
+  const value = source?.data[field?.id]
   if (field && ['person', 'user', 'createdBy', 'modifiedBy'].includes(field.type)) return formatUserFieldValue(value, getResolvedUserName, props.isZh)
   return typeof value === 'string' && value ? value : tr(`记录 ${index + 1}`, `Record ${index + 1}`)
 }
@@ -97,21 +131,27 @@ watch(() => props.context, context => {
   if (field && ['person', 'user', 'createdBy', 'modifiedBy'].includes(field.type)) ensureUserNamesResolved(context.rows.flatMap(row => userFieldValueIds(row.data[field.id])))
 }, { immediate: true })
 function labelById(id: string) { const index = rows.value.findIndex(row => row.id === id); return index >= 0 ? recordLabel(rows.value[index], index) : tr('记录', 'Record') }
+function editBoolean(recordId: string, fieldId: string, event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  edit(recordId, fieldId, value === '' ? null : value === 'true')
+}
 function edit(recordId: string, fieldId: string, value: unknown) {
   if (editingLocked.value || !editable(recordId)) return
   const row = rows.value.find(row => row.id === recordId)
   if (!row || JSON.stringify(row.data[fieldId] ?? null) === JSON.stringify(value ?? null)) return
   row.data[fieldId] = value
   draftFields.value.set(recordId, new Set([...(draftFields.value.get(recordId) ?? []), fieldId]))
+  if (handling.value?.independent && !selected.value.includes(recordId)) selected.value.push(recordId)
 }
 function applyBulk(changes: CellChange[]) {
   for (const cell of changes) edit(cell.recordId, cell.fieldId, cell.value)
   bulkOpen.value = false
 }
-function saveSelection() {
+function saveSelection(ids: string[], skip = false) {
   if (editingLocked.value || !handling.value?.round || blockedMessage.value) return
-  const fields = handling.value.fields
-  const selectedRows = rows.value.filter(row => selected.value.includes(row.id) && editable(row.id))
+  const { fields, independent, personalOperationIds } = handling.value
+  if (skip && !independent) return
+  const selectedRows = rows.value.filter(row => ids.includes(row.id) && editable(row.id) && !(skip && skipped.value.has(row.id)))
   if (!selectedRows.length) return
   pending.value = {
     operationId: randomUuid(),
@@ -119,21 +159,37 @@ function saveSelection() {
     rows: selectedRows.map(row => ({
       id: row.id,
       version: row.version!,
-      data: Object.fromEntries(fields.map(field => [field.id, clone(row.data[field.id] ?? null)])),
+      ...(independent && personalOperationIds?.[row.id] ? { previousOperationId: personalOperationIds[row.id] } : {}),
+      ...(skip ? { skip: true as const, data: {} } : {
+        data: Object.fromEntries(fields.map(field => [field.id, clone(row.data[field.id] ?? null)])),
+      }),
     })),
   }
   outcome.value = null
   void submitPending()
 }
 
+function resultRows(fresh: BatchPushContext) {
+  const result = clone(fresh.rows)
+  const step = fresh.handling
+  if (!step?.independent) return result
+  // The source may contain a previous step's results. Never seed a personal answer with them.
+  const skips = new Set(step.skippedRecordIds)
+  for (const row of result) {
+    const answer = skips.has(row.id) ? undefined : step.personalResults?.[row.id]
+    for (const field of step.fields) row.data[field.id] = clone(answer?.[field.id] ?? null)
+  }
+  return result
+}
+
 function refreshContext(fresh: BatchPushContext, rebaseIds?: Set<string>) {
   const round = fresh.handling?.round
-  const identity = JSON.stringify([props.instanceId, round?.nodeKey, round?.entryEpoch])
+  const identity = JSON.stringify([props.instanceId, fresh.groupId, fresh.sheetId, round?.nodeKey, round?.entryEpoch, !!fresh.handling?.independent])
   if (identity !== activeRound.value) {
     activeRound.value = identity
     ++generation
     handling.value = clone(fresh.handling ?? null)
-    rows.value = clone(fresh.rows)
+    rows.value = resultRows(fresh)
     draftFields.value.clear()
     acknowledged.value.clear()
     pending.value = null
@@ -141,27 +197,38 @@ function refreshContext(fresh: BatchPushContext, rebaseIds?: Set<string>) {
     busy.value = false
     bulkOpen.value = false
     error.value = ''
-    selected.value = editableIds.value.filter(id => !saved.value.has(id))
+    selected.value = editableIds.value.filter(id => !saved.value.has(id) && !skipped.value.has(id))
     return false
   }
 
   const previouslySaved = saved.value
+  const previouslySkipped = skipped.value
+  const priorOperations = handling.value?.personalOperationIds
   const previousRows = new Map(rows.value.map(row => [row.id, row]))
   handling.value = clone(fresh.handling ?? null)
-  rows.value = clone(fresh.rows).map(row => {
+  rows.value = resultRows(fresh).map(row => {
     const previous = previousRows.get(row.id)
     const edited = draftFields.value.get(row.id)
     if (!previous || (!edited && !pendingIds.value.has(row.id))) return row
 
     // Keep the original row version for drafts so concurrent writes still trigger a conflict.
     const rebase = rebaseIds?.has(row.id)
-    if (!rebase) row.version = previous.version
+    if (!rebase) {
+      row.version = previous.version
+      // A background refresh must not silently authorize overwriting a newer personal answer.
+      if (handling.value?.independent) {
+        const operations = handling.value.personalOperationIds ??= {}
+        if (priorOperations?.[row.id]) operations[row.id] = priorOperations[row.id]
+        else delete operations[row.id]
+      }
+    }
     for (const field of handling.value?.fields ?? []) {
       if (!rebase || edited?.has(field.id)) row.data[field.id] = previous.data[field.id]
     }
     return row
   })
-  selected.value = selected.value.filter(id => editableIds.value.includes(id) && (previouslySaved.has(id) || !saved.value.has(id)))
+  selected.value = selected.value.filter(id => editableIds.value.includes(id)
+    && (previouslySaved.has(id) || !saved.value.has(id)) && (previouslySkipped.has(id) || !skipped.value.has(id)))
   return true
 }
 function apiError(reason: unknown, fallback: string) {
@@ -192,7 +259,7 @@ async function refreshSource(own: number, rebaseIds?: Set<string>) {
   emit('source-updated', fresh, sourceGeneration)
 }
 async function submitPending() {
-  if (!pending.value || requestLocked.value || blockedMessage.value) return
+  if (!pending.value || requestLocked.value || blockedMessage.value || !canRetry.value) return
   const own = generation
   const request = clone(pending.value)
   busy.value = true
@@ -214,14 +281,16 @@ async function submitPending() {
     }
     for (const id of success) {
       draftFields.value.delete(id)
-      acknowledged.value.add(id)
+      if (!handling.value?.independent) acknowledged.value.add(id)
     }
     pending.value = remaining.length ? { ...request, rows: remaining } : null
-    selected.value = remaining.map(row => row.id).filter(editable)
+    selected.value = handling.value?.independent
+      ? selected.value.filter(id => !success.has(id) && editable(id))
+      : remaining.map(row => row.id).filter(editable)
 
     await refreshSource(own)
   } catch (reason) {
-    if (own === generation) error.value = apiError(reason, tr('保存结果或重新读取未完成。请重试未成功项，或重新打开流程核对已回表的记录。', 'Save or refresh did not finish. Retry pending records, or reopen the workflow to check saved records.'))
+    if (own === generation) error.value = apiError(reason, tr('保存结果或重新读取未完成。请重试未成功项，或重新打开流程核对已保存的记录。', 'Save or refresh did not finish. Retry pending records, or reopen the workflow to check saved records.'))
   } finally {
     if (own === generation) busy.value = false
   }

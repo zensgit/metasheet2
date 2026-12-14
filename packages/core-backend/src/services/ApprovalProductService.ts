@@ -3064,7 +3064,8 @@ function validateFieldEditEnforcementPins(
         // refused at handler write time pending binding + authz (`:10508`) — a TEMPORARY refusal,
         // reopened in whichever slice adds that type's handler write support.
         const fieldType = formFieldTypeById.get(permission.fieldId)
-        if (fieldType === 'explanation' || fieldType === 'record-link' || fieldType === 'attachment') {
+        if (fieldType === 'explanation' || fieldType === 'record-link' || fieldType === 'attachment'
+          || (isIndependentHandler(node) && (fieldType === 'department' || fieldType === 'detail'))) {
           throw new ServiceError(
             `approvalGraph node ${node.key} fieldPermissions marks field ${permission.fieldId} (type ${fieldType}) required; that type can never hold a value at a handler node (Lock-7B OD-L7B-9)`,
             400,
@@ -3897,6 +3898,10 @@ function normalizeApprovalGraph(
       config: {} as Record<string, unknown>,
     }
 
+    if (node.type !== 'handler' && node.config?.handlerWorkMode !== undefined) {
+      failValidation(context, `approvalGraph.nodes[${index}].config.handlerWorkMode only applies to handlers`)
+    }
+
     // Lock-7 L7-B pin 2 (OD-L7-4(a) / G-12), WIDENED by the D-1 fix slice
     // (docs/development/approval-lock7-field-edit-enforcement-20260817.md §2.7 D-1) — a PRESENT
     // `fieldPermissions` key (any shape, not just an array of entries) on a node type with NO
@@ -4268,6 +4273,17 @@ function normalizeApprovalGraph(
             context,
             `${handlerPath}.assigneeSources`,
           )!
+          const independent = rawConfig.handlerWorkMode === 'independent'
+          if (rawConfig.handlerWorkMode !== undefined) {
+            const source = assigneeSources[0]
+            if (!independent || handlerMode === 'any' || assigneeSources.length !== 1
+              || !(source?.kind === 'form_field_user' || (source?.kind === 'static_user' && new Set(source.userIds).size >= 2))) {
+              throw new ServiceError(
+                'Independent handlers require all participants and either multiple users or a user field',
+                400, 'APPROVAL_HANDLER_CONFIG_INVALID', { nodeKey: normalizedNode.key },
+              )
+            }
+          }
           // §1.5 / OD-L3-6(a) / M4: the per-node-type registry — a handler admits exactly the kinds in
           // HANDLER_ASSIGNEE_SOURCE_KINDS (base seven + Lock-2's two contact rows + Lock-3 §1.5's three
           // forward rows `user_group` / `requester_choice` / `dept_head_at_level`, landed by W1-1d).
@@ -4333,6 +4349,7 @@ function normalizeApprovalGraph(
           normalizedNode.config = {
             assigneeSources,
             ...(handlerMode ? { handlerMode } : {}),
+            ...(independent ? { handlerWorkMode: 'independent', handlerMode: 'all' } : {}),
             ...(opinionRequired !== undefined ? { opinionRequired } : {}),
             ...(fieldPermissions ? { fieldPermissions } : {}),
             ...(nodeOperationPolicy ? { nodeOperationPolicy } : {}),
@@ -5885,6 +5902,10 @@ export function runtimeGraphUsesRequesterAttribute(runtimeGraph: ApprovalGraph, 
   })
 }
 
+function isIndependentHandler(node: ApprovalGraph['nodes'][number] | undefined): boolean {
+  return node?.type === 'handler' && (node.config as HandlerNodeConfig)?.handlerWorkMode === 'independent'
+}
+
 function requiredHandlerFields(graph: RuntimeGraph, nodeKey: string): Set<string> {
   return new Set([...resolveFieldAccessAtNodes(graph, [nodeKey])]
     .filter(([, access]) => access === 'required')
@@ -6258,8 +6279,30 @@ export class ApprovalProductService {
     }
     const entryEpoch = await this.currentNodeEntryEpoch(client, instanceId, seat.node_key)
     if (entryEpoch === null) throw new ServiceError('Batch round unavailable', 409, 'BATCH_HANDLER_INACTIVE')
-    return { nodeKey: seat.node_key, entryEpoch }
+    const independent = isIndependentHandler(runtime.nodes.find(node => node.key === seat.node_key))
+    return { nodeKey: seat.node_key, entryEpoch, ...(independent ? { independent: true as const } : {}) }
   }
+  // The instance is already locked. Accept an older form only when every intervening version
+  // was another independent seat finishing in this exact round, with no shared edits or transfer.
+  private async onlyIndependentPeersSubmitted(
+    client: { query: typeof pool.query }, instance: ApprovalInstanceRow, userId: string, expected: number,
+  ): Promise<boolean> {
+    if (!Number.isSafeInteger(expected) || expected < 0 || expected >= instance.version
+      || instance.status !== 'pending' || !instance.current_node_key) return false
+    const result = await client.query<{ advances: number }>(
+      `SELECT count(DISTINCT r.from_version)::int AS advances
+         FROM approval_records r JOIN approval_assignments a ON a.instance_id=r.instance_id
+           AND a.node_key=$2 AND a.assignment_type='user' AND a.assignee_id=$3 AND a.is_active
+           AND a.entry_epoch::text=r.metadata->>'nodeEntryEpoch'
+        WHERE r.instance_id=$1 AND r.from_version >= $4 AND r.to_version <= $5
+          AND r.to_version=r.from_version+1 AND r.action='handle' AND r.actor_id<>$3
+          AND r.metadata->>'nodeKey'=$2 AND r.metadata->>'handlerWorkMode'='independent'
+          AND r.metadata->'aggregateComplete'='false'::jsonb`,
+      [instance.id, instance.current_node_key, userId, expected, instance.version],
+    )
+    return result.rows[0]?.advances === instance.version - expected
+  }
+
   /**
    * Wave 2 WP5 slice 1 — optional metrics service injection so tests can
    * pass a stub. Production default uses the process-wide singleton.
@@ -6427,7 +6470,7 @@ export class ApprovalProductService {
     const requiredNodes = graph.nodes.filter((node) => node.type === 'handler')
       .map((node) => ({ nodeKey: node.key, required: requiredHandlerFields(graph, node.key) }))
       .filter(({ required }) => required.size)
-    const blockedNodeKeys = new Set<string>()
+    const blockedNodeKeys = new Set(graph.nodes.filter(isIndependentHandler).map(node => node.key))
     if (instance.metadata?.multitableBatchGroupId) {
       for (const key of await batchResultManualNodes(client.query.bind(client), instance.id, graph.nodes.filter(node => node.type === 'handler').map(node => node.key))) blockedNodeKeys.add(key)
     }
@@ -7282,6 +7325,9 @@ export class ApprovalProductService {
         REQUEST_VALIDATION_CONTEXT,
         { allowParallelDuplicateAssignees: policy.autoApproval?.mergeAdjacentApprover === true },
       )
+      if (policy.handlerDedup && policy.handlerDedup !== 'none' && approvalGraph.nodes.some(isIndependentHandler)) {
+        throw new ServiceError('Independent handlers cannot reuse previous submissions', 400, 'APPROVAL_HANDLER_CONFIG_INVALID')
+      }
       // FWB-0 Layer 2: publisher must be able to READ every record-link target sheet (pinned props).
       // Fail-closed before freezing the published definition.
       await this.assertRecordLinkTargetsReadableByCreator(
@@ -12211,7 +12257,9 @@ export class ApprovalProductService {
       // can see this instance may learn its new version. The cancel-round gate already ran.
       if (request.action === 'handle' && request.handlerVersion !== undefined
         && request.handlerVersion !== instance.version
-        && (actorCanAct || await canReadApprovalInstance(client, actor.userId, id))) {
+        && (actorCanAct || await canReadApprovalInstance(client, actor.userId, id))
+        && !(actorCanAct && isIndependentHandler(runtimeGraph.nodes.find(node => node.key === currentNodeKey))
+          && await this.onlyIndependentPeersSubmitted(client, instance, actor.userId, request.handlerVersion))) {
         throw new ServiceError('Approval instance version mismatch', 409, 'APPROVAL_VERSION_CONFLICT', {
           currentVersion: instance.version,
         })
@@ -12605,6 +12653,17 @@ export class ApprovalProductService {
         // current epoch BEFORE deactivating the actor's seat (a single-approver node would be EMPTY at
         // the read otherwise) and stamp the handed-to assignee with it; NEVER bump node_activation_seq.
         const transferEntryEpoch = await this.currentNodeEntryEpoch(client, id, currentNodeKey)
+        // Keep personal seats distinct even after a participant has finished.
+        if (isIndependentHandler(runtimeGraph.nodes.find(node => node.key === currentNodeKey))) {
+          const previous = await client.query(
+            `SELECT 1 FROM approval_assignments
+              WHERE instance_id=$1 AND node_key=$2 AND entry_epoch=$3 AND assignment_type='user' AND assignee_id=$4 LIMIT 1`,
+            [id, currentNodeKey, transferEntryEpoch, request.targetUserId],
+          )
+          if (transferEntryEpoch === null || previous.rows.length) {
+            throw new ServiceError('Independent handler already participated in this round', 409, 'APPROVAL_HANDLER_DUPLICATE_PARTICIPANT')
+          }
+        }
         const transferMetadata = handoverAssignmentMetadata(actorAssignments, {})
         await this.deactivateActorAssignmentsAtNode(client, id, currentNodeKey, actor.userId, actorRoles)
         const transferAssignments = executor.buildTransferAssignments(currentNodeKey, request.targetUserId)
@@ -12975,6 +13034,7 @@ export class ApprovalProductService {
         // node inserts a FRESH round of active seats, so prior-round (deactivated) seats never satisfy
         // the new round's 'all' tally (G-12). Field writes are already rejected (§3 fail-closed) above.
         const handlerConfig = executor.getHandlerNodeConfig(currentNodeKey)
+        const independent = handlerConfig.handlerWorkMode === 'independent'
         const handlerMode = executor.getHandlerMode(currentNodeKey)
         // §2.2: `opinionRequired: true` makes a blank 办理意见 a values-free 422.
         if (handlerConfig.opinionRequired === true && !request.comment?.trim()) {
@@ -12989,7 +13049,12 @@ export class ApprovalProductService {
         // still active (the read fails closed on empty/mixed), and stamp the handle record with it so a
         // later re-entry (a fresh epoch) never re-counts this submission.
         const handlerNodeEpoch = await this.currentNodeEntryEpoch(client, id, currentNodeKey)
-        if (instance.metadata?.multitableBatchGroupId && !await batchResultsComplete(client.query.bind(client), id, currentNodeKey, handlerNodeEpoch)) {
+        if (independent && handlerNodeEpoch === null) {
+          throw new ServiceError('Independent handler round unavailable', 409, 'APPROVAL_HANDLER_ROUND_MISSING')
+        }
+        if (instance.metadata?.multitableBatchGroupId && !await batchResultsComplete(
+          client.query.bind(client), id, currentNodeKey, handlerNodeEpoch, independent ? actor.userId : undefined,
+        )) {
           throw new ServiceError('Save the results for every batch record before completing handling', 422, 'BATCH_RESULTS_INCOMPLETE')
         }
         // Lock-7 L7-C step (2) "apply" — the masked field write. `applyHandlerFieldWrites` masks each
@@ -13025,6 +13090,7 @@ export class ApprovalProductService {
               runtimeGraph,
               formSchema: frozenFormSchema,
               frozenSnapshot: formSnapshot,
+              independent,
             })
           }
           // Lock-7B §1.3 step 3 (OD-L7B-5/12/13) — the required-at-node check, on the EFFECTIVE
@@ -13032,7 +13098,10 @@ export class ApprovalProductService {
           // deactivation and the partial-handle branch below, so it fires on EVERY handle submit,
           // including a partial 会签 one (OD-L7B-13) — the obligation binds the submit, not the node's
           // completion.
-          const effectiveFormSnapshot = { ...formSnapshot }
+          const effectiveFormSnapshot: Record<string, unknown> = { ...formSnapshot }
+          if (independent) {
+            for (const fieldId of requiredFieldIdsAtNode) delete effectiveFormSnapshot[fieldId]
+          }
           for (const revision of handlerFieldWrite.revisions) effectiveFormSnapshot[revision.fieldId] = revision.after
           if (requiredFieldIdsAtNode.size) {
             const fieldId = firstEmptyRequiredHandlerField(requiredFieldIdsAtNode, frozenFormSchema, formSnapshot, effectiveFormSnapshot)
@@ -13043,7 +13112,7 @@ export class ApprovalProductService {
           }
           // The executor and its assignment resolver both hold this snapshot. Dispatch downstream
           // seats on the just-submitted form, the same version used by their required-field checks.
-          if (runtimeGraph.policy.handlerDedup === 'adjacent' || runtimeGraph.policy.handlerDedup === 'historical') {
+          if (!independent && (runtimeGraph.policy.handlerDedup === 'adjacent' || runtimeGraph.policy.handlerDedup === 'historical')) {
             Object.assign(formSnapshot, effectiveFormSnapshot)
           }
         }
@@ -13070,6 +13139,7 @@ export class ApprovalProductService {
               nodeKey: currentNodeKey,
               nextNodeKey: currentNodeKey,
               handlerMode,
+              ...(independent ? { handlerWorkMode: 'independent' } : {}),
               aggregateComplete: false,
               remainingAssignments,
               ...(handlerNodeEpoch !== null ? { nodeEntryEpoch: handlerNodeEpoch } : {}),
@@ -13169,6 +13239,7 @@ export class ApprovalProductService {
             nodeKey: currentNodeKey,
             nextNodeKey: resolution.currentNodeKey,
             handlerMode,
+            ...(independent ? { handlerWorkMode: 'independent' } : {}),
             aggregateComplete: true,
             ...(handlerCancelledAssigneeIds.length > 0 ? { handlerCancelledAssignees: handlerCancelledAssigneeIds } : {}),
             ...(handlerNodeEpoch !== null ? { nodeEntryEpoch: handlerNodeEpoch } : {}),
@@ -15302,6 +15373,7 @@ export class ApprovalProductService {
       runtimeGraph: RuntimeGraph
       formSchema: FormSchema
       frozenSnapshot: Record<string, unknown>
+      independent?: boolean
     },
   ): Promise<{ changedFieldIds: string[]; revisions: Array<{ fieldId: string; before: unknown; after: unknown }> }> {
     // Payload must be a plain object of fieldId → value. `null` / array / scalar ⇒ values-free 400.
@@ -15374,6 +15446,7 @@ export class ApprovalProductService {
         || field.type === 'attachment'
         || field.type === 'department'
         || field.type === 'explanation'
+        || (context.independent && field.type === 'detail')
       ) {
         throw new ServiceError('Field type is not writable at a handler node yet', 400, 'APPROVAL_FIELD_WRITE_UNSUPPORTED_TYPE', { nodeKey, fieldId })
       }
@@ -15388,11 +15461,13 @@ export class ApprovalProductService {
       }
       revisions.push({
         fieldId,
-        before: Object.prototype.hasOwnProperty.call(context.frozenSnapshot, fieldId) ? context.frozenSnapshot[fieldId] : null,
+        before: !context.independent && Object.prototype.hasOwnProperty.call(context.frozenSnapshot, fieldId) ? context.frozenSnapshot[fieldId] : null,
         after: value,
       })
       merge[fieldId] = value
     }
+    // Personal responses live in the actor- and round-scoped revision rows only.
+    if (context.independent) return { changedFieldIds: revisions.map(revision => revision.fieldId), revisions }
     // IN-PLACE UPDATE (OD-L7-6(a), R-10) — the first and only UPDATE of `form_snapshot`. `||` merges
     // the written fields over the create-time snapshot, preserving untouched fields.
     await client.query(

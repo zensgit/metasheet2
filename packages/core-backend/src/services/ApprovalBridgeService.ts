@@ -1114,7 +1114,8 @@ export class ApprovalBridgeService {
             if (accessMap.get(fieldId) !== 'hidden') accessMap.set(fieldId, 'readonly')
           }
           const handler = detailRuntimeGraph.nodes?.find((node) => node?.key === dto.currentNodeKey)
-          const config = handler?.config as { opinionRequired?: boolean } | undefined
+          const config = handler?.config as { opinionRequired?: boolean; handlerWorkMode?: string } | undefined
+          if (config?.handlerWorkMode === 'independent') dto.handlerWorkMode = 'independent'
           dto.handlerOpinionRequired = config?.opinionRequired === true
           dto.version = row.version
         }
@@ -1184,6 +1185,30 @@ export class ApprovalBridgeService {
       )
       const frozen = versionResult.rows[0]?.form_schema
       if (frozen) dto.formSchema = frozen as unknown as FormSchema
+    }
+    // Personal submissions remain separate from the shared form. Apply the same active-node
+    // mask as the revision API and only include known fields from the pinned schema.
+    if (viewerUserId && dto.formSchema && detailRuntimeGraph) {
+      const keys = (detailRuntimeGraph.nodes ?? []).flatMap(node =>
+        node?.type === 'handler' && typeof node.key === 'string'
+        && (node.config as { handlerWorkMode?: string } | undefined)?.handlerWorkMode === 'independent' ? [node.key] : [])
+      if (keys.length) {
+        const access = resolveFieldAccessAtNodes(detailRuntimeGraph, collectActiveNodeKeys(row.current_node_key, row.metadata))
+        const visible = dto.formSchema.fields.filter(field => access.get(field.id) !== 'hidden'
+          && !['detail', 'attachment', 'record-link', 'department', 'explanation'].includes(field.type)).map(field => field.id)
+        const results = await pool.query<NonNullable<UnifiedApprovalDTO['independentHandlerResults']>[number]>(
+          `SELECT v.node_key AS "nodeKey", v.node_entry_epoch AS "entryEpoch",
+                  v.actor_id AS "actorId", COALESCE(r.actor_name, '') AS "actorName",
+                  jsonb_object_agg(v.field_id,v.after_value) AS "values"
+             FROM approval_form_field_revisions v JOIN approval_records r
+               ON r.instance_id=v.instance_id AND r.id=v.audit_record_id AND r.actor_id=v.actor_id
+            WHERE v.instance_id=$1 AND v.node_key=ANY($2::text[]) AND v.field_id=ANY($3::text[])
+              AND r.action='handle' AND r.metadata->>'handlerWorkMode'='independent'
+            GROUP BY v.node_key,v.node_entry_epoch,v.actor_id,r.actor_name,r.id ORDER BY r.id`,
+          [id, keys, visible],
+        )
+        if (results.rows.length) dto.independentHandlerResults = results.rows
+      }
     }
     // FWB-0 Layer 2 P1-1: redact stored linked record ids unless the viewer has fresh target authz.
     if (dto?.formSnapshot) {

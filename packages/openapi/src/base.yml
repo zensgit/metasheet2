@@ -5946,6 +5946,26 @@ components:
                 type: array
                 maxItems: 20
                 items: { $ref: '#/components/schemas/MultitableBatchResultField' }
+    MultitableBatchIndependentResult:
+      type: object
+      additionalProperties: false
+      required: [nodeKey, entryEpoch, actorId, rows]
+      properties:
+        nodeKey: { type: string }
+        nodeName: { type: string, description: Handler name from the published definition used by this instance. }
+        entryEpoch: { type: integer, minimum: 1 }
+        actorId: { type: string }
+        rows:
+          type: array
+          description: Latest answers in source order for this completed seat. Values respect the current read mask and frozen column types.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, data]
+            properties:
+              id: { type: string }
+              skip: { type: boolean, enum: [true] }
+              data: { type: object, additionalProperties: true, description: Empty for skips and checks without result columns. }
     MultitableBatchContext:
       type: object
       nullable: true
@@ -5966,6 +5986,10 @@ components:
               version: { type: integer, minimum: 0 }
               data: { type: object, additionalProperties: true, description: Current data masked to readable fields. }
         changedRecordIds: { type: array, items: { type: string } }
+        independentResults:
+          type: array
+          description: Present when independent seats have completed. Pending and transferred-away drafts remain private.
+          items: { $ref: '#/components/schemas/MultitableBatchIndependentResult' }
         handling:
           type: object
           nullable: true
@@ -5984,7 +6008,17 @@ components:
                 nodeKey: { type: string }
                 entryEpoch: { type: integer, minimum: 1 }
             editableRecordIds: { type: array, items: { type: string } }
-            savedRecordIds: { type: array, items: { type: string }, description: Records with a saved result for the active round. }
+            independent: { type: boolean, enum: [true], description: Each handler must save or skip every row separately. }
+            savedRecordIds: { type: array, items: { type: string }, description: Saved rows for the active round. Independent mode includes only this caller and excludes skips. }
+            skippedRecordIds: { type: array, items: { type: string }, description: Rows skipped by this caller in the current independent round. }
+            personalResults:
+              type: object
+              description: Current caller's latest answers by record ID for the independent round. Skipped rows are omitted.
+              additionalProperties: { type: object, additionalProperties: true }
+            personalOperationIds:
+              type: object
+              description: Latest operation ID by record ID for this caller's saved and skipped rows. Supply it when replacing a prior answer.
+              additionalProperties: { type: string, format: uuid }
             blockedReason: { type: string, nullable: true, enum: [result_fields_unavailable, source_write_denied, null] }
     MultitableBatchResultSaveRequest:
       type: object
@@ -6006,7 +6040,9 @@ components:
             properties:
               id: { type: string, minLength: 1, maxLength: 200 }
               version: { type: integer, minimum: 0, description: Expected current record version. }
-              data: { type: object, additionalProperties: true, description: Values keyed by field ID for exactly the result columns effective at this node. }
+              skip: { type: boolean, enum: [true], description: Mark this row skipped in independent mode. Requires empty data. }
+              previousOperationId: { type: string, format: uuid, description: Required to replace an existing personal save or skip. Omit on first save and for shared results. }
+              data: { type: object, additionalProperties: true, description: Exactly the effective result columns by field ID. Send an empty object for skips or checks without result columns. }
     MultitableBatchResultOutcome:
       type: object
       required: [updated, failed]
@@ -6071,6 +6107,7 @@ components:
             properties:
               nodeKey: { type: string }
               nodeName: { type: string }
+              independent: { type: boolean, enum: [true], description: Each handler saves or skips each record even if no result columns are mapped. }
               fields:
                 type: array
                 maxItems: 20
@@ -6226,6 +6263,22 @@ components:
         handlerOpinionRequired:
           type: boolean
           description: Whether the viewer's current handler node requires a completion comment.
+        handlerWorkMode:
+          type: string
+          enum: [independent]
+          description: Present when the viewer handles the current step independently.
+        independentHandlerResults:
+          type: array
+          description: Completed independent form answers visible to the viewer, grouped by handler and activation.
+          items:
+            type: object
+            required: [nodeKey, entryEpoch, actorId, actorName, values]
+            properties:
+              nodeKey: { type: string }
+              entryEpoch: { type: integer, minimum: 1 }
+              actorId: { type: string }
+              actorName: { type: string }
+              values: { type: object, additionalProperties: true }
         version:
           type: integer
           minimum: 0

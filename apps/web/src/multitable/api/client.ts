@@ -2618,9 +2618,13 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/route-preview`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...request, groupIds }) }))
   }
 
-  async getBatchWorkflowForm(sheetId: string, templateId: string): Promise<{ definitionId: string; template: MetaApprovalTemplateDetail }> {
-    const body = await this.parseJson<{ definitionId: string; template: unknown }>(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-workflow-template/${encodeURIComponent(templateId)}`))
-    return { definitionId: body.definitionId, template: normalizeApprovalTemplateDetail(body.template, templateId) }
+  async getBatchWorkflowForm(sheetId: string, templateId: string): Promise<{ definitionId: string; template: MetaApprovalTemplateDetail; independentNodeKeys?: string[] }> {
+    const body = await this.getBatchWorkflowTemplate(sheetId, templateId)
+    const nodes = body.template?.approvalGraph?.nodes
+    const independentNodeKeys = Array.isArray(nodes) ? nodes
+      .filter(({ type, config }) => type === 'handler' && config && 'handlerWorkMode' in config && config.handlerWorkMode === 'independent')
+      .map(node => node.key) : []
+    return { definitionId: body.definitionId, template: normalizeApprovalTemplateDetail(body.template, templateId), independentNodeKeys }
   }
 
   async dryRunBatchWorkflow(sheetId: string, request: import('./batch-push').BatchWorkflowDryRunRequest): Promise<import('./batch-push').BatchWorkflowDryRun> {
