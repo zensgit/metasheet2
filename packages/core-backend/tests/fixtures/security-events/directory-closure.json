@@ -4297,7 +4297,7 @@
       "symbol": "patchRecord",
       "category": "warning-or-error",
       "ordinal": 1,
-      "sha256": "dde343cdfb400f3997b31d0ab8e43ee72f9f78aea614fd7319e78d08355b6e19",
+      "sha256": "630853d91ce8a2b31dc3deb1e74f34d84b67715b68ba82f2ba4344bb5f7c2b2e",
       "coverage": "pending_other_source"
     },
     {
@@ -4305,7 +4305,7 @@
       "symbol": "patchRecord",
       "category": "warning-or-error",
       "ordinal": 2,
-      "sha256": "eea5d9e617de81c3956908b3d799ea4ac564c2c0c5b3170cb6e77227d2bcc126",
+      "sha256": "98d1db8ce349e7ebb1118d661148f36b5d9f839ff58b67cf41bbfbf6b0418608",
       "coverage": "pending_other_source"
     },
     {
@@ -4321,7 +4321,7 @@
       "symbol": "patchRecord",
       "category": "warning-or-error",
       "ordinal": 4,
-      "sha256": "4ede5256eec6dc350369026658c59db0a536dc654e66ebf73defa089a30e92a5",
+      "sha256": "ad131111a5769302d3e0eb4c6d34f2e5373e743ea3a44fd61e8a46f0009b671d",
       "coverage": "pending_other_source"
     },
     {
