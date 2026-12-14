@@ -130,7 +130,7 @@
         </div>
         <details class="attendance__filters-more">
           <summary>{{ tr('More filters', '更多筛选') }}</summary>
-          <label class="attendance__field" for="attendance-org-id">
+          <label v-if="showOrgIdField" class="attendance__field" for="attendance-org-id">
             <span>{{ tr('Org ID', '组织 ID') }}</span>
             <input id="attendance-org-id" name="orgId" v-model="orgId" type="text" :placeholder="tr('default', '默认')" />
           </label>
@@ -363,7 +363,7 @@
               @update:model-value="overviewCalendarUsesHistoryRange = true"
             />
           </label>
-          <label class="attendance__field attendance-ew__history-filter-control" for="attendance-org-id">
+          <label v-if="showOrgIdField" class="attendance__field attendance-ew__history-filter-control" for="attendance-org-id">
             <span>{{ tr('Org ID', '组织 ID') }}</span>
             <input id="attendance-org-id" name="orgId" v-model="orgId" type="text" :placeholder="tr('default', '默认')" />
           </label>
@@ -15641,8 +15641,17 @@ const orgId = ref(String(initialAuthHeaders['x-tenant-id'] || '').trim())
 const {
   loading: sessionOrgLoading, switching: sessionOrgSwitching,
   errorMessage: sessionOrgError, orgs: sessionOrgIds, currentOrgId: sessionOrgId,
-  loadSessionOrgs, switchSessionOrg,
+  orgsLoaded: sessionOrgsLoaded, loadSessionOrgs, switchSessionOrg,
 } = useSessionOrg()
+// AOI-6a: snapshot the Org ID value when the membership list arrives; a non-empty value that is not a
+// membership keeps the box visible so the user can see and clear it. Requests are unchanged either way.
+const orgIdAtMembershipLoad = ref<string | null>(null)
+watch(sessionOrgsLoaded, (loaded) => {
+  orgIdAtMembershipLoad.value = loaded ? orgId.value.trim() : null
+}, { flush: 'sync', immediate: true })
+const showOrgIdField = computed(() => !sessionOrgsLoaded.value
+  || sessionOrgIds.value.length > 1
+  || (Boolean(orgIdAtMembershipLoad.value) && !sessionOrgIds.value.includes(orgIdAtMembershipLoad.value as string)))
 const targetUserId = ref('')
 
 const {
@@ -31390,7 +31399,7 @@ onMounted(() => {
   auth.getCurrentUserId().then((id) => {
     if (!attendanceSessionGuard.isCurrent() || !id) return
     currentUserId.value = id
-    if (showOverview.value) void loadSessionOrgs()
+    if (showOverview.value || showReports.value) void loadSessionOrgs()
     if (!committedCalendarUserId.value && !normalizedUserId()) {
       committedCalendarUserId.value = id
     }
