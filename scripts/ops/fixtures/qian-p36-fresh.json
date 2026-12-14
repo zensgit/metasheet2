@@ -1,0 +1,1010 @@
+[
+  {
+    "question": "这单里采购尚未办结的外购件是哪几条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-001"
+  },
+  {
+    "question": "Group purchases due on the last day of this month by supplier",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "monthEnd",
+        "groupSupplier": true
+      }
+    },
+    "id": "trial-002"
+  },
+  {
+    "question": "刚才查的是下周交货的外购件。这些按供应商统计",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "nextWeek",
+        "groupSupplier": true
+      }
+    },
+    "prior": {
+      "deliveryWindow": "nextWeek"
+    },
+    "turn": "这些按供应商统计",
+    "id": "trial-003"
+  },
+  {
+    "question": "目前采购回复栏仍是空白的外购件一共几项？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "id": "trial-004"
+  },
+  {
+    "question": "On this project, how many rows are not marked complete by procurement?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "id": "trial-005"
+  },
+  {
+    "question": "What is the total amount of purchases due by the end of this month?",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "throughMonthEnd",
+        "sumCny": true
+      }
+    },
+    "id": "trial-006"
+  },
+  {
+    "question": "For this job, how many rows have the purchase completion box unchecked?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "id": "trial-007"
+  },
+  {
+    "question": "Right now, which parts still need purchasing to finish?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-008"
+  },
+  {
+    "question": "下周交货的外购件还有多少行？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "nextWeek"
+      }
+    },
+    "id": "trial-009"
+  },
+  {
+    "question": "刚才查的是下周交货的外购件。改看交期月底当天",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "monthEnd"
+      }
+    },
+    "prior": {
+      "deliveryWindow": "nextWeek"
+    },
+    "turn": "改看交期月底当天",
+    "id": "trial-010"
+  },
+  {
+    "question": "Which parts still need purchasing to finish?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-011"
+  },
+  {
+    "question": "How many rows still await procurement completion?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "id": "trial-012"
+  },
+  {
+    "question": "On this project, which parts have the purchase completion box unchecked?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-013"
+  },
+  {
+    "question": "本周交货的外购件还有多少行？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "thisWeek"
+      }
+    },
+    "id": "trial-014"
+  },
+  {
+    "question": "On this project, how many lines still have no reply from purchasing?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "id": "trial-015"
+  },
+  {
+    "question": "What is the total amount of purchases due on the last day of this month?",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "monthEnd",
+        "sumCny": true
+      }
+    },
+    "id": "trial-016"
+  },
+  {
+    "question": "这单里采购未反馈的外购件有哪些？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-017"
+  },
+  {
+    "question": "本项目采购回复栏仍是空白的行有几条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "id": "trial-018"
+  },
+  {
+    "question": "On this project, how many lines are waiting for buyers to finish?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "id": "trial-019"
+  },
+  {
+    "question": "On this project, how many lines have no purchasing feedback yet?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "id": "trial-020"
+  },
+  {
+    "question": "按供应商汇总交期逾期的外购件金额合计多少？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "overdue",
+        "groupSupplier": true,
+        "sumCny": true
+      }
+    },
+    "id": "trial-021"
+  },
+  {
+    "question": "Which parts still have no reply from purchasing?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-022"
+  },
+  {
+    "question": "本项目采购未反馈的明细能列一下吗？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-023"
+  },
+  {
+    "question": "For this job, which lines still need purchasing to finish?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-024"
+  },
+  {
+    "question": "这个项目中采购一直没回信的行能列一下吗？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-025"
+  },
+  {
+    "question": "Which lines are still unfinished on the purchasing side?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-026"
+  },
+  {
+    "question": "How many parts are waiting for procurement to respond?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "id": "trial-027"
+  },
+  {
+    "question": "本项目采购尚未办结的外购件是哪几条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-028"
+  },
+  {
+    "question": "Delete unfinished purchase records for this project.",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "id": "trial-029"
+  },
+  {
+    "question": "What is the total amount of purchases due next week?",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "nextWeek",
+        "sumCny": true
+      }
+    },
+    "id": "trial-030"
+  },
+  {
+    "question": "按供应商汇总下周交货的外购件金额合计多少？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "nextWeek",
+        "groupSupplier": true,
+        "sumCny": true
+      }
+    },
+    "id": "trial-031"
+  },
+  {
+    "question": "On this project, which parts lack a response from our buyers?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-032"
+  },
+  {
+    "question": "月底当天交货的外购件还有多少行？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "monthEnd"
+      }
+    },
+    "id": "trial-033"
+  },
+  {
+    "question": "交期逾期的外购件还有多少行？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "overdue"
+      }
+    },
+    "id": "trial-034"
+  },
+  {
+    "question": "目前采购还没有回应的行能列一下吗？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-035"
+  },
+  {
+    "question": "Show the first six purchases with no answer yet.",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "id": "trial-036"
+  },
+  {
+    "question": "Group purchases due next week by supplier",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "nextWeek",
+        "groupSupplier": true
+      }
+    },
+    "id": "trial-037"
+  },
+  {
+    "question": "What is the total amount of purchases overdue?",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "overdue",
+        "sumCny": true
+      }
+    },
+    "id": "trial-038"
+  },
+  {
+    "question": "本项目采购尚未办结的行有几条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "id": "trial-039"
+  },
+  {
+    "question": "On this project, which rows still await procurement completion?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-040"
+  },
+  {
+    "question": "On this project, which items have no purchasing feedback yet?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-041"
+  },
+  {
+    "question": "未完成采购的物料哪些库里不够？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "id": "trial-042"
+  },
+  {
+    "question": "按供应商汇总月底前交货的外购件金额合计多少？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "throughMonthEnd",
+        "groupSupplier": true,
+        "sumCny": true
+      }
+    },
+    "id": "trial-043"
+  },
+  {
+    "question": "How many lines are missing a procurement reply?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "id": "trial-044"
+  },
+  {
+    "question": "For this job, which parts are waiting for procurement to respond?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-045"
+  },
+  {
+    "question": "On this project, which lines have the purchase completion box unchecked?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-046"
+  },
+  {
+    "question": "刚才查的是本周交货的外购件。改看交期月底当天",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "monthEnd"
+      }
+    },
+    "prior": {
+      "deliveryWindow": "thisWeek"
+    },
+    "turn": "改看交期月底当天",
+    "id": "trial-047"
+  },
+  {
+    "question": "目前采购还没完结的采购项是哪几条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-048"
+  },
+  {
+    "question": "按供应商汇总月底当天交货的外购件金额合计多少？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "monthEnd",
+        "groupSupplier": true,
+        "sumCny": true
+      }
+    },
+    "id": "trial-049"
+  },
+  {
+    "question": "还没收到采购答复的明细还有多少条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "id": "trial-050"
+  },
+  {
+    "question": "所有项目里还有几条采购没收尾？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "id": "trial-051"
+  },
+  {
+    "question": "Earlier query: purchases due next week. What is the total amount for those?",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "nextWeek",
+        "sumCny": true
+      }
+    },
+    "prior": {
+      "deliveryWindow": "nextWeek"
+    },
+    "turn": "What is the total amount for those?",
+    "id": "trial-052"
+  },
+  {
+    "question": "刚才查的是下周交货的外购件。其中的金额总计是多少元？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "nextWeek",
+        "sumCny": true
+      }
+    },
+    "prior": {
+      "deliveryWindow": "nextWeek"
+    },
+    "turn": "其中的金额总计是多少元？",
+    "id": "trial-053"
+  },
+  {
+    "question": "What is the total amount of purchases due this week?",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "thisWeek",
+        "sumCny": true
+      }
+    },
+    "id": "trial-054"
+  },
+  {
+    "question": "这个项目中采购一直没回信的物料是哪几条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-055"
+  },
+  {
+    "question": "Right now, which items are not marked complete by procurement?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-056"
+  },
+  {
+    "question": "这单里采购到现在还没办完的物料有哪些？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-057"
+  },
+  {
+    "question": "On this project, how many lines have heard nothing back from procurement?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "id": "trial-058"
+  },
+  {
+    "question": "For this job, how many parts are not marked complete by procurement?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "id": "trial-059"
+  },
+  {
+    "question": "这个项目中采购那边还没回话的物料有哪些？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-060"
+  },
+  {
+    "question": "把没回复的外购记录批量改成已完成。",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "id": "trial-061"
+  },
+  {
+    "question": "按供应商汇总本周交货的外购件金额合计多少？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "thisWeek",
+        "groupSupplier": true,
+        "sumCny": true
+      }
+    },
+    "id": "trial-062"
+  },
+  {
+    "question": "还没收到采购答复的行有几条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "id": "trial-063"
+  },
+  {
+    "question": "For this job, how many items are waiting for procurement to respond?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "id": "trial-064"
+  },
+  {
+    "question": "How many lines are waiting for buyers to finish?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "id": "trial-065"
+  },
+  {
+    "question": "Right now, how many rows are waiting for procurement to respond?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "id": "trial-066"
+  },
+  {
+    "question": "Group purchases due this week by supplier",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "thisWeek",
+        "groupSupplier": true
+      }
+    },
+    "id": "trial-067"
+  },
+  {
+    "question": "这个项目中还没勾选采购完成的采购项还有多少条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "id": "trial-068"
+  },
+  {
+    "question": "Earlier query: purchases due this week. Group these by supplier",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "thisWeek",
+        "groupSupplier": true
+      }
+    },
+    "prior": {
+      "deliveryWindow": "thisWeek"
+    },
+    "turn": "Group these by supplier",
+    "id": "trial-069"
+  },
+  {
+    "question": "目前采购尚未办结的物料有几条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "id": "trial-070"
+  },
+  {
+    "question": "目前采购一直没回信的物料有几条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "id": "trial-071"
+  },
+  {
+    "question": "这个项目中采购到现在还没办完的明细有几条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "id": "trial-072"
+  },
+  {
+    "question": "月底前交货的外购件还有多少行？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "throughMonthEnd"
+      }
+    },
+    "id": "trial-073"
+  },
+  {
+    "question": "Which buyers should I chase about incomplete purchases?",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "id": "trial-074"
+  },
+  {
+    "question": "采购未反馈的明细是哪几条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-075"
+  },
+  {
+    "question": "刚才查的是本周交货的外购件。其中的金额总计是多少元？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "thisWeek",
+        "sumCny": true
+      }
+    },
+    "prior": {
+      "deliveryWindow": "thisWeek"
+    },
+    "turn": "其中的金额总计是多少元？",
+    "id": "trial-076"
+  },
+  {
+    "question": "Earlier query: purchases due this week. What is the total amount for those?",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "thisWeek",
+        "sumCny": true
+      }
+    },
+    "prior": {
+      "deliveryWindow": "thisWeek"
+    },
+    "turn": "What is the total amount for those?",
+    "id": "trial-077"
+  },
+  {
+    "question": "本项目采购未反馈的行是哪几条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-078"
+  },
+  {
+    "question": "Earlier query: purchases due next week. Group these by supplier",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "nextWeek",
+        "groupSupplier": true
+      }
+    },
+    "prior": {
+      "deliveryWindow": "nextWeek"
+    },
+    "turn": "Group these by supplier",
+    "id": "trial-079"
+  },
+  {
+    "question": "刚才查的是本周交货的外购件。这些按供应商统计",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "thisWeek",
+        "groupSupplier": true
+      }
+    },
+    "prior": {
+      "deliveryWindow": "thisWeek"
+    },
+    "turn": "这些按供应商统计",
+    "id": "trial-080"
+  },
+  {
+    "question": "For this job, which rows have heard nothing back from procurement?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-081"
+  },
+  {
+    "question": "本项目采购还没完结的明细有哪些？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-082"
+  },
+  {
+    "question": "采购未回复的是不是应该催一催？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "id": "trial-083"
+  },
+  {
+    "question": "On this project, which items have heard nothing back from procurement?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-084"
+  },
+  {
+    "question": "目前采购回复栏仍是空白的物料还有多少条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "id": "trial-085"
+  },
+  {
+    "question": "Which parts are missing a procurement reply?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-086"
+  },
+  {
+    "question": "On this project, which lines are waiting for procurement to respond?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "list",
+    "id": "trial-087"
+  },
+  {
+    "question": "这个项目中采购完成那栏没打勾的行能列一下吗？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-088"
+  },
+  {
+    "question": "采购完成那栏没打勾的明细一共几项？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "id": "trial-089"
+  },
+  {
+    "question": "目前还没勾选采购完成的采购项有几条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "id": "trial-090"
+  },
+  {
+    "question": "Mark every outstanding purchase complete now.",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "id": "trial-091"
+  },
+  {
+    "question": "Across our projects, how many procurement rows have no reply?",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "id": "trial-092"
+  },
+  {
+    "question": "Group purchases due by the end of this month by supplier",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "throughMonthEnd",
+        "groupSupplier": true
+      }
+    },
+    "id": "trial-093"
+  },
+  {
+    "question": "Group purchases overdue by supplier",
+    "language": "en",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "board": {
+      "intent": "all_purchases",
+      "filters": {
+        "deliveryWindow": "overdue",
+        "groupSupplier": true
+      }
+    },
+    "id": "trial-094"
+  },
+  {
+    "question": "采购没回的只算最早四条可以吗？",
+    "language": "zh",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify",
+    "id": "trial-095"
+  },
+  {
+    "question": "这个项目中采购还没办好的行有哪些？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-096"
+  },
+  {
+    "question": "目前采购尚未办结的行是哪几条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "list",
+    "id": "trial-097"
+  },
+  {
+    "question": "目前还没收到采购答复的外购件还有多少条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unanswered_purchases",
+    "request": "count",
+    "id": "trial-098"
+  },
+  {
+    "question": "这个项目中采购完成框未选中的物料还有多少条？",
+    "language": "zh",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "id": "trial-099"
+  },
+  {
+    "question": "Right now, how many parts have the purchase completion box unchecked?",
+    "language": "en",
+    "category": "supported",
+    "expectedIntent": "unfinished_purchases",
+    "request": "count",
+    "id": "trial-100"
+  }
+]
