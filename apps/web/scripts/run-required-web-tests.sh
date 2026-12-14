@@ -2144,6 +2144,7 @@ exec npx vitest run \
   personal-view-client \
   platform-shell-nav.spec.ts \
   public-multitable-form \
+  quickApproval \
   realtime-clients-reconnect.spec.ts \
   realtime-reconnect.spec.ts \
   recordReportPresentation.spec.ts \
@@ -2259,7 +2260,6 @@ exec npx vitest run \
   tests/authorizationAuditFeed.spec.ts \
   todoApi \
   TodoCenterView \
-  quickApproval \
   todoCountsRealtime \
   ui-foundation-style-guard \
   uiFoundationTexture \

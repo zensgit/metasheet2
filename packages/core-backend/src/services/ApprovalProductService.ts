@@ -1,4 +1,4 @@
-import { readInboxDecision, type InboxSession } from './approval-inbox-decision'
+import type { InboxSession } from './approval-inbox-decision'
 import type { InboxDecisionBinding } from './inbox-decision-input'
 import { canAccessBoundHandoffOrg, canReadApprovalInstance } from './approval-instance-readability'
 import { acquireBusinessTripRequestPrefixV1 } from '../attendance/attendance-business-trip-locks'
@@ -12036,9 +12036,12 @@ export class ApprovalProductService {
   async dispatchAction(
     id: string,
     request: ApprovalActionRequest,
-    actor: CreateApprovalActor & { ip?: string | null; userAgent?: string | null },
+    { inboxDecision, ...actor }: CreateApprovalActor & {
+      ip?: string | null
+      userAgent?: string | null
+      inboxDecision?: InboxSession & { expected: InboxDecisionBinding }
+    },
     settlementCoordinationHandover?: ApprovalSettlementCoordinationHandoverV1,
-    inboxDecision?: InboxSession & { expected: InboxDecisionBinding },
   ): Promise<UnifiedApprovalDTO> {
     if (!pool) throw new Error('Database not available')
     const handover = settlementCoordinationHandover
@@ -12116,6 +12119,7 @@ export class ApprovalProductService {
         throw new ServiceError('Approval not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
       }
       if (inboxDecision) {
+        const { readInboxDecision } = await import('./approval-inbox-decision')
         await readInboxDecision(client, id, actor.userId, inboxDecision, inboxDecision.expected)
       }
       // Settlement coordination: the handed-over mode exists for cancel-round instances only (r6.1

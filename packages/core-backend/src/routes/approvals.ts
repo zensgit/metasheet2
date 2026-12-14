@@ -4292,8 +4292,10 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       await assertInboxAccess(pool, userId, session)
       await productService.dispatchAction(
         id, { action: input.action, comment: input.comment },
-        { userId, userName: resolveApprovalActorName(req, userId), ip: req.ip, userAgent: req.get('user-agent') },
-        undefined, { ...session, expected: input.expected },
+        {
+          userId, userName: resolveApprovalActorName(req, userId), ip: req.ip, userAgent: req.get('user-agent'),
+          inboxDecision: { ...session, expected: input.expected },
+        },
       )
       return res.json({ ok: true })
     } catch (error) {
