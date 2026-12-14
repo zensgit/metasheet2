@@ -265,10 +265,42 @@ function createAttendanceTimezoneRuntime({
       fail('ATTENDANCE_TIMEZONE_REPAIR_POSTURE_UNSUPPORTED',409)
     }
   }
-  async function readLegacyRepairRequestTarget(trx, input) {
+  // An untokened request on a frozen day takes that day's frozen target, like a token
+  // would; a day without a companion issues the same single read as before and keeps
+  // today's context.
+  async function readUntokenedRequestTarget(trx, input) {
     const existing = await companion.readForWorkDate(trx,input)
-    if (existing?.frame.identity.source !== 'legacy_repair') return null
+    if (!existing) return null
     return readTargetTimezoneContext(trx,input)
+  }
+  // The frozen frame a legacy writer (result edit, import, outdoor approval) must compute
+  // with. Null for a day without a companion: such a day keeps today's behaviour and is
+  // never frozen here. No runtime locks and no membership check: a companion is immutable.
+  async function readFrozenWriteContext(trx,{orgId,userId,workDate}) {
+    try {
+      const existing = await companion.readFrozenForWorkDate(trx,{orgId,userId,workDate})
+      if (!existing) return null
+      const frame = existing.frame
+      await assertLegacyRepairPosture(trx,frame)
+      const rule = frame.context?.rule
+      if (!rule || rule.timezone !== frame.timezone || frame.workDate !== workDate) {
+        fail('ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_INVALID',409)
+      }
+      return {
+        recordId:existing.recordId,timezone:frame.timezone,contextFingerprint:frame.fingerprint,
+        rule,isWorkingDay:frame.context.isWorkingDay === true,holiday:frame.context.holiday ?? null,
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw error
+      fail('ATTENDANCE_TIMEZONE_SOURCE_UNAVAILABLE',503)
+    }
+  }
+  async function readFrozenWriteKeys(trx,input) {
+    try { return await companion.readFrozenKeys(trx,input) }
+    catch (error) {
+      if (error instanceof HttpError) throw error
+      fail('ATTENDANCE_TIMEZONE_SOURCE_UNAVAILABLE',503)
+    }
   }
   async function prepareLivePunch(trx, input) {
     const occurredAt = new Date(input.occurredAtResolved ?? input.occurredAt)
@@ -1030,7 +1062,7 @@ function createAttendanceTimezoneRuntime({
     return async () => protectedSource(verify)
   }
   const readFrozenTimezoneWindows = require('./attendance-timezone-frozen-windows.cjs').createAttendanceTimezoneFrozenWindowReader({ HttpError })
-  return { readLegacyRepairRequestTarget, acceptScheduledIssued, acquireScheduledLocks, prepareScheduledContext, resolveScheduledMembers, scheduledFrameFor, prepareRelatedRecordContext, bindRelatedRecordContext, previewPolicyChange, readCalendarSourceFactsFor, requestTargetFactsFor, readRequestTimezoneContext, readTargetTimezoneContext, readTargetTimezoneContexts, prepareSourceChange, prepareTimezoneSourceChange, readPublishedTimezoneWindows, readFrozenTimezoneWindows, loaderFor, uniqueWallInstant, prepareLivePunch, frameFor, assertLiveTarget, bindLiveContext }
+  return { readUntokenedRequestTarget, readFrozenWriteContext, readFrozenWriteKeys, acceptScheduledIssued, acquireScheduledLocks, prepareScheduledContext, resolveScheduledMembers, scheduledFrameFor, prepareRelatedRecordContext, bindRelatedRecordContext, previewPolicyChange, readCalendarSourceFactsFor, requestTargetFactsFor, readRequestTimezoneContext, readTargetTimezoneContext, readTargetTimezoneContexts, prepareSourceChange, prepareTimezoneSourceChange, readPublishedTimezoneWindows, readFrozenTimezoneWindows, loaderFor, uniqueWallInstant, prepareLivePunch, frameFor, assertLiveTarget, bindLiveContext }
 }
 
 function canonicalTimezoneProvenance(context) {
