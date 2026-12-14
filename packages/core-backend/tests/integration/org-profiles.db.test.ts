@@ -541,6 +541,12 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
         expect((await read(member)).items).toEqual([visible])
         const next = { version: 4, groups: rules }
         const old = await preview(next)
+        // Neither an unchanged status nor activity in another organization changes this grant.
+        await setMembership(MEMBER, org, true)
+        await setMembership(MEMBER, ORG_B, true)
+        await setMembership(MEMBER, ORG_B, false)
+        expect(await preview(next)).toEqual(old)
+        expect((await read(member)).items).toEqual([visible])
         await setMembership(MEMBER, org, false)
         await call('get', dir, member).expect(409)
         await setMembership(MEMBER, org, true)

@@ -2,18 +2,12 @@ import type { Kysely } from 'kysely'
 import { sql } from 'kysely'
 
 export async function up(db: Kysely<unknown>): Promise<void> {
-  // A global authorization version also changes on no-op sync upserts and unrelated roles.
-  // Rotate only when this organization actually changes the member's active status.
-  await sql`ALTER TABLE user_orgs ADD COLUMN directory_phone_epoch bigint NOT NULL DEFAULT 0`.execute(db)
-  await sql`CREATE FUNCTION bump_directory_phone_epoch() RETURNS trigger LANGUAGE plpgsql AS $$
-    BEGIN
-      NEW.directory_phone_epoch := OLD.directory_phone_epoch + 1;
-      RETURN NEW;
-    END;
-  $$`.execute(db)
+  // Reuse the existing timestamp function so the public function catalog stays unchanged.
+  // Only actual membership transitions in this organization invalidate prior role confirmations.
+  await sql`ALTER TABLE user_orgs ADD COLUMN updated_at timestamptz`.execute(db)
   await sql`CREATE TRIGGER directory_phone_membership_change BEFORE UPDATE OF is_active ON user_orgs
     FOR EACH ROW WHEN (OLD.is_active IS DISTINCT FROM NEW.is_active)
-    EXECUTE FUNCTION bump_directory_phone_epoch()`.execute(db)
+    EXECUTE FUNCTION public.update_updated_at()`.execute(db)
   // Readers from before this migration know only default_level. Keep that value restrictive.
   await sql`ALTER TABLE directory_phone_policies
     ADD COLUMN group_rules jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(group_rules) = 'array'),
@@ -39,8 +33,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
     ALTER TABLE directory_phone_policies DROP COLUMN group_rules, DROP COLUMN group_bindings, DROP COLUMN group_default;
   END $$`.execute(db)
   await sql`DROP TRIGGER directory_phone_membership_change ON user_orgs`.execute(db)
-  await sql`DROP FUNCTION bump_directory_phone_epoch()`.execute(db)
-  await sql`ALTER TABLE user_orgs DROP COLUMN directory_phone_epoch`.execute(db)
+  await sql`ALTER TABLE user_orgs DROP COLUMN updated_at`.execute(db)
   // Preserve historical group edits while enforcing the previous constraint on new writes.
   await sql`ALTER TABLE directory_phone_changes
     DROP CONSTRAINT directory_phone_changes_operation_check,

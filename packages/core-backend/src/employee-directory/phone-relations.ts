@@ -31,7 +31,7 @@ export const phoneRelations = `WITH source AS (
       LEFT JOIN managers g ON g.did=v.did AND g.uid<>m.id ORDER BY m.id),
     'roles',ARRAY(SELECT json_build_object('id',r.id,'name',r.name,'user',m.id,
         'stamp',json_build_array(extract(epoch FROM r.created_at),extract(epoch FROM ur.created_at),
-          extract(epoch FROM uo.created_at),uo.directory_phone_epoch)::text)
+          extract(epoch FROM uo.created_at),extract(epoch FROM uo.updated_at))::text)
       FROM members m JOIN user_roles ur ON ur.user_id=m.id JOIN roles r ON r.id=ur.role_id
       JOIN user_orgs uo ON uo.user_id=m.id AND uo.org_id=$1 AND uo.is_active
       ORDER BY r.id,m.id)
