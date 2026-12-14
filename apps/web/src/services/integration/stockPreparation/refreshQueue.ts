@@ -273,7 +273,7 @@ function withTenant(scope: IntegrationScope, body: Record<string, unknown>): Rec
   return tenantId ? { tenantId, ...body } : { ...body }
 }
 
-export function createStockPrepRefreshQueueApi(scope: IntegrationScope = {}): StockPrepRefreshQueueApi {
+export function createStockPrepRefreshQueueApi(scope: IntegrationScope = {}, readOptions?: Pick<RequestInit, 'cache'>): StockPrepRefreshQueueApi {
   return {
     async listHolds(projectNo, query = {}) {
       const suffix = querySuffix({
@@ -314,7 +314,7 @@ export function createStockPrepRefreshQueueApi(scope: IntegrationScope = {}): St
         recordCursor: typeof cursor === 'number' && Number.isInteger(cursor) && cursor > 0 ? cursor : null,
         receipt: query.receipt ?? null,
       })
-      const response = await apiFetch(`${projectPath(projectNo)}/change-plans/current${suffix}`)
+      const response = await apiFetch(`${projectPath(projectNo)}/change-plans/current${suffix}`, readOptions)
       return parseStockPreparationConfirmResponse<StockPrepChangePlanPage>(response)
     },
     async confirmChangePlan(projectNo, body): Promise<StockPrepChangePlanConfirmResult> {
