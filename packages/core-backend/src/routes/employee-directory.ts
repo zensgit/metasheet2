@@ -1,21 +1,13 @@
-import { Router } from 'express'
+import { Router, type Request, type Response } from 'express'
+import { activeMembers, actorQuery } from '../employee-directory/members'
+import { directoryPhoneEnabled, directoryCard } from '../employee-directory/phone-policy'
+import { phoneSettings, PhoneSettingsError } from '../employee-directory/phone-settings'
 import { query } from '../db/pg'
 import { authenticate } from '../middleware/auth'
 import { jsonError, jsonOk } from '../util/response'
 import { auditLog } from '../audit/audit'
 
 const PAGE_SIZE = 30
-// Both the viewer and the listed person must qualify in the same statement snapshot.
-const activeMembers = `SELECT u.id, u.name, u.department, u.position, u.role
-  FROM user_orgs m JOIN users u ON u.id = m.user_id
-  WHERE m.org_id = $1 AND m.is_active AND u.is_active AND u.activation_status = 'activated'
-    AND u.role IS DISTINCT FROM 'disabled' AND u.deleted_at IS NULL AND u.purged_at IS NULL`
-function actorQuery(lockGrant = false): string {
-  return `SELECT (role = 'admin' OR EXISTS (
-    SELECT 1 FROM user_roles WHERE user_id = $2 AND role_id = 'admin' ${lockGrant ? 'FOR SHARE' : ''}
-  )) AS manager FROM members WHERE id = $2`
-}
-
 export function employeeDirectoryRouter() {
   const r = Router()
   r.use('/api/employee-directory', (_req, res, next) => {
@@ -33,8 +25,11 @@ export function employeeDirectoryRouter() {
       || typeof q !== 'string' || q.length > 100 || typeof department !== 'string' || department.length > 100
       || typeof page !== 'string' || !/^[1-9]\d{0,6}$/.test(page)) return jsonError(res, 400, 'INVALID_DIRECTORY_QUERY')
     try {
+      const enabled = directoryPhoneEnabled()
+      const phoneFields = enabled ? `, contacts.directory_phone, contacts.phone_rule,
+        (SELECT default_level FROM directory_phone_policies WHERE org_id = $1) AS default_level` : ''
       const result = await query(`WITH members AS (${activeMembers}), actor AS (${actorQuery()}),
-        visible AS (SELECT members.id, members.name, members.department, members.position, contacts.work_email AS "workEmail"
+        visible AS (SELECT members.id, members.name, members.department, members.position, contacts.work_email AS "workEmail"${phoneFields}
           FROM members LEFT JOIN directory_member_contacts contacts ON contacts.user_id = members.id AND contacts.org_id = $1
           WHERE EXISTS (SELECT 1 FROM actor)),
         matches AS (SELECT * FROM visible WHERE ($4 = '' OR department = $4)
@@ -46,11 +41,33 @@ export function employeeDirectoryRouter() {
             (SELECT * FROM matches ORDER BY name,id LIMIT $5 OFFSET $6) p),'[]'::json) AS items
         FROM actor`, [req.authenticatedTenantId, req.user!.id, q.trim(), department, PAGE_SIZE, (Number(page) - 1) * PAGE_SIZE])
       if (!result.rows.length) return jsonError(res, 403, 'SESSION_ORG_NOT_MEMBER')
-      return jsonOk(res, { ...result.rows[0], page: Number(page), pageSize: PAGE_SIZE })
+      const data = result.rows[0]
+      if (enabled) {
+        data.items = data.items.map((row: Record<string, unknown>) => directoryCard(row, String(req.user!.id)))
+        if (data.canPublish) data.canManagePhone = true
+      }
+      return jsonOk(res, { ...data, page: Number(page), pageSize: PAGE_SIZE })
     } catch {
       return jsonError(res, 503, 'DIRECTORY_UNAVAILABLE')
     }
   })
+
+  const settings = async (req: Request, res: Response) => {
+    if (!directoryPhoneEnabled()) return jsonError(res, 404, 'NOT_FOUND')
+    try {
+      const data = await phoneSettings(req.authenticatedTenantId!, String(req.user!.id), req.method, req.query, req.body)
+      return jsonOk(res, data)
+    } catch (err) {
+      if (err instanceof PhoneSettingsError) return jsonError(res, err.status, err.message)
+      if (['40001', '40P01', '23505'].includes((err as { code?: string }).code ?? '')) {
+        return jsonError(res, 409, 'PHONE_SETTINGS_CHANGED')
+      }
+      return jsonError(res, 503, 'PHONE_SETTINGS_UNAVAILABLE')
+    }
+  }
+  r.get('/api/employee-directory/phone-settings', settings)
+  r.post('/api/employee-directory/phone-settings/preview', settings)
+  r.put('/api/employee-directory/phone-settings', settings)
 
   r.put('/api/employee-directory/:id/work-email', async (req, res) => {
     const body = req.body

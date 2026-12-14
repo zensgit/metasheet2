@@ -3,12 +3,13 @@
     <router-link v-if="!quickSearch" to="/home">我的应用</router-link>
     <h1 v-if="!quickSearch">内部通讯录</h1>
     <form class="filters" @submit.prevent="search">
-      <label>查找同事<input :autofocus="quickSearch" v-model.trim="keyword" type="search" maxlength="100" placeholder="输入姓名、部门或岗位"></label>
-      <label>部门<select aria-label="部门" v-model="department" @change="search">
+      <label>查找同事<input :autofocus="quickSearch" v-model.trim="keyword" :disabled="saving" type="search" maxlength="100" placeholder="输入姓名、部门或岗位"></label>
+      <label>部门<select aria-label="部门" v-model="department" :disabled="saving" @change="search">
         <option value="">全部部门</option>
         <option v-for="name in departments" :key="name">{{ name }}</option>
       </select></label>
-      <button>查询</button>
+      <button :disabled="saving">查询</button>
+      <button v-if="canManagePhone" type="button" class="secondary phone-default" :disabled="saving" @click="openPhone()">企业手机号设置</button>
     </form>
     <p v-if="message" role="status">{{ message }}</p>
     <p v-if="loading" role="status">正在读取通讯录…</p>
@@ -20,37 +21,64 @@
         <ul class="members">
           <li v-for="member in members" :key="member.id">
             <h2>{{ member.name || '未填写姓名' }}</h2>
+            <small v-if="canManagePhone">成员 ID {{ member.id }}</small>
             <p>{{ [member.department, member.position].filter(Boolean).join(' · ') || '部门及岗位待补充' }}</p>
             <div v-if="member.workEmail" class="contact">
               <span>工作邮箱</span><a :href="'mailto:' + encodeURIComponent(member.workEmail)">{{ member.workEmail }}</a>
             </div>
+            <div v-if="member.phone" class="contact">
+              <span>手机号</span>
+              <a v-if="member.phone.level === 'full'" :href="'tel:' + member.phone.value">{{ member.phone.value }}</a>
+              <span v-else>{{ member.phone.value }}</span>
+            </div>
             <form v-if="canPublish && editing === member.id" class="editor" @submit.prevent="publish(member)">
-              <label>本组织可见的工作邮箱<input v-model.trim="email" type="email" maxlength="254" placeholder="留空以撤下邮箱"></label>
+              <label>本组织可见的工作邮箱<input v-model.trim="email" :disabled="saving" type="email" maxlength="254" placeholder="留空以撤下邮箱"></label>
               <button :disabled="saving">保存</button>
               <button class="secondary" type="button" :disabled="saving" @click="cancelEmail">取消</button>
             </form>
             <button v-else-if="canPublish" :ref="el => setEmailButton(member.id, el)"
-              class="link" @click="edit(member, $event)">{{ member.workEmail ? '编辑工作邮箱' : '公布工作邮箱' }}</button>
+              class="link" :disabled="saving" @click="edit(member, $event)">{{ member.workEmail ? '编辑工作邮箱' : '公布工作邮箱' }}</button>
+            <button v-if="canManagePhone" class="link" :disabled="saving" @click="openPhone(member)">管理手机号</button>
           </li>
         </ul>
       </template>
       <nav v-if="page > 1 || total > pageSize" aria-label="通讯录分页">
-        <button class="secondary" :disabled="page === 1" @click="turn(-1)">上一页</button>
+        <button class="secondary" :disabled="saving || page === 1" @click="turn(-1)">上一页</button>
         <span>第 {{ page }} 页</span>
-        <button class="secondary" :disabled="page * pageSize >= total" @click="turn(1)">下一页</button>
+        <button class="secondary" :disabled="saving || page * pageSize >= total" @click="turn(1)">下一页</button>
       </nav>
     </template>
+    <EmployeePhoneSettings
+      v-if="phoneEdit" :member="phoneEdit.member" :people="members"
+      :current="phoneEdit.current" @cancel="cancelPhoneEdit" @saved="phoneSaved" />
   </component>
 </template>
 
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { apiFetch } from '../utils/api'
+import { nextTick, onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue'
+import EmployeePhoneSettings from '../components/directory/EmployeePhoneSettings.vue'
+import { apiFetch, authHeaders } from '../utils/api'
+import { subscribeToLocationChanges } from '../utils/browserLocation'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../composables/authPrincipal'
 
 const props = defineProps<{ quickSearch?: boolean }>()
 
-type Member = { id: string; name: string | null; department: string | null; position: string | null; workEmail: string | null }
+type Member = {
+  id: string
+  name: string | null
+  department: string | null
+  position: string | null
+  workEmail: string | null
+  phone?: { level: 'full' | 'masked'; value: string }
+}
+
+function validPhone(phone: Member['phone']) {
+  return typeof phone?.value === 'string' && (
+    (phone.level === 'full' && /^\+?[0-9]{7,15}$/.test(phone.value))
+    || (phone.level === 'masked' && /^\*\*\* \*\*\*\* [0-9]{4}$/.test(phone.value))
+  )
+}
+
 const members = ref<Member[]>([])
 const departments = ref<string[]>([])
 const keyword = ref('')
@@ -61,22 +89,45 @@ const pageSize = ref(30)
 const loading = ref(true)
 const readError = ref('')
 const canPublish = ref(false)
+const canManagePhone = ref(false)
+const phoneEdit = ref<{ member?: Member; current: () => boolean } | null>(null)
 const editing = ref('')
 const email = ref('')
 const message = ref('')
 const saving = ref(false)
 let appliedKeyword = ''
 let generation = 0
-let session = readAuthSessionSignature()
+let publication = 0
+// An ordinary session can switch the organization hint without changing tokens.
+function directorySession() {
+  const signature = readAuthSessionSignature()
+  return signature === 'invalid' ? signature : JSON.stringify([signature, authHeaders()['x-tenant-id']])
+}
+let session = directorySession()
 
 function directoryRequest() {
   const owner = session
   const request = generation
-  const current = () => request === generation && owner === readAuthSessionSignature()
+  const current = () => request === generation && owner === directorySession()
   function assertSession() {
     if (!current()) throw new Error('DIRECTORY_SESSION_CHANGED')
   }
   return { current, assertSession }
+}
+
+const quickSearchEvent = 'metasheet:directory-quick-search'
+let quickSearchOpen = false
+let refreshAfterEdit = false
+
+function onQuickSearch(event: Event) {
+  quickSearchOpen = (event as CustomEvent<boolean>).detail
+  if (quickSearchOpen) {
+    for (const member of members.value) delete member.phone
+  } else if (editing.value) {
+    refreshAfterEdit = true
+  } else if (!phoneEdit.value) {
+    void load()
+  }
 }
 
 const emailButtons = new Map<string, HTMLButtonElement>()
@@ -88,18 +139,23 @@ function setEmailButton(id: string, el: unknown) {
 async function cancelEmail() {
   const id = editing.value
   editing.value = ''
+  const refresh = refreshAfterEdit ? load() : null
   const { current } = directoryRequest()
+  if (refresh) await refresh
   await nextTick()
-  if (!current() || editing.value) return
+  if (!current() || editing.value || quickSearchOpen) return
+  if (refresh && document.activeElement !== document.body) return
   emailButtons.get(id)?.focus()
 }
 
 async function load() {
+  refreshAfterEdit = false
   generation++
   const { current, assertSession } = directoryRequest()
   loading.value = true
   members.value = []
-  canPublish.value = false
+  canPublish.value = canManagePhone.value = false
+  phoneEdit.value = null
   editing.value = ''
   readError.value = ''
   try {
@@ -122,7 +178,8 @@ async function load() {
       page.value = 1
       return void load()
     }
-    members.value = payload.data.items
+    members.value = payload.data.items.map((member: Member) => !quickSearchOpen && validPhone(member.phone) ? member : { ...member, phone: undefined })
+    canManagePhone.value = !props.quickSearch && payload.data.canManagePhone === true
     total.value = payload.data.total
     pageSize.value = payload.data.pageSize
     canPublish.value = !props.quickSearch && payload.data.canPublish === true
@@ -131,6 +188,20 @@ async function load() {
   } finally {
     if (current()) loading.value = false
   }
+}
+function openPhone(member?: Member) {
+  const { current } = directoryRequest()
+  if (!current()) return syncSession()
+  message.value = ''
+  phoneEdit.value = { member, current }
+}
+function cancelPhoneEdit(stale: boolean) {
+  phoneEdit.value = null
+  if (stale) void load()
+}
+function phoneSaved() {
+  message.value = '手机号设置已更新。'
+  void load()
 }
 function search() {
   page.value = 1
@@ -154,6 +225,7 @@ async function publish(member: Member) {
   const owner = session
   const { current, assertSession } = directoryRequest()
   if (saving.value || !current()) return
+  const attempt = ++publication
   saving.value = true
   try {
     const response = await apiFetch('/api/employee-directory/' + encodeURIComponent(member.id) + '/work-email', {
@@ -165,11 +237,11 @@ async function publish(member: Member) {
   } catch {
     if (current()) message.value = '未取得保存回执，请刷新后核对。'
   } finally {
-    if (owner === session) saving.value = false
+    if (attempt === publication && owner === session) saving.value = false
   }
 }
 function syncSession() {
-  const next = readAuthSessionSignature()
+  const next = directorySession()
   if (session === next) return
   session = next
   departments.value = []
@@ -177,17 +249,24 @@ function syncSession() {
   saving.value = false
   search()
 }
-function focused() { syncSession(); if (!loading.value && !editing.value) void load() }
+function focused() { syncSession(); if (!quickSearchOpen && !loading.value && !editing.value && !phoneEdit.value) void load() }
 const unsubscribe = onAuthSessionSwitch(syncSession)
+const stopLocationSync = subscribeToLocationChanges(syncSession)
 onMounted(() => {
+  if (props.quickSearch) window.dispatchEvent(new CustomEvent(quickSearchEvent, { detail: true }))
+  else window.addEventListener(quickSearchEvent, onQuickSearch)
   window.addEventListener('storage', syncSession)
   window.addEventListener('focus', focused)
   void load()
 })
+// The header and page can unmount together during navigation.
+onBeforeUnmount(() => window.removeEventListener(quickSearchEvent, onQuickSearch))
 onUnmounted(() => {
+  if (props.quickSearch) window.dispatchEvent(new CustomEvent(quickSearchEvent, { detail: false }))
   generation++
   session = ''
   unsubscribe()
+  stopLocationSync()
   window.removeEventListener('storage', syncSession)
   window.removeEventListener('focus', focused)
 })
@@ -209,17 +288,22 @@ button { background: #205298; color: white; cursor: pointer; }
 .secondary { color: #28384c; background: white; }
 button:disabled { opacity: .5; cursor: default; }
 .members { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,17rem),1fr)); gap: 12px; }
-.members li { padding: 16px; border: 1px solid #d9e1eb; border-radius: 8px; overflow-wrap: anywhere; }
-h2 { font-size: 1.15rem; margin: 0; }
-.contact { display: grid; gap: 4px; }
+.members li { padding: 16px; background: white; border: 1px solid #d9e1eb; border-radius: 8px; overflow-wrap: anywhere; }
+.members small { color: #546780; }
+h2 { font-size: 1.15rem; margin: 0 0 4px; }
+.contact { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 10px; }
+.contact > span:first-child { color: #516278; font-size: .9rem; }
 .link { border: none; background: none; padding: 10px 0 0; }
+.link + .link { margin-left: 16px; }
+.phone-default { margin-left: auto; }
 @media (max-width: 560px) {
   .filters label:first-child { flex-basis: 100%; }
   .filters label:nth-child(2) { flex: 1 1 0; }
+  .filters .secondary { flex: 1 0 100%; margin-left: 0; }
 }
 .editor { margin-top: 12px; gap: 8px; }
 .editor label { flex-basis: 100%; min-width: 0; grid-template-columns: minmax(0, 1fr); }
 .editor input { min-width: 0; }
-.count { color: #516278; }
-nav { align-items: center; }
+.count { margin: 16px 0 10px; color: #516278; }
+nav { align-items: center; margin-top: 16px; }
 </style>
