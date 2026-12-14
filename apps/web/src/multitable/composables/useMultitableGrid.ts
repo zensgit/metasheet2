@@ -1713,6 +1713,7 @@ export function useMultitableGrid(opts: {
     }
 
     try {
+      if (recordWriteQueues.get(recordId) !== turns) return CELL_WRITE_SUPERSEDED
       checkSession()
       const result = manualWrite
         ? await client.patchManualRowFields(recordId, {
@@ -1725,6 +1726,7 @@ export function useMultitableGrid(opts: {
           viewId,
           changes: [{ recordId, fieldId, value, expectedVersion }],
         })
+      if (recordWriteQueues.get(recordId) !== turns) return CELL_WRITE_SUPERSEDED
       const live = rows.value.find((r) => r.id === recordId)
       const liveVersion = live?.version
       applyPatchResult(result)
@@ -1780,6 +1782,7 @@ export function useMultitableGrid(opts: {
         historyIndex.value = editHistory.value.length - 1
       }
     } catch (e: any) {
+      if (recordWriteQueues.get(recordId) !== turns) return CELL_WRITE_SUPERSEDED
       // Revert optimistic update — unless the cell was written again meanwhile: it shows that newer write, which
       // now rolls back (and is undone) to what this one would have. The row as it is now is rolled back too when it
       // still shows this write (it was reloaded or merged meanwhile, and a waiting write put the value back).
@@ -1827,7 +1830,7 @@ export function useMultitableGrid(opts: {
       pendingCellPatches.value--
       const next = turns.waiting.shift()
       if (next) next.wake('send')
-      else recordWriteQueues.delete(recordId)
+      else if (recordWriteQueues.get(recordId) === turns) recordWriteQueues.delete(recordId)
     }
     return null
   }
@@ -2296,6 +2299,24 @@ export function useMultitableGrid(opts: {
     return true
   }
 
+  function discardDeniedRecord(recordId: string) {
+    // A write already sent can still answer after the row or even its queue is replaced.
+    const turns = recordWriteQueues.get(recordId)
+    if (turns) {
+      recordWriteQueues.delete(recordId)
+      for (const queued of turns.waiting.splice(0)) queued.wake(CELL_WRITE_SUPERSEDED)
+    }
+    removeRemoteRecord(recordId)
+    replaceRecordLinkSummaries(recordId)
+    replaceRecordPersonSummaries(recordId)
+    replaceRecordAttachmentSummaries(recordId)
+    delete rowActionOverrides.value[recordId]
+    for (let i = editHistory.value.length - 1; i >= 0; i--) {
+      if (editHistory.value[i].recordId === recordId) dropHistoryEntry(i)
+    }
+    if (conflict.value?.recordId === recordId) dismissConflict()
+  }
+
   function removeRemoteRecord(recordId: string): boolean {
     const nextRows = rows.value.filter((row) => row.id !== recordId)
     if (nextRows.length === rows.value.length) return false
@@ -2411,7 +2432,7 @@ export function useMultitableGrid(opts: {
     // A3: exposed as the single echo-application seam for the AI shortcut
     // run adapter (useAiShortcut synthesizes a PatchResult and feeds it here).
     applyPatchResult,
-    mergeRemoteRecord, applyRemoteRecordPatch, removeRemoteRecord,
+    mergeRemoteRecord, applyRemoteRecordPatch, removeRemoteRecord, discardDeniedRecord,
     undo, redo, clearEditHistory, dismissConflict, retryConflict,
     setGroupField, setGroupFields, setPageSize,
     setSearchQuery, resolveRowActions,

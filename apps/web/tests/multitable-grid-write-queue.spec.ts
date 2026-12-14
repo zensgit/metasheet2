@@ -773,6 +773,35 @@ describe('useMultitableGrid.patchCell — a record\'s writes go out one at a tim
     return { ...context, other }
   }
 
+  it.each(['success', 'conflict'] as const)('discards only the denied record and ignores its late %s', async (reply) => {
+    const { grid, server } = await setup([r1(), r2()])
+    const edit = (recordId: string) => ({ recordId, fieldId: 'f1', oldValue: 'a', newValue: 'b', version: 1 })
+    grid.editHistory.value = [edit('r1'), edit('r2'), edit('r1')]
+    grid.historyIndex.value = 1
+    const actions = { canEdit: true, canDelete: false, canComment: true }
+    grid.rowActionOverrides.value = { r1: actions, r2: actions }
+    const sent = grid.patchCell('r1', 'f2', 'y', 1)
+    const waiting = grid.patchCell('r1', 'f3', 'z', 1)
+    const other = grid.patchCell('r2', 'f2', 'saved', 7)
+    if (reply === 'conflict') server.stored.get('r1')!.version++
+    server.store()
+    grid.conflict.value = { recordId: 'r1', fieldId: 'f1', attemptedValue: 'x', message: 'Changed' }
+    grid.discardDeniedRecord('r1')
+    expect(grid.editHistory.value).toEqual([edit('r2')])
+    expect(grid.historyIndex.value).toBe(0)
+    expect(grid.rowActionOverrides.value).toEqual({ r2: actions })
+    await server.release()
+    await server.answerAll()
+    expect(await Promise.all([sent, waiting, other])).toEqual([CELL_WRITE_SUPERSEDED, CELL_WRITE_SUPERSEDED, null])
+    expect(grid.rows.value).toEqual([{ ...r2(), version: 8, data: { f1: 'other', f2: 'saved' } }])
+    expect(grid.editHistory.value.map(e => e.recordId)).toEqual(['r2', 'r2'])
+    expect(grid.linkSummaries.value.r1).toBeUndefined()
+    expect(grid.conflict.value).toBeNull()
+    expect(await grid.retryConflict()).toBe(false)
+    expect(grid.pendingCellWriteCount.value).toBe(0)
+    expect(server.sent.map(c => c.recordId)).toEqual(['r1', 'r2'])
+  })
+
   it('a page reload reads the newer row without dismissing the conflict', async () => {
     const { grid, server } = await conflictOnTitle({}, false)
     const conflict = grid.conflict.value
