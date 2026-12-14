@@ -27,7 +27,8 @@
  * is set aside; any other content at that path is a problem of its own. It is independent of the
  * second and is not part of `AUTHORIZATION_INPUT_PINNED_STATEMENT_SETS`.
  *
- * The second: the pinned statements of the D21 authorization-version
+ * The second mechanism pins statements to the full reviewed migration source. R87 registers its
+ * read-only recipient predicate in the same way. The pinned statements of the D21 authorization-version
  * migration (owner ruling 2026-11-16 「按建议，A」). What it guarantees: the five CREATE TRIGGER
  * statements and the five tolerant DROP TRIGGER statements on input tables written below are set
  * aside only in the reviewed D21 file, at its exact path and byte-identical to the reviewed content
@@ -279,7 +280,33 @@ export const D21_PINNED_TRIGGER_STATEMENTS: PinnedStatementSet = Object.freeze({
   ]),
 })
 
-export const AUTHORIZATION_INPUT_PINNED_STATEMENT_SETS: readonly PinnedStatementSet[] = Object.freeze([D21_PINNED_TRIGGER_STATEMENTS])
+const HANDOFF_RECIPIENT_PREDICATE = `CREATE FUNCTION stock_prep_handoff_recipient_in_org(kind text, recipient text, tenant text) RETURNS boolean LANGUAGE sql STABLE AS $$
+      SELECT EXISTS (
+        SELECT 1 FROM user_orgs o JOIN users u ON u.id=o.user_id AND u.is_active
+        WHERE o.org_id=tenant AND o.is_active AND (
+          (kind='user' AND u.id=recipient) OR
+          (kind='role' AND (u.role=recipient OR EXISTS (
+            SELECT 1 FROM user_roles ur LEFT JOIN roles r ON r.id=ur.role_id
+              WHERE ur.user_id=u.id AND (ur.role_id=recipient OR r.name=recipient)
+          )))
+        )
+      )
+    $$`
+
+export const HANDOFF_RECIPIENT_PREDICATE_STATEMENT: PinnedStatementSet = Object.freeze({
+  id: 'AIS-PIN-R87-RECIPIENT',
+  file: 'packages/core-backend/src/db/migrations/zzzz20261212160100_stock_prep_handoff_flow_recipients.ts',
+  sha256: '52cb4d7a0a1792c511625fc71c5e6ca9bc78228835298f19d8c97fafeb54443a',
+  reason: 'The STABLE SQL predicate checks active user and role membership for stock-preparation approval recipients.',
+  statements: Object.freeze([Object.freeze({
+    kind: 'CREATE FUNCTION', detail: DEFINES_OVER_INPUT, at: 'text' as const,
+    text: HANDOFF_RECIPIENT_PREDICATE, written: HANDOFF_RECIPIENT_PREDICATE,
+  })]),
+})
+
+export const AUTHORIZATION_INPUT_PINNED_STATEMENT_SETS: readonly PinnedStatementSet[] = Object.freeze([
+  D21_PINNED_TRIGGER_STATEMENTS, HANDOFF_RECIPIENT_PREDICATE_STATEMENT,
+])
 
 /**
  * Whether `judgment`, whose statement text is the pinned one, is `pinned` as it stands: its exact

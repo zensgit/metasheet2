@@ -25,6 +25,7 @@ import type {
   CreateApprovalTemplateRequest,
   UpdateApprovalTemplateRequest,
   RuntimePolicy,
+  HandlerDedup,
   SamePersonPolicy,
 } from '../types/approval'
 import { APPROVAL_TYPE_VALUES, NODE_FIELD_ACCESS_VALUES, NODE_TIMEOUT_MAX_AFTER_MINUTES, NODE_TIMEOUT_SUPPORTED_EFFECTS } from '../types/approval'
@@ -384,9 +385,9 @@ export interface TemplateAuthoringDraft {
   slaHoursText: string
   allowRevoke: boolean
   // L6-P1 carrier fix — the full persisted `policy` object as of hydrate (or `null`/undefined for
-  // a never-published template), captured VERBATIM. The editor only authors `allowRevoke` above;
-  // every other key (e.g. `autoApproval`, settable only through the publish API) must survive an
-  // editor republish untouched. `buildPublishPolicy` spreads this and overlays `allowRevoke` —
+  // a never-published template), captured VERBATIM. Keys not authored by this editor must survive
+  // an editor republish untouched. `buildPublishPolicy` preserves them and overlays the editable
+  // allowRevoke, approval deduplication and handler deduplication settings —
   // mirrors the `originalAutoApprovalPolicy` / `amountConsistencyCheck` preserve-verbatim pattern
   // already used in this file.
   originalPolicy?: RuntimePolicy | null
@@ -401,6 +402,8 @@ export interface TemplateAuthoringDraft {
    * `isTemplateDedupTierLocked` for the hydrate-time projection and lock detection.
    */
   autoApprovalDedupTier: TemplateDedupTier
+  /** Template-level handler deduplication; unknown persisted values stay in originalPolicy. */
+  handlerDedup: HandlerDedup
   fields: FieldAuthoringDraft[]
   steps: ApprovalStepDraft[]
   // G-1 anti-flatten keystone: a COMPLEX graph (any cc/condition/parallel node, or any
@@ -812,6 +815,7 @@ export function createEmptyTemplateDraft(): TemplateAuthoringDraft {
     // §2.2 "no shipped default may change": absent `autoApproval` === 不去重 for a brand-new
     // template, exactly like every pre-P3-B published template.
     autoApprovalDedupTier: 'none',
+    handlerDedup: 'none',
     fields: [createEmptyFieldDraft(1)],
     steps: [createEmptyStepDraft(1)],
   }
@@ -1923,6 +1927,7 @@ export function draftFromTemplate(template: ApprovalTemplateDetailDTO): Template
     // for clarity that this is a pure function of the persisted definition, matching
     // `templateDedupTierFromPolicy`'s own signature.
     autoApprovalDedupTier: templateDedupTierFromPolicy(template.policy?.autoApproval),
+    handlerDedup: templateHandlerDedupFromPolicy(template.policy?.handlerDedup),
     // Hydrate side of the #3161 §1 preserve: carry the amount total-check mapping through verbatim
     // (shallow clone, never alias the source schema). Absent → no key (no phantom on round-trip).
     ...(template.formSchema.amountConsistencyCheck
@@ -3101,6 +3106,23 @@ export function buildUpdateTemplatePayload(draft: TemplateAuthoringDraft): Updat
  */
 export type TemplateDedupTier = 'none' | 'dedupe_historical' | 'merge_adjacent'
 
+/** Unknown persisted values are read-only and must survive a republish unchanged. */
+export function isTemplateHandlerDedupLocked(value: unknown): boolean {
+  return value !== undefined && value !== 'none' && value !== 'adjacent' && value !== 'historical'
+}
+
+export function templateHandlerDedupFromPolicy(value: unknown): HandlerDedup {
+  return value === 'adjacent' || value === 'historical' ? value : 'none'
+}
+
+function buildTemplateHandlerDedup(draft: TemplateAuthoringDraft): HandlerDedup | undefined {
+  const original = draft.originalPolicy?.handlerDedup
+  if (isTemplateHandlerDedupLocked(original)) return original
+  // Keep an explicitly persisted default stable, but never add one to a legacy template.
+  if (draft.handlerDedup === 'none') return original === 'none' ? 'none' : undefined
+  return draft.handlerDedup
+}
+
 /**
  * Lock-6 §2.6 / gate X-1 (M4 unknown-persisted-values-stay-round-trip-safe) — a persisted policy
  * with BOTH booleans true is a combination this 3-way tier cannot express (the tier is a strict
@@ -3160,7 +3182,8 @@ export function buildTemplateAutoApprovalPolicy(draft: TemplateAuthoringDraft): 
 /**
  * L6-P1 carrier fix — the publish-time policy payload. MERGES onto `draft.originalPolicy`
  * (the persisted object hydrated verbatim by `draftFromTemplate`) and overlays only the fields the
- * editor actually owns (`allowRevoke`, and now the P3-B dedup tier's projection of `autoApproval`).
+ * editor actually owns (`allowRevoke`, the dedup tier's projection of `autoApproval`, and
+ * `handlerDedup`).
  * Was previously built inline at the call site as `{ allowRevoke: draft.allowRevoke }` — a REPLACE,
  * not a merge — which silently destroyed any sibling policy field (e.g. `autoApproval`,
  * `revokeBeforeNodeKeys`) set only through the publish API on every editor republish.
@@ -3172,11 +3195,13 @@ export function buildTemplateAutoApprovalPolicy(draft: TemplateAuthoringDraft): 
  * persisting silently.
  */
 export function buildPublishPolicy(draft: TemplateAuthoringDraft): RuntimePolicy {
-  const { autoApproval: _originalAutoApproval, ...restOriginalPolicy } = draft.originalPolicy ?? {}
+  const { autoApproval: _originalAutoApproval, handlerDedup: _originalHandlerDedup, ...restOriginalPolicy } = draft.originalPolicy ?? {}
   const autoApproval = buildTemplateAutoApprovalPolicy(draft)
+  const handlerDedup = buildTemplateHandlerDedup(draft)
   return {
     ...restOriginalPolicy,
     allowRevoke: draft.allowRevoke,
     ...(autoApproval ? { autoApproval } : {}),
+    ...(handlerDedup !== undefined ? { handlerDedup } : {}),
   }
 }

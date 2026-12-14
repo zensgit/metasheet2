@@ -4,7 +4,16 @@ import Module from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { setTimeout as delay } from 'node:timers/promises'
+import { afterEach, describe, expect, it } from 'vitest'
+
+// Vitest 1.x debounces reporter updates for 10 ms. Give it time to flush results
+// during this CPU-bound suite, before a long sequence of scans starves worker IPC.
+let completedScans = 0
+afterEach(() => {
+  completedScans += 1
+  if (completedScans % 8 === 0) return delay(20)
+})
 
 // AOI-0 ratchet and discovery guard (ADR census-and-adr v3.1 §1.2), pin schema 4 (AOI-0 round 3,
 // ruling I1: counted on a parsed syntax tree). The pins live in attendance-org-isolation-ratchet.pins.json

@@ -23,7 +23,7 @@ export async function authorizeStockPreparationProjectDeleteWithin(
       [actor, tenantId],
     )
     if (!membership.length) throw new PlatformActorAuthorityLost()
-    if (projectNo) return (selection: ProjectDeleteSheetSelection) => prepareProjectDeleteSheetWrites(tx, tenantId, projectNo, selection)
+    if (projectNo) return (selection: ProjectDeleteSheetSelection) => prepareProjectDeleteSheetWrites(tx, tenantId, projectNo, selection, actor)
   } catch (error) {
     if (error instanceof PlatformActorAuthorityLost) throw Object.assign(error, { status: 403 })
     throw error

@@ -85,6 +85,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/directory/integrations/{integrationId}/single-member-intake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admit one visible DingTalk directory member to the selected connection
+         * @description Platform administrator operation. Checks live directory visibility and ownership. Local account creation and login authorization are separate actions.
+         */
+        post: operations["claimDingTalkDirectoryMember"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/plugins": {
         parameters: {
             query?: never;
@@ -14422,6 +14442,182 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/multitable/sheets/{sheetId}/manual-rows/parent-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List readable parent choices for manual supplementary rows */
+        get: {
+            parameters: {
+                query?: {
+                    q?: string;
+                    limit?: number;
+                };
+                header?: never;
+                path: {
+                    sheetId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Parent choices after applying record and field visibility. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            ok: boolean;
+                            data: {
+                                items: components["schemas"]["StockPreparationManualParentOption"][];
+                                truncated: boolean;
+                            };
+                        };
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+                409: components["responses"]["Conflict"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/manual-rows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a manual supplementary row and optionally associate a stable parent */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    sheetId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        data?: {
+                            [key: string]: unknown;
+                        };
+                        parentRef?: components["schemas"]["StockPreparationManualParentRef"];
+                    };
+                };
+            };
+            responses: {
+                /** @description Saved manual supplementary row. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            ok: boolean;
+                            data: {
+                                record: components["schemas"]["MultitableRecord"];
+                            };
+                        };
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+                409: components["responses"]["Conflict"];
+                /** @description Invalid parent or missing required material fields. */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/records/{recordId}/manual-fields": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Edit manual material fields, reassign a parent, or supply its drawing number */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    recordId: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        sheetId?: string;
+                        expectedVersion?: number;
+                        data: {
+                            [key: string]: unknown;
+                        };
+                        parentRef?: components["schemas"]["StockPreparationManualParentRef"];
+                        /**
+                         * Format: uuid
+                         * @description Atomically number this existing parent using its name and new drawing number in data. The path record must belong to this parent.
+                         */
+                        numberParentId?: string;
+                    };
+                };
+            };
+            responses: {
+                /** @description Versions and authorized data for the modified records. */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            ok: boolean;
+                            data: components["schemas"]["MultitablePatchResult"];
+                        };
+                    };
+                };
+                403: components["responses"]["Forbidden"];
+                409: components["responses"]["Conflict"];
+                /** @description Invalid parent assignment or drawing number. */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        trace?: never;
+    };
     "/api/multitable/records/{recordId}": {
         parameters: {
             query?: never;
@@ -14910,6 +15106,132 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/stock-prep-effective-demand-dates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read effective demand dates for selected project rows
+         * @description Calculates dates from the committed project tree. Parents can be on another page. Rows hidden from the caller are omitted and cannot supply dates.
+         */
+        post: operations["readStockPreparationEffectiveDemandDates"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/stock-prep-handoffs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the caller's handoffs on a registered project sheet */
+        get: operations["listStockPreparationRowHandoffs"];
+        put?: never;
+        /** Hand a fixed set of record identities to the next configured step */
+        post: operations["createStockPreparationRowHandoff"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read selected rows, authorized fields and handling history */
+        get: operations["getStockPreparationRowHandoff"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}/rows/{recordId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Handle or correct one selected row */
+        post: operations["updateStockPreparationHandoffRow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Complete this step once every actionable row has a result */
+        post: operations["completeStockPreparationRowHandoffStep"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/stock-prep-handoffs/{batchId}/retry-flow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Explicitly retry the current failed or returned native workflow attempt */
+        post: operations["retryStockPreparationHandoffFlow"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/stock-prep-flow-context/{instanceId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the original handoff rows visible to a native workflow participant
+         * @description Requires native approval visibility and current source access. No row write rights are granted. A readable native instance without a live handoff binding returns null.
+         */
+        get: operations["getStockPreparationFlowContext"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -21915,8 +22237,169 @@ export interface components {
             capabilityOrigin?: components["schemas"]["MultitableCapabilityOrigin"];
             permissions?: components["schemas"]["MultitableScopedPermissions"];
         };
+        StockPreparationManualParentRef: {
+            /** @enum {string} */
+            kind: "new";
+        } | {
+            /** @enum {string} */
+            kind: "parent";
+            /** Format: uuid */
+            id: string;
+        } | {
+            /** @enum {string} */
+            kind: "record";
+            id: string;
+        };
+        StockPreparationManualParentOption: {
+            /** @enum {string} */
+            kind: "parent" | "component";
+            /** @description Empty when the drawing number is pending. */
+            code: string;
+            name: string | null;
+            childCount?: number;
+            /**
+             * Format: uuid
+             * @description Stable identity scoped to this sheet.
+             */
+            parentId?: string;
+            /** @description Material record used to establish a stable parent. */
+            recordId?: string;
+            /** @description A visible child that can locate the parent for numbering. */
+            childRecordId?: string;
+        };
+        StockPrepHandoffField: {
+            id: string;
+            name: string;
+            /** @enum {string} */
+            type: "string" | "longText" | "number" | "boolean" | "date";
+            value: (string | null) | number | boolean;
+        };
+        StockPrepHandoffSummary: {
+            /** Format: uuid */
+            id: string;
+            projectNo: string;
+            stepKey: string;
+            /** @enum {string} */
+            status: "open" | "completed";
+        };
+        StockPrepHandoffFlow: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            phase: "entry" | "completion_cc";
+            attemptNo: number;
+            templateId: string;
+            /** @enum {string|null} */
+            releaseOn: "handler_completed" | "human_approved" | null;
+            nodeKey: string | null;
+            /** @enum {string} */
+            status: "creating" | "pending" | "released" | "returned" | "blocked" | "completed";
+            /** Format: uuid */
+            instanceId: string | null;
+            errorCode: string | null;
+        };
+        StockPrepHandoffFlows: {
+            entry: components["schemas"]["StockPrepHandoffFlow"] | null;
+            completionCc: components["schemas"]["StockPrepHandoffFlow"] | null;
+        };
+        /** @description Read-only original selection, intersected with the viewer's current sheet, row and field access. */
+        StockPrepFlowContext: {
+            /** Format: uuid */
+            batchId: string;
+            sheetId: string;
+            viewId: string;
+            projectNo: string;
+            fields: {
+                id: string;
+                name: string;
+                type: string;
+            }[];
+            rows: {
+                recordId: string;
+                values: {
+                    [key: string]: unknown;
+                };
+            }[];
+        };
+        StockPrepHandoffDetail: components["schemas"]["StockPrepHandoffSummary"] & {
+            sheetId: string;
+            version: number;
+            canComplete: boolean;
+            flows: components["schemas"]["StockPrepHandoffFlows"];
+            canRetryEntryFlow: boolean;
+            canRetryCompletionCc: boolean;
+            notification: {
+                /** @enum {string} */
+                status: "pending" | "sent" | "failed" | "not_configured";
+                stepKey: string | null;
+            };
+            rows: {
+                displayName: string | null;
+                recordId: string;
+                /** @description The selected source is missing or inactive. */
+                missing: boolean;
+                /** @enum {string} */
+                status: "active" | "withdrawn" | "voided";
+                version: number;
+                recordVersion: number | null;
+                canHandle: boolean;
+                canWithdraw: boolean;
+                canCorrect: boolean;
+                canVoid: boolean;
+                editableFields: components["schemas"]["StockPrepHandoffField"][];
+                correctableSteps: {
+                    stepKey: string;
+                    editableFields: components["schemas"]["StockPrepHandoffField"][];
+                }[];
+                steps: {
+                    stepKey: string;
+                    /** @enum {string} */
+                    status: "pending" | "saved" | "skipped";
+                    result: string | null;
+                }[];
+                audit: {
+                    action: string;
+                    /** Format: date-time */
+                    at: string;
+                    changes: {
+                        fieldId: string;
+                        name: string;
+                        before: unknown;
+                        after: unknown;
+                    }[];
+                    actorId: string;
+                    stepKey: string;
+                    reason: string | null;
+                    result: string | null;
+                }[];
+            }[];
+        };
+        StockPrepHandoffEnvelope: {
+            ok: boolean;
+            data: components["schemas"]["StockPrepHandoffDetail"];
+        };
         MultitableCapabilities: {
             canRead: boolean;
+            stockPreparationManualRows?: {
+                /** @enum {string} */
+                state: "allowed" | "disabled" | "unavailable";
+                reason?: string;
+                editableFieldIds: string[];
+                requiredFieldIds: string[];
+                dialogFieldIds?: string[];
+                /** @description The sheet allows a new manual parent to start with only its name. */
+                allowUnnumberedParents?: boolean;
+                /** @description Existing stable parent identities can be selected on this sheet. */
+                stableParentOptions?: boolean;
+                componentCodeFieldId?: string;
+                componentNameFieldId?: string;
+                parentFieldIds?: {
+                    code: string;
+                    name: string;
+                };
+            };
+            /** @description Present and true on a readable registered stock-preparation sheet when project sheets are enabled. */
+            stockPreparationRowHandoffs?: boolean;
             /** @description Present and true when a reader can use the manual supplementary row filter on the current sheet. */
             stockPreparationManualRowsFilter?: boolean;
             canCreateRecord: boolean;
@@ -22198,6 +22681,14 @@ export interface components {
         };
         RuntimePolicy: {
             allowRevoke: boolean;
+            /**
+             * @description Template-level handling reuse. Omitted or none requires each task to be
+             *     handled separately. Adjacent reuses a completed handling task by the same
+             *     user on consecutive handling nodes. Historical permits reuse across
+             *     intervening nodes in the current handling history.
+             * @enum {string}
+             */
+            handlerDedup?: "none" | "adjacent" | "historical";
             revokeBeforeNodeKeys?: string[];
         };
         RuntimeGraph: components["schemas"]["ApprovalGraph"] & {
@@ -22346,6 +22837,21 @@ export interface components {
         };
         UnifiedApprovalDTO: {
             id: string;
+            /**
+             * Format: uuid
+             * @description Present only on a native instance bound by the stock-preparation handoff service.
+             */
+            stockPreparationHandoffId?: string;
+            /**
+             * Format: uuid
+             * @description Trusted native workflow binding used to discover the read-only original-row context.
+             */
+            stockPreparationFlowId?: string;
+            /**
+             * Format: uuid
+             * @description Stored request ID on attendance approval detail reads. Null when the associated request cannot be resolved.
+             */
+            attendanceRequestId?: string | null;
             sourceSystem: string;
             externalApprovalId?: string | null;
             workflowKey?: string | null;
@@ -22364,6 +22870,10 @@ export interface components {
             formSnapshot?: {
                 [key: string]: unknown;
             } | null;
+            /** @description Whether the viewer's current handler node requires a completion comment. */
+            handlerOpinionRequired?: boolean;
+            /** @description Instance version paired with the viewer's current handler form. */
+            version?: number;
             /**
              * @description Lock-7 OD-L7-10 (widened by Lock-7B OD-L7B-1) — the actor-scoped per-field
              *     access map for the viewer at their claimed handler seat(s): fieldId ->
@@ -22541,8 +23051,14 @@ export interface components {
         };
         ApprovalActionRequest: {
             /** @enum {string} */
-            action: "approve" | "reject" | "transfer" | "revoke" | "comment" | "return";
+            action: "approve" | "reject" | "transfer" | "revoke" | "comment" | "return" | "handle";
             comment?: string;
+            /** @description Edited values for fields writable at the current handler node. */
+            fieldWrites?: {
+                [key: string]: unknown;
+            };
+            /** @description Version read when the handler form was opened, checked before applying completion. */
+            expectedVersion?: number;
             targetUserId?: string;
             targetNodeKey?: string;
         };
@@ -24508,6 +25024,85 @@ export interface operations {
                 content?: never;
             };
             /** @description The decision could not be saved */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    claimDingTalkDirectoryMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                integrationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    externalUserId: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The selected directory member is present on this connection */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            /** Format: uuid */
+                            accountId: string;
+                            /** @enum {string} */
+                            status: "claimed" | "already_present";
+                        };
+                    };
+                };
+            };
+            /** @description Invalid selection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Platform administrator access required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Connection or member unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Directory ownership or current state prevents intake */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Could not complete intake */
             500: {
                 headers: {
                     [name: string]: unknown;
@@ -28939,6 +29534,544 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["NotificationError"];
                 };
+            };
+        };
+    };
+    readStockPreparationEffectiveDemandDates: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    recordIds: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Read-only date projection. An unavailable projection returns a null field ID and an empty list. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            available: boolean;
+                            manualDateFieldId: string | null;
+                            dates: {
+                                recordId: string;
+                                /** Format: date */
+                                effectiveDemandDate: string | null;
+                                /** @enum {string} */
+                                status: "manual" | "calculated" | "needs_review";
+                                valid: boolean;
+                            }[];
+                        };
+                    };
+                };
+            };
+            /** @description Invalid row selection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sheet or project access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sheet is unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listStockPreparationRowHandoffs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Available row handoffs */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: {
+                            available: boolean;
+                            canCreate: boolean;
+                            batches: components["schemas"]["StockPrepHandoffSummary"][];
+                        };
+                    };
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sheet missing */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createStockPreparationRowHandoff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    operationId: string;
+                    recordIds: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Current row handoff */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockPrepHandoffEnvelope"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource missing */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description State or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Field validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getStockPreparationRowHandoff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+                batchId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current row handoff */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockPrepHandoffEnvelope"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource missing */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description State or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Field validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateStockPreparationHandoffRow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+                batchId: string;
+                recordId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    operationId: string;
+                    expectedVersion: number;
+                    /** @enum {string} */
+                    action: "save" | "skip" | "withdraw" | "void" | "correct";
+                    /** @description Optional already handled step to correct. Defaults to the latest correctable step. */
+                    targetStepKey?: string;
+                    result?: string;
+                    reason?: string;
+                    recordVersion?: number;
+                    data?: {
+                        [key: string]: (string | null) | number | boolean;
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Current row handoff */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockPrepHandoffEnvelope"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource missing */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description State or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Field validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    completeStockPreparationRowHandoffStep: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+                batchId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    operationId: string;
+                    expectedVersion: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Current row handoff */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockPrepHandoffEnvelope"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource missing */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description State or version conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Field validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    retryStockPreparationHandoffFlow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+                batchId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    operationId: string;
+                    expectedVersion: number;
+                    /** @enum {string} */
+                    phase: "entry" | "completion_cc";
+                    /** Format: uuid */
+                    expectedFlowId: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Current row handoff and native workflow state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockPrepHandoffEnvelope"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Resource missing */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Workflow attempt */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getStockPreparationFlowContext: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instanceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current authorized projection of the original selection, or no live binding */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        data: components["schemas"]["StockPrepFlowContext"] | null;
+                    };
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Approval read permission or project membership denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Malformed */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Source sheet is deleted */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

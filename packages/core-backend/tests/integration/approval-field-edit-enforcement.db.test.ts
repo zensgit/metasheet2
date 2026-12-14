@@ -816,6 +816,12 @@ describeIfDatabase('Lock-7 field-edit enforcement — real-DB acceptance', () =>
     // Publishes fine — the pin does NOT reject an absent driver (no §2.1 authoring narrowing).
     const tid = await createPublished(`${KEYPFX}-g4-runtime`, graph)
     const iid = await createInstance(tid, { reason: 'r', pick: HANDLER2, route_num: 10 })
+    const detail = await req(base, `/api/approvals/${iid}`, handlerTok)
+    expect(detail.status).toBe(200)
+    expect(await detail.json()).toMatchObject({
+      fieldAccess: { pick: 'readonly', route_num: 'readonly' },
+      handlerOpinionRequired: false,
+    })
     // form_field_user driver: the runtime guard refuses the write to `pick` — values-free 403, zero rows, no advance.
     const escalate = await act(iid, handlerTok, { action: 'handle', fieldWrites: { pick: FINAL } })
     expect(escalate.status).toBe(403)

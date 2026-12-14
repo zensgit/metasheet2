@@ -514,6 +514,14 @@
       "57baf7412dd103bf5d710913ed884a4e1f64893be66bbab7a7cf0177c72b166f"
     ],
     [
+      "packages/core-backend/src/multitable/stock-preparation-row-handoff.ts",
+      "<non-literal>",
+      "require",
+      "false",
+      "deploymentHandoffConfig",
+      "3f1bc06b7aa1fc6120c8a2c07207639662a3728027d3bb89610af83a4bd32992"
+    ],
+    [
       "packages/core-backend/src/sandbox/SafeFunctions.ts",
       "Function",
       "loader-reference",
@@ -3130,6 +3138,58 @@
       "reason": "This diagnostic identifies a user access batch capacity refusal. The existing directory run contracts do not cover admission capacity."
     },
     {
+      "file": "packages/core-backend/src/directory/member-comparison.ts",
+      "symbol": "<module>",
+      "category": "audit-reference",
+      "ordinal": 1,
+      "sha256": "c46c39f1cf9be62a7abbb6c03051558600daac5bd5753e67690f4c761faa2448",
+      "coverage": "excluded",
+      "reason": "Import of the shared audit logger. The two writes in applyDirectoryMemberBatch are tracked separately."
+    },
+    {
+      "file": "packages/core-backend/src/directory/member-comparison.ts",
+      "symbol": "applyDirectoryMemberBatch",
+      "category": "audit-call",
+      "ordinal": 1,
+      "sha256": "9c86ddd9c548182c205eb5cb4f018fe2138ada47ebb84da0207adb0e648b8a23",
+      "coverage": "pending_other_source",
+      "reason": "This write records a per-member batch action through the general audit service. The directory sync run adapter covers a different event."
+    },
+    {
+      "file": "packages/core-backend/src/directory/member-comparison.ts",
+      "symbol": "applyDirectoryMemberBatch",
+      "category": "audit-call",
+      "ordinal": 2,
+      "sha256": "25d2672aebf1afb67f8a40524be84f8a0aaad52186076ba8f41bd94c50c6ad79",
+      "coverage": "pending_other_source",
+      "reason": "This write records a per-member batch action through the general audit service. The directory sync run adapter covers a different event."
+    },
+    {
+      "file": "packages/core-backend/src/directory/single-member-intake.ts",
+      "symbol": "claimDingTalkDirectoryMember",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "3435670a7995bdb2283dc9cfd93d560e7e7f77c40c66bb64ba46765e021eb88a",
+      "coverage": "pending_other_source",
+      "reason": "The single-member intake transaction writes its own SECURITY audit event."
+    },
+    {
+      "file": "packages/core-backend/src/directory/single-member-intake.ts",
+      "symbol": "claimDingTalkDirectoryMember",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 2,
+      "sha256": "10d4c81d3f39199da7f2c60e073a4fc4506d33c09c188ce53720a21428988bae",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/directory/single-member-intake.ts",
+      "symbol": "claimDingTalkDirectoryMember",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "d446555823393dfcee435b4f39a8b1cdd4e6d6447cbad7e702535be67c60bcce",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/gateway/APIGateway.ts",
       "symbol": "createAuthMiddleware",
       "category": "warning-or-error",
@@ -4767,6 +4827,14 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 41,
+      "sha256": "415a12e75cbe81fa2656255a53562f18a5cf76ab0a47f98fd0f267e596405ac6",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/rbac/authorization-input-writers.ts",
+      "symbol": "AUTHORIZATION_INPUT_WRITERS",
+      "category": "authorization-writer",
+      "ordinal": 42,
       "sha256": "52bf38d133c21282de638141b3cf39c2573ed9d4687384e6e7a257b5e491db51",
       "coverage": "pending_other_source"
     },
