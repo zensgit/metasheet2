@@ -313,3 +313,19 @@ describe('purchase exceptions and supplier delivery summaries', () => {
     expect(parsePurchaseQuery(question)?.kind).not.toBe('query')
   })
 })
+
+describe('read-only reports for the current project', () => {
+  it.each([
+    ['哪些物料可能影响交付？', 'risk'], ['分析项目风险', 'risk'], ['Project delivery risks', 'risk'],
+    ['供应商履约分析', 'suppliers'], ['供应商逾期占比', 'suppliers'], ['Supplier performance', 'suppliers'],
+    ['生成今天的采购日报', 'daily'], ['采购日报', 'daily'], ['Daily procurement report', 'daily'],
+  ])('routes %s to a standalone scoped report', (q, report) => {
+    expect(routeBoardQuestion(q).kind).toBe('unrecognized')
+    expect(parsePurchaseQuery(q)).toEqual({ kind: 'query', intent: 'all_purchases', filters: { report }, showCount: true })
+  })
+  it.each(['只看星河的采购日报', '上周供应商履约分析', 'Send daily procurement report', 'Project risks for another project'])(
+    'does not silently discard qualifiers in %s', q => {
+      expect(parsePurchaseQuery(q)?.kind).not.toBe('query')
+    },
+  )
+})

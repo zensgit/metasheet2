@@ -186,6 +186,18 @@ describe('project board assistant', () => {
       return { ask, status, labels }
     }
 
+    it.each(['跨项目合并未完成采购有多少条？', '删除所有采购记录', '发送采购日报给供应商',
+      'Should we reorder items with no purchasing response?', 'Show only the first nine unanswered purchases.',
+    ])('answers unsupported scope locally without suggesting a broader query for %s', async question => {
+      const { root, ask } = await openPanel(target)
+      ask(question)
+      await nextTick()
+      expect(root.querySelector('[data-testid=purchase-limit]')).toBeTruthy()
+      expect(read).not.toHaveBeenCalled()
+      expect(followUp).not.toHaveBeenCalled()
+      expect(unexpectedRequest).not.toHaveBeenCalled()
+    })
+
     it('distinguishes missing replies from replied purchases without inventing causes', async () => {
       const { status } = await query('分析采购异常', 'unfinished_purchases', [
         pending, { ...pending, id: 'b', group: 'replied_unfinished' },

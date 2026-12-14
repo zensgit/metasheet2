@@ -2287,6 +2287,7 @@ export type AssistantPurchaseQuery = Omit<AssistantPurchaseFollowUpSource, 'inte
   projectFieldId: string
   filters: { supplier?: string; replyDateFrom?: string; replyDateTo?: string; deliveryFrom?: string; deliveryTo?: string; sumCny?: true
     deliveryWindow?: 'thisWeek' | 'nextWeek' | 'throughMonthEnd' | 'monthEnd' | 'overdue'
+    report?: 'risk' | 'suppliers' | 'daily'
     groupSupplier?: true
   }
 }

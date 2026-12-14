@@ -62,6 +62,7 @@
           <p>{{ t('请确认要查询当前项目的这个问题：', 'Confirm this question about the current project:') }} {{ t(suggestion.item.zh, suggestion.item.en) }}</p>
           <button type="button" @click="acceptInterpretation()">{{ t('按这个问题查询', 'Run this question') }}</button>
         </template>
+        <p v-else-if="notice === 'scope' || notice === 'write' || notice === 'decision' || notice === 'order'" data-testid="purchase-limit">{{ label(limitMessages[notice]) }}</p>
         <p v-else-if="notice === 'batch'">
           {{ t('“上一批”指归档快照还是现场拉取？请选择下方对应的变化问题。', 'Does the previous batch mean an archived snapshot or a live pull? Choose the corresponding change question below.') }}
         </p>
@@ -184,6 +185,10 @@ v-for="option in procurement.data.options" :key="option" type="button"
                 {{ t('命中记录涉及', 'Matching records cover') }} {{ procurement.data.distinctMaterials }} {{ t('种物料。', 'distinct materials.') }}
               </span>
             </p>
+            <StockPreparationPurchaseReport
+              v-if="procurement.data.report" :report="procurement.data.report" :rows="procurement.data.rows"
+              :truncated="procurement.data.truncated" :zh="locale === 'zh-CN'" :disabled="creating"
+              @inspect="openEvidence" />
             <small v-if="procurement.data.deliveryPeriod">
               {{ procurement.filters.deliveryWindow === 'overdue' ? t('交期逾期且未完成，交期截至', 'Overdue and unfinished, due through') : t('承诺交期', 'Promised delivery') }}
               {{ [procurement.data.deliveryPeriod.from, procurement.data.deliveryPeriod.to].filter(Boolean).join(' – ') }}
@@ -308,7 +313,7 @@ import {
 } from '../../../services/integration/stockPreparation/boardAssistant'
 import { suggestsPurchaseCompletion } from '../../../services/integration/stockPreparation/purchaseEnglish'
 import { isPurchaseCountRequest } from '../../../services/integration/stockPreparation/purchaseLanguage'
-import { parsePurchaseQuery, type PurchaseFilterCommand, type PurchaseFilters } from '../../../services/integration/stockPreparation/purchaseQueryLanguage'
+import { purchaseLimit, parsePurchaseQuery, type PurchaseFilterCommand, type PurchaseFilters } from '../../../services/integration/stockPreparation/purchaseQueryLanguage'
 import { nextPurchaseRead, type PurchaseConversation } from '../../../services/integration/stockPreparation/purchaseConversation'
 import { readStockPreparationProjectBoard, type StockPreparationProjectBoard, type StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
 import {
@@ -319,6 +324,7 @@ import {
 import { readBomReviewCandidates, type BomReview } from '../../../services/integration/stockPreparation/bomReviewAssistant'
 import { multitableClient } from '../../../multitable/api/client'
 import { readOperationsAnswer } from '../../../services/integration/stockPreparation/operationsAssistant'
+import StockPreparationPurchaseReport from './StockPreparationPurchaseReport.vue'
 import StockPreparationSharedView from './StockPreparationSharedView.vue'
 import StockPreparationFollowUpTable from './StockPreparationFollowUpTable.vue'
 import type { AssistantPurchaseFollowUpSource } from '../../../multitable/api/businessAssistantDrafts'
@@ -330,6 +336,9 @@ const { locale } = useLocale()
 const t = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 const label = (pair: readonly [string, string]) => t(pair[0], pair[1])
 const analysisPrompts = computed(() => [
+  t('项目风险分析', 'Project delivery risks'),
+  t('供应商履约分析', 'Supplier performance'),
+  t('采购日报', 'Daily procurement report'),
   t('分析采购异常', 'Review procurement exceptions'),
   t('分析采购逾期原因', 'Explain overdue purchases'),
   t('本周供应商交付汇总', 'Summarize supplier deliveries this week'),
@@ -355,7 +364,13 @@ const questionForm = ref<HTMLFormElement | null>(null)
 const question = ref('')
 const busy = ref(false)
 const evidenceChanged = ref(false)
-const notice = ref<'unsupported' | 'unavailable' | 'interpretation-unavailable' | 'purchase-clarify' | 'batch' | null>(null)
+const limitMessages = {
+  scope: ['只支持当前项目，请选择一个项目后再查询。', 'Choose one project. Cross-project reads are unavailable.'],
+  write: ['未执行修改或发送。可在这里查看采购日报和跟进明细。', 'No changes or messages were sent. Review the daily report or purchase rows here.'],
+  decision: ['下单决策需要人工确认。可先查看项目风险分析。', 'Purchasing decisions require human review. Check project risks first.'],
+  order: ['暂不支持指定排序或前几条筛选，未执行查询。', 'Custom sorting and top-N filters are unavailable. No query ran.'],
+} as const
+const notice = ref<keyof typeof limitMessages | 'unsupported' | 'unavailable' | 'interpretation-unavailable' | 'purchase-clarify' | 'batch' | null>(null)
 const followUpHint = ref<'query' | 'choice' | 'empty' | 'permission' | 'combined' | 'deadline'
   | 'nothing_to_undo' | 'not_filtered' | 'read_only' | 'no_overlap' | null>(null)
 type ProcurementState = PurchaseConversation & {
@@ -390,6 +405,7 @@ const purchaseOptionLabel = computed(() => {
 const followUpQuestions = computed(() => {
   const current = procurement.value
   if (current?.data.kind !== 'answer') return []
+  if (current.data.report) return []
   const prompts: string[] = []
   if (current.intent === 'unanswered_purchases' || current.intent === 'all_purchases') {
     prompts.push(t('其中哪些还没完成？', 'Which of these are unfinished?'))
@@ -430,7 +446,7 @@ const exceptionSummary = computed(() => {
 })
 const groupedRows = computed(() => {
   const data = procurement.value?.data
-  if (data?.kind !== 'answer') return []
+  if (data?.kind !== 'answer' || data.report) return []
   return (Object.keys(FOLLOW_UP_GROUPS) as FollowUpGroup[])
     .map(key => ({ key, rows: data.rows.filter(row => row.group === key) }))
     .filter(group => group.rows.length)
@@ -570,6 +586,12 @@ function handlePurchaseCommand(command: PurchaseCommand | PurchaseFilterCommand)
     else followUpHint.value = 'query'
     return
   }
+  if (prior.filters.report) {
+    if (command === 'refresh') return void ask(prior.intent, { filters: prior.filters, showCount: true })
+    if (command === 'all_purchases') return void ask('all_purchases')
+    followUpHint.value = 'read_only'
+    return
+  }
   if ((command === 'table' || command === 'share') && !followUpSource.value) {
     followUpHint.value = 'read_only'
     return
@@ -610,7 +632,9 @@ function submit() {
   const prior = procurement.value
   reset()
   question.value = submitted
-  if (purchase?.kind === 'clarify') {
+  const limit = purchaseLimit(submitted)
+  if (limit) notice.value = limit
+  else if (purchase?.kind === 'clarify') {
     notice.value = 'purchase-clarify'
     // Discard the rows. Retain only the previous definition until the input,
     // principal, or board changes. Restoring always makes a new authorized read.

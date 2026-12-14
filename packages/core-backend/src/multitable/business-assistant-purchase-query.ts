@@ -14,6 +14,7 @@ const calendarDay = z.string().date().refine(day => !day.startsWith('0000-'))
 const fieldId = z.string().min(1).max(50)
 const filters = z.object({
   supplier: z.string().refine(isCleanDisplayName).pipe(z.string().trim().min(1).max(120)).optional(),
+  report: z.enum(['risk', 'suppliers', 'daily']).optional(),
   groupSupplier: z.literal(true).optional(),
   deliveryWindow: z.enum(['thisWeek', 'nextWeek', 'throughMonthEnd', 'monthEnd', 'overdue']).optional(),
   deliveryFrom: calendarDay.optional(),
@@ -28,7 +29,7 @@ const filters = z.object({
 export const assistantPurchaseQuerySchema = z.lazy(() => assistantProcurementSourceSchema.extend({
   intent: z.enum(['all_purchases', 'unanswered_purchases', 'unfinished_purchases', 'unanswered_unfinished_purchases']),
   fieldId, projectFieldId: fieldId, filters,
-}).strict())
+}).strict().refine(q => !q.filters.report || (q.intent === 'all_purchases' && Object.keys(q.filters).length === 1)))
 export type AssistantPurchaseQuery = z.infer<typeof assistantPurchaseQuerySchema>
 
 const text = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : null
@@ -84,6 +85,38 @@ function classify(
   return text(reply) ? 'replied_unfinished' : 'unanswered_unfinished'
 }
 
+// Derive counts from the same authorized scan as the evidence, before pagination.
+// A completion mark says nothing about the actual receipt date.
+function emptyCounts() {
+  return { total: 0, completed: 0, unknown: 0, overdue: 0, dueSoon: 0, undated: 0, awaiting: 0, unclearReply: 0 }
+}
+
+export function purchaseSignals(done: unknown, reply: unknown, date: unknown, today: string, through: string, zone: string) {
+  const day = formatDateOnlyValue(date, zone)
+  const due = day && calendarDay.safeParse(day).success ? day : null
+  const state = done === true ? 'completed' : done !== false ? 'unknown'
+    : !due ? 'undated' : due < today ? 'overdue' : due <= through ? 'dueSoon' : 'later'
+  const response = done !== false ? null : reply != null && typeof reply !== 'string'
+    ? 'unclearReply' : text(reply) ? 'replied' : 'awaiting'
+  return { state, response, due } as const
+}
+
+type Signals = ReturnType<typeof purchaseSignals>
+function countSignals(counts: ReturnType<typeof emptyCounts>, signals: Signals) {
+  counts.total++
+  if (signals.state !== 'later') counts[signals.state]++
+  if (signals.response && signals.response !== 'replied') counts[signals.response]++
+}
+
+function priority({ state, response }: Signals) {
+  if (state === 'overdue') return 0
+  if (state === 'dueSoon') return 1
+  if (state === 'undated') return 2
+  if (state === 'unknown') return 3
+  if (state === 'completed') return 6
+  return response === 'replied' ? 5 : 4
+}
+
 export async function queryAssistantPurchases(query: QueryFn, session: ResolvedRequestAccess, source: AssistantPurchaseQuery) {
   if (process.env.STOCK_PREP_BOARD_ASSISTANT_ENABLED !== 'true') {
     throw new EmptyTableError(403, 'BUSINESS_ASSISTANT_DISABLED', 'The project assistant is disabled')
@@ -95,6 +128,9 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
   const timeZone = resolveMultitableBusinessTimezone()
   const today = formatDateOnlyValue(Date.now(), timeZone)
   if (!today) throw new EmptyTableError(422, 'PURCHASE_FILTER_UNAVAILABLE', 'Business date unavailable')
+  const through = new Date(Date.parse(today + 'T00:00:00Z') + 6 * 86400000).toISOString().slice(0, 10)
+  const totals = emptyCounts()
+  const breakdown = new Map<string | null, ReturnType<typeof emptyCounts>>()
   const period = deliveryBounds(filters.deliveryWindow, today)
   const suppliers = new Map<string | null, { supplier: string | null; count: number; amountCnyCents?: number | null }>()
   const options = new Set(context.options)
@@ -108,7 +144,7 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
   let matched = 0
   let totalCents = 0
   let incomplete = false
-  type Evidence = { row: typeof rows[number]; group: NonNullable<ReturnType<typeof classify>> }
+  type Evidence = { signals?: Signals; row: typeof rows[number]; group: NonNullable<ReturnType<typeof classify>> }
   const confirmed: Evidence[] = []
   const uncertain: Evidence[] = []
   let evidenceCount = 0
@@ -143,13 +179,29 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
         if (amount === null || !Number.isSafeInteger(totalCents + amount)) incomplete = true
         else totalCents += amount
       }
-      if (confirmed.length < procurementPageSize) confirmed.push({ row, group })
+      if (filters.report) {
+        const signals = purchaseSignals(cell(bindings.procurementDone), cell(bindings.procurementReply),
+          cell(bindings.ext_delivery_date), today, through, timeZone)
+        countSignals(totals, signals)
+        if (filters.report === 'suppliers') {
+          const name = text(cell(bindings.ext_supplier))
+          const bucket = breakdown.get(name) ?? emptyCounts()
+          countSignals(bucket, signals)
+          breakdown.set(name, bucket)
+        }
+        confirmed.push({ row, group, signals })
+      } else if (confirmed.length < procurementPageSize) confirmed.push({ row, group })
       const material = text(cell(materialId))
       if (material) materials.add(material)
       else reliableMaterials = false
     }
   }
 
+  if (filters.report) {
+    confirmed.sort((a, b) => priority(a.signals!) - priority(b.signals!)
+      || (a.signals!.due ?? '').localeCompare(b.signals!.due ?? ''))
+    confirmed.splice(procurementPageSize)
+  }
   // An unresolved row must not displace the only confirmed match on a later page.
   const preview = confirmed.concat(uncertain.slice(0, procurementPageSize - confirmed.length))
   const truncated = evidenceCount > preview.length
@@ -159,6 +211,10 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
   const canCreateFollowUp = fitsDraftWindow && intent !== 'all_purchases' && Object.keys(filters).length === 0
   return {
     sheetId, viewId, projectNo, viewName: view.name, reviewed, matched, truncated,
+    ...(filters.report ? { report: {
+      kind: filters.report, today, through, timeZone, totals,
+      suppliers: Array.from(breakdown, ([supplier, counts]) => ({ supplier, ...counts })),
+    } } : {}),
     ...(period ? { deliveryPeriod: { ...period, today, timeZone } } : {}),
     ...(filters.groupSupplier ? { supplierGroups: Array.from(suppliers.values(), group =>
       evidenceCount !== matched && filters.sumCny ? { ...group, amountCnyCents: null } : group) } : {}),
@@ -166,10 +222,12 @@ export async function queryAssistantPurchases(query: QueryFn, session: ResolvedR
     distinctMaterials: reliableMaterials ? materials.size : null,
     canCreateFollowUp,
     canSaveView: canCreateFollowUp && intent !== 'unanswered_unfinished_purchases' && viewPermission.canConfigure === true,
-    rows: preview.map(({ row, group }) => {
+    rows: preview.map(({ row, group, signals }) => {
       const name = nameId && text(row.data[nameId])
       const code = codeId && text(row.data[codeId])
       return {
+        ...(signals ? { signals } : {}),
+        ...(filters.report === 'suppliers' ? { supplier: text(row.data[bindings.ext_supplier!]) } : {}),
         id: row.id, group, label: name && code && name !== code ? `${name} · ${code}` : name ?? code ?? null,
         manual: manualIds.has(row.id),
         replyDate: intent === 'unfinished_purchases' ? formatDateOnlyValue(row.data[bindings.procurementReplyDate!], timeZone) : null,

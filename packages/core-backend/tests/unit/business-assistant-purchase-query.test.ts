@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { assistantPurchaseQuerySchema, deliveryBounds, queryAssistantPurchases } from '../../src/multitable/business-assistant-purchase-query'
+import { assistantPurchaseQuerySchema, deliveryBounds, purchaseSignals, queryAssistantPurchases } from '../../src/multitable/business-assistant-purchase-query'
 import { assistantFollowUpSourceSchema } from '../../src/multitable/business-assistant-procurement-source'
 import { getObjectFieldId } from '../../src/multitable/provisioning'
 import { resolveProcurementFieldBindings } from '../../src/multitable/stock-preparation-procurement-bindings'
@@ -159,4 +159,45 @@ it('aggregates only rows due before the current business day', async () => {
     })
     expect(result).toMatchObject({ matched: 1, supplierGroups: [{ supplier: 'Star', count: 1, amountCnyCents: 10 }] })
   } finally { now.mockRestore(); vi.unstubAllEnvs() }
+})
+
+describe('read-only purchasing reports', () => {
+  const source = {
+    sheetId: 'sheet', viewId: 'view', projectNo: 'SYN', purchaseOption: '外购',
+    fieldId: 'choice', projectFieldId: 'project', intent: 'all_purchases' as const,
+  }
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs() })
+
+  it('rejects scope changes or unsupported report kinds', () => {
+    const parse = (filters: unknown, intent = 'all_purchases') => assistantPurchaseQuerySchema.safeParse({ ...source, intent, filters }).success
+    expect(parse({ report: 'daily' })).toBe(true)
+    expect(parse({ report: 'risk', supplier: 'Star' })).toBe(false)
+    expect(parse({ report: 'suppliers' }, 'unfinished_purchases')).toBe(false)
+    expect(parse({ report: 'send' })).toBe(false)
+  })
+
+  it('uses explicit states, a rolling seven-day window and a business time zone', () => {
+    const signal = (done: unknown, reply: unknown, date: unknown) =>
+      purchaseSignals(done, reply, date, '2026-12-14', '2026-12-20', 'Asia/Shanghai')
+    expect(signal(false, ' ', '2026-12-13T15:59:59Z')).toEqual({ state: 'overdue', response: 'awaiting', due: '2026-12-13' })
+    expect(signal(false, 'ok', '2026-12-13T16:00:00Z').state).toBe('dueSoon')
+    expect(signal(false, 'ok', '2026-12-20').state).toBe('dueSoon')
+    expect(signal(false, 'ok', '2026-12-21').state).toBe('later')
+    expect(signal(false, {}, '2026-02-30')).toEqual({ state: 'undated', response: 'unclearReply', due: null })
+    expect(signal(true, null, '2026-12-01').state).toBe('completed')
+    expect(signal(null, null, '2026-12-01').state).toBe('unknown')
+  })
+
+  it('counts all confirmed supplier rows, orders overdue evidence first and forbids drafts', async () => {
+    vi.useFakeTimers().setSystemTime(new Date('2026-12-16T01:00:00Z'))
+    vi.stubEnv('STOCK_PREP_BOARD_ASSISTANT_ENABLED', 'true')
+    vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', 'Asia/Shanghai')
+    const result = await queryAssistantPurchases(vi.fn(), { userId: 'reader', permissions: [], isAdminRole: false },
+      { ...source, filters: { report: 'suppliers' } })
+    expect(result.report?.totals).toMatchObject({ total: 9, overdue: 1, dueSoon: 8, awaiting: 9 })
+    expect(result.report?.suppliers).toEqual([{ ...result.report?.totals, supplier: 'Star' }])
+    expect(result.rows[0]).toMatchObject({ id: 'start', signals: { state: 'overdue' } })
+    expect(result.canCreateFollowUp).toBe(false)
+    expect(result.canSaveView).toBe(false)
+  })
 })

@@ -111,6 +111,10 @@ export async function resolveAssistantProcurementContext(
   if (!occurrenceRead && intent !== 'all_purchases') required.push(bindings.procurementReply)
   if (aggregate) {
     const extra = []
+    if (source.filters.report) {
+      extra.push(bindings.procurementDone, bindings.procurementReply, bindings.ext_delivery_date)
+      if (source.filters.report === 'suppliers') extra.push(bindings.ext_supplier)
+    }
     if (source.filters.supplier || source.filters.groupSupplier) extra.push(bindings.ext_supplier)
     if (source.filters.replyDateFrom || source.filters.replyDateTo) extra.push(bindings.procurementReplyDate)
     if (source.filters.deliveryWindow || source.filters.deliveryFrom || source.filters.deliveryTo) extra.push(bindings.ext_delivery_date)

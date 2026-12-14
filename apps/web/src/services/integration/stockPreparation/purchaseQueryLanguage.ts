@@ -183,11 +183,32 @@ function englishRead(frame: string, filters: PurchaseFilters): PurchaseQuery | u
   return selection([after === undefined ? '' : before.trim(), status], filters, showCount, !!relative, replace)
 }
 
+// Explicitly unsupported operations must not become a suggested unfiltered read.
+export function purchaseLimit(question: string): 'scope' | 'write' | 'decision' | 'order' | undefined {
+  const text = question.trim()
+  if (!/采购|外购|供应商|日报|项目风险|\b(?:purchas\w*|procurement|supplier|project risk)\b/i.test(text)) return
+  if (/跨项目|全部项目|所有项目|\bacross (?:all |every |multiple )?projects?\b/i.test(text)) return 'scope'
+  if (/删除|清掉|清空|发给|发送|群发|批量改|写入|\b(?:delete|send|email|erase|update|set all)\b/i.test(text)) return 'write'
+  if (/该不该|应不应该|是否应该|\bshould (?:we|i)\b/i.test(text)) return 'decision'
+  if (/降序|升序|排序|\b(?:sort by|show only the first)\b/i.test(text)) return 'order'
+}
+
+function reportKind(input: string): PurchaseFilters['report'] {
+  const text = input.replace(/^(?:请|帮我)?(?:生成|查看|分析|汇总|出一份|看看)?(?:一下)?/, '')
+  if (/^(?:(?:本|当前)?项目(?:采购)?(?:交付)?风险(?:分析|有哪些)?|采购风险(?:分析)?|哪些物料可能影响交付|(?:show |review )?project (?:delivery )?risks?)$/i.test(text)) return 'risk'
+  if (/^(?:供应商履约(?:情况|分析|进度)?|供应商逾期占比|(?:show |review )?supplier performance)$/i.test(text)) return 'suppliers'
+  if (/^(?:(?:今日|今天的?)?采购日报|(?:show )?(?:daily (?:purchase|procurement) report|procurement daily report))$/i.test(text)) return 'daily'
+}
+
 // Called after the ordinary board router. A concrete but malformed criterion
 // must stay local. Never answer a less restrictive version of the question.
 export function parsePurchaseQuery(text: string, inPurchaseConversation = false): PurchaseQuery | undefined {
   if (text.length > 240) return { kind: 'clarify' }
   const input = text.trim().replace(/[。.!！?？]+$/, '').trimEnd()
+  const report = reportKind(input)
+  if (report) return { kind: 'query', intent: 'all_purchases', filters: { report }, showCount: true }
+  if (/采购日报|项目风险|采购风险|供应商履约|供应商逾期占比|project (?:delivery )?risks?|daily (?:purchase|procurement) report|supplier performance/i.test(input)
+    && !supplierClause.test(input)) return { kind: 'clarify' }
   if (/^(?:(?:请)?分析(?:一下)?采购异常(?:情况)?|采购异常有哪些|(?:show|review) (?:purchasing|procurement) exceptions)$/i.test(input)) {
     return { kind: 'query', intent: 'unfinished_purchases', filters: {}, showCount: true }
   }
