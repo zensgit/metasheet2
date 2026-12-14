@@ -265,12 +265,14 @@ function createAttendanceTimezoneRuntime({
       fail('ATTENDANCE_TIMEZONE_REPAIR_POSTURE_UNSUPPORTED',409)
     }
   }
-  // An untokened request on a frozen day takes that day's frozen target, like a token
-  // would; a day without a companion issues the same single read as before and keeps
-  // today's context.
-  async function readUntokenedRequestTarget(trx, input) {
+  // An untokened request approved on a frozen day takes that day's frozen target, like a
+  // token would. Reject and cancel write no record, so they keep the legacy-repair-only
+  // target (no member check otherwise). A day without a companion issues the same single
+  // read as before and keeps today's context.
+  async function readUntokenedRequestTarget(trx, { action, ...input }) {
     const existing = await companion.readForWorkDate(trx,input)
     if (!existing) return null
+    if (action !== 'approve' && existing.frame.identity.source !== 'legacy_repair') return null
     return readTargetTimezoneContext(trx,input)
   }
   // The frozen frame a legacy writer (result edit, import, outdoor approval) must compute
