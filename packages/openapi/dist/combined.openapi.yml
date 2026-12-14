@@ -151,22 +151,24 @@ components:
           type: integer
           minimum: 0
         conflictCounts:
-          type: object
-          additionalProperties: false
-          required:
-            - startedContext
-            - tripContext
-            - invalidTargetContext
-          properties:
-            startedContext:
-              type: integer
-              minimum: 0
-            tripContext:
-              type: integer
-              minimum: 0
-            invalidTargetContext:
-              type: integer
-              minimum: 0
+          $ref: '#/components/schemas/AttendanceTimezoneConflictCounts'
+    AttendanceTimezoneConflictCounts:
+      type: object
+      additionalProperties: false
+      required:
+        - startedContext
+        - tripContext
+        - invalidTargetContext
+      properties:
+        startedContext:
+          type: integer
+          minimum: 0
+        tripContext:
+          type: integer
+          minimum: 0
+        invalidTargetContext:
+          type: integer
+          minimum: 0
     AttendanceTimezonePolicyImpactResponse:
       type: object
       additionalProperties: false
@@ -19876,6 +19878,124 @@ paths:
           description: Required default source or timezone is invalid
         '503':
           description: Trusted preview unavailable or counts do not bind to the proposal
+  /api/attendance/timezone-policy/default-rule-preview:
+    x-plugin: plugin-attendance
+    post:
+      summary: Count active members who would block saving the default attendance rule
+      description: >-
+        Requires attendance:admin and management authority in the authenticated
+        organization. Tries the replacement rule and rolls back. Omitted fields
+        use the PUT defaults. The save rechecks guards at its own server
+        instant.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                timezone:
+                  type: string
+                  description: Strict IANA timezone identifier
+                workStartTime:
+                  type: string
+                workEndTime:
+                  type: string
+                lateGraceMinutes:
+                  type: integer
+                  minimum: 0
+                earlyGraceMinutes:
+                  type: integer
+                  minimum: 0
+                severeLateThresholdMinutes:
+                  type: integer
+                  minimum: 0
+                absenceLateThresholdMinutes:
+                  type: integer
+                  minimum: 0
+                roundingMinutes:
+                  type: integer
+                  minimum: 0
+                workingDays:
+                  type: array
+                  items:
+                    type: integer
+                    minimum: 0
+                    maximum: 6
+                orgId:
+                  type: string
+                  description: Ignored. The authenticated organization is used.
+      responses:
+        '200':
+          description: Each conflicting member contributes to exactly one conflict count.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - evaluatedUsers
+                      - conflictingUsers
+                      - conflictCounts
+                    properties:
+                      evaluatedUsers:
+                        type: integer
+                        minimum: 0
+                      conflictingUsers:
+                        type: integer
+                        minimum: 0
+                      conflictCounts:
+                        $ref: '#/components/schemas/AttendanceTimezoneConflictCounts'
+        '400':
+          description: >-
+            VALIDATION_ERROR for an unknown field, invalid field value or
+            invalid threshold order. The absence threshold must be at least the
+            severe threshold, which must be at least the late grace period.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Header or query organization selector mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: Invalid organization context
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >-
+            Preview unavailable due to a missing default, an unexpired trip
+            outside the active membership, a time budget overrun, or a source
+            failure.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/attendance/timezone-policy:
     x-plugin: plugin-attendance
     get:

@@ -1234,7 +1234,7 @@ function denormalizedPlmFields(row, parentIndex, declaredExtensionFieldIds) {
   // and the template pair below reads this one index (the snapshot line's parentDrawingNo /
   // parentName read the same index in the mapper, so the two pipelines agree on who the parent is).
   if (parentIndex && typeof parentSourceId === 'string' && parentSourceId.trim() !== '') {
-    const parent = parentIndex.get(parentSourceId.trim())
+    const parent = row.sourceRelationship ? parentIndex.parentOccurrence(row.parentOccurrenceKey) : parentIndex.get(parentSourceId.trim())
     if (parent) {
       if (!isBlank(parent.componentCode)) out.parentComponentCode = parent.componentCode
       // 父组件名称 = 父件的 **未切分** 名称及规格(老系统 StockInfoController 754-755:
@@ -1558,6 +1558,26 @@ function planStockPreparationConflicts(input = {}) {
   return chosen
 }
 
+// Changing occurrence identity on a populated project would turn existing child records into
+// removals and additions, separating them from procurement replies. Refuse an in-place switch.
+function assertCompatibleBomPositions(expanded, existing, relationshipProjectNo) {
+  const byProject = new Map(relationshipProjectNo ? [[relationshipProjectNo, true]] : [])
+  for (const row of expanded) {
+    if (row.parentSourceId) byProject.set(row.projectNo, Boolean(row.sourceRelationship))
+    else if (!byProject.has(row.projectNo)) byProject.set(row.projectNo, false)
+  }
+  for (const row of existing) {
+    if (row.active === false || !row.parentSourceId || !byProject.has(row.projectNo) || (typeof row.idempotencyKey === 'string' && row.idempotencyKey.startsWith('manual:'))) continue
+    let namedPosition = false
+    if (typeof row.idempotencyKey === 'string' && row.idempotencyKey.includes('"relationshipConfigs":')) {
+      try { namedPosition = Array.isArray(JSON.parse(row.idempotencyKey).relationshipConfigs) } catch { /* A legacy duplicate key can have a suffix. */ }
+    }
+    if (namedPosition !== byProject.get(row.projectNo)) {
+      throw new StockPreparationConflictPlannerError('BOM relationship identity differs from existing project records', { field: 'readPlan.bomDetail' })
+    }
+  }
+}
+
 function planOnce(input, continuationInput, changePlanAuthorization) {
   const template = normalizeTemplate(input.template)
   const strategy = normalizeStrategy(template, input.conflictStrategy)
@@ -1565,6 +1585,7 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
   const plannedAt = normalizeIsoTime(input.plannedAt)
   const expandedRows = normalizeRows(input.expandedRows, 'expandedRows')
   const existingRows = normalizeRows(input.existingRows, 'existingRows')
+  assertCompatibleBomPositions(expandedRows, existingRows, input.relationshipProjectNo)
   const rowErrors = normalizeRows(input.rowErrors, 'rowErrors')
   // W4 carry opt-in. Absent/null => null => the plan below is BYTE-IDENTICAL to
   // the pre-wiring planner (invariant (i)); present => validated through the

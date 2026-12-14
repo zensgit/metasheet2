@@ -71,14 +71,15 @@ components:
         evaluatedUsers: { type: integer, minimum: 0 }
         affectedUsers: { type: integer, minimum: 0 }
         conflictingUsers: { type: integer, minimum: 0 }
-        conflictCounts:
-          type: object
-          additionalProperties: false
-          required: [startedContext, tripContext, invalidTargetContext]
-          properties:
-            startedContext: { type: integer, minimum: 0 }
-            tripContext: { type: integer, minimum: 0 }
-            invalidTargetContext: { type: integer, minimum: 0 }
+        conflictCounts: { $ref: '#/components/schemas/AttendanceTimezoneConflictCounts' }
+    AttendanceTimezoneConflictCounts:
+      type: object
+      additionalProperties: false
+      required: [startedContext, tripContext, invalidTargetContext]
+      properties:
+        startedContext: { type: integer, minimum: 0 }
+        tripContext: { type: integer, minimum: 0 }
+        invalidTargetContext: { type: integer, minimum: 0 }
     AttendanceTimezonePolicyImpactResponse:
       type: object
       additionalProperties: false

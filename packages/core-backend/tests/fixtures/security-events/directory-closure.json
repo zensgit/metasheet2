@@ -1010,6 +1010,20 @@
       "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
     ],
     [
+      "scripts/ops/business-assistant-realdb.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/business-assistant-realdb.mjs",
+      "createRequire",
+      "loader-reference",
+      "requireBackend",
+      "120ecfa2abd52659a2d1b918d8f9db7dfc7e779100cafb8c9e4749643cb2fc9f"
+    ],
+    [
       "scripts/ops/fixtures/integration-k3wise/run-mock-poc-demo.mjs",
       "createRequire",
       "loader-reference",
@@ -1149,6 +1163,118 @@
       "loader-reference",
       "requireBackend",
       "120ecfa2abd52659a2d1b918d8f9db7dfc7e779100cafb8c9e4749643cb2fc9f"
+    ],
+    [
+      "scripts/ops/qian-cross-system-browser.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/qian-cross-system-browser.mjs",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "scripts/ops/qian-cross-system-browser.mjs",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
+      "scripts/ops/qian-cross-system-fixture.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/qian-cross-system-fixture.mjs",
+      "createRequire",
+      "loader-reference",
+      "backendRequire",
+      "c0808edd9375fc8b7c66bd984c4df7e80bef269852451416ec6a936680ba09e6"
+    ],
+    [
+      "scripts/ops/qian-cross-system-fixture.mjs",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "scripts/ops/qian-cross-system-fixture.mjs",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
+      "scripts/ops/qian-cross-system-pull.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/qian-cross-system-pull.mjs",
+      "createRequire",
+      "loader-reference",
+      "backendRequire",
+      "c0808edd9375fc8b7c66bd984c4df7e80bef269852451416ec6a936680ba09e6"
+    ],
+    [
+      "scripts/ops/qian-cross-system-pull.mjs",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "scripts/ops/qian-cross-system-pull.mjs",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
+      "scripts/ops/qian-cross-system-source.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/qian-cross-system-source.mjs",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "scripts/ops/qian-cross-system-source.mjs",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
+      "scripts/ops/qian-intent-review.mjs",
+      "require",
+      "loader-reference",
+      "<module>",
+      "ea41d0ef9be025759fd58039130343192af29f346909ee0c6b4190bbda2f5649"
+    ],
+    [
+      "scripts/ops/qian-nlu-score.mjs",
+      "require",
+      "loader-reference",
+      "<module>",
+      "ea41d0ef9be025759fd58039130343192af29f346909ee0c6b4190bbda2f5649"
     ],
     [
       "scripts/ops/run-sealed-export-s2-sqlserver-evidence.cjs",
@@ -5043,7 +5169,7 @@
       "symbol": "AUTHORIZATION_INPUT_SCRIPT_CLASSES",
       "category": "authorization-writer",
       "ordinal": 1,
-      "sha256": "d3a4c3745be1c0c62549da99883a377bf51c06a549c020fafb8a84102cc8426c",
+      "sha256": "b9c82f08d94696ad155c29d5adc11c920291bc05028ab13eb78a85a59d7150d0",
       "coverage": "pending_other_source"
     },
     {

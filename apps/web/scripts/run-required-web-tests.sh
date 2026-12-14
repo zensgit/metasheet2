@@ -1682,6 +1682,15 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # The manifest was regenerated with the same command.
 # `approval-center-remind-notify-summary` checks the toast shown after an approval reminder.
 # The approval web guard also selects this spec explicitly.
+# Default-rule pre-save check (2026-12-14): THREE tokens added, each a new spec that no CI entry ran before.
+# `attendanceDefaultRulePreflight.spec.ts` is the check itself (trusted counts only, single flight, stale form,
+# abort on leave, timeout); `attendanceDefaultRulePreflightNotice.spec.ts` the notice copy per conflict kind;
+# `attendanceDefaultRulePreflightSave.spec.ts` the mounted save path (no PUT when blocked or stale, PUT on clear
+# or unknown, session-guarded preview, thresholds kept). Inserted at their case-insensitive positions, in that
+# order, between `attendanceDayTimeContext` and `attendanceEmployeeLeaveRequestCard`. Each is the full file name
+# because `attendanceDefaultRulePreflight` alone would match all three. Each matches exactly one file under
+# apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The manifest
+# was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -1807,6 +1816,9 @@ exec npx vitest run \
   attendanceCapabilityUnavailable \
   attendanceCurrentTimeContext \
   attendanceDayTimeContext \
+  attendanceDefaultRulePreflight.spec.ts \
+  attendanceDefaultRulePreflightNotice.spec.ts \
+  attendanceDefaultRulePreflightSave.spec.ts \
   attendanceEmployeeLeaveRequestCard \
   attendanceEmployeeMakeupRequestCard \
   attendanceEmployeeQuickActionIcons \
@@ -2258,6 +2270,22 @@ exec npx vitest run \
   templateGalleryFilter \
   tests/adminAuditView.spec.ts \
   tests/authorizationAuditFeed.spec.ts \
+  tests/multitable-assistant-follow-up.spec.ts \
+  tests/multitable-business-assistant.spec.ts \
+  tests/qian-nlu-board.spec.ts \
+  tests/qian-nlu-follow-up.spec.ts \
+  tests/qian-purchase-boundaries.spec.ts \
+  tests/qian-purchase-query-language.spec.ts \
+  tests/stock-prep-board-assistant-answers.spec.ts \
+  tests/stock-prep-board-assistant-interpret.spec.ts \
+  tests/stock-prep-bom-review.spec.ts \
+  tests/stock-prep-change-assistant.spec.ts \
+  tests/stock-prep-follow-up-client.spec.ts \
+  tests/stock-prep-follow-up-table.spec.ts \
+  tests/stock-prep-occurrence-review.spec.ts \
+  tests/stock-prep-operations-assistant.spec.ts \
+  tests/stock-prep-procurement-assistant.spec.ts \
+  tests/StockPreparationBoardAssistant.spec.ts \
   todoApi \
   TodoCenterView \
   todoCountsRealtime \
