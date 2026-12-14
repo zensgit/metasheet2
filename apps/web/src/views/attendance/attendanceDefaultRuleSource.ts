@@ -47,8 +47,7 @@ export function resolveAttendanceDefaultRuleTimezonePrefill(
   state: AttendanceDefaultRuleState,
   browserTimezone?: string | null,
 ): string {
-  if ((state.source !== 'builtin' && state.source !== 'borrowed')
-    || !isAttendanceDefaultRulePlaceholderTimezone(state.timezone)) {
+  if (state.source === 'stored' || !isAttendanceDefaultRulePlaceholderTimezone(state.timezone)) {
     return state.timezone
   }
   const candidate = browserTimezone?.trim() ?? ''
@@ -64,8 +63,8 @@ export function resolveAttendanceDefaultRuleTimezonePrefill(
 /**
  * The line under the default-rule timezone field. It describes what the server holds, not the
  * value currently picked in the form, so editing the field never makes an unsaved zone look saved.
- * A borrowed or built-in rule only prefills the form: a new punch needs this organization's own
- * saved default rule, so the line never says attendance "uses" it.
+ * A borrowed, built-in, or unconfirmed rule only prefills the form: a new punch needs this
+ * organization's own saved default rule, so the line never says attendance "uses" it.
  */
 export function attendanceDefaultRuleTimezoneStatus(
   state: AttendanceDefaultRuleState | null,
@@ -79,8 +78,7 @@ export function attendanceDefaultRuleTimezoneStatus(
       ? tr('The saved rule could not be read. The timezone below is not the saved value.', '未能读取已保存的规则，下方时区不是已保存的值。')
       : tr('The saved rule has not been read yet.', '尚未读取已保存的规则。')
   }
-  if ((state.source === 'builtin' || state.source === 'borrowed')
-    && isAttendanceDefaultRulePlaceholderTimezone(state.timezone)) {
+  if (state.source !== 'stored' && isAttendanceDefaultRulePlaceholderTimezone(state.timezone)) {
     const prefilled = prefilledTimezone?.trim() ?? ''
     if (!prefilled) {
       return tr(

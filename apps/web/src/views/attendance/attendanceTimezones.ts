@@ -98,8 +98,9 @@ function normalizeTimezoneValue(value?: string | null): string {
 }
 
 export function isAttendanceInternalTimezone(value?: string | null): boolean {
-  const normalized = normalizeTimezoneValue(value)
-  return normalized === 'UTC' || normalized === 'GMT' || normalized.startsWith('Etc/')
+  const normalized = normalizeTimezoneValue(value).toLowerCase()
+  return ['utc', 'uct', 'gmt', 'gmt0', 'gmt+0', 'gmt-0', 'greenwich', 'universal', 'zulu'].includes(normalized)
+    || normalized.startsWith('etc/')
 }
 
 function resolveTimezoneGroupId(timezone: string): string {

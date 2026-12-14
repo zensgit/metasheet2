@@ -196,6 +196,7 @@ function drainWorkerRpc(): Promise<void> {
 }
 
 const nativeSetInterval = window.setInterval.bind(window)
+const nativeResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions
 let heroClockSilenced = false
 
 function silenceAttendanceHeroClock(): void {
@@ -222,6 +223,7 @@ describe('Attendance admin regressions', () => {
   let app: App<Element> | null = null
   let container: HTMLDivElement | null = null
   let originalScrollIntoView: PropertyDescriptor | undefined
+  let restoreBrowserZone: (() => void) | null = null
   let exportReportFieldFingerprint = 'records-unit-test-fingerprint'
   let exportReportFieldCodes = 'work_date,employee_name'
   let exportReportFieldCount = '2'
@@ -254,6 +256,10 @@ describe('Attendance admin regressions', () => {
     await drainWorkerRpc()
     silenceAttendanceHeroClock()
     vi.clearAllMocks()
+    const resolvedOptionsSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (this: Intl.DateTimeFormat) {
+      return { ...nativeResolvedOptions.call(this), timeZone: 'Asia/Shanghai' }
+    })
+    restoreBrowserZone = () => resolvedOptionsSpy.mockRestore()
     pluginHarness.initialPlugins = [{ name: 'plugin-attendance', status: 'active' }]
     if (pluginHarness.plugins) pluginHarness.plugins.value = pluginHarness.initialPlugins
     pluginHarness.fetchPlugins.mockReset()
@@ -951,6 +957,8 @@ describe('Attendance admin regressions', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     if (app) app.unmount()
+    restoreBrowserZone?.()
+    restoreBrowserZone = null
     restoreAttendanceHeroClock()
     if (container) container.remove()
     if (originalScrollIntoView) {
@@ -10416,8 +10424,8 @@ describe('default rule source (pure)', () => {
     for (const text of [borrowed, builtin]) {
       expect(text).not.toMatch(/currently uses|falls back/)
     }
-    expect(attendanceDefaultRuleTimezoneStatus({ source: 'unconfirmed', timezone: 'UTC' }, false, zone, tr))
-      .toBe("Rule read: <UTC>. This page cannot confirm that it is this organization's own saved rule.")
+    expect(attendanceDefaultRuleTimezoneStatus({ source: 'unconfirmed', timezone: 'Asia/Tokyo' }, false, zone, tr))
+      .toBe("Rule read: <Asia/Tokyo>. This page cannot confirm that it is this organization's own saved rule.")
     expect(attendanceDefaultRuleTimezoneStatus(null, true, zone, tr)).toContain('could not be read')
     expect(attendanceDefaultRuleTimezoneStatus(null, false, zone, tr)).toContain('has not been read yet')
     expect(attendanceDefaultRuleTimezoneStatus({ source: 'stored', timezone: '' }, false, zone, tr)).toBe('Saved: --')

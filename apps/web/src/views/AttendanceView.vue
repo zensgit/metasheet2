@@ -1970,7 +1970,7 @@
                 :shift-editing-id="shiftEditingId"
                 :org-timezone="setupTemplateDialog.orgTimezone"
                 :timezone="setupTemplateDialog.timezoneChoice"
-                :timezone-options="timezoneOptions"
+                :timezone-options="setupTemplateTimezoneOptions"
                 :shift-preset-key="setupTemplateDialog.shiftPresetKey"
                 @update:timezone="setupTemplateDialog.timezoneChoice = $event"
                 @update:shift-preset-key="setupTemplateDialog.shiftPresetKey = $event"
@@ -2582,7 +2582,7 @@
                   <AttendanceTimezoneSelect
                     id="attendance-report-digest-timezone"
                     v-model="reportDigestPolicyForm.timezone"
-                    :options="timezoneOptions"
+                    :options="reportDigestTimezoneOptions"
                     data-report-digest="timezone"
                   />
                 </label>
@@ -2726,7 +2726,7 @@
                   <AttendanceTimezoneSelect
                     id="attendance-makeup-punch-timezone"
                     v-model="makeupPunchPolicyForm.timezone"
-                    :options="timezoneOptions"
+                    :options="makeupPunchTimezoneOptions"
                     data-makeup-punch="timezone"
                   />
                 </label>
@@ -4275,7 +4275,7 @@
                     id="attendance-holiday-sync-auto-tz"
                     name="holidaySyncAutoTimezone"
                     v-model="settingsForm.holidaySyncAutoTimezone"
-                    :options="timezoneOptions"
+                    :options="holidaySyncTimezoneOptions"
                   />
                   <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ holidaySyncAutoTimezoneLabel }}</small>
                 </label>
@@ -4548,7 +4548,7 @@
                       <AttendanceTimezoneSelect
                         id="attendance-rule-builder-timezone"
                         v-model="ruleBuilderTimezone"
-                        :options="timezoneOptions"
+                        :options="ruleBuilderTimezoneOptions"
                       />
                     </label>
                     <label class="attendance__field" for="attendance-rule-builder-start">
@@ -6581,7 +6581,7 @@
                   <AttendanceTimezoneSelect
                     id="attendance-import-group-timezone"
                     v-model="importGroupTimezone"
-                    :options="timezoneOptions"
+                    :options="importGroupTimezoneOptions"
                     :empty-label="tr('Use import timezone', '使用导入时区')"
                   />
                   <small class="attendance__field-hint">{{ tr('Current effective timezone', '当前生效时区') }}: {{ importGroupTimezoneLabel }}</small>
@@ -6602,7 +6602,7 @@
                     id="attendance-import-timezone"
                     name="importTimezone"
                     v-model="importForm.timezone"
-                    :options="timezoneOptions"
+                    :options="importTimezoneOptions"
                   />
                   <small class="attendance__field-hint">{{ tr('Current', '当前') }}: {{ importTimezoneLabel }}</small>
                 </label>
@@ -7639,7 +7639,7 @@
                   <AttendanceTimezoneSelect
                     id="attendance-annual-policy-tz"
                     v-model="annualPolicyForm.timezone"
-                    :options="timezoneOptions"
+                    :options="annualPolicyTimezoneOptions"
                     :empty-label="tr('Select timezone', '选择时区')"
                   />
                   <small class="attendance__field-hint">
@@ -12849,7 +12849,17 @@ watch(() => schedulerScopeForm.subjectType, () => {
   if (schedulerScopeFormHydrating) return
   schedulerScopeForm.subjectRef = ''
 })
-const defaultTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+function resolveBrowserTimezone(): string {
+  try {
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone?.trim() || ''
+    if (isAttendanceDefaultRulePlaceholderTimezone(timezone)) return ''
+    new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format()
+    return timezone
+  } catch {
+    return ''
+  }
+}
+const defaultTimezone = resolveBrowserTimezone()
 function attendanceTimezoneOptions(savedValue?: string | null) {
   const normalizedSaved = savedValue?.trim() ?? ''
   return buildTimezoneOptions(
@@ -12858,7 +12868,14 @@ function attendanceTimezoneOptions(savedValue?: string | null) {
     isZh.value ? 'zh' : 'en',
   ).filter((option) => !isAttendanceInternalTimezone(option.value) || option.value === normalizedSaved)
 }
-const timezoneOptions = computed(() => attendanceTimezoneOptions())
+const setupTemplateTimezoneOptions = computed(() => attendanceTimezoneOptions(setupTemplateDialog.value?.timezoneChoice))
+const reportDigestTimezoneOptions = computed(() => attendanceTimezoneOptions(reportDigestPolicyForm.timezone))
+const makeupPunchTimezoneOptions = computed(() => attendanceTimezoneOptions(makeupPunchPolicyForm.timezone))
+const holidaySyncTimezoneOptions = computed(() => attendanceTimezoneOptions(settingsForm.holidaySyncAutoTimezone))
+const ruleBuilderTimezoneOptions = computed(() => attendanceTimezoneOptions(ruleBuilderTimezone.value))
+const importTimezoneOptions = computed(() => attendanceTimezoneOptions(importForm.timezone))
+const importGroupTimezoneOptions = computed(() => attendanceTimezoneOptions(importGroupTimezone.value))
+const annualPolicyTimezoneOptions = computed(() => attendanceTimezoneOptions(annualPolicyForm.timezone))
 const defaultRuleTimezoneOptions = computed(() => attendanceTimezoneOptions(
   ruleSavedState.value?.source === 'stored' ? ruleSavedState.value.timezone : null,
 ))
@@ -26300,11 +26317,11 @@ async function loadRule() {
     const rule: AttendanceRule = data.data
     const savedState = classifyAttendanceDefaultRule(rule, requestedOrgId)
     ruleForm.name = rule.name || 'Default'
-    ruleForm.timezone = savedState && (savedState.source === 'builtin' || savedState.source === 'borrowed')
+    ruleForm.timezone = savedState && savedState.source !== 'stored'
       ? resolveAttendanceDefaultRuleTimezonePrefill(savedState, defaultTimezone)
       : rule.timezone || defaultTimezone
     rulePrefillTimezone.value = savedState
-      && (savedState.source === 'builtin' || savedState.source === 'borrowed')
+      && savedState.source !== 'stored'
       && isAttendanceDefaultRulePlaceholderTimezone(savedState.timezone)
       ? ruleForm.timezone
       : ''
@@ -26385,9 +26402,10 @@ function reportStaleDefaultRuleCheck(): void {
 }
 
 function defaultRuleNeedsTimezoneChoice(): boolean {
-  const source = ruleSavedState.value?.source
-  return (source === 'builtin' || source === 'borrowed')
-    && isAttendanceDefaultRulePlaceholderTimezone(ruleForm.timezone)
+  const timezone = ruleForm.timezone.trim()
+  if (!isAttendanceDefaultRulePlaceholderTimezone(timezone)) return false
+  const saved = ruleSavedState.value
+  return saved?.source !== 'stored' || saved.timezone !== timezone
 }
 
 function reportDefaultRuleTimezoneChoice(): void {

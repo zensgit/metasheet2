@@ -9,6 +9,7 @@ import {
   buildTimezoneOptions,
   formatTimezoneOffsetLabel,
   formatTimezoneOptionLabel,
+  isAttendanceInternalTimezone,
   parseTimezoneOffsetQuery,
   timezoneChoiceMatchesQuery,
 } from '../src/views/attendance/attendanceTimezones'
@@ -52,6 +53,12 @@ describe('attendanceTimezones', () => {
     expect(buildTimezoneOptions('Etc/GMT', 'Etc/GMT')).toContain('Etc/GMT')
     expect(buildTimezoneOptions('Etc/GMT', 'UTC')).toContain('UTC')
     expect(buildTimezoneOptions('Etc/GMT', 'UTC')).not.toContain('Etc/GMT')
+  })
+
+  it('recognizes every IANA UTC alias case-insensitively without hiding place zones', () => {
+    const aliases = ['UTC', 'uct', 'GmT', 'GMT0', 'gmt+0', 'GMT-0', 'Greenwich', 'universal', 'ZuLu', 'eTc/gMt', 'Etc/GMT+8']
+    for (const alias of aliases) expect(isAttendanceInternalTimezone(alias)).toBe(true)
+    expect(isAttendanceInternalTimezone('Asia/Tokyo')).toBe(false)
   })
 
   it('parses offset queries used by the shared timezone field', () => {

@@ -91,6 +91,8 @@ describe('default rule timezone prefill', () => {
   let restoreBrowserZone: (() => void) | null = null
   let browserTimezone = 'Asia/Bangkok'
   let ruleGetData = loadedRule('UTC')
+  let ruleGetStatus = 200
+  let settingsGetData: Record<string, unknown> = {}
   const calls: Array<{ url: string, method: string, body: string | null }> = []
 
   function saveButton(): HTMLButtonElement {
@@ -121,10 +123,11 @@ describe('default rule timezone prefill', () => {
       || (call.method === 'PUT' && call.url.includes('/api/attendance/rules/default')))
   }
 
-  async function optionValues(): Promise<string[]> {
-    timezoneField().dispatchEvent(new Event('focus', { bubbles: true }))
+  async function optionValues(field = timezoneField()): Promise<string[]> {
+    field.dispatchEvent(new Event('focus', { bubbles: true }))
     await nextTick()
-    return Array.from(container!.querySelectorAll<HTMLElement>('[data-attendance-timezone-option]'))
+    const root = field.closest<HTMLElement>('[data-attendance-timezone-field]')!
+    return Array.from(root.querySelectorAll<HTMLElement>('[data-attendance-timezone-option]'))
       .map((option) => option.dataset.value || '')
   }
 
@@ -133,6 +136,8 @@ describe('default rule timezone prefill', () => {
     calls.length = 0
     browserTimezone = 'Asia/Bangkok'
     ruleGetData = loadedRule('UTC')
+    ruleGetStatus = 200
+    settingsGetData = {}
     const resolvedOptionsSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (this: Intl.DateTimeFormat) {
       return { ...nativeResolvedOptions.call(this), timeZone: browserTimezone }
     })
@@ -158,7 +163,13 @@ describe('default rule timezone prefill', () => {
           },
         })
       }
+      if (url.startsWith('/api/attendance/settings') && method === 'GET') {
+        return jsonResponse(200, { ok: true, data: settingsGetData })
+      }
       if (url.includes('/api/attendance/rules/default') && method === 'GET') {
+        if (ruleGetStatus !== 200) {
+          return jsonResponse(ruleGetStatus, { ok: false, error: { message: 'rule GET failed' } })
+        }
         return jsonResponse(200, { ok: true, data: ruleGetData })
       }
       if (url.includes('/api/attendance/rules/default') && method === 'PUT') {
@@ -246,6 +257,60 @@ describe('default rule timezone prefill', () => {
     await flushUi()
     expect(saveRequests()).toHaveLength(requestCount)
     expect(container!.textContent).toContain('请先选择组织所在地的时区。')
+  }, 30000)
+
+  it('prefills an unconfirmed UTC rule and refuses UTC without a confirmed saved value', async () => {
+    window.localStorage.removeItem('tenantId')
+    ruleGetData = { ...loadedRule('UTC', true), id: 'rule-platform', orgId: 'default' }
+    await mountAdmin()
+    expect(timezoneField().dataset.attendanceTimezoneValue).toBe('Asia/Bangkok')
+    expect(statusLine().dataset.source).toBe('unconfirmed')
+    expect(statusLine().textContent).toContain('时区已按你电脑所在地预填为')
+
+    const state = app!._instance!.setupState as unknown as {
+      ruleForm: { timezone: string }
+      recheckDefaultRulePreflight: () => Promise<void>
+    }
+    state.ruleForm.timezone = 'UTC'
+    await nextTick()
+    const requestCount = saveRequests().length
+    saveButton().click()
+    await flushUi()
+    expect(saveRequests()).toHaveLength(requestCount)
+    expect(container!.textContent).toContain('请先选择组织所在地的时区。')
+    await state.recheckDefaultRulePreflight()
+    expect(saveRequests()).toHaveLength(requestCount)
+  }, 30000)
+
+  it('refuses Save after the initial GET fails in a UTC browser', async () => {
+    browserTimezone = 'UTC'
+    ruleGetStatus = 500
+    await mountAdmin()
+    expect(timezoneField().dataset.attendanceTimezoneValue).toBe('')
+    expect(statusLine().dataset.source).toBe('load-failed')
+
+    const requestCount = saveRequests().length
+    saveButton().click()
+    await flushUi()
+    expect(saveRequests()).toHaveLength(requestCount)
+    expect(container!.textContent).toContain('请先选择组织所在地的时区。')
+  }, 30000)
+
+  it('keeps stored UTC in the holiday-sync picker options and field', async () => {
+    settingsGetData = { holidaySync: { auto: { timezone: 'UTC' } } }
+    await mountAdmin()
+    const field = container!.querySelector<HTMLInputElement>('#attendance-holiday-sync-auto-tz')!
+    await vi.waitFor(() => expect(field.dataset.attendanceTimezoneValue).toBe('UTC'))
+    expect(field.value).toBe(formatTimezoneLabel('UTC', new Date(), 'zh'))
+    expect(await optionValues(field)).toContain('UTC')
+  }, 30000)
+
+  it('renders with an invalid browser zone and leaves the default-rule field empty', async () => {
+    browserTimezone = 'Not/AZone'
+    await mountAdmin()
+    expect(timezoneField().dataset.attendanceTimezoneValue).toBe('')
+    expect(statusLine().textContent?.trim()).toBe('本组织还没有保存默认规则。请选择组织所在地的时区后保存。')
+    expect(await optionValues()).not.toContain('Not/AZone')
   }, 30000)
 
   it('keeps a stored UTC rule visible and saves it unchanged', async () => {
