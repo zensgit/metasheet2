@@ -183,6 +183,11 @@ export function createMultitableBatchPushRoutes(): Router {
         // One lock order for every save. Omitting definitionId keeps today's comparison
         // (no exact publication match) and still takes the template share before the advisory lock.
         const requestAccess = await actor(req)
+        // Reject unauthorized callers before any configuration read or lock. The check below
+        // the lock remains necessary in case access was revoked during the wait.
+        const initialSource = await loadBatchSources(query, requestAccess, req.params.sheetId, [], false)
+        const initialAuth = await resolveSheetCapabilitiesForAccess(query, req.params.sheetId, initialSource.access)
+        if (!initialAuth.capabilities.canManageAutomation) denied()
         const sheetRow = (await query('SELECT base_id FROM meta_sheets WHERE id=$1 AND deleted_at IS NULL', [req.params.sheetId])).rows[0] as { base_id?: unknown } | undefined
         const baseId = typeof sheetRow?.base_id === 'string' ? sheetRow.base_id : ''
         if (!baseId) missing()

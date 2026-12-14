@@ -559,6 +559,9 @@ const WRITE_PORTS: Record<PortId, Port> = {
       'routes/stock-preparation-row-handoffs.ts': [
         { disposition: 'GATED', reason: 'Row save or correction calls patchRecords with a preWriteGuard. Inside the writer transaction it resolves the sheet and actor again and admits only step fields that are readable and writable by this subject.' },
       ],
+      'routes/multitable-batch-push.ts': [
+        { disposition: 'GATED', reason: 'Batch result write-back checks every frozen result column against the actor’s readable and writable fields, then repeats the row and field checks inside preWriteGuard under authority locks.' },
+      ],
       'routes/multitable-ai.ts': [
         { disposition: 'GATED', reason: 'AI shortcut run (single target field) — targetPermission pre-check via buildRecordPatchContext.fieldPermissions (pre-existing #2106 F3 enforcement point)' },
         { disposition: 'GATED', reason: 'AI bulk-fill commitOneRecord (shared by bulk-commit B-2 and the B-4 job-commit phase) — targetPermission pre-check via patchContext.fieldPermissions (pre-existing #2106 F3 enforcement point)' },
@@ -1094,6 +1097,36 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     expect(allowed).toContain('ctx.readableEchoFields.filter(')
     expect(allowed).toContain('ids.has(f.id) &&')
     expect(allowed).toContain('!isFieldWriteForbidden(ctx.fieldPermissions[f.id])')
+  })
+
+  test('smoke: batch result write-back rechecks the actor’s field and row permissions in the writer transaction', () => {
+    const source = read('routes/multitable-batch-push.ts')
+    const authority = source.split('async function resultAuthority(')[1].split('\n  }')[0].replace(/\s+/g, ' ')
+    expect(authority).toContain('const source = await loadBatchSources(query, await actor(req), group.sheet_id, ids, false)')
+    expect(authority).toContain('const ctx = await buildRecordPatchContext(req, query, group.sheet_id, source.access, auth.capabilities)')
+    expect(authority).toContain('const grants = await loadRecordPermissionScopeMap(query, group.sheet_id, ids, source.access.userId!)')
+    expect(authority).toContain('const fieldsWritable = group.result_fields.every(frozen => ctx.readableEchoFields.some(field => field.id === frozen.id && field.type === frozen.type) && !isFieldWriteForbidden(ctx.fieldPermissions[frozen.id]))')
+    expect(authority).toContain("const editable = fieldsWritable ? owners.filter(row => ensureRecordWriteAllowed(auth.capabilities, auth.sheetScope, source.access, row.created_by, 'edit', grants, row.id)).map(row => row.id) : []")
+
+    const route = source.split("router.post('/batch-push-context/:instanceId/results'")[1].split('\n  })')[0]
+    const [before, guarded] = route.split('const preWriteGuard = async (q: BatchQuery) => {')
+    expect(before).toMatch(/const before = await resultAuthority\(req, query, group, \[row\.id\]\)\s+if \(!before\.editable\.includes\(row\.id\)\) denied\(\)/)
+    expect(before).toContain('const changesByRecord = batchResultChanges(row, group.result_fields,')
+    // The recheck must use the transaction query, not the pool query used for the preflight.
+    const [guard, writes] = guarded.split('\n          }')
+    const authorityLock = guard.indexOf('await lockRecordLinkMultiTargetAuthorityPhasedOnQuery(q,')
+    expect(authorityLock).toBeGreaterThan(-1)
+    const lock = guard.indexOf('await acquireRecordLinkRowAuthLockOnQuery(q, group.sheet_id, row.id)')
+    expect(lock).toBeGreaterThan(authorityLock)
+    const recheck = guard.indexOf('const fresh = await resultAuthority(req, q, group, [row.id])')
+    expect(recheck).toBeGreaterThan(lock)
+    const receipt = guard.indexOf('await receipt.insert(q,')
+    expect(receipt).toBeGreaterThan(recheck)
+    const checked = guard.slice(recheck, receipt)
+    expect(checked).toContain("if (!fresh.editable.includes(row.id) || (!fresh.source.access.isAdminRole && !hasPermission(fresh.source.access.permissions, 'approvals:act'))) denied()")
+    expect(checked).toMatch(/recordPermissionScopes\.clear\(\)\s+for \(const \[id, scope\] of fresh\.grants\) recordPermissionScopes\.set\(id, scope\)/)
+    expect(writes).toContain('if (active.independent) await pool.transaction(({ query }) => preWriteGuard(query))')
+    expect(writes).toMatch(/else await writer\.patchRecords\(\{[^}]*recordPermissionScopes, changesByRecord, preWriteGuard,/)
   })
 
   test('smoke: PATCH /records/:recordId/manual-fields gates per subject BEFORE recordWriteService.patchRecords', () => {

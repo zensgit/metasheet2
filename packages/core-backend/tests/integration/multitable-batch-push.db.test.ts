@@ -231,6 +231,23 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
   const values = (text = 'Done') => ({ [resultField]: text, [countField]: 0, [flagField]: false })
   const versions = async (ids = records) => (await q('SELECT id,version,data FROM meta_records WHERE id=ANY($1::text[]) ORDER BY id', [ids])).rows as Array<{ id: string; version: number; data: Record<string, unknown> }>
 
+  it('rejects non-managers before reading or locking the batch configuration', async () => {
+    const pool = poolManager.get()
+    const original = pool.transaction.bind(pool)
+    const configQueries: string[] = []
+    const spy = vi.spyOn(pool, 'transaction').mockImplementation((async work => original(async client => work({ ...client,
+      query: async (sql: string, params?: unknown[]) => {
+        if (/multitable_batch_result_configs|pg_advisory_xact_lock/i.test(sql)) configQueries.push(sql)
+        return client.query(sql, params)
+      },
+    }))) as typeof pool.transaction)
+    try {
+      const response = await request(app).put(configUrl()).set('x-test-user', handler).send({ version: 0, fields: [] })
+      expect(response.status).toBe(403)
+      expect(configQueries).toEqual([])
+    } finally { spy.mockRestore() }
+  })
+
   it('roundtrips manager configuration, rejects stale edits and freezes fields on submitted groups', async () => {
     expect((await request(app).get(configUrl()).set('x-test-user', handler)).status).toBe(403)
     const first = await configure()
