@@ -806,6 +806,9 @@ export async function scrubPurgedUserIdentity(
   const aliases = [input.email, input.username, input.mobile]
     .map((value) => (value ? value.trim().toLowerCase() : ''))
     .filter((value) => value.length > 0)
+  if (await relationExists(client, 'directory_member_contacts')) {
+    await client.query('DELETE FROM directory_member_contacts WHERE user_id = $1', [input.userId])
+  }
   if (await relationExists(client, 'directory_account_links')) {
     if (await relationExists(client, 'directory_accounts')) {
       await client.query(
