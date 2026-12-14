@@ -12,4 +12,4 @@ A user can complete their own pending assignment from a task row. The title stil
 
 ### B5 · Retire actions when a source disappears
 
-A current, successful inbox read that no longer offers the task source retires pending task detail reads and confirmations. A late detail response cannot submit, and a restored row with the same ID needs a new confirmation. Ignore superseded reads. The server remains responsible for authorizing every write.
+Retire pending task detail reads and confirmations when a current refresh loses the task source, reports it unavailable or fails entirely (including 403 on the last readable source). Keep the result of an already settled write. A late detail response cannot submit, and a restored row with the same ID needs a new confirmation. Ignore superseded reads. The server remains responsible for authorizing every write.

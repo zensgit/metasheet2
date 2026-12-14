@@ -669,7 +669,11 @@ describe('todo center view', () => {
       quick.viewer.mockReset().mockResolvedValue('me')
     })
 
-    it.each(['late detail', 'confirmation'])('retires a %s when a refresh removes task access', async scenario => {
+    it.each([
+      ['late detail', 'missing'], ['confirmation', 'missing'],
+      ['late detail', 'denied'], ['confirmation', 'denied'],
+      ['late detail', 'unavailable'], ['confirmation', 'unavailable'],
+    ])('retires a %s when the task source is %s', async (scenario, access) => {
       let finish!: (value: unknown) => void
       if (scenario === 'late detail') {
         quick.get.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
@@ -682,7 +686,12 @@ describe('todo center view', () => {
       expect(quick.get).toHaveBeenCalledTimes(1)
       if (scenario === 'confirmation') expect(confirm(root)).not.toBeNull()
 
-      getTodoItemsSpy.mockResolvedValueOnce({ items: [], sources: { approval: 'ok' } })
+      if (access === 'denied') {
+        getTodoItemsSpy.mockRejectedValueOnce(new Error('HTTP 403'))
+      } else {
+        const sources = access === 'missing' ? { approval: 'ok' } : { task: 'unavailable' }
+        getTodoItemsSpy.mockResolvedValueOnce({ items: [], sources })
+      }
       capturedOnCountsUpdated!({ count: 0, sources: { approval: 'ok' } })
       await flushUi(8)
       expect(root.querySelector('a[href="/tasks/tsk_1"]')).toBeNull()

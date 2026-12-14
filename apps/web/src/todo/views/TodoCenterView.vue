@@ -382,6 +382,8 @@ function sourceLabel(source: string): string {
 const TODO_TASK_ROW_CAP = 100
 
 function applyResult(response: TodoItemsResponse | null): void {
+  // A failed refresh also hides the row. Keep an already settled write's notice.
+  if (response?.sources.task !== 'ok' && !notice.value) reset()
   if (response === null) {
     // The aggregation endpoint itself threw (a bug in the aggregator, not a per-source outage —
     // `routes/todo.ts` reserves 500 for exactly that case) or the read never reached the server.
@@ -391,7 +393,6 @@ function applyResult(response: TodoItemsResponse | null): void {
     groups.value = []
     return
   }
-  if (!('task' in response.sources)) reset()
   loadFailed.value = false
   groups.value = Object.entries(response.sources).map(([source, status]) => ({
     source,
