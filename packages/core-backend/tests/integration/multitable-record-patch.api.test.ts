@@ -714,12 +714,7 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
     expect(yjsInvalidatorSpy).toHaveBeenCalledWith(['rec_1'], [{ recordId: 'rec_1', incarnation: recordIncarnation, retired: true }])
     // The warning log for post-commit hook failure must have fired so the
     // operator can find the stale-snapshot lag.
-    const hadWarning = errorSpy.mock.calls.some((call) => {
-      const msg = call[0]
-      return typeof msg === 'string' && msg.includes('Post-commit hook failed')
-    })
-    expect(hadWarning).toBe(true)
-    expect(errorSpy.mock.calls.map(([, error]) => error)).toEqual([invalidatorError])
+    expect(errorSpy.mock.calls).toEqual([['[record-service] Post-commit hook failed — downstream state may be stale until the next successful sync']])
     errorSpy.mockRestore()
   })
 
@@ -1133,6 +1128,6 @@ describe('Multitable PATCH /records/:recordId (record-service extraction)', () =
     expect(emitSpy.mock.calls).toEqual([['multitable.record.updated', {
       sheetId: 'sheet_ops', recordId: 'rec_1', data: { fld_a: 5 }, actorId: 'user_patch_1', _eventId: expect.any(String),
     }]])
-    expect(errors).toHaveBeenCalledWith(expect.stringContaining('rec_1'), recalculationError)
+    expect(errors.mock.calls).toEqual([['[record-service] Formula recalculation failed']])
   })
 })

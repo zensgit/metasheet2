@@ -2067,10 +2067,9 @@ export class RecordService {
       for (const hook of this.postCommitHooks) {
         try {
           await hook(context)
-        } catch (err) {
+        } catch {
           console.error(
-            `[record-service] Post-commit hook failed for record ${recordId} — downstream state may be stale until the next successful sync:`,
-            err,
+            '[record-service] Post-commit hook failed — downstream state may be stale until the next successful sync'
           )
         }
       }
@@ -2083,8 +2082,8 @@ export class RecordService {
       const skipped = { count: 0 }
       try {
         derived = await this.patchRecalcHook(this.pool.query.bind(this.pool), sheetId, recordId, changedFieldIds, fields, patchDefinitionRows, skipped)
-      } catch (err) {
-        console.error(`[record-service] Formula recalculation failed for record ${recordId}`, err)
+      } catch {
+        console.error('[record-service] Formula recalculation failed')
       } finally {
         if (skipped.count) console.warn('[record-service] Skipped derived writes after a concurrent change', skipped)
       }
@@ -2112,8 +2111,8 @@ export class RecordService {
       for (const hook of this.postCommitHooks) {
         try {
           await hook(context)
-        } catch (err) {
-          console.error('[record-service] Post-commit hook failed for related records', err)
+        } catch {
+          console.error('[record-service] Post-commit hook failed for related records')
         }
       }
     }

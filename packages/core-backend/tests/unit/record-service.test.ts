@@ -581,7 +581,7 @@ describe('RecordService', () => {
       const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
       try {
         await service.patchRecord(input)
-        expect(logged.mock.calls).toEqual([[expect.any(String), failure]])
+        expect(logged.mock.calls).toEqual([['[record-service] Post-commit hook failed for related records']])
       } finally {
         logged.mockRestore()
       }
@@ -659,7 +659,7 @@ describe('RecordService', () => {
           recordId: input.recordId, sheetId: input.sheetId, patch: input.data, version: 5,
           fields: [{ id: 'fld_title', name: 'Title', type: 'string', order: 0, property: {} }],
         })
-        expect(logged.mock.calls).toEqual([[expect.stringContaining(input.recordId), failure]])
+        expect(logged.mock.calls).toEqual([['[record-service] Formula recalculation failed']])
         expect(postCommit).toHaveBeenCalledTimes(1)
         expect(mockPublish.mock.calls).toEqual([[ownEvent]])
         expect(eventBus.emit.mock.calls).toEqual([['multitable.record.updated', legacyEvent]])
