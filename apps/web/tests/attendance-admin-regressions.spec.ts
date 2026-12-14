@@ -10001,7 +10001,7 @@ describe('Attendance admin regressions', () => {
 
     const status = container!.querySelector<HTMLElement>('.attendance__status-block--admin')
     expect(status).toBeTruthy()
-    expect(status!.textContent).toContain('有员工的班次正在进行中，这项改动会影响他们已开始的班次，系统已拒绝保存，没有做任何修改。请在这些员工的班次结束后再保存。')
+    expect(status!.textContent).toContain('有员工的班次已经开始（按当前或修改后的设置计算），这项改动会影响这些班次，系统已拒绝保存，没有做任何修改。请在这些班次结束后再保存。')
     expect(status!.textContent).toContain('可在全部员工下班后（例如没有排班的夜间或周末）再保存。')
     expect(status!.textContent).not.toContain('申请列表')
     useLocale().setLocale('en')
