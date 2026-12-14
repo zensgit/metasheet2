@@ -67,7 +67,7 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
   }
 
   async function rows(userId: string) {
-    const records = (await live.pool.query(`SELECT id, work_date::text AS work_date, timezone, status,
+    const records = (await live.pool.query(`SELECT id, work_date::text AS work_date, timezone, status, late_minutes,
         (meta ? 'manual_result_edit') AS has_manual_marker
       FROM attendance_records WHERE org_id=$1 AND user_id=$2 ORDER BY work_date`, [live.orgId, userId])).rows
     const companions = (await live.pool.query(`SELECT record_id, work_date::text AS work_date, timezone,
@@ -123,10 +123,11 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     })
   }
 
-  async function importCommit(userId: string, importRows: Array<{ day: string, in: string, out: string }>) {
+  async function importCommit(userId: string, importRows: Array<{ day: string, in: string, out: string }>, extra: Record<string, unknown> = {}) {
     const prepared = await call('/api/attendance/import/prepare', admin.token, { orgId: live.orgId })
     expect(prepared.status, prepared.raw).toBe(200)
     return call('/api/attendance/import/commit', admin.token, {
+      ...extra,
       orgId: live.orgId, userId, mode: 'override', idempotencyKey: 'frozen-writers-' + randomUUID(),
       commitToken: prepared.json.data.commitToken,
       rows: importRows.map(row => ({ userId, workDate: row.day, fields: { firstInAt: at(row.day, row.in), lastOutAt: at(row.day, row.out) } })),
@@ -445,6 +446,40 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expect(live.pool.query('UPDATE attendance_records SET updated_at=now() WHERE id=$1', [recordId])).resolves.toBeDefined()
     await expect(live.pool.query("UPDATE attendance_records SET timezone='Asia/Tokyo' WHERE id=$1", [plainId])).resolves.toBeDefined()
     expect((await recordOn(employee.userId, day)).record?.timezone).toBe('UTC')
+  })
+
+  caseIt('C12 an import on a frozen day keeps its rule set and today\'s calendar; only the zone is pinned', async () => {
+    const employee = await employeeUser()
+    const frozenDay = caseDay()
+    const plainDay = shift(frozenDay, 1)
+    await freezeDay(employee, frozenDay)
+    const ruleSet = await call('/api/attendance/rule-sets', admin.token, {
+      orgId: live.orgId, name: 'frozen writer rule set ' + randomUUID(),
+      config: { rule: { workStartTime: '10:00', workEndTime: '19:00', workingDays: [0, 1, 2, 3, 4, 5, 6] } },
+    })
+    expect(ruleSet.status, ruleSet.raw).toBe(201)
+    const ruleSetId = String(ruleSet.json.data.id)
+    // Identical instants on both days: 09:30Z-19:05Z is on time for the rule set's 10:00-19:00
+    // and late for the frozen default 09:00-18:00 (base computed late, 20 minutes).
+    const committed = await importCommit(employee.userId, [
+      { day: frozenDay, in: '09:30', out: '19:05' },
+      { day: plainDay, in: '09:30', out: '19:05' },
+    ], { ruleSetId })
+    expect(committed.status, committed.raw).toBe(200)
+    const plain = await recordOn(employee.userId, plainDay)
+    expect(plain.companion).toBeUndefined()
+    // The companion-less day proves the rule set applied.
+    expect(plain.record).toMatchObject({ timezone: 'UTC', status: 'normal', late_minutes: 0 })
+    const frozen = await recordOn(employee.userId, frozenDay)
+    expect(frozen.companion?.timezone).toBe('UTC')
+    expect({ timezone: frozen.record?.timezone, status: frozen.record?.status, late: frozen.record?.late_minutes })
+      .toEqual({ timezone: 'UTC', status: plain.record?.status, late: plain.record?.late_minutes })
+    // After a default-zone change the frozen day keeps its zone and still takes the rule set's times.
+    await mustSaveDefault('Asia/Shanghai', at(plainDay, '20:00'))
+    const again = await importCommit(employee.userId, [{ day: frozenDay, in: '09:30', out: '19:05' }], { ruleSetId })
+    expect(again.status, again.raw).toBe(200)
+    expect((await recordOn(employee.userId, frozenDay)).record).toMatchObject({ timezone: 'UTC', status: 'normal', late_minutes: 0 })
+    await expectHealthy(employee, frozenDay, 'UTC', 'Asia/Shanghai')
   })
 
   // Last: enabling the policy is org-wide and is not undone.
