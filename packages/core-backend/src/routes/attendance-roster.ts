@@ -61,7 +61,9 @@ export function attendanceRosterRouter() {
     if (!b || Object.keys(req.query).length || Object.keys(b).some(k => !['expected','department'].includes(k))
       || !(b.expected === null || typeof b.expected === 'string')
       || !(b.department === null || (typeof b.department === 'string' && b.department.trim().length > 0
-        && b.department.length <= 100 && !/[\u0000-\u001f\u007f]/u.test(b.department)))) return jsonError(res, 400, 'INVALID_DEPARTMENT')
+        && b.department.length <= 100
+        // eslint-disable-next-line no-control-regex -- Reject embedded ASCII controls in department names.
+        && !/[\u0000-\u001f\u007f]/u.test(b.department)))) return jsonError(res, 400, 'INVALID_DEPARTMENT')
     const org = req.authenticatedTenantId!
     const target = req.params.id
     const actor = String(req.user!.id)

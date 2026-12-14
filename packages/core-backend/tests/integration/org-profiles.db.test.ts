@@ -272,6 +272,7 @@ describeIfDatabase('org_profiles on a real PostgreSQL', () => {
     expect((await call('get', path + '?unassigned=maybe', admin)).body.error.code).toBe('INVALID_ROSTER_QUERY')
     expect((await call('get', path + '?orgId=' + ORG_G, admin)).status).toBe(400)
     expect((await write(admin, MEMBER, null, ' ')).body.error.code).toBe('INVALID_DEPARTMENT')
+    expect((await write(admin, MEMBER, '其他', '组\u007f别')).status).toBe(400)
     const first = await call('get', path + '?unassigned=true', admin)
     expect(first.status).toBe(200)
     expect(first.body.data.groups).toEqual([{ department: null, count: 2 }])
