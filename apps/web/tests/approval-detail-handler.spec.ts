@@ -344,6 +344,8 @@ describe('ApprovalDetailView handler submission', () => {
       independentHandlerResults: [{ actorId: 'peer', actorName: 'Other reviewer', nodeKey: 'handle_1', entryEpoch: 1, values: { note: 'Peer response' } }],
     })
     const results = query('approval-independent-results')!
+    expect(results.textContent).toContain('Individual form responses')
+    expect(results.textContent).toContain('Round 1')
     expect(results.textContent).toContain('Other reviewer')
     expect(results.textContent).toContain('Peer response')
     expect(results.textContent).not.toContain('Submitted request')

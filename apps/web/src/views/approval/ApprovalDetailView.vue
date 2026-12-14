@@ -158,10 +158,10 @@
           <StockPrepFlowContext v-if="approval.stockPreparationHandoffId" :key="approval.id" :instance-id="approval.id" :is-zh="isZh" />
           <BatchPushContext v-if="approval.multitableBatchGroupId" :key="approval.id" :instance-id="approval.id" :is-zh="isZh" :version="approval.version" />
           <section v-if="personalSubmissions.length" class="approval-detail__responses" data-testid="approval-independent-results">
-            <h3>{{ isZh ? '各办理人的表单答复' : 'Individual form responses' }}</h3>
+            <h3>{{ t.independentResponses }}</h3>
             <div v-for="result in personalSubmissions" :key="JSON.stringify([result.nodeKey, result.entryEpoch, result.actorId])">
               <strong>{{ historyActorName(result) }}</strong>
-              <span class="approval-detail__label"> · {{ isZh ? `第 ${result.entryEpoch} 轮` : `Round ${result.entryEpoch}` }}</span>
+              <span class="approval-detail__label"> · {{ t.independentRound.replace('{round}', String(result.entryEpoch)) }}</span>
               <div v-for="field in result.fields" :key="field.key" class="approval-detail__field">
                 <span class="approval-detail__label">{{ field.label }}</span>
                 <span>{{ field.value }}</span>
@@ -779,7 +779,7 @@
       />
       <el-form>
         <p v-if="currentAction === 'handle' && approval?.handlerWorkMode === 'independent' && handlerContextCurrent">
-          {{ isZh ? '你提交的内容将按个人保存，原表单保持不变。每位办理人都要单独填写必填项。' : 'Your changes are saved as your own response. The original form stays unchanged. Each person must complete the required fields.' }}
+          {{ t.independentResponseHint }}
         </p>
         <ApprovalHandlerFields
           v-if="currentAction === 'handle' && handlerContextCurrent"
