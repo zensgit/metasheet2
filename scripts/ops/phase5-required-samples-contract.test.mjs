@@ -119,4 +119,42 @@ test('keeps overall status pass when required latency samples satisfy thresholds
   assert.equal(result.json.summary.failed, 0);
   assert.equal(result.json.summary.na, 0);
   assert.equal(result.json.summary.passed, 11);
+  assert.equal(result.json.counters.cache_counter_evidence, null);
+});
+
+test('distinguishes missing cache samples and enforces the inclusive 80 percent boundary', async () => {
+  for (const [hits, misses, status] of [[0, 0, 'na'], [0, 5, 'fail'], [79, 21, 'fail'], [1, 999, 'fail'], [79999, 20001, 'fail'], [4, 1, 'pass']]) {
+    const input = passingCounters.replace('rbac_perm_cache_hits_total 10', 'rbac_perm_cache_hits_total ' + hits)
+      .replace('rbac_perm_cache_miss_total 1', 'rbac_perm_cache_miss_total ' + misses);
+    const result = await runPhase5Validation(input + '\n' + passingLatencySamples);
+    const cache = result.json.assertions.find(a => a.metric === 'cache_hit_rate');
+    assert.equal(cache.actual, hits + misses > 0 ? 100 * hits / (hits + misses) : 0);
+    assert.equal(cache.threshold, 80);
+    assert.equal(cache.status, status);
+    assert.equal(result.code, status === 'pass' ? 0 : 1);
+  }
+});
+
+test('retains evidence for each supported counter when cache activity is missing', async () => {
+  const unrelated = 'cache_hits_total_extra 0\nhttp_requests_total{status="200"} 5\n';
+  const mixed = [
+    '# HELP cache_hits_total Synthetic counter',
+    '# TYPE cache_hits_total counter',
+    'rbac_perm_cache_hits_total 0',
+    'rbac_perm_cache_miss_total{category="a } b"} 0 1700000000000',
+    'rbac_perm_cache_misses_total 0e0',
+  ].join('\n');
+  for (const [samples, expected] of [
+    ['', {}],
+    ['cache_hits_total invalid\ncache_hits_total{impl="memory"} 0', { cache_hits_total: 'other_sample' }],
+    ['# TYPE cache_miss_total counter', { cache_miss_total: 'declared_only' }],
+    [mixed, { cache_hits_total: 'declared_only', rbac_perm_cache_hits_total: 'zero',
+      rbac_perm_cache_miss_total: 'zero', rbac_perm_cache_misses_total: 'zero' }],
+  ]) {
+    const result = await runPhase5Validation(unrelated + samples + '\n' + passingLatencySamples);
+    assert.deepEqual(result.json.counters.cache_counter_evidence, expected);
+    assert.equal(result.json.counters.cache_total, 0);
+    assert.equal(result.json.assertions.find(a => a.metric === 'cache_hit_rate').status, 'na');
+    assert.equal(result.code, 1);
+  }
 });
