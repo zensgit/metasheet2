@@ -363,6 +363,13 @@
                     <input v-model="createForm.defaultShiftStartDate" class="user-admin__search" type="date" aria-label="默认班次生效日期（可选）" :disabled="!createForm.defaultShiftId" aria-describedby="onboarding-shift-rule" />
                   </label>
                 </div>
+                <p v-if="unverifiedAttendance" class="user-admin__hint" role="status">
+                  <template v-if="attendanceSetupLoading">正在核对考勤配置…</template>
+                  <template v-else>
+                    已选{{ missingGroup && missingShift ? '考勤组和班次' : missingGroup ? '考勤组' : '班次' }}不可用，请重新选择或清除。
+                    <button class="user-admin__button user-admin__button--secondary" type="button" @click="clearUnavailableAttendance">清除失效选项</button>
+                  </template>
+                </p>
                 <p id="onboarding-shift-rule" class="user-admin__hint">班次生效日期默认为入职日期，两者都留空则采用当天（UTC）。</p>
                 <p v-if="attendanceSetupLoadError" class="user-admin__hint">
                   {{ attendanceSetupLoadError }}
@@ -479,7 +486,7 @@
               {{ onboardingMode === 'invite' ? '复制邀请文案' : '复制登录说明' }}
             </button>
             <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="creating" @click="closeInvite()">取消</button>
-            <button class="user-admin__button" type="button" :disabled="busy || namespaceAdmissionCapability !== 'ready' || unverifiedInviteMembership" @click="void requestCreateUser()">
+            <button class="user-admin__button" type="button" :disabled="busy || namespaceAdmissionCapability !== 'ready' || unverifiedInviteMembership || unverifiedAttendance" @click="void requestCreateUser()">
               {{ onboardingMode === 'invite' ? '生成邀请' : '确认创建' }}
             </button>
           </footer>
@@ -2309,8 +2316,19 @@ const unverifiedInviteMembership = computed(() =>
 // A workbook can outlive the administrator's memberships. Keep explicit choices in
 // sync with the same options as the form, including while a confirmation is open.
 const importPreview = computed(() => parsedImportRows.value.map(row => {
-  const orgId = row.onboarding?.attendanceOrgId
-  if (!row.ok || !orgId) return row
+  if (!row.ok) return row
+  const { attendanceOrgId: orgId, attendanceGroupId, defaultShiftId } = row.onboarding ?? {}
+  if (attendanceGroupId || defaultShiftId) {
+    if (attendanceSetupLoading.value) return { ...row, ok: false, message: '正在核对考勤配置' }
+    const group = attendanceGroups.value.find(item => item.id === attendanceGroupId)
+    const shift = attendanceShifts.value.find(item => item.id === defaultShiftId)
+    if ((attendanceGroupId && !group) || (defaultShiftId && !shift)
+      || (group?.orgId || shift?.orgId || undefined) !== row.orgId
+      || (group?.orgId && shift?.orgId && group.orgId !== shift.orgId)) {
+      return { ...row, ok: false, message: '考勤组或班次已变更，请核对后重新导入' }
+    }
+  }
+  if (!orgId) return row
   if (attendanceOrgOptionsLoading.value) return { ...row, ok: false, message: '正在核对所属组织' }
   if (attendanceOrgOptions.value.includes(orgId)) return row
   const message = attendanceOrgOptionsFailed.value
@@ -2363,6 +2381,22 @@ function templateSnapshot(): OnboardingSettings {
   return readOnboardingSettings({ ...createForm.value, admissionNamespaces: checkedCreateNamespaces() })
 }
 
+function missingAttendanceOption(options: { id: string }[], id: string): boolean {
+  return Boolean(id) && (!attendanceSetupReady.value || !options.some(item => item.id === id))
+}
+
+const missingGroup = computed(() => missingAttendanceOption(attendanceGroups.value, createForm.value.attendanceGroupId))
+const missingShift = computed(() => missingAttendanceOption(attendanceShifts.value, createForm.value.defaultShiftId))
+const unverifiedAttendance = computed(() => missingGroup.value || missingShift.value
+  || (attendanceSetupLoading.value && createAdmissionOffer.value.namespaces.includes('attendance')
+    && (employeeAttendanceChoice.value ?? Boolean(employeeAttendancePreset.value))))
+
+function clearUnavailableAttendance(): void {
+  if (attendanceSetupLoading.value) return
+  if (missingGroup.value) createForm.value.attendanceGroupId = ''
+  if (missingShift.value) createForm.value.defaultShiftId = ''
+}
+
 function applyTemplate(settings: OnboardingSettings): string {
   const { admissionNamespaces, ...fields } = settings
   const preset = accessPresets.value.find(item => item.id === fields.presetId) ?? null
@@ -2370,8 +2404,8 @@ function applyTemplate(settings: OnboardingSettings): string {
   if (!syncInviteSession() || (fields.presetId && !preset) || (fields.roleId && !catalogRole(fields.roleId))
     || !displayRoles.value.includes(fields.role)
     || (fields.attendanceOrgId && !attendanceOrgOptions.value.includes(fields.attendanceOrgId))
-    || (fields.attendanceGroupId && !attendanceGroups.value.some(item => item.id === fields.attendanceGroupId))
-    || (fields.defaultShiftId && !attendanceShifts.value.some(item => item.id === fields.defaultShiftId))
+    || missingAttendanceOption(attendanceGroups.value, fields.attendanceGroupId)
+    || missingAttendanceOption(attendanceShifts.value, fields.defaultShiftId)
     || namespaceAdmissionCapability.value !== 'ready'
     || (admissionNamespaces.includes('attendance') && !attendanceSetupReady.value)
     || admissionNamespaces.some(value => !offer.namespaces.includes(value))) {
@@ -3378,6 +3412,7 @@ function openInvite(mode: 'create' | 'invite'): void {
   createdTemporaryPassword.value = createdInviteMessage.value = ''
   createdAttendanceOnboardingTarget.value = null
   void loadProfileOptions(inviteSession)
+  void loadAttendanceOnboardingOptions(inviteSession)
   inviteOpen.value = true
   surface.value = 'members'
   dismissReimportOutcome()
@@ -3732,8 +3767,11 @@ function syncInviteSession(): boolean {
   return false
 }
 
+let attendanceOptionsGeneration = 0
 async function loadAttendanceOnboardingOptions(session: InviteSession): Promise<void> {
   if (!inviteStillCurrent(session)) return
+  const generation = ++attendanceOptionsGeneration
+  const current = () => generation === attendanceOptionsGeneration && inviteStillCurrent(session)
   attendanceSetupLoading.value = true
   attendanceSetupReady.value = false
   attendanceSetupLoadError.value = ''
@@ -3742,17 +3780,17 @@ async function loadAttendanceOnboardingOptions(session: InviteSession): Promise<
       attendanceOptions(session, 'groups', normalizeAttendanceGroupOptions),
       attendanceOptions(session, 'shifts', normalizeAttendanceShiftOptions),
     ])
-    if (!inviteStillCurrent(session)) return
+    if (!current()) return
     attendanceGroups.value = groups
     attendanceShifts.value = shifts
     attendanceSetupReady.value = true
   } catch {
-    if (!inviteStillCurrent(session)) return
+    if (!current()) return
     attendanceGroups.value = []
     attendanceShifts.value = []
     attendanceSetupLoadError.value = '考勤配置选项暂不可用，暂不能在本次邀请中开通员工考勤。可创建后从下一步进入考勤管理配置。'
   } finally {
-    if (inviteStillCurrent(session)) attendanceSetupLoading.value = false
+    if (current()) attendanceSetupLoading.value = false
   }
 }
 
@@ -4679,7 +4717,7 @@ function toggleCreateAdmission(namespace: string, event: Event): void {
 }
 
 function requestCreateUser(): void {
-  if (!syncInviteSession() || unverifiedInviteMembership.value) return
+  if (!syncInviteSession() || unverifiedInviteMembership.value || unverifiedAttendance.value) return
   if (onboardingMode.value === 'invite' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(createForm.value.email)) {
     setStatus('邀请用户需要有效的邮箱地址。', 'error')
     return
@@ -5538,7 +5576,7 @@ async function settleAfterConfirm(token: MemberToken): Promise<void> {
 async function confirmAuthorization(): Promise<void> {
   const draft = authorizationDraft.value
   if (!draft || authorizationBusy.value || busy.value || authorizationPanelHeld.value) return
-  if (draft.kind === 'create-user' && !syncInviteSession()) return
+  if (draft.kind === 'create-user' && (!syncInviteSession() || unverifiedAttendance.value)) return
   if (draft.requiresTypedPhrase && authorizationPhrase.value !== draft.requiresTypedPhrase) return
   if (!adminAuthorizationStillCurrent(draft, liveAuthorizationFingerprint())) {
     clearAuthorization()

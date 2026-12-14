@@ -2529,6 +2529,124 @@ describe('UserManagementView', () => {
       const name = () => field<HTMLInputElement>('input[placeholder="请输入姓名"]')
       const creates = () => apiFetchMock.mock.calls.filter(([url, opts]) => url === '/api/admin/users' && opts?.method === 'POST')
 
+      async function reopenCreate() {
+        field<HTMLButtonElement>('.onboarding-close').click()
+        await flushUi()
+        findButtonByText(container!, '创建用户').click()
+        await flushUi(20)
+      }
+
+      it.each(['groups', 'shifts', 'unavailable'])('rechecks a retained choice on reopen after losing %s', async lost => {
+        mountCatalogues()
+        await flushUi(20)
+        findButtonByText(container!, '创建用户').click()
+        await flushUi(20)
+        await setSelectValue(group(), 'alpha-groups')
+        await setSelectValue(shift(), 'alpha-shifts')
+        const base = apiFetchMock.getMockImplementation()!
+        apiFetchMock.mockImplementation((input: string, init?: RequestInit) => {
+          if (lost === 'unavailable' && input.startsWith('/api/attendance/shifts?')) return createJsonResponse({}, 503)
+          if (input.startsWith('/api/attendance/' + lost + '?')) return createJsonResponse({ ok: true, data: { items: [] } })
+          return base(input, init)
+        })
+        await reopenCreate()
+        const submit = findButtonByText(container!, '确认创建')
+        expect(submit.disabled).toBe(true)
+        submit.click()
+        await flushUi()
+        expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).toBeNull()
+        expect(creates()).toHaveLength(0)
+        findButtonByText(container!, '清除失效选项').click()
+        await flushUi()
+        expect(group().value).toBe(lost === 'shifts' ? 'alpha-groups' : '')
+        expect(shift().value).toBe(lost === 'groups' ? 'alpha-shifts' : '')
+        expect(submit.disabled).toBe(false)
+      })
+
+      it.each(['success', 'failure'])('keeps the latest shift list after an older reopen ends in %s', async outcome => {
+        mountCatalogues()
+        await flushUi(20)
+        findButtonByText(container!, '创建用户').click()
+        await flushUi(20)
+        await setSelectValue(shift(), 'alpha-shifts')
+        const base = apiFetchMock.getMockImplementation()!
+        let release!: () => void
+        const pending = new Promise<void>(resolve => { release = resolve })
+        onTestFinished(release)
+        let reads = 0
+        apiFetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+          if (!input.startsWith('/api/attendance/shifts?')) return base(input, init)
+          if (++reads === 1) {
+            await pending
+            return outcome === 'failure' ? createJsonResponse({}, 503) : base(input, init)
+          }
+          return createJsonResponse({ ok: true, data: { items: [{ id: 'current', name: '新班次', orgId: 'alpha' }] } })
+        })
+        await reopenCreate()
+        expect(shift().disabled).toBe(true)
+        expect(findButtonByText(container!, '确认创建').disabled).toBe(true)
+        await reopenCreate()
+        expect(reads).toBe(2)
+        await setSelectValue(shift(), 'current')
+        release()
+        await flushUi(20)
+        expect(Array.from(shift().options, option => option.value)).toEqual(['', 'current'])
+        expect(shift().value).toBe('current')
+        expect(shift().disabled).toBe(false)
+        expect(findButtonByText(container!, '确认创建').disabled).toBe(false)
+        expect(creates()).toHaveLength(0)
+      })
+
+      it('does not partially apply a saved template on reopen while its shift is being checked or removed', async () => {
+        mountCatalogues(undefined, true)
+        await flushUi(20)
+        findButtonByText(container!, '创建用户').click()
+        await flushUi(20)
+        const details = field<HTMLDetailsElement>('details.templates')
+        const position = field<HTMLInputElement>('[list="create-position-options"]')
+        const set = (input: HTMLInputElement, value: string) => {
+          input.value = value
+          input.dispatchEvent(new Event('input', { bubbles: true }))
+        }
+        details.open = true
+        details.dispatchEvent(new Event('toggle'))
+        onTestFinished(() => localStorage.removeItem('metasheet:user-onboarding:' + JSON.stringify(['admin-actor', 'alpha'])))
+        set(position, '旧岗位')
+        await setSelectValue(shift(), 'alpha-shifts')
+        set(details.querySelector('input')!, '班次模板')
+        await flushUi()
+        findButtonByText(details, '保存新模板').click()
+        await flushUi()
+        expect(details.querySelector('select')?.value).toBe('班次模板')
+        set(position, '当前岗位')
+        await setSelectValue(shift(), '')
+        const base = apiFetchMock.getMockImplementation()!
+        let release!: () => void
+        const pending = new Promise<void>(resolve => { release = resolve })
+        onTestFinished(release)
+        apiFetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+          if (!input.startsWith('/api/attendance/shifts?')) return base(input, init)
+          await pending
+          return createJsonResponse({ ok: true, data: { items: [] } })
+        })
+        await reopenCreate()
+        const reopened = field<HTMLDetailsElement>('details.templates')
+        reopened.open = true
+        await setSelectValue(reopened.querySelector('select')!, '班次模板')
+        for (const loading of [true, false]) {
+          if (!loading) {
+            release()
+            await flushUi(20)
+          }
+          findButtonByText(reopened, '套用模板').click()
+          await flushUi()
+          expect(reopened.querySelector('[role="status"]')?.textContent).toContain('尚未加载或已失效')
+          expect(position.value).toBe('当前岗位')
+          expect(shift().value).toBe('')
+          expect(creates()).toHaveLength(0)
+        }
+      })
+
       it.each(['account', 'tenant hint'])('isolates saved template options across a change of %s', async change => {
         mountCatalogues(undefined, true)
         await flushUi(20)
@@ -3073,6 +3191,37 @@ describe('UserManagementView', () => {
       function note(): string | null {
         return container!.querySelector('[data-create-user-attendance-org-note]')?.textContent?.trim() ?? null
       }
+
+      it.each(['removed', 'moved'])('invalidates a %s shift in a pending reopen of the import confirmation', async change => {
+        const options = { attendanceShiftOrgId: 'org-alpha' }
+        mountWith(options)
+        await flushUi(20)
+        findButtonByText(container!, '邀请用户').click()
+        await flushUi(20)
+        findButtonByText(container!, '批量导入').click()
+        await uploadCsv('batch-import-file', '邮箱,默认班次\nmember@example.test,早班', 'members.csv')
+        findButtonByText(container!, '确认导入').click()
+        await flushUi()
+        const oldConfirm = container!.querySelector<HTMLButtonElement>('[data-testid="batch-create-confirm"]')!
+        expect(oldConfirm).toBeTruthy()
+        container!.querySelector<HTMLButtonElement>('.onboarding-close')!.click()
+        await flushUi()
+        const base = apiFetchMock.getMockImplementation()!
+        apiFetchMock.mockImplementation((input: string, init?: RequestInit) => {
+          if (!input.startsWith('/api/attendance/shifts?')) return base(input, init)
+          const items = change === 'removed' ? [] : [{ id: SHIFT_ID, name: '早班', orgId: 'org-beta' }]
+          return createJsonResponse({ ok: true, data: { items } })
+        })
+        findButtonByText(container!, '邀请用户').click()
+        await flushUi(20)
+        findButtonByText(container!, '批量导入').click()
+        await flushUi()
+        expect(container!.querySelector('[data-testid="batch-create-confirm"]')).toBeNull()
+        expect(findButtonByText(container!, '确认导入').disabled).toBe(true)
+        oldConfirm.click()
+        await flushUi()
+        expect(apiFetchMock.mock.calls.filter(([url, init]) => url === '/api/admin/users' && init?.method === 'POST')).toHaveLength(0)
+      })
 
       it('sends both attendance context and separately selected membership for an extended import', async () => {
         mountWith({ sessionOrgs: ['org-alpha'], attendanceGroupOrgId: 'org-alpha', attendanceShiftOrgId: 'org-alpha' })
