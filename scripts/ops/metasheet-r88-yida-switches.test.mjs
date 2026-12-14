@@ -37,7 +37,14 @@ function fixture(t, { appRoot = 'A', status = 'online', env = {}, file = 'docker
     }
     if (args[0] === 'restart') {
       state.restartCalls.push({ args, cliEnv })
-      state.env = { ...state.env, ...cliEnv } // PM2 merges the CLI environment
+      // A Windows process environment holds one spelling per name: of two casings in the object the
+      // PM2 CLI receives only one (the later one here, as observed with a real Windows PM2).
+      const delivered = {}
+      for (const [key, value] of Object.entries(cliEnv)) {
+        for (const known of Object.keys(delivered)) if (known.toUpperCase() === key.toUpperCase()) delete delivered[known]
+        delivered[key] = value
+      }
+      state.env = { ...state.env, ...delivered } // PM2 merges the CLI environment
       state.restarts += 1
       state.status = state.nextStatus
       state.pid = state.status === 'online' ? state.pid + 1000 : 0
@@ -170,16 +177,33 @@ test('a line of a switch in another letter case is refused, also when it would t
   assert.equal(ctx.state.restartCalls.length, 0)
 })
 
-test('on Windows another casing in the PM2 record is the same switch: set to the wanted value too, never left on', async t => {
-  const ctx = fixture(t, { env: { Integration_Yida_Owner_Send_Enabled: 'true' } })
+test('on Windows an old other casing in the PM2 record is set to the wanted value too, so apply off ends with 0', async t => {
+  // The review's case: the instance holds only a lower-case switch true; the file has the seven upper-case false.
+  const ctx = fixture(t, { env: { integration_yida_owner_send_enabled: 'true' } })
   ctx.writeConfig('false')
   await ctx.go({ mode: 'apply', value: 'off' })
-  const sent = ctx.state.restartCalls[0].cliEnv
-  assert.equal(sent.Integration_Yida_Owner_Send_Enabled, 'false')
-  assert.equal(sent.INTEGRATION_YIDA_OWNER_SEND_ENABLED, 'false')
-  assert.equal(ctx.state.env.Integration_Yida_Owner_Send_Enabled, 'false')
-  // The casing does not count as an "other" key: the digest check still passes.
+  assert.equal(ctx.state.restartCalls.length, 2)
+  // First restart: the seven exact names, no other casing in the CLI environment.
+  const first = ctx.state.restartCalls[0].cliEnv
+  assert.equal(first.integration_yida_owner_send_enabled, undefined)
+  for (const key of KEYS) assert.equal(first[key], 'false')
+  // Second restart: the old casing alone, so this spelling is the one that arrives.
+  const second = ctx.state.restartCalls[1].cliEnv
+  assert.equal(second.integration_yida_owner_send_enabled, 'false')
+  for (const key of KEYS) assert.equal(second[key], undefined)
+  // The record: every spelling off, every other key as it was.
+  assert.equal(ctx.state.env.integration_yida_owner_send_enabled, 'false')
+  for (const key of KEYS) assert.equal(ctx.state.env[key], 'false')
+  assert.equal(ctx.state.env.DATABASE_URL, 'postgres://running@db.invalid/real')
+  assert.equal(ctx.state.env.OTHER, 'keep')
   assert.match(ctx.logs.at(-1), /^OK: only the seven YiDa switches changed \(false\)/)
+})
+
+test('without other casings in the PM2 record there is one restart only', async t => {
+  const ctx = fixture(t, { env: Object.fromEntries(KEYS.map(key => [key, 'true'])) })
+  ctx.writeConfig('false')
+  await ctx.go({ mode: 'apply', value: 'off' })
+  assert.equal(ctx.state.restartCalls.length, 1)
 })
 
 // The site start script's own Import-AppEnvFile, run on the file the tool accepted.
