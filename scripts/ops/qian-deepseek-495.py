@@ -73,7 +73,11 @@ def validated_prompt(body):
 # Only an unambiguous, whole read about an unchecked completion field may
 # correct a model vote for "reply". Never drop a trailing filter or action.
 UNCHECKED_READ = re.compile(
-    r'(?=.*(?:哪|多少|几[行项条]|数数|数一下|找出|列出|看看))'
+    r'(?:这单|本单|当前项目|这个项目)?(?:还)?有(?:几|多少)[行条项](?:外购件|外购项)?'
+    r'(?:还)?(?:没|未)打上采购完成的[勾钩][？?]?'
+    r'|采购完成(?:标记|栏|列|复选框)(?:还)?(?:空着|没勾选|没打勾)的(?:外购|采购)(?:行|项|件)有(?:多少|几)[行条项][？?]?'
+    r'|(?:外购|外购件|外购项)(?:里|中)(?:还)?有哪些采购(?:还)?(?:没|未)(?:结束|收尾|完成|办结)的(?:条目|行|物料)[？?]?'
+    r'|(?=.*(?:哪|多少|几[行项条]|数数|数一下|找出|列出|看看))'
     r'(?:(?:这个|本|当前)项目的?|现在|目前|(?:我|帮我)?看(?:一下|下)进度[，,])?'
     r'(?:(?:能|可以)?帮我)?(?:数数|数一下|找出|列出|看看|把)?'
     r'(?:(?:还)?有(?:几|多少)[项行条]|哪些)?(?:外购件|外购清单里|外购项)?的?'
@@ -120,7 +124,9 @@ def checked_intent(intent, question):
         return 'clarify'
     if intent not in ('unanswered_purchases', 'unfinished_purchases'):
         return intent
-    if EXTRA_SCOPE.search(question):
+    if EXTRA_SCOPE.search(question) or re.search(
+        r'交期|交货日期|预计到货|承诺日期|\b(?:delivery date|amount|currency|CNY|USD)\b', question, re.I,
+    ):
         return 'clarify'
     if intent == 'unanswered_purchases' and UNCHECKED_READ.fullmatch(question.strip()):
         return 'unfinished_purchases'
@@ -170,6 +176,10 @@ def inference_prompt(labels, prompt):
     if labels is not PURCHASE_LABELS:
         return prompt
     question = json.loads(prompt[len(PURCHASE_PROMPT):])
+    # Canonicalize only complete questions about a single unmarked field.
+    # Never reduce a request carrying a supplier, date, amount or instruction.
+    if UNCHECKED_READ.fullmatch(question.strip()):
+        return PURCHASE_PROMPT + '"采购完成没勾选？"'
     shortened = INTRO.sub('', question, count=1)
     if shortened == question or not shortened.strip():
         return prompt

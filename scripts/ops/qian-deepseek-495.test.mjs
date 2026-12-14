@@ -159,3 +159,22 @@ for q in [
         assert check(vote, q) == 'clarify', q
 `, script])
 })
+
+test('495 reuses only complete unmarked-field questions and preserves extra criteria', () => {
+  const script = fileURLToPath(new URL('qian-deepseek-495.py', import.meta.url))
+  execFileSync('python3', ['-c', `
+import runpy, sys, types, json
+sys.modules['keychain495'] = types.SimpleNamespace(request=None)
+b = runpy.run_path(sys.argv[1])
+def prompt(q):
+    return b['inference_prompt'](b['PURCHASE_LABELS'], b['PURCHASE_PROMPT']+json.dumps(q,ensure_ascii=False))
+examples = ['这单还有几行外购件没打上采购完成的勾？','采购完成标记空着的外购行有多少条？','外购里还有哪些采购没结束的条目？']
+assert len(set(map(prompt,examples))) == 1
+for q in examples:
+    assert b['checked_intent']('unanswered_purchases',q)=='unfinished_purchases'
+    assert b['checked_intent']('clarify',q)=='clarify'
+    for scope in ('只看交期2026-12-20', '供应商分组', '金额多少', '上周'):
+        assert prompt(q+scope)!=prompt(q)
+        assert b['checked_intent']('unfinished_purchases',q+scope)=='clarify'
+`, script])
+})
