@@ -12,8 +12,8 @@
         <router-link class="user-admin__link" data-testid="permission-source-link" :to="permissionSourceLocation">权限来源与例外</router-link>
         <router-link class="user-admin__link" to="/admin/directory">目录同步</router-link>
         <router-link class="user-admin__link" to="/admin/audit">管理审计</router-link>
-        <button class="user-admin__button" type="button" data-testid="open-create-user" @click="openInvite('create')">创建用户</button>
-        <button class="user-admin__button user-admin__button--secondary" type="button" data-testid="open-invite-user" @click="openInvite('invite')">
+        <button class="user-admin__button" type="button" data-testid="open-create-user" :disabled="creating" @click="openInvite('create')">创建用户</button>
+        <button class="user-admin__button user-admin__button--secondary" type="button" data-testid="open-invite-user" :disabled="creating" @click="openInvite('invite')">
           邀请用户
         </button>
       </div>
@@ -218,20 +218,21 @@
       :aria-label="onboardingTitle"
       :aria-hidden="inviteOpen ? 'false' : 'true'"
     >
-      <button class="user-admin__modal-backdrop" type="button" aria-label="关闭窗口" @click="closeInvite()" />
+      <button class="user-admin__modal-backdrop" type="button" aria-label="关闭窗口" :disabled="creating" @click="closeInvite()" />
       <section class="user-admin__panel user-admin__panel--create">
         <header class="onboarding-header">
           <span class="onboarding-icon" aria-hidden="true"><Message v-if="onboardingMode === 'invite'" /><UserIcon v-else /></span>
           <div>
             <h2>{{ onboardingTitle }}</h2>
-            <p v-show="inviteTab === 'single'">{{ onboardingMode === 'invite' ? '填写姓名和邮箱后生成邀请链接，可在待处理邀请中重发或撤销。' : '姓名必填，邮箱、手机号和登录名至少填写一项。' }}</p>
+            <p v-if="creating" role="status">正在处理，请等待开户回执。</p>
+            <p v-else-if="inviteTab === 'single'">{{ onboardingMode === 'invite' ? '填写姓名和邮箱后生成邀请链接，可在待处理邀请中重发或撤销。' : '姓名必填，邮箱、手机号和登录名至少填写一项。' }}</p>
           </div>
-          <button class="onboarding-close" type="button" aria-label="关闭" title="关闭" @click="closeInvite()"><Close /></button>
+          <button class="onboarding-close" type="button" aria-label="关闭" title="关闭" :disabled="creating" @click="closeInvite()"><Close /></button>
         </header>
         <div v-show="onboardingMode === 'invite'" class="user-admin__tabs" role="tablist" aria-label="邀请方式">
-          <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'single' }" type="button" @click="inviteTab = 'single'">单个邀请</button>
-          <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'import' }" type="button" data-testid="batch-import-tab" @click="showBatchImportTab()">批量导入</button>
-          <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'paste' }" type="button" data-testid="paste-emails-tab" @click="inviteTab = 'paste'">粘贴邮箱</button>
+          <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'single' }" type="button" :disabled="creating" @click="inviteTab = 'single'">单个邀请</button>
+          <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'import' }" type="button" data-testid="batch-import-tab" :disabled="creating" @click="showBatchImportTab()">批量导入</button>
+          <button class="user-admin__tab" :class="{ 'user-admin__tab--active': inviteTab === 'paste' }" type="button" data-testid="paste-emails-tab" :disabled="creating" @click="inviteTab = 'paste'">粘贴邮箱</button>
         </div>
         <p v-if="status && inviteOpen && statusScope === 'invite'" role="status" class="user-admin__status" :class="{ 'user-admin__status--error': statusTone === 'error' }">{{ status }}</p>
         <div v-show="inviteTab === 'single'" class="onboarding-single">
@@ -477,7 +478,7 @@
             <button v-if="createdInviteMessage" class="user-admin__button user-admin__button--secondary" type="button" @click="void copyInviteMessage()">
               {{ onboardingMode === 'invite' ? '复制邀请文案' : '复制登录说明' }}
             </button>
-            <button class="user-admin__button user-admin__button--secondary" type="button" @click="closeInvite()">取消</button>
+            <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="creating" @click="closeInvite()">取消</button>
             <button class="user-admin__button" type="button" :disabled="busy || namespaceAdmissionCapability !== 'ready' || unverifiedInviteMembership" @click="void requestCreateUser()">
               {{ onboardingMode === 'invite' ? '生成邀请' : '确认创建' }}
             </button>
@@ -496,7 +497,7 @@
           <button class="user-admin__button user-admin__button--secondary" type="button" @click="void downloadImportTemplate('xlsx')">下载 Excel 模板</button>
           <label class="user-admin__button user-admin__button--secondary user-admin__file">
             上传文件
-            <input type="file" accept=".csv,.xlsx,text/csv" data-testid="batch-import-file" @change="void onImportFile($event)" />
+            <input type="file" accept=".csv,.xlsx,text/csv" data-testid="batch-import-file" :disabled="creating" @change="void onImportFile($event)" />
           </label>
           <button class="user-admin__button" type="button" :disabled="bulkBusy || importPreview.every((row) => !row.ok)" @click="void submitImport()">确认导入</button>
         </div>
@@ -1891,7 +1892,8 @@ const createdAttendanceResult = ref('')
 const bulkBusy = ref(false)
 const managementBusy = ref(false)
 const activeCreate = shallowRef<InviteCreation | null>(null)
-const busy = computed(() => managementBusy.value || activeCreate.value !== null)
+const creating = computed(() => activeCreate.value !== null)
+const busy = computed(() => managementBusy.value || creating.value)
 const status = ref('')
 const statusTone = ref<'info' | 'error'>('info')
 const search = ref('')
@@ -3375,6 +3377,7 @@ function showBatchImportTab(): void {
 }
 
 function closeInvite(): void {
+  if (creating.value) return
   inviteOpen.value = false
 }
 
@@ -3630,7 +3633,7 @@ function captureInviteSession() {
 }
 
 type InviteSession = ReturnType<typeof captureInviteSession>
-type InviteCreation = { session: InviteSession; readbacks: AbortController; createdUserId: string | null }
+type InviteCreation = { session: InviteSession; readbacks: AbortController; createdUserId: string | null; batch?: boolean }
 
 function sameInviteSession(left: InviteSession, right: InviteSession): boolean {
   // An ordinary session can update its tenant hint without issuing a new token.
@@ -3670,6 +3673,7 @@ function syncInviteSession(): boolean {
   if (batchReportFromInvite.value) storeBatchReport(null, 'other')
   if (pending) {
     activeCreate.value = null
+    if (pending.batch) bulkBusy.value = false
     pending.readbacks.abort()
     if (pending.createdUserId && selectedUserId.value === pending.createdUserId) clearStaleUserSelection()
   }
@@ -3684,7 +3688,9 @@ function syncInviteSession(): boolean {
   attendanceOrgOptionsLoading.value = false
   const hadConfirmation = authorizationDraft.value?.kind === 'create-user'
   if (hadConfirmation) clearAuthorization()
-  if (pending) {
+  if (pending?.batch) {
+    setStatus('已停止导入，请在原企业核对已提交的账号。')
+  } else if (pending) {
     setStatus(pending.createdUserId ? '已在原企业创建成员，请返回原企业查看。' : '上次邀请已发出，请在原企业核对邀请结果。')
   } else if (hadConfirmation || createForm.value.attendanceGroupId || createForm.value.defaultShiftId) {
     setStatus('会话已变更，请重新核对邀请中的考勤安排。')
@@ -6061,6 +6067,8 @@ async function submitBatchCreate(items: Array<Record<string, unknown>>): Promise
   }
   const session = inviteSession
   const assertSession = checkInviteRequest(session)
+  const creation: InviteCreation = { session, readbacks: new AbortController(), createdUserId: null, batch: true }
+  activeCreate.value = creation
   bulkBusy.value = true
   try {
     const extended = items.some(item => item.onboarding)
@@ -6071,7 +6079,7 @@ async function submitBatchCreate(items: Array<Record<string, unknown>>): Promise
       }))
     if (!inviteStillCurrent(session)) return
     storeBatchReport(report, 'invite')
-    await loadUsers({ session, readbacks: new AbortController(), createdUserId: null })
+    await loadUsers(creation)
     if (!inviteStillCurrent(session)) return
     setStatus(extended
       ? `批量创建完成，成功 ${report.successCount}，失败 ${report.failureCount}`
@@ -6079,7 +6087,10 @@ async function submitBatchCreate(items: Array<Record<string, unknown>>): Promise
   } catch (error) {
     if (inviteStillCurrent(session)) setStatus(error instanceof Error ? error.message : '批量邀请失败', 'error')
   } finally {
-    bulkBusy.value = false
+    if (activeCreate.value === creation) {
+      activeCreate.value = null
+      bulkBusy.value = false
+    }
   }
 }
 
@@ -6179,7 +6190,7 @@ function submitPastedEmails(): void {
 async function submitBatchCreatePreview(): Promise<void> {
   if (!syncInviteSession()) return
   const preview = batchCreatePreview.value
-  if (!preview || bulkBusy.value) return
+  if (!preview || creating.value || bulkBusy.value) return
   if (refuseBatchCreateUntilCapabilityReady() || preview.fingerprint !== batchCreateLiveFingerprint()) {
     batchCreatePreview.value = null
     return

@@ -2528,6 +2528,83 @@ describe('UserManagementView', () => {
         expect(creates()).toHaveLength(0)
       })
 
+      it.each(['create', 'import'])('keeps the original %s panel open until the delayed receipt arrives', async mode => {
+        mountCatalogues()
+        await flushUi(20)
+        const previous = apiFetchMock.getMockImplementation()!
+        let release!: () => void
+        const held = new Promise<void>(resolve => { release = resolve })
+        apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+          if (url === '/api/admin/users' && init?.method === 'POST') await held
+          return previous(url, init)
+        })
+        if (mode === 'create') {
+          findButtonByText(container!, '创建用户').click()
+          await fillRequiredAndSubmit()
+        } else {
+          const confirm = await prepareExtendedImport()
+          confirm.click()
+          await flushUi()
+        }
+        const modal = field<HTMLElement>('.user-admin__modal--open')
+        try {
+          expect(creates()).toHaveLength(1)
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+          field<HTMLButtonElement>('.onboarding-close').click()
+          field<HTMLButtonElement>('.user-admin__modal-backdrop').click()
+          findButtonByText(modal, '取消').click()
+          await flushUi()
+          expect(modal.getAttribute('aria-hidden')).toBe('false')
+          findButtonByText(container!, mode === 'create' ? '邀请用户' : '创建用户').click()
+          findButtonByText(modal, '粘贴邮箱').click()
+          await flushUi()
+          expect(modal.querySelector('h2')?.textContent).toBe(mode === 'create' ? '创建用户' : '邀请用户')
+        } finally {
+          release()
+        }
+        await flushUi(30)
+        expect(creates()).toHaveLength(mode === 'create' ? 1 : 2)
+        const panel = field<HTMLElement>(mode === 'create' ? '.onboarding-single' : '[data-testid="batch-import-panel"]')
+        expect(panel.style.display).not.toBe('none')
+        expect(modal.textContent).toContain('Temp#123456')
+        field<HTMLButtonElement>('.onboarding-close').click()
+        await flushUi()
+        expect(modal.getAttribute('aria-hidden')).toBe('true')
+      })
+
+      it('does not let a late import release the next organization’s pending import', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        const previous = apiFetchMock.getMockImplementation()!
+        const release: Array<() => void> = []
+        apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+          if (url === '/api/admin/users' && init?.method === 'POST' && release.length < 2) {
+            await new Promise<void>(resolve => { release.push(resolve) })
+          }
+          return previous(url, init)
+        })
+        const first = await prepareExtendedImport()
+        first.click()
+        await flushUi()
+        publishOrg('beta')
+        signalSwitch()
+        await flushUi(20)
+        const second = await prepareExtendedImport()
+        second.click()
+        await flushUi()
+        expect(release).toHaveLength(2)
+        release[0]()
+        await flushUi(20)
+        expect(creates()).toHaveLength(2)
+        expect(field<HTMLButtonElement>('.onboarding-close').disabled).toBe(true)
+        expect(findButtonByText(container!, '确认导入').disabled).toBe(true)
+        release[1]()
+        await flushUi(30)
+        expect(creates()).toHaveLength(3)
+        expect(field<HTMLButtonElement>('.onboarding-close').disabled).toBe(false)
+        expect(findButtonByText(container!, '确认导入').disabled).toBe(false)
+      })
+
       it('stops an expanded import and ignores the late receipt when only the ordinary tenant hint changes', async () => {
         mountCatalogues(undefined, true)
         await flushUi(20)
@@ -2556,6 +2633,9 @@ describe('UserManagementView', () => {
         await flushUi()
         expect(readAuthSessionSignature()).toBe(signature)
         expect(() => check!(original)).toThrow()
+        field<HTMLButtonElement>('.onboarding-close').click()
+        await flushUi()
+        expect(container!.querySelector('.user-admin__modal--open')).toBeNull()
         release()
         await flushUi(20)
         expect(creates()).toHaveLength(1)
