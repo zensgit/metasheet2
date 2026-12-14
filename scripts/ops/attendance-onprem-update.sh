@@ -9,7 +9,8 @@ SKIP_GIT_PULL="${SKIP_GIT_PULL:-0}"
 INSTALL_DEPS="${INSTALL_DEPS:-1}"
 BUILD_WEB="${BUILD_WEB:-1}"
 BUILD_BACKEND="${BUILD_BACKEND:-1}"
-RUN_MIGRATIONS="${RUN_MIGRATIONS:-1}"
+readonly run_migrations="${RUN_MIGRATIONS:-1}"
+readonly approved_migration_plan="${MIGRATION_PLAN:-}"
 RESTART_PM2="${RESTART_PM2:-1}"
 RELOAD_NGINX="${RELOAD_NGINX:-1}"
 SERVICE_MANAGER="${SERVICE_MANAGER:-pm2}" # pm2|systemd|none
@@ -59,8 +60,12 @@ fi
 
 load_env_file
 
-if [[ "$RUN_MIGRATIONS" == "1" ]]; then
-  run node "${ROOT_DIR}/packages/core-backend/dist/src/db/migrate.js"
+if [[ "$run_migrations" == "1" ]]; then
+  if [[ -n "$approved_migration_plan" ]]; then
+    run env NODE_ENV=production node "${ROOT_DIR}/packages/core-backend/dist/src/db/migrate.js" --apply-package-plan "$approved_migration_plan" up
+  else
+    run node "${ROOT_DIR}/packages/core-backend/dist/src/db/migrate.js"
+  fi
 fi
 
 run "${ROOT_DIR}/scripts/ops/attendance-onprem-publish-web-dist.sh"

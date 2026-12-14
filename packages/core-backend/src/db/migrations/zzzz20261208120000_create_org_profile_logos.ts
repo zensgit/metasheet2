@@ -19,5 +19,14 @@ export async function up(db: Kysely<unknown>): Promise<void> {
 }
 
 export async function down(db: Kysely<unknown>): Promise<void> {
-  await sql`DROP TABLE IF EXISTS org_profile_logos`.execute(db)
+  if (!(await checkTableExists(db, 'org_profile_logos'))) return
+  await sql`
+    LOCK TABLE org_profile_logos IN ACCESS EXCLUSIVE MODE;
+    DO $$ BEGIN
+      IF EXISTS (SELECT 1 FROM org_profile_logos) THEN
+        RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'ORG_PROFILE_LOGOS_DOWN_REFUSED';
+      END IF;
+    END $$;
+    DROP TABLE org_profile_logos;
+  `.execute(db)
 }

@@ -130,4 +130,4 @@ function resolveAttendanceTimezone(input) {
   return defaultResult
 }
 
-module.exports = { resolveAttendanceTimezone }
+module.exports = { resolveAttendanceTimezone, isValidTimeZone }

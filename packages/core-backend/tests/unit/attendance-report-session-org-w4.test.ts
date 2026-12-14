@@ -137,11 +137,16 @@ describe.each(['off', 'enforce'] as const)('AOI-2 W4 text org keys / %s', (mode)
     const lowerOrgBinds = calls.filter(call => call.params.includes(org.toLowerCase()))
     if (mode === 'enforce') {
       expect(lowerOrgBinds).toHaveLength(0)
-      expect(res.code).toBe(name === 'cleaning' ? 'ATTENDANCE_CLEANING_UNAVAILABLE' : 'W4C3C_RECORD_ORG_OUTSIDE_W4_DOMAIN')
+      expect(res.code).toBe('W4C3C_RECORD_ORG_OUTSIDE_W4_DOMAIN')
+      if (name === 'cleaning') expect(res.statusCode).toBe(422)
       expect(calls.filter(call => /^\s*(INSERT|UPDATE|DELETE)\b/.test(call.sql))).toEqual([])
     } else {
       // Historical W4 rollout/registry identity canonicalizes the same text to lowercase.
       expect(lowerOrgBinds.length).toBeGreaterThan(0)
+      if (name === 'cleaning') {
+        expect(res.statusCode).toBe(503)
+        expect(res.code).toBe('ATTENDANCE_CLEANING_UNAVAILABLE')
+      }
     }
   })
 })

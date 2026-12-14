@@ -50,13 +50,13 @@ jobs:
           || (github.event.pull_request.number == 7235 && github.base_ref == 'codex/task-line-b3-browser-20261214')
           || (github.head_ref == 'codex/task-line-decision-e2e-20261214' && github.base_ref == 'codex/task-line-b5-browser-20261214'))
         env:
-          WORK_BASE: b14e409b257dab812e495978b2eb657905a22edc
-          WORK_HEAD: f1257050b012f36e8aae44612be81418e88ba0eb
-          HANDLER_HEAD: 253679817782a5d92c6bf02e8a4af783fe04ac9b
-          QUICK_BASE: e903ed522976bbe1cfca1623ace09ba0d119fe0f
-          QUICK_HEAD: 4260e6e08d8bf2e6a0d6536b7cfc3459be58e1bd
-          DECISION_HEAD: ac7f23bc994873c1a8f63d2ebb063d2081b7ef6f
-          REVIEWED_TREE: 5c80b725b690fe478e734561c77e906febce0de4
+          WORK_BASE: 35d39d477fa877b0259c31791a295f2dca3fc1da
+          WORK_HEAD: c967e5936e62c907760c113548ac2b255cdc22a8
+          HANDLER_HEAD: d8e6d68084d3aa13bd59fefc9db5a6aa204a0746
+          QUICK_BASE: 35d39d477fa877b0259c31791a295f2dca3fc1da
+          QUICK_HEAD: f8aaf31e11ee2ebbd0fd79c55a99428b73d0cfe6
+          DECISION_HEAD: 98b7336a399512c13fdd48fa7937fd816b19f3b7
+          REVIEWED_TREE: f4f4bbced3f9738ea6c424763352b57c549dc68c
         run: |
           git fetch --no-tags --depth=1 origin "$WORK_BASE" "$WORK_HEAD" "$HANDLER_HEAD" "$QUICK_BASE" "$QUICK_HEAD" "$DECISION_HEAD"
           work="$(git merge-tree --write-tree --merge-base="$WORK_BASE" "$WORK_HEAD" "$HANDLER_HEAD")"

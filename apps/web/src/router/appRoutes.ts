@@ -445,6 +445,18 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'New Approval Template', titleZh: '新建审批表单', requiresAuth: true, permissions: ['approval-templates:manage'] }
   },
   {
+    path: '/approval-templates/quick-start',
+    name: 'approval-simple-workflow',
+    component: () => import('../views/approval/SimpleWorkflowView.vue'),
+    meta: { title: 'Simple Workflow Setup', titleZh: '简易流程配置', requiresAuth: true, permissions: ['approval-templates:manage'] }
+  },
+  {
+    path: '/approval-templates/:id/simple-edit',
+    name: 'approval-simple-workflow-edit',
+    component: () => import('../views/approval/SimpleWorkflowView.vue'),
+    meta: { title: 'Edit Simple Workflow', titleZh: '修改简易流程', requiresAuth: true, permissions: ['approval-templates:manage'] }
+  },
+  {
     path: '/approval-templates/:id/edit',
     name: 'approval-template-edit',
     component: () => import('../views/approval/TemplateAuthoringView.vue'),

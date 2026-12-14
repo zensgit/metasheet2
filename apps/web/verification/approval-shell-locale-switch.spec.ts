@@ -76,7 +76,7 @@ function detailDto(): Record<string, unknown> {
 
 async function openHarness(page: Page, path: string): Promise<void> {
   // ONE handler for the whole API surface (same discipline as the other approval harness specs).
-  await page.route('**/api/**', async (route) => {
+  await page.route(/^https?:\/\/[^\/]+\/api\//, async (route) => {
     const request = route.request()
     const url = new URL(request.url())
     const p = url.pathname

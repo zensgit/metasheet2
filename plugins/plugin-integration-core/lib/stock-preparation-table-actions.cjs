@@ -27,6 +27,7 @@
 //       `evidenceForDryRun`, not in the dry-run token, not in the ledger, not in the audit row.
 //       Four negative guards pin those four.
 
+const { bomReviewRules, bomReviewReceipts } = require('./stock-preparation-bom-review-receipts.cjs')
 const crypto = require('node:crypto')
 
 // S1: the project-sheet objectId rule (own-base.cjs holds it beside the base pair; see its note on
@@ -2616,6 +2617,7 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
       template: action.template,
       conflictStrategy: action.conflictStrategy,
       expandedRows: expansion.rows,
+      ...(action.source.readPlan.bomDetail?.relationshipIdField ? { relationshipProjectNo: parameters.projectNo } : {}),
       existingRows,
       rowErrors: expansion.rowErrors,
       runId: runId || `table-action:${action.actionId}`,
@@ -3478,10 +3480,14 @@ async function applyStockPreparationAction(input = {}) {
   // the refresh binding the apply just verified. A begin failure refuses before any write (partial: false).
   // Step 6a-1: ONE transaction with the journal; 批次标识's unprefixed source digest rides along only when this run
   // stamps (R-65; the switch off => no pull-batch run => no key at all).
+  const reviewRules = governedApply && process.env.QIAN_STOCK_REVIEW_TARGETS
+    ? bomReviewRules(process.env.QIAN_STOCK_REVIEW_TARGETS, storeScope, action.source.externalSystemId, stockPreparationSourceContentDigest(dryRun.sourceContentRevision))
+    : []
   const execution = governedApply
     ? await dryRun.refresh.handle.store.beginExecution({
       ...storeScope,
       lane: 'small_apply',
+      ...(reviewRules.length ? { prepareBomReviewReceipts: true } : {}),
       guard: {
         leaseRunId: input.projectWriteRunId,
         leaseId: projectWriteGuard.hostWriteFence().leaseId,
@@ -3544,7 +3550,12 @@ async function applyStockPreparationAction(input = {}) {
     const attemptedWrites = countAttemptedHostWrites(applyResult)
     const settlement = selfSettlementFor({ dryRun, outcome: refreshOutcome, applyResult, guard: projectWriteGuard, template: action.template })
     try {
+      const receipts = bomReviewReceipts({
+        rules: reviewRules, dryRun, applyResult,
+        recordRef: row => row[EXISTING_ROW_RECORD_REF],
+      })
       await dryRun.refresh.handle.store.finishExecution({
+        ...(receipts ? { bomReviewReceipts: receipts } : {}),
         ...storeScope,
         executionId: execution.id,
         status: executionFinishStatus(applyResult),

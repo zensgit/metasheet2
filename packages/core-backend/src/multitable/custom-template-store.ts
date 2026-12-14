@@ -29,6 +29,7 @@
  * 「共享给本租户」(visibility='tenant')。list/get/softDelete 三处共用同一个谓词。
  */
 import type { MultitableProvisioningFieldType } from './contracts'
+import { stripUnknownBatchWorkflowKeys, tryParseBatchWorkflowDescriptor } from './template-batch-workflow'
 import type {
   MultitableTemplate,
   MultitableTemplateField,
@@ -95,6 +96,11 @@ export type ExtractTemplateResult = {
   sheets: MultitableTemplateSheet[]
   /** 人话的降级说明,原样回给前端(哪些字段被转成了文本)。 */
   warnings: string[]
+  /**
+   * Source field id → template-local field id, keyed by the local sheet id.
+   * Not persisted. Capture uses it to bind workflow columns without writing source ids.
+   */
+  sourceFieldIdsByLocalSheetId: Record<string, Record<string, string>>
 }
 
 /**
@@ -241,6 +247,7 @@ function pickSafeProperty(type: string, property: Record<string, unknown>): Reco
 export function extractTemplateSheets(input: ExtractTemplateInput): ExtractTemplateResult {
   const warnings: string[] = []
   const sheets: MultitableTemplateSheet[] = []
+  const sourceFieldIdsByLocalSheetId: Record<string, Record<string, string>> = {}
 
   input.sheets.forEach((sheetRow, sheetIndex) => {
     const sourceSheetId = asText(sheetRow.id)
@@ -341,6 +348,7 @@ export function extractTemplateSheets(input: ExtractTemplateInput): ExtractTempl
       views.push({ id: 'v1', name: asText(sheetRow.name) || localSheetId, type: 'grid' })
     }
 
+    sourceFieldIdsByLocalSheetId[localSheetId] = Object.fromEntries(fieldLocalIds)
     sheets.push({
       id: localSheetId,
       name: asText(sheetRow.name) || localSheetId,
@@ -350,7 +358,7 @@ export function extractTemplateSheets(input: ExtractTemplateInput): ExtractTempl
     })
   })
 
-  return { sheets, warnings }
+  return { sheets, warnings, sourceFieldIdsByLocalSheetId }
 }
 
 // ── 存储 ────────────────────────────────────────────────────────────────────
@@ -376,6 +384,28 @@ export type CustomTemplateRecord = MultitableTemplate & {
   visibility: CustomTemplateVisibility
 }
 
+const invalidBatchWorkflowSheets = Symbol('invalidBatchWorkflowSheets')
+
+/** True when stored batch-workflow metadata was present and failed the strict descriptor parse. */
+export function customTemplateBatchWorkflowRejected(record: object): boolean {
+  const value = (record as { [invalidBatchWorkflowSheets]?: unknown })[invalidBatchWorkflowSheets]
+  return Array.isArray(value) && value.length > 0
+}
+
+function whitelistStoredSheet(sheet: unknown, rejected: string[]): unknown {
+  if (!sheet || typeof sheet !== 'object' || Array.isArray(sheet)) return sheet
+  const record = sheet as Record<string, unknown>
+  if (!Object.prototype.hasOwnProperty.call(record, 'batchWorkflow')) return sheet
+  const parsed = tryParseBatchWorkflowDescriptor(stripUnknownBatchWorkflowKeys(record.batchWorkflow))
+  if (!parsed) {
+    rejected.push(typeof record.id === 'string' ? record.id : '')
+    const rest = { ...record }
+    delete rest.batchWorkflow
+    return rest
+  }
+  return { ...record, batchWorkflow: parsed }
+}
+
 export type CreateCustomTemplateInput = {
   query: CustomTemplateQueryFn
   id: string
@@ -393,9 +423,11 @@ export type CreateCustomTemplateInput = {
 
 function normalizeRow(row: Record<string, unknown>): CustomTemplateRecord {
   const definition = asObject(row.definition)
-  const sheets = Array.isArray(definition.sheets) ? (definition.sheets as MultitableTemplateSheet[]) : []
+  const rejected: string[] = []
+  const rawSheets = Array.isArray(definition.sheets) ? definition.sheets : []
+  const sheets = rawSheets.map((sheet) => whitelistStoredSheet(sheet, rejected)) as MultitableTemplateSheet[]
   const createdAt = row.created_at
-  return {
+  const record: CustomTemplateRecord = {
     id: String(row.id),
     name: String(row.name ?? ''),
     description: typeof row.description === 'string' ? row.description : '',
@@ -408,6 +440,10 @@ function normalizeRow(row: Record<string, unknown>): CustomTemplateRecord {
     createdAt: createdAt instanceof Date ? createdAt.toISOString() : (typeof createdAt === 'string' ? createdAt : null),
     visibility: normalizeCustomTemplateVisibility(row.visibility),
   }
+  if (rejected.length > 0) {
+    Object.defineProperty(record, invalidBatchWorkflowSheets, { value: rejected, enumerable: false })
+  }
+  return record
 }
 
 const SELECT_COLUMNS = 'id, name, description, category, icon, color, definition, created_by, created_at, visibility'
