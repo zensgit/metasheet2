@@ -31,8 +31,8 @@ const attendancePlugin = require('../../../../plugins/plugin-attendance/index.cj
   deactivate: () => Promise<void>
   resetAttendanceSettingsCacheForTests?: () => void
   __attendanceGroupFixedScheduleForTests: {
-    applyAttendanceGroupFixedSchedule: (db: unknown, input: Record<string, unknown>) => Promise<any>
-    rebuildAttendanceGroupFixedSchedule: (db: unknown, input: Record<string, unknown>) => Promise<any>
+    applyAttendanceGroupFixedSchedule: (db: unknown, input: Record<string, unknown>, ruleOrgEnforced: boolean) => Promise<any>
+    rebuildAttendanceGroupFixedSchedule: (db: unknown, input: Record<string, unknown>, ruleOrgEnforced: boolean) => Promise<any>
     buildAttendanceGroupFixedScheduleProducerKey: (input: { groupId: string; shiftId: string; startDate: string; endDate: string | null }) => string
     runAttendanceGroupFixedScheduleTransaction: (db: unknown, operation: (trx: unknown) => Promise<any>) => Promise<any>
   }
@@ -410,7 +410,7 @@ describe('attendance group fixed-schedule apply/rebuild config consumption (unit
   it('apply with a matching configured candidate keeps the response shape, canonical key, and lock order', async () => {
     const db = makeApplyDb({ lockedConfig: configRow() })
 
-    const result = await seam.applyAttendanceGroupFixedSchedule(db, { ...candidate, expectedConfigRevision: 2 })
+    const result = await seam.applyAttendanceGroupFixedSchedule(db, { ...candidate, expectedConfigRevision: 2 }, false)
 
     expect(result.ok).toBe(true)
     // Byte-compatible response shape: exactly the pre-FSER-3 key set.
@@ -439,7 +439,7 @@ describe('attendance group fixed-schedule apply/rebuild config consumption (unit
   it('apply with a stale revision returns the typed 409 before any target lock or write', async () => {
     const db = makeApplyDb({ lockedConfig: configRow() })
 
-    await expect(seam.applyAttendanceGroupFixedSchedule(db, { ...candidate, expectedConfigRevision: 1 }))
+    await expect(seam.applyAttendanceGroupFixedSchedule(db, { ...candidate, expectedConfigRevision: 1 }, false))
       .rejects.toMatchObject({ status: 409, code: configServiceLib.ATTENDANCE_FIXED_SCHEDULE_CONFIG_CHANGED })
     expect(firstTargetLockIndex(db.statements)).toBe(-1)
     expect(db.insertedAssignments).toHaveLength(0)
@@ -449,7 +449,7 @@ describe('attendance group fixed-schedule apply/rebuild config consumption (unit
   it('apply with a legacy candidate value mismatch returns the typed 409 with zero writes', async () => {
     const db = makeApplyDb({ lockedConfig: configRow() })
 
-    await expect(seam.applyAttendanceGroupFixedSchedule(db, { ...candidate, endDate: '2026-09-30' }))
+    await expect(seam.applyAttendanceGroupFixedSchedule(db, { ...candidate, endDate: '2026-09-30' }, false))
       .rejects.toMatchObject({ status: 409, code: configServiceLib.ATTENDANCE_FIXED_SCHEDULE_CONFIG_CHANGED })
     expect(firstTargetLockIndex(db.statements)).toBe(-1)
     expect(db.insertedAssignments).toHaveLength(0)
@@ -459,7 +459,7 @@ describe('attendance group fixed-schedule apply/rebuild config consumption (unit
   it('apply with no existing config first-creates it inside the same path and then applies', async () => {
     const db = makeApplyDb({ lockedConfig: null })
 
-    const result = await seam.applyAttendanceGroupFixedSchedule(db, candidate)
+    const result = await seam.applyAttendanceGroupFixedSchedule(db, candidate, false)
 
     expect(result.ok).toBe(true)
     expect(result.data.created).toHaveLength(1)
@@ -471,7 +471,7 @@ describe('attendance group fixed-schedule apply/rebuild config consumption (unit
   it('rebuild with a matching configured candidate keeps canonical key semantics and lock order', async () => {
     const db = makeApplyDb({ lockedConfig: configRow() })
 
-    const result = await seam.rebuildAttendanceGroupFixedSchedule(db, { ...candidate, expectedConfigRevision: 2 })
+    const result = await seam.rebuildAttendanceGroupFixedSchedule(db, { ...candidate, expectedConfigRevision: 2 }, false)
 
     expect(result.ok).toBe(true)
     expect(result.data.rebuilt).toBe(true)
@@ -490,7 +490,7 @@ describe('attendance group fixed-schedule apply/rebuild config consumption (unit
   it('rebuild with a stale revision returns the typed 409 with zero assignment or config mutation', async () => {
     const db = makeApplyDb({ lockedConfig: configRow() })
 
-    await expect(seam.rebuildAttendanceGroupFixedSchedule(db, { ...candidate, expectedConfigRevision: 99 }))
+    await expect(seam.rebuildAttendanceGroupFixedSchedule(db, { ...candidate, expectedConfigRevision: 99 }, false))
       .rejects.toMatchObject({ status: 409, code: configServiceLib.ATTENDANCE_FIXED_SCHEDULE_CONFIG_CHANGED })
     expect(firstTargetLockIndex(db.statements)).toBe(-1)
     expect(db.statements.some(statement => /^\s*(INSERT|UPDATE|DELETE)/i.test(statement))).toBe(false)

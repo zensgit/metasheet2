@@ -5,7 +5,7 @@
 // injected MetaSheet records API, never reads PLM, never writes an external DB,
 // and never touches K3.
 
-const { prepValues, samePrepValues } = require('./stock-preparation-reparented-prep-fields.cjs')
+const { PREP_FIELD_TYPES, validPrepValue, prepValues, samePrepValues } = require('./stock-preparation-reparented-prep-fields.cjs')
 
 const {
   HUMAN_PRESERVED_FIELD_IDS,
@@ -717,7 +717,7 @@ async function applyAddDecision({ recordsApi, target, decision, humanFields, tem
     assertNoMachineWritebackFields(predecessorChanges, 'inactive patch')
     const carried = prepValues(expected.row)
     for (const [field, value] of Object.entries(carried)) {
-      if (!humanFields.includes(field) || templateFields.get(field)?.type !== 'select' || typeof value !== 'string') {
+      if (!humanFields.includes(field) || templateFields.get(field)?.type !== PREP_FIELD_TYPES[field] || !validPrepValue(field, value)) {
         throw writerStop('prep_predecessor_changed', decision.decision)
       }
     }

@@ -19,6 +19,7 @@
 import type {
   MetaField,
   MetaFieldPermission,
+  MetaManualParentRef,
   MetaManualRowParentFieldIds,
   MetaManualRowParentOption,
   MetaManualRowsBlock,
@@ -69,6 +70,10 @@ export function readManualRowsBlock(capabilities: unknown): MetaManualRowsBlock 
   const parentFieldIds = readParentFieldIds(block.parentFieldIds)
   if (parentFieldIds) {
     read.parentFieldIds = parentFieldIds
+    if (block.stableParentOptions === true) {
+      read.stableParentOptions = true
+      if (block.allowUnnumberedParents === true) read.allowUnnumberedParents = true
+    }
     const componentCodeFieldId = readComponentCodeFieldId(block.componentCodeFieldId, parentFieldIds)
     if (componentCodeFieldId) {
       read.componentCodeFieldId = componentCodeFieldId
@@ -262,7 +267,7 @@ export function isManualRowSelfParent(parentCode: unknown, ownCode: unknown): bo
   return parent !== null && parent === comparableManualRowCode(ownCode)
 }
 
-export type ManualRowDestination = Pick<MetaManualRowParentOption, 'code' | 'name'>
+export type ManualRowDestination = Pick<MetaManualRowParentOption, 'code' | 'name' | 'parentId' | 'recordId' | 'childRecordId'>
 
 /** A selected row's stored pair. Preserve the exact group keys used by the host, including whitespace in a name. */
 export function manualRowDestination(data: Record<string, unknown>, ids: MetaManualRowParentFieldIds): ManualRowDestination | null {
@@ -293,11 +298,15 @@ export function groupManualRowParentOptions(raw: unknown, ownCode?: unknown): Ma
   if (!Array.isArray(items)) return groups
   for (const item of items) {
     if (!item || typeof item !== 'object') continue
-    const { code, name, kind, childCount } = item as Record<string, unknown>
-    if (typeof code !== 'string' || code.trim() === '') continue
+    const { code, name, kind, childCount, parentId, recordId, childRecordId } = item as Record<string, unknown>
+    const stable = typeof parentId === 'string' || typeof recordId === 'string'
+    if (typeof code !== 'string' || (!code.trim() && !(stable && typeof name === 'string' && name.trim()))) continue
     if (kind !== 'parent' && kind !== 'component') continue
     if (isManualRowSelfParent(code, ownCode)) continue
     const option: MetaManualRowParentOption = { code, name: typeof name === 'string' && name.trim() !== '' ? name : null, kind }
+    if (typeof parentId === 'string') option.parentId = parentId
+    if (typeof recordId === 'string') option.recordId = recordId
+    if (typeof childRecordId === 'string') option.childRecordId = childRecordId
     if (kind === 'parent') {
       option.childCount = typeof childCount === 'number' && Number.isFinite(childCount) && childCount > 0 ? Math.trunc(childCount) : 0
       groups.parents.push(option)
@@ -316,7 +325,7 @@ export function groupManualRowParentOptions(raw: unknown, ownCode?: unknown): Ma
  */
 export type ManualRowParentChoice =
   | { mode: 'none' }
-  | { mode: 'pick'; option: { code: string; name: string | null } | null }
+  | { mode: 'pick'; option: ManualRowDestination | null }
   | { mode: 'new'; code: string; name: string }
 
 export type ManualRowParentProblem = 'pick_required' | 'code_required' | 'name_required' | 'name_without_code' | 'self_parent'
@@ -325,7 +334,7 @@ export type ManualRowParentProblem = 'pick_required' | 'code_required' | 'name_r
  * The client-side refusals, checked before anything is sent (the server re-checks P3–P5 and its message is shown as
  * is). `ownCode` = the row's own 图号 as it will be stored (typed in the dialog, or the drawer's row).
  */
-export function manualRowParentProblem(choice: ManualRowParentChoice, ownCode: unknown): ManualRowParentProblem | null {
+export function manualRowParentProblem(choice: ManualRowParentChoice, ownCode: unknown, allowUnnumbered = false): ManualRowParentProblem | null {
   if (choice.mode === 'none') return null
   if (choice.mode === 'pick') {
     if (!choice.option) return 'pick_required'
@@ -333,6 +342,7 @@ export function manualRowParentProblem(choice: ManualRowParentChoice, ownCode: u
   }
   const code = choice.code.trim()
   const name = choice.name.trim()
+  if (allowUnnumbered && code === '') return name ? null : 'name_required'
   if (code === '' && name !== '') return 'name_without_code'
   if (code === '') return 'code_required'
   if (name === '') return 'name_required'
@@ -340,6 +350,12 @@ export function manualRowParentProblem(choice: ManualRowParentChoice, ownCode: u
 }
 
 /** The pair's values as the routes take them (both keys always together, rule P3; a string or null, rule P4). */
+export function manualParentRefForChoice(choice: ManualRowParentChoice): MetaManualParentRef | undefined {
+  if (choice.mode === 'new' && !choice.code.trim()) return { kind: 'new' }
+  if (choice.mode === 'pick' && choice.option?.parentId) return { kind: 'parent', id: choice.option.parentId }
+  if (choice.mode === 'pick' && choice.option?.recordId) return { kind: 'record', id: choice.option.recordId }
+}
+
 export function manualRowParentValues(choice: ManualRowParentChoice): { code: string | null; name: string | null } {
   if (choice.mode === 'none') return { code: null, name: null }
   if (choice.mode === 'pick') return { code: choice.option?.code ?? null, name: choice.option?.name ?? null }

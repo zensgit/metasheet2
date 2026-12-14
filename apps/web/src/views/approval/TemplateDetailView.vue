@@ -20,6 +20,11 @@
           {{ t.startApproval }}
         </el-button>
         <el-button
+          v-if="canManageTemplates && simpleWorkflow"
+          data-testid="template-detail-simple-edit-button"
+          @click="router.push(`/approval-templates/${template.id}/simple-edit`)"
+        >{{ t.simpleEdit }}</el-button>
+        <el-button
           v-if="canManageTemplates"
           data-testid="template-detail-edit-button"
           @click="editTemplate"
@@ -333,6 +338,9 @@
                   <strong>{{ node.name ?? node.key }}</strong>
                   <el-tag size="small" :type="nodeTagType(node.type)">
                     {{ nodeTypeLabel(node.type) }}
+                  </el-tag>
+                  <el-tag v-if="handlerModeLabels.has(node.key)" size="small" class="template-detail__node-mode">
+                    {{ handlerModeLabels.get(node.key) }}
                   </el-tag>
                   <span
                     v-if="'assigneeType' in node.config && node.config.assigneeType"
@@ -807,6 +815,7 @@ import {
 import { describeFieldVisibilityRule } from '../../approvals/fieldVisibility'
 import { templateArchiveConfirmMessage, templateUnarchiveConfirmMessage } from '../../approvals/templateArchiveConfirm'
 import { useLocale } from '../../composables/useLocale'
+import { simpleHandlerModesByKey, simpleWorkflowFromTemplate } from '../../approvals/simpleWorkflow'
 import {
   ZH,
   EN,
@@ -842,6 +851,21 @@ const { isZh } = useLocale()
 const t = computed(() => (isZh.value ? ZH : EN))
 
 const template = computed(() => store.activeTemplate)
+const simpleWorkflow = computed(() => template.value && simpleWorkflowFromTemplate(template.value))
+const handlerModeLabels = computed(() => {
+  const labels = new Map<string, string>()
+  if (simpleWorkflow.value) {
+    const names = { serial: t.value.serialHandling, shared: t.value.sharedHandling, independent: t.value.independentHandling }
+    for (const [key, mode] of simpleHandlerModesByKey(simpleWorkflow.value)) labels.set(key, names[mode])
+  } else {
+    for (const node of template.value?.approvalGraph.nodes ?? []) {
+      if (node.type === 'handler' && 'handlerWorkMode' in node.config && node.config.handlerWorkMode === 'independent') {
+        labels.set(node.key, t.value.independentHandling)
+      }
+    }
+  }
+  return labels
+})
 // PageHeader requires a non-optional title; before the template loads (or on error) fall back to
 // generic copy — the original hand-rolled `<h1 v-if="template">` rendered nothing at all here.
 const headerTitle = computed(() => template.value?.name ?? t.value.headerFallback)

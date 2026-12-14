@@ -115,6 +115,7 @@ const W4C0_REASON =
  * of sites under that key. Verdicts follow ADR §3.11 (必接 / 免检 / 非数据写入者).
  */
 const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
+  NONWRITER('routes/univer-meta.ts :: manualRowRecheck :: <no in-tree call>', '1', 'preWriteGuard passed by value to RecordWriteService.patchRecords. It rechecks the selected family and updates only its identity and links. The service rechecks all touched fields under its fence and performs the record writes (row 1).'),
   // ── 必接 (rows 1–7, row 13 non-scoped) ─────────────────────────────────────────────────────────────
   MUST('multitable/record-write-service.ts :: RecordWriteService.patchRecords :: enterLinkWriterFencePlan', '1', '`fieldById` loaded + validated before the fence (bulk / AI / OAPI batch / record-version restore).'),
   MUST('multitable/record-write-service.ts :: RecordWriteService.patchRecords :: fenceWriterEntry', '1', 'same transaction, the non-link branch of the fence if/else.'),
@@ -187,6 +188,14 @@ const FENCE_HOLDER_LEDGER: readonly LedgerEntry[] = [
   NONWRITER('multitable/attachment-orphan-retention.ts :: claimOrphanAttachmentForPurge :: fenceWriterEntry', '25', 'writes multitable_attachments only.'),
   NONWRITER('multitable/attachment-purge-claim.ts :: claimDirectAttachmentPurge :: fenceWriterEntry', '25', 'writes multitable_attachments only.'),
   NONWRITER('routes/univer-meta.ts :: POST /sheets/:sheetId/trust-checkpoint-activate :: acquireCanonicalSheetFence', '24', 'writes checkpoint / baseline tables.'),
+  NONWRITER('routes/business-assistant-empty-table.ts :: POST /drafts/:id/commit :: commitEmptyTable', 'new',
+    'createStructure fences a fresh sheet ID in the draft transaction before creating the sheet, fields and views. The table starts empty.'),
+  NONWRITER('routes/business-assistant-follow-up.ts :: POST /business-assistant/follow-up-drafts/:id/commit :: commitFollowUp', 'new',
+    'The serializable draft transaction fences the new sheet in createStructure. Source record IDs go to business_assistant_follow_up_items only.'),
+  NONWRITER('routes/business-assistant-shared-view.ts :: handle :: commitSharedView', 'new',
+    'The commit transaction fences the sheet, locks the source view and fields, and rechecks the source stamp before creating a view.'),
+  NONWRITER('routes/business-assistant.ts :: createBusinessAssistantRoutes :: fenceWriterEntry', 'new',
+    'The assistant mode transaction rechecks sheet access under the fence and writes the sheet setting, permission version and config history.'),
   NONWRITER('routes/univer-meta.ts :: PUT /sheets/:sheetId/row-level-read-deny :: fenceWriterEntry', '27', 'sheet_config access-control write.'),
   NONWRITER('routes/univer-meta.ts :: PUT /sheets/:sheetId/conditional-rules :: fenceWriterEntry', '27', 'sheet_config access-control write.'),
   VIA(NONWRITER('routes/univer-meta.ts :: POST /fields :: fenceWriterEntry', '27', 'CREATE FIELD; its only data write is the autoNumber backfill (row 14).'), ['backfillAutoNumberField']),

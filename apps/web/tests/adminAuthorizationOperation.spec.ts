@@ -1115,6 +1115,32 @@ describe('admin authorization operation dto', () => {
     expect(commit.posts()).toHaveLength(1)
   })
 
+  it('accepts the attendance enable preview for a member who already holds the role', () => {
+    const permission = (code: string, effective: boolean) => ({
+      code,
+      sources: [
+        { kind: 'direct' as const, id: null },
+        { kind: 'legacy' as const, id: null },
+        { kind: 'role' as const, id: 'attendance_employee' },
+      ],
+      effective,
+    })
+    const impact = readAdminAuthorizationImpact({
+      sourceChanges: [],
+      admissionChanges: [{ namespace: 'attendance', before: false, after: true, cause: 'explicit' }],
+      scopeCleanup: [],
+      effectiveBefore: [permission('attendance:read', false), permission('attendance:write', false)],
+      effectiveAfter: [permission('attendance:read', true), permission('attendance:write', true)],
+      retainedOtherGrants: [],
+      warnings: [],
+    })
+    expect(impact?.admissionChanges).toEqual([
+      { namespace: 'attendance', before: false, after: true, cause: 'explicit' },
+    ])
+    expect(impact?.effectiveAfter.every((entry) => entry.effective)).toBe(true)
+    expect(impact?.effectiveBefore.every((entry) => entry.effective)).toBe(false)
+  })
+
   it('accepts direct, legacy, and template actions and rejects mixed fields', () => {
     expect(readAdminAuthorizationAction({ kind: 'admission.set' })).toEqual({ kind: 'admission.set' })
     expect(readAdminAuthorizationAction({ kind: 'role.revoke', roleId: 'role-1' })).toEqual({
