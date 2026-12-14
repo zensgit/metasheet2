@@ -137,6 +137,11 @@ interface RegressionGuard {
 
 const REGRESSION_GUARDS: RegressionGuard[] = [
   {
+    site: 'MetaBatchConfigProposal.vue — static recipient review before activation',
+    coverage: ['src/multitable/components/MetaBatchConfigProposal.vue', 'multitable-batch-config-reuse.spec.ts', 'asks the directory again after a delayed 401 and 403, and ignores a blank name'],
+    sourceChecks: [],
+  },
+  {
     site: 'BatchPushContext.vue — source person and audit fields',
     coverage: ['src/views/approval/BatchPushContext.vue', 'approval-member-identity-coverage-enumeration.spec.ts', 'batch source person and audit fields show directory names or unknown-user labels without stored member IDs'],
     sourceChecks: [{
@@ -348,10 +353,22 @@ const ADDITIONAL_SCAN_FILES = [
   {
     file: 'src/multitable/components/MetaBatchPush.vue',
     reason: 'Batch grouping, owner summaries and source cells use formatUserFieldValue with the approval user directory resolver.',
+    marker: 'getResolvedUserName',
   },
   {
     file: 'src/multitable/components/MetaBatchWorkflowDryRun.vue',
     reason: 'Rehearsal person-group values use getResolvedUserName and a fixed missing-name label.',
+    marker: 'getResolvedUserName',
+  },
+  {
+    file: 'src/multitable/components/MetaBatchConfigProposal.vue',
+    reason: 'Imported configuration review displays resolved static recipients, blocks missing names, and explains dynamic recipient rules.',
+    marker: 'reviewWorkflowRecipients',
+  },
+  {
+    file: 'src/multitable/utils/batch-config-reuse.ts',
+    reason: 'Recipient extraction returns static ids for authorized lookup and values-free explanations for dynamic recipients; mounted proposal tests cover its rendering consumer.',
+    marker: 'reviewWorkflowRecipients',
   },
 ]
 
@@ -435,6 +452,12 @@ function group(disposition: AllowlistEntry['disposition'], reason: string, entri
 }
 
 const ALLOWLIST: AllowlistEntry[] = [
+  ...group('OUT-OF-SCOPE', 'internal recipient identity fingerprint used only to invalidate acknowledgement when names change; never rendered', [
+    ['src/multitable/components/MetaBatchConfigProposal.vue', 'const identitySignature = computed(() => resolvedStaticNames.value.map((entry) =>'],
+  ]),
+  ...group('OUT-OF-SCOPE', 'workflow step label with a fixed unnamed-step fallback; never a person identifier', [
+    ['src/multitable/utils/batch-config-reuse.ts', "nodeName: node.name?.trim() || (isZh ? '未命名环节' : 'Untitled step'),"],
+  ]),
   ...group('VALUES-FREE-FIXED', 'Batch source cell lookup uses a schema field ID; valueText routes person/user/createdBy/modifiedBy values through formatUserFieldValue and the directory resolver, with an unknown-user fallback. Mounted coverage below checks missing and resolved names.', [
     ['src/views/approval/BatchPushContext.vue', '{{ valueText(row.data[field.id], field.type) }}'],
   ]),
@@ -863,7 +886,7 @@ describe('member-display-identity coverage enumeration — TIER B (mechanical pa
     for (const entry of ADDITIONAL_SCAN_FILES) {
       expect(entry.reason.length).toBeGreaterThan(0)
       expect(SCANNED_FILES).toContain(entry.file)
-      expect(readSrc(entry.file)).toContain('getResolvedUserName')
+      expect(readSrc(entry.file)).toContain(entry.marker)
     }
   })
 

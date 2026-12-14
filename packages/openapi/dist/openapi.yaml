@@ -5579,9 +5579,163 @@ components:
         - id
         - name
         - type
+    MultitableTemplateBatchWorkflow:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - definitionId
+        - fields
+        - workflow
+        - handlerResults
+      description: >-
+        Optional configuration-only payload for same-instance reuse. Template
+        descriptors use local field IDs; pending installed proposals use
+        destination field IDs. Workflow/definition IDs refer to existing native
+        publications. No records, source sheet IDs, permissions, assignee IDs or
+        form values are copied. Installation only stores a proposal for explicit
+        review.
+      properties:
+        version:
+          type: integer
+          enum:
+            - 1
+        definitionId:
+          type: string
+          nullable: true
+          format: uuid
+        fields:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/MultitableBatchResultField'
+        workflow:
+          type: object
+          additionalProperties: false
+          properties:
+            templateId:
+              type: string
+              nullable: true
+              minLength: 1
+              maxLength: 200
+            groupFieldIds:
+              type: array
+              maxItems: 3
+              uniqueItems: true
+              items:
+                type: string
+                minLength: 1
+                maxLength: 200
+            ownerFieldId:
+              type: string
+              nullable: true
+              minLength: 1
+              maxLength: 200
+        handlerResults:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required:
+            - definitionId
+            - byNode
+          properties:
+            definitionId:
+              type: string
+              format: uuid
+              description: Must match the captured published definition.
+            byNode:
+              type: object
+              maxProperties: 50
+              description: >-
+                Absent nodes inherit defaults. Empty lists explicitly request no
+                per-record results.
+              additionalProperties:
+                type: array
+                maxItems: 20
+                items:
+                  $ref: '#/components/schemas/MultitableBatchResultField'
+    MultitableTemplateSaveRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - baseId
+      properties:
+        baseId:
+          type: string
+          minLength: 1
+          maxLength: 50
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+        description:
+          type: string
+          maxLength: 500
+        category:
+          type: string
+          minLength: 1
+          maxLength: 64
+        icon:
+          type: string
+          minLength: 1
+          maxLength: 64
+        color:
+          type: string
+          minLength: 1
+          maxLength: 32
+        workspaceId:
+          type: string
+          minLength: 1
+          maxLength: 100
+        visibility:
+          type: string
+          enum:
+            - private
+            - tenant
+          default: private
+        sheetIds:
+          type: array
+          maxItems: 50
+          description: >-
+            Omit for readable sheets in the base; explicit empty selection is
+            rejected.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 50
+        fieldIds:
+          type: array
+          maxItems: 500
+          description: Optional narrowing selection; explicit empty selection is rejected.
+          items:
+            type: string
+            minLength: 1
+            maxLength: 100
+        includeBatchWorkflow:
+          type: boolean
+          default: false
+          description: >-
+            Requires exactly one selected sheet, schema and automation
+            management, readable selected fields and an accessible published
+            default workflow. All bound fields must remain selected and
+            compatible.
+    MultitableTemplateSaveResult:
+      type: object
+      required:
+        - template
+        - warnings
+      properties:
+        template:
+          $ref: '#/components/schemas/MultitableTemplate'
+        warnings:
+          type: array
+          items:
+            type: string
     MultitableTemplateSheet:
       type: object
       properties:
+        batchWorkflow:
+          $ref: '#/components/schemas/MultitableTemplateBatchWorkflow'
         id:
           type: string
         name:
@@ -5605,6 +5759,21 @@ components:
     MultitableTemplate:
       type: object
       properties:
+        custom:
+          type: boolean
+          description: Present for saved custom templates.
+        createdBy:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          nullable: true
+          format: date-time
+        visibility:
+          type: string
+          enum:
+            - private
+            - tenant
         id:
           type: string
         name:
@@ -5639,7 +5808,17 @@ components:
         sheets:
           type: array
           items:
-            $ref: '#/components/schemas/MultitableSheet'
+            allOf:
+              - $ref: '#/components/schemas/MultitableSheet'
+              - type: object
+                properties:
+                  batchWorkflowPending:
+                    type: boolean
+                    enum:
+                      - true
+                    description: >-
+                      A saved workflow proposal needs explicit review and native
+                      configuration save. Not an active workflow configuration.
         fields:
           type: array
           items:
@@ -8083,6 +8262,15 @@ components:
           type: integer
           minimum: 0
           description: Current configuration version or zero before the first save.
+        definitionId:
+          type: string
+          nullable: true
+          format: uuid
+          description: >-
+            Optional reviewed published definition. When supplied for a
+            configured workflow, saving locks and checks the current
+            publication; a mismatch fails without saving or consuming the
+            proposal. Omit for legacy callers.
         fields:
           type: array
           maxItems: 20
@@ -8153,6 +8341,14 @@ components:
         - workflow
         - handlerResults
       properties:
+        proposal:
+          allOf:
+            - $ref: '#/components/schemas/MultitableTemplateBatchWorkflow'
+          description: >-
+            Pending imported settings using destination field IDs. Current
+            fields/workflow remain active settings; loading this proposal does
+            not activate it. Successful explicit configuration save consumes it
+            atomically.
         version:
           type: integer
           minimum: 0
@@ -31440,7 +31636,10 @@ paths:
       description: >-
         Requires table read and automation management. The caller must be able
         to edit the selected result columns. Saving configuration grants no
-        result-write permissions. A successful save increments the version.
+        result-write permissions. A successful save increments the version and
+        consumes any pending imported proposal atomically. An optional reviewed
+        definitionId fences concurrent publication; failed saves retain the
+        proposal.
       security:
         - bearerAuth: []
       parameters:
@@ -31802,7 +32001,7 @@ paths:
           $ref: '#/components/responses/Forbidden'
   /api/multitable/templates:
     get:
-      summary: List built-in multitable templates
+      summary: List built-in and visible custom multitable templates
       security:
         - bearerAuth: []
       responses:
@@ -31818,6 +32017,11 @@ paths:
                   data:
                     type: object
                     properties:
+                      customTemplatesUnavailable:
+                        type: boolean
+                        description: >-
+                          Custom templates could not be read; built-in templates
+                          remain available.
                       templates:
                         type: array
                         items:
@@ -31826,9 +32030,61 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+    post:
+      operationId: saveMultitableTemplate
+      summary: Save selected table structure with optional batch workflow settings
+      description: >-
+        Saves a private custom template by default. Sharing is explicit.
+        Captures configuration only, never records, history or permissions. With
+        includeBatchWorkflow, all structural fields are restricted to the
+        actor's native readable-field set and every workflow binding must be
+        retained. A missing or stale published workflow/configuration is
+        rejected.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MultitableTemplateSaveRequest'
+      responses:
+        '201':
+          description: Saved template and structural conversion warnings
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/MultitableTemplateSaveResult'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          description: Required configuration storage is unavailable
   /api/multitable/templates/{templateId}/install:
     post:
-      summary: Install a built-in multitable template as a new base
+      summary: Install an accessible multitable template as a new base
+      description: >-
+        Workflow-bearing templates install only pending configuration proposals.
+        Structural creation and proposal storage are atomic; explicit review and
+        native configuration save are required before activation. No records or
+        runtime workflow instances are copied or started.
       security:
         - bearerAuth: []
       parameters:

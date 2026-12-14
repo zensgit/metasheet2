@@ -8,7 +8,11 @@ import { resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadRo
 import { deriveRecordPermissions, isFieldWriteForbidden } from '../multitable/permission-derivation'
 import { loadReadableRecordFieldIdsForAccess, buildRecordPatchContext, createManualRecordWriter } from './univer-meta'
 import { BATCH_RESULT_TYPES, allBatchResultFields, effectiveBatchResultFields, emptyBatchResult, validBatchResultValue, type BatchHandlerResults, type BatchResultField } from '../multitable/batch-results'
-import { BATCH_OWNER_FIELD, batchOwnerIds, supportsBatchOwners, type BatchWorkflowConfig } from '../multitable/batch-workflow'
+import { BATCH_OWNER_FIELD, batchOwnerIds, type BatchWorkflowConfig } from '../multitable/batch-workflow'
+import { loadBatchWorkflowTemplate as workflowTemplate } from '../multitable/batch-workflow-template'
+import { deletePendingBatchConfigProposal, InvalidStoredBatchConfigProposalError, readPendingBatchWorkflowProposal } from '../multitable/batch-config-proposals'
+import { assertBindingsCoveredByLockedFields, batchConfigTemplateId, lockSharedBatchConfig } from '../multitable/batch-config-capture'
+import { batchWorkflowReferencesUnreadableField } from '../multitable/template-batch-workflow'
 import { createPersonMemberResolver, personRestrictGroupIds } from '../multitable/person-field-restriction'
 import { VersionConflictError, RecordValidationError, RecordFieldForbiddenError } from '../multitable/record-write-service'
 import { loadAuthorizedApprovalActor } from '../multitable/automation-approval-bridge-service'
@@ -25,26 +29,19 @@ const sendSchema = z.object({ templateId: id, definitionId: z.string().uuid(), f
 const workflowSchema = z.object({ templateId: id.nullable().default(null), groupFieldIds: z.array(id).max(3).default([]), ownerFieldId: id.nullable().default(null) }).strict()
 const resultFieldsSchema = z.array(z.object({ id, required: z.boolean() }).strict()).max(20)
 const handlerResultsSchema = z.object({ definitionId: z.string().uuid(), byNode: z.record(id, resultFieldsSchema).refine(value => Object.keys(value).length <= 50) }).strict()
-const resultConfigSchema = z.object({ version: z.number().int().min(0), fields: resultFieldsSchema, workflow: workflowSchema.optional(), handlerResults: handlerResultsSchema.nullable().optional() }).strict()
+const resultConfigSchema = z.object({
+  version: z.number().int().min(0),
+  fields: resultFieldsSchema,
+  workflow: workflowSchema.optional(),
+  handlerResults: handlerResultsSchema.nullable().optional(),
+  definitionId: z.string().uuid().nullable().optional(),
+}).strict()
 const dryRunSchema = sendSchema.extend({ recordIds: z.array(id).min(1).max(20), configVersion: z.number().int().min(0), definitionId: z.string().uuid() }).strict()
 const resultSaveSchema = z.object({ operationId: z.string().uuid(), nodeKey: id, entryEpoch: z.number().int().positive(), rows: z.array(z.object({ id, version: z.number().int().min(0), data: z.record(z.unknown()) }).strict()).min(1).max(500) }).strict()
 const historyQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(50).optional(), cursor: z.string().min(1).max(500).optional() }).strict()
 const historyCursorSchema = z.object({ id: z.string().uuid(), createdAt: z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?[+-]\d{2}(:\d{2})?$/).refine(value => Number.isFinite(Date.parse(value))) }).strict()
 const denied = () => { throw new BatchPushError(403, 'FORBIDDEN', '没有操作这些记录的权限') }
 const missing = () => { throw new BatchPushError(404, 'NOT_FOUND', '批次或记录不存在，或当前不可读取') }
-
-async function workflowTemplate(query: BatchQuery, templateId: string, userId: string) {
-  if (!await canReadApprovalTemplateForAutomation(query, templateId, userId)) return denied()
-  const template = (await query(`SELECT d.id,t.name,t.active_version_id,t.latest_version_id,v.form_schema,d.runtime_graph FROM approval_templates t
-    JOIN approval_template_versions v ON v.id=t.active_version_id
-    JOIN approval_published_definitions d ON d.template_version_id=v.id
-    WHERE t.id=$1 AND t.status='published' ORDER BY d.is_active DESC,d.published_at DESC LIMIT 1`, [templateId])).rows[0] as
-    { id: string; name: string; active_version_id: string; latest_version_id: string; form_schema: Parameters<typeof supportsBatchOwners>[0]; runtime_graph: Omit<Parameters<typeof supportsBatchOwners>[1], 'nodes'> & { nodes: Array<NonNullable<Parameters<typeof supportsBatchOwners>[1]['nodes']>[number] & { key: string; name: string }> } } | undefined
-  if (!template) throw new BatchPushError(409, 'BATCH_TEMPLATE_UNAVAILABLE', '流程不可用，请重新选择已启用的流程')
-  return { definitionId: template.id, supportsOwners: supportsBatchOwners(template.form_schema, template.runtime_graph),
-    template: { id: templateId, name: template.name, status: 'published', activeVersionId: template.active_version_id, latestVersionId: template.latest_version_id,
-      servedVersionId: template.active_version_id, formSchema: template.form_schema, approvalGraph: template.runtime_graph } }
-}
 
 async function actor(req: Request) {
   const access = await resolveRequestAccess(req)
@@ -77,7 +74,9 @@ export async function loadBatchSources(query: BatchQuery, requestAccess: Awaited
 }
 
 function failure(res: Response, error: unknown) {
-  if (error instanceof BatchPushError) return res.status(error.status).json({ ok: false, error: { code: error.code, message: error.message } })
+  if (error instanceof BatchPushError || error instanceof InvalidStoredBatchConfigProposalError) {
+    return res.status(error.status).json({ ok: false, error: { code: error.code, message: error.message } })
+  }
   const known = error as { statusCode?: number; code?: string }
   // Values-free public failures; form validation remains enforced by the approval engine.
   const status = [400, 403, 404, 409, 422].includes(known?.statusCode ?? 0) ? known.statusCode! : 500
@@ -158,7 +157,11 @@ export function createMultitableBatchPushRoutes(): Router {
         const existing = new Set(((await query('SELECT id FROM meta_fields WHERE sheet_id=$1', [req.params.sheetId])).rows as Array<{ id: string }>).map(field => field.id))
         if (config && allBatchResultFields({ result_fields: config.fields, handler_results: config.handler_results }).some(field => existing.has(field.id) && !source.fields.some(readable => readable.id === field.id))) denied()
         if ([...(config?.workflow.groupFieldIds ?? []), ...(config?.workflow.ownerFieldId ? [config.workflow.ownerFieldId] : [])].some(id => existing.has(id) && !source.fields.some(field => field.id === id))) denied()
-        return config ? { fields: config.fields, version: config.version, workflow: config.workflow, handlerResults: config.handler_results } : { fields: [], version: 0, workflow: {}, handlerResults: null }
+        const proposal = await readPendingBatchWorkflowProposal(query, req.params.sheetId)
+        const readable = new Set(source.fields.map(field => field.id))
+        if (proposal && batchWorkflowReferencesUnreadableField(proposal, existing, readable)) denied()
+        const active = config ? { fields: config.fields, version: config.version, workflow: config.workflow, handlerResults: config.handler_results } : { fields: [], version: 0, workflow: {}, handlerResults: null }
+        return proposal ? { ...active, proposal } : active
       })
       return res.json({ ok: true, data })
     } catch (error) { return failure(res, error) }
@@ -167,9 +170,33 @@ export function createMultitableBatchPushRoutes(): Router {
     try {
       const input = resultConfigSchema.safeParse(req.body)
       if (!input.success || new Set(input.data.fields.map(field => field.id)).size !== input.data.fields.length) throw new BatchPushError(400, 'VALIDATION_ERROR', '请选择最多 20 个不同的结果字段')
+      const checksDefinition = input.data.definitionId !== undefined
       const data = await poolManager.get().transaction(async ({ query }) => {
-        await query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['batch-result-config:' + req.params.sheetId])
-        const source = await loadBatchSources(query, await actor(req), req.params.sheetId, [], false)
+        // One lock order for every save. Omitting definitionId keeps today's comparison
+        // (no exact publication match) and still takes the template share before the advisory lock.
+        const requestAccess = await actor(req)
+        const sheetRow = (await query('SELECT base_id FROM meta_sheets WHERE id=$1 AND deleted_at IS NULL', [req.params.sheetId])).rows[0] as { base_id?: unknown } | undefined
+        const baseId = typeof sheetRow?.base_id === 'string' ? sheetRow.base_id : ''
+        if (!baseId) missing()
+        const candidate = (await query('SELECT version, workflow FROM multitable_batch_result_configs WHERE sheet_id=$1', [req.params.sheetId])).rows[0] as { version?: unknown; workflow?: unknown } | undefined
+        const candidateVersion = Number(candidate?.version ?? 0)
+        const lockedTemplateId = input.data.workflow ? input.data.workflow.templateId : batchConfigTemplateId(candidate?.workflow)
+        const lockedFields = await lockSharedBatchConfig(query, {
+          userId: requestAccess.userId!,
+          baseId,
+          sheetId: req.params.sheetId,
+          templateId: lockedTemplateId,
+        })
+        const current = (await query('SELECT version,workflow,handler_results FROM multitable_batch_result_configs WHERE sheet_id=$1', [req.params.sheetId])).rows[0] as StoredConfig | undefined
+        const storedTemplateId = batchConfigTemplateId(current?.workflow)
+        const effectiveTemplateId = input.data.workflow ? input.data.workflow.templateId : storedTemplateId
+        if (effectiveTemplateId !== lockedTemplateId || Number(current?.version ?? 0) !== (Number.isFinite(candidateVersion) ? candidateVersion : 0)) {
+          throw new BatchPushError(409, 'BATCH_CONFIG_CHANGED', '配置已变化，请重新读取后修改')
+        }
+        const workflow = input.data.workflow ?? current?.workflow ?? {}
+        const groups = workflow.groupFieldIds ?? []
+        const scoped = input.data.handlerResults === undefined ? current?.handler_results : input.data.handlerResults
+        const source = await loadBatchSources(query, requestAccess, req.params.sheetId, [], false)
         const auth = await resolveSheetCapabilitiesForAccess(query, req.params.sheetId, source.access)
         if (!auth.capabilities.canManageAutomation) denied()
         const ctx = await buildRecordPatchContext(req, query, req.params.sheetId, source.access, auth.capabilities)
@@ -182,19 +209,28 @@ export function createMultitableBatchPushRoutes(): Router {
           })
         }
         const fields = normalizeFields(input.data.fields)
-        const current = (await query('SELECT version,workflow,handler_results FROM multitable_batch_result_configs WHERE sheet_id=$1', [req.params.sheetId])).rows[0] as StoredConfig | undefined
         if ((current?.version ?? 0) !== input.data.version) throw new BatchPushError(409, 'BATCH_CONFIG_CHANGED', '配置已变化，请重新读取后修改')
-        const workflow = input.data.workflow ?? current?.workflow ?? {}
-        const groups = workflow.groupFieldIds ?? []
         if (new Set(groups).size !== groups.length || groups.some(id => !source.fields.some(field => field.id === id && BATCH_GROUP_TYPES.has(field.type)))) throw new BatchPushError(400, 'BATCH_GROUP_FIELD_INVALID', '请选择可用的分组字段')
         const template = workflow.templateId ? await workflowTemplate(query, workflow.templateId, source.access.userId!) : null
+        if (checksDefinition && workflow.templateId) {
+          if (workflow.templateId !== lockedTemplateId) throw new BatchPushError(409, 'BATCH_CONFIG_CHANGED', '配置已变化，请重新读取后修改')
+          if (!template || template.definitionId !== input.data.definitionId) throw new BatchPushError(409, 'BATCH_WORKFLOW_VERSION_CHANGED', '流程已重新发布，请重新确认当前流程后再保存')
+        }
         if (workflow.ownerFieldId && (!source.fields.some(field => field.id === workflow.ownerFieldId && field.type === 'person') || !groups.includes(workflow.ownerFieldId) || !template?.supportsOwners)) throw new BatchPushError(400, 'BATCH_OWNER_CONFIG_INVALID', '请选择负责人列，并使用支持“来自批次负责人”的流程；默认分组需包含负责人列')
-        const scoped = input.data.handlerResults === undefined ? current?.handler_results : input.data.handlerResults
         const handlerResults: BatchHandlerResults | null = scoped ? { definitionId: scoped.definitionId, byNode: Object.fromEntries(Object.entries(scoped.byNode).map(([key, selected]) => [key, normalizeFields(selected)])) } : null
         checkHandlerConfiguration({ handler_results: handlerResults }, template)
+        // Check membership only after native authorization and field validation so inaccessible
+        // and missing fields keep the same refusal. Never acquire a new field lock behind config.
+        assertBindingsCoveredByLockedFields(lockedFields, [
+          ...fields.map(field => field.id),
+          ...groups,
+          ...(workflow.ownerFieldId ? [workflow.ownerFieldId] : []),
+          ...Object.values(handlerResults?.byNode ?? {}).flat().map(field => field.id),
+        ])
         const version = input.data.version + 1
         await query(`INSERT INTO multitable_batch_result_configs(sheet_id,fields,version,updated_by,workflow,handler_results) VALUES($1,$2::jsonb,$3,$4,$5::jsonb,$6::jsonb)
           ON CONFLICT(sheet_id) DO UPDATE SET fields=EXCLUDED.fields,version=EXCLUDED.version,updated_by=EXCLUDED.updated_by,workflow=EXCLUDED.workflow,handler_results=EXCLUDED.handler_results,updated_at=now()`, [req.params.sheetId, JSON.stringify(fields), version, source.access.userId, JSON.stringify(workflow), handlerResults ? JSON.stringify(handlerResults) : null])
+        await deletePendingBatchConfigProposal(query, req.params.sheetId)
         return { fields, version, workflow, handlerResults }
       })
       return res.json({ ok: true, data })

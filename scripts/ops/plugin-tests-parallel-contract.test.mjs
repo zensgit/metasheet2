@@ -23,6 +23,11 @@ const inventoryStep = {
   name: 'Parallel test inventory and required-gate contract',
   run: 'node --test scripts/ops/plugin-tests-parallel-contract.test.mjs',
 }
+const batchConfigReuseContractsStep = {
+  name: 'Batch configuration reuse test-lane contract',
+  id: 'batch-config-reuse-ci-contract',
+  run: 'node --test scripts/ops/multitable-batch-config-reuse-ci-wiring.test.mjs',
+}
 // Explicit additive contracts steps: suites promoted from the non-required k3wise-offline-poc job.
 const closeoutContractsStep = {
   name: 'DingTalk closeout env and OAuth-stability contracts (required lane)',
@@ -204,6 +209,9 @@ function assertParallelWorkflow(doc) {
     const actual = structuredClone(job.steps)
     if (suite === 'contracts') {
       assert.deepEqual(actual.splice(2, 1), [inventoryStep])
+      const batchReuseIndex = actual.findIndex(step => step.id === batchConfigReuseContractsStep.id)
+      assert.ok(batchReuseIndex >= 0, 'Keep the batch configuration reuse CI contract')
+      assert.deepEqual(actual.splice(batchReuseIndex, 1), [batchConfigReuseContractsStep])
       const inventoryIndex = actual.findIndex(step => step.id === 'dingtalk-production-readiness-inventory-contract')
       assert.ok(inventoryIndex >= 0, 'Keep the original DingTalk production-readiness inventory step')
       assert.deepEqual(actual.splice(inventoryIndex + 1, 1), [closeoutContractsStep],
@@ -450,6 +458,9 @@ function assertParallelWorkflow(doc) {
         const genericBatchSuites = [
           'tests/integration/multitable-batch-push.db.test.ts',
           'tests/integration/multitable-batch-migration.db.test.ts',
+          'tests/integration/multitable-batch-config-proposals.db.test.ts',
+          'tests/integration/multitable-batch-config-reuse.db.test.ts',
+          'tests/integration/multitable-batch-config-locks.db.test.ts',
         ].map(file => '  ' + file + ' \\\n')
         assert.ok(step.run.includes(requestApprovalSuite + genericBatchSuites.join('')), 'Run generic batch behavior and migration proofs in the migrated database lane')
         for (const addition of genericBatchSuites) {

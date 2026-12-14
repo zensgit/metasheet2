@@ -12,7 +12,25 @@ export interface BatchPushSummary { id: string; createdAt: string; groupCount: n
 export interface BatchPushPage { items: BatchPushSummary[]; nextCursor: string | null }
 export interface BatchResultField { id: string; type: string; required: boolean }
 export interface BatchHandlerResults { definitionId: string; byNode: Record<string, BatchResultField[]> }
-export interface BatchResultConfig { version: number; fields: BatchResultField[]; workflow?: BatchWorkflowConfig; handlerResults?: BatchHandlerResults | null }
+/**
+ * Pending install proposal. Same shape as a template batchWorkflow descriptor,
+ * but field ids are the destination sheet's ids. No people, labels, or source ids.
+ */
+export interface BatchConfigProposal {
+  version: 1
+  definitionId: string | null
+  fields: BatchResultField[]
+  workflow: { templateId?: string | null; groupFieldIds?: string[]; ownerFieldId?: string | null }
+  handlerResults: BatchHandlerResults | null
+}
+export interface BatchResultConfig {
+  version: number
+  fields: BatchResultField[]
+  workflow?: BatchWorkflowConfig
+  handlerResults?: BatchHandlerResults | null
+  /** Present only while a reviewed install proposal is still pending. Null/absent means none. */
+  proposal?: BatchConfigProposal | null
+}
 export interface BatchResultHandling {
   fields: MetaField[]; requiredFieldIds: string[]; round: { nodeKey: string; entryEpoch: number } | null
   editableRecordIds: string[]; savedRecordIds: string[]

@@ -81,7 +81,7 @@ describe('table configuration rehearsal', () => {
 
   it('requires 1–20 samples and saved settings before opening rehearsal', async () => {
     const api = client()
-    Object.assign(api, { getBatchResultConfig: vi.fn().mockResolvedValue(config()), listApprovalTemplates: vi.fn().mockResolvedValue({ data: [{ id: 'flow', name: 'Flow' }] }), getBatchWorkflowTemplate: vi.fn().mockResolvedValue({ supportsOwners: true }) })
+    Object.assign(api, { getBatchResultConfig: vi.fn().mockResolvedValue(config()), listApprovalTemplates: vi.fn().mockResolvedValue({ data: [{ id: 'flow', name: 'Flow' }] }), getBatchWorkflowTemplate: vi.fn().mockResolvedValue({ supportsOwners: true, definitionId: 'definition', template: { approvalGraph: { nodes: [] } } }) })
     const props = reactive({ sheetId: 'sheet', selectedIds: [] as string[], fields: [{ id: 'person', name: 'Owners', type: 'person' }, { id: 'result', name: 'Result', type: 'longText' }], client: api })
     mount(Config, props)
     const details = host.querySelector('details')!; details.open = true; details.dispatchEvent(new Event('toggle')); await flush()
@@ -121,7 +121,7 @@ describe('table configuration rehearsal', () => {
 
   it('retries a failed workflow refresh while keeping the selected workflow and unsaved results', async () => {
     const api = client()
-    Object.assign(api, { getBatchResultConfig: vi.fn().mockResolvedValue(config()), listApprovalTemplates: vi.fn().mockResolvedValue({ data: [{ id: 'flow', name: 'Flow' }] }), getBatchWorkflowTemplate: vi.fn().mockResolvedValue({ supportsOwners: true }) })
+    Object.assign(api, { getBatchResultConfig: vi.fn().mockResolvedValue(config()), listApprovalTemplates: vi.fn().mockResolvedValue({ data: [{ id: 'flow', name: 'Flow' }] }), getBatchWorkflowTemplate: vi.fn().mockResolvedValue({ supportsOwners: true, definitionId: 'definition', template: { approvalGraph: { nodes: [] } } }) })
     mount(Config, { sheetId: 'sheet', fields: [{ id: 'person', name: 'Owners', type: 'person' }, { id: 'result', name: 'Result', type: 'longText' }], client: api })
     const details = host.querySelector('details')!; details.open = true; details.dispatchEvent(new Event('toggle')); await flush()
     host.querySelector<HTMLInputElement>('.batch-result-config__field input')!.click(); await flush()

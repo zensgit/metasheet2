@@ -492,6 +492,10 @@ on:
       - 'apps/web/src/views/MultitableTemplateCenterView.vue'
       - 'apps/web/src/multitable/components/MetaTemplateCard.vue'
       - 'apps/web/tests/multitable-template-save-as.spec.ts'
+      - 'apps/web/tests/multitable-batch-config-reuse.spec.ts'
+      - 'apps/web/src/multitable/utils/batch-config-reuse.ts'
+      - 'apps/web/src/multitable/components/MetaBatchConfigProposal.vue'
+      - 'apps/web/src/multitable/components/MetaBatchResultConfig.vue'
       - 'apps/web/tests/multitable-timeline-view.spec.ts'
       - 'apps/web/tests/multitable-view-display-prefs-util.spec.ts'
       - 'apps/web/tests/multitable-view-switch-sort-filter.spec.ts'
@@ -977,6 +981,10 @@ on:
       - 'apps/web/src/views/MultitableTemplateCenterView.vue'
       - 'apps/web/src/multitable/components/MetaTemplateCard.vue'
       - 'apps/web/tests/multitable-template-save-as.spec.ts'
+      - 'apps/web/tests/multitable-batch-config-reuse.spec.ts'
+      - 'apps/web/src/multitable/utils/batch-config-reuse.ts'
+      - 'apps/web/src/multitable/components/MetaBatchConfigProposal.vue'
+      - 'apps/web/src/multitable/components/MetaBatchResultConfig.vue'
       - 'apps/web/tests/multitable-timeline-view.spec.ts'
       - 'apps/web/tests/multitable-view-display-prefs-util.spec.ts'
       - 'apps/web/tests/multitable-view-switch-sort-filter.spec.ts'
@@ -1033,6 +1041,9 @@ jobs:
 
       - name: Run recovery archive web specs
         run: pnpm --filter @metasheet/web exec vitest run multitable-recovery-archive-client multitable-recovery-archive-modal --reporter=dot
+
+      - name: Run batch configuration reuse web spec
+        run: pnpm --filter @metasheet/web exec vitest run tests/multitable-batch-config-reuse.spec.ts --reporter=dot
 
       - name: Run record history panel spec
         run: pnpm --filter @metasheet/web exec vitest run multitable-record-history-panel --reporter=dot

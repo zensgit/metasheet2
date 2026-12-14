@@ -2602,7 +2602,7 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-result-config`))
   }
 
-  async saveBatchResultConfig(sheetId: string, body: { version: number; fields: Array<{ id: string; required: boolean }>; workflow?: Pick<import('./batch-push').BatchWorkflowConfig, 'templateId' | 'groupFieldIds' | 'ownerFieldId'>; handlerResults?: { definitionId: string; byNode: Record<string, Array<{ id: string; required: boolean }>> } | null }): Promise<import('./batch-push').BatchResultConfig> {
+  async saveBatchResultConfig(sheetId: string, body: { version: number; fields: Array<{ id: string; required: boolean }>; workflow?: Pick<import('./batch-push').BatchWorkflowConfig, 'templateId' | 'groupFieldIds' | 'ownerFieldId'>; handlerResults?: { definitionId: string; byNode: Record<string, Array<{ id: string; required: boolean }>> } | null; definitionId?: string | null }): Promise<import('./batch-push').BatchResultConfig> {
     return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-result-config`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }))
   }
 
@@ -2610,7 +2610,7 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-push-settings`))
   }
 
-  async getBatchWorkflowTemplate(sheetId: string, templateId: string): Promise<{ supportsOwners: boolean; definitionId: string; template: { approvalGraph: { nodes: Array<{ key: string; name: string; type: string }> } } }> {
+  async getBatchWorkflowTemplate(sheetId: string, templateId: string): Promise<{ supportsOwners: boolean; definitionId: string; template: { name?: string; approvalGraph: { nodes: Array<{ key: string; name: string; type: string; config?: import('../../types/approval').ApprovalNodeConfig }> } } }> {
     return this.parseJson(await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/batch-workflow-template/${encodeURIComponent(templateId)}`))
   }
 
