@@ -883,9 +883,9 @@ describe('Attendance self-service dashboard', () => {
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Shanghai Store A')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Morning rotation')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('09:00-18:00 · Asia/Shanghai')
-    expect(container?.textContent).toContain('Summary timezone context: UTC+08:00 · Asia/Shanghai')
-    expect(container?.textContent).toContain('Calendar timezone context: UTC+08:00 · Asia/Shanghai')
-    expect(container?.textContent).toContain('Request timezone context: Asia/Shanghai')
+    expect(container?.textContent).toContain('Summary timezone context: +08:00 · Asia/Shanghai')
+    expect(container?.textContent).toContain('Calendar timezone context: +08:00 · Asia/Shanghai')
+    expect(container?.textContent).toContain('Request timezone context: +08:00 · Asia/Shanghai')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Mon, Tue, Wed, Thu, Fri')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Late 5m / Early 5m')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Severe 30m / Absence 60m')
@@ -918,8 +918,8 @@ describe('Attendance self-service dashboard', () => {
     app.mount(container!)
     await flushUi(12)
 
-    expect(container!.textContent).toContain('Request report timezone context: UTC+08:00 · Asia/Shanghai')
-    expect(container!.textContent).toContain('Records timezone context: UTC+08:00 · Asia/Shanghai')
+    expect(container!.textContent).toContain('Request report timezone context: +08:00 · Asia/Shanghai')
+    expect(container!.textContent).toContain('Records timezone context: +08:00 · Asia/Shanghai')
     expect(container!.textContent).toContain('09:18')
     expect(container!.textContent).not.toContain('9:18:00 AM')
     expect(container!.textContent).not.toContain('1:18:00 AM')
@@ -1972,25 +1972,25 @@ describe('Attendance self-service dashboard', () => {
     expect(approved[0][1]).toContain('4/11/2026')
     // The offset it is shown in is on screen (a fall-back hour repeats wall times), and it is the
     // attendance zone's (Asia/Shanghai in this fixture), not the browser's.
-    expect(approved[0][1]).toMatch(/ \(GMT\+8\)$/)
+    expect(approved[0][1]).toMatch(/ \(\+08:00 · Asia\/Shanghai\)$/)
 
     const rejected = decisions('request-rejected')
     expect(rejected.map(([kind]) => kind)).toEqual(['rejected'])
     expect(rejected[0][1]).toMatch(/^Rejected at: /)
     expect(rejected[0][1]).toContain('4/9/2026')
     expect(rejected[0][1]).not.toContain('4/20/2026')
-    expect(rejected[0][1]).toMatch(/ \(GMT\+8\)$/)
+    expect(rejected[0][1]).toMatch(/ \(\+08:00 · Asia\/Shanghai\)$/)
 
     // The In/Out lines next to them carry the same attendance-zone offset, on the request list and
     // on the self-service card subtitle.
     const inOut = (id: string) => ['in', 'out'].map(side =>
       row(id)?.querySelector(`[data-attendance-request-${side}]`)?.textContent?.trim() ?? '')
     expect(inOut('request-approved')).toEqual([
-      expect.stringMatching(/^In: 4\/10\/2026, 6:30:00 PM \(GMT\+8\)$/),
-      expect.stringMatching(/^Out: 4\/10\/2026, 9:30:00 PM \(GMT\+8\)$/),
+      expect.stringMatching(/^In: 4\/10\/2026, 6:30:00 PM \(\+08:00 · Asia\/Shanghai\)$/),
+      expect.stringMatching(/^Out: 4\/10\/2026, 9:30:00 PM \(\+08:00 · Asia\/Shanghai\)$/),
     ])
     const requestsCard = container!.querySelector('[data-selfservice-card="requests"]')?.textContent ?? ''
-    expect(requestsCard).toMatch(/In: 4\/10\/2026, 6:30:00 PM \(GMT\+8\) · Out: 4\/10\/2026, 9:30:00 PM \(GMT\+8\)/)
+    expect(requestsCard).toMatch(/In: 4\/10\/2026, 6:30:00 PM \(\+08:00 · Asia\/Shanghai\) · Out: 4\/10\/2026, 9:30:00 PM \(\+08:00 · Asia\/Shanghai\)/)
   })
 
   it('hides approval actions from employee self-service request cards', async () => {

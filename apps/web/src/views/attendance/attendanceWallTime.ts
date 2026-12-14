@@ -49,7 +49,7 @@ export function resolveAttendanceWallTime(local: string, timezone: string): Atte
     if (!partsAt(instant).every((part, index) => part === fields[index])) return []
     const seconds = Math.abs(offset) / 1000
     const pad = (value: number) => String(value).padStart(2, '0')
-    const offsetLabel = 'UTC' + (offset < 0 ? '-' : '+')
+    const offsetLabel = (offset < 0 ? '-' : '+')
       + pad(Math.floor(seconds / 3600)) + ':' + pad(Math.floor(seconds % 3600 / 60))
       + (seconds % 60 ? ':' + pad(seconds % 60) : '')
     return [{ instant: new Date(instant).toISOString(), offsetLabel }]

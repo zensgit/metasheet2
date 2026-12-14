@@ -525,7 +525,7 @@ describe('Attendance record timeline', () => {
     await flushUi(24)
     const input = container!.querySelector<HTMLInputElement>('#attendance-request-in')!
     expect(input.value).toBe('2026-03-28T09:00:37.123')
-    expect(Array.from(container!.querySelectorAll('[data-record-request-timezone]')).map(item => item.textContent?.trim())).toEqual(['Asia/Shanghai', 'Asia/Shanghai'])
+    expect(Array.from(container!.querySelectorAll('[data-record-request-timezone]')).map(item => item.textContent?.trim())).toEqual(['+08:00 · Asia/Shanghai', '+08:00 · Asia/Shanghai'])
     expect(container!.querySelector('[data-record-request-time-policy]')?.textContent).toContain('edited repeated times require an offset choice')
     const bodies = () => vi.mocked(apiFetch).mock.calls
       .filter(([url, init]) => String(url) === '/api/attendance/requests' && init?.method === 'POST')
@@ -571,14 +571,14 @@ describe('Attendance record timeline', () => {
   it.each([
     {
       provenance: { timezone: 'Asia/Shanghai', source: 'system_default', mode: 'default_only', referenceId: null, version: 0, policyVersion: 0, calculationGroupMembership: null },
-      label: 'Attendance timezone: Asia/Shanghai · 2026-03-28, source: System default (multi-timezone off)',
+      label: 'Attendance timezone: +08:00 · Asia/Shanghai · 2026-03-28, source: System default (multi-timezone off)',
     },
     {
       provenance: { timezone: 'Asia/Shanghai', source: 'calculation_group', mode: 'multi_timezone', referenceId: 'group-1', version: 2, policyVersion: 5, calculationGroupMembership: null },
-      label: 'Attendance timezone: Asia/Shanghai · 2026-03-28, source: Attendance group',
+      label: 'Attendance timezone: +08:00 · Asia/Shanghai · 2026-03-28, source: Attendance group',
     },
-    { provenance: null, label: 'Attendance timezone: Asia/Shanghai · 2026-03-28' },
-    { provenance: { source: 'browser', mode: 'default_only' }, label: 'Attendance timezone: Asia/Shanghai · 2026-03-28' },
+    { provenance: null, label: 'Attendance timezone: +08:00 · Asia/Shanghai · 2026-03-28' },
+    { provenance: { source: 'browser', mode: 'default_only' }, label: 'Attendance timezone: +08:00 · Asia/Shanghai · 2026-03-28' },
   ])('labels the attendance timezone and its source before times are typed %#', async ({ provenance, label }) => {
     installAttendanceMock({ targetProvenance: provenance })
     await mountReports()

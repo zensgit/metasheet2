@@ -23,21 +23,25 @@ describe('attendanceTimezones', () => {
     expect(formatTimezoneLabel('Europe/Berlin', at, 'zh')).toBe('UTC+02:00 · 柏林')
   })
 
-  it('formats UTC offsets for supported timezones', () => {
-    expect(formatTimezoneOffsetLabel('UTC')).toBe('UTC+00:00')
-    expect(formatTimezoneOffsetLabel('Asia/Shanghai')).toBe('UTC+08:00')
+  it('formats offsets without UTC or GMT letters', () => {
+    expect(formatTimezoneOffsetLabel('UTC')).toBe('+00:00')
+    expect(formatTimezoneOffsetLabel('Etc/UTC')).toBe('+00:00')
+    expect(formatTimezoneOffsetLabel('Etc/GMT-7')).toBe('+07:00')
+    expect(formatTimezoneOffsetLabel('Asia/Shanghai')).toBe('+08:00')
   })
 
-  it('builds timezone labels with UTC offsets', () => {
-    expect(formatTimezoneOptionLabel('Asia/Shanghai')).toBe('Asia/Shanghai (UTC+08:00)')
-    expect(formatTimezoneOptionLabel('Asia/Shanghai', new Date('2026-06-01T00:00:00Z'), 'zh')).toBe('北京 (UTC+08:00)')
-    expect(formatTimezoneOptionLabel('Asia/Taipei', new Date('2026-06-01T00:00:00Z'), 'zh')).toBe('台北 (UTC+08:00)')
+  it('builds offset-first timezone labels, and offset-only labels when the id has no place', () => {
+    expect(formatTimezoneOptionLabel('Asia/Shanghai')).toBe('+08:00 · Asia/Shanghai')
+    expect(formatTimezoneOptionLabel('Asia/Shanghai', new Date('2026-06-01T00:00:00Z'), 'zh')).toBe('+08:00 · 北京')
+    expect(formatTimezoneOptionLabel('Asia/Taipei', new Date('2026-06-01T00:00:00Z'), 'zh')).toBe('+08:00 · 台北')
+    expect(formatTimezoneOptionLabel('UTC')).toBe('+00:00')
+    expect(formatTimezoneOptionLabel('Etc/GMT-7', new Date('2026-06-01T00:00:00Z'), 'zh')).toBe('+07:00')
 
     const options = buildTimezoneOptionEntries('Asia/Shanghai')
     const selected = options.find((item) => item.value === 'Asia/Shanghai')
     expect(selected).toEqual({
       value: 'Asia/Shanghai',
-      label: 'Asia/Shanghai (UTC+08:00)',
+      label: '+08:00 · Asia/Shanghai',
     })
   })
 
@@ -73,14 +77,14 @@ describe('attendanceTimezones', () => {
   })
 
   it('matches a timezone choice by offset equality or by city and IANA text', () => {
-    const shanghai = { value: 'Asia/Shanghai', label: '北京 (UTC+08:00)' }
-    const kolkata = { value: 'Asia/Kolkata', label: '加尔各答 (UTC+05:30)' }
+    const shanghai = { value: 'Asia/Shanghai', label: '+08:00 · 北京' }
+    const kolkata = { value: 'Asia/Kolkata', label: '+05:30 · 加尔各答' }
     expect(timezoneChoiceMatchesQuery(shanghai, '+8')).toBe(true)
     expect(timezoneChoiceMatchesQuery(shanghai, 'UTC+8')).toBe(true)
     expect(timezoneChoiceMatchesQuery(shanghai, '8')).toBe(true)
     expect(timezoneChoiceMatchesQuery(kolkata, '+5:30')).toBe(true)
     expect(timezoneChoiceMatchesQuery(shanghai, '8')).toBe(true)
-    expect(timezoneChoiceMatchesQuery({ value: 'Pacific/Kiritimati', label: 'UTC+14:00' }, '8')).toBe(false)
+    expect(timezoneChoiceMatchesQuery({ value: 'Pacific/Kiritimati', label: '+14:00' }, '8')).toBe(false)
     expect(timezoneChoiceMatchesQuery(shanghai, '北京')).toBe(true)
     expect(timezoneChoiceMatchesQuery(shanghai, 'shanghai')).toBe(true)
     expect(timezoneChoiceMatchesQuery(shanghai, 'Not/AZone')).toBe(false)
@@ -99,8 +103,8 @@ describe('attendanceTimezones', () => {
 
 describe('AttendanceTimezoneSelect', () => {
   const options = [
-    { value: 'Asia/Shanghai', label: 'UTC+08:00 · 北京', offsetMinutes: 480 },
-    { value: 'America/New_York', label: 'UTC-05:00 · 纽约', offsetMinutes: -300 },
+    { value: 'Asia/Shanghai', label: '+08:00 · 北京', offsetMinutes: 480 },
+    { value: 'America/New_York', label: '-05:00 · 纽约', offsetMinutes: -300 },
   ]
 
   async function mount(modelValue = 'Asia/Shanghai') {
@@ -124,7 +128,7 @@ describe('AttendanceTimezoneSelect', () => {
     const input = container.querySelector<HTMLInputElement>('#policy-timezone')!
     expect(field.querySelector('select')).toBeNull()
     expect(field.querySelectorAll('input')).toHaveLength(1)
-    expect(input.value).toBe('UTC+08:00 · 北京')
+    expect(input.value).toBe('+08:00 · 北京')
     expect(input.getAttribute('data-attendance-timezone-value')).toBe('Asia/Shanghai')
 
     input.dispatchEvent(new Event('focus'))
@@ -132,11 +136,11 @@ describe('AttendanceTimezoneSelect', () => {
     input.dispatchEvent(new Event('input'))
     await nextTick()
     const labels = Array.from(container.querySelectorAll('[data-attendance-timezone-option]')).map(item => item.textContent?.trim())
-    expect(labels).toEqual(['UTC+08:00 · 北京'])
+    expect(labels).toEqual(['+08:00 · 北京'])
     ;(container.querySelector('[data-attendance-timezone-option]') as HTMLButtonElement).click()
     await nextTick()
     expect(updates).toContain('Asia/Shanghai')
-    expect(input.value).toBe('UTC+08:00 · 北京')
+    expect(input.value).toBe('+08:00 · 北京')
     expect(container.querySelector('[data-attendance-timezone-menu]')).toBeNull()
 
     app.unmount()

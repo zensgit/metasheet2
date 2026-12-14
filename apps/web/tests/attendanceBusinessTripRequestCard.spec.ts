@@ -66,15 +66,15 @@ describe('business trip destination timezone form', () => {
   it('shows both unique destination offsets before submitting', async () => {
     const f = fixture()
     await f.fill()
-    expect(f.root.querySelector('[data-trip-offset="startAt"]')?.textContent).toContain('UTC+08:00')
-    expect(f.root.querySelector('[data-trip-offset="endAt"]')?.textContent).toContain('UTC+08:00')
+    expect(f.root.querySelector('[data-trip-offset="startAt"]')?.textContent).toContain('+08:00')
+    expect(f.root.querySelector('[data-trip-offset="endAt"]')?.textContent).toContain('+08:00')
     expect(send).not.toHaveBeenCalled()
   })
   it('shows the actual offset independently at each endpoint across a DST change', async () => {
     const f = fixture()
     await f.fill('America/New_York', '2026-07-01T09:00', '2026-12-01T18:00')
-    expect(f.root.querySelector('[data-trip-offset="startAt"]')?.textContent).toContain('UTC-04:00')
-    expect(f.root.querySelector('[data-trip-offset="endAt"]')?.textContent).toContain('UTC-05:00')
+    expect(f.root.querySelector('[data-trip-offset="startAt"]')?.textContent).toContain('-04:00')
+    expect(f.root.querySelector('[data-trip-offset="endAt"]')?.textContent).toContain('-05:00')
     expect(send).not.toHaveBeenCalled()
   })
   it('posts exact destination UTC endpoints through the dedicated route', async () => {

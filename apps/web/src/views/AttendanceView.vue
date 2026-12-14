@@ -812,7 +812,7 @@
                 :step="recordRequestPrefill ? 0.001 : 60"
               />
               <small v-if="recordRequestPrefill" class="attendance__field-hint" data-record-request-timezone>
-                {{ requestTimezone.target.value?.timezone }}
+                {{ requestTimezoneFieldLabel }}
               </small>
             </label>
             <label v-if="!isShiftSwapRequest" class="attendance__field" for="attendance-request-out">
@@ -825,7 +825,7 @@
                 :step="recordRequestPrefill ? 0.001 : 60"
               />
               <small v-if="recordRequestPrefill" class="attendance__field-hint" data-record-request-timezone>
-                {{ requestTimezone.target.value?.timezone }}
+                {{ requestTimezoneFieldLabel }}
               </small>
             </label>
             <p v-if="recordRequestPrefill" class="attendance__field-hint attendance__field--full" data-record-request-time-policy>
@@ -10683,7 +10683,7 @@ import {
   resolveAttendanceDefaultRuleTimezonePrefill,
   type AttendanceDefaultRuleState,
 } from './attendance/attendanceDefaultRuleSource'
-import { isAttendanceInternalTimezone } from './attendance/attendanceTimezones'
+import { formatTimezoneOptionLabel, isAttendanceInternalTimezone } from './attendance/attendanceTimezones'
 import { resolveAttendanceOverviewAttention } from './attendance/attendanceOverviewPriority'
 import {
   buildCalendarPolicyOverrideDiagnostics,
@@ -10900,7 +10900,7 @@ import {
 } from './attendance/attendanceProvisionRolePermissions'
 import { provideAttendanceSessionGuard } from '../composables/useAttendanceSessionGuard'
 import { readErrorMessage } from '../utils/error'
-import { buildTimezoneOptions, formatTimezoneLabel } from '../utils/timezones'
+import { buildTimezoneOptions } from '../utils/timezones'
 import {
   formatAttendanceClockTime,
   formatAttendanceDateKey,
@@ -10919,6 +10919,7 @@ import { parseAttendanceCurrentTimeContext, currentAttendanceTimezone } from './
 import {
   attendanceDayTimezoneLabel,
   attendanceShiftVsDayTimezoneLabel,
+  formatAttendanceZoneLabel,
   parseAttendanceDayTimeContext,
   sameAttendanceTimezone,
   type AttendanceDayTimeContext,
@@ -12562,7 +12563,8 @@ const heroClockTimezone = computed(() => {
     employee_override: tr('Employee configuration', '员工配置'),
     calculation_group: tr('Attendance group', '考勤组'),
   }
-  const label = tr(`Attendance timezone: ${zone}`, `考勤时区：${zone}`) + ' · ' + sources[context.timezoneSource]
+  const zoneLabel = formatTimezoneOptionLabel(zone, new Date(), isZh.value ? 'zh' : 'en')
+  const label = tr(`Attendance timezone: ${zoneLabel}`, `考勤时区：${zoneLabel}`) + ' · ' + sources[context.timezoneSource]
   const boundary = context.nextEffectiveBoundary ? formatAttendanceDateTime(context.nextEffectiveBoundary, isZh.value ? 'zh-CN' : 'en-US', zone) : null
   return boundary ? label + ' · ' + tr(`Refresh at ${boundary}`, `生效边界：${boundary}`) : label
 })
@@ -12876,6 +12878,10 @@ function attendanceTimezoneOptions(savedValue?: string | null) {
     new Date(),
     isZh.value ? 'zh' : 'en',
   ).filter((option) => !isAttendanceInternalTimezone(option.value) || option.value === normalizedSaved)
+    .map((option) => ({
+      ...option,
+      label: formatTimezoneOptionLabel(option.value, new Date(), isZh.value ? 'zh' : 'en'),
+    }))
 }
 const setupTemplateTimezoneOptions = computed(() => attendanceTimezoneOptions(setupTemplateDialog.value?.timezoneChoice))
 const reportDigestTimezoneOptions = computed(() => attendanceTimezoneOptions(reportDigestPolicyForm.timezone))
@@ -12949,8 +12955,12 @@ const overviewRefreshTimezoneContextHint = computed(() =>
 const calendarTimezoneContextHint = computed(() =>
   `${tr('Calendar timezone context', '日历时区上下文')}: ${overviewTimezoneLabel.value}`
 )
+const requestTimezoneFieldLabel = computed(() => {
+  const target = requestTimezone.target.value
+  return target ? formatAttendanceZoneLabel(target.timezone, target.workDate, isZh.value) : ''
+})
 const requestTimezoneContextHint = computed(() =>
-  `${tr('Request timezone context', '申请时区上下文')}: ${requestTimezone.target.value?.timezone ?? tr('Awaiting attendance timezone confirmation', '等待确认考勤时区')}`
+  `${tr('Request timezone context', '申请时区上下文')}: ${requestTimezoneFieldLabel.value || tr('Awaiting attendance timezone confirmation', '等待确认考勤时区')}`
 )
 const summaryTimezoneContextHint = computed(() =>
   `${tr('Summary timezone context', '汇总时区上下文')}: ${overviewTimezoneLabel.value}`
@@ -17966,7 +17976,7 @@ function formatDate(value: string | null | undefined): string {
 }
 
 function displayTimezone(value: string | null | undefined): string {
-  return formatTimezoneLabel(value, new Date(), isZh.value ? 'zh' : 'en')
+  return formatTimezoneOptionLabel(value, new Date(), isZh.value ? 'zh' : 'en')
 }
 
 function formatStatus(value: string): string {
@@ -18239,7 +18249,12 @@ function formatPunchEventType(value: string | null | undefined): string {
 }
 
 function formatPunchEventMeta(item: AttendancePunchEvent): string {
-  const parts = [item.source, item.timezone, item.location]
+  const zone = String(item.timezone || '').trim()
+  const at = item.occurredAt ? new Date(item.occurredAt) : new Date()
+  const zoneLabel = zone
+    ? formatTimezoneOptionLabel(zone, Number.isNaN(at.getTime()) ? new Date() : at, isZh.value ? 'zh' : 'en')
+    : ''
+  const parts = [item.source, zoneLabel, item.location]
     .map(value => String(value || '').trim())
     .filter(Boolean)
   return parts.join(' · ')

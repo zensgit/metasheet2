@@ -8006,11 +8006,11 @@ describe('Attendance admin regressions', () => {
       expect(timezoneLines(section)).toEqual([
         {
           state: 'different',
-          text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: UTC+00:00 · UTC, source: System default (multi-timezone off)',
+          text: 'Shift setting: +08:00 · Asia/Taipei; attendance that day: +00:00, source: System default (multi-timezone off)',
         },
         {
           state: 'unavailable',
-          text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable',
+          text: 'Shift setting: +08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable',
         },
       ])
 
@@ -8023,8 +8023,8 @@ describe('Attendance admin regressions', () => {
       releaseUserB!()
       await flushUi(8)
       expect(timezoneLines(section)).toEqual([
-        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
-        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: +08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: +08:00 · Asia/Taipei, source: Attendance group' },
       ])
 
       // Clearing the employee leaves the preview rows but no employee zone under them.
@@ -8048,8 +8048,8 @@ describe('Attendance admin regressions', () => {
 
       const section = await openAssignmentPreview('user-a')
       expect(timezoneLines(section)).toEqual([
-        { state: 'unavailable', text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable' },
-        { state: 'unavailable', text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable' },
+        { state: 'unavailable', text: 'Shift setting: +08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable' },
+        { state: 'unavailable', text: 'Shift setting: +08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable' },
       ])
     })
 
@@ -8089,8 +8089,8 @@ describe('Attendance admin regressions', () => {
       selectUserPicker(section, '#attendance-assignment-user-id', 'user-b')
       await flushUi(8)
       const userBLines = [
-        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
-        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: +08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: +08:00 · Asia/Taipei, source: Attendance group' },
       ]
       expect(timezoneLines(section)).toEqual(userBLines)
 
@@ -8197,8 +8197,8 @@ describe('Attendance admin regressions', () => {
       // Same employee and dates: without invalidation the cached read would still say multi-timezone off.
       expect(userACalls).toBe(2)
       expect(timezoneLines(section)).toEqual([
-        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
-        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: +08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: +08:00 · Asia/Taipei, source: Attendance group' },
       ])
     })
 
@@ -10235,7 +10235,7 @@ describe('Attendance admin regressions', () => {
     await flushUi(8)
     expect(ruleRequests.some(request => request.method === 'PUT')).toBe(true)
     expect(line().dataset.source).toBe('stored')
-    expect(line().textContent).toMatch(/^Saved: UTC\+08:00/)
+    expect(line().textContent).toMatch(/^Saved: \+08:00/)
   })
 
   it('default rule: the timezone line says whether a default rule is saved, borrowed, or the built-in UTC fallback', async () => {
@@ -10303,7 +10303,7 @@ describe('Attendance admin regressions', () => {
     await flushUi(8)
     expect(line().dataset.source).toBe('borrowed')
     expect(line().textContent).toContain("prefilled from the platform default organization's rule")
-    expect(line().textContent).toContain('UTC+08:00')
+    expect(line().textContent).toContain('+08:00')
     expect(line().textContent).toContain("New punches need this organization's own default rule")
 
     // A successful save makes the organization's own rule the saved one.
@@ -10311,7 +10311,7 @@ describe('Attendance admin regressions', () => {
     await flushUi(8)
     expect(ruleRequests.some(request => request.method === 'PUT')).toBe(true)
     expect(line().dataset.source).toBe('stored')
-    expect(line().textContent).toMatch(/^Saved: UTC\+08:00/)
+    expect(line().textContent).toMatch(/^Saved: \+08:00/)
 
     // A known timezone refusal on save says why, and keeps the saved state as it was.
     savePut = 'refuse'

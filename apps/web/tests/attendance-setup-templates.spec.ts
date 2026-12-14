@@ -1365,8 +1365,8 @@ const DIALOG_PRISTINE_SHIFT = {
   workingDays: '1,2,3,4,5',
 }
 const DIALOG_TIMEZONE_OPTIONS = [
-  { value: 'Asia/Shanghai', label: 'UTC+08:00 · Asia/Shanghai' },
-  { value: 'America/New_York', label: 'UTC-05:00 · America/New_York' },
+  { value: 'Asia/Shanghai', label: '+08:00 · Asia/Shanghai' },
+  { value: 'America/New_York', label: '-05:00 · America/New_York' },
 ]
 
 interface DialogScenario {

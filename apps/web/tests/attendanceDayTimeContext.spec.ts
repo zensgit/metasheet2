@@ -16,7 +16,7 @@ describe('per-day attendance timezone context', () => {
   it('binds the complete context to the exact calendar date', () => {
     const parsed = parseAttendanceDayTimeContext(context, '2026-04-15')
     expect(parsed).toEqual(context)
-    expect(attendanceDayTimezoneLabel(parsed, false)).toBe('Attendance timezone: Asia/Singapore · Approved business trip')
+    expect(attendanceDayTimezoneLabel(parsed, false)).toBe('Attendance timezone: +08:00 · Asia/Singapore · Approved business trip')
     expect(parseAttendanceDayTimeContext(context, '2026-04-16')).toBeNull()
   })
   it('preserves legacy history without inventing a fingerprint or revision', () => {
@@ -24,7 +24,7 @@ describe('per-day attendance timezone context', () => {
       policyVersion: null, contextFingerprint: null, frozen: true }
     expect(parseAttendanceDayTimeContext(legacy, '2026-04-15')).toEqual(legacy)
     expect(attendanceDayTimezoneLabel(parseAttendanceDayTimeContext(legacy, '2026-04-15'), true))
-      .toBe('考勤时区：Asia/Singapore · 历史记录（来源版本未知） · 已保存的班次')
+      .toBe('考勤时区：+08:00 · 新加坡 · 历史记录（来源版本未知） · 已保存的班次')
   })
   it.each([
     { effectiveTimezone: 'Invalid/Zone' }, { effectiveTimezone: ' Asia/Singapore' },
@@ -53,25 +53,25 @@ describe("shift timezone vs the day's effective attendance timezone", () => {
     const context = day({})
     expect(context).not.toBeNull()
     expect(attendanceShiftVsDayTimezoneLabel('Asia/Taipei', context, true))
-      .toBe('班次设置：UTC+08:00 · 台北；当天考勤：UTC+00:00 · UTC，来自系统默认（多时区未启用）')
+      .toBe('班次设置：+08:00 · 台北；当天考勤：+00:00，来自系统默认（多时区未启用）')
     expect(attendanceShiftVsDayTimezoneLabel('Asia/Taipei', context, false))
-      .toBe('Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: UTC+00:00 · UTC, source: System default (multi-timezone off)')
+      .toBe('Shift setting: +08:00 · Asia/Taipei; attendance that day: +00:00, source: System default (multi-timezone off)')
   })
 
   it('merges into one label when the zones are equal, without the default-only note under multi-timezone', () => {
     const context = day({ effectiveTimezone: 'Asia/Taipei', timezoneSource: 'calculation_group', mode: 'multi_timezone', policyVersion: 3 })
     expect(context).not.toBeNull()
     expect(attendanceShiftVsDayTimezoneLabel('Asia/Taipei', context, true))
-      .toBe('班次设置与当天考勤时区一致：UTC+08:00 · 台北，来自考勤组')
+      .toBe('班次设置与当天考勤时区一致：+08:00 · 台北，来自考勤组')
     expect(attendanceShiftVsDayTimezoneLabel('Asia/Taipei', context, false))
-      .toBe('Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group')
+      .toBe('Shift setting and attendance that day use the same timezone: +08:00 · Asia/Taipei, source: Attendance group')
   })
 
   it("says the day's zone is unavailable instead of guessing when the context is missing", () => {
     expect(attendanceShiftVsDayTimezoneLabel('Asia/Taipei', null, true, '2026-04-15'))
-      .toBe('班次设置：UTC+08:00 · 台北；当天考勤：无法读取当天考勤时区')
+      .toBe('班次设置：+08:00 · 台北；当天考勤：无法读取当天考勤时区')
     expect(attendanceShiftVsDayTimezoneLabel('Asia/Taipei', null, false, '2026-04-15'))
-      .toBe('Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable')
+      .toBe('Shift setting: +08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable')
   })
 
   it.each(['UTC', 'Etc/UTC', 'Etc/GMT', 'GMT'])('treats the UTC alias %s as the same zone as UTC', (alias) => {
@@ -82,7 +82,7 @@ describe("shift timezone vs the day's effective attendance timezone", () => {
 
   it('says the shift zone is unknown when the shift has none (or is unresolved)', () => {
     expect(attendanceShiftVsDayTimezoneLabel(null, day({}), true))
-      .toBe('班次设置：未知；当天考勤：UTC+00:00 · UTC，来自系统默认（多时区未启用）')
+      .toBe('班次设置：未知；当天考勤：+00:00，来自系统默认（多时区未启用）')
     expect(attendanceShiftVsDayTimezoneLabel('  ', null, false, '2026-04-15'))
       .toBe('Shift setting: unknown; attendance that day: attendance timezone unavailable')
   })
@@ -92,7 +92,7 @@ describe("shift timezone vs the day's effective attendance timezone", () => {
     expect(sameAttendanceTimezone('', '')).toBe(false)
     const context = day({ effectiveTimezone: 'Asia/Shanghai', timezoneSource: 'employee_override', mode: 'multi_timezone', policyVersion: 1 })
     expect(attendanceShiftVsDayTimezoneLabel('Asia/Taipei', context, true))
-      .toBe('班次设置：UTC+08:00 · 台北；当天考勤：UTC+08:00 · 北京，来自员工配置')
+      .toBe('班次设置：+08:00 · 台北；当天考勤：+08:00 · 北京，来自员工配置')
   })
 
   it('names only the closed source vocabulary and adds the default-only note only for default_only', () => {
@@ -116,7 +116,7 @@ describe('shift vs day timezone: canonical zones and the work-date anchor', () =
   it('treats a link and its canonical zone as the same zone', () => {
     expect(sameAttendanceTimezone('US/Eastern', 'America/New_York')).toBe(true)
     expect(attendanceShiftVsDayTimezoneLabel('US/Eastern', day('2026-07-01', 'America/New_York'), false))
-      .toBe('Shift setting and attendance that day use the same timezone: UTC-04:00 · America/New_York, source: Attendance group')
+      .toBe('Shift setting and attendance that day use the same timezone: -04:00 · America/New_York, source: Attendance group')
   })
 
   it.each([
@@ -151,13 +151,13 @@ describe('shift vs day timezone: canonical zones and the work-date anchor', () =
     expect(formatTimezoneLabel('America/New_York', new Date('2026-03-08T05:30:00.000Z'), 'en'))
       .toBe('UTC-05:00 · America/New_York')
     expect(attendanceShiftVsDayTimezoneLabel('Asia/Taipei', day('2026-03-08', 'America/New_York'), false))
-      .toBe('Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: UTC-05:00→UTC-04:00 · America/New_York, source: Attendance group')
+      .toBe('Shift setting: +08:00 · Asia/Taipei; attendance that day: -05:00→-04:00 · America/New_York, source: Attendance group')
   })
 
   it('does not write its work-date offsets into the shared label cache on a DST end day', () => {
     // 2026-11-01 New York returns to EST at 06:00Z: 05:30Z is still EDT.
     expect(attendanceShiftVsDayTimezoneLabel('America/New_York', null, false, '2026-11-01'))
-      .toBe('Shift setting: UTC-04:00→UTC-05:00 · America/New_York; attendance that day: attendance timezone unavailable')
+      .toBe('Shift setting: -04:00→-05:00 · America/New_York; attendance that day: attendance timezone unavailable')
     expect(formatTimezoneLabel('America/New_York', new Date('2026-11-01T05:30:00.000Z'), 'en'))
       .toBe('UTC-04:00 · America/New_York')
   })
@@ -196,63 +196,63 @@ describe('shift vs day timezone: both offsets on a DST transition day', () => {
 
   it('shows start→end offsets on the New York DST start day, on the day side, the shift side and the merged label', () => {
     expect(dayLabel('2026-03-08', 'America/New_York', true))
-      .toBe('班次设置：UTC+08:00 · 台北；当天考勤：UTC-05:00→UTC-04:00 · 纽约，来自考勤组')
+      .toBe('班次设置：+08:00 · 台北；当天考勤：-05:00→-04:00 · 纽约，来自考勤组')
     expect(shiftLabel('2026-03-08', 'America/New_York', true))
-      .toBe('班次设置：UTC-05:00→UTC-04:00 · 纽约；当天考勤：无法读取当天考勤时区')
+      .toBe('班次设置：-05:00→-04:00 · 纽约；当天考勤：无法读取当天考勤时区')
     expect(mergedLabel('2026-03-08', 'America/New_York', true))
-      .toBe('班次设置与当天考勤时区一致：UTC-05:00→UTC-04:00 · 纽约，来自考勤组')
+      .toBe('班次设置与当天考勤时区一致：-05:00→-04:00 · 纽约，来自考勤组')
     expect(mergedLabel('2026-03-08', 'America/New_York', false))
-      .toBe('Shift setting and attendance that day use the same timezone: UTC-05:00→UTC-04:00 · America/New_York, source: Attendance group')
+      .toBe('Shift setting and attendance that day use the same timezone: -05:00→-04:00 · America/New_York, source: Attendance group')
   })
 
   it('shows start→end offsets on the New York DST end day', () => {
     expect(dayLabel('2026-11-01', 'America/New_York', true))
-      .toBe('班次设置：UTC+08:00 · 台北；当天考勤：UTC-04:00→UTC-05:00 · 纽约，来自考勤组')
+      .toBe('班次设置：+08:00 · 台北；当天考勤：-04:00→-05:00 · 纽约，来自考勤组')
     expect(shiftLabel('2026-11-01', 'America/New_York', false))
-      .toBe('Shift setting: UTC-04:00→UTC-05:00 · America/New_York; attendance that day: attendance timezone unavailable')
+      .toBe('Shift setting: -04:00→-05:00 · America/New_York; attendance that day: attendance timezone unavailable')
     expect(mergedLabel('2026-11-01', 'America/New_York', true))
-      .toBe('班次设置与当天考勤时区一致：UTC-04:00→UTC-05:00 · 纽约，来自考勤组')
+      .toBe('班次设置与当天考勤时区一致：-04:00→-05:00 · 纽约，来自考勤组')
   })
 
   it('shows start→end offsets for a Southern-hemisphere zone, where the year runs the other way', () => {
     // Sydney leaves DST on 2026-04-05 (+11 → +10) and enters it on 2026-10-04 (+10 → +11).
     expect(dayLabel('2026-04-05', 'Australia/Sydney', true))
-      .toBe('班次设置：UTC+08:00 · 台北；当天考勤：UTC+11:00→UTC+10:00 · 悉尼，来自考勤组')
+      .toBe('班次设置：+08:00 · 台北；当天考勤：+11:00→+10:00 · 悉尼，来自考勤组')
     expect(dayLabel('2026-10-04', 'Australia/Sydney', false))
-      .toBe('Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: UTC+10:00→UTC+11:00 · Australia/Sydney, source: Attendance group')
+      .toBe('Shift setting: +08:00 · Asia/Taipei; attendance that day: +10:00→+11:00 · Australia/Sydney, source: Attendance group')
     expect(mergedLabel('2026-10-04', 'Australia/Sydney', true))
-      .toBe('班次设置与当天考勤时区一致：UTC+10:00→UTC+11:00 · 悉尼，来自考勤组')
+      .toBe('班次设置与当天考勤时区一致：+10:00→+11:00 · 悉尼，来自考勤组')
   })
 
   it.each([
-    ['2026-03-07', 'America/New_York', 'UTC-05:00 · America/New_York'],
-    ['2026-03-09', 'America/New_York', 'UTC-04:00 · America/New_York'],
-    ['2026-10-31', 'America/New_York', 'UTC-04:00 · America/New_York'],
-    ['2026-11-02', 'America/New_York', 'UTC-05:00 · America/New_York'],
-    ['2026-04-04', 'Australia/Sydney', 'UTC+11:00 · Australia/Sydney'],
-    ['2026-04-06', 'Australia/Sydney', 'UTC+10:00 · Australia/Sydney'],
-    ['2026-10-03', 'Australia/Sydney', 'UTC+10:00 · Australia/Sydney'],
-    ['2026-10-05', 'Australia/Sydney', 'UTC+11:00 · Australia/Sydney'],
-    ['2026-07-01', 'Asia/Taipei', 'UTC+08:00 · Asia/Taipei'],
+    ['2026-03-07', 'America/New_York', '-05:00 · America/New_York'],
+    ['2026-03-09', 'America/New_York', '-04:00 · America/New_York'],
+    ['2026-10-31', 'America/New_York', '-04:00 · America/New_York'],
+    ['2026-11-02', 'America/New_York', '-05:00 · America/New_York'],
+    ['2026-04-04', 'Australia/Sydney', '+11:00 · Australia/Sydney'],
+    ['2026-04-06', 'Australia/Sydney', '+10:00 · Australia/Sydney'],
+    ['2026-10-03', 'Australia/Sydney', '+10:00 · Australia/Sydney'],
+    ['2026-10-05', 'Australia/Sydney', '+11:00 · Australia/Sydney'],
+    ['2026-07-01', 'Asia/Taipei', '+08:00 · Asia/Taipei'],
   ])('keeps the single offset on %s in %s, a day without a change', (date, zone, expected) => {
     expect(shiftLabel(date, zone, false))
       .toBe(`Shift setting: ${expected}; attendance that day: attendance timezone unavailable`)
     expect(attendanceShiftVsDayTimezoneLabel('UTC', day(date, zone), false))
-      .toBe(`Shift setting: UTC+00:00 · UTC; attendance that day: ${expected}, source: Attendance group`)
+      .toBe(`Shift setting: +00:00; attendance that day: ${expected}, source: Attendance group`)
   })
 
   it.each(['2026-03-08', '2026-11-01', '2026-04-05', '2026-10-04', '2026-07-01'])('keeps UTC at one offset on %s', (date) => {
-    expect(mergedLabel(date, 'UTC', true)).toBe('班次设置与当天考勤时区一致：UTC+00:00 · UTC，来自考勤组')
+    expect(mergedLabel(date, 'UTC', true)).toBe('班次设置与当天考勤时区一致：+00:00，来自考勤组')
     expect(shiftLabel(date, 'Etc/UTC', false))
-      .toBe('Shift setting: UTC+00:00 · Etc/UTC; attendance that day: attendance timezone unavailable')
+      .toBe('Shift setting: +00:00; attendance that day: attendance timezone unavailable')
   })
 
   it('keeps one offset when there is no usable work date to take a day from', () => {
     // UTC, so the "now" fallback cannot change the expected text.
     expect(attendanceShiftVsDayTimezoneLabel('UTC', null, false))
-      .toBe('Shift setting: UTC+00:00 · UTC; attendance that day: attendance timezone unavailable')
+      .toBe('Shift setting: +00:00; attendance that day: attendance timezone unavailable')
     expect(attendanceShiftVsDayTimezoneLabel('UTC', null, true, '2026-13-45'))
-      .toBe('班次设置：UTC+00:00 · UTC；当天考勤：无法读取当天考勤时区')
+      .toBe('班次设置：+00:00；当天考勤：无法读取当天考勤时区')
   })
 
   const shiftSide = (label: string) => `Shift setting: ${label}; attendance that day: attendance timezone unavailable`
@@ -260,66 +260,66 @@ describe('shift vs day timezone: both offsets on a DST transition day', () => {
   it('splits only the day that really has both offsets when the change is at local midnight', () => {
     // Santiago enters DST at 24:00 on 2026-09-05: the clock goes straight to 01:00 on the 6th, so
     // neither day has both offsets.
-    expect(shiftLabel('2026-09-05', 'America/Santiago', false)).toBe(shiftSide('UTC-04:00 · America/Santiago'))
-    expect(shiftLabel('2026-09-06', 'America/Santiago', false)).toBe(shiftSide('UTC-03:00 · America/Santiago'))
+    expect(shiftLabel('2026-09-05', 'America/Santiago', false)).toBe(shiftSide('-04:00 · America/Santiago'))
+    expect(shiftLabel('2026-09-06', 'America/Santiago', false)).toBe(shiftSide('-03:00 · America/Santiago'))
     // It leaves DST at 24:00 on 2026-04-04: the 23:00 hour of the 4th repeats on the new offset,
     // so the day before the change is the split one and the change day itself is not.
-    expect(shiftLabel('2026-04-04', 'America/Santiago', false)).toBe(shiftSide('UTC-03:00→UTC-04:00 · America/Santiago'))
-    expect(shiftLabel('2026-04-05', 'America/Santiago', false)).toBe(shiftSide('UTC-04:00 · America/Santiago'))
+    expect(shiftLabel('2026-04-04', 'America/Santiago', false)).toBe(shiftSide('-03:00→-04:00 · America/Santiago'))
+    expect(shiftLabel('2026-04-05', 'America/Santiago', false)).toBe(shiftSide('-04:00 · America/Santiago'))
   })
 
   it('does not split the day when the clock jumps forward onto the next midnight', () => {
     // Pyongyang went from +08:30 to +09:00 at 23:30 on 2018-05-04, straight to 00:00 on the 5th:
     // the 4th is short but all on the old offset, the 5th all on the new one.
-    expect(shiftLabel('2018-05-04', 'Asia/Pyongyang', false)).toBe(shiftSide('UTC+08:30 · Asia/Pyongyang'))
-    expect(shiftLabel('2018-05-05', 'Asia/Pyongyang', false)).toBe(shiftSide('UTC+09:00 · Asia/Pyongyang'))
+    expect(shiftLabel('2018-05-04', 'Asia/Pyongyang', false)).toBe(shiftSide('+08:30 · Asia/Pyongyang'))
+    expect(shiftLabel('2018-05-05', 'Asia/Pyongyang', false)).toBe(shiftSide('+09:00 · Asia/Pyongyang'))
   })
 
   it('splits a day whose local midnight happens twice (clock goes back just after midnight)', () => {
     // St. John's went from -02:30 to -03:30 at 00:01 on 2010-11-07, back to 23:01 on the 6th: the
     // 7th has one minute on the old offset, and the 6th repeats its last 59 minutes on the new one.
-    expect(shiftLabel('2010-11-07', 'America/St_Johns', false)).toBe(shiftSide('UTC-02:30→UTC-03:30 · America/St_Johns'))
-    expect(shiftLabel('2010-11-06', 'America/St_Johns', false)).toBe(shiftSide('UTC-02:30→UTC-03:30 · America/St_Johns'))
-    expect(shiftLabel('2010-11-05', 'America/St_Johns', false)).toBe(shiftSide('UTC-02:30 · America/St_Johns'))
-    expect(shiftLabel('2010-11-08', 'America/St_Johns', false)).toBe(shiftSide('UTC-03:30 · America/St_Johns'))
+    expect(shiftLabel('2010-11-07', 'America/St_Johns', false)).toBe(shiftSide('-02:30→-03:30 · America/St_Johns'))
+    expect(shiftLabel('2010-11-06', 'America/St_Johns', false)).toBe(shiftSide('-02:30→-03:30 · America/St_Johns'))
+    expect(shiftLabel('2010-11-05', 'America/St_Johns', false)).toBe(shiftSide('-02:30 · America/St_Johns'))
+    expect(shiftLabel('2010-11-08', 'America/St_Johns', false)).toBe(shiftSide('-03:30 · America/St_Johns'))
   })
 
   it('does not split a day because an older offset sat off the minute', () => {
     // Monrovia was -0:44:30 until 00:00 local on 1972-01-07, then +00:00: every instant of the 7th
     // is +00:00. Rounding the old offset to -0:44 would put 30 seconds of it inside the 7th.
-    expect(shiftLabel('1972-01-07', 'Africa/Monrovia', false)).toBe(shiftSide('UTC+00:00 · Africa/Monrovia'))
-    expect(shiftLabel('1972-01-08', 'Africa/Monrovia', false)).toBe(shiftSide('UTC+00:00 · Africa/Monrovia'))
+    expect(shiftLabel('1972-01-07', 'Africa/Monrovia', false)).toBe(shiftSide('+00:00 · Africa/Monrovia'))
+    expect(shiftLabel('1972-01-08', 'Africa/Monrovia', false)).toBe(shiftSide('+00:00 · Africa/Monrovia'))
   })
 
   it('keeps the single label when the two offsets print the same', () => {
     // N'Djamena dropped local mean time (+1:00:12) for +1:00 at the end of 1911-12-31, repeating
-    // the day's last 12 seconds: a real split, but both sides read UTC+01:00.
-    expect(shiftLabel('1911-12-31', 'Africa/Ndjamena', false)).toBe(shiftSide('UTC+01:00 · Africa/Ndjamena'))
+    // the day's last 12 seconds: a real split, but both sides read +01:00.
+    expect(shiftLabel('1911-12-31', 'Africa/Ndjamena', false)).toBe(shiftSide('+01:00 · Africa/Ndjamena'))
   })
 
   it('keeps the single label on a civil date the zone skipped', () => {
     // Apia jumped the date line at the end of 2011-12-29 (-10:00) straight to 2011-12-31 (+14:00).
-    expect(shiftLabel('2011-12-29', 'Pacific/Apia', false)).toBe(shiftSide('UTC-10:00 · Pacific/Apia'))
-    expect(shiftLabel('2011-12-30', 'Pacific/Apia', false)).toBe(shiftSide('UTC+14:00 · Pacific/Apia'))
-    expect(shiftLabel('2011-12-31', 'Pacific/Apia', false)).toBe(shiftSide('UTC+14:00 · Pacific/Apia'))
+    expect(shiftLabel('2011-12-29', 'Pacific/Apia', false)).toBe(shiftSide('-10:00 · Pacific/Apia'))
+    expect(shiftLabel('2011-12-30', 'Pacific/Apia', false)).toBe(shiftSide('+14:00 · Pacific/Apia'))
+    expect(shiftLabel('2011-12-31', 'Pacific/Apia', false)).toBe(shiftSide('+14:00 · Pacific/Apia'))
   })
 
   it('keeps the single label for a work date that is not a calendar date', () => {
     // JS reads 2023-09-31 as October 1, which is Sydney's DST start day; the real date gets the
     // arrow, the impossible one keeps the label it had before.
-    expect(shiftLabel('2023-10-01', 'Australia/Sydney', false)).toBe(shiftSide('UTC+10:00→UTC+11:00 · Australia/Sydney'))
-    expect(shiftLabel('2023-09-31', 'Australia/Sydney', false)).toBe(shiftSide('UTC+11:00 · Australia/Sydney'))
+    expect(shiftLabel('2023-10-01', 'Australia/Sydney', false)).toBe(shiftSide('+10:00→+11:00 · Australia/Sydney'))
+    expect(shiftLabel('2023-09-31', 'Australia/Sydney', false)).toBe(shiftSide('+11:00 · Australia/Sydney'))
     expect(attendanceShiftVsDayTimezoneLabel('Australia/Sydney', null, true, '2023-09-31'))
-      .toBe('班次设置：UTC+11:00 · 悉尼；当天考勤：无法读取当天考勤时区')
+      .toBe('班次设置：+11:00 · 悉尼；当天考勤：无法读取当天考勤时区')
   })
 
   it('compares zones, not offsets: a transition day does not change same/different', () => {
     expect(sameAttendanceTimezone('US/Eastern', 'America/New_York')).toBe(true)
     expect(attendanceShiftVsDayTimezoneLabel('US/Eastern', day('2026-03-08', 'America/New_York'), false))
-      .toBe('Shift setting and attendance that day use the same timezone: UTC-05:00→UTC-04:00 · America/New_York, source: Attendance group')
+      .toBe('Shift setting and attendance that day use the same timezone: -05:00→-04:00 · America/New_York, source: Attendance group')
     // America/Toronto changes at the same instants as New York but is still a different zone.
     expect(sameAttendanceTimezone('America/Toronto', 'America/New_York')).toBe(false)
     expect(attendanceShiftVsDayTimezoneLabel('America/Toronto', day('2026-03-08', 'America/New_York'), false))
-      .toBe('Shift setting: UTC-05:00→UTC-04:00 · America/Toronto; attendance that day: UTC-05:00→UTC-04:00 · America/New_York, source: Attendance group')
+      .toBe('Shift setting: -05:00→-04:00 · America/Toronto; attendance that day: -05:00→-04:00 · America/New_York, source: Attendance group')
   })
 })

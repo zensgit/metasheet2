@@ -1,6 +1,7 @@
 import { timezoneCityLabel } from '../../utils/timezoneCityLabels'
-import { formatUtcOffset, getTimezoneOffsetMinutes, getTimezoneOffsetSeconds } from '../../utils/timezones'
+import { getTimezoneOffsetMinutes, getTimezoneOffsetSeconds } from '../../utils/timezones'
 import { normalizeAttendanceTimeZone } from './attendanceDateTimePresentation'
+import { attendanceZoneHasNoPlace, formatAttendanceOffsetMinutes } from './attendanceTimezones'
 
 export interface AttendanceDayTimeContext {
   targetWorkDate: string
@@ -69,7 +70,8 @@ export function attendanceTimezoneSourcePhrase(source: unknown, mode: unknown, i
 
 export function attendanceDayTimezoneLabel(context: AttendanceDayTimeContext | null, isZh: boolean): string {
   if (!context) return isZh ? '考勤时区不可用' : 'Attendance timezone unavailable'
-  return (isZh ? '考勤时区：' : 'Attendance timezone: ') + context.effectiveTimezone + ' · '
+  return (isZh ? '考勤时区：' : 'Attendance timezone: ')
+    + formatAttendanceZoneLabel(context.effectiveTimezone, context.targetWorkDate, isZh) + ' · '
     + attendanceTimezoneSourceName(context.timezoneSource, isZh)
     + (context.frozen ? (isZh ? ' · 已保存的班次' : ' · Saved shift') : '')
 }
@@ -156,23 +158,40 @@ function offsetChangeInLocalDay(zone: string, dayStartMs: number): { lastBefore:
  * not formatTimezoneLabel, and not cached: that cache is keyed by UTC date and shared with the
  * shift table's "now" label, so on a DST day the two anchors would overwrite each other.
  */
+function zonePlace(zone: string, isZh: boolean): string {
+  if (attendanceZoneHasNoPlace(zone)) return ''
+  return isZh ? (timezoneCityLabel(zone) || zone) : zone
+}
+
+function joinOffsetPlace(offset: string, place: string): string {
+  return place ? `${offset} · ${place}` : offset
+}
+
+/**
+ * Offset-first label for one zone. A work date that an offset change splits shows both sides
+ * (`-05:00→-04:00 · 纽约`). An id with no place (`UTC`, `Etc/GMT-7`) is the offset alone.
+ */
+export function formatAttendanceZoneLabel(zone: string, workDate: string | null, isZh: boolean): string {
+  return zoneLabelAt(zone, workDate, isZh)
+}
+
 function zoneLabelAt(zone: string, workDate: string | null, isZh: boolean): string {
   const dated = workDate && /^\d{4}-\d{2}-\d{2}$/.test(workDate) ? workDate : null
   const anchored = dated ? new Date(dated + 'T12:00:00.000Z') : new Date()
   const at = Number.isFinite(anchored.getTime()) ? anchored : new Date()
   try {
-    const place = isZh ? (timezoneCityLabel(zone) || zone) : zone
+    const place = zonePlace(zone, isZh)
     const dayStartMs = dated ? calendarDayStartMs(dated) : null
     const change = dayStartMs === null ? null : offsetChangeInLocalDay(zone, dayStartMs)
     if (change) {
-      const before = formatUtcOffset(getTimezoneOffsetMinutes(zone, change.lastBefore))
-      const from = formatUtcOffset(getTimezoneOffsetMinutes(zone, change.firstFrom))
+      const before = formatAttendanceOffsetMinutes(getTimezoneOffsetMinutes(zone, change.lastBefore))
+      const from = formatAttendanceOffsetMinutes(getTimezoneOffsetMinutes(zone, change.firstFrom))
       // A change of a few seconds (an old local-mean-time offset) prints the same on both sides.
-      if (before !== from) return `${before}→${from} · ${place}`
+      if (before !== from) return joinOffsetPlace(`${before}→${from}`, place)
     }
-    return `${formatUtcOffset(getTimezoneOffsetMinutes(zone, at))} · ${place}`
+    return joinOffsetPlace(formatAttendanceOffsetMinutes(getTimezoneOffsetMinutes(zone, at)), place)
   } catch {
-    return zone
+    return zonePlace(zone, isZh) || ''
   }
 }
 

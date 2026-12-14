@@ -36,7 +36,7 @@ const query = ref('')
 const activeIndex = ref(0)
 const root = ref<HTMLElement | null>(null)
 
-const searchPlaceholder = computed(() => (isZh.value ? '+8、UTC-5 或城市' : '+8, UTC-5, or a city'))
+const searchPlaceholder = computed(() => (isZh.value ? '+8、-5 或城市' : '+8, -5, or a city'))
 const placeholder = computed(() => (!String(props.modelValue || '').trim() && props.emptyLabel) ? props.emptyLabel : searchPlaceholder.value)
 const queryLabel = computed(() => (isZh.value ? '搜索时区' : 'Search timezones'))
 

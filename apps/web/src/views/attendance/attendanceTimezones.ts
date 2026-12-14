@@ -62,7 +62,7 @@ const TIMEZONE_GROUPS: Array<{
   { id: 'Indian', labelEn: 'Indian Ocean', labelZh: '印度洋' },
   { id: 'Antarctica', labelEn: 'Antarctica', labelZh: '南极洲' },
   { id: 'Arctic', labelEn: 'Arctic', labelZh: '北极' },
-  { id: 'Etc', labelEn: 'Etc / UTC', labelZh: 'Etc / UTC' },
+  { id: 'Etc', labelEn: 'Fixed offsets', labelZh: '固定偏移' },
   { id: 'custom', labelEn: 'Other / custom', labelZh: '其他 / 自定义' },
 ]
 
@@ -101,6 +101,31 @@ export function isAttendanceInternalTimezone(value?: string | null): boolean {
   const normalized = normalizeTimezoneValue(value).toLowerCase()
   return ['utc', 'uct', 'gmt', 'gmt0', 'gmt+0', 'gmt-0', 'greenwich', 'universal', 'zulu'].includes(normalized)
     || normalized.startsWith('etc/')
+}
+
+// Ids that name an offset, not a city. Etc/GMT-7 is POSIX: the sign is reversed, so it is +07:00.
+const OFFSET_ONLY_ZONE_IDS = new Set([
+  'UTC', 'Etc/UTC', 'Etc/GMT', 'GMT',
+  'Etc/UCT', 'UCT', 'Universal', 'Etc/Universal',
+  'Zulu', 'Etc/Zulu',
+  'Etc/GMT0', 'GMT0', 'Etc/GMT+0', 'Etc/GMT-0', 'GMT+0', 'GMT-0',
+  'Greenwich', 'Etc/Greenwich',
+])
+
+export function attendanceZoneHasNoPlace(value?: string | null): boolean {
+  const zone = normalizeTimezoneValue(value)
+  if (!zone) return true
+  if (OFFSET_ONLY_ZONE_IDS.has(zone)) return true
+  return /^(?:Etc\/)?GMT[+-]\d{1,2}$/.test(zone)
+}
+
+/** Minutes east of UTC, written `+07:00` / `-05:30` / `+00:00`. No UTC or GMT letters. */
+export function formatAttendanceOffsetMinutes(offsetMinutes: number): string {
+  const sign = offsetMinutes >= 0 ? '+' : '-'
+  const absolute = Math.abs(offsetMinutes)
+  const hours = String(Math.floor(absolute / 60)).padStart(2, '0')
+  const minutes = String(absolute % 60).padStart(2, '0')
+  return `${sign}${hours}:${minutes}`
 }
 
 function resolveTimezoneGroupId(timezone: string): string {
@@ -144,13 +169,13 @@ export function formatTimezoneOffsetLabel(timezone?: string | null, date = new D
       ?.value
 
     if (!timeZoneName) return ''
-    if (timeZoneName === 'GMT' || timeZoneName === 'UTC') return 'UTC+00:00'
+    if (timeZoneName === 'GMT' || timeZoneName === 'UTC') return '+00:00'
 
     const match = timeZoneName.match(/^(?:GMT|UTC)([+-])(\d{1,2})(?::?(\d{2}))?$/)
     if (!match) return ''
 
     const [, sign, hours, minutes = '00'] = match
-    return `UTC${sign}${hours.padStart(2, '0')}:${minutes.padStart(2, '0')}`
+    return `${sign}${hours.padStart(2, '0')}:${minutes.padStart(2, '0')}`
   } catch {
     return ''
   }
@@ -170,8 +195,9 @@ export function formatTimezoneOptionLabel(
   if (!normalized) return ''
 
   const offsetLabel = formatTimezoneOffsetLabel(normalized, date)
+  if (attendanceZoneHasNoPlace(normalized)) return offsetLabel
   const place = timezonePlaceName(normalized, locale)
-  return offsetLabel ? `${place} (${offsetLabel})` : place
+  return offsetLabel ? `${offsetLabel} · ${place}` : place
 }
 
 export function buildTimezoneOptionEntries(
@@ -242,7 +268,7 @@ export interface TimezoneChoice {
   offsetMinutes?: number
 }
 
-const OFFSET_IN_LABEL = /(?:UTC|GMT)\s*([+-])\s*(\d{1,2})(?::(\d{2}))?/i
+const OFFSET_IN_LABEL = /(?:(?:UTC|GMT)\s*)?([+-])\s*(\d{1,2})(?::(\d{2}))?/i
 
 /** Minutes east of UTC. Null when the text is a city or IANA search, not an offset. */
 export function parseTimezoneOffsetQuery(raw: string): number | null {

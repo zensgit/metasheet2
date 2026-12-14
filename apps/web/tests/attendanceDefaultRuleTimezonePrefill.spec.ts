@@ -4,7 +4,7 @@ import { routerKey } from 'vue-router'
 import AttendanceView from '../src/views/AttendanceView.vue'
 import { apiFetch } from '../src/utils/api'
 import { useLocale } from '../src/composables/useLocale'
-import { formatTimezoneLabel } from '../src/utils/timezones'
+import { formatTimezoneOptionLabel } from '../src/views/attendance/attendanceTimezones'
 import {
   isAttendanceDefaultRulePlaceholderTimezone,
   resolveAttendanceDefaultRuleTimezonePrefill,
@@ -218,7 +218,7 @@ describe('default rule timezone prefill', () => {
 
   it('prefills and saves the browser place zone for the built-in UTC rule', async () => {
     await mountAdmin()
-    const expectedLabel = formatTimezoneLabel('Asia/Bangkok', new Date(), 'zh')
+    const expectedLabel = formatTimezoneOptionLabel('Asia/Bangkok', new Date(), 'zh')
     expect(timezoneField().dataset.attendanceTimezoneValue).toBe('Asia/Bangkok')
     expect(timezoneField().value).toBe(expectedLabel)
     expect(statusLine().textContent?.trim()).toBe(
@@ -315,7 +315,7 @@ describe('default rule timezone prefill', () => {
   it('keeps a stored UTC rule visible and saves it unchanged', async () => {
     ruleGetData = loadedRule('UTC', true)
     await mountAdmin()
-    const expectedLabel = formatTimezoneLabel('UTC', new Date(), 'zh')
+    const expectedLabel = formatTimezoneOptionLabel('UTC', new Date(), 'zh')
     expect(timezoneField().dataset.attendanceTimezoneValue).toBe('UTC')
     expect(timezoneField().value).toBe(expectedLabel)
     expect(await optionValues()).toContain('UTC')

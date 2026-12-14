@@ -139,7 +139,7 @@ describe('Attendance import ops summary', () => {
     expect(planPanel.textContent).toContain('Group sync')
     expect(planPanel.textContent).toContain('auto-create groups')
     expect(planPanel.textContent).toContain('auto-assign members')
-    expect(planPanel.textContent).toContain('UTC+08:00 · Asia/Shanghai')
+    expect(planPanel.textContent).toContain('+08:00 · Asia/Shanghai')
     expect(planPanel.textContent).toContain('Commit token: not prepared yet')
   })
 
