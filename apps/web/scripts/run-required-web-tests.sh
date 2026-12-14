@@ -1707,8 +1707,6 @@ exec npx vitest run \
   approval-comments-client \
   approval-comments-panel \
   approval-common-template-presets \
-  approval-simple-workflow \
-  approval-simple-workflow-people \
   approval-condition-summary \
   approval-date-picker-values \
   approval-detail-field \
@@ -1736,6 +1734,8 @@ exec npx vitest run \
   approval-record-link-picker \
   approval-route-preview-controller \
   approval-route-preview-summary \
+  approval-simple-workflow \
+  approval-simple-workflow-people \
   approval-template-authoring-approval-node-edit \
   approval-template-authoring-canvas-inspector \
   approval-template-authoring-cc-edit \
@@ -1943,13 +1943,13 @@ exec npx vitest run \
   multitable-b4-field-always-readonly \
   multitable-barcode-field \
   multitable-base-local-state \
-  multitable-build-chart-option \
-  multitable-bulk-edit-dialog \
-  multitable-bulk-fill \
+  multitable-batch-config-reuse \
   multitable-batch-push \
   multitable-batch-results \
   multitable-batch-workflow-dry-run \
-  multitable-batch-config-reuse \
+  multitable-build-chart-option \
+  multitable-bulk-edit-dialog \
+  multitable-bulk-fill \
   multitable-button-field-config \
   multitable-button-run-client \
   multitable-calendar-drag-reschedule \
