@@ -632,18 +632,21 @@ describe('TemplateCenterView — i18n retrofit (report item O-8)', () => {
     const root = await mountView()
     expect(root.querySelector('.template-center__header')?.textContent).toContain('审批表单')
     expect(root.querySelector('[data-testid="template-center-new-button"]')?.textContent).toBe('新建表单')
+    expect(root.querySelector('[data-testid="template-center-simple-workflow"]')?.textContent?.trim()).toBe('简易流程配置')
     expect(root.querySelector('[data-tab-pane="all"]')?.getAttribute('data-tab-label')).toBe('全部')
 
     setLocale('en')
     await flushUi()
     expect(root.querySelector('.template-center__header')?.textContent).toContain('Approval Templates')
     expect(root.querySelector('[data-testid="template-center-new-button"]')?.textContent).toBe('New template')
+    expect(root.querySelector('[data-testid="template-center-simple-workflow"]')?.textContent?.trim()).toBe('Simple workflow setup')
     expect(root.querySelector('[data-tab-pane="all"]')?.getAttribute('data-tab-label')).toBe('All')
 
     setLocale('zh-CN')
     await flushUi()
     expect(root.querySelector('.template-center__header')?.textContent).toContain('审批表单')
     expect(root.querySelector('[data-testid="template-center-new-button"]')?.textContent).toBe('新建表单')
+    expect(root.querySelector('[data-testid="template-center-simple-workflow"]')?.textContent?.trim()).toBe('简易流程配置')
     expect(root.querySelector('[data-tab-pane="all"]')?.getAttribute('data-tab-label')).toBe('全部')
   })
 

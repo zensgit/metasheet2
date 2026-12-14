@@ -26,6 +26,7 @@ The **locking test** is the real-DB integration test wired into `.github/workflo
 | ✅ | Channel | Sev | PR | Locking test |
 |---|---|---|---|---|
 | ✅🔒 | `GET /view` + `GET /records/:recordId` data mask | High | #2028 | `multitable-records-read-field-mask` |
+| ✅🔒 | Assistant `GET /view` procurement and BOM rows use the masked read set, then project registered fields only. The test checks the denied field ID, its value and the denied row against a manager's positive control. | High | Qian integration | `business-assistant-view-realdb.test.ts` in `business-assistant-realdb.yml` with session auth and zero skips |
 | ✅🔒 | search / filter / sort **selection** gate | High | #2044 | `multitable-readpath-search-filter-field-mask` |
 | ✅🔒 | `viewConfig.filterInfo` literal echo redaction | Med | #2059 | `multitable-viewconfig-filter-literal-redaction` |
 | ✅🔒 | view-config **re-save guard** (write-back of redacted filters) | Med | #2074 | `multitable-viewconfig-resave-guard` |

@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; connect-src 'none'">
+<title>采购结果对账 · 小千</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f5;color:#1b3231;font:15px/1.6 system-ui,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+header{background:#123b39;color:white}header div,main{width:min(1050px,92%);margin:auto}header div,.line,.tabs,.timer,.stat,.top{display:flex;align-items:center;gap:12px}
+header div{height:62px}header span:last-child{margin-left:auto}header svg{width:29px}header b{font-size:18px}header small{color:#c2dcd5}
+main{padding:30px 0 40px}h1,h2,p{margin:0}h1{font-size:clamp(24px,3vw,32px);letter-spacing:-.03em}h2{font-size:18px}
+small,.hint{font-size:13px}small,.hint,p{color:#536b6a}.hint{line-height:1.75}
+button,input,select{font:inherit;color:inherit;border:1px solid #cbdad7;background:white;border-radius:7px;padding:7px 12px;min-height:40px}
+button,select,input[type=checkbox]{cursor:pointer}button:hover{border-color:#13736a;background:#f2faf8}
+button.primary{color:#fff;background:#11675e;border-color:#11675e;font-weight:600}button.primary:hover{background:#09534b}
+:focus-visible{outline:3px solid #49a9c8;outline-offset:3px}input[type=checkbox]{width:19px;height:19px;min-height:0;accent-color:#117367;vertical-align:middle}
+.tabs{flex-wrap:wrap;gap:8px}.line{flex-wrap:wrap}.tag{background:#dceedf;color:#205947;font-size:13px;padding:3px 9px;border-radius:6px}
+.top{justify-content:space-between;flex-wrap:wrap;margin-bottom:8px}.grid{display:grid;grid-template-columns:1.2fr 1fr;gap:18px;margin-top:22px;align-items:start}
+section{background:white;border:1px solid #dbe4e1;border-radius:13px;overflow:hidden}.pad{padding:20px}.pad+.pad{border-top:1px solid #e4eae8}
+.controls{margin-top:15px;gap:16px}.controls label{display:flex;gap:9px;align-items:center}#size{width:82px}
+table{border-collapse:collapse;width:100%;text-align:center;table-layout:fixed}th{background:#edf3f1;color:#456260;font-size:13px;font-weight:600;position:sticky;top:0}
+td,th{height:48px;border-bottom:1px solid #e6eceb}tr:last-child td{border:0}td label{display:grid;place-items:center;cursor:pointer;height:100%}
+tr.diff{background:#fff9ec}tr.diff td:last-child{color:#875707}td:last-child{font-size:13px;color:#536b6a}td:first-child{font-weight:550}
+.scroll{max-height:433px;overflow:auto}.timer{margin:14px 0 0}.timer input{min-width:0;width:100%;max-width:130px;text-align:right}
+.timer label{width:40px;flex-shrink:0}.timer button{margin-left:auto;min-width:94px}.timer button[aria-pressed=true]{background:#f7eee0;color:#814c08}
+#summary{background:#f8fbfa}.stat{justify-content:space-between;padding:5px 0}strong{font-size:21px}.stat strong{color:#145c54}.stat em{font-style:normal;color:#875707;font-size:19px;font-weight:650}
+#headline{font-size:21px;margin-bottom:8px}#timeResult{margin-top:12px;border-top:1px solid #d8e5df;padding-top:12px;color:#1b514c;font-weight:600}
+#message{margin-top:8px;color:#87550e}#message:empty{display:none}.notice{display:flex;align-items:flex-start;gap:7px;font-size:14px;margin-top:15px}.notice input{flex-shrink:0}
+footer{margin-top:16px} [hidden]{display:none!important}
+@media(max-width:740px){.grid{grid-template-columns:1fr}.pad{padding:16px}.timer{gap:7px}.timer button{padding-inline:9px}.timer input{max-width:98px}.controls{gap:10px}.top{gap:14px}.scroll{max-height:330px}body{font-size:14px}header small{font-size:12px}main{padding-top:20px}}
+</style>
+<header><div>
+<svg viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="8" fill="#adebd1"/><path d="M8 10h16M8 16h7m-7 6h6m3-3 3 3 5-7" fill="none" stroke="#144841" stroke-linecap="round" stroke-width="2.5"/></svg>
+<b>小千</b><small>备料采购试用</small><span>离线工作表</span></div></header>
+<main>
+<div class="top"><div class="line"><h1>采购结果对账</h1><span id="mode" class="tag">合成示例</span></div>
+<div class="tabs"><button id="demo">载入示例</button><button id="reset" class="primary">开始空白对账</button></div></div>
+<p>先固定原视图顺序，按原行号分别勾选两次筛选的命中行。同一图号的不同位置分行记录。</p>
+<div class="grid">
+<section>
+<div class="pad">
+<h2>逐行核对</h2>
+<div class="line controls">
+<label>问题<select id="intent"><option value="unanswered_purchases">外购未回复</option><option value="unfinished_purchases">外购未完成</option></select></label>
+<label>候选行数<input id="size" type="number" min="1" max="200" step="1" value="5"></label>
+</div>
+<div id="message" role="alert"></div>
+</div>
+<div class="scroll"><table><thead><tr><th>原行号</th><th>人工</th><th>小千</th><th>结果</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="pad hint">最多核对当前窗口的 200 行。页面只使用位置序号，无需录入员工、物料或客户信息。</div>
+</section>
+<section>
+<div class="pad">
+<h2>耗时记录</h2>
+<p class="hint">可直接填秒数，或从开始筛选计时到结果清单可核对为止。</p>
+<div class="timer"><label for="manual">人工</label><input id="manual" type="number" step="0.001" min="0.001" inputmode="decimal"><span>秒</span><button id="mClock">开始计时</button></div>
+<div class="timer"><label for="qian">小千</label><input id="qian" type="number" step="0.001" min="0.001" inputmode="decimal"><span>秒</span><button id="qClock">开始计时</button></div>
+<label class="notice"><input id="same" type="checkbox"><span>两次使用相同账号、项目、视图、数据版本、外购定义和候选行顺序。</span></label>
+</div>
+<div class="pad" id="summary" aria-live="polite"></div>
+<div class="pad hint">人工结果只作参照。差异行需返回原表确认原因。计时由试用人员提供，示例数据不能作为实测结论。</div>
+</section>
+</div>
+<footer class="hint">仅在当前页面计算，不联网、不保存。刷新或关闭页面会清空本次输入。</footer>
+</main>
+<script type="module">
+/*__CORE__*/
+const example = /*__SAMPLE__*/
+const el = id => document.getElementById(id)
+const sides = ['manual','qian']
+const labels = {manual:'人工',qian:'小千'}
+const clocks = {manual:'mClock',qian:'qClock'}
+const started = new Map()
+let demoMode, dirty, rowCount
+function stop(side) {
+  if (!started.has(side)) return
+  el(side).value = Math.max(1, Math.round(performance.now()-started.get(side)))/1000
+  started.delete(side)
+  el(side).disabled = false
+  el(clocks[side]).textContent = '开始计时'
+  el(clocks[side]).setAttribute('aria-pressed','false')
+}
+function load(demo) {
+  if (dirty && !confirm('这会清空本次输入，是否继续？')) return
+  demoMode=demo
+  dirty=false
+  sides.forEach(stop)
+  el('intent').value=demo?example.manual.scope.intent:'unanswered_purchases'
+  el('mode').textContent=demo?'合成示例':'本次试用'
+  el('same').checked=demo
+  el('size').value=demo?example.manual.candidateKeys.length:5
+  el('rows').replaceChildren()
+  for (const side of sides) el(side).value=demo?example[side].elapsedMs/1000:''
+  resize()
+  el('rows').closest('.scroll').scrollTop=0
+  if (demo) for (const [i,row] of Array.from(el('rows').rows).entries()) {
+    for (const side of sides) row.querySelector('.'+side).checked=example[side].resultKeys.includes(example.manual.candidateKeys[i])
+  }
+  render()
+}
+function resize() {
+  const size=el('size').valueAsNumber
+  if (!Number.isInteger(size)||size<1||size>200) {render();return}
+  const body=el('rows')
+  if (Array.from(body.rows).slice(size).some(row=>row.querySelector(':checked')) && !confirm('缩小范围将移除部分已勾选的行，是否继续？')) {
+    el('size').value=rowCount
+    render()
+    return
+  }
+  while (body.rows.length>size) body.deleteRow(-1)
+  while (body.rows.length<size) {
+    const row=body.insertRow()
+    const n=body.rows.length
+    row.insertCell().textContent=String(n).padStart(2,'0')
+    for (const side of sides) {
+      const label=document.createElement('label')
+      const box=document.createElement('input')
+      box.type='checkbox'
+      box.className=side
+      box.setAttribute('aria-label',labels[side]+'第'+n+'行')
+      label.append(box)
+      row.insertCell().append(label)
+    }
+    row.insertCell()
+  }
+  rowCount=size
+  render()
+}
+function render() {
+  const summary=el('summary')
+  summary.replaceChildren()
+  function prompt(text) {
+    el('message').textContent=text
+    summary.textContent='两边分别勾选命中行，填写耗时并确认核对范围后，即可查看对账结果。'
+  }
+  const validSize=rowCount===el('size').valueAsNumber && rowCount>0
+  const rows=Array.from(el('rows').rows)
+  const ready=validSize && el('same').checked
+  for(const row of rows) {
+    const [a,b]=sides.map(side=>row.querySelector('.'+side).checked)
+    row.classList.toggle('diff',ready && a!==b)
+    row.cells[3].textContent=!ready?'—':a&&b?'共同命中':a?'仅人工':b?'仅小千':'均未选'
+  }
+  if (!validSize) return prompt('请确认 1 到 200 之间的整数行数。')
+  el('message').textContent=''
+  if (!ready) return prompt('')
+  if (started.size) {summary.textContent='正在计时。停止后查看结果。';return}
+  if (sides.some(side=>!el(side).value)) return prompt('')
+  if (sides.some(side=>!el(side).validity.valid)) return prompt('请输入大于零的秒数，最多三位小数。')
+  // Ordinal aliases are meaningful only after the operator confirms the same ordered window.
+  const candidateKeys=rows.map((_,i)=>'row-'+(i+1))
+  const scope={tenantKey:'local',userKey:'same',projectKey:'same',sheetKey:'same',viewKey:'same',dataVersion:'same',
+    purchaseOptionKey:'same',windowOffset:0,windowLimit:200,intent:el('intent').value}
+  function observation(side) {
+    return {scope,candidateKeys,resultKeys:candidateKeys.filter((_,i)=>rows[i].querySelector('.'+side).checked),
+      elapsedMs:Math.round(el(side).valueAsNumber*1000)}
+  }
+  const report=comparePurchase({version:1,manual:observation('manual'),qian:observation('qian')})
+  if (!report.ok) return prompt('无法核对，请检查范围与耗时。')
+  const {counts:c,elapsedMs:t}=report
+  const delta=t.manualMinusQian
+  const difference=c.manualOnly+c.qianOnly
+  function line(tag,text,id) {
+    const node=document.createElement(tag)
+    if(id)node.id=id
+    node.textContent=text
+    summary.append(node)
+  }
+  line('h2',difference?difference+' 行需要复核':'两份清单一致','headline')
+  line('p','共 '+c.candidates+' 行，人工选中 '+c.manual+' 行，小千选中 '+c.qian+' 行。')
+  for(const [label,count] of [['共同命中',c.both],['仅人工选中',c.manualOnly],['仅小千选中',c.qianOnly]]) {
+    const stat=document.createElement('div')
+    stat.className='stat'
+    const value=document.createElement(label==='共同命中'?'strong':'em')
+    value.textContent=count+' 行'
+    stat.append(label,value)
+    summary.append(stat)
+  }
+  const timing=delta===0?'两次用时相同':'小千比人工'+(delta>0?'少用 ':'多用 ')+Math.abs(delta)/1000+' 秒'
+  line('p',(demoMode?'示例用时 · ':'本次用时 · ')+timing,'timeResult')
+}
+el('demo').onclick=()=>load(true)
+el('reset').onclick=()=>load(false)
+for(const side of sides) {
+  const button=el(clocks[side])
+  button.setAttribute('aria-label',labels[side]+'计时')
+  button.onclick=()=>{
+    dirty=true
+    if(started.has(side)) stop(side)
+    else {
+      sides.forEach(stop)
+      started.set(side,performance.now())
+      el(side).disabled=true
+      button.textContent='停止计时'
+      button.setAttribute('aria-pressed','true')
+    }
+    render()
+  }
+}
+setInterval(()=>{for(const side of started.keys())el(side).value=((performance.now()-started.get(side))/1000).toFixed(1)},100)
+document.addEventListener('input',e=>{
+  dirty=true
+  if(e.target===el('intent')||e.target===el('size'))el('same').checked=false
+  render()
+})
+el('size').onchange=resize
+load(true)
+</script>
+</html>

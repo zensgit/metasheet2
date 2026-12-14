@@ -46,6 +46,7 @@ const MIGRATION_FILES = Object.freeze({
   // Step 6a-1 (S6-1, KIT-01): the execution columns / close shape / settlement subject, the intent journal table and the
   // change plan's recovered-from column (migration 106). ADD COLUMN lines and the enum ADD CONSTRAINT CHECKs are parsed
   // from the SQL; the shape CHECKs are hand-modelled below and cross-checked by name against the SQL by the store suite.
+  reviewReceipts: path.join(MIGRATIONS, '109_add_stock_prep_bom_review_receipts.sql'),
   recovery: path.join(MIGRATIONS, '106_extend_integration_stock_prep_refresh_execution_for_recovery.sql'),
 })
 const REGISTRY_TABLE = 'integration_stock_prep_project_target'
@@ -199,6 +200,9 @@ function loadSchema({ registryPilotColumns = true, lockTable = false, migration1
     ...registry,
     ...lock,
   }
+  const receiptColumn = stripComments(readMigrationText(MIGRATION_FILES.reviewReceipts)).match(/ADD COLUMN IF NOT EXISTS (bom_review_receipts) (JSONB)/)
+  if (!receiptColumn) throw new Error('refresh-store kit: missing Qian receipt column')
+  schema[T.execution].columns[receiptColumn[1]] = { type: receiptColumn[2], primaryKey: false, notNull: false, default: undefined }
   // `migration106: false` is a database where step 6a-1's migration has not run (the consult's subject read fails 42703).
   return migration106 ? applyMigration106(schema) : schema
 }

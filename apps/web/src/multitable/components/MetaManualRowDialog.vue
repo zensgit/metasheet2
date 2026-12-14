@@ -105,20 +105,21 @@
               v-else-if="parentMode === 'pick' && searchParentOptions"
               v-model="parentPicked"
               :search="searchParentOptions"
+              :number-parent="numberParent"
               :own-code="ownCode"
               :disabled="submitting"
               :debounce-ms="parentSearchDebounceMs"
             />
             <template v-else-if="parentMode === 'new'">
               <label class="meta-manual-row__row">
-                <span class="meta-manual-row__label">{{ l('parent.code') }}<span class="meta-manual-row__required" aria-hidden="true"> *</span></span>
-                <input v-model="parentNewCode" class="meta-manual-row__input" type="text" aria-required="true" data-testid="manual-parent-new-code" :disabled="submitting" />
+                <span class="meta-manual-row__label">{{ l('parent.code') }}<span v-if="!allowUnnumberedParents" class="meta-manual-row__required" aria-hidden="true"> *</span></span>
+                <input v-model="parentNewCode" class="meta-manual-row__input" type="text" :aria-required="!allowUnnumberedParents" data-testid="manual-parent-new-code" :disabled="submitting" />
               </label>
               <label class="meta-manual-row__row">
                 <span class="meta-manual-row__label">{{ l('parent.name') }}<span class="meta-manual-row__required" aria-hidden="true"> *</span></span>
                 <input v-model="parentNewName" class="meta-manual-row__input" type="text" aria-required="true" data-testid="manual-parent-new-name" :disabled="submitting" />
               </label>
-              <p class="meta-manual-row__hint">{{ l('parent.newHint') }}</p>
+              <p class="meta-manual-row__hint">{{ allowUnnumberedParents ? (isZh ? '图号可留空，之后可补录。' : 'You can add the drawing number later.') : l('parent.newHint') }}</p>
             </template>
           </fieldset>
           <span v-if="parentError" class="meta-manual-row__field-error" role="alert" data-testid="manual-row-dialog-parent-error">{{ parentError }}</span>
@@ -156,6 +157,7 @@
 // always sent with both keys (rule P3). A name without a code and the row as its own parent are refused here before
 // anything is sent; the server re-checks both and its message is shown as is.
 import { computed, reactive, ref, watch } from 'vue'
+import type { MetaManualParentRef } from '../types'
 import { useLocale } from '../../composables/useLocale'
 import { MtButton, MtIconButton } from '../ui'
 import type { MetaField, MetaManualRowParentFieldIds } from '../types'
@@ -163,6 +165,7 @@ import { manualRowDestinationText, manualRowLabel, manualRowRequiredMessage, typ
 import {
   isBlankManualRowValue,
   manualRowParentPayload,
+  manualParentRefForChoice,
   manualRowParentProblem,
   type ManualRowDestination,
   type ManualRowDialogPlan,
@@ -172,6 +175,8 @@ import {
 import MetaManualRowParentPicker from './MetaManualRowParentPicker.vue'
 
 const props = withDefaults(defineProps<{
+  allowUnnumberedParents?: boolean
+  numberParent?: (parent: ManualRowDestination, code: string) => Promise<void>
   visible: boolean
   plan: ManualRowDialogPlan
   submitting?: boolean
@@ -197,7 +202,7 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
-  (e: 'submit', data: Record<string, unknown>): void
+  (e: 'submit', data: Record<string, unknown>, parentRef?: MetaManualParentRef): void
   (e: 'cancel'): void
 }>()
 
@@ -214,7 +219,7 @@ const hasRequiredField = computed(() => props.plan.fields.some((entry) => entry.
 
 type ParentMode = 'none' | 'pick' | 'new'
 const parentMode = ref<ParentMode>('none')
-const parentPicked = ref<{ code: string; name: string | null } | null>(null)
+const parentPicked = ref<ManualRowDestination | null>(null)
 const parentNewCode = ref('')
 const parentNewName = ref('')
 const parentError = ref<string | null>(null)
@@ -306,13 +311,15 @@ function onSubmit(): void {
   parentError.value = null
   if (props.parentFieldIds) {
     const choice = parentChoice()
-    const problem = manualRowParentProblem(choice, ownCode.value)
+    const problem = manualRowParentProblem(choice, ownCode.value, props.allowUnnumberedParents)
     if (problem) parentError.value = l(PARENT_PROBLEM_KEYS[problem])
     // 不挂父组件 sends nothing (exactly as before); a parent is sent as the pair, both keys.
     else if (choice.mode !== 'none') Object.assign(data, manualRowParentPayload(choice, props.parentFieldIds))
   }
   if (Object.keys(localErrors).length > 0 || parentError.value) return
-  emit('submit', data)
+  const parentRef = props.parentFieldIds ? manualParentRefForChoice(parentChoice()) : undefined
+  if (parentRef) emit('submit', data, parentRef)
+  else emit('submit', data)
 }
 
 function onCancel(): void {

@@ -327,6 +327,33 @@ describe('classification (pure)', () => {
 })
 
 describe('recorder: counters, dedupe, cap and the identities', () => {
+  it('AOI-8 counts borrows by closed call site and scheduled skips without issuing SQL on the observation path', async () => {
+    const now = () => Date.UTC(2026, 5, 1, 12)
+    const fake = createFakeDb({ now })
+    const recorder = shadow.createAttendanceSessionOrgShadowRecorderV1({ db: fake.db, now })
+    recorder.observeRuleBorrow('default-rule-display')
+    expect(fake.transactions).toHaveLength(0)
+    expect(await recorder.flush()).toEqual({ ok: true }) // calibrates the pending observation
+    recorder.observeRuleBorrow('default-rule-display')
+    recorder.observeRuleBorrow('work-context')
+    recorder.observeRuleBorrow('unregistered-input')
+    recorder.observeReportRuleSkip()
+    expect(fake.transactions).toHaveLength(1)
+    expect(await recorder.flush()).toEqual({ ok: true })
+    const bySite = (site: string, count: number) => ({
+      day: '2026-06-01', route_family: 'default_rule_borrow', fingerprint: `call_site=${site}`,
+      outcome: 'reached', categories: { call_site: site }, count,
+    })
+    expect(fake.rowsFor(null, 'default_rule_borrow')).toEqual([
+      bySite('default-rule-display', 2), bySite('unknown', 1), bySite('work-context', 1),
+    ])
+    expect(fake.rowsFor(null, 'default_rule_required')).toEqual([
+      { ...bySite('scheduled-report', 1), route_family: 'default_rule_required' },
+    ])
+    expect(fake.samples.size).toBe(0)
+    expect(fake.counters.size).toBe(4)
+  })
+
   it('identities hold exactly: attempted = trivial + deduped + dropped + started; started = written + duplicate + failed + abandoned + in flight', async () => {
     const fake = createFakeDb({ memberships: { u1: [ORG], u2: [ORG, OTHER] } })
     const recorder = await calibratedRecorder(fake)
