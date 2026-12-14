@@ -1,4 +1,4 @@
-import { nextTick, reactive } from 'vue'
+import { effectScope, nextTick, reactive } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 import { apiFetch } from '../src/utils/api'
 import {
@@ -75,11 +75,14 @@ describe('useAttendanceDefaultRulePreflight', () => {
     const result = await preflight.check(payload)
     expect(result).toEqual({ kind: 'clear' })
     expect(apiFetch).toHaveBeenCalledTimes(1)
-    expect(apiFetch).toHaveBeenCalledWith(ATTENDANCE_DEFAULT_RULE_PREVIEW_PATH, {
+    expect(apiFetch).toHaveBeenCalledWith(ATTENDANCE_DEFAULT_RULE_PREVIEW_PATH, expect.objectContaining({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
-    })
+    }))
+    const init = vi.mocked(apiFetch).mock.calls[0][1] as RequestInit
+    expect(init.signal).toBeInstanceOf(AbortSignal)
+    expect(init.signal?.aborted).toBe(false)
     expect(preflight.notice.value).toBeNull()
   })
 
@@ -144,14 +147,27 @@ describe('useAttendanceDefaultRulePreflight', () => {
   })
 
   it('treats a timeout as unknown', async () => {
-    const timeout = new Error('Request timed out after 45s') as Error & { code: string }
-    timeout.code = 'REQUEST_TIMEOUT'
-    const request = vi.fn<AttendanceDefaultRulePreflightRequest>(async () => {
-      throw timeout
-    })
-    const { preflight } = createHarness(request)
-    expect(await preflight.check({ name: 'Default' })).toEqual({ kind: 'unknown' })
-    expect(preflight.notice.value).toBeNull()
+    vi.useFakeTimers()
+    try {
+      let signal: AbortSignal | undefined
+      const request = vi.fn<AttendanceDefaultRulePreflightRequest>((_path, init) => new Promise((_resolve, reject) => {
+        signal = init.signal
+        init.signal?.addEventListener('abort', () => {
+          reject(new DOMException('The operation was aborted.', 'AbortError'))
+        })
+      }))
+      const form = reactive({ name: 'Default' })
+      const preflight = useAttendanceDefaultRulePreflight({ form, request, timeoutMs: 45_000 })
+      const pending = preflight.check({ name: 'Default' })
+      await vi.advanceTimersByTimeAsync(44_999)
+      expect(signal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(signal?.aborted).toBe(true)
+      expect(await pending).toEqual({ kind: 'unknown' })
+      expect(preflight.notice.value).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it.each([
@@ -240,7 +256,7 @@ describe('useAttendanceDefaultRulePreflight', () => {
     form.workEndTime = '19:00'
     expect(preflight.notice.value).toBeNull()
     release(blocked)
-    expect(await pending).toEqual({ kind: 'blocked', counts: blockedCounts() })
+    expect(await pending).toEqual({ kind: 'stale' })
     expect(preflight.notice.value).toBeNull()
     await nextTick()
     expect(preflight.notice.value).toBeNull()
@@ -261,5 +277,42 @@ describe('useAttendanceDefaultRulePreflight', () => {
     expect(preflight.notice.value).toEqual(blockedCounts())
     expect(await preflight.check({ name: 'Default' })).toEqual({ kind: 'clear' })
     expect(preflight.notice.value).toBeNull()
+  })
+
+  it('treats conflictingUsers above evaluatedUsers as unknown', async () => {
+    const request = vi.fn<AttendanceDefaultRulePreflightRequest>(async () => jsonResponse(200, {
+      ok: true,
+      data: {
+        evaluatedUsers: 0,
+        conflictingUsers: 1,
+        conflictCounts: { startedContext: 1, tripContext: 0, invalidTargetContext: 0 },
+      },
+    }))
+    const { preflight } = createHarness(request)
+    expect(await preflight.check({ name: 'Default' })).toEqual({ kind: 'unknown' })
+    expect(preflight.notice.value).toBeNull()
+  })
+
+  it('aborts the in-flight preview when the scope is disposed and publishes nothing', async () => {
+    let signal: AbortSignal | undefined
+    const request = vi.fn<AttendanceDefaultRulePreflightRequest>((_path, init) => new Promise((_resolve, reject) => {
+      signal = init.signal
+      init.signal?.addEventListener('abort', () => {
+        reject(new DOMException('The operation was aborted.', 'AbortError'))
+      })
+    }))
+    const scope = effectScope()
+    let pending: Promise<unknown> | undefined
+    let notice: { value: unknown } | undefined
+    scope.run(() => {
+      const { preflight } = createHarness(request)
+      notice = preflight.notice
+      pending = preflight.check({ name: 'Default' })
+    })
+    expect(request).toHaveBeenCalledTimes(1)
+    scope.stop()
+    expect(signal?.aborted).toBe(true)
+    expect(await pending).toEqual({ kind: 'unknown' })
+    expect(notice?.value).toBeNull()
   })
 })

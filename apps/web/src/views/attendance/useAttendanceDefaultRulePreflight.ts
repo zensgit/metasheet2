@@ -1,4 +1,4 @@
-import { ref, watch } from 'vue'
+import { getCurrentScope, onScopeDispose, ref, watch } from 'vue'
 import { apiFetch } from '../../utils/api'
 
 // Same body the default-rule PUT sends. One click, one request: the preview locks the org.
@@ -17,6 +17,7 @@ export type AttendanceDefaultRulePreflightResult =
   | { kind: 'blocked'; counts: AttendanceDefaultRulePreflightCounts }
   | { kind: 'forbidden' }
   | { kind: 'unknown' }
+  | { kind: 'stale' }
 
 export type AttendanceDefaultRulePreflightRequest = (
   path: string,
@@ -52,6 +53,11 @@ function readCounts(body: unknown): AttendanceDefaultRulePreflightCounts | null 
   if (conflict.startedContext + conflict.tripContext + conflict.invalidTargetContext !== record.conflictingUsers) {
     return null
   }
+  // A conflict cannot name more people than the preview evaluated.
+  if (record.conflictingUsers > record.evaluatedUsers) return null
+  if (conflict.startedContext > record.evaluatedUsers
+    || conflict.tripContext > record.evaluatedUsers
+    || conflict.invalidTargetContext > record.evaluatedUsers) return null
   return {
     evaluatedUsers: record.evaluatedUsers,
     conflictingUsers: record.conflictingUsers,
@@ -75,6 +81,9 @@ export function useAttendanceDefaultRulePreflight(options: {
   const request = options.request ?? defaultRequest
   let formEpoch = 0
   let inflight: Promise<AttendanceDefaultRulePreflightResult> | null = null
+  let disposed = false
+  let activeController: AbortController | null = null
+  let activeTimer = 0
 
   watch(options.form, () => {
     formEpoch += 1
@@ -94,22 +103,37 @@ export function useAttendanceDefaultRulePreflight(options: {
     if (result.kind === 'clear') notice.value = null
   }
 
+  function abortInflight(): void {
+    if (activeTimer) {
+      clearTimeout(activeTimer)
+      activeTimer = 0
+    }
+    activeController?.abort()
+  }
+
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      disposed = true
+      abortInflight()
+    })
+  }
+
   async function run(payload: unknown): Promise<AttendanceDefaultRulePreflightResult> {
     const timeoutMs = options.timeoutMs
-    let timer = 0
-    let signal: AbortSignal | undefined
-    if (timeoutMs) {
-      const controller = new AbortController()
-      signal = controller.signal
-      timer = window.setTimeout(() => controller.abort(), timeoutMs)
-    }
+    const controller = new AbortController()
+    activeController = controller
     try {
+      if (timeoutMs) {
+        activeTimer = setTimeout(() => controller.abort(), timeoutMs)
+      }
+      if (disposed) return { kind: 'unknown' }
       const response = await request(ATTENDANCE_DEFAULT_RULE_PREVIEW_PATH, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        ...(signal ? { signal } : {}),
+        signal: controller.signal,
       })
+      if (disposed || controller.signal.aborted) return { kind: 'unknown' }
       if (response.status === 403) return { kind: 'forbidden' }
       if (response.status !== 200) return { kind: 'unknown' }
       let body: unknown
@@ -125,17 +149,26 @@ export function useAttendanceDefaultRulePreflight(options: {
     } catch {
       return { kind: 'unknown' }
     } finally {
-      if (timer) window.clearTimeout(timer)
+      if (activeTimer) {
+        clearTimeout(activeTimer)
+        activeTimer = 0
+      }
+      if (activeController === controller) activeController = null
     }
   }
 
   function check(payload: unknown): Promise<AttendanceDefaultRulePreflightResult> {
+    if (disposed) return Promise.resolve({ kind: 'unknown' })
     if (inflight) return inflight
     const epoch = formEpoch
     checking.value = true
     inflight = (async () => {
       try {
         const result = await run(payload)
+        // Dispose wins: the caller must not publish, and a new view may preview again.
+        if (disposed) return { kind: 'unknown' }
+        // The answer describes the form from when this request started.
+        if (epoch !== formEpoch) return { kind: 'stale' }
         publish(result, epoch)
         return result
       } finally {

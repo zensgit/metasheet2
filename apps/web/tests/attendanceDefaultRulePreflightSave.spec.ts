@@ -175,7 +175,7 @@ describe('default rule save preflight', () => {
     expect(putCalls()).toHaveLength(0)
     const notice = container!.querySelector('[data-default-rule-preflight]')
     expect(notice?.getAttribute('role')).toBe('alert')
-    expect(notice?.textContent).toContain('暂不能保存：3 名员工的班次受影响')
+    expect(notice?.textContent).toContain('暂不能保存：3 名员工受影响')
     expect(container!.textContent).toContain('保存前检查：暂不能保存，详情见规则下方提示。')
   }, 30000)
 
@@ -203,6 +203,28 @@ describe('default rule save preflight', () => {
     })
     expect(previewCalls()).toHaveLength(1)
     expect(container!.textContent).not.toContain('secret-preview-text')
+  }, 30000)
+
+  it('does not PUT when the rule name changes while the preview is pending', async () => {
+    let release: (response: Response) => void = () => {}
+    previewResult = () => new Promise<Response>((resolve) => {
+      release = resolve
+    })
+    await mountAdmin()
+    const input = container!.querySelector<HTMLInputElement>('#attendance-rule-name')
+    expect(input).toBeTruthy()
+    saveButton().click()
+    await nextTick()
+    expect(previewCalls()).toHaveLength(1)
+    input!.value = '改过的规则'
+    input!.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    release(jsonResponse(200, previewBody(0, 0)))
+    await flushUi()
+    expect(putCalls()).toHaveLength(0)
+    expect(container!.textContent).toContain('检查期间规则已被修改，请再次点击保存。')
+    expect(container!.textContent).not.toContain('保存前检查：暂不能保存')
+    expect(input!.value).toBe('改过的规则')
   }, 30000)
 
   it('hides the notice when a default-rule field changes', async () => {

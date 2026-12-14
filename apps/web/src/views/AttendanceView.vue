@@ -26311,11 +26311,22 @@ function reportBlockedDefaultRuleSave(): void {
   ))
 }
 
+function reportStaleDefaultRuleCheck(): void {
+  setStatus(tr(
+    'The rule changed during the check. Click Save again.',
+    '检查期间规则已被修改，请再次点击保存。',
+  ))
+}
+
 async function recheckDefaultRulePreflight(): Promise<void> {
   if (ruleLoading.value) return
   ruleLoading.value = true
   try {
     const preflight = await checkDefaultRulePreflight(buildDefaultRuleSavePayload())
+    if (preflight.kind === 'stale') {
+      reportStaleDefaultRuleCheck()
+      return
+    }
     if (preflight.kind === 'blocked') {
       reportBlockedDefaultRuleSave()
       return
@@ -26341,6 +26352,10 @@ async function saveRule() {
   try {
     const payload = buildDefaultRuleSavePayload()
     const preflight = await checkDefaultRulePreflight(payload)
+    if (preflight.kind === 'stale') {
+      reportStaleDefaultRuleCheck()
+      return
+    }
     if (preflight.kind === 'blocked') {
       reportBlockedDefaultRuleSave()
       return

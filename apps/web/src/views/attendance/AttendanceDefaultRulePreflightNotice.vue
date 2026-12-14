@@ -7,6 +7,11 @@
   >
     <p class="attendance-default-rule-preflight__title" data-default-rule-preflight-title>{{ title }}</p>
     <p class="attendance-default-rule-preflight__body" data-default-rule-preflight-body>{{ body }}</p>
+    <p
+      v-if="showSeparateConflict"
+      class="attendance-default-rule-preflight__body"
+      data-default-rule-preflight-extra
+    >{{ extraLine }}</p>
     <ul
       v-if="counts.startedContext > 0 || counts.tripContext > 0 || counts.invalidTargetContext > 0"
       class="attendance-default-rule-preflight__details"
@@ -42,13 +47,31 @@ const emit = defineEmits<{
 }>()
 
 const title = computed(() => props.tr(
-  `Cannot save now: ${props.counts?.conflictingUsers ?? 0} employees' shifts are affected`,
-  `暂不能保存：${props.counts?.conflictingUsers ?? 0} 名员工的班次受影响`,
+  `Cannot save now: ${props.counts?.conflictingUsers ?? 0} employees affected`,
+  `暂不能保存：${props.counts?.conflictingUsers ?? 0} 名员工受影响`,
 ))
 
-const body = computed(() => props.tr(
+const startedBody = computed(() => props.tr(
   'Their shifts have already started (under the current or the edited rule). Saving would change shifts in progress, so the server refuses it. Punches do not matter. Save again after those shifts end, for example at night or at the weekend when nobody is scheduled.',
   '这些员工的班次已经开始（按当前规则或修改后的规则计算），保存会改变进行中的班次，系统会拒绝保存。打卡与否不影响判断。请在这些班次结束后再保存，例如没有排班的夜间或周末。',
+))
+
+const otherBody = computed(() => props.tr(
+  'This change conflicts with approved business trips or employee timezone settings, so the server refuses it. Waiting will not help: adjust the rule (for example the working hours) or resolve those trips or settings first.',
+  '这项修改会与已批准的出差安排或员工时区配置冲突，系统会拒绝保存。等待不能解决，请调整规则（例如上下班时间），或先处理相关的出差安排或时区配置。',
+))
+
+const body = computed(() => ((props.counts?.startedContext ?? 0) > 0 ? startedBody.value : otherBody.value))
+
+const showSeparateConflict = computed(() => {
+  const counts = props.counts
+  if (!counts) return false
+  return counts.startedContext > 0 && (counts.tripContext > 0 || counts.invalidTargetContext > 0)
+})
+
+const extraLine = computed(() => props.tr(
+  'Some employees\' business trips or timezone settings also conflict with this change and need separate attention.',
+  '另有员工的出差安排或时区配置与这项修改冲突，需单独处理。',
 ))
 
 const startedLine = computed(() => props.tr(
