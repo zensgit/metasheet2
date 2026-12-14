@@ -272,6 +272,7 @@ import {
   BOARD_QUESTIONS, answerBoardQuestion, isChangeQuestion, isProcurementQuestion, routeBoardQuestion, type PurchaseCommand,
   type ProjectSummaryQuestionId, type ChangeQuestionId, type ProcurementQuestionId,
 } from '../../../services/integration/stockPreparation/boardAssistant'
+import { suggestsPurchaseCompletion } from '../../../services/integration/stockPreparation/purchaseEnglish'
 import { isPurchaseCountRequest } from '../../../services/integration/stockPreparation/purchaseLanguage'
 import { parsePurchaseQuery, type PurchaseFilterCommand, type PurchaseFilters } from '../../../services/integration/stockPreparation/purchaseQueryLanguage'
 import { nextPurchaseRead, type PurchaseConversation } from '../../../services/integration/stockPreparation/purchaseConversation'
@@ -574,7 +575,9 @@ async function interpretQuestion(submitted: string) {
       return
     }
     const source = { tenantId: board.tenantId, target: { ...target } }
-    const result = await multitableClient.interpretStockPreparationAssistant(source.target.sheetId, submitted)
+    const result = suggestsPurchaseCompletion(submitted)
+      ? { available: true, intent: 'unfinished_purchases' as const }
+      : await multitableClient.interpretStockPreparationAssistant(source.target.sheetId, submitted)
     if (!isCurrent()) return
     // A topic match can offer new questions, never select an intent or start a read.
     if (result.intent === 'clarify' && typeof result.available === 'boolean'

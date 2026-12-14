@@ -114,6 +114,8 @@ describe('purchase reads on the current project board', () => {
     ['Give me a total for lines the buyers have left unanswered.', 'unanswered_purchases', true],
     ['Give me a total  for  lines the buyers have left unanswered.', 'unanswered_purchases', true],
     ['On how many rows has procurement yet to respond to us?', 'unanswered_purchases', true],
+    ['Where has procurement left the response column blank?', 'unanswered_purchases', false],
+    ['How many rows did purchasing leave the reply box empty?', 'unanswered_purchases', true],
     ['List entries waiting for a reply from our buyers.', 'unanswered_purchases', false],
   ] as const)('distinguishes a row count from a list for %s', (text, intent, count) => {
     expect(routeBoardQuestion(text)).toEqual({ kind: 'question', intent })
@@ -135,6 +137,10 @@ describe('purchase reads on the current project board', () => {
   })
 
   it.each([
+    'Leave the purchasing reply field blank.',
+    'Which parts have we not marked as purchased for vendor A?',
+    'Which rows did purchasing leave the reply box empty yesterday?',
+    'Mark all items as purchased.',
     // Only matching lines can be counted. People, units and totals need different data.
     '帮我数下还有几个采购员没回复。',
     'How many buyers have unfinished purchases?',

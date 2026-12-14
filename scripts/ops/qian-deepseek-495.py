@@ -27,6 +27,20 @@ BOARD_LABELS = dict(zip('ABCDEFGHIJKZ', (
     'archive_batches', 'bom_review_candidates', 'live_changes', 'archive_changes',
     'missing_components', 'handoff_status', 'warehouse_status', 'clarify',
 )))
+PURCHASE_LABELS = {key: BOARD_LABELS[key] for key in 'ABZ'}
+PURCHASE_PROMPT = '采购分类 A没回复 B未完成 Z其他、限定或操作。只答字母:'
+PURCHASE_TOPIC = re.compile(
+    r'采购|外购|外采|买料|请购|供货商|供应商|物料|外协|订货|下单|采购单'
+    r'|\b(purchas\w*|procur\w*|buy\w*|po|supplier\w*|vendor\w*|order\w*|sourcing)\b', re.I,
+)
+REPLY = re.compile(
+    r'回[应复音话信答覆馈执]|答复|反馈|答信|表态|没回|未回|没答|未答|没给.{0,4}说法'
+    r'|\b(repl\w+|respons\w*|respond\w*|answer\w*|feedback|unanswered|heard back|hear back|got back)\b', re.I,
+)
+COMPLETION = re.compile(
+    r'完成|完结|办完|勾选|做完|办结|搞定|收尾|打勾|没勾|未勾|结案'
+    r'|\b(complet\w*|incomplete|finish\w*|unfinished|marked|checked|unchecked|done|outstanding|open|pending|closed|tick\w*)\b', re.I,
+)
 VIEW_LABELS = {'A': 'view_count', 'B': 'blank_table', 'Z': 'clarify'}
 BOARD_PROMPT = '分类: A未回复/no reply B未标记采购完成/not marked purchased C有效行数 D待确认 E归档批数 F改版复核 G现场变更 H归档差异 I缺件 J交接 K仓库完成 Z其他、写入、附加条件或歧义。只答字母：'
 VIEW_PROMPT = '仅分类 A当前视图记录总数 B设计空白表 Z其他、含筛选或复制数据。只答字母：'
@@ -47,6 +61,9 @@ def validated_prompt(body):
     if type(body['max_tokens']) is not int or body['max_tokens'] < 1:
         raise ValueError()
     if kind == 'board':
+        if PURCHASE_TOPIC.search(question) or REPLY.search(question) or COMPLETION.search(question):
+            if not re.search(r'仓库|交接|归档|变更|改版|缺件|\b(warehouse|archive|handoff|bom)\b', question, re.I):
+                return PURCHASE_LABELS, PURCHASE_PROMPT + encoded
         return BOARD_LABELS, BOARD_PROMPT + encoded
     if kind == 'view':
         return VIEW_LABELS, VIEW_PROMPT + encoded
@@ -56,15 +73,15 @@ def validated_prompt(body):
 def checked_intent(intent, question):
     # Never turn a decision, mutation or extra scope into a broader read.
     if re.search(
-        r'应该|建议|值得|下单|补货|库存|库里|跨项目|几个项目|上回|昨天|按供应商|只看|统一填|勾去掉|删除|写入|修改'
-        r'|\b(should|reorder|short on|clear|delete|update|overdue|first \w+|last (row|week|time)|across|check off)\b',
+        r'应该|建议|值得|下单|补货|库存|库里|跨项目|几个项目|上回|昨天|按供应商|只看|统一填|勾去掉|删除|写入|修改|催单|供应商分|分组|按.{1,8}排序|只列|前[一二三四五六七八九十0-9]|逾期|上次|上一批|上周|其它项目|所有项目|一起统计|有回复但|全部改'
+        r'|\b(should|reorder|short on|clear|delete|update|overdue|first \w+|last (row|week|time)|across|check off|by supplier|group by|sort by|only|previous|inventory|yesterday|shortage|prior batch|all projects|send|cancel)\b',
         question, re.I,
     ):
         return 'clarify'
     if intent not in ('unanswered_purchases', 'unfinished_purchases'):
         return intent
-    reply = re.search(r'回[应复音话信答]|答复|反馈|答信|\b(repl\w+|respons\w*|respond\w*|answer\w*|feedback)\b', question, re.I)
-    completion = re.search(r'完成|完结|办完|勾选|做完|\b(complet\w*|finish\w*|marked|checked|done|outstanding)\b', question, re.I)
+    reply = REPLY.search(question)
+    completion = COMPLETION.search(question)
     if intent == 'unanswered_purchases' and reply and not completion:
         return intent
     if intent == 'unfinished_purchases' and completion and not reply:
@@ -88,15 +105,18 @@ def complete(labels, prompt):
     if len(tokens) > 96:
         raise ValueError()
     reply = request('/v1/chat/completions', dict(chat, model=model, temperature=0,
-                    stream=False, max_tokens=3, grammar="root ::= [" + "".join(labels) + "]"), timeout=58)
+                    stream=False, cache_prompt=True, max_tokens=1, grammar="root ::= [" + "".join(labels) + "]"), timeout=58)
     choice = reply['choices'][0]
-    if reply['model'] != model or choice['finish_reason'] != 'stop':
+    if reply['model'] != model or choice['finish_reason'] not in ('stop', 'length'):
         raise ValueError()
     text = labels[choice['message']['content'].strip()]
-    if labels is BOARD_LABELS:
-        question = json.loads(prompt[len(BOARD_PROMPT):])
+    raw = text
+    if labels is not VIEW_LABELS:
+        prefix = PURCHASE_PROMPT if labels is PURCHASE_LABELS else BOARD_PROMPT
+        question = json.loads(prompt[len(prefix):])
         text = checked_intent(text, question)
     usage = {k: reply['usage'][k] for k in ('prompt_tokens', 'completion_tokens')}
+    print('classification', raw, text, flush=True)
     return {'model': ALIAS, 'choices': [{'message': {'role': 'assistant', 'content': text},
             'finish_reason': 'stop', 'index': 0}], 'usage': usage}
 
@@ -124,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
         if not SLOT.acquire(blocking=False):
             return self.respond(503, {'error': 'Busy'})
         started = time.monotonic()
-        kind = 'board' if labels is BOARD_LABELS else 'view'
+        kind = 'view' if labels is VIEW_LABELS else 'board'
         try:
             result = complete(labels, prompt)
             print(time.strftime('%FT%T'), kind, result['usage'], round(time.monotonic()-started, 2), flush=True)

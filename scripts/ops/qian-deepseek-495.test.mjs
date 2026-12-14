@@ -22,7 +22,10 @@ def parse(prompt):
     return bridge['validated_prompt']({'messages': [{'role':'user', 'content':prompt}],
         'model':bridge['ALIAS'], 'max_tokens':768})
 labels, compact = parse(fixture['prompt'])
-assert set(labels.values()) == set(fixture['intents']) | {'clarify'}
+assert set(bridge['BOARD_LABELS'].values()) == set(fixture['intents']) | {'clarify'}
+assert set(labels) == set('ABZ')
+assert len(compact) < len(bridge['BOARD_PROMPT'])
+assert parse(fixture['prompt'].replace('采购有没有回音？', '仓库完成了吗？'))[0] == bridge['BOARD_LABELS']
 assert compact.endswith('"采购有没有回音？"')
 for invalid in ['record body', fixture['prompt']+'\\n"extra"', fixture['prompt'].rsplit('\\n',1)[0]+'\\n{}']:
     try:
@@ -41,4 +44,43 @@ for label in labels.values():
 print('ok')
 `, script], { input, encoding: 'utf8' })
   assert.equal(result.trim(), 'ok')
+})
+
+test('single-token decoding accepts only complete labels and respects the question scope', () => {
+  const script = fileURLToPath(new URL('qian-deepseek-495.py', import.meta.url))
+  const result = execFileSync('python3', ['-c', `
+import json, runpy, sys, types
+def request(path, body=None, timeout=None):
+    if path == '/props':
+        return {'model_alias': bridge['MODEL_FILE']}
+    if path == '/slots':
+        return [{'is_processing': False}]
+    if path == '/apply-template':
+        return {'prompt': body['messages'][0]['content']}
+    if path == '/tokenize':
+        return {'tokens': [0]*36}
+    assert path == '/v1/chat/completions'
+    assert body['max_tokens'] == 1 and body['grammar'] == 'root ::= [ABZ]'
+    return {'model': body['model'], 'choices': [{'message': {'content': token}, 'finish_reason': 'length'}],
+            'usage': {'prompt_tokens': 36, 'completion_tokens': 1}}
+sys.modules['keychain495'] = types.SimpleNamespace(request=request)
+bridge = runpy.run_path(sys.argv[1])
+def predict(question):
+    answer = bridge['complete'](bridge['PURCHASE_LABELS'], bridge['PURCHASE_PROMPT'] + json.dumps(question))
+    return answer['choices'][0]['message']['content']
+token = 'A'
+assert predict('Still waiting to hear back from procurement?') == 'unanswered_purchases'
+assert predict('只看昨天未回复的采购') == 'clarify'
+assert predict('哪些采购未回复且未完成？') == 'clarify'
+token = 'B'
+assert predict('哪些外采还没有办结？') == 'unfinished_purchases'
+for token in ('', 'A B', 'C'):
+    try:
+        predict('采购还有没回话的吗？')
+    except KeyError:
+        continue
+    raise AssertionError('invalid classification accepted')
+print('ok')
+`, script], { encoding: 'utf8' })
+  assert.equal(result.trim().split('\n').at(-1), 'ok')
 })

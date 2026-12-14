@@ -256,6 +256,18 @@ describe('project board assistant', () => {
     })
 
     it.each([
+      'Which parts have we not flagged as purchased?',
+      'How many items have not been marked as purchased yet?',
+    ])('offers completion without a model call or an automatic read for %s', async (question) => {
+      read.mockResolvedValue({ ...board(), fillTarget: target })
+      const { ask, root } = await openPanel(target)
+      ask(question)
+      await vi.waitFor(() => expect(root.querySelector('[role=status]')?.textContent).toContain('建议查询 · 未完成'))
+      expect(unexpectedRequest).not.toHaveBeenCalled()
+      expect(followUp).not.toHaveBeenCalled()
+    })
+
+    it.each([
       ['How many procurement reminders have gone overdue?', '查看清单', '哪些采购还没完成？'],
       ['Which purchases still need attention?', '统计数量', '有几条采购还没完成？'],
     ])('uses the selected presentation instead of inferring it from "%s"', async (original, action, canonical) => {

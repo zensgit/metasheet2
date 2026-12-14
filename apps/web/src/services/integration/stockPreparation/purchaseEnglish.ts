@@ -138,13 +138,28 @@ const notMarked = new RegExp('^' + buyerHasNot
   + '|(?:checked|ticked) off(?: (?:' + workObject.source + ')?' + done.source + ')?|finished|completed)(?: yet)?$')
 const incompleteWork = new RegExp('^' + buyer.source + ' (?:work )?(?:still )?is not (?:marked (?:as )?)?(?:done|complete)(?: yet)?$')
 
+// The buyer may be the subject of a question about an empty field. Require
+// a past-tense question so an instruction to leave it blank is never a read.
+const emptyBuyerField = new RegExp('^(?:did ' + buyer.source + ' leave|(?:has|have) ' + buyer.source
+  + ' left) (?:the )?(?:reply|response) (?:field|column|box|cell) (?:blank|empty|unfilled)$')
+// "Purchased" can describe sourcing or completion. Offer the completion
+// filter for confirmation without reading rows on the user's behalf.
+export function suggestsPurchaseCompletion(input: string): boolean {
+  const text = englishRequest(input.trim().toLowerCase().replace(/[?.!]$/, ''))
+  const subject = /^(?:which|what|how many|list|show)(?: of)? (?:the )?(?:items|rows|lines|parts|purchases) /
+  if (!subject.test(text)) return false
+  return /^(?:we haven't|we have not|haven't been|have not been|are not|aren't) (?:yet )?(?:marked|flagged) as purchased(?: yet)?$/.test(text.replace(subject, ''))
+}
+
 export function spokenEnglishCondition(text: string, relative: boolean): PurchaseCondition | undefined {
   const prefix = enWhich.exec(text)?.[0]
+  if (prefix === 'where ' && emptyBuyerField.test(text.slice(prefix.length))) return 'unanswered'
   if ((!relative && !prefix) || prefix === 'where ') return
   const body = text.slice(prefix?.length ?? 0)
   const row = /^(?:all )?(?:the |our )?(purchases|items|parts|lines|rows|materials|records) (?:that |which |where )?/.exec(body)
   if (!row && !relative && prefix !== 'what ' && prefix !== "what's ") return
   const predicate = body.slice(row?.[0].length ?? 0)
+  if (row && emptyBuyerField.test(predicate)) return 'unanswered'
   if (missingReply.test(predicate)
     || /^(?:still )?(?:have|with) (?:a )?(?:blank|empty) (?:reply|response) from (?:purchasing|procurement)$/.test(predicate)) return 'unanswered'
   const waiting = awaitingBuyer.exec(predicate)
