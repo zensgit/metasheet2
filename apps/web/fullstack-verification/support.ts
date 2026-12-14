@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 export type Account = 'member_a' | 'member_b' | 'role_only' | 'no_role'
+  | 'paging' | 'decision_chromium' | 'decision_firefox' | 'decision_webkit'
   | 'handler_chromium' | 'handler_firefox' | 'handler_webkit'
   | 'signin_chromium' | 'signin_firefox' | 'signin_webkit'
 
