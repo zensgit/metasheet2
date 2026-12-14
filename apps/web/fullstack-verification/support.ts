@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 export type Account = 'member_a' | 'member_b' | 'role_only' | 'no_role'
+  | 'handler_chromium' | 'handler_firefox' | 'handler_webkit'
   | 'signin_chromium' | 'signin_firefox' | 'signin_webkit'
 
 type Identity = { id: string; email: string }
@@ -10,7 +11,7 @@ const output = new URL('../verification-output/_tasks-fullstack/', import.meta.u
 export const tokenKey = 'auth_token'
 
 // Playwright also imports the specs for --list, before there is a fixture or a running server.
-export function account(name: Account): Identity {
+export function account(name: Account | 'admin'): Identity {
   const fixture = JSON.parse(readFileSync(new URL('fixture.json', output), 'utf8'))
   const identity = fixture.accounts?.[name]
   if (!identity?.id || !identity.email) throw new Error('Missing task test account')
@@ -30,7 +31,7 @@ export function localOrigin(value: string | undefined): string {
   return url.origin
 }
 
-async function request<T>(method: Method, path: string, body?: unknown, token?: string): Promise<T> {
+export async function request<T>(method: Method, path: string, body?: unknown, token?: string): Promise<T> {
   const origin = localOrigin(process.env.TASKS_TEST_API_URL)
   if (!path.startsWith('/api/')) throw new Error('Expected an API path')
   const response = await fetch(origin + path, {
@@ -49,7 +50,7 @@ async function request<T>(method: Method, path: string, body?: unknown, token?: 
   return (payload?.success === true || payload?.ok === true) && 'data' in payload ? payload.data : payload
 }
 
-export async function login(name: Account): Promise<string> {
+export async function login(name: Account | 'admin'): Promise<string> {
   const password = process.env.TASKS_TEST_PASSWORD
   if (!password) throw new Error('Missing TASKS_TEST_PASSWORD')
   const { email, id } = account(name)

@@ -51,6 +51,7 @@ test('each browser collects the entire spec set and the two harnesses collect no
   for (const project of projects) {
     const files = entries.filter(spec => spec.tests.some(t => t.projectName === project)).map(spec => spec.file)
     assert.deepEqual([...new Set(files)].sort(), disk)
+    assert.equal(files.filter(file => file === 'tasks-fullstack-handler.spec.ts').length, 1)
   }
   for (const other of ['playwright.tasks-verification.config.ts', 'playwright.verification.config.ts']) {
     for (const spec of specs(list(other))) {
@@ -115,13 +116,16 @@ test('install, check, migrate, wait for health, seed, walk and verify in order w
   assert.equal(checkout.uses, 'actions/checkout@v4')
   assert.deepEqual(project.env, {
     WORK_BASE: 'b14e409b257dab812e495978b2eb657905a22edc',
-    WORK_HEAD: 'da4b77a808afc93e90bb2888d14474b6b3c7f8fb',
+    WORK_HEAD: '31a012786ed0012fab1eaac7189329c0a8fbe879',
+    HANDLER_HEAD: '253679817782a5d92c6bf02e8a4af783fe04ac9b',
+    QUICK_BASE: 'e903ed522976bbe1cfca1623ace09ba0d119fe0f',
     QUICK_HEAD: 'c87e32da11b16b80693a6a6cc4a94c3e2c8d6e51',
-    REVIEWED_TREE: 'c74b209f3f09ae85972640db9724dc505bb8d7ac',
+    REVIEWED_TREE: 'c5020be6a65184e473fa2e8dd6b69d2a490f8767',
   })
   assert.deepEqual(project.run.trim().split('\n'), [
-    'git fetch --no-tags --depth=1 origin "$WORK_BASE" "$WORK_HEAD" "$QUICK_HEAD"',
-    'tree="$(git merge-tree --write-tree --merge-base="$WORK_BASE" "$QUICK_HEAD" "$WORK_HEAD")"',
+    'git fetch --no-tags --depth=1 origin "$WORK_BASE" "$WORK_HEAD" "$HANDLER_HEAD" "$QUICK_BASE" "$QUICK_HEAD"',
+    'work="$(git merge-tree --write-tree --merge-base="$WORK_BASE" "$WORK_HEAD" "$HANDLER_HEAD")"',
+    'tree="$(git merge-tree --write-tree --merge-base="$QUICK_BASE" "$work" "$QUICK_HEAD")"',
     'test "$tree" = "$REVIEWED_TREE"',
     'git restore --source="$tree" --worktree -- apps/web/src packages/core-backend/src',
   ])
@@ -150,7 +154,7 @@ test('install, check, migrate, wait for health, seed, walk and verify in order w
     'node scripts/ops/tasks-fullstack-seed.mjs',
   ])
   assert.equal(browsers.run, 'pnpm --filter @metasheet/web exec playwright install --with-deps chromium firefox webkit')
-  assert.equal(walk.run, 'pnpm --filter @metasheet/web exec playwright test --config ' + config + ' --reporter=list,json')
+  assert.equal(walk.run, 'pnpm --filter @metasheet/web exec playwright test --config ' + config + ' --reporter=json > "$OUTPUT/walk.log" 2>&1')
   assert.equal(walk.env.PLAYWRIGHT_JSON_OUTPUT_NAME, '$' + '{{ github.workspace }}/' + output + '/report.json')
   assert.equal(verify.run, 'node apps/web/fullstack-verification/report.mjs')
   assert.equal(verify.if, 'always()')
@@ -212,7 +216,11 @@ test('the grant targets come only from the synthetic organization prefix', async
   const { fixtureAccounts } = await import('../../apps/web/fullstack-verification/seed-config.mjs')
   const orgId = 'tf_0123456789ab'
   const accounts = fixtureAccounts(orgId)
-  const names = ['member_a', 'member_b', 'signin_chromium', 'signin_firefox', 'signin_webkit', 'role_only', 'no_role', 'admin']
+  const handler = read('apps/web/' + folder + '/tasks-fullstack-handler.spec.ts')
+  assert.ok(handler.includes('`handler_${browserName}`'))
+  assert.doesNotMatch(handler, /signin_|B3_VARIANT|B3_CAPTURE/)
+  assert.match(handler, /__APPROVAL_MOCK__.*value: false/)
+  const names = ['member_a', 'member_b', 'signin_chromium', 'signin_firefox', 'signin_webkit', 'handler_chromium', 'handler_firefox', 'handler_webkit', 'role_only', 'no_role', 'admin']
   assert.deepEqual(Object.keys(accounts).sort(), names.sort())
   for (const name of names) {
     const id = orgId + '_' + name

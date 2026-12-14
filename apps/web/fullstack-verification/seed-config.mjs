@@ -6,7 +6,7 @@ export const fixtureUrl = new URL('../verification-output/_tasks-fullstack/fixtu
 // Derive all grant targets instead of trusting arbitrary user IDs from the fixture file.
 export function fixtureAccounts(orgId) {
   if (typeof orgId !== 'string' || !/^tf_[a-f0-9]{12}$/.test(orgId)) throw new Error('Invalid synthetic organization')
-  return Object.fromEntries([...enabled, 'role_only', 'no_role', 'admin'].map(name => {
+  return Object.fromEntries([...enabled, 'handler_chromium', 'handler_firefox', 'handler_webkit', 'role_only', 'no_role', 'admin'].map(name => {
     const id = orgId + '_' + name
     return [name, { id, email: id + '@tasks-fullstack.test' }]
   }))

@@ -38,17 +38,20 @@ jobs:
       OUTPUT: apps/web/verification-output/_tasks-fullstack
     steps:
       - uses: actions/checkout@v4
-      # Temporary acceptance of the work center and quick completion while both are drafts.
+      # Temporary acceptance of work center, process steps and quick completion drafts.
       # Keep the PR's tests and workflow. Only project product sources onto this disposable runner.
       - name: Verify and stage the reviewed work center sources
         env:
           WORK_BASE: b14e409b257dab812e495978b2eb657905a22edc
-          WORK_HEAD: da4b77a808afc93e90bb2888d14474b6b3c7f8fb
+          WORK_HEAD: 31a012786ed0012fab1eaac7189329c0a8fbe879
+          HANDLER_HEAD: 253679817782a5d92c6bf02e8a4af783fe04ac9b
+          QUICK_BASE: e903ed522976bbe1cfca1623ace09ba0d119fe0f
           QUICK_HEAD: c87e32da11b16b80693a6a6cc4a94c3e2c8d6e51
-          REVIEWED_TREE: c74b209f3f09ae85972640db9724dc505bb8d7ac
+          REVIEWED_TREE: c5020be6a65184e473fa2e8dd6b69d2a490f8767
         run: |
-          git fetch --no-tags --depth=1 origin "$WORK_BASE" "$WORK_HEAD" "$QUICK_HEAD"
-          tree="$(git merge-tree --write-tree --merge-base="$WORK_BASE" "$QUICK_HEAD" "$WORK_HEAD")"
+          git fetch --no-tags --depth=1 origin "$WORK_BASE" "$WORK_HEAD" "$HANDLER_HEAD" "$QUICK_BASE" "$QUICK_HEAD"
+          work="$(git merge-tree --write-tree --merge-base="$WORK_BASE" "$WORK_HEAD" "$HANDLER_HEAD")"
+          tree="$(git merge-tree --write-tree --merge-base="$QUICK_BASE" "$work" "$QUICK_HEAD")"
           test "$tree" = "$REVIEWED_TREE"
           git restore --source="$tree" --worktree -- apps/web/src packages/core-backend/src
       - uses: actions/setup-node@v4
@@ -107,11 +110,11 @@ jobs:
         id: walk
         env:
           PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/apps/web/verification-output/_tasks-fullstack/report.json
-        run: pnpm --filter @metasheet/web exec playwright test --config playwright.tasks-fullstack.config.ts --reporter=list,json
+        run: pnpm --filter @metasheet/web exec playwright test --config playwright.tasks-fullstack.config.ts --reporter=json > "$OUTPUT/walk.log" 2>&1
       - name: Verify single-attempt results and prepare safe diagnostics
         if: always()
         env:
-          EXPECTED: '30'
+          EXPECTED: '33'
         run: node apps/web/fullstack-verification/report.mjs
       # summary.json includes only service log counts and filtered failure traces.
       # Raw traces, logs and storage state can contain login requests or session data.
