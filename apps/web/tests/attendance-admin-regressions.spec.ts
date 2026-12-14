@@ -9959,6 +9959,54 @@ describe('Attendance admin regressions', () => {
     expect(importBatchesSection!.textContent).toContain('Engine: bulk')
   })
 
+  it('default rule: a started-shift timezone refusal shows the fixed reason and retry hint', async () => {
+    useLocale().setLocale('zh-CN')
+    window.localStorage.setItem('tenantId', 'org-1')
+    const defaultImpl = vi.mocked(apiFetch).getMockImplementation()
+    const rule = {
+      id: 'rule-org-1',
+      orgId: 'org-1',
+      name: 'Default',
+      timezone: 'Asia/Shanghai',
+      workStartTime: '09:00',
+      workEndTime: '18:00',
+      lateGraceMinutes: 10,
+      earlyGraceMinutes: 10,
+      roundingMinutes: 5,
+      workingDays: [1, 2, 3, 4, 5],
+      isDefault: true,
+    }
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.startsWith('/api/attendance/rules/default')) {
+        if (String(init?.method ?? 'GET').toUpperCase() === 'PUT') {
+          return jsonResponse(409, { ok: false, error: { code: 'ATTENDANCE_TIMEZONE_STARTED_CONTEXT_CONFLICT' } })
+        }
+        return jsonResponse(200, { ok: true, data: rule })
+      }
+      if (!defaultImpl) return emptyAttendanceResponse()
+      return defaultImpl(input, init)
+    })
+
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(16)
+
+    const section = container!.querySelector('#attendance-rule-timezone')!.closest<HTMLElement>('.attendance__admin-section')!
+    const saveButton = Array.from(section.querySelectorAll<HTMLButtonElement>('button'))
+      .find(candidate => (candidate.textContent || '').trim() === '保存规则')
+    expect(saveButton).toBeTruthy()
+    saveButton!.click()
+    await flushUi(8)
+
+    const status = container!.querySelector<HTMLElement>('.attendance__status-block--admin')
+    expect(status).toBeTruthy()
+    expect(status!.textContent).toContain('有员工的班次正在进行中，这项改动会影响他们已开始的班次，系统已拒绝保存，没有做任何修改。请在这些员工的班次结束后再保存。')
+    expect(status!.textContent).toContain('可在全部员工下班后（例如没有排班的夜间或周末）再保存。')
+    expect(status!.textContent).not.toContain('申请列表')
+    useLocale().setLocale('en')
+  })
+
   it('default rule: without an organization hint a read rule is unconfirmed, and a successful save is the saved rule', async () => {
     // No tenantId: the page sends no ?orgId and the server picks the organization from the session.
     const defaultImpl = vi.mocked(apiFetch).getMockImplementation()
@@ -10088,6 +10136,9 @@ describe('Attendance admin regressions', () => {
     await flushUi(8)
     expect(container!.textContent).toContain('Nearby attendance assignments need a verified historical context')
     expect(container!.textContent).not.toContain('synthetic-sensitive-value')
+    const status = container!.querySelector<HTMLElement>('.attendance__status-block--admin')
+    expect(status!.textContent).toContain('Refresh the data and try again.')
+    expect(status!.textContent).not.toContain('Refresh the request list')
     expect(line().dataset.source).toBe('stored')
 
     // A failed reload never leaves a stale "Saved" claim next to the form value.

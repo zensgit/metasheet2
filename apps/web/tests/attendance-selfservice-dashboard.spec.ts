@@ -1288,11 +1288,11 @@ describe('Attendance self-service dashboard', () => {
 
 
   it.each([
-    { locale: 'en', code: 'ATTENDANCE_TIMEZONE_REQUEST_RANGE_CONFLICT', message: 'This leave spans multiple attendance dates or shifts. Please split it into separate requests.', rangeConflict: true },
-    { locale: 'zh-CN', code: 'ATTENDANCE_TIMEZONE_REQUEST_RANGE_CONFLICT', message: '该请假跨越多个考勤日期或班次，请拆分申请', rangeConflict: true },
-    { locale: 'en', code: 'DUPLICATE_REQUEST', message: 'A request for the same date and type already exists.', rangeConflict: false },
-    { locale: 'zh-CN', code: 'DUPLICATE_REQUEST', message: '同一天同类型的申请已存在。', rangeConflict: false },
-  ])('renders $locale leave-card $code copy without mixing range and duplicate conflicts', async ({ locale, code, message, rangeConflict }) => {
+    { locale: 'en', code: 'ATTENDANCE_TIMEZONE_REQUEST_RANGE_CONFLICT', message: 'This leave spans multiple attendance dates or shifts. Please split it into separate requests.', rangeConflict: true, hint: null },
+    { locale: 'zh-CN', code: 'ATTENDANCE_TIMEZONE_REQUEST_RANGE_CONFLICT', message: '该请假跨越多个考勤日期或班次，请拆分申请', rangeConflict: true, hint: null },
+    { locale: 'en', code: 'DUPLICATE_REQUEST', message: 'A request for the same date and type already exists.', rangeConflict: false, hint: 'Refresh the request list and continue from the existing item.' },
+    { locale: 'zh-CN', code: 'DUPLICATE_REQUEST', message: '同一天同类型的申请已存在。', rangeConflict: false, hint: '请刷新申请列表，并基于已有申请继续处理。' },
+  ])('renders $locale leave-card $code copy without mixing range and duplicate conflicts', async ({ locale, code, message, rangeConflict, hint }) => {
     useLocale().setLocale(locale)
     const baseMock = vi.mocked(apiFetch).getMockImplementation()!
     const bodies: Array<Record<string, unknown>> = []
@@ -1327,6 +1327,7 @@ describe('Attendance self-service dashboard', () => {
     const banner = container!.querySelector<HTMLElement>('.attendance__status-block')!
     expect(banner.querySelector('.attendance__status--error')?.textContent?.trim()).toBe(message)
     expect(banner.textContent).toContain(code)
+    if (hint) expect(banner.textContent).toContain(hint)
     expect(container!.querySelector('[data-attendance-leave-request-card]')).toBe(card)
     expect(submit.disabled).toBe(false)
     if (rangeConflict) {
