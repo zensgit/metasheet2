@@ -8,11 +8,19 @@ import { fileURLToPath } from 'node:url'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../..', import.meta.url)))
 const startScriptPath = path.join(repoRoot, 'scripts/ops/attendance-onprem-start-pm2.ps1')
+const ecosystemConfigPath = path.join(repoRoot, 'ecosystem.config.cjs')
 const requestedShell = process.env.ONPREM_PM2_TEST_SHELL || 'powershell.exe'
 const readyPattern = /\[attendance-onprem-start-pm2\] pm2 service is ready: metasheet-backend/
 const retiredSensitiveKeys = [
   'METASHEET_C6_TEST_FAILURE_INJECTION_ENABLED',
   'INTEGRATION_CORE_C6_TEST_FAILURE_INJECTION_JSON',
+]
+const envSelectionKeys = [
+  'ONPREM_PM2_TEST_ENV_SHARED',
+  'ONPREM_PM2_TEST_ENV_ROOT_ONLY',
+  'ONPREM_PM2_TEST_ENV_DOCKER_ONLY',
+  'METASHEET_PM2_ENV_FILE',
+  ...retiredSensitiveKeys,
 ]
 const TEST_TIMEOUT_MS = 60_000
 
@@ -129,7 +137,7 @@ function writeFakeConfig(fixture, commandOverrides = {}) {
   const commands = { ...defaultCommands(), ...commandOverrides }
   writeUtf8(
     path.join(fixture.root, 'node_modules', '.bin', 'pm2-fake.config.json'),
-    `${JSON.stringify({ logPath: fixture.logPath, commands }, null, 2)}\n`,
+    `${JSON.stringify({ logPath: fixture.logPath, commands, envKeys: envSelectionKeys }, null, 2)}\n`,
   )
 }
 
@@ -171,12 +179,21 @@ function createFixture(t, commandOverrides = {}) {
     `${[
       "import fs from 'node:fs'",
       "import path from 'node:path'",
+      "import { createRequire } from 'node:module'",
       "import { fileURLToPath } from 'node:url'",
       'const config = JSON.parse(fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), \'pm2-fake.config.json\'), \'utf8\'))',
       'const args = process.argv.slice(2)',
       "const verb = String(args[0] || '').toLowerCase()",
-      'fs.appendFileSync(config.logPath, `${JSON.stringify({ verb, args })}\\n`)',
       "const spec = config.commands[verb] || { stdout: '', stderr: `unknown pm2 verb ${verb}\\n`, exitCode: 2 }",
+      'let appEnv = process.env',
+      'if (spec.loadEcosystem) {',
+      '  const ecosystem = createRequire(import.meta.url)(args[1])',
+      "  const app = ecosystem.apps.find((entry) => entry.name === args[args.indexOf('--only') + 1])",
+      "  const envName = args[args.indexOf('--env') + 1]",
+      '  appEnv = { ...process.env, ...app.env, ...app[`env_${envName}`] }',
+      '}',
+      'const env = Object.fromEntries(config.envKeys.map((key) => [key, appEnv[key]]))',
+      'fs.appendFileSync(config.logPath, `${JSON.stringify({ verb, args, env })}\\n`)',
       'if (spec.stdout) process.stdout.write(spec.stdout)',
       'if (spec.stderr) process.stderr.write(spec.stderr)',
       "if (spec.removeCommand) fs.unlinkSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'pm2.cmd'))",
@@ -210,9 +227,10 @@ function combinedOutput(result) {
   return `${result.stdout || ''}\n${result.stderr || ''}`
 }
 
-function runStartPm2(fixture) {
+function runStartPm2(fixture, ...extraArgs) {
   const shell = requireSelectedShell()
   const env = { ...process.env }
+  for (const key of envSelectionKeys) delete env[key]
   if (isWindowsPowershell(shell)) {
     delete env.PSModulePath
   }
@@ -236,6 +254,7 @@ function runStartPm2(fixture) {
       startScriptPath,
       '-RootDir',
       fixture.root,
+      ...extraArgs,
     ],
     {
       cwd: fixture.root,
@@ -272,6 +291,11 @@ function assertFailedWithoutReady(run) {
   assert.notEqual(run.status, 0, run.output)
   assert.notEqual(run.status, null, 'startup script timed out')
   assert.doesNotMatch(run.output, readyPattern)
+}
+
+function writeCompetingEnvFiles(fixture) {
+  writeUtf8(path.join(fixture.root, 'app.env'), 'ONPREM_PM2_TEST_ENV_SHARED=root\nONPREM_PM2_TEST_ENV_ROOT_ONLY=root\n')
+  writeUtf8(path.join(fixture.root, 'docker', 'app.env'), 'ONPREM_PM2_TEST_ENV_SHARED=docker\nONPREM_PM2_TEST_ENV_DOCKER_ONLY=docker\n')
 }
 
 test(`${shellLabel}: Windows-only selected shell must exist`, () => {
@@ -397,6 +421,71 @@ test(`${shellLabel}: valid script and cwd restarts then saves`, { timeout: TEST_
   assert.ok(restart.args.includes('--update-env'))
   assert.ok(!run.verbs.includes('delete'))
   assert.ok(!run.verbs.includes('start'))
+})
+
+test(`${shellLabel}: omitting EnvFile keeps root-first lookup`, { timeout: TEST_TIMEOUT_MS }, (t) => {
+  const fixture = createFixture(t)
+  writeCompetingEnvFiles(fixture)
+  writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(matchingApp(fixture.root))) })
+
+  const run = runStartPm2(fixture)
+  assertReady(run)
+  assert.deepEqual(run.verbs, ['jlist', 'restart', 'save'])
+  assert.deepEqual(run.invocations[1].env, {
+    ONPREM_PM2_TEST_ENV_SHARED: 'root',
+    ONPREM_PM2_TEST_ENV_ROOT_ONLY: 'root',
+  })
+})
+
+test(`${shellLabel}: explicit EnvFile imports and checks keys from the literal path on restart`, { timeout: TEST_TIMEOUT_MS }, (t) => {
+  const fixture = createFixture(t)
+  writeCompetingEnvFiles(fixture)
+  const envFile = path.join(fixture.root, 'docker', 'selected [pilot].env')
+  writeUtf8(envFile, [
+    'ONPREM_PM2_TEST_ENV_SHARED=selected',
+    'METASHEET_PM2_ENV_FILE=app.env',
+    `${retiredSensitiveKeys[0]}=fixture`,
+    '',
+  ].join('\n'))
+  writeUtf8(path.join(fixture.root, 'docker', 'selected p.env'), 'ONPREM_PM2_TEST_ENV_SHARED=wildcard-match\n')
+  writeFakeConfig(fixture, {
+    jlist: nativeOk(JSON.stringify(matchingApp(fixture.root, { [retiredSensitiveKeys[0]]: 'fixture' }))),
+  })
+
+  const run = runStartPm2(fixture, '-EnvFile', envFile)
+  assertReady(run)
+  assert.deepEqual(run.verbs, ['jlist', 'restart', 'save'])
+  assert.deepEqual(run.invocations[1].env, {
+    ONPREM_PM2_TEST_ENV_SHARED: 'selected',
+    [retiredSensitiveKeys[0]]: 'fixture',
+  })
+})
+
+test(`${shellLabel}: explicit EnvFile controls a cold start with the real ecosystem config`, { timeout: TEST_TIMEOUT_MS }, (t) => {
+  const fixture = createFixture(t, {
+    describe: nativeFailure('[PM2][WARN] metasheet-backend doesn\'t exist'),
+    start: { ...nativeOk(), loadEcosystem: true },
+  })
+  writeCompetingEnvFiles(fixture)
+  fs.copyFileSync(ecosystemConfigPath, path.join(fixture.root, 'ecosystem.config.cjs'))
+  const envFile = path.join(fixture.root, 'selected.env')
+  writeUtf8(envFile, 'ONPREM_PM2_TEST_ENV_SHARED=selected\nMETASHEET_PM2_ENV_FILE=app.env\n')
+
+  const run = runStartPm2(fixture, '-EnvFile', envFile)
+  assertReady(run)
+  assert.deepEqual(run.verbs, ['jlist', 'describe', 'start', 'save'])
+  assert.deepEqual(run.invocations[2].env, { ONPREM_PM2_TEST_ENV_SHARED: 'selected' })
+})
+
+test(`${shellLabel}: invalid explicit EnvFile stops before PM2`, { timeout: TEST_TIMEOUT_MS }, (t) => {
+  const fixture = createFixture(t)
+  writeCompetingEnvFiles(fixture)
+  for (const invalidPath of ['missing.env', 'docker', 'docker/*.env']) {
+    const run = runStartPm2(fixture, '-EnvFile', path.join(fixture.root, invalidPath))
+    assertFailedWithoutReady(run)
+    assert.match(run.output, /PM2_ENV_FILE_NOT_FOUND/)
+    assert.deepEqual(run.verbs, [], invalidPath)
+  }
 })
 
 test(`${shellLabel}: stale cwd re-creates via delete then start and save`, { timeout: TEST_TIMEOUT_MS }, (t) => {

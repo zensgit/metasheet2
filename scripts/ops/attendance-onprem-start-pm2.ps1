@@ -1,7 +1,10 @@
 param(
   [string]$RootDir = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
   [string]$Pm2AppName = 'metasheet-backend',
-  [string]$Pm2Env = 'production'
+  [string]$Pm2Env = 'production',
+  # Package apply passes its selected file. For a manual reload, pass the same
+  # path again; standalone calls without it use app.env, then docker\app.env.
+  [string]$EnvFile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -22,11 +25,18 @@ function Resolve-RootDirPath {
     throw "RootDir does not exist: $trimmed"
   }
 
-  return [System.IO.Path]::GetFullPath($trimmed)
+  return (Get-Item -LiteralPath $trimmed -Force).FullName
 }
 
 $resolvedRoot = Resolve-RootDirPath -Candidate $RootDir
-Set-Location $resolvedRoot
+$selectedEnvFile = $null
+if ($PSBoundParameters.ContainsKey('EnvFile')) {
+  if ([string]::IsNullOrWhiteSpace($EnvFile) -or -not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) {
+    throw 'PM2_ENV_FILE_NOT_FOUND: -EnvFile must name a readable file'
+  }
+  $selectedEnvFile = (Get-Item -LiteralPath $EnvFile -Force).FullName
+}
+Set-Location -LiteralPath $resolvedRoot
 
 function Resolve-AppEnvFile {
   param([string]$BaseDir)
@@ -37,7 +47,7 @@ function Resolve-AppEnvFile {
   )
 
   foreach ($candidate in $candidates) {
-    if (Test-Path $candidate) {
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
       return $candidate
     }
   }
@@ -48,7 +58,7 @@ function Resolve-AppEnvFile {
 function Import-AppEnvFile {
   param([string]$EnvFile)
 
-  foreach ($rawLine in Get-Content -Path $EnvFile) {
+  foreach ($rawLine in Get-Content -LiteralPath $EnvFile) {
     $line = $rawLine.Trim()
     if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith('#')) {
       continue
@@ -60,6 +70,9 @@ function Import-AppEnvFile {
     }
 
     $name = $parts[0].Trim()
+    if ([string]::IsNullOrWhiteSpace($name) -or $name -eq 'METASHEET_PM2_ENV_FILE') {
+      continue
+    }
     $value = $parts[1].Trim()
 
     if ($value.Length -ge 2) {
@@ -76,7 +89,7 @@ function Get-AppEnvKeySet {
   param([string]$EnvFile)
 
   $keys = @{}
-  foreach ($rawLine in Get-Content -Path $EnvFile) {
+  foreach ($rawLine in Get-Content -LiteralPath $EnvFile) {
     $line = $rawLine.Trim()
     if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith('#')) {
       continue
@@ -229,7 +242,7 @@ function Resolve-Pm2Command {
   param([string]$BaseDir)
 
   $localPm2 = Join-Path $BaseDir 'node_modules\.bin\pm2.cmd'
-  if (Test-Path $localPm2) {
+  if (Test-Path -LiteralPath $localPm2 -PathType Leaf) {
     return $localPm2
   }
 
@@ -356,13 +369,21 @@ function Start-Pm2App {
     [string]$EnvName
   )
 
-  & $Pm2Command start $ConfigPath --only $AppName --env $EnvName --update-env
-  if ($LASTEXITCODE -ne 0) {
-    throw "pm2 start failed for $AppName"
+  # PM2 evaluates the ecosystem config in its CLI process on start/recreate.
+  $previousEnvFile = $env:METASHEET_PM2_ENV_FILE
+  try {
+    $env:METASHEET_PM2_ENV_FILE = $selectedEnvFile
+    & $Pm2Command start $ConfigPath --only $AppName --env $EnvName --update-env
+    if ($LASTEXITCODE -ne 0) {
+      throw "pm2 start failed for $AppName"
+    }
+  }
+  finally {
+    $env:METASHEET_PM2_ENV_FILE = $previousEnvFile
   }
 }
 
-$envFile = Resolve-AppEnvFile -BaseDir $resolvedRoot
+$envFile = if ($selectedEnvFile) { $selectedEnvFile } else { Resolve-AppEnvFile -BaseDir $resolvedRoot }
 $envFileKeys = Get-AppEnvKeySet -EnvFile $envFile
 Import-AppEnvFile -EnvFile $envFile
 Clear-RetiredSensitiveEnvKeysAbsentFromFile -KeyNames $RetiredSensitiveEnvKeys -EnvFileKeys $envFileKeys
@@ -370,7 +391,7 @@ Initialize-WindowsSystemToolPath
 Initialize-WindowsSystemProfileEnv
 
 $ecosystemConfig = Join-Path $resolvedRoot 'ecosystem.config.cjs'
-if (-not (Test-Path $ecosystemConfig)) {
+if (-not (Test-Path -LiteralPath $ecosystemConfig -PathType Leaf)) {
   throw "ecosystem.config.cjs not found under $resolvedRoot"
 }
 

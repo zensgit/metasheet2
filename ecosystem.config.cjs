@@ -49,7 +49,11 @@ function loadOnPremEnvFile(filePath) {
   }
 }
 
-loadOnPremEnvFile(path.join(__dirname, 'docker', 'app.env'))
+// The Windows package helper re-imports the file used for migrations. Its
+// explicit selection also governs this fallback when PM2 creates an app.
+const selectedEnvFile = process.env.METASHEET_PM2_ENV_FILE
+loadOnPremEnvFile(selectedEnvFile || path.join(__dirname, 'docker', 'app.env'))
+delete process.env.METASHEET_PM2_ENV_FILE
 
 module.exports = {
   apps: [
