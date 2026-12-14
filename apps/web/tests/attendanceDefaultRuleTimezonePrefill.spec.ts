@@ -298,7 +298,8 @@ describe('default rule timezone prefill', () => {
     await mountAdmin()
     const field = container!.querySelector<HTMLInputElement>('#attendance-holiday-sync-auto-tz')!
     await vi.waitFor(() => expect(field.dataset.attendanceTimezoneValue).toBe(timezone))
-    expect(field.value).toBe(formatTimezoneLabel(timezone, new Date(), 'zh'))
+    expect(field.value).toBe(formatTimezoneOptionLabel(timezone, new Date(), 'zh'))
+    expect(field.value).not.toMatch(/UTC|GMT/)
     expect(await optionValues(field)).toContain(timezone)
   }, 30000)
 
