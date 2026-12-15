@@ -172,6 +172,18 @@ describe('stock snapshot commands', () => {
     h.assertReadOnly()
   })
 
+  it('rejects a non-zero count outside the ten agreed keys', async () => {
+    const { h, exitCode } = await runCommand(
+      ['stock', 'snapshot', 'diff', 'batch-002', '--base', 'batch-001'],
+      { [DIFF]: diffBody({ changeCounts: { ...counts, parentChanged: 1 } }) },
+    )
+    expect(exitCode).toBe(1)
+    expect(h.calls).toHaveLength(1)
+    expectFailure(h, 'stock snapshot diff', 'INVALID_RESPONSE', 'snapshot-diff')
+    expect(h.stdout()).not.toContain('parentChanged')
+    noVerdict(h.stdout())
+  })
+
   it('prints verified zero counts without a pass label', async () => {
     const h = harness({ [DIFF]: diffBody({ changeCounts: counts, blockingExceptionCount: 0 }) })
     h.deps.json = false

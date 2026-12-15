@@ -163,7 +163,7 @@ export const snapshotChangeCountsSchema = z.object({
   fingerprintChanged: changeCountSchema,
   componentCodeChanged: changeCountSchema,
   materialChanged: changeCountSchema,
-})
+}).strict()
 
 const nullableText = textSchema.nullable()
 const snapshotBatchSummarySchema = z.object({
