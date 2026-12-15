@@ -29,11 +29,11 @@ const plugin = requireCjs('../../../../plugins/plugin-attendance/index.cjs') as 
 const live = createOnlinePunchDbFixture({ retainHistoryInIsolatedDatabase: true })
 const FROZEN_CONFLICT = 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT'
 
-// Every case owns its own past work date, later than the previous case's, so the punch
-// seam clock only moves forward and no case touches another case's day. The result
-// edit window (180 days by default) is measured against the real clock. Zones without
-// DST only. Twenty-one cases at six-day gaps, plus the health check's day+2 punch,
-// still fit in that window when the first day is 150 days ago.
+// Every case owns its own past work date, later than the previous case's, so no case
+// touches another case's day, and the punch seam clock is only set within the current
+// case's days. The result edit window (180 days by default) is measured against the real
+// clock. Zones without DST only. With the first day 150 days ago and six-day gaps, at most
+// 25 cases fit (the health check punches on day+2, which must not reach today).
 const today = new Date().toISOString().slice(0, 10)
 const shift = (date: string, days: number) => new Date(Date.parse(date + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10)
 const at = (date: string, time: string) => `${date}T${time}:00.000Z`
@@ -405,23 +405,30 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     const employee = await employeeUser()
     const day = caseDay()
     await freezeDay(employee, day)
-    const before = await rows(employee.userId)
+    const wholeRecords = async (query: (sql: string, values: unknown[]) => Promise<{ rows: unknown[] }>) =>
+      (await query('SELECT * FROM attendance_records WHERE org_id=$1 AND user_id=$2 ORDER BY work_date, id', [live.orgId, employee.userId])).rows
+    const before = await wholeRecords((sql, values) => live.pool.query(sql, values))
     const client = await live.pool.connect()
     let failure: any = null
+    let insideRefusedWriter: unknown[] = []
     try {
       await client.query('BEGIN')
       const trx = { query: async (sql: string, values?: unknown[]) => (await client.query(sql, values ?? [])).rows }
-      await plugin.__attendanceW4c2LivePunchAdaptersForTests.applyLivePunchProjectionLegacyV1(trx, {
-        orgId: live.orgId, userId: employee.userId, workDate: day, eventType: 'check_out',
-        occurredAt: at(day, '17:30'), source: 'manual', location: null, meta: null,
-        timezone: 'Asia/Tokyo', requestTimezone: 'UTC', isWorkday: true, enforceSessionOrg: false,
-      }, null)
-    } catch (error) { failure = error } finally {
+      try {
+        await plugin.__attendanceW4c2LivePunchAdaptersForTests.applyLivePunchProjectionLegacyV1(trx, {
+          orgId: live.orgId, userId: employee.userId, workDate: day, eventType: 'check_out',
+          occurredAt: at(day, '17:30'), source: 'manual', location: null, meta: null,
+          timezone: 'Asia/Tokyo', requestTimezone: 'UTC', isWorkday: true, enforceSessionOrg: false,
+        }, null)
+      } catch (error) { failure = error }
+      // Read on the writer's own connection before the rollback: the refusal came before any write.
+      insideRefusedWriter = await wholeRecords((sql, values) => client.query(sql, values))
+    } finally {
       await client.query('ROLLBACK')
       client.release()
     }
     expect(failure).toMatchObject({ status: 409, code: FROZEN_CONFLICT })
-    expect(await rows(employee.userId)).toEqual(before)
+    expect(insideRefusedWriter).toEqual(before)
   })
 
   caseIt('C12 an import on a frozen day keeps its rule set and today\'s calendar; only the zone is pinned', async () => {
@@ -640,7 +647,7 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
         expectedVersion: Number(projection.rows[0].version),
       })
       expect(applied.status, applied.raw).toBe(200)
-      expect((await recordOn(employee.userId, day)).record?.timezone).toBe('UTC')
+      expect((await recordOn(employee.userId, day)).record).toMatchObject({ timezone: 'UTC', has_manual_marker: true })
       await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
     } finally {
       await live.configure(admin.token, { attendanceMultitableCleaningPolicy: { enabled: false } })
