@@ -10,7 +10,7 @@ export interface StockRegistrationDeps extends StockCommandDeps {
 }
 
 function snapshotIdOption(value: string, previous?: string): string {
-  if (previous !== undefined || value.startsWith('--')) {
+  if (previous !== undefined || value.startsWith('-')) {
     throw new InvalidArgumentError('请为每个快照查询选项指定一个标识。')
   }
   return value
@@ -70,8 +70,9 @@ export function registerStockCommands(parent: Command, deps: StockRegistrationDe
       const exitCode = await executeStockSnapshotList(options, outputDeps(command, deps))
       deps.setExitCode(exitCode)
     })
-  snapshot.command('diff <batchId>')
+  snapshot.command('diff')
     .description('比较当前批次和显式指定的基线。基线必须不同，且不读取逐行差异。')
+    .argument('<batchId>', '当前批次 ID', snapshotIdOption)
     .requiredOption('--base <baseId>', '基线批次 ID，必须与当前批次不同', snapshotIdOption)
     .addHelpText('after', '\n示例\n  metasheet stock snapshot diff batch-002 --base batch-001 --json\n')
     .action(async (batchId: string, options: { base: string }, command: Command) => {

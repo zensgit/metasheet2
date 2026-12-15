@@ -4,7 +4,18 @@ import {
   performStockCommand,
   type StockCommandDeps,
 } from '../../api/stock.js'
-import type { SnapshotDiff, SnapshotList } from '../../api/schemas.js'
+import type { SnapshotDiff } from '../../api/schemas.js'
+
+interface ListedSnapshot {
+  projectId: string
+  batchCount: number
+  batches: Array<{
+    snapshotBatchId: string | null
+    snapshotVersion: number
+    lineCount: number
+    incomplete: boolean
+  }>
+}
 
 const changeCountLabels = [
   ['added', '新增'],
@@ -19,7 +30,7 @@ const changeCountLabels = [
   ['materialChanged', '物料变化'],
 ] as const
 
-export function snapshotListLines(list: SnapshotList): string[] {
+export function snapshotListLines(list: ListedSnapshot): string[] {
   const lines = [
     `快照批次    ${list.projectId}`,
     `批次数      ${list.batchCount}`,

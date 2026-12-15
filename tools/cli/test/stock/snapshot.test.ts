@@ -100,6 +100,49 @@ describe('stock snapshot commands', () => {
     ])
   })
 
+  it.each(['snapshotStatus', 'syncRunId', 'createdAtPresent'])('rejects a batch missing %s', async (field) => {
+    const batch = { ...listedBatch() }
+    delete batch[field as keyof ReturnType<typeof listedBatch>]
+    const { h, exitCode } = await runCommand(
+      ['stock', 'snapshot', 'list', '--project-id', 'demo-project'],
+      { [LIST]: batchList([batch]) },
+    )
+    expect(exitCode).toBe(1)
+    expect(h.calls).toHaveLength(1)
+    expectFailure(h, 'stock snapshot list', 'INVALID_RESPONSE', 'snapshot-list')
+  })
+
+  it('rejects a complete batch that has no sync run', async () => {
+    const { h, exitCode } = await runCommand(
+      ['stock', 'snapshot', 'list', '--project-id', 'demo-project'],
+      { [LIST]: batchList([{ ...listedBatch(), syncRunId: null, incomplete: false }]) },
+    )
+    expect(exitCode).toBe(1)
+    expect(h.calls).toHaveLength(1)
+    expectFailure(h, 'stock snapshot list', 'INVALID_RESPONSE', 'snapshot-list')
+  })
+
+  it('keeps an incomplete batch with no sync run and does not show the run id', async () => {
+    const { h, exitCode } = await runCommand(
+      ['stock', 'snapshot', 'list', '--project-id', 'demo-project'],
+      { [LIST]: batchList([{ ...listedBatch(), syncRunId: null, incomplete: true }]) },
+    )
+    expect(exitCode).toBe(0)
+    expect(h.stdout()).not.toMatch(/run-secret|syncRunId|sealed|createdAt/)
+    expect(h.json().data.batches).toEqual([
+      { snapshotBatchId: 'batch-002', snapshotVersion: 4, lineCount: 12, incomplete: true },
+    ])
+  })
+
+  it.each([
+    ['stock', 'snapshot', 'list', '--project-id', '-h'],
+    ['stock', 'snapshot', 'diff', 'batch-002', '--base', '-h'],
+  ])('rejects a flag used as an identifier before any request: %j', async (...args) => {
+    const { h, exitCode } = await runCommand(args)
+    expect(exitCode).toBe(2)
+    expect(h.calls).toHaveLength(0)
+  })
+
   it('returns an empty list without calling it a reconciliation result', async () => {
     const h = harness({ [LIST]: batchList() })
     h.deps.json = false

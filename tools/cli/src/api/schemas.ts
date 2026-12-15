@@ -165,12 +165,20 @@ export const snapshotChangeCountsSchema = z.object({
   materialChanged: changeCountSchema,
 })
 
+const nullableText = textSchema.nullable()
 const snapshotBatchSummarySchema = z.object({
-  snapshotBatchId: textSchema.nullable(),
+  snapshotBatchId: nullableText,
   snapshotVersion: changeCountSchema,
+  snapshotStatus: nullableText,
+  syncRunId: nullableText,
   lineCount: changeCountSchema,
+  createdAtPresent: z.boolean(),
   incomplete: z.boolean(),
-}).refine((batch) => batch.lineCount > 0 || batch.incomplete)
+}).superRefine((batch, context) => {
+  if ((batch.lineCount === 0 || batch.syncRunId === null) && !batch.incomplete) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'incomplete batch presented as complete' })
+  }
+})
 
 export const snapshotListResponseSchema = envelope(z.object({
   projectId: textSchema,

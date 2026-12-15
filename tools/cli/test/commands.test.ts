@@ -479,6 +479,14 @@ describe('C05 organization selection and doctor', () => {
     expect(cli.requests.slice(before).at(-1)?.search).toBe('?projectId=proj-tenantId-1')
   })
 
+  it('does not send a snapshot request when a short flag is used as an identifier', async () => {
+    const listed = await cli.invoke(['stock', 'snapshot', 'list', '--project-id', '-h', '--json'])
+    const diff = await cli.invoke(['stock', 'snapshot', 'diff', 'batch-002', '--base', '-h', '--json'])
+    expect(listed.code).toBe(2)
+    expect(diff.code).toBe(2)
+    expect(cli.requests).toHaveLength(0)
+  })
+
   it('reads one saved session for a stock command', async () => {
     await cli.login()
     const before = cli.requests.length
