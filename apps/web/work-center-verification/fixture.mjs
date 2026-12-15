@@ -58,11 +58,14 @@ export const test = base.extend({
       localStorage.setItem('metasheet_locale', 'zh-CN')
     }, { userId, orgId })
 
-    await use(async ({ total = 5, partial = false, taskOnly = false, holdCount = false } = {}) => {
+    await use(async ({ total = 5, partial = false, taskOnly = false, holdCount = false, handler = false } = {}) => {
       const permissions = taskOnly ? ['tasks:read'] : ['approvals:read', 'tasks:read']
       const user = { id: userId, tenantId: orgId, role: 'user', permissions, name: '演示成员' }
       const features = { mode: 'platform', attendance: true, plm: false, workflow: true, tasks: true }
       const state = { items: rows(total), offsets: [], reads: 0, waiting: false }
+      if (handler) state.items.push({
+        source: 'handler', id: 'apv_mock_4', href: '/approvals/apv_mock_4', title: '归档材料', updatedAt,
+      })
       const release = new Promise(resolve => { state.resume = resolve })
 
       await context.route('**/*', async route => {
@@ -97,9 +100,10 @@ export const test = base.extend({
         const detail = state.items.find(item => path === '/api' + item.href)
         if (detail) return reply(detail.source === 'task' ? taskDetail(detail) : approvalDetail(detail))
 
-        const selected = (url.searchParams.get('sources') || 'approval,task').split(',')
+        const selected = (url.searchParams.get('sources') || 'approval,task,handler').split(',')
         const sources = {}
         if (!taskOnly && selected.includes('approval')) sources.approval = 'ok'
+        if (handler && !taskOnly && selected.includes('handler')) sources.handler = 'ok'
         if (selected.includes('task')) sources.task = partial ? 'unavailable' : 'ok'
         const items = state.items.filter(item => sources[item.source] === 'ok')
         if (path === '/api/todo/count') {
@@ -114,7 +118,7 @@ export const test = base.extend({
         const tasks = items.filter(item => item.source === 'task')
         if (path === '/api/todo/items') {
           state.reads++
-          return reply({ items: [...items.filter(item => item.source === 'approval'), ...tasks.slice(0, 100)], sources })
+          return reply({ items: [...items.filter(item => item.source !== 'task'), ...tasks.slice(0, 100)], sources })
         }
         if (path === '/api/tasks/pending') {
           const offset = Number(url.searchParams.get('offset'))
