@@ -113,7 +113,7 @@ it('keeps the original employee and draft locked until the department save retur
   app.mount(root)
   try {
     root.querySelector('details')!.open = true
-    const rows = () => root.querySelectorAll<HTMLButtonElement>('td button')
+    const rows = () => root.querySelectorAll<HTMLButtonElement>('td > button')
     await vi.waitFor(() => expect(rows()).toHaveLength(2))
     rows()[0].click()
     await nextTick()
@@ -122,6 +122,7 @@ it('keeps the original employee and draft locked until the department save retur
     input.dispatchEvent(new Event('input'))
     input.form!.dispatchEvent(new Event('submit'))
     await nextTick()
+    expect(rows()).toHaveLength(2)
     rows()[1].click()
     await nextTick()
     expect(input.form!.textContent).toContain('甲的正式部门')
@@ -141,4 +142,46 @@ it('keeps the original employee and draft locked until the department save retur
     expect(root.textContent).toContain('乙的正式部门')
     expect(root.querySelector<HTMLInputElement>('input[list]')!.value).toBe('质检')
   } finally { app.unmount() }
+})
+
+it('opens one editor immediately below the chosen row and returns focus to its button', async () => {
+  const items = ['甲', '乙'].map(id => ({ id, name: '同名', department: id, editable: true }))
+  vi.mocked(apiFetch).mockReset().mockImplementation(async () =>
+    Response.json({ ok: true, data: { items, total: 2, pageSize: 30, groups: [] } }))
+  const root = document.body.appendChild(document.createElement('div'))
+  const app = createApp(AttendanceRoster)
+  app.mount(root)
+  try {
+    root.querySelector('details')!.open = true
+    await vi.waitFor(() => expect(root.querySelectorAll('td > button')).toHaveLength(2))
+    const [first, second] = root.querySelectorAll<HTMLButtonElement>('td > button')
+    first.click()
+    second.click()
+    await nextTick()
+    expect(root.querySelectorAll('input[list]')).toHaveLength(1)
+    const input = root.querySelector<HTMLInputElement>('input[list]')!
+    expect(input.value).toBe('乙')
+    expect(input.closest('tr')?.previousElementSibling === second.closest('tr')).toBe(true)
+    expect(document.activeElement === input).toBe(true)
+    input.value = '新部门'
+    input.dispatchEvent(new Event('input'))
+    second.focus()
+    second.click()
+    await nextTick()
+    expect(input.value).toBe('新部门')
+    expect(document.activeElement === input).toBe(true)
+    expect(second.getAttribute('aria-expanded')).toBe('true')
+    expect(second.getAttribute('aria-controls')).toBe(input.form!.id)
+    expect(first.getAttribute('aria-expanded')).toBe('false')
+    input.form!.querySelector<HTMLButtonElement>('button[type=button]')!.click()
+    await nextTick()
+    expect(root.querySelector('input[list]')).toBeNull()
+    expect(document.activeElement === second).toBe(true)
+    expect(second.getAttribute('aria-expanded')).toBe('false')
+    expect(second.hasAttribute('aria-controls')).toBe(false)
+    expect(apiFetch).toHaveBeenCalledTimes(1)
+  } finally {
+    app.unmount()
+    root.remove()
+  }
 })

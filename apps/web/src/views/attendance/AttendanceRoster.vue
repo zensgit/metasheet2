@@ -16,11 +16,33 @@
       <div v-if="items.length" class="roster-table">
         <table>
           <thead><tr><th>姓名</th><th>工号</th><th>岗位</th><th>职能部门</th><th>操作</th></tr></thead>
-          <tbody><tr v-for="person in items" :key="person.id">
-            <td>{{ person.name || '—' }}</td><td>{{ person.employeeNo || '—' }}</td><td>{{ person.position || '—' }}</td>
-            <td>{{ person.department || '未分配部门' }}</td>
-            <td><button v-if="person.editable" type="button" :disabled="saving" @click="edit(person)">修改部门</button></td>
-          </tr></tbody>
+          <tbody>
+            <template v-for="person in items" :key="person.id">
+              <tr class="person" :class="{ selected: editing?.id === person.id }">
+                <td>{{ person.name || '—' }}</td>
+                <td><span class="caption" aria-hidden="true">工号</span>{{ person.employeeNo || '—' }}</td>
+                <td><span class="caption" aria-hidden="true">岗位</span>{{ person.position || '—' }}</td>
+                <td><span class="caption" aria-hidden="true">职能部门</span>{{ person.department || '未分配部门' }}</td>
+                <td>
+                  <button v-if="person.editable" type="button" :disabled="saving"
+                    :aria-expanded="editing?.id === person.id"
+                    :aria-controls="editing?.id === person.id ? 'roster-editor' : undefined"
+                    @click="edit(person, $event)">修改部门</button>
+                </td>
+              </tr>
+              <tr v-if="editing?.id === person.id" class="edit-row">
+                <td colspan="5">
+                  <form id="roster-editor" class="editor" @submit.prevent="save">
+                    <label>{{ editing.name }}的正式部门<input v-model.trim="draft" :disabled="saving" list="roster-departments" maxlength="100" placeholder="留空表示未分配"></label>
+                    <datalist id="roster-departments"><option v-for="g in groups.filter(g => g.department)" :key="groupKey(g)" :value="g.department ?? ''" /></datalist>
+                    <span>保存后同步到用户管理和通讯录。</span>
+                    <button :disabled="saving">保存</button>
+                    <button type="button" :disabled="saving" @click="cancel">取消</button>
+                  </form>
+                </td>
+              </tr>
+            </template>
+          </tbody>
         </table>
       </div>
       <nav v-if="page > 1 || page * size < total">
@@ -28,17 +50,11 @@
         <button :disabled="saving || page * size >= total" @click="turn(1)">下一页</button>
       </nav>
     </template>
-    <form v-if="editing" @submit.prevent="save">
-      <label>{{ editing.name }}的正式部门<input v-model.trim="draft" :disabled="saving" list="roster-departments" maxlength="100" placeholder="留空表示未分配"></label>
-      <datalist id="roster-departments"><option v-for="g in groups.filter(g => g.department)" :key="groupKey(g)" :value="g.department ?? ''" /></datalist>
-      <span>保存后同步到用户管理和通讯录。</span>
-      <button :disabled="saving">保存</button><button type="button" @click="editing = null" :disabled="saving">取消</button>
-    </form>
   </details>
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { apiFetch } from '../../utils/api'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../../composables/authPrincipal'
 
@@ -94,7 +110,25 @@ async function load() {
 }
 function search() { applied = keyword.value; page.value = 1; notice.value = ''; void load() }
 function turn(delta: number) { page.value += delta; void load() }
-function edit(person: Person) { editing.value = person; draft.value = person.department ?? ''; notice.value = '' }
+async function edit(person: Person, event: Event) {
+  const row = (event.currentTarget as HTMLElement).closest('tr')
+  if (editing.value?.id !== person.id) {
+    editing.value = person
+    draft.value = person.department ?? ''
+    notice.value = ''
+  }
+  await nextTick()
+  if (editing.value?.id !== person.id) return
+  const input = row?.nextElementSibling?.querySelector<HTMLInputElement>('input[list]')
+  input?.focus({ preventScroll: true })
+  input?.form?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
+}
+async function cancel(event: Event) {
+  const row = (event.currentTarget as HTMLElement).closest('tr')?.previousElementSibling
+  editing.value = null
+  await nextTick()
+  if (!editing.value) row?.querySelector('button')?.focus()
+}
 async function save() {
   const person = editing.value
   const { current, assertSession } = rosterRequest()
@@ -134,8 +168,26 @@ button:disabled { cursor: default; opacity: .55; }
 form > button:first-of-type { background: #245495; border-color: #245495; color: white; }
 thead { background: #f3f6fa; }
 summary { padding: 4px; }
-td button { color: #205298; }
-@media (max-width: 600px) { th, td { white-space: nowrap; } }
+td button { color: #205298; white-space: nowrap; }
+.caption { display: none; }
+.selected, .edit-row { background: #f1f6ff; }
+.editor { margin: 4px; align-items: end; }
+.editor span { padding: 8px 0; font-size: .875rem; color: #516278; }
+.editor input { min-width: 0; }
+:focus-visible { outline: 2px solid #245495; outline-offset: 2px; }
 table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; padding: 8px; border-bottom: 1px solid #d5dfe9; }
+th, td { overflow-wrap: anywhere; text-align: left; padding: 8px; border-bottom: 1px solid #d5dfe9; }
+@media (max-width: 600px) {
+  table, tbody, .edit-row, .edit-row td { display: block; }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .person { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 12px 6px; border-top: 1px solid #d5dfe9; }
+  .person td { padding: 0; border: 0; overflow-wrap: anywhere; }
+  .person td:first-child { font-weight: 600; }
+  .person td:last-child { grid-area: 1 / 2; }
+  .person td:not(:first-child, :last-child) { grid-column: 1 / -1; display: grid; grid-template-columns: 5em minmax(0, 1fr); font-size: .9rem; }
+  .caption { display: inline; color: #516278; }
+  .editor { scroll-margin-top: 4rem; }
+  .editor label, .editor span { width: 100%; }
+  .editor span { padding: 0; }
+}
 </style>
