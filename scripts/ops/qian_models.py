@@ -1,0 +1,170 @@
+"""Local Qian adapters. Model selection belongs to the operator, never the question."""
+import hashlib
+import http.client
+import json
+import math
+import re
+import sys
+import time
+from collections import Counter
+from pathlib import Path, PureWindowsPath
+
+from qian_semantics import (
+    BOARD_LABELS, board_question, choices_for, decode, inference_prompt,
+)
+
+ALIAS = 'deepseek-v4.1-flash-495'
+MODEL_FILE = 'DeepSeek-V4.1-Flash-1017-UD-IQ1_S-00001-of-00005.gguf'
+TFIDF_MODEL = 'qian-tfidf-v1'
+TRAINING_SHA256 = '92831f8cb650caad14a6fac72606f1d125d4dd6d692a3ba558cfa45494e83ba7'
+
+
+def completion(reply, model):
+    if reply['model'] != model or len(reply['choices']) != 1:
+        raise ValueError()
+    choice = reply['choices'][0]
+    if choice['finish_reason'] not in ('stop', 'length'):
+        raise ValueError()
+    usage = {k: reply['usage'][k] for k in ('prompt_tokens', 'completion_tokens')}
+    if any(type(n) is not int or n <= 0 for n in usage.values()):
+        raise ValueError()
+    return choice['message']['content'].strip(), usage
+
+
+class DeepSeek495:
+    model = ALIAS
+
+    def infer(self, labels, prompt):
+        # Import only when this adapter is used. Other hosts need no Mac keychain.
+        sys.path.insert(0, str(Path.home() / '.agents/skills/deepseek-495/scripts'))
+        try:
+            from keychain495 import request
+        finally:
+            sys.path.pop(0)
+        model = request('/props')['model_alias']
+        if PureWindowsPath(model).name != MODEL_FILE:
+            raise ValueError()
+        slots = request('/slots')
+        if len(slots) != 1 or slots[0]['is_processing']:
+            raise RuntimeError()
+        chat = {'messages': [{'role': 'user', 'content': inference_prompt(labels, prompt)}],
+                'chat_template_kwargs': {'enable_thinking': False}}
+        rendered = request('/apply-template', chat)['prompt']
+        tokens = request('/tokenize', {'content': rendered, 'add_special': False, 'parse_special': True})['tokens']
+        if len(tokens) > 96:
+            raise ValueError()
+        grammar = 'root ::= [' + ''.join(choices_for(labels)) + ']'
+        reply = request('/v1/chat/completions', dict(chat, model=model, temperature=0,
+                        stream=False, cache_prompt=True, max_tokens=1, grammar=grammar), timeout=58)
+        return completion(reply, model)
+
+
+class LoopbackChat:
+    """An explicitly pinned local OpenAI-compatible server. No redirects, proxy or keys."""
+
+    def __init__(self, model, port):
+        if (not isinstance(model, str) or not re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}', model)
+                or model in (ALIAS, TFIDF_MODEL) or type(port) is not int or not 1024 <= port <= 65535):
+            raise ValueError()
+        self.model = model
+        self.port = port
+
+    def infer(self, labels, prompt):
+        # Use the same closed vocabulary even for servers without grammar support.
+        if isinstance(labels, list):
+            content = prompt + '\n只回答以下合适建议的首字：' + ' '.join(labels)
+        else:
+            content = inference_prompt(labels, prompt)
+        body = json.dumps(dict(model=self.model, messages=[{'role': 'user', 'content': content}],
+                               temperature=0, stream=False, max_tokens=4))
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=12)
+        try:
+            conn.request('POST', '/v1/chat/completions', body, {'Content-Type': 'application/json'})
+            response = conn.getresponse()
+            if response.status != 200:
+                raise ValueError()
+            raw = response.read(16385)
+            if len(raw) > 16384:
+                raise ValueError()
+            return completion(json.loads(raw), self.model)
+        finally:
+            conn.close()
+
+
+def features(question):
+    text = re.sub(r'[\W_]+', '', question.casefold())
+    return Counter(text[i:i+n] for n in (1, 2, 3) for i in range(len(text)-n+1))
+
+
+class LocalTfidf:
+    """CPU-only nearest example baseline for board intent; no prose or view inference."""
+    model = TFIDF_MODEL
+
+    def __init__(self):
+        path = Path(__file__).resolve().parent / 'fixtures/qian-assistant-model-cases.json'
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != TRAINING_SHA256:
+            raise ValueError()
+        cases = json.loads(data)
+        docs = [(features(c['question']), c['expectedIntent']) for c in cases]
+        df = Counter(key for vec, _ in docs for key in vec)
+        self.idf = {key: 1 + math.log((1 + len(docs)) / (1 + freq)) for key, freq in df.items()}
+        self.docs = [(self.normalize(vec), intent) for vec, intent in docs]
+
+    def normalize(self, vec):
+        weights = {k: self.idf[k] * (1 + math.log(n)) for k, n in vec.items() if k in self.idf}
+        norm = math.sqrt(sum(x*x for x in weights.values())) or 1
+        return {k: v / norm for k, v in weights.items()}
+
+    def infer(self, labels, prompt):
+        question = board_question(labels, prompt)
+        vec = self.normalize(features(question))
+        scores = Counter()
+        for doc, intent in self.docs:
+            scores[intent] = max(scores[intent], sum(v * doc.get(k, 0) for k, v in vec.items()))
+        (intent, top), (_, second) = scores.most_common(2)
+        if top < 0.32 or top - second < 0.05:
+            intent = 'clarify'
+        token = next((key for key, value in labels.items() if value == intent), 'Z')
+        # No language-model tokens were consumed.
+        return token, dict(prompt_tokens=0, completion_tokens=0)
+
+
+def adapter(config):
+    if not isinstance(config, dict):
+        raise ValueError()
+    if config == {'adapter': 'deepseek-495'}:
+        return DeepSeek495()
+    if config == {'adapter': 'tfidf'}:
+        return LocalTfidf()
+    if config.get('adapter') == 'loopback' and set(config) == {'adapter', 'model', 'port'}:
+        return LoopbackChat(config['model'], config['port'])
+    raise ValueError('Unknown Qian adapter or unsupported configuration')
+
+
+class Gateway:
+    """No automatic cross-provider retry. Existing UI falls back to local reads."""
+
+    def __init__(self, provider, clock=time.monotonic):
+        self.provider = provider
+        self.clock = clock
+        self.failures = 0
+        self.retry_after = 0
+
+    def complete(self, labels, prompt):
+        if self.clock() < self.retry_after:
+            raise RuntimeError('Provider cooling down')
+        if isinstance(self.provider, LocalTfidf):
+            board_question(labels, prompt)  # Unsupported tasks do not trip the circuit.
+        try:
+            token, usage = self.provider.infer(labels, prompt)
+            text = decode(labels, prompt, token)
+        except Exception:
+            self.failures += 1
+            if self.failures >= 3:
+                self.retry_after = self.clock() + 30
+            raise
+        self.failures = 0
+        self.retry_after = 0
+        return {'model': self.provider.model, 'choices': [{'message': {'role': 'assistant', 'content': text},
+                'finish_reason': 'stop', 'index': 0}], 'usage': usage}
