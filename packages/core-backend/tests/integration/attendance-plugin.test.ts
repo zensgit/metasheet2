@@ -10462,6 +10462,9 @@ attendanceIntegrationDescribe(
       expect(lines[1]).toContain(workDate)
       expect(lines[1]).toContain(`${workDate}T09:00:00+09:00`)
       expect(lines[1]).toContain(`${workDate}T18:00:00+09:00`)
+      expect(lines[0]).not.toContain('first_in_at')
+      expect(lines[1]).not.toContain('T00:00:00.000Z')
+      expect(lines[1]).toContain('+09:00 · 东京')
       expect(lines[1]).not.toContain('GMT+')
       expect(lines[1]).not.toContain('Mon ')
     } finally {
