@@ -700,6 +700,77 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     await expectHealthy(employee, frozenDay, 'UTC', 'Asia/Shanghai')
   })
 
+  caseIt('K17 cancelling an untokened request on a frozen day leaves the record and companion untouched', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    const { recordId } = await freezeDay(employee, day)
+    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
+    punchClock.setOnlinePunchInstantForTests(at(day, '21:00'))
+    const created = await call('/api/attendance/requests', employee.token, {
+      orgId: live.orgId, workDate: day, requestType: 'time_correction',
+      requestedInAt: at(day, '09:00'), requestedOutAt: at(day, '18:00'),
+      reason: 'K17 untokened correction to cancel', operationId: randomUUID(),
+    })
+    expect(created.status, created.raw).toBe(201)
+    const requestId = created.json.data.request.id
+    await live.pool.query("UPDATE attendance_requests SET metadata = metadata - 'timezoneContextV1' WHERE id=$1 AND org_id=$2", [requestId, live.orgId])
+    const wholeRows = async () => (await live.pool.query(`SELECT
+        (SELECT r::text FROM attendance_records r WHERE r.id=$1 AND r.org_id=$2) AS record,
+        (SELECT c::text FROM attendance_timezone_context_companions c WHERE c.record_id=$1 AND c.org_id=$2) AS companion`, [recordId, live.orgId])).rows[0]
+    const before = await wholeRows()
+    expect(before.record).toEqual(expect.any(String))
+    expect(before.companion).toEqual(expect.any(String))
+    await live.pool.query('UPDATE user_orgs SET is_active=false WHERE user_id=$1 AND org_id=$2', [employee.userId, live.orgId])
+    let cancelled: Awaited<ReturnType<typeof call>>
+    try {
+      cancelled = await call(`/api/attendance/requests/${requestId}/cancel`, employee.token, {})
+    } finally {
+      await live.pool.query('UPDATE user_orgs SET is_active=true WHERE user_id=$1 AND org_id=$2', [employee.userId, live.orgId])
+    }
+    expect(cancelled.status, cancelled.raw).toBe(200)
+    const request = (await live.pool.query('SELECT status FROM attendance_requests WHERE id=$1 AND org_id=$2', [requestId, live.orgId])).rows
+    expect(request).toEqual([{ status: 'cancelled' }])
+    expect(await wholeRows()).toEqual(before)
+    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
+  })
+
+  caseIt('K20 import honours a post-freeze holiday and pins only the frozen zone', async () => {
+    const employee = await employeeUser()
+    const frozenDay = caseDay()
+    const plainDay = shift(frozenDay, 1)
+    await freezeDay(employee, frozenDay)
+    punchClock.setOnlinePunchInstantForTests(at(plainDay, '20:00'))
+    for (const day of [frozenDay, plainDay]) {
+      const holiday = await call('/api/attendance/holidays', admin.token, {
+        date: day, name: 'K20 post-freeze holiday', isWorkingDay: false,
+      })
+      expect(holiday.status, holiday.raw).toBe(201)
+    }
+    await mustSaveDefault('Asia/Shanghai', at(plainDay, '20:00'))
+    const committed = await importCommit(employee.userId, [
+      { day: frozenDay, in: '09:30', out: '18:05' },
+      { day: plainDay, in: '09:30', out: '18:05' },
+    ])
+    expect(committed.status, committed.raw).toBe(200)
+    const imported = (await live.pool.query(`SELECT work_date::text, timezone, is_workday, status,
+        work_minutes, late_minutes, early_leave_minutes
+      FROM attendance_records WHERE org_id=$1 AND user_id=$2 AND work_date=ANY($3::date[]) ORDER BY work_date`,
+      [live.orgId, employee.userId, [frozenDay, plainDay]])).rows
+    expect(imported).toHaveLength(2)
+    const frozen = imported.find(row => row.work_date === frozenDay)
+    const plain = imported.find(row => row.work_date === plainDay)
+    expect(frozen?.timezone).toBe('UTC')
+    expect(plain?.timezone).toBe('Asia/Shanghai')
+    expect((await recordOn(employee.userId, plainDay)).companion).toBeUndefined()
+    const calendarAndMetrics = (record: any) => ({
+      isWorkday: record.is_workday, status: record.status, workMinutes: record.work_minutes,
+      lateMinutes: record.late_minutes, earlyLeaveMinutes: record.early_leave_minutes,
+    })
+    expect(calendarAndMetrics(frozen)).toEqual(calendarAndMetrics(plain))
+    expect(frozen?.is_workday).toBe(false)
+    await expectHealthy(employee, frozenDay, 'UTC', 'Asia/Shanghai')
+  })
+
   // Last: enabling the policy is org-wide and is not undone.
   caseIt('C6 multi-timezone ON: an employee-override zone stays on the frozen day', async () => {
     const employee = await employeeUser()
