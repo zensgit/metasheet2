@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { run, type CliDeps } from '../src/program.js'
+import { handoff, pendingQueue, readiness } from './stock/helpers.js'
 
 const user = { id: 'user-1', email: 'private@example.invalid', mobile: 'private-phone', must_change_password: false }
 const loginData = { token: 'demo-token', user, passwordChangeRequired: false }
@@ -378,36 +379,75 @@ describe('C05 organization selection and doctor', () => {
     ])
   })
 
-  it('reads one session for a stock command and rejects a piped token', async () => {
-    await cli.login()
-    const before = cli.requests.length
-    const piped = await cli.invoke(['stock', 'status', '--project-no', 'DEMO-01', '--token-stdin', '--profile', 'demo', '--json'], {
+  it('uses one piped stock session only when the named profile already has an organization', async () => {
+    const missingProfile = await cli.invoke(['stock', 'status', '--project-no', 'DEMO-01', '--token-stdin', '--json'], {
       stdin: Readable.from(['one-use-token\n']),
     })
-    expect(piped.code).toBe(2)
-    expect(cli.requests).toHaveLength(before)
+    expect(missingProfile.code).toBe(2)
+    expect(JSON.parse(missingProfile.stdout).error.code).toBe('PROFILE_REQUIRED')
+    expect(cli.requests).toHaveLength(0)
 
-    const row = { decisionId: 'dec-1', conflictType: 'duplicate_expanded_key', status: 'pending', resolutionAction: null }
+    const unbound = await cli.invoke(['stock', 'status', '--project-no', 'DEMO-01', '--profile', 'demo', '--token-stdin', '--json'], {
+      stdin: Readable.from(['one-use-token\n']),
+    })
+    expect(unbound.code).toBe(4)
+    expect(JSON.parse(unbound.stdout).error.code).toBe('ORG_REQUIRED')
+    expect(cli.requests).toHaveLength(0)
+    expect(cli.credentials.get).not.toHaveBeenCalled()
+    expect(cli.credentials.set).not.toHaveBeenCalled()
+
+    expect((await cli.add('bound', '--org', 'team-a')).code).toBe(0)
+    cli.responses.push(success({ user }), success({ currentOrgId: null, orgs: ['team-a'] }))
+    const unselected = await cli.invoke(['stock', 'status', '--project-no', 'DEMO-01', '--profile', 'bound', '--token-stdin', '--json'], {
+      stdin: Readable.from(['one-use-token\n']),
+    })
+    expect(unselected.code).toBe(4)
+    expect(cli.requests.map(({ path }) => path)).toEqual(['/api/auth/me', '/api/auth/session-orgs'])
+
+    cli.responses.push(success({ user }), success({ currentOrgId: 'team-b', orgs: ['team-a', 'team-b'] }))
+    const mismatch = await cli.invoke(['stock', 'status', '--project-no', 'DEMO-01', '--profile', 'bound', '--token-stdin', '--json'], {
+      stdin: Readable.from(['one-use-token\n']),
+    })
+    expect(mismatch.code).toBe(4)
+    expect(cli.requests.slice(2).every(({ path }) => path.startsWith('/api/auth/'))).toBe(true)
+
+    cli.responses.push(
+      success({ user }),
+      success({ currentOrgId: 'team-a', orgs: ['team-a', 'team-b'] }),
+      Response.json(readiness().json),
+      Response.json(pendingQueue().json),
+      Response.json(handoff().json),
+    )
+    const accepted = await cli.invoke(['stock', 'status', '--project-no', 'DEMO-01', '--profile', 'bound', '--token-stdin', '--json'], {
+      stdin: Readable.from(['one-use-token\n']),
+    })
+    expect(accepted.code).toBe(0)
+    expect(JSON.parse(accepted.stdout).data).toMatchObject({
+      pending: 2,
+      parked: 1,
+      handoff: { state: 'in_progress', currentStep: 'prep_entry', isCurrentHandler: true },
+    })
+    expect(cli.requests.filter(({ path }) => path === '/api/auth/me')).toHaveLength(3)
+    expect(cli.requests.slice(4).map(({ path, auth }) => ({ path, auth }))).toEqual([
+      { path: '/api/auth/me', auth: 'Bearer one-use-token' },
+      { path: '/api/auth/session-orgs', auth: 'Bearer one-use-token' },
+      { path: '/api/integration/stock-preparation/confirmation-decisions/readiness', auth: 'Bearer one-use-token' },
+      { path: '/api/integration/stock-preparation/confirmation-decisions', auth: 'Bearer one-use-token' },
+      { path: '/api/integration/stock-preparation/handoff', auth: 'Bearer one-use-token' },
+    ])
+    expect(cli.credentials.get).not.toHaveBeenCalled()
+    expect(cli.credentials.set).not.toHaveBeenCalled()
+  })
+
+  it('reads one saved session for a stock command', async () => {
+    await cli.login()
+    const before = cli.requests.length
     cli.responses.push(
       success({ user }),
       success(membership),
-      readyLedger(),
-      Response.json({
-        ok: true,
-        data: { ok: true, rowCount: 1, byStatus: { pending: 1 }, parkedCount: 0, rows: [row] },
-      }),
-      Response.json({
-        ok: true,
-        data: {
-          configured: true,
-          stepCount: 6,
-          stepIndex: 0,
-          currentStepKey: 'prep_entry',
-          terminal: false,
-          completed: false,
-          isCurrentHandler: true,
-        },
-      }),
+      Response.json(readiness().json),
+      Response.json(pendingQueue().json),
+      Response.json(handoff().json),
     )
     expect((await cli.json('stock', 'status', '--project-no', 'DEMO-01')).code).toBe(0)
     expect(cli.requests.slice(before).map(({ path }) => path)).toEqual([

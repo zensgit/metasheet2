@@ -1,6 +1,6 @@
 import { Command, CommanderError } from 'commander'
 import { StockCommandError } from './api/stock.js'
-import { authorizedRead, login, logout, whoami } from './commands/auth.js'
+import { authorizedRead, login, logout, openProfile, whoami } from './commands/auth.js'
 import { registerStockCommands } from './commands/stock/register.js'
 import { addProfile, listProfiles, useProfile } from './commands/config.js'
 import { doctor, formatChecks } from './commands/doctor.js'
@@ -122,7 +122,7 @@ export async function run(argv: readonly string[], deps: CliDeps, options: RunOp
     .option('--quiet', '仅显示结果和错误', false)
     .option('--no-interactive', '禁止交互输入')
     .option('--timeout <ms>', '网络总超时，1000 至 120000 毫秒，默认 15000', parseTimeout)
-    .option('--token-stdin', '从管道读取单次会话，须指定 --profile，仅供 auth whoami、org list 和 doctor 使用', false)
+    .option('--token-stdin', '从管道读取单次会话。须显式指定 --profile；备料命令还要求该环境已绑定预期组织。令牌不写入凭据库。', false)
     .addHelpText('after', '\n示例\n  metasheet config add demo --org demo-org\n  metasheet auth login --profile demo\n  metasheet doctor --profile demo --json')
 
   async function execute(name: string, handler: (ctx: CommandContext) => Promise<CommandResult>) {
@@ -178,16 +178,25 @@ export async function run(argv: readonly string[], deps: CliDeps, options: RunOp
     setExitCode: (code) => { stockExit = code },
     request: async (method, path) => {
       const opts = program.opts<GlobalOptions>()
-      if (opts.tokenStdin) {
-        throw new StockCommandError('INVALID_ARGUMENT', 'command', false, '此命令不支持 --token-stdin。')
-      }
       if (method !== 'GET') throw new StockCommandError('INVALID_ARGUMENT', 'command', false, '备料命令只发送只读请求。')
       try {
         const tty = deps.isTTY ?? Boolean((deps.stdin ?? process.stdin).isTTY && process.stdout.isTTY && process.stderr.isTTY)
-        stockSession ??= authorizedRead({
+        const ctx = {
           deps,
           opts: { ...opts, timeout: opts.timeout ?? 15000, interactive: Boolean(opts.interactive) && !json && tty },
-        })
+        }
+        stockSession ??= (async () => {
+          if (opts.tokenStdin) {
+            if (!opts.profile) {
+              throw new StockCommandError('PROFILE_REQUIRED', 'command', false, '使用 --token-stdin 时请显式指定 --profile。')
+            }
+            const { profile } = await openProfile(ctx)
+            if (profile.expectedOrgId === null) {
+              throw new StockCommandError('ORG_REQUIRED', 'command', false, '请使用 metasheet org use <orgId> 绑定预期组织。')
+            }
+          }
+          return authorizedRead(ctx)
+        })()
         const { transport, token } = await stockSession
         return await transport.get(token, path, 'command')
       } catch (error) {
