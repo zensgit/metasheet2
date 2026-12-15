@@ -6,7 +6,11 @@ export interface BatchPushGroup {
   instanceId: string | null; status: string; errorCode: string | null; hasRequest: boolean
   ownerIds?: string[] | null
 }
-export interface BatchWorkflowConfig { templateId?: string | null; groupFieldIds?: string[]; ownerFieldId?: string | null; definitionId?: string; resultConfigVersion?: number }
+export interface BatchWorkflowConfig {
+  templateId?: string | null; groupFieldIds?: string[]; ownerFieldId?: string | null; definitionId?: string; resultConfigVersion?: number
+  templateLink?: import('./batch-workflow-links').TemplateLinkRef
+  requiresTemplateLink?: boolean
+}
 export interface BatchPushPlan { id: string; sheetId: string; groupFieldIds: string[]; fields: BatchPushField[]; groups: BatchPushGroup[]; workflow?: BatchWorkflowConfig }
 export interface BatchPushSummary { id: string; createdAt: string; groupCount: number; sentCount: number }
 export interface BatchPushPage { items: BatchPushSummary[]; nextCursor: string | null }
@@ -32,6 +36,9 @@ export interface BatchResultConfig {
   proposal?: BatchConfigProposal | null
 }
 export interface BatchResultHandling {
+  /** An assigned post edits its own columns on the source rows. Other independent steps stay private. */
+  postLabel?: string
+  missingRecordIds?: string[]
   fields: MetaField[]; requiredFieldIds: string[]; round: { nodeKey: string; entryEpoch: number } | null
   editableRecordIds: string[]; savedRecordIds: string[]
   independent?: boolean
@@ -45,9 +52,21 @@ export interface BatchIndependentResult {
   rows: Array<{ id: string; skip?: true; data: Record<string, unknown> }>
 }
 export interface BatchPushContext {
+  postProgress?: BatchPostProgress[]
   groupId: string; sheetId: string; fields: BatchPushField[]; rows: MetaRecord[]; changedRecordIds: string[]
   handling?: BatchResultHandling | null
   independentResults?: BatchIndependentResult[]
+}
+export interface BatchPostProgress {
+  nodeKey: string
+  userId: string
+  label: string
+  submittedAt: string | null
+}
+export interface BatchPost {
+  sheetId: string
+  postLabel?: string
+  postProgress: BatchPostProgress[]
 }
 export interface BatchResultSave {
   operationId: string; nodeKey: string; entryEpoch: number

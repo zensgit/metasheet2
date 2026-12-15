@@ -316,6 +316,7 @@
                attendance module via row-click and never show these). @click.stop on every
                reference so opening the popconfirm / reject dialog never also navigates the row. -->
           <template #actions="{ row }">
+            <BatchFillLink v-if="row.batchPost?.postLabel" :row="row" :is-zh="isZh" />
             <template v-if="isRowBatchSelectable(row)">
               <el-popconfirm
                 :title="inlineApproveConfirmTitle(row.title)"
@@ -741,6 +742,7 @@ import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals
 import { CENTER_EN, CENTER_ZH } from './approvalCenterLabels'
 import ApprovalMobileList from './ApprovalMobileList.vue'
 import ApprovalCenterTable from './ApprovalCenterTable.vue'
+import BatchFillLink from './BatchFillLink.vue'
 import ApprovalCenterDetailPane from './ApprovalCenterDetailPane.vue'
 import PageShell from '../../components/layout/PageShell.vue'
 import PageHeader from '../../components/layout/PageHeader.vue'

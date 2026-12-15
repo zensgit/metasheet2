@@ -113,7 +113,7 @@ function rethrowLockContention(error: unknown): never {
  */
 export async function lockSharedBatchConfig(
   query: QueryFn,
-  input: { userId: string; baseId: string; sheetId: string; templateId: string | null },
+  input: { userId: string; baseId: string; sheetId: string; templateId: string | null; templateIds?: string[] },
 ): Promise<LockedBatchFieldRow[]> {
   try {
     await lockRecordLinkMultiTargetAuthorityPhasedOnQuery(query, {
@@ -123,7 +123,13 @@ export async function lockSharedBatchConfig(
   } catch (error) {
     rethrowLockContention(error)
   }
-  if (input.templateId) {
+  if (input.templateIds?.length) {
+    try {
+      await query('SELECT id FROM approval_templates WHERE id=ANY($1::uuid[]) ORDER BY id FOR SHARE NOWAIT', [input.templateIds])
+    } catch (error) {
+      rethrowLockContention(error)
+    }
+  } else if (input.templateId) {
     try {
       await query('SELECT id FROM approval_templates WHERE id = $1 FOR SHARE NOWAIT', [input.templateId])
     } catch (error) {

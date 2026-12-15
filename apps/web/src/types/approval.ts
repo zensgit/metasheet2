@@ -584,6 +584,7 @@ export interface ApprovalAssignmentDTO {
 
 export interface UnifiedApprovalDTO {
   id: string
+  batchPost?: import('../multitable/api/batch-push').BatchPost
   stockPreparationHandoffId?: string
   multitableBatchGroupId?: string
   stockPreparationFlowId?: string

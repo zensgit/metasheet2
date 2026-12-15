@@ -10,6 +10,7 @@ import { workbenchLabel } from '../src/multitable/utils/workbench-labels'
 import type { MetaField } from '../src/multitable/types'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { MultitableApiClient } from '../src/multitable/api/client'
+import * as workflowOptions from '../src/multitable/api/batch-workflow-links'
 import { beginExplicitSessionOrgChange, EXPLICIT_SESSION_ORG_KEY, installExplicitSessionOrg } from '../src/utils/explicitSessionOrg'
 
 const showInfoSpy = vi.fn()
@@ -2921,6 +2922,53 @@ describe('MultitableWorkbench view wiring', () => {
 
     expect(realtimeOptions.removeLocalRecord('rec_2')).toBe(true)
     expect(gridMock.removeRemoteRecord).toHaveBeenCalledWith('rec_2')
+  })
+
+  it('opens the same linked workflow picker for an off-page PLM batch and checked rows on a schema-clamped project sheet', async () => {
+    Object.assign(workbenchMock.capabilities.value, {
+      stockPrepProjectSheetSchemaClamped: true, canManageFields: false, canManageViews: false,
+      canManageAutomation: true, canSubmitApproval: true,
+    })
+    workbenchMock.client.getBatchWorkflowSettings = vi.fn().mockResolvedValue({ requiresTemplateLink: true })
+    const picker = vi.spyOn(workflowOptions, 'getWorkflowOptions').mockResolvedValue({
+      version: 4, links: [{ templateId: 'published', definitionId: 'v4', name: 'Review' }],
+      pullBatches: [{ fieldId: 'pullBatch', value: '第2批', recordIds: ['rec_2', 'off-page-1', 'off-page-2'] }],
+    })
+    workbenchMock.client.getBatchWorkflowForm = vi.fn().mockResolvedValue({
+      definitionId: 'v4', template: { id: 'published', formFields: [] },
+    })
+    try {
+      mountWorkbench()
+      await flushUi()
+      const get = (testId: string) => document.querySelector<HTMLButtonElement>('[data-testid="' + testId + '"]')
+      expect(get('workflow-links-open')).not.toBeNull()
+      expect(get('batch-push-open')).toBeNull()
+      get('linked-workflow-start')!.click()
+      await flushUi()
+      expect(picker).toHaveBeenCalledWith('sheet_orders', expect.any(Function))
+      const source = document.querySelector<HTMLSelectElement>('[data-testid="linked-workflow-source"]')!
+      expect(source.options[1].textContent).toContain('第2批 (3)')
+      source.value = '0'
+      source.dispatchEvent(new Event('change'))
+      await flushUi()
+      expect(get('linked-workflow-count')?.textContent).toContain('3 rows')
+      get('record-approval-dialog')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-select-rows]')!.click()
+      await flushUi()
+      expect(get('batch-push-open')).toBeNull()
+      expect(get('batch-push-history')).not.toBeNull()
+      get('linked-workflow-start')!.click()
+      await flushUi()
+      expect(get('linked-workflow-count')?.textContent).toContain('1 row in one workflow')
+      expect(get('record-approval-template-select')?.value).toBe('published')
+      workbenchMock.capabilities.value.canSubmitApproval = false
+      await flushUi()
+      expect(get('linked-workflow-start')).toBeNull()
+      expect(get('record-approval-dialog')).toBeNull()
+    } finally {
+      picker.mockRestore()
+    }
   })
 
   it('opens workflow designer with multitable context when automation is enabled', async () => {

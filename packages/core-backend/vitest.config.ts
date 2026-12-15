@@ -35,6 +35,7 @@ export default defineConfig({
       'tests/integration/multitable-batch-config-proposals.db.test.ts',
       'tests/integration/multitable-batch-config-reuse.db.test.ts',
       'tests/integration/multitable-batch-config-locks.db.test.ts',
+      'tests/integration/multitable-batch-workflow-links.db.test.ts',
       'tests/integration/directory-connection-disable.realdb.test.ts',
       'tests/integration/security-events-directory.db.test.ts',
       'tests/integration/security-events-schema.db.test.ts',

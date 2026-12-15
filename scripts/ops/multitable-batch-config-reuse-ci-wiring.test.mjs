@@ -17,6 +17,7 @@ const files = [
   'tests/integration/multitable-batch-config-proposals.db.test.ts',
   'tests/integration/multitable-batch-config-reuse.db.test.ts',
   'tests/integration/multitable-batch-config-locks.db.test.ts',
+  'tests/integration/multitable-batch-workflow-links.db.test.ts',
 ]
 
 function assertDatabaseWiring(wf, cfg) {

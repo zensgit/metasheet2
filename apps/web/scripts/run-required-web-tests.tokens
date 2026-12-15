@@ -20,6 +20,7 @@ approval-attachment-refs
 approval-attachment-upload
 approval-attachment-upload-process
 approval-authoring-history
+approval-batch-post
 approval-canvas-commands
 approval-canvas-inspector-a11y
 approval-canvas-viewport
@@ -131,6 +132,7 @@ approvalDepartmentPicker
 approvalDetailPolish
 approvalMetricsTopnReport
 approvalMetricsView
+approvalMobileDetailActions
 approvalMobileI18n
 approvalMobileResponsive
 approvalNavBatchTransferEntry
@@ -472,6 +474,7 @@ multitable-richtext-editor-mention
 multitable-richtext-longtext
 multitable-richtext-mention
 multitable-richtext-wiring
+multitable-role-workspace
 multitable-rollup-aggregation-fe
 multitable-run-integration-job-editor
 multitable-scoped-permissions
@@ -507,6 +510,7 @@ multitable-workbench-restore-wiring
 multitable-workbench-sheet-delete
 multitable-workbench-view
 multitable-workbench.spec.ts
+multitable-workflow-links
 multitable-yjs-cell-binding
 multitable-yjs-cell-editor
 multitable-yjs-scalar-cell

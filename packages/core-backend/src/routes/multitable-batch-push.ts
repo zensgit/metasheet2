@@ -4,13 +4,16 @@ import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
 import { resolveRequestAccess, hasPermission } from '../multitable/access'
 import { loadDatabaseFreshRecoveryAccess } from '../multitable/recovery-authorization-stability'
-import { resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadRowLevelReadDenyEnabled, ensureRecordWriteAllowed } from '../multitable/permission-service'
+import { loadDeniedRecordIds, resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadRowLevelReadDenyEnabled, ensureRecordWriteAllowed } from '../multitable/permission-service'
 import { deriveRecordPermissions, isFieldWriteForbidden } from '../multitable/permission-derivation'
 import { loadReadableRecordFieldIdsForAccess, buildRecordPatchContext, createManualRecordWriter } from './univer-meta'
-import { BATCH_RESULT_TYPES, allBatchResultFields, completedBatchResults, effectiveBatchResultFields, personalBatchResults, type BatchHandlerResults, type BatchResultField } from '../multitable/batch-results'
+import { batchPostSummaries, currentPostWriteVersion, postSource, postSourceActive } from '../multitable/batch-posts'
+import { BATCH_RESULT_TYPES, postFor, allBatchResultFields, completedBatchResults, effectiveBatchResultFields, personalBatchResults, type BatchHandlerResults, type BatchResultField } from '../multitable/batch-results'
 import { batchResultChanges, prepareBatchResultReceipt, resultSaveSchema } from '../multitable/batch-result-receipts'
 import { ensureRecordNotLocked, type LockGuardRow } from '../multitable/record-lock'
-import { BATCH_OWNER_FIELD, batchOwnerIds, type BatchWorkflowConfig } from '../multitable/batch-workflow'
+import { assertFrozenWorkflowPosts, batchTemplateLinkSchema, linkChanged, presentWorkflowLinks, readWorkflowLinks, resolveWorkflowLink, saveWorkflowLinks, workflowLinksSchema } from '../multitable/batch-workflow-links'
+import { linkedProject, workflowSelection } from '../multitable/batch-workflow-selection'
+import { BATCH_OWNER_FIELD, type BatchTemplateLink, batchOwnerIds, type BatchWorkflowConfig } from '../multitable/batch-workflow'
 import { loadBatchWorkflowTemplate as workflowTemplate } from '../multitable/batch-workflow-template'
 import { deletePendingBatchConfigProposal, InvalidStoredBatchConfigProposalError, readPendingBatchWorkflowProposal } from '../multitable/batch-config-proposals'
 import { assertBindingsCoveredByLockedFields, batchConfigTemplateId, lockSharedBatchConfig } from '../multitable/batch-config-capture'
@@ -26,7 +29,7 @@ import { ApprovalProductService } from '../services/ApprovalProductService'
 import { BATCH_GROUP_TYPES, BatchPushError, createBatchPlan, planBatchGroups, readBatchGroups, submitBatchGroup, type BatchQuery, type BatchField, type BatchSource, type BatchGroup, type BatchRequest } from '../multitable/batch-push'
 
 const id = z.string().min(1).max(200)
-const planSchema = z.object({ operationId: z.string().uuid(), recordIds: z.array(id).min(1).max(500), groupFieldIds: z.array(id).max(3).default([]) }).strict()
+const planSchema = z.object({ operationId: z.string().uuid(), recordIds: z.array(id).min(1).max(500), groupFieldIds: z.array(id).max(3).default([]), templateLink: batchTemplateLinkSchema.optional() }).strict()
 const sendSchema = z.object({ templateId: id, definitionId: z.string().uuid(), formData: z.record(z.unknown()).default({}) }).strict()
 const workflowSchema = z.object({ templateId: id.nullable().default(null), groupFieldIds: z.array(id).max(3).default([]), ownerFieldId: id.nullable().default(null) }).strict()
 const resultFieldsSchema = z.array(z.object({ id, required: z.boolean() }).strict()).max(20)
@@ -60,6 +63,7 @@ export async function loadBatchSources(query: BatchQuery, requestAccess: Awaited
   const grants = await loadRecordPermissionScopeMap(query, sheetId, recordIds, access.userId!)
   const respectDeny = await loadRowLevelReadDenyEnabled(query, sheetId)
   if (!access.isAdminRole && recordIds.some(recordId => !deriveRecordPermissions(recordId, auth.capabilities, grants, respectDeny).canRead)) denied()
+  if (respectDeny && !access.isAdminRole && recordIds.length && (await loadDeniedRecordIds(query, sheetId, access.userId!, recordIds)).size) denied()
   const allowed = await loadReadableRecordFieldIdsForAccess(query, sheetId, access, auth.capabilities)
   const fields = (await query('SELECT id,name,type FROM meta_fields WHERE sheet_id=$1 ORDER BY "order",id', [sheetId])).rows as BatchField[]
   const found = (await query('SELECT id,version,data FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheetId, recordIds])).rows as BatchSource[]
@@ -107,6 +111,8 @@ export function createMultitableBatchPushRoutes(): Router {
   }
   function effectiveRequest(workflow: BatchWorkflowConfig, group: Pick<BatchGroup, 'owner_ids'>, request?: BatchRequest): BatchRequest | undefined {
     if (!request) return request
+    if (workflow.templateLink && (request.templateId !== workflow.templateLink.templateId
+      || request.definitionId !== workflow.templateLink.definitionId)) throw linkChanged()
     if ((workflow.ownerFieldId || workflow.resultConfigVersion !== undefined) && request.templateId !== workflow.templateId) throw new BatchPushError(400, 'BATCH_OWNER_TEMPLATE', '请使用本批配置的流程')
     if (!workflow.ownerFieldId) return request
     if (Object.prototype.hasOwnProperty.call(request.formData, BATCH_OWNER_FIELD)) throw new BatchPushError(400, 'BATCH_OWNER_SERVER_MANAGED', '办理人由本批负责人决定，不能在发起内容中替换')
@@ -125,15 +131,21 @@ export function createMultitableBatchPushRoutes(): Router {
     const current = await workflowTemplate(query, request.templateId, userId)
     if (current.definitionId !== request.definitionId) throw new BatchPushError(409, 'BATCH_WORKFLOW_VERSION_CHANGED', '流程已重新发布，请重新读取流程并预览后下推')
   }
-  type ResultGroup = { id: string; sheet_id: string; records: Array<{ id: string; version: number }>; result_fields: BatchResultField[]; handler_results?: BatchHandlerResults | null }
+  type ResultGroup = { id: string; sheet_id: string; actor_id: string; records: Array<{ id: string; version: number }>; result_fields: BatchResultField[]; handler_results?: BatchHandlerResults | null }
   type StoredConfig = { fields: BatchResultField[]; version: number; workflow: BatchWorkflowConfig; handler_results: BatchHandlerResults | null }
   function checkHandlerConfiguration(config: Pick<StoredConfig, 'handler_results'> | undefined, template: Awaited<ReturnType<typeof workflowTemplate>> | null) {
     if (!config?.handler_results) return
     if (!template || config.handler_results.definitionId !== template.definitionId) throw new BatchPushError(409, 'BATCH_HANDLER_CONFIG_CHANGED', '流程已变化，请在自动化设置中重新确认各环节的结果列')
     if (Object.keys(config.handler_results.byNode).some(key => !template.template.approvalGraph.nodes.some(node => node.key === key && node.type === 'handler'))) throw new BatchPushError(400, 'BATCH_HANDLER_NODE_INVALID', '请选择当前已启用流程中的办理环节')
   }
-  const resultGroup = async (query: BatchQuery, instanceId: string) => (await query(`SELECT g.*,p.sheet_id FROM multitable_batch_push_groups g
+  const resultGroup = async (query: BatchQuery, instanceId: string) => (await query(`SELECT g.*,p.sheet_id,p.actor_id FROM multitable_batch_push_groups g
     JOIN multitable_batch_pushes p ON p.id=g.push_id WHERE g.instance_id=$1`, [instanceId])).rows[0] as ResultGroup | undefined
+  async function verifyPostTenant(query: BatchQuery, instanceId: string, access: Awaited<ReturnType<typeof actor>>) {
+    const member = await query(`SELECT 1 FROM approval_instances i JOIN user_orgs o ON i.org_id=o.org_id
+      WHERE i.id=$1 AND o.user_id=$2 AND o.is_active AND ($3::text IS NULL OR i.org_id=$3)`,
+    [instanceId, access.userId, access.authenticatedTenantId ?? null])
+    if (!member.rows.length) denied()
+  }
   async function activeResultRound(query: BatchQuery, instanceId: string, actorId: string) {
     try { return await product.batchResultHandler(query, instanceId, actorId) }
     catch (error) {
@@ -252,10 +264,68 @@ export function createMultitableBatchPushRoutes(): Router {
     } catch (error) { return failure(res, error) }
   })
 
+  router.get('/sheets/:sheetId/batch-workflow-links', async (req, res) => {
+    try {
+      const data = await poolManager.get().transaction(async ({ query }) => {
+        await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        const source = await loadBatchSources(query, await actor(req), req.params.sheetId, [], false)
+        const auth = await resolveSheetCapabilitiesForAccess(query, req.params.sheetId, source.access)
+        if (!auth.capabilities.canManageAutomation) denied()
+        await linkedProject(query, req.params.sheetId, source.access, 'manage')
+        return presentWorkflowLinks(query, req.params.sheetId, source.access.userId!, source.fields, true)
+      })
+      return res.json({ ok: true, data })
+    } catch (error) { return failure(res, error) }
+  })
+
+  router.put('/sheets/:sheetId/batch-workflow-links', async (req, res) => {
+    try {
+      const input = workflowLinksSchema.safeParse(req.body)
+      if (!input.success) throw new BatchPushError(400, 'VALIDATION_ERROR', '请选择不同的已发布流程，并核对岗位和填写列')
+      const requestAccess = await actor(req)
+      const data = await poolManager.get().transaction(async ({ query }) => {
+        const before = await loadBatchSources(query, requestAccess, req.params.sheetId, [], false)
+        const initial = await resolveSheetCapabilitiesForAccess(query, req.params.sheetId, before.access)
+        if (!initial.capabilities.canManageAutomation) denied()
+        const sheet = (await query('SELECT base_id FROM meta_sheets WHERE id=$1 AND deleted_at IS NULL', [req.params.sheetId])).rows[0] as { base_id: string } | undefined
+        if (!sheet?.base_id) return missing()
+        const locked = await lockSharedBatchConfig(query, {
+          userId: requestAccess.userId!, baseId: sheet.base_id, sheetId: req.params.sheetId,
+          templateId: null, templateIds: input.data.links.map(link => link.templateId),
+        })
+        const source = await loadBatchSources(query, requestAccess, req.params.sheetId, [], false)
+        const auth = await resolveSheetCapabilitiesForAccess(query, req.params.sheetId, source.access)
+        if (!auth.capabilities.canManageAutomation) denied()
+        await linkedProject(query, req.params.sheetId, source.access, 'manage')
+        const editor = await buildRecordPatchContext(req, query, req.params.sheetId, source.access, auth.capabilities)
+        if (!editor) return missing()
+        assertBindingsCoveredByLockedFields(locked, input.data.links.flatMap(link => link.posts.flatMap(post => post.fields.map(field => field.id))))
+        return saveWorkflowLinks(query, req.params.sheetId, source.access.userId!, input.data, editor)
+      })
+      return res.json({ ok: true, data })
+    } catch (error) { return failure(res, error) }
+  })
+
+  router.get('/sheets/:sheetId/batch-workflow-options', async (req, res) => {
+    try {
+      const access = await actor(req)
+      await loadAuthorizedApprovalActor(access.userId!)
+      const data = await poolManager.get().transaction(async ({ query }) => {
+        await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        const source = await loadBatchSources(query, access, req.params.sheetId, [])
+        const settings = await presentWorkflowLinks(query, req.params.sheetId, source.access.userId!, source.fields, false)
+        const pullBatches = settings.links.length ? await workflowSelection(query, req.params.sheetId, source) : []
+        return { ...settings, pullBatches }
+      })
+      return res.json({ ok: true, data })
+    } catch (error) { return failure(res, error) }
+  })
+
   router.get('/sheets/:sheetId/batch-push-settings', async (req, res) => {
     try {
       const data = await poolManager.get().transaction(async ({ query }) => {
         const source = await loadBatchSources(query, await actor(req), req.params.sheetId, [])
+        if ((await readWorkflowLinks(query, req.params.sheetId)).links.length) return { requiresTemplateLink: true }
         const workflow = await loadWorkflow(query, req.params.sheetId, source)
         if (workflow.templateId) await workflowTemplate(query, workflow.templateId, source.access.userId!)
         return workflow
@@ -360,8 +430,11 @@ export function createMultitableBatchPushRoutes(): Router {
       const pool = poolManager.get(); const query = pool.query.bind(pool)
       const storedGroup = await resultGroup(query, req.params.instanceId)
       if (!storedGroup) return missing()
-      const group = { ...storedGroup, result_fields: effectiveBatchResultFields(storedGroup, input.nodeKey) }
-      await loadBatchSources(query, access, group.sheet_id, group.records.map(row => row.id), false)
+      const post = postFor(storedGroup, input.nodeKey, access.userId!)
+      if (storedGroup.handler_results?.posts?.some(item => item.nodeKey === input.nodeKey) && !post) denied()
+      if (post) await verifyPostTenant(query, req.params.instanceId, access)
+      const group = { ...storedGroup, result_fields: post?.fields ?? effectiveBatchResultFields(storedGroup, input.nodeKey) }
+      await loadBatchSources(query, access, group.sheet_id, (post ? input.rows : group.records).map(row => row.id), false)
       if (input.rows.some(row => !group.records.some(member => member.id === row.id))) throw new BatchPushError(400, 'BATCH_RESULT_SCOPE', '请选择本批记录和已配置的结果列')
       // Choose a write path from the frozen graph only. The transaction checks the seat and mode again.
       const active = await activeResultRound(query, req.params.instanceId, access.userId!)
@@ -379,7 +452,10 @@ export function createMultitableBatchPushRoutes(): Router {
           if (!before.editable.includes(row.id)) denied()
           const recordPermissionScopes = new Map(before.grants)
           const writer = createManualRecordWriter(req)
-          const changesByRecord = batchResultChanges(row, group.result_fields, !!active.independent, before.ctx.fieldById)
+          if (post && (!active.independent || row.skip)) throw new BatchPushError(400, 'BATCH_RESULT_SCOPE', '岗位填写不能跳过物料')
+          // Partial saves are drafts. The complete field set and live values are checked again at handle.
+          const draftFields = post ? post.fields.map(field => ({ ...field, required: false })) : group.result_fields
+          const changesByRecord = batchResultChanges(row, draftFields, !!active.independent, before.ctx.fieldById)
           const preWriteGuard = async (q: BatchQuery) => {
             const sheet = (await q('SELECT base_id FROM meta_sheets WHERE id=$1', [group.sheet_id])).rows[0] as { base_id: string } | undefined
             if (!sheet) missing()
@@ -390,23 +466,32 @@ export function createMultitableBatchPushRoutes(): Router {
             await q('SELECT id FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[]) ORDER BY id FOR SHARE', [group.sheet_id, group.result_fields.map(field => field.id)])
             const round = await product.batchResultHandler(q, req.params.instanceId, access.userId!, true)
             if (round.nodeKey !== input.nodeKey || round.entryEpoch !== input.entryEpoch || round.independent !== active.independent) throw new BatchPushError(409, 'BATCH_HANDLER_CHANGED', '办理环节已变化，请重新读取')
-            if (round.independent) {
+            if (post) {
+              await verifyPostTenant(q, req.params.instanceId, access)
+              const peerFields = group.handler_results!.posts!.filter(other => other.nodeKey === post.nodeKey && other.userId !== post.userId)
+                .flatMap(other => other.fields.map(field => field.id))
+              const version = await currentPostWriteVersion(q, group.sheet_id, row.id, row.version, peerFields)
+              for (const change of changesByRecord.get(row.id) ?? []) change.expectedVersion = version
+            } else if (round.independent) {
               const record = (await q('SELECT version,locked,locked_by,created_by FROM meta_records WHERE sheet_id=$1 AND id=$2 FOR SHARE', [group.sheet_id, row.id])).rows[0] as (LockGuardRow & { version: number }) | undefined
               if (!record) return missing()
               ensureRecordNotLocked(access.userId!, record, () => new RecordValidationError('Record is locked', 'FORBIDDEN'))
               if (Number(record.version) !== row.version) throw new VersionConflictError(row.id, Number(record.version))
             }
             const fresh = await resultAuthority(req, q, group, [row.id])
+            if (post && !await postSourceActive(q, group.sheet_id, fresh.source.access, [row.id])) {
+              throw new BatchPushError(409, 'BATCH_SELECTION_CHANGED', '物料已停用，请联系发起人核对批次')
+            }
             if (!fresh.editable.includes(row.id) || (!fresh.source.access.isAdminRole && !hasPermission(fresh.source.access.permissions, 'approvals:act'))) denied()
             recordPermissionScopes.clear()
             for (const [id, scope] of fresh.grants) recordPermissionScopes.set(id, scope)
             if (group.result_fields.some(field => JSON.stringify(fresh.ctx.fieldById.get(field.id)) !== JSON.stringify(before.ctx.fieldById.get(field.id)))) throw new BatchPushError(409, 'BATCH_RESULT_FIELD_CHANGED', '字段设置已变化，请重新读取后确认')
             // Instance locking serializes row saves with completing/transferring the handler seat.
             if (await receipt.replay(q)) throw new BatchPushError(409, 'BATCH_RESULT_REPLAY', '此记录已保存')
-            if (round.independent) await writer.validateChanges({ sheetId: group.sheet_id, fieldById: fresh.ctx.fieldById, changesByRecord })
+            if (round.independent && !post) await writer.validateChanges({ sheetId: group.sheet_id, fieldById: fresh.ctx.fieldById, changesByRecord })
             await receipt.insert(q, !!round.independent)
           }
-          if (active.independent) await pool.transaction(({ query }) => preWriteGuard(query))
+          if (active.independent && !post) await pool.transaction(({ query }) => preWriteGuard(query))
           else await writer.patchRecords({
             sheetId: group.sheet_id, actorId: access.userId!, fields: before.ctx.fields,
             visiblePropertyFields: before.ctx.readableEchoFields, visiblePropertyFieldIds: before.ctx.readableEchoFieldIds,
@@ -435,11 +520,13 @@ export function createMultitableBatchPushRoutes(): Router {
     const source = await loadBatchSources(query, access, plan.sheet_id, groups.flatMap(group => group.records.map(record => record.id)))
     if (plan.group_field_ids.some(fieldId => !source.fields.some(field => field.id === fieldId))) denied()
     if (plan.workflow_config.ownerFieldId && !source.fields.some(field => field.id === plan.workflow_config.ownerFieldId)) denied()
+    const band = plan.workflow_config.templateLink?.pullBatch
+    if (band && !source.fields.some(field => field.id === band.fieldId)) denied()
     return { plan, groups, source }
   }
   function present(loaded: Awaited<ReturnType<typeof loadPlan>>) {
     const { plan, groups, source } = loaded
-    const titleField = source.fields[0]?.id
+    const titleField = source.fields.find(field => field.type === 'string' || field.type === 'longText')?.id
     const labels = new Map(source.rows.map((row, i) => [row.id, typeof row.data[titleField] === 'string' ? row.data[titleField] : `记录 ${i + 1}`]))
     return { id: plan.id, sheetId: plan.sheet_id, groupFieldIds: plan.group_field_ids, fields: source.fields, workflow: plan.workflow_config,
       groups: groups.map(group => ({ id: group.id, position: group.position, values: group.group_values,
@@ -455,11 +542,28 @@ export function createMultitableBatchPushRoutes(): Router {
       const parsed = planSchema.safeParse(req.body)
       if (!parsed.success) throw new BatchPushError(400, 'VALIDATION_ERROR', '请选择记录和分组方式')
       const access = await actor(req)
+      const link = parsed.data.templateLink as BatchTemplateLink | undefined
+      if (link && parsed.data.groupFieldIds.length) throw new BatchPushError(400, 'BATCH_SINGLE_GROUP', '一次发起只生成一个流程，请勿分组')
+      if (link) await loadAuthorizedApprovalActor(access.userId!)
       const data = await poolManager.get().transaction(async ({ query }) => {
         // Configuration saves use the same lock; workflow and result version must describe
         // one revision even when a manager changes the owner column during preview.
         await query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['batch-result-config:' + req.params.sheetId])
         const source = await loadBatchSources(query, access, req.params.sheetId, parsed.data.recordIds)
+        if (link) {
+          // A committed retry has no new recipients. The original operation hash still has to match.
+          const sent = await query(`SELECT 1 FROM multitable_batch_pushes p JOIN multitable_batch_push_groups g ON g.push_id=p.id
+            WHERE p.id=$1 AND p.actor_id=$2 AND p.sheet_id=$3 AND g.instance_id IS NOT NULL`,
+          [parsed.data.operationId, access.userId, req.params.sheetId])
+          if (!sent.rows.length) {
+            await resolveWorkflowLink(query, req.params.sheetId, source.access.userId!, source.fields, link)
+            await workflowSelection(query, req.params.sheetId, source, link)
+          }
+          await createBatchPlan(query, { id: parsed.data.operationId, sheetId: req.params.sheetId, actorId: access.userId!, groupFieldIds: [],
+            workflowConfig: { templateId: link.templateId, definitionId: link.definitionId, templateLink: link } }, source.rows, source.fields)
+          return present(await loadPlan(query, parsed.data.operationId, access))
+        }
+        await resolveWorkflowLink(query, req.params.sheetId, source.access.userId!, source.fields)
         const workflow = await loadWorkflow(query, req.params.sheetId, source)
         const template = workflow.templateId ? await workflowTemplate(query, workflow.templateId, source.access.userId!) : null
         const config = (await query('SELECT fields,version,handler_results FROM multitable_batch_result_configs WHERE sheet_id=$1', [req.params.sheetId])).rows[0] as StoredConfig | undefined
@@ -527,6 +631,9 @@ export function createMultitableBatchPushRoutes(): Router {
       if (groups.some(group => !group)) return missing()
       if (!await canReadApprovalTemplateForAutomation(query, input.data.templateId, access.userId!)) denied()
       const requester = await loadAuthorizedApprovalActor(access.userId!)
+      const link = loaded.plan.workflow_config.templateLink
+      await resolveWorkflowLink(query, loaded.plan.sheet_id, access.userId!, loaded.source.fields, link)
+      if (link) await workflowSelection(query, loaded.plan.sheet_id, loaded.source, link)
       await checkWorkflowVersion(query, loaded.plan.workflow_config, access.userId!)
       const data = []
       for (const group of groups as BatchGroup[]) {
@@ -561,6 +668,7 @@ export function createMultitableBatchPushRoutes(): Router {
       await submitBatchGroup(query, group, effective, {
         createApproval: (body, binding) => product.createApproval(body, requester, binding),
         async validateCreated(q, instanceId, pinned) {
+          if (loaded.plan.workflow_config.templateLink) await assertFrozenWorkflowPosts(q, group.id, instanceId)
           const created = (await q('SELECT published_definition_id FROM approval_instances WHERE id=$1', [instanceId])).rows[0] as { published_definition_id: string }
           if (created.published_definition_id !== pinned.definitionId) throw new BatchPushError(409, 'BATCH_WORKFLOW_VERSION_CHANGED', '流程已重新发布，请重新读取流程并预览后下推')
         },
@@ -568,12 +676,24 @@ export function createMultitableBatchPushRoutes(): Router {
           const sheet = (await q('SELECT base_id FROM meta_sheets WHERE id=$1', [loaded.plan.sheet_id])).rows[0] as { base_id: string } | undefined
           if (!sheet) missing()
           await lockRecordLinkMultiTargetCreatePathOnQuery(q, { userId: access.userId!, targets: records.map(record => ({ baseId: sheet!.base_id, sheetId: loaded.plan.sheet_id, recordId: record.id })) })
+          const link = loaded.plan.workflow_config.templateLink
+          if (link) {
+            if (pinned.templateId !== link.templateId || pinned.definitionId !== link.definitionId) throw linkChanged()
+            await q('SELECT id FROM approval_templates WHERE id=$1 FOR SHARE', [link.templateId])
+            await q('SELECT id FROM meta_fields WHERE sheet_id=$1 ORDER BY id FOR SHARE', [loaded.plan.sheet_id])
+          }
           const source = await loadBatchSources(q, access, loaded.plan.sheet_id, records.map(record => record.id))
           await checkWorkflowVersion(q, loaded.plan.workflow_config, source.access.userId!)
           await checkRequestDefinition(q, pinned, source.access.userId!, true)
           await checkOwners(q, loaded.plan.sheet_id, loaded.plan.workflow_config, group, source, true)
           if (records.some(record => source.rows.find(row => row.id === record.id)?.version !== record.version)) throw new BatchPushError(409, 'BATCH_SOURCE_CHANGED', '记录已变化，请重新读取本组并确认后重试')
           await q('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['batch-result-config:' + loaded.plan.sheet_id])
+          const snapshot = await resolveWorkflowLink(q, loaded.plan.sheet_id, source.access.userId!, source.fields, link, true)
+          if (link) {
+            await workflowSelection(q, loaded.plan.sheet_id, source, link)
+            await q('UPDATE multitable_batch_push_groups SET handler_results=$2::jsonb WHERE id=$1', [group.id, snapshot ? JSON.stringify(snapshot) : null])
+            return
+          }
           const config = (await q('SELECT fields,version,handler_results FROM multitable_batch_result_configs WHERE sheet_id=$1', [loaded.plan.sheet_id])).rows[0] as StoredConfig | undefined
           if (config?.handler_results || loaded.plan.workflow_config.resultConfigVersion !== undefined) {
             if (config?.version !== loaded.plan.workflow_config.resultConfigVersion) throw new BatchPushError(409, 'BATCH_RESULT_CONFIG_CHANGED', '各环节办理配置已变化，请重新建立批次并预览')
@@ -616,29 +736,47 @@ export function createMultitableBatchPushRoutes(): Router {
         if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId))) missing()
         const group = await resultGroup(query, req.params.instanceId)
         if (!group) return null
-        const source = await loadBatchSources(query, requestAccess, group.sheet_id, group.records.map(record => record.id), false)
+        const hasPosts = !!group.handler_results?.posts?.length
+        if (hasPosts) await verifyPostTenant(query, req.params.instanceId, requestAccess)
+        const ids = group.records.map(record => record.id)
+        const invisible = hasPosts && !access.isAdminRole && await loadRowLevelReadDenyEnabled(query, group.sheet_id)
+          ? await loadDeniedRecordIds(query, group.sheet_id, access.userId, ids) : new Set<string>()
+        const source = await loadBatchSources(query, requestAccess, group.sheet_id, ids.filter(id => !invisible.has(id)), false)
+        const visible = { ...group, records: source.rows }
         const round = access.isAdminRole || hasPermission(access.permissions, 'approvals:act')
           ? await activeResultRound(query, req.params.instanceId, access.userId!) : null
-        const scoped = { ...group, result_fields: round ? effectiveBatchResultFields(group, round.nodeKey)
-          : [...new Map(allBatchResultFields(group).map(field => [field.id, field])).values()] }
+        const post = round && postFor(group, round.nodeKey, access.userId)
+        const sourceActive = !post || await postSourceActive(query, group.sheet_id, source.access, source.rows.map(row => row.id))
+        if (hasPosts && !post) await linkedProject(query, group.sheet_id, source.access, 'manage')
+        if (round && group.handler_results?.posts?.some(item => item.nodeKey === round.nodeKey) && !post) denied()
+        // Finishing a task or losing act permission must not broaden the former handler's view.
+        const posts = group.handler_results?.posts ?? []
+        const own = posts.filter(item => item.userId === access.userId)
+        const viewPost = post || (!round && group.actor_id !== access.userId && own.length
+          ? { ...own[0], fields: own.flatMap(item => item.fields) } : null)
+        const scoped = { ...visible, result_fields: viewPost?.fields ?? (round ? effectiveBatchResultFields(group, round.nodeKey)
+          : [...new Map(allBatchResultFields(group).map(field => [field.id, field])).values()]) }
         let handling = null
         let readable = source.fields
         if (scoped.result_fields.length || round?.independent) {
-          const authority = await resultAuthority(req, query, scoped, group.records.map(row => row.id))
+          const authority = await resultAuthority(req, query, scoped, visible.records.map(row => row.id))
           readable = source.fields.filter(field => authority.ctx.readableEchoFieldIds.has(field.id))
           const saved = round && !round.independent ? (await query('SELECT DISTINCT record_id FROM multitable_batch_results WHERE group_id=$1 AND node_key=$2 AND entry_epoch=$3', [group.id, round.nodeKey, round.entryEpoch])).rows as Array<{ record_id: string }> : []
           const savedIds = new Set(saved.map(row => row.record_id))
           const progress = round?.independent
-            ? await personalBatchResults(query, group, readable, round.nodeKey, round.entryEpoch, access.userId!)
+            ? await personalBatchResults(query, visible, readable, round.nodeKey, round.entryEpoch, access.userId!)
             : { savedRecordIds: source.rows.map(row => row.id).filter(id => savedIds.has(id)) }
           const fields = authority.ctx.readableEchoFields.filter(field => scoped.result_fields.some(result => result.id === field.id && result.type === field.type))
           handling = { fields,
             requiredFieldIds: scoped.result_fields.filter(field => field.required && fields.some(current => current.id === field.id)).map(field => field.id),
             round: round ? { nodeKey: round.nodeKey, entryEpoch: round.entryEpoch } : null, editableRecordIds: round ? authority.editable : [], ...progress,
-            blockedReason: round && !authority.fieldsWritable ? 'result_fields_unavailable' : round && !authority.editable.length ? 'source_write_denied' : null }
+            blockedReason: round && !authority.fieldsWritable ? 'result_fields_unavailable' : round && (!authority.editable.length || (post && (!sourceActive || invisible.size || authority.editable.length !== group.records.length))) ? 'source_write_denied' : null }
         }
-        const independentResults = await completedBatchResults(query, req.params.instanceId, group, readable)
-        return { groupId: group.id, sheetId: group.sheet_id, fields: source.fields, rows: source.rows, handling,
+        const progress = hasPosts ? (await batchPostSummaries(query, [req.params.instanceId], access.userId)).get(req.params.instanceId) : undefined
+        const independentResults = viewPost ? [] : await completedBatchResults(query, req.params.instanceId, visible, readable)
+        const scope = viewPost ? postSource(viewPost, posts, readable, source.rows) : source
+        return { groupId: group.id, sheetId: group.sheet_id, fields: scope.fields, rows: scope.rows, handling,
+          ...(progress ? { postProgress: progress.postProgress } : {}),
           ...(independentResults.length ? { independentResults } : {}),
           changedRecordIds: source.rows.filter(row => group.records.find(record => record.id === row.id)?.version !== row.version).map(row => row.id) }
       })

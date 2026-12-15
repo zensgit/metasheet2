@@ -16,9 +16,11 @@
 # file and nothing else in apps/web.
 # Maintenance: when you add a web spec to approval-web-guard or multitable-web-guard, add it here
 # too (same two-point discipline). The 19 pre-existing red files (approvalStaticPicker,
-# approvalMobileDetailActions, several multitable-workbench/*, attendance/*, featureFlags,
+# several multitable-workbench/*, attendance/*, featureFlags,
 # k3WiseSetup, …) are deliberately OUT of this set until fixed; broaden
 # toward full-suite-minus-quarantine once they are triaged.
+# 2026-12-15: approvalMobileDetailActions rejoined the required lane. Its store fixture now
+# includes the pending list and explicit revoke policy, and covers direct batch entry on mobile.
 # 2026-09-11: `platform-app-launcher` LEFT that quarantine list (18 remain). Its single red case was
 # ONE stale assertion, not a product bug: it asserted `apiGet('/api/after-sales/projects/current')`
 # with no second argument while usePlatformApps.ts:202-204 has been passing
@@ -335,7 +337,7 @@
 # `approvalStaticPicker` and `approvalMobileDetailActions` were ALREADY known-red (see this
 # file's own "19 pre-existing red files" note above); `approval-ui-workspace` is a newly-found
 # third red file (1 failing assertion: "presents template authoring as a four-step workspace").
-# All three are left for triage, same as the pre-existing quarantine list. The other 15 verified
+# The mobile suite was subsequently restored (see the maintenance note above). The other 15 verified
 # green in isolation (`npx vitest run <token> --reporter=verbose`, zero unhandled errors) and are
 # wired below; each bare-basename token verified to match exactly one file and to collide with no
 # existing token in either direction.
@@ -1715,6 +1717,7 @@ exec npx vitest run \
   approval-attachment-refs \
   approval-attachment-upload \
   approval-attachment-upload-process \
+  approval-batch-post \
   approval-canvas-viewport \
   approval-center \
   approval-center-detail-pane-controller \
@@ -1789,6 +1792,7 @@ exec npx vitest run \
   approvalDetailPolish \
   approvalMetricsTopnReport \
   approvalMetricsView \
+  approvalMobileDetailActions \
   approvalMobileI18n \
   approvalMobileResponsive \
   approvalNewView \
@@ -1970,6 +1974,8 @@ exec npx vitest run \
   multitable-batch-push \
   multitable-batch-results \
   multitable-batch-workflow-dry-run \
+  multitable-role-workspace \
+  multitable-workflow-links \
   multitable-build-chart-option \
   multitable-bulk-edit-dialog \
   multitable-bulk-fill \

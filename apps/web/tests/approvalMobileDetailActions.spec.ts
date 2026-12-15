@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { useLocale } from '../src/composables/useLocale'
 import { createApp, defineComponent, h, nextTick, ref, type App as VueApp } from 'vue'
 
@@ -45,6 +46,7 @@ vi.mock('../src/approvals/api', () => ({
   // never opens those dialogs, but stubbing it keeps the eager mount-time search a clean resolved
   // no-op instead of an unhandled real-fetch attempt.
   searchApprovalDirectoryUsers: vi.fn().mockResolvedValue([]),
+  resolveApprovalDirectoryUsers: vi.fn().mockResolvedValue([]),
 }))
 
 // B1-01: mutable session identity — per-test control over requester/my-turn affordances.
@@ -72,6 +74,7 @@ const loadHistorySpy = vi.fn().mockResolvedValue(undefined)
 
 vi.mock('../src/approvals/store', () => ({
   useApprovalStore: () => ({
+    pendingApprovals: [],
     get activeApproval() { return mockActiveApproval.value },
     get history() { return mockHistory.value },
     get loading() { return mockLoading.value },
@@ -200,6 +203,7 @@ function pendingInstance(): any {
     title: '出差报销',
     status: 'pending',
     requester: { id: 'user_99', name: '张三' },
+    policy: { allowRevoke: true },
     requestNo: 'AP-100001',
     currentStep: 1,
     totalSteps: 2,
@@ -257,6 +261,17 @@ describe('ApprovalDetailView — T3-1 mobile action-set restriction', () => {
     for (const name of ['ElDivider', 'ElEmpty', 'ElTable', 'ElTimeline', 'ElTimelineItem', 'ElForm', 'ElFormItem', 'ElSelect', 'ElOption', 'ElRadioGroup', 'ElRadio', 'ElIcon']) {
       app.component(name, stub(name))
     }
+    if (mockActiveApproval.value?.batchPost) {
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: '/approvals/:id', component: Host },
+          { path: '/multitable/:sheetId/:viewId', name: 'multitable', component: Host },
+        ],
+      })
+      await router.push('/approvals/apv_1')
+      app.use(router)
+    }
     app.component('ElTableColumn', ElTableColumn)
     app.component('ElButton', ElButton)
     app.component('ElAlert', ElAlert)
@@ -268,6 +283,30 @@ describe('ApprovalDetailView — T3-1 mobile action-set restriction', () => {
     app.mount(container!)
     await flushUi()
   }
+
+  it('opens the assigned batch from a narrow screen without exposing approval or generic handling actions', async () => {
+    mockApprovalMobileFlag.value = true
+    mockCurrentUserId.value = 'user_add'
+    setViewport(true)
+    mockActiveApproval.value = {
+      ...pendingInstance(), version: 1, currentNodeType: 'handler', canDecideCurrentNode: true, multitableBatchGroupId: 'group',
+      batchPost: {
+        sheetId: 'materials', postLabel: '采购',
+        postProgress: [
+          { nodeKey: 'approval_1', userId: 'user_add', label: '采购', submittedAt: null },
+          { nodeKey: 'approval_1', userId: 'store', label: '仓库', submittedAt: null },
+        ],
+      },
+    }
+    await mountView()
+    const link = container!.querySelector('[data-testid="batch-fill-link"]')
+    expect(link?.textContent).toContain('打开本批填写')
+    expect(link?.getAttribute('href')).toBe('/multitable/materials/batch?batchInstance=apv_1')
+    expect(container!.querySelector('[data-testid="batch-post-progress"]')?.textContent).toContain('0/2')
+    for (const action of ['approve', 'reject', 'handle', 'transfer']) {
+      expect(container!.querySelector('[data-testid="approval-' + action + '-button"]')).toBeNull()
+    }
+  })
 
   it('flag OFF → desktop action bar keeps the full deferred action set', async () => {
     mockApprovalMobileFlag.value = false

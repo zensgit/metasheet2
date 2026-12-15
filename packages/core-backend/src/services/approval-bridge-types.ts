@@ -16,6 +16,7 @@ import type { EffectiveNodeOperations } from './approval-effective-node-operatio
 export interface UnifiedApprovalDTO {
   id: string
   multitableBatchGroupId?: string
+  batchPost?: import('../multitable/batch-posts').PostSummary
   stockPreparationHandoffId?: string
   stockPreparationFlowId?: string
   attendanceRequestId?: string | null

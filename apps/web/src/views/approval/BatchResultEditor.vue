@@ -1,7 +1,19 @@
 <template>
-  <section class="batch-results" aria-label="逐条办理结果" data-testid="batch-result-editor">
-    <h4>{{ tr('逐条办理结果', 'Results for each record') }}</h4>
-    <template v-if="handling?.round && handling.independent">
+  <section ref="container" class="batch-results" :aria-label="tr('逐条办理结果', 'Results for each record')" data-testid="batch-result-editor">
+    <h4>{{ post ? tr('本岗位填写', 'Position fields') : tr('逐条办理结果', 'Results for each record') }}</h4>
+    <template v-if="post">
+      <p role="status" data-testid="post-counts">
+        {{ tr(`负责 ${rows.length} 行，已填 ${rows.length - outstanding.size} 行，待填 ${outstanding.size} 行。`,
+          `Assigned ${rows.length} rows. Filled ${rows.length - outstanding.size}, outstanding ${outstanding.size}.`) }}
+      </p>
+      <div class="batch-results__actions">
+        <MtButton :aria-pressed="!showAll" data-testid="pending-rows" @click="showAll = false">{{ tr('我的待填', 'My outstanding rows') }}</MtButton>
+        <MtButton :aria-pressed="showAll" data-testid="whole-batch" @click="showAll = true">{{ tr('查看整批', 'View whole batch') }}</MtButton>
+      </div>
+      <p v-if="!blockedMessage">{{ tr('保存会更新原表的本岗字段，可多次保存。带 * 的字段提交前必填。保存或勾选业务完成状态后，仍需提交本岗位。', 'Save updates your columns on the original table. You may save more than once. Complete all * fields before submitting. Saving or changing business status leaves your position pending.') }}</p>
+      <p v-if="!displayRows.length && rows.length">{{ tr('本岗位已填完，可提交或查看整批。', 'All rows filled. Submit or review the batch.') }}</p>
+    </template>
+    <template v-else-if="handling?.round && handling.independent">
       <p v-if="!blockedMessage">{{ tr('每人独立办理同一批记录。个人结果仅保存在本流程中，不会改动来源表。逐条保存或跳过后，点击“办理”完成自己的任务。', 'Each person handles the same records independently. Your results stay in this workflow and leave the source table unchanged. Save or skip every record, then use Handle to finish your task.') }}</p>
       <p role="status">{{ tr(`我的进度 ${saved.size + skipped.size} / ${rows.length} 条，已保存 ${saved.size} 条，已跳过 ${skipped.size} 条。`, `My progress ${saved.size + skipped.size} / ${rows.length} records. Saved ${saved.size}, skipped ${skipped.size}.`) }}</p>
     </template>
@@ -12,18 +24,19 @@
     <p v-if="blockedMessage" role="alert">{{ blockedMessage }}</p>
     <p v-else-if="!handling?.round">{{ tr('当前没有可办理的环节。', 'There is no active handling step for you.') }}</p>
     <template v-if="handling?.round">
-      <div v-if="!blockedMessage" class="batch-results__actions">
+      <div v-if="!blockedMessage && displayRows.length" class="batch-results__actions">
         <label><input type="checkbox" :checked="allSelected" :disabled="editingLocked || !editableIds.length" @change="selectAll" />{{ tr('全选可填写记录', 'Select editable records') }}</label>
         <MtButton v-if="handling.fields.length" :disabled="editingLocked || !selected.length" @click="bulkOpen = true">{{ tr('批量填写结果', 'Bulk fill results') }}</MtButton>
-        <MtButton v-if="handling.independent" :disabled="editingLocked || !canSkipSelected" @click="saveSelection(selected, true)">{{ tr('跳过所选', 'Skip selected') }}</MtButton>
+        <MtButton v-if="handling.independent && !post" :disabled="editingLocked || !canSkipSelected" @click="saveSelection(selected, true)">{{ tr('跳过所选', 'Skip selected') }}</MtButton>
         <MtButton variant="primary" :disabled="editingLocked || !selected.length" @click="saveSelection(selected)">{{ busy ? tr('保存中…', 'Saving…') : saveLabel }}</MtButton>
       </div>
-      <p v-if="!blockedMessage && handling.independent">{{ tr('跳过会立即替换该条个人结果。完成办理前，可重新勾选并保存。', 'Skipping immediately replaces your result. You can select and save a skipped record again before you finish.') }} {{ handling.requiredFieldIds.length ? tr('未跳过的记录须填写带 * 的结果。', '* marks required results for records you keep.') : '' }}</p>
-      <p v-else-if="!blockedMessage">{{ tr('批量填写先填入下方，保存后才回表。带 * 的结果每条必填；已保存的内容不会随流程撤销自动恢复。', 'Bulk fill updates the draft below; saving writes to the table. * marks required results. Revoking the workflow does not undo saved results.') }}</p>
-      <div class="batch-results__scroll"><table :key="activeRound"><thead><tr><th>{{ tr('记录', 'Record') }}</th><th v-for="field in handling.fields" :key="field.id">{{ field.name }}{{ handling.requiredFieldIds.includes(field.id) ? ' *' : '' }}</th><th>{{ tr('状态', 'Status') }}</th></tr></thead>
-        <tbody><tr v-for="(row, index) in rows" :key="row.id" :data-result-row="row.id">
+      <p v-if="!post && !blockedMessage && handling.independent">{{ tr('跳过会立即替换该条个人结果。完成办理前，可重新勾选并保存。', 'Skipping immediately replaces your result. You can select and save a skipped record again before you finish.') }} {{ handling.requiredFieldIds.length ? tr('未跳过的记录须填写带 * 的结果。', '* marks required results for records you keep.') : '' }}</p>
+      <p v-else-if="!post && !blockedMessage">{{ tr('批量填写先填入下方，保存后才回表。带 * 的结果每条必填，已保存的内容不会随流程撤销自动恢复。', 'Bulk fill updates the draft below. Saving writes to the table. * marks required results. Revoking the workflow does not undo saved results.') }}</p>
+      <p v-if="post && validationMessage" role="alert">{{ validationMessage }}</p>
+      <div v-if="displayRows.length" class="batch-results__scroll"><table :key="activeRound"><thead><tr><th>{{ tr('记录', 'Record') }}</th><th v-for="field in handling.fields" :key="field.id">{{ field.name }}{{ handling.requiredFieldIds.includes(field.id) ? ' *' : '' }}</th><th>{{ tr('状态', 'Status') }}</th></tr></thead>
+        <tbody><tr v-for="(row, index) in displayRows" :key="row.id" :data-result-row="row.id" :class="{ 'batch-results__invalid': invalidId === row.id }">
           <td><label><input v-model="selected" type="checkbox" :value="row.id" :disabled="editingLocked || !editable(row.id)" />{{ recordLabel(row, index) }}</label></td>
-          <td v-for="field in handling.fields" :key="field.id">
+          <td v-for="field in handling.fields" :key="field.id" :data-field="field.id">
             <fieldset :disabled="editingLocked || !editable(row.id)">
               <select v-if="handling.independent && field.type === 'boolean'" :aria-label="field.name" :value="row.data[field.id] ?? ''" @change="editBoolean(row.id, field.id, $event)">
                 <option value="">{{ tr('请选择', 'Choose') }}</option>
@@ -35,9 +48,15 @@
           </td>
           <td>
             {{ rowStatus(row.id) }}<span v-if="!editable(row.id)"> · {{ tr('只读', 'Read only') }}</span>
-            <MtButton v-else-if="handling.independent && !skipped.has(row.id)" :disabled="editingLocked" @click="saveSelection([row.id], true)">{{ tr('跳过', 'Skip') }}</MtButton>
+            <MtButton v-else-if="handling.independent && !post && !skipped.has(row.id)" :disabled="editingLocked" @click="saveSelection([row.id], true)">{{ tr('跳过', 'Skip') }}</MtButton>
+            <MtButton v-if="post" @click="historyId = historyId === row.id ? null : row.id">{{ tr('记录历史', 'Record history') }}</MtButton>
           </td>
         </tr></tbody></table></div>
+      <section v-if="post && historyRow" class="batch-results__history">
+        <strong>{{ historyLabel }} · {{ tr('本岗字段历史', 'Field history for this position') }}</strong>
+        <MtButton @click="historyId = null">{{ tr('关闭历史', 'Close history') }}</MtButton>
+        <MetaRecordHistoryPanel :key="historyRow.id" :sheet-id="context.sheetId" :record="historyRow" :fields="handling.fields" :api-client="historyApi" :can-edit="false" />
+      </section>
     </template>
     <p v-if="error" role="alert">{{ error }}</p>
     <div v-if="outcome" role="status"><p>{{ tr(`本次成功 ${outcome.updated.length} 条，失败 ${outcome.failed.length} 条。`, `Saved ${outcome.updated.length}; failed ${outcome.failed.length}.`) }}</p><p v-for="item in outcome.failed" :key="item.recordId">{{ labelById(item.recordId) }} · {{ item.reason }}</p></div>
@@ -49,12 +68,14 @@
   </section>
 </template>
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { BatchPushContext, BatchResultHandling, BatchResultOutcome, BatchResultSave } from '../../multitable/api/batch-push'
 import type { CellChange, MetaRecord } from '../../multitable/types'
 import { multitableClient } from '../../multitable/api/client'
 import MetaCellEditor from '../../multitable/components/cells/MetaCellEditor.vue'
 import MetaBulkFillDialog from '../../multitable/components/MetaBulkFillDialog.vue'
+import MetaRecordHistoryPanel from '../../multitable/components/MetaRecordHistoryPanel.vue'
+import { isEmptyValue } from '../../approvals/fieldVisibility'
 import { MtButton } from '../../multitable/ui'
 import { randomUuid } from '../../utils/uuid'
 import { formatUserFieldValue, userFieldValueIds } from '../../approvals/detailField'
@@ -69,6 +90,12 @@ const props = defineProps<{
 const emit = defineEmits<{ (event: 'source-updated', context: BatchPushContext | null, contextGeneration?: number): void }>()
 const rows = ref<MetaRecord[]>([])
 const handling = ref<BatchResultHandling | null>(null)
+const post = computed(() => !!handling.value?.postLabel)
+const showAll = ref(false)
+const historyId = ref<string | null>(null)
+const invalidId = ref('')
+const validationMessage = ref('')
+const container = ref<HTMLElement>()
 const selected = ref<string[]>([])
 const draftFields = ref(new Map<string, Set<string>>())
 const acknowledged = ref(new Set<string>())
@@ -86,6 +113,7 @@ let resumeSourceRead: (() => void) | undefined
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value))
 const tr = (zh: string, en: string) => props.isZh ? zh : en
 const saveLabel = computed(() => {
+  if (post.value) return tr('保存本岗填写', 'Save position fields')
   if (!handling.value?.independent) return tr('保存结果并回表', 'Save results to table')
   return handling.value.fields.length ? tr('保存个人结果', 'Save my results') : tr('确认所选', 'Confirm selected')
 })
@@ -106,20 +134,55 @@ function cleanReceipts(ids: string[]) {
 }
 const saved = computed(() => cleanReceipts([...(handling.value?.savedRecordIds ?? []), ...acknowledged.value]))
 const skipped = computed(() => cleanReceipts(handling.value?.skippedRecordIds ?? []))
+const missingValue = (value: unknown) => isEmptyValue(value) || (typeof value === 'string' && !value.trim())
+const outstanding = computed(() => {
+  const missing = new Set(handling.value?.missingRecordIds ?? [])
+  return new Set(rows.value.filter(row => !saved.value.has(row.id) || missing.has(row.id)
+    || handling.value?.requiredFieldIds.some(id => missingValue(row.data[id]))).map(row => row.id))
+})
+const displayRows = computed(() => post.value && !showAll.value ? rows.value.filter(row => outstanding.value.has(row.id)) : rows.value)
+const historyRow = computed(() => displayRows.value.find(row => row.id === historyId.value))
+const historyLabel = computed(() => historyRow.value ? labelById(historyRow.value.id) : '')
+const historyApi: typeof multitableClient = Object.create(multitableClient)
+historyApi.listRecordHistory = async (sheetId, recordId, options) => {
+  if (sheetId !== props.context.sheetId || recordId !== historyRow.value?.id) return []
+  const visible = new Set(handling.value?.fields.map(field => field.id))
+  const filtered = (values: Record<string, unknown>) => Object.fromEntries(Object.entries(values).filter(([id]) => visible.has(id)))
+  const entries = await multitableClient.listRecordHistory(sheetId, recordId, options)
+  return entries.filter(entry => entry.sheetId === sheetId && entry.recordId === recordId).map(entry => ({
+    ...entry, changedFieldIds: entry.changedFieldIds.filter(id => visible.has(id)),
+    patch: filtered(entry.patch), snapshot: entry.snapshot && filtered(entry.snapshot),
+  }))
+}
+watch(showAll, () => {
+  historyId.value = null
+  selected.value = selected.value.filter(id => displayRows.value.some(row => row.id === id))
+})
 const canSkipSelected = computed(() => selected.value.some(id => !skipped.value.has(id)))
 function rowStatus(id: string) {
+  if (post.value && saved.value.has(id) && outstanding.value.has(id)) return tr('已暂存，待补填', 'Saved, incomplete')
   if (skipped.value.has(id)) return tr('已跳过', 'Skipped')
   if (!saved.value.has(id)) return tr('待保存', 'Unsaved')
   return tr(handling.value?.independent ? '已保存' : '已回表', 'Saved')
 }
 const editable = (id: string) => !!handling.value?.round && !blockedMessage.value && handling.value.editableRecordIds.includes(id)
 const canRetry = computed(() => !handling.value?.independent || pending.value?.rows.every(row => editable(row.id)))
-const editableIds = computed(() => rows.value.filter(row => editable(row.id)).map(row => row.id))
+const editableIds = computed(() => displayRows.value.filter(row => editable(row.id)).map(row => row.id))
 const allSelected = computed(() => editableIds.value.length > 0 && editableIds.value.every(id => selected.value.includes(id)))
 function selectAll() {
   if (!editingLocked.value) selected.value = allSelected.value ? [] : [...editableIds.value]
 }
+// Only identity columns may accompany a position's own fields. Avoid using arbitrary
+// neighbouring columns (including another post's notes) as fallback labels.
+const identityFields = computed(() => props.context.fields.filter(field =>
+  /^(?:名称|图号|物料(?:名称|编码|编号|图号|号)?|零件(?:名称|号)?|品名|名称规格|材料名称|组件名称|component (?:code|name)|material(?: name| code)?|part (?:name|number)|name|drawing number)$/i.test(field.name.trim())
+    && !handling.value?.fields.some(item => item.id === field.id)))
 function recordLabel(row: MetaRecord, index: number): string {
+  if (post.value) {
+    const values = identityFields.value.map(field => row.data[field.id]).filter(value => (typeof value === 'string' && value.trim()) || typeof value === 'number')
+    const position = rows.value.findIndex(item => item.id === row.id) + 1
+    return [...new Set(values)].slice(0, 3).join(' · ') || tr(`记录 ${position}`, `Record ${position}`)
+  }
   const field = props.context.fields[0]
   const source = handling.value?.independent ? props.context.rows[index] : row
   const value = source?.data[field?.id]
@@ -140,6 +203,8 @@ function edit(recordId: string, fieldId: string, value: unknown) {
   const row = rows.value.find(row => row.id === recordId)
   if (!row || JSON.stringify(row.data[fieldId] ?? null) === JSON.stringify(value ?? null)) return
   row.data[fieldId] = value
+  validationMessage.value = ''
+  invalidId.value = ''
   draftFields.value.set(recordId, new Set([...(draftFields.value.get(recordId) ?? []), fieldId]))
   if (handling.value?.independent && !selected.value.includes(recordId)) selected.value.push(recordId)
 }
@@ -150,7 +215,7 @@ function applyBulk(changes: CellChange[]) {
 function saveSelection(ids: string[], skip = false) {
   if (editingLocked.value || !handling.value?.round || blockedMessage.value) return
   const { fields, independent, personalOperationIds } = handling.value
-  if (skip && !independent) return
+  if (skip && (!independent || post.value)) return
   const selectedRows = rows.value.filter(row => ids.includes(row.id) && editable(row.id) && !(skip && skipped.value.has(row.id)))
   if (!selectedRows.length) return
   pending.value = {
@@ -172,7 +237,7 @@ function saveSelection(ids: string[], skip = false) {
 function resultRows(fresh: BatchPushContext) {
   const result = clone(fresh.rows)
   const step = fresh.handling
-  if (!step?.independent) return result
+  if (!step?.independent || step.postLabel) return result
   // The source may contain a previous step's results. Never seed a personal answer with them.
   const skips = new Set(step.skippedRecordIds)
   for (const row of result) {
@@ -184,7 +249,7 @@ function resultRows(fresh: BatchPushContext) {
 
 function refreshContext(fresh: BatchPushContext, rebaseIds?: Set<string>) {
   const round = fresh.handling?.round
-  const identity = JSON.stringify([props.instanceId, fresh.groupId, fresh.sheetId, round?.nodeKey, round?.entryEpoch, !!fresh.handling?.independent])
+  const identity = JSON.stringify([props.instanceId, fresh.groupId, fresh.sheetId, round?.nodeKey, round?.entryEpoch, !!fresh.handling?.independent, fresh.handling?.postLabel])
   if (identity !== activeRound.value) {
     activeRound.value = identity
     ++generation
@@ -197,7 +262,10 @@ function refreshContext(fresh: BatchPushContext, rebaseIds?: Set<string>) {
     busy.value = false
     bulkOpen.value = false
     error.value = ''
-    selected.value = editableIds.value.filter(id => !saved.value.has(id) && !skipped.value.has(id))
+    showAll.value = false
+    historyId.value = null
+    invalidId.value = validationMessage.value = ''
+    selected.value = post.value ? [] : editableIds.value.filter(id => !saved.value.has(id) && !skipped.value.has(id))
     return false
   }
 
@@ -317,6 +385,25 @@ function releaseSourceRead() {
   resumeSourceRead = undefined
   resume?.()
 }
+function validatePost() {
+  if (!post.value || editingLocked.value || blockedMessage.value || !rows.value.length) return false
+  const first = rows.value.find(row => outstanding.value.has(row.id))
+  if (!first) return true
+  const field = handling.value?.fields.find(item => handling.value?.requiredFieldIds.includes(item.id) && missingValue(first.data[item.id]))
+  invalidId.value = first.id
+  validationMessage.value = labelById(first.id) + ' · ' + (field
+    ? tr(`请填写“${field.name}”后保存。`, `Complete “${field.name}” and save.`)
+    : tr('请先保存此行。', 'Save this row first.'))
+  void nextTick(() => {
+    const row = Array.from(container.value?.querySelectorAll<HTMLElement>('[data-result-row]') ?? []).find(el => el.dataset.resultRow === first.id)
+    const cell = Array.from(row?.querySelectorAll<HTMLElement>('[data-field]') ?? []).find(el => el.dataset.field === field?.id)
+    row?.scrollIntoView?.({ block: 'nearest' })
+    const input = (cell ?? row)?.querySelector<HTMLElement>('input:not([disabled]), textarea, select, button')
+    input?.focus()
+  })
+  return false
+}
+defineExpose({ validatePost, busy, editingLocked, dirty: computed(() => draftFields.value.size > 0 || !!pending.value) })
 watch(() => props.refreshing, refreshing => {
   if (refreshing) bulkOpen.value = false
   else releaseSourceRead()
@@ -327,6 +414,10 @@ onBeforeUnmount(() => {
 })
 </script>
 <style scoped>
+.batch-results__actions [aria-pressed=true] { color: var(--el-color-primary); border-color: currentColor; }
+.batch-results__invalid { background: var(--el-color-warning-light-9); }
+.batch-results__history { max-height: 260px; overflow: auto; }
+.batch-results [role="alert"] { color: var(--el-color-danger); }
 .batch-results { margin-block: 16px; padding: 12px; border: 1px solid var(--el-border-color); border-radius: 8px; max-width: 100%; min-width: 0; }
 .batch-results__actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }.batch-results__scroll { overflow: auto; max-height: 440px; margin-block: 12px; }table { border-collapse: collapse; min-width: 100%; }th, td { border: 1px solid var(--el-border-color); padding: 8px; min-width: 160px; text-align: start; }fieldset { border: 0; padding: 0; min-width: 150px; }p { line-height: 1.6; font-size: 13px; }label { display: flex; gap: 8px; align-items: center; }button { padding: 6px 10px; }
 </style>

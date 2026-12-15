@@ -5,7 +5,8 @@
     <p v-if="error" role="alert">{{ tr('无法读取本批记录，请核对表格权限后重试。', 'Unable to read this batch. Check table access and retry.') }} <button @click="load">{{ tr('重试', 'Retry') }}</button></p>
     <template v-if="context">
       <p>{{ tr(`本批共 ${context.rows.length} 条记录。`, `This batch contains ${context.rows.length} records.`) }}</p>
-      <p v-if="context.changedRecordIds.length">{{ tr('部分记录在下推后发生变化，以下展示当前可读取的内容。', 'Some records changed after submission. Current readable values are shown below.') }}</p>
+      <p v-if="context.changedRecordIds.length && !context.postProgress">{{ tr('部分记录在下推后发生变化，以下展示当前可读取的内容。', 'Some records changed after submission. Current readable values are shown below.') }}</p>
+      <p v-if="context.postProgress">{{ tr('以下显示本批物料在原表中的当前值。', 'Current source values for this batch.') }}</p>
       <div class="batch-context-scroll"><table><thead><tr><th>#</th><th v-for="field in context.fields" :key="field.id">{{ field.name }}</th></tr></thead>
         <tbody><tr v-for="(row, index) in context.rows" :key="row.id"><td>{{ index + 1 }}</td><td v-for="field in context.fields" :key="field.id">{{ valueText(row.data[field.id], field.type) }}</td></tr></tbody>
       </table></div>
@@ -31,8 +32,11 @@
           </div>
         </details>
       </section>
-      <BatchResultEditor v-if="context.handling && (context.handling.round || !reports.length)" :instance-id="instanceId" :context="context" :is-zh="isZh"
-        :refreshing="loading" :context-generation="generation" @source-updated="updateSource" />
+      <BatchResultEditor
+        v-if="context.handling && !context.handling.postLabel && (context.handling.round || (!context.postProgress && !reports.length))"
+        :instance-id="instanceId" :context="context" :is-zh="isZh"
+        :refreshing="loading" :context-generation="generation" @source-updated="updateSource"
+      />
     </template>
   </section>
 </template>
