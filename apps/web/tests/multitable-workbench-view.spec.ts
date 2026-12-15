@@ -3165,6 +3165,181 @@ describe('MultitableWorkbench view wiring', () => {
     expect(container!.querySelector('[data-base-picker-order]')?.textContent).toContain('base_sales:normal:recent')
   })
 
+  it.each([
+    ['local', 'success'], ['remote', 'success'], ['local', 'error'], ['remote', 'error'],
+    ['account', 'success'], ['switch back', 'error'], ['switch back', 'success'],
+    ['denied then recovered', 'success'], ['denied then recovered', 'error'],
+    ['sheet', 'success'], ['view', 'error'], ['base', 'success'],
+    ['choose view', 'success'], ['same account', 'success'], ['other sheet', 'success'], ['current', 'error'],
+  ] as const)('bell locate after %s ignores only stale %s responses', async (action, outcome) => {
+    signInRecentBases('user-wb-a')
+    const client = workbenchMock.client
+    const first = createDeferred<unknown>()
+    const next = action === 'local' ? 'rec_1' : 'rec_next'
+    const result = (id: string) => ({ record: { id, version: 1, data: { fld_title: 'Reminder' } } })
+    client.getRecord.mockReturnValueOnce(first.promise).mockResolvedValueOnce(result(next))
+    client.getRecordSubscriptionUnreadCount = vi.fn().mockResolvedValue(0)
+    const switchSheet = action === 'other sheet' || action === 'choose view'
+    const sheetId = switchSheet ? 'sheet_other' : 'sheet_orders'
+    client.listRecordSubscriptionNotifications = vi.fn().mockResolvedValue(['rec_first', next].map(recordId => ({
+      id: recordId, sheetId, recordId, userId: 'user-wb-a', eventType: 'notification.sent',
+      actorId: null, revisionId: null, commentId: null, message: 'Reminder',
+      createdAt: '2026-06-16T00:00:00Z', readAt: '2026-06-16T00:01:00Z',
+    })))
+    if (switchSheet) {
+      workbenchMock.selectSheet.mockImplementation((id: string) => {
+        workbenchMock.activeSheetId.value = id
+        workbenchMock.activeViewId.value = ''
+      })
+    }
+    if (action === 'denied then recovered') gridMock.loadError = ref(null)
+    mountWorkbench()
+    await flushUi()
+    async function pick(index: number) {
+      container!.querySelector<HTMLButtonElement>('[data-test="notification-bell-btn"]')!.click()
+      await flushUi()
+      container!.querySelectorAll<HTMLButtonElement>('[data-test="notification-item"]')[index].click()
+      await flushUi()
+    }
+    await pick(0)
+    expect(client.getRecord).toHaveBeenCalledWith('rec_first', { sheetId, viewId: switchSheet ? undefined : 'view_grid' })
+    const newer = action === 'local' || action === 'remote'
+    const storage = () => window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    if (newer) await pick(1)
+    if (action === 'denied then recovered') {
+      gridMock.loadError.value = { kind: 'denied' }
+      await flushUi()
+      gridMock.loadError.value = null
+    }
+    if (action === 'account' || action === 'switch back') signInRecentBases('user-wb-b')
+    if (action === 'switch back') {
+      storage()
+      signInRecentBases('user-wb-a')
+    }
+    if (action === 'switch back' || action === 'same account') storage()
+    if (action === 'other sheet') workbenchMock.activeViewId.value = 'view_default'
+    if (action === 'choose view') {
+      container!.querySelector<HTMLButtonElement>('[data-select-view="view_gallery"]')!.click()
+      expect(workbenchMock.activeViewId.value).toBe('view_gallery')
+    }
+    if (action === 'sheet' || action === 'view' || action === 'base') {
+      const context = { sheet: workbenchMock.activeSheetId, view: workbenchMock.activeViewId, base: workbenchMock.activeBaseId }[action]
+      const previous = context.value
+      context.value = 'another'
+      context.value = previous
+    }
+    await flushUi()
+    expect(client.getRecord).toHaveBeenCalledTimes(action === 'remote' ? 2 : 1)
+    if (outcome === 'error') first.reject(new Error('Unavailable'))
+    else first.resolve(result('rec_first'))
+    await flushUi()
+    const opensFirst = action === 'same account' || action === 'other sheet'
+    const drawer = container!.querySelector('[data-record-drawer]')?.getAttribute('data-record-drawer')
+    expect(drawer).toBe(opensFirst ? 'rec_first' : newer ? next : undefined)
+    expect(loadCommentsSpy.mock.calls.filter(([scope]) => scope?.targetId === 'rec_first')).toHaveLength(opensFirst ? 1 : 0)
+    expect(showErrorSpy).toHaveBeenCalledTimes(action === 'current' ? 1 : 0)
+  })
+
+  it('bell session skips an idle badge read after an account switch', async () => {
+    signInRecentBases('user-wb-a')
+    const count = vi.fn().mockResolvedValue(2)
+    workbenchMock.client.getRecordSubscriptionUnreadCount = count
+    mountWorkbench()
+    signInRecentBases('user-wb-b')
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    expect(count).not.toHaveBeenCalled()
+
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    await vi.waitFor(() => expect(container!.querySelector('[data-test="notification-bell-badge"]')?.textContent).toBe('2'))
+    expect(count).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['bell-btn', 'before event'],
+    ['item', 'before event'],
+    ['mark-all', 'before event'],
+    ['item', 'already read'],
+    ['item', 'before remount'],
+    ['mark-all', 'before remount'],
+  ] as const)('bell session drops a stale %s click %s', async (action, timing) => {
+    signInRecentBases('user-wb-a')
+    const client = workbenchMock.client
+    client.getRecordSubscriptionUnreadCount = vi.fn().mockResolvedValueOnce(1).mockResolvedValue(2)
+    client.listRecordSubscriptionNotifications = vi.fn().mockResolvedValue([{
+      id: 'a', sheetId: 'sheet-other', recordId: 'rec-1', userId: 'user-wb-a', eventType: 'notification.sent',
+      actorId: null, revisionId: null, commentId: null, message: 'Reminder', createdAt: '2026-06-16T00:00:00Z', readAt: timing === 'already read' ? '2026-06-16T00:01:00Z' : null,
+    }])
+    client.markRecordSubscriptionNotificationsRead = vi.fn().mockResolvedValue(1)
+    client.markAllRecordSubscriptionNotificationsRead = vi.fn().mockResolvedValue(1)
+    const query = (key: string) => container!.querySelector<HTMLElement>(`[data-test="notification-${key}"]`)
+    const badge = () => query('bell-badge')?.textContent
+    mountWorkbench()
+    await vi.waitFor(() => expect(badge()).toBe('1'))
+    if (action !== 'bell-btn') {
+      query('bell-btn')!.click()
+      await flushUi()
+      expect(query('message')?.textContent).toBe('Reminder')
+    }
+    client.listRecordSubscriptionNotifications.mockClear()
+    signInRecentBases('user-wb-b')
+    const publish = () => window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    if (timing === 'before remount') publish()
+    query(action)!.click()
+    await flushUi()
+    expect(client.listRecordSubscriptionNotifications).not.toHaveBeenCalled()
+    expect(client.markRecordSubscriptionNotificationsRead).not.toHaveBeenCalled()
+    expect(client.markAllRecordSubscriptionNotificationsRead).not.toHaveBeenCalled()
+    expect(workbenchMock.selectSheet).not.toHaveBeenCalledWith('sheet-other')
+    expect(query('panel')).toBeNull()
+
+    if (timing !== 'before remount') publish()
+    await vi.waitFor(() => expect(badge()).toBe('2'))
+    expect(query('panel')).toBeNull()
+    client.listRecordSubscriptionNotifications.mockResolvedValueOnce([])
+    query('bell-btn')!.click()
+    await flushUi()
+    expect(client.listRecordSubscriptionNotifications).toHaveBeenCalledTimes(1)
+    expect(query('empty')).not.toBeNull()
+  })
+
+  it('bell session keeps the open inbox on the same session and drops it on account switch', async () => {
+    signInRecentBases('user-wb-a')
+    const markAll = createDeferred<number>()
+    const nextCount = createDeferred<number>()
+    workbenchMock.client.getRecordSubscriptionUnreadCount = vi.fn().mockResolvedValueOnce(1).mockReturnValueOnce(nextCount.promise)
+    workbenchMock.client.listRecordSubscriptionNotifications = vi.fn().mockResolvedValue([
+      {
+        id: 'a', sheetId: '', recordId: '', userId: 'user-wb-a', eventType: 'notification.sent',
+        actorId: null, revisionId: null, commentId: null, message: 'Reminder', createdAt: '2026-06-16T00:00:00Z', readAt: null,
+      },
+    ])
+    workbenchMock.client.markAllRecordSubscriptionNotificationsRead = vi.fn(() => markAll.promise)
+    const badge = () => container!.querySelector('[data-test="notification-bell-badge"]')?.textContent
+    mountWorkbench()
+    await vi.waitFor(() => expect(badge()).toBe('1'))
+    container!.querySelector<HTMLButtonElement>('[data-test="notification-bell-btn"]')!.click()
+    await flushUi()
+    expect(container!.querySelector('[data-test="notification-message"]')?.textContent).toBe('Reminder')
+
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    await flushUi()
+    expect(container!.querySelector('[data-test="notification-message"]')?.textContent).toBe('Reminder')
+    expect(badge()).toBe('1')
+    container!.querySelector<HTMLButtonElement>('[data-test="notification-mark-all"]')!.click()
+    expect(workbenchMock.client.markAllRecordSubscriptionNotificationsRead).toHaveBeenCalledTimes(1)
+
+    signInRecentBases('user-wb-b')
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    await flushUi()
+    expect(container!.querySelector('[data-test="notification-panel"]')).toBeNull()
+    expect(badge()).toBeUndefined()
+    nextCount.resolve(2)
+    await vi.waitFor(() => expect(badge()).toBe('2'))
+    markAll.resolve(1)
+    await flushUi()
+    expect(badge()).toBe('2')
+  })
+
   // Recent bases are one list per person (base-local-state.ts): the base picker never marks a base
   // another person on this browser opened, and nothing is recorded without a known person.
   describe('the base picker\'s recent marks', () => {

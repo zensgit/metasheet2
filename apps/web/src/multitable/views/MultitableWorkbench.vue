@@ -40,7 +40,12 @@
         <el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.commentInbox" /></el-icon> {{ wb('toolbar.commentInbox', isZh) }}
         <span v-if="commentInboxBadgeCount > 0" class="mt-workbench__mgr-badge">{{ commentInboxBadgeCount }}</span>
       </button>
-      <MetaNotificationBell :api-client="workbench.client" @navigate="onNotificationNavigate" />
+      <MetaNotificationBell
+        :key="bellSessionRevision"
+        :api-client="workbench.client"
+        :capture-session="captureBaseSession"
+        @navigate="onNotificationNavigate"
+      />
       <button v-if="caps.canManageFields.value" class="mt-workbench__mgr-btn" @click="showFieldManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.fields" /></el-icon> {{ wb('toolbar.fields', isZh) }}</button>
       <button v-if="caps.canManageSheetAccess.value" class="mt-workbench__mgr-btn" @click="showPermissionManager = true; void loadPermissionEntries()"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.access" /></el-icon> {{ wb('toolbar.access', isZh) }}</button>
       <button v-if="caps.canManageViews.value && canConfigureCurrentView" class="mt-workbench__mgr-btn" @click="showViewManager = true"><el-icon class="mt-workbench__mgr-btn-icon"><component :is="ICON.views" /></el-icon> {{ wb('toolbar.views', isZh) }}</button>
@@ -1301,8 +1306,10 @@ onBeforeUnmount(() => {
   dispatchBinding.dispose()
 })
 const demandDateSessionEpoch = ref(0)
+const bellSessionRevision = ref(0)
 const { recentBaseOpens, captureBaseSession, rememberRecentBase } = useRecentBaseSession(() => {
   demandDateSessionEpoch.value += 1
+  bellSessionRevision.value += 1
   bases.value = []
   installingTemplateId.value = null
   void loadBases({ force: true })
@@ -5657,6 +5664,16 @@ function onSelectSheet(sheetId: string): boolean {
   return true
 }
 
+let notificationNavigation = 0
+watch(
+  [workbench.activeBaseId, workbench.activeSheetId, workbench.activeViewId],
+  ([, sheet], [, previousSheet, previousView]) => {
+    // A sheet switch resolves its base and initial view after the bell has started the lookup.
+    if (sheet !== previousSheet || previousView) notificationNavigation += 1
+  },
+  { flush: 'sync' },
+)
+
 // Notification Center S1 — click-to-locate from the bell. Switch to the notification's sheet first
 // (resolveDeepLink resolves against the active sheet); a same-sheet target skips the switch. If the
 // switch is cancelled (unsaved-changes discard declined), do NOT locate — that would look the record
@@ -5674,7 +5691,11 @@ async function onNotificationNavigate(payload: { sheetId: string; recordId: stri
     // switching), so exiting unconditionally here is safe.
     exitDashboard()
   }
-  await resolveDeepLink(payload.recordId)
+  const navigation = ++notificationNavigation
+  const isCurrentSession = captureBaseSession()
+  await resolveDeepLink(payload.recordId, {
+    isCurrentNotification: () => navigation === notificationNavigation && isCurrentSession(),
+  })
 }
 
 function onSelectView(viewId: string) {
@@ -5685,6 +5706,8 @@ function onSelectView(viewId: string) {
   }
   if (!confirmDiscardContextChanges()) return
   exitDashboard()
+  // An explicit choice supersedes a bell lookup even before the initial view has loaded.
+  notificationNavigation += 1
   workbench.selectView(viewId)
 }
 
@@ -7210,6 +7233,7 @@ async function resolveDeepLink(recordId: string, options?: {
   markReadCommentId?: string | null
   targetFieldId?: string | null
   isCurrentEvidence?: () => boolean
+  isCurrentNotification?: () => boolean
 }) {
   if (recordViewDenied.value) return
   const denialGeneration = inspectorDenialGeneration
@@ -7217,8 +7241,9 @@ async function resolveDeepLink(recordId: string, options?: {
   // `open: true` is merged into whatever `selectRecord` opts this call already builds — NOT set on
   // `inspectorOpen` directly here — so a declined discard-changes prompt inside `selectRecord`'s own
   // guard cancels the open too (see that function's own comment; same fix as `openRecord`).
-  const { isCurrentEvidence, ...recordOptions } = options ?? {}
-  if (isCurrentEvidence?.() === false) return
+  const { isCurrentEvidence, isCurrentNotification, ...recordOptions } = options ?? {}
+  const isCurrent = isCurrentNotification ?? isCurrentEvidence
+  if (isCurrent?.() === false) return
   const selectOpts = { ...recordOptions, open: true }
   // First check if it's in the current rows
   const inPage = !isCurrentEvidence && grid.rows.value.find((r) => r.id === recordId)
@@ -7232,7 +7257,7 @@ async function resolveDeepLink(recordId: string, options?: {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
-    if (isCurrentEvidence?.() === false) return
+    if (isCurrent?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
     // When the record shown is itself deep-linked, the drawer shows another record from here on: commit its focused
@@ -7266,10 +7291,11 @@ async function resolveDeepLink(recordId: string, options?: {
     void restoreDrawerFocus?.()
     await selected
   } catch {
+    if (isCurrent?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
     if (isCurrentEvidence) {
-      if (isCurrentEvidence()) showError(isZh.value ? '当前无法访问来源记录。' : 'The source record is unavailable.')
+      showError(isZh.value ? '当前无法访问来源记录。' : 'The source record is unavailable.')
       return
     }
     showError(fmtRecordNotFound(recordId, isZh.value))

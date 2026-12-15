@@ -13,7 +13,7 @@
 //     anything is already enabled.
 // Wired into .github/workflows/attendance-web-guard.yml (run-list + relevant-change classifier).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App } from 'vue'
+import { createApp, h, nextTick, ref, type App } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import AttendanceSetupReadiness from '../src/views/attendance/AttendanceSetupReadiness.vue'
 import AttendanceView from '../src/views/AttendanceView.vue'
@@ -650,10 +650,16 @@ describe('AttendanceSetupReadiness — AttendanceView wiring (section registrati
     expect(setupAction?.textContent).not.toContain('incomplete')
   })
 
-  it('deep link: mounting with initialSectionId=attendance-admin-setup opens the wizard directly (query-form ?section= path)', async () => {
-    app = createApp(AttendanceView, { mode: 'admin', initialSectionId: 'attendance-admin-setup' })
+  async function mountSetup() {
+    const target = ref<string>('attendance-admin-setup')
+    app = createApp({ render: () => h(AttendanceView, { mode: 'admin', initialSectionId: target.value }) })
     app.mount(container!)
     await flushUi(24)
+    return target
+  }
+
+  it('deep link: mounting with initialSectionId=attendance-admin-setup opens the wizard directly (query-form ?section= path)', async () => {
+    await mountSetup()
 
     const homeContext = container!.querySelector<HTMLElement>('[data-admin-home-context]')
     expect(homeContext?.style.display).toBe('none')
@@ -664,10 +670,124 @@ describe('AttendanceSetupReadiness — AttendanceView wiring (section registrati
     expect(setupReadinessCalls.length).toBeGreaterThanOrEqual(1)
   })
 
+  function mockDeliveryRecovery() {
+    const original = vi.mocked(apiFetch).getMockImplementation()!
+    const deliveryReads: string[] = []
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (!url.startsWith('/api/attendance/notification-deliveries?')) return original(input, init)
+      deliveryReads.push(url)
+      if (deliveryReads.length === 2) return jsonResponse(403, { ok: false })
+      return jsonResponse(200, {
+        ok: true,
+        data: {
+          items: [{ id: 'example', status: 'failed', channel: 'dingtalk' }],
+          total: 1,
+          counters: { failed: 1 },
+        },
+      })
+    })
+    return deliveryReads
+  }
+
+  it.each([
+    '[data-setup-remedy="attendance-admin-notification-deliveries"]',
+    '[data-setup-checklist-remedy="delivery-history"]',
+  ])('keeps setup delivery history read-only through access recovery via %s', async (selector) => {
+    const deliveryReads = mockDeliveryRecovery()
+    await mountSetup()
+
+    const history = () => container!.querySelector<HTMLElement>('[data-attendance-notification-deliveries]')
+    const reload = () => container!.querySelector<HTMLButtonElement>('[data-attendance-notification-deliveries-reload]')!
+    const expectHistory = () => {
+      const section = history()!
+      expect(section.querySelector('h4')?.textContent?.trim()).toBe('Delivery history')
+      expect(document.activeElement).toBe(section.querySelector('h4'))
+      expect(getComputedStyle(container!.querySelector('[data-attendance-setup-readiness-section]')!).display).toBe('none')
+      expect(getComputedStyle(section).display).not.toBe('none')
+      expect(section.querySelector('[data-attendance-notification-delivery-status="failed"]')).not.toBeNull()
+      expect(section.querySelector('[data-missed-punch-reminder-admin]')).toBeNull()
+    }
+    const entry = container!.querySelector<HTMLButtonElement>(selector)!
+    expect(entry.textContent?.trim()).toBe('View delivery history')
+    const calls = vi.mocked(apiFetch).mock.calls.length
+    let displayOnFocus = ''
+    history()!.querySelector('h4')!.addEventListener('focus', () => {
+      displayOnFocus = getComputedStyle(history()!).display
+    }, { once: true })
+    entry.click()
+    await flushUi()
+    expectHistory()
+    expect(displayOnFocus).not.toBe('none')
+    expect(vi.mocked(HTMLElement.prototype.scrollIntoView).mock.instances.at(-1)).toBe(history())
+    expect(vi.mocked(apiFetch).mock.calls).toHaveLength(calls)
+
+    reload().click()
+    await flushUi()
+    expect(history()).toBeNull()
+    reload().click()
+    await flushUi(16)
+    expectHistory()
+    expect(deliveryReads).toHaveLength(3)
+    expect(new Set(deliveryReads).size).toBe(1)
+    expect(deliveryReads[0]).toContain('consistency=snapshot')
+
+    container!.querySelector<HTMLButtonElement>('[data-admin-anchor="attendance-admin-notification-deliveries"]')!.click()
+    await flushUi()
+    expect(history()!.querySelector('h4')?.textContent?.trim()).toBe('Notification delivery status')
+    expect(history()!.querySelector('[data-missed-punch-reminder-load]')).not.toBeNull()
+    for (const [, init] of vi.mocked(apiFetch).mock.calls.slice(calls)) {
+      expect(init?.method ?? 'GET').toBe('GET')
+    }
+  })
+
+  it('honors a new deep link received while setup delivery history is denied', async () => {
+    mockDeliveryRecovery()
+    const target = await mountSetup()
+    container!.querySelector<HTMLButtonElement>('[data-setup-checklist-remedy="delivery-history"]')!.click()
+    await flushUi()
+    const reload = () => container!.querySelector<HTMLButtonElement>('[data-attendance-notification-deliveries-reload]')!
+    reload().click()
+    await flushUi()
+    expect(container!.querySelector('[data-attendance-notification-deliveries]')).toBeNull()
+    target.value = ATTENDANCE_ADMIN_SECTION_IDS.settings
+    await flushUi()
+    reload().click()
+    await flushUi(16)
+    expect(container!.querySelector<HTMLElement>('#attendance-admin-settings')!.style.display).not.toBe('none')
+    expect(container!.querySelector<HTMLElement>('[data-attendance-notification-deliveries]')!.style.display).toBe('none')
+  })
+
+  it('focuses history even while delivery rows are loading and leaves it via the keyboard', async () => {
+    const original = vi.mocked(apiFetch).getMockImplementation()!
+    let finish!: (response: Response) => void
+    const pending = new Promise<Response>(resolve => { finish = resolve })
+    vi.mocked(apiFetch).mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      return url.startsWith('/api/attendance/notification-deliveries?') ? pending : original(input, init)
+    })
+    await mountSetup()
+    try {
+      container!.querySelector<HTMLButtonElement>('[data-setup-checklist-remedy="delivery-history"]')!.click()
+      await flushUi()
+      const section = container!.querySelector<HTMLElement>('[data-attendance-notification-deliveries]')!
+      expect(section.querySelector<HTMLButtonElement>('[data-attendance-notification-deliveries-reload]')!.disabled).toBe(true)
+      expect(document.activeElement).toBe(section.querySelector('h4'))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', altKey: true }))
+      await flushUi()
+      expect(section.style.display).toBe('none')
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true }))
+      await flushUi()
+      expect(section.style.display).not.toBe('none')
+      expect(section.querySelector('[data-missed-punch-reminder-load]')).not.toBeNull()
+    } finally {
+      finish(jsonResponse(200, { ok: true, data: { items: [], total: 0 } }))
+      await flushUi()
+    }
+  })
+
   it('re-entry recomputes readiness (OD-W4-7: no persisted wizard state) with an identical matrix for identical data', async () => {
-    app = createApp(AttendanceView, { mode: 'admin', initialSectionId: 'attendance-admin-setup' })
-    app.mount(container!)
-    await flushUi(24)
+    await mountSetup()
     const callsAfterFirstEntry = setupReadinessCalls.length
     expect(callsAfterFirstEntry).toBeGreaterThanOrEqual(1)
     const firstMatrix = Array.from(container!.querySelectorAll('[data-setup-step-status]'))

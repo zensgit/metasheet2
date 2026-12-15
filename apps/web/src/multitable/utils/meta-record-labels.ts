@@ -94,6 +94,7 @@ export type MetaRecordLabelKey =
   | 'notification.eventRecordUpdated' | 'notification.eventCommentCreated'
   // B1-S1 D0-A: durable button-delivered notification (custom message render).
   | 'notification.eventNotificationSent'
+  | 'notification.unread'
   // --- MetaFormView multi-page nav chrome (A4) ---
   | 'form.previousPage' | 'form.nextPage'
   // --- T8-2 Reset UI T-source picker (R5b strict-zero closeout; W2 exact-anchor: manual/free-time keys
@@ -221,6 +222,7 @@ const META_RECORD_LABELS: Record<MetaRecordLabelKey, { en: string; zh: string }>
   'notification.eventRecordUpdated': { en: 'Record updated', zh: '记录有更新' },
   'notification.eventCommentCreated': { en: 'New comment', zh: '新增评论' },
   'notification.eventNotificationSent': { en: 'Notification', zh: '通知' },
+  'notification.unread': { en: 'Unread', zh: '未读' },
   'record.title': { en: 'Record Detail', zh: '记录详情' },
   'record.previous': { en: 'Previous record', zh: '上一条记录' },
   'record.next': { en: 'Next record', zh: '下一条记录' },
