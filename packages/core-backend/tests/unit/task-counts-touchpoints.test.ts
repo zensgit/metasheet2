@@ -334,6 +334,39 @@ describe('tasks:counts-updated touchpoints (M4 PR-3c)', () => {
     expectEmitsAfterCommit(roomsOf(C))
   })
 
+  it('completes only my pending assignment when another assignee is still open', async () => {
+    respondWith({ createdBy: C, assignees: [{ userId: A }, { userId: B }] })
+    await expect(completeTask({
+      orgId: ORG, actorId: A, taskId: TASK, pending: { version: 1, completionMode: 'all' },
+    })).resolves.toEqual({ done: false, version: 1 })
+    expectEmitsAfterCommit(roomsOf(A, B))
+  })
+
+  it.each([
+    ['creator removed from assignees', { createdBy: A, assignees: [{ userId: B }] }],
+    ['already completed personally', { createdBy: C, assignees: [{ userId: A, completedAt: DONE_AT }, { userId: B }] }],
+    ['mode changed without a version bump', { createdBy: C, mode: 'any', assignees: [{ userId: A }, { userId: B }] }],
+    ['task closed', { createdBy: A, status: 'done', assignees: [{ userId: A }] }],
+  ] satisfies [string, Seed][])('refuses a stale to-do when %s', async (_reason, seed) => {
+    respondWith(seed)
+    await expect(completeTask({
+      orgId: ORG, actorId: A, taskId: TASK, pending: { version: 1, completionMode: 'all' },
+    })).rejects.toMatchObject({ status: 409, code: 'PENDING_CHANGED' })
+    expect(state.log).toEqual(['BEGIN'])
+  })
+
+  it.each([
+    [{ version: 2, completionMode: 'all' }, 409, 'PENDING_CHANGED'],
+    [{ version: 1, completionMode: 'unknown' }, 422, 'INVALID_PENDING'],
+    [{ version: '1', completionMode: 'all' }, 422, 'INVALID_PENDING'],
+    [null, 422, 'INVALID_PENDING'],
+  ] as const)('rejects invalid or outdated pending conditions (%j)', async (pending, status, code) => {
+    respondWith({ createdBy: C, assignees: [{ userId: A }] })
+    await expect(completeTask({ orgId: ORG, actorId: A, taskId: TASK, pending }))
+      .rejects.toMatchObject({ status, code })
+    expect(state.log).toEqual(['BEGIN'])
+  })
+
   it('completeTask by the creator of a task without assignees commits and sends nothing', async () => {
     respondWith({ createdBy: C, followers: [F] })
     await completeTask({ orgId: ORG, actorId: C, taskId: TASK })

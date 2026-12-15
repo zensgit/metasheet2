@@ -196,6 +196,7 @@ function drainWorkerRpc(): Promise<void> {
 }
 
 const nativeSetInterval = window.setInterval.bind(window)
+const nativeResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions
 let heroClockSilenced = false
 
 function silenceAttendanceHeroClock(): void {
@@ -222,6 +223,7 @@ describe('Attendance admin regressions', () => {
   let app: App<Element> | null = null
   let container: HTMLDivElement | null = null
   let originalScrollIntoView: PropertyDescriptor | undefined
+  let restoreBrowserZone: (() => void) | null = null
   let exportReportFieldFingerprint = 'records-unit-test-fingerprint'
   let exportReportFieldCodes = 'work_date,employee_name'
   let exportReportFieldCount = '2'
@@ -254,6 +256,10 @@ describe('Attendance admin regressions', () => {
     await drainWorkerRpc()
     silenceAttendanceHeroClock()
     vi.clearAllMocks()
+    const resolvedOptionsSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (this: Intl.DateTimeFormat) {
+      return { ...nativeResolvedOptions.call(this), timeZone: 'Asia/Shanghai' }
+    })
+    restoreBrowserZone = () => resolvedOptionsSpy.mockRestore()
     pluginHarness.initialPlugins = [{ name: 'plugin-attendance', status: 'active' }]
     if (pluginHarness.plugins) pluginHarness.plugins.value = pluginHarness.initialPlugins
     pluginHarness.fetchPlugins.mockReset()
@@ -951,6 +957,8 @@ describe('Attendance admin regressions', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     if (app) app.unmount()
+    restoreBrowserZone?.()
+    restoreBrowserZone = null
     restoreAttendanceHeroClock()
     if (container) container.remove()
     if (originalScrollIntoView) {
@@ -2165,7 +2173,11 @@ describe('Attendance admin regressions', () => {
     await flushUi(4)
     const section = container!.querySelector<HTMLElement>('#attendance-admin-annual-leave-policy')
     expect(section).toBeTruthy()
-    expect(section!.querySelector('[data-attendance-help="annual-policy"]')?.textContent).toContain('Attendance help')
+    useLocale().setLocale('en')
+    const help = section!.querySelector('[data-attendance-help="annual-policy"]')?.textContent ?? ''
+    expect(help).toContain('Attendance help')
+    expect(help).toContain('a zero offset (+00:00)')
+    expect(help).not.toMatch(/utc|gmt/i)
     expect(section!.textContent).toContain('ATTENDANCE_SCHEDULER_ENABLED')
     const tzInput = section!.querySelector<HTMLInputElement>('#attendance-annual-policy-tz')!
     expect(tzInput.getAttribute('data-attendance-timezone-value')).toBe('Asia/Shanghai') // hydrated on first screen via loadSettings, NOT a Reload click
@@ -7998,11 +8010,11 @@ describe('Attendance admin regressions', () => {
       expect(timezoneLines(section)).toEqual([
         {
           state: 'different',
-          text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: UTC+00:00 · UTC, source: System default (multi-timezone off)',
+          text: 'Shift setting: +08:00 · Asia/Taipei; attendance that day: +00:00, source: System default (multi-timezone off)',
         },
         {
           state: 'unavailable',
-          text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable',
+          text: 'Shift setting: +08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable',
         },
       ])
 
@@ -8015,8 +8027,8 @@ describe('Attendance admin regressions', () => {
       releaseUserB!()
       await flushUi(8)
       expect(timezoneLines(section)).toEqual([
-        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
-        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: +08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: +08:00 · Asia/Taipei, source: Attendance group' },
       ])
 
       // Clearing the employee leaves the preview rows but no employee zone under them.
@@ -8040,8 +8052,8 @@ describe('Attendance admin regressions', () => {
 
       const section = await openAssignmentPreview('user-a')
       expect(timezoneLines(section)).toEqual([
-        { state: 'unavailable', text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable' },
-        { state: 'unavailable', text: 'Shift setting: UTC+08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable' },
+        { state: 'unavailable', text: 'Shift setting: +08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable' },
+        { state: 'unavailable', text: 'Shift setting: +08:00 · Asia/Taipei; attendance that day: attendance timezone unavailable' },
       ])
     })
 
@@ -8081,8 +8093,8 @@ describe('Attendance admin regressions', () => {
       selectUserPicker(section, '#attendance-assignment-user-id', 'user-b')
       await flushUi(8)
       const userBLines = [
-        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
-        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: +08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: +08:00 · Asia/Taipei, source: Attendance group' },
       ]
       expect(timezoneLines(section)).toEqual(userBLines)
 
@@ -8189,8 +8201,8 @@ describe('Attendance admin regressions', () => {
       // Same employee and dates: without invalidation the cached read would still say multi-timezone off.
       expect(userACalls).toBe(2)
       expect(timezoneLines(section)).toEqual([
-        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
-        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: UTC+08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: +08:00 · Asia/Taipei, source: Attendance group' },
+        { state: 'same', text: 'Shift setting and attendance that day use the same timezone: +08:00 · Asia/Taipei, source: Attendance group' },
       ])
     })
 
@@ -10227,7 +10239,7 @@ describe('Attendance admin regressions', () => {
     await flushUi(8)
     expect(ruleRequests.some(request => request.method === 'PUT')).toBe(true)
     expect(line().dataset.source).toBe('stored')
-    expect(line().textContent).toMatch(/^Saved: UTC\+08:00/)
+    expect(line().textContent).toMatch(/^Saved: \+08:00/)
   })
 
   it('default rule: the timezone line says whether a default rule is saved, borrowed, or the built-in UTC fallback', async () => {
@@ -10284,11 +10296,10 @@ describe('Attendance admin regressions', () => {
       .find(candidate => (candidate.textContent || '').trim() === label)!
     expect(ruleRequests.some(request => request.method === 'GET' && request.url.includes('orgId=org-1'))).toBe(true)
 
-    // Nothing saved: the built-in UTC is in effect, and the line says so instead of "Current: UTC".
+    // Nothing saved: the browser's place zone is only a prefill, never a saved organization value.
     expect(line().dataset.source).toBe('builtin')
-    expect(line().textContent).toContain('No saved default rule was read for this organization')
-    expect(line().textContent).toContain('UTC+00:00')
-    expect(line().textContent).toContain("New punches need this organization's own default rule")
+    expect(line().textContent).toContain('This organization has no saved default rule yet.')
+    expect(line().textContent).toContain("prefilled from your computer's location")
     expect(line().textContent).not.toContain('Saved:')
 
     ruleGet = 'borrowed'
@@ -10296,7 +10307,7 @@ describe('Attendance admin regressions', () => {
     await flushUi(8)
     expect(line().dataset.source).toBe('borrowed')
     expect(line().textContent).toContain("prefilled from the platform default organization's rule")
-    expect(line().textContent).toContain('UTC+08:00')
+    expect(line().textContent).toContain('+08:00')
     expect(line().textContent).toContain("New punches need this organization's own default rule")
 
     // A successful save makes the organization's own rule the saved one.
@@ -10304,7 +10315,7 @@ describe('Attendance admin regressions', () => {
     await flushUi(8)
     expect(ruleRequests.some(request => request.method === 'PUT')).toBe(true)
     expect(line().dataset.source).toBe('stored')
-    expect(line().textContent).toMatch(/^Saved: UTC\+08:00/)
+    expect(line().textContent).toMatch(/^Saved: \+08:00/)
 
     // A known timezone refusal on save says why, and keeps the saved state as it was.
     savePut = 'refuse'
@@ -10408,16 +10419,17 @@ describe('default rule source (pure)', () => {
       .toBe('Saved: <Asia/Shanghai>')
     const borrowed = attendanceDefaultRuleTimezoneStatus({ source: 'borrowed', timezone: 'Asia/Shanghai' }, false, zone, tr)
     expect(borrowed).toContain("prefilled from the platform default organization's rule (<Asia/Shanghai>)")
-    const builtin = attendanceDefaultRuleTimezoneStatus({ source: 'builtin', timezone: 'UTC' }, false, zone, tr)
-    expect(builtin).toContain('prefilled with the built-in timezone (<UTC>)')
-    expect(builtin).toContain('the database upgrade is not finished')
-    // A borrowed or built-in rule only prefills the form; new punches need a saved rule.
+    const builtin = attendanceDefaultRuleTimezoneStatus({ source: 'builtin', timezone: 'UTC' }, false, zone, tr, 'Asia/Bangkok')
+    expect(builtin).toBe("This organization has no saved default rule yet. The timezone is prefilled from your computer's location (<Asia/Bangkok>); check it and save.")
+    expect(attendanceDefaultRuleTimezoneStatus({ source: 'builtin', timezone: 'UTC' }, false, zone, tr, ''))
+      .toBe('This organization has no saved default rule yet. Choose the timezone of its location and save.')
+    // A borrowed place zone or built-in rule only prefills the form; new punches need a saved rule.
+    expect(borrowed).toContain("New punches need this organization's own default rule")
     for (const text of [borrowed, builtin]) {
-      expect(text).toContain("New punches need this organization's own default rule")
       expect(text).not.toMatch(/currently uses|falls back/)
     }
-    expect(attendanceDefaultRuleTimezoneStatus({ source: 'unconfirmed', timezone: 'UTC' }, false, zone, tr))
-      .toBe("Rule read: <UTC>. This page cannot confirm that it is this organization's own saved rule.")
+    expect(attendanceDefaultRuleTimezoneStatus({ source: 'unconfirmed', timezone: 'Asia/Tokyo' }, false, zone, tr))
+      .toBe("Rule read: <Asia/Tokyo>. This page cannot confirm that it is this organization's own saved rule.")
     expect(attendanceDefaultRuleTimezoneStatus(null, true, zone, tr)).toContain('could not be read')
     expect(attendanceDefaultRuleTimezoneStatus(null, false, zone, tr)).toContain('has not been read yet')
     expect(attendanceDefaultRuleTimezoneStatus({ source: 'stored', timezone: '' }, false, zone, tr)).toBe('Saved: --')

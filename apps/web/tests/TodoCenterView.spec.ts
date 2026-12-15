@@ -40,6 +40,21 @@ vi.mock('../src/todo/api', async (importOriginal) => {
   }
 })
 
+const quick = vi.hoisted(() => ({
+  canWrite: false, get: vi.fn(), post: vi.fn(), viewer: vi.fn(), notify: vi.fn(),
+}))
+vi.mock('../src/tasks/tasksApi', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/tasks/tasksApi')>(),
+  getTask: quick.get, completeTask: quick.post,
+}))
+vi.mock('../src/tasks/tasksBadgeBus', () => ({ notifyTasksChanged: quick.notify }))
+vi.mock('../src/composables/useAuth', () => ({
+  useAuth: () => ({ hasPermission: (code: string) => code !== 'tasks:write' || quick.canWrite, getCurrentUserId: quick.viewer }),
+}))
+vi.mock('../src/stores/featureFlags', () => ({
+  useFeatureFlags: () => ({ hasFeature: () => true, isAttendanceFocused: () => false, isPlmWorkbenchFocused: () => false }),
+}))
+
 type CountsCallback = (payload: { count: number; sources: Record<string, string> }) => void
 
 let capturedOnCountsUpdated: CountsCallback | null = null
@@ -75,6 +90,7 @@ describe('todo center view', () => {
 
   beforeEach(() => {
     mocks.isZh = true
+    quick.canWrite = false
     getTodoItemsSpy.mockReset()
     getTaskPageSpy.mockReset()
     getTodoItemsSpy.mockResolvedValue({ items: [], sources: {} })
@@ -1043,5 +1059,197 @@ describe('todo center view', () => {
     vi.advanceTimersByTime(TASKS_SIGNAL_WINDOW_MS)
     await flushUi()
     expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
+  })
+
+  describe('personal task completion', () => {
+    const item = { source: 'task', id: 'tsk_1', title: 'Review', href: '/tasks/tsk_1', updatedAt: '2026-12-10T00:00:00Z' }
+    const list = { sources: { task: 'ok' }, items: [item] }
+    const detail = {
+      ...item, canComplete: true, status: 'open', version: 3, completionMode: 'all',
+      assignees: [{ userId: 'me', completedAt: null }, { userId: 'other', completedAt: null }],
+    }
+    const selector = '[data-testid="todo-quick-complete"]'
+    const button = (root: HTMLElement) => root.querySelector<HTMLButtonElement>(selector)!
+    const confirm = (root: HTMLElement) => root.querySelector<HTMLButtonElement>('[data-testid="todo-quick-confirm"]')!
+    const notice = (root: HTMLElement) => root.querySelector('[data-testid="todo-quick-notice"]')
+
+    beforeEach(() => {
+      localStorage.setItem(TOKEN_KEYS[0], 'session-one')
+      quick.canWrite = true
+      getTodoItemsSpy.mockResolvedValue(list)
+      quick.get.mockReset().mockResolvedValue({ kind: 'ok', task: detail })
+      quick.post.mockReset().mockResolvedValue({ kind: 'ok', done: false })
+      quick.viewer.mockReset().mockResolvedValue('me')
+    })
+
+    it('keeps details separate and reloads personal pending even if the team is not done', async () => {
+      const root = await mountView()
+      expect(button(root).closest('a')).toBeNull()
+      getTodoItemsSpy.mockResolvedValue({ sources: { task: 'ok' }, items: [] })
+      button(root).click()
+      button(root).click()
+      await flushUi(12)
+      expect(quick.get).toHaveBeenCalledTimes(1)
+      expect(quick.post).toHaveBeenCalledTimes(1)
+      expect(quick.post).toHaveBeenCalledWith(item.id, {
+        pending: { version: 3, completionMode: 'all' }, assertSession: expect.any(Function),
+      })
+      expect(quick.notify).toHaveBeenCalledTimes(1)
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+      expect(button(root)).toBeNull()
+      expect(notice(root)?.textContent).toContain('已完成')
+    })
+
+    it('does not offer a quick action for read-only, view-only or mismatched entries', async () => {
+      quick.canWrite = false
+      const root = await mountView()
+      expect(button(root)).toBeNull()
+      quick.canWrite = true
+      getTodoItemsSpy.mockResolvedValue({
+        sources: { task: 'ok', approval: 'ok' },
+        items: [
+          { ...item, actionable: false },
+          { ...item, id: 'tsk_2' },
+          { ...item, source: 'approval', href: '/approvals/tsk_1', actionable: true },
+        ],
+      })
+      capturedOnCountsUpdated?.({ count: 3, sources: { task: 'ok', approval: 'ok' } })
+      await flushUi()
+      expect(button(root)).toBeNull()
+      expect(quick.get).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      { canComplete: false }, { id: 'other' }, { status: 'done' }, { title: 'renamed' }, { version: undefined },
+      { assignees: [{ userId: 'other', completedAt: null }] },
+      { assignees: [{ userId: 'me', completedAt: '2026-12-10T00:00:00Z' }] },
+    ])('does not submit a stale assignment %j', async override => {
+      quick.get.mockResolvedValue({ kind: 'ok', task: { ...detail, ...override } })
+      const root = await mountView()
+      button(root).click()
+      await flushUi(12)
+      expect(quick.post).not.toHaveBeenCalled()
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+      expect(notice(root)?.textContent).not.toContain('已完成')
+    })
+
+    it.each([
+      { kind: 'forbidden' }, { kind: 'not_found' }, { kind: 'error', status: 409 },
+      { kind: 'error', status: 422 }, { kind: 'error', status: 0 },
+    ])('never automatically repeats a rejected or uncertain write %j', async failure => {
+      quick.post.mockResolvedValue(failure)
+      const root = await mountView()
+      button(root).click()
+      await flushUi(12)
+      expect(quick.post).toHaveBeenCalledTimes(1)
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+      expect(notice(root)?.textContent).toBeTruthy()
+      expect(notice(root)?.textContent).not.toContain('已完成')
+    })
+
+    it('confirms any-mode completion inline and reads again before completing everyone', async () => {
+      quick.get.mockResolvedValue({ kind: 'ok', task: { ...detail, completionMode: 'any' } })
+      const root = await mountView()
+      button(root).click()
+      await flushUi(10)
+      expect(quick.post).not.toHaveBeenCalled()
+      expect(button(root)).toBeNull()
+      expect(confirm(root).textContent).toContain('完成整项任务')
+      root.querySelector<HTMLButtonElement>('[data-testid="todo-quick-cancel"]')!.click()
+      expect(quick.post).not.toHaveBeenCalled()
+      await flushUi()
+      button(root).click()
+      await flushUi(10)
+      expect(quick.post).not.toHaveBeenCalled()
+      confirm(root).click()
+      await flushUi(10)
+      expect(quick.get).toHaveBeenCalledTimes(3)
+      expect(quick.post).toHaveBeenCalledTimes(1)
+      expect(quick.post).toHaveBeenCalledWith(item.id, {
+        pending: { version: 3, completionMode: 'any' }, assertSession: expect.any(Function),
+      })
+    })
+
+    it.each([{ completionMode: 'any', version: 4 }, { completionMode: 'all' }])('invalidates confirmation after %j', async update => {
+      quick.get.mockResolvedValueOnce({ kind: 'ok', task: { ...detail, completionMode: 'any' } })
+        .mockResolvedValueOnce({ kind: 'ok', task: { ...detail, ...update } })
+      const root = await mountView()
+      const first = button(root)
+      first.click()
+      await flushUi(10)
+      expect(first.isConnected).toBe(false)
+      first.click()
+      await flushUi()
+      expect(quick.post).not.toHaveBeenCalled()
+      confirm(root).click()
+      await flushUi(10)
+      expect(quick.post).not.toHaveBeenCalled()
+      expect(notice(root)?.textContent).not.toContain('已完成')
+    })
+
+    it('ignores a late write response after a role switch, without releasing the next action', async () => {
+      let release!: (value: unknown) => void
+      let releaseNext!: (value: unknown) => void
+      quick.post.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+        .mockReturnValueOnce(new Promise(resolve => { releaseNext = resolve }))
+      const root = await mountView()
+      button(root).click()
+      await flushUi(10)
+      const first = quick.post.mock.calls[0][1]
+      window.dispatchEvent(new StorageEvent('storage', { key: 'user_roles' }))
+      await flushUi()
+      button(root).click()
+      await flushUi(10)
+      expect(first.assertSession).toThrow()
+      release({ kind: 'ok', done: true })
+      await flushUi()
+      expect(quick.notify).not.toHaveBeenCalled()
+      expect(notice(root)).toBeNull()
+      expect(button(root).disabled).toBe(true)
+      releaseNext({ kind: 'ok', done: true })
+      await flushUi(10)
+      expect(quick.notify).toHaveBeenCalledTimes(1)
+      expect(button(root).disabled).toBe(false)
+    })
+
+    it('honors a successful write when the follow-up read fails and never invents an empty list', async () => {
+      const root = await mountView()
+      getTodoItemsSpy.mockRejectedValueOnce(new Error('offline'))
+      button(root).click()
+      await flushUi(12)
+      expect(quick.post).toHaveBeenCalledTimes(1)
+      expect(notice(root)?.textContent).toContain('已完成')
+      expect(root.querySelector('[data-testid="todo-center-load-failed"]')).not.toBeNull()
+      expect(root.querySelector('[data-testid="todo-center-group-empty"]')).toBeNull()
+    })
+
+    it('retires an old request even if the next viewer sees the same task id', async () => {
+      let release!: (value: unknown) => void
+      quick.get.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+      const root = await mountView()
+      button(root).click()
+      await flushUi()
+      const guard = quick.get.mock.calls[0][1]
+      localStorage.setItem(TOKEN_KEYS[0], 'session-two')
+      window.dispatchEvent(new StorageEvent('storage', { key: TOKEN_KEYS[0] }))
+      await flushUi()
+      expect(guard).toThrow()
+      release({ kind: 'ok', task: detail })
+      await flushUi(10)
+      expect(quick.post).not.toHaveBeenCalled()
+      expect(notice(root)).toBeNull()
+      expect(button(root).disabled).toBe(false)
+    })
+
+    it('blocks an in-flight detail read when write access is withdrawn', async () => {
+      const root = await mountView()
+      button(root).click()
+      quick.canWrite = false
+      window.dispatchEvent(new StorageEvent('storage', { key: 'user_permissions' }))
+      await flushUi(10)
+      expect(quick.post).not.toHaveBeenCalled()
+      expect(button(root)).toBeNull()
+      expect(notice(root)).toBeNull()
+    })
   })
 })
