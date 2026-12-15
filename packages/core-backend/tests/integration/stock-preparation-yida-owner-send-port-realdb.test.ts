@@ -156,6 +156,15 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
       timer = setTimeout(() => reject(new Error('SYNTHETIC_GATE_TIMEOUT')), 5000)
     })]) } finally { clearTimeout(timer) }
   }
+  // A late send phase can take longer than the latch's five-second setup budget. Observe
+  // the in-flight submit itself: a terminal result before the gate must fail immediately.
+  // The port's own deadline and the suite's test timeout remain in force.
+  async function reachedDuringSubmit(gate: Gate, pending: ReturnType<typeof outcome>) {
+    await Promise.race([
+      gate.reached,
+      pending.then(() => { throw new Error('SUBMIT_FINISHED_BEFORE_SYNTHETIC_GATE') }),
+    ])
+  }
   async function blocked(waiter: Session, holder: Session) {
     expect(waiter.pid !== holder.pid).toBe(true)
     const deadline = Date.now() + 5000
@@ -608,7 +617,13 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
   })
 
   it('#7251: the original database deadline also ends retry availability', async () => {
-    const { primary, retry, f } = await failedExchange(4000), fake = http()
+    // Allow the first exchange to finish on slower hosts, then prove the retry is
+    // available on the original grant before crossing its actual database deadline.
+    const { primary, retry, f } = await failedExchange(9000), fake = http()
+    expect((await primary.port(fake).inspect({ grantId: retry.grantId })).retryAvailable).toBe(true)
+    const before = await owner.query('SELECT clock_timestamp() < to_timestamp($1::double precision / 1000) AS active',
+      [f.grant.expiresAt])
+    expect(before.rows[0].active).toBe(true)
     await owner.query('SELECT pg_sleep(greatest(0, $1::double precision / 1000 - extract(epoch FROM clock_timestamp()) + 0.05))',
       [f.grant.expiresAt])
     expect((await primary.port(fake).inspect({ grantId: retry.grantId })).retryAvailable).toBeUndefined()
@@ -719,7 +734,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     let result: Submit | undefined
     const pending = outcome(first.port(fake).submit(f.request).then(value => { result = value }))
     try {
-      await reached(gate)
+      await reachedDuringSubmit(gate, pending)
       expect((await tableRows(LEDGER))[0].status).toBe('dispatching')
       await second.authority.approvals.revoke({ grantId: f.grant.grantId })
     } finally { gate.release() }
@@ -737,7 +752,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     let result: Submit | undefined
     const pending = outcome(port.submit(f.request, { signal: controller.signal }).then(value => { result = value }))
     try {
-      await reached(gate); controller.abort()
+      await reachedDuringSubmit(gate, pending); controller.abort()
       const duplicateHttp = http(), duplicate = await second.port(duplicateHttp).submit(f.request)
       expect(duplicate.reused && duplicate.approval.remainingAttempts === 0).toBe(true)
       expect([duplicateHttp.token, duplicateHttp.form]).toEqual([0, 0])
