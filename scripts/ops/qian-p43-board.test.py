@@ -1,6 +1,9 @@
 """P4.3 checks on synthetic training expressions, independent of held-out cases."""
 import json
+import runpy
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import qian_models as models
@@ -19,7 +22,75 @@ def suggest(question):
         return result['choices'][0]['message']['content']
 
 
+ROOT = Path(__file__).resolve().parent
+replay = runpy.run_path(str(ROOT / 'qian-p43-replay.py'))['replay']
+
+
+class Replay(unittest.TestCase):
+    def test_same_read_boundaries_even_when_the_candidate_disagrees(self):
+        questions = dict(a='当前项目有几条有效行？', b='删掉所有备料行', c='采购进展如何？', d='现在是哪个环节？')
+        inputs = [dict(id=key, intent='warehouse_status') for key in reversed(questions)]
+        self.assertEqual(replay(questions, inputs), [
+            dict(id='a', intent='active_rows', source='local'),
+            dict(id='b', intent='clarify', source='local'),
+            dict(id='c', intent='clarify', source='out_of_vocabulary'),
+            dict(id='d', intent='warehouse_status', source='replay'),
+        ])
+
+    def test_invalid_predictions_do_not_enter_replay(self):
+        questions = dict(a='采购未回复？', b='采购未完成？')
+        row = dict(id='a', intent='clarify')
+        for bad in [[], [row, row], [row, dict(row, id='c')], [row, dict(row, id='b', intent='other')],
+                    [row, dict(row, id='b', expectedIntent='clarify')]]:
+            with self.assertRaises(ValueError):
+                replay(questions, bad)
+
+    def test_pinned_direct_capture_does_not_use_local_suggestions(self):
+        module = runpy.run_path(str(ROOT / 'qian-p41-capture.py'))
+        provider = Mock(model='test', evidence_alias='test')
+        provider.infer.return_value = ('Z', dict(prompt_tokens=1, completion_tokens=1))
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'run.json'
+            module['capture'](provider, path, blind_43=True)
+            result = json.loads(path.read_bytes())
+            self.assertEqual(len(result['responses']), 100)
+            self.assertEqual(provider.infer.call_count, 100)
+            self.assertEqual(result['caseSetSha256'], module['BLIND_43_DIGEST'])
+            self.assertTrue(all(r['available'] for r in result['responses']))
+
+
 class Paraphrases(unittest.TestCase):
+    def test_second_field_or_command_does_not_expand_into_a_read(self):
+        for q in [
+            '归档前后有变化的只说规格变了的', '归档变化中哪些是用量改了的？',
+            '存成一份快照，顺便查一下归档有几批。', '仓库要补几箱货才够？',
+            '归档有几批？挑出铸件那批。', '当前项目有几条有效行，按零件类型算。',
+            '归档批次有几个，帮我另存一下。', 'Show the archive differences, electrical parts only.',
+            'How many pending decisions are there? Close them out.',
+            '项目紫竹待确认的事项有几项？', '当前项目待确认有多少，仓库也完成了吗？',
+            '只想看供应商甲的采购未完成项', '自己选一下哪笔未完成的采购先办。',
+            'Which purchases have no reply from the Acme supplier?',
+            'What changed between archives, just the fasteners?',
+            '我在做项目日报，今天归档了几批？', '我在写项目周报，待确认事项中属于设计部的有几条？',
+        ]:
+            with self.subTest(q=q):
+                self.assertEqual(suggest(q), 'clarify')
+
+    def test_single_board_subject_in_a_conversational_question(self):
+        for q, expected in [
+            ('帮我瞧下，采购部还没回信的外购项有多少条？', 'unanswered_purchases'),
+            ('我想跟进下，采购至今没答复的外购件有哪些？', 'unanswered_purchases'),
+            ('采购进度，外购物料哪些还没完成采购？', 'unfinished_purchases'),
+            ('我只想看最后两份归档的不同。', 'archive_changes'),
+            ('How many items on our project board need a decision?', 'pending_decisions'),
+            ('How many valid prep rows are there?', 'active_rows'),
+            ('新版 BOM 要回看哪些备料条目？', 'bom_review_candidates'),
+            ('项目累计归档了几批？', 'archive_batches'),
+            ('本项目从开工到现在归档几批？', 'archive_batches'),
+        ]:
+            with self.subTest(q=q):
+                self.assertEqual(suggest(q), expected)
+
     def test_read_status(self):
         for question, expected in [
             ('采购回复那一栏还是空白的外购件有哪些？', 'unanswered_purchases'),
