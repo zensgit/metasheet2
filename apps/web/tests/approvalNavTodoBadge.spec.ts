@@ -247,7 +247,7 @@ describe('app-level approval todo badge', () => {
     expect(root.querySelector('[data-testid="nav-todo-center"]')?.textContent).toContain(isZh ? '我的待办' : 'My to-dos')
     expect(root.querySelector('[data-testid="nav-approvals"]')?.getAttribute('href')).toBe('/approvals')
     expect(root.querySelector('[data-testid="nav-tasks"]')).toBeNull()
-    expect(getTodoCountSpy.mock.calls).toEqual([[{ sources: ['approval'] }]])
+    expect(getTodoCountSpy.mock.calls).toEqual([[{ sources: ['approval', 'handler'] }]])
     expect(getTaskSettingsSpy).not.toHaveBeenCalled()
   })
 
@@ -258,7 +258,7 @@ describe('app-level approval todo badge', () => {
       .mockResolvedValueOnce({ count: 3, sources: { approval: 'ok' } })
       .mockResolvedValueOnce({ count: 5, sources: { task: 'ok' } })
     const root = await mountApp()
-    expect(getTodoCountSpy.mock.calls).toEqual([[{ sources: ['approval', 'task'] }]])
+    expect(getTodoCountSpy.mock.calls).toEqual([[{ sources: ['approval', 'task', 'handler'] }]])
     expect(getTaskSettingsSpy).not.toHaveBeenCalled()
     expect(total(root)).toBe('8')
     await toggleMenu(root)
@@ -271,10 +271,149 @@ describe('app-level approval todo badge', () => {
     expect(total(root)).toBe('8')
   })
 
+  it.each([true, false])('includes process steps only in My to-dos (zh %s)', async isZh => {
+    platformSession(true)
+    mocks.isZh = isZh
+    getTodoCountSpy.mockResolvedValueOnce({ count: 10, sources: { approval: 'ok', task: 'ok', handler: 'ok' } })
+      .mockResolvedValueOnce({ count: 3, sources: { approval: 'ok' } })
+      .mockResolvedValueOnce({ count: 5, sources: { task: 'ok' } })
+      .mockResolvedValueOnce({ count: 2, sources: { handler: 'ok' } })
+    const root = await mountApp()
+    expect(getTodoCountSpy.mock.calls).toEqual([[{ sources: ['approval', 'task', 'handler'] }]])
+    await toggleMenu(root)
+    expect(total(root)).toBe('10')
+    expect(root.querySelector('[data-testid="nav-approvals"]')?.textContent).toContain('3')
+    expect(root.querySelector('[data-testid="nav-tasks"]')?.textContent).toContain('5')
+    expect(root.querySelector('[data-testid="nav-todo-center"]')?.textContent).toContain(isZh ? '含办理 2' : 'Includes 2 process steps')
+    expect(getTodoCountSpy.mock.calls.slice(1)).toEqual([[{ sources: ['approval'] }], [{ sources: ['task'] }], [{ sources: ['handler'] }]])
+  })
+
+  it('keeps the healthy approval subtotal when the process step source is unavailable', async () => {
+    platformSession()
+    getTodoCountSpy.mockImplementation(async ({ sources }) => sources.length > 1
+      ? { count: 3, sources: { approval: 'ok', handler: 'unavailable' } }
+      : { count: 3, sources: { approval: 'ok' } })
+    const root = await mountApp()
+    await toggleMenu(root)
+    expect(total(root)).toBeUndefined()
+    expect(root.querySelector('[data-testid="nav-work-center-partial"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="nav-approvals"]')?.textContent).toContain('3')
+    expect(root.querySelector('[data-testid="nav-todo-center"]')?.textContent).not.toContain('含办理')
+  })
+
+  it('keeps the process step subtotal during an explicit approval outage', async () => {
+    platformSession()
+    getTodoCountSpy.mockImplementation(async ({ sources }) => sources.length > 1
+      ? { count: 2, sources: { approval: 'unavailable', handler: 'ok' } }
+      : { count: 2, sources: { handler: 'ok' } })
+    const root = await mountApp()
+    await toggleMenu(root)
+    expect(total(root)).toBeUndefined()
+    expect(root.querySelector('[data-testid="nav-approvals"]')?.textContent).toBe('审批中心')
+    expect(root.querySelector('[data-testid="nav-todo-center"]')?.textContent).toContain('含办理 2')
+  })
+
+  it.each(['omitted', 'denied'])('retires both approval subtotals when one permission is %s', async outcome => {
+    platformSession(true)
+    let finish!: (value: unknown) => void
+    getTodoCountSpy.mockResolvedValueOnce({ count: 10, sources: { approval: 'ok', handler: 'ok', task: 'ok' } })
+      .mockImplementationOnce(async () => {
+        if (outcome === 'denied') throw new Error('API error: 403 Forbidden')
+        return { count: 0, sources: {} }
+      })
+      .mockResolvedValueOnce({ count: 5, sources: { task: 'ok' } })
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const root = await mountApp()
+    await toggleMenu(root)
+    finish({ count: 2, sources: { handler: 'ok' } })
+    await flushUi(8)
+    expect(total(root)).toBeUndefined()
+    expect(root.querySelector('[data-testid="nav-approvals"]')?.textContent).toBe('审批中心')
+    expect(root.querySelector('[data-testid="nav-todo-center"]')?.textContent).not.toContain('含办理')
+    expect(root.querySelector('[data-testid="nav-tasks"]')?.textContent).toContain('5')
+  })
+
+  it('waits for the initial aggregate before requesting menu subtotals', async () => {
+    platformSession()
+    let finish!: (value: unknown) => void
+    getTodoCountSpy.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ count: 3, sources: { approval: 'ok' } })
+      .mockResolvedValueOnce({ count: 2, sources: { handler: 'ok' } })
+    const root = await mountApp()
+    await toggleMenu(root)
+    expect(getTodoCountSpy).toHaveBeenCalledTimes(1)
+    finish({ count: 5, sources: { approval: 'ok', handler: 'ok' } })
+    await flushUi(8)
+    expect(total(root)).toBe('5')
+    expect(root.querySelector('[data-testid="nav-todo-center"]')?.textContent).toContain('含办理 2')
+  })
+
+  it('ignores the first handler subtotal when the menu closes and reopens', async () => {
+    platformSession()
+    let finish!: (value: unknown) => void
+    getTodoCountSpy.mockResolvedValueOnce({ count: 5, sources: { approval: 'ok', handler: 'ok' } })
+      .mockResolvedValueOnce({ count: 3, sources: { approval: 'ok' } })
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ count: 3, sources: { approval: 'ok' } })
+      .mockResolvedValueOnce({ count: 2, sources: { handler: 'ok' } })
+    const root = await mountApp()
+    expect(getTodoCountSpy).toHaveBeenCalledTimes(1)
+    await toggleMenu(root)
+    await toggleMenu(root)
+    await toggleMenu(root)
+    finish({ count: 9, sources: { handler: 'ok' } })
+    await flushUi(8)
+    expect(root.querySelector('[data-testid="nav-todo-center"]')?.textContent).toContain('含办理 2')
+    expect(total(root)).toBe('5')
+  })
+
+  it('ignores a late healthy total after a newer unavailable process step response', async () => {
+    platformSession()
+    let finish!: (value: unknown) => void
+    getTodoCountSpy.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ count: 3, sources: { approval: 'ok', handler: 'unavailable' } })
+    const root = await mountApp()
+    window.dispatchEvent(new Event('focus'))
+    await flushUi(8)
+    finish({ count: 5, sources: { approval: 'ok', handler: 'ok' } })
+    await flushUi(8)
+    expect(total(root)).toBeUndefined()
+    expect(root.querySelector('[data-testid="nav-work-center-partial"]')).not.toBeNull()
+    expect(getTodoCountSpy.mock.calls).toEqual(Array(2).fill([{ sources: ['approval', 'handler'] }]))
+  })
+
+  it('drops late step reads and stale approval counts when focus refresh loses both sources', async () => {
+    platformSession(true)
+    let finish!: (value: unknown) => void
+    const late = new Promise(resolve => { finish = resolve })
+    let withdrawn = false
+    getTodoCountSpy.mockImplementation(async ({ sources }) => {
+      if (sources.length > 1) return withdrawn
+        ? { count: 5, sources: { task: 'ok' } }
+        : { count: 10, sources: { approval: 'ok', task: 'ok', handler: 'ok' } }
+      if (sources[0] === 'handler') return late
+      if (sources[0] === 'approval') return { count: 3, sources: { approval: 'ok' } }
+      return { count: 5, sources: { task: 'ok' } }
+    })
+    const root = await mountApp()
+    await toggleMenu(root)
+    expect(getTodoCountSpy).toHaveBeenCalledWith({ sources: ['handler'] })
+    expect(root.querySelector('[data-testid="nav-approvals"]')?.textContent).toContain('3')
+    withdrawn = true
+    window.dispatchEvent(new Event('focus'))
+    await flushUi(8)
+    finish({ count: 2, sources: { handler: 'ok' } })
+    await flushUi(8)
+    expect(total(root)).toBeUndefined()
+    expect(root.querySelector('[data-testid="nav-approvals"]')?.textContent).toBe('审批中心')
+    expect(root.querySelector('[data-testid="nav-todo-center"]')?.textContent).not.toContain('含办理')
+    expect(root.querySelector('[data-testid="nav-tasks"]')?.textContent).toContain('5')
+  })
+
   it('refreshes the reminder number and label together when opened and polled', async () => {
     vi.useFakeTimers()
     platformSession(true)
-    getTodoCountSpy.mockImplementation(async ({ sources }) => sources.length === 2
+    getTodoCountSpy.mockImplementation(async ({ sources }) => sources.length === 3
       ? { count: 8, sources: { approval: 'ok', task: 'ok' } }
       : { count: sources[0] === 'approval' ? 3 : 5, sources: { [sources[0]]: 'ok' } })
     const root = await mountApp()
@@ -345,7 +484,7 @@ describe('app-level approval todo badge', () => {
     const aggregate = { count: 8, sources: { approval: 'ok', task: 'ok' } }
     let offline = true
     getTodoCountSpy.mockImplementation(async ({ sources }) => {
-      if (sources.length === 2) return aggregate
+      if (sources.length === 3) return aggregate
       if (sources[0] === 'approval') return { count: 3, sources: { approval: 'ok' } }
       if (offline) throw new Error('unavailable')
       return { count: 5, sources: { task: 'ok' } }
@@ -358,7 +497,7 @@ describe('app-level approval todo badge', () => {
     offline = false
     await toggleMenu(root)
     expect(total(root)).toBe('8')
-    expect(getTodoCountSpy.mock.calls.filter(([opts]) => opts.sources.length === 2).length).toBeGreaterThan(1)
+    expect(getTodoCountSpy.mock.calls.filter(([opts]) => opts.sources.length === 3).length).toBeGreaterThan(1)
   })
 
   it('drops a late aggregate across tabs and refreshes the full number on an approval push', async () => {

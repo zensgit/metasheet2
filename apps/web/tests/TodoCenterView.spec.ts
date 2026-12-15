@@ -670,6 +670,46 @@ describe('todo center view', () => {
     }))
   }
 
+  it('removes a withdrawn process step before a slow task continuation returns', async () => {
+    const tasks = rows('task', 101)
+    let finish!: (value: unknown) => void
+    getTodoItemsSpy.mockResolvedValueOnce({ items: rows('handler', 1), sources: { handler: 'ok' } })
+      .mockResolvedValueOnce({ items: tasks.slice(0, 100), sources: { task: 'ok' } })
+    getTaskPageSpy.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const root = await mountView()
+    root.querySelector<HTMLElement>('[data-testid="todo-filter-handler"]')!.click()
+    await flushUi()
+    expect(root.querySelector('a[href="/approvals/handler-0"]')).not.toBeNull()
+    window.dispatchEvent(new Event('focus'))
+    await flushUi(8)
+    expect(getTaskPageSpy).toHaveBeenCalledWith(99)
+    expect(root.querySelector('a[href="/approvals/handler-0"]')).toBeNull()
+    expect(root.querySelector('[data-testid="todo-filter-handler"]')).toBeNull()
+    expect(root.querySelector('[data-testid="todo-filter-all"]')?.getAttribute('aria-pressed')).toBe('true')
+    finish({ items: tasks.slice(99), total: 101 })
+    await flushUi(8)
+    expect(root.querySelector('[data-testid="todo-filter-all"]')?.textContent).toContain('101')
+  })
+
+  it('filters process steps separately and clears a withdrawn source on focus', async () => {
+    const items = [...rows('approval', 1), ...rows('handler', 2)]
+    getTodoItemsSpy.mockResolvedValueOnce({ items, sources: { approval: 'ok', handler: 'ok' } })
+      .mockResolvedValueOnce({ items: rows('approval', 1), sources: { approval: 'ok' } })
+    const root = await mountView()
+    const filter = root.querySelector<HTMLElement>('[data-testid="todo-filter-handler"]')!
+    expect(filter.textContent).toContain('办理')
+    filter.click()
+    await search(root, 'Ｈandler 1')
+    expect(filter.getAttribute('aria-pressed')).toBe('true')
+    expect(groupOf(root, 'approval')).toBeNull()
+    expect(Array.from(root.querySelectorAll('a'), link => link.getAttribute('href'))).toEqual(['/approvals/handler-1'])
+    window.dispatchEvent(new Event('focus'))
+    await flushUi(8)
+    expect(root.querySelector('[data-testid="todo-filter-handler"]')).toBeNull()
+    expect(root.querySelector('[data-testid="todo-filter-all"]')?.getAttribute('aria-pressed')).toBe('true')
+    expect(root.querySelectorAll('a')).toHaveLength(0)
+  })
+
   it('matches visible titles before paging, updates source counts and clears without fetching', async () => {
     const tasks = rows('task', 105)
     tasks[104].title = '采购 ＡＢＣ[1] 清单'
