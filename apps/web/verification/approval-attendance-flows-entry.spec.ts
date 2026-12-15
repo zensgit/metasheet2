@@ -16,7 +16,7 @@ for (const enabled of [false, true]) {
       localStorage.setItem('auth_token', token)
       localStorage.setItem('metasheet_locale', 'zh-CN')
     }, `eyJhbGciOiJub25lIn0.${payload}.signature`)
-    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+    await page.route(url => url.pathname.startsWith('/api/'), async (route) => {
       const { pathname } = new URL(route.request().url())
       if (pathname === '/api/auth/me') return route.fulfill({ json: { ok: true, data: { user } } })
       if (pathname === '/api/plugins') return route.fulfill({ json: [{ name: 'plugin-attendance', status: 'active' }] })
