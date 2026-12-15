@@ -27,9 +27,12 @@ const label = computed(() => props.isZh ? '通讯录' : 'Directory')
 const dialog = ref<HTMLDialogElement | null>(null)
 const opened = ref(false)
 
-async function openDialog() {
+async function openDialog(event: Event) {
+  const invoker = event.currentTarget
   opened.value = true
   await nextTick()
+  // WebKit leaves a pointer- or touch-clicked button unfocused, so focus the invoker immediately before showModal.
+  if (invoker instanceof HTMLElement && invoker.isConnected) invoker.focus()
   dialog.value?.showModal()
 }
 </script>
