@@ -38,7 +38,7 @@ async function openDialog() {
 .trigger, header button { font: inherit; color: inherit; cursor: pointer; background: transparent; border: 0; border-radius: 6px; padding: 8px; }
 .trigger { display: inline-grid; place-items: center; min-width: 40px; min-height: 40px; }
 .trigger:hover, header button:hover { background: rgb(128 128 128 / 14%); }
-dialog { box-sizing: border-box; width: min(48rem, calc(100% - 2rem)); max-height: 80dvh; padding: 20px; border: 1px solid #bdc9d6; border-radius: 12px; color: #223047; }
+dialog { box-sizing: border-box; width: min(48rem, calc(100% - 2rem)); max-height: 80dvh; margin: auto; padding: 20px; border: 1px solid #bdc9d6; border-radius: 12px; color: #223047; }
 dialog::backdrop { background: rgb(20 33 51 / 38%); }
 header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 h2 { margin: 0; font-size: 1.25rem; }

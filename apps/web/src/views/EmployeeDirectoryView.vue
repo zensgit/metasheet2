@@ -27,9 +27,10 @@
             <form v-if="canPublish && editing === member.id" class="editor" @submit.prevent="publish(member)">
               <label>本组织可见的工作邮箱<input v-model.trim="email" type="email" maxlength="254" placeholder="留空以撤下邮箱"></label>
               <button :disabled="saving">保存</button>
-              <button class="secondary" type="button" :disabled="saving" @click="editing = ''">取消</button>
+              <button class="secondary" type="button" :disabled="saving" @click="cancelEmail">取消</button>
             </form>
-            <button v-else-if="canPublish" class="link" @click="edit(member)">{{ member.workEmail ? '编辑工作邮箱' : '公布工作邮箱' }}</button>
+            <button v-else-if="canPublish" :ref="el => setEmailButton(member.id, el)"
+              class="link" @click="edit(member, $event)">{{ member.workEmail ? '编辑工作邮箱' : '公布工作邮箱' }}</button>
           </li>
         </ul>
       </template>
@@ -43,7 +44,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { apiFetch } from '../utils/api'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../composables/authPrincipal'
 
@@ -76,6 +77,21 @@ function directoryRequest() {
     if (!current()) throw new Error('DIRECTORY_SESSION_CHANGED')
   }
   return { current, assertSession }
+}
+
+const emailButtons = new Map<string, HTMLButtonElement>()
+function setEmailButton(id: string, el: unknown) {
+  if (el instanceof HTMLButtonElement) emailButtons.set(id, el)
+  else emailButtons.delete(id)
+}
+
+async function cancelEmail() {
+  const id = editing.value
+  editing.value = ''
+  const { current } = directoryRequest()
+  await nextTick()
+  if (!current() || editing.value) return
+  emailButtons.get(id)?.focus()
 }
 
 async function load() {
@@ -123,7 +139,17 @@ function search() {
   void load()
 }
 function turn(step: number) { page.value += step; void load() }
-function edit(member: Member) { editing.value = member.id; email.value = member.workEmail ?? ''; message.value = '' }
+async function edit(member: Member, event: Event) {
+  const card = (event.currentTarget as HTMLElement).closest('li')
+  editing.value = member.id
+  email.value = member.workEmail ?? ''
+  message.value = ''
+  await nextTick()
+  if (editing.value !== member.id) return
+  const input = card?.querySelector<HTMLInputElement>('.editor input')
+  input?.focus({ preventScroll: true })
+  input?.form?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
+}
 async function publish(member: Member) {
   const owner = session
   const { current, assertSession } = directoryRequest()
@@ -174,7 +200,10 @@ onUnmounted(() => {
 .directory a, .link { color: #2455a4; }
 .filters, nav, .editor { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
 label { display: grid; gap: 6px; font-size: .9rem; }
-.filters label { max-width: 100%; grid-template-columns: minmax(0, 1fr); }
+.filters label { min-width: 0; max-width: 100%; grid-template-columns: minmax(0, 1fr); }
+.filters label:first-child { flex: 1 1 14rem; }
+.filters label:nth-child(2) { flex: 0 1 12rem; }
+.filters input, .filters select, .filters button { min-width: 0; min-height: 40px; }
 input, select, button { font: inherit; padding: 8px 12px; border-radius: 6px; border: 1px solid #bdc9d6; }
 button { background: #205298; color: white; cursor: pointer; }
 .secondary { color: #28384c; background: white; }
@@ -184,7 +213,13 @@ button:disabled { opacity: .5; cursor: default; }
 h2 { font-size: 1.15rem; margin: 0; }
 .contact { display: grid; gap: 4px; }
 .link { border: none; background: none; padding: 10px 0 0; }
-.editor { margin-top: 12px; }
+@media (max-width: 560px) {
+  .filters label:first-child { flex-basis: 100%; }
+  .filters label:nth-child(2) { flex: 1 1 0; }
+}
+.editor { margin-top: 12px; gap: 8px; }
+.editor label { flex-basis: 100%; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.editor input { min-width: 0; }
 .count { color: #516278; }
 nav { align-items: center; }
 </style>

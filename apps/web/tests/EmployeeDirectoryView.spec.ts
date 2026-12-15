@@ -1,5 +1,5 @@
 import { createApp, nextTick, type App } from 'vue'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import EmployeeDirectoryView from '../src/views/EmployeeDirectoryView.vue'
 
 const member = { id: 'sample', name: '测试成员', position: '质检', department: '装配', workEmail: null }
@@ -81,4 +81,29 @@ it.each(['GET', 'PUT'])('ignores late %s authentication failures after a session
   expect(root.querySelector('h2')?.textContent).toBe(member.name)
   expect(root.querySelector('.link')).toBeNull()
   expect(root.querySelector('[role="status"]')).toBeNull()
+})
+
+it('focuses the selected email editor and returns to that member even with identical names', async () => {
+  const items = [member, { ...member, id: 'second', workEmail: 'two@example.test' }]
+  request.mockResolvedValueOnce(Response.json({ ok: true, data: {
+    items, total: 2, pageSize: 30, departments: [], canPublish: true,
+  } }))
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  mount()
+  await vi.waitFor(() => expect(root.querySelectorAll('.members li')).toHaveLength(2))
+  const [first, second] = root.querySelectorAll('.members li')
+  first.querySelector<HTMLButtonElement>('button.link')!.click()
+  second.querySelector<HTMLButtonElement>('button.link')!.click()
+  await nextTick()
+  expect(root.querySelectorAll('input[type=email]')).toHaveLength(1)
+  const input = second.querySelector<HTMLInputElement>('input[type=email]')!
+  expect(input.value).toBe('two@example.test')
+  expect(document.activeElement === input).toBe(true)
+  input.form!.querySelector<HTMLButtonElement>('button[type=button]')!.click()
+  await nextTick()
+  const trigger = second.querySelector<HTMLButtonElement>('button.link')!
+  expect(trigger.textContent).toBe('编辑工作邮箱')
+  expect(document.activeElement === trigger).toBe(true)
+  expect(request).toHaveBeenCalledTimes(1)
 })
