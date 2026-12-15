@@ -1,0 +1,135 @@
+"""Bilingual subject and predicate recognition for a single board question.
+
+These are vocabulary fragments, not question templates. Evaluate all readings
+of the same text together so a later clause cannot silently replace a request.
+"""
+import re
+
+from qian_semantics import COMPLETION, EXTRA_SCOPE, PURCHASE_TOPIC, REPLY, REPLY_EN, UNCHECKED_READ, pending_read
+
+
+def term(zh, en):
+    return re.compile(zh + r'|\b(?:' + en + r')\b', re.I)
+
+
+ARCHIVE = term(
+    r'(?:归|存)(?:过|了|过了)?(?:几次|多少次)?档|留档|快照|封存|归过几回档|存下来的版本',
+    r'archiv\w*|snapshots?|saved (?:copies|versions?|batches)',
+)
+LIVE = term(r'现场|拉取|拉回|刷新|同步|实时拉',
+            r'live|refresh\w*|pulls?(?!\s+up\b)|synce?d|syncs?|synchroni[sz]\w*')
+DIFF = term(
+    r'差|变|动过|动了|(?:有无|有(?:啥|什么|哪些)?|没)出入|对一下|不同|不一样|对比|比较|比对|相比|'
+    r'改动|改了|调整|对得上|对不上|不一致|增减|改过|有无更新|更新了哪些|多了|(?<!多)少了|异同|改了啥',
+    r'chang\w*|compar\w*|diff\w*|delta|what (?:moved|was updated|is new)|what.s new|altered',
+)
+COUNT = term(
+    r'多少|几[项个批轮条行次件份笔桩回张版处单]|数字.{0,5}几|总(?:共|数|计|量)|数量|'
+    r'[批行条件项份次笔]数|记录数|事项数|统计|数数|数一数|报个数|给个数|合计|数一下|几多',
+    r'how many|number|count|total|tally|how often',
+)
+BOM = term(r'bom|(?:物料|零件|用料|部件)(?:清单|结构表)|用料表|物料表|明细结构',
+           r'bill of materials|parts list|component list')
+LIBRARY = term(r'(?:零件|物料|子件|部件)(?:库|主档|主数据|档案)', r'(?:item|part|material)s? (?:library|master|catalog\w*)')
+MISSING = term(
+    r'缺件|缺失|缺不缺|缺少|缺了|缺哪|缺的|漏|(?<!多)少了|找不到|查不到|未找到|不存在|查无|没(?:有)?记录|'
+    r'(?:未|没)(?:有)?(?:建档|建物料档|收录|录入|匹配上|维护)|未入库|没有对应|无对应|不在.{0,8}库|对不上号',
+    r'missing|absent|not found|unmatched|unknown (?:parts|components)|not (?:listed |present |registered )?in (?:the |our )?(?:part|material|item|catalog|library)\w*|'
+    r'(?:cannot|can.t|couldn.t) (?:be )?(?:find|found|locate\w*)|no matching|not on file',
+)
+REVISION = term(r'改版|调版|换版|升版|修订|版本|新一?版|版次|变更|复核|改过|有变|更新|变了|更了版',
+                r'revision\w*|revised|updated|chang\w*|new version|new bill')
+REVIEW = term(r'复核|检查|再看|回看|核对|重核|复查|再确认|重审|复审|重新过|再过一遍|重新确认|'
+              r'重看|回头看|核实|(?:再|重新)核(?!算|定|价)',
+              r'review\w*|re[- ]?check\w*|verify|double[- ]check\w*|another look|second look|revisit\w*|check again')
+HANDOFF = term(
+    r'交接|移交进度|流转|接手|轮到|接棒|接办|哪个部门|哪一个部门|传到|负责部门|交到.{0,8}部门|'
+    r'交到哪一?个?环节|谁.{0,3}(?:接管|接收|接着办)|归谁|谁手里|轮谁|哪(?:一)?(?:个|道)?环节|'
+    r'(?:流程|备料|这单|当前|现在|眼下).{0,10}(?:谁负责|哪一?[个道]?(?:工序|组|阶段|岗位))|'
+    r'(?:流程|环节|步骤).{0,8}(?:到哪|在哪|走到|卡在)|流到哪',
+    r'hand[- ]?(?:off|over)|whose turn|which (?:department|team|stage|step) (?:is (?:up|next|in charge)|has it|are we)|who (?:has|holds) the baton|'
+    r'who(?:.s| is) (?:up |handling it |in charge )?(?:next|now)|who has it now|current (?:stage|step)',
+)
+WAREHOUSE = term(r'仓库|仓储|库房|仓管|库管', r'warehouse|warehousing')
+WAREHOUSE_STATE = term(r'办结|完工|结束|完毕|状态|进度|处理完|收完(?:了?吗|没|了?么)|走完|做完|忙完|'
+                       r'收工|办好|处理好|弄好|好了|好没|做得|进展|打[钩勾]|搞好|干完|到哪',
+                       r'status|progress|wrapped up|all set|sign(?:ed)? off|finished|through|checked off')
+ACTIVE = term(r'有效|在生效|生效中|仍(?:然)?生效|还算数|(?:没|未)作废的|仍(?:在)?使用|还在用|'
+              r'(?:剔掉|去掉|扣掉|扣除)无效(?:项|行|记录)', r'active|valid|in effect|in use')
+ROWS = term(r'记录|备料|明细|行|条目|料表', r'rows?|lines?|records?|entries|prep list')
+PENDING = term(
+    r'待.{0,2}确认|等.{0,5}确认|需.{0,3}确认|要人确认|未确认|没确认的?事项|事情没确认|确认事项|确认清单|'
+    r'(?:待|等|得|要).{0,4}拍板|尚未确定|还没定|待定|待决|未决|待处理的确认|待裁决|没定下来|悬而未决|待核实',
+    r'pending|unresolved|awaiting confirmation|outstanding (?:decisions?|confirmations?)|'
+    r'(?:decisions?|confirmations?) (?:are |still )*(?:open|left|outstanding)|'
+    r'(?:need|needs|needing|require|requires|waiting for|await) (?:a |our |to be )?(?:decision|confirmation|approval|confirmed|to confirm)',
+)
+NEGATIVE = term(r'没|未|等|待|空|尚无|缺|留白|无|还差|不曾|不见|没有动静',
+                r"no|not|without|blank|empty|missing|waiting|awaiting|haven't|hasn't|yet to|still need|"
+                r"unanswered|unfinished|incomplete|unchecked|unticked|nothing|nobody|never|lack\w*")
+BUYER = term(r'采购员|采买|买手|采办|购入', r'bought[- ]in|ordered parts|external purchases')
+ANSWER = term(r'给.{0,3}消息|回个话|回过|音讯|回讯|回消息|给信|动静|回报|回填|有回音',
+              r'get back|got(?:ten)? back|heard from|heard anything|word back|replying')
+OPEN = term(r'没(?:有)?(?:结束|关单|办好|收工|做完|结清流程)|未(?:办妥|了结|办好)|尚未收尾|还在办理|待办|未闭环|未完成',
+            r'(?:still|remain|left|hanging) open|not yet done|to[- ]do list|(?:have |has )?yet to (?:be )?(?:finish\w*|complete\w*)|'
+            r'(?:need|left) to (?:finish|wrap up)|(?:not|haven.t) wrapped up')
+NO_ANSWER = term(
+    r'等着?.{0,6}(?:回复|答复|反馈|回话|回信|回音)|(?:未|没)(?:有)?(?:收到|等来|得到|给|见到)?'
+    r'(?:采购(?:那头|那边)?的?)?(?:回[应复音话信答覆馈执]?|答复|反馈|动静)|(?:尚无|无|待)(?:回[应复音话信]|答复|反馈)|'
+    r'(?:回复|反馈|答复|回应|回音).{0,8}(?:空|没填|未填|没有|缺失|留白)|(?:一字|一个字|一句).{0,4}没回',
+    r"(?:no|missing|blank|empty|without|waiting|awaiting|lack\w*|need|needs|no one|nothing|not|haven't|hasn't|yet to|never|nobody)"
+    r".{0,42}(?:repl\w*|respond\w*|respons\w*|answers?|feedback|hear\w* back|get back|word back)|unanswered|"
+    r"(?:response|reply|feedback) (?:box |field |column )?(?:is |still )*(?:blank|empty|missing)",
+)
+
+# Every required concept must be present. A predicate can occur before
+# its subject and multiple satisfied readings require clarification.
+READS = {
+    'active_rows': {'active', 'rows', 'count'},
+    'pending_decisions': {'decision', 'count'},
+    'archive_batches': {'archive', 'count'},
+    'archive_changes': {'archive', 'difference'},
+    'live_changes': {'live', 'difference'},
+    'missing_components': {'reference', 'missing'},
+    'bom_review_candidates': {'revision', 'review'},
+    'handoff_status': {'handoff'},
+    'warehouse_status': {'warehouse', 'progress'},
+    'unanswered_purchases': {'purchase', 'no_reply'},
+    'unfinished_purchases': {'purchase', 'open'},
+}
+
+
+def readings(q):
+    """Build typed evidence without removing unrecognized qualifiers."""
+    bom = BOM.search(q)
+    live = LIVE.search(q)
+    warehouse = WAREHOUSE.search(q)
+    review = bom and REVISION.search(q) and REVIEW.search(q)
+    reference = bom or (live or LIBRARY.search(q)) and re.search(
+        r'组件|零件|子件|缺件|引用|\b(?:parts?|components?|references?)\b', q,
+    )
+    missing = reference and MISSING.search(q)
+    purchase = (PURCHASE_TOPIC.search(q) or BUYER.search(q)) and not (warehouse or EXTRA_SCOPE.search(q))
+    difference = DIFF.search(q)
+    facts = {
+        'count': COUNT.search(q), 'active': ACTIVE.search(q), 'rows': ROWS.search(q),
+        'decision': PENDING.search(q) and not (warehouse or review or purchase and re.search(r'\bpending\b', q)),
+        'archive': ARCHIVE.search(q), 'difference': difference,
+        'live': live and not (missing or review), 'reference': reference, 'missing': missing,
+        'revision': bom and REVISION.search(q), 'review': REVIEW.search(q),
+        'handoff': HANDOFF.search(q), 'warehouse': warehouse,
+        'progress': COMPLETION.search(q) or WAREHOUSE_STATE.search(q),
+        'purchase': purchase,
+        'no_reply': purchase and ((REPLY.search(q) or ANSWER.search(q)) and NEGATIVE.search(q)
+                                  or REPLY_EN.fullmatch(q) or NO_ANSWER.search(q)),
+        'open': purchase and (OPEN.search(q) or (COMPLETION.search(q) or re.search(r'办好|结束|打钩|完工|完事', q))
+                              and (NEGATIVE.search(q) or pending_read(q) or UNCHECKED_READ.fullmatch(q))),
+    }
+    evidence = {key for key, value in facts.items() if value}
+    topics = {intent for intent, required in READS.items() if required <= evidence}
+    # Counting differences between snapshots does not ask how many snapshots exist.
+    if difference and re.search(r'(?:多少|几)[处行项条个](?:改动|变化|差异|变动|不同)|'
+                                r'(?:改动|变化|差异|变动|不同).{0,6}(?:多少|几)[处行项条个]|'
+                                r'\bhow many (?:rows |items )?(?:changes?|differences?|changed)\b', q):
+        topics.discard('archive_batches')
+    return topics
