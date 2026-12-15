@@ -225,6 +225,17 @@ describe('registered creation routes record Lock-11 exactly once', () => {
     expect(result.categories).toMatchObject({ derivation: 'different', txn: 'commit' })
   })
 
+  // The delegated routes are now refused before their first derivation, so the operator's own
+  // request carries this check.
+  it('requests clears the first derivation when its retry fails before the adapter', async () => {
+    const result = await exercise(creates[0], 'retry-fails-before-body')
+    expect(result.res.statusCode).toBe(500)
+    expect(result.attempts).toBe(2)
+    expect(result.endings).toEqual(['ROLLBACK', 'ROLLBACK'])
+    expect(result.membershipSubjects).toEqual([actor, actor, actor])
+    expect(result.categories).toMatchObject({ derivation: 'unreached', txn: 'rollback' })
+  })
+
   it.each(delegatedCreates.flatMap(create => (['refuse', 'commit', 'retry', 'retry-fails-before-body'] as const)
     .map(scenario => ({ ...create, scenario }))))(
     '$route without an operation ID is refused before the derivation ($scenario)', async ({ scenario, ...create }) => {
