@@ -113,7 +113,7 @@ function errorForHttpStatus(status: number, stage: StockStage): StockCommandErro
   if (status === 401) return new StockCommandError('AUTH_REQUIRED', stage, false)
   if (status === 403) return new StockCommandError('FORBIDDEN', stage, false)
   if (status === 404) return new StockCommandError('NOT_FOUND', stage, false)
-  if (status === 409) return new StockCommandError('LEDGER_NOT_READY', stage, true)
+  if (status === 409) return new StockCommandError('LEDGER_NOT_READY', stage, false)
   if (status === 413) return new StockCommandError('LIST_LIMIT_EXCEEDED', stage, false)
   if (status === 429) return new StockCommandError('RATE_LIMITED', stage, true)
   if (status >= 500) return new StockCommandError('SERVICE_UNAVAILABLE', stage, true)

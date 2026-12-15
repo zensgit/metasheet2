@@ -1,5 +1,7 @@
 import { Command, CommanderError } from 'commander'
-import { login, logout, whoami } from './commands/auth.js'
+import { StockCommandError } from './api/stock.js'
+import { authorizedRead, login, logout, whoami } from './commands/auth.js'
+import { registerStockCommands } from './commands/stock/register.js'
 import { addProfile, listProfiles, useProfile } from './commands/config.js'
 import { doctor, formatChecks } from './commands/doctor.js'
 import { listOrgs, useOrg } from './commands/org.js'
@@ -165,8 +167,33 @@ export async function run(argv: readonly string[], deps: CliDeps, options: RunOp
     .action(() => execute('org list', listOrgs))
   org.command('use <orgId>').description('切换并验证当前组织')
     .action((orgId: string) => execute('org use', ctx => useOrg(ctx, orgId)))
-  program.command('doctor').description('检查本地配置、会话和组织')
+  program.command('doctor').description('检查本地配置、会话、组织和确认台账')
     .action(() => execute('doctor', doctor))
+
+  let stockExit: number | null = null
+  registerStockCommands(program, {
+    stdout: deps.stdout,
+    stderr: deps.stderr,
+    setExitCode: (code) => { stockExit = code },
+    request: async (method, path) => {
+      if (method !== 'GET') throw new StockCommandError('INVALID_ARGUMENT', 'command', false, '备料命令只发送只读请求。')
+      try {
+        const opts = program.opts<GlobalOptions>()
+        const tty = deps.isTTY ?? Boolean((deps.stdin ?? process.stdin).isTTY && process.stdout.isTTY && process.stderr.isTTY)
+        const { transport, token } = await authorizedRead({
+          deps,
+          opts: { ...opts, timeout: opts.timeout ?? 15000, interactive: Boolean(opts.interactive) && !json && tty },
+        })
+        return await transport.get(token, path, 'command')
+      } catch (error) {
+        if (error instanceof StockCommandError) throw error
+        if (error instanceof CliError) {
+          throw new StockCommandError(error.code, 'command', error.exitCode === ExitCode.unavailable, error.message)
+        }
+        throw error
+      }
+    },
+  })
 
   try {
     // Commander may exit on help or version before checking unknown options.
@@ -188,5 +215,5 @@ export async function run(argv: readonly string[], deps: CliDeps, options: RunOp
     const failure = error instanceof CliError ? error : new CliError('INVALID_RESPONSE', 'command', '命令没有完成。')
     return reportError(deps, command, json, failure)
   }
-  return ExitCode.ok
+  return stockExit ?? ExitCode.ok
 }

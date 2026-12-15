@@ -10,6 +10,18 @@ const loginData = { token: 'demo-token', user, passwordChangeRequired: false }
 const switched = { token: 'new-token', user, currentOrgId: 'team-b' }
 const membership = { currentOrgId: 'team-a', orgs: ['team-a', 'team-b'] }
 const checks = { config: 'passed', session: 'passed', organization: 'passed', ledger: 'skipped' }
+const readyChecks = { ...checks, ledger: 'passed' }
+function readyLedger() {
+  return Response.json({
+    ok: true,
+    data: {
+      ready: true,
+      present: true,
+      mode: 'confirmation_decision_existing',
+      evidence: { missingFieldCount: 0 },
+    },
+  })
+}
 
 function success(data: unknown) {
   return Response.json({ success: true, data })
@@ -297,8 +309,8 @@ describe('C05 organization selection and doctor', () => {
     ])
     expect(cli.requests[3].body).toEqual({ orgId: 'team-b' })
     expect(JSON.parse(await cli.config()).profiles.demo.expectedOrgId).toBe('team-b')
-    cli.responses.push(success({ user }), success({ ...membership, currentOrgId: 'team-b' }))
-    expect((await cli.json('doctor')).result.data.checks).toEqual(checks)
+    cli.responses.push(success({ user }), success({ ...membership, currentOrgId: 'team-b' }), readyLedger())
+    expect((await cli.json('doctor')).result.data.checks).toEqual(readyChecks)
     expect(cli.requests[6].auth).toBe('Bearer new-token')
   })
 
@@ -335,11 +347,15 @@ describe('C05 organization selection and doctor', () => {
 
   it.each([['auth', 'whoami'], ['org', 'list'], ['doctor']])('uses only the piped session for %s', async (...args) => {
     cli.responses.push(success({ user }), success(membership))
+    if (args[0] === 'doctor') cli.responses.push(readyLedger())
     const result = await cli.invoke([...args, '--profile', 'demo', '--token-stdin', '--json'], {
       stdin: Readable.from(['one-use-token\r\n']),
     })
     expect(result.code).toBe(0)
-    expect(cli.requests.map(({ auth }) => auth)).toEqual(['Bearer one-use-token', 'Bearer one-use-token'])
+    const bearers = args[0] === 'doctor'
+      ? ['Bearer one-use-token', 'Bearer one-use-token', 'Bearer one-use-token']
+      : ['Bearer one-use-token', 'Bearer one-use-token']
+    expect(cli.requests.map(({ auth }) => auth)).toEqual(bearers)
     expect(cli.credentials.get).not.toHaveBeenCalled()
     expect(cli.credentials.set).not.toHaveBeenCalled()
   })

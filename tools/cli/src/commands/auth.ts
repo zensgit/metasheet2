@@ -23,10 +23,27 @@ export async function currentIdentity(ctx: CommandContext) {
   if (saved && saved.currentOrgId !== identity.currentOrgId) {
     throw new CliError('ORG_MISMATCH', 'organization', '会话绑定的组织已变化，请重新登录。')
   }
-  return { ...identity, expectedOrgId: profile.expectedOrgId }
+  return { ...identity, expectedOrgId: profile.expectedOrgId, token, transport }
 }
 
-type Identity = Awaited<ReturnType<typeof currentIdentity>>
+export async function authorizedRead(ctx: CommandContext) {
+  const identity = await currentIdentity(ctx)
+  if (identity.currentOrgId === null) {
+    const message = identity.orgs.length ? '请使用 metasheet org use <orgId> 选择组织。' : '请核实组织成员关系。'
+    throw new CliError('ORG_REQUIRED', 'organization', message)
+  }
+  if (identity.expectedOrgId !== null && identity.expectedOrgId !== identity.currentOrgId) {
+    throw new CliError('ORG_MISMATCH', 'organization', '当前会话与环境预期组织不符。')
+  }
+  return identity
+}
+
+type Identity = {
+  userId: string
+  currentOrgId: string | null
+  orgs: string[]
+  expectedOrgId: string | null
+}
 
 export function orgHint({ currentOrgId, orgs, expectedOrgId }: Identity, quiet: boolean): string {
   if (quiet || (currentOrgId && (!expectedOrgId || expectedOrgId === currentOrgId))) return ''

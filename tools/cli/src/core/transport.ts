@@ -98,7 +98,21 @@ export class Transport {
     })
   }
 
-  private async send(stage: string, isSwitch: boolean, operation: (send: typeof fetch) => Promise<HttpResult>) {
+  async get(token: string, path: string, stage = 'ledger'): Promise<HttpResult> {
+    if (!isStockRead(path)) throw new CliError('INVALID_ARGUMENT', stage, '不支持此请求。')
+    const { createClient }: Sdk = await import(pathToFileURL(sdkEntry()).href)
+    return await this.send(stage, false, (send) => {
+      const client = createClient({ baseUrl: this.baseUrl, getToken: () => token, fetch: send })
+      return client.request('GET', path)
+    }, true) as HttpResult
+  }
+
+  private async send(
+    stage: string,
+    isSwitch: boolean,
+    operation: (send: typeof fetch) => Promise<HttpResult>,
+    passStatus = false,
+  ) {
     // One budget covers the entire chain, including response bodies parsed by the SDK.
     this.deadline ??= performance.now() + this.timeout
     const remaining = this.deadline - performance.now()
@@ -113,6 +127,7 @@ export class Transport {
         signal: controller.signal,
       }))
       if (controller.signal.aborted || performance.now() >= this.deadline) throw timeout
+      if (passStatus) return result
       return responseData(result, stage, isSwitch)
     } catch (error) {
       if (controller.signal.aborted) throw timeout
@@ -122,4 +137,16 @@ export class Transport {
       clearTimeout(timer)
     }
   }
+}
+
+const stockReads = [
+  /^\/api\/integration\/stock-preparation\/confirmation-decisions\/readiness$/,
+  /^\/api\/integration\/stock-preparation\/confirmation-decisions\?projectNo=[^&]+(?:&status=(?:pending|confirmed|superseded))?$/,
+  /^\/api\/integration\/stock-preparation\/handoff\?projectNo=[^&]+$/,
+  /^\/api\/multitable\/sheets\/[^/?]+\/stock-prep-handoffs$/,
+]
+
+function isStockRead(path: string): boolean {
+  if (path.includes('tenantId') || path.includes('workspaceId') || path.includes('x-tenant-id')) return false
+  return stockReads.some((pattern) => pattern.test(path))
 }
