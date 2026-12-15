@@ -1969,7 +1969,7 @@ describeIfDatabase('cancel-round product entry phase A — attendance-side route
           const count = await http('GET', '/api/todo/count', approverToken)
           expect(items.status, items.text).toBe(200)
           expect(count.status, count.text).toBe(200)
-          expect(items.json.sources).toEqual({ approval: 'ok' })
+          expect(items.json.sources).toEqual({ approval: 'ok', handler: 'ok' })
           expect(count.json.count).toBe(items.json.items.length)
           const item = items.json.items.find((entry: { id: string }) => entry.id === fixture.roundInstanceId)
           expect(item).toEqual({

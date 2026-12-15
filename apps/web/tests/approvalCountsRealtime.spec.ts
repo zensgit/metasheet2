@@ -76,5 +76,14 @@ describe('useApprovalCountsRealtime', () => {
       }),
       reason: 'mark-read',
     }))
+
+    const old = socketHandlers.get('approval:counts-updated')!
+    const { notifyAuthPrincipalChange } = await import('../src/composables/authPrincipal')
+    notifyAuthPrincipalChange()
+    await nextTick()
+    expect(disconnectSpy).toHaveBeenCalledTimes(1)
+    expect(ioSpy).toHaveBeenCalledTimes(2)
+    old({ count: 5, unreadCount: 0 })
+    expect(received).toHaveBeenCalledTimes(1)
   })
 })

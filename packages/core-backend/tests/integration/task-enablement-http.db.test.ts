@@ -287,7 +287,15 @@ describe('the enablement page, step by step, over HTTP', () => {
     const created = await createTaskAs('full_a', [uid.full_a])
     expect(created.status, created.text).toBe(200)
     expect(await memberIds(String(created.json?.id))).toEqual([uid.full_a])
-  })
+    // Only the dedicated browser job installs a browser. Use the same employee,
+    // pre-grant sign-in and live server as the HTTP checks above.
+    const browser = process.env.TASK_CONTRACT_BROWSER
+    if (browser !== undefined) {
+      const { verifyTaskContractInBrowser } = await import('../helpers/task-contract-browser')
+      await verifyTaskContractInBrowser(browser, baseUrl, tokens.full_a, String(created.json?.id))
+      console.log(`Task contract passed (${browser}): 3/3`)
+    }
+  }, process.env.TASK_CONTRACT_BROWSER === undefined ? 30_000 : 90_000)
 
   it('acceptance 3: naming another enabled employee succeeds when creating a task and when adding an assignee', async () => {
     const both = await createTaskAs('full_a', [uid.full_a, uid.full_b])

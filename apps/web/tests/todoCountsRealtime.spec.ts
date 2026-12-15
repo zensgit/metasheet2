@@ -58,6 +58,21 @@ describe('useTodoCountsRealtime', () => {
     await reconnect?.()
   }
 
+  it('reconnects with a replacement account and ignores callbacks on the retired socket', async () => {
+    const { notifyAuthPrincipalChange } = await import('../src/composables/authPrincipal')
+    const received = vi.fn()
+    await mountAndSubscribe(received)
+    const old = socketHandlers.get('todo:counts-updated')!
+    notifyAuthPrincipalChange()
+    await nextTick()
+    expect(disconnectSpy).toHaveBeenCalledTimes(1)
+    expect(ioSpy).toHaveBeenCalledTimes(2)
+    old({ count: 3, sources: { approval: 'ok' } })
+    expect(received).not.toHaveBeenCalled()
+    socketHandlers.get('todo:counts-updated')!({ count: 2, sources: { task: 'ok' } })
+    expect(received).toHaveBeenCalledTimes(1)
+  })
+
   // Mutation guard (P3 hygiene, 2026-09-19, re-run this round rather than carried forward):
   // `cp` backup of `useTodoCountsRealtime.ts` → change the subscribed event string from
   // `'todo:counts-updated'` to `'approval:counts-updated'` (the wrong-event mutation named in

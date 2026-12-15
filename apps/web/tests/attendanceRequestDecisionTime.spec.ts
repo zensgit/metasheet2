@@ -66,7 +66,7 @@ describe('formatAttendanceDecisionInstant — a decision time reads like the In/
     // A zone-less value is read as the In/Out lines read it (new Date), not printed unconverted.
     for (const value of ['2026-04-11T01:30:00', '2026-04-11T01:30:00Z', '2026-04-11T09:30:00+08:00']) {
       expect(formatAttendanceDecisionInstant(value, 'zh-CN', 'Asia/Shanghai'))
-        .toBe(`${formatAttendanceDateTime(value, 'zh-CN', 'Asia/Shanghai')} (GMT+8)`)
+        .toBe(`${formatAttendanceDateTime(value, 'zh-CN', 'Asia/Shanghai')} (+08:00 · 北京)`)
     }
   })
 
