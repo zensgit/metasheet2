@@ -32,7 +32,10 @@ export async function authorizedRead(ctx: CommandContext) {
     const message = identity.orgs.length ? '请使用 metasheet org use <orgId> 选择组织。' : '请核实组织成员关系。'
     throw new CliError('ORG_REQUIRED', 'organization', message)
   }
-  if (identity.expectedOrgId !== null && identity.expectedOrgId !== identity.currentOrgId) {
+  if (identity.expectedOrgId === null) {
+    throw new CliError('ORG_REQUIRED', 'organization', '请使用 metasheet org use <orgId> 绑定预期组织。')
+  }
+  if (identity.expectedOrgId !== identity.currentOrgId) {
     throw new CliError('ORG_MISMATCH', 'organization', '当前会话与环境预期组织不符。')
   }
   return identity

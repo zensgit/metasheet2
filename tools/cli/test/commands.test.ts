@@ -345,19 +345,78 @@ describe('C05 organization selection and doctor', () => {
     expect(JSON.parse(await cli.config()).profiles.demo.expectedOrgId).toBe('team-a')
   })
 
-  it.each([['auth', 'whoami'], ['org', 'list'], ['doctor']])('uses only the piped session for %s', async (...args) => {
+  it.each([['auth', 'whoami'], ['org', 'list']])('uses only the piped session for %s', async (...args) => {
     cli.responses.push(success({ user }), success(membership))
-    if (args[0] === 'doctor') cli.responses.push(readyLedger())
     const result = await cli.invoke([...args, '--profile', 'demo', '--token-stdin', '--json'], {
       stdin: Readable.from(['one-use-token\r\n']),
     })
     expect(result.code).toBe(0)
-    const bearers = args[0] === 'doctor'
-      ? ['Bearer one-use-token', 'Bearer one-use-token', 'Bearer one-use-token']
-      : ['Bearer one-use-token', 'Bearer one-use-token']
-    expect(cli.requests.map(({ auth }) => auth)).toEqual(bearers)
+    expect(cli.requests.map(({ auth }) => auth)).toEqual(['Bearer one-use-token', 'Bearer one-use-token'])
     expect(cli.credentials.get).not.toHaveBeenCalled()
     expect(cli.credentials.set).not.toHaveBeenCalled()
+  })
+
+  it('does not read the ledger for a piped session until the profile names an organization', async () => {
+    cli.responses.push(success({ user }), success(membership))
+    const unbound = await cli.invoke(['doctor', '--profile', 'demo', '--token-stdin', '--json'], {
+      stdin: Readable.from(['one-use-token\r\n']),
+    })
+    expect(unbound.code).toBe(4)
+    expect(JSON.parse(unbound.stdout).error.code).toBe('ORG_REQUIRED')
+    expect(cli.requests.map(({ path }) => path)).toEqual(['/api/auth/me', '/api/auth/session-orgs'])
+
+    expect((await cli.add('bound', '--org', 'team-a')).code).toBe(0)
+    cli.responses.push(success({ user }), success(membership), readyLedger())
+    const bound = await cli.invoke(['doctor', '--profile', 'bound', '--token-stdin', '--json'], {
+      stdin: Readable.from(['one-use-token\r\n']),
+    })
+    expect(bound.code).toBe(0)
+    expect(cli.requests.map(({ path }) => path)).toEqual([
+      '/api/auth/me', '/api/auth/session-orgs',
+      '/api/auth/me', '/api/auth/session-orgs',
+      '/api/integration/stock-preparation/confirmation-decisions/readiness',
+    ])
+  })
+
+  it('reads one session for a stock command and rejects a piped token', async () => {
+    await cli.login()
+    const before = cli.requests.length
+    const piped = await cli.invoke(['stock', 'status', '--project-no', 'DEMO-01', '--token-stdin', '--profile', 'demo', '--json'], {
+      stdin: Readable.from(['one-use-token\n']),
+    })
+    expect(piped.code).toBe(2)
+    expect(cli.requests).toHaveLength(before)
+
+    const row = { decisionId: 'dec-1', conflictType: 'duplicate_expanded_key', status: 'pending', resolutionAction: null }
+    cli.responses.push(
+      success({ user }),
+      success(membership),
+      readyLedger(),
+      Response.json({
+        ok: true,
+        data: { ok: true, rowCount: 1, byStatus: { pending: 1 }, parkedCount: 0, rows: [row] },
+      }),
+      Response.json({
+        ok: true,
+        data: {
+          configured: true,
+          stepCount: 6,
+          stepIndex: 0,
+          currentStepKey: 'prep_entry',
+          terminal: false,
+          completed: false,
+          isCurrentHandler: true,
+        },
+      }),
+    )
+    expect((await cli.json('stock', 'status', '--project-no', 'DEMO-01')).code).toBe(0)
+    expect(cli.requests.slice(before).map(({ path }) => path)).toEqual([
+      '/api/auth/me',
+      '/api/auth/session-orgs',
+      '/api/integration/stock-preparation/confirmation-decisions/readiness',
+      '/api/integration/stock-preparation/confirmation-decisions',
+      '/api/integration/stock-preparation/handoff',
+    ])
   })
 
   it('does not fall back to a saved login after a piped session is rejected', async () => {

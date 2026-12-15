@@ -19,7 +19,10 @@ export async function doctor(ctx: CommandContext): Promise<CommandResult> {
       const message = orgs.length ? '请使用 metasheet org use <orgId> 选择组织。' : '请核实组织成员关系。'
       throw new CliError('ORG_REQUIRED', 'organization', message)
     }
-    if (expectedOrgId !== null && expectedOrgId !== currentOrgId) {
+    if (expectedOrgId === null) {
+      throw new CliError('ORG_REQUIRED', 'organization', '请使用 metasheet org use <orgId> 绑定预期组织。')
+    }
+    if (expectedOrgId !== currentOrgId) {
       throw new CliError('ORG_MISMATCH', 'organization', '当前会话与环境预期组织不符。')
     }
     const readiness = await transport.get(token, READINESS_PATH, 'ledger')

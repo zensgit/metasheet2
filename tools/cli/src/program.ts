@@ -171,19 +171,24 @@ export async function run(argv: readonly string[], deps: CliDeps, options: RunOp
     .action(() => execute('doctor', doctor))
 
   let stockExit: number | null = null
+  let stockSession: ReturnType<typeof authorizedRead> | undefined
   registerStockCommands(program, {
     stdout: deps.stdout,
     stderr: deps.stderr,
     setExitCode: (code) => { stockExit = code },
     request: async (method, path) => {
+      const opts = program.opts<GlobalOptions>()
+      if (opts.tokenStdin) {
+        throw new StockCommandError('INVALID_ARGUMENT', 'command', false, '此命令不支持 --token-stdin。')
+      }
       if (method !== 'GET') throw new StockCommandError('INVALID_ARGUMENT', 'command', false, '备料命令只发送只读请求。')
       try {
-        const opts = program.opts<GlobalOptions>()
         const tty = deps.isTTY ?? Boolean((deps.stdin ?? process.stdin).isTTY && process.stdout.isTTY && process.stderr.isTTY)
-        const { transport, token } = await authorizedRead({
+        stockSession ??= authorizedRead({
           deps,
           opts: { ...opts, timeout: opts.timeout ?? 15000, interactive: Boolean(opts.interactive) && !json && tty },
         })
+        const { transport, token } = await stockSession
         return await transport.get(token, path, 'command')
       } catch (error) {
         if (error instanceof StockCommandError) throw error
