@@ -46,7 +46,7 @@ export async function phoneSettings(
           AND (d.directory_phone IS NOT NULL OR d.phone_rule IS NOT NULL)) AS incomplete,
         ARRAY(SELECT id FROM members ORDER BY id) AS audience,
         COALESCE(p.group_rules,'[]'::jsonb) AS groups, p.group_bindings AS bindings,
-        CASE WHEN $3::boolean OR p.group_rules <> '[]'::jsonb THEN (${phoneRelations}) END AS relations,
+        CASE WHEN $3::boolean OR p.group_rules <> '[]'::jsonb THEN (${phoneRelations()}) END AS relations,
         ARRAY(SELECT d.user_id FROM directory_member_contacts d JOIN members m ON m.id=d.user_id
           WHERE d.org_id=$1 AND d.directory_phone IS NOT NULL AND d.phone_rule IS NULL ORDER BY d.user_id) AS inheriting
       FROM (VALUES (1)) AS seed(n)

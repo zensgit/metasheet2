@@ -5493,6 +5493,14 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/routes/admin-directory-local.ts",
+      "symbol": "adminDirectoryLocalRouter",
+      "category": "audit-call",
+      "ordinal": 10,
+      "sha256": "8a2a6cd08662542487fec80f1cff558eed5fa5d350893235bc49e0b5cc9593eb",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/routes/admin-directory-org-transfers.ts",
       "symbol": "auditTransfer",
       "category": "audit-call",
