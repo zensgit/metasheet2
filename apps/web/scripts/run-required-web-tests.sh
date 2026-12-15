@@ -1537,6 +1537,10 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # substring scan against every token on this line: it contains none of them, and the only token that
 # contains it is the bare `approval-center`, which already incidentally collects every
 # `approval-center-*` spec — listed explicitly anyway, per this file's own discipline (see the UI-7 note).
+# Attendance approval entry in the approval center (2026-12-05, P1): ONE token added, `approval-center-attendance-entry`, for
+# apps/web/tests/approval-center-attendance-entry.spec.ts, paired with the same token on approval-web-guard.yml's targeted
+# run line. It matches exactly that one spec file; the only token that contains it is the bare `approval-center`, which
+# already incidentally collects every `approval-center-*` spec — listed explicitly anyway, per this file's own discipline.
 # Test report 2026-10-08 T4a (+E1): ONE token added, `approval-date-picker-values` — the real
 # Element Plus date/datetime picker -> submitted formData spec for ApprovalNewView
 # (apps/web/tests/approval-date-picker-values.spec.ts), paired with the same token on
@@ -1653,6 +1657,15 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # directions over every manifest token finds none. The first is also registered in the domain guard
 # (.github/workflows/attendance-web-guard.yml); the second is not (App.vue is outside that lane's path filter, and
 # this lane runs on every pull request). The manifest was regenerated with the same command.
+# Attendance approval workspace and route (2026-12-09): TWO tokens added. `attendanceApprovalWorkspace` is the
+# approval-center attendance workspace spec (lists, detail, the decision form and who sees it, withdrawal, the
+# organization selector on both the attendance list and the platform list); until now only the path-filtered
+# approval-web-guard ran it. `attendanceApprovalRoute` is new: it drives the real `/approvals/attendance` route
+# record on a memory router and pins both states of its approval-center flag (off: back to the attendance
+# workbench request section, keeping the request id; on: the workspace). Inserted at their case-insensitive
+# positions between `attendanceApprovalRequestDetails` and `attendanceAudienceChipField.spec.ts`. Each matches
+# exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest token finds
+# none. The manifest was regenerated with the same command.
 # 最近 / Recent menu in the top bar (2026-12-05): TWO tokens added, each a new spec that no CI entry ran before.
 # `shell-recent-menu.spec.ts` mounts the real App.vue and checks where the menu is (platform bar only, never the two
 # focused bars, signed out or on a public route), the empty state and the 查看全部 link, that nothing is fetched before
@@ -1717,6 +1730,7 @@ exec npx vitest run \
   approval-attachment-upload-process \
   approval-canvas-viewport \
   approval-center \
+  approval-center-attendance-entry \
   approval-center-detail-pane-controller \
   approval-center-master-detail \
   approval-center-notify-badges \
@@ -1820,6 +1834,9 @@ exec npx vitest run \
   attendance-server-clock.spec.ts \
   attendanceAdminEndpointCompatibility \
   attendanceAdminGuide.spec.ts \
+  attendanceApprovalRequestDetails \
+  attendanceApprovalRoute \
+  attendanceApprovalWorkspace \
   attendanceAudienceChipField.spec.ts \
   attendanceBusinessTripRequestCard \
   attendanceCapabilityUnavailable \
@@ -1846,6 +1863,7 @@ exec npx vitest run \
   attendanceRequestReviewEntitlement \
   attendanceRequestTimezoneIntegration \
   AttendanceScheduledFeatureStatus \
+  attendanceSchedulingOperations \
   attendanceShellSections.spec.ts \
   attendanceTimezoneLabelGuard.spec.ts \
   attendanceTimezonePolicyPanel \

@@ -3077,6 +3077,7 @@ jobs:
             tests/integration/attendance-import-user-identity.db.test.ts \
             tests/integration/attendance-plugin.test.ts \
             tests/integration/attendance-live-punch-order.db.test.ts \
+            tests/integration/attendance-approval-center-access.db.test.ts \
             tests/integration/attendance-online-punch-server-time.db.test.ts \
             tests/integration/attendance-online-punch-replay.db.test.ts \
             tests/integration/attendance-approval-todo.db.test.ts \
