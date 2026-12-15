@@ -914,8 +914,10 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
     const prefix = `dispatch-filer-${Date.now().toString(36)}`
     const userId = `${prefix}-user`
     const perms = 'attendance:read,attendance:write,attendance:admin,attendance:approve'
-    const filerToken = await mintToken(`${prefix}-admin`, perms)
-    const approverToken = await mintToken(`${prefix}-approver`, perms)
+    const filerId = `${prefix}-admin`
+    const approverId = `${prefix}-approver`
+    const filerToken = await mintToken(filerId, perms)
+    const approverToken = await mintToken(approverId, perms)
     const { scheduleGroupId, shiftId } = await seedDispatchTargets(prefix)
     const approvalFlowId = await seedDispatchFlow(prefix)
     await ensureSyntheticMember(userId)
@@ -942,6 +944,10 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       return ((inbox.body as { data?: { items?: Array<{ id: string }> } } | undefined)?.data?.items ?? []).map(row => row.id)
     }
     try {
+      // The approval inbox reads both administrators' attendance permissions from the database through
+      // the namespace admission (RBAC_BYPASS does not reach it): an attendance role and an enabled admission.
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'attendance_admin'), ($2, 'attendance_admin')", [filerId, approverId])
+      await pool.query("INSERT INTO user_namespace_admissions (user_id, namespace, enabled) VALUES ($1, 'attendance', true), ($2, 'attendance', true)", [filerId, approverId])
       const unidentified = await file(payload)
       expect(unidentified.status, unidentified.raw).toBe(422)
       expect((unidentified.body as { error?: { code?: string } } | undefined)?.error?.code).toBe('W4C0_OPERATION_ID_REQUIRED')
@@ -980,6 +986,8 @@ describeDb('schedule-dispatch D1 contract (real DB, route-level)', () => {
       expect(await requestStatus(requestId)).toBe('approved')
     } finally {
       await cleanupPrefix(prefix)
+      await pool.query('DELETE FROM user_roles WHERE user_id = ANY($1::text[])', [[filerId, approverId]])
+      await pool.query('DELETE FROM user_namespace_admissions WHERE user_id = ANY($1::text[])', [[filerId, approverId]])
     }
   })
 
