@@ -1,28 +1,38 @@
 /**
  * MO-S2b, acceptance item E11: a new reference path inside an already registered JSON column must be found, not only
- * a new column. Every json row names its writer (`writer`): the type the code serializes into the column, or — where
- * no named type exists — the function / method that builds the payload. The row pins a digest (`writerDigest`) of
- * that declaration TOGETHER WITH every declaration it reaches through type references, heritage clauses and calls'
- * declared types, transitively, inside this repository (not node_modules, not the TypeScript lib). Adding, removing or
- * retyping a field anywhere in that closure — e.g. a person field in ApprovalNodeConfig, nested under ApprovalGraph —
- * changes the digest, so the row must be reviewed again (its `refs` re-confirmed) before the guard is green.
+ * a new column. Every json row names its writer(s) (`writer`, one binding or a list):
+ *   - `type`: the type the code serializes into the column;
+ *   - `function` / `method`: the function or `Class.method` that builds the payload;
+ *   - `callers`: every call, anywhere in the backend, of a producer function (`symbol`), taking its argument number
+ *     `arg` — for columns many call sites fill through one seam (the automation outbox), where the declared type is
+ *     `unknown` and only the call sites know the payload.
+ * The row pins a digest (`writerDigest`) of the bound declarations TOGETHER WITH everything they reach inside this
+ * repository (not node_modules, not the TypeScript lib): type references, heritage, `typeof`, and — review round 2 —
+ * the functions and methods they call and the declarations of identifiers handed to a caller-bound producer. A field
+ * added anywhere on that path — in a nested type, in a helper that assembles the output, in an object literal at a call
+ * site — changes the digest, so the row must be reviewed again (its `refs` re-confirmed) before the guard is green.
  */
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript'
 
-export interface PayloadWriter { kind?: 'type' | 'function' | 'method'; file: string; symbol?: string; type?: string }
+export interface PayloadBinding { kind?: 'type' | 'function' | 'method' | 'callers'; file: string; symbol?: string; type?: string; arg?: number }
+export type PayloadWriter = PayloadBinding | PayloadBinding[]
 
 const printer = ts.createPrinter({ removeComments: true })
 const text = (node: ts.Node, source: ts.SourceFile) => printer.printNode(ts.EmitHint.Unspecified, node, source).replace(/\s+/g, ' ').trim()
 
-function topLevel(source: ts.SourceFile, name: string, kind: PayloadWriter['kind']): ts.Node | undefined {
-  if (kind === 'method') {
-    const [cls, member] = name.split('.')
+function topLevel(source: ts.SourceFile, name: string, kind: PayloadBinding['kind']): ts.Node | undefined {
+  if (kind === 'method' || name.includes('.')) {
+    // `Class.method`, or for a caller binding also `Interface.method` (a seam whose implementations are injected).
+    const [owner, member] = name.split('.')
     for (const node of source.statements) {
-      if (ts.isClassDeclaration(node) && node.name?.text === cls) {
+      if (ts.isClassDeclaration(node) && node.name?.text === owner) {
         return node.members.find(m => (ts.isMethodDeclaration(m) || ts.isPropertyDeclaration(m)) && m.name.getText(source) === member)
+      }
+      if (ts.isInterfaceDeclaration(node) && node.name.text === owner) {
+        return node.members.find(m => (ts.isMethodSignature(m) || ts.isPropertySignature(m)) && m.name.getText(source) === member)
       }
     }
     return undefined
@@ -37,65 +47,114 @@ function topLevel(source: ts.SourceFile, name: string, kind: PayloadWriter['kind
   return undefined
 }
 
-/** A program over the given repo-relative files (their imports resolve), shared by every row of one check. */
-export function createPayloadProgram(root: string, files: string[]): ts.Program {
+function backendSources(root: string): string[] {
+  const out: string[] = []
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (/\.ts$/.test(entry.name) && !/\.d\.ts$/.test(entry.name)) out.push(full)
+    }
+  }
+  const src = path.join(root, 'packages/core-backend/src')
+  if (fs.existsSync(src)) walk(src)
+  return out
+}
+
+/** A program over the bound files (their imports resolve); with `callers` bindings, over the whole backend source. */
+export function createPayloadProgram(root: string, files: string[], withCallers = false): ts.Program {
   const roots = [...new Set(files)].map(file => path.join(root, file)).filter(file => fs.existsSync(file))
-  return ts.createProgram(roots, {
+  return ts.createProgram(withCallers ? [...new Set([...roots, ...backendSources(root)])] : roots, {
     allowJs: true, checkJs: false, noEmit: true, skipLibCheck: true, types: [], target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.CommonJS, moduleResolution: ts.ModuleResolutionKind.Node10, esModuleInterop: true,
   })
 }
 
-/** Digest of the writer's declaration and its in-repo declaration closure, or null when the writer is not found. */
-export function payloadWriterDigest(root: string, writer: PayloadWriter, program = createPayloadProgram(root, [writer.file])): string | null {
-  const name = writer.symbol ?? writer.type
-  const kind = writer.kind ?? 'type'
-  const source = program.getSourceFile(path.join(root, writer.file))
-  if (!source || !name) return null
-  const start = topLevel(source, name, kind)
-  if (!start) return null
+const bindingsOf = (writer: PayloadWriter): PayloadBinding[] => Array.isArray(writer) ? writer : [writer]
+
+/** The bindings' in-repo closure (file#declaration text per node), or null when a binding (or, for `callers`, any call) is not found. */
+export function payloadWriterClosure(root: string, writer: PayloadWriter, program?: ts.Program): string[] | null {
+  const bindings = bindingsOf(writer)
+  program ??= createPayloadProgram(root, bindings.map(b => b.file), bindings.some(b => b.kind === 'callers'))
   const checker = program.getTypeChecker()
   const inRepo = (file: ts.SourceFile) => !file.isDeclarationFile && !file.fileName.includes(`${path.sep}node_modules${path.sep}`)
     && file.fileName.startsWith(root)
+  const declarationsOf = (at: ts.Node): ts.Node[] => {
+    // `{ payload }`: the name of a shorthand property resolves to the property; the value is the local it reads.
+    let symbol = at.parent && ts.isShorthandPropertyAssignment(at.parent) && at.parent.name === at
+      ? checker.getShorthandAssignmentValueSymbol(at.parent)
+      : checker.getSymbolAtLocation(at)
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol)
+    return (symbol?.declarations ?? []).map(decl => ts.isVariableDeclaration(decl) ? decl.parent.parent : decl)
+      .filter(decl => inRepo(decl.getSourceFile()))
+  }
+  const queue: ts.Node[] = []
+  for (const binding of bindings) {
+    const name = binding.symbol ?? binding.type
+    const source = program.getSourceFile(path.join(root, binding.file))
+    if (!source || !name) return null
+    const start = topLevel(source, name, binding.kind === 'callers' ? 'function' : binding.kind ?? 'type')
+    if (!start) return null
+    if (binding.kind !== 'callers') { queue.push(start); continue }
+    // Every call of the producer: the argument it stores, and what that argument is built from.
+    const target = start
+    let calls = 0
+    for (const file of program.getSourceFiles()) {
+      if (!inRepo(file)) continue
+      const find = (node: ts.Node): void => {
+        if (ts.isCallExpression(node) && declarationsOf(node.expression).includes(target)) {
+          const arg = node.arguments[binding.arg ?? 0]
+          if (arg) { queue.push(arg); calls++ }
+        }
+        ts.forEachChild(node, find)
+      }
+      find(file)
+    }
+    if (calls === 0) return null
+  }
   const seen = new Map<ts.Node, string>()
-  const queue: ts.Node[] = [start]
   while (queue.length) {
     const node = queue.shift()!
     if (seen.has(node)) continue
     const file = node.getSourceFile()
     seen.set(node, `${path.relative(root, file.fileName)}#${text(node, file)}`)
+    // An expression-level node (a caller-bound argument, a parameter, an object member): follow every identifier it reads.
+    const isArgument = !ts.isStatement(node) && !ts.isDeclarationStatement(node) && !ts.isClassElement(node) && !ts.isTypeElement(node)
     const visit = (child: ts.Node): void => {
-      let ref: ts.Node | undefined
-      if (ts.isTypeReferenceNode(child)) ref = child.typeName
-      else if (ts.isExpressionWithTypeArguments(child)) ref = child.expression
-      else if (ts.isTypeQueryNode(child)) ref = child.exprName
-      if (ref) {
-        let symbol = checker.getSymbolAtLocation(ref)
-        if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol)
-        for (const decl of symbol?.declarations ?? []) {
-          const target = ts.isVariableDeclaration(decl) ? decl.parent.parent : decl
-          if (inRepo(target.getSourceFile()) && !seen.has(target)) queue.push(target)
-        }
-      }
+      const refs: ts.Node[] = []
+      if (ts.isTypeReferenceNode(child)) refs.push(child.typeName)
+      else if (ts.isExpressionWithTypeArguments(child)) refs.push(child.expression)
+      else if (ts.isTypeQueryNode(child)) refs.push(child.exprName)
+      else if (ts.isCallExpression(child) || ts.isNewExpression(child)) refs.push(child.expression)
+      // A caller-bound argument is usually a local built just before the call: follow its declaration.
+      else if (isArgument && ts.isIdentifier(child)) refs.push(child)
+      for (const ref of refs) for (const decl of declarationsOf(ref)) if (!seen.has(decl)) queue.push(decl)
       ts.forEachChild(child, visit)
     }
+    if (isArgument && ts.isIdentifier(node)) { for (const decl of declarationsOf(node)) if (!seen.has(decl)) queue.push(decl) }
     ts.forEachChild(node, visit)
   }
-  const parts = [...seen.values()].sort()
-  return createHash('sha256').update(parts.join('\n')).digest('hex')
+  return [...seen.values()].sort()
 }
 
-/** Backwards-compatible name used by earlier rows: a named type and its closure. */
+/** Digest of the bindings and their in-repo closure, or null when a binding (or, for `callers`, any call) is not found. */
+export function payloadWriterDigest(root: string, writer: PayloadWriter, program?: ts.Program): string | null {
+  const parts = payloadWriterClosure(root, writer, program)
+  return parts && createHash('sha256').update(parts.join('\n')).digest('hex')
+}
+
+/** Backwards-compatible name: a named type and its closure. */
 export function payloadTypeDigest(root: string, writer: { file: string; type: string }): string | null {
   return payloadWriterDigest(root, { kind: 'type', file: writer.file, symbol: writer.type })
 }
 
 export interface WriterMismatch { key: string; expected?: string; actual: string | null }
 
-/** Rows whose writer is missing or whose declaration closure no longer matches the pinned digest. */
+/** Rows whose writer is missing or whose closure no longer matches the pinned digest. */
 export function checkPayloadWriters(root: string, rows: Record<string, { writer?: PayloadWriter; writerDigest?: string }>): WriterMismatch[] {
   const bound = Object.entries(rows).filter(([, row]) => row.writer)
-  const program = createPayloadProgram(root, bound.map(([, row]) => row.writer!.file))
+  const all = bound.flatMap(([, row]) => bindingsOf(row.writer!))
+  const program = createPayloadProgram(root, all.map(b => b.file), all.some(b => b.kind === 'callers'))
   const out: WriterMismatch[] = []
   for (const [key, row] of bound) {
     const actual = payloadWriterDigest(root, row.writer!, program)

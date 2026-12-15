@@ -1,8 +1,8 @@
 /**
  * MO-S2b: resolve which organization-owned row a written row belongs to, from the table-class manifest. A table's
  * `parent` chain decides by default; a registered `variant` decides the rows it matches. Review round 1: approval
- * reminder notifications live in the multitable notification table with an empty sheet and record and carry the
- * approval in the message's last line, so they are a variant of their own — backfill or scans that followed
+ * reminder notifications live in the multitable notification table (event `notification.sent`) with an empty sheet and
+ * record and carry the approval in the message's last line, so they are a variant of their own — backfill or scans that followed
  * `sheet_id -> meta_sheets` would miss the whole class.
  */
 import { TABLE_CLASSES } from './manifests/table-classes'
@@ -14,7 +14,9 @@ const resolvers: Record<string, (row: Record<string, unknown>) => string | null>
   'approval-path-in-message': row => {
     const last = String(row.message ?? '').split('\n').pop() ?? ''
     const m = last.match(/^\/approvals\/([^/\s]+)$/)
-    return m ? decodeURIComponent(m[1]) : null
+    if (!m) return null
+    // A malformed escape is an unresolved row (reported by the scan), not an exception that stops a backfill.
+    try { return decodeURIComponent(m[1]) } catch { return null }
   },
 }
 

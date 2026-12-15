@@ -54,14 +54,18 @@ export interface ReferenceColumnEntry {
   seed?: true
 }
 
+export interface PayloadBinding { kind: 'type' | 'function' | 'method' | 'callers'; file: string; symbol: string; arg?: number }
+
 export interface PersistedReferenceEntry {
   /** `none` = holds no reference to organization data; a list = the JSON paths that do; `open` = untyped,
    *  caller-defined payload where any id may be a reference (its owner scans or types it); `AOI`; or `unclassified`. */
   refs: 'none' | 'open' | 'AOI' | 'unclassified' | string[]
   owner: string
-  /** The column's writer (E11): the type it serializes, or the function / `Class.method` that builds the payload
-   *  (repo-relative file + symbol). `writerDigest` pins that declaration and its in-repo declaration closure. */
-  writer?: { kind: 'type' | 'function' | 'method'; file: string; symbol: string }
+  /** The column's writer (E11): the type it serializes, the function / `Class.method` that builds the payload, or —
+   *  when the writer takes the payload as `unknown` — every call site that hands it one (`callers`: the argument
+   *  expression at `arg` of each call to `symbol`). `writerDigest` pins those declarations and their in-repo closure,
+   *  following type references and the functions they call. */
+  writer?: PayloadBinding | PayloadBinding[]
   writerDigest?: string
   /** MO-H0 scan item over the JSON paths (`json:`), or over an open payload (`json-open:`), and its case. */
   scan?: string

@@ -10,13 +10,14 @@
  * - E11: a json row that names its writer's payload type pins that declaration; a new field turns the guard red.
  * The real-database comparison (org-reference-manifests.db.test.ts) checks the rows against the migrated schema.
  */
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import { describe, expect, it } from 'vitest'
 import { checkPayloadWriters, payloadTypeDigest, payloadWriterDigest } from '../org-isolation/payload-digest'
-import { OWNERSHIP_RESOLVERS } from '../org-isolation/ownership'
+import { OWNERSHIP_RESOLVERS, ownershipBasis } from '../org-isolation/ownership'
 import { aoiAlignmentProblems, migrationRegistrationProblems, tablesCreatedIn } from '../org-isolation/manifest-checks'
 import { PERSISTED_REFERENCES } from '../org-isolation/manifests/persisted-references'
 import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
@@ -155,17 +156,61 @@ describe('MO-S2b reference manifests (static)', () => {
     } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
   })
 
-  it('E11 acceptance (field configuration): a reference field added by the field-property writer turns the bound row red', () => {
-    const file = 'packages/core-backend/src/multitable/field-codecs.ts'
-    const writer = { kind: 'function' as const, file, symbol: 'sanitizeFieldProperty' }
-    const scratch = copyIntoScratch([file])
+  // Review round 2: the real writer path, end to end. In a scratch copy of the backend source, a helper that
+  // sanitizeFieldProperty really calls emits one more person field — the field must reach the function's output (run
+  // with tsx) and the bound row must turn red. Same for an object literal a real producer hands to the outbox.
+  function scratchBackend(): string {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'mo-s2b-e11-backend-'))
+    const be = path.join(scratch, 'packages/core-backend')
+    fs.mkdirSync(be, { recursive: true })
+    fs.cpSync(path.join(backend, 'src'), path.join(be, 'src'), { recursive: true })
+    for (const file of ['package.json', 'tsconfig.json']) fs.copyFileSync(path.join(backend, file), path.join(be, file))
+    fs.symlinkSync(path.join(backend, 'node_modules'), path.join(be, 'node_modules'))
+    fs.symlinkSync(path.join(repo, 'node_modules'), path.join(scratch, 'node_modules'))
+    return scratch
+  }
+  function patch(root: string, file: string, from: string, to: string): void {
+    const full = path.join(root, file)
+    const source = fs.readFileSync(full, 'utf8')
+    expect(source.includes(from), `${file} has the anchor`).toBe(true)
+    fs.writeFileSync(full, source.replace(from, to))
+  }
+
+  it('E11 acceptance (field property, real writer path): a helper that adds a person field changes the output and turns the row red', () => {
+    const key = 'meta_fields.property'
+    const row = PERSISTED_REFERENCES[key]
+    expect(row.writer).toMatchObject({ kind: 'function', symbol: 'sanitizeFieldProperty' })
+    const scratch = scratchBackend()
     try {
-      const rows = { 'meta_fields.property': { writer, writerDigest: payloadWriterDigest(scratch, writer) ?? 'unbound' } }
-      expect(checkPayloadWriters(scratch, rows)).toEqual([])
-      inject(scratch, file, /export function sanitizeFieldProperty\([^)]*\)[^{]*\{/, '  const escalationSheetId = (property as Record<string, unknown> | null)?.escalationSheetId; void escalationSheetId')
-      expect(checkPayloadWriters(scratch, rows)).toMatchObject([{ key: 'meta_fields.property' }])
+      const rows = { [key]: row }
+      expect(checkPayloadWriters(scratch, rows), 'the scratch copy reproduces the pinned digest').toEqual([])
+      const run = () => spawnSync(path.join(backend, 'node_modules/.bin/tsx'), ['-e',
+        "import('./src/multitable/field-codecs.ts').then(m => { process.stdout.write(JSON.stringify(m.sanitizeFieldProperty('string', {}))); process.exit(0) })"],
+      { cwd: path.join(scratch, 'packages/core-backend'), encoding: 'utf8', timeout: 60_000 })
+      expect(JSON.parse(run().stdout)).not.toHaveProperty('reviewerUserId')
+      // The last helper of the composition chain (stock-preparation-manual-rows.ts) now emits a person id.
+      patch(scratch, 'packages/core-backend/src/multitable/stock-preparation-manual-rows.ts',
+        'export function withManualRowPolicyKey(sanitized: Record<string, unknown>, source: unknown): Record<string, unknown> {',
+        'export function withManualRowPolicyKey(sanitized: Record<string, unknown>, source: unknown): Record<string, unknown> {\n  sanitized = { ...sanitized, reviewerUserId: \'probe-reviewer\' }')
+      expect(JSON.parse(run().stdout)).toMatchObject({ reviewerUserId: 'probe-reviewer' })
+      expect(checkPayloadWriters(scratch, rows)).toMatchObject([{ key, expected: row.writerDigest }])
     } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
-  })
+  }, 120_000)
+
+  it('E11 acceptance (automation outbox, real producers): a field added to a payload a producer enqueues turns the row red', () => {
+    const key = 'meta_automation_outbox.payload'
+    const row = PERSISTED_REFERENCES[key]
+    const scratch = scratchBackend()
+    try {
+      const rows = { [key]: row }
+      expect(checkPayloadWriters(scratch, rows)).toEqual([])
+      // integration.run_finished: the stored payload is exactly this literal (automation-service.ts).
+      patch(scratch, 'packages/core-backend/src/multitable/automation-service.ts', 'const payload = { event, route }', 'const payload = { event, route, reviewerUserId: event.eventId }')
+      expect(checkPayloadWriters(scratch, rows)).toMatchObject([{ key, expected: row.writerDigest }])
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+    // The binding names the producers, not the `payload: unknown` sink.
+    expect(Array.isArray(row.writer) && row.writer.map(b => b.symbol)).toEqual(expect.arrayContaining(['enqueueRecordEventIfDurable', 'enqueueApprovalEventIfDurable', 'produceAutomationEvent']))
+  }, 120_000)
 
   it('E11: every json row is bound to its writer, or says why it cannot be', () => {
     const unbound = Object.entries(PERSISTED_REFERENCES)
@@ -200,5 +245,18 @@ describe('MO-S2b reference manifests (static)', () => {
       expect(TABLE_CLASSES[variant.target], `${table}/${variant.name} -> ${variant.target}`).toBeDefined()
       expect(Object.keys(variant.when).length, `${table}/${variant.name}`).toBeGreaterThan(0)
     }
+  })
+
+  // Review round 2: only the remind writer's own rows are the approval-remind variant, and a malformed path is an
+  // unresolved row (id null) for the scan to report — never an exception that stops the backfill.
+  it('resolves approval reminders only for notification.sent rows, and a malformed path to no approval', () => {
+    const table = 'meta_record_subscription_notifications'
+    const remind = { sheet_id: '', record_id: '', event_type: 'notification.sent', message: 'Reminder\n/approvals/apv%2F1' }
+    expect(ownershipBasis(table, remind)).toEqual({ table, kind: 'variant', name: 'approval-remind', target: 'approval_instances', id: 'apv/1' })
+    // Another event type with an empty sheet and record is not a reminder: it stays on the sheet chain (unresolved).
+    expect(ownershipBasis(table, { ...remind, event_type: 'record.updated' })).toEqual({ table, kind: 'parent', target: 'meta_sheets', id: null })
+    // Bad percent-encoding in the last line: no URIError, no approval.
+    expect(() => ownershipBasis(table, { ...remind, message: 'Reminder\n/approvals/%E0%A4%A' })).not.toThrow()
+    expect(ownershipBasis(table, { ...remind, message: 'Reminder\n/approvals/%E0%A4%A' })).toMatchObject({ kind: 'variant', id: null })
   })
 })
