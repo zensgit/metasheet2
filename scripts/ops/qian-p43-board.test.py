@@ -86,6 +86,14 @@ class Paraphrases(unittest.TestCase):
         self.assertEqual(suggest('前后这两拨备料数据有什么变化？'), 'clarify')
         self.assertEqual(suggest('这两轮快照有什么变化？'), 'archive_changes')
 
+    def test_colloquial_subjects_still_require_the_board_scope(self):
+        self.assertEqual(suggest('现场刷新动了哪些备料条目？'), 'live_changes')
+        self.assertEqual(suggest('生效中的记录合计有几条？'), 'active_rows')
+        self.assertEqual(suggest('备料交到哪一个环节了？'), 'handoff_status')
+        self.assertEqual(suggest('昨天的刷新动了哪些备料条目？'), 'clarify')
+        self.assertEqual(suggest('另一个项目生效中的记录合计有几条？'), 'clarify')
+        self.assertEqual(suggest('把备料交到下一环节'), 'clarify')
+
     def test_contrast_pairs_keep_restrictions(self):
         raw = (ROOT / 'fixtures/qian-p43-contrast.json').read_bytes()
         self.assertEqual(hashlib.sha256(raw).hexdigest(), '40254a2971dd2eeacaaadee9820ff4fe148e0af78831a6c802cf447d532e98eb')

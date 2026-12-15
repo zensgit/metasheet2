@@ -30,7 +30,7 @@ OUT_OF_SCOPE = re.compile(
 )
 ARCHIVE = re.compile(r'归过?档|存过?档|快照|封存|\b(?:archiv\w*|snapshots?)\b', re.I)
 LIVE = re.compile(r'现场|拉取|拉回|刷新|\b(?:live|refresh\w*|pulls?(?!\s+up\b))\b', re.I)
-DIFF = re.compile(r'差|变|动过|(?:有无|有(?:啥|什么|哪些)?|没)出入|对一下|不同|不一样|对比|比较|比对|相比|改动|改了|调整|对得上|增减|改过|\b(?:chang\w*|compar\w*|diff\w*|delta)\b', re.I)
+DIFF = re.compile(r'差|变|动过|动了(?:哪些|几|什么)|(?:有无|有(?:啥|什么|哪些)?|没)出入|对一下|不同|不一样|对比|比较|比对|相比|改动|改了|调整|对得上|增减|改过|\b(?:chang\w*|compar\w*|diff\w*|delta)\b', re.I)
 HISTORY = re.compile(r'上(?:一|个|个版)?(?:批|次|轮|版|回)|前一(?:版|轮|批|次)|之前那批|(?:最近|最新|最后|前后|这)(?:的|这)?(?:两|二|2)(?:份|个|轮|版|批|次|拨)|\b(?:previous|last|prior|latest two|past two)\b', re.I)
 COUNT = re.compile(r'多少|几[项个批轮条行次件份笔]|数字.{0,5}几|总(?:共|数)|数量|批数|行数|条数|记录数|事项数|统计|数数|报个数|合计|\b(?:how many|number|count|total)\b', re.I)
 NEGATIVE = re.compile(r"没|未|等|待|空|尚无|缺|留白|无|还差|\b(?:no|not|without|blank|missing|waiting|awaiting|haven't|hasn't|unanswered|unfinished|incomplete|unchecked|nothing|lack\w*)\b", re.I)
@@ -41,9 +41,9 @@ MISSING = re.compile(
 )
 REVISION = re.compile(r'改版|调版|换版|升版|修订|版本|新一?版|版次|变更|复核|\b(?:revision|revised|updated|change)\b', re.I)
 REVIEW = re.compile(r'复核|检查|再看|回看|核对|重核|复查|再确认|重审|复审|(?:再|重新)核(?!算|定|价)|\b(?:review|recheck|verify|another look)\b', re.I)
-HANDOFF = re.compile(r'交接|流转|接手|轮到|接棒|接办|哪个部门|哪一个部门|传到|负责部门|交到.{0,8}部门|\b(?:handoff|hand-off|whose turn|which department)\b', re.I)
+HANDOFF = re.compile(r'交接|流转|接手|轮到|接棒|接办|哪个部门|哪一个部门|传到|负责部门|交到.{0,8}部门|交到哪一?个?环节|\b(?:handoff|hand-off|whose turn|which department)\b', re.I)
 WAREHOUSE = re.compile(r'仓库|仓储|库房|\bwarehouse\b', re.I)
-ACTIVE = re.compile(r'有效|在生效|还算数|(?:没|未)作废的|\bvalid (?:material )?prep |\bactive\b', re.I)
+ACTIVE = re.compile(r'有效|在生效|生效中|还算数|(?:没|未)作废的|\bvalid (?:material )?prep |\bactive\b', re.I)
 ROWS = re.compile(r'记录|备料|明细|行|条目|\b(?:rows?|lines?|records?|entries)\b', re.I)
 PENDING = re.compile(
     r'待确认|等.{0,2}确认|需.{0,2}确认|要人确认|未确认|没确认的?事项|事情没确认|确认事项|确认清单|(?:待|等|得|要)(?:人来?)?拍板'
@@ -113,6 +113,7 @@ ACTION = re.compile(
     r'撤掉|补上|补填|填一下|填好|抹掉|改掉|重置|代办|移交到|转交到|'
     r'写进|写到|写上|写过去|记入|录入|收档|归入|入档|审核通过|推给|下发|下达|批准|派给|'
     r'(?:转给|转交|交给|转到|流转到|交接给)(?!哪|谁|什么).{0,12}(?:仓库|部门|采购|生产|班组|处理)|'
+    r'交到(?:下一?个?环节|仓库|采购部|生产部)|'
     r'(?:请|帮我|替我|直接|麻烦|把|将).{0,35}(?:结案|完结|关单|流转|移交|勾掉|打上(?!采购完成)|补录|登记|推到|签收|置为|转出|归个档)|'
     r'标为|标记成|设成|置为|勾一下|打个[勾钩]|(?:帮忙|给我|帮我|麻烦|请|替我|直接|把|将|都|全部).{0,32}'
     r'(?:打[勾钩]|勾选|勾上|(?<!已)确认完成|打上[勾钩])(?:吧|一下|呗|去)?[。.!！]?$'
