@@ -15,12 +15,17 @@ describe('approval realtime count publisher', () => {
 
     const counts = await computeApprovalPendingCounts(query, {
       userId: 'u1',
-      roles: ['finance'],
-      permissions: ['attendance:approve'],
+      roles: ['', 'finance', '   '],
+      permissions: ['attendance:approve', ''],
       sourceSystem: 'platform',
     })
 
     expect(counts).toEqual({ count: 4, unreadCount: 2 })
+    const [sql] = query.mock.calls[0]
+    expect(sql).toContain('NOT EXISTS')
+    expect(sql).toContain('handler')
+    expect(sql).toContain('COUNT(DISTINCT a.instance_id)::text AS count')
+    expect(sql).toContain('FILTER (WHERE r.instance_id IS NULL)::text AS unread_count')
     expect(query.mock.calls[0][0]).toContain(`assignment_type = 'source_queue'`)
     expect(query.mock.calls[0][0]).toContain(`COALESCE(i.source_system, 'platform') = $4`)
   })

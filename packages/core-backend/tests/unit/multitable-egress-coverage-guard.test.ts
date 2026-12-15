@@ -90,7 +90,10 @@ const GOLDEN: Record<string, Partial<Record<(typeof EGRESS_HELPERS)[number], num
     // resolveProcurementFieldBindings only binds IDs in the taint-masked read set. The final projection
     // narrows that set again. business-assistant-view-realdb.test.ts checks a denied field's ID and
     // value plus a denied row under session auth in the zero-skip business-assistant-realdb.yml lane.
-    filterRecordDataByFieldIds: 18,
+    // 19 includes single PATCH realtime formula values, bounded by the readable set from
+    // buildRecordPatchContext used by bulk writes and by the fields at the write. Covered by
+    // the final case in tests/integration/multitable-write-echo-field-mask.test.ts.
+    filterRecordDataByFieldIds: 19,
     loadRecordSummaries: 3,
     // 6 = +2 for the 2a filter-by-link materialization in GET /view and loadDashboardSourceRows. These two
     // call-sites are FILTER-INTERNAL: buildLinkSummaries computes the permission-filtered display set used

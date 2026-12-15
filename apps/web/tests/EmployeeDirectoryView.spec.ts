@@ -1,10 +1,11 @@
 import { createApp, nextTick, type App } from 'vue'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import EmployeeDirectoryView from '../src/views/EmployeeDirectoryView.vue'
+import DirectoryQuickSearch from '../src/components/directory/DirectoryQuickSearch.vue'
 
 const member = { id: 'sample', name: '测试成员', position: '质检', department: '装配', workEmail: null }
-const card = (canPublish = false) => Response.json({
-  ok: true, data: { canPublish, departments: ['装配'], items: [member], total: 1, pageSize: 30 },
+const card = (canPublish = false, items = [member]) => Response.json({
+  ok: true, data: { canPublish, departments: ['装配'], items, total: items.length, pageSize: 30 },
 })
 const request = vi.fn<Parameters<typeof fetch>, ReturnType<typeof fetch>>()
 let app: App
@@ -42,6 +43,40 @@ it('keeps quick search read only even for a publisher and removes a department t
   const urls = request.mock.calls.map(([url]) => new URL(String(url), window.location.href))
   expect(urls.map(url => url.searchParams.get('department'))).toEqual(['', '装配', ''])
   expect(filter.value).toBe('')
+})
+
+it('reopens quick search after Escape with a fresh read-only listing for a publisher', async () => {
+  const refreshed = { ...member, id: 'refreshed', name: '刷新成员' }
+  request.mockResolvedValueOnce(card(true)).mockResolvedValueOnce(card(true, [refreshed]))
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  app = createApp(DirectoryQuickSearch, { isZh: true })
+  app.component('RouterLink', { template: '<a><slot /></a>' })
+  app.mount(root)
+  const trigger = root.querySelector<HTMLButtonElement>('.trigger')!
+  const dialog = document.body.querySelector('dialog')!
+  const focusAtOpen: boolean[] = []
+  dialog.showModal = vi.fn(() => {
+    focusAtOpen.push(document.activeElement === trigger)
+  })
+  dialog.close = vi.fn(() => dialog.dispatchEvent(new Event('close')))
+
+  trigger.click()
+  await vi.waitFor(() => expect(dialog.querySelector('.members li')).toBeTruthy())
+  expect(dialog.showModal).toHaveBeenCalledOnce()
+  dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  await nextTick()
+  expect(dialog.close).toHaveBeenCalledOnce()
+  expect(dialog.querySelector('.members')).toBeNull()
+
+  trigger.blur()
+  trigger.click()
+  await vi.waitFor(() => expect(dialog.querySelector('.members h2')?.textContent).toBe(refreshed.name))
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(dialog.showModal).toHaveBeenCalledTimes(2)
+  expect(focusAtOpen).toEqual([true, true])
+  expect(dialog.querySelector('.link')).toBeNull()
+  expect(dialog.querySelector('.editor')).toBeNull()
 })
 
 it('returns to page one when the last member on page two is removed', async () => {
