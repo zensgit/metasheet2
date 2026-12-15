@@ -2326,8 +2326,11 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
 
       it.each(routes)('%s succeeds for an authorized caller in the row org', async (action) => {
         const request = await prepare(action)
-        if (action === 'approve' || action === 'reject') await assignApprovalUser(request.approval, owner.userId)
-        await expectEffect(action, request, owner.token, 200)
+        // #7134: the request's own employee cannot decide it, so another admin of the row org does.
+        const decision = action === 'approve' || action === 'reject'
+        const caller = decision ? await seedOrgActor(owner.orgId, 'attendance:admin') : owner
+        if (decision) await assignApprovalUser(request.approval, caller.userId)
+        await expectEffect(action, request, caller.token, 200)
       })
 
       it.each(routes)('%s on another org row by a non-member platform admin', async (action) => {
