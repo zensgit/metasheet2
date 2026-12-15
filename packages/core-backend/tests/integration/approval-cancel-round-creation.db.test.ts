@@ -1191,9 +1191,11 @@ describeIfDatabase('createCancelRoundInstance (WI-4): creation', () => {
       const response = await jsonRequest(baseUrl, `/api/approvals/${dto.id}/actions`, requesterToken, { method: 'POST', body })
       const text = await response.clone().text()
       expect(response.status, text).toBe(403)
-      const refusal = (await response.json()) as { ok?: boolean; error?: { code?: string } }
-      expect(refusal.ok).toBe(false)
-      expect(refusal.error?.code).toBe('APPROVAL_ASSIGNMENT_REQUIRED')
+      // The actions route answers a service refusal with its own envelope ({ error }, no `ok` field,
+      // unlike the legacy /approve and /reject doors): the same body an actor without a seat gets.
+      expect(await response.json()).toEqual({
+        error: { code: 'APPROVAL_ASSIGNMENT_REQUIRED', message: 'Approval assignment not found for actor' },
+      })
     }
     const after = await pool().query<{ status: string; version: number }>(
       `SELECT status, version FROM approval_instances WHERE id = $1`,
