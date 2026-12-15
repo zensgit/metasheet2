@@ -24,6 +24,8 @@ vi.mock('../src/utils/api', async () => {
   return { ...actual, apiFetch: (...args: unknown[]) => apiFetchSpy(...args) }
 })
 
+// Same shape as attendanceApprovalRoute.spec.ts: the approval-center flag is off unless a case turns it on.
+const centerFlag = vi.hoisted(() => ({ enabled: false }))
 // The session's platform-admin flag, controllable per test. The entry must NOT follow it.
 const canOpenAttendanceAdmin = ref(true)
 vi.mock('../src/stores/featureFlags', async (importOriginal) => {
@@ -35,7 +37,9 @@ vi.mock('../src/stores/featureFlags', async (importOriginal) => {
       return {
         ...flags,
         hasFeature: (key: Parameters<typeof flags.hasFeature>[0]) =>
-          key === 'attendanceAdmin' ? canOpenAttendanceAdmin.value : flags.hasFeature(key),
+          key === 'attendanceApprovalCenter' ? centerFlag.enabled
+            : key === 'attendanceAdmin' ? canOpenAttendanceAdmin.value
+            : flags.hasFeature(key),
       }
     },
   }
@@ -529,6 +533,7 @@ describe('ApprovalCenterView attendance entry (P1)', () => {
     exportApprovalsCsvSpy.mockReset()
     apiFetchSpy.mockReset()
     probeAnswers(403)
+    centerFlag.enabled = false
     canOpenAttendanceAdmin.value = true
     sessionIsPlatformAdmin = false
     mockRoute.name = 'approval-list'
@@ -662,6 +667,28 @@ describe('ApprovalCenterView attendance entry (P1)', () => {
         name: 'attendance',
         query: { tab: 'admin', section: 'attendance-admin-approval-flows' },
       })
+    })
+  })
+
+  describe('attendance info card follows attendanceApprovalCenter', () => {
+    const cardText = () =>
+      container!.querySelector('[data-testid="attendance-approval-queue-entry"]')?.textContent ?? ''
+
+    it('flag off: the card names 待我处理 and the attendance module', async () => {
+      centerFlag.enabled = false
+      await mountView()
+      const text = cardText()
+      expect(text).toContain('待我处理')
+      expect(text).toContain('考勤模块')
+    })
+
+    it('flag on: the card names 待我处理 and the attendance category, not the attendance module', async () => {
+      centerFlag.enabled = true
+      await mountView()
+      const text = cardText()
+      expect(text).toContain('待我处理')
+      expect(text).toContain('考勤分类')
+      expect(text).not.toContain('考勤模块')
     })
   })
 

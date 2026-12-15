@@ -130,6 +130,14 @@ describe('attendance approval warning copy: exact wording', () => {
     expect(CENTER_EN.attendanceBody).toBe('Attendance approvals assigned to you (missed punches, leave, overtime and more) also appear under "Waiting for me" and count toward your to-do total. Open one to handle it in the attendance module.')
     expect(CENTER_EN.attendanceBody).not.toContain('not counted')
     expect(CENTER_ZH.attendanceBody).not.toContain('不计入')
+    expect(CENTER_ZH.attendanceBodyCenter).toBe('分给你的考勤审批（补卡、请假、加班等）也会出现在「待我处理」并计入待办数，点开后在审批中心的考勤分类查看申请、办理审批和撤销。')
+    expect(CENTER_EN.attendanceBodyCenter).toBe('Attendance approvals assigned to you (missed punches, leave, overtime and more) also appear under "Waiting for me" and count toward your to-do total. Open one to review and decide it in the approval center\'s attendance category, where cancellations are handled too.')
+    for (const text of [CENTER_ZH.attendanceBodyCenter, CENTER_EN.attendanceBodyCenter]) {
+      expect(text).not.toContain('不计入')
+      expect(text).not.toContain('not counted')
+      expect(text).not.toContain('考勤模块')
+      expect(text).not.toContain('attendance module')
+    }
   })
 })
 

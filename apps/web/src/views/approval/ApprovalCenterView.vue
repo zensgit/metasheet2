@@ -295,7 +295,7 @@
           <div class="approval-center__attendance-entry-copy">
             <strong>{{ t.attendanceTitle }}</strong>
             <p>
-              {{ t.attendanceBody }}
+              {{ hasFeature('attendanceApprovalCenter') ? t.attendanceBodyCenter : t.attendanceBody }}
             </p>
           </div>
           <el-button type="primary" plain @click="openAttendanceApprovalQueue">
