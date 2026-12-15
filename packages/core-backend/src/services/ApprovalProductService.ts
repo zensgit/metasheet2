@@ -5015,6 +5015,22 @@ function assertCancelRoundActionAllowed(
 }
 
 /**
+ * The requester of a cancel round cannot approve or reject it, whatever seats the round carries.
+ * Answered like any other actor without a seat. Withdrawal (`revoke`) and comments are unaffected.
+ */
+function assertCancelRoundRequesterNotDeciding(
+  instance: { workflow_key?: string | null; requester_snapshot?: unknown },
+  action: ApprovalActionType,
+  actorId: string,
+): void {
+  if (!isCancelRoundInstance(instance) || (action !== 'approve' && action !== 'reject')) return
+  const requester = toNullableRecord(instance.requester_snapshot)
+  if (typeof requester?.id === 'string' && requester.id === actorId) {
+    throw new ServiceError('Approval assignment not found for actor', 403, 'APPROVAL_ASSIGNMENT_REQUIRED')
+  }
+}
+
+/**
  * Lock-9 OD-L9-3(a) §5.2 — a FAIL-FAST-ONLY seat check for the process-attachment upload route,
  * NOT an authority. `dispatchAction`'s own `actorCanAct` (this file, `currentNodeAssignments` +
  * `assignmentMatchesActor`) remains the ONE load-bearing gate (the bind-time 403
@@ -9932,7 +9948,10 @@ export class ApprovalProductService {
         unseatableRowCount += 1
         unseatableReasons.add('seat_unresolvable')
       }
-      const approverIds = [...new Set(seatIds)].filter((id) => !isSystemSentinelActor(id))
+      const humanApproverIds = [...new Set(seatIds)].filter((id) => !isSystemSentinelActor(id))
+      // The requester who starts the round is never one of its seats: a requester does not decide
+      // the cancellation of their own document. The other original approvers keep their seats.
+      const approverIds = humanApproverIds.filter((id) => id !== originalRequesterId)
 
       // Zero HUMAN approvers (every `approve` row on the original was synthetic) is NOT
       // `not_found` — there is nobody to restore. Lock §14.1 ratifies 席位 = 原单的原审批人 with
@@ -9968,6 +9987,14 @@ export class ApprovalProductService {
       })
 
       if (approverIds.length === 0) {
+        if (humanApproverIds.length > 0) {
+          throw new ServiceError(
+            'Cancel round could not be started: no original approver other than the requester is available',
+            409,
+            'CANCEL_ROUND_NO_ELIGIBLE_APPROVER',
+            { reason: 'no_approver_besides_requester' },
+          )
+        }
         throw new ServiceError(
           'Cancel round could not be started: this document was approved entirely by automation, so there is no original approver to re-convene',
           409,
@@ -12174,6 +12201,7 @@ export class ApprovalProductService {
       // judgment call site for a cancel-round instance: `{approve,reject,revoke,comment}` pass,
       // everything else (`handle`/`return`/`transfer`/`add_sign`/`reduce_sign`) is rejected here.
       assertCancelRoundActionAllowed(instance, request.action)
+      assertCancelRoundRequesterNotDeciding(instance, request.action, actor.userId)
       if (!instance.published_definition_id) {
         throw new ServiceError('Approval is not managed by the template runtime', 409, 'APPROVAL_RUNTIME_UNSUPPORTED')
       }

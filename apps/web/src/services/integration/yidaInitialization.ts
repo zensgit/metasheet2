@@ -71,6 +71,8 @@ export interface YidaFormFieldDefinition {
   readonly label: string
   readonly componentName: string
   readonly parentId: string | null
+  /** Only a positive declaration is authoritative. Absence leaves the decision to the reviewer. */
+  readonly required?: true
 }
 /** Issue #7062: why DingTalk refused the field read; values-free (category, HTTP status, DingTalk code identifiers). */
 export type YidaFormReadRejectionCategory = 'permission_denied' | 'auth_failed' | 'invalid_request' | 'not_found'
@@ -265,13 +267,15 @@ function formRead(value: unknown, pairOutcome: unknown): NonNullable<YidaConnect
   const reason = withRejection ? rejection(row.rejection) : undefined
   const seen = new Set<string>()
   const fields = row.fields.map((item) => {
-    const field = object(item, ['fieldId', 'label', 'componentName', 'parentId'])
+    const field = object(item, ['fieldId', 'label', 'componentName', 'parentId'], ['required'])
+    if (Object.prototype.hasOwnProperty.call(field, 'required') && field.required !== true) invalid()
     if (typeof field.fieldId !== 'string' || !fieldIdPattern.test(field.fieldId) || seen.has(field.fieldId)
       || typeof field.componentName !== 'string' || !componentPattern.test(field.componentName)
       || typeof field.label !== 'string' || field.label.length > 256
       || (field.parentId !== null && (typeof field.parentId !== 'string' || !fieldIdPattern.test(field.parentId)))) invalid()
     seen.add(field.fieldId)
-    return Object.freeze({ fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId as string | null })
+    return Object.freeze({ fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId as string | null,
+      ...(field.required === true ? { required: true as const } : {}) })
   })
   return Object.freeze({ outcome: row.outcome as YidaFormReadOutcome, fields: Object.freeze(fields),
     ...(reason === undefined ? {} : { rejection: reason }) })
@@ -333,11 +337,26 @@ export interface YidaSavedConnectionSaveInput {
   readonly organizationId?: string
   readonly material: YidaInitializationMaterial
 }
+export interface YidaInitializedConnectionInput {
+  readonly commandId: string
+  readonly name: string
+  readonly confirm: true
+}
+export function validYidaConnectionName(name: unknown): name is string {
+  return typeof name === 'string' && !!name && Array.from(name).length <= 64 && name.trim() === name
+    && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(name)
+}
+function initializedConnectionInput(value: unknown): YidaInitializedConnectionInput {
+  try {
+    const row = object(value, ['commandId', 'name', 'confirm'])
+    if (!validYidaConnectionName(row.name) || row.confirm !== true) invalid()
+    return { commandId: uuid(row.commandId), name: row.name, confirm: true }
+  } catch { throw new YidaInitializationClientError('YIDA_INITIALIZATION_INPUT_INVALID') }
+}
 function connectionSaveInput(value: unknown): YidaSavedConnectionSaveInput {
   try {
     const row = object(value, ['name', 'appType', 'material'], ['organizationId'])
-    if (typeof row.name !== 'string' || !row.name || Array.from(row.name).length > 64 || row.name.trim() !== row.name
-      || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(row.name)) invalid()
+    if (!validYidaConnectionName(row.name)) invalid()
     if (typeof row.appType !== 'string' || !fieldIdPattern.test(row.appType)) invalid()
     const organization = Object.prototype.hasOwnProperty.call(row, 'organizationId') ? { organizationId: canonical(row.organizationId) } : {}
     return JSON.parse(JSON.stringify({ name: row.name, appType: row.appType, ...organization,
@@ -347,7 +366,7 @@ function connectionSaveInput(value: unknown): YidaSavedConnectionSaveInput {
 function savedConnection(value: unknown): YidaSavedConnection {
   // A connection saved without an organization has no organizationId key; null or '' is a broken reply.
   const row = object(value, ['connectionId', 'name', 'appType', 'appKeyHint', 'executorHint', 'version'], ['organizationId'])
-  if (typeof row.name !== 'string' || !row.name || Array.from(row.name).length > 64
+  if (!validYidaConnectionName(row.name)
     || typeof row.appType !== 'string' || !fieldIdPattern.test(row.appType)
     || typeof row.appKeyHint !== 'string' || !row.appKeyHint || row.appKeyHint.length > 32
     || typeof row.executorHint !== 'string' || !row.executorHint || row.executorHint.length > 32
@@ -450,7 +469,7 @@ function input(value: unknown): YidaInitializationInput {
 
 /** Independent local management path, not a sending capability. Captured-session
  * and bounded original-reader guards mirror yidaOwner; no retries or persisted
- * payload/command keys. Each POST consumes a successful explicit ready GET. */
+ * payload/command keys. Only initialization consumes the observed ready state. */
 export function createYidaInitializationClient(options: { onInvalidated?: (code?: string) => void } = {}) {
   const token = readStoredToken(), signature = readAuthSessionSignature()
   if (!token || token.length > 16384 || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u.test(token)
@@ -458,11 +477,13 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
   const scopeHint = () => { try { return JSON.stringify([localStorage.getItem('tenantId'), localStorage.getItem('workspaceId')]) } catch { return 'invalid' } }
   const startedScope = scopeHint()
   let disposed = false, ready = false, pending = false, commandId: string | null = null
+  // A separate capability for the already-enabled first form. It never permits initialization or candidate tests.
+  let initialized: YidaInitializationState | null = null
   const controllers = new Set<AbortController>()
   let unsubscribe = () => {}
   const dispose = () => {
     if (disposed) return
-    disposed = true; ready = false
+    disposed = true; ready = false; initialized = null
     unsubscribe(); window.removeEventListener('storage', onStorage); window.removeEventListener('focus', checkSession)
     for (const controller of controllers) controller.abort()
     controllers.clear()
@@ -529,7 +550,8 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
         const error = object(envelope.error, ['code'])
         if (typeof error.code !== 'string' || !Object.prototype.hasOwnProperty.call(errorStatuses, error.code) || !errorStatuses[error.code].includes(response.status)) invalid()
         if (error.code === 'YIDA_OWNER_HTTP_DENIED' || error.code === 'YIDA_INITIALIZATION_DENIED'
-          || error.code === 'YIDA_CONNECTION_TEST_DENIED' || error.code === 'YIDA_SETUP_DRAFT_DENIED') invalidate(error.code)
+          || error.code === 'YIDA_CONNECTION_TEST_DENIED' || error.code === 'YIDA_SETUP_DRAFT_DENIED'
+          || error.code === 'YIDA_SAVED_CONNECTION_DENIED') invalidate(error.code)
         throw new YidaInitializationClientError(error.code)
       }
       if (response.status !== expectedStatus) invalid()
@@ -542,9 +564,10 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
   return {
     dispose, assertCurrentSession,
     async observe(signal?: AbortSignal): Promise<YidaInitializationState> {
-      ready = false
+      ready = false; initialized = null
       const result = await request('GET', endpoint, 200, undefined, signal, initializationState(commandId))
       commandId = result.commandId; ready = result.status === 'ready'
+      if (!ready) initialized = result
       return result
     },
     /** Save and enable one target: pasted material, or (issue #7066) a saved connection of the same application. */
@@ -555,6 +578,7 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
       ready = false
       const result = await request('POST', endpoint, 201, body, signal, initializationState(commandId))
       if (result.status !== 'initialized') invalid()
+      initialized = result
       return result
     },
     /** Issue #7066: the tenant's active application connections, newest-named first as the server lists them. */
@@ -566,6 +590,15 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
     async saveConnection(value: YidaSavedConnectionSaveInput, signal?: AbortSignal): Promise<YidaSavedConnection> {
       assertCurrentSession()
       return await request('POST', connectionsEndpoint, 201, connectionSaveInput(value), signal, savedConnection)
+    },
+    /** #7250: copy the observed first target's application connection on the server, without reading its material. */
+    async saveConnectionFromInitialized(value: YidaInitializedConnectionInput, signal?: AbortSignal): Promise<YidaSavedConnection> {
+      assertCurrentSession()
+      const body = initializedConnectionInput(value)
+      if (!initialized?.savedConnectionsEnabled || body.commandId !== initialized.commandId) {
+        throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
+      }
+      return await request('POST', `${connectionsEndpoint}/from-initialized`, 200, body, signal, savedConnection)
     },
     /** 更换: new material for the same application, after a passing test of exactly that material. */
     async replaceConnection(connectionId: string, value: { expectedVersion: number; material: YidaInitializationMaterial }, signal?: AbortSignal): Promise<YidaSavedConnection> {
@@ -612,16 +645,21 @@ export function createYidaInitializationClient(options: { onInvalidated?: (code?
       await request('POST', `${endpoint}/draft/discard`, 200, { commandId: expected }, signal,
         data => { const row = object(data, ['commandId', 'discarded']); if (uuid(row.commandId) !== expected || row.discarded !== true) invalid() }, false, true)
     },
-    /** One owner click = one token-only probe. Needs the same observed ready command; does not
-     * consume it (initialization still needs that ready GET). Never retried. */
+    /** Candidate tests require a ready slot. A saved connection can read another form after initialization. */
     async testConnection(value: YidaConnectionTestRequest, signal?: AbortSignal): Promise<YidaConnectionTestResult> {
       assertCurrentSession()
-      // Same observed-ready admission as initialize(), written separately so each guard is its own anchor.
-      if (commandId === null || !ready || value.commandId !== commandId) throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
       const body = connectionTestInput(value)
-      const formRequested = 'form' in body && body.form !== undefined
-      return await request('POST', `${endpoint}/connection-test`, 200, body, signal,
-        data => connectionTestResult(data, commandId, formRequested), formRequested)
+      const reuse = body.mode === 'saved' && initialized?.savedConnectionsEnabled
+        && initialized.connectionTestEnabled && initialized.formFieldsReadEnabled
+      if (commandId === null || body.commandId !== commandId || (!ready && !reuse)) {
+        throw new YidaInitializationClientError('YIDA_INITIALIZATION_STATE_UNCONFIRMED')
+      }
+      const formRequested = body.form !== undefined
+      return await request('POST', `${endpoint}/connection-test`, 200, body, signal, data => {
+        const result = connectionTestResult(data, body.commandId, formRequested)
+        if (result.mode !== body.mode) invalid()
+        return result
+      }, formRequested)
     },
   }
 }

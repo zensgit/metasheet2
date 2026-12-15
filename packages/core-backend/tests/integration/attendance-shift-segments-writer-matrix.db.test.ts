@@ -1000,7 +1000,9 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     const assignmentA = await seedPublishedAssignment(orgId, `${orgId}-a`, multiId, '2049-06-14')
     const assignmentB = await seedPublishedAssignment(orgId, `${orgId}-b`, singleId, '2049-06-15')
 
-    const create = await postJson('/api/attendance/shift-swap-requests', token, orgId, {
+    // The requester files their own swap. Filing it for them needs an operation id, which this
+    // organization's requests cannot carry.
+    const create = await postJson('/api/attendance/shift-swap-requests', await mintToken(`${orgId}-a`, orgId), orgId, {
       requesterAssignmentId: assignmentA,
       counterpartyAssignmentId: assignmentB,
     })
@@ -1021,7 +1023,9 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     // target), which is orgId-scoped here via the x-org-id selector — seed it explicitly.
     await seedActiveIdentity(`${orgId}-worker`, orgId)
 
-    const create = await postJson('/api/attendance/schedule-dispatch-requests', token, orgId, {
+    // The worker files their own dispatch: this organization refuses a dispatch filed for another
+    // employee.
+    const create = await postJson('/api/attendance/schedule-dispatch-requests', await mintToken(`${orgId}-worker`, orgId), orgId, {
       userId: `${orgId}-worker`,
       targetScheduleGroupId: scheduleGroupId,
       targetShiftId: multiId,
@@ -1371,6 +1375,9 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     await seedDefaultRule(orgId)
     const token = await mintToken(actorId, orgId)
     const subjectToken = await mintToken(subjectId, orgId)
+    // A different administrator decides: the employee, the swap counterparty and whoever filed
+    // the request cannot approve or reject it.
+    const deciderToken = await mintToken(randomUUID(), orgId)
     await enableShadowPosture(orgId)
     await pool.query(`INSERT INTO attendance_timezone_policies(org_id,enabled,version,updated_by)
       VALUES($1,$2,1,$3)`, [orgId, enabled, actorId])
@@ -1409,7 +1416,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
         operationId, expectedApprovalVersion: approval.version,
         expectedApprovalNode: approval.node, comment: 'Schema availability decision',
       }
-      const decide = () => postJson('/api/attendance/requests/' + requestId + '/approve', token, orgId, payload)
+      const decide = () => postJson('/api/attendance/requests/' + requestId + '/approve', deciderToken, orgId, payload)
       const snapshot = async () => {
         // Full row images detect status/version/metadata mutations, not only inserts.
         const tables = [
@@ -1541,7 +1548,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
       const operationId = randomUUID()
       const approvePromise = postJson(
         `/api/attendance/requests/${requestId}/approve`,
-        requesterToken,
+        await mintToken(randomUUID(), orgId),
         orgId,
         {
           operationId,
@@ -1588,6 +1595,8 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     await seedActiveIdentity(actorId, orgId)
     await seedActiveIdentity(subjectId, orgId)
     const token = await mintToken(actorId, orgId)
+    // A different administrator decides: whoever filed the dispatch cannot approve or reject it.
+    const deciderToken = await mintToken(randomUUID(), orgId)
     await enableShadowPosture(orgId)
     const shiftId = (await createShiftViaApi(token, orgId, {
       name: 'P18 dispatch shift', workStartTime: '09:00', workEndTime: '18:00',
@@ -1636,7 +1645,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
       const operationId = randomUUID()
       const approvePromise = postJson(
         `/api/attendance/requests/${requestId}/approve`,
-        token,
+        deciderToken,
         orgId,
         {
           operationId,
@@ -1709,7 +1718,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
 
     // The requester shift became multi-segment after the snapshot was taken.
     await injectSecondSegment(orgId, shiftA)
-    const approve = await postJson(`/api/attendance/requests/${requestId}/approve`, requesterToken, orgId, { comment: 'go' })
+    const approve = await postJson(`/api/attendance/requests/${requestId}/approve`, await mintToken(randomUUID(), orgId), orgId, { comment: 'go' })
     expect(approve.status, approve.raw).toBe(422)
     expect(codeOf(approve)).toBe(GUARD_CODE)
 
@@ -1740,7 +1749,9 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     // target), which is orgId-scoped here via the x-org-id selector — seed it explicitly.
     await seedActiveIdentity(`${orgId}-worker`, orgId)
 
-    const create = await postJson('/api/attendance/schedule-dispatch-requests', token, orgId, {
+    // The worker files their own dispatch and the admin decides it: this organization refuses a
+    // dispatch filed for another employee.
+    const create = await postJson('/api/attendance/schedule-dispatch-requests', await mintToken(`${orgId}-worker`, orgId), orgId, {
       userId: `${orgId}-worker`,
       targetScheduleGroupId: scheduleGroupId,
       targetShiftId: shiftId,
@@ -1806,7 +1817,9 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     // target), which is orgId-scoped here via the x-org-id selector — seed it explicitly.
     await seedActiveIdentity(`${orgId}-worker`, orgId)
 
-    const create = await postJson('/api/attendance/schedule-dispatch-requests', token, orgId, {
+    // The worker files their own dispatch and the admin decides it: this organization refuses a
+    // dispatch filed for another employee.
+    const create = await postJson('/api/attendance/schedule-dispatch-requests', await mintToken(`${orgId}-worker`, orgId), orgId, {
       userId: `${orgId}-worker`,
       targetScheduleGroupId: scheduleGroupId,
       targetShiftId: shiftId,
@@ -1880,7 +1893,9 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     // target), which is orgId-scoped here via the x-org-id selector — seed it explicitly.
     await seedActiveIdentity(`${orgId}-worker`, orgId)
 
-    const create = await postJson('/api/attendance/schedule-dispatch-requests', token, orgId, {
+    // The worker files their own dispatch and the admin decides it: whoever filed a request cannot
+    // approve or reject it.
+    const create = await postJson('/api/attendance/schedule-dispatch-requests', await mintToken(`${orgId}-worker`, orgId), orgId, {
       userId: `${orgId}-worker`,
       targetScheduleGroupId: scheduleGroupId,
       targetShiftId: shiftId,
@@ -2049,7 +2064,9 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     // Lock-11 §10 W-4: shift-swap's derivation subject is the requester assignment's userId
     // (`${orgId}-da` here), also seeded by seedPublishedAssignment.
     await seedActiveIdentity(`${orgId}-da`, orgId)
-    const swap = await postJson('/api/attendance/shift-swap-requests', token, orgId, {
+    // Each blocker request is filed by its own employee: filing for another employee needs an
+    // operation id, which this organization's requests cannot carry.
+    const swap = await postJson('/api/attendance/shift-swap-requests', await mintToken(`${orgId}-da`, orgId), orgId, {
       requesterAssignmentId: assignmentD1,
       counterpartyAssignmentId: assignmentD2,
     })
@@ -2073,7 +2090,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
     const scheduleGroupId = await seedScheduleGroup(orgId)
     // Lock-11 §10 W-4: schedule-dispatch's derivation subject is payload.userId — seed it.
     await seedActiveIdentity(`${orgId}-worker`, orgId)
-    const dispatch = await postJson('/api/attendance/schedule-dispatch-requests', token, orgId, {
+    const dispatch = await postJson('/api/attendance/schedule-dispatch-requests', await mintToken(`${orgId}-worker`, orgId), orgId, {
       userId: `${orgId}-worker`,
       targetScheduleGroupId: scheduleGroupId,
       targetShiftId: shiftE,
@@ -2499,7 +2516,8 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
       })).body.data.id as string
       await seedDispatchFlow(token, orgId)
       const scheduleGroupId = await seedScheduleGroup(orgId)
-      const create = await postJson('/api/attendance/schedule-dispatch-requests', token, orgId, {
+      // The worker files their own dispatch, so the admin who later decides it did not file it.
+      const create = await postJson('/api/attendance/schedule-dispatch-requests', await mintToken(`${orgId}-worker`, orgId), orgId, {
         userId: `${orgId}-worker`,
         targetScheduleGroupId: scheduleGroupId,
         targetShiftId: shiftId,
@@ -2636,7 +2654,7 @@ describeDb('W3 shift-segments writer matrix (real DB, route-level)', () => {
       await insertShadowRolloutRow(orgS)
 
       const cursor = await approvalCursor(requestId)
-      const approve = await postJson(`/api/attendance/requests/${requestId}/approve`, requesterToken, orgS, {
+      const approve = await postJson(`/api/attendance/requests/${requestId}/approve`, await mintToken(randomUUID(), orgS), orgS, {
         comment: 'go',
         operationId: randomUUID(),
         expectedApprovalVersion: cursor.version,

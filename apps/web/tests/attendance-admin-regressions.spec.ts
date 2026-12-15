@@ -7291,14 +7291,16 @@ describe('Attendance admin regressions', () => {
     section.querySelector<HTMLButtonElement>('[data-attendance-schedule-dispatch-create]')!.click()
     await flushUi(8)
 
-    const createCall = vi.mocked(apiFetch).mock.calls.find(([input, init]) =>
+    const createCalls = vi.mocked(apiFetch).mock.calls.filter(([input, init]) =>
       String(input).includes('/api/attendance/schedule-dispatch-requests')
       && String((init as { method?: string } | undefined)?.method || '').toUpperCase() === 'POST'
     )
-    expect(createCall).toBeTruthy()
+    expect(createCalls).toHaveLength(1)
+    const createCall = createCalls[0]
     const createUrl = new URL(String(createCall![0]), 'http://localhost')
     expect(createUrl.pathname).toBe('/api/attendance/schedule-dispatch-requests')
     expect(createUrl.search).toBe('')
+    // The first and only create request already carries the operation id.
     expect(JSON.parse(String((createCall![1] as RequestInit).body))).toEqual({
       userId: 'user-dispatch',
       targetScheduleGroupId: 'sg-dispatch',
@@ -7308,6 +7310,7 @@ describe('Attendance admin regressions', () => {
       slotIndex: 1,
       approvalFlowId: 'flow-dispatch-active',
       reason: 'Cover Branch A',
+      operationId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
     })
   })
 

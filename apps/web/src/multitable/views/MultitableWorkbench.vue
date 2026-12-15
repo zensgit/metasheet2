@@ -381,6 +381,12 @@
             :selected-ids="handoffSelection" :labels="gridSelectionLabels" :is-zh="isZh"
             @open-record="openRecord" @changed="grid.loadViewData(grid.page.value.offset)"
           />
+          <StockPreparationYidaTargets
+            v-if="canOpenYidaTargets"
+            :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
+            :sheet-id="workbench.activeSheetId.value" :fields="scopedGridFields" :views="visibleWorkbenchViews"
+            :selected-ids="handoffSelection" :labels="gridSelectionLabels"
+          />
           <MetaBatchPush
             v-if="canSubmitApproval"
             :key="JSON.stringify(['batch-push', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
@@ -1111,6 +1117,7 @@ import { subscribeToMultitableCommentSheetRealtime } from '../realtime/comments-
 import MetaSheetViewRail from '../components/MetaSheetViewRail.vue'
 import MetaToolbar from '../components/MetaToolbar.vue'
 import MetaGridTable from '../components/MetaGridTable.vue'
+import StockPreparationYidaTargets from '../../components/integration/stockPreparation/StockPreparationYidaTargets.vue'
 import StockPrepRowHandoffs from '../components/StockPrepRowHandoffs.vue'
 import MetaExportDialog, { type ExportConfirmPayload } from '../components/MetaExportDialog.vue'
 import MetaCopySheetDialog from '../components/MetaCopySheetDialog.vue'
@@ -2369,6 +2376,10 @@ const linkedHandoffId = computed(() => {
   return typeof value === 'string' ? value : ''
 })
 const canReadRowHandoffs = computed(() => capabilitySource.value?.stockPreparationRowHandoffs === true)
+const canOpenYidaTargets = computed(() => activeViewType.value === 'grid' && caps.canExport.value
+  && auth.hasPermission?.('integration:admin') === true
+  && (canReadRowHandoffs.value || capabilitySource.value?.stockPreparationManualRowsFilter === true
+    || scopedAllFields.value.some(field => (field.property?.stockPreparation as { key?: boolean } | undefined)?.key === true)))
 const recordViewDenied = computed(() =>
   viewLoadError.value?.kind === 'denied' && !showDashboardView.value && activeViewType.value !== 'form',
 )

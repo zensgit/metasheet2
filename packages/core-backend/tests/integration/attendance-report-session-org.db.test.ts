@@ -246,6 +246,13 @@ describe('AOI-2 record writes through HTTP and PostgreSQL', () => {
       expect(minted.status).toBe(200)
       return { orgId, userId, token: minted.body.token as string }
     }
+    // #7134: a party to a request (its employee or whoever filed it) cannot decide it, so a second
+    // admin member of the case org approves.
+    async function caseDecider(orgId: string) {
+      const decider = await caseMember(orgId)
+      await pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')", [decider.userId])
+      return decider
+    }
     async function requestActor() {
       // Use a legacy-posture org unique to this case. Cleanup knows the key even
       // if setup throws between inserting a user and inserting its rule.
@@ -337,7 +344,8 @@ describe('AOI-2 record writes through HTTP and PostgreSQL', () => {
       expect(created.status, created.body.error?.code).toBe(201)
       const id = created.body.data.request.id
       await pool.query("UPDATE attendance_requests SET metadata = metadata - 'timezoneContextV1' WHERE id = $1", [id])
-      const approve = () => fixture.request('/api/attendance/requests/' + id + '/approve', actor.token, {})
+      const decider = await caseDecider(actor.orgId)
+      const approve = () => fixture.request('/api/attendance/requests/' + id + '/approve', decider.token, {})
       const events = () => pool.query('SELECT event_type, timezone FROM attendance_events WHERE org_id = $1 AND user_id = $2',
         [actor.orgId, actor.userId])
       await withoutDefault(actor.orgId, async () => {
@@ -369,7 +377,8 @@ describe('AOI-2 record writes through HTTP and PostgreSQL', () => {
         })
         const created = await fixture.request('/api/attendance/punch', actor.token, { eventType: 'check_in', meta: { outdoor: true } })
         expect(created.status, created.body.error?.code).toBe(202)
-        const approve = () => fixture.request('/api/attendance/requests/' + created.body.data.request.id + '/approve', actor.token, {})
+        const decider = await caseDecider(actor.orgId)
+        const approve = () => fixture.request('/api/attendance/requests/' + created.body.data.request.id + '/approve', decider.token, {})
         await withoutDefault(actor.orgId, async () => {
           expectRequired(await approve())
           expect((await pool.query('SELECT id FROM attendance_events WHERE org_id = $1', [actor.orgId])).rows).toEqual([])
@@ -413,7 +422,8 @@ describe('AOI-2 record writes through HTTP and PostgreSQL', () => {
       const id = created.body.data.request.id
       const consent = await fixture.request('/api/attendance/shift-swap-requests/' + id + '/accept', subject.token, {})
       expect(consent.status, consent.body.error?.code).toBe(200)
-      const approve = () => fixture.request('/api/attendance/requests/' + id + '/approve', actor.token, {})
+      const decider = await caseDecider(actor.orgId)
+      const approve = () => fixture.request('/api/attendance/requests/' + id + '/approve', decider.token, {})
       await withoutDefault(actor.orgId, async () => {
         // Both active source assignments must exist for a swap. The timezone
         // source-change prefix checks them before the approval adapter executes.
@@ -440,13 +450,16 @@ describe('AOI-2 record writes through HTTP and PostgreSQL', () => {
       const group = randomUUID()
       await pool.query("INSERT INTO attendance_schedule_groups (id, org_id, name, code, source, is_active) VALUES ($1, $2, 'fixture', 'fixture', 'manual', true)",
         [group, actor.orgId])
+      // #7134: filing for another employee needs an operation ID.
       const created = await fixture.request('/api/attendance/schedule-dispatch-requests', actor.token, {
+        operationId: randomUUID(),
         userId: subject.userId, targetScheduleGroupId: group, targetShiftId: shift, startDate: firstDate, endDate: firstDate,
       })
       expect(created.status, created.body.error?.code).toBe(201)
       const id = created.body.data.request.id
+      const decider = await caseDecider(actor.orgId)
       await withoutDefault(actor.orgId, async () => {
-        const approved = await fixture.request('/api/attendance/requests/' + id + '/approve', actor.token, {})
+        const approved = await fixture.request('/api/attendance/requests/' + id + '/approve', decider.token, {})
         expect(approved.status, approved.body.error?.code).toBe(200)
         expect(approved.body.data.status).toBe('approved')
         const assignments = await pool.query('SELECT user_id FROM attendance_shift_assignments WHERE org_id = $1 AND producer_ref_id = $2 AND is_active',

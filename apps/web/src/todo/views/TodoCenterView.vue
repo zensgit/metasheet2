@@ -472,6 +472,8 @@ const visibleGroups = computed<TodoGroup[]>(() => {
 })
 
 function applyResult(response: TodoItemsResponse | null): void {
+  // A failed refresh also hides the row. Keep an already settled write's notice.
+  if (response?.sources.task !== 'ok' && !notice.value) reset()
   if (response === null) {
     // The aggregation endpoint itself threw (a bug in the aggregator, not a per-source outage —
     // `routes/todo.ts` reserves 500 for exactly that case) or the read never reached the server.
@@ -555,7 +557,13 @@ async function refresh(): Promise<void> {
       })
       if (!current()) return
       incomplete.value = more.incomplete
-      applyTasks(more.items)
+      if (more.denied) {
+        const sources = { ...result.sources }
+        delete sources.task
+        applyResult({ items: others, sources })
+      } else {
+        applyTasks(more.items)
+      }
     } else {
       applyResult(result)
     }

@@ -94,11 +94,11 @@ jobs:
         id: walk
         env:
           PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/apps/web/verification-output/_tasks-fullstack/report.json
-        run: pnpm --filter @metasheet/web exec playwright test --config playwright.tasks-fullstack.config.ts --reporter=list,json
+        run: pnpm --filter @metasheet/web exec playwright test --config playwright.tasks-fullstack.config.ts --reporter=json > "$OUTPUT/walk.log" 2>&1
       - name: Verify single-attempt results and prepare safe diagnostics
         if: always()
         env:
-          EXPECTED: '27'
+          EXPECTED: '39'
         run: node apps/web/fullstack-verification/report.mjs
       # summary.json includes only service log counts and filtered failure traces.
       # Raw traces, logs and storage state can contain login requests or session data.

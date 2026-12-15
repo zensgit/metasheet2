@@ -1358,3 +1358,22 @@ INSERT 现在**显式**写 `visibility_scope`,取值来自共享常量
 
 无论选哪条,接线那一批都必须同时把两件休眠守卫从「零调用方 / reach=0」升级成「恰好 N 个被点名的调用方 /
 只有被点名入口能 reach」,否则守卫要么在接线当天变成永久红,要么被顺手删掉。
+
+
+## Erratum 2026-12-10 — the requester is not seated in their own cancel round (PR #7134)
+
+**Provenance.** The cancel-round seat set is read from the original request's `approve` records (step 7 of the
+creation-time guard order, §3.4). PR #7134 adds one exception, ruled by the owner on 2026-12-09 (「照推荐」, given
+after a list of recommendations; this is its cancel-round item): the user who starts a cancel round is not seated
+in it.
+
+**Rule.**
+
+- (a) When the seat set is read, a seat that would be the cancel-round requester is dropped.
+- (b) If no seat remains, start answers 409 `CANCEL_ROUND_NO_ELIGIBLE_APPROVER` — the same code as step 9; no new
+  code is minted.
+- (c) Deciding is checked again at decision time: the requester of a cancel round gets 403
+  `APPROVAL_ASSIGNMENT_REQUIRED` on it.
+
+Everything else in this lock — the `system:` drop, the delegation restore, seat qualification and the ordering
+rulings — is unchanged.

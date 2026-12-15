@@ -2855,7 +2855,13 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // (`resolveApprovalListSourceOptions` is that mapping, shared with the tab badge counts.)
       const effectiveSource = resolveApprovalListSourceOptions(rawSourceSystem, tabProvided)
 
+      const attendanceOrgId = workflowKey === 'attendance.request' ? req.authenticatedTenantId?.trim() : undefined
+      if (workflowKey === 'attendance.request' && !attendanceOrgId) {
+        res.status(403).json(approvalErrorResponse('SESSION_ORG_REQUIRED', 'Authenticated organization not found'))
+        return
+      }
       const result = await bridgeService.listApprovals({
+        attendanceOrgId,
         sourceSystem: effectiveSource.sourceSystem,
         status,
         workflowKey,

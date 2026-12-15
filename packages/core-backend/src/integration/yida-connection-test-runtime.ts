@@ -30,7 +30,7 @@ export type YidaConnectionTestSavedInput = Readonly<{
 export type YidaConnectionTestInput = YidaConnectionTestCandidateInput | YidaConnectionTestSavedInput
 export type YidaConnectionTestOutcome = 'ok' | 'upstream_rejected' | 'unreachable' | 'timeout'
 export type YidaFormReadOutcome = 'ok' | 'upstream_rejected' | 'unreachable' | 'timeout' | 'not_attempted'
-export type YidaFormFieldDefinition = Readonly<{ fieldId: string; label: string; componentName: string; parentId: string | null }>
+export type YidaFormFieldDefinition = Readonly<{ fieldId: string; label: string; componentName: string; parentId: string | null; required?: true }>
 /** Issue #7062: why DingTalk refused the field read. Values-free: a closed category, the HTTP status and the DingTalk
  * error code identifiers only (never the upstream message, a credential, the token or a form identifier). */
 export type YidaFormReadRejectionCategory = 'permission_denied' | 'auth_failed' | 'invalid_request' | 'not_found'
@@ -254,13 +254,16 @@ function formReceipt(value: unknown): { outcome: 'ok' | 'upstream_rejected' | 'u
       if (!Array.isArray(list) || types.isProxy(list) || !Object.isFrozen(list) || list.length > MAX_FORM_FIELDS) fail('UNAVAILABLE')
       const seen = new Set<string>()
       fields = list.map(item => {
-        const field = record(item, ['fieldId', 'label', 'componentName', 'parentId'])
+        const keys = ['fieldId', 'label', 'componentName', 'parentId']
+        const field = record(item, [...keys, 'required'], keys)
+        if (Object.hasOwn(field, 'required') && field.required !== true) fail('UNAVAILABLE')
         if (typeof field.fieldId !== 'string' || !FIELD_ID.test(field.fieldId) || seen.has(field.fieldId)
           || typeof field.componentName !== 'string' || !COMPONENT.test(field.componentName)
           || typeof field.label !== 'string' || field.label.length > 256 || /[\u0000-\u001f\u007f-\u009f]/u.test(field.label)
           || (field.parentId !== null && (typeof field.parentId !== 'string' || !FIELD_ID.test(field.parentId)))) fail('UNAVAILABLE')
         seen.add(field.fieldId)
-        return Object.freeze({ fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId as string | null })
+        return Object.freeze({ fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId as string | null,
+          ...(field.required === true ? { required: true as const } : {}) })
       })
     }
     return { outcome: row.outcome as 'ok' | 'upstream_rejected' | 'unreachable',
@@ -312,7 +315,7 @@ const writableComponents = new Map<string, string>([
   ['TextField', 'text'], ['TextareaField', 'text'], ['NumberField', 'number'],
   ['SelectField', 'select'], ['RadioField', 'radio'],
 ])
-type VerifiedFormRead = { fingerprint: string; controlsByFieldId: ReadonlyMap<string, string> }
+type VerifiedFormRead = { at: number; requiredIds: readonly string[]; fingerprint: string; controlsByFieldId: ReadonlyMap<string, string> }
 type VerifiedConnection = { fingerprint: string; at: number }
 type Registration = { closed: boolean; createProbe: YidaConnectionTestRuntimeBinding['createConnectionProbe']; runs: Set<Run>;
   verifiedFormRead?: VerifiedFormRead; verifiedConnection?: VerifiedConnection; draining?: Promise<void> }
@@ -525,7 +528,8 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
             if (formFieldsEnabled()) {
               // Bind the controls to the material resolved for this form, including saved connections.
               state.verifiedFormRead = {
-                fingerprint: formReadFingerprint(actor, { commandId, material: credentials }, formTarget),
+                requiredIds: formRead.fields.filter(f => f.required && f.parentId === null).map(f => f.fieldId),
+                at: Date.now(), fingerprint: formReadFingerprint(actor, { commandId, material: credentials }, formTarget),
                 controlsByFieldId,
               }
               // Only a newly tested candidate may be saved or replace a named connection.
@@ -578,7 +582,7 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
     test(actor: YidaConnectionTestActor, input: YidaConnectionTestInput, options: { signal?: AbortSignal } = {}) { return execute(actor, input, options) },
     // Host-only check against an already captured initialization input. Nothing from the
     // browser claims that its fields were read, and sealing performs no additional probe.
-    hasVerifiedFormRead(actor: YidaConnectionTestActor, input: YidaInitializationInput): boolean {
+    hasVerifiedFormRead(actor: YidaConnectionTestActor, input: YidaInitializationInput, forSettings = false): boolean {
       const verified = active?.verifiedFormRead
       if (!verified || terminal || active?.closed) return false
       try {
@@ -586,8 +590,20 @@ export function createYidaConnectionTestRuntime(dependencies: YidaConnectionTest
         const config = (input.draft as { config?: {
           target?: { appType?: unknown; formUuid?: unknown }
           fieldMap?: Array<{ target?: unknown; type?: unknown }>
-          fieldCatalog?: Array<{ id?: unknown; control?: unknown }>
+          fieldCatalog?: Array<{ id?: unknown; control?: unknown; required?: unknown }>
         } }).config
+        if (forSettings) {
+          // A settings save needs the full current text/number catalogue, including unmapped components.
+          // Absence of a required flag still needs an explicit review. A known required field cannot be dropped.
+          const age = Date.now() - verified.at
+          if (readEnablement() !== 'true' || !formFieldsEnabled() || !savedEnabled() || age < 0 || age > 15 * 60 * 1000 || !Array.isArray(config?.fieldCatalog)) return false
+          for (const id of verified.requiredIds) {
+            if (!config.fieldCatalog.some(field => field?.id === id && field.required === true)) return false
+          }
+          for (const [key, control] of verified.controlsByFieldId) {
+            if ((control === 'text' || control === 'number') && !config.fieldCatalog.some(field => field?.id === key)) return false
+          }
+        }
         const candidate = captureInput({
           commandId: input.commandId, mode: 'candidate', material: { appKey: material.appKey, appSecret: material.appSecret },
           form: { appType: config?.target?.appType, formUuid: config?.target?.formUuid, systemToken: material.systemToken, userId: material.userId },

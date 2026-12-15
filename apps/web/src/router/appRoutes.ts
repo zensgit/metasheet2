@@ -1,3 +1,4 @@
+import { useFeatureFlags } from '../stores/featureFlags'
 import type { RouteRecordRaw } from 'vue-router'
 import { AppRouteNames, ROUTE_PATHS } from './types'
 import { ATTENDANCE_RECORDS_PATH, ATTENDANCE_RECORDS_REDIRECT_TARGET } from './attendanceRecordsRedirect'
@@ -388,6 +389,17 @@ export const appRoutes: RouteRecordRaw[] = [
     name: 'todo-center',
     component: () => import('../todo/views/TodoCenterView.vue'),
     meta: { title: 'Todo Center', titleZh: '待办中心', requiresAuth: true, permissionsAnyOf: ['approvals:read', 'tasks:read'] }
+  },
+  {
+    path: '/approvals/attendance',
+    name: 'approval-attendance',
+    beforeEnter: to => useFeatureFlags().hasFeature('attendanceApprovalCenter') || {
+      name: 'attendance',
+      query: { section: 'attendance-overview-requests', ...(to.query.requestId ? { requestId: to.query.requestId } : {}) },
+      replace: true,
+    },
+    component: () => import('../views/approval/AttendanceApprovalWorkspace.vue'),
+    meta: { title: 'Attendance approvals', titleZh: '考勤审批', requiresAuth: true, requiredFeature: 'attendance' },
   },
   {
     path: '/approvals/new/:templateId',

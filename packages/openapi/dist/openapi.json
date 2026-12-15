@@ -3789,6 +3789,21 @@
           "user_id": {
             "type": "string"
           },
+          "user_name": {
+            "type": "string",
+            "nullable": true,
+            "description": "Employee display name when available in request detail."
+          },
+          "delegate_id": {
+            "type": "string",
+            "nullable": true,
+            "description": "Identified creation actor on a delegated request."
+          },
+          "delegate_name": {
+            "type": "string",
+            "nullable": true,
+            "description": "Organization member name for the creation actor."
+          },
           "org_id": {
             "type": "string"
           },
@@ -25526,7 +25541,7 @@
       "x-plugin": "plugin-attendance",
       "post": {
         "summary": "Create attendance adjustment request",
-        "description": "Supplied timestamps on a fresh request must identify an absolute instant with Z or an explicit UTC offset.\nLocal times without an offset, DST gaps, and unresolved DST folds are rejected.\nThe server resolves and freezes the target shift context; a client fingerprint is an optional\noptimistic concurrency check, never an authority to select a timezone.\nExisting sealed idempotent requests replay before fresh-input validation.\n",
+        "description": "Supplied timestamps on a fresh request must identify an absolute instant with Z or an explicit UTC offset.\nLocal times without an offset, DST gaps, and unresolved DST folds are rejected.\nThe server resolves and freezes the target shift context; a client fingerprint is an optional\noptimistic concurrency check, never an authority to select a timezone.\nExisting sealed idempotent requests replay before fresh-input validation.\nThe organization write posture determines whether an operation identifier is required or rejected;\na null-ID request follows the legacy path only where that posture allows it.\n",
         "security": [
           {
             "bearerAuth": []
@@ -25539,6 +25554,16 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Stable identifier for retries of one create operation."
+                  },
+                  "operation_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Alias for operationId; both aliases must match when supplied."
+                  },
                   "workDate": {
                     "type": "string",
                     "format": "date",
@@ -25775,6 +25800,24 @@
                     "data": {
                       "type": "object",
                       "properties": {
+                        "requestSnapshot": {
+                          "description": "Present when the write produced a calculation snapshot.",
+                          "type": "object",
+                          "required": [
+                            "version",
+                            "fingerprint"
+                          ],
+                          "properties": {
+                            "version": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "fingerprint": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            }
+                          }
+                        },
                         "request": {
                           "$ref": "#/components/schemas/AttendanceRequest"
                         }
@@ -25937,6 +25980,148 @@
         }
       }
     },
+    "/api/attendance/approval-inbox": {
+      "x-plugin": "plugin-attendance",
+      "get": {
+        "summary": "List attendance requests for the employee, approval seat, administrator, or dispatch scope",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "tab",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "processed",
+                "mine",
+                "dispatch"
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          },
+          {
+            "in": "query",
+            "name": "orgId",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Must match the authenticated organization."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of attendance requests in the authenticated organization",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "data": {
+                      "type": "object",
+                      "required": [
+                        "items",
+                        "total"
+                      ],
+                      "properties": {
+                        "total": {
+                          "type": "integer"
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "id",
+                              "request_type",
+                              "work_date",
+                              "user_id",
+                              "user_name"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "format": "uuid"
+                              },
+                              "request_type": {
+                                "type": "string"
+                              },
+                              "work_date": {
+                                "type": "string",
+                                "format": "date"
+                              },
+                              "user_id": {
+                                "type": "string"
+                              },
+                              "user_name": {
+                                "type": "string",
+                                "nullable": true,
+                                "description": "Display name of the employee on this request."
+                              },
+                              "delegate_id": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "delegate_name": {
+                                "type": "string",
+                                "nullable": true
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid inbox tab or pagination"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "description": "Attendance inbox or effective permissions temporarily unavailable"
+          }
+        }
+      }
+    },
     "/api/attendance/requests/{id}": {
       "x-plugin": "plugin-attendance",
       "get": {
@@ -25970,6 +26155,45 @@
                     "data": {
                       "type": "object",
                       "properties": {
+                        "requestSnapshot": {
+                          "type": "object",
+                          "required": [
+                            "version",
+                            "fingerprint"
+                          ],
+                          "properties": {
+                            "version": {
+                              "type": "integer"
+                            },
+                            "fingerprint": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            }
+                          }
+                        },
+                        "canWithdrawDispatch": {
+                          "type": "boolean",
+                          "description": "Current viewer has dispatch scope on this pending request."
+                        },
+                        "approvalStep": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "approvalCursor": {
+                          "type": "object",
+                          "required": [
+                            "version",
+                            "node"
+                          ],
+                          "properties": {
+                            "version": {
+                              "type": "integer"
+                            },
+                            "node": {
+                              "type": "string"
+                            }
+                          }
+                        },
                         "request": {
                           "$ref": "#/components/schemas/AttendanceRequest"
                         }
@@ -25993,6 +26217,7 @@
       },
       "put": {
         "summary": "Update a pending attendance request",
+        "description": "With operationId, the current request snapshot version and fingerprint are required. Reuse the same identifier and body for a retry.",
         "security": [
           {
             "bearerAuth": []
@@ -26015,6 +26240,31 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "operation_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Alias for operationId; both aliases must match when supplied."
+                  },
+                  "expectedSnapshotVersion": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expected_snapshot_version": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expectedSnapshotFingerprint": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "expected_snapshot_fingerprint": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
                   "workDate": {
                     "type": "string",
                     "format": "date"
@@ -26113,6 +26363,24 @@
                     "data": {
                       "type": "object",
                       "properties": {
+                        "requestSnapshot": {
+                          "description": "Present when the write produced a calculation snapshot.",
+                          "type": "object",
+                          "required": [
+                            "version",
+                            "fingerprint"
+                          ],
+                          "properties": {
+                            "version": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "fingerprint": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            }
+                          }
+                        },
                         "request": {
                           "$ref": "#/components/schemas/AttendanceRequest"
                         }
@@ -26191,6 +26459,49 @@
             }
           }
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "operation_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Alias for operationId; both aliases must match when supplied."
+                  },
+                  "expectedSnapshotVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expected_snapshot_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expectedSnapshotFingerprint": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "expected_snapshot_fingerprint": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "comment": {
+                    "type": "string"
+                  },
+                  "metadata": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "OK",
@@ -26243,6 +26554,7 @@
       "x-plugin": "plugin-attendance",
       "post": {
         "summary": "Approve attendance request",
+        "description": "When operationId is supplied, expectedApprovalVersion and expectedApprovalNode are required for ordinary approval decisions. Retry with the same identifier and body.",
         "security": [
           {
             "bearerAuth": []
@@ -26259,24 +26571,44 @@
           }
         ],
         "requestBody": {
-          "required": true,
+          "required": false,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "properties": {
-                  "comment": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "operation_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Alias for operationId; both aliases must match when supplied."
+                  },
+                  "expectedApprovalVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expected_approval_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expectedApprovalNode": {
+                    "type": "string"
+                  },
+                  "expected_approval_node": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Required rejection note shown back to the requester."
+                    "maxLength": 128
+                  },
+                  "comment": {
+                    "type": "string"
                   },
                   "metadata": {
                     "type": "object"
                   }
-                },
-                "required": [
-                  "comment"
-                ]
+                }
               }
             }
           }
@@ -26330,6 +26662,7 @@
       "x-plugin": "plugin-attendance",
       "post": {
         "summary": "Reject attendance request",
+        "description": "When operationId is supplied, expectedApprovalVersion and expectedApprovalNode are required for ordinary approval decisions. Retry with the same identifier and body.",
         "security": [
           {
             "bearerAuth": []
@@ -26346,19 +26679,48 @@
           }
         ],
         "requestBody": {
-          "required": false,
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "properties": {
-                  "comment": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "operation_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Alias for operationId; both aliases must match when supplied."
+                  },
+                  "expectedApprovalVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expected_approval_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expectedApprovalNode": {
                     "type": "string"
+                  },
+                  "expected_approval_node": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "comment": {
+                    "type": "string",
+                    "minLength": 1
                   },
                   "metadata": {
                     "type": "object"
                   }
-                }
+                },
+                "required": [
+                  "comment"
+                ]
               }
             }
           }
@@ -26420,6 +26782,7 @@
       "x-plugin": "plugin-attendance",
       "post": {
         "summary": "Cancel attendance request",
+        "description": "Send the latest request snapshot for a guarded cancellation; when no snapshot exists use version 0 and a 64-character zero fingerprint. Reuse the operation identifier and body for a retry.",
         "security": [
           {
             "bearerAuth": []
@@ -26442,6 +26805,31 @@
               "schema": {
                 "type": "object",
                 "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "operation_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Alias for operationId; both aliases must match when supplied."
+                  },
+                  "expectedSnapshotVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expected_snapshot_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expectedSnapshotFingerprint": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "expected_snapshot_fingerprint": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
                   "comment": {
                     "type": "string"
                   },
@@ -26491,6 +26879,12 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "description": "Write posture or operation envelope rejected"
           }
         }
       }
@@ -26499,7 +26893,7 @@
       "x-plugin": "plugin-attendance",
       "post": {
         "summary": "Create a shift-swap request",
-        "description": "Creates the shift-swap approval envelope and counterparty-consent record. Final schedule mutation is handled by a later approval-finalization slice.",
+        "description": "Creates the shift-swap approval envelope and counterparty-consent record. Final schedule mutation is handled by a later approval-finalization slice. The organization write posture determines whether an operation identifier is required or rejected; a null-ID request follows the legacy path only where allowed.",
         "security": [
           {
             "bearerAuth": []
@@ -26511,7 +26905,47 @@
             "application/json": {
               "schema": {
                 "type": "object",
+                "allOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "requesterAssignmentId"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "requester_assignment_id"
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "counterpartyAssignmentId"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "counterparty_assignment_id"
+                        ]
+                      }
+                    ]
+                  }
+                ],
                 "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Stable identifier for retries of one create operation."
+                  },
+                  "operation_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Alias for operationId; both aliases must match when supplied."
+                  },
                   "requesterAssignmentId": {
                     "type": "string",
                     "description": "Published single-day manual assignment owned by the requester."
@@ -26538,11 +26972,7 @@
                     "type": "string",
                     "description": "Compatibility snake_case alias for approvalFlowId."
                   }
-                },
-                "required": [
-                  "requesterAssignmentId",
-                  "counterpartyAssignmentId"
-                ]
+                }
               }
             }
           }
@@ -26561,6 +26991,24 @@
                     "data": {
                       "type": "object",
                       "properties": {
+                        "requestSnapshot": {
+                          "description": "Present when the write produced a calculation snapshot.",
+                          "type": "object",
+                          "required": [
+                            "version",
+                            "fingerprint"
+                          ],
+                          "properties": {
+                            "version": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "fingerprint": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            }
+                          }
+                        },
                         "request": {
                           "$ref": "#/components/schemas/AttendanceRequest"
                         },
@@ -26764,6 +27212,7 @@
       "x-plugin": "plugin-attendance",
       "post": {
         "summary": "Accept counterparty consent for a shift-swap request",
+        "description": "Consent uses a server-defined identity; supplied approval cursor fields are accepted but do not guard the consent action. Reuse the operation identifier and body for a retry.",
         "security": [
           {
             "bearerAuth": []
@@ -26779,6 +27228,51 @@
             }
           }
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "operation_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Alias for operationId; both aliases must match when supplied."
+                  },
+                  "expectedApprovalVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expected_approval_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expectedApprovalNode": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "expected_approval_node": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "comment": {
+                    "type": "string"
+                  },
+                  "metadata": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "OK",
@@ -26825,6 +27319,7 @@
       "x-plugin": "plugin-attendance",
       "post": {
         "summary": "Reject counterparty consent for a shift-swap request",
+        "description": "Consent uses a server-defined identity; supplied approval cursor fields are accepted but do not guard the consent action. Reuse the operation identifier and body for a retry.",
         "security": [
           {
             "bearerAuth": []
@@ -26840,6 +27335,51 @@
             }
           }
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "operation_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Alias for operationId; both aliases must match when supplied."
+                  },
+                  "expectedApprovalVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expected_approval_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expectedApprovalNode": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "expected_approval_node": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "comment": {
+                    "type": "string"
+                  },
+                  "metadata": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "OK",
@@ -26886,6 +27426,7 @@
       "x-plugin": "plugin-attendance",
       "post": {
         "summary": "Cancel a pending shift-swap request",
+        "description": "Send the latest request snapshot for a guarded cancellation; when no snapshot exists use version 0 and a 64-character zero fingerprint. Reuse the operation identifier and body for a retry.",
         "security": [
           {
             "bearerAuth": []
@@ -26901,6 +27442,49 @@
             }
           }
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "operation_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Alias for operationId; both aliases must match when supplied."
+                  },
+                  "expectedSnapshotVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expected_snapshot_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expectedSnapshotFingerprint": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "expected_snapshot_fingerprint": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "comment": {
+                    "type": "string"
+                  },
+                  "metadata": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "OK",
@@ -26936,6 +27520,12 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "description": "Write posture or operation envelope rejected"
           }
         }
       }
@@ -26944,7 +27534,7 @@
       "x-plugin": "plugin-attendance",
       "post": {
         "summary": "Create a schedule-dispatch request",
-        "description": "Creates the schedule_dispatch approval envelope and dispatch detail. It does not write schedule assignments or membership rows until final approval.",
+        "description": "Creates the schedule_dispatch approval envelope and dispatch detail. It does not write schedule assignments or membership rows until final approval. The organization write posture determines whether an operation identifier is required or rejected; a null-ID request follows the legacy path only where allowed.",
         "security": [
           {
             "bearerAuth": []
@@ -27016,6 +27606,16 @@
                   }
                 ],
                 "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Stable identifier for retries of one create operation."
+                  },
+                  "operation_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Alias for operationId; both aliases must match when supplied."
+                  },
                   "userId": {
                     "type": "string",
                     "description": "Dispatched employee user id."
@@ -27102,6 +27702,24 @@
                     "data": {
                       "type": "object",
                       "properties": {
+                        "requestSnapshot": {
+                          "description": "Present when the write produced a calculation snapshot.",
+                          "type": "object",
+                          "required": [
+                            "version",
+                            "fingerprint"
+                          ],
+                          "properties": {
+                            "version": {
+                              "type": "integer",
+                              "minimum": 1
+                            },
+                            "fingerprint": {
+                              "type": "string",
+                              "pattern": "^[0-9a-f]{64}$"
+                            }
+                          }
+                        },
                         "request": {
                           "$ref": "#/components/schemas/AttendanceRequest"
                         },
@@ -27343,7 +27961,7 @@
       "x-plugin": "plugin-attendance",
       "post": {
         "summary": "Cancel a pending schedule-dispatch request",
-        "description": "Cancels the approval envelope and marks the dispatch detail cancelled. Published assignment reversal is out of scope for D2.",
+        "description": "Cancels the approval envelope and marks the dispatch detail cancelled. Published assignment reversal is out of scope for D2. Send the latest request snapshot for a guarded cancellation; when no snapshot exists use version 0 and a 64-character zero fingerprint. Reuse the operation identifier and body for a retry.",
         "security": [
           {
             "bearerAuth": []
@@ -27359,6 +27977,49 @@
             }
           }
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "operationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "operation_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Alias for operationId; both aliases must match when supplied."
+                  },
+                  "expectedSnapshotVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expected_snapshot_version": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expectedSnapshotFingerprint": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "expected_snapshot_fingerprint": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "comment": {
+                    "type": "string"
+                  },
+                  "metadata": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "OK",
@@ -27394,6 +28055,12 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "description": "Write posture or operation envelope rejected"
           }
         }
       }

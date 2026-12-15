@@ -2777,6 +2777,21 @@ describeIfDatabase('cancel-round product entry phase A — attendance-side route
           },
         ])
 
+        // A requester who is no longer a member of this organization is listed by id only.
+        await pool().query("DELETE FROM user_orgs WHERE user_id = $1 AND org_id = 'default'", [employeeA])
+        try {
+          const departed = await listPending(seated.token)
+          expect(departed.status, departed.text).toBe(200)
+          expect(departed.json.data.items.map((item: { requesterUserId: string; requesterName: string | null }) =>
+            [item.requesterUserId, item.requesterName])).toEqual([[employeeB, null], [employeeA, null]])
+        } finally {
+          await pool().query(
+            `INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, 'default', TRUE)
+             ON CONFLICT (user_id, org_id) DO UPDATE SET is_active = TRUE`,
+            [employeeA],
+          )
+        }
+
         const firstPage = await listPending(seated.token, '?pageSize=1')
         expect(firstPage.json.data.total).toBe(2)
         expect(roundIdsOf(firstPage)).toEqual([roundB.roundId])

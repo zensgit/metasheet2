@@ -264,6 +264,21 @@ test('update expected instance is separately admitted, not silently borrowed fro
   inconclusive(h.compare({ expectedInstanceId: null }), 'INSTANCE_UNRESOLVED')
 })
 
+test('#7251: a source-only identity is never inferred from a five-field match or an unknown instance', async () => {
+  const h = await fixture()
+  h.config.businessKey = ['idempotencyKey']
+  h.config.emptyKeyFields = []
+  h.config.fieldMap = h.config.fieldMap.slice(0, 5)
+  h.config.fieldCatalog = h.config.fieldCatalog.slice(0, 5)
+  h.row.idempotencyKey = 'a'.repeat(64)
+  fullMatch(h.compare(), 5)
+  const observation = h.observation()
+  observation.formData.componentCode = 'another-part'
+  assertResult(h.compare({ observation }), { status: 'observed_mismatch', comparedFieldCount: 5, matchedFieldCount: 4,
+    mismatchedFieldCount: 1, businessKeyMismatchCount: 0, reasonCodes: ['FIELD_MISMATCH'] })
+  inconclusive(h.compare({ expectedInstanceId: null }), 'INSTANCE_UNRESOLVED')
+})
+
 test('unknown instance, absent observation, and mismatched instance remain inconclusive with zero counts', async () => {
   const h = await fixture()
   inconclusive(h.compare({ expectedInstanceId: null, observation: null }), 'INSTANCE_UNRESOLVED')

@@ -54,8 +54,10 @@ test.describe('task member', () => {
     await expect(row.getByTestId('tasks-list-item-due')).toHaveText(date)
     await page.reload()
     await expect(row.getByTestId('tasks-list-item-link')).toHaveText(title)
-    await expect(row.getByTestId('tasks-list-item-due')).toHaveText(date)
-    await row.getByTestId('tasks-list-item-due').scrollIntoViewIfNeeded()
+    const due = row.getByTestId('tasks-list-item-due')
+    await expect(due).toHaveText(date)
+    await due.evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' }))
+    await expect(due).toBeInViewport()
     await capture(page, info, 'due-date')
   })
 

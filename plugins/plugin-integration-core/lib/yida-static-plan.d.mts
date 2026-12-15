@@ -210,6 +210,9 @@ export function yidaGeneratedLayout(config: unknown): YidaGeneratedLayout | null
 /** Explicit configs require unique decoded JSON keys and raw decimal fidelity; v1 keeps its finite Number domain. Omitted config retains legacy parsing. */
 export function parseYidaStaticRows(text: string, config?: YidaStaticConfig): YidaStaticRow[]
 export function buildYidaStaticPlan(input: { config: unknown; rows: unknown }): YidaStaticPlan
+/** A validated v2 create config with idempotencyKey reserved for the server-side identity only. */
+export const YIDA_SOURCE_IDENTITY_ALGORITHM: 'yida-source-identity-v1'
+export function yidaUsesSourceIdentity(config: YidaStaticConfig): boolean
 /** The one v2/v3 business-key string: ['yida-protocol-v2', appType, formUuid, pairs sorted by target]. Shared with the ⑦.5 reconciliation. */
 export function yidaProtocolBusinessKey(
   locator: { appType: string; formUuid: string },
