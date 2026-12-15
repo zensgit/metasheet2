@@ -12,6 +12,7 @@ from pathlib import Path, PureWindowsPath
 
 from qian_board import local_board_intent
 from qian_semantics import (
+    PURCHASE_LABELS, PURCHASE_PROMPT,
     board_question, choices_for, decode, inference_prompt,
 )
 
@@ -52,6 +53,15 @@ def completion(reply, model):
     return choice['message']['content'].strip(), usage
 
 
+def compact_495_prompt(labels, prompt):
+    # This provider already enforces one letter with a grammar. Preserve
+    # every choice (including abstention) and the JSON-encoded user data.
+    content = inference_prompt(labels, prompt)
+    if labels is PURCHASE_LABELS and content.startswith(PURCHASE_PROMPT):
+        return 'A未回复 B未完成 Z其他/操作/限定:' + content[len(PURCHASE_PROMPT):]
+    return content
+
+
 class DeepSeek495:
     model = ALIAS
     evidence_alias = ALIAS
@@ -66,7 +76,7 @@ class DeepSeek495:
             raise RuntimeError()
         if slots[0]['is_processing']:
             raise UnsupportedTask('Slot busy')
-        chat = {'messages': [{'role': 'user', 'content': inference_prompt(labels, prompt)}],
+        chat = {'messages': [{'role': 'user', 'content': compact_495_prompt(labels, prompt)}],
                 'chat_template_kwargs': {'enable_thinking': False}}
         rendered = request('/apply-template', chat)['prompt']
         tokens = request('/tokenize', {'content': rendered, 'add_special': False, 'parse_special': True})['tokens']
