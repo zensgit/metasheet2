@@ -50,6 +50,7 @@
  */
 import type { Pool } from '../db/pg'
 import type { SeatedAssignment } from './approval-seat-authorization'
+import { handoffApprovalOrgCondition } from './approval-instance-readability'
 
 export interface ApprovalPendingViewer {
   actorId: string
@@ -145,6 +146,7 @@ export function buildApprovalPendingConditions(
     `a.is_active = TRUE`,
     `i.status = 'pending'`,
     approvalPendingAssigneeMatchCondition('a'),
+    handoffApprovalOrgCondition('i', 1),
     handlerNodeExclusionCondition('i', 'a'),
     attendanceRequestPartyExclusionCondition('i', '$1'),
   ]

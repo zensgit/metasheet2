@@ -1799,12 +1799,15 @@ function expectSecondRoster(el: HTMLElement): void {
 describe('members dialog — first action after an account switch', () => {
   afterEach(() => { localStorage.removeItem('auth_token') })
 
-  it('a silent switch before opening members reloads the reader without opening or reading the old roster', async () => {
+  it('a silent switch before opening members reloads the reader without opening or reading the old roster, then Leave removes the new reader', async () => {
     signIn(TOKEN_A)
     const el = await mountAt('/task-lists/tl_1')
     expect(listReads()).toBe(1)
     expect(h_.membersReply).not.toHaveBeenCalled()
+    expect(h_.getCurrentUserId).toHaveBeenCalledTimes(1)
     serveTwoReaders(true)
+    const newReaderId = deferred<string | null>()
+    h_.getCurrentUserId.mockReturnValueOnce(newReaderId.promise)
     signIn(TOKEN_B)
     await click(el, 'tasks-list-detail-members')
     expect(shown(el, 'tasks-list-members-dialog')).toBeNull()
@@ -1816,6 +1819,17 @@ describe('members dialog — first action after an account switch', () => {
     expect(h_.membersReply).toHaveBeenCalledTimes(1)
     expectSecondRoster(el)
     expect(writes()).toEqual([])
+    expect(dialogControls(el)).toEqual({ add: false, leave: false })
+    expect(h_.getCurrentUserId).toHaveBeenCalledTimes(2)
+    expect(h_.getCurrentUserId.mock.results[1].value).toBe(newReaderId.promise)
+    newReaderId.resolve('u9')
+    await flush()
+    expect(dialogControls(el)).toEqual({ add: false, leave: true })
+    h_.removeMemberReply.mockImplementation(() => jsonResponse(200, { id: 'tl_1', members: [{ userId: 'u8', role: 'owner' }] }))
+    await click(el, 'tasks-list-leave')
+    await click(el, 'tasks-list-leave-confirm-yes')
+    expect(writes().map(([p, i]) => `${i?.method} ${p}`)).toEqual(['DELETE /api/task-lists/tl_1/members/u9'])
+    expect(router!.currentRoute.value.path).toBe('/tasks')
   })
 
   it('does not leave with the previous reader’s member id when confirmation detects a silent switch', async () => {

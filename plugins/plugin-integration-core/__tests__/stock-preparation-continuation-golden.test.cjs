@@ -39,6 +39,11 @@
 // HOW: SCC_CAPTURE on the PR-4 branch with the two `field(...)` lines removed (MACHINE_WRITEBACK_FIELD_IDS
 // emptied) reproduced the previous literals exactly; with the columns, exactly these moved.
 //
+// During a small pull, reparenting a prepared line now carries its prep status to the successor.
+// Only the small apply / dry-run / ledger and archive response digests move. The archive identity,
+// source content and the large plan still pin their original values. Blank predecessors now
+// participate in the versioned replacement too, which changes the small-plan revision.
+//
 // After PR-1 the same legs must reproduce GOLDEN exactly AND the rows the reader returned must carry
 // the record reference (otherwise the identity would be vacuous: nothing would have been attached).
 //
@@ -228,6 +233,12 @@ function seededRecordsApi(scenario, band = 'none') {
     api.rows[index].version = entry.version
     if (entry.createdBy) api.rows[index].createdBy = entry.createdBy
   })
+  api.replaceStockPreparationRecord = async ({ sheetId, predecessorId, expectedVersion, predecessorChanges, data }) => {
+    const predecessor = api.rows.find((row) => row.sheetId === sheetId && row.id === predecessorId)
+    assert.equal(predecessor.version, expectedVersion)
+    await api.patchRecord({ sheetId, recordId: predecessorId, changes: predecessorChanges })
+    return api.createRecord({ sheetId, data })
+  }
   return api
 }
 
@@ -472,18 +483,18 @@ async function observeScenario(harness, scenario, { handle = 'wired', band = 'no
 const GOLDEN = {
   second_pull_dash: {
     apply: {
-      dryRunRevision: '79cc45c884ebf7e6872bca6f2d9b58985eb9ea9538085db3182b88919b5f9258',
-      responseDigest: '33e8bf5239455804cdf25eaa1820653c757b68eda7300a5d58ba22a95d1d54fa',
+      dryRunRevision: 'a4251937bdfebcd336ea0e0059c2a21fc4c692a6500c88d658ff2d1ae2b27039',
+      responseDigest: '3e3d2399fcf9615d56a7206606b158e0bdf49497fa51e9bae46a40cc3db543fb',
       sourceContentRevision: '02e2f27ed907ef830df74c3f85ff486089b3ed1888ce6c9aca4fb8f8215a37c6',
       status: 'succeeded',
-      writtenRowsDigest: '76d3b2fc87b13cf49f1e57c0a9b09f84446556c2aa5fc5621cac0851052a8d4d',
+      writtenRowsDigest: 'fa8d1f39906f12033ea379805b10af2e5683d18fdd5c41e896d267a48b21810d',
     },
     archive: {
       archiveRevision: '2c418b5257e1e82642377a943b1241c4857bface0da694638178dfb574bbba87',
       batchIdentityMaterialCreateHour: '834449345eef9436a170f58049906e6b5495cebefdd7855df753a166da653c28',
       batchIdentitySourceRevision: '1e8d09b3c27800c3cab520f97f2d5c5022dc6c5b5423a8fa601b0a6da8c467f7',
-      evidenceDigest: '216810930e97b447758b81e7c4943a2c60bc639f7094211423191cedd38b177a',
-      revision: '79cc45c884ebf7e6872bca6f2d9b58985eb9ea9538085db3182b88919b5f9258',
+      evidenceDigest: '6d2e8e08559d4beb69d97020e36262ae1519061abbafaca6aa8c76b8e6b9a1e7',
+      revision: 'a4251937bdfebcd336ea0e0059c2a21fc4c692a6500c88d658ff2d1ae2b27039',
       snapshotBatchId: 'snapshot_b4ef7f8206ea99dc310b93f9b797e07d',
       snapshotLinesDigest: '60c7046b57904c06bfdf943c7acab3838e140436c6e2a6b84163549da6197a3e',
       syncRunId: 'sync_b4ef7f8206ea99dc310b93f9b797e07d',
@@ -498,12 +509,12 @@ const GOLDEN = {
         skip: 1,
         update: 1,
       },
-      evidenceDigest: '216810930e97b447758b81e7c4943a2c60bc639f7094211423191cedd38b177a',
-      responseDigest: 'a78f7efe94421fa53630e1c14aedf2ec4ea0741be372ff6c9d2158a3822dbc81',
-      revision: '79cc45c884ebf7e6872bca6f2d9b58985eb9ea9538085db3182b88919b5f9258',
+      evidenceDigest: '6d2e8e08559d4beb69d97020e36262ae1519061abbafaca6aa8c76b8e6b9a1e7',
+      responseDigest: '8eb3fc6bd47abfcb5bc1d46b31c26baf05da1e0bf34707e81d4b699f6a900d6c',
+      revision: 'a4251937bdfebcd336ea0e0059c2a21fc4c692a6500c88d658ff2d1ae2b27039',
       rowsDigest: '47d3160c0766132e27699c08a99bcc9e5602b528c1f23c1b4aa38ba471f1cc39',
       status: 'ready',
-      tokenSubsetDigest: 'aba51864f0e73598b4b9f2e16ce259b3d8b61111950559c33159900127204b96',
+      tokenSubsetDigest: 'ef09c81ac19767fc3685172043a0e9ec908408d48669587a142a4d61d63f4ff8',
     },
     large: {
       artifactRevision: '478fcd877aab477026ce3eeeeeda6a23e57b0aa7960438b6d2317c19bf255a83',
@@ -515,11 +526,11 @@ const GOLDEN = {
     ledger: {
       anonymousFamily: [],
       carryFamily: [],
-      confirmationInputRevision: '79cc45c884ebf7e6872bca6f2d9b58985eb9ea9538085db3182b88919b5f9258',
+      confirmationInputRevision: 'a4251937bdfebcd336ea0e0059c2a21fc4c692a6500c88d658ff2d1ae2b27039',
       derivedDigest: 'b01658a409c077c85a1bc8d99ecd83d5957bcc65534fc79f18621e67f393776c',
       duplicateFamily: [],
-      planDigest: '93058c949f065ef416001a8ebb2fd2dbb4c600904a0667360b6fb58d8c4ae4d1',
-      planJsonDigest: '608fb724513362d7bf879dd899303151ccdb1415013f8c2aeae21ad051fe9f77',
+      planDigest: 'c7db5c4bbd998b8b7ffde57b978292c5f482d600f1ed22dca58e9d1faf0c9ccb',
+      planJsonDigest: 'a91055847431d34c3abe78053dc6d1685a37d0b4d20a572e35c7ee4d1dec38a7',
     },
     planner: {
       planDigest: '93058c949f065ef416001a8ebb2fd2dbb4c600904a0667360b6fb58d8c4ae4d1',

@@ -776,13 +776,13 @@ describe('ElearningLearnerView', () => {
 
     ;(currentVersion.querySelector('[data-testid="elearning-start-exam"]') as HTMLButtonElement).click()
     await flushUi()
-    expect(h.startExam).toHaveBeenCalledWith('45454545-4545-4454-8454-454545454545')
+    expect(h.startExam).toHaveBeenCalledWith('45454545-4545-4454-8454-454545454545', expect.any(Function))
     expect(oldVersion.querySelector('[data-testid="elearning-exam-form"]')).toBeNull()
     expect(currentVersion.querySelector('[data-testid="elearning-exam-form"]')).toBeTruthy()
 
     ;(currentVersion.querySelector('[data-testid="elearning-start-watch"]') as HTMLButtonElement).click()
     await flushUi()
-    expect(h.startWatch).toHaveBeenCalledWith(VIDEO_B)
+    expect(h.startWatch).toHaveBeenCalledWith(VIDEO_B, expect.any(Function))
     expect(oldVersion.querySelector('[data-testid="elearning-learner-video"]')).toBeNull()
     expect(currentVersion.querySelector('[data-testid="elearning-learner-video"]')).toBeTruthy()
     expect(oldVersion.querySelector('[data-testid="elearning-video-progress"]')?.textContent).toBe('Completed')
@@ -794,8 +794,8 @@ describe('ElearningLearnerView', () => {
     await flushUi()
     ;(root.querySelector('[data-testid="elearning-start-watch"]') as HTMLButtonElement).click()
     await flushUi()
-    expect(h.startWatch).toHaveBeenCalledWith(VIDEO)
-    expect(h.ticket).toHaveBeenCalledWith(VIDEO)
+    expect(h.startWatch).toHaveBeenCalledWith(VIDEO, expect.any(Function))
+    expect(h.ticket).toHaveBeenCalledWith(VIDEO, expect.any(Function))
     const video = root.querySelector('[data-testid="elearning-learner-video"]') as HTMLVideoElement
     expect(video.getAttribute('src') || video.src).toContain(elearningPlaybackSourceUrl('play.token'))
     Object.defineProperty(video, 'currentTime', { configurable: true, writable: true, value: 0 })
@@ -1074,7 +1074,7 @@ describe('ElearningLearnerView', () => {
     expect(progress.textContent).toBe('已答 1 / 1')
     ;(root.querySelector('[data-testid="elearning-submit-exam"]') as HTMLButtonElement).click()
     await flushUi()
-    expect(h.submitExam).toHaveBeenCalledWith(ATTEMPT, { [Q1]: ['a'] })
+    expect(h.submitExam).toHaveBeenCalledWith(ATTEMPT, { [Q1]: ['a'] }, expect.any(Function))
     expect(root.querySelector('[data-testid="elearning-exam-form"]')).toBeNull()
     expect(root.querySelector('[data-testid="elearning-exam-answer-progress"]')).toBeNull()
     expect(root.querySelector('[data-testid="elearning-exam-result"]')?.textContent).toContain('得分 10 / 10')
@@ -1150,7 +1150,7 @@ describe('ElearningLearnerView', () => {
     expect(h.submitExam).toHaveBeenCalledWith(ATTEMPT, {
       [Q1]: ['a'],
       [Q2]: 'manual answer',
-    })
+    }, expect.any(Function))
     expect(root.querySelector('[data-testid="elearning-exam-form"]')).toBeNull()
     expect(root.querySelector('[data-testid="elearning-exam-result"]')?.textContent)
       .toContain('等待人工阅卷')
@@ -1286,7 +1286,7 @@ describe('ElearningLearnerView', () => {
     submit.click()
     await flushUi()
     expect(h.submitExam).toHaveBeenCalledTimes(1)
-    expect(h.submitExam).toHaveBeenCalledWith(ATTEMPT, { [Q1]: ['b'], [Q2]: ['c'] })
+    expect(h.submitExam).toHaveBeenCalledWith(ATTEMPT, { [Q1]: ['b'], [Q2]: ['c'] }, expect.any(Function))
     expect(root.querySelector('[data-testid="elearning-exam-form"]')).toBeNull()
     expect(root.querySelector('[data-testid="elearning-exam-answer-progress"]')).toBeNull()
     expect(root.querySelector('[data-testid="elearning-exam-result"]')?.textContent).toContain('得分 10 / 10')
@@ -1629,7 +1629,7 @@ describe('ElearningLearnerView', () => {
 
     expect(root.querySelector('[data-testid="elearning-credit-wallet-balance"]')).not.toBeNull()
     expect(root.querySelector('[data-testid="elearning-profile-summary"]')).not.toBeNull()
-    expect(h.getProfile).toHaveBeenCalledWith(null)
+    expect(h.getProfile).toHaveBeenCalledWith(null, undefined, expect.any(Function))
     expect(root.querySelector('[data-testid="elearning-learner-status"]')).toBeNull()
     expect(h.list).not.toHaveBeenCalled()
     expect(h.startWatch).not.toHaveBeenCalled()
@@ -1874,7 +1874,7 @@ describe('ElearningLearnerView', () => {
     expect(examBtn.textContent).not.toContain('Start exam')
     examBtn.click()
     await flushUi()
-    expect(h.startExam).toHaveBeenCalledWith(EXAM_ITEM)
+    expect(h.startExam).toHaveBeenCalledWith(EXAM_ITEM, expect.any(Function))
     expect(root.querySelector('[data-testid="elearning-exam-answer-progress"]')?.textContent).toBe('Answered 2 of 2')
     expect((root.querySelector('input[value="a"]') as HTMLInputElement).checked).toBe(true)
     expect((root.querySelector('input[value="c"]') as HTMLInputElement).checked).toBe(true)
@@ -2201,8 +2201,8 @@ describe('ElearningLearnerView', () => {
     expect((root.querySelector('input[value="a"]') as HTMLInputElement).disabled).toBe(true)
     release()
     await flushUntil(() => h.submitExam.mock.calls.length === 1)
-    expect(h.saveExam).toHaveBeenCalledWith(ATTEMPT, { [Q1]: ['a'] })
-    expect(h.submitExam).toHaveBeenCalledWith(ATTEMPT, { [Q1]: ['a'] })
+    expect(h.saveExam).toHaveBeenCalledWith(ATTEMPT, { [Q1]: ['a'] }, expect.any(Function))
+    expect(h.submitExam).toHaveBeenCalledWith(ATTEMPT, { [Q1]: ['a'] }, expect.any(Function))
   })
 
   it('keeps local selections after a save failure, shows a values-free error, and retries later', async () => {
@@ -2359,8 +2359,8 @@ describe('ElearningLearnerView', () => {
     ;(root.querySelector('[data-testid="elearning-submit-exam"]') as HTMLButtonElement).click()
     await flushUntil(() => h.submitExam.mock.calls.length === 1)
     await flushUi()
-    expect(h.saveExam).toHaveBeenCalledWith(ATTEMPT, { [Q1]: ['a'] })
-    expect(h.submitExam).toHaveBeenCalledWith(ATTEMPT, { [Q1]: ['a'] })
+    expect(h.saveExam).toHaveBeenCalledWith(ATTEMPT, { [Q1]: ['a'] }, expect.any(Function))
+    expect(h.submitExam).toHaveBeenCalledWith(ATTEMPT, { [Q1]: ['a'] }, expect.any(Function))
     expect(root.querySelector('[data-testid="elearning-exam-form"]')).toBeNull()
     expect(root.querySelector('[data-testid="elearning-exam-result"]')?.textContent).toContain('得分 10 / 10')
     expect(root.querySelector('[data-testid="elearning-learner-status"]')).toBeNull()
@@ -3020,6 +3020,35 @@ describe('ElearningLearnerView', () => {
     releaseExam()
     await flushUntil(() => root.querySelector('[data-testid="elearning-exam-form"]') != null)
     expect(h.startWatch).not.toHaveBeenCalled()
+  })
+
+  it('keeps the original exam answers when another tab switches enterprise before the submit result is delivered', async () => {
+    const token = (tenantId: string) => `header.${btoa(JSON.stringify({ sub: 'learner', tenantId }))}.signature`
+    localStorage.setItem('auth_token', token('org-a'))
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    h.list.mockResolvedValue({ courses: [completedVideoCourse()] })
+    h.submitExam.mockImplementationOnce(async () => {
+      await gate
+      return { attemptId: ATTEMPT, attemptNo: 1, status: 'graded', autoScore: 10, totalScore: 10, passed: true, duplicate: false }
+    })
+    const root = mountView()
+    await flushUi()
+    ;(root.querySelector('[data-testid="elearning-start-exam"]') as HTMLButtonElement).click()
+    await flushUi()
+    selectOption(root, 'a')
+    await flushUi()
+    ;(root.querySelector('[data-testid="elearning-submit-exam"]') as HTMLButtonElement).click()
+    await flushUntil(() => h.submitExam.mock.calls.length === 1)
+    const reads = h.list.mock.calls.length
+    localStorage.setItem('auth_token', token('org-b'))
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    release()
+    await flushUi()
+    expect(root.querySelector('[data-testid="elearning-session-org-stale"]')).not.toBeNull()
+    expect(root.querySelector<HTMLInputElement>('[data-testid="elearning-exam-form"] input[value="a"]')?.checked).toBe(true)
+    expect(root.querySelector('[data-testid="elearning-exam-result"]')).toBeNull()
+    expect(h.list).toHaveBeenCalledTimes(reads)
   })
 
   it('does not start watch while exam submit is in flight', async () => {

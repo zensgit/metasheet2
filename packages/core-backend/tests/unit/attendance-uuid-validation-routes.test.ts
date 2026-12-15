@@ -2454,7 +2454,7 @@ describe('attendance UUID route validation', () => {
         return [{ schedule_group_id: scheduleGroupId, department_ref: 'factory-1' }]
       }
       if (sql.includes('FROM attendance_current_records ar')) return [attendanceRecordRow()]
-      if (sql.includes('FROM attendance_requests') && sql.includes('GROUP BY work_date, request_type')) return []
+      if (sql.includes('FROM attendance_requests') && sql.includes("status = 'approved'") && sql.includes('AS segmentation')) return []
       if (sql.includes('FROM attendance_leave_types')) return []
       if (sql.includes('FROM attendance_overtime_rules')) return []
       if (sql.includes('SELECT value FROM system_configs')) return []
@@ -2635,6 +2635,121 @@ describe('attendance UUID route validation', () => {
       expect.stringContaining('SELECT DISTINCT m.schedule_group_id'),
       ['default', importEmployeeId, '2026-06-10', '2026-06-10'],
     )
+  })
+
+  it.each(['preview', 'commit', ''])('AOI-8 import %s checks every possible local date and subject before reporting a missing rule', async suffix => {
+    const orgPolicy = require('../../../../plugins/plugin-attendance/lib/attendance-session-org.cjs')
+    vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'true')
+    const buildComplete = orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE
+    orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
+    try {
+      const { db, routes } = await createHarness('false')
+      let denyNextDay = true
+      const secondEmployee = '00000000-0000-4000-8000-000000000422'
+      const checked: unknown[][] = []
+      Object.assign(db, { query: async (sql: string, params: unknown[] = []) => {
+        if (sql.includes('FROM attendance_scheduler_scopes')) return [schedulerScopeImportRow()]
+        if (sql.includes('SELECT DISTINCT m.schedule_group_id')) {
+          checked.push(params.slice(1))
+          if (denyNextDay && params[2] === '2026-06-11') return []
+          return [{ schedule_group_id: scheduleGroupId }]
+        }
+        return actorContextQueryResult(sql) ?? []
+      } })
+      const route = 'POST /api/attendance/import' + (suffix ? '/' + suffix : '')
+      const request = { body: { commitToken: 'fixture', rows: [
+        { userId: importEmployeeId, workDate: '2026-06-10T22:30:00Z', fields: {} },
+        { userId: secondEmployee, workDate: '2026-06-14', fields: {} },
+      ] }, user: { id: 'scheduler-1', orgId: 'default' } }
+
+      const denied = await invokeRoute(routes, route, request)
+      expect(denied).toMatchObject({ statusCode: 403, body: { error: { code: 'SCHEDULER_SCOPE_FORBIDDEN' } } })
+      checked.length = 0
+      denyNextDay = false
+      const authorized = await invokeRoute(routes, route, request)
+      expect(authorized).toMatchObject({ statusCode: 422, body: { error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } } })
+      expect(checked).toEqual([
+        [importEmployeeId, '2026-06-09', '2026-06-09'],
+        [importEmployeeId, '2026-06-10', '2026-06-10'],
+        [importEmployeeId, '2026-06-11', '2026-06-11'],
+        [secondEmployee, '2026-06-14', '2026-06-14'],
+      ])
+      expect(db.transaction).not.toHaveBeenCalled()
+    } finally {
+      orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = buildComplete
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it.each([true, false])('AOI-8 integration sync checks scheduler scope before reporting a missing rule (enforce %s)', async enforce => {
+    const orgPolicy = require('../../../../plugins/plugin-attendance/lib/attendance-session-org.cjs')
+    const buildComplete = orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE
+    orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = true
+    vi.stubEnv('ATTENDANCE_SESSION_ORG_ENFORCE_V1', String(enforce))
+    vi.stubEnv('DINGTALK_ALLOWED_CORP_IDS', '')
+    const instant = '2026-06-10T22:30:00Z'
+    const column = { column_vo: { id: 'in' }, column_vals: [{ date: instant, value: instant }] }
+    const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) =>
+      Response.json(init?.method === 'POST' ? { result: { column_vals: [column] } } : { access_token: importEmployeeId }))
+    try {
+      const { db, routes } = await createHarness('false')
+      const integrationId = '00000000-0000-4000-8000-000000000423'
+      const scopeDates: unknown[] = []
+      let importPermission: 'missing' | 'entry-only' | 'granted' = 'missing'
+      let deniedDate: string | null = enforce ? '2026-06-11' : '2026-06-10'
+      Object.assign(db, { query: async (sql: string, params: unknown[] = []) => {
+        // The route wrapper and the actor lookup read the grant separately. A
+        // revocation between them leaves the actor subject to scheduler scope.
+        if (sql.includes('FROM user_permissions') && params[1] === 'attendance:import') {
+          if (importPermission === 'missing') return []
+          if (importPermission === 'entry-only') importPermission = 'missing'
+          return [{ ok: 1 }]
+        }
+        if (sql.includes('FROM attendance_integrations')) return [{
+          id: integrationId, org_id: 'default', type: 'dingtalk', status: 'active',
+          config: { appKey: integrationId, appSecret: integrationId, userIds: [importEmployeeId], columnIds: ['in'] },
+        }]
+        if (sql.includes('INSERT INTO attendance_integration_runs')) return [{ id: 'sync-run' }]
+        if (sql.includes('FROM attendance_scheduler_scopes')) return [schedulerScopeImportRow()]
+        if (sql.includes('SELECT DISTINCT m.schedule_group_id')) {
+          expect(params[1]).toBe(importEmployeeId)
+          scopeDates.push(params[2])
+          return params[2] === deniedDate ? [] : [{ schedule_group_id: scheduleGroupId }]
+        }
+        return actorContextQueryResult(sql) ?? []
+      } })
+      const sync = () => invokeRoute(routes, 'POST /api/attendance/integrations/:id/sync', {
+        params: { id: integrationId }, body: { dryRun: true }, user: { id: 'scheduler-1', orgId: 'default' },
+      })
+      const refused = await sync()
+      expect(refused).toMatchObject({ statusCode: 403, body: { error: { code: 'FORBIDDEN' } } })
+      expect(fetched).not.toHaveBeenCalled()
+      importPermission = 'entry-only'
+      const denied = await sync()
+      expect(denied).toMatchObject({ statusCode: 403, body: { error: { code: 'SCHEDULER_SCOPE_FORBIDDEN' } } })
+      importPermission = 'entry-only'
+      deniedDate = null
+      scopeDates.length = 0
+      const allowed = await sync()
+      if (enforce) {
+        expect(allowed).toMatchObject({ statusCode: 422, body: { error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } } })
+        expect(scopeDates).toEqual(['2026-06-09', '2026-06-10', '2026-06-11'])
+      } else {
+        expect(allowed).toMatchObject({ statusCode: 200, body: { ok: true, data: { dryRun: true } } })
+        expect(scopeDates).toEqual(['2026-06-10'])
+      }
+      importPermission = 'granted'
+      scopeDates.length = 0
+      const fullAccess = await sync()
+      expect(fullAccess.statusCode).toBe(allowed.statusCode)
+      expect(fullAccess.body).toEqual(allowed.body)
+      expect(scopeDates).toEqual([])
+      expect(db.transaction).not.toHaveBeenCalled()
+    } finally {
+      orgPolicy.ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE = buildComplete
+      vi.unstubAllEnvs()
+      fetched.mockRestore()
+    }
   })
 
   it('rejects scoped import preview outside scheduler scope before rule evaluation', async () => {

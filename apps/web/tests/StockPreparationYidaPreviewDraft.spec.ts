@@ -6,6 +6,8 @@ import { defaultMappingRows } from '../src/services/integration/yidaSetupMapping
 // Issue #7066 「填写过程中刷新后继续」. Mocked HTTP/jsdom only: synthetic identifiers and credentials, no real JWT, anchor,
 // DingTalk call or database. The server's isolation, encryption and switch are covered by yida-setup-draft.test.ts.
 const endpoint = '/api/integration/yida-owner-send/initialization'
+// Saved connections sit beside /initialization at this root, so they read as '/connections' in calls().
+const ownerSendRoot = '/api/integration/yida-owner-send'
 const command = '11111111-1111-4111-8111-111111111111'
 const connectionId = '77777777-7777-4777-8777-777777777777'
 const token = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJTWU4tT1dORVIiLCJ0ZW5hbnRJZCI6IlNZTi1PUkcifQ.c3ludGhldGlj'
@@ -74,7 +76,7 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     fetchSpy.mockResolvedValueOnce(reply)
     vi.advanceTimersByTime(1600); await flush(); await flush()
   }
-  const calls = () => fetchSpy.mock.calls.map(call => `${(call[1] as RequestInit | undefined)?.method ?? 'GET'} ${String(call[0]).replace(endpoint, '')}`)
+  const calls = () => fetchSpy.mock.calls.map(call => `${(call[1] as RequestInit | undefined)?.method ?? 'GET'} ${String(call[0]).replace(endpoint, '').replace(ownerSendRoot, '')}`)
   const body = (index: number) => JSON.parse(fetchSpy.mock.calls[index][1].body as string)
 
   it('1 · a half-filled form (no test, no mapping) is saved as a draft; the page says 尚未同步, then 草稿已保存', async () => {

@@ -155,7 +155,7 @@
             </p>
             <div class="directory-admin__form-grid directory-admin__form-grid--account">
               <label class="directory-admin__field">
-                <span>绑定到本地用户 ID / 邮箱 / 用户名 / 手机号</span>
+                <span>绑定到本地用户 ID / 邮箱 / 登录名 / 手机号</span>
                 <input
                   :value="readBindingDraft(account)"
                   class="directory-admin__input"

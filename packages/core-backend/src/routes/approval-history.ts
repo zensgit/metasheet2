@@ -299,7 +299,8 @@ export function approvalHistoryRouter(options?: ApprovalHistoryRouterOptions): R
            metadata->'cancellationOutcome' AS cancel_round_outcome_raw,
            metadata->>'cancelRoundCloseReason' AS cancel_round_close_reason_raw,
            metadata->'nodeKey' AS history_node_key_raw,
-           metadata->'autoApproved' AS history_auto_approved_raw
+           metadata->'autoApproved' AS history_auto_approved_raw,
+           metadata->>'reason' AS history_handler_reason_raw
          FROM approval_records
          WHERE instance_id = $1
            AND action <> $4
@@ -344,6 +345,7 @@ export function approvalHistoryRouter(options?: ApprovalHistoryRouterOptions): R
           cancel_round_close_reason_raw: cancelRoundCloseReasonRaw,
           history_node_key_raw: nodeKeyRaw,
           history_auto_approved_raw: autoApprovedRaw,
+          history_handler_reason_raw: handlerReasonRaw,
           ...item
         } = row as Record<string, unknown> & {
           lock9_attachment_ids_raw?: unknown
@@ -351,6 +353,7 @@ export function approvalHistoryRouter(options?: ApprovalHistoryRouterOptions): R
           cancel_round_close_reason_raw?: unknown
           history_node_key_raw?: unknown
           history_auto_approved_raw?: unknown
+          history_handler_reason_raw?: unknown
         }
         // T4cd: camelCase copies beside the unchanged snake_case fields (see camelCaseHistoryRowFields).
         const dto = { ...item, ...camelCaseHistoryRowFields(item) }
@@ -367,6 +370,9 @@ export function approvalHistoryRouter(options?: ApprovalHistoryRouterOptions): R
         const nodeKey = projectHistoryNodeKeyForRead(nodeKeyRaw)
         if (nodeKey !== null) metadata.nodeKey = nodeKey
         if (autoApprovedRaw === true) metadata.autoApproved = true
+        if (item.action === 'handle' && (handlerReasonRaw === 'handler-dedup-adjacent' || handlerReasonRaw === 'handler-dedup-historical')) {
+          metadata.reason = handlerReasonRaw
+        }
         return Object.keys(metadata).length > 0 ? { ...dto, metadata } : dto
       })
 

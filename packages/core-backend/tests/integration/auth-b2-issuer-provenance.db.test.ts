@@ -159,6 +159,7 @@ if (!process.env.DATABASE_URL) {
 import express from 'express'
 import request from 'supertest'
 import * as bcrypt from 'bcryptjs'
+import { up as webLoginUp } from '../../src/db/migrations/zzzz20261209120000_directory_web_login'
 import { Kysely, Migrator, PostgresDialect } from 'kysely'
 import { ATTENDANCE_SELF_SERVICE_NAMESPACE } from '../../src/auth/attendanceSelfServiceBackfill'
 import { authService } from '../../src/auth/AuthService'
@@ -410,6 +411,7 @@ async function installShells(pool: PgPool, schema: string): Promise<void> {
   )`)
   await pool.query(`CREATE TABLE ${ident(schema, 'directory_deprovision_events')} (id uuid PRIMARY KEY)`)
   await pool.query(`CREATE TABLE ${ident(schema, 'directory_sync_runs')} (id uuid PRIMARY KEY)`)
+  await webLoginUp(new Kysely<unknown>({ dialect: new PostgresDialect({ pool }) }))
 }
 
 async function installActor(pool: PgPool): Promise<void> {

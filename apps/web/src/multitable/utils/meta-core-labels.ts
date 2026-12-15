@@ -81,7 +81,7 @@ export type MetaCoreLabelKey =
   | 'grid.errorEditRowBlocked' | 'grid.errorDeleteRowBlocked'
   | 'grid.errorContextRequired'
   | 'grid.errorCreateRecord' | 'grid.errorDeleteRecord' | 'grid.errorDuplicateRecord'
-  | 'grid.errorCellUpdatedElsewhere' | 'grid.errorPatchCell'
+  | 'grid.errorCellUpdatedElsewhere' | 'grid.errorPatchCell' | 'grid.errorSessionChanged'
   | 'grid.errorRecordVersionUnavailable' | 'grid.errorPatchFailed'
   // --- MetaCellEditor static (T3A2) ---
   | 'cell.editing'
@@ -208,8 +208,8 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   // W1 G-10: '数据表格' normalized to the dictionary noun '数据表' (Sheet) — avoids a second word
   // for the same concept next to 'rail.treeLabel' ('数据表与视图') and the workbench toasts.
   'grid.aria': { en: 'Data grid', zh: '数据表' },
-  'grid.setField': { en: 'Set field', zh: '设置字段' },
-  'grid.setFieldAria': { en: 'Set field on selected records', zh: '为所选记录设置字段' },
+  'grid.setField': { en: 'Bulk fill / edit', zh: '批量填写/修改' },
+  'grid.setFieldAria': { en: 'Bulk fill or edit selected records', zh: '批量填写或修改所选记录' },
   'grid.clearField': { en: 'Clear field', zh: '清空字段' },
   'grid.clearFieldAria': { en: 'Clear field on selected records', zh: '清空所选记录的字段' },
   'grid.deleteSelected': { en: 'Delete selected', zh: '删除所选' },
@@ -268,6 +268,7 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
     zh: '该单元格已在别处更新。请重新加载后重试。',
   },
   'grid.errorPatchCell': { en: 'Failed to patch cell', zh: '更新单元格失败' },
+  'grid.errorSessionChanged': { en: 'You switched accounts, so this change was not saved. Refresh the page and try again.', zh: '账号已切换，这次修改没有保存。请刷新页面后再改。' },
   'grid.errorRecordVersionUnavailable': {
     en: 'The latest record version is not available on this page anymore.',
     zh: '此页面已无法获取该记录的最新版本。',

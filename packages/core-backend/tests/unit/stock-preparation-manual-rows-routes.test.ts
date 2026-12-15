@@ -835,9 +835,10 @@ describe('X — GET /context: capabilities.stockPreparationManualRows', () => {
       // Sent ONLY together with parentFieldIds, to an actor who may read 图号: what the web's self-parent pre-check
       // compares a chosen parent with.
       componentCodeFieldId: ph(S.PREG, 'componentCode'),
+      componentNameFieldId: ph(S.PREG, 'componentName'),
     })
     // The key order of the block: the new keys are appended, the four B2 / B3 keys keep their places.
-    expect(Object.keys(got)).toEqual(['state', 'editableFieldIds', 'requiredFieldIds', 'dialogFieldIds', 'parentFieldIds', 'componentCodeFieldId'])
+    expect(Object.keys(got)).toEqual(['state', 'editableFieldIds', 'requiredFieldIds', 'dialogFieldIds', 'parentFieldIds', 'componentCodeFieldId', 'componentNameFieldId'])
     for (const id of Object.values(got.parentFieldIds as Record<string, string>)) {
       expect(got.editableFieldIds).not.toContain(id)
       expect(got.dialogFieldIds).not.toContain(id)

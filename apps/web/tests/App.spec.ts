@@ -220,9 +220,7 @@ describe('App guest bootstrap', () => {
       },
     })
     expect(mocks.clearStoredAuthState).toHaveBeenCalledTimes(1)
-    expect(fetchLog.filter((call) => call.url.includes('/api/auth/logout')).map((call) => call.authToken))
-      .toEqual([null])
-    // EXHAUSTIVE: every other request this shell issues, named.
+    // Check every request and the session in storage at the moment it was issued.
     // B-2 (todo-center-design-lock v2.14 §4) added `GET /api/todo/count`: `ApprovalTodoBadge`
     // reads the todo-center aggregate on mount (`todo/api.ts` has no dev/test mock, so it fires
     // for real here). Task-feature M2's `GET /api/tasks/pending-count` (the tasks nav badge) is
@@ -232,8 +230,12 @@ describe('App guest bootstrap', () => {
     // The admin 批量转交 entry is also absent: this mount does not run the router capability
     // refresh, and a token role is not platform-admin authority, so the shell does not issue
     // GET /api/approvals/admin/capability. A stray request added later still reddens this line.
-    expect(fetchLog.map((call) => new URL(call.url).pathname))
-      .toEqual(['/api/todo/count', '/api/auth/logout'])
+    // The organization picker reads its list on signed-in mount, before sign-out clears storage.
+    expect(fetchLog.map(({ url, authToken }) => [new URL(url).pathname, authToken])).toEqual([
+      ['/api/todo/count', 'session-token'],
+      ['/api/org-profiles/mine', 'session-token'],
+      ['/api/auth/logout', null],
+    ])
     for (const key of [
       'auth_token',
       'jwt',

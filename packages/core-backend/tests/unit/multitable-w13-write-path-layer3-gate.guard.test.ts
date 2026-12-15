@@ -463,10 +463,12 @@ const MEMBER_CLASSIFICATION: Record<SurfaceName, Record<string, 'FIELD_VALUE_WRI
     // Only visible since the AST rewrite of discoverClassMembers (it is a PropertyDeclaration, not a
     // method — the old line regex could not see it, which is the hole r2 tests-ci ② named).
     formulaRecalcHook: 'private state slot holding the injected recalc hook; not a callable port of the surface (its only setter, setFormulaRecalcHook, is classified below)',
+    patchRecalcHook: 'private state slot for the injected patch recalculation hook',
     deleteRecord: 'row-level delete; carries no field value, so there is nothing PER-FIELD to gate (row/ownership gates live in the service: canDeleteRecord + ensureRecordWriteAllowed)',
     listDeletedRecords: 'read path (recycle bin listing)',
     setPostCommitHooks: 'boot-time wiring; takes no record and no field value',
     setFormulaRecalcHook: 'boot-time wiring; takes no record and no field value',
+    setPatchRecalcHook: 'boot-time wiring for patch recalculation, takes no record or field value',
     setYjsInvalidator: 'boot-time wiring; back-compat shim over setPostCommitHooks',
   },
   'records.ts': {
@@ -555,6 +557,12 @@ const WRITE_PORTS: Record<PortId, Port> = {
             'after the write gate (manualRowEditFieldIdsComparedWithUnreadableCell over readableEchoFieldIds), so the ' +
             'rule\'s 422 never says what a cell the actor cannot read holds.',
         },
+      ],
+      'routes/stock-preparation-row-handoffs.ts': [
+        { disposition: 'GATED', reason: 'Row save or correction calls patchRecords with a preWriteGuard. Inside the writer transaction it resolves the sheet and actor again and admits only step fields that are readable and writable by this subject.' },
+      ],
+      'routes/multitable-batch-push.ts': [
+        { disposition: 'GATED', reason: 'Batch result write-back checks every frozen result column against the actor’s readable and writable fields, then repeats the row and field checks inside preWriteGuard under authority locks.' },
       ],
       'routes/multitable-ai.ts': [
         { disposition: 'GATED', reason: 'AI shortcut run (single target field) — targetPermission pre-check via buildRecordPatchContext.fieldPermissions (pre-existing #2106 F3 enforcement point)' },
@@ -749,6 +757,13 @@ const WRITE_PORTS: Record<PortId, Port> = {
             'the host-owned transaction, additionally constrained to the declared sheet set. Still actor-less, ' +
             'still no per-subject field_permissions read.',
         },
+        {
+          disposition: 'EXEMPT',
+          reason:
+            'Stock-preparation row replacement is an actor-less system write. It retires the version-checked predecessor under the ' +
+            'same sheet lease and in the same host transaction as the other leg. ' +
+            'The stock-preparation write-lock real-DB suite pins both legs and rollback.',
+        },
       ],
     },
   },
@@ -770,6 +785,13 @@ const WRITE_PORTS: Record<PortId, Port> = {
           reason:
             'the stock-preparation persist unit-of-work records API (P4) createRecord — same function inside ' +
             'the host-owned transaction, constrained to the declared sheet set.',
+        },
+        {
+          disposition: 'EXEMPT',
+          reason:
+            'Stock-preparation row replacement is an actor-less system write. It creates its successor under the ' +
+            'same sheet lease and in the same host transaction as the other leg. ' +
+            'The stock-preparation write-lock real-DB suite pins both legs and rollback.',
         },
       ],
     },
@@ -1067,12 +1089,56 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     )
   })
 
+  test('smoke: row handoff patches authorize all submitted fields inside the writer transaction', () => {
+    const source = read('routes/stock-preparation-row-handoffs.ts')
+    const guard = source.split('const transaction = async (tx: QueryFn) => {')[1].split('await deps.writer(req).patchRecords({')[0]
+    expect(source).toMatch(/deps\.writer\(req\)\.patchRecords\(\{[^}]*preWriteGuard: transaction,/)
+    expect(guard).toMatch(/await assertSheetLiveForUpdate\(tx, s.sheet\)[\s\S]*const authorized = await scope\(req, tx\)[\s\S]*if \(!r.row \|\| !r.writable\) denied\(\)/)
+    expect(guard).toMatch(/const ctx = await deps\.context\(\s*req,\s*tx,[\s\S]*?const fields = new Map\(fieldList\(ctx, authorized, targetStep\)[\s\S]*?for \(const \[key, value\] of Object.entries\(input.data\)\)[\s\S]*?const f = fields.get\(key\)\s*if \(!f\) denied\(\)[\s\S]*?if \(!validValue\(f.type, value\)\)[\s\S]*?await changeItem\(/)
+    const allowed = source.split('function fieldList(')[1].split('function validValue(')[0]
+    expect(allowed).toContain('ctx.readableEchoFields.filter(')
+    expect(allowed).toContain('ids.has(f.id) &&')
+    expect(allowed).toContain('!isFieldWriteForbidden(ctx.fieldPermissions[f.id])')
+  })
+
+  test('smoke: batch result write-back rechecks the actor’s field and row permissions in the writer transaction', () => {
+    const source = read('routes/multitable-batch-push.ts')
+    const authority = source.split('async function resultAuthority(')[1].split('\n  }')[0].replace(/\s+/g, ' ')
+    expect(authority).toContain('const source = await loadBatchSources(query, await actor(req), group.sheet_id, ids, false)')
+    expect(authority).toContain('const ctx = await buildRecordPatchContext(req, query, group.sheet_id, source.access, auth.capabilities)')
+    expect(authority).toContain('const grants = await loadRecordPermissionScopeMap(query, group.sheet_id, ids, source.access.userId!)')
+    expect(authority).toContain('const fieldsWritable = group.result_fields.every(frozen => ctx.readableEchoFields.some(field => field.id === frozen.id && field.type === frozen.type) && !isFieldWriteForbidden(ctx.fieldPermissions[frozen.id]))')
+    expect(authority).toContain("const writableIds = new Set(fieldsWritable ? owners.filter(row => ensureRecordWriteAllowed(auth.capabilities, auth.sheetScope, source.access, row.created_by, 'edit', grants, row.id)).map(row => row.id) : [])")
+    expect(authority).toContain('const editable = ids.filter(id => writableIds.has(id))')
+
+    const route = source.split("router.post('/batch-push-context/:instanceId/results'")[1].split('\n  })')[0]
+    const [before, guarded] = route.split('const preWriteGuard = async (q: BatchQuery) => {')
+    expect(before).toMatch(/const before = await resultAuthority\(req, query, group, \[row\.id\]\)\s+if \(!before\.editable\.includes\(row\.id\)\) denied\(\)/)
+    expect(before).toContain('const changesByRecord = batchResultChanges(row, group.result_fields,')
+    // The recheck must use the transaction query, not the pool query used for the preflight.
+    const [guard, writes] = guarded.split('\n          }')
+    const authorityLock = guard.indexOf('await lockRecordLinkMultiTargetAuthorityPhasedOnQuery(q,')
+    expect(authorityLock).toBeGreaterThan(-1)
+    const lock = guard.indexOf('await acquireRecordLinkRowAuthLockOnQuery(q, group.sheet_id, row.id)')
+    expect(lock).toBeGreaterThan(authorityLock)
+    const recheck = guard.indexOf('const fresh = await resultAuthority(req, q, group, [row.id])')
+    expect(recheck).toBeGreaterThan(lock)
+    const receipt = guard.indexOf('await receipt.insert(q,')
+    expect(receipt).toBeGreaterThan(recheck)
+    const checked = guard.slice(recheck, receipt)
+    expect(checked).toContain("if (!fresh.editable.includes(row.id) || (!fresh.source.access.isAdminRole && !hasPermission(fresh.source.access.permissions, 'approvals:act'))) denied()")
+    expect(checked).toMatch(/recordPermissionScopes\.clear\(\)\s+for \(const \[id, scope\] of fresh\.grants\) recordPermissionScopes\.set\(id, scope\)/)
+    expect(writes).toContain('if (active.independent) await pool.transaction(({ query }) => preWriteGuard(query))')
+    expect(writes).toMatch(/else await writer\.patchRecords\(\{[^}]*recordPermissionScopes, changesByRecord, preWriteGuard,/)
+  })
+
   test('smoke: PATCH /records/:recordId/manual-fields gates per subject BEFORE recordWriteService.patchRecords', () => {
     const univerMeta = read('routes/univer-meta.ts')
-    // The write gate and its 403, then (ADR §12, final review) the gate on the cell rule P5 compares with and ITS 403,
-    // and only then the write. Each stretch has its own bound, so a gate that drifts behind patchRecords reds here.
-    expect(univerMeta).toMatch(
-      /isFieldWriteForbidden\(manualEditFieldPermissions\[fid\]\)[\s\S]{0,400}sendForbidden\(res, `Field\(s\) not writable[\s\S]{0,1000}manualRowEditFieldIdsComparedWithUnreadableCell\([\s\S]{0,600}sendForbidden\(res, `Field\(s\) not writable[\s\S]{0,2500}recordWriteService\.patchRecords\(\{/,
+    const route = univerMeta.split("router.patch('/records/:recordId/manual-fields'")[1].split("router.get('/records/:recordId/manual-parent-dependents'")[0]
+    const [before, writer] = route.split('await recordWriteService.patchRecords({')
+    expect(writer).toContain('preWriteGuard: manualRowRecheck')
+    expect(before).toMatch(
+      /isFieldWriteForbidden\(manualEditFieldPermissions\[fid\]\)[\s\S]{0,400}sendForbidden\(res, `Field\(s\) not writable[\s\S]{0,1000}manualRowEditFieldIdsComparedWithUnreadableCell\([\s\S]{0,600}sendForbidden\(res, `Field\(s\) not writable/,
     )
     // ADR §12 rule P7: the same widening as the create gate — a request naming either parent column is judged on both.
     expect(univerMeta).toContain('manualRowWriteGatedFieldIds(sheet, submittedFieldIds).filter((fid) => isFieldWriteForbidden(manualEditFieldPermissions[fid]))')
@@ -1094,7 +1160,8 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     // capability resolver: nothing about the row (is it a manual row; rule P5) is judged for an actor it refuses.
     const recordGate = at('await requireRecordReadable(req, query, sheetId, recordId)')
     expect(handler).not.toContain('resolveSheetCapabilities(')
-    expect(handler.split('requireRecordReadable(').length - 1).toBe(1)
+    expect(handler.split('requireRecordReadable(').length - 1).toBe(2)
+    expect(at('await assertSheetLiveForUpdate(txQuery, sheetId)')).toBeLessThan(at('await requireRecordReadable(req, txQuery, sheetId, recordId)'))
     for (const judged of ["loadManualRowsVerdict(query, sheetId, fields, 'edit'", 'isManualSupplementRow({', 'buildRecordPatchContext(', 'recordWriteService.patchRecords({']) {
       expect(recordGate, judged).toBeLessThan(at(judged))
     }
@@ -1106,10 +1173,11 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     expect(cellGateCall).toContain('submittedFieldIds,')
     expect(cellGateCall).toContain('(fieldId) => !patchContext.fieldById.has(fieldId) || patchContext.readableEchoFieldIds.has(fieldId),')
     expect(cellGateCall).toContain('if (cellUnreadableFieldIds.length > 0) {')
-    expect(cellGate).toBeLessThan(at('assertManualRowEditInTransaction(txQuery, sheet, recordId, changes)'))
+    expect(cellGate).toBeLessThan(at('for (const [id, rowChanges] of familyChanges)'))
+    expect(handler).toContain('assertManualRowEditInTransaction(txQuery, sheet, id, rowChanges, !!parsed.data.parentRef || !!family)')
     expect(cellGate).toBeLessThan(at('recordWriteService.patchRecords({'))
-    // exactly one call site in the router
-    expect(univerMeta.split('manualRowEditFieldIdsComparedWithUnreadableCell(').length - 1).toBe(1)
+    expect(univerMeta.split('manualRowEditFieldIdsComparedWithUnreadableCell(').length - 1).toBe(2)
+    expect(handler).toContain('sheet.derived, submittedFieldIds, fid => !context.fieldById.has(fid) || context.readableEchoFieldIds.has(fid)')
   })
 
   test('smoke: the manual-row write gates judge BOTH parent columns whenever a request names either (ADR §12 rule P7)', () => {
@@ -1122,7 +1190,7 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     expect(body).toContain('gated.add(sheet.derived.parent.code)')
     expect(body).toContain('gated.add(sheet.derived.parent.name)')
     // exactly the two gates call it
-    expect(univerMeta.split('manualRowWriteGatedFieldIds(').length - 1).toBe(3)
+    expect(univerMeta.split('manualRowWriteGatedFieldIds(').length - 1).toBe(4)
   })
 
   /**

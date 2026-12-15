@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { Logger } from '../../src/core/logger'
+import { getWorkdayCalendarRegistry } from '../../src/core/workday-calendar-port'
 import { ApprovalMetricsService, type Query, type TransactionRunner } from '../../src/services/ApprovalMetricsService'
 
 /**
@@ -67,6 +69,32 @@ describe('ApprovalMetricsService', () => {
   })
 
   describe('recordNodeActivation', () => {
+    it('AOI-8 logs a missing default rule from the calendar port and stamps the elapsed deadline', async () => {
+      const activatedAt = new Date('2026-06-05T17:00:00Z')
+      const error = Object.assign(new Error('An organization default rule is required'), {
+        status: 422, code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED',
+      })
+      const resolve = vi.fn().mockRejectedValue(error)
+      const registry = vi.spyOn(getWorkdayCalendarRegistry(), 'get').mockReturnValue({ resolve })
+      const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => {})
+      try {
+        queryMock.mockResolvedValueOnce({ rows: [{ node_breakdown: [] }] }).mockResolvedValue({ rows: [], rowCount: 1 })
+        await service.recordNodeActivation({
+          instanceId: 'apr-1', nodeKey: 'approval_2', activatedAt,
+          calendarSla: { afterMinutes: 60, orgId: 'org1' },
+        })
+        expect(resolve).toHaveBeenCalledWith('org1', activatedAt)
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(`provider threw (${error.message})`))
+        const elapsed = '2026-06-05T18:00:00.000Z'
+        const [sql, binds] = queryMock.mock.calls[2]
+        expect(normalize(sql)).toContain('sla_due_at = $4')
+        expect(binds).toEqual(['apr-1', elapsed, null, elapsed, process.env.APP_TIMEZONE || 'UTC', 'org1', 'business'])
+      } finally {
+        warn.mockRestore()
+        registry.mockRestore()
+      }
+    })
+
     it('appends a new open entry (plus a separate deadline write) and re-emit is a no-op', async () => {
       // A NEW activation now issues three calls: SELECT current breakdown, the
       // breakdown UPDATE, then the T1-1 best-effort deadline UPDATE — the last

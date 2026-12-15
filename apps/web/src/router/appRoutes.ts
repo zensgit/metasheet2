@@ -271,6 +271,12 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'Members and Authorization', titleZh: '成员与授权', requiresAuth: true, requiresAdmin: true }
   },
   {
+    path: '/admin/org-profile',
+    name: 'org-profile',
+    component: () => import('../views/OrgProfileView.vue'),
+    meta: { title: 'Enterprise Profile', titleZh: '企业信息', requiresAuth: true, requiresAdmin: true }
+  },
+  {
     path: '/admin/role-delegation',
     name: 'role-delegation',
     component: () => import('../views/RoleDelegationView.vue'),
@@ -449,6 +455,18 @@ export const appRoutes: RouteRecordRaw[] = [
     name: 'approval-template-create',
     component: () => import('../views/approval/TemplateAuthoringView.vue'),
     meta: { title: 'New Approval Template', titleZh: '新建审批表单', requiresAuth: true, permissions: ['approval-templates:manage'] }
+  },
+  {
+    path: '/approval-templates/quick-start',
+    name: 'approval-simple-workflow',
+    component: () => import('../views/approval/SimpleWorkflowView.vue'),
+    meta: { title: 'Simple Workflow Setup', titleZh: '简易流程配置', requiresAuth: true, permissions: ['approval-templates:manage'] }
+  },
+  {
+    path: '/approval-templates/:id/simple-edit',
+    name: 'approval-simple-workflow-edit',
+    component: () => import('../views/approval/SimpleWorkflowView.vue'),
+    meta: { title: 'Edit Simple Workflow', titleZh: '修改简易流程', requiresAuth: true, permissions: ['approval-templates:manage'] }
   },
   {
     path: '/approval-templates/:id/edit',

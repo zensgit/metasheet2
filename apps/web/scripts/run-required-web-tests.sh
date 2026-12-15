@@ -580,6 +580,9 @@ npx vitest run tests/App.spec.ts attendance-date-only-format accountIdentityDisp
 # future sibling specs. The L3 pair (elearning-manual-grading-client.spec.ts,
 # elearning-manual-grading-view.spec.ts) covers the standalone elearning:grade
 # queue/detail/submit UI added over the pre-existing manual-grading endpoints.
+# Session binding (2026-12-10): `tests/elearning-session-fetch-callsites.spec.ts` is a static guard
+# that every call of a session-aware e-learning service function in apps/web/src passes a
+# session-bound fetch, so an organization switch in another tab cannot redirect a classroom write.
 npx vitest run \
   tests/elearning-client.spec.ts \
   tests/elearning-app-client.spec.ts \
@@ -610,6 +613,7 @@ npx vitest run \
   tests/elearning-practice-client.spec.ts \
   tests/elearning-practice-learner.spec.ts \
   tests/elearning-title-admin.spec.ts \
+  tests/elearning-session-fetch-callsites.spec.ts \
   --reporter=dot
 # Attendance group list-detail closeout (#4354): these existing specs carry the
 # four-stage interaction and focused admin-rail behavior. Run them in an isolated
@@ -1672,6 +1676,43 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `shell-topbar-groups.spec.ts`; `shellRecentOpens.spec.ts` between `shell-topbar-groups.spec.ts` and `statusTag`.
 # Each matches exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest
 # token finds none. The manifest was regenerated with the same command.
+# Enterprise profile navigation (2026-12-08): FOUR existing specs registered. None was selected by a
+# required-lane token before. `org-profile-view.spec.ts` is the mounted enterprise-profile page.
+# `orgProfileAdmin.spec.ts` is that page's admin client. `shell-org-chip.spec.ts` mounts the
+# enterprise chip. `shellOrgChipState.spec.ts` is the chip's pure state. Inserted at their
+# case-insensitive positions: `org-profile-view.spec.ts` then `orgProfileAdmin.spec.ts` between
+# `notificationPreferences.spec.ts` and `pageShell`; `shell-org-chip.spec.ts` between
+# `shell-nav-menu.spec.ts` and `shell-recent-menu.spec.ts`; `shellOrgChipState.spec.ts` between
+# `shell-topbar-groups.spec.ts` and `shellRecentOpens.spec.ts`. Each matches exactly one file under
+# apps/web/tests, and a substring check in BOTH directions over every manifest token finds none.
+# The manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Enterprise logo (2026-12-10): TWO existing specs registered. Neither was selected by a required-lane
+# token before. `org-logo-editor.spec.ts` is the logo editor on the enterprise-profile page.
+# `org-logo-image.spec.ts` is the client check that decides whether a stored logo may become an
+# `<img src>`. Inserted at their case-insensitive positions, in that order, between
+# `notificationPreferences.spec.ts` and `org-profile-view.spec.ts`. Each matches exactly one file under
+# apps/web/tests, and a substring check in BOTH directions over every manifest token finds none.
+# The manifest was regenerated with the same command.
+# `approval-center-remind-notify-summary` checks the toast shown after an approval reminder.
+# The approval web guard also selects this spec explicitly.
+# Default-rule pre-save check (2026-12-14): THREE tokens added, each a new spec that no CI entry ran before.
+# `attendanceDefaultRulePreflight.spec.ts` is the check itself (trusted counts only, single flight, stale form,
+# abort on leave, timeout); `attendanceDefaultRulePreflightNotice.spec.ts` the notice copy per conflict kind;
+# `attendanceDefaultRulePreflightSave.spec.ts` the mounted save path (no PUT when blocked or stale, PUT on clear
+# or unknown, session-guarded preview, thresholds kept). Inserted at their case-insensitive positions, in that
+# order, between `attendanceDayTimeContext` and `attendanceEmployeeLeaveRequestCard`. Each is the full file name
+# because `attendanceDefaultRulePreflight` alone would match all three. Each matches exactly one file under
+# apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The manifest
+# was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Default-zone prefill and offset labels (2026-12-14): TWO tokens added, each a new spec that no CI entry ran before.
+# `attendanceDefaultRuleTimezonePrefill.spec.ts` checks that an organization with no saved default rule is never
+# preset to UTC, that an unconfirmed zone stays empty, that Save refuses any unconfirmed UTC-like zone, and that
+# other forms keep their defaults; it goes right after `attendanceDefaultRulePreflightSave.spec.ts`.
+# `attendanceTimezoneLabelGuard.spec.ts` checks that attendance timezone labels read "+07:00 · place" with no
+# UTC/GMT letters; it goes between `attendanceShellSections.spec.ts` and `attendanceTimezonePolicyPanel`. Both are
+# full file names at their case-insensitive positions, each matches exactly one file under apps/web/tests, and a
+# substring check in BOTH directions over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -1693,6 +1734,7 @@ exec npx vitest run \
   approval-center-detail-pane-controller \
   approval-center-master-detail \
   approval-center-notify-badges \
+  approval-center-remind-notify-summary \
   approval-civil-date-tz-probe \
   approval-comments-client \
   approval-comments-panel \
@@ -1700,6 +1742,7 @@ exec npx vitest run \
   approval-condition-summary \
   approval-date-picker-values \
   approval-detail-field \
+  approval-detail-handler \
   approval-detail-record-table \
   approval-e2e-lifecycle \
   approval-e2e-permissions \
@@ -1723,6 +1766,8 @@ exec npx vitest run \
   approval-record-link-picker \
   approval-route-preview-controller \
   approval-route-preview-summary \
+  approval-simple-workflow \
+  approval-simple-workflow-people \
   approval-template-authoring-approval-node-edit \
   approval-template-authoring-canvas-inspector \
   approval-template-authoring-cc-edit \
@@ -1797,6 +1842,10 @@ exec npx vitest run \
   attendanceCapabilityUnavailable \
   attendanceCurrentTimeContext \
   attendanceDayTimeContext \
+  attendanceDefaultRulePreflight.spec.ts \
+  attendanceDefaultRulePreflightNotice.spec.ts \
+  attendanceDefaultRulePreflightSave.spec.ts \
+  attendanceDefaultRuleTimezonePrefill.spec.ts \
   attendanceEmployeeLeaveRequestCard \
   attendanceEmployeeMakeupRequestCard \
   attendanceEmployeeQuickActionIcons \
@@ -1816,6 +1865,7 @@ exec npx vitest run \
   AttendanceScheduledFeatureStatus \
   attendanceSchedulingOperations \
   attendanceShellSections.spec.ts \
+  attendanceTimezoneLabelGuard.spec.ts \
   attendanceTimezonePolicyPanel \
   attendanceTimezoneTarget \
   attendanceTodayWorkbench \
@@ -1862,8 +1912,10 @@ exec npx vitest run \
   DirectoryDeprovisionEvidencePanel.spec.ts \
   DirectoryIntegrationIdentityPanel.spec.ts \
   directoryManagementView \
+  directoryMemberComparison \
   employeeCardOAuthFlow \
   featureFlagsApprovalMobile \
+  ForcePasswordChangeView.spec.ts \
   formViewValidation \
   guardPolicy.managementScope.spec.ts \
   integrationErrorCodeLabels \
@@ -1932,8 +1984,13 @@ exec npx vitest run \
   multitable-b4-field-always-readonly \
   multitable-barcode-field \
   multitable-base-local-state \
+  multitable-batch-config-reuse \
+  multitable-batch-push \
+  multitable-batch-results \
+  multitable-batch-workflow-dry-run \
   multitable-build-chart-option \
   multitable-bulk-edit-dialog \
+  multitable-bulk-fill \
   multitable-button-field-config \
   multitable-button-run-client \
   multitable-calendar-drag-reschedule \
@@ -1998,6 +2055,7 @@ exec npx vitest run \
   multitable-grid-cell-edit-commit-round2.spec.ts \
   multitable-grid-cell-edit-commit.spec.ts \
   multitable-grid-expand-record \
+  multitable-grid-manual-row-filter.spec.ts \
   multitable-hierarchy-view \
   multitable-history-center-ai-shortcut-label \
   multitable-history-center-inline-diff \
@@ -2115,6 +2173,10 @@ exec npx vitest run \
   notificationApi.spec.ts \
   notificationLabels.spec.ts \
   notificationPreferences.spec.ts \
+  org-logo-editor.spec.ts \
+  org-logo-image.spec.ts \
+  org-profile-view.spec.ts \
+  orgProfileAdmin.spec.ts \
   pageShell \
   parallelBranchRunsView \
   permissionChecker.spec.ts \
@@ -2140,10 +2202,13 @@ exec npx vitest run \
   shared-comments-stub-client \
   shell-attendance-nav.spec.ts \
   shell-nav-menu.spec.ts \
+  shell-org-chip.spec.ts \
   shell-recent-menu.spec.ts \
   shell-topbar-groups.spec.ts \
+  shellOrgChipState.spec.ts \
   shellRecentOpens.spec.ts \
   statusTag \
+  stock-prep-flow-context.spec.ts \
   StockPreparationCodeHelp \
   stockPreparationConfirmationQueue \
   StockPreparationDashboardView \
@@ -2233,6 +2298,22 @@ exec npx vitest run \
   templateGalleryFilter \
   tests/adminAuditView.spec.ts \
   tests/authorizationAuditFeed.spec.ts \
+  tests/multitable-assistant-follow-up.spec.ts \
+  tests/multitable-business-assistant.spec.ts \
+  tests/qian-nlu-board.spec.ts \
+  tests/qian-nlu-follow-up.spec.ts \
+  tests/qian-purchase-boundaries.spec.ts \
+  tests/qian-purchase-query-language.spec.ts \
+  tests/stock-prep-board-assistant-answers.spec.ts \
+  tests/stock-prep-board-assistant-interpret.spec.ts \
+  tests/stock-prep-bom-review.spec.ts \
+  tests/stock-prep-change-assistant.spec.ts \
+  tests/stock-prep-follow-up-client.spec.ts \
+  tests/stock-prep-follow-up-table.spec.ts \
+  tests/stock-prep-occurrence-review.spec.ts \
+  tests/stock-prep-operations-assistant.spec.ts \
+  tests/stock-prep-procurement-assistant.spec.ts \
+  tests/StockPreparationBoardAssistant.spec.ts \
   todoApi \
   TodoCenterView \
   todoCountsRealtime \

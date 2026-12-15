@@ -132,7 +132,7 @@ describe('ElearningPracticeLearnerSection', () => {
       requestId: REQUEST_B,
       questionRevisionId: REVISION,
       selectedOptionIds: ['a'],
-    })
+    }, expect.any(Function))
     expect(h.wrong).toHaveBeenCalledTimes(3)
     expect(view.querySelector('[data-testid="elearning-practice-learner-status"]')?.textContent)
       .toContain('Practice complete')

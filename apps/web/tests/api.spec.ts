@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createApp, defineComponent, h, nextTick, ref } from 'vue'
 import { apiFetch, authHeaders, clearStoredAuthState } from '../src/utils/api'
 import { useAuth } from '../src/composables/useAuth'
 import { getAuthPrincipalKey } from '../src/composables/authPrincipal'
 import { createAttendanceSessionGuard } from '../src/composables/useAttendanceSessionGuard'
+import { createElearningDraft, provideElearningDraft, useElearningDraft } from '../src/composables/useElearningDraft'
 import { NETWORK_UNAVAILABLE, networkUnavailableMessage } from '../src/utils/networkErrors'
 import { getDeleteTransport, probeDeleteTransport, resetDeleteTransportForTests } from '../src/utils/delete-fallback'
 
@@ -113,6 +115,86 @@ describe('apiFetch', () => {
     expect(store.tenantId).toBeUndefined()
     expect(store.workspaceId).toBeUndefined()
     expect(authHeaders()['x-tenant-id']).toBeUndefined()
+  })
+
+  it('rejects an old classroom draft after a round trip to the same organization and token', async () => {
+    const auth = useAuth()
+    const token = (tenantId: string) => `header.${btoa(JSON.stringify({ userId: 'member', tenantId, exp: 2 ** 32 })).replace(/=+$/, '')}.signature`
+    const a = token('org-a')
+    const b = token('org-b')
+    auth.setToken(a)
+    expect(auth.setExplicitSessionOrg(a, 'org-a', a)).toBe(true)
+    const oldDraft = createElearningDraft()
+    expect(auth.setExplicitSessionOrg(b, 'org-b', a)).toBe(true)
+    expect(auth.setExplicitSessionOrg(a, 'org-a', b)).toBe(true)
+    const fetchMock = vi.fn().mockResolvedValue(httpResponse(200))
+    vi.stubGlobal('fetch', fetchMock)
+    const path = '/api/elearning/courses/publish'
+    await expect(oldDraft.fetch(path, { method: 'POST' })).rejects.toThrow('SESSION_CHANGED')
+    expect(fetchMock).not.toHaveBeenCalled()
+    await createElearningDraft().fetch(path, { method: 'POST' })
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock.mock.calls[0][1].headers.get('x-tenant-id')).toBe('org-a')
+  })
+
+  it('checks the final request headers before sending a classroom draft', async () => {
+    store.auth_token = 'same-member'
+    store.tenantId = 'org-a'
+    const draft = createElearningDraft()
+    const fetchMock = vi.fn().mockResolvedValue(httpResponse(200))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(draft.fetch('/api/elearning/courses/publish', {
+      method: 'POST', omitHeaders: ['x-tenant-id'],
+    })).rejects.toThrow('SESSION_CHANGED')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(draft.stale.value).toBe(true)
+  })
+
+  it('retires a closed classroom editor even if its replacement uses the same host and session', async () => {
+    const editors: ReturnType<typeof useElearningDraft>[] = []
+    const key = ref(0)
+    const editor = defineComponent({
+      setup() {
+        editors.push(useElearningDraft())
+        return () => h('form')
+      },
+    })
+    const app = createApp(defineComponent({
+      setup() {
+        provideElearningDraft()
+        return () => h(editor, { key: key.value })
+      },
+    }))
+    const fetchMock = vi.fn().mockResolvedValue(httpResponse(200))
+    vi.stubGlobal('fetch', fetchMock)
+    app.mount(document.createElement('div'))
+    try {
+      key.value++
+      await nextTick()
+      await expect(editors[0].fetch('/api/elearning/courses/publish', { method: 'POST' })).rejects.toThrow('SESSION_CHANGED')
+      expect(fetchMock).not.toHaveBeenCalled()
+      await editors[1].fetch('/api/elearning/courses/publish', { method: 'POST' })
+      expect(fetchMock).toHaveBeenCalledOnce()
+    } finally {
+      app.unmount()
+    }
+  })
+
+  it.each(['token', 'tenant hint'])('leaves the new session intact after a change of %s and a late classroom 401', async change => {
+    store.auth_token = 'original-member'
+    store.tenantId = 'org-a'
+    const draft = createElearningDraft()
+    let reply!: (response: Response) => void
+    const fetchMock = vi.fn(() => new Promise<Response>((resolve) => { reply = resolve }))
+    vi.stubGlobal('fetch', fetchMock)
+    const pending = draft.fetch('/api/elearning/courses/publish', { method: 'POST' })
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
+    if (change === 'token') store.auth_token = 'next-member'
+    else store.tenantId = 'org-b'
+    reply(httpResponse(401))
+    await expect(pending).rejects.toThrow('SESSION_CHANGED')
+    expect(store.auth_token).toBe(change === 'token' ? 'next-member' : 'original-member')
+    expect(store.tenantId).toBe(change === 'token' ? 'org-a' : 'org-b')
   })
 
   it('keeps the explicit organization when another tab has no tab-local metadata', () => {

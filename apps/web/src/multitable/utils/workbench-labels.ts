@@ -15,6 +15,7 @@ export type WorkbenchLabelKey =
   | 'conflict.fieldFallback'
   // §3.1 conflict banner
   | 'conflict.title' | 'conflict.reload' | 'conflict.retry' | 'conflict.dismiss'
+  | 'viewLoad.denied' | 'viewLoad.failed' | 'viewLoad.staleRows' | 'viewLoad.retry'
   // §3.2 toolbar
   | 'toolbar.commentInbox' | 'toolbar.fields' | 'toolbar.access' | 'toolbar.views'
   | 'toolbar.workflow' | 'toolbar.automations' | 'toolbar.templates'
@@ -112,9 +113,12 @@ export type WorkbenchLabelKey =
   | 'saveTpl.open' | 'saveTpl.title' | 'saveTpl.hint'
   | 'saveTpl.nameLabel' | 'saveTpl.fieldsLabel' | 'saveTpl.selectAll' | 'saveTpl.selectNone'
   | 'saveTpl.shareLabel' | 'saveTpl.shareHint'
+  | 'saveTpl.batchLabel' | 'saveTpl.batchHint' | 'saveTpl.batchLoading' | 'saveTpl.batchSavedNote'
+  | 'saveTpl.errorBatchWorkflow' | 'saveTpl.errorBatchUnread'
   | 'saveTpl.submit' | 'saveTpl.saving' | 'saveTpl.cancel' | 'saveTpl.close'
   | 'saveTpl.errorNoName' | 'saveTpl.errorNoFields' | 'saveTpl.failed'
   | 'saveTpl.successTitle' | 'saveTpl.warningsTitle' | 'saveTpl.openCenter'
+  | 'batchSetup.denied'
   // A10 phase 1(客户反馈 2026-09-24 #8):对话框说清楚存的是哪张表/哪些视图,
   // 且成功后给一句「装出来是什么」的说明。
   | 'saveTpl.viewsLabel' | 'saveTpl.viewsNote' | 'saveTpl.installNote'
@@ -128,6 +132,10 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
   'conflict.reload': { en: 'Reload latest', zh: '重新加载最新' },
   'conflict.retry': { en: 'Retry change', zh: '重试本次修改' },
   'conflict.dismiss': { en: 'Dismiss', zh: '忽略' },
+  'viewLoad.denied': { en: 'You do not have permission to view this view.', zh: '你没有权限查看此视图。' },
+  'viewLoad.failed': { en: 'This view could not be loaded.', zh: '此视图加载失败。' },
+  'viewLoad.staleRows': { en: 'The rows shown are from the last successful load.', zh: '当前显示的是上次成功加载的数据。' },
+  'viewLoad.retry': { en: 'Retry', zh: '重试' },
 
   'toolbar.commentInbox': { en: 'Comment Inbox', zh: '评论收件箱' },
   'toolbar.fields': { en: 'Fields', zh: '字段' },
@@ -439,6 +447,28 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
     en: 'Unchecked: only you can see this template.',
     zh: '不勾选时只有你自己看得见这个模板。',
   },
+  'saveTpl.batchLabel': { en: 'Include batch workflow settings', zh: '同时保存批次办理设置' },
+  'saveTpl.batchHint': {
+    en: 'Optional. Saves the batch workflow for review after install. It does not copy records, people, or permissions, and it does not run the workflow. Leave unchecked to save the table structure only.',
+    zh: '可选。把批次办理设置一并保存，安装后需要核对才能使用。不复制记录、人员或权限，也不会启动流程。不勾选则只保存表结构。',
+  },
+  'saveTpl.batchLoading': { en: 'Reading batch settings…', zh: '正在读取批次办理设置…' },
+  'saveTpl.batchSavedNote': {
+    en: 'Batch workflow settings were saved with this template. After install they still need review. This is not a copy of the whole application.',
+    zh: '批次办理设置已写入模板。安装后仍需核对，这不是整套应用的复制。',
+  },
+  'saveTpl.errorBatchWorkflow': {
+    en: 'Batch settings need a saved, published default workflow before they can be included.',
+    zh: '要保存批次办理设置，请先在自动化里保存一个已发布的常用流程。',
+  },
+  'saveTpl.errorBatchUnread': {
+    en: 'Could not read the current batch settings. Check automation access and try again.',
+    zh: '读不到当前的批次办理设置。请核对自动化权限后重试。',
+  },
+  'batchSetup.denied': {
+    en: 'This table has batch workflow settings waiting for review. You need automation management permission to open them. Ask someone with that permission to review the imported settings.',
+    zh: '这张表有待核对的批次办理设置。你没有自动化管理权限，无法打开设置。请让有权限的人核对导入的方案。',
+  },
   'saveTpl.submit': { en: 'Save as template', zh: '保存为模板' },
   'saveTpl.saving': { en: 'Saving...', zh: '正在保存...' },
   'saveTpl.cancel': { en: 'Cancel', zh: '取消' },
@@ -470,6 +500,18 @@ export function workbenchLabel(key: WorkbenchLabelKey, isZh: boolean): string {
 // N7(2026-09-26 对抗评审):bases 列表是异步加载的(loadBases() 在 onMounted 里跑),对话框在
 // 那次请求落地前打开时 baseName 会是空串——`来源：/ 订单`(空前缀 + 斜杠)比不写工作区名更难看、
 // 更像是坏了。工作区名未知时只显示数据表名,不留一个空的 "/" 前缀。
+export function saveTplBatchFields(names: string[], isZh: boolean, unavailableCount = 0): string {
+  const known = names.map((name) => name.trim()).filter((name) => name.length > 0)
+  const count = Number.isFinite(unavailableCount) && unavailableCount > 0 ? Math.floor(unavailableCount) : 0
+  const knownText = known.length === 0 ? '' : isZh
+    ? `批次办理设置引用了这些字段，请勾选后再保存：${known.join('、')}`
+    : `Batch settings use these fields. Select them before saving: ${known.join(', ')}`
+  const unavailableText = count === 0 ? '' : isZh
+    ? `有 ${count} 列已不可用。这些列不在当前表中，请先处理后再保存。`
+    : `${count} bound ${count === 1 ? 'column is' : 'columns are'} unavailable. ${count === 1 ? 'It is' : 'They are'} not on this table; resolve ${count === 1 ? 'it' : 'them'} before saving.`
+  return [knownText, unavailableText].filter(Boolean).join(' ')
+}
+
 export function saveTplSource(baseName: string, sheetName: string, isZh: boolean): string {
   const trimmedBase = baseName.trim()
   const trimmedSheet = sheetName.trim()

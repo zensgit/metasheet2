@@ -673,7 +673,7 @@ describe('ElearningAdminView', () => {
     fillInput(search, '王')
     search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     await flushUi()
-    expect(h.searchAssignees).toHaveBeenCalledWith('王')
+    expect(h.searchAssignees).toHaveBeenCalledWith('王', undefined, expect.any(Function))
     ;(root.querySelector('[data-testid="elearning-admin-assignee-option-0"]') as HTMLButtonElement).click()
     await flushUi()
     expect(root.querySelector('[data-testid="elearning-admin-assignee-selected"]')?.textContent).toContain('王五')
@@ -852,8 +852,8 @@ describe('ElearningAdminView', () => {
     await flushUi(12)
 
     expect(h.capabilities).toHaveBeenCalledTimes(2)
-    expect(h.listBanks).toHaveBeenCalledWith(1, 50)
-    expect(h.listQuestions).toHaveBeenCalledWith(BANK, 1, 100)
+    expect(h.listBanks).toHaveBeenCalledWith(1, 50, expect.any(Function))
+    expect(h.listQuestions).toHaveBeenCalledWith(BANK, 1, 100, expect.any(Function))
     expect(root.textContent).toContain('题库与考试资源')
     expect(root.textContent).toContain('请选择安全做法')
     expect(root.textContent).toContain('正确答案: a')
@@ -867,7 +867,7 @@ describe('ElearningAdminView', () => {
     )
     ;(root.querySelector('[data-testid="elearning-assessment-create-bank"]') as HTMLButtonElement).click()
     await flushUi(12)
-    expect(h.createBank).toHaveBeenCalledWith('新员工题库')
+    expect(h.createBank).toHaveBeenCalledWith('新员工题库', expect.any(Function))
     expect(h.listBanks).toHaveBeenCalledTimes(2)
   })
 
@@ -886,7 +886,7 @@ describe('ElearningAdminView', () => {
     ;(root.querySelector('[data-testid="elearning-assessment-import"]') as HTMLButtonElement).click()
     await flushUi(12)
 
-    expect(h.importQuestions).toHaveBeenCalledWith(BANK, workbook)
+    expect(h.importQuestions).toHaveBeenCalledWith(BANK, workbook, expect.any(Function))
     expect(root.querySelector('[data-testid="elearning-assessment-status"]')?.textContent).toContain('已导入 1 道题')
 
     const selected = root.querySelector(
@@ -910,7 +910,7 @@ describe('ElearningAdminView', () => {
     expect(h.publishPaper).toHaveBeenCalledWith({
       title: '安全固定卷',
       items: [{ questionRevisionId: QUESTION_REVISION, points: 5 }],
-    })
+    }, expect.any(Function))
     expect(root.querySelector('[data-testid="elearning-assessment-status"]')?.textContent).toContain('固定试卷已发布')
 
     fillInput(
@@ -952,7 +952,7 @@ describe('ElearningAdminView', () => {
       shuffleQuestions: true,
       shuffleOptions: true,
       disclosurePolicy: 'wrong_items_after_submit',
-    })
+    }, expect.any(Function))
     expect(root.querySelector('[data-testid="elearning-assessment-unbound"]')?.textContent).toContain(
       '尚未指派给学员，也尚未绑定课程',
     )
@@ -1045,7 +1045,7 @@ describe('ElearningAdminView', () => {
 
     ;(root.querySelector('[data-testid="elearning-assessment-question-next"]') as HTMLButtonElement).click()
     await flushUi(12)
-    expect(h.listQuestions).toHaveBeenLastCalledWith(BANK, 2, 100)
+    expect(h.listQuestions).toHaveBeenLastCalledWith(BANK, 2, 100, expect.any(Function))
 
     const questionPrevious = root.querySelector(
       '[data-testid="elearning-assessment-question-previous"]',
@@ -1061,20 +1061,20 @@ describe('ElearningAdminView', () => {
     secondQuestion.click()
     questionPrevious.click()
     await flushUi(12)
-    expect(h.listQuestions).toHaveBeenLastCalledWith(BANK, 1, 100)
+    expect(h.listQuestions).toHaveBeenLastCalledWith(BANK, 1, 100, expect.any(Function))
     expect((root.querySelector(
       `[data-testid="elearning-assessment-question-${QUESTION_REVISION}"] input[type="checkbox"]`,
     ) as HTMLInputElement).checked).toBe(true)
 
     bankNext.click()
     await flushUi(12)
-    expect(h.listBanks).toHaveBeenLastCalledWith(2, 50)
+    expect(h.listBanks).toHaveBeenLastCalledWith(2, 50, expect.any(Function))
     expect((root.querySelector(
       '[data-testid="elearning-assessment-bank-previous"]',
     ) as HTMLButtonElement).disabled).toBe(false)
     ;(root.querySelector('[data-testid="elearning-assessment-bank-previous"]') as HTMLButtonElement).click()
     await flushUi(12)
-    expect(h.listBanks).toHaveBeenLastCalledWith(1, 50)
+    expect(h.listBanks).toHaveBeenLastCalledWith(1, 50, expect.any(Function))
 
     fillInput(
       root.querySelector('[data-testid="elearning-assessment-paper-title"]') as HTMLInputElement,
@@ -1088,7 +1088,7 @@ describe('ElearningAdminView', () => {
         { questionRevisionId: QUESTION_REVISION, points: 1 },
         { questionRevisionId: SECOND_QUESTION_REVISION, points: 2 },
       ],
-    })
+    }, expect.any(Function))
   })
 
   it('clears hidden question selections when the selected bank changes', async () => {
@@ -1140,7 +1140,7 @@ describe('ElearningAdminView', () => {
 
     ;(root.querySelector('[data-testid="elearning-assessment-bank-next"]') as HTMLButtonElement).click()
     await flushUi(12)
-    expect(h.listQuestions).toHaveBeenLastCalledWith(SECOND_BANK, 1, 100)
+    expect(h.listQuestions).toHaveBeenLastCalledWith(SECOND_BANK, 1, 100, expect.any(Function))
     expect(root.textContent).toContain('质量题目')
     expect((root.querySelector(
       '[data-testid="elearning-assessment-publish-paper"]',
@@ -1224,14 +1224,14 @@ describe('ElearningAdminView', () => {
     await flushUi(12)
     ;(root.querySelector('[data-testid="elearning-assessment-question-next"]') as HTMLButtonElement).click()
     await flushUi(12)
-    expect(h.listQuestions.mock.calls.slice(-2)).toEqual([[BANK, 2, 100], [BANK, 1, 100]])
+    expect(h.listQuestions.mock.calls.slice(-2)).toEqual([[BANK, 2, 100, expect.any(Function)], [BANK, 1, 100, expect.any(Function)]])
     expect(root.textContent).toContain('安全题目')
     expect(root.querySelector('[data-testid="elearning-assessment-question-next"]')).toBeNull()
 
     ;(root.querySelector('[data-testid="elearning-assessment-bank-next"]') as HTMLButtonElement).click()
     await flushUi(12)
 
-    expect(h.listBanks.mock.calls.slice(-2)).toEqual([[2, 50], [1, 50]])
+    expect(h.listBanks.mock.calls.slice(-2)).toEqual([[2, 50, expect.any(Function)], [1, 50, expect.any(Function)]])
     expect(root.textContent).toContain('安全题库 (1)')
     expect(root.querySelector('[data-testid="elearning-assessment-bank-next"]')).toBeNull()
   })
@@ -1420,6 +1420,58 @@ describe('ElearningAdminView', () => {
     expect(root.querySelector('[data-testid="elearning-admin-status"]')?.textContent).toContain('request_failed')
     expect(root.querySelector('[data-testid="elearning-admin-video-form"]')).toBeNull()
     expect(root.querySelector('[data-testid="elearning-admin-video-unavailable"]')).toBeNull()
+  })
+
+  // Another tab shares localStorage and does not call notifyAuthPrincipalChange.
+  const OPAQUE_SESSION_A = 'opaque-auth-token-session-a'
+  const OPAQUE_SESSION_B = 'opaque-auth-token-session-b'
+
+  it('keeps the draft title and becomes inert with the reload banner after another tab changes the session', async () => {
+    localStorage.setItem('auth_token', OPAQUE_SESSION_A)
+    const root = mountView()
+    await fillMinimum(root)
+    localStorage.setItem('auth_token', OPAQUE_SESSION_B)
+    window.dispatchEvent(new StorageEvent('storage', {
+      key: 'auth_token',
+      oldValue: OPAQUE_SESSION_A,
+      newValue: OPAQUE_SESSION_B,
+    }))
+    await flushUi()
+    const title = (root.querySelector('[data-testid="elearning-admin-title-input"]') as HTMLInputElement).value
+    const inert = root.querySelector('.elearning-admin')?.hasAttribute('inert') === true
+    const reload = root.querySelector('[data-testid="elearning-session-org-reload"]')?.textContent?.trim() ?? null
+    expect({ title, inert, reload }).toEqual({
+      title: '示范课',
+      inert: true,
+      reload: '放弃未保存内容并重新加载',
+    })
+  })
+
+  it('does not publish or assign a delayed upload after another tab changes the session', async () => {
+    useLocale().setLocale('en')
+    localStorage.setItem('auth_token', OPAQUE_SESSION_A)
+    const uploadGate = deferred<{ id: string }>()
+    h.upload.mockReturnValueOnce(uploadGate.promise)
+    const root = mountView()
+    await fillMinimum(root)
+    ;(root.querySelector('[data-testid="elearning-admin-publish"]') as HTMLButtonElement).click()
+    await flushUi(12)
+    expect(operationStageText(root)).toBe('Uploading video...')
+    expect(h.publish).not.toHaveBeenCalled()
+    expect(h.assign).not.toHaveBeenCalled()
+    localStorage.setItem('auth_token', OPAQUE_SESSION_B)
+    window.dispatchEvent(new StorageEvent('storage', {
+      key: 'auth_token',
+      oldValue: OPAQUE_SESSION_A,
+      newValue: OPAQUE_SESSION_B,
+    }))
+    await flushUi()
+    uploadGate.resolve({ id: MEDIA })
+    await flushUi(12)
+    expect({
+      publish: h.publish.mock.calls.length,
+      assign: h.assign.mock.calls.length,
+    }).toEqual({ publish: 0, assign: 0 })
   })
 })
 

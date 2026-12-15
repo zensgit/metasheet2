@@ -567,7 +567,7 @@ describe('org-identity derivation: each source (leg) is independently DB-free un
  *  - Beyond `setupMiddleware`: nothing can call an instance method on
  *    `MetaSheetServer` before its constructor has returned, and the
  *    constructor calls `setupMiddleware()` — unconditionally, as its own
- *    12th (of 15) statement — before doing anything else that could reach
+ *    18th (of 20) statement — before doing anything else that could reach
  *    `this.app` (asserted below: zero `this.app.<verb>` sites anywhere in
  *    the constructor). So every OTHER place `this.app` is ever registered
  *    on (`installGlobalErrorHandler`, `start`, and the plugin runtime's
@@ -670,6 +670,7 @@ describe('the real app assembly (index.ts) registers this route behind the globa
     expect(prefix).toEqual([
       { verb: 'use', unconditional: true, args: ['correlationIdMiddleware'] },
       { verb: 'use', unconditional: true, args: ['cors()'] },
+      { verb: 'use', unconditional: true, args: ['<inline>'] },
       { verb: 'use', unconditional: true, args: ['"/api"', '<inline>'] },
       { verb: 'use', unconditional: true, args: ['<inline>'] },
       { verb: 'use', unconditional: true, args: ['"/api/attendance/import"', '<inline>'] },
@@ -1113,8 +1114,8 @@ describe('the real app assembly (index.ts) registers this route behind the globa
  */
 describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', () => {
   const SCOPE = new Set(['setupMiddleware', 'constructor'])
-  const FROZEN_SAFE_COUNT = 56
-  const FROZEN_SAFE_HASH = 'd4716dcaaa18adc53a40e7981e559fef323ec5c35037a1e0d009efa5bff2ec62'
+  const FROZEN_SAFE_COUNT = 58
+  const FROZEN_SAFE_HASH = '2d9c9f71026617c18c54061ae6aeb741d155259621a5e0cb80cf78fb4ed01a06'
   // Frozen census as a LITERAL (owner + gate P2): deriving it live from the
   // same source it partitions makes UNKNOWN-empty vacuous (a novel this-use is
   // auto-added to SAFE). With the literal, a novel this-use lands in UNKNOWN.
@@ -1122,6 +1123,7 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       "constructor//Block>ExpressionStatement>BinaryExpression>NewExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>Block>ExpressionStatement>AwaitExpression>CallExpression>PropertyAccessExpression//.handleAfterSalesApprovalDecisionCallback//#0",
       "constructor//Block>ExpressionStatement>BinaryExpression>NewExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>Block>ExpressionStatement>AwaitExpression>CallExpression>PropertyAccessExpression//.handleAfterSalesApprovalDecisionCallback//#1",
       "constructor//Block>ExpressionStatement>BinaryExpression>PropertyAccessExpression//.afterSalesApprovalBridgeService//#0",
+      "constructor//Block>ExpressionStatement>BinaryExpression>PropertyAccessExpression//.clientConnectionShutdown//#0",
       "constructor//Block>ExpressionStatement>BinaryExpression>PropertyAccessExpression//.eventBus//#0",
       "constructor//Block>ExpressionStatement>BinaryExpression>PropertyAccessExpression//.host//#0",
       "constructor//Block>ExpressionStatement>BinaryExpression>PropertyAccessExpression//.httpServer//#0",
@@ -1142,6 +1144,7 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       "setupMiddleware//Block>ExpressionStatement>CallExpression>ArrowFunction>Block>TryStatement>Block>FirstStatement>VariableDeclarationList>VariableDeclaration>BinaryExpression>CallExpression>PropertyAccessExpression>ParenthesizedExpression>AsExpression>AsExpression>PropertyAccessExpression//.pluginLoader//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>ArrowFunction>Block>TryStatement>Block>FirstStatement>VariableDeclarationList>VariableDeclaration>CallExpression>ArrowFunction>Block>FirstStatement>VariableDeclarationList>VariableDeclaration>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.pluginStatus//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>ArrowFunction>Block>TryStatement>Block>FirstStatement>VariableDeclarationList>VariableDeclaration>CallExpression>PropertyAccessExpression>CallExpression>CallExpression>PropertyAccessExpression>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.pluginLoader//#0",
+      "setupMiddleware//Block>ExpressionStatement>CallExpression>ArrowFunction>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.clientConnectionShutdown//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>ArrowFunction>PropertyAccessExpression//.automationService//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>ParenthesizedExpression>ObjectLiteralExpression>PropertyAssignment>BinaryExpression>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.yjsBridgeMetricsSource//#0",
       "setupMiddleware//Block>ExpressionStatement>CallExpression>CallExpression>ObjectLiteralExpression>PropertyAssignment>ArrowFunction>ParenthesizedExpression>ObjectLiteralExpression>PropertyAssignment>BinaryExpression>CallExpression>PropertyAccessExpression>PropertyAccessExpression//.yjsSocketMetricsSource//#0",
@@ -1219,7 +1222,7 @@ describe('round 4 — four-bucket this-partition, UNKNOWN census fail-closed', (
       assertValidPartition(part, independentThisStarts(source, SCOPE))
     })
 
-    it('every SAFE occurrence is a member of the FROZEN literal census (occurrence-level, count 56, sha256 pin) — a novel this-use is NOT auto-admitted', () => {
+    it('every SAFE occurrence is a member of the FROZEN literal census (occurrence-level, count 58, sha256 pin) — a novel this-use is NOT auto-admitted', () => {
       expect(part.safe.length).toBe(FROZEN_SAFE_COUNT)
       for (const o of part.safe) expect(FROZEN_SAFE_KEYS.has(o.key)).toBe(true)
       const hash = createHash('sha256').update(part.safe.map((o) => o.key).sort().join('\n')).digest('hex')

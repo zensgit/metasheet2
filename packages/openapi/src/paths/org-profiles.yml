@@ -1,4 +1,61 @@
 paths:
+  /api/admin/org-profile/logo:
+    put:
+      tags: [Organization Profiles]
+      operationId: putAdminOrgProfileLogo
+      summary: Upload or replace the verified session organization's logo
+      description: >-
+        Requires a platform administrator with active membership in the session organization and an
+        existing organization profile. The server validates the static PNG or single-frame JPEG image, dimensions and size.
+        Re-uploading identical bytes preserves the version. Changes increment the shared profile version.
+        No query parameters or organization selectors are accepted. All responses are private, no-store.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminOrgProfileLogoPut' }
+      responses: &orgProfileLogoResponses
+        '200':
+          description: The current logo and shared profile version
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminOrgProfileLogoSaved' }
+        '400':
+          description: The query, fields, image or version are invalid
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminOrgProfileInvalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Administrator or active membership required
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '409':
+          description: SESSION_ORG_REQUIRED, ORG_PROFILE_REQUIRED or ORG_PROFILE_VERSION_CONFLICT
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '503':
+          description: Organization profile is temporarily unavailable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+    delete:
+      tags: [Organization Profiles]
+      operationId: deleteAdminOrgProfileLogo
+      summary: Remove the verified session organization's logo
+      description: >-
+        Uses the same membership, administrator and version checks as an upload. Removing an absent
+        logo from an existing profile preserves the version; a successful removal returns a null logo.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminOrgProfileLogoDelete' }
+      responses: *orgProfileLogoResponses
   /api/org-profiles/mine:
     get:
       summary: List the enterprise names of the caller's own organizations
@@ -6,7 +63,7 @@ paths:
         Any signed-in user. Takes no parameter: any query key is answered 400
         ORG_PROFILE_UNKNOWN_PARAMETERS. One item per active membership of the caller (the same set as
         /api/auth/session-orgs), in organization id order; an organization without a profile has a null
-        name and short name. `currentOrgId` is the organization of the verified session token, and only
+        name, short name and logo. A saved logo is a server-generated image data URL. `currentOrgId` is the organization of the verified session token, and only
         when the caller is still an active member of it; no header, query or body can set it. Answers
         carry Cache-Control private, no-store, including the refusals of the JSON body parser (400, a
         body that is not valid JSON) and of the global session gate (401), which run before this route.
@@ -14,7 +71,7 @@ paths:
       security: [ { bearerAuth: [] } ]
       responses:
         '200':
-          description: The caller's organizations with their enterprise names
+          description: The caller's organizations with their enterprise names and logos
           content:
             application/json:
               schema:

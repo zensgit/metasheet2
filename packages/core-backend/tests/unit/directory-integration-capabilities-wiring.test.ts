@@ -44,7 +44,7 @@ describe('real-DB suite wiring', () => {
   it('carries the sentinel that fails a database-expected run without a database', () => {
     const text = readFileSync(path.join(BACKEND, DB_SPEC), 'utf8')
     expect(sentinelPlacement(text)).toBe('top-level')
-    expect(text).toContain("const EXPECT_DB = process.env.EXPECT_DB === '1'\nconst itIfExpectDb = EXPECT_DB ? it : it.skip\n")
+    expect(text.replace(/\r\n/g, '\n')).toContain("const EXPECT_DB = process.env.EXPECT_DB === '1'\nconst itIfExpectDb = EXPECT_DB ? it : it.skip\n")
   })
 
   describe('the consumer resolver suite', () => {
@@ -69,7 +69,7 @@ describe('real-DB suite wiring', () => {
     it('carries the sentinel that fails a database-expected run without a database', () => {
       const text = readFileSync(path.join(BACKEND, RESOLVE_SPEC), 'utf8')
       expect(sentinelPlacement(text)).toBe('top-level')
-      expect(text).toContain("const EXPECT_DB = process.env.EXPECT_DB === '1'\nconst itIfExpectDb = EXPECT_DB ? it : it.skip\n")
+      expect(text.replace(/\r\n/g, '\n')).toContain("const EXPECT_DB = process.env.EXPECT_DB === '1'\nconst itIfExpectDb = EXPECT_DB ? it : it.skip\n")
     })
 
     it('owns no migration and changes no schema: it runs against the already migrated database and only narrows search_path in a reader transaction', () => {
@@ -114,7 +114,7 @@ describe('real-DB suite wiring', () => {
     it('carries the sentinel that fails a database-expected run without a database', () => {
       const text = readFileSync(path.join(BACKEND, PATCH_SPEC), 'utf8')
       expect(sentinelPlacement(text)).toBe('top-level')
-      expect(text).toContain("const EXPECT_DB = process.env.EXPECT_DB === '1'\nconst itIfExpectDb = EXPECT_DB ? it : it.skip\n")
+      expect(text.replace(/\r\n/g, '\n')).toContain("const EXPECT_DB = process.env.EXPECT_DB === '1'\nconst itIfExpectDb = EXPECT_DB ? it : it.skip\n")
     })
 
     it('owns no migration and writes capability rows through the PATCH only', () => {

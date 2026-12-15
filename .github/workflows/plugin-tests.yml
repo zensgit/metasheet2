@@ -166,6 +166,10 @@ jobs:
       - name: Attendance legacy repair package contracts
         run: node --test scripts/ops/attendance-onprem-package-verify-migrations.test.mjs scripts/ops/onprem-package-runtime-closure.test.mjs
 
+      - name: Batch configuration reuse test-lane contract
+        id: batch-config-reuse-ci-contract
+        run: node --test scripts/ops/multitable-batch-config-reuse-ci-wiring.test.mjs
+
       # Dockerfile.frontend builds apps/web from listed COPYs, and the image build runs only on push to
       # main. No deps, no DB: fails the required `test` check if apps/web/src reaches a file the
       # builder stage does not copy (the #6315 YiDa panel's plugin-lib imports red main this way).
@@ -1003,6 +1007,7 @@ jobs:
           pnpm --filter @metasheet/core-backend exec vitest run \
             tests/unit/attendance-work-date-resolver-w2.test.ts \
             tests/unit/attendance-live-punch-work-date.test.ts \
+            tests/unit/attendance-overnight-preview.test.ts \
             --reporter=dot
 
       # #4556 W3: canonical shift segment service unit matrix (segment validation,
@@ -2274,6 +2279,15 @@ jobs:
             tests/integration/stock-prep-w2-additive-fields-realdb.test.ts \
             tests/integration/stock-prep-w2-scoped-repair-realdb.test.ts \
             tests/integration/stock-preparation-fieldperm-write-gate-realdb.test.ts \
+            tests/integration/stock-preparation-row-handoffs.db.test.ts \
+            tests/integration/stock-preparation-handoff-flow.db.test.ts \
+            tests/integration/stock-preparation-row-handoff-migration.db.test.ts \
+            tests/integration/stock-preparation-request-record-approval.db.test.ts \
+            tests/integration/multitable-batch-push.db.test.ts \
+            tests/integration/multitable-batch-migration.db.test.ts \
+            tests/integration/multitable-batch-config-proposals.db.test.ts \
+            tests/integration/multitable-batch-config-reuse.db.test.ts \
+            tests/integration/multitable-batch-config-locks.db.test.ts \
             tests/integration/stock-preparation-prep-line-export-tenant-wall-realdb.test.ts \
             tests/integration/multitable-lock12-partialsuccess-shared-batch-realdb.test.ts \
             tests/integration/multitable-permmatrix-b3-mgmt-403-matrix-realdb.test.ts \
@@ -2754,6 +2768,8 @@ jobs:
             tests/integration/directory-sync-orchestration.db.test.ts \
             tests/integration/directory-org-transfer-source-freeze.db.test.ts \
             tests/integration/directory-controlled-handover.db.test.ts \
+            tests/integration/directory-single-member-intake.db.test.ts \
+            tests/integration/directory-member-comparison.db.test.ts \
             tests/integration/dingtalk-login-repair.db.test.ts \
             tests/integration/security-action-privilege.db.test.ts \
             tests/integration/directory-unbind-intent-persistence.db.test.ts \
@@ -2809,6 +2825,7 @@ jobs:
             tests/integration/realtime-authority-read.db.test.ts \
             tests/integration/realtime-revalidation.db.test.ts \
             tests/integration/realtime-yjs-startup-wiring.db.test.ts \
+            tests/integration/server-stop-open-connections.db.test.ts \
             tests/integration/security-events-schema.db.test.ts \
             tests/integration/security-events-directory.db.test.ts \
             tests/integration/yjs-control-migration.db.test.ts \
@@ -3057,6 +3074,7 @@ jobs:
             tests/integration/attendance-approval-center-access.db.test.ts \
             tests/integration/attendance-online-punch-server-time.db.test.ts \
             tests/integration/attendance-online-punch-replay.db.test.ts \
+            tests/integration/attendance-approval-todo.db.test.ts \
             tests/integration/attendance-approval-action-authorization.db.test.ts \
             tests/integration/attendance-approval-flow-dynamic-kind-s7-1.db.test.ts \
             tests/integration/attendance-approval-direct-manager-s7-2.db.test.ts \
@@ -3188,6 +3206,10 @@ jobs:
             tests/integration/attendance-soak-diff-families.db.test.ts \
             tests/integration/attendance-punch-org-resolution.db.test.ts \
             tests/integration/attendance-org-resolution-shadow.db.test.ts \
+            tests/integration/attendance-session-org-shadow.db.test.ts \
+            tests/integration/attendance-self-service-session-org.db.test.ts \
+            tests/integration/attendance-report-session-org.db.test.ts \
+            tests/integration/attendance-admin-config-session-org.db.test.ts \
             tests/integration/scratch-database-drain.db.test.ts \
             --reporter=dot
           # Global calendar policy validates every organization's live sources. Its
@@ -3198,6 +3220,7 @@ jobs:
             tests/integration/attendance-timezone-policy-routes.db.test.ts \
             tests/integration/attendance-business-trip.db.test.ts \
             tests/integration/attendance-multitimezone-browser.db.test.ts \
+            tests/integration/attendance-timezone-display-browser.db.test.ts \
             tests/integration/attendance-timezone-policy-write-routes.db.test.ts \
             tests/integration/attendance-timezone-target-routes.db.test.ts \
             tests/integration/attendance-timezone-read-context.db.test.ts \

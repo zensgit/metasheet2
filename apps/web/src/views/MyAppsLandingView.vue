@@ -92,10 +92,11 @@
 // catalog composable and the EXISTING multitable base-picker store/local-state, adds no new
 // permission logic, and does not touch the top nav (full nav IA restructure is a separate,
 // deferred item).
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { usePlatformApps, type PlatformAppSummary } from '../composables/usePlatformApps'
 import { useAuth } from '../composables/useAuth'
+import { onAuthSessionSwitch, readAuthSessionSignature } from '../composables/authPrincipal'
 import { useFeatureFlags } from '../stores/featureFlags'
 import { buildRouteGuardContext, buildRouteGuardInput, resolveRouteGuardDecision } from '../router/guardPolicy'
 import { multitableClient } from '../multitable/api/client'
@@ -106,6 +107,7 @@ import {
   rememberRecentBaseOpen,
   type DecoratedBase,
 } from '../multitable/utils/base-local-state'
+import { readShellRecentUserId } from '../utils/shellRecentOpens'
 import { AppRouteNames, ROUTE_PATHS } from '../router/types'
 
 const RECENT_BASE_CARD_LIMIT = 6
@@ -179,6 +181,9 @@ const baseLoading = ref(false)
 const baseError = ref('')
 const openingBaseId = ref<string | null>(null)
 const recentBaseOpens = ref(readRecentBaseOpens())
+let baseSession = readAuthSessionSignature()
+let baseSessionRevision = 0
+let baseOpenAttempt = 0
 
 const recentBases = computed<DecoratedBase[]>(() => {
   return decorateAndSortBases(bases.value, [], recentBaseOpens.value)
@@ -186,17 +191,39 @@ const recentBases = computed<DecoratedBase[]>(() => {
     .slice(0, RECENT_BASE_CARD_LIMIT)
 })
 
+function isCurrentBaseSession(revision: number): boolean {
+  return revision === baseSessionRevision && baseSession === readAuthSessionSignature()
+}
+
 async function loadBases(): Promise<void> {
+  if (!readShellRecentUserId()) return
+  const revision = baseSessionRevision
   baseLoading.value = true
   baseError.value = ''
   try {
-    const data = await multitableClient.listBases()
-    bases.value = data.bases ?? []
+    // The shared client can still hold a catalog loaded before this view mounted.
+    const data = await multitableClient.listBases({ force: true })
+    if (isCurrentBaseSession(revision)) bases.value = data.bases ?? []
   } catch (error) {
-    baseError.value = error instanceof Error ? error.message : '加载最近打开的 Base 失败'
+    if (isCurrentBaseSession(revision)) {
+      baseError.value = error instanceof Error ? error.message : '加载最近打开的 Base 失败'
+    }
   } finally {
-    baseLoading.value = false
+    if (isCurrentBaseSession(revision)) baseLoading.value = false
   }
+}
+
+function syncBaseSession(): void {
+  const next = readAuthSessionSignature()
+  if (next === baseSession) return
+  baseSession = next
+  baseSessionRevision += 1
+  bases.value = []
+  baseError.value = ''
+  baseLoading.value = false
+  openingBaseId.value = null
+  recentBaseOpens.value = readRecentBaseOpens()
+  void loadBases()
 }
 
 function resolveOpenTarget(context: MetaContext): { sheet: MetaSheet; view: MetaView } | null {
@@ -207,10 +234,15 @@ function resolveOpenTarget(context: MetaContext): { sheet: MetaSheet; view: Meta
 }
 
 async function openBase(base: MetaBase): Promise<void> {
+  const revision = baseSessionRevision
+  if (!isCurrentBaseSession(revision) || !readShellRecentUserId()) return
+  const attempt = ++baseOpenAttempt
+  const isCurrentOpen = () => attempt === baseOpenAttempt && isCurrentBaseSession(revision)
   openingBaseId.value = base.id
   baseError.value = ''
   try {
     const context = await multitableClient.loadContext({ baseId: base.id })
+    if (!isCurrentOpen()) return
     const target = resolveOpenTarget(context)
     if (!target) {
       baseError.value = '这个 Base 还没有可打开的 Sheet 或 View。'
@@ -223,14 +255,24 @@ async function openBase(base: MetaBase): Promise<void> {
       query: { baseId: base.id },
     })
   } catch (error) {
-    baseError.value = error instanceof Error ? error.message : '打开 Base 失败'
+    if (isCurrentOpen()) {
+      baseError.value = error instanceof Error ? error.message : '打开 Base 失败'
+    }
   } finally {
-    openingBaseId.value = null
+    if (isCurrentOpen()) openingBaseId.value = null
   }
 }
 
-onMounted(async () => {
-  await Promise.all([fetchApps(), loadBases()])
+const unsubscribeSession = onAuthSessionSwitch(syncBaseSession)
+onMounted(() => {
+  window.addEventListener('storage', syncBaseSession)
+  void fetchApps()
+  void loadBases()
+})
+onScopeDispose(() => {
+  unsubscribeSession()
+  window.removeEventListener('storage', syncBaseSession)
+  baseSessionRevision += 1
 })
 </script>
 

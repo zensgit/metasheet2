@@ -20,6 +20,7 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { computed, createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import App from '../src/App.vue'
+import AssistantLauncher from '../src/components/AssistantLauncher.vue'
 import { resolveAccountAvatarTone } from '../src/utils/accountAvatar'
 import { truncateAccountIdentity } from '../src/utils/accountIdentityDisplay'
 
@@ -167,7 +168,7 @@ const ALL_GATES: Gates = {
 /** What the organization menu must contain for these gates. Written from the gates, not the DOM. */
 function expectedOrganizationMembers(gates: Gates): string[] {
   return [
-    ...(gates.users ? ['/admin/users', '/admin/roles'] : []),
+    ...(gates.users ? ['/admin/users', '/admin/org-profile', '/admin/roles'] : []),
     ...(gates.scope ? ['/admin/role-delegation'] : []),
     ...(gates.permissionSources ? ['/admin/permissions'] : []),
   ]
@@ -226,11 +227,11 @@ async function flush(cycles = 4): Promise<void> {
   }
 }
 
-async function mountShell(): Promise<HTMLElement> {
+async function mountShell(routeView: Component = { render: () => h('div') }): Promise<HTMLElement> {
   container = document.createElement('div')
   document.body.appendChild(container)
   app = createApp(App as Component)
-  app.component('RouterView', { render: () => h('div') })
+  app.component('RouterView', routeView)
   app.component('RouterLink', {
     props: { to: { type: [String, Object], default: '' } },
     render() {
@@ -341,6 +342,7 @@ describe('top bar: what is always visible and what is grouped', () => {
 
     expect(memberLinks(root, 'organization')).toEqual([
       { href: '/admin/users', text: '成员与授权' },
+      { href: '/admin/org-profile', text: '企业信息' },
       { href: '/admin/roles', text: '角色' },
       { href: '/admin/role-delegation', text: '管理范围' },
       { href: '/admin/permissions', text: '权限来源与例外' },
@@ -588,9 +590,9 @@ describe('top bar: which trigger is highlighted', () => {
     for (const id of ['organization', 'more', 'account']) {
       for (const href of memberHrefs(root, id)) owners.push([id, href])
     }
-    // 4 organization + 11 more (the app catalog included) + 2 account links: a missing link here
-    // would mean the walk below silently skipped it.
-    expect(owners).toHaveLength(17)
+    // 5 organization (enterprise profile included) + 11 more (the app catalog included) + 2 account
+    // links: a missing link here would mean the walk below silently skipped it.
+    expect(owners).toHaveLength(18)
     expect(owners).toContainEqual(['more', '/apps'])
 
     for (const [id, href] of owners) {
@@ -619,6 +621,79 @@ describe('top bar: which trigger is highlighted', () => {
       await goTo(path)
       expect(activeTriggers(root), path).toEqual([])
     }
+  })
+})
+
+describe('top bar: enterprise profile', () => {
+  it('sits beside Members and authorization for a platform admin, in both languages', async () => {
+    applyFullAdministrator()
+    const zh = await mountShell()
+    expect(memberLinks(zh, 'organization').slice(0, 3)).toEqual([
+      { href: '/admin/users', text: '成员与授权' },
+      { href: '/admin/org-profile', text: '企业信息' },
+      { href: '/admin/roles', text: '角色' },
+    ])
+    // The more menu, the account menu, and 最近 keep their existing entries.
+    expect(memberHrefs(zh, 'more')).not.toContain('/admin/org-profile')
+    expect(memberHrefs(zh, 'account')).not.toContain('/admin/org-profile')
+    expect(Array.from(zh.querySelectorAll('.nav-actions > :not(.nav-assistant-slot:empty)')).map((child) => child.getAttribute('data-shell-nav-menu')))
+      .toEqual(['recent', 'account'])
+    unmountShell()
+
+    shell.locale.value = 'en'
+    const en = await mountShell()
+    expect(memberLinks(en, 'organization').find((link) => link.href === '/admin/org-profile'))
+      .toEqual({ href: '/admin/org-profile', text: 'Enterprise Profile' })
+    expect(memberLinks(en, 'organization').find((link) => link.href === '/admin/users')?.text)
+      .toBe('Members and authorization')
+  })
+
+  it('highlights the organization menu on /admin/org-profile and not on similarly named routes', async () => {
+    applyFullAdministrator()
+    const root = await mountShell()
+    expect(memberHrefs(root, 'organization')).toContain('/admin/org-profile')
+
+    await goTo('/admin/org-profile')
+    expect(activeTriggers(root)).toEqual(['organization'])
+    await goTo('/admin/org-profile/history')
+    expect(activeTriggers(root)).toEqual(['organization'])
+
+    for (const path of ['/admin/org-profiles', '/admin/org-profile-settings', '/administrator/org-profile', '/org-profile']) {
+      await goTo(path)
+      expect(activeTriggers(root), path).toEqual([])
+    }
+    await goTo('/admin/users')
+    expect(activeTriggers(root)).toEqual(['organization'])
+    await goTo('/apps')
+    expect(activeTriggers(root)).toEqual(['more'])
+  })
+
+  it('stays hidden for a member, for delegated scope, while loading, and when signed out', async () => {
+    const member = await mountShell()
+    expect(member.querySelector('a[href="/admin/org-profile"]')).toBeNull()
+    expect(menu(member, 'organization')).toBeNull()
+    unmountShell()
+
+    applyGates({ ...NO_GATES, scope: true })
+    const scope = await mountShell()
+    expect(memberHrefs(scope, 'organization')).toEqual(['/admin/role-delegation'])
+    expect(scope.querySelector('a[href="/admin/org-profile"]')).toBeNull()
+    unmountShell()
+
+    applyFullAdministrator()
+    shell.capabilities.loaded = false
+    const loading = await mountShell()
+    expect(loading.querySelector('a[href="/admin/org-profile"]')).toBeNull()
+    expect(menu(loading, 'organization')).toBeNull()
+    unmountShell()
+
+    shell.state.token = null
+    applyGates(NO_GATES)
+    const signedOut = await mountShell()
+    expect(signedOut.querySelector('a[href="/admin/org-profile"]')).toBeNull()
+    expect(menu(signedOut, 'organization')).toBeNull()
+    expect(menu(signedOut, 'recent')).toBeNull()
+    expect(menu(signedOut, 'account')).toBeNull()
   })
 })
 
@@ -817,13 +892,26 @@ describe('top bar: the account menu', () => {
     expect(root.querySelector('[data-testid="locale-switcher"]')).toBeNull()
   })
 
-  // 最近 (2026-12-05) is the first thing in the account area; the enterprise chip's place, between
-  // it and the account trigger, is still empty. shell-recent-menu.spec.ts covers the 最近 menu.
-  it('leaves the place for an enterprise chip empty: only 最近 and the account menu are in the account area', async () => {
+  it('places the contextual assistant immediately before Recent while its page offers it', async () => {
+    const available = ref(true)
+    const root = await mountShell({ render: () => available.value ? h(AssistantLauncher, { label: '问小千' }) : null })
+    const host = menu(root, 'recent')?.previousElementSibling
+    const button = host?.querySelector('button')
+    expect(button?.getAttribute('aria-label')).toBe('问小千')
+    expect(button?.textContent?.trim()).toBe('问小千')
+    expect(root.querySelectorAll('button[aria-label="问小千"]')).toHaveLength(1)
+
+    available.value = false
+    await flush()
+    expect(host?.childElementCount).toBe(0)
+    expect(root.querySelector('button[aria-label="问小千"]')).toBeNull()
+  })
+
+  it('shows only Recent and Account when the page has no assistant and the enterprise chip is absent', async () => {
     const root = await mountShell()
 
     const actions = root.querySelector('.nav-actions') as HTMLElement
-    expect(Array.from(actions.children).map((child) => child.getAttribute('data-shell-nav-menu'))).toEqual(['recent', 'account'])
+    expect(Array.from(actions.querySelectorAll(':scope > :not(.nav-assistant-slot:empty)')).map((child) => child.getAttribute('data-shell-nav-menu'))).toEqual(['recent', 'account'])
   })
 
   // The avatar (2026-12-05) is decoration: hidden from assistive technology, its character drawn

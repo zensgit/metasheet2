@@ -126,10 +126,12 @@ function persistAuthContext(user: AuthUserPayload | null, features: AuthFeatureP
 }
 
 async function handleCallback(): Promise<void> {
-  const code = typeof route.query.code === 'string' ? route.query.code : ''
+  const { authCode, code: legacyCode } = route.query
+  const code = authCode ?? legacyCode
   const state = typeof route.query.state === 'string' ? route.query.state : ''
+  const conflictingCodes = authCode !== undefined && legacyCode !== undefined && authCode !== legacyCode
 
-  if (!code) {
+  if (typeof code !== 'string' || !code.trim() || conflictingCodes) {
     loading.value = false
     errorMessage.value = text.value.missingCode
     return

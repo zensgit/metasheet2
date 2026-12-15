@@ -461,6 +461,7 @@
         <AttendanceWeekdayChipField
           id="attendance-shift-working-days"
           v-model="shiftForm.workingDays"
+          require-selection
           name="shiftWorkingDays"
         />
       </label>
@@ -758,6 +759,7 @@ interface SchedulingBindings {
   loadRule: () => MaybePromise<void>
   ruleForm: RuleFormState
   ruleLoading: Ref<boolean>
+  savedRuleTimezone?: Ref<string | null>
   saveRule: () => MaybePromise<void>
   rotationRules: Ref<AttendanceRotationRule[]>
   rotationRuleLoading: Ref<boolean>
@@ -818,7 +820,11 @@ function timezoneLabel(value?: string | null): string {
 }
 const loadRule = () => props.scheduling.loadRule()
 const ruleForm = props.scheduling.ruleForm
-const ruleTimezoneOptionGroups = computed(() => buildTimezoneOptionGroups(ruleForm.timezone, timezoneLocale.value))
+const ruleTimezoneOptionGroups = computed(() => buildTimezoneOptionGroups(
+  ruleForm.timezone,
+  timezoneLocale.value,
+  props.scheduling.savedRuleTimezone?.value,
+))
 const ruleLoading = props.scheduling.ruleLoading
 const saveRule = () => props.scheduling.saveRule()
 const rotationRules = props.scheduling.rotationRules
@@ -826,7 +832,11 @@ const rotationRuleLoading = props.scheduling.rotationRuleLoading
 const rotationRuleSaving = props.scheduling.rotationRuleSaving
 const rotationRuleEditingId = props.scheduling.rotationRuleEditingId
 const rotationRuleForm = props.scheduling.rotationRuleForm
-const rotationRuleTimezoneOptionGroups = computed(() => buildTimezoneOptionGroups(rotationRuleForm.timezone, timezoneLocale.value))
+const rotationRuleTimezoneOptionGroups = computed(() => buildTimezoneOptionGroups(
+  rotationRuleForm.timezone,
+  timezoneLocale.value,
+  rotationRules.value.find((rule) => rule.id === rotationRuleEditingId.value)?.timezone,
+))
 const resetRotationRuleForm = () => props.scheduling.resetRotationRuleForm()
 const editRotationRule = (rule: AttendanceRotationRule) => props.scheduling.editRotationRule(rule)
 const loadRotationRules = () => props.scheduling.loadRotationRules()
@@ -847,7 +857,11 @@ const shiftLoading = props.scheduling.shiftLoading
 const shiftSaving = props.scheduling.shiftSaving
 const shiftEditingId = props.scheduling.shiftEditingId
 const shiftForm = props.scheduling.shiftForm
-const shiftTimezoneOptionGroups = computed(() => buildTimezoneOptionGroups(shiftForm.timezone, timezoneLocale.value))
+const shiftTimezoneOptionGroups = computed(() => buildTimezoneOptionGroups(
+  shiftForm.timezone,
+  timezoneLocale.value,
+  shifts.value.find((shift) => shift.id === shiftEditingId.value)?.timezone,
+))
 const resetShiftForm = () => props.scheduling.resetShiftForm()
 const editShift = (shift: AttendanceShift) => props.scheduling.editShift(shift)
 const loadShifts = () => props.scheduling.loadShifts()

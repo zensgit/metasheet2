@@ -552,6 +552,12 @@ function testReadPlanValidation() {
     StockPreparationBomExpansionError,
     'unsupported source kind rejected',
   )
+  for (const fields of [{ relationshipIdField: 'LineId' },
+    { relationshipIdField: 'LineId', relationshipConfigField: 'lineid' },
+    { relationshipIdField: plan.bomDetail.sortField, relationshipConfigField: 'LineConfig' }]) {
+    assert.throws(() => normalizeStockPreparationBomReadPlan({ ...plan, bomDetail: { ...plan.bomDetail, ...fields } }),
+      /two distinct dedicated source columns/)
+  }
   assert.throws(
     () => normalizeStockPreparationBomReadPlan({ ...plan, bomDetail: { ...plan.bomDetail, joins: ['DN_PDM_PartLibraryInfo'] } }),
     StockPreparationBomExpansionError,

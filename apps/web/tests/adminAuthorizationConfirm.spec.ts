@@ -10,10 +10,14 @@ import {
   buildCreateUserAuthorization,
   buildRoleMembershipAuthorization,
   AUTHORIZATION_FOREIGN_RECEIPT_MESSAGE,
+  AUTHORIZATION_PREVIEW_FAILED_MESSAGE,
   authorizationLiveReadAgrees,
+  describeAuthorizationPreviewFailure,
   describeServerAuthorizationImpact,
   describeVerifiedAuthorization,
   catalogPermissionCodesForRoles,
+  namespacesImpliedByGrant,
+  presentAdmissionNamespace,
   readAdmissionNamespaceFact,
   readAdmissionNamespaceList,
   readExplicitNamespaceAdmissionCapability,
@@ -671,5 +675,22 @@ describe('admin authorization confirmation', () => {
     expect(revoked).toContain('提交时回执记录其他来源：sheet:write')
     expect(revoked).toContain('不能确认这些来源是否仍在')
     expect(revoked).not.toContain('当前仍保留')
+  })
+
+  it('names the attendance plugin from attendance permission codes when the catalog list is empty', () => {
+    expect(namespacesImpliedByGrant('attendance_employee', ['attendance:read', 'attendance:write'])).toEqual(['attendance'])
+    expect(namespacesImpliedByGrant('', ['multitable:read', 'spreadsheet:read'])).toEqual([])
+    expect(namespacesImpliedByGrant('attendance_admin', [])).toEqual(['attendance'])
+    expect(presentAdmissionNamespace('attendance')).toEqual({
+      title: '考勤',
+      detail: '可查看本人考勤、上下班打卡和申请补卡。',
+    })
+  })
+
+  it('turns a discarded preview failure code into a reason the admin can act on', () => {
+    expect(describeAuthorizationPreviewFailure('')).toBe(AUTHORIZATION_PREVIEW_FAILED_MESSAGE)
+    expect(describeAuthorizationPreviewFailure('AUTHORIZATION_OPERATION_FENCE_UNAVAILABLE')).toContain('数据库结构没有通过授权操作校验')
+    expect(describeAuthorizationPreviewFailure('AUTHORIZATION_OPERATION_FENCE_UNAVAILABLE')).toContain('本次没有提交。')
+    expect(describeAuthorizationPreviewFailure('AUTHORIZATION_INPUT_BUSY')).toContain('请稍后重试')
   })
 })

@@ -415,6 +415,7 @@ describe('platform shell navigation', () => {
     const group = container.querySelector('[data-testid="nav-org-permissions"]')
     expect(group).toBeNull()
     expect(container.querySelector('a[href="/admin/users"]')).toBeNull()
+    expect(container.querySelector('a[href="/admin/org-profile"]')).toBeNull()
     expect(container.querySelector('a[href="/admin/role-delegation"]')).toBeNull()
     expect(container.querySelector('a[href="/admin/audit"]')).toBeNull()
     expect(container.querySelector('a[href="/admin/automation-executions"]')).toBeNull()
@@ -492,6 +493,7 @@ describe('platform shell navigation', () => {
     plmFocused?: boolean
     snapshotAdmin?: boolean
     permissions?: string[]
+    locale?: 'zh-CN' | 'en'
     capabilities: { isPlatformAdmin: boolean; canManageScope: boolean; canManagePermissions?: boolean; delegableNamespaces: string[] } | null
   }): Promise<void> {
     vi.resetModules()
@@ -511,8 +513,9 @@ describe('platform shell navigation', () => {
         hasFeature: () => false,
       }),
     }))
+    const locale = options.locale ?? 'zh-CN'
     vi.doMock('../src/composables/useLocale', () => ({
-      useLocale: () => ({ locale: ref('zh-CN'), isZh: ref(true), setLocale: vi.fn() }),
+      useLocale: () => ({ locale: ref(locale), isZh: ref(locale === 'zh-CN'), setLocale: vi.fn() }),
     }))
     vi.doMock('../src/composables/useAuth', () => ({
       useAuth: () => ({
@@ -573,6 +576,7 @@ describe('platform shell navigation', () => {
     }))
     expect(links).toEqual([{ href: '/admin/role-delegation', text: '管理范围' }])
     expect(container?.querySelector('a[href="/admin/users"]')).toBeNull()
+    expect(container?.querySelector('a[href="/admin/org-profile"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/roles"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/permissions"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/audit"]')).toBeNull()
@@ -592,6 +596,7 @@ describe('platform shell navigation', () => {
     }))
     expect(links).toEqual([
       { href: '/admin/users', text: '成员与授权' },
+      { href: '/admin/org-profile', text: '企业信息' },
       { href: '/admin/roles', text: '角色' },
       { href: '/admin/role-delegation', text: '管理范围' },
       { href: '/admin/permissions', text: '权限来源与例外' },
@@ -603,7 +608,17 @@ describe('platform shell navigation', () => {
     await flushUi()
     expect(container?.querySelector('[data-testid="nav-org-permissions"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/users"]')).toBeNull()
+    expect(container?.querySelector('a[href="/admin/org-profile"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/audit"]')).toBeNull()
+  })
+
+  it('names Enterprise Profile in English for a platform admin', async () => {
+    await mountCapabilityShell({
+      locale: 'en',
+      capabilities: { isPlatformAdmin: true, canManageScope: false, delegableNamespaces: [] },
+    })
+    expect(container?.querySelector('a[href="/admin/org-profile"]')?.textContent?.trim()).toBe('Enterprise Profile')
+    expect(container?.querySelector('a[href="/admin/users"]')?.textContent?.trim()).toBe('Members and authorization')
   })
 
   it('hides permission-source navigation from a legacy platform admin', async () => {
@@ -612,6 +627,7 @@ describe('platform shell navigation', () => {
       capabilities: { isPlatformAdmin: true, canManageScope: false, delegableNamespaces: [] },
     })
     expect(container?.querySelector('a[href="/admin/users"]')?.textContent?.trim()).toBe('成员与授权')
+    expect(container?.querySelector('a[href="/admin/org-profile"]')?.textContent?.trim()).toBe('企业信息')
     expect(container?.querySelector('a[href="/admin/permissions"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/role-delegation"]')).toBeNull()
     expect(resolveRouteGuardDecision(
@@ -628,6 +644,7 @@ describe('platform shell navigation', () => {
     })
     expect(container?.querySelector('[data-shell-nav-menu="more"] a[href="/apps"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/users"]')).toBeTruthy()
+    expect(container?.querySelector('a[href="/admin/org-profile"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/permissions"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/role-delegation"]')).toBeTruthy()
 
@@ -638,6 +655,7 @@ describe('platform shell navigation', () => {
     }))
     await flushUi()
     expect(container?.querySelector('a[href="/admin/users"]')).toBeTruthy()
+    expect(container?.querySelector('a[href="/admin/org-profile"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/audit"]')).toBeTruthy()
 
     let release: (response: Response) => void = () => {}
@@ -654,6 +672,7 @@ describe('platform shell navigation', () => {
     await flushUi()
     expect(container?.querySelector('[data-shell-nav-menu="more"] a[href="/apps"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/users"]')).toBeNull()
+    expect(container?.querySelector('a[href="/admin/org-profile"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/roles"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/permissions"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/role-delegation"]')).toBeNull()
@@ -676,6 +695,7 @@ describe('platform shell navigation', () => {
     expect(capabilities.adminAccessCapabilitiesState.isPlatformAdmin).toBe(false)
     expect(container?.querySelector('[data-shell-nav-menu="more"] a[href="/apps"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/users"]')).toBeNull()
+    expect(container?.querySelector('a[href="/admin/org-profile"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/permissions"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/role-delegation"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/audit"]')).toBeNull()
@@ -689,6 +709,7 @@ describe('platform shell navigation', () => {
       capabilities: { isPlatformAdmin: true, canManageScope: true, canManagePermissions: true, delegableNamespaces: [] },
     })
     expect(container?.querySelector('a[href="/admin/users"]')).toBeTruthy()
+    expect(container?.querySelector('a[href="/admin/org-profile"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/permissions"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/role-delegation"]')).toBeTruthy()
 
@@ -702,6 +723,7 @@ describe('platform shell navigation', () => {
     await flushUi()
     expect(container?.querySelector('[data-shell-nav-menu="more"] a[href="/apps"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/users"]')).toBeNull()
+    expect(container?.querySelector('a[href="/admin/org-profile"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/roles"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/permissions"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/role-delegation"]')).toBeNull()
@@ -716,6 +738,7 @@ describe('platform shell navigation', () => {
       capabilities: { isPlatformAdmin: true, canManageScope: true, canManagePermissions: true, delegableNamespaces: [] },
     })
     expect(container?.querySelector('a[href="/admin/users"]')).toBeTruthy()
+    expect(container?.querySelector('a[href="/admin/org-profile"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/audit"]')).toBeTruthy()
 
     vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})))
@@ -724,6 +747,7 @@ describe('platform shell navigation', () => {
     await flushUi()
     expect(container?.querySelector('[data-shell-nav-menu="more"] a[href="/apps"]')).toBeTruthy()
     expect(container?.querySelector('a[href="/admin/users"]')).toBeNull()
+    expect(container?.querySelector('a[href="/admin/org-profile"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/roles"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/permissions"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/role-delegation"]')).toBeNull()
@@ -737,6 +761,7 @@ describe('platform shell navigation', () => {
       capabilities: { isPlatformAdmin: false, canManageScope: false, delegableNamespaces: [] },
     })
     expect(container?.querySelector('a[href="/admin/users"]')).toBeNull()
+    expect(container?.querySelector('a[href="/admin/org-profile"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/permissions"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/role-delegation"]')).toBeNull()
     expect(container?.querySelector('[data-testid="nav-org-permissions"]')).toBeNull()
@@ -750,6 +775,7 @@ describe('platform shell navigation', () => {
     })
     expect(container?.querySelector('[data-testid="nav-org-permissions"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/users"]')).toBeNull()
+    expect(container?.querySelector('a[href="/admin/org-profile"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/role-delegation"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/audit"]')).toBeNull()
   })
@@ -767,6 +793,7 @@ describe('platform shell navigation', () => {
     expect(link?.getAttribute('href')).toBe('/admin/role-delegation')
     expect(link?.textContent?.trim()).toBe('管理范围')
     expect(container?.querySelector('a[href="/admin/users"]')).toBeNull()
+    expect(container?.querySelector('a[href="/admin/org-profile"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/roles"]')).toBeNull()
     expect(container?.querySelector('[data-testid="nav-org-permissions"]')).toBeNull()
 
@@ -792,6 +819,7 @@ describe('platform shell navigation', () => {
     })
     expect(container?.querySelector('[data-testid="nav-focused-management-scope"]')).toBeNull()
     expect(container?.querySelector('a[href="/admin/users"]')).toBeNull()
+    expect(container?.querySelector('a[href="/admin/org-profile"]')).toBeNull()
     expect(resolveRouteGuardDecision(
       { path: '/admin/role-delegation', meta: {} },
       focusGuard({ attendanceFocused: true, canManageScope: false }),

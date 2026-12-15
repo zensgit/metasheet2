@@ -205,6 +205,7 @@ describe('tasks top-bar entry follows the tasks session feature (real shell, rea
     expect(fetchLog.map((url) => new URL(url, 'http://localhost').pathname)).toEqual([
       '/api/todo/count',
       '/api/auth/me',
+      '/api/org-profiles/mine', // Signed-in organization switcher bootstrap.
       '/api/tasks/pending-count',
     ])
   }, 30_000)

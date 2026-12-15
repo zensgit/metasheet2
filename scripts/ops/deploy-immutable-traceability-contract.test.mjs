@@ -277,17 +277,21 @@ test('production deploy window never removes, prunes or recreates the data conta
   assert.match(excludeLine, /migrate\.js --latest/)
   assert.match(excludeLine, /-e "MIGRATION_EXCLUDE=\$\{PROD_EXCLUDE_CSV\}"/)
 
-  // The production exclusion list is the staging owner-ruled list (A-3 only), with its tables.
+  // Production keeps its exclusion independently of the empty staging list.
   const lib = readRepoFile('scripts', 'ops', 'attendance-window-runner-pipeline.lib.sh')
   const arrayOf = (text, name) => {
-    const match = text.match(new RegExp(`^\\s*${name}=\\(\\n([\\s\\S]*?)\\n\\s*\\)`, 'm'))
+    const match = text.match(new RegExp(`^\\s*${name}=\\(([\\s\\S]*?)\\)`, 'm'))
     assert.ok(match, `${name} array present`)
     return match[1].split('\n').map((entry) => entry.trim()).filter(Boolean)
   }
-  const stagingNames = arrayOf(lib, 'STAGING_OWNER_EXCLUDED_MIGRATIONS')
-  assert.deepEqual(stagingNames, ['zzzz20260919090000_create_approval_template_group_backfill_batches'])
-  assert.deepEqual(arrayOf(raw, 'PROD_OWNER_EXCLUDED_MIGRATIONS'), stagingNames)
-  assert.deepEqual(arrayOf(raw, 'PROD_OWNER_EXCLUDED_TABLES'), arrayOf(lib, 'STAGING_OWNER_EXCLUDED_TABLES'))
+  assert.deepEqual(arrayOf(lib, 'STAGING_OWNER_EXCLUDED_MIGRATIONS'), [])
+  assert.deepEqual(arrayOf(lib, 'STAGING_OWNER_EXCLUDED_TABLES'), [])
+  assert.deepEqual(arrayOf(raw, 'PROD_OWNER_EXCLUDED_MIGRATIONS'), ['zzzz20260919090000_create_approval_template_group_backfill_batches'])
+  assert.deepEqual(arrayOf(raw, 'PROD_OWNER_EXCLUDED_TABLES'), [
+    'approval_template_group_backfill_batches',
+    'approval_template_group_backfill_batch_groups',
+    'approval_template_group_backfill_batch_links',
+  ])
   assert.equal(raw.split('PROD_OWNER_EXCLUDED_MIGRATIONS=(').length - 1, 1)
   assert.equal(raw.split('PROD_OWNER_EXCLUDED_TABLES=(').length - 1, 1)
 })

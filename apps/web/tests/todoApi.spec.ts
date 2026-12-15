@@ -15,6 +15,23 @@ describe('todo center api client', () => {
     localStorage.setItem('auth_token', 'test-token')
   })
 
+  it.each(['detail', 'complete'] as const)('ignores a late quick task %s 401 after a session switch', async step => {
+    const { getTask, completeTask } = await import('../src/tasks/tasksApi')
+    const { todoSessionGuard } = await import('../src/todo/session')
+    let settle!: (response: Response) => void
+    fetchMock.mockReturnValueOnce(new Promise(resolve => { settle = resolve }))
+    const assertSession = todoSessionGuard()
+    const result = step === 'detail'
+      ? getTask('tsk_1', assertSession)
+      : completeTask('tsk_1', { pending: { version: 1, completionMode: 'all' }, assertSession })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    localStorage.setItem('auth_token', 'replacement')
+    settle(new Response('', { status: 401 }))
+    await expect(result).resolves.toEqual({ kind: 'error', status: 0 })
+    expect(localStorage.getItem('auth_token')).toBe('replacement')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('getTodoItems calls GET /api/todo/items and returns the items + sources verbatim', async () => {
     fetchMock.mockResolvedValueOnce({
       ok: true,
@@ -40,6 +57,22 @@ describe('todo center api client', () => {
       ],
       sources: { approval: 'ok' },
     })
+  })
+
+  it.each([
+    {},
+    { dueDate: '2031-01-03', dueTime: null },
+    { dueDate: '2031-01-03', dueTime: '09:30:00' },
+    { dueDate: null, dueTime: null },
+    { dueDate: 42, dueTime: false, dueAt: 42, workflowKey: false },
+  ])('passes optional date fields through unchanged: %j', async (fields) => {
+    const body = {
+      items: [{ source: 'task', id: 'task-1', title: 'Task', href: '/tasks/task-1', updatedAt: '2031-01-01T00:00:00.000Z', ...fields }],
+      sources: { task: 'ok' },
+    }
+    fetchMock.mockResolvedValueOnce({ ok: true, status: 200, json: async () => body })
+
+    expect(await getTodoItems()).toEqual(body)
   })
 
   it('getTodoCount calls GET /api/todo/count and returns the count + sources verbatim', async () => {

@@ -17,6 +17,7 @@ import { IConfigService, ILogger, ICollabService, ICoreAPI, IPluginLoader, IColl
 import { PluginLoader, type LoadedPlugin } from './core/plugin-loader'
 import { Logger, runWithLogContext, runWithRootTraceContext, setLogContext } from './core/logger'
 import { getRequestContextStorage } from './context/request-context'
+import { createClientConnectionShutdown, type ClientConnectionShutdown, type ClientConnectionStop } from './lifecycle/client-connection-shutdown'
 import { dispatchElearningNotification, isElearningNotificationDispatchEnabled } from './services/elearning-notification-dispatch'
 import { collectElearningNotificationEvents, checkElearningEventNotificationEligibility } from './services/elearning-notification-events'
 import {
@@ -138,7 +139,11 @@ import {
   MultitableSheetScopeError,
 } from './multitable/plugin-scope'
 import { resolvePluginSheetScopeMode } from './multitable/pluginSheetScopeMode'
-import { assertPluginWriteFence, refusePluginWriteFenceOnUnfencedSurface } from './multitable/plugin-write-fence'
+import {
+  assertPluginWriteFence,
+  assertStockPreparationReplacementFence,
+  refusePluginWriteFenceOnUnfencedSurface,
+} from './multitable/plugin-write-fence'
 import { prepareYidaIssueConfirmWriteCondition, recordYidaIssueConfirmWriteTrace } from './integration/yida-issue-confirm-writeback-authority'
 import { assertSheetNotCopiedFromPluginManaged } from './multitable/copied-sheet-plugin-scope'
 import {
@@ -312,9 +317,7 @@ import { query as pgQuery } from './db/pg'
 import {
   resolveAttendanceSchedulerIntervalMs,
   resolveAttendanceSchedulerLeaderOptions,
-  resolveAttendanceNotificationDeliveryJob,
-  resolveCompTimeExpiryReminderJob,
-  resolveUnscheduledReminderJob,
+  resolveAttendanceNotificationJobs,
   registerAttendanceSchedulerJob,
   startAttendanceScheduler,
   stopAttendanceScheduler,
@@ -438,6 +441,8 @@ import './services/notification-adapter-bootstrap'
 import { meNotificationPreferencesRouter } from './routes/me-notification-preferences'
 import { adminDirectoryOrgTransfersRouter } from './routes/admin-directory-org-transfers'
 import { configureUserAccessBatchCapacity } from './auth/user-access-capacity'
+import { startHandoffNoticeRecovery } from './multitable/stock-preparation-row-handoff'
+import { stockPrepProjectSheetsEnabledForManualRows } from './multitable/stock-preparation-manual-rows-gate'
 import { startDirectorySyncScheduler, stopDirectorySyncScheduler } from './directory/directory-sync-scheduler'
 import { canaryRoutes } from './routes/canary-routes'
 import { CanaryRouter } from './canary/CanaryRouter'
@@ -465,6 +470,7 @@ import { createMultitableAiRoutes } from './routes/multitable-ai'
 import { QueueServiceImpl } from './services/QueueService'
 import { createMultitableButtonRoutes } from './routes/multitable-button'
 import { createMultitableRecordApprovalRoutes } from './routes/multitable-record-approvals'
+import { createMultitableBatchPushRoutes } from './routes/multitable-batch-push'
 import { createMultitableRecordTaskRoutes } from './routes/multitable-record-tasks'
 import { createMultitableCopySheetRoutes } from './routes/multitable-copy-sheet'
 import { apiTokensRouter } from './routes/api-tokens'
@@ -660,6 +666,8 @@ export class MetaSheetServer {
   private host?: string
   private portLocked: boolean
   private stopPromise: Promise<void> | null = null
+  // Client connections still open at the stop: one instance per server (lifecycle/client-connection-shutdown.ts).
+  private readonly clientConnectionShutdown: ClientConnectionShutdown
   private snapshotService: SnapshotService
   private observabilityShutdown?: () => Promise<void>
   private observabilityEnabled = false
@@ -684,6 +692,8 @@ export class MetaSheetServer {
   // the durable boot asserts THIS bit.
   private automationServiceReady = false
   private apiGateway?: APIGateway
+  private stopHandoffNoticeRecovery?: () => Promise<void>
+  private stopHandoffFlowRecovery?: () => Promise<void>
   private yjsCleanupTimer?: NodeJS.Timeout
   /** The orderly stop of the realtime record documents; set where they are started. */
   private stopYjsDocuments?: () => Promise<'done' | 'out-of-time' | 'failed'>
@@ -812,6 +822,7 @@ export class MetaSheetServer {
     // Unmatched `/api/**` routes answer the JSON error contract instead of Express's HTML 404
     // (middleware/request-id.ts explains why this is the `done` callback and not a terminal route).
     this.httpServer = createServer(withApiJsonNotFound(this.app))
+    this.clientConnectionShutdown = createClientConnectionShutdown()
     this.eventBus = new EventEmitter()
     this.logger = new Logger('MetaSheetServer')
     this.portLocked = typeof options.port === 'number'
@@ -977,6 +988,27 @@ export class MetaSheetServer {
             }
             return callback(trx)
           })
+        },
+        // Read-only occupancy of the same main pool, no SQL (attendance org isolation AOI-0: the
+        // shadow recorder opens a background transaction only when no request is waiting for a
+        // connection and spare ones remain).
+        poolHeadroom: (): import('./types/plugin').DatabasePoolHeadroom => {
+          const pool = poolManager.get().getInternalPool() as unknown as {
+            totalCount?: unknown
+            idleCount?: unknown
+            waitingCount?: unknown
+            options?: { max?: unknown }
+          }
+          // A field that is missing or not a finite number is null, never 0: the recorder then
+          // admits nothing (AOI-0 round 2, H7).
+          const reading = (value: unknown): number | null =>
+            (typeof value === 'number' && Number.isFinite(value) ? value : null)
+          return {
+            total: reading(pool.totalCount),
+            idle: reading(pool.idleCount),
+            waiting: reading(pool.waitingCount),
+            max: reading(pool.options?.max),
+          }
         },
         model: (_name: string): import('./types/plugin').DatabaseModel => ({
           find: async () => [],
@@ -1447,6 +1479,27 @@ export class MetaSheetServer {
                 sheetId,
                 data,
               })
+            })
+          },
+          replaceStockPreparationRecord: async ({ sheetId, predecessorId, expectedVersion, predecessorChanges, data, writeFence }) => {
+            assertStockPreparationReplacementFence(sheetId, writeFence)
+            if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1) {
+              throw new Error('Stock-preparation replacement requires a positive record version')
+            }
+            return poolManager.get().transaction(async ({ query }) => {
+              const txQuery: MultitableRecordsQueryFn = async (sql, params) => {
+                const result = await query(sql, params)
+                return { rows: result.rows, rowCount: result.rowCount ?? undefined }
+              }
+              await assertPluginWriteFence(txQuery, writeFence)
+              await patchMultitableRecord({
+                query: txQuery,
+                sheetId,
+                recordId: predecessorId,
+                changes: predecessorChanges,
+                expectedVersion,
+              })
+              return createMultitableRecord({ query: txQuery, sheetId, data })
             })
           },
           getRecord: async ({ sheetId, recordId }) => {
@@ -1962,8 +2015,13 @@ export class MetaSheetServer {
     // "the server honoured my override" from "a hop stripped the header and a same-path POST twin
     // ran instead". Same-origin fetches could read it regardless; cross-origin ones cannot.
     this.app.use(cors({
-      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID'],
+      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID', 'X-Stock-Prep-Board-Assistant'],
     }))
+
+    // Once the stop has begun, a request that arrives on a connection kept open is answered 503
+    // SERVER_STOPPING and its connection is closed; requests admitted before go on. After CORS, so a
+    // cross-origin page can read the answer.
+    this.app.use((request, response, next) => this.clientConnectionShutdown.fence(request, response, next))
 
     // API responses should always opt out of MIME sniffing, including early 4xx replies.
     this.app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
@@ -2324,6 +2382,7 @@ export class MetaSheetServer {
     // Record-level submit-for-approval (multitable x approval phase 2):
     //   POST/GET /sheets/:sheetId/records/:recordId/approvals. See routes/multitable-record-approvals.ts.
     this.app.use('/api/multitable', createMultitableRecordApprovalRoutes())
+    this.app.use('/api/multitable', createMultitableBatchPushRoutes())
     // 「复制数据表（含数据）」S1 (design-lock ADR docs/development/multitable-copy-sheet-with-data-adr-20260926.md):
     //   POST /sheets/:sheetId/copy + /copy/dry-run — session auth only (CS-1). See routes/multitable-copy-sheet.ts.
     this.app.use('/api/multitable', createMultitableCopySheetRoutes())
@@ -3285,9 +3344,12 @@ export class MetaSheetServer {
                   }),
                 createRequestOperationBoundary: (config: {
                   adapters: import('./attendance/w4c3b-request-operation-boundary').AttendanceRequestOperationAdaptersV1
+                  onTransactionAttemptStart?: () => void
                 }) =>
                   createAttendanceRequestOperationBoundaryV1({
                     adapters: config.adapters,
+                    // AOI-0 shadow v2: present only in shadow mode; the boundary refuses a non-function.
+                    onTransactionAttemptStart: config.onTransactionAttemptStart,
                     acquireConnection: async () => {
                       const client = await poolManager.get().getInternalPool().connect()
                       return { client, release: (error?: Error) => client.release(error) }
@@ -4006,7 +4068,7 @@ export class MetaSheetServer {
    * 停止服务器
    */
   stop(signal = 'SIGTERM'): Promise<void> {
-    this.stopPromise ??= this.stopOnce(signal)
+    this.stopPromise ??= this.stopOnce(signal).finally(() => this.clientConnectionShutdown.finish())
     return this.stopPromise
   }
 
@@ -4085,6 +4147,35 @@ export class MetaSheetServer {
     return service.drainIntegrationJobs()
   }
 
+  /**
+   * The client connections still open at the stop (lifecycle/client-connection-shutdown.ts). Called
+   * right after the listener closed, in the same synchronous step; the server is read at this time
+   * because tests replace it. Without a precondition the transports are closed at once.
+   */
+  private closeClientConnectionsForShutdown(yjsDocumentsStopping?: Promise<unknown>): ClientConnectionStop {
+    return this.clientConnectionShutdown.begin({
+      httpServer: this.httpServer,
+      closeTransports: () => this.closeRealtimeTransportsForShutdown(),
+      precondition: yjsDocumentsStopping,
+    })
+  }
+
+  /** Both realtime servers: every transport gets its standard close. A failure is logged without values. */
+  private closeRealtimeTransportsForShutdown(): number {
+    let closed = 0
+    try {
+      closed += this.injector.get(ICollabService).closeTransportsForShutdown()
+    } catch {
+      this.logger.warn('Collaboration transport close at shutdown failed')
+    }
+    try {
+      closed += this.metricsStreamService?.closeTransportsForShutdown() ?? 0
+    } catch {
+      this.logger.warn('Metrics stream transport close at shutdown failed')
+    }
+    return closed
+  }
+
   private async stopOnce(signal: string): Promise<void> {
     // Latch/abort synchronously, then await below before DB teardown. PluginLoader
     // unloadAll does not await its hooks and is not an adequate draining barrier.
@@ -4109,6 +4200,13 @@ export class MetaSheetServer {
     // completion listeners remain attached, so a terminal event emitted by already-admitted work is not lost.
     const approvalProducerDrains: Array<Promise<unknown>> = []
     approvalProducerDrains.push(this.observeShutdownTask(this.closeHttpServerForShutdown()))
+    if (this.stopHandoffFlowRecovery) {
+      approvalProducerDrains.push(this.observeShutdownTask(this.stopHandoffFlowRecovery()))
+      this.stopHandoffFlowRecovery = undefined
+    }
+    // Right after the listener closed: fence new requests, then end the remaining client connections
+    // once the documents have drained, within the connection cap. Clear timers on every exit.
+    const clientConnections = this.closeClientConnectionsForShutdown(yjsDocumentsStopping)
     approvalProducerDrains.push(this.observeShutdownTask(stopApprovalSlaScheduler()))
     if (this.automationService) {
       approvalProducerDrains.push(this.observeShutdownTask(this.automationService.stopProducerAdmissions()))
@@ -4303,6 +4401,8 @@ export class MetaSheetServer {
       })())
     }
 
+    if (this.stopHandoffNoticeRecovery) shutdownTasks.push(this.stopHandoffNoticeRecovery())
+
     shutdownTasks.push((async () => {
       try {
         await stopDirectorySyncScheduler()
@@ -4414,7 +4514,12 @@ export class MetaSheetServer {
       shutdownTasks,
       'SHUTDOWN_TIMEOUT',
       'Shutdown timeout; database pool left open',
-    )
+    ).catch((error: unknown) => {
+      clientConnections.finish()
+      throw error
+    })
+    // Every later exit, thrown or not, comes after this point.
+    clientConnections.finish()
 
     if (recoveryArchiveWorkerStopFailed) {
       throw new Error('RECOVERY_ARCHIVE_RESTORE_WORKER_STOP_FAILED')
@@ -4723,6 +4828,16 @@ export class MetaSheetServer {
         }
       })
 
+    if (stockPrepProjectSheetsEnabledForManualRows()) {
+      const noticePool = poolManager.get()
+      this.stopHandoffNoticeRecovery = startHandoffNoticeRecovery(noticePool.query.bind(noticePool), err =>
+        this.logger.warn('Stock-preparation handoff delivery recovery failed', { code: (err as {code?:string})?.code }))
+      const { startHandoffFlowRecovery } = await import('./multitable/stock-preparation-handoff-flow')
+      const { createStockPreparationHandoffFlowDependencies } = await import('./routes/stock-preparation-row-handoffs')
+      this.stopHandoffFlowRecovery = startHandoffFlowRecovery(createStockPreparationHandoffFlowDependencies(), err =>
+        this.logger.warn('Stock-preparation handoff flow recovery failed', { code: (err as {code?:string})?.code }))
+    }
+
     // COMPOSITION ROOT of batch runs: first-stage limit approved by the owner on December 9.
     configureUserAccessBatchCapacity(3000)
     try {
@@ -4775,14 +4890,7 @@ export class MetaSheetServer {
     // on the same scheduler, each opt-in (default OFF → null → expiry only).
     try {
       const attendanceLeaderOptions = await resolveAttendanceSchedulerLeaderOptions()
-      const unscheduledReminderJob = resolveUnscheduledReminderJob()
-      const compTimeExpiryReminderJob = resolveCompTimeExpiryReminderJob()
-      const attendanceNotificationDeliveryJob = resolveAttendanceNotificationDeliveryJob()
-      const attendanceSchedulerJobs = [
-        unscheduledReminderJob,
-        compTimeExpiryReminderJob,
-        attendanceNotificationDeliveryJob,
-      ].filter((job): job is NonNullable<typeof job> => Boolean(job))
+      const attendanceSchedulerJobs = resolveAttendanceNotificationJobs()
       const scheduler = startAttendanceScheduler({
         leaderOptions: attendanceLeaderOptions,
         intervalMs: resolveAttendanceSchedulerIntervalMs(),
@@ -5650,6 +5758,11 @@ export class MetaSheetServer {
     } catch (e) {
       this.logger.error('Failed to initialize MetricsStreamService', e as Error)
     }
+
+    // Both realtime servers are attached: from here on every connection they take over is tracked, so
+    // the stop can end one that does not answer the close of its transport. When neither took the
+    // upgrade (its start failed), nothing is tracked and such a request keeps its present answer.
+    this.clientConnectionShutdown.arm(this.httpServer)
 
     // Initialize optional DingTalk interactive-card Stream worker (B-1 skeleton; default disabled).
     try {

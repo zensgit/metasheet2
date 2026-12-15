@@ -32,9 +32,10 @@
 /**
  * @typedef {Object} FlagSpec
  * @property {string} key
- * @property {'boolean'|'numeric'|'enum'|'list'} type - 'list' = comma-separated allowlist; like 'numeric'/'enum'
+ * @property {'boolean'|'numeric'|'enum'|'list'} type - 'list' = an allowlist (comma-separated by default); like 'numeric'/'enum'
  *   it is NOT a boolean, so isActivated()/isMisconfiguredTruthy() return false for it by construction and it
  *   can never participate in a dependsOn/conflicts rule (those evaluate activation).
+ * @property {'json-array'} [listEncoding] - count structured entries without printing their identifiers
  * @property {string} activationValue - exact string that activates a boolean flag (ignored for numeric/enum)
  * @property {boolean} [caseInsensitive] - true only for flags whose source call site lowercases+trims (e.g. PIT_RESET/PIT_UNDELETE/SHEET_REVERT)
  * @property {string[]} dependsOn - other flag keys that MUST also be active for this flag's gated effect to be safe/whole
@@ -56,6 +57,37 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     danger: 'low',
     purpose: 'Routes attendance handling to the approval center. The workbench handles requests by default.',
     source: 'packages/core-backend/src/routes/auth.ts#buildFeaturePayload',
+  },
+  {
+    key: 'BUSINESS_ASSISTANT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose: 'Enables the multitable business assistant; each source sheet may further restrict its use.',
+    source: 'packages/core-backend/src/multitable/business-assistant-policy.ts#isBusinessAssistantEnabled',
+  },
+  {
+    key: 'STOCK_PREP_BOARD_ASSISTANT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Offer fixed project-board questions on successful authorized board reads.',
+    source: 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationOperatorProjectBoard',
+  },
+  {
+    key: 'QIAN_STOCK_REVIEW_TARGETS',
+    type: 'list',
+    listEncoding: 'json-array',
+    activationValue: 'JSON array of BOM review mappings, empty by default',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose: 'Maps a review to a specific BOM occurrence. The count describes configured entries, not validated targets.',
+    source: 'packages/core-backend/src/multitable/stock-preparation-bom-occurrence.ts#findBomOccurrenceTarget',
   },
   {
     key: 'STOCK_PREPARATION_PROJECT_DELETE_ENABLED',
@@ -1090,6 +1122,42 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
       "Leave cancel-round product entry (approval change-request lock C v5.9, entry addendum P-1…P-11): the LAUNCH gate of POST /api/attendance/requests/:id/cancel-round, read by the attendance plugin (not by packages/core-backend/src). Default OFF; exact literal 'true' only (no trim, no case folding; '1' / 'yes' / 'TRUE' stay OFF — unlike the plugin's older env flags, it does NOT go through parseBoolean). Off: the launch answers the same 404 body as a never-existing request id, before any read or write. It gates ONLY the launch: the summary read (which reports this flag's state as entryEnabled), the approver decision, the requester's withdraw and the attendance-side pending list are not flag-gated, so a round launched while ON can still be read, decided and withdrawn after it is switched OFF. Read on every call, never cached at module load. danger=medium (PROPOSED, owner to confirm): ON lets an employee start a cancellation of their own approved leave; once the original approvers approve it, the leave is cancelled and its leave balance returned.",
     source: 'plugins/plugin-attendance/index.cjs#isAttendanceCancelRoundEntryEnabled',
   },
+  // Attendance org isolation (ADR census-and-adr v3.1 §3.4, slice AOI-0): three switches, all read once at
+  // attendance plugin activation. The shadow switch predates this registry (#5064/#5073) and is registered here
+  // for the first time; the other two are new.
+  {
+    key: 'ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1',
+    type: 'enum',
+    activationValue: "'shadow' turns shadow v2 on; unset, blank or 'off' = off; any other value, including the reserved 'enforce', makes plugin activation fail",
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "Attendance org isolation shadow v2 (AOI-0): off|shadow, trimmed, enum-strict. Off (default) does nothing at all: no classification, no timer, no run marker, no SQL. Shadow classifies each request on the wired route families in memory (POST /api/attendance/punch and the request approve/reject routes in AOI-0), flushes closed-category counters and a per-activation heartbeat to attendance_session_org_shadow_counters / _runs every 60 s, and tries at most one values-free sample per user x route family x day x category fingerprint x row/subject relation, written to attendance_session_org_shadow_samples on its own connection (never inside a business transaction; no org id is stored; stored rows are unique on the closed membership words, and a sample the unique index absorbs is counted as duplicate, not written). Shadow work never queues for a pool connection: with a waiter queued, any pool occupancy figure unreadable, or fewer than two spare connections it drops the sample or skips the beat; it holds at most two connections at once (one sample, one beat); and every shadow transaction sets a 1 s lock timeout and a 4 s statement timeout, each bounding one statement (worst case about 16 s of bounded statements per shadow transaction). The old attendance_org_resolution_shadow table is no longer written. 'enforce' stays reserved and rejected so ATTENDANCE_SESSION_ORG_ENFORCE_V1 is the only way to enforce. The parse error never repeats the value. danger=medium: shadow adds out-of-band writes and stores user ids in sample rows (reading them is owner gate G8).",
+    source: 'plugins/plugin-attendance/index.cjs#activate (parseAttendanceOrgResolutionShadowModeV1 in plugins/plugin-attendance/lib/attendance-org-resolution-shadow.cjs)',
+  },
+  {
+    key: 'ATTENDANCE_SESSION_ORG_ENFORCE_V1',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Attendance org isolation enforcement (AOI-0 registers it; AOI-1..13 wire it; AOI-10 seals it). Default OFF; exact literal 'true' only (no trim, no case folding: ' true' and 'TRUE' stay off). Read once at attendance plugin activation. While the build-complete constant ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE is false (every build before the sealing slice), switching it on makes the attendance plugin refuse to activate, so every attendance route is unavailable; the refusal message names the switch, never its value. Orthogonal to the shadow switch. Core also reads it once when constructing attendance notification jobs. When enabled, reminder and digest enqueues and DingTalk/WeCom deliveries require active membership in the row's org. Add later core readers from AOI-8, AOI-9, AOI-12 and AOI-13 to source as each lands. danger=high: once sealed, it replaces today's selector-or-'default' org resolution with the verified session org and refuses requests without one.",
+    source: 'plugins/plugin-attendance/lib/attendance-session-org.cjs#readAttendanceSessionOrgEnforceFlagV1; packages/core-backend/src/attendance/notification-membership.ts#readAttendanceSessionOrgEnforceFlagV1',
+  },
+  {
+    key: 'ATTENDANCE_JOB_ORG_FANOUT_V1',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Attendance scheduled-job org fan-out (ADR §2.6, owner gate G9). Defaults off. The plugin reads the exact literal 'true' once at activation, independently of session-org enforcement. Off limits auto-shift auto-write and the report digest to 'default'. On makes every organization with a rule row eligible. Each enabled job takes the first five orgs in org-id order each tick, with no rotation. Orgs past the fifth go unserved, which can include 'default'. An empty list falls back to 'default'. Both jobs use deployment-wide settings that an attendance admin in any organization can change.",
+    source: 'plugins/plugin-attendance/lib/attendance-session-org.cjs#readAttendanceJobOrgFanoutFlagV1',
+  },
   {
     key: 'AUTOMATION_CLASSB_OUTBOUND_ENABLED',
     type: 'boolean',
@@ -1351,7 +1419,7 @@ export function isMisconfiguredTruthy(spec, rawValue) {
 /**
  * Parse a `list`-typed flag value into its ENTRY COUNT — never into the entries themselves.
  *
- * Semantics are deliberately identical to the in-process parser these flags are read by:
+ * JSON arrays report their length only. For comma-separated lists the semantics are deliberately identical to the in-process parser these flags are read by:
  * `resolveTrustCheckpointSheetAllowlist` (packages/core-backend/src/multitable/trust-checkpoint-activation-authz.ts)
  * — split on `,`, trim each entry, drop empty entries. So `''`, `','`, `' , , '` and an absent
  * variable all count 0 (the fail-closed "nothing designated" state), while `'a,,b'` and `' a , b '`
@@ -1359,8 +1427,16 @@ export function isMisconfiguredTruthy(spec, rawValue) {
  * the TypeScript parser's unit suite uses; if the two ever diverge, the operator's count would stop
  * describing what the route actually honours.
  */
-export function countListEntries(rawValue) {
+export function countListEntries(rawValue, encoding) {
   if (typeof rawValue !== 'string') return 0
+  if (encoding === 'json-array') {
+    try {
+      const entries = JSON.parse(rawValue)
+      return Array.isArray(entries) ? entries.length : 0
+    } catch {
+      return 0
+    }
+  }
   return rawValue
     .split(',')
     .map((entry) => entry.trim())
@@ -1386,7 +1462,7 @@ export function countListEntries(rawValue) {
  * pre-existing `(absent)` marker.
  */
 export function renderFlagValueForOperator(spec, rawValue) {
-  if (isValueRedactedType(spec)) return `set(count=${countListEntries(rawValue)})`
+  if (isValueRedactedType(spec)) return `set(count=${countListEntries(rawValue, spec.listEncoding)})`
   return rawValue ?? '(absent)'
 }
 

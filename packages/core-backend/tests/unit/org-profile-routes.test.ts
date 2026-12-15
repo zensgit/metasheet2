@@ -29,6 +29,7 @@ import * as ts from 'typescript'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildAssemblyModel, sitesInMethod, subjectState } from '../helpers/attendance-w6-index-assembly-order'
 import { usePinnedServer } from '../utils/pinned-server'
+import { LOGO_JPEG, LOGO_PNG } from '../fixtures/org-profile-logo'
 
 const pg = vi.hoisted(() => ({ query: vi.fn(), transaction: vi.fn() }))
 const rbac = vi.hoisted(() => ({ isAdmin: vi.fn() }))
@@ -73,6 +74,7 @@ const state = {
   /** Account rows as the write transaction sees them; null = same as `accounts`. */
   txAccounts: null as Map<string, boolean | null> | null,
   profiles: new Map<string, StoredRow>(),
+  logos: new Map<string, { content_type: string; bytes: Buffer; sha256: string }>(),
   integrations: [] as Integration[],
   admins: new Set<string>(),
   /** The INSERT finds the key taken by a concurrent writer (ON CONFLICT DO NOTHING returns no row). */
@@ -149,6 +151,23 @@ async function txStatement(sql: string, params: unknown[]) {
     state.profiles.set(orgId, { name: String(params[1]), short_name: params[2] as string | null, version: 1 })
     return { rows: [{ version: 1 }] }
   }
+  if (sql === 'SELECT sha256 FROM org_profile_logos WHERE org_id = $1') {
+    const logo = state.logos.get(String(params[0]))
+    return { rows: logo ? [{ sha256: logo.sha256 }] : [] }
+  }
+  if (sql.startsWith('INSERT INTO org_profile_logos (org_id, content_type, bytes, sha256, width, height, updated_by)')) {
+    state.logos.set(String(params[0]), { content_type: String(params[1]), bytes: params[2] as Buffer, sha256: String(params[3]) })
+    return { rows: [] }
+  }
+  if (sql === 'DELETE FROM org_profile_logos WHERE org_id = $1') {
+    state.logos.delete(String(params[0]))
+    return { rows: [] }
+  }
+  if (sql === 'UPDATE org_profiles SET version = version + 1, updated_at = now(), updated_by = $2 WHERE org_id = $1 RETURNING version') {
+    const row = state.profiles.get(String(params[0]))!
+    row.version++
+    return { rows: [{ version: row.version }] }
+  }
   if (/^\s*UPDATE org_profiles/.test(sql)) {
     const orgId = String(params[0])
     const row = state.profiles.get(orgId)
@@ -168,7 +187,7 @@ async function poolStatement(sql: string, params: unknown[]) {
     const filter = /WHERE org_id = ANY\(\$1::text\[\]\)/.test(sql) ? new Set(params[0] as string[]) : null
     const rows = [...state.profiles.entries()]
       .filter(([orgId]) => filter === null || filter.has(orgId))
-      .map(([org_id, row]) => ({ org_id, ...row }))
+      .map(([org_id, row]) => ({ org_id, ...row, ...(state.logos.get(org_id) ?? {}) }))
     return { rows }
   }
   if (/FROM directory_integrations/.test(sql)) {
@@ -213,6 +232,7 @@ beforeEach(() => {
   state.txMemberships = null
   state.accounts = new Map([[ADMIN, true], [MEMBER, true]])
   state.txAccounts = null
+  state.logos.clear()
   state.profiles = new Map([
     ['org-alpha', { name: 'Org Alpha Ltd', short_name: 'Alpha', version: 2 }],
     ['org-gamma', { name: 'Org Gamma Ltd', short_name: 'Gamma', version: 1 }],
@@ -278,7 +298,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-type Method = 'get' | 'put'
+type Method = 'get' | 'put' | 'delete'
 
 function call(method: Method, path: string, options: { token?: string; headers?: Record<string, string>; body?: unknown } = {}) {
   let pending = request(pinned.url())[method](path)
@@ -300,6 +320,58 @@ function downstream() {
 const NONE = { poolQueries: 0, transactions: 0, membershipQueries: 0, audits: 0 }
 
 const VALID_BODY = { name: 'Org Alpha Holdings', shortName: 'Alpha H', expectedVersion: 2 }
+
+describe('administrator logo upload and removal', () => {
+  const path = '/api/admin/org-profile/logo'
+  const token = 'tok-admin-alpha'
+  const put = (base64: string, expectedVersion: number) => call('put', path, { token, body: { base64, expectedVersion } })
+  const remove = (expectedVersion: number) => call('delete', path, { token, body: { expectedVersion } })
+
+  it('replaces and removes the logo with a shared version; equal uploads and empty deletes are idempotent', async () => {
+    const expected = (orgId: string, logo: string | null, version: number) => ({ ok: true, data: { orgId, logo, version } })
+    expect((await put(LOGO_PNG, 2)).body).toEqual(expected('org-alpha', 'data:image/png;base64,' + LOGO_PNG, 3))
+    expect((await put(LOGO_PNG, 3)).body.data.version).toBe(3)
+    expect((await put(LOGO_JPEG, 2)).body.error.code).toBe('ORG_PROFILE_VERSION_CONFLICT')
+    expect((await call('put', '/api/admin/org-profile', { token, body: VALID_BODY })).status).toBe(409)
+    expect((await put(LOGO_JPEG, 3)).body).toEqual(expected('org-alpha', 'data:image/jpeg;base64,' + LOGO_JPEG, 4))
+    const mine = await call('get', '/api/org-profiles/mine', { token: 'tok-member-alpha' })
+    expect(mine.body.data.items.map((item: { logo: string | null }) => item.logo)).toEqual(['data:image/jpeg;base64,' + LOGO_JPEG, null])
+    expect((await call('get', '/api/admin/org-profile', { token })).body.data.logo).toBe(mine.body.data.items[0].logo)
+    expect((await remove(3)).status).toBe(409)
+    expect((await remove(4)).body).toEqual(expected('org-alpha', null, 5))
+    expect((await remove(5)).body.data.version).toBe(5)
+    expect(audit.auditLog.mock.calls.map(([event]) => event.meta)).toEqual([3, 4, 5].map(version => ({
+      adminUserId: ADMIN, orgId: 'org-alpha', fields: ['logo'], version,
+    })))
+  })
+
+  it.each(['put', 'delete'] as const)('requires an existing profile, platform administrator and active session membership for %s', async (method) => {
+    const body = method === 'put' ? { base64: LOGO_PNG, expectedVersion: 0 } : { expectedVersion: 0 }
+    const member = await call(method, path, { token: 'tok-member-alpha', body })
+    expect(member.status).toBe(403)
+    expect(member.headers['cache-control']).toBe('private, no-store')
+    expect(downstream()).toEqual(NONE)
+    expect((await call(method, path, { token: 'tok-admin-none', headers: { 'x-tenant-id': 'org-alpha' }, body })).body.error.code).toBe('SESSION_ORG_REQUIRED')
+    expect((await call(method, path + '?orgId=org-alpha', { token, body })).status).toBe(400)
+    expect((await call(method, path, { token, body: { ...body, orgId: 'org-alpha' } })).status).toBe(400)
+    state.txMemberships = []
+    expect((await call(method, path, { token, body })).body.error.code).toBe('SESSION_ORG_NOT_MEMBER')
+    state.txMemberships = null
+    state.profiles.delete('org-alpha')
+    expect((await call(method, path, { token, body })).body.error.code).toBe('ORG_PROFILE_REQUIRED')
+    expect(state.logos.size).toBe(0)
+    expect(audit.auditLog).not.toHaveBeenCalled()
+  })
+
+  it('rejects an invalid image before a transaction and never echoes the submitted data', async () => {
+    const bytes = Buffer.from('synthetic logo test', 'utf8').toString('base64')
+    const response = await put(bytes, 2)
+    expect(response.status).toBe(400)
+    expect(response.body.error).toMatchObject({ code: 'ORG_PROFILE_INVALID', details: { field: 'base64', reason: 'invalid_image' } })
+    expect(JSON.stringify(response.body)).not.toContain(bytes)
+    expect(downstream()).toEqual(NONE)
+  })
+})
 
 /** Every org identifier a transaction statement was given. */
 function orgIdsWritten(): string[] {
@@ -323,15 +395,15 @@ describe('R1 GET /api/org-profiles/mine', () => {
       data: {
         currentOrgId: 'org-alpha',
         items: [
-          { orgId: 'org-alpha', name: 'Org Alpha Ltd', shortName: 'Alpha' },
-          { orgId: 'org-beta', name: null, shortName: null },
+          { orgId: 'org-alpha', name: 'Org Alpha Ltd', shortName: 'Alpha', logo: null },
+          { orgId: 'org-beta', name: null, shortName: null, logo: null },
         ],
       },
     })
     // The profile read is restricted to the membership set the session-orgs function returned. The
     // statement is pinned as text (the fake does not parse SQL); the real-database suite runs it.
     expect(pg.query).toHaveBeenCalledTimes(1)
-    expect(pg.query.mock.calls[0][0]).toBe('SELECT org_id, name, short_name, version FROM org_profiles WHERE org_id = ANY($1::text[])')
+    expect(pg.query.mock.calls[0][0].replace(/\s+/g, ' ').trim()).toBe('SELECT org_id, name, short_name, version, content_type, bytes FROM org_profiles LEFT JOIN org_profile_logos USING (org_id) WHERE org_id = ANY($1::text[])')
     expect(pg.query.mock.calls[0][1]).toEqual([['org-alpha', 'org-beta']])
     expect(membershipPool.query.mock.calls.map((c) => c[1])).toEqual([[MEMBER]])
   })
@@ -351,7 +423,7 @@ describe('R1 GET /api/org-profiles/mine', () => {
     state.memberships = state.memberships.map((row) => (row.userId === MEMBER && row.orgId === 'org-alpha' ? { ...row, active: false } : row))
     const res = await call('get', '/api/org-profiles/mine', { token: 'tok-member-none' })
     expect(res.status).toBe(200)
-    expect(res.body.data).toEqual({ currentOrgId: null, items: [{ orgId: 'org-beta', name: null, shortName: null }] })
+    expect(res.body.data).toEqual({ currentOrgId: null, items: [{ orgId: 'org-beta', name: null, shortName: null, logo: null }] })
     expect(pg.query.mock.calls[0][1]).toEqual([['org-beta']])
   })
 
@@ -460,7 +532,7 @@ describe('W1 GET /api/admin/org-profile', () => {
     expect(res.headers['cache-control']).toBe('private, no-store')
     expect(res.body).toEqual({
       ok: true,
-      data: { orgId: 'org-alpha', name: 'Org Alpha Ltd', shortName: 'Alpha', version: 2, suggestedName: 'Org Alpha Corp' },
+      data: { orgId: 'org-alpha', name: 'Org Alpha Ltd', shortName: 'Alpha', version: 2, suggestedName: 'Org Alpha Corp', logo: null },
     })
     expect(pg.query.mock.calls.map((c) => c[1])).toEqual([[['org-alpha']], ['org-alpha']])
     expect(pg.query.mock.calls[1][0]).toContain("SELECT DISTINCT btrim(config->>'corpName') AS corp_name")
@@ -471,7 +543,7 @@ describe('W1 GET /api/admin/org-profile', () => {
     expect(res.status).toBe(200)
     state.profiles.delete('org-alpha')
     const empty = await call('get', '/api/admin/org-profile', { token: 'tok-admin-alpha' })
-    expect(empty.body.data).toEqual({ orgId: 'org-alpha', name: null, shortName: null, version: 0, suggestedName: 'Org Alpha Corp' })
+    expect(empty.body.data).toEqual({ orgId: 'org-alpha', name: null, shortName: null, version: 0, suggestedName: 'Org Alpha Corp', logo: null })
   })
 
   it('only x-tenant-id (and x-org-id, x-workspace-id) with no session organization is 409, never a fallback, and nothing is read', async () => {

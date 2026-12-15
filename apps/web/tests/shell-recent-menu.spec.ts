@@ -295,10 +295,12 @@ afterEach(() => {
 })
 
 describe('最近: where it is', () => {
-  it('is the first thing in the account area of the platform bar, before the account menu', async () => {
+  it('is the first menu after the empty assistant slot, immediately before the account menu', async () => {
     const root = await mountShell()
     const actions = root.querySelector('.nav-actions') as HTMLElement
-    expect(Array.from(actions.children).map((child) => child.getAttribute('data-shell-nav-menu'))).toEqual(['recent', 'account'])
+    const [slot, ...menus] = Array.from(actions.children)
+    expect(slot?.matches('.nav-assistant-slot:empty')).toBe(true)
+    expect(menus.map((child) => child.getAttribute('data-shell-nav-menu'))).toEqual(['recent', 'account'])
     expect(root.querySelector('.nav-links [data-shell-nav-menu="recent"]')).toBeNull()
     const trigger = recentTrigger(root)
     expect(trigger.getAttribute('aria-haspopup')).toBe('menu')
@@ -576,6 +578,36 @@ describe('最近: one person never sees another\'s', () => {
     signInAs(null)
     await openRecent(root)
     expect(rows(root)).toEqual([])
+  })
+})
+
+// The multitable's old recent-bases list was one key for the whole browser, so it could not say whose
+// opens it held. The shell deletes it when it loads (multitable/utils/base-local-state.ts), without
+// folding it into anyone's list; recent bases are now kept per person there.
+describe('最近: the old browser-wide recent-bases list', () => {
+  const LEGACY_RECENT_BASES_KEY = 'metasheet:multitable:recent-base-opens:v1'
+  const LEGACY_ENTRIES = JSON.stringify([{ baseId: 'base-2', openedAt: new Date().toISOString() }])
+
+  it('is deleted when the shell loads, and person A still sees their own bases in 最近', async () => {
+    localStorage.setItem(LEGACY_RECENT_BASES_KEY, LEGACY_ENTRIES)
+    seedPersonA()
+    applyMember()
+    const root = await mountShell()
+
+    expect(localStorage.getItem(LEGACY_RECENT_BASES_KEY)).toBeNull()
+    await openRecent(root)
+    const names = rows(root).map((row) => row.name)
+    expect(names).toContain('示例项目台账')
+    expect(names).not.toContain('示例备料清单')
+  })
+
+  it('is deleted when the shell loads with nobody signed in', async () => {
+    localStorage.setItem(LEGACY_RECENT_BASES_KEY, LEGACY_ENTRIES)
+    signInAs(null)
+    shell.state.token = null
+    await mountShell()
+
+    expect(localStorage.getItem(LEGACY_RECENT_BASES_KEY)).toBeNull()
   })
 })
 

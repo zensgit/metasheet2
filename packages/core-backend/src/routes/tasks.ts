@@ -180,7 +180,7 @@ export function tasksRouter(): Router | null {
       // ASSUMPTION(task-m4): [own-10] the page is parsed before the view is checked, so an
       // invalid page is 422 even when the view is also invalid; a missing org still degrades first
       // ([own-19]).
-      const page = parseTaskPage({ limit: req.query.limit, offset: req.query.offset })
+      const page = parseTaskPage({ limit: req.query.limit, offset: req.query.offset, cursor: req.query.cursor })
       const view = typeof req.query.view === 'string' ? req.query.view : 'assigned'
       // RULED(2026-10-09): G2-core `status` = open | done | all, orthogonal to the view; list and
       // total get the same value. ASSUMPTION(task-g2): absent = `all` (the service default); a
@@ -282,14 +282,21 @@ export function tasksRouter(): Router | null {
     }
   })
 
-  router.post('/api/tasks/:id/complete', authenticate, rbacGuard('tasks', 'write'), async (req, res) => {
+  const requireTaskRead = rbacGuard('tasks', 'read')
+  router.post('/api/tasks/:id/complete', authenticate, rbacGuard('tasks', 'write'), (req, res, next) => {
+    // The to-do entry requires both grants. Keep the original detail route's write-only contract.
+    if (req.body?.pending === undefined) return next()
+    return requireTaskRead(req, res, next)
+  }, async (req, res) => {
     try {
       const org = orgId(req)
       if (!org) {
         res.status(422).json({ error: { code: 'ORG_MISSING' } })
         return
       }
-      const result = await completeTask({ orgId: org, actorId: actorId(req), taskId: req.params.id })
+      const result = await completeTask({
+        orgId: org, actorId: actorId(req), taskId: req.params.id, pending: req.body?.pending,
+      })
       res.json(result)
     } catch (err) {
       sendError(res, err)

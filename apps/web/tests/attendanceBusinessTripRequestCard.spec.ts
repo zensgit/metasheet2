@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, type App } from 'vue'
 import Card from '../src/views/attendance/AttendanceBusinessTripRequestCard.vue'
 import { apiFetch } from '../src/utils/api'
+import { useLocale } from '../src/composables/useLocale'
 import { attendanceSessionGuardKey, createAttendanceSessionGuard } from '../src/composables/useAttendanceSessionGuard'
 
 vi.mock('../src/utils/api', () => ({ apiFetch: vi.fn() }))
@@ -54,6 +55,8 @@ beforeEach(() => {
 })
 afterEach(() => {
   app?.unmount(); app = null; container?.remove(); container = null
+  useLocale().setLocale('en')
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -66,16 +69,63 @@ describe('business trip destination timezone form', () => {
   it('shows both unique destination offsets before submitting', async () => {
     const f = fixture()
     await f.fill()
-    expect(f.root.querySelector('[data-trip-offset="startAt"]')?.textContent).toContain('UTC+08:00')
-    expect(f.root.querySelector('[data-trip-offset="endAt"]')?.textContent).toContain('UTC+08:00')
+    expect(f.root.querySelector('[data-trip-offset="startAt"]')?.textContent).toContain('+08:00')
+    expect(f.root.querySelector('[data-trip-offset="endAt"]')?.textContent).toContain('+08:00')
+    expect(f.root.querySelector('[data-trip-offset="startAt"]')?.textContent).not.toMatch(/utc|gmt/i)
+    expect(f.root.querySelector('[data-trip-offset="endAt"]')?.textContent).not.toMatch(/utc|gmt/i)
     expect(send).not.toHaveBeenCalled()
   })
   it('shows the actual offset independently at each endpoint across a DST change', async () => {
     const f = fixture()
     await f.fill('America/New_York', '2026-07-01T09:00', '2026-12-01T18:00')
-    expect(f.root.querySelector('[data-trip-offset="startAt"]')?.textContent).toContain('UTC-04:00')
-    expect(f.root.querySelector('[data-trip-offset="endAt"]')?.textContent).toContain('UTC-05:00')
+    expect(f.root.querySelector('[data-trip-offset="startAt"]')?.textContent).toContain('-04:00')
+    expect(f.root.querySelector('[data-trip-offset="endAt"]')?.textContent).toContain('-05:00')
+    expect(f.root.querySelector('[data-trip-offset="startAt"]')?.textContent).not.toMatch(/utc|gmt/i)
     expect(send).not.toHaveBeenCalled()
+  })
+  it('labels the selected zone with the confirmed later fold offset', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-07-01T15:00:00Z'))
+    const f = fixture()
+    await f.fill('America/New_York', '2026-11-01T01:30', '2026-11-01T03:00')
+    await f.edit('[data-trip-fold="startAt"]', '2026-11-01T06:30:00.000Z')
+    const ny = f.root.querySelector<HTMLOptionElement>('[data-trip-zone] option[value="America/New_York"]')
+    expect(ny?.textContent).toContain('-05:00')
+    expect(ny?.textContent).not.toContain('-04:00')
+    expect(ny?.textContent).not.toMatch(/utc|gmt/i)
+    vi.useRealTimers()
+  })
+  it('anchors option labels at the entered start and sorts by offset, then place', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-14T15:00:00Z'))
+    const f = fixture()
+    f.root.querySelector<HTMLButtonElement>('[data-trip-open]')!.click()
+    await nextTick()
+    const values = () => Array.from(f.root.querySelectorAll<HTMLOptionElement>('[data-trip-zone] option')).map(option => option.value)
+    const opened = values()
+    expect(opened.indexOf('America/St_Johns')).toBeGreaterThanOrEqual(0)
+    expect(opened.indexOf('America/Sao_Paulo')).toBeGreaterThan(opened.indexOf('America/St_Johns'))
+    await f.edit('[data-trip-local="startAt"]', '2026-07-01T09:00')
+    const ny = f.root.querySelector<HTMLOptionElement>('[data-trip-zone] option[value="America/New_York"]')
+    expect(ny?.textContent).toContain('-04:00')
+    expect(ny?.textContent).not.toContain('-05:00')
+    expect(ny?.textContent).not.toMatch(/utc|gmt/i)
+    expect(ny?.value).toBe('America/New_York')
+    vi.useRealTimers()
+  })
+  it('sorts one offset by the zh place name', async () => {
+    useLocale().setLocale('zh-CN')
+    const f = fixture()
+    f.root.querySelector<HTMLButtonElement>('[data-trip-open]')!.click()
+    await nextTick()
+    const values = Array.from(f.root.querySelectorAll<HTMLOptionElement>('[data-trip-zone] option')).map(option => option.value)
+    const shanghai = values.indexOf('Asia/Shanghai')
+    const hongKong = values.indexOf('Asia/Hong_Kong')
+    expect(shanghai).toBeGreaterThanOrEqual(0)
+    expect(shanghai).toBeLessThan(hongKong)
+    expect(f.root.querySelector('[data-trip-zone] option[value="Asia/Shanghai"]')?.textContent).toContain('北京')
+    expect(f.root.querySelector('[data-trip-zone] option[value="Asia/Hong_Kong"]')?.textContent).toContain('香港')
+    useLocale().setLocale('en')
   })
   it('posts exact destination UTC endpoints through the dedicated route', async () => {
     send.mockResolvedValueOnce(reply())

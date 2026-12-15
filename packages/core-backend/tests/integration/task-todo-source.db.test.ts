@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type express from 'express'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { usePinnedServer } from '../utils/pinned-server'
 import { MetaSheetServer } from '../../src/index'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { pendingSourceRegistry } from '../../src/services/pending-source-registry'
@@ -15,6 +16,7 @@ import {
   TASK_FIXTURE_MEMBER_ROLE,
   type SeededTaskActor,
 } from '../helpers/task-m4-fixtures'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 /**
  * The todo center's task source under the production wiring: the file boots `MetaSheetServer` and
@@ -47,7 +49,7 @@ const seededInstances: string[] = []
 const creatorId = `usr_creator_${stamp}`
 const otherId = `usr_other_${stamp}`
 
-let app: express.Express
+const pinned = usePinnedServer()
 
 function db() {
   return poolManager.get()
@@ -61,7 +63,7 @@ async function actor(label: string, codes: string[], taskAccess: boolean, orgId 
 }
 
 function get(path: string, bearer: string) {
-  return request(app).get(path).set('Authorization', `Bearer ${bearer}`)
+  return request(pinned.url()).get(path).set('Authorization', `Bearer ${bearer}`)
 }
 
 // A write that names an assignee now requires that person to be able to use tasks (both task codes
@@ -126,7 +128,7 @@ beforeAll(async () => {
     pluginDirs: [],
     manageProcessSignals: false,
   })
-  app = (server as unknown as { app: express.Express }).app
+  pinned.setApp((server as unknown as { app: express.Express }).app)
 }, 60000)
 
 afterAll(async () => {
@@ -153,6 +155,7 @@ describe('todo center task source under the production wiring', () => {
     const items = await get(ITEMS, reader.bearer)
     expect(items.status).toBe(200)
     expect(items.body.sources).toEqual({ task: 'ok' })
+    assertTaskResponse('GET', ITEMS, items.status, items.body)
     expect(ids(items.body)).toEqual([dueLater, noDue].sort())
     for (const item of items.body.items) {
       expect(item.source).toBe('task')
@@ -161,6 +164,7 @@ describe('todo center task source under the production wiring', () => {
 
     const count = await get(COUNT, reader.bearer)
     expect(count.status).toBe(200)
+    assertTaskResponse('GET', COUNT, count.status, count.body)
     expect(count.body).toEqual({ count: 2, sources: { task: 'ok' } })
 
     const badge = await get(BADGE, reader.bearer)
@@ -168,12 +172,28 @@ describe('todo center task source under the production wiring', () => {
     expect(badge.body).toEqual({ count: 0 })
   })
 
+  it('todo-source|returns an all-day stored date and null time through both pending endpoints', async () => {
+    const reader = await actor('reader11', ['tasks:read'], true)
+    const taskId = await assignedTask([reader.userId], { dueDate: '2031-01-03', timeZone: 'Asia/Shanghai' })
+
+    for (const path of [ITEMS, PENDING]) {
+      const response = await get(path, reader.bearer).set('x-viewer-time-zone', 'Pacific/Auckland')
+      expect(response.status).toBe(200)
+      expect(response.body.items).toEqual([expect.objectContaining({
+        id: taskId,
+        dueDate: '2031-01-03',
+        dueTime: null,
+        dueAt: '2031-01-03T15:59:59.999Z',
+      })])
+    }
+  })
+
   it('todo-source|the badge setting does not change the center count', async () => {
     const writer = await actor('writer2', ['tasks:read', 'tasks:write'], true)
     await assignedTask([writer.userId], { dueDate: nextWeek(), timeZone: 'Asia/Shanghai' })
     await assignedTask([writer.userId])
 
-    const patched = await request(app)
+    const patched = await request(pinned.url())
       .patch('/api/task-settings')
       .set('Authorization', `Bearer ${writer.bearer}`)
       .send({ badgeScope: 'off' })
@@ -204,6 +224,7 @@ describe('todo center task source under the production wiring', () => {
 
     const items = await get(ITEMS, approver.bearer)
     expect(items.status).toBe(200)
+    assertTaskResponse('GET', ITEMS, items.status, items.body)
     expect(items.body.sources).toEqual({ approval: 'ok' })
     expect(ids(items.body)).toEqual([instance])
     expect(ids(items.body)).not.toContain(task)
@@ -309,6 +330,67 @@ describe('todo center task source under the production wiring', () => {
     const assigned = await get('/api/tasks?view=assigned', reader.bearer)
     expect(assigned.status).toBe(200)
     expect(ids(assigned.body)).toContain(task)
+  })
+
+  function finishPending(taskId: string, bearer: string, pending: unknown = { version: 1, completionMode: 'all' }) {
+    return request(pinned.url()).post(`/api/tasks/${taskId}/complete`).set('Authorization', `Bearer ${bearer}`).send({ pending })
+  }
+
+  it('todo-source|all mode clears only my pending item and rejects replay at the same version', async () => {
+    const first = await actor('quick1', ['tasks:read', 'tasks:write'], true)
+    const second = await actor('quick2', ['tasks:read', 'tasks:write'], true)
+    const task = await assignedTask([first.userId, second.userId])
+
+    expect(ids((await get(ITEMS, first.bearer).expect(200)).body)).toEqual([task])
+    await finishPending(task, first.bearer).expect(200, { done: false, version: 1 })
+    await finishPending(task, first.bearer).expect(409, { error: { code: 'PENDING_CHANGED' } })
+    await get(ITEMS, first.bearer).expect(200, { items: [], sources: { task: 'ok' } })
+    await get(COUNT, first.bearer).expect(200, { count: 0, sources: { task: 'ok' } })
+    expect(ids((await get(ITEMS, second.bearer).expect(200)).body)).toEqual([task])
+    await get(COUNT, second.bearer).expect(200, { count: 1, sources: { task: 'ok' } })
+    await finishPending(task, second.bearer).expect(200, { done: true, version: 2 })
+  })
+
+  it('todo-source|malformed pending conditions never fall back to unguarded completion', async () => {
+    const writer = await actor('quick3', ['tasks:read', 'tasks:write'], true)
+    const task = await assignedTask([writer.userId])
+    for (const pending of [null, {}, { version: '1', completionMode: 'all' }, { version: 1, completionMode: 'some' }]) {
+      await finishPending(task, writer.bearer, pending).expect(422, { error: { code: 'INVALID_PENDING' } })
+    }
+    await finishPending(task, writer.bearer, { version: 2, completionMode: 'all' })
+      .expect(409, { error: { code: 'PENDING_CHANGED' } })
+    expect(ids((await get(ITEMS, writer.bearer).expect(200)).body)).toEqual([task])
+  })
+
+  it('todo-source|a mode switch and removal of the creator from assignees both invalidate a pending completion', async () => {
+    const creator = signTaskToken(creatorId, TASK_FIXTURE_MEMBER_ROLE, ORG_A)
+    const task = await assignedTask([creatorId, otherId])
+    const path = `/api/tasks/${task}`
+    const auth = `Bearer ${creator}`
+    await request(pinned.url()).patch(`${path}/completion-mode`).set('Authorization', auth).send({ completionMode: 'any' }).expect(200)
+    await finishPending(task, creator).expect(409, { error: { code: 'PENDING_CHANGED' } })
+    await request(pinned.url()).delete(`${path}/assignees/${creatorId}`).set('Authorization', auth).expect(200)
+    await finishPending(task, creator, { version: 1, completionMode: 'any' })
+      .expect(409, { error: { code: 'PENDING_CHANGED' } })
+    // The original task detail action still permits this creator to complete an any-mode task.
+    await request(pinned.url()).post(`${path}/complete`).set('Authorization', auth).send({}).expect(200, { done: true, version: 2 })
+  })
+
+  it('todo-source|a write-only assignee cannot complete via the inbox after losing read access', async () => {
+    const writer = await actor('quick6', ['tasks:write'], true)
+    const task = await assignedTask([writer.userId])
+    await finishPending(task, writer.bearer).expect(403, FORBIDDEN_BODY)
+    await request(pinned.url()).post(`/api/tasks/${task}/complete`).set('Authorization', `Bearer ${writer.bearer}`)
+      .send({}).expect(200, { done: true, version: 2 })
+  })
+
+  it('todo-source|pending completion preserves write permission and organization boundaries', async () => {
+    const reader = await actor('quick4', ['tasks:read'], true)
+    const outsider = await actor('quick5', ['tasks:read', 'tasks:write'], true, ORG_B)
+    const task = await assignedTask([reader.userId, outsider.userId])
+    await finishPending(task, reader.bearer).expect(403, FORBIDDEN_BODY)
+    await finishPending(task, outsider.bearer).expect(404, { error: { code: 'NOT_FOUND' } })
+    expect(ids((await get(ITEMS, reader.bearer).expect(200)).body)).toEqual([task])
   })
 
   it('todo-source|a task dispatched through createTask to a person with task access is in their center', async () => {

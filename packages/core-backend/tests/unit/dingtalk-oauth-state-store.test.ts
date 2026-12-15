@@ -250,6 +250,13 @@ describe('DingTalk OAuth state store', () => {
     })
   })
 
+  it.each([true, false])('retains the selected application revision in one-time state (Redis: %s)', async shared => {
+    if (shared) vi.stubEnv('REDIS_URL', 'redis://localhost:6379')
+    const state = await generateState({ webLoginRevision: 'selected-revision' })
+    expect(await validateState(state)).toMatchObject({ valid: true, webLoginRevision: 'selected-revision' })
+    expect((await validateState(state)).valid).toBe(false)
+  })
+
   it('round-trips an activate intent once with both target and administrator bound', async () => {
     vi.stubEnv('REDIS_URL', 'redis://localhost:6379')
 

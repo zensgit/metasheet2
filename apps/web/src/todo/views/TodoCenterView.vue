@@ -2,6 +2,13 @@
   <div class="todo-center" data-testid="todo-center">
     <h1 class="todo-center__title">{{ isZh ? '待办中心' : 'Todo Center' }}</h1>
 
+    <p v-if="notice" class="todo-center__status todo-center__notice" role="status" data-testid="todo-quick-notice">
+      <template v-if="notice === 'completed'">{{ isZh ? '任务已完成' : 'Task completed.' }}</template>
+      <template v-else-if="notice === 'personal'">{{ isZh ? '你已完成，其他负责人仍需处理' : 'You completed your part. Other assignees are still working.' }}</template>
+      <template v-else-if="notice === 'uncertain'">{{ isZh ? '无法确认结果，请先核对任务状态' : 'Could not confirm the result. Check the task before trying again.' }}</template>
+      <template v-else>{{ isZh ? '暂时无法完成，请查看任务详情' : 'Unable to complete this task. Check its details.' }}</template>
+    </p>
+
     <p
       v-if="loadFailed"
       class="todo-center__status todo-center__status--failed"
@@ -76,16 +83,11 @@
                   data-testid="todo-center-item-subtype"
                   data-subtype="cancel-round"
                 >{{ cancelRoundSubtypeLabel() }}</span>
-                <!-- F-5 closure (real-browser-acceptance-20260920.md): every item now surfaces its
-                     own `updatedAt` (always present, per `PendingItem`) and `dueAt` (optional —
-                     rendered only when the source supplies one; today no registered source does,
-                     see `approval-pending-source.ts`, so this span is dormant-but-ready, not
-                     dead: the template branch, testid and formatter are exercised by
-                     `TodoCenterView.spec.ts`'s dueAt case even though no live approval item hits
-                     it yet). Values are hard fields off the wire, not derived — no new judgment. -->
+                <!-- Show the supplied update time and optional due information. All-day tasks
+                     use their stored date so the viewer's time zone cannot shift the day. -->
                 <span class="todo-center__item-meta" data-testid="todo-center-item-meta">
                   <span data-testid="todo-center-item-updated-at">{{ updatedAtLabel(item.updatedAt) }}</span>
-                  <span v-if="item.dueAt" data-testid="todo-center-item-due-at">{{ dueAtLabel(item.dueAt) }}</span>
+                  <span v-if="hasDueLabel(item)" data-testid="todo-center-item-due-at">{{ dueAtLabel(item) }}</span>
                 </span>
               </span>
               <!-- 判据 C′: an item the viewer cannot currently act on renders visibly differently
@@ -97,6 +99,26 @@
                 data-testid="todo-center-item-view-only"
               >{{ isZh ? '仅查看' : 'View only' }}</span>
             </router-link>
+            <template v-if="canFinish(item)">
+              <template v-if="confirmId === item.id">
+                <button
+                  type="button" class="todo-center__complete" data-testid="todo-quick-confirm"
+                  :aria-label="(isZh ? '确认完成整项任务 ' : 'Confirm for everyone ') + item.title"
+                  @click="finish(item, true)"
+                >{{ isZh ? '确认完成整项任务' : 'Confirm for everyone' }}</button>
+                <button
+                  type="button" class="todo-center__complete" data-testid="todo-quick-cancel" @click="reset"
+                >{{ isZh ? '取消' : 'Cancel' }}</button>
+              </template>
+              <button
+                v-else type="button" class="todo-center__complete"
+                data-testid="todo-quick-complete" :disabled="activeId !== null"
+                :aria-label="(isZh ? '完成任务 ' : 'Complete task ') + item.title"
+                @click="finish(item, false)"
+              >
+                {{ activeId === item.id ? (isZh ? '提交中…' : 'Saving…') : (isZh ? '完成' : 'Complete') }}
+              </button>
+            </template>
           </li>
         </ul>
         <p
@@ -202,9 +224,8 @@
 // template) plus a `console.error` so the condition is discoverable — never a link that quietly
 // does nothing on click.
 // H-4 (B-3 polish, 2026-09-22, closes real-browser-acceptance-20260920.md findings F-5/F-6):
-//   * F-5 — each item now renders `updatedAt` (always) and `dueAt` (when the source supplies one;
-//     no registered source does today) instead of only the bare title. See `updatedAtLabel`/
-//     `dueAtLabel` below.
+// Each item shows its update time and any supplied due timestamp. All-day tasks show their
+// stored due date instead, preserving the calendar day across viewer time zones.
 //   * F-6 — the C′ "view-only" pill's CODE predates this slice (already shipped and unit-tested,
 //     see the mutation-guarded case in `TodoCenterView.spec.ts`); this slice's job was only to
 //     exercise it in a REAL browser, which needed a real seat that is active-and-counted but not
@@ -218,10 +239,15 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { getTodoItems, type PendingItem, type PendingSourceStatus, type TodoItemsResponse } from '../api'
 import { useLocale } from '../../composables/useLocale'
-import { getAuthPrincipalKey, onAuthPrincipalChange } from '../../composables/authPrincipal'
+import { getAuthPrincipalKey, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { onTodoSessionChange } from '../session'
 import { useTodoCountsRealtime, type TodoCountsUpdatedPayload } from '../useTodoCountsRealtime'
 import { isCancelRoundWorkflow } from '../../approvals/cancelRound'
 import { TASKS_SIGNAL_WINDOW_MS } from '../../tasks/useTasksBadge'
+import { useAuth } from '../../composables/useAuth'
+import { useFeatureFlags } from '../../stores/featureFlags'
+import { canDispatchTasks } from '../../tasks/tasksAccess'
+import { useQuickTask } from '../useQuickTask'
 
 interface RenderableItem extends PendingItem {
   // Precomputed once per `applyResult()` call (not re-evaluated per render in the template) —
@@ -282,11 +308,20 @@ function updatedAtLabel(value: string): string {
   return isZh.value ? `更新于 ${stamp}` : `Updated ${stamp}`
 }
 
-function dueAtLabel(value: string): string {
-  // No `if (stamp === '') return ''` guard here (unlike `updatedAtLabel`): this function's only
-  // call site is inside `v-if="item.dueAt"` (template, ':73'), so `value` is always truthy and
-  // therefore never `undefined`/`null` — the two inputs `formatItemTimestamp` returns '' for.
-  const stamp = formatItemTimestamp(value, isZh.value ? 'zh-CN' : 'en-US')
+function isAllDayTaskItem(item: PendingItem): boolean {
+  return Boolean(item.source === 'task' && item.dueDate && !item.dueTime)
+}
+
+function hasDueLabel(item: PendingItem): boolean {
+  return Boolean(item.dueAt) || isAllDayTaskItem(item)
+}
+
+function dueAtLabel(item: PendingItem): string {
+  let stamp = item.dueDate
+  if (!isAllDayTaskItem(item)) {
+    if (!item.dueAt) return ''
+    stamp = formatItemTimestamp(item.dueAt, isZh.value ? 'zh-CN' : 'en-US')
+  }
   return isZh.value ? `截止 ${stamp}` : `Due ${stamp}`
 }
 
@@ -308,6 +343,25 @@ function hasSession(): boolean {
 }
 
 const { isZh } = useLocale()
+const auth = useAuth()
+const features = useFeatureFlags()
+const { activeId, confirmId, notice, complete, reset } = useQuickTask(refresh)
+let listSession = readAuthSessionSignature()
+
+function canFinish(item: RenderableItem): boolean {
+  return item.source === 'task' && item.navigable && item.actionable !== false
+    && item.href === `/tasks/${item.id}` && /^tsk_[A-Za-z0-9]+$/.test(item.id)
+    && canDispatchTasks({ ...features, hasPermission: auth.hasPermission })
+}
+
+function finish(item: RenderableItem, confirmed: boolean): void {
+  const signature = listSession
+  void complete(item, () => auth.getCurrentUserId(false, { revalidate: true }), () => {
+    if (signature === 'invalid' || signature !== readAuthSessionSignature() || !canFinish(item)) {
+      throw new Error('TODO_ACCESS_CHANGED')
+    }
+  }, confirmed)
+}
 
 const groups = ref<TodoGroup[]>([])
 const loadFailed = ref(false)
@@ -411,11 +465,14 @@ try {
   // the list current.
 }
 
-const unsubscribeAuthPrincipal = onAuthPrincipalChange(() => {
+const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
+  acceptPushes = false
   closeTaskSignalWindow()
   generation += 1
   groups.value = []
   loadFailed.value = false
+  reset()
+  listSession = 'invalid'
   void Promise.resolve().then(() => {
     if (disposed) return
     if (!hasSession()) {
@@ -424,6 +481,7 @@ const unsubscribeAuthPrincipal = onAuthPrincipalChange(() => {
       acceptPushes = false
       return
     }
+    listSession = readAuthSessionSignature()
     acceptPushes = true
     void refresh()
   })
@@ -488,11 +546,43 @@ defineExpose({ refresh })
   padding: 0;
 }
 
+.todo-center__notice {
+  margin-bottom: 14px;
+  color: var(--el-text-color-regular, #475569);
+}
+
+.todo-center__complete {
+  flex-shrink: 0;
+  max-width: 40%;
+  padding: 5px 12px;
+  border: 1px solid var(--el-border-color, #dcdfe6);
+  border-radius: 6px;
+  background: var(--el-bg-color, white);
+  color: var(--el-color-primary, #2563eb);
+  cursor: pointer;
+}
+
+.todo-center__complete:hover:not(:disabled) {
+  background: var(--el-color-primary-light-9, #eff6ff);
+  border-color: currentColor;
+}
+
+.todo-center__complete:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .todo-center__item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
   border-bottom: 1px solid var(--el-border-color-lighter, #ebeef5);
 }
 
 .todo-center__item-link {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   justify-content: space-between;

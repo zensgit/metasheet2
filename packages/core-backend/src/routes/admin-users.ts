@@ -1,3 +1,4 @@
+import { assertUsersCanEnableDingTalkGrant, upsertDingTalkGrants } from '../auth/admin-dingtalk-grants'
 import { queryAdminAuditFeed } from '../admin/authorization-operation-audit-feed'
 import { isUserWithinDelegatedScope } from '../admin/authorization-operation-audience'
 import {
@@ -18,6 +19,7 @@ import { Router } from 'express'
 import * as bcrypt from 'bcryptjs'
 import * as crypto from 'crypto'
 import { buildOnboardingPacket, getAccessPreset, listAccessPresets } from '../auth/access-presets'
+import { readDirectoryWebLogin, webLoginStatus } from '../auth/directory-web-login'
 import { getDingTalkRuntimeStatus } from '../auth/dingtalk-oauth'
 import {
   guardAdminLegacyGrantSwitch,
@@ -89,7 +91,6 @@ import {
   declareUsersForAccessGraphWrite,
   lockUsersForAccessGraphWrite,
   supersedeDeprovisionEvidenceForAccessGraphWrite,
-  type AccessGraphTransactionClient,
   type LockedAccessGraphUser,
 } from '../directory/access-graph-mutex'
 import { isDatabaseSchemaError } from '../utils/database-errors'
@@ -151,6 +152,7 @@ import {
 import { visibleUserPredicate } from '../admin/user-visibility'
 import { registerAdminUserRecycleRoutes } from './admin-user-recycle'
 import { jsonError, jsonOk, parsePagination } from '../util/response'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { AttendanceW4OperationError } from '../attendance/w4c0-operation-contract'
 import { Logger } from '../core/logger'
 import { getCorrelationId } from '../context/request-context'
@@ -554,8 +556,6 @@ type CreateUserRequestBody = {
 
 const ADMIN_AUDIT_RESOURCE_TYPES = ['user', 'user-role', 'user-auth-grant', 'user-namespace-admission', 'user-password', 'user-session', 'user-invite', 'role', 'permission', 'permission-template', 'delegated-admin-scope', 'delegated-admin-scope-template', 'platform-member-group', 'delegated-admin-group-scope'] as const
 const DINGTALK_PROVIDER = 'dingtalk'
-const DINGTALK_OPEN_ID_REQUIRED_FOR_GRANT_ERROR =
-  'User is missing DingTalk openId and cannot enable DingTalk login grant yet: with the account bound to its DingTalk member and activated, have them sign in with DingTalk once, then refresh and enable DingTalk login'
 const PLATFORM_ADMIN_ROLE_ID = 'admin'
 const DEFAULT_ATTENDANCE_ORG_ID = 'default'
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -1095,7 +1095,7 @@ async function fetchDingTalkAccessSnapshot(userId: string) {
 
   const grant = grantResult.rows[0] ?? null
   const identity = identityResult.rows[0] ?? null
-  const runtime = getDingTalkRuntimeStatus()
+  const runtime = webLoginStatus(getDingTalkRuntimeStatus(), await readDirectoryWebLogin())
   const workNotification = await getDingTalkWorkNotificationRuntimeStatusFromStore()
   const linkedCount = Number(linkedDirectoryResult.rows[0]?.linked_count || 0)
 
@@ -1128,36 +1128,6 @@ async function fetchDingTalkAccessSnapshot(userId: string) {
       createdAt: identity?.created_at ?? null,
       updatedAt: identity?.updated_at ?? null,
     },
-  }
-}
-
-async function assertUsersCanEnableDingTalkGrant(
-  client: AccessGraphTransactionClient,
-  userIds: string[],
-): Promise<void> {
-  if (userIds.length === 0) return
-
-  const identityResult = await client.query(
-    `SELECT local_user_id, corp_id, provider_open_id
-     FROM user_external_identities
-     WHERE provider = $1
-       AND local_user_id = ANY($2::text[])`,
-    [DINGTALK_PROVIDER, userIds],
-  )
-
-  const blockedUserIds = new Set<string>()
-  for (const row of identityResult.rows as Array<{
-    local_user_id: string
-    corp_id: string | null
-    provider_open_id: string | null
-  }>) {
-    if (row.corp_id && !row.provider_open_id) {
-      blockedUserIds.add(row.local_user_id)
-    }
-  }
-
-  if (blockedUserIds.size > 0) {
-    throw new Error(`${DINGTALK_OPEN_ID_REQUIRED_FOR_GRANT_ERROR} (userIds: ${Array.from(blockedUserIds).sort().join(', ')})`)
   }
 }
 
@@ -1341,48 +1311,6 @@ function normalizeUserIdList(value: unknown): string[] {
     if (userId) unique.add(userId)
   }
   return Array.from(unique)
-}
-
-async function upsertDingTalkGrants(
-  client: AccessGraphTransactionClient,
-  userIds: string[],
-  enabled: boolean,
-  adminUserId: string,
-): Promise<string[]> {
-  if (userIds.length === 0) return []
-
-  const current = await client.query(
-    `SELECT local_user_id, enabled
-       FROM user_external_auth_grants
-      WHERE provider = $1
-        AND local_user_id = ANY($2::text[])`,
-    [DINGTALK_PROVIDER, userIds],
-  )
-  const currentByUserId = new Map(
-    (current.rows as Array<{ local_user_id: string; enabled: boolean }>).map(
-      (row) => [row.local_user_id, row.enabled],
-    ),
-  )
-  const changedUserIds = userIds.filter(
-    (userId) => currentByUserId.get(userId) !== enabled,
-  )
-
-  await client.query(
-    `INSERT INTO user_external_auth_grants (provider, local_user_id, enabled, granted_by, created_at, updated_at)
-     SELECT $1, target_user_id, $2, $3, NOW(), NOW()
-     FROM unnest($4::text[]) AS target(target_user_id)
-     ON CONFLICT (provider, local_user_id)
-     DO UPDATE SET enabled = EXCLUDED.enabled, granted_by = EXCLUDED.granted_by, updated_at = NOW()`,
-    [DINGTALK_PROVIDER, enabled, adminUserId, userIds],
-  )
-  if (changedUserIds.length > 0) {
-    await supersedeDeprovisionEvidenceForAccessGraphWrite(client, {
-      userIds: changedUserIds,
-      actorId: adminUserId,
-      reason: 'superseded by administrator DingTalk grant update',
-    })
-  }
-  return changedUserIds
 }
 
 function roleIdMatchesNamespaces(roleId: string, namespaces: string[]): boolean {
@@ -5097,17 +5025,18 @@ export function adminUsersRouter(): Router {
         }
       }
 
-      // W4-PRE-1b item D: the group/shift-derived resolution below is UNCHANGED — every
-      // existing caller that never sends `attendanceOrgId` gets byte-identical behavior. The
-      // new explicit param is evaluated independently and merged in afterward, so it can also
-      // stand alone (no group/shift required) — closing the circular dependency the owner named
-      // (the ONLY prior way to write `user_orgs` from this route required a group/shift ID,
-      // which itself needs a pre-existing org to belong to).
-      const derivedAttendanceOrgId = cleanAttendanceGroupId || cleanDefaultShiftId
-        ? resolveAttendanceOnboardingOrgId(req)
-        : null
+      // Group and shift onboarding follows the session under enforce. An explicit org alone
+      // is a platform-admin membership grant and keeps its independent authority below.
+      let attendanceOrgId: string | null = null
+      if (cleanAttendanceGroupId || cleanDefaultShiftId) {
+        attendanceOrgId = readAttendanceSessionOrgEnforceFlagV1()
+          ? readAuthenticatedTenantId(req)
+          : resolveAttendanceOnboardingOrgId(req)
+        if (!attendanceOrgId) {
+          return jsonError(res, 403, 'SESSION_ORG_REQUIRED', 'An authenticated session organization is required')
+        }
+      }
 
-      let attendanceOrgId = derivedAttendanceOrgId
       if (cleanExplicitAttendanceOrgId) {
         // The owner's item-D text is "支持显式 attendanceOrgId（不依赖考勤组/班次）⇒ canonical
         // surface 变为真无条件" — it does not itself say how an unrecognized org id should be
@@ -5125,7 +5054,7 @@ export function adminUsersRouter(): Router {
         if (orgAnchor.rows.length === 0) {
           return jsonError(res, 404, 'ATTENDANCE_ORG_NOT_FOUND', 'attendanceOrgId does not match a known org')
         }
-        if (derivedAttendanceOrgId && derivedAttendanceOrgId !== cleanExplicitAttendanceOrgId) {
+        if (attendanceOrgId && attendanceOrgId !== cleanExplicitAttendanceOrgId) {
           return jsonError(
             res,
             400,

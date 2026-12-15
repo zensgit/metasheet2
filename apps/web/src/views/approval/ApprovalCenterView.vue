@@ -718,6 +718,7 @@ import { ElMessage } from 'element-plus'
 import type { UnifiedApprovalDTO, ApprovalStatus } from '../../types/approval'
 import { useApprovalStore } from '../../approvals/store'
 import { useApprovalPermissions } from '../../approvals/permissions'
+import { attendanceRequestIdOf, isAttendanceApproval } from '../../approvals/attendanceRequestLink'
 import {
   APPROVAL_EXPORT_UNEXPECTED_RESPONSE,
   ApprovalApiError,
@@ -753,9 +754,10 @@ import { newTodoPillState } from '../../approvals/newTodoPill'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import { useMobileViewport } from '../../composables/useMobileViewport'
 import { useLocale } from '../../composables/useLocale'
+import { remindSuccessText } from '../../approvals/remindNotifySummary'
 import { formatRelativeWait, waitingPhrase, waitSeverity } from '../../approvals/relativeWait'
 import { CENTER_EN, CENTER_ZH } from './approvalCenterLabels'
-import { ATTENDANCE_WORKFLOW_KEY, attendanceRequestIdOf, isAttendanceApprovalRow } from './attendanceRowDisplay'
+import { ATTENDANCE_WORKFLOW_KEY } from './attendanceRowDisplay'
 import { useAttendanceFlowsEntry } from './useAttendanceFlowsEntry'
 import ApprovalMobileList from './ApprovalMobileList.vue'
 import ApprovalCenterTable from './ApprovalCenterTable.vue'
@@ -1049,7 +1051,7 @@ function waitClass(createdAt: string): string {
 // approve/reject would 409). Exclude it from the approve/reject action surface entirely so no inert
 // control is offered (M7). This gate feeds the checkbox `:selectable`, the inline 通过/驳回 (`v-if`),
 // and the batch selection (`rows.filter(isRowBatchSelectable)`), so all three surfaces are covered.
-// The handler row stays VISIBLE (informational); the member 办理 surface itself is P5.
+// A handler row opens its detail page, where the assigned member can submit the task.
 function isHandlerNodeRow(row: UnifiedApprovalDTO): boolean {
   return row.currentNodeType === 'handler'
 }
@@ -1338,7 +1340,7 @@ async function handleUrge(row: UnifiedApprovalDTO): Promise<void> {
     const result = await remindApproval(row.id)
     if (result.ok) {
       remindedIds.value.add(row.id)
-      ElMessage.success(t.value.urgeSent)
+      ElMessage.success(remindSuccessText(result.data, t.value.urgeSent, isZh.value))
     } else if (result.status === 429) {
       // 429 means the server's hourly window already holds a nudge for this instance+user, so the
       // row genuinely IS 已催办 — recording it stops the user re-clicking into the same rejection.
@@ -1515,7 +1517,6 @@ const createdRange = ref<[string, string] | null>(null)
 const filtersExpanded = ref(false)
 const currentPage = ref(1)
 const pageSize = ref(10)
-
 
 const advancedFilterCount = computed(() => [
   statusFilter.value,
@@ -1808,10 +1809,6 @@ function handlePageChange(page: number) {
   currentPage.value = page
   clearPendingSelection()
   loadCurrentTab()
-}
-
-function isAttendanceApproval(row: UnifiedApprovalDTO): boolean {
-  return isAttendanceApprovalRow(row)
 }
 
 function openAttendanceFlows() {

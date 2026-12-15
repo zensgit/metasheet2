@@ -86,7 +86,14 @@ const GOLDEN: Record<string, Partial<Record<(typeof EGRESS_HELPERS)[number], num
     // call: it answers one number. Real-DB locking tests: MR3-RD-08 (a field_permissions.visible=false column — 父组件名称,
     // then 图号 — absent from the items and not matchable by `q`) and MR3-RD-09 (a row-level-denied row neither listed
     // nor counted), manual-row block of tests/integration/multitable-record-duplicate.test.ts.
-    filterRecordDataByFieldIds: 17,
+    // 18 = assistant GET /view procurement and BOM projection. The row loop masks raw data first.
+    // resolveProcurementFieldBindings only binds IDs in the taint-masked read set. The final projection
+    // narrows that set again. business-assistant-view-realdb.test.ts checks a denied field's ID and
+    // value plus a denied row under session auth in the zero-skip business-assistant-realdb.yml lane.
+    // 19 includes single PATCH realtime formula values, bounded by the readable set from
+    // buildRecordPatchContext used by bulk writes and by the fields at the write. Covered by
+    // the final case in tests/integration/multitable-write-echo-field-mask.test.ts.
+    filterRecordDataByFieldIds: 19,
     loadRecordSummaries: 3,
     // 6 = +2 for the 2a filter-by-link materialization in GET /view and loadDashboardSourceRows. These two
     // call-sites are FILTER-INTERNAL: buildLinkSummaries computes the permission-filtered display set used

@@ -19,7 +19,7 @@
  * approval time of such a legacy row is missing, and that survives only in `approval_records`.
  */
 
-import { formatApprovalInstant } from '../../approvals/instantDisplay'
+import { formatTimezoneOptionLabel } from './attendanceTimezones'
 
 export type AttendanceRequestDecisionKind = 'approved' | 'rejected' | 'cancelled' | 'revoked'
 
@@ -66,12 +66,24 @@ export function attendanceRequestDecisionTimes(item: AttendanceRequestDecisionSo
 
 /**
  * A decision instant as shown on the request list: in `timeZone` (or the browser zone), always with
- * the offset it is shown in. It is read the way the In/Out lines next to it read their instants
- * (`new Date(value)`, see `formatAttendanceDateTime`), so the two agree on the wall time even for a
- * value without a zone; `formatApprovalInstant` alone would print such a value unconverted and
- * unlabelled. Unparsable values give null.
+ * the attendance offset label it is shown in (`2026/12/8 09:00:00 (+08:00 · 台北)`). It is read the
+ * way the In/Out lines next to it read their instants (`new Date(value)`, see
+ * `formatAttendanceDateTime`), so the two agree on the wall time even for a value without a zone.
+ * Unparsable values give null. The suffix is the same offset-first label as the timezone pickers.
  */
 export function formatAttendanceDecisionInstant(value: string, locale: string, timeZone?: string): string | null {
   const instant = new Date(value)
-  return Number.isNaN(instant.getTime()) ? null : formatApprovalInstant(instant, locale, timeZone)
+  if (Number.isNaN(instant.getTime())) return null
+  let zone = timeZone
+  let text: string
+  try {
+    text = instant.toLocaleString(locale, zone ? { timeZone: zone } : undefined)
+  } catch {
+    text = instant.toLocaleString(locale)
+    zone = undefined
+  }
+  const labelZone = zone || Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+  const displayLocale = locale.toLowerCase().startsWith('zh') ? 'zh' as const : 'en' as const
+  const label = labelZone ? formatTimezoneOptionLabel(labelZone, instant, displayLocale) : ''
+  return label ? `${text} (${label})` : text
 }

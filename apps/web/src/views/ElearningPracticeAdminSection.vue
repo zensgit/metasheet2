@@ -60,6 +60,7 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
 import { ElearningApiError } from '../services/elearning'
 import {
@@ -73,6 +74,7 @@ import { elearningErrorMessage, elearningFailure, elearningLabel } from './elear
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const requestIds = createElearningPracticeRequestIds()
 const paperId = ref('')
@@ -90,7 +92,8 @@ function errorText(error: unknown): string {
 }
 
 async function refresh(): Promise<void> {
-  const result = await listElearningPracticeSets()
+  const result = await listElearningPracticeSets(draftSession.fetch)
+  if (!draftSession.isCurrent()) return
   sets.value = result.practiceSets
 }
 
@@ -115,11 +118,14 @@ async function createSet(): Promise<void> {
       requestId: requestIds.forSet(normalizedPaperId, normalizedTitle),
       paperId: normalizedPaperId,
       title: normalizedTitle,
-    })
+    }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     await refresh()
+    if (!draftSession.isCurrent()) return
     statusTone.value = 'info'
     status.value = elearningLabel('practiceAdmin.created', isZh.value)
   } catch (error) {
+    if (!draftSession.isCurrent()) return
     statusTone.value = 'error'
     status.value = errorText(error)
   } finally {
@@ -129,6 +135,7 @@ async function createSet(): Promise<void> {
 
 onMounted(() => {
   void refresh().catch((error) => {
+    if (!draftSession.isCurrent()) return
     statusTone.value = 'error'
     status.value = errorText(error)
   })

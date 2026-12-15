@@ -22,6 +22,7 @@ import {
 import type { PendingItem, PendingSource, PendingViewer } from './pending-source-registry'
 import { APPROVAL_CANCEL_ROUND_WORKFLOW_KEY } from '../attendance/w4c3b-central-approval-hooks'
 import type { Pool } from '../db/pg'
+import { loadAttendanceApprovalRequestIds } from './attendance-approval-request-links'
 
 export const APPROVAL_PENDING_SOURCE_NAME = 'approval'
 
@@ -110,7 +111,9 @@ export const approvalPendingSource: PendingSource = {
       pool,
       rows.filter((row) => row.workflowKey === APPROVAL_CANCEL_ROUND_WORKFLOW_KEY).map((row) => row.id),
     )
+    const attendanceRequestIds = await loadAttendanceApprovalRequestIds(pool, rows)
     return rows.map((row) => {
+      const attendanceRequestId = attendanceRequestIds.get(row.id)
       const instance: DecidableInstanceRow = {
         id: row.id,
         status: row.status,
@@ -125,13 +128,13 @@ export const approvalPendingSource: PendingSource = {
         viewerUserId: viewer.actorId,
         viewerRoles: viewer.roles,
       })
-      const attendanceId = row.workflowKey === 'attendance.request' && row.businessKey?.startsWith('attendance-request:')
-        ? row.businessKey.slice('attendance-request:'.length) : null
       return {
         source: APPROVAL_PENDING_SOURCE_NAME,
         id: row.id,
         title: approvalItemTitle(row),
-        href: cancelRoundHrefs.get(row.id) ?? (attendanceId ? attendanceRequestHref(attendanceId) : approvalItemHref(row.id)),
+        href: attendanceRequestId
+          ? attendanceRequestHref(attendanceRequestId)
+          : cancelRoundHrefs.get(row.id) ?? approvalItemHref(row.id),
         updatedAt: row.updatedAt,
         actionable,
         workflowKey: row.workflowKey,

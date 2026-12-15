@@ -14,6 +14,7 @@ const {
   STOCK_PREPARATION_MAIN_TABLE_TEMPLATE,
   normalizeStockPreparationTemplate,
 } = require('./stock-preparation-templates.cjs')
+const { planReparentedPrepFields } = require('./stock-preparation-reparented-prep-fields.cjs')
 const { isTenantExtensionField } = require('./stock-preparation-extension-namespace.cjs')
 // 父组件图号 / 父组件名称 for the WORKING SHEET. The expansion row carries the parent only as an
 // OBJ_ID (`parentSourceId`), so the readable parent columns have to be resolved by an in-batch
@@ -1233,7 +1234,7 @@ function denormalizedPlmFields(row, parentIndex, declaredExtensionFieldIds) {
   // and the template pair below reads this one index (the snapshot line's parentDrawingNo /
   // parentName read the same index in the mapper, so the two pipelines agree on who the parent is).
   if (parentIndex && typeof parentSourceId === 'string' && parentSourceId.trim() !== '') {
-    const parent = parentIndex.get(parentSourceId.trim())
+    const parent = row.sourceRelationship ? parentIndex.parentOccurrence(row.parentOccurrenceKey) : parentIndex.get(parentSourceId.trim())
     if (parent) {
       if (!isBlank(parent.componentCode)) out.parentComponentCode = parent.componentCode
       // 父组件名称 = 父件的 **未切分** 名称及规格(老系统 StockInfoController 754-755:
@@ -1557,6 +1558,26 @@ function planStockPreparationConflicts(input = {}) {
   return chosen
 }
 
+// Changing occurrence identity on a populated project would turn existing child records into
+// removals and additions, separating them from procurement replies. Refuse an in-place switch.
+function assertCompatibleBomPositions(expanded, existing, relationshipProjectNo) {
+  const byProject = new Map(relationshipProjectNo ? [[relationshipProjectNo, true]] : [])
+  for (const row of expanded) {
+    if (row.parentSourceId) byProject.set(row.projectNo, Boolean(row.sourceRelationship))
+    else if (!byProject.has(row.projectNo)) byProject.set(row.projectNo, false)
+  }
+  for (const row of existing) {
+    if (row.active === false || !row.parentSourceId || !byProject.has(row.projectNo) || (typeof row.idempotencyKey === 'string' && row.idempotencyKey.startsWith('manual:'))) continue
+    let namedPosition = false
+    if (typeof row.idempotencyKey === 'string' && row.idempotencyKey.includes('"relationshipConfigs":')) {
+      try { namedPosition = Array.isArray(JSON.parse(row.idempotencyKey).relationshipConfigs) } catch { /* A legacy duplicate key can have a suffix. */ }
+    }
+    if (namedPosition !== byProject.get(row.projectNo)) {
+      throw new StockPreparationConflictPlannerError('BOM relationship identity differs from existing project records', { field: 'readPlan.bomDetail' })
+    }
+  }
+}
+
 function planOnce(input, continuationInput, changePlanAuthorization) {
   const template = normalizeTemplate(input.template)
   const strategy = normalizeStrategy(template, input.conflictStrategy)
@@ -1564,6 +1585,7 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
   const plannedAt = normalizeIsoTime(input.plannedAt)
   const expandedRows = normalizeRows(input.expandedRows, 'expandedRows')
   const existingRows = normalizeRows(input.existingRows, 'existingRows')
+  assertCompatibleBomPositions(expandedRows, existingRows, input.relationshipProjectNo)
   const rowErrors = normalizeRows(input.rowErrors, 'rowErrors')
   // W4 carry opt-in. Absent/null => null => the plan below is BYTE-IDENTICAL to
   // the pre-wiring planner (invariant (i)); present => validated through the
@@ -1726,8 +1748,23 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
     }
   }
 
+  const reparented = input.preserveReparentedPrepFields === true && !governed && !carryPolicy && strategy.addMissing
+    ? planReparentedPrepFields({
+        existingRows,
+        expandedRows,
+        existingByKey: existing.keyed,
+        expandedByKey: expanded.keyed,
+        resolvedByKey: resolvedExpanded.keyed,
+        canCarryFrom: (row) => !isForeignExistingRow(row) && (row[EXISTING_ROW_RECORD_REF]?.version ?? 0) > 0,
+      })
+    : null
+  // Key holds by the raw position, including a duplicate group before its keys are resolved.
+  for (const [key, type] of reparented?.holds ?? []) {
+    manualConfirm(decisions, counts, { idempotencyKey: key, type, source: 'reparented_prep_fields' })
+  }
+
   for (const [key, rows] of resolvedExpanded.keyed.entries()) {
-    if (duplicateExpandedKeys.has(key) || duplicateExistingKeys.has(key)) continue
+    if (duplicateExpandedKeys.has(key) || duplicateExistingKeys.has(key) || reparented?.holds.has(baseIdempotencyKeyOf(key))) continue
     // The ONE place the working sheet's row is composed. Everything below — the add record, the
     // refresh comparison that decides UPDATE vs SKIP, and the update patch — sees the same
     // derived parent columns, which is also why a re-pull BACKFILLS them onto rows written
@@ -1763,7 +1800,10 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       // stays as computed and the suspension dominates (no token), as for every content hold.
       if (governed) governed.noteMissingReviewedRow(row, key)
       if (strategy.addMissing) {
-        addDecision(decisions, counts, makeAddDecision(row, runId, plannedAt, plmFields, humanFields))
+        const add = makeAddDecision(row, runId, plannedAt, plmFields, humanFields)
+        const predecessor = reparented?.sources.get(key)
+        if (predecessor) add.prepFieldsFromKey = predecessor
+        addDecision(decisions, counts, add)
         if (carryPolicy) {
           // planCarry BEFORE anything can write (adjudication §3.1): one closed
           // decision per candidate ADD, mapped to plan artifacts — never a
@@ -1881,7 +1921,11 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       })
       continue
     }
-    addDecision(decisions, counts, makeInactiveDecision(existingRow, runId, plannedAt, humanFields))
+    if (reparented?.protectedKeys.has(key)) continue
+    const inactive = makeInactiveDecision(existingRow, runId, plannedAt, humanFields)
+    const successor = reparented?.successors.get(key)
+    if (successor) inactive.prepFieldsSuccessorKey = successor
+    addDecision(decisions, counts, inactive)
   }
 
   // The key is ADDED ONLY when the caller supplied installed properties, so a

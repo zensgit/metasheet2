@@ -36,6 +36,8 @@ const USER_STATE_KEYS = ['metasheet_features', 'metasheet_product_mode', 'user_p
 let authRedirecting = false
 
 export interface ApiFetchOptions extends RequestInit {
+  /** Recheck a draft's original session against the exact headers about to be sent. */
+  assertSession?: (headers: Headers) => void
   suppressUnauthorizedRedirect?: boolean
   /** A 401 leaves this page open so it can offer its own sign-in flow. */
   reauthenticateInPlace?: boolean
@@ -361,6 +363,7 @@ export async function apiFetch(
 ): Promise<Response> {
   const base = getApiBase()
   const {
+    assertSession,
     suppressUnauthorizedRedirect = false,
     reauthenticateInPlace = false,
     omitHeaders = [],
@@ -398,6 +401,7 @@ export async function apiFetch(
   }
 
   let response: Response
+  assertSession?.(headers)
   try {
     response = await fetchWithTransportCopy(`${base}${path}`, {
       ...requestOptions,
@@ -419,6 +423,8 @@ export async function apiFetch(
     if (interference) throw interference
   }
 
+  // An old response must not sign out or redirect a newer session.
+  assertSession?.(headers)
   if (response.status === 401 && !suppressUnauthorizedRedirect) {
     if (reauthenticateInPlace) {
       // Another tab may have completed sign-in while this request was in flight.
@@ -430,14 +436,17 @@ export async function apiFetch(
   }
 
   if (response.status === 403 && !suppressUnauthorizedRedirect) {
+    let passwordChangeRequired = false
     try {
       const payload = await response.clone().json() as Record<string, unknown>
       const error = payload.error as Record<string, unknown> | undefined
-      if (error?.code === 'PASSWORD_CHANGE_REQUIRED') {
-        handlePasswordChangeRequired(path)
-      }
+      passwordChangeRequired = error?.code === 'PASSWORD_CHANGE_REQUIRED'
     } catch {
       // Ignore non-JSON 403 payloads.
+    }
+    if (passwordChangeRequired) {
+      assertSession?.(headers)
+      handlePasswordChangeRequired(path)
     }
   }
 

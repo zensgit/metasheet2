@@ -46,7 +46,7 @@ import {
 } from '../tasks/task-list-access'
 import { buildTaskInListCondition } from '../tasks/task-access'
 import { TASK_DEFAULT_GROUP_NAME } from '../tasks/task-groups'
-import { TASK_PAGE_SORT_KEY, type TaskPageParams } from '../tasks/task-pagination'
+import { TASK_CURSOR_COLUMN, taskCursorPageClause, taskCursorPage, type TaskPageParams } from '../tasks/task-pagination'
 import { isPrintableId, isValidMemberId } from './task-create'
 import { subtaskProgressSql } from './task-visible-subtasks'
 import { newTaskEventId, newTaskGroupId, newTaskListEventId, newTaskListId } from './task-ids-runtime'
@@ -378,7 +378,7 @@ export interface TaskListPageInput {
   orgId: string
   actorId: string
   listId: string
-  query: { limit?: unknown; offset?: unknown }
+  query: { limit?: unknown; offset?: unknown; cursor?: unknown }
 }
 
 /** Return one consistent page, including its total. */
@@ -391,7 +391,11 @@ export async function readListPage<T>(
   return withTaskReadSnapshot(operation, async (db) => {
     const list = await loadMemberList(db, input)
     assertListAction(list, input.actorId, 'view')
-    return read(db, parseTaskPage(input.query))
+    return read(db, parseTaskPage({
+      limit: input.query.limit,
+      offset: input.query.offset,
+      ...(operation === 'task-list.items' ? { cursor: input.query.cursor } : {}),
+    }))
   })
 }
 
@@ -718,16 +722,16 @@ async function writeTaskItemEvent(
  * first (404), then the page is parsed (422); no org claim is 404 at the route. The order is the
  * task page order (`TASK_PAGE_SORT_KEY`); `total` is the unpaged count under the same condition.
  */
-export async function listTaskListItems(input: TaskListPageInput): Promise<{ items: Row[]; total: number }> {
+export async function listTaskListItems(input: TaskListPageInput): Promise<{ items: Row[]; total: number; nextCursor: string | null }> {
   return readListPage('task-list.items', input, async (db, page) => {
     const cond = buildTaskInListCondition({ listIdParam: input.listId, orgParam: input.orgId })
+    const paged = taskCursorPageClause([...cond.params, input.actorId], page)
     const rows = await db.query(
-      `SELECT ${TASK_LIST_ROW_COLUMNS}, ${subtaskProgressSql('$3')} FROM tasks WHERE ${cond.sql}
-       ORDER BY ${TASK_PAGE_SORT_KEY} LIMIT $4 OFFSET $5`,
-      [...cond.params, input.actorId, page.limit, page.offset],
+      `SELECT ${TASK_LIST_ROW_COLUMNS}, ${subtaskProgressSql('$3')}, ${TASK_CURSOR_COLUMN} FROM tasks WHERE ${cond.sql} ${paged.sql}`,
+      paged.params,
     )
     const counted = await db.query(`SELECT count(*)::text AS n FROM tasks WHERE ${cond.sql}`, cond.params)
-    return { items: rows.rows, total: Number(counted.rows[0]?.n ?? 0) }
+    return { ...taskCursorPage(rows.rows, page.limit), total: Number(counted.rows[0]?.n ?? 0) }
   })
 }
 

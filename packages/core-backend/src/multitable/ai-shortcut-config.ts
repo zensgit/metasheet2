@@ -53,6 +53,41 @@ type AiShortcutQueryFn = (
   params?: unknown[],
 ) => Promise<{ rows: unknown[]; rowCount?: number | null }>
 
+/** Native reconfiguration retains already-filled cells. A changed shortcut cannot attest to their inputs. */
+export async function changedAssistantShortcutFieldIds(query: AiShortcutQueryFn, sheetId: string): Promise<Set<string>> {
+  const result = await query(
+    `SELECT DISTINCT entity_id FROM meta_config_revisions
+     WHERE sheet_id=$1 AND entity_type='field' AND (before->'property') ? 'aiShortcut'
+       AND before->'property'->'aiShortcut' IS DISTINCT FROM after->'property'->'aiShortcut'`,
+    [sheetId],
+  )
+  return new Set((result.rows as Array<{ entity_id: string }>).map(row => row.entity_id))
+}
+
+/** A stored shortcut result can disclose every source used to produce it, including nested shortcuts. */
+export function assistantReadableShortcutFields(
+  fields: readonly { id: string; type: string; property?: Record<string, unknown> }[],
+  allowed: ReadonlySet<string>, hiddenInView: readonly string[],
+): Set<string> {
+  const byId = new Map(fields.map(field => [field.id, field]))
+  const hidden = new Set(hiddenInView)
+  const evaluated = new Map<string, boolean>()
+  function readable(id: string): boolean {
+    if (evaluated.has(id)) return evaluated.get(id)!
+    const field = byId.get(id)
+    if (!field || !allowed.has(id)) return false
+    const shortcut = field.property?.aiShortcut
+    if (shortcut === undefined) return true
+    evaluated.set(id, false) // A cycle has no verified inputs.
+    const parsed = parseAiShortcutConfig(shortcut)
+    const visible = parsed.ok && parsed.config.sourceFieldIds.every(sourceId =>
+      !hidden.has(sourceId) && !AI_SHORTCUT_COMPUTED_SOURCE_TYPES.has(byId.get(sourceId)?.type ?? '') && readable(sourceId))
+    evaluated.set(id, visible)
+    return visible
+  }
+  return new Set([...allowed].filter(readable))
+}
+
 /** Structural validation of an aiShortcut config value (no DB access). */
 export function parseAiShortcutConfig(value: unknown): AiShortcutConfigParseResult {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {

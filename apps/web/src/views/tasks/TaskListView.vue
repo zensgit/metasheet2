@@ -426,6 +426,7 @@ import { notifyListsChanged } from '../../tasks/tasksListsBus'
 import { checkListName, normalizeUserText } from '../../tasks/tasksDraft'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
 import { createTaskPeopleNames } from '../../tasks/taskPeopleNames'
+import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
 
 const route = useRoute()
 const router = useRouter()
@@ -519,9 +520,18 @@ function clearScopedActorNames(): void {
 
 const actorNames = createTaskPeopleNames({ onSwitch: reloadForAccount })
 
+function actorBaseName(event: TaskListEvent): string {
+  if (event.actorName !== undefined) return scopedActorNames.value.get(event.id) ?? ''
+  return actorNames.nameOf(event.actorId)
+}
+
+const actorsByName = computed(() => {
+  const state = eventsResult.value
+  return peopleByName(state.kind === 'ok' ? state.items.map((event) => [event.actorId, actorBaseName(event)] as const) : [])
+})
+
 function actorLabel(event: TaskListEvent): string {
-  if (event.actorName !== undefined) return scopedActorNames.value.get(event.id) || event.actorId
-  return actorNames.nameOf(event.actorId) || event.actorId
+  return personLabel(event.actorId, actorBaseName(event), actorsByName.value)
 }
 
 /** Directory lookup for events that omit actorName. List names are kept only when this read's
@@ -632,7 +642,7 @@ const addTaskErrorMessage = computed<string | null>(() => {
   return codeMessage(error.code, t.value)
 })
 
-/** The board offers no move while any of its three reads stopped short of its `total`. */
+/** The board offers no move while items have a remaining cursor or any offset read is short of its total. */
 const boardTruncated = computed(
   () =>
     (itemsResult.value.kind === 'ok' && itemsResult.value.truncated) ||
@@ -672,7 +682,7 @@ async function loadItems(options: { quiet?: boolean } = {}): Promise<void> {
   const result = await listTaskListItems(listId.value, { isSuperseded: () => mine !== itemsGeneration || !actorNames.identityHolds() })
   if (mine !== itemsGeneration || !actorNames.identityHolds()) return
   if (result.kind === 'ok') {
-    itemsResult.value = { kind: 'ok', items: result.items, truncated: result.items.length < result.total }
+    itemsResult.value = { kind: 'ok', items: result.items, truncated: result.nextCursor !== undefined ? result.nextCursor !== null : result.items.length < result.total }
     return
   }
   if (result.kind === 'org_missing') {

@@ -53,6 +53,17 @@ describe('attendance admin guide', () => {
     container.remove()
   })
 
+  it('opens the assignments guide with preview and save instructions for comprehensive hours', async () => {
+    const { container, app } = await mount({ activeSectionId: 'attendance-admin-comprehensive-hours-preview' })
+    const steps = container.querySelector('[data-attendance-guide-article="assignments"] [data-attendance-guide-section="steps"]')
+    expect(steps?.textContent).toContain('核对生效排班选「计划工时」，核对考勤记录选「实际工时」')
+    expect(steps?.textContent).toContain('恰好等于该分钟上限时为正常')
+    expect(steps?.textContent).toContain('结果为违规时拦截本次保存')
+    expect(steps?.textContent).toContain('组织的「排班合规」上限仍会独立检查')
+    app.unmount()
+    container.remove()
+  })
+
   it('filters topics as the search text changes', async () => {
     const { container, app } = await mount()
     const search = container.querySelector<HTMLInputElement>('[data-attendance-guide-search]')

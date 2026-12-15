@@ -6,6 +6,7 @@
  */
 
 import { Logger } from '../core/logger'
+import { loadLegacyHandoffFormMasks, maskLegacyHandoffForm } from './stock-prep-approval-form-visibility'
 import { pool } from '../db/pg'
 import {
   createPlmApprovalInstanceId,
@@ -34,7 +35,8 @@ import type {
   UnifiedApprovalHistoryDTO,
 } from './approval-bridge-types'
 import { APPROVAL_ERROR_CODES } from './approval-bridge-types'
-import { isOrgPinEnabled, viewerActiveOrgIds, viewerRolesFailClosed } from './approval-instance-readability'
+import { collectRoutingDriverFieldIds } from './approval-routing-fields'
+import { canAccessBoundHandoffOrg, handoffApprovalOrgCondition, isOrgPinEnabled, viewerActiveOrgIds, viewerRolesFailClosed } from './approval-instance-readability'
 import { approvalCcTabConditionSql, approvalCcUnreadConditionSql } from './approval-cc-predicate'
 import { attendanceRequestPartyExclusionCondition } from './approval-pending-query'
 import { approvalMineOutcomeUnseenConditionSql } from './approval-mine-outcome-predicate'
@@ -247,7 +249,7 @@ export function buildApprovalListScopeCondition(placeholders: {
   const nonPlatformArm = actorResolved
     ? `\n      OR COALESCE(approval_instances.source_system, 'platform') <> 'platform'`
     : ''
-  return `(
+  return `(${handoffApprovalOrgCondition('approval_instances', actorParam)} AND (
       approval_instances.requester_snapshot->>'id' = $${actorParam}
       OR EXISTS (
         SELECT 1 FROM approval_assignments scope_seat
@@ -278,7 +280,7 @@ export function buildApprovalListScopeCondition(placeholders: {
            AND scope_admin.is_active = TRUE
            AND (scope_admin.is_admin = TRUE OR scope_admin.role = 'admin')
       )${nonPlatformArm}
-    )`
+    ))`
 }
 
 function extractExternalId(id: string): string {
@@ -387,8 +389,16 @@ export function toUnifiedDTO(
         metadata: row.metadata,
       })
     : undefined
+  const handoffId = row.metadata?.stockPreparationHandoffId
+  const batchGroupId = row.metadata?.multitableBatchGroupId
+  const flowId = row.metadata?.stockPreparationFlowId
+  const boundId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
   return {
     id: row.id,
+    ...(row.source_system === 'platform' && typeof batchGroupId === 'string' && boundId.test(batchGroupId) ? { multitableBatchGroupId: batchGroupId } : {}),
+    ...(row.source_system === 'platform' && typeof handoffId === 'string' && boundId.test(handoffId)
+      && typeof flowId === 'string' && boundId.test(flowId)
+      ? { stockPreparationHandoffId: handoffId, stockPreparationFlowId: flowId } : {}),
     sourceSystem: row.source_system,
     externalApprovalId: row.external_approval_id,
     workflowKey: row.workflow_key,
@@ -1013,12 +1023,14 @@ export class ApprovalBridgeService {
       outcomeUnseenInstanceIds = new Set(outcomeResult.rows.map((row) => row.id))
     }
 
+    const handoffMasks = await loadLegacyHandoffFormMasks(pool.query.bind(pool), instancesResult.rows)
     const data = instancesResult.rows.map((row) => {
       const dto = toUnifiedDTO(
         row,
         assignmentsByInstance.get(row.id) || [],
         row.published_definition_id ? runtimeGraphsByDefinition.get(row.published_definition_id) ?? null : null,
       )
+      dto.formSnapshot = maskLegacyHandoffForm(dto.formSnapshot ?? null, handoffMasks.get(row.id))
       if (readInstanceIds) {
         dto.isRead = readInstanceIds.has(row.id)
       }
@@ -1107,7 +1119,7 @@ export class ApprovalBridgeService {
     }
 
     const row = await this.loadApprovalInstance(id)
-    if (!row) return null
+    if (!row || !(await canAccessBoundHandoffOrg(pool,row,viewerUserId))) return null
 
     const assignmentsByInstance = await this.loadAssignments([id])
     const runtimeGraphsByDefinition = await this.loadRuntimeGraphs([row.published_definition_id])
@@ -1131,9 +1143,22 @@ export class ApprovalBridgeService {
         .filter((assignment) => assignment.is_active && assignment.assignment_type === 'user' && assignment.assignee_id === viewerUserId)
         .map((assignment) => assignment.node_key)
         .filter((nodeKey): nodeKey is string => typeof nodeKey === 'string' && nodeKey.length > 0)
-      if (actorNodeKeys.length > 0) {
+      if (actorNodeKeys.length > 0 && (dto.currentNodeType !== 'handler'
+        || (row.status === 'pending' && actorNodeKeys.includes(dto.currentNodeKey ?? '')))) {
         const accessMap = resolveFieldAccessAtNodes(detailRuntimeGraph, actorNodeKeys)
-        if (accessMap.size > 0) dto.fieldAccess = Object.fromEntries(accessMap)
+        if (dto.currentNodeType === 'handler') {
+          for (const fieldId of collectRoutingDriverFieldIds(detailRuntimeGraph.nodes ?? [])) {
+            if (accessMap.get(fieldId) !== 'hidden') accessMap.set(fieldId, 'readonly')
+          }
+          const handler = detailRuntimeGraph.nodes?.find((node) => node?.key === dto.currentNodeKey)
+          const config = handler?.config as { opinionRequired?: boolean; handlerWorkMode?: string } | undefined
+          if (config?.handlerWorkMode === 'independent') dto.handlerWorkMode = 'independent'
+          dto.handlerOpinionRequired = config?.opinionRequired === true
+          dto.version = row.version
+        }
+        if (accessMap.size > 0 || dto.currentNodeType === 'handler') {
+          dto.fieldAccess = Object.fromEntries(accessMap)
+        }
       }
     }
     // Lock-5 §2.3 / gate A-2 — the ACTOR-SCOPED effective operation policy, resolved from the SAME
@@ -1198,11 +1223,40 @@ export class ApprovalBridgeService {
       const frozen = versionResult.rows[0]?.form_schema
       if (frozen) dto.formSchema = frozen as unknown as FormSchema
     }
+    const queryFn = (sql: string, params?: unknown[]) => pool!.query(sql, params)
+    const handoffMasks = await loadLegacyHandoffFormMasks(queryFn, [row])
+    const handoffMask = handoffMasks.get(row.id)
+    // Personal submissions remain separate from the shared form. Apply the same active-node
+    // mask as the revision API and only include known fields from the pinned schema.
+    if (viewerUserId && dto.formSchema && detailRuntimeGraph && handoffMask !== null) {
+      const independentNodeKeys: string[] = []
+      for (const node of detailRuntimeGraph.nodes ?? []) {
+        if (node?.type !== 'handler' || typeof node.key !== 'string') continue
+        const config = node.config as { handlerWorkMode?: string } | undefined
+        if (config?.handlerWorkMode === 'independent') independentNodeKeys.push(node.key)
+      }
+      if (independentNodeKeys.length) {
+        const access = resolveFieldAccessAtNodes(detailRuntimeGraph, collectActiveNodeKeys(row.current_node_key, row.metadata))
+        const visible = dto.formSchema.fields.filter(field => !handoffMask?.has(field.id) && access.get(field.id) !== 'hidden'
+          && !['detail', 'attachment', 'record-link', 'department', 'explanation'].includes(field.type)).map(field => field.id)
+        const results = await pool.query<NonNullable<UnifiedApprovalDTO['independentHandlerResults']>[number]>(
+          `SELECT v.node_key AS "nodeKey", v.node_entry_epoch AS "entryEpoch",
+                  v.actor_id AS "actorId", COALESCE(r.actor_name, '') AS "actorName",
+                  jsonb_object_agg(v.field_id,v.after_value) AS "values"
+             FROM approval_form_field_revisions v JOIN approval_records r
+               ON r.instance_id=v.instance_id AND r.id=v.audit_record_id AND r.actor_id=v.actor_id
+            WHERE v.instance_id=$1 AND v.node_key=ANY($2::text[]) AND v.field_id=ANY($3::text[])
+              AND r.action='handle' AND r.metadata->>'handlerWorkMode'='independent'
+            GROUP BY v.node_key,v.node_entry_epoch,v.actor_id,r.actor_name,r.id ORDER BY r.id`,
+          [id, independentNodeKeys, visible],
+        )
+        if (results.rows.length) dto.independentHandlerResults = results.rows
+      }
+    }
     // FWB-0 Layer 2 P1-1: redact stored linked record ids unless the viewer has fresh target authz.
     if (dto?.formSnapshot) {
-      const queryFn = (sql: string, params?: unknown[]) => pool!.query(sql, params)
       dto.formSnapshot = await projectRecordLinkFormSnapshotForViewer(
-        dto.formSnapshot,
+        maskLegacyHandoffForm(dto.formSnapshot, handoffMask),
         dto.formSchema ?? null,
         viewerUserId,
         queryFn,
@@ -1285,7 +1339,7 @@ export class ApprovalBridgeService {
         [id],
       )
       const instance = lockedResult.rows[0]
-      if (!instance) {
+      if (!instance || !(await canAccessBoundHandoffOrg(client,instance,actor.userId,true))) {
         throw new ServiceError('Approval not found', 404, APPROVAL_ERROR_CODES.APPROVAL_NOT_FOUND)
       }
 

@@ -675,6 +675,7 @@ async function runSeamOnce({ envEnabled = true } = {}) {
   else delete process.env.ATTENDANCE_REPORT_DIGEST_ENABLED
   try {
     return await seam.runAttendanceReportDigestOnce(createPluginDb(), {
+      enforceSessionOrg: seam.readAttendanceSessionOrgEnforceFlagV1(),
       orgId: ORG_ID,
       now: RUN_NOW,
       todayKey: RUN_TODAY_KEY,

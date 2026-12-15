@@ -220,7 +220,11 @@ export const TASKS_ZH = {
   editorReminderNone: '不提醒',
   editorReminderAt: '指定时刻',
   editorReminderTimeLabel: '提醒时刻',
-  editorReminderFollowsDefault: '与默认时间一致的提醒会随截止日期调整。给原本没有截止日期和提醒的任务添加截止日期时，会按创建人的设置添加提醒。要保留原设置，请先切换提醒选项，再选回原选项。如有提醒时刻，请重新填入原时间。',
+  editorReminderFollowsDefault: '与默认时间一致的提醒会随截止日期调整。给原本没有截止日期和提醒的任务添加截止日期时，可能会按创建人的设置添加提醒。',
+  editorKeepOriginalReminder: '保留原提醒',
+  editorReminderKept: '保存时将保留原提醒时刻。',
+  editorReminderKeptNone: '保存后仍不提醒。',
+  editorReminderReloaded: '已保存的提醒已有变化，现显示最新设置。如需保留这一设置，请点「保留原提醒」。',
   editorDiscard: '放弃我的修改',
   editorServerUpdated: '服务端已更新；你未保存的修改仍保留',
   // `VERSION_CONFLICT` without a usable `currentVersion` in the 409 body; with one, the
@@ -599,7 +603,11 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   editorReminderNone: 'No reminder',
   editorReminderAt: 'At a set time',
   editorReminderTimeLabel: 'Reminder time',
-  editorReminderFollowsDefault: 'A reminder that matches the default follows the deadline. Adding a deadline to a task with no deadline or reminder can create a reminder, depending on the creator’s settings. To keep the original setting, switch reminder options and then switch back. If you had a reminder time, enter it again.',
+  editorReminderFollowsDefault: 'A reminder that matches the default follows the deadline. Adding a deadline to a task with no deadline or reminder can create a reminder, depending on the creator\'s settings.',
+  editorKeepOriginalReminder: 'Keep original reminder',
+  editorReminderKept: 'Saving will keep the original reminder time.',
+  editorReminderKeptNone: 'No reminder will be set when you save.',
+  editorReminderReloaded: 'The saved reminder has changed. The latest setting is shown. To keep this setting, select Keep original reminder.',
   editorDiscard: 'Discard my changes',
   editorServerUpdated: 'The task was updated on the server; your unsaved changes are kept',
   versionConflictUnknown: 'This task was changed by someone else. The latest content has been loaded; please review it before saving.',
@@ -769,6 +777,14 @@ export const TASKS_FMT_ZH = {
   subtaskProgress: (done: number, total: number): string => `子任务已完成 ${done}/${total}`,
   /** Detail page assignee row — `when` is the already-formatted viewer-local instant. */
   completedAt: (when: string): string => `已完成于 ${when}`,
+  /** Accessible name of the assignee remove button using the displayed person label. */
+  assigneeRemoveNamed: (name: string): string => `移除负责人「${name}」`,
+  /** Accessible name of the follower remove button using the displayed person label. */
+  followerRemoveNamed: (name: string): string => `移除关注人「${name}」`,
+  /** Accessible name of the comment edit button using the displayed author label. */
+  commentEditNamed: (name: string): string => `编辑「${name}」的评论`,
+  /** Accessible name of the comment delete button using the displayed author label. */
+  commentDeleteNamed: (name: string): string => `删除「${name}」的评论`,
   /** The nav badge's `aria-label` / `title` — `label` is the nav entry's own label. */
   badgeUnavailable: (label: string): string => `${label}(数据不可用)`,
   badgeLoading: (label: string): string => `${label}加载中`,
@@ -814,6 +830,14 @@ export type TasksFmt = typeof TASKS_FMT_ZH
 export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFmt[K]>) => string } = {
   subtaskProgress: (done, total) => `Subtasks completed ${done}/${total}`,
   completedAt: (when) => `Completed at ${when}`,
+  /** Accessible name of the assignee remove button using the displayed person label. */
+  assigneeRemoveNamed: (name) => `Remove assignee "${name}"`,
+  /** Accessible name of the follower remove button using the displayed person label. */
+  followerRemoveNamed: (name) => `Remove follower "${name}"`,
+  /** Accessible name of the comment edit button using the displayed author label. */
+  commentEditNamed: (name) => `Edit comment by "${name}"`,
+  /** Accessible name of the comment delete button using the displayed author label. */
+  commentDeleteNamed: (name) => `Delete comment by "${name}"`,
   badgeUnavailable: (label) => `${label} (data unavailable)`,
   badgeLoading: (label) => `${label} loading`,
   badgeOff: (label) => `${label} badge off`,

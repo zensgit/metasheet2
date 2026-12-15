@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express'
 import { Router } from 'express'
 import { auditLog } from '../audit/audit'
+import { readDirectoryWebLogin, webLoginStatus } from '../auth/directory-web-login'
 import { getDingTalkRuntimeStatus } from '../auth/dingtalk-oauth'
 import { Logger } from '../core/logger'
 import { query, transaction } from '../db/pg'
@@ -195,7 +196,8 @@ const PRODUCTION_DEPS: CapabilitiesServiceDeps = Object.freeze({
   isEnabled: () => isDirectoryIntegrationCapabilitiesEnabled(),
   resolveDescriptor: resolveProviderCapabilityDescriptor,
   isImplementationAvailable: isCapabilityImplementationAvailable,
-  readLoginRuntime: () => getDingTalkRuntimeStatus(),
+  readLoginRuntime: async (reader?: Parameters<CapabilitiesServiceDeps['readLoginRuntime']>[0]) =>
+    webLoginStatus(getDingTalkRuntimeStatus(), await readDirectoryWebLogin(false, reader)),
   isIntegrationScopedCredentialsEnabled: () => isDingTalkIntegrationScopedCredentialsEnabled(),
 })
 

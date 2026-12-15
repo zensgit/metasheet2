@@ -8,12 +8,14 @@ This replaces the PATCH reminder rule in §5.3 of the M4 backend design and the 
 
 ## Rules
 
+When editing a deadline, the viewer can select **Keep original reminder** to save the existing reminder time or keep reminders off. The choice takes effect on Save. If the saved reminder changes before a reload, the editor shows the latest setting and asks the viewer to select **Keep original reminder** to keep it. The viewer can also choose a different reminder.
+
 - An explicit `remindAt` instant or `null` in the edit takes precedence.
 - The service uses the creator’s current reminder setting in the task’s organization for both calculations. The creation path supplies `{ mode: 'default' }` when the settings row is missing. An invalid stored policy or database read error fails the transaction.
 - Compare the stored reminder with the old default by instant. Two nulls match. A missing deadline or the creator’s `none` setting gives a null default. A different manual value survives a deadline change. A disabled reminder survives while the old deadline has a non-null default.
 - A manually entered instant equal to the old default also follows the deadline. Clearing and later restoring a deadline can restore a reminder because an undated task with a null reminder matches its old default.
 - Changing a start field alone leaves the reminder in place. A zone change affects a dated deadline. A change that produces the same reminder instant leaves its event history intact.
-- The task PATCH returns `{ id, version, remindAt }`, including for an unchanged edit. The detail editor reloads the saved task in place. The client leaves an untouched reminder out of the request. If a save conflicts, a retry preserves the explicit reminder choice sent with the deadline edit, including a reselected instant or null.
+- The task PATCH returns `{ id, version, remindAt }`, including for an unchanged edit. The detail editor reloads the saved task in place. The client leaves an untouched reminder out of the request. After any reload, including a conflict, the editor follows the frontend design’s `[fe-19]` rule. If the viewer selected the original instant or selected no reminder again and the server value changed, the draft adopts the latest value and the next save omits `remindAt`. Selecting **Keep original reminder** again explicitly sends the latest value. A genuinely edited reminder survives the reload, as does an explicit choice when the saved reminder is unchanged.
 - The service checks edit access and the expected version under the organization structure lock, reads the creator’s policy on that transaction, and writes the row with a version predicate. A changed reminder adds one `remind_changed` event attributed to the editor with the task update timestamp. Stale versions receive 409. The scheduler uses the latest creation or reminder-change event as a lower bound. Moving the reminder before that edit cannot trigger catch-up delivery.
 
 ## Write paths

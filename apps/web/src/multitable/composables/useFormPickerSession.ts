@@ -7,9 +7,9 @@ type PickerKind = 'link' | 'person'
 type PickerSession = { principal: string | null; tenant: string | undefined }
 export type PickerOwner = PickerSession | 'grid'
 
-/** Form views and off-page drawer copies check this owner from opening the picker through its save reply. */
+/** Grid, form, and off-page drawer pickers check their opening session through confirmation and retain their owner for the save reply. */
 export function useFormPickerSession(closeDialog: (kind: PickerKind) => void) {
-  const owners = new Map<PickerKind, PickerOwner>()
+  const owners = new Map<PickerKind, { owner: PickerOwner; session: PickerSession }>()
   let session: PickerSession | null = null
   let disposed = false
 
@@ -34,27 +34,27 @@ export function useFormPickerSession(closeDialog: (kind: PickerKind) => void) {
     closeDialog(kind)
   }
 
-  function openForm(kind: PickerKind): boolean {
-    const owner = capture()
-    if (!owner) {
+  function open(kind: PickerKind, grid: boolean): boolean {
+    const current = capture()
+    if (!current) {
       close(kind)
       return false
     }
-    owners.set(kind, owner)
+    owners.set(kind, { owner: grid ? 'grid' : current, session: current })
     return true
   }
 
   function confirm(kind: PickerKind): PickerOwner | null {
-    const owner = owners.get(kind)
+    const opened = owners.get(kind)
     close(kind)
-    return owner && holds(owner) ? owner : null
+    return opened && holds(opened.session) ? opened.owner : null
   }
 
   function observe() {
     if (!session) return
     const current = capture()
-    for (const [kind, owner] of owners) {
-      if (owner !== 'grid' && owner !== current) close(kind)
+    for (const [kind, opened] of owners) {
+      if (opened.session !== current) close(kind)
     }
   }
 
@@ -72,6 +72,7 @@ export function useFormPickerSession(closeDialog: (kind: PickerKind) => void) {
     stopSend()
     if (typeof window !== 'undefined') window.removeEventListener('storage', observe)
   })
-  function openGrid(kind: PickerKind) { owners.set(kind, 'grid') }
+  function openForm(kind: PickerKind) { return open(kind, false) }
+  function openGrid(kind: PickerKind) { return open(kind, true) }
   return { capture, holds, close, openForm, openGrid, confirm }
 }

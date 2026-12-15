@@ -88,7 +88,7 @@ describe('ElearningCreditWalletSection', () => {
       })
     const view = mountView()
     await flushUi()
-    expect(h.getWallet).toHaveBeenCalledWith(null)
+    expect(h.getWallet).toHaveBeenCalledWith(null, undefined, expect.any(Function))
     expect(view.querySelector('[data-testid="elearning-credit-wallet-balance"]')?.textContent).toBe('5')
     expect(view.querySelector('[data-testid="elearning-credit-wallet-title"]')?.textContent).toContain('Starter')
     expect(view.textContent).toContain('+5')
@@ -98,7 +98,7 @@ describe('ElearningCreditWalletSection', () => {
 
     ;(view.querySelector('[data-testid="elearning-credit-wallet-more"]') as HTMLButtonElement).click()
     await flushUi()
-    expect(h.getWallet).toHaveBeenLastCalledWith('cursor-2')
+    expect(h.getWallet).toHaveBeenLastCalledWith('cursor-2', undefined, expect.any(Function))
     expect(view.querySelector('[data-testid="elearning-credit-wallet-balance"]')?.textContent).toBe('8')
     expect(view.querySelector('[data-testid="elearning-credit-wallet-title"]')?.textContent).toContain('Expert')
     expect(view.textContent).toContain('+5')

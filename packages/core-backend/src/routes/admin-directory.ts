@@ -1,6 +1,8 @@
+import { listDirectoryAccountOwnerConflicts, retainDirectoryAccountOwner } from '../directory/account-owner-review'
 import { DirectoryConnectionError, previewDirectoryConnectionDisable, disableDirectoryConnection } from '../directory/connection-disable'
 import type { Request, Response } from 'express'
 import { Router } from 'express'
+import { DirectoryWebLoginError, saveWebLoginSelection, webLoginSelection } from '../auth/directory-web-login'
 import { auditLog } from '../audit/audit'
 import { Logger } from '../core/logger'
 import {
@@ -35,6 +37,8 @@ import {
   updateDirectoryIntegration,
   updateDirectoryIntegrationIdentity,
 } from '../directory/directory-sync'
+import { applyDirectoryMemberBatch, readDirectoryMemberComparison } from '../directory/member-comparison'
+import { claimDingTalkDirectoryMember } from '../directory/single-member-intake'
 import { getDirectoryInactiveLinkedMetric, getDirectoryManagerBindingCoverage } from '../directory/directory-sync-alert-delivery'
 import {
   DIRECTORY_ROUTING_POLICY_REQUIRED_CODE,
@@ -431,6 +435,7 @@ export function adminDirectoryRouter(): Router {
   // generic 500. It is the caller's mistake: 400, with the same shape check and wording the runId / eventId
   // routes below already use, placed AFTER the admin gate so a non-admin still sees 401 / 403 first.
   const ID_PARAM_INVALID = {
+    runId: { code: 'DIRECTORY_SYNC_RUN_ID_INVALID', message: 'runId must be a UUID' },
     integrationId: { code: 'DIRECTORY_INTEGRATION_ID_INVALID', message: 'integrationId must be a UUID' },
     accountId: { code: 'DIRECTORY_ACCOUNT_ID_INVALID', message: 'accountId must be a UUID' },
     alertId: { code: 'DIRECTORY_ALERT_ID_INVALID', message: 'alertId must be a UUID' },
@@ -441,6 +446,31 @@ export function adminDirectoryRouter(): Router {
     jsonError(res, 400, ID_PARAM_INVALID[name].code, ID_PARAM_INVALID[name].message)
     return false
   }
+
+  async function handleDirectoryWebLogin(req: Request, res: Response, method: 'get' | 'put'): Promise<void> {
+    const actor = await ensurePlatformAdmin(req, res)
+    if (!actor || !validateIdParam(req, res, 'integrationId')) return
+    try {
+      const id = req.params.integrationId
+      if (method === 'put') {
+        await saveWebLoginSelection(id, req.body?.redirectUri, actor)
+        await auditLog({ actorId: actor, actorType: 'user', action: 'update', resourceType: 'directory-web-login',
+          resourceId: id, meta: { enabled: req.body.redirectUri !== null } })
+      }
+      jsonOk(res, await webLoginSelection(id))
+    } catch (error) {
+      if (error instanceof DirectoryWebLoginError && error.status === 400) {
+        jsonError(res, 400, 'DIRECTORY_WEB_LOGIN', error.message)
+      } else if (error instanceof DirectoryWebLoginError && error.status === 409) {
+        jsonError(res, 409, 'DIRECTORY_WEB_LOGIN', error.message)
+      } else {
+        jsonError(res, 503, 'DIRECTORY_WEB_LOGIN', '无法读取或保存网页登录配置。')
+      }
+    }
+  }
+
+  router.get('/integrations/:integrationId/web-login', (req, res) => handleDirectoryWebLogin(req, res, 'get'))
+  router.put('/integrations/:integrationId/web-login', (req, res) => handleDirectoryWebLogin(req, res, 'put'))
 
   router.get('/dingtalk/work-notification', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
@@ -972,6 +1002,45 @@ export function adminDirectoryRouter(): Router {
     }
   })
 
+  router.get('/integrations/:integrationId/member-comparison', async (req: Request, res: Response) => {
+    const actor = await ensurePlatformAdmin(req, res)
+    if (!actor || !validateIdParam(req, res, 'integrationId')) return
+    try {
+      jsonOk(res, await readDirectoryMemberComparison(req.params.integrationId, req.authenticatedTenantId || 'default'))
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_MEMBER_COMPARISON_FAILED', 'Failed to compare directory members')
+    }
+  })
+
+  router.post('/integrations/:integrationId/member-batch', async (req: Request, res: Response) => {
+    const actor = await ensurePlatformAdmin(req, res)
+    if (!actor || !validateIdParam(req, res, 'integrationId')) return
+    try {
+      jsonOk(res, await applyDirectoryMemberBatch(req.params.integrationId, req.authenticatedTenantId || 'default', actor, req.body))
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_MEMBER_BATCH_FAILED', 'Failed to process directory member selection')
+    }
+  })
+
+  router.post('/integrations/:integrationId/single-member-intake', async (req: Request, res: Response) => {
+    const actorId = await ensurePlatformAdmin(req, res)
+    if (!actorId || !validateIdParam(req, res, 'integrationId')) return
+    const externalUserId = req.body?.externalUserId
+    if (typeof externalUserId !== 'string' || !externalUserId.trim() || externalUserId.length > 256
+      || Object.keys(req.body).length !== 1) {
+      jsonError(res, 400, 'DIRECTORY_SINGLE_MEMBER_INVALID', 'A single directory member identifier is required')
+      return
+    }
+    try {
+      const receipt = await claimDingTalkDirectoryMember({
+        integrationId: req.params.integrationId, externalUserId, actorId, orgId: req.authenticatedTenantId || 'default',
+      })
+      jsonOk(res, receipt)
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_SINGLE_MEMBER_INTAKE_FAILED', 'Failed to take in directory member')
+    }
+  })
+
   router.get('/integrations/:integrationId/runs', async (req: Request, res: Response) => {
     const adminUserId = await ensurePlatformAdmin(req, res)
     if (!adminUserId) return
@@ -1013,6 +1082,33 @@ export function adminDirectoryRouter(): Router {
       jsonOk(res, { run })
     } catch (error) {
       sendDirectoryFailure(res, error, 'DIRECTORY_RUN_FAILED', 'Failed to load sync run')
+    }
+  })
+
+  router.get('/integrations/:integrationId/runs/:runId/ownership-conflicts', async (req: Request, res: Response) => {
+    if (!await ensurePlatformAdmin(req, res)) return
+    if (!validateIdParam(req, res, 'integrationId') || !validateIdParam(req, res, 'runId')) return
+    try {
+      const items = await listDirectoryAccountOwnerConflicts(req.params.integrationId, req.params.runId, req.authenticatedTenantId)
+      jsonOk(res, { items })
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_OWNER_REVIEW_FAILED', 'Failed to load directory ownership conflicts')
+    }
+  })
+
+  router.post('/integrations/:integrationId/runs/:runId/ownership-conflicts/:accountId/retain', async (req: Request, res: Response) => {
+    const actor = await ensurePlatformAdmin(req, res)
+    if (!actor || !validateIdParam(req, res, 'integrationId') || !validateIdParam(req, res, 'runId')
+      || !validateIdParam(req, res, 'accountId')) return
+    try {
+      const { integrationId, runId, accountId } = req.params
+      if (!await retainDirectoryAccountOwner(integrationId, runId, accountId, actor, req.authenticatedTenantId)) {
+        jsonError(res, 409, 'DIRECTORY_OWNER_REVIEW_STALE', 'Review the latest completed sync before confirming ownership')
+        return
+      }
+      jsonOk(res, { retained: true })
+    } catch (error) {
+      sendDirectoryFailure(res, error, 'DIRECTORY_OWNER_REVIEW_FAILED', 'Failed to retain directory account ownership')
     }
   })
 
@@ -1330,7 +1426,10 @@ export function adminDirectoryRouter(): Router {
         return
       }
       if (error instanceof PasswordPolicyError) {
-        jsonError(res, 400, error.code, error.message, { details: [...error.errors] })
+        jsonError(res, 400, error.code, error.message, {
+          details: [...error.errors],
+          reasons: [...error.reasons],
+        })
         return
       }
       if (sendIfLoginAliasConflict(res, error)) return

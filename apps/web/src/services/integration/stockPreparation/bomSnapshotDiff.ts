@@ -63,6 +63,7 @@ export interface StockPreparationSnapshotDiffSummary {
  */
 export async function listStockPreparationSnapshotBatches(
   scope: IntegrationScope & { projectId?: string | null } = {},
+  options?: Pick<RequestInit, 'cache'>,
 ): Promise<StockPreparationSnapshotBatchListResult> {
   const query = buildQueryString({
     tenantId: scope.tenantId,
@@ -70,7 +71,7 @@ export async function listStockPreparationSnapshotBatches(
     projectId: scope.projectId,
   })
   const response = await apiFetch(
-    `/api/integration/stock-preparation/snapshot-batches${query ? `?${query}` : ''}`,
+    `/api/integration/stock-preparation/snapshot-batches${query ? `?${query}` : ''}`, options,
   )
   return parseIntegrationResponse<StockPreparationSnapshotBatchListResult>(response)
 }
@@ -82,13 +83,14 @@ export async function listStockPreparationSnapshotBatches(
 export async function getStockPreparationSnapshotDiff(
   snapshotBatchId: string,
   scope: IntegrationScope = {},
+  options?: Pick<RequestInit, 'cache'>,
 ): Promise<StockPreparationSnapshotDiffSummary> {
   const query = buildQueryString({
     tenantId: scope.tenantId,
     workspaceId: scope.workspaceId,
   })
   const response = await apiFetch(
-    `/api/integration/stock-preparation/snapshot-batches/${encodeURIComponent(snapshotBatchId)}/diff${query ? `?${query}` : ''}`,
+    `/api/integration/stock-preparation/snapshot-batches/${encodeURIComponent(snapshotBatchId)}/diff${query ? `?${query}` : ''}`, options,
   )
   return parseIntegrationResponse<StockPreparationSnapshotDiffSummary>(response)
 }

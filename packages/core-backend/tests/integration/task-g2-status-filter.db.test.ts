@@ -270,7 +270,7 @@ describe('G2-core negative controls (source mutants)', () => {
     const url = '/api/tasks?view=' + view + '&status=done&offset=' + want.length
     const baseline = await app().get(url).set(auth(me))
     expect(baseline.status).toBe(200)
-    expect(baseline.body).toEqual({ items: [], total: want.length })
+    expect(baseline.body).toEqual({ items: [], total: want.length, nextCursor: null })
     const call = 'listTasksPage({ orgId: org, actorId: actorId(req), view, status, q, page })'
     runSourceMutant(
       ROUTES_FILE,
@@ -463,7 +463,7 @@ describe('search on GET /api/tasks', () => {
   it.each(TASK_VIEWS)('search|%s: no match answers an empty list with total 0', async (view) => {
     const res = await search({ view, status: 'all', q: 'no-such-title-anywhere' })
     expect(res.status).toBe(200)
-    expect(res.body).toEqual({ items: [], total: 0 })
+    expect(res.body).toEqual({ items: [], total: 0, nextCursor: null })
   })
 
   it('search|the match ignores case and edge blanks, and meets the stored spelling of a title', async () => {
@@ -513,7 +513,7 @@ describe('search on GET /api/tasks', () => {
   it('search|invalid: blank, too long, repeated or nested q is 422 INVALID_QUERY', async () => {
     const accepted = await search({ view: 'assigned', q: 'x'.repeat(100) })
     expect(accepted.status).toBe(200)
-    expect(accepted.body).toEqual({ items: [], total: 0 })
+    expect(accepted.body).toEqual({ items: [], total: 0, nextCursor: null })
     const astral = await search({ view: 'assigned', q: '\u{1F600}'.repeat(100) })
     expect(astral.status).toBe(200)
     for (const path of [

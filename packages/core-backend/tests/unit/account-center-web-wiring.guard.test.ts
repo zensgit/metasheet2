@@ -105,7 +105,7 @@ const F_SPECS = [
   'tests/adminAuditView.spec.ts',
   'tests/public-multitable-form.spec.ts',
 ]
-const M_SPECS = [...F_SPECS, 'tests/accountCenterRead.spec.ts']
+const M_SPECS = [...F_SPECS, 'tests/accountCenterRead.spec.ts', 'tests/ForcePasswordChangeView.spec.ts']
 const A_SPECS = [
   ...M_SPECS,
   'tests/accountCenterView.spec.ts',
@@ -121,6 +121,10 @@ const M_PATHS = [
   ...F_PATHS,
   'apps/web/src/account/accountCenterContract.ts',
   'apps/web/src/account/useAccountCenterRead.ts',
+  'apps/web/src/views/ForcePasswordChangeView.vue',
+  'apps/web/src/utils/passwordRequirements.ts',
+  'apps/web/src/utils/clipboard.ts',
+  'packages/core-backend/src/auth/password-policy.ts',
 ]
 const A_PATHS = [
   ...M_PATHS,
