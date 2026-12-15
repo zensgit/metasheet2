@@ -57,6 +57,12 @@ ACTIVE_COUNT = re.compile(
     r'(?:(?:采购|仓库)?(?:对一?下数|报个数|查一?下)[:, ]?)?(?:(?:本|当前|这个)项目[里的中]?)?(?:没|未)作废的'
     r'(?:备料)?(?:行|记录|明细)(?:总共|共|还剩|还有|有)?(?:几|多少)[行条]?[。?]?',
 )
+ARCHIVE_TALLY = re.compile(
+    r'(?:请|麻烦)?(?:帮忙|帮我)?(?:清点|盘点)(?:一下)?(?:备料|项目)?(?:已经|已)?'
+    r'(?:归档|留档|存档)的?批次[。?]?|'
+    r'(?:请|麻烦)?(?:帮忙|帮我)?点一下(?:当前|本|这个)?(?:项目)?(?:档案|目录|记录)[里中]的?'
+    r'(?:保存的|已有的|全部)?(?:归档|留档|存档)的?批次[。?]?',
+)
 
 
 # The bridge is deliberately question-only. It has no authorized project
@@ -234,7 +240,13 @@ def local_board_intent(labels, prompt):
         return 'clarify'
     if PENDING_CHECK.fullmatch(q):
         return 'unfinished_purchases'
+    # "点一下" can mean click. Only a closed count of batches within
+    # a collection can use that verb without naming a control or action.
+    if ARCHIVE_TALLY.fullmatch(q):
+        return 'archive_batches'
     q = read_phrasing(q)
+    if '点一下' in q and ARCHIVE.search(q):
+        return 'clarify'
     if named_project(q) or ACTION.search(q) or QUALIFIER.search(q) or restricted_review(q):
         return 'clarify'
     q = active_count_scope(q)

@@ -16,6 +16,14 @@ def suggest(question):
 
 
 class Concepts(unittest.TestCase):
+    def test_tally_a_collection_does_not_authorize_a_click(self):
+        for q in ['清点已经归档的批次。', '请帮忙点一下档案中保存的归档批次。', '盘点一下备料留档批次']:
+            with self.subTest(q=q):
+                self.assertEqual(suggest(q), 'archive_batches')
+        for q in ['请点一下归档批次按钮。', '点击项目里的归档批次。', '帮我点一下归档。']:
+            with self.subTest(q=q):
+                self.assertEqual(suggest(q), 'clarify')
+
     def test_review_question_keeps_the_requested_row_scope(self):
         for label in ('', '轴承', '液压泵', 'A12 型号的', '阀门类'):
             with self.subTest(label=label):
