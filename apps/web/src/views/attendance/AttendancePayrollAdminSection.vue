@@ -572,7 +572,11 @@ const timezoneLocale = computed(() => (isZh.value ? 'zh' : 'en') as 'zh' | 'en')
 function timezoneLabel(value?: string | null): string {
   return formatTimezoneOptionLabel(value, new Date(), timezoneLocale.value)
 }
-const payrollTemplateTimezoneOptionGroups = computed(() => buildTimezoneOptionGroups(payrollTemplateForm.timezone, timezoneLocale.value))
+const payrollTemplateTimezoneOptionGroups = computed(() => buildTimezoneOptionGroups(
+  payrollTemplateForm.timezone,
+  timezoneLocale.value,
+  payrollTemplates.value.find((template) => template.id === payrollTemplateEditingId.value)?.timezone,
+))
 const payrollTemplateName = props.payroll.payrollTemplateName
 const resetPayrollTemplateForm = () => props.payroll.resetPayrollTemplateForm()
 const editPayrollTemplate = (item: AttendancePayrollTemplate) => props.payroll.editPayrollTemplate(item)

@@ -285,6 +285,7 @@ import { tasksRouter } from './routes/tasks'
 import { setTaskCountsBroadcaster } from './services/task-counts-realtime'
 import { pendingSourceRegistry } from './services/pending-source-registry'
 import { approvalPendingSource } from './services/approval-pending-source'
+import { handlerPendingSource } from './services/handler-pending-source'
 import { taskPendingSource } from './services/task-pending-source'
 import { authRouter } from './routes/auth'
 import { securityActionParseErrorHandler, securityActionsRouter } from './routes/security-actions'
@@ -2270,6 +2271,7 @@ export class MetaSheetServer {
     }))
     // 路由：待办中心（todo-center-design-lock §3/§4）。任务来源随任务路由一起注册。
     pendingSourceRegistry.register(approvalPendingSource)
+    pendingSourceRegistry.register(handlerPendingSource)
     this.app.use(todoRouter())
     const taskRoutes = tasksRouter()
     if (taskRoutes) {

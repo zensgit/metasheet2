@@ -2,6 +2,15 @@
   <div ref="root" class="todo-center" data-testid="todo-center">
     <h1 class="todo-center__title">{{ isZh ? '我的待办' : 'My to-dos' }}</h1>
 
+    <p v-if="notice" class="todo-center__status todo-center__notice" role="status" data-testid="todo-quick-notice">
+      <template v-if="notice === 'completed'">{{ isZh ? '任务已完成' : 'Task completed.' }}</template>
+      <template v-else-if="notice === 'personal'">{{ isZh ? '你已完成，其他负责人仍需处理' : 'You completed your part. Other assignees are still working.' }}</template>
+      <template v-else-if="notice === 'uncertain'">{{ isZh ? '无法确认结果，请先核对任务状态' : 'Could not confirm the result. Check the task before trying again.' }}</template>
+      <template v-else>{{ isZh ? '暂时无法完成，请查看任务详情' : 'Unable to complete this task. Check its details.' }}</template>
+    </p>
+
+    <QuickApproval ref="decision" :is-zh="isZh" @refresh="refresh" />
+
     <p
       v-if="loadFailed"
       class="todo-center__status todo-center__status--failed"
@@ -87,6 +96,14 @@
                  silently resolve to a no-op/broken route — see `isSameOriginRelativeHref`'s docblock
                  below for why this is not an open-redirect fix (`router-link` never treats the string
                  as a URL to follow). -->
+            <button
+              v-if="isQuickApprovalEligible(item)"
+              type="button"
+              class="todo-center__quick-approval"
+              data-testid="todo-approval-open"
+              :aria-label="(isZh ? '快捷审批 ' : 'Quick approval ') + item.title"
+              @click="openDecision(item.id)"
+            >{{ isZh ? '快捷审批' : 'Quick approval' }}</button>
             <span
               v-if="!item.navigable"
               class="todo-center__item-link todo-center__item-link--unlinkable"
@@ -141,6 +158,26 @@
                 data-testid="todo-center-item-view-only"
               >{{ isZh ? '仅查看' : 'View only' }}</span>
             </router-link>
+            <template v-if="canFinish(item)">
+              <template v-if="confirmId === item.id">
+                <button
+                  type="button" class="todo-center__complete" data-testid="todo-quick-confirm"
+                  :aria-label="(isZh ? '确认完成整项任务 ' : 'Confirm for everyone ') + item.title"
+                  @click="finish(item, true)"
+                >{{ isZh ? '确认完成整项任务' : 'Confirm for everyone' }}</button>
+                <button
+                  type="button" class="todo-center__complete" data-testid="todo-quick-cancel" @click="reset"
+                >{{ isZh ? '取消' : 'Cancel' }}</button>
+              </template>
+              <button
+                v-else type="button" class="todo-center__complete"
+                data-testid="todo-quick-complete" :disabled="activeId !== null"
+                :aria-label="(isZh ? '完成任务 ' : 'Complete task ') + item.title"
+                @click="finish(item, false)"
+              >
+                {{ activeId === item.id ? (isZh ? '提交中…' : 'Saving…') : (isZh ? '完成' : 'Complete') }}
+              </button>
+            </template>
           </li>
         </ul>
       </section>
@@ -231,7 +268,12 @@ import { getAuthPrincipalKey, readAuthSessionSignature } from '../../composables
 import { onTodoSessionChange } from '../session'
 import { useTodoCountsRealtime, type TodoCountsUpdatedPayload } from '../useTodoCountsRealtime'
 import { isCancelRoundWorkflow } from '../../approvals/cancelRound'
+import QuickApproval from '../QuickApproval.vue'
 import { TASKS_SIGNAL_WINDOW_MS } from '../../tasks/useTasksBadge'
+import { useAuth } from '../../composables/useAuth'
+import { useFeatureFlags } from '../../stores/featureFlags'
+import { canDispatchTasks } from '../../tasks/tasksAccess'
+import { useQuickTask } from '../useQuickTask'
 
 interface RenderableItem extends PendingItem {
   // Precomputed once per `applyResult()` call (not re-evaluated per render in the template) —
@@ -327,6 +369,25 @@ function hasSession(): boolean {
 }
 
 const { isZh } = useLocale()
+const auth = useAuth()
+const features = useFeatureFlags()
+const { activeId, confirmId, notice, complete, reset } = useQuickTask(refresh)
+let listSession = readAuthSessionSignature()
+
+function canFinish(item: RenderableItem): boolean {
+  return item.source === 'task' && item.navigable && item.actionable !== false
+    && item.href === `/tasks/${item.id}` && /^tsk_[A-Za-z0-9]+$/.test(item.id)
+    && canDispatchTasks({ ...features, hasPermission: auth.hasPermission })
+}
+
+function finish(item: RenderableItem, confirmed: boolean): void {
+  const signature = listSession
+  void complete(item, () => auth.getCurrentUserId(false, { revalidate: true }), () => {
+    if (signature === 'invalid' || signature !== readAuthSessionSignature() || !canFinish(item)) {
+      throw new Error('TODO_ACCESS_CHANGED')
+    }
+  }, confirmed)
+}
 
 const root = ref<HTMLElement | null>(null)
 let restore = takeTodoPosition()
@@ -418,6 +479,7 @@ function applyResult(response: TodoItemsResponse | null): void {
     // not "one source could not be checked".
     loadFailed.value = true
     groups.value = []
+    retireIneligibleQuickApproval()
     return
   }
   loadFailed.value = false
@@ -435,6 +497,30 @@ function applyResult(response: TodoItemsResponse | null): void {
         return { ...item, navigable, cancelRound: isCancelRoundWorkflow(item) }
       }),
   }))
+  retireIneligibleQuickApproval()
+}
+
+const decision = ref<InstanceType<typeof QuickApproval> | null>(null)
+let approvalSession = readAuthSessionSignature()
+
+function openDecision(id: string) {
+  const signature = approvalSession
+  void decision.value?.open(id, () => {
+    if (signature === 'invalid' || signature !== readAuthSessionSignature()) throw new Error('TODO_SESSION_CHANGED')
+  })
+}
+
+function isQuickApprovalEligible(item: RenderableItem): boolean {
+  return item.source === 'approval' && item.actionable === true && item.navigable && !item.cancelRound
+    && item.workflowKey === 'approval-product-template' && item.href === '/approvals/' + encodeURIComponent(item.id)
+}
+
+function retireIneligibleQuickApproval(): void {
+  decision.value?.retireUnlessEligible(id => {
+    const approvalGroup = groups.value.find(group => group.source === 'approval')
+    if (!approvalGroup || approvalGroup.status !== 'ok') return false
+    return approvalGroup.items.some(item => item.id === id && isQuickApprovalEligible(item))
+  })
 }
 
 let generation = 0
@@ -541,6 +627,8 @@ try {
 const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
   acceptPushes = false
   closeTaskSignalWindow()
+  decision.value?.retire()
+  approvalSession = 'invalid'
   generation += 1
   restore = null
   groups.value = []
@@ -550,14 +638,18 @@ const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
   sort.value = 'updated'
   query.value = ''
   loadFailed.value = false
+  reset()
+  listSession = 'invalid'
   void Promise.resolve().then(() => {
     if (disposed) return
+    approvalSession = readAuthSessionSignature()
     if (!hasSession()) {
       // Sign-out CONFIRMED: retire any push landing on the still-open socket too, same as the REST
       // re-read is retired above.
       acceptPushes = false
       return
     }
+    listSession = readAuthSessionSignature()
     acceptPushes = true
     void refresh()
   })
@@ -703,6 +795,32 @@ defineExpose({ refresh })
   padding: 0;
 }
 
+.todo-center__notice {
+  margin-bottom: 14px;
+  color: var(--el-text-color-regular, #475569);
+}
+
+.todo-center__complete {
+  flex-shrink: 0;
+  max-width: 40%;
+  padding: 5px 12px;
+  border: 1px solid var(--el-border-color, #dcdfe6);
+  border-radius: 6px;
+  background: var(--el-bg-color, white);
+  color: var(--el-color-primary, #2563eb);
+  cursor: pointer;
+}
+
+.todo-center__complete:hover:not(:disabled) {
+  background: var(--el-color-primary-light-9, #eff6ff);
+  border-color: currentColor;
+}
+
+.todo-center__complete:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .todo-center__item {
   display: flex;
   align-items: center;
@@ -726,6 +844,28 @@ defineExpose({ refresh })
 .todo-center__item-link--unlinkable {
   color: var(--el-text-color-secondary, #666);
   cursor: default;
+}
+
+.todo-center__item:has(.todo-center__quick-approval) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.todo-center__item:has(.todo-center__quick-approval) .todo-center__item-link {
+  flex: 1;
+  min-width: 0;
+}
+
+.todo-center__quick-approval {
+  order: 1;
+  flex: none;
+  background: transparent;
+  border: 1px solid var(--el-color-primary, #3465cd);
+  border-radius: 6px;
+  padding: 6px 10px;
+  color: var(--el-color-primary, #3465cd);
+  cursor: pointer;
 }
 
 .todo-center__item-main {

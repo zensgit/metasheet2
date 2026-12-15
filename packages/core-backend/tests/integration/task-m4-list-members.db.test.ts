@@ -9,6 +9,7 @@ import { newTaskListId } from '../../src/services/task-ids-runtime'
 import { TASK_LIST_MEMBER_SOFT_LIMIT, type TaskListMemberRole } from '../../src/tasks/task-lists'
 import { dropTaskM4Fixtures, seedOrgMembers, seedTaskActor, whileStructureLockHeld, type SeededTaskActor } from '../helpers/task-m4-fixtures'
 import { rawRequest, startTasksListener, tasksClient, type TasksClient, type TasksListener } from '../helpers/tasks-http-harness'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 /**
  * M4 PR-3a S6 (design task-m4-pr3a-backend-design-20260930.md §3.3, §4.3, §4.6, §10.4 list side).
@@ -224,6 +225,7 @@ describe('roster', () => {
     const response = await app().get(`/api/task-lists/${listId}/members`).set(auth(reader.bearer))
     expect(response.status).toBe(200)
     expect(Object.keys(response.body).sort()).toEqual(['items', 'total'])
+    assertTaskResponse('GET', '/api/task-lists/{id}/members', response.status, response.body)
     expect(response.body.total).toBe(expected.length)
     expect(response.body.items.map((item: { userId: string }) => item.userId)).toEqual(expected)
     const rows = await memberRows(listId)
