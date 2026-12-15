@@ -178,17 +178,19 @@ UNSUPPORTED = re.compile(
 )
 
 
+PENDING_CHECK = re.compile(
+    r'(?:which|how many|what) (?:items|parts|rows|lines) are (?:the |our )?'
+    r'(?:buyers|purchasing|procurement) yet to (?:check|tick) off as (?:complete|done)[?]?', re.I,
+)
+
+
 def checked_intent(intent, question):
     if UNSUPPORTED.search(question):
         return 'clarify'
 
     # Distinguish a question about outstanding checks from "check off ..."
     # as an instruction. Require the buyer, row noun and entire predicate.
-    if intent == 'unfinished_purchases' and re.fullmatch(
-        r'(?:which|how many|what) (?:items|parts|rows|lines) are (?:the |our )?'
-        r'(?:buyers|purchasing|procurement) yet to (?:check|tick) off as (?:complete|done)[?]?',
-        question.strip(), re.I,
-    ):
+    if intent == 'unfinished_purchases' and PENDING_CHECK.fullmatch(question.strip()):
         return intent
     # Never turn a decision, mutation or extra scope into a broader read.
     if re.search(

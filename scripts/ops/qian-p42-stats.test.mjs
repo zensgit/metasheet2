@@ -285,3 +285,22 @@ test('accepts any non-empty business intent without an enum', () => {
   assert.equal(report.falseAccepts, 0)
   assert.equal(report.falseRejects, 0)
 })
+
+test('matches the pinned suite before computing a score and identifying missing IDs', async () => {
+  const { createHash } = await import('node:crypto')
+  const { readFileSync } = await import('node:fs')
+  const { scoreCapture } = await import('./qian-p42-report.mjs')
+  const fixture = readFileSync(new URL('./fixtures/qian-p42-limits.json', import.meta.url))
+  const capture = {
+    suite: 'limits',
+    caseSetSha256: createHash('sha256').update(fixture).digest('hex'),
+    observations: [row('limit-001', 'clarify', 'local', 0, true)],
+  }
+  const result = scoreCapture(capture)
+  assert.equal(result.correct, 1)
+  assert.equal(result.missing, 49)
+  assert.equal(result.misses.length, 49)
+  assert.equal(result.misses.includes('limit-001'), false)
+  assert.throws(() => scoreCapture({ ...capture, caseSetSha256: 'wrong' }), /DIGEST_MISMATCH/)
+  assert.throws(() => scoreCapture({ ...capture, suite: '../limits' }), /UNKNOWN_SUITE/)
+})

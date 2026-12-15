@@ -60,6 +60,10 @@ jobs:
           node --test scripts/ops/qian-purchase-fresh-eval.test.mjs
           node --test scripts/ops/qian-model-capture.test.mjs scripts/ops/qian-model-pilot.test.mjs
           node --test scripts/ops/qian-deepseek-495.test.mjs scripts/ops/qian-p41-compare.test.mjs
+          node --test scripts/ops/qian-p42-stats.test.mjs
+          python3 scripts/ops/qian-p42-board.test.py
+          python3 scripts/ops/qian-p42-capture.py limits "$RUNNER_TEMP/qian-p42-limits.json"
+          node scripts/ops/qian-p42-report.mjs "$RUNNER_TEMP/qian-p42-limits.json"
           python3 scripts/ops/qian-p41-adapters.test.py
           python3 scripts/ops/qian-p41-capture.py "$RUNNER_TEMP/qian-local.json"
           node scripts/ops/qian-p41-compare.mjs --cases scripts/ops/fixtures/qian-p41-standard.json \
