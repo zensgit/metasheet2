@@ -1277,6 +1277,51 @@
       "ea41d0ef9be025759fd58039130343192af29f346909ee0c6b4190bbda2f5649"
     ],
     [
+      "scripts/ops/r88-v15-acceptance-db.cjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ db }",
+      "5c8b806bb38fa1d25d200e27d9ff640996df39795d8007f60064dcf7c6ace153"
+    ],
+    [
+      "scripts/ops/r88-v15-acceptance-db.cjs",
+      "<non-literal>",
+      "require",
+      "false",
+      "{ sql }",
+      "0c7f88d101eed9338c16cc2c261bf563433ae6ef842a3f3316757c4a943630ab"
+    ],
+    [
+      "scripts/ops/r88-v15-acceptance-db.cjs",
+      "require",
+      "loader-reference",
+      "{ sql }",
+      "7e62694915f0ac0260d03b2ab2ce19f0efc3270c8a2ce7bf0941b0258dae38b3"
+    ],
+    [
+      "scripts/ops/r88-v15-acceptance-readonly.mjs",
+      "<non-literal>",
+      "dynamic-import",
+      "false",
+      "pkg",
+      "fc620cc8750947cdf1021d696e602eb47f28f8f8a3e910d4a1080ac1e60cfbac"
+    ],
+    [
+      "scripts/ops/r88-v15-acceptance-readonly.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/r88-v15-acceptance-readonly.mjs",
+      "createRequire",
+      "loader-reference",
+      "switchesTool",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
       "scripts/ops/run-sealed-export-s2-sqlserver-evidence.cjs",
       "createRequire",
       "loader-reference",
