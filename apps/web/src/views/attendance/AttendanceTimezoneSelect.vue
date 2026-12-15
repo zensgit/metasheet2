@@ -1,7 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useAttrs, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
-import { timezoneChoiceMatchesQuery, type TimezoneChoice } from './attendanceTimezones'
+import {
+  formatTimezoneOptionLabel,
+  isRecognizedAttendanceTimeZone,
+  timezoneChoiceMatchesQuery,
+  type TimezoneChoice,
+} from './attendanceTimezones'
 
 defineOptions({ inheritAttrs: false })
 
@@ -36,7 +41,7 @@ const query = ref('')
 const activeIndex = ref(0)
 const root = ref<HTMLElement | null>(null)
 
-const searchPlaceholder = computed(() => (isZh.value ? '+8、UTC-5 或城市' : '+8, UTC-5, or a city'))
+const searchPlaceholder = computed(() => (isZh.value ? '+8、-5 或城市' : '+8, -5, or a city'))
 const placeholder = computed(() => (!String(props.modelValue || '').trim() && props.emptyLabel) ? props.emptyLabel : searchPlaceholder.value)
 const queryLabel = computed(() => (isZh.value ? '搜索时区' : 'Search timezones'))
 
@@ -48,7 +53,12 @@ const flatOptions = computed(() => {
 })
 
 const selectedChoice = computed(() => flatOptions.value.find(option => option.value === (props.modelValue || '')))
-const selectedLabel = computed(() => selectedChoice.value?.label || String(props.modelValue || ''))
+const selectedLabel = computed(() => {
+  if (selectedChoice.value?.label) return selectedChoice.value.label
+  const raw = String(props.modelValue || '')
+  if (!raw.trim() || !isRecognizedAttendanceTimeZone(raw)) return raw
+  return formatTimezoneOptionLabel(raw, new Date(), isZh.value ? 'zh' : 'en') || raw
+})
 const displayValue = computed(() => (editing.value ? query.value : selectedLabel.value))
 
 function groupLabel(group: TimezoneGroup): string {
