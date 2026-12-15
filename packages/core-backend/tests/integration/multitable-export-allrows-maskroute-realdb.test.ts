@@ -35,6 +35,9 @@ const F_NAME = `fld_exp_name_${TS}`
 const F_AMOUNT = `fld_exp_amount_${TS}`
 const F_SECRET = `fld_exp_secret_${TS}` // field_permissions-denied to VIEWER
 const VIEWER = `user_exp_viewer_${TS}`
+const PAGING_SHEET = `sheet_exp_paging_${TS}`
+const PAGING_FIELD = `fld_exp_paging_${TS}`
+const PAGING_ROWS = 5001
 // > the FE DEFAULT_PAGE_SIZE (50). 120 also exceeds it by >2 pages, so a page-bound export would be obvious.
 const SEED_ROWS = 120
 // Views exercising the row filter + sort (the parity fix this file extends). Distinct ids per view so the
@@ -68,9 +71,9 @@ async function exportXlsxRows(query: Record<string, string> = {}): Promise<strin
 }
 
 // Parse a CSV export response into a header+cells matrix (BOM-stripped, CRLF-split, RFC-4180 unquoting).
-async function exportCsvRows(query: Record<string, string> = {}): Promise<{ status: number; rows: string[][]; contentType: string }> {
+async function exportCsvRows(query: Record<string, string> = {}, sheetId = SHEET): Promise<{ status: number; rows: string[][]; contentType: string }> {
   const res = await request(app)
-    .get(`/api/multitable/sheets/${SHEET}/export-xlsx`)
+    .get(`/api/multitable/sheets/${sheetId}/export-xlsx`)
     .query({ format: 'csv', ...query })
     .buffer(true)
     .parse((r, cb) => {
@@ -116,6 +119,19 @@ describeIfDatabase('multitable export "all rows" via mask route (real DB)', () =
     await q('INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)', [F_SECRET, SHEET, 'Secret', 'string', '{}', 3])
     await q("INSERT INTO users (id, password_hash) VALUES ($1,'x') ON CONFLICT (id) DO NOTHING", [VIEWER])
 
+    await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3)', [PAGING_SHEET, BASE, 'Paged Export Sheet'])
+    await q(
+      'INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)',
+      [PAGING_FIELD, PAGING_SHEET, 'Name', 'string', '{}', 1],
+    )
+    await q(
+      `INSERT INTO meta_records (id, sheet_id, data, version)
+       SELECT $3::text || lpad(i::text, 4, '0'), $1,
+         jsonb_build_object($2::text, 'row_' || lpad(i::text, 4, '0')), 1
+       FROM generate_series(1, $4::integer) AS series(i)`,
+      [PAGING_SHEET, PAGING_FIELD, `rec_exp_paging_${TS}_`, PAGING_ROWS],
+    )
+
     // Seed SEED_ROWS records. Name is the row's zero-padded index so we can assert the full set is present.
     for (let i = 0; i < SEED_ROWS; i++) {
       const name = `row_${String(i).padStart(4, '0')}`
@@ -150,6 +166,9 @@ describeIfDatabase('multitable export "all rows" via mask route (real DB)', () =
   afterAll(async () => {
     for (const t of ['field_permissions', 'meta_views', 'meta_records', 'meta_fields']) await q(`DELETE FROM ${t} WHERE sheet_id = $1`, [SHEET]).catch(() => {})
     await q('DELETE FROM meta_sheets WHERE id = $1', [SHEET]).catch(() => {})
+    await q('DELETE FROM meta_records WHERE sheet_id = $1', [PAGING_SHEET]).catch(() => {})
+    await q('DELETE FROM meta_fields WHERE sheet_id = $1', [PAGING_SHEET]).catch(() => {})
+    await q('DELETE FROM meta_sheets WHERE id = $1', [PAGING_SHEET]).catch(() => {})
     await q('DELETE FROM meta_bases WHERE id = $1', [BASE]).catch(() => {})
     await q('DELETE FROM users WHERE id = $1', [VIEWER]).catch(() => {})
   })
@@ -200,6 +219,17 @@ describeIfDatabase('multitable export "all rows" via mask route (real DB)', () =
     expect(body.length).toBeGreaterThan(50)
     const names = new Set(body.map((r) => r[0]))
     expect(names.size).toBe(SEED_ROWS)
+  })
+
+  test('exports every CSV row when an unsorted sheet needs a second page', async () => {
+    const { status, rows, contentType } = await exportCsvRows({}, PAGING_SHEET)
+    expect(status).toBe(200)
+    expect(contentType).toContain('text/csv')
+    const [header, ...body] = rows
+    expect(header).toEqual(['Name'])
+    expect(body).toEqual(
+      Array.from({ length: PAGING_ROWS }, (_, index) => [`row_${String(index + 1).padStart(4, '0')}`]),
+    )
   })
 
   test('(d-2) CSV SECURITY: a denied column requested via fieldIds is excluded (mask holds for CSV)', async () => {

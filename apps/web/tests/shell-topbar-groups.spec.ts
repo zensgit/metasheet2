@@ -322,7 +322,7 @@ afterEach(() => {
 })
 
 describe('top bar: what is always visible and what is grouped', () => {
-  it('keeps the daily entries on the always-visible row and puts the rest in two menus', async () => {
+  it('groups work entries and keeps the existing business menus', async () => {
     applyFullAdministrator()
     const root = await mountShell()
 
@@ -332,9 +332,7 @@ describe('top bar: what is always visible and what is grouped', () => {
       'menu:attendance',
       'a:/multitable',
       'a:/workflows',
-      'span.nav-approvals',
-      'a:/todo',
-      'span.nav-tasks',
+      'div.work-center-nav',
       'a:/stock-prep',
       'menu:organization',
       'menu:more',
@@ -381,28 +379,20 @@ describe('top bar: what is always visible and what is grouped', () => {
       .toBe('Organization and permissions')
   })
 
-  it('never puts an approvals, todo, tasks or stock-preparation entry inside a menu', async () => {
+  it('keeps direct access to the work center and stock preparation with shortcuts in the menu', async () => {
     applyFullAdministrator()
     const root = await mountShell()
 
-    for (const href of ['/multitable', '/workflows', '/approvals', '/todo', '/tasks', '/stock-prep']) {
+    for (const href of ['/multitable', '/workflows', '/stock-prep']) {
       const anchor = root.querySelector(`.nav-links a[href="${href}"]`)
       expect(anchor, href).toBeTruthy()
       expect(anchor?.closest('[data-shell-nav-menu-panel]'), href).toBeNull()
     }
-    // The badge pairs stay single flex items of the row itself, each holding exactly its own link
-    // with the badge as that link's SIBLING (the P1b contract; the badges' own specs pin the rest).
-    for (const [selector, href, stub] of [
-      ['.nav-approvals', '/approvals', 'approval-badge'],
-      ['.nav-tasks', '/tasks', 'tasks-badge'],
-    ] as const) {
-      const pair = root.querySelector(selector) as HTMLElement
-      expect(pair.parentElement?.classList.contains('nav-links')).toBe(true)
-      expect(Array.from(pair.querySelectorAll('a')).map((a) => a.getAttribute('href'))).toEqual([href])
-      const badge = pair.querySelector(`[data-stub="${stub}"]`) as HTMLElement
-      expect(badge.parentElement).toBe(pair)
-      expect(pair.querySelector('a')?.contains(badge)).toBe(false)
-    }
+    const center = root.querySelector('.nav-links > .work-center-nav')!
+    expect(center.querySelector(':scope > a')?.getAttribute('href')).toBe('/todo')
+    expect(memberHrefs(root, 'work-center')).toEqual(['/todo', '/approvals', '/tasks'])
+    expect(center.querySelector('button button')).toBeNull()
+    expect(center.querySelector('[data-stub="tasks-badge"]')?.closest('a')).toBeNull()
   })
 
   // Owner request (2026-12-05): 应用 leaves the always-visible row. The brand already goes to 我的应用
@@ -468,7 +458,7 @@ describe('top bar: what is always visible and what is grouped', () => {
     shell.state.permissions.add('approvals:read')
     const root = await mountShell()
 
-    expect(alwaysVisibleRow(root)).toEqual(['menu:attendance', 'a:/multitable', 'span.nav-approvals', 'a:/todo', 'menu:more'])
+    expect(alwaysVisibleRow(root)).toEqual(['menu:attendance', 'a:/multitable', 'div.work-center-nav', 'menu:more'])
     expect(menu(root, 'organization')).toBeNull()
     expect(root.querySelector('nav')?.textContent).not.toContain('组织与权限')
     expect(memberLinks(root, 'more')).toEqual([{ href: '/apps', text: '应用' }])
@@ -587,12 +577,12 @@ describe('top bar: which trigger is highlighted', () => {
     const root = await mountShell()
 
     const owners: Array<[string, string]> = []
-    for (const id of ['organization', 'more', 'account']) {
+    for (const id of ['work-center', 'organization', 'more', 'account']) {
       for (const href of memberHrefs(root, id)) owners.push([id, href])
     }
-    // 5 organization (enterprise profile included) + 11 more (the app catalog included) + 2 account
+    // 3 work center + 5 organization + 11 more (the app catalog included) + 2 account
     // links: a missing link here would mean the walk below silently skipped it.
-    expect(owners).toHaveLength(18)
+    expect(owners).toHaveLength(21)
     expect(owners).toContainEqual(['more', '/apps'])
 
     for (const [id, href] of owners) {
@@ -617,7 +607,7 @@ describe('top bar: which trigger is highlighted', () => {
 
     // (/attendance is not in this list: 考勤 is a menu, and its own spec pins when it is marked;
     // /apps is not either: the app catalog is a member of 更多, which the walk above covers.)
-    for (const path of ['/multitable', '/workflows', '/approvals', '/todo', '/tasks', '/stock-prep', '/home', '/administrator', '/plmx', '/appsx']) {
+    for (const path of ['/multitable', '/workflows', '/stock-prep', '/home', '/administrator', '/plmx', '/appsx']) {
       await goTo(path)
       expect(activeTriggers(root), path).toEqual([])
     }
@@ -1046,9 +1036,11 @@ describe('top bar: who gives way when the bar is tight (stylesheet contract)', (
     const ruleIn = (block: string, selector: string): string => block.match(new RegExp(`(?:^|\\n) {2}${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{\\n([^}]+)\\}`))?.[1] ?? ''
     const padRight = (declarations: string): number => Number(declarations.match(/padding:\s*\d+px (\d+)px;/)?.[1] ?? Number.NaN)
     const marginLeft = (declarations: string): number => Number(declarations.match(/margin-left:\s*(-?\d+)px;/)?.[1] ?? Number.NaN)
-    const badge = '.nav-links .nav-tasks > .tasks-todo-badge'
+    const badge = '.nav-links .work-center-nav > .work-center-nav__badge'
 
-    // (The approvals badge shares each of these rules: its selector is the line above.)
+    // The unavailable marker replaces the total and must occupy the same space.
+    expect(style.match(/\.nav-links \.work-center-nav > \.work-center-nav__mark,\s+\.nav-links \.nav-approvals > \.approval-todo-badge,\s+\.nav-links \.work-center-nav > \.work-center-nav__badge \{/g)).toHaveLength(3)
+    expect(rule(style, badge)).toContain('align-self: center;')
     const tiers = [
       { link: rule(style, '.nav-link'), badge: rule(style, badge) },
       { link: ruleIn(media(1439), '.nav-link'), badge: ruleIn(media(1439), badge) },
@@ -1059,7 +1051,7 @@ describe('top bar: who gives way when the bar is tight (stylesheet contract)', (
     for (const tier of tiers.slice(1)) {
       expect(tier.badge).toContain('margin-right:')
     }
-    expect(style).toMatch(/\.nav-links \.nav-approvals > \.approval-todo-badge,\n {2}\.nav-links \.nav-tasks > \.tasks-todo-badge \{\n {4}margin-left: -8px;/)
-    expect(style).toMatch(/\.nav-links \.nav-approvals > \.approval-todo-badge,\n {2}\.nav-links \.nav-tasks > \.tasks-todo-badge \{\n {4}margin-left: -6px;/)
+    expect(style).toMatch(/\.nav-links \.nav-approvals > \.approval-todo-badge,\n {2}\.nav-links \.work-center-nav > \.work-center-nav__badge \{\n {4}margin-left: -8px;/)
+    expect(style).toMatch(/\.nav-links \.nav-approvals > \.approval-todo-badge,\n {2}\.nav-links \.work-center-nav > \.work-center-nav__badge \{\n {4}margin-left: -6px;/)
   })
 })

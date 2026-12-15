@@ -1,7 +1,7 @@
 import { defineConfig } from '@playwright/test'
 
 // These tests create records and must only run on the disposable editing stack.
-export const editingTests = /multitable-(?:grid-editing|record-drawer|attachments|session-switch)\.e2e\.spec\.ts$/
+export const editingTests = /multitable-(?:grid-editing|record-drawer|attachments|session-switch|conflict-recovery)\.e2e\.spec\.ts$/
 
 /**
  * Minimal Playwright config for federated PLM E2E tests.
