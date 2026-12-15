@@ -126,14 +126,20 @@ export function harness(routes: Record<string, Route>) {
       const allowedPath = pathname === READY_PATH
         || pathname === '/api/integration/stock-preparation/confirmation-decisions'
         || pathname === '/api/integration/stock-preparation/handoff'
+        || pathname === '/api/integration/stock-preparation/snapshot-batches'
+        || /^\/api\/integration\/stock-preparation\/snapshot-batches\/[^/]+\/diff$/.test(pathname)
         || /^\/api\/multitable\/sheets\/[^/]+\/stock-prep-handoffs$/.test(pathname)
       expect(allowedPath).toBe(true)
+      const names = [...new URLSearchParams(query).keys()]
       if (pathname === '/api/integration/stock-preparation/confirmation-decisions') {
-        expect([...new URLSearchParams(query).keys()].sort()).toEqual(
-          query.includes('status=') ? ['projectNo', 'status'] : ['projectNo'],
-        )
+        expect(names.sort()).toEqual(query.includes('status=') ? ['projectNo', 'status'] : ['projectNo'])
       } else if (pathname === '/api/integration/stock-preparation/handoff') {
-        expect([...new URLSearchParams(query).keys()]).toEqual(['projectNo'])
+        expect(names).toEqual(['projectNo'])
+      } else if (pathname === '/api/integration/stock-preparation/snapshot-batches') {
+        expect(names).toEqual(['projectId'])
+      } else if (pathname.endsWith('/diff')) {
+        expect(names).toEqual(['baseSnapshotBatchId'])
+        expect(path).not.toContain('/diff/rows')
       } else {
         expect(query).toBe('')
       }

@@ -8,11 +8,16 @@ import {
   queueStatusSchema,
   readinessResponseSchema,
   sheetIdSchema,
+  snapshotDiffResponseSchema,
+  snapshotHandleSchema,
+  snapshotListResponseSchema,
   type ConfirmationQueue,
   type HandoffBatchList,
   type LedgerReadiness,
   type ProjectHandoff,
   type QueueStatus,
+  type SnapshotDiff,
+  type SnapshotList,
 } from './schemas.js'
 import type { z } from 'zod'
 
@@ -27,8 +32,8 @@ export interface StockResponse {
 }
 
 export type StockRequest = (method: string, path: string) => Promise<StockResponse>
-export type StockStage = 'ledger' | 'queue' | 'handoff' | 'handoff-list' | 'input' | 'command'
-export type StockCommandName = 'stock status' | 'stock queue list' | 'stock handoff status' | 'stock handoff list'
+export type StockStage = 'ledger' | 'queue' | 'handoff' | 'handoff-list' | 'snapshot-list' | 'snapshot-diff' | 'input' | 'command'
+export type StockCommandName = 'stock status' | 'stock queue list' | 'stock handoff status' | 'stock handoff list' | 'stock snapshot list' | 'stock snapshot diff'
 
 export interface StockCommandDeps {
   request: StockRequest
@@ -43,6 +48,8 @@ const stageLabels: Record<StockStage, string> = {
   queue: '确认队列',
   handoff: '项目交接',
   'handoff-list': '交接批次',
+  'snapshot-list': '快照批次',
+  'snapshot-diff': '快照比较',
   input: '命令参数',
   command: '命令',
 }
@@ -58,6 +65,7 @@ function fixedMessage(code: CliErrorCode, stage: StockStage): string {
     case 'LEDGER_NOT_READY':
       return stage === 'queue' ? '确认台账在读取期间不可用，请重新核查。' : '备料确认台账尚未就绪。'
     case 'LIST_LIMIT_EXCEEDED': return '确认队列超过服务端读取上限，未返回部分结果。'
+    case 'BATCH_INCOMPLETE': return '快照批次不完整，或基线不属于同一项目。不能据此下结论。'
     case 'TIMEOUT': return `${label}查询超时。`
     case 'RATE_LIMITED': return '请求过于频繁，请稍后重试。'
     case 'SERVICE_UNAVAILABLE': return `${label}服务暂不可用。`
@@ -113,7 +121,13 @@ function errorForHttpStatus(status: number, stage: StockStage): StockCommandErro
   if (status === 401) return new StockCommandError('AUTH_REQUIRED', stage, false)
   if (status === 403) return new StockCommandError('FORBIDDEN', stage, false)
   if (status === 404) return new StockCommandError('NOT_FOUND', stage, false)
-  if (status === 409) return new StockCommandError('LEDGER_NOT_READY', stage, false)
+  if (status === 409) {
+    return new StockCommandError(
+      stage === 'snapshot-list' || stage === 'snapshot-diff' ? 'BATCH_INCOMPLETE' : 'LEDGER_NOT_READY',
+      stage,
+      false,
+    )
+  }
   if (status === 413) return new StockCommandError('LIST_LIMIT_EXCEEDED', stage, false)
   if (status === 429) return new StockCommandError('RATE_LIMITED', stage, true)
   if (status >= 500) return new StockCommandError('SERVICE_UNAVAILABLE', stage, true)
@@ -174,6 +188,37 @@ export async function getProjectHandoff(request: StockRequest, projectNo: string
   const query = new URLSearchParams({ projectNo })
   const json = await requestOnce(request, `${PROJECT_HANDOFF_PATH}?${query.toString()}`, 'handoff')
   return parseResponse(projectHandoffResponseSchema, json, 'handoff').data
+}
+
+export function assertSnapshotHandle(value: string, label: string): void {
+  if (!snapshotHandleSchema.safeParse(value).success) {
+    throw invalidStockArgument(`${label}必须是非空标识，且不能包含路径、问号或控制字符。`)
+  }
+}
+
+export async function getSnapshotBatchList(request: StockRequest, projectId: string): Promise<SnapshotList> {
+  assertSnapshotHandle(projectId, '项目 ID')
+  const query = new URLSearchParams()
+  query.set('projectId', projectId)
+  const json = await requestOnce(request, `${STOCK_PREPARATION_PATH}/snapshot-batches?${query.toString()}`, 'snapshot-list')
+  const data = parseResponse(snapshotListResponseSchema, json, 'snapshot-list').data
+  if (data.projectId !== projectId) throw invalidResponse('snapshot-list')
+  return data
+}
+
+export async function getSnapshotDiff(request: StockRequest, batchId: string, baseId: string): Promise<SnapshotDiff> {
+  assertSnapshotHandle(batchId, '当前批次')
+  assertSnapshotHandle(baseId, '基线批次')
+  if (batchId === baseId) throw invalidStockArgument('基线批次必须与当前批次不同。')
+  const query = new URLSearchParams()
+  query.set('baseSnapshotBatchId', baseId)
+  const path = `${STOCK_PREPARATION_PATH}/snapshot-batches/${encodeURIComponent(batchId)}/diff?${query.toString()}`
+  const json = await requestOnce(request, path, 'snapshot-diff')
+  const data = parseResponse(snapshotDiffResponseSchema, json, 'snapshot-diff').data
+  if (data.snapshotBatchId !== batchId || data.baseSnapshotBatchId !== baseId) {
+    throw invalidResponse('snapshot-diff')
+  }
+  return data
 }
 
 export async function getHandoffBatchList(request: StockRequest, sheetId: string): Promise<HandoffBatchList> {

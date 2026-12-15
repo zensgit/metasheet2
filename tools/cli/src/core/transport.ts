@@ -144,6 +144,8 @@ const stockReads = [
   /^\/api\/integration\/stock-preparation\/confirmation-decisions\?projectNo=[^&]+(?:&status=(?:pending|confirmed|superseded))?$/,
   /^\/api\/integration\/stock-preparation\/handoff\?projectNo=[^&]+$/,
   /^\/api\/multitable\/sheets\/[^/?]+\/stock-prep-handoffs$/,
+  /^\/api\/integration\/stock-preparation\/snapshot-batches\?projectId=[^&]+$/,
+  /^\/api\/integration\/stock-preparation\/snapshot-batches\/[^/?]+\/diff\?baseSnapshotBatchId=[^&]+$/,
 ]
 
 function isStockRead(path: string): boolean {

@@ -2,6 +2,7 @@ import type { Command } from 'commander'
 import type { StockCommandDeps } from '../../api/stock.js'
 import { executeStockHandoffList, executeStockHandoffStatus } from './handoff.js'
 import { executeStockQueueList } from './queue.js'
+import { executeStockSnapshotDiff, executeStockSnapshotList } from './snapshot.js'
 import { executeStockStatus } from './status.js'
 
 export interface StockRegistrationDeps extends StockCommandDeps {
@@ -50,6 +51,27 @@ export function registerStockCommands(parent: Command, deps: StockRegistrationDe
     .addHelpText('after', '\n示例\n  metasheet stock handoff status --project-no DEMO-01 --json\n')
     .action(async (options: { projectNo: string }, command: Command) => {
       const exitCode = await executeStockHandoffStatus(options, outputDeps(command, deps))
+      deps.setExitCode(exitCode)
+    })
+
+  const snapshot = stock.command('snapshot').description('只读查看 BOM 快照批次。指定基线后才比较，零计数不是对账结论。')
+  snapshot.command('list')
+    .description('按业务项目 ID 列出快照批次。空列表只表示没有可列出的批次。')
+    .requiredOption('--project-id <id>', '业务项目 ID，不是项目号')
+    .addHelpText('after', '\n示例\n  metasheet stock snapshot list --project-id demo-project --json\n')
+    .action(async (options: { projectId: string }, command: Command) => {
+      const exitCode = await executeStockSnapshotList(options, outputDeps(command, deps))
+      deps.setExitCode(exitCode)
+    })
+  snapshot.command('diff <batchId>')
+    .description('比较当前批次和显式指定的基线。基线必须不同，且不读取逐行差异。')
+    .requiredOption('--base <baseId>', '基线批次 ID，必须与当前批次不同')
+    .addHelpText('after', '\n示例\n  metasheet stock snapshot diff batch-002 --base batch-001 --json\n')
+    .action(async (batchId: string, options: { base: string }, command: Command) => {
+      const exitCode = await executeStockSnapshotDiff(
+        { batchId, baseId: options.base },
+        outputDeps(command, deps),
+      )
       deps.setExitCode(exitCode)
     })
 

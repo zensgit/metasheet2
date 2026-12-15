@@ -36,13 +36,15 @@ function fixture(configDir: string) {
     delete: vi.fn(async (key: string) => { secrets.delete(key) }),
   }
   const responses: Response[] = []
-  const requests: Array<{ path: string, method?: string, auth: string | null, body: unknown, redirect?: string }> = []
+  const requests: Array<{ path: string, search: string, method?: string, auth: string | null, body?: unknown, redirect?: string }> = []
   const fetchImpl: typeof fetch = async (input, init) => {
+    const url = new URL(String(input))
     requests.push({
-      path: new URL(String(input)).pathname,
+      path: url.pathname,
+      search: url.search,
       method: init?.method,
       auth: new Headers(init?.headers).get('authorization'),
-      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      ...(init?.body ? { body: JSON.parse(String(init.body)) } : {}),
       redirect: init?.redirect,
     })
     const response = responses.shift()
@@ -126,10 +128,10 @@ describe('config and auth', () => {
     expect((await cli.invoke(['auth', 'login'], { prompt })).code).toBe(0)
     expect(prompt.mock.calls.map(([, secret]) => secret)).toEqual([false, true])
     expect(cli.requests).toEqual([
-      { method: 'POST', path: '/api/auth/login', redirect: 'manual', auth: null,
+      { method: 'POST', path: '/api/auth/login', search: '', redirect: 'manual', auth: null,
         body: { identifier: 'demo-account', password: ' secret ' } },
-      { method: 'GET', path: '/api/auth/me', redirect: 'manual', auth: 'Bearer demo-token' },
-      { method: 'GET', path: '/api/auth/session-orgs', redirect: 'manual', auth: 'Bearer demo-token' },
+      { method: 'GET', path: '/api/auth/me', search: '', redirect: 'manual', auth: 'Bearer demo-token' },
+      { method: 'GET', path: '/api/auth/session-orgs', search: '', redirect: 'manual', auth: 'Bearer demo-token' },
     ])
     expect(await cli.config()).not.toMatch(/secret|demo-token|demo-account|user-1/)
     expect(JSON.parse(await cli.config()).profiles.demo.expectedOrgId).toBe('team-a')
@@ -437,6 +439,31 @@ describe('C05 organization selection and doctor', () => {
     ])
     expect(cli.credentials.get).not.toHaveBeenCalled()
     expect(cli.credentials.set).not.toHaveBeenCalled()
+  })
+
+  it('reads one saved session for a snapshot list and sends only the project id', async () => {
+    await cli.login()
+    const before = cli.requests.length
+    cli.responses.push(
+      success({ user }),
+      success(membership),
+      Response.json({
+        ok: true,
+        data: { projectId: 'demo-project', batchCount: 0, batches: [] },
+      }),
+    )
+    const listed = await cli.invoke(['stock', 'snapshot', 'list', '--project-id', 'demo-project', '--json'])
+    expect(listed.code).toBe(0)
+    const business = cli.requests.slice(before)
+    expect(business.map(({ path }) => path)).toEqual([
+      '/api/auth/me',
+      '/api/auth/session-orgs',
+      '/api/integration/stock-preparation/snapshot-batches',
+    ])
+    const snapshotUrl = cli.requests.at(-1)
+    expect(snapshotUrl?.method).toBe('GET')
+    expect(snapshotUrl?.search).toBe('?projectId=demo-project')
+    expect(snapshotUrl?.search).not.toMatch(/tenantId|workspaceId/)
   })
 
   it('reads one saved session for a stock command', async () => {

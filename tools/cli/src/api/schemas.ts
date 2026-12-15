@@ -139,3 +139,55 @@ export type LedgerReadiness = z.infer<typeof readinessResponseSchema>['data']
 export type ConfirmationQueue = z.infer<typeof queueResponseSchema>['data']
 export type ProjectHandoff = z.infer<typeof projectHandoffResponseSchema>['data']
 export type HandoffBatchList = z.infer<typeof handoffBatchListResponseSchema>['data']
+
+export const snapshotHandleSchema = z.string().min(1).max(512).refine(
+  (value) => value.trim() === value
+    && value !== '.'
+    && value !== '..'
+    && !value.includes('/')
+    && !value.includes('\\')
+    && !value.includes('?')
+    && !value.includes('#')
+    && !/[\u0000-\u001F\u007F]/.test(value),
+)
+
+const changeCountSchema = z.number().int().nonnegative()
+export const snapshotChangeCountsSchema = z.object({
+  added: changeCountSchema,
+  removed: changeCountSchema,
+  quantityChanged: changeCountSchema,
+  unitChanged: changeCountSchema,
+  versionChanged: changeCountSchema,
+  pathChanged: changeCountSchema,
+  missingChildBom: changeCountSchema,
+  fingerprintChanged: changeCountSchema,
+  componentCodeChanged: changeCountSchema,
+  materialChanged: changeCountSchema,
+})
+
+const snapshotBatchSummarySchema = z.object({
+  snapshotBatchId: textSchema,
+  snapshotVersion: changeCountSchema,
+  lineCount: changeCountSchema,
+  incomplete: z.boolean(),
+})
+
+export const snapshotListResponseSchema = envelope(z.object({
+  projectId: textSchema,
+  batchCount: changeCountSchema,
+  batches: z.array(snapshotBatchSummarySchema),
+}).superRefine((data, context) => {
+  if (data.batchCount !== data.batches.length) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'batch count does not match rows' })
+  }
+}))
+
+export const snapshotDiffResponseSchema = envelope(z.object({
+  snapshotBatchId: textSchema,
+  baseSnapshotBatchId: textSchema.nullable(),
+  changeCounts: snapshotChangeCountsSchema,
+  blockingExceptionCount: changeCountSchema,
+}))
+
+export type SnapshotList = z.infer<typeof snapshotListResponseSchema>['data']
+export type SnapshotDiff = z.infer<typeof snapshotDiffResponseSchema>['data']
