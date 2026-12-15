@@ -1974,8 +1974,6 @@ exec npx vitest run \
   multitable-batch-push \
   multitable-batch-results \
   multitable-batch-workflow-dry-run \
-  multitable-role-workspace \
-  multitable-workflow-links \
   multitable-build-chart-option \
   multitable-bulk-edit-dialog \
   multitable-bulk-fill \
@@ -2118,6 +2116,7 @@ exec npx vitest run \
   multitable-richtext-longtext \
   multitable-richtext-mention \
   multitable-richtext-wiring \
+  multitable-role-workspace \
   multitable-rollup-aggregation-fe \
   multitable-run-integration-job-editor \
   multitable-scoped-permissions \
@@ -2153,6 +2152,7 @@ exec npx vitest run \
   multitable-workbench-sheet-delete \
   multitable-workbench-view \
   multitable-workbench.spec.ts \
+  multitable-workflow-links \
   multitable-yjs-cell-binding \
   multitable-yjs-cell-editor \
   multitable-yjs-scalar-cell \
