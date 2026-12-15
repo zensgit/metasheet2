@@ -2167,6 +2167,7 @@ exec npx vitest run \
   personal-view-client \
   platform-shell-nav.spec.ts \
   public-multitable-form \
+  quickApproval \
   realtime-clients-reconnect.spec.ts \
   realtime-reconnect.spec.ts \
   recordReportPresentation.spec.ts \

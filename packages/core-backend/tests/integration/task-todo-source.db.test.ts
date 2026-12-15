@@ -33,6 +33,7 @@ if (process.env.TASKS_ENABLED !== 'true') {
 
 const ORG_PREFIX = 'org_tasks_todosrc_'
 const stamp = randomUUID().replace(/-/g, '').slice(0, 12)
+const handlerTemplateKey = `todo-handler-${stamp}`
 const ORG_A = `${ORG_PREFIX}a_${stamp}`
 const ORG_B = `${ORG_PREFIX}b_${stamp}`
 const ITEMS = '/api/todo/items'
@@ -136,12 +137,13 @@ afterAll(async () => {
     await db().query('DELETE FROM approval_assignments WHERE instance_id = ANY($1::text[])', [seededInstances])
     await db().query('DELETE FROM approval_instances WHERE id = ANY($1::text[])', [seededInstances])
   }
+  await db().query('DELETE FROM approval_templates WHERE key = $1', [handlerTemplateKey])
   await dropTaskM4Fixtures({ orgPrefix: ORG_PREFIX, userIds: seededUsers, roleIds: seededRoles })
 })
 
 describe('todo center task source under the production wiring', () => {
-  it('todo-source|with the task routes on, the server registers both sources', () => {
-    expect(pendingSourceRegistry.sourceNames()).toEqual(['approval', 'task'])
+  it('todo-source|with the task routes on, the server registers approval, handler and task sources', () => {
+    expect(pendingSourceRegistry.sourceNames()).toEqual(['approval', 'handler', 'task'])
   })
 
   it('todo-source|a viewer with task access sees their open tasks; the badge number stays separate', async () => {
@@ -225,11 +227,61 @@ describe('todo center task source under the production wiring', () => {
     const items = await get(ITEMS, approver.bearer)
     expect(items.status).toBe(200)
     assertTaskResponse('GET', ITEMS, items.status, items.body)
-    expect(items.body.sources).toEqual({ approval: 'ok' })
+    expect(items.body.sources).toEqual({ approval: 'ok', handler: 'ok' })
+
     expect(ids(items.body)).toEqual([instance])
     expect(ids(items.body)).not.toContain(task)
     const count = await get(COUNT, approver.bearer)
-    expect(count.body).toEqual({ count: 1, sources: { approval: 'ok' } })
+    expect(count.body).toEqual({ count: 1, sources: { approval: 'ok', handler: 'ok' } })
+  })
+
+  it('todo-source|an active process step is scoped to the current organization, member, role and round', async () => {
+    const user = await actor('handler', ['approvals:read'], false)
+    const role = await actor('handler-role', [], false)
+    await db().query('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [user.userId, role.roleId])
+    await db().query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, TRUE)', [user.userId, ORG_B])
+    const id = await approvalSeat(user.userId)
+    const graph = { nodes: [{ key: APPROVAL_NODE, type: 'handler' }] }
+    await db().query(
+      `WITH template AS (
+         INSERT INTO approval_templates (key, name, status) VALUES ($1, 'Process', 'published') RETURNING id
+       ), version AS (
+         INSERT INTO approval_template_versions (template_id, version, status)
+         SELECT id, 1, 'published' FROM template RETURNING id, template_id
+       ), published AS (
+         INSERT INTO approval_published_definitions (template_id, template_version_id, runtime_graph)
+         SELECT template_id, id, $2::jsonb FROM version RETURNING id
+       )
+       UPDATE approval_instances SET published_definition_id = (SELECT id FROM published) WHERE id = $3`,
+      [handlerTemplateKey, JSON.stringify(graph), id],
+    )
+    await db().query(
+      `INSERT INTO approval_assignments (instance_id, assignment_type, assignee_id, node_key, is_active)
+       VALUES ($1, 'role', $2, $3, TRUE), ($1, 'source_queue', 'approvals:read', $3, TRUE)`,
+      [id, role.roleId, APPROVAL_NODE],
+    )
+    async function checkInbox(bearer: string, expected: string[]) {
+      const items = await get(`${ITEMS}?sources=handler`, bearer).set('x-tenant-id', ORG_A).expect(200)
+      expect(items.body.sources).toEqual({ handler: 'ok' })
+      expect(ids(items.body)).toEqual(expected)
+      await get(`${COUNT}?sources=handler`, bearer).expect(200, { count: expected.length, sources: { handler: 'ok' } })
+    }
+    await checkInbox(user.bearer, [id])
+    await get(`${COUNT}?sources=approval`, user.bearer).expect(200, { count: 0, sources: { approval: 'ok' } })
+    await checkInbox(signTaskToken(user.userId, user.roleId, ORG_B), [])
+    const noOrg = signTaskToken(user.userId, user.roleId, '')
+    await get(`${COUNT}?sources=handler`, noOrg).set('x-tenant-id', ORG_A)
+      .expect(200, { count: 0, sources: { handler: 'unavailable' } })
+    await db().query('UPDATE user_orgs SET is_active = FALSE WHERE user_id = $1 AND org_id = $2', [user.userId, ORG_A])
+    await checkInbox(user.bearer, [])
+    await db().query('UPDATE user_orgs SET is_active = TRUE WHERE user_id = $1 AND org_id = $2', [user.userId, ORG_A])
+    await db().query("UPDATE approval_assignments SET entry_epoch = 1 WHERE instance_id = $1 AND assignment_type = 'user'", [id])
+    await checkInbox(user.bearer, [])
+    await db().query("UPDATE approval_assignments SET is_active = FALSE WHERE instance_id = $1 AND assignment_type = 'user'", [id])
+    const roleToken = signTaskToken(user.userId, role.roleId, ORG_A)
+    await checkInbox(roleToken, [id])
+    await db().query('DELETE FROM user_roles WHERE user_id = $1 AND role_id = $2', [user.userId, role.roleId])
+    await checkInbox(roleToken, [])
   })
 
   it('todo-source|a task role without task access enabled gets the same 403 as the task routes', async () => {
@@ -250,16 +302,16 @@ describe('todo center task source under the production wiring', () => {
     }
   })
 
-  it('todo-source|an administrator sees both sources', async () => {
+  it('todo-source|an administrator sees all three sources', async () => {
     const admin = await actor('admin6', [], false)
     await db().query(`INSERT INTO roles (id, name) VALUES ('admin', 'admin') ON CONFLICT (id) DO NOTHING`)
     await db().query('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)', [admin.userId, 'admin'])
 
     const items = await get(ITEMS, admin.bearer)
     expect(items.status).toBe(200)
-    expect(items.body.sources).toEqual({ approval: 'ok', task: 'ok' })
+    expect(items.body.sources).toEqual({ approval: 'ok', handler: 'ok', task: 'ok' })
     const count = await get(COUNT, admin.bearer)
-    expect(count.body.sources).toEqual({ approval: 'ok', task: 'ok' })
+    expect(count.body.sources).toEqual({ approval: 'ok', handler: 'ok', task: 'ok' })
   })
 
   it('todo-source|rows are limited to the organization of the session', async () => {
