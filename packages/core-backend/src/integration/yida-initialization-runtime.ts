@@ -19,6 +19,8 @@ export type YidaInitializationInput = Readonly<{ commandId: string; material: un
  * the owner's review reference only; organizationId and executionIdentity come from the connection. */
 export type YidaInitializationConnectionInput = Readonly<{ commandId: string; connectionId: string; draft: unknown; attestation: unknown }>
 export type YidaCreateConnectionFromInitializedInput = Readonly<{ commandId: string; name: string; confirm: true }>
+export type YidaVerifyTargetConnectionInput = Readonly<{ targetRef: string; connectionId: string; config: unknown }>
+type VerifiedConnection = Readonly<{ connectionVersion: number }>
 type Row = Record<string, unknown>
 export type YidaInitializationDraft = Readonly<{
   targetRef: string; operationId: string; status: 'unverified'; identityKind: 'local-unverified';
@@ -35,6 +37,9 @@ export type YidaInitializationProducer = Readonly<{
   }>
   inspectDraftInTransaction(trx: Queryable, input: { operationId: string }): Promise<unknown>
   readInitializedConnectionInTransaction?(trx: Queryable): Promise<unknown>
+  verifyTargetConnectionInTransaction?(trx: Queryable, input: Readonly<{
+    targetRef: string; config: unknown; material: YidaSavedConnectionMaterial; organizationId?: string
+  }>): Promise<boolean>
   // Y2 (multi-target switch ON only): additional targets of the anchor owner.
   registerTargetInTransaction?(trx: Queryable, input: YidaInitializationInput): Promise<unknown>
   listTargetsInTransaction?(trx: Queryable): Promise<unknown>
@@ -61,8 +66,8 @@ export type YidaInitializationRuntimeDependencies = {
   resolveSavedConnection?: YidaSavedConnectionResolver
   saveFromInitialized?: YidaInitializedConnectionWriter
 }
-type Mode = 'status' | 'initialize' | 'targets' | 'register' | 'saveConnection'
-type Result = YidaInitializationView | YidaTargetsView | YidaSavedConnectionSummary
+type Mode = 'status' | 'initialize' | 'targets' | 'register' | 'saveConnection' | 'verifyTarget'
+type Result = YidaInitializationView | YidaTargetsView | YidaSavedConnectionSummary | VerifiedConnection
 const MAX_TARGET_SLOT = 16
 const abortGetter = Object.getOwnPropertyDescriptor(AbortSignal.prototype, 'aborted')!.get!
 const addListener = EventTarget.prototype.addEventListener, removeListener = EventTarget.prototype.removeEventListener
@@ -136,6 +141,10 @@ function captureConnectionInput(value: unknown): YidaInitializationConnectionInp
   if (attestation.kind !== 'owner-reviewed-target') fail('INPUT')
   id(attestation.reviewRef)
   return snapshot({ commandId: command(row.commandId), connectionId: command(row.connectionId), draft, attestation }) as YidaInitializationConnectionInput
+}
+function captureVerification(value: unknown): YidaVerifyTargetConnectionInput {
+  const row = record(value, ['targetRef', 'connectionId', 'config'])
+  return Object.freeze({ targetRef: command(row.targetRef), connectionId: command(row.connectionId), config: snapshot(row.config) })
 }
 function captureImport(value: unknown): YidaCreateConnectionFromInitializedInput {
   const row = record(value, ['commandId', 'name', 'confirm'])
@@ -304,17 +313,18 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
   function execute(actorInput: unknown, supplied: unknown, options: unknown, mode: Mode = 'status'): Promise<Result> {
     try {
       // Capture immutable caller data synchronously, before any await/dependency.
-      const multiTargetMode = mode === 'targets' || mode === 'register'
+      const multiTargetMode = mode === 'targets' || mode === 'register' || mode === 'verifyTarget'
       const actor = captureActor(actorInput)
       // Issue #7066: a body naming a saved connection replaces the pasted material; the server resolves it later.
       const savedMode = (mode === 'initialize' || mode === 'register') && namesConnection(supplied)
       const connectionInput = savedMode ? captureConnectionInput(supplied) : undefined
       const importInput = mode === 'saveConnection' ? captureImport(supplied) : undefined
+      const verification = mode === 'verifyTarget' ? captureVerification(supplied) : undefined
       const suppliedInput = (mode === 'initialize' || mode === 'register') && !savedMode ? captureInput(supplied) : undefined
       const caller = signal(options), state = active
       // Y2: the switch is read before any transaction, and again inside it, for the two new entries only.
       if (multiTargetMode && !multiTargetOn()) fail('DISABLED')
-      if (savedMode && !savedOn()) fail('DISABLED')
+      if ((savedMode || verification) && !savedOn()) fail('DISABLED')
       if (importInput && !importOn()) fail('DISABLED')
       if (terminal || !state || state.closed) fail('INACTIVE')
       if (caller && abortGetter.call(caller)) fail('CANCELLED')
@@ -381,13 +391,15 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
             function producer() {
               checkpoint()
               const captured = record(state.createProducer(actor), ['initializeInTransaction', 'inspectDraftInTransaction',
-                'registerTargetInTransaction', 'listTargetsInTransaction', 'readInitializedConnectionInTransaction'],
+                'registerTargetInTransaction', 'listTargetsInTransaction', 'readInitializedConnectionInTransaction',
+                'verifyTargetConnectionInTransaction'],
               ['initializeInTransaction', 'inspectDraftInTransaction'])
               for (const method of Object.values(captured)) if (typeof method !== 'function' || types.isProxy(method)) fail('UNAVAILABLE')
               checkpoint()
               return { initialize: captured.initializeInTransaction as YidaInitializationProducer['initializeInTransaction'],
                 inspect: captured.inspectDraftInTransaction as YidaInitializationProducer['inspectDraftInTransaction'],
                 readConnection: captured.readInitializedConnectionInTransaction as YidaInitializationProducer['readInitializedConnectionInTransaction'],
+                verify: captured.verifyTargetConnectionInTransaction as YidaInitializationProducer['verifyTargetConnectionInTransaction'],
                 register: captured.registerTargetInTransaction as YidaInitializationProducer['registerTargetInTransaction'],
                 list: captured.listTargetsInTransaction as YidaInitializationProducer['listTargetsInTransaction'] }
             }
@@ -424,9 +436,39 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
               const first = await stateRows()
               if (!first.result || !first.target) fail('CONFLICT')
               const sealed = producer()
-              if (!sealed.register || !sealed.list) fail('UNAVAILABLE')
+              if (verification) {
+                // Take the target lock before inspecting the slot-1 draft, in the same
+                // order as send selection. This also refuses unrelated target ids before
+                // the host supplies any material to the private verifier.
+                const rows = await trx.query(`SELECT target_ref FROM integration_yida_approved_target
+                  WHERE target_ref=$1 AND tenant_id=$2 AND owner_id=$3 AND workspace_id IS NULL
+                    AND status='manually_confirmed' AND evidence_version=1 FOR UPDATE`,
+                [verification.targetRef, actor.tenantId, actor.actorId])
+                if (rows.rows.length !== 1 || rows.rows[0].target_ref !== verification.targetRef) fail('CONFLICT')
+              }
               await validate(first.result, first.target,
                 draftView(await checked(() => sealed.inspect(trx, { operationId: id(first.result.operation_id) }))))
+              if (verification) {
+                if (!multiTargetOn() || !savedOn()) fail('DISABLED')
+                if (!sealed.verify) fail('UNAVAILABLE')
+                const saved = await checked(() => resolveSaved!(trx, actor.tenantId, verification.connectionId))
+                if (saved === null) fail('CONNECTION_REVOKED')
+                if (saved.connectionId !== verification.connectionId || !Number.isSafeInteger(saved.version)
+                  || saved.version < 1) fail('UNAVAILABLE')
+                if (draftAppType({ config: verification.config }) !== saved.appType) fail('APP_MISMATCH')
+                const version = saved.version
+                const proposal = Object.freeze({ targetRef: verification.targetRef, config: verification.config, material: saved.material,
+                  ...(Object.hasOwn(saved, 'organizationId') ? { organizationId: saved.organizationId } : {}) })
+                if (!multiTargetOn() || !savedOn()) fail('DISABLED')
+                const matches = await checked(() => sealed.verify!(trx, proposal))
+                if (!multiTargetOn() || !savedOn()) fail('DISABLED')
+                if (matches === false) fail('CONFLICT')
+                if (matches !== true) fail('UNAVAILABLE')
+                // Save re-reads this exact version under its own lock. Neither a
+                // material value nor a reusable verification permit leaves the host.
+                return Object.freeze({ connectionVersion: version })
+              }
+              if (!sealed.register || !sealed.list) fail('UNAVAILABLE')
               let registered: YidaTargetsView['registered'] = null
               if (mode === 'register' && input) {
                 if (input.commandId === commandId) fail('CONFLICT')
@@ -573,6 +615,9 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
     initialize(actor: YidaInitializationActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal?: AbortSignal } = {}) { return execute(actor, input, options, 'initialize') as Promise<YidaInitializationView> },
     createConnectionFromInitialized(actor: YidaInitializationActor, input: YidaCreateConnectionFromInitializedInput, options: { signal?: AbortSignal } = {}) {
       return execute(actor, input, options, 'saveConnection') as Promise<YidaSavedConnectionSummary>
+    },
+    verifyTargetConnection(actor: YidaInitializationActor, input: YidaVerifyTargetConnectionInput, options: { signal?: AbortSignal } = {}) {
+      return execute(actor, input, options, 'verifyTarget') as Promise<VerifiedConnection>
     },
     // Y2, multi-target switch ON only: list the anchor owner's targets / register one more (slot 2..16).
     targets(actor: YidaInitializationActor, options: { signal?: AbortSignal } = {}) { return execute(actor, undefined, options, 'targets') as Promise<YidaTargetsView> },

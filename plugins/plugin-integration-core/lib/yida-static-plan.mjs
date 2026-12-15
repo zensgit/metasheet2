@@ -183,6 +183,15 @@ function protocolCatalog(root, issues) {
   return catalog
 }
 
+// #7251: only a previously invalid v2 CREATE shape opts in. An explicitly mapped
+// idempotencyKey (including a single-key legacy form) still uses yida-protocol-v2.
+export const YIDA_SOURCE_IDENTITY_ALGORITHM = 'yida-source-identity-v1'
+export function yidaUsesSourceIdentity(config) {
+  return config.version === 2 && config.intent === 'create' && config.businessKey?.length === 1
+    && config.businessKey[0] === 'idempotencyKey' && config.emptyKeyFields?.length === 0
+    && !config.fieldMap.some(entry => entry.source === 'idempotencyKey')
+}
+
 function validateProtocolConfig(root) {
   const issues = []
   const { target, intent } = protocolHead(root, issues, 2)
@@ -221,11 +230,12 @@ function validateProtocolConfig(root) {
   }
 
   const rawKeys = dataArray(root.businessKey?.value, 8)
-  if (!rawKeys || rawKeys.length < 1 || new Set(rawKeys).size !== rawKeys.length
-    || rawKeys.some((key) => !validIdentifier(key) || !map.some((entry) => entry.source === key))) {
+  const rawEmptyKeys = dataArray(root.emptyKeyFields?.value, 8)
+  const sourceOnly = yidaUsesSourceIdentity({ version: 2, intent, businessKey: rawKeys, emptyKeyFields: rawEmptyKeys, fieldMap: map })
+  if (!sourceOnly && (!rawKeys || rawKeys.length < 1 || new Set(rawKeys).size !== rawKeys.length
+    || rawKeys.some((key) => !validIdentifier(key) || !map.some((entry) => entry.source === key)))) {
     issues.push(configIssue('CONFIG_KEY_INVALID', 'businessKey'))
   }
-  const rawEmptyKeys = dataArray(root.emptyKeyFields?.value, 8)
   if (!rawEmptyKeys || new Set(rawEmptyKeys).size !== rawEmptyKeys.length
     || rawEmptyKeys.some((key) => !rawKeys?.includes(key)
       || !map.some((entry) => entry.source === key && entry.type === 'string'
@@ -912,6 +922,11 @@ function transformBusinessKey(config, row) {
 
 function localBusinessKey(config, row) {
   if (config.version === 3) return transformBusinessKey(config, row)
+  // The server substitutes the creation identity digest before planning a bound send.
+  // A local example carries only a placeholder and cannot be selected for delivery.
+  if (yidaUsesSourceIdentity(config)) {
+    return JSON.stringify([YIDA_SOURCE_IDENTITY_ALGORITHM, config.target.appType, config.target.formUuid, row.idempotencyKey])
+  }
   if (config.version === 2) {
     const emptyKeys = new Set(config.emptyKeyFields)
     const pairs = config.businessKey.map((source) => {
@@ -934,6 +949,9 @@ function keyMissing(config, row, key) {
       : missing(keyValue)
   }
   const value = ownValue(row, key)
+  if (yidaUsesSourceIdentity(config)) {
+    return typeof value !== 'string' || !value || value.trim() !== value || CONTROL.test(value)
+  }
   if (config.version === 2 && config.emptyKeyFields.includes(key)) {
     return typeof value === 'string' && value !== '' && value.trim() === ''
   }

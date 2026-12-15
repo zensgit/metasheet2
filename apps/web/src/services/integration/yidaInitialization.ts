@@ -71,6 +71,8 @@ export interface YidaFormFieldDefinition {
   readonly label: string
   readonly componentName: string
   readonly parentId: string | null
+  /** Only a positive declaration is authoritative. Absence leaves the decision to the reviewer. */
+  readonly required?: true
 }
 /** Issue #7062: why DingTalk refused the field read; values-free (category, HTTP status, DingTalk code identifiers). */
 export type YidaFormReadRejectionCategory = 'permission_denied' | 'auth_failed' | 'invalid_request' | 'not_found'
@@ -265,13 +267,15 @@ function formRead(value: unknown, pairOutcome: unknown): NonNullable<YidaConnect
   const reason = withRejection ? rejection(row.rejection) : undefined
   const seen = new Set<string>()
   const fields = row.fields.map((item) => {
-    const field = object(item, ['fieldId', 'label', 'componentName', 'parentId'])
+    const field = object(item, ['fieldId', 'label', 'componentName', 'parentId'], ['required'])
+    if (Object.prototype.hasOwnProperty.call(field, 'required') && field.required !== true) invalid()
     if (typeof field.fieldId !== 'string' || !fieldIdPattern.test(field.fieldId) || seen.has(field.fieldId)
       || typeof field.componentName !== 'string' || !componentPattern.test(field.componentName)
       || typeof field.label !== 'string' || field.label.length > 256
       || (field.parentId !== null && (typeof field.parentId !== 'string' || !fieldIdPattern.test(field.parentId)))) invalid()
     seen.add(field.fieldId)
-    return Object.freeze({ fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId as string | null })
+    return Object.freeze({ fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId as string | null,
+      ...(field.required === true ? { required: true as const } : {}) })
   })
   return Object.freeze({ outcome: row.outcome as YidaFormReadOutcome, fields: Object.freeze(fields),
     ...(reason === undefined ? {} : { rejection: reason }) })
