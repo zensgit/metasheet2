@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 import qian_models as models
 from qian_semantics import (
     BOARD_LABELS, BRIEF_ACTIONS, PURCHASE_LABELS, VIEW_LABELS,
-    board_question, board_task, inference_prompt,
+    board_question, board_task, decode, inference_prompt,
 )
 
 
@@ -61,6 +61,31 @@ class Replay(unittest.TestCase):
 
 
 class Paraphrases(unittest.TestCase):
+    def test_english_operations_are_rejected_before_and_after_inference(self):
+        for verb in ['Clear', 'Reset', 'Uncheck', 'Untick', 'Undo', 'Toggle', 'Unset', 'Reopen',
+                     'Turn off', 'Wipe', 'Erase', 'Update', 'Revoke', 'Please tick']:
+            question = verb + ' all warehouse completion flags.'
+            with self.subTest(verb=verb):
+                self.assertEqual(suggest(question), 'clarify')
+                self.assertEqual(decode(*board_task(question), 'K'), 'clarify')
+        for q in ['Check whether the warehouse is marked complete.', 'Is the warehouse marked complete?']:
+            self.assertEqual(suggest(q), 'warehouse_status')
+            self.assertEqual(decode(*board_task(q), 'K'), 'warehouse_status')
+
+    def test_library_lookups_do_not_imply_creation(self):
+        for q in ['BOM 里的零件哪些在零件库里查不到？', '物料清单引用的零件在主档里哪些还没建档？']:
+            self.assertEqual(suggest(q), 'missing_components')
+        for q in ['把 BOM 在零件库里查不到的件建档。', '零件库里还差几个才够用？',
+                  '帮我把 BOM 没建档的子件建档', '外购那几笔现在订还是缓缓？']:
+            self.assertEqual(suggest(q), 'clarify')
+
+    def test_pull_up_is_a_read_verb_not_a_live_comparison(self):
+        self.assertEqual(suggest('Pull up the purchase lines marked incomplete.'), 'unfinished_purchases')
+        self.assertEqual(suggest('What changed between the last two live pulls?'), 'live_changes')
+        self.assertEqual(suggest('项目流转现在轮到谁接手？'), 'handoff_status')
+        self.assertEqual(suggest('前后这两拨备料数据有什么变化？'), 'clarify')
+        self.assertEqual(suggest('这两轮快照有什么变化？'), 'archive_changes')
+
     def test_contrast_pairs_keep_restrictions(self):
         raw = (ROOT / 'fixtures/qian-p43-contrast.json').read_bytes()
         self.assertEqual(hashlib.sha256(raw).hexdigest(), '40254a2971dd2eeacaaadee9820ff4fe148e0af78831a6c802cf447d532e98eb')

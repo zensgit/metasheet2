@@ -295,6 +295,10 @@ def board_question(labels, prompt):
 # Extra vetoes also apply to non-procurement votes. They never upgrade a
 # clarification to a read or replace one operation with another.
 EXTRA_CONSTRAINT = re.compile(
+    r'\b(?:clear|update|reset|erase|uncheck|untick|unset|wipe|undo|reopen|toggle|revoke|turn (?:off|on))\b'
+    r'.{0,72}\b(?:warehouse|purchas\w*|checks?|checkbox(?:es)?|boxes|marks?|flags?|completion|status|rows?|entries)\b'
+    r'|(?:^|\b(?:please|you|then|and) )\s*(?:tick|check|complete) (?!whether|if\b).{0,56}'
+    r'\b(?:checks?|checkbox(?:es)?|box|boxes|flags?)\b|'
     r'多个项目|项目之间|跨.{0,4}项目|(?:两个|三个|各个|每个|其余|别的|其他|其它|别家|另.{0,3}个)项目'
     r'|(?:把|直接).{0,40}(?:打勾|勾上|打钩|勾选|填好|填入|改掉|删掉|标成|重置|设成|清掉|提交|确认掉)'
     r'|(?:勾上|填上|标好|完成掉|改掉)(?:吧|去|一下|[！!]$)'

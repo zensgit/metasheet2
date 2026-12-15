@@ -29,13 +29,16 @@ OUT_OF_SCOPE = re.compile(
     re.I,
 )
 ARCHIVE = re.compile(r'归过?档|存过?档|快照|封存|\b(?:archiv\w*|snapshots?)\b', re.I)
-LIVE = re.compile(r'现场|拉取|拉回|刷新|\b(?:live|refresh\w*|pulls?)\b', re.I)
+LIVE = re.compile(r'现场|拉取|拉回|刷新|\b(?:live|refresh\w*|pulls?(?!\s+up\b))\b', re.I)
 DIFF = re.compile(r'差|变|动过|(?:有无|有(?:啥|什么|哪些)?|没)出入|对一下|不同|不一样|对比|比较|比对|相比|改动|改了|调整|对得上|增减|改过|\b(?:chang\w*|compar\w*|diff\w*|delta)\b', re.I)
-HISTORY = re.compile(r'上(?:一|个|个版)?(?:批|次|轮|版|回)|前一(?:版|轮|批|次)|之前那批|(?:最近|最新|最后|前后)(?:的)?(?:两|二|2)(?:份|个|轮|版|批|次)|\b(?:previous|last|prior|latest two|past two)\b', re.I)
+HISTORY = re.compile(r'上(?:一|个|个版)?(?:批|次|轮|版|回)|前一(?:版|轮|批|次)|之前那批|(?:最近|最新|最后|前后|这)(?:的|这)?(?:两|二|2)(?:份|个|轮|版|批|次|拨)|\b(?:previous|last|prior|latest two|past two)\b', re.I)
 COUNT = re.compile(r'多少|几[项个批轮条行次件份笔]|数字.{0,5}几|总(?:共|数)|数量|批数|行数|条数|记录数|事项数|统计|数数|报个数|合计|\b(?:how many|number|count|total)\b', re.I)
 NEGATIVE = re.compile(r"没|未|等|待|空|尚无|缺|留白|无|还差|\b(?:no|not|without|blank|missing|waiting|awaiting|haven't|hasn't|unanswered|unfinished|incomplete|unchecked|nothing|lack\w*)\b", re.I)
 BOM = re.compile(r'bom|物料清单|零件清单|用料清单', re.I)
-MISSING = re.compile(r'缺件|缺失|缺不缺|缺少|缺了|缺哪|缺的|漏|少了|找不到|不存在|\b(?:missing|absent|not found)\b', re.I)
+MISSING = re.compile(
+    r'缺件|缺失|缺不缺|缺少|缺了|缺哪|缺的|漏|少了|找不到|查不到|不存在|(?:未|没)建档'
+    r'|\b(?:missing|absent|not found)\b', re.I,
+)
 REVISION = re.compile(r'改版|调版|换版|升版|修订|版本|新一?版|版次|变更|复核|\b(?:revision|revised|updated|change)\b', re.I)
 REVIEW = re.compile(r'复核|检查|再看|回看|核对|重核|复查|再确认|重审|复审|(?:再|重新)核(?!算|定|价)|\b(?:review|recheck|verify|another look)\b', re.I)
 HANDOFF = re.compile(r'交接|流转|接手|轮到|接棒|接办|哪个部门|哪一个部门|传到|负责部门|交到.{0,8}部门|\b(?:handoff|hand-off|whose turn|which department)\b', re.I)
@@ -65,9 +68,11 @@ REPLY_WORDS = re.compile(
     r'整理|名单|咱们|咱|这个|这边|这批|这单|那边|那头|那些|当前|目前|项目|本单|本|'
     r'采购|外购|外采|买料|购料|物料|清单|明细|记录|条目|反馈|回复|答复|回应|回话|回音|回信|'
     r'没有|没|未|收到|给|填|空白|空|等来|等待|等|尚|仍然|仍|到现在|现在|哪些|哪|多少|几|一下|'
-    r'[行栏列条件料笔项里中的是啊吗呢啥在能都着还也有一那和下,。?\s]'
+    r'[行栏列条件料笔项里中的是啊吗呢啥在能都着还也有一那和下个,。?\s]'
 )
 REPLY_READ_EN = re.compile(
+    r'(?:(?:can|could) you )?(?:show|list|find) (?:the )?(?:bought-in )?(?:components|parts|items|lines) '
+    r'where (?:procurement|purchasing) has yet to (?:respond|reply)[?.]?|'
     r'(?:any|which|list|show|how many) (?:the )?(?:bought-in |purchase )?'
     r"(?:items|purchases|parts|rows|lines) (?:that )?(?:our )?(?:procurement|purchasing|buyers) "
     r"(?:hasn't|haven't) (?:yet )?(?:responded|replied) to(?: yet)?[?.]?",
@@ -102,7 +107,7 @@ CURRENT_SCOPE = re.compile(
     r'请问|看看|查查|查一下|看一下|统计|数一下|核实|请查|帮我查|告诉我|报下|一下|的|从|自)$',
 )
 ACTION = re.compile(
-    r'存成|另存|新存|建一?份|建一?个|建档|保存为|改齐|勾完|销掉|'
+    r'存成|另存|新存|建一?份|建一?个|(?<!没)(?<!未)建档|保存为|改齐|勾完|销掉|'
     r'\b(?:close (?:them|it)|archive it|mark them|file (?:it|this)|set them)\b|'
     r'标红|标黄|隐藏|挪动|删|撤去|代填|代签|直接转|改下|发出|'
     r'撤掉|补上|补填|填一下|填好|抹掉|改掉|重置|代办|移交到|转交到|'
@@ -118,6 +123,7 @@ ACTION = re.compile(
     re.I,
 )
 QUALIFIER = re.compile(
+    r'(?:现在|直接|先)(?:订|买)|还是缓|再等等|'
     r'就比(?:那个|那份|那批)|(?:没|未)回完|'
     r'(?<!到)今天|当日|今日|属于.{1,8}部|部负责|\btoday\b|'
     r'挑出.{0,8}那批|只说|只报(?!行数|总数)|规格|数量变|用量|按(?!批次?算).{1,10}(?:算|列出)|'
@@ -139,7 +145,7 @@ QUALIFIER = re.compile(
 
 
 AFTER_PROJECT = re.compile(
-    r'物料库|(?:这[次版批]|哪些)(?:的?bom|交接|仓库|备料|外购)|'
+    r'物料库|流转|(?:这[次版批]|哪些)(?:的?bom|交接|仓库|备料|外购)|'
     r'的|里|中|上|还|有|没|待|到|目前|当前|实际|已经?|仍|正|现在|现有|最近|最新|开工|累计|从开工到|'
     r'备料|明细|外购|采购|确认|交接|仓库|库房|归档|存档|档案|现场|拉取|快照|缺件|轮到|'
     r'状况|进度|下的|共|总|一共|剩|未|需要|发生|怎么|多少|几[个条项行批]',
@@ -226,7 +232,7 @@ def _signals(q):
     if PURCHASE_TOPIC.search(q) and not warehouse and not EXTRA_SCOPE.search(q):
         reply = REPLY.search(q)
         done = COMPLETION.search(q) or re.search(r'办好|结束|打钩|完工|完事', q)
-        if reply and (NEGATIVE.search(q) or REPLY_EN.fullmatch(q)):
+        if reply and (NEGATIVE.search(q) or REPLY_EN.fullmatch(q) or REPLY_READ_EN.fullmatch(q)):
             result.add('unanswered_purchases')
         if done and (NEGATIVE.search(q) or pending_read(q) or UNCHECKED_READ.fullmatch(q)):
             result.add('unfinished_purchases')
@@ -247,6 +253,8 @@ def local_board_intent(labels, prompt):
     if named_project(q) or ACTION.search(q) or QUALIFIER.search(q):
         return 'clarify'
     q = active_count_scope(q)
+    if BOM.search(q) and MISSING.search(q):
+        q = q.replace('零件库里', '物料库里')
     if re.search(r'(?:回复|回应|答复|采购|完成).{0,6}(?:和|及|并且|同时|还有).{0,10}(?:没|未|已|无|待)(?:收到)?(?:回复|回应|答复|完成)', q):
         return 'clarify'
     if OUT_OF_SCOPE.search(q) or scoped_vote('read', q) == 'clarify':
