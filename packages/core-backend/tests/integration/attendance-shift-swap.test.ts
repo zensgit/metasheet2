@@ -505,7 +505,10 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
     const prefix = `swap-api-${Date.now().toString(36)}`
     try {
       const pair = await seedSwapPair(prefix)
-      const approverToken = await mintToken(`${prefix}-approver`, 'attendance:approve,attendance:admin')
+      // #7134: the requester cannot decide their own swap, so another approver gives the final approval
+      // and is the one recorded as publishing the replacement assignments.
+      const approverId = `${prefix}-approver`
+      const approverToken = await mintToken(approverId, 'attendance:approve,attendance:admin')
       const requesterToken = await mintToken(pair.requester, 'attendance:read,attendance:write,attendance:approve')
       const counterpartyToken = await mintToken(pair.counterparty, 'attendance:read,attendance:write')
       const otherToken = await mintToken(`${prefix}-other`, 'attendance:read,attendance:write')
@@ -621,7 +624,7 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
         slot_index: 0,
         is_active: true,
         publish_status: 'published',
-        published_by: pair.requester,
+        published_by: approverId,
         producer_type: 'shift_swap',
         producer_ref_id: requestId,
         producer_run_id: requestId,
@@ -631,7 +634,7 @@ describeDb('shift-swap envelope and dedicated routes (real DB, route-level)', ()
         slot_index: 0,
         is_active: true,
         publish_status: 'published',
-        published_by: pair.requester,
+        published_by: approverId,
         producer_type: 'shift_swap',
         producer_ref_id: requestId,
         producer_run_id: requestId,
