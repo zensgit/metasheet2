@@ -568,6 +568,16 @@ describe('Yida connection test client: optional form-definition read', () => {
     fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await expect(client().observe()).resolves.toMatchObject({ formFieldsReadEnabled: true })
     fetchSpy.mockResolvedValueOnce(json({ ...ready(), formFieldsReadEnabled: 'true' })); await expect(client().observe()).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
   })
+  it('accepts only an explicit positive required marker and keeps absence distinct', async () => {
+    const value = client(); fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await value.observe()
+    const requiredField = { ...fields[0], required: true }
+    fetchSpy.mockResolvedValueOnce(json(view({ outcome: 'ok', fields: [requiredField] })))
+    expect((await value.testConnection(request())).formRead?.fields).toEqual([requiredField])
+    for (const required of [false, 1, 'true', null]) {
+      fetchSpy.mockResolvedValueOnce(json(view({ outcome: 'ok', fields: [{ ...fields[0], required }] })))
+      await expect(value.testConnection(request())).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
+    }
+  })
   it('sends exactly the named form and parses the closed formRead; the ready command is not consumed', async () => {
     const value = client(); fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await value.observe()
     fetchSpy.mockResolvedValueOnce(json(view({ outcome: 'ok', fields })))

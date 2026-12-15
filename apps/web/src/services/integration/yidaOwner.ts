@@ -1,5 +1,7 @@
 import { onAuthPrincipalChange, readAuthSessionSignature, readStoredToken, TOKEN_KEYS } from '../../composables/authPrincipal'
 import { EXPLICIT_SESSION_ORG_KEY } from '../../utils/explicitSessionOrg'
+import { registrationRows, targetConfig, type YidaTargetConfig, type YidaTargetDraftInput, type YidaTargetSave,
+  type YidaTargetSetting, type YidaTargetState } from './yidaTargetSettings'
 import { YIDA_SEND_REQUEST_MAX_BYTES } from './yidaSendBudget'
 
 export interface YidaOwnerDraftInput {
@@ -93,6 +95,8 @@ export interface YidaOwnerApproval {
 }
 export type YidaOwnerDeliveryStatus = 'prepared' | 'dispatching' | 'acknowledged' | 'outcome_unknown' | 'not_sent'
 export interface YidaOwnerObservation {
+  /** Present only when the server has proof that a prepared delivery failed before creation. */
+  readonly retryAvailable?: true
   readonly approval: YidaOwnerApproval
   readonly delivery: Readonly<{ id: string; status: YidaOwnerDeliveryStatus; durable: true }> | null
 }
@@ -140,7 +144,9 @@ const errorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze
   // Y2 target list and sheet/view source.
   YIDA_INITIALIZATION_INPUT: [400], YIDA_INITIALIZATION_DENIED: [403], YIDA_INITIALIZATION_DISABLED: [403],
   YIDA_INITIALIZATION_CONFLICT: [409], YIDA_INITIALIZATION_CANCELLED: [409], YIDA_INITIALIZATION_INACTIVE: [503],
-  YIDA_INITIALIZATION_UNAVAILABLE: [503],
+  YIDA_INITIALIZATION_UNAVAILABLE: [503], YIDA_INITIALIZATION_APP_MISMATCH: [409],
+  YIDA_INITIALIZATION_CONNECTION_REVOKED: [409], YIDA_INITIALIZATION_FORM_READ_REQUIRED: [409],
+  YIDA_INITIALIZATION_ENCRYPTION_NOT_READY: [503], YIDA_CONNECTION_TEST_DISABLED: [403],
   YIDA_SHEET_SOURCE_INPUT: [400], YIDA_SHEET_SOURCE_DENIED: [403], YIDA_SHEET_SOURCE_NOT_FOUND: [404],
   YIDA_SHEET_SOURCE_LIMIT: [422], YIDA_SHEET_SOURCE_UNSUPPORTED: [422], YIDA_SHEET_SOURCE_UNAVAILABLE: [503],
 })
@@ -187,7 +193,26 @@ function targetList(value: unknown): readonly YidaOwnerTarget[] {
     previous = slot
     return Object.freeze({ slot, targetRef: uuid(target.targetRef), appType: canonical(target.appType), formUuid: canonical(target.formUuid) })
   })
+  if (new Set(targets.map(item => item.targetRef)).size !== targets.length) invalid()
   return Object.freeze(targets)
+}
+function targetSetting(value: unknown, expectedSheet: string): YidaTargetSetting {
+  const row = object(value, ['sheetId', 'targetRef', 'version', 'name', 'enabled', 'config', 'columns', 'connectionId'], ['viewId'])
+  const config = targetConfig(row.config)
+  const sheetId = canonical(row.sheetId)
+  if (!config || sheetId !== expectedSheet || Array.from(canonical(row.name)).length > 64) invalid()
+  const { columns } = sheetSource({ kind: 'sheet', sheetId, columns: row.columns })
+  if (columns.length !== config.fieldMap.length || new Set(columns.map(col => col.source)).size !== columns.length
+    || new Set(columns.map(col => col.fieldId)).size !== columns.length
+    || columns.some(col => col.source === 'idempotencyKey' || !config.fieldMap.some(entry => entry.source === col.source))) invalid()
+  return Object.freeze({ sheetId, targetRef: uuid(row.targetRef), version: integer(row.version, 1, 2147483647),
+    name: canonical(row.name), enabled: boolean(row.enabled), config, columns, connectionId: uuid(row.connectionId),
+    ...(Object.prototype.hasOwnProperty.call(row, 'viewId') ? { viewId: canonical(row.viewId) } : {}) })
+}
+function changedSetting(value: unknown, body: YidaTargetState): YidaTargetSetting {
+  const setting = targetSetting(value, body.sheetId)
+  if (setting.targetRef !== body.targetRef || setting.enabled !== body.enabled || setting.version !== body.expectedVersion + 1) invalid()
+  return setting
 }
 function sheetSource(value: unknown): YidaOwnerSheetSource {
   const row = object(value, ['kind', 'sheetId', 'columns'], ['viewId'])
@@ -260,7 +285,7 @@ function approvalResult(value: unknown): YidaOwnerApprovalResult {
   return Object.freeze({ ...approval(metadata), reused: boolean(reused) })
 }
 function observation(value: unknown, grantId: string): YidaOwnerObservation {
-  const row = object(value, ['approval', 'delivery']), metadata = approval(row.approval)
+  const row = object(value, ['approval', 'delivery'], ['retryAvailable']), metadata = approval(row.approval)
   if (metadata.grantId !== grantId) invalid()
   let delivery: YidaOwnerObservation['delivery'] = null
   if (row.delivery !== null) {
@@ -269,13 +294,17 @@ function observation(value: unknown, grantId: string): YidaOwnerObservation {
     delivery = Object.freeze({ id: uuid(item.id), status: item.status as YidaOwnerDeliveryStatus, durable: true })
   }
   if ((metadata.ledgerId === null) !== (delivery === null) || (delivery && delivery.id !== metadata.ledgerId)) invalid()
-  return Object.freeze({ approval: metadata, delivery })
+  if (Object.prototype.hasOwnProperty.call(row, 'retryAvailable') && (row.retryAvailable !== true || delivery?.status !== 'prepared'
+      || metadata.revoked || metadata.status !== 'admitted')) invalid()
+  return Object.freeze({ approval: metadata, delivery, ...(row.retryAvailable === true ? { retryAvailable: true as const } : {}) })
 }
 function submission(value: unknown, grantId: string): YidaOwnerSubmission {
-  const row = object(value, ['approval', 'delivery', 'reused', 'status', 'externalWriteAttempted', 'businessVerified', 'durable'])
+  const row = object(value, ['approval', 'delivery', 'reused', 'status', 'externalWriteAttempted', 'businessVerified', 'durable'], ['retryAvailable'])
   if (![...deliveryStates, 'state_unconfirmed', 'not_started'].includes(String(row.status)) || typeof row.status !== 'string'
     || row.businessVerified !== false || (row.reused === true && row.externalWriteAttempted !== false)) invalid()
-  return Object.freeze({ ...observation({ approval: row.approval, delivery: row.delivery }, grantId), reused: boolean(row.reused),
+  const { approval: metadata, delivery, retryAvailable } = row
+  if (Object.prototype.hasOwnProperty.call(row, 'retryAvailable') && (row.status !== 'prepared' || row.durable !== true || row.externalWriteAttempted !== false || retryAvailable !== true)) invalid()
+  return Object.freeze({ ...observation({ approval: metadata, delivery, ...(retryAvailable ? { retryAvailable } : {}) }, grantId), reused: boolean(row.reused),
     status: row.status as YidaOwnerSubmission['status'], externalWriteAttempted: boolean(row.externalWriteAttempted), businessVerified: false, durable: boolean(row.durable) })
 }
 
@@ -358,7 +387,7 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
       if (!response.ok) {
         const error = object(envelope.error, ['code'])
         if (typeof error.code !== 'string' || !Object.prototype.hasOwnProperty.call(errorStatuses, error.code) || !errorStatuses[error.code].includes(response.status)) invalid()
-        if (error.code === 'YIDA_OWNER_HTTP_DENIED') invalidate(error.code)
+        if (error.code === 'YIDA_OWNER_HTTP_DENIED' || error.code === 'YIDA_INITIALIZATION_DENIED') invalidate(error.code)
         throw new YidaOwnerClientError(error.code)
       }
       if (response.status !== status) invalid()
@@ -392,6 +421,72 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
     /** Y2: the owner's targets; the server answers the generic 404 NOT_FOUND while its switch is off. */
     targets(signal?: AbortSignal): Promise<readonly YidaOwnerTarget[]> {
       return request('/targets', 'GET', 200, targetList, undefined, signal)
+    },
+    registerTarget(input: { commandId: string; connectionId: string; reviewRef: string; config: YidaTargetConfig }, signal?: AbortSignal) {
+      const body = checkedInput(() => {
+        const row = object(input, ['commandId', 'connectionId', 'reviewRef', 'config'])
+        const commandId = uuid(row.commandId), config = targetConfig(row.config)
+        if (!config || config.businessKey.length !== 1 || config.businessKey[0] !== 'idempotencyKey'
+          || config.fieldMap.some(field => field.source === 'idempotencyKey')) invalid()
+        return { commandId, connectionId: uuid(row.connectionId), attestation: { kind: 'owner-reviewed-target', reviewRef: canonical(row.reviewRef) },
+          draft: { config, rowsText: registrationRows(config, commandId), allocation: { mode: 'original' } } }
+      })
+      return request('/targets', 'POST', 201, value => {
+        const targets = targetList(value)
+        const made = object((value as Row).registered, ['commandId', 'slot', 'targetRef', 'draft'])
+        const target = targets.find(t => t.targetRef === made.targetRef && t.slot === made.slot)
+        if (!target || target.slot < 2 || made.commandId !== body.commandId || target.appType !== body.draft.config.target.appType
+          || target.formUuid !== body.draft.config.target.formUuid || draft(made.draft).rowCount !== 1) invalid()
+        return { targets, target }
+      }, body, signal)
+    },
+    listSettings(sheetId: string, signal?: AbortSignal): Promise<readonly YidaTargetSetting[]> {
+      const body = checkedInput(() => ({ sheetId: canonical(sheetId) }))
+      return request('/target-settings/list', 'POST', 200, value => {
+        const { settings } = object(value, ['settings'])
+        if (!Array.isArray(settings) || settings.length > 16) invalid()
+        const rows = settings.map(item => targetSetting(item, body.sheetId))
+        if (new Set(rows.map(item => item.targetRef)).size !== rows.length) invalid()
+        return Object.freeze(rows)
+      }, body, signal)
+    },
+    saveSetting(input: YidaTargetSave, signal?: AbortSignal): Promise<YidaTargetSetting> {
+      const body = checkedInput(() => {
+        const { expectedVersion, confirmRequired, ...base } = object(input, ['sheetId', 'targetRef', 'name', 'enabled', 'config',
+          'columns', 'connectionId', 'expectedVersion', 'confirmRequired'], ['viewId'])
+        if (confirmRequired !== true) invalid()
+        const { version: _version, ...setting } = targetSetting({ ...base, version: 1 }, canonical(base.sheetId))
+        return { ...setting, expectedVersion: integer(expectedVersion, 0, 2147483646), confirmRequired: true }
+      })
+      return request('/target-settings/save', 'POST', 200, value => {
+        const setting = changedSetting(value, body)
+        if (setting.connectionId !== body.connectionId || setting.name !== body.name || setting.viewId !== body.viewId
+          || setting.config.target.appType !== body.config.target.appType || setting.config.target.formUuid !== body.config.target.formUuid) invalid()
+        return setting
+      }, body, signal)
+    },
+    setSettingState(input: YidaTargetState, signal?: AbortSignal): Promise<YidaTargetSetting> {
+      const body = checkedInput(() => {
+        const row = object(input, ['sheetId', 'targetRef', 'enabled', 'expectedVersion'])
+        return { sheetId: canonical(row.sheetId), targetRef: uuid(row.targetRef), enabled: boolean(row.enabled),
+          expectedVersion: integer(row.expectedVersion, 1, 2147483646) }
+      })
+      return request('/target-settings/state', 'POST', 200, value => changedSetting(value, body), body, signal)
+    },
+    settingDraft(input: YidaTargetDraftInput, signal?: AbortSignal): Promise<YidaOwnerDraft | null> {
+      const body = checkedInput(() => {
+        const row = object(input, ['sheetId', 'targetRef', 'version', 'recordId'])
+        return { sheetId: canonical(row.sheetId), targetRef: uuid(row.targetRef), version: integer(row.version, 1, 2147483647),
+          recordId: canonical(row.recordId) }
+      })
+      return request('/target-settings/draft', 'POST', 200, value => {
+        const result = object(value, ['matched', 'draft'])
+        if (boolean(result.matched) !== (result.draft !== null)) invalid()
+        if (!result.matched) return null
+        const planned = draft(result.draft)
+        if (planned.rowCount !== 1) invalid()
+        return planned
+      }, body, signal)
     },
     preview(input: YidaOwnerSelection, signal?: AbortSignal): Promise<YidaOwnerPreview> {
       const body = checkedInput(() => selection(input))
@@ -427,6 +522,14 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
         if (result.grantId !== id) invalid()
         return result
       }, {}, signal)
+    },
+    retry(input: YidaOwnerSubmissionInput & { acknowledgeOnce: true }, signal?: AbortSignal): Promise<YidaOwnerSubmission> {
+      const body = checkedInput(() => {
+        const row = object(input, ['grantId', 'submissionId', 'acknowledgeOnce'])
+        if (row.acknowledgeOnce !== true) invalid()
+        return { grantId: uuid(row.grantId), submissionId: uuid(row.submissionId), acknowledgeOnce: true }
+      })
+      return request('/submissions/retry', 'POST', 200, value => submission(value, body.grantId), body, signal, SUBMISSION_TIMEOUT_MS)
     },
     submit(input: YidaOwnerSubmissionInput, signal?: AbortSignal): Promise<YidaOwnerSubmission> {
       const body = checkedInput(() => { const row = object(input, ['grantId', 'submissionId']); return { grantId: uuid(row.grantId), submissionId: uuid(row.submissionId) } })

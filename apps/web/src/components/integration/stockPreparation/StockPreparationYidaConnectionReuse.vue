@@ -1,12 +1,12 @@
 <template>
   <fieldset v-if="enabled" class="yida-reuse" data-testid="sp-yida-reuse" :disabled="locked">
-    <legend>在同一宜搭应用中复用连接</legend>
-    <p>选择已保存的连接即可读取另一张表。这里不会修改原表配置、启用新表或发送业务数据。</p>
+    <legend>{{ forTarget ? '连接与字段目录' : '在同一宜搭应用中复用连接' }}</legend>
+    <p v-if="!forTarget">选择已保存的连接即可读取另一张表。这里不会修改原表配置、启用新表或发送业务数据。</p>
     <div class="yida-reuse__row">
       <label>应用连接
         <select v-model="selectedId" data-testid="sp-yida-reuse-select" :disabled="!listed || changing">
           <option value="">请选择连接</option>
-          <option v-for="item in connections" :key="item.connectionId" :value="item.connectionId">
+          <option v-for="item in choices" :key="item.connectionId" :value="item.connectionId">
             {{ item.name }} · {{ item.appType }} · {{ item.appKeyHint }}
           </option>
         </select>
@@ -14,7 +14,7 @@
       <button type="button" data-testid="sp-yida-reuse-reload" :disabled="!!pending" @click="reload">刷新连接列表</button>
     </div>
     <p v-if="pending === 'list'" role="status">正在读取连接列表…</p>
-    <p v-else-if="listed && !connections.length">尚无可用连接。可从已启用的第一张表单创建连接。</p>
+    <p v-else-if="listed && !choices.length">尚无可用连接。可从已启用的第一张表单创建连接。</p>
     <details v-if="listed" :open="!connections.length" data-testid="sp-yida-reuse-create">
       <summary>从已启用表单创建命名连接</summary>
       <p>沿用第一张表单在服务器保存的应用凭据和默认执行人。创建后，同一组织内有权限的人员可以选择此连接。</p>
@@ -36,23 +36,23 @@
       <p data-testid="sp-yida-reuse-summary">应用 {{ selected.appType }} · 所属组织 {{ selected.organizationId ?? '未提供' }} · 默认执行人 {{ selected.executorHint }}</p>
       <p v-if="!canRead" data-testid="sp-yida-reuse-disabled">需要同时开启“测试连接”和“读取表单字段”才能读取新表。</p>
       <div v-else class="yida-reuse__row">
-        <label>同一应用下的新表单 ID
-          <input v-model.trim="formUuid" data-testid="sp-yida-reuse-form" maxlength="128" autocomplete="off" :disabled="changing">
+        <label>{{ preset ? "已登记的表单 ID" : "同一应用下的新表单 ID" }}
+          <input v-model.trim="formUuid" data-testid="sp-yida-reuse-form" maxlength="128" autocomplete="off" :disabled="changing || !!preset">
         </label>
         <button type="button" data-testid="sp-yida-reuse-read" :disabled="!mayRead" @click="readForm">
-          {{ pending === 'read' ? '读取中…' : '测试连接并读取新表字段' }}
+          {{ pending === 'read' ? '读取中…' : '测试连接并读取表单字段' }}
         </button>
       </div>
       <p v-if="formUuid && !formValid">表单 ID 只能包含英文字母、数字、下划线或短横线。</p>
     </template>
     <p v-if="error" role="alert" data-testid="sp-yida-reuse-error">{{ error }}</p>
-    <section v-if="fields" data-testid="sp-yida-reuse-catalog">
+    <section v-if="fields && !forTarget" data-testid="sp-yida-reuse-catalog">
       <p role="status">新表 {{ formUuid }} 共 {{ fields.length }} 个字段。下方映射仅供本次核对，切换连接或表单后清空。</p>
       <table v-if="fields.length">
         <thead><tr><th>宜搭字段</th><th>组件 ID</th><th>类型</th><th>对应的备料字段</th></tr></thead>
         <tbody>
           <tr v-for="field in fields" :key="field.fieldId">
-            <td>{{ field.label || '未命名' }}</td><td>{{ field.fieldId }}</td><td>{{ yidaComponentLabel(field.componentName) }}</td>
+            <td>{{ field.label || '未命名' }}{{ field.required ? '（必填）' : '' }}</td><td>{{ field.fieldId }}</td><td>{{ yidaComponentLabel(field.componentName) }}</td>
             <td>
               <select
                 v-if="field.parentId === null && yidaControlOf(field.componentName)" v-model="mapping[field.fieldId]"
@@ -79,6 +79,8 @@ const props = defineProps<{
   state: YidaInitializationState
   sessionClient: () => ReturnType<typeof createYidaInitializationClient>
   locked?: boolean
+  forTarget?: boolean
+  preset?: { appType: string; formUuid: string; connectionId?: string }
 }>()
 type Catalog = Readonly<{ connectionId: string; appType: string; formUuid: string; fields: readonly YidaFormFieldDefinition[] }>
 const emit = defineEmits<{ 'catalog-change': [catalog: Catalog | null] }>()
@@ -86,7 +88,8 @@ const enabled = computed(() => props.state.status === 'initialized' && props.sta
 const canRead = computed(() => props.state.connectionTestEnabled && props.state.formFieldsReadEnabled)
 const connections = shallowRef<readonly YidaSavedConnection[]>([])
 const listed = ref(false), selectedId = ref(''), name = ref(''), confirmed = ref(false), formUuid = ref('')
-const selected = computed(() => connections.value.find(item => item.connectionId === selectedId.value))
+const choices = computed(() => connections.value.filter(item => !props.preset || item.appType === props.preset.appType))
+const selected = computed(() => choices.value.find(item => item.connectionId === selectedId.value))
 const duplicate = computed(() => connections.value.some(item => item.name === name.value.trim()))
 const nameValid = computed(() => validYidaConnectionName(name.value.trim()) && !duplicate.value)
 const formValid = computed(() => /^[A-Za-z0-9_-]{1,128}$/u.test(formUuid.value))
@@ -116,7 +119,7 @@ function resetSelection() {
   notice.value = ''; error.value = ''; clearCatalog()
 }
 watch(name, () => { confirmed.value = false }, { flush: 'sync' })
-watch(selectedId, () => { formUuid.value = ''; confirmed.value = false; notice.value = '' }, { flush: 'sync' })
+watch(selectedId, () => { formUuid.value = props.preset?.formUuid ?? ''; confirmed.value = false; notice.value = '' }, { flush: 'sync' })
 watch([selectedId, formUuid], () => { clearCatalog(); error.value = '' }, { flush: 'sync' })
 watch(() => props.state, () => {
   controller?.abort()
@@ -167,6 +170,9 @@ async function reload() {
   resetSelection(); connections.value = []; listed.value = false
   await perform('list', signal => props.sessionClient().listConnections(signal), list => {
     connections.value = list; listed.value = true
+    const preset = props.preset
+    if (preset) selectedId.value = (preset.connectionId ? choices.value.find(item => item.connectionId === preset.connectionId)
+      : choices.value.length === 1 ? choices.value[0] : undefined)?.connectionId ?? ''
   })
 }
 async function save() {
@@ -175,8 +181,10 @@ async function save() {
   confirmed.value = false
   await perform('save', signal => props.sessionClient().saveConnectionFromInitialized(input, signal), item => {
     connections.value = [item, ...connections.value.filter(existing => existing.connectionId !== item.connectionId)]
-    selectedId.value = item.connectionId; formUuid.value = ''; name.value = ''
-    notice.value = `已选择连接「${item.name}」，可填写新表单 ID。`
+    name.value = ''
+    if (!choices.value.includes(item)) { notice.value = '已创建连接，但与当前目标应用不符。'; return }
+    selectedId.value = item.connectionId; formUuid.value = props.preset?.formUuid ?? ''
+    notice.value = props.preset ? `已选择连接「${item.name}」。` : `已选择连接「${item.name}」，可填写新表单 ID。`
   })
 }
 async function readForm() {
@@ -192,19 +200,21 @@ async function readForm() {
       return
     }
     fields.value = result.formRead.fields
-    const matches = defaultMappingRows(fields.value)
-    mapping.value = Object.fromEntries(fields.value.map(field => [field.fieldId, matches.find(row => row.target === field.fieldId)?.source ?? '']))
+    if (!props.forTarget) {
+      const matches = defaultMappingRows(fields.value)
+      mapping.value = Object.fromEntries(fields.value.map(field => [field.fieldId, matches.find(row => row.target === field.fieldId)?.source ?? '']))
+    }
     emit('catalog-change', { ...target, fields: fields.value })
   })
 }
 </script>
 
 <style scoped>
-.yida-reuse { display: grid; gap: 12px; min-width: 0; padding: 16px; border: 1px solid var(--ms-border-light); border-radius: 8px; }
+.yida-reuse { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--ms-border-light); border-radius: 8px; }
 .yida-reuse legend { font-weight: 600; }
-.yida-reuse p { margin: 0; }
+.yida-reuse p { margin: 0; overflow-wrap: anywhere; }
 .yida-reuse__row { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
-.yida-reuse__row label { display: grid; gap: 4px; flex: 1 1 240px; min-width: 0; }
+.yida-reuse__row label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; flex: 1 1 240px; min-width: 0; }
 .yida-reuse input, .yida-reuse select { max-width: 100%; }
 .yida-reuse summary { cursor: pointer; }
 .yida-reuse details[open] { display: grid; gap: 10px; }

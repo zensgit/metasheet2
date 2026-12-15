@@ -19,6 +19,13 @@ import { provisionYidaInitializationAnchor, type YidaInitializationDatabase } fr
 import { createYidaConnectionTestRuntime, type YidaConnectionTestRuntimeBinding } from '../../src/integration/yida-connection-test-runtime'
 import { createYidaInitializationRuntime, type YidaInitializationRuntimeBinding } from '../../src/integration/yida-initialization-runtime'
 import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime } from '../../src/integration/yida-saved-connection-runtime'
+import { createYidaOwnerRuntime, type YidaOwnerRuntimeBinding } from '../../src/integration/yida-owner-runtime'
+import { checkYidaSetting, createYidaTargetSettings } from '../../src/integration/yida-target-settings'
+import type { YidaSheetSourceDependencies } from '../../src/integration/yida-sheet-source'
+import { YIDA_GENERATED_LAYOUT_UP_SQL } from '../../src/db/migrations/zzzz20261108120000_create_integration_yida_generated_layout'
+import { YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL } from '../../src/db/migrations/zzzz20261126202000_pin_yida_ack_business_timezone'
+import { YIDA_TARGET_SETTINGS_UP_SQL } from '../../src/db/migrations/zzzz20261215110000_create_integration_yida_target_settings'
+import { YIDA_SEND_RETRY_EVENTS_UP_SQL } from '../../src/db/migrations/zzzz20261215120000_create_integration_yida_send_retry_events'
 import { YIDA_MULTI_TARGET_UP_SQL } from '../../src/db/migrations/zzzz20261103130000_add_integration_yida_multi_target_slots'
 import { YIDA_SAVED_CONNECTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections'
 import { YIDA_SAVED_CONNECTION_ORGANIZATION_UP_SQL } from '../../src/db/migrations/zzzz20261205100000_allow_integration_yida_saved_connection_without_organization'
@@ -60,6 +67,33 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
   let example: () => { config: unknown; text: string }
   let principal: { actorId: string; tenantId: string } = owner
   let enablement: unknown = 'false', tokenOutcome: 'ok' | 'reject' | 'unreachable' = 'ok'
+  const components = Array.from({ length: 5 }, (_, i) => ({
+    fieldId: 'textField_col' + i, label: '列' + (i + 1), componentName: 'TextField', required: i === 0,
+  }))
+  const columns = ['projectNo', 'componentCode', 'componentName', 'specification', 'material']
+    .map((source, i) => ({ fieldId: 'source' + i, source }))
+  const fields = [...columns.map(c => ({ id: c.fieldId, type: 'string' })),
+    { id: 'line', type: 'string', property: { stockPreparation: { key: true } } }]
+  const delivered: Row[] = []
+  let multi = false, readable = true, sheetLive = true
+  const sheetId = 'synthetic-sheet'
+  const sheet: YidaSheetSourceDependencies = {
+    async resolveAccess() { return { userId: principal.actorId, isAdminRole: false, canRead: true, canExport: true, live: sheetLive,
+      bounded: false, capabilities: {} } },
+    async resolveProjectSheet(_req, id) { return id === sheetId ? { projectNo: 'project' } : null },
+    async loadFields() { return fields },
+    async readableFieldIds() { return new Set(fields.filter(f => f.id !== 'line' || readable).map(f => f.id)) },
+    async loadView(id) {
+      if (id !== 'synthetic-view') return null
+      return { sheetId, filterInfo: (await admin.query('SELECT filter_info FROM meta_views WHERE id=$1', [id])).rows[0].filter_info }
+    },
+    async loadRecords() { throw new Error('MUST_NEVER_EXPAND_SELECTION') },
+    async loadRecord(id, recordId) { return (await admin.query('SELECT id,data FROM meta_records WHERE sheet_id=$1 AND id=$2', [id, recordId])).rows },
+    async readableRecordIds(_sheet, _user, _role, ids) { return new Set(ids.filter(id => id !== 'blocked')) },
+    filter: { parse: value => value, leaves: () => [{ fieldId: 'source0' }], prune: node => node,
+      evaluate: (_node, check) => check({ fieldId: 'source0' }), leafMatches: (_type, value) => value === 'project',
+      effectiveType: field => field.type },
+  }
   let savedEnabled = false
   const fieldReads: URL[] = []
   const stops: Array<() => Promise<void>> = [], sql: string[] = [], tokenBodies: Row[] = [], foreignFetch: string[] = []
@@ -77,7 +111,12 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       && init?.method === 'GET' && init.redirect === 'error' && init.body == null
       && new Headers(init.headers).get('x-acs-dingtalk-access-token') === 'synthetic-probe-access-token') {
       fieldReads.push(endpoint)
-      return new Response(JSON.stringify({ success: true, result: secondFields.map(field => ({ ...field, behavior: 'NORMAL' })) }))
+      return new Response(JSON.stringify({ success: true, result: (multi ? components : secondFields).map(field => ({ ...field, behavior: 'NORMAL' })) }))
+    }
+    if (multi && String(url) === 'https://api.dingtalk.com/v1.0/yida/forms/instances' && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body))
+      delivered.push({ form: body.formUuid, values: JSON.parse(body.formDataJson) })
+      return new Response(JSON.stringify({ result: 'synthetic-instance' }), { status: 201 })
     }
     if (String(url) !== DINGTALK_OAUTH_ENDPOINT || init?.method !== 'POST' || init.redirect !== 'error') { foreignFetch.push('unexpected'); throw new Error('SYNTHETIC_UNEXPECTED_FETCH') }
     tokenBodies.push(JSON.parse(String(init.body)) as Row)
@@ -92,7 +131,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       await client.query("SET statement_timeout = '10s'")
       await client.query('BEGIN'); sql.push('BEGIN')
       await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
-      const result = await work({ async query(text, params) { sql.push(text); const r = await client.query(text, params); return { rows: r.rows, rowCount: r.rowCount } } })
+      const result = await work({ async query(text, params) { sql.push(text); const r = await client.query(multi ? text.replaceAll('public.', ident(schema) + '.') : text, params); return { rows: r.rows, rowCount: r.rowCount } } })
       await client.query('COMMIT'); committed = true; sql.push('COMMIT')
       return result
     } catch (error) { if (!committed) await client.query('ROLLBACK'); throw error } finally { client.release() }
@@ -106,7 +145,8 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
   }
   async function start() {
     const savedSwitch = () => savedEnabled ? 'true' : 'false'
-    const shared = { database, readSavedConnectionsEnablement: savedSwitch, readFormFieldsEnablement: savedSwitch,
+    const multiSwitch = () => multi ? 'true' : 'false'
+    const shared = { database, readMultiTargetEnablement: multiSwitch, readSavedConnectionsEnablement: savedSwitch, readFormFieldsEnablement: savedSwitch,
       resolveSavedConnection: createYidaSavedConnectionResolver(security) }
     const probeRuntime = createYidaConnectionTestRuntime({ ...shared, fetch: syntheticFetch, readEnablement: () => enablement })
     const probeRegistration = await probeRuntime.createPluginCapability().activate(createProbeBinding())
@@ -127,8 +167,28 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     app.use(PREFIX, yidaOwnerNoStoreMiddleware, yidaOwnerJsonOnlyMiddleware, express.json({ limit: '64kb', strict: true }))
     // The authenticated principal, injected where the host's JWT middleware would have set it.
     app.use((req, _res, next) => { Object.assign(req, { user: { id: principal.actorId }, authenticatedTenantId: principal.tenantId }); next() })
-    app.use(PREFIX, createIntegrationYidaOwnerRouter({ sendEnabled: () => false } as unknown as YidaOwnerHttpPort,
-      initRuntime, probeRuntime, undefined, undefined, savedRuntime))
+    let send = { sendEnabled: () => false } as unknown as YidaOwnerHttpPort
+    if (multi) {
+      const lib = path.join(root, 'plugins/plugin-integration-core/lib')
+      const createBinding = (await importNative(pathToFileURL(path.join(lib, 'yida-owner-runtime-factory.mjs')).href))
+        .createYidaOwnerRuntimeBinding as (deps: unknown) => YidaOwnerRuntimeBinding
+      type Query = (text: string, params?: unknown[]) => Promise<unknown[]>
+      const db = requireCjs(path.join(lib, 'db.cjs')).createDb({ database: {
+        query: (text: string, params?: unknown[]) => database.transaction(async trx => (await trx.query(text, params)).rows),
+        transaction: (work: (trx: { query: Query }) => Promise<unknown>) =>
+          database.transaction(trx => work({ query: async (text, params) => (await trx.query(text, params)).rows })),
+      } })
+      const runtime = createYidaOwnerRuntime({ database, security, fetch: syntheticFetch, readEnablement: multiSwitch,
+        readMultiTargetEnablement: multiSwitch, checkSetting: checkYidaSetting,
+        reauthorizeSourceBinding: async () => Object.freeze({ authorized: readable }) })
+      const registration = await runtime.createPluginCapability().activate(createBinding({ db, security }))
+      stops.push(() => runtime.stop(), () => registration.stop())
+      send = runtime
+    }
+    app.use(PREFIX, createIntegrationYidaOwnerRouter(send, initRuntime, probeRuntime, sheet, undefined, savedRuntime, undefined,
+      createYidaTargetSettings({ database, enabled: () => multi, resolveSavedConnection: shared.resolveSavedConnection,
+        verifyTargetConnection: (actor, input, options) => initRuntime.verifyTargetConnection(actor, input, options),
+        hasVerifiedFormRead: (actor, input) => probeRuntime.hasVerifiedFormRead(actor, input, true) })))
     server = createServer(app)
     await new Promise<void>(resolve => server!.listen({ port: 0, host: '127.0.0.1' }, () => resolve()))
     return { initRuntime }
@@ -224,7 +284,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     }
     sql.length = 0; tokenBodies.length = 0; foreignFetch.length = 0; logs.length = 0
     principal = owner; enablement = 'false'; tokenOutcome = 'ok'
-    savedEnabled = false; fieldReads.length = 0
+    savedEnabled = false; fieldReads.length = 0; multi = false; readable = true; sheetLive = true; delivered.length = 0
   }, 30000)
   afterEach(async () => {
     for (const stop of stops.splice(0)) await stop()
@@ -302,6 +362,131 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     denied(await probe(anchor.commandId), 409, 'YIDA_CONNECTION_TEST_CONFLICT')
     expect(tokenBodies).toEqual([]); expect(await counts()).toEqual(sealed)
   })
+
+  it('#7251: registers B, saves its five fields, intersects one selected row, invalidates stale grants and retries B only', async () => {
+    multi = true
+    await admin.query(readFileSync(path.join(root, 'packages/core-backend/migrations/087_create_integration_stock_prep_project_target.sql'), 'utf8'))
+    await admin.query(YIDA_TARGET_SETTINGS_UP_SQL.replaceAll('public.', ident(schema) + '.'))
+    await admin.query(YIDA_SEND_RETRY_EVENTS_UP_SQL)
+    await admin.query(YIDA_GENERATED_LAYOUT_UP_SQL)
+    await admin.query(YIDA_ACK_BUSINESS_TIMEZONE_UP_SQL)
+    await admin.query(`CREATE TABLE meta_views(id text PRIMARY KEY,sheet_id text,filter_info jsonb);
+      CREATE TABLE meta_records(id text PRIMARY KEY,sheet_id text,data jsonb);
+      CREATE TABLE subject_authorization_versions(subject_id text PRIMARY KEY,version bigint NOT NULL DEFAULT 1,updated_at timestamptz DEFAULT now());
+      CREATE TABLE sheet_permission_versions(sheet_id text PRIMARY KEY,version bigint NOT NULL DEFAULT 1,updated_at timestamptz DEFAULT now())`)
+    await admin.query(`INSERT INTO integration_stock_prep_project_target(id,tenant_id,project_no,sheet_id,object_id)
+      VALUES('reg',$1,'project',$2,'synthetic-object')`, [owner.tenantId, sheetId])
+    const viewId = 'synthetic-view'
+    await admin.query(`INSERT INTO meta_views VALUES($1,$2,'{"conjunction":"and","conditions":[{"fieldId":"source0","operator":"is","value":"project"}]}')`, [viewId, sheetId])
+    const values = ['project', 'drawing', 'part', 'spec', 'material']
+    for (const id of ['shown', 'excluded', 'blocked']) {
+      await admin.query('INSERT INTO meta_records VALUES($1,$2,$3::jsonb)', [id, sheetId, JSON.stringify({
+        line: 'private-' + id, ...Object.fromEntries(columns.map((c, i) => [c.fieldId, i === 0 && id === 'excluded' ? 'other' : values[i]])),
+      })])
+    }
+    const initial = await initializedTarget()
+    const old = await sealedTargetSnapshot()
+    const { connectionId, appType } = data(await importConnection(initial), 200)
+    data(await readSecondForm(initial.commandId, connectionId), 200)
+    const fieldCatalog = components.map(f => ({ id: f.fieldId, control: 'text', required: true }))
+    const fieldMap = columns.map((c, i) => ({ source: c.source, target: fieldCatalog[i].id, type: 'string', required: true }))
+    const config = { version: 2, kind: 'yida-form-protocol-static', intent: 'create', target: { appType, formUuid: secondForm },
+      businessKey: ['idempotencyKey'], emptyKeyFields: [], fieldCatalog, fieldMap }
+    const example = { ...Object.fromEntries(columns.map((c, i) => [c.source, values[i]])), idempotencyKey: 'synthetic-registration' }
+    const created = data(await http('POST', '/targets', { connectionId, commandId: randomUUID(),
+      draft: { config, rowsText: JSON.stringify([example]), allocation: { mode: 'original' } },
+      attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-review' } }), 201)
+    const targetRef = (created.registered as Row).targetRef
+    const settings = { sheetId, targetRef, viewId, config, columns, connectionId, enabled: true, name: '合成 B' }
+    const save = { ...settings, expectedVersion: 0, confirmRequired: true }
+    const post = (op: string, body: Row) => http('POST', '/target-settings/' + op, body)
+    const list = () => post('list', { sheetId })
+    const prepare = (recordId: string, version = 1) => post('draft', { sheetId, targetRef, version, recordId })
+    expect(data(await list(), 200)).toEqual({ settings: [] })
+    denied(await post('save', { ...save, confirmRequired: false }), 400, 'YIDA_OWNER_HTTP_INPUT')
+    denied(await post('save', { ...save, config: { ...config, fieldMap: fieldMap.slice(1) } }), 400, 'YIDA_INITIALIZATION_INPUT')
+    denied(await post('save', { ...save, config: { ...config, target: { appType, formUuid: 'other' } } }), 409, 'YIDA_INITIALIZATION_APP_MISMATCH')
+    const weakened = fieldCatalog.map(item => ({ ...item, required: false }))
+    denied(await post('save', { ...save, config: { ...config, fieldCatalog: weakened } }), 409, 'YIDA_INITIALIZATION_FORM_READ_REQUIRED')
+    const results = await Promise.all([post('save', save), post('save', save)])
+    expect(results.map(response => response.status).sort()).toEqual([200, 409])
+    expect(data(await list(), 200)).toEqual({ settings: [{ ...settings, version: 1 }] })
+    principal = secondAdmin
+    denied(await list(), 403, 'YIDA_INITIALIZATION_DENIED')
+    principal = owner
+    // Soft deletion retains rows and settings. Even their owner must not see, edit or prepare them.
+    sheetLive = false
+    denied(await list(), 403, 'YIDA_INITIALIZATION_DENIED')
+    denied(await post('save', { ...save, expectedVersion: 1 }), 403, 'YIDA_INITIALIZATION_DENIED')
+    denied(await post('state', { sheetId, targetRef, enabled: false, expectedVersion: 1 }), 403, 'YIDA_INITIALIZATION_DENIED')
+    denied(await prepare('shown'), 403, 'YIDA_INITIALIZATION_DENIED')
+    sheetLive = true
+    expect(data(await list(), 200)).toEqual({ settings: [{ ...settings, version: 1 }] })
+    for (const row of ['excluded', 'blocked', 'missing']) expect(data(await prepare(row), 200)).toEqual({ matched: false, draft: null })
+    readable = false
+    expect((await prepare('shown')).status).toBe(400)
+    readable = true
+    const select = async (version = 1) => {
+      const draft = data(await prepare('shown', version), 200).draft as Row
+      return { operationId: draft.operationId, rowKey: (draft.rows as Row[])[0].rowKey, targetRef }
+    }
+    const approve = (selected: Row) => http('POST', '/approvals', { ...selected, confirmationId: randomUUID(), acknowledgeOnce: true })
+    const selected = await select()
+    const preview = data(await http('POST', '/preview', selected), 200)
+    expect(preview.payload).toEqual(Object.fromEntries(components.map((c, i) => [c.fieldId, values[i]])))
+    expect(delivered).toEqual([])
+    await admin.query(`UPDATE meta_records SET data=data || '{"source2":"edited"}' WHERE id='shown'`)
+    expect((await approve(selected)).status).toBe(409)
+    const next = await select()
+    expect(next.operationId).not.toBe(selected.operationId)
+    const stale = data(await approve(next), 201)
+    const state = (enabled: boolean, expectedVersion: number) => post('state', { sheetId, targetRef, expectedVersion, enabled })
+    expect(data(await state(false, 1), 200)).toMatchObject({ version: 2, enabled: false })
+    expect((await prepare('shown', 2)).status).toBe(409)
+    const send = (grantId: unknown) => http('POST', '/submissions', { grantId, submissionId: randomUUID() })
+    // The private send port masks admission refusals. Verify no grant was consumed and no request left.
+    denied(await send(stale.grantId), 503, 'YIDA_OWNER_RUNTIME_UNAVAILABLE')
+    expect((await counts()).integration_yida_send_admissions).toBe(0)
+    expect(data(await state(true, 2), 200)).toMatchObject({ version: 3, enabled: true })
+    expect((await approve(next)).status).toBe(409)
+    const live = data(await approve(await select(3)), 201)
+    expect(delivered).toEqual([])
+    tokenOutcome = 'reject'
+    expect(data(await send(live.grantId), 200)).toMatchObject({ status: 'prepared', retryAvailable: true, externalWriteAttempted: false })
+    expect(data(await http('GET', '/approvals/' + String(live.grantId)), 200)).toMatchObject({ retryAvailable: true })
+    tokenOutcome = 'ok'
+    const retry = { grantId: live.grantId, submissionId: randomUUID(), acknowledgeOnce: true }
+    const retried = data(await http('POST', '/submissions/retry', retry), 200)
+    expect(retried).toMatchObject({ status: 'acknowledged', externalWriteAttempted: true })
+    expect(data(await http('POST', '/submissions/retry', retry), 200)).toMatchObject({ status: 'acknowledged', reused: true })
+    expect(delivered).toEqual([{ form: secondForm, values: { ...(preview.payload as Row), textField_col2: 'edited' } }])
+    expect(await sealedTargetSnapshot()).toEqual(old)
+    // A changed view, mapping or state never grants permission to repeat a successful create.
+    const edited = { ...save, expectedVersion: 3, name: '合成 B 修订',
+      columns: columns.map((c, i) => ({ ...c, fieldId: columns[[0, 1, 2, 4, 3][i]].fieldId })) }
+    expect(data(await post('save', edited), 200)).toMatchObject({ version: 4, columns: edited.columns })
+    expect((await approve(await select(4))).status).toBe(409)
+    const extraForm = 'FORM-SYNTHETIC-C'
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000)
+    try {
+      data(await http('POST', '/initialization/connection-test', { commandId: initial.commandId, connectionId, mode: 'saved',
+        form: { appType, formUuid: extraForm } }), 200)
+      const thirdConfig = { ...config, target: { appType, formUuid: extraForm } }
+      const third = data(await http('POST', '/targets', { connectionId, commandId: randomUUID(),
+        draft: { config: thirdConfig, rowsText: JSON.stringify([example]), allocation: { mode: 'original' } },
+        attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-third' } }), 201)
+      expect(third.targets).toHaveLength(3)
+      const thirdRef = (third.registered as Row).targetRef
+      data(await post('save', { ...save, targetRef: thirdRef, config: thirdConfig, name: '合成 C' }), 200)
+      data(await state(false, 4), 200)
+      expect(data(await list(), 200).settings).toEqual(expect.arrayContaining([
+        expect.objectContaining({ targetRef, version: 5, enabled: false, columns: edited.columns }),
+        expect.objectContaining({ targetRef: thirdRef, version: 1, enabled: true, config: thirdConfig }),
+      ]))
+    } finally { clock.mockRestore() }
+    expect(delivered).toHaveLength(1)
+    expect(await sealedTargetSnapshot()).toEqual(old)
+  }, 30000)
 
   it('#7250: concurrent confirmations import slot 1 once, then the saved connection reads only the fields of form B', async () => {
     const input = await initializedTarget()

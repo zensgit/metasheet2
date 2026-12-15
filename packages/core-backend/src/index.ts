@@ -508,6 +508,7 @@ import { createYidaConnectionTestRuntime } from './integration/yida-connection-t
 import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime } from './integration/yida-saved-connection-runtime'
 import { createYidaSetupDraftRuntime } from './integration/yida-setup-draft-runtime'
 import { createYidaReconciliationRuntime } from './integration/yida-reconciliation-runtime'
+import { checkYidaSetting, createYidaTargetSettings } from './integration/yida-target-settings'
 import { createYidaSheetSourceHostDependencies } from './integration/yida-sheet-source-host'
 import { createYidaSourceBindingReauthorizer } from './integration/yida-source-reauthorization-host'
 import { isYidaOwnerHttpObservationPath } from './integration/yida-owner-http-observation'
@@ -720,6 +721,7 @@ export class MetaSheetServer {
     // D21 (design baseline v2.3 §7.2): a bound row is re-authorized inside the approval and admission transactions
     // from the rows the protocol locked there, never from the request or the RBAC cache.
     reauthorizeSourceBinding: createYidaSourceBindingReauthorizer(),
+    checkSetting: checkYidaSetting,
     warn: yidaOwnerRuntimeWarn,
   })
   // Issue #7066: reads one tenant's active saved connection inside the caller's already authorized transaction.
@@ -2369,7 +2371,13 @@ export class MetaSheetServer {
       this.yidaConnectionTestRuntime, createYidaSheetSourceHostDependencies(), this.yidaReconciliationRuntime,
       // Issue #7066: the saved-connection port (without it the /connections paths and the connectionId bodies stay off even
       // with the switch ON) and the setup-draft port.
-      this.yidaSavedConnectionRuntime, this.yidaSetupDraftRuntime))
+      this.yidaSavedConnectionRuntime, this.yidaSetupDraftRuntime, createYidaTargetSettings({
+        database: { transaction: yidaOwnerTransaction },
+        enabled: () => this.yidaOwnerRuntime.multiTargetEnabled(),
+        resolveSavedConnection: this.yidaSavedConnectionResolver,
+        verifyTargetConnection: (actor, input, options) => this.yidaInitializationRuntime.verifyTargetConnection(actor, input, options),
+        hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input, true),
+      })))
     this.app.use(YIDA_OWNER_HTTP_PREFIX, yidaOwnerParseErrorHandler)
     // AI routes — internal/not-in-OpenAPI, per-route guards; platform JWT
     // comes from the global /api/** middleware above:
