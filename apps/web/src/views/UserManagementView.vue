@@ -3087,6 +3087,7 @@ function releaseMemberBusy(token: MemberToken): void {
 }
 
 let reimportStatusOwned = false
+let singleInviteEmailStatusOwned = false
 
 function setStatus(message: string, tone: 'info' | 'error' = 'info'): void {
   status.value = message
@@ -3094,6 +3095,7 @@ function setStatus(message: string, tone: 'info' | 'error' = 'info'): void {
   statusScope.value = inviteOpen.value ? 'invite' : 'page'
   statusMemberId = ''
   reimportStatusOwned = false
+  singleInviteEmailStatusOwned = false
 }
 
 function setReimportStatus(message: string, tone: 'info' | 'error' = 'info'): void {
@@ -3120,6 +3122,7 @@ function dismissReimportOutcome(): void {
 function setMemberStatus(token: MemberToken, message: string, tone: 'info' | 'error' = 'info'): void {
   if (!memberTokenCurrent(token)) return
   reimportStatusOwned = false
+  singleInviteEmailStatusOwned = false
   status.value = message
   statusTone.value = tone
   statusScope.value = 'member'
@@ -3407,6 +3410,10 @@ const onboardingScroll = ref<HTMLElement | null>(null)
 watch([inviteOpen, createdOnboarding, createdTemporaryPassword], () => {
   if (inviteOpen.value && onboardingScroll.value) onboardingScroll.value.scrollTop = 0
 }, { flush: 'post' })
+
+watch([inviteOpen, inviteTab], ([open, tab]) => {
+  if (singleInviteEmailStatusOwned && statusScope.value === 'invite' && (!open || tab !== 'single')) setStatus('')
+}, { flush: 'sync' })
 
 function openInvite(mode: 'create' | 'invite'): void {
   if (statusScope.value === 'invite') setStatus('')
@@ -4724,6 +4731,7 @@ function requestCreateUser(): void {
   if (!syncInviteSession() || unverifiedInviteMembership.value || unverifiedAttendance.value) return
   if (onboardingMode.value === 'invite' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(createForm.value.email)) {
     setStatus('邀请用户需要有效的邮箱地址。', 'error')
+    singleInviteEmailStatusOwned = true
     return
   }
   if (busy.value || authorizationBusy.value) return

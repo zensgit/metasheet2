@@ -7257,6 +7257,13 @@ describe('UserManagementView authorization handlers', () => {
     // The common fixture returns a successful account creation and no active namespace.
     expect(root.querySelector('[data-testid="created-attendance-result"]')?.textContent).toContain('员工考勤未开通')
     expect(root.querySelector<HTMLInputElement>(selector)?.checked).toBe(true)
+    const panel = root.querySelector<HTMLElement>('.user-admin__panel--create')!
+    const warning = '账号已创建，但未取得可用的邀请链接。请保留登录说明并检查邀请记录。'
+    await waitForCondition(() => panel.textContent?.includes(warning) === true)
+    findButtonByText(panel, '批量导入').click()
+    await flushUi()
+    expect(panel.textContent).toContain(warning)
+    expect(postCalls()).toHaveLength(1)
   })
 
   it.each([true, false])('restores the saved attendance choice from a template before confirming creation (enabled=%s)', async enabled => {
@@ -7936,6 +7943,27 @@ describe('UserManagementView authorization handlers', () => {
     await flushUi()
     expect(panel.textContent).not.toContain('邀请用户需要有效的邮箱地址')
     expect(panel.textContent).toContain('加载角色失败')
+  })
+
+  it.each(['批量导入', '粘贴邮箱', '取消'])('clears only the single invitation validation on %s', async action => {
+    install()
+    const root = await mount()
+    findButtonByText(root, '邀请用户').click()
+    await flushUi()
+    const panel = root.querySelector<HTMLElement>('.user-admin__panel--create')!
+    const error = '邀请用户需要有效的邮箱地址'
+    findButtonByText(panel, '生成邀请').click()
+    await flushUi()
+    expect(panel.textContent).toContain(error)
+    findButtonByText(panel, action).click()
+    await flushUi()
+    expect(root.textContent).not.toContain(error)
+    if (action !== '取消') {
+      findButtonByText(panel, '单个邀请').click()
+      await flushUi()
+      expect(panel.textContent).not.toContain(error)
+    }
+    expect(postCalls()).toEqual([])
   })
 
   it('keeps a pending batch confirmation only on its original tab', async () => {
