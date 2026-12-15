@@ -622,6 +622,23 @@ describe('todo center view', () => {
   // ───────────────────────────────────────────────────────────────────────────
   // TASK SOURCE — the group, and the folded refresh on task count signals.
   // ───────────────────────────────────────────────────────────────────────────
+  it.each([[true, '办理'], [false, 'Process steps']] as const)('labels process steps separately and refreshes them on focus (%s)', async (zh, heading) => {
+    mocks.isZh = zh
+    getTodoItemsSpy.mockResolvedValueOnce({
+      items: rows('handler', 1),
+      sources: { approval: 'ok', handler: 'ok' },
+    }).mockResolvedValue({ items: [], sources: { approval: 'ok', handler: 'ok' } })
+    const root = await mountView()
+    const group = groupOf(root, 'handler')
+    expect(group?.querySelector('h2')?.textContent).toBe(heading)
+    expect(group?.querySelector('[data-router-link-to="/approvals/handler-0"]')?.textContent).toContain('handler 0')
+    expect(groupOf(root, 'approval')?.querySelector('[data-router-link-to]')).toBeNull()
+    window.dispatchEvent(new Event('focus'))
+    await flushUi()
+    expect(groupOf(root, 'handler')?.querySelector('[data-router-link-to]')).toBeNull()
+    expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+  })
+
   it('renders a task source under the 任务 heading with links to the task pages', async () => {
     getTodoItemsSpy.mockResolvedValue({
       items: [{ source: 'task', id: 'task-1', title: '复核物料', href: '/tasks/task-1', updatedAt: '2026-09-18T00:00:00.000Z' }],
@@ -669,6 +686,46 @@ describe('todo center view', () => {
       updatedAt: '2026-09-18T00:00:00.000Z',
     }))
   }
+
+  it('removes a withdrawn process step before a slow task continuation returns', async () => {
+    const tasks = rows('task', 101)
+    let finish!: (value: unknown) => void
+    getTodoItemsSpy.mockResolvedValueOnce({ items: rows('handler', 1), sources: { handler: 'ok' } })
+      .mockResolvedValueOnce({ items: tasks.slice(0, 100), sources: { task: 'ok' } })
+    getTaskPageSpy.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const root = await mountView()
+    root.querySelector<HTMLElement>('[data-testid="todo-filter-handler"]')!.click()
+    await flushUi()
+    expect(root.querySelector('a[href="/approvals/handler-0"]')).not.toBeNull()
+    window.dispatchEvent(new Event('focus'))
+    await flushUi(8)
+    expect(getTaskPageSpy).toHaveBeenCalledWith(99)
+    expect(root.querySelector('a[href="/approvals/handler-0"]')).toBeNull()
+    expect(root.querySelector('[data-testid="todo-filter-handler"]')).toBeNull()
+    expect(root.querySelector('[data-testid="todo-filter-all"]')?.getAttribute('aria-pressed')).toBe('true')
+    finish({ items: tasks.slice(99), total: 101 })
+    await flushUi(8)
+    expect(root.querySelector('[data-testid="todo-filter-all"]')?.textContent).toContain('101')
+  })
+
+  it('filters process steps separately and clears a withdrawn source on focus', async () => {
+    const items = [...rows('approval', 1), ...rows('handler', 2)]
+    getTodoItemsSpy.mockResolvedValueOnce({ items, sources: { approval: 'ok', handler: 'ok' } })
+      .mockResolvedValueOnce({ items: rows('approval', 1), sources: { approval: 'ok' } })
+    const root = await mountView()
+    const filter = root.querySelector<HTMLElement>('[data-testid="todo-filter-handler"]')!
+    expect(filter.textContent).toContain('办理')
+    filter.click()
+    await search(root, 'Ｈandler 1')
+    expect(filter.getAttribute('aria-pressed')).toBe('true')
+    expect(groupOf(root, 'approval')).toBeNull()
+    expect(Array.from(root.querySelectorAll('a'), link => link.getAttribute('href'))).toEqual(['/approvals/handler-1'])
+    window.dispatchEvent(new Event('focus'))
+    await flushUi(8)
+    expect(root.querySelector('[data-testid="todo-filter-handler"]')).toBeNull()
+    expect(root.querySelector('[data-testid="todo-filter-all"]')?.getAttribute('aria-pressed')).toBe('true')
+    expect(root.querySelectorAll('a')).toHaveLength(0)
+  })
 
   it('matches visible titles before paging, updates source counts and clears without fetching', async () => {
     const tasks = rows('task', 105)

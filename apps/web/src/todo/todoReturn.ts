@@ -6,7 +6,7 @@ import { onTodoSessionChange } from './session'
 export type TodoPosition = {
   scrollTop: number
   query: string
-  source: 'all' | 'approval' | 'task'
+  source: 'all' | 'approval' | 'handler' | 'task'
   sort: 'updated' | 'due'
   page: number
 }
