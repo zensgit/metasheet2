@@ -60,6 +60,16 @@ describe('identity transport', () => {
     },
   )
 
+  it('allows an identifier that contains a forbidden query name and rejects that name as a key', async () => {
+    const send = vi.fn(async () => Response.json({ ok: true }))
+    const transport = new Transport(baseUrl, 15000, send)
+    await transport.get('synthetic', '/api/integration/stock-preparation/snapshot-batches?projectId=proj-tenantId-1')
+    expect(send).toHaveBeenCalledTimes(1)
+    await expect(transport.get('synthetic', '/api/integration/stock-preparation/snapshot-batches?projectId=demo-project&tenantId=other'))
+      .rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
   it('rejects unregistered operations before fetch', async () => {
     const send = vi.fn()
     const transport = new Transport(baseUrl, 15000, send)

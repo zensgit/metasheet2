@@ -463,7 +463,20 @@ describe('C05 organization selection and doctor', () => {
     const snapshotUrl = cli.requests.at(-1)
     expect(snapshotUrl?.method).toBe('GET')
     expect(snapshotUrl?.search).toBe('?projectId=demo-project')
-    expect(snapshotUrl?.search).not.toMatch(/tenantId|workspaceId/)
+    expect(snapshotUrl?.search).not.toMatch(/[?&](?:tenantId|workspaceId)=/)
+  })
+
+  it('lists a project whose id contains the letters tenantId', async () => {
+    await cli.login()
+    const before = cli.requests.length
+    cli.responses.push(
+      success({ user }),
+      success(membership),
+      Response.json({ ok: true, data: { projectId: 'proj-tenantId-1', batchCount: 0, batches: [] } }),
+    )
+    const listed = await cli.invoke(['stock', 'snapshot', 'list', '--project-id', 'proj-tenantId-1', '--json'])
+    expect(listed.code).toBe(0)
+    expect(cli.requests.slice(before).at(-1)?.search).toBe('?projectId=proj-tenantId-1')
   })
 
   it('reads one saved session for a stock command', async () => {

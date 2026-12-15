@@ -30,7 +30,7 @@ export function snapshotListLines(list: SnapshotList): string[] {
   }
   lines.push('批次 ID  版本  行数  不完整')
   for (const batch of list.batches) {
-    lines.push(`${batch.snapshotBatchId}  ${batch.snapshotVersion}  ${batch.lineCount}  ${batch.incomplete ? '是' : '否'}`)
+    lines.push(`${batch.snapshotBatchId ?? '（无批次 ID）'}  ${batch.snapshotVersion}  ${batch.lineCount}  ${batch.incomplete ? '是' : '否'}`)
   }
   return lines
 }

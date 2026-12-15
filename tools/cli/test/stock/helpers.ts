@@ -121,8 +121,9 @@ export function harness(routes: Record<string, Route>) {
     expect(sideEffects).toEqual([])
     for (const { method, path } of calls) {
       expect(method).toBe('GET')
-      expect(path).not.toMatch(/(?:tenantId|workspaceId|x-tenant-id)/i)
       const [pathname, query = ''] = path.split('?')
+      expect([...new URLSearchParams(query).keys()]).not.toEqual(expect.arrayContaining(['tenantId']))
+      expect([...new URLSearchParams(query).keys()]).not.toEqual(expect.arrayContaining(['workspaceId']))
       const allowedPath = pathname === READY_PATH
         || pathname === '/api/integration/stock-preparation/confirmation-decisions'
         || pathname === '/api/integration/stock-preparation/handoff'

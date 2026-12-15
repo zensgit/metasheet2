@@ -149,6 +149,7 @@ const stockReads = [
 ]
 
 function isStockRead(path: string): boolean {
-  if (path.includes('tenantId') || path.includes('workspaceId') || path.includes('x-tenant-id')) return false
+  const names = [...new URLSearchParams(path.split('?')[1] ?? '').keys()]
+  if (names.some((name) => name === 'tenantId' || name === 'workspaceId' || name === 'x-tenant-id')) return false
   return stockReads.some((pattern) => pattern.test(path))
 }

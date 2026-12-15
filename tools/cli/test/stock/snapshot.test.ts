@@ -89,6 +89,17 @@ describe('stock snapshot commands', () => {
     h.assertReadOnly()
   })
 
+  it('keeps a listed batch when the server omits its id', async () => {
+    const { h, exitCode } = await runCommand(
+      ['stock', 'snapshot', 'list', '--project-id', 'demo-project'],
+      { [LIST]: batchList([{ ...listedBatch(), snapshotBatchId: null, lineCount: 3, incomplete: false }]) },
+    )
+    expect(exitCode).toBe(0)
+    expect(h.json().data.batches).toEqual([
+      { snapshotBatchId: null, snapshotVersion: 4, lineCount: 3, incomplete: false },
+    ])
+  })
+
   it('returns an empty list without calling it a reconciliation result', async () => {
     const h = harness({ [LIST]: batchList() })
     h.deps.json = false

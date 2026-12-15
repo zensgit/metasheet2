@@ -166,7 +166,7 @@ export const snapshotChangeCountsSchema = z.object({
 })
 
 const snapshotBatchSummarySchema = z.object({
-  snapshotBatchId: textSchema,
+  snapshotBatchId: textSchema.nullable(),
   snapshotVersion: changeCountSchema,
   lineCount: changeCountSchema,
   incomplete: z.boolean(),
