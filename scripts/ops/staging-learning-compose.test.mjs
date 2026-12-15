@@ -14,6 +14,7 @@ function runnerLabels(home) {
   return {
     'com.docker.compose.service': 'backend',
     'com.docker.compose.project': 'synthetic',
+    'com.docker.compose.project.working_dir': home,
     'com.docker.compose.project.config_files': [
       join(root, 'docker-compose.app.staging.yml'),
       join(root, 'docker-compose.window-runner.override.yml'),
@@ -47,23 +48,29 @@ test('staging learning retains private media in deploy and soak fixtures rendere
   writeFileSync(ca, 'synthetic', { mode: 0o600 })
   writeFileSync(media, entries.join('\n') + '\n', { mode: 0o600 })
   const live = {
-    Name: '/metasheet-staging-backend', State: { Running: true }, Config: { Env: entries, Labels: runnerLabels(home) },
+    Name: '/metasheet-staging-backend', State: { Running: true }, Config: { Env: [...entries, 'NODE_ENV=production'], Labels: runnerLabels(home) },
     NetworkSettings: { Networks: { synthetic_default: {}, [network]: {} } },
     Mounts: [{ Type: 'bind', RW: false, Source: ca, Destination: target }],
+  }
+  const liveWeb = {
+    Name: '/metasheet-staging-web', State: { Running: true },
+    Config: { Labels: { ...runnerLabels(home), 'com.docker.compose.service': 'web' } },
   }
   writeFileSync(join(home, 'docker'), `#!/bin/sh
 case "$*" in
   'inspect metasheet-staging-backend') printf '%s' "$TEST_LIVE";;
+  'inspect metasheet-staging-web') printf '%s' "$TEST_WEB";;
   'network inspect ${network}') printf '%s' "$TEST_NET";;
   *) exit 9;;
 esac
 `, { mode: 0o700 })
   const helper = join(HERE, 'staging-learning-compose.py')
-  function run(mode, current = live, input, internal = true) {
+  function run(mode, current = live, input, internal = true, web = liveWeb) {
     const r = spawnSync('python3', [helper, mode, ...(mode === 'preserve' ? [file] : [])], {
-      input, encoding: 'utf8', env: {
+      cwd: home, input, encoding: 'utf8', env: {
         ...process.env, HOME: home, PATH: home + ':' + process.env.PATH,
-        TEST_LIVE: JSON.stringify([current]), TEST_NET: JSON.stringify([{ Internal: internal, Name: network }]),
+        TEST_LIVE: JSON.stringify([current]), TEST_WEB: JSON.stringify([web]),
+        TEST_NET: JSON.stringify([{ Internal: internal, Name: network }]),
       },
     })
     assert.equal(r.stdout, '')
@@ -92,6 +99,11 @@ esac
     ], { encoding: 'utf8', env: { ...process.env, APP_ENV_FILE: baseEnv, IMAGE_TAG: 'b'.repeat(40) } })
     assert.equal(rendered.status, 0, 'Compose must render the generated overlay')
     assert.equal(run('verify', live, rendered.stdout), 0)
+    const foreignWeb = structuredClone(liveWeb)
+    foreignWeb.Config.Labels['com.docker.compose.project.config_files'] = 'different-release'
+    assert.equal(run('verify-deploy', live, rendered.stdout), 0)
+    assert.notEqual(run('verify-deploy', live, rendered.stdout, true, foreignWeb), 0)
+    assert.equal(run('verify', live, rendered.stdout, true, foreignWeb), 0)
     const model = JSON.parse(rendered.stdout)
     const { backend, web, postgres, redis } = model.services
     assert.equal(backend.environment[flag], 'true')
@@ -108,12 +120,15 @@ esac
       c => { c.services.web.networks['course-media'] = {} },
       c => { Object.assign(c.services.postgres.environment, settings) },
       c => { c.services.redis.environment = { AWS_SECRET_ACCESS_KEY: secret } },
+      c => { c.services.postgres.environment.ELEARNING_MEDIA_ENABLED = 'true' },
       c => { c.services.web.volumes.push(backend.volumes.find(v => v.target === target)) },
     ]) {
       const altered = structuredClone(model)
       change(altered)
       assert.notEqual(run('verify', live, JSON.stringify(altered)), 0, String(change))
     }
+    postgres.environment.ELEARNING_MEDIA_ENABLED = 'false'
+    assert.equal(run('verify', live, JSON.stringify(model)), 0)
     const extra = structuredClone(live)
     extra.NetworkSettings.Networks.another = {}
     assert.notEqual(run('verify', extra, rendered.stdout), 0)
@@ -148,7 +163,7 @@ test('staging learning refuses lost access, video storage settings and CA mounts
   }
   const candidate = { name: 'synthetic', services: { backend }, networks: { default: { name: 'synthetic_default' }, media: { name: 'synthetic-media', external: true } } }
   const live = {
-    Config: { Labels: runnerLabels(bin), Env: Object.entries(env).map(([k, v]) => k + '=' + v) },
+    Config: { Labels: runnerLabels(bin), Env: ['NODE_ENV=production', ...Object.entries(env).map(([k, v]) => k + '=' + v)] },
     NetworkSettings: { Networks: { synthetic_default: {}, 'synthetic-media': {} } },
     Mounts: [{ Type: 'bind', RW: false, Source: '/test/ca.pem', Destination: env.NODE_EXTRA_CA_CERTS }],
   }
@@ -159,7 +174,7 @@ printf '%s' "$TEST_LIVE"
 `, { mode: 0o700 })
   function verify(config, current = live) {
     const result = spawnSync('python3', [join(HERE, 'staging-learning-compose.py'), 'verify'], {
-      input: JSON.stringify(config), encoding: 'utf8',
+      cwd: bin, input: JSON.stringify(config), encoding: 'utf8',
       env: { ...process.env, HOME: bin, PATH: bin + ':' + process.env.PATH, TEST_LIVE: JSON.stringify([{ Name: '/metasheet-staging-backend', State: { Running: true }, ...current }]) },
     })
     assert.ok(!result.stdout.includes(sentinel) && !result.stderr.includes(sentinel))
@@ -168,6 +183,10 @@ printf '%s' "$TEST_LIVE"
   assert.equal(verify(candidate), 0)
   assert.equal(verify({ services: { backend: { environment: {} } } }, { Config: { Env: ['OTHER=true'] } }), 0)
   for (const change of [
+    c => { c.services.backend.environment.NODE_ENV = 'test' },
+    c => { c.services.backend.environment.NODE_ENV = '' },
+    c => { c.services.backend.environment.NODE_ENV = null },
+    c => { c.services.backend.environment.ELEARNING_MEDIA_S3_FORCE_PATH_STYLE = 'true' },
     c => { c.name = 'unrelated' },
     c => { c.services.backend.container_name = 'other-backend' },
     c => { c.services.backend.environment.ELEARNING_ASSIGNMENT_ENABLED = 'true' },
@@ -187,10 +206,15 @@ printf '%s' "$TEST_LIVE"
     change(altered)
     assert.notEqual(verify(altered), 0, String(change))
   }
+  for (const key of ['AWS_SESSION_TOKEN', 'ELEARNING_MEDIA_S3_ENDPOINT', 'NODE_EXTRA_CA_CERTS']) {
+    const withoutKey = structuredClone(live)
+    withoutKey.Config.Env = withoutKey.Config.Env.filter(line => !line.startsWith(key + '='))
+    assert.notEqual(verify(candidate, withoutKey), 0, key)
+  }
   assert.notEqual(verify(candidate, { Config: { Env: ['OTHER=true'] } }), 0)
   for (const key of Object.keys(live.Config.Labels)) {
     const unrelated = structuredClone(live)
-    unrelated.Config.Labels[key] = 'another-deployment'
+    unrelated.Config.Labels[key] = key.endsWith('.working_dir') ? dirname(bin) : 'another-deployment'
     assert.notEqual(verify(candidate, unrelated), 0, key)
   }
   const parent = structuredClone(live)

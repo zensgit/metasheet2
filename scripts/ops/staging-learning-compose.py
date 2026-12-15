@@ -90,30 +90,49 @@ def verify_private_media(candidate, live):
         if name == "backend":
             continue
         require(all(candidate["networks"][n]["name"] != NETWORK for n in service.get("networks", {})))
-        require(not any(k.startswith("ELEARNING_MEDIA_") or k in AWS_KEYS for k in service.get("environment", {})))
+        for key, value in service.get("environment", {}).items():
+            if key == "ELEARNING_MEDIA_ENABLED" and value == "false":
+                continue  # The common env file can disable media for non-backend services.
+            require(not key.startswith("ELEARNING_MEDIA_") and key not in AWS_KEYS)
         require(not any(v.get("source") == ca for v in service.get("volumes", [])))
 
 
-def verify(candidate, live, env):
-    backend = candidate["services"]["backend"]
-    proposed = backend.get("environment", {})
-    require(enabled_flags(proposed) == enabled_flags(env))
-    if env.get("ELEARNING_ENABLED") != "true":
-        return
-
+def verify_owner(candidate, live, service):
     # A matching container name and network can belong to another deployment.
     labels = live["Config"]["Labels"]
     runner = Path.home() / ".metasheet2" / "window-runner"
     files = ("docker-compose.app.staging.yml", "docker-compose.window-runner.override.yml")
     require(labels["com.docker.compose.project.config_files"] == ",".join(str(runner / f) for f in files))
     require(labels["com.docker.compose.project"] == candidate["name"])
-    require(labels["com.docker.compose.service"] == "backend" and "/" + backend["container_name"] == live["Name"])
+    workdir = Path(labels["com.docker.compose.project.working_dir"])
+    require(workdir.is_absolute() and workdir.resolve(strict=True) == Path.cwd())
+    require(labels["com.docker.compose.service"] == service)
+    require("/" + candidate["services"][service]["container_name"] == live["Name"] == "/metasheet-staging-" + service)
+
+
+def verify(candidate, live, env, deploy):
+    backend = candidate["services"]["backend"]
+    proposed = backend.get("environment", {})
+    require(enabled_flags(proposed) == enabled_flags(env))
+    if env.get("ELEARNING_ENABLED") != "true":
+        return
+
+    verify_owner(candidate, live, "backend")
+    if deploy:
+        verify_owner(candidate, inspect("inspect", "metasheet-staging-web"), "web")
     networks = {candidate["networks"][key]["name"] for key in backend["networks"]}
     require(live["NetworkSettings"]["Networks"].keys() <= networks)
     require(proposed.get("SKIP_PLUGINS") != "true")
     keys = {key for key in env if key.startswith("ELEARNING_")}
     if env.get("ELEARNING_MEDIA_ENABLED") == "true":
-        keys.update((AWS_KEYS | {"NODE_EXTRA_CA_CERTS"}) & env.keys())
+        # The backend image defaults to production. Any other mode selects local disk.
+        uses_s3 = env.get("NODE_ENV", "").strip() == "production"
+        candidate_mode = proposed.get("NODE_ENV", "production")
+        require(isinstance(candidate_mode, str) and (candidate_mode.strip() == "production") == uses_s3)
+        media_keys = AWS_KEYS | {"NODE_EXTRA_CA_CERTS"}
+        keys.update(media_keys & env.keys())
+        for key in proposed.keys() - env.keys():
+            require(key not in media_keys and not key.startswith("ELEARNING_MEDIA_"))
         ca = env.get("NODE_EXTRA_CA_CERTS", "")
         if NETWORK in live["NetworkSettings"]["Networks"]:
             verify_private_media(candidate, live)
@@ -128,14 +147,15 @@ def verify(candidate, live, env):
 
 def main():
     mode = sys.argv[1]
-    require((mode == "preserve" and len(sys.argv) == 3) or (mode == "verify" and len(sys.argv) == 2))
+    checking = mode in ("verify", "verify-deploy")
+    require((mode == "preserve" and len(sys.argv) == 3) or (checking and len(sys.argv) == 2))
     # Drain the pipe even when disabled so a large config cannot cause SIGPIPE.
-    candidate = json.load(sys.stdin) if mode == "verify" else None
+    candidate = json.load(sys.stdin) if checking else None
     live = inspect("inspect", "metasheet-staging-backend")
     require(live["Name"] == "/metasheet-staging-backend" and live["State"]["Running"] is True)
     env = dict(line.split("=", 1) for line in live["Config"]["Env"])
-    if mode == "verify":
-        verify(candidate, live, env)
+    if checking:
+        verify(candidate, live, env, deploy=mode == "verify-deploy")
     elif env.get("ELEARNING_ENABLED") == "true":
         preserve(Path(sys.argv[2]), live, env)
 
