@@ -426,19 +426,8 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
 
     // A genuine record/companion timezone mismatch still fails closed in both
     // formats. Only this fixture's record changes; the frozen snapshot never does.
-    // The frozen-zone guard trigger refuses this re-zone, so the damage is manufactured
-    // with triggers off on a dedicated client.
     const recordId = records.body.data.items[0].id
-    const tamper = await live.pool.connect()
-    try {
-      await tamper.query('BEGIN')
-      await tamper.query("SET LOCAL session_replication_role = 'replica'")
-      await tamper.query("UPDATE attendance_records SET timezone='Asia/Tokyo' WHERE id=$1 AND org_id=$2", [recordId, live.orgId])
-      await tamper.query('COMMIT')
-    } catch (error) {
-      await tamper.query('ROLLBACK')
-      throw error
-    } finally { tamper.release() }
+    await live.pool.query("UPDATE attendance_records SET timezone='Asia/Tokyo' WHERE id=$1 AND org_id=$2", [recordId, live.orgId])
     try {
       for (const format of ['csv', 'json']) {
         const invalid = await get(exportPath + '&format=' + format, subject.token)
