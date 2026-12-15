@@ -96,7 +96,7 @@ import {
 import { isDatabaseSchemaError } from '../utils/database-errors'
 import { readOrgMembershipHistory } from '../directory/org-membership-history'
 import { localMemberProfileEnabled } from '../directory/local-member-profile-flag'
-import { listLocalProfileDepartments } from '../directory/local-member-profile'
+import { isLocalMemberProfileTenant, listLocalProfileDepartments } from '../directory/local-member-profile'
 import {
   classifyRecoveryConflict,
   RECOVERY_CONFLICT_HTTP_CODE,
@@ -5539,7 +5539,7 @@ export function adminUsersRouter(): Router {
       const snapshot = await fetchMemberAdmissionSnapshot(userId)
       if (!snapshot) return jsonError(res, 404, 'NOT_FOUND', 'User not found')
 
-      const departments = localMemberProfileEnabled() && req.authenticatedTenantId === 'default'
+      const departments = localMemberProfileEnabled() && isLocalMemberProfileTenant(req)
         ? await listLocalProfileDepartments(adminUserId, userId)
         : []
       return jsonOk(res, {

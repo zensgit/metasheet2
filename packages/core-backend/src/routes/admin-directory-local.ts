@@ -37,7 +37,7 @@ import {
   updateLocalDepartment,
 } from '../directory/local-directory-org'
 import { localMemberProfileEnabled } from '../directory/local-member-profile-flag'
-import { createLocalMemberProfile } from '../directory/local-member-profile'
+import { createLocalMemberProfile, isLocalMemberProfileTenant } from '../directory/local-member-profile'
 import { setLocalMembershipManager } from '../directory/directory-sync'
 import { jsonError, jsonOk } from '../util/response'
 import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
@@ -533,7 +533,7 @@ export function adminDirectoryLocalRouter(): Router {
       jsonError(res, 404, 'NOT_FOUND', 'Not found')
       return
     }
-    if (req.authenticatedTenantId !== DEFAULT_ORG_ID) {
+    if (!isLocalMemberProfileTenant(req)) {
       jsonError(res, 403, 'FORBIDDEN', 'Default tenant required')
       return
     }

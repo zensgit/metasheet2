@@ -24,6 +24,10 @@ const DEFAULT_ORG_ID = 'default'
 const MAX_NAME_LENGTH = 200
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+export function isLocalMemberProfileTenant(session: { readonly authenticatedTenantId?: string }): boolean {
+  return session.authenticatedTenantId === DEFAULT_ORG_ID
+}
+
 const STALE_MESSAGE = 'local member profile state changed; retry'
 const DUPLICATE_MESSAGE = 'a directory account link already exists for this user'
 
