@@ -415,12 +415,17 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
     const admin = await seedOrg('shadow')
     const employee = await seedOrgActor(admin.orgId, 'attendance:write')
     const other = await seedOrgActor(admin.orgId, 'attendance:write')
+    // #7134 leaves a request out of the pending queue of the administrator who filed it, so a second
+    // administrator of the organization reads the queue for both trips.
+    const reviewer = await seedOrgActor(admin.orgId, 'attendance:admin')
     const headers = (token: string) => ({ Authorization: 'Bearer ' + token })
     await pool.query("UPDATE users SET name=CASE WHEN id=$1 THEN 'Scheduler' ELSE 'Employee' END WHERE id=ANY($2::text[])", [admin.userId, [admin.userId, employee.userId, other.userId]])
-    await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_admin')", [admin.userId])
-    await pool.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled) VALUES($1,'attendance',true)", [admin.userId])
+    await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_admin'),($2,'attendance_admin')", [admin.userId, reviewer.userId])
+    await pool.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled) VALUES($1,'attendance',true),($2,'attendance',true)", [admin.userId, reviewer.userId])
+    // The flow route files a flow under the organization the request names (none named: the default
+    // organization); the trip route looks the flow up in the signed organization, so name it.
     const flow = await requestJson(baseUrl + '/api/attendance/approval-flows', {
-      method: 'POST', headers: headers(admin.token), body: { name: 'Trip identity', requestType: 'business_trip', steps: [{ approverUserIds: [admin.userId] }] },
+      method: 'POST', headers: headers(admin.token), body: { orgId: admin.orgId, name: 'Trip identity', requestType: 'business_trip', steps: [{ approverUserIds: [admin.userId] }] },
     })
     expect(flow.status, flow.raw).toBe(201)
     const start = new Date(Date.now() + 864000000)
@@ -434,7 +439,12 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
       expect(trip.status, trip.raw).toBe(201)
       trips.push(trip.body?.data.request.id)
     }
-    const inbox = await requestJson(baseUrl + '/api/attendance/approval-inbox?tab=pending', { headers: headers(admin.token) })
+    const filerInbox = await requestJson(baseUrl + '/api/attendance/approval-inbox?tab=pending', { headers: headers(admin.token) })
+    expect(filerInbox.status, filerInbox.raw).toBe(200)
+    const filerIds = filerInbox.body?.data.items.map((r: { id: string }) => r.id)
+    expect(filerIds).not.toContain(trips[0])
+    expect(filerIds).toContain(trips[1])
+    const inbox = await requestJson(baseUrl + '/api/attendance/approval-inbox?tab=pending', { headers: headers(reviewer.token) })
     expect(inbox.status, inbox.raw).toBe(200)
     for (const [index, subject] of [employee, other].entries()) {
       const identity = { user_id: subject.userId, user_name: 'Employee', delegate_id: index === 0 ? admin.userId : null,
@@ -453,11 +463,12 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
     const headers = (token: string) => ({ Authorization: 'Bearer ' + token })
     await pool.query("UPDATE users SET name=CASE WHEN id=$1 THEN 'Filing Admin' ELSE 'Employee' END WHERE id=ANY($2::text[])", [admin.userId, [admin.userId, employee.userId]])
     await pool.query("INSERT INTO user_roles(user_id,role_id) VALUES($1,'attendance_admin'),($2,'attendance_admin')", [admin.userId, approver.userId])
-    await pool.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled) VALUES($1,'attendance',true)", [admin.userId])
+    // The approval inbox reads the approver's attendance permissions through the namespace admission.
+    await pool.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled) VALUES($1,'attendance',true),($2,'attendance',true)", [admin.userId, approver.userId])
     await pool.query("INSERT INTO user_permissions(user_id,permission_code) VALUES($1,'approvals:read')", [approver.userId])
     const flow = await requestJson(baseUrl + '/api/attendance/approval-flows', {
       method: 'POST', headers: headers(admin.token),
-      body: { name: 'Departed filer', requestType: 'business_trip', steps: [{ approverUserIds: [approver.userId] }] },
+      body: { orgId: admin.orgId, name: 'Departed filer', requestType: 'business_trip', steps: [{ approverUserIds: [approver.userId] }] },
     })
     expect(flow.status, flow.raw).toBe(201)
     const start = new Date(Date.now() + 2592000000)
@@ -818,7 +829,7 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
     await pool.query("INSERT INTO user_namespace_admissions(user_id,namespace,enabled) VALUES($1,'attendance',true)", [admin.userId])
     const flow = await requestJson(baseUrl + '/api/attendance/approval-flows', {
       method: 'POST', headers: headers(admin.token),
-      body: { name: 'Trip filer', requestType: 'business_trip', steps: [{ approverUserIds: [handler.userId] }] },
+      body: { orgId: admin.orgId, name: 'Trip filer', requestType: 'business_trip', steps: [{ approverUserIds: [handler.userId] }] },
     })
     expect(flow.status, flow.raw).toBe(201)
     const start = new Date(Date.now() + 1728000000)
