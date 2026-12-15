@@ -2,6 +2,14 @@ import type { UnifiedApprovalDTO } from '../../types/approval'
 
 type Row = Pick<UnifiedApprovalDTO, 'status' | 'id' | 'batchPost' | 'currentNodeType'>
 
+export function batchCompletedLabel(isZh: boolean) {
+  return isZh ? '填写完成' : 'Batch completed'
+}
+
+export function batchSubmitLabel(isZh: boolean) {
+  return isZh ? '提交本岗位' : 'Submit my work'
+}
+
 export function isBatchPostStep(row: UnifiedApprovalDTO | undefined | null) {
   if (!row?.batchPost) return false
   return !!row.batchPost.postLabel || !row.currentNodeKey ||

@@ -1113,6 +1113,7 @@ describe('O-8 / F8-1 — approval member-surface source guard (per changed file)
     { file: 'src/approvals/urgeButtonState.ts', ternary: 3 },
     { file: 'src/approvals/useApprovalListFieldSummary.ts' },
     { file: 'src/views/approval/ApprovalCardDecisionView.vue', ternary: 1 },
+    { file: 'src/views/approval/batchPost.ts', ternary: 2 },
     { file: 'src/views/approval/ApprovalCenterDetailPane.vue', ternary: 4 },
     { file: 'src/views/approval/ApprovalCenterTable.vue', ternary: 2 },
     // ifZhBlock = `tabEmptyText` (pinned separately above) and the CSV-export `exportCopy`.

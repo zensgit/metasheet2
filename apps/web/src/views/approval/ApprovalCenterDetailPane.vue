@@ -6,7 +6,7 @@
   >
     <header class="approval-detail-pane__header">
       <div class="approval-detail-pane__title-row">
-        <strong v-if="isBatchPostComplete(current)">{{ isZh ? '填写完成' : 'Filled' }}</strong>
+        <strong v-if="isBatchPostComplete(current)">{{ batchCompletedLabel(isZh) }}</strong>
         <StatusTag v-else v-bind="statusTag" />
         <h3 class="approval-detail-pane__title">{{ row.title }}</h3>
       </div>
@@ -101,7 +101,7 @@ import type { ApprovalAssignmentDTO, UnifiedApprovalDTO } from '../../types/appr
 import StatusTag from '../../components/status/StatusTag.vue'
 import BatchPostProgress from './BatchPostProgress.vue'
 import BatchFillLink from './BatchFillLink.vue'
-import { isBatchPostComplete } from './batchPost'
+import { batchCompletedLabel, isBatchPostComplete } from './batchPost'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
 import { approvalStatusTagProps, isCancelRoundWorkflow, needsCancelRoundCloseReason } from '../../approvals/cancelRound'
 import { resolveStatusDisplay } from '../../utils/statusDomains'

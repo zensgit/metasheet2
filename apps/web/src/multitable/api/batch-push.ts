@@ -1,3 +1,4 @@
+import type { BatchPostProgress } from '../../types/approval'
 import type { MetaField, MetaRecord } from '../types'
 export interface BatchPushField { id: string; name: string; type: string }
 export interface BatchPushGroup {
@@ -56,17 +57,6 @@ export interface BatchPushContext {
   groupId: string; sheetId: string; fields: BatchPushField[]; rows: MetaRecord[]; changedRecordIds: string[]
   handling?: BatchResultHandling | null
   independentResults?: BatchIndependentResult[]
-}
-export interface BatchPostProgress {
-  nodeKey: string
-  userId: string
-  label: string
-  submittedAt: string | null
-}
-export interface BatchPost {
-  sheetId: string
-  postLabel?: string
-  postProgress: BatchPostProgress[]
 }
 export interface BatchResultSave {
   operationId: string; nodeKey: string; entryEpoch: number

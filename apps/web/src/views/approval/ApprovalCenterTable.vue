@@ -53,7 +53,7 @@
     </el-table-column>
     <el-table-column :label="t.colStatus" width="100">
       <template #default="{ row }: { row: UnifiedApprovalDTO }">
-        <strong v-if="isBatchPostComplete(row)">{{ isZh ? '填写完成' : 'Filled' }}</strong>
+        <strong v-if="isBatchPostComplete(row)">{{ batchCompletedLabel(isZh) }}</strong>
         <StatusTag v-else v-bind="closeReasons.tagProps(row)" />
       </template>
     </el-table-column>
@@ -100,7 +100,7 @@ import { CENTER_TABLE_EN, CENTER_TABLE_ZH } from './approvalCenterLabels'
 import { useCancelRoundCloseReasons } from '../../approvals/useCancelRoundCloseReasons'
 import StatusTag from '../../components/status/StatusTag.vue'
 import BatchPostProgress from './BatchPostProgress.vue'
-import { isBatchPostComplete } from './batchPost'
+import { batchCompletedLabel, isBatchPostComplete } from './batchPost'
 
 // UF-5 (ui-foundation-design-lock-20260706.md §6): the shared table body behind ApprovalCenterView's
 // four tabs (待我处理/我发起的/抄送我的/已完成), which previously each hand-rolled the same

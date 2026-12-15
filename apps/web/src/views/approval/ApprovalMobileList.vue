@@ -24,7 +24,7 @@
     >
       <div class="approval-mobile-list__card-top">
         <span class="approval-mobile-list__title">{{ row.title ?? t.titleFallback }}</span>
-        <strong v-if="isBatchPostComplete(row)">{{ isZh ? '填写完成' : 'Filled' }}</strong>
+        <strong v-if="isBatchPostComplete(row)">{{ batchCompletedLabel(isZh) }}</strong>
         <StatusTag v-else v-bind="closeReasons.tagProps(row)" size="sm" />
       </div>
       <div class="approval-mobile-list__meta">
@@ -67,7 +67,7 @@ import { useCancelRoundCloseReasons } from '../../approvals/useCancelRoundCloseR
 import StatusTag from '../../components/status/StatusTag.vue'
 import BatchFillLink from './BatchFillLink.vue'
 import BatchPostProgress from './BatchPostProgress.vue'
-import { isBatchPostComplete } from './batchPost'
+import { batchCompletedLabel, isBatchPostComplete } from './batchPost'
 
 // T3-1 v0 — dedicated touch-first list card (ballot Q10). Replaces the desktop
 // `el-table` (fixed column widths + horizontal scroll + tiny row-click targets)

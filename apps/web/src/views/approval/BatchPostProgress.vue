@@ -12,7 +12,7 @@
 
 <script setup lang="ts">
 import { computed, watch } from 'vue'
-import type { BatchPostProgress } from '../../multitable/api/batch-push'
+import type { BatchPostProgress } from '../../types/approval'
 import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
 import { formatApprovalInstant } from '../../approvals/instantDisplay'
 

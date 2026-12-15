@@ -10,7 +10,7 @@
     <MtButton v-if="!loading && !detail" @click="load()">{{ tr('重新读取', 'Reload') }}</MtButton>
     <template v-if="detail?.batchPost">
       <BatchPostProgress :posts="context?.postProgress ?? detail.batchPost.postProgress" :is-zh="isZh" />
-      <p v-if="isBatchPostComplete(detail)" role="status">{{ tr('填写完成', 'Batch completed') }}</p>
+      <p v-if="isBatchPostComplete(detail)" role="status">{{ batchCompletedLabel(isZh) }}</p>
       <template v-else-if="context && canFill && !submitted">
         <h3>{{ context.handling?.postLabel }}</h3>
         <BatchResultEditor
@@ -27,7 +27,7 @@
           </el-form-item>
           <p v-if="formError" role="alert">{{ formError }}</p>
           <MtButton variant="primary" data-testid="submit-post" :disabled="submitting || loading || editor?.editingLocked" @click="submit">
-            {{ submitting ? tr('提交中…', 'Submitting…') : tr('提交本岗位', 'Submit my work') }}
+            {{ submitting ? tr('提交中…', 'Submitting…') : batchSubmitLabel(isZh) }}
           </MtButton>
         </el-form>
       </template>
@@ -50,7 +50,7 @@ import ApprovalHandlerFields from './ApprovalHandlerFields.vue'
 import BatchPostProgress from './BatchPostProgress.vue'
 import BatchResultEditor from './BatchResultEditor.vue'
 import { handlerFieldStates, handlerFieldWrites, handlerFieldsMissingRequired } from './handlerFields'
-import { isBatchPostComplete } from './batchPost'
+import { batchCompletedLabel, batchSubmitLabel, isBatchPostComplete } from './batchPost'
 
 const props = defineProps<{ instanceId: string; sheetId: string; isZh: boolean }>()
 const emit = defineEmits<{ (e: 'saved'): void; (e: 'submitted'): void; (e: 'close'): void }>()

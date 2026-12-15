@@ -42,7 +42,7 @@
         </el-button>
       </template>
       <template v-if="approval" #meta>
-        <strong v-if="isBatchPostComplete(approval)">{{ isZh ? '填写完成' : 'Filled' }}</strong>
+        <strong v-if="isBatchPostComplete(approval)">{{ batchCompletedLabel(isZh) }}</strong>
         <StatusTag v-else v-bind="approvalStatusTagProps(approval)" />
         <!-- B1-03: 已等待 aging — glanceable next to the status tag, only while still pending. -->
         <el-tag
@@ -733,7 +733,7 @@
         </template>
         <template v-else>
           <el-alert
-            :title="isBatchPostComplete(approval) ? (isZh ? '填写完成' : 'Batch completed') : t.ended"
+            :title="isBatchPostComplete(approval) ? batchCompletedLabel(isZh) : t.ended"
             type="info"
             show-icon
             :closable="false"
@@ -1301,7 +1301,7 @@ import StockPrepFlowContext from './StockPrepFlowContext.vue'
 import BatchPushContext from './BatchPushContext.vue'
 import BatchPostProgress from './BatchPostProgress.vue'
 import BatchFillLink from './BatchFillLink.vue'
-import { isBatchPostComplete, isBatchPostStep, showBatchSource, visibleHandlerResults } from './batchPost'
+import { batchCompletedLabel, batchSubmitLabel, isBatchPostComplete, isBatchPostStep, showBatchSource, visibleHandlerResults } from './batchPost'
 import { handlerFieldStates, handlerFieldsMissingRequired, handlerFieldWrites } from './handlerFields'
 import { resolveStatusDisplay } from '../../utils/statusDomains'
 
@@ -2366,7 +2366,7 @@ function statusTagType(status: string) {
 function actionLabel(action: string, metadata?: Record<string, unknown>) {
   if (isAutomaticHandlerAction(action, metadata)) return t.value.autoHandled
   if (action === 'handle' && approval.value?.batchPost?.postProgress.some(post => post.nodeKey === metadata?.nodeKey)) {
-    return isZh.value ? '提交本岗位' : 'Submit my work'
+    return batchSubmitLabel(isZh.value)
   }
   if (action === 'approve' && metadata?.autoApproved) return t.value.autoPassed
   // 撤销锁 P-2 / lock:131: a cancel round the SYSTEM closed writes a `reject` row whose bounded
