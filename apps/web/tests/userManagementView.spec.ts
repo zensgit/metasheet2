@@ -9,6 +9,7 @@ import { useLocale } from '../src/composables/useLocale'
 import { notifyAuthPrincipalChange, readAuthSessionSignature } from '../src/composables/authPrincipal'
 import { authHeaders, type ApiFetchOptions } from '../src/utils/api'
 import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
+import * as clipboard from '../src/utils/clipboard'
 import { describeCreateUserError } from '../src/utils/createUserValidationCopy'
 
 const userBatchUpdatePath = ['/api/admin', 'users/batch/update'].join('/')
@@ -7994,6 +7995,192 @@ describe('UserManagementView authorization handlers', () => {
     expect(root.querySelector('[data-testid="batch-create-preview"]')).toBeNull()
     expect(root.textContent).toContain('zhou@example.com')
     expect(batchCreatePosts()).toEqual([])
+  })
+
+  function pendingCopy() {
+    let finish!: (copied: boolean) => void
+    const copy = vi.spyOn(clipboard, 'copyText').mockResolvedValue(true)
+    copy.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    onTestFinished(() => { copy.mockRestore() })
+    return { copy, finish }
+  }
+
+  async function createInvitationReceipt(acceptInviteUrl: string) {
+    install()
+    const base = apiFetchMock.getMockImplementation()!
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const response = await base(input, init)
+      if (String(input) !== '/api/admin/users' || init?.method !== 'POST') return response
+      const { data } = await response.json()
+      return createJsonResponse({ ok: true, data: {
+        ...data, onboarding: { inviteMessage: 'Synthetic notice', acceptInviteUrl },
+      } })
+    })
+    const { copy, finish } = pendingCopy()
+    const root = await mount()
+    findButtonByText(root, '邀请用户').click()
+    await flushUi()
+    const panel = root.querySelector<HTMLElement>('.user-admin__panel--create')!
+    const email = panel.querySelector<HTMLInputElement>('input[type="email"]')!
+    email.value = 'sample@example.test'
+    email.dispatchEvent(new Event('input'))
+    const name = panel.querySelector<HTMLInputElement>('input[placeholder="请输入姓名"]')!
+    name.value = '示例'
+    name.dispatchEvent(new Event('input'))
+    findButtonByText(panel, '生成邀请').click()
+    await confirmAdminAuthorization(root)
+    return { root, panel, copy, finish }
+  }
+
+  it.each([true, false])('keeps the missing invitation link warning after copying sign-in instructions (%s)', async copied => {
+    const { panel, copy, finish } = await createInvitationReceipt('')
+    const warning = '账号已创建，但未取得可用的邀请链接。请保留登录说明并检查邀请记录。'
+    await waitForCondition(() => panel.textContent?.includes(warning) === true)
+    expect(panel.textContent).not.toContain('复制邀请文案')
+    findButtonByText(panel, '复制登录说明').click()
+    expect(copy.mock.calls).toEqual([['Synthetic notice']])
+    finish(copied)
+    await flushUi()
+    expect(panel.textContent).toContain(copied ? '登录说明已复制' : '复制登录说明失败')
+    expect(panel.textContent).toContain(warning)
+    expect(postCalls()).toHaveLength(1)
+  })
+
+  it.each(['current', 'closed', 'reopened', 'failed', 'tab', 'validation', 'organization', 'edit'])('keeps the copy result with the original invitation (%s)', async scenario => {
+    const { root, panel, copy, finish } = await createInvitationReceipt('https://example.test/welcome')
+    await waitForCondition(() => panel.textContent?.includes('邀请已生成') === true)
+    findButtonByText(panel, '复制邀请文案').click()
+    expect(copy).toHaveBeenCalledTimes(1)
+    if (scenario === 'tab') findButtonByText(panel, '批量导入').click()
+    else if (scenario === 'edit') {
+      const note = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="邀请附言（可选）"]')!
+      note.value = '修改后的附言'
+      note.dispatchEvent(new Event('input'))
+    } else if (scenario === 'closed' || scenario === 'reopened' || scenario === 'failed') findButtonByText(panel, '取消').click()
+    await flushUi()
+    if (scenario === 'reopened' || scenario === 'failed') {
+      findButtonByText(root, '邀请用户').click()
+      await flushUi()
+    }
+    if (scenario === 'validation' || scenario === 'reopened' || scenario === 'failed') {
+      findButtonByText(panel, '生成邀请').click()
+      await flushUi()
+      expect(panel.textContent).toContain('邀请用户需要有效的邮箱地址')
+    }
+    const panelStatus = () => panel.querySelector('[role="status"].user-admin__status')?.textContent?.trim()
+    const pageStatus = () => root.querySelector('.user-admin > p.user-admin__status:not([data-testid="authorization-foreign-receipt"])')?.textContent?.trim()
+    const before = panelStatus()
+    const pageBefore = pageStatus()
+    if (scenario === 'closed') expect(pageBefore).toBe('邀请已生成，请复制邀请文案发给对方。')
+    if (scenario === 'organization') {
+      const original = localStorage.getItem('tenantId')
+      onTestFinished(() => {
+        if (original === null) localStorage.removeItem('tenantId')
+        else localStorage.setItem('tenantId', original)
+      })
+      localStorage.setItem('tenantId', 'org-copy-other')
+    }
+    finish(scenario !== 'failed')
+    await flushUi()
+    expect(panelStatus()).toBe(scenario === 'current' ? '邀请文案已复制' : before)
+    expect(pageStatus()).toBe(pageBefore)
+    expect(postCalls()).toHaveLength(1)
+  })
+
+  it.each(['success', 'failure', 'overlap'])('keeps a replacement batch intact after an earlier copy resolves (%s)', async result => {
+    install()
+    allowBatchCreate()
+    const { copy, finish } = pendingCopy()
+    const root = await mount()
+    findButtonByText(root, '邀请用户').click()
+    await flushUi()
+    findButtonByText(root, '批量导入').click()
+    const copyButton = () => root.querySelector<HTMLButtonElement>('[data-testid="copy-batch-passwords"]')
+    const status = () => root.querySelector('.user-admin__panel--create .user-admin__status')?.textContent
+    async function createBatch() {
+      await uploadCsv(root, 'batch-import-file', 'name,email,roleId,department\n示例,team@example.test,crm_admin,装配\n', 'batch.csv')
+      expect(copyButton()).toBeNull()
+      findButtonByText(root, '确认导入').click()
+      await flushUi()
+      root.querySelector<HTMLButtonElement>('[data-testid="batch-create-confirm"]')!.click()
+      await waitForCondition(() => Boolean(copyButton()))
+      await flushUi()
+    }
+    await createBatch()
+    copyButton()!.click()
+    await createBatch()
+    const current = copyButton()
+    expect(current?.disabled).toBe(false)
+    const message = status()
+    expect(message).toContain('批量邀请完成')
+    let complete!: (copied: boolean) => void
+    if (result === 'overlap') {
+      copy.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+      current!.click()
+      await flushUi()
+      expect(current?.disabled).toBe(true)
+    }
+    finish(result !== 'failure')
+    await flushUi()
+    expect(copyButton()).toBe(current)
+    expect(status()).toBe(message)
+    if (result === 'overlap') {
+      expect(current?.disabled).toBe(true)
+      complete(true)
+    } else {
+      expect(copy).toHaveBeenCalledTimes(1)
+      current!.click()
+    }
+    await flushUi()
+    expect(copy).toHaveBeenCalledTimes(2)
+    expect(copyButton()).toBeNull()
+    expect(status()).toBe('临时密码已复制，并从页面上清除')
+    expect(batchCreatePosts()).toHaveLength(2)
+  })
+
+  it.each(['reopen', 'retry', 'double'])('handles a pending batch copy across %s', async scenario => {
+    install()
+    allowBatchCreate()
+    const { copy, finish } = pendingCopy()
+    const root = await mount()
+    async function openPaste() {
+      findButtonByText(root, '邀请用户').click()
+      await flushUi()
+      findButtonByText(root, '粘贴邮箱').click()
+      await flushUi()
+    }
+    await openPaste()
+    await setPasteEmails(root, 'sample@example.test')
+    findButtonByText(root, '邀请这些邮箱').click()
+    await flushUi()
+    root.querySelector<HTMLButtonElement>('[data-testid="batch-create-confirm"]')!.click()
+    const copyButton = () => root.querySelector<HTMLButtonElement>('[data-testid="copy-batch-passwords"]')
+    await waitForCondition(() => Boolean(copyButton()))
+    await flushUi()
+    copyButton()!.click()
+    if (scenario === 'double') copyButton()!.click()
+    await flushUi()
+    expect(copy).toHaveBeenCalledTimes(1)
+    expect(copyButton()?.disabled).toBe(true)
+    if (scenario === 'reopen') {
+      root.querySelector<HTMLButtonElement>('.onboarding-close')!.click()
+      await flushUi()
+      await openPaste()
+      expect(copyButton()?.disabled).toBe(true)
+    }
+    finish(scenario !== 'retry')
+    await flushUi()
+    const status = () => root.querySelector('.user-admin__panel--create .user-admin__status')?.textContent?.trim()
+    if (scenario === 'retry') {
+      expect(status()).toContain('复制失败')
+      expect(copyButton()?.disabled).toBe(false)
+      copyButton()!.click()
+      await flushUi()
+      expect(copy).toHaveBeenCalledTimes(2)
+    }
+    expect(copyButton()).toBeNull()
+    expect(status()).toBe(scenario === 'reopen' ? undefined : '临时密码已复制，并从页面上清除')
+    expect(batchCreatePosts()).toHaveLength(1)
   })
 
   it('posts the frozen import rows only after confirmation and then clears temporary passwords', async () => {

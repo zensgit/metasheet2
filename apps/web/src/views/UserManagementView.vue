@@ -485,7 +485,7 @@
               <span>创建后立即启用</span>
             </label>
             <button v-if="createdInviteMessage" class="user-admin__button user-admin__button--secondary" type="button" @click="void copyInviteMessage()">
-              {{ onboardingMode === 'invite' ? '复制邀请文案' : '复制登录说明' }}
+              {{ createdOnboarding?.acceptInviteUrl ? '复制邀请文案' : '复制登录说明' }}
             </button>
             <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="creating" @click="closeInvite()">取消</button>
             <button class="user-admin__button" type="button" :disabled="busy || namespaceAdmissionCapability !== 'ready' || unverifiedInviteMembership || unverifiedAttendance" @click="void requestCreateUser()">
@@ -497,7 +497,7 @@
         <strong>临时密码只显示这一次</strong>
         <p class="user-admin__hint">复制后会从页面上清除。请交给对应的人，不要留在聊天记录里。</p>
         <p v-for="item in batchTemporaryPasswords" :key="`pwd-${item.index}`">{{ item.email || '—' }}：{{ item.temporaryPassword }}</p>
-        <button class="user-admin__button" type="button" data-testid="copy-batch-passwords" @click="void copyAndClearBatchPasswords()">复制并清除</button>
+        <button class="user-admin__button" type="button" data-testid="copy-batch-passwords" :disabled="copyingBatch === batchReport" @click="void copyAndClearBatchPasswords()">复制并清除</button>
       </div>
       <div v-show="inviteTab === 'import'" data-testid="batch-import-panel">
         <p class="user-admin__hint">优先使用 Excel 模板，在「填写参考」查看本系统的部门、岗位、角色、考勤组和班次。填好「用户」表后上传，先预览再创建，每次最多 100 人。CSV 的参考列也会随文件下载。</p>
@@ -2016,6 +2016,7 @@ type RecycleBinUser = {
 const recycleUsers = ref<RecycleBinUser[]>([])
 type StoredBatchReport = { successCount: number; failureCount: number; unknownCount?: number; results: Array<Record<string, unknown>>; dryRun?: boolean }
 const batchReport = ref<StoredBatchReport | null>(null)
+const copyingBatch = shallowRef<StoredBatchReport | null>(null)
 const batchReportFromInvite = ref(false)
 const batchTemporaryPasswords = computed(() => (batchReport.value?.results || []).flatMap((item) => {
   const temporaryPassword = typeof item.temporaryPassword === 'string' ? item.temporaryPassword : ''
@@ -2208,6 +2209,7 @@ const adminTemporaryPasswordRuleHint = ADMIN_TEMPORARY_PASSWORD_RULE_HINT
 const temporaryPassword = ref('')
 const createdTemporaryPassword = ref('')
 const createdInviteMessage = ref('')
+const missingInviteLinkMessage = '账号已创建，但未取得可用的邀请链接。请保留登录说明并检查邀请记录。'
 const createdOnboarding = ref<OnboardingPacket | null>(null)
 const createdAttendanceOnboardingTarget = ref<AttendanceOnboardingTarget | null>(null)
 const inviteRecords = ref<InviteLedgerRecord[]>([])
@@ -5164,7 +5166,7 @@ async function commitCreateUser(draft: AdminAuthorizationDraft, creation: Invite
     await Promise.all([loadUsers(creation), loadInviteRecords(creation.createdUserId, creation), loadMemberAdmission(creation.createdUserId, creation)])
     if (!inviteStillCurrent(session)) return
     if (draft.createPayload?.onboardingMode === 'invite' && !createdOnboarding.value?.acceptInviteUrl) {
-      setStatus('账号已创建，但未取得可用的邀请链接。请保留登录说明并检查邀请记录。', 'error')
+      setStatus(missingInviteLinkMessage, 'error')
     } else {
       setStatus(draft.createPayload?.onboardingMode === 'invite' ? '邀请已生成，请复制邀请文案发给对方。' : '用户已创建')
     }
@@ -5216,14 +5218,24 @@ async function resendInvite(record: InviteLedgerRecord): Promise<void> {
   }
 }
 
+let copyFeedbackVersion = 0
+watch([inviteOpen, inviteTab, inviteNote, status], () => { copyFeedbackVersion++ }, { flush: 'sync' })
+
 async function copyInviteMessage(): Promise<void> {
-  if (!createdInviteMessage.value) return
+  if (!createdInviteMessage.value || !syncInviteSession()) return
+  const session = inviteSession
+  const version = ++copyFeedbackVersion
+  const packet = createdOnboarding.value
   const note = onboardingMode.value === 'invite' ? inviteNote.value.trim() : ''
   const text = note ? `${createdInviteMessage.value}\n\n${note}` : createdInviteMessage.value
-  if (await copyText(text)) {
-    setStatus(createdOnboarding.value?.acceptInviteUrl ? '邀请文案已复制' : '登录说明已复制')
+  const copied = await copyText(text)
+  if (version !== copyFeedbackVersion || packet !== createdOnboarding.value || !inviteStillCurrent(session)) return
+  const content = packet?.acceptInviteUrl ? '邀请文案' : '登录说明'
+  const feedback = copied ? content + '已复制' : '复制' + content + '失败'
+  if (onboardingMode.value === 'invite' && !packet?.acceptInviteUrl) {
+    setStatus(feedback + '。' + missingInviteLinkMessage, 'error')
   } else {
-    setStatus('复制邀请文案失败', 'error')
+    setStatus(feedback, copied ? 'info' : 'error')
   }
 }
 
@@ -6266,24 +6278,30 @@ function downloadFailedRows(): void {
 }
 
 async function copyAndClearBatchPasswords(): Promise<void> {
+  const report = batchReport.value
+  if (!report || copyingBatch.value === report || !syncInviteSession()) return
+  const session = inviteSession
+  const version = ++copyFeedbackVersion
   const lines = batchTemporaryPasswords.value.map((item) => `${item.email}\t${item.temporaryPassword}`)
   if (lines.length === 0) return
+  copyingBatch.value = report
   const copied = await copyText(lines.join('\n'))
-  if (!copied) {
-    setStatus('复制失败，临时密码仍显示在页面上', 'error')
-    return
-  }
-  if (batchReport.value) {
+  if (copyingBatch.value === report) copyingBatch.value = null
+  // Only the copied report can be cleared, even if its dialog is now closed.
+  if (report !== batchReport.value || !inviteStillCurrent(session)) return
+  if (copied) {
     batchReport.value = {
-      ...batchReport.value,
-      results: batchReport.value.results.map((item) => {
+      ...report,
+      results: report.results.map((item) => {
         const next = { ...item }
         delete next.temporaryPassword
         return next
       }),
     }
   }
-  setStatus('临时密码已复制，并从页面上清除')
+  if (version !== copyFeedbackVersion) return
+  if (copied) setStatus('临时密码已复制，并从页面上清除')
+  else setStatus('复制失败，临时密码仍显示在页面上', 'error')
 }
 
 async function submitBulkConfirm(): Promise<void> {
