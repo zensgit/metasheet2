@@ -20,6 +20,7 @@ import { MetaSheetServer } from '../../src/index'
 import { IPLMAdapter } from '../../src/di/identifiers'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { ensureApprovalSchemaReady } from '../helpers/approval-schema-bootstrap'
+import { ownershipBasis } from '../org-isolation/ownership'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 
@@ -262,6 +263,12 @@ describeIfDatabase('Approval Wave 2 WP3 slice 1 — remind', () => {
     expect(row.message).toContain(`WP3 remind approval ${suiteSuffix}`)
     expect(row.message).toContain(requestNo)
     expect(row.message?.split('\n').pop()).toBe(`/approvals/${encodeURIComponent(platformInstanceId)}`)
+    // MO-S2b reference manifest: this real reminder row resolves to its approval instance through the registered
+    // variant, not through the table's sheet chain (its sheet and record are empty).
+    expect(ownershipBasis('meta_record_subscription_notifications', row)).toEqual({
+      table: 'meta_record_subscription_notifications', kind: 'variant', name: 'approval-remind',
+      target: 'approval_instances', id: platformInstanceId,
+    })
   })
 
   it('throttles a second remind by the same user within an hour', async () => {
