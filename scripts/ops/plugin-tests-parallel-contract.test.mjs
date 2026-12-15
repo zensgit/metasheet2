@@ -614,9 +614,9 @@ function assertParallelWorkflow(doc) {
         assert.equal(step.run.split(timezoneDisplayAddition).length - 1, 1, 'Timezone display browser DB suite must run exactly once')
         assert.ok(step.run.includes(timezoneDisplayPredecessor + timezoneDisplayAddition), 'Keep the timezone display browser suite right after the multi-timezone browser suite')
         step.run = step.run.replace(timezoneDisplayAddition, '')
-        // Frozen timezone writers suite: explicit additive suite. It runs whole-file in the attendance timezone
-        // command right after the read-context suite whose frozen-context readers it protects; the frozen original
-        // command is otherwise preserved byte-for-byte.
+        // Frozen timezone writers suite: explicit additive suite. It is listed whole-file in the attendance timezone
+        // command right after the read-context suite whose frozen-context readers it protects (a position in the
+        // command, not a run order); the frozen original command is otherwise preserved byte-for-byte.
         const frozenWritersPredecessor = '  tests/integration/attendance-timezone-read-context.db.test.ts \\\n'
         const frozenWritersAddition = '  tests/integration/attendance-timezone-frozen-writers.db.test.ts \\\n'
         assert.equal(step.run.split(frozenWritersAddition).length - 1, 1, 'Frozen timezone writers DB suite must run exactly once')

@@ -3301,6 +3301,77 @@ describe('attendance UUID route validation', () => {
       .some(sql => sql.includes('INSERT INTO attendance_records'))).toBe(false)
   })
 
+  it('refuses a legacy import that would move a frozen record to another zone before core gets a plan', async () => {
+    // Wiring tripwire for the import flush guard. The frozen-day lookup sees no companion
+    // (as if the day was frozen after it ran), so only the flush guard can refuse.
+    const frozenRecordId = '00000000-0000-4000-8000-000000000431'
+    const commitSyncImportPlan = vi.fn(async () => syncImportResult(
+      '00000000-0000-4000-8000-000000000412',
+      frozenRecordId,
+    ))
+    const { db, routes } = await createHarness('false', commitSyncImportPlan)
+    const guardCalls: unknown[][] = []
+
+    db.query.mockImplementation(async (query: unknown, paramsArg: unknown[] = []) => {
+      const sql = typeof query === 'string' ? query : String((query as { text?: unknown })?.text ?? query)
+      const params = typeof query === 'string'
+        ? paramsArg
+        : ((query as { values?: unknown[] })?.values ?? paramsArg)
+      const rbac = rbacQueryResult(sql, params)
+      if (rbac !== undefined) return rbac
+      const identity = importIdentifierQueryResult(sql, params, importEmployeeId)
+      if (identity !== undefined) return identity
+      const actor = actorContextQueryResult(sql)
+      if (actor !== undefined) return actor
+      if (sql.includes('FROM attendance_scheduler_scopes')) return [schedulerScopeImportRow()]
+      if (sql.includes('SELECT DISTINCT group_id') && sql.includes('FROM attendance_group_members')) return []
+      if (sql.includes('SELECT DISTINCT m.schedule_group_id')) {
+        return [{ schedule_group_id: scheduleGroupId, department_ref: 'factory-1' }]
+      }
+      if (sql.includes('FROM attendance_rules')) return []
+      if (sql.includes('SELECT value FROM system_configs')) return []
+      if (sql.includes('SELECT name, code, rule_set_id FROM attendance_groups')) return []
+      if (sql.includes('SET LOCAL statement_timeout')) return []
+      if (sql.includes('FROM attendance_holidays')) return []
+      if (sql.includes('FROM attendance_shift_assignments')) return []
+      if (sql.includes('FROM attendance_timezone_context_companions') && sql.includes('record_id=ANY($2::uuid[])')) {
+        guardCalls.push(params)
+        return [{ record_id: frozenRecordId, timezone: 'Asia/Tokyo' }]
+      }
+      if (sql.includes('FROM attendance_timezone_context_companions')) return []
+      if (sql.includes('FROM attendance_rotation_assignments')) return []
+      if (sql.includes('FROM attendance_records') && sql.includes('last_out_at IS NULL')) return []
+      if (sql.includes('FROM attendance_requests') && sql.includes("request_type = 'overtime'")) return []
+      if (sql.includes('FROM attendance_records ar') && sql.includes('FOR UPDATE')) {
+        return [{ id: frozenRecordId, user_id: importEmployeeId, org_id: 'default', work_date: '2026-06-10', timezone: 'Asia/Tokyo' }]
+      }
+      if (sql.includes('FROM attendance_records ar')) return []
+      if (sql.includes('FROM attendance_records WHERE user_id = $1')) return []
+      throw new Error(`unexpected query: ${sql}`)
+    })
+
+    const res = await invokeRoute(routes, 'POST /api/attendance/import', {
+      body: {
+        rows: [
+          {
+            userId: importEmployeeId,
+            workDate: '2026-06-10',
+            fields: {
+              firstInAt: '2026-06-10T09:00:00.000Z',
+              lastOutAt: '2026-06-10T18:00:00.000Z',
+            },
+          },
+        ],
+      },
+      user: { id: 'scheduler-1', orgId: 'default' },
+    })
+
+    expect(res.statusCode).toBe(409)
+    expect(res.body).toMatchObject({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT' } })
+    expect(guardCalls).toEqual([['default', [frozenRecordId]]])
+    expect(commitSyncImportPlan).not.toHaveBeenCalled()
+  })
+
   it('rejects scoped legacy import outside scheduler scope before rule evaluation or writes', async () => {
     const { db, routes } = await createHarness('false')
 
