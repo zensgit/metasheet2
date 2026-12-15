@@ -1,17 +1,18 @@
 // MO-S2b, acceptance item E11: re-pin `writerDigest` on persisted-reference rows after their writer changed.
 //
-//   pnpm --filter @metasheet/core-backend exec tsx scripts/org-isolation/refresh-writer-digests.ts --check
-//   pnpm --filter @metasheet/core-backend exec tsx scripts/org-isolation/refresh-writer-digests.ts <row key> [...]
+//   pnpm --filter @metasheet/core-backend exec tsx tests/org-isolation/refresh-writer-digests.ts --check
+//   pnpm --filter @metasheet/core-backend exec tsx tests/org-isolation/refresh-writer-digests.ts <row key> [...]
 //
 // `--check` lists the rows whose writer closure no longer matches (what the static guard reports) and writes nothing.
 // With row keys, those rows get the digest of their current writer closure; `--all` re-pins every bound row (only when
-// the digest algorithm itself changed). Re-pinning says the row's `refs` were re-read against the changed writer:
+// the digest algorithm itself changed). It lives next to the manifests, not under scripts/, so no production script
+// imports test code. Re-pinning says the row's `refs` were re-read against the changed writer:
 // never re-pin a row only to turn the guard green.
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { PERSISTED_REFERENCES } from '../../tests/org-isolation/manifests/persisted-references'
-import { checkPayloadWriters, createPayloadProgram, payloadWriterDigest, type PayloadBinding } from '../../tests/org-isolation/payload-digest'
+import { PERSISTED_REFERENCES } from './manifests/persisted-references'
+import { checkPayloadWriters, createPayloadProgram, payloadWriterDigest, type PayloadBinding } from './payload-digest'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const backend = path.resolve(here, '../..')
