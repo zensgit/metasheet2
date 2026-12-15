@@ -4641,6 +4641,8 @@ export interface paths {
                     to?: string;
                     limit?: number;
                     format?: "csv" | "json";
+                    /** @description CSV column header mode. label uses the Chinese column name. code uses the export key. Ignored for JSON. */
+                    header?: "label" | "code";
                 };
                 header?: never;
                 path?: never;
@@ -4664,9 +4666,14 @@ export interface paths {
                                     org_id?: string;
                                     /** Format: date */
                                     work_date?: string;
-                                    timezone?: string;
-                                    first_in_at?: string;
-                                    last_out_at?: string;
+                                    /** @description Local clock-in time with a numeric offset computed for that instant, for example 2026-12-14T09:00:00+07:00. Empty when the record has no clock-in. */
+                                    punch_in_1?: string;
+                                    /** @description Local clock-out time with a numeric offset computed for that instant, for example 2026-12-14T18:05:00+07:00. Empty when the record has no clock-out. */
+                                    punch_out_1?: string;
+                                    /** @description Offset and place for this row, for example "+07:00 · 曼谷". Differing punch offsets are written before→after, for example "-04:00→-05:00 · 纽约". A zone id containing UTC, UCT, GMT, Zulu, Universal or Greenwich shows the offset only, for example "+00:00". Null when the row has no attendance zone. */
+                                    attendance_timezone?: string | null;
+                                    /** @description Chinese label for the stored zone source (系统默认, 已批准出差, 员工配置, 考勤组, or 历史记录（来源版本未知）). Unknown codes pass through. Null on overtime-only rows. */
+                                    attendance_timezone_source?: string | null;
                                     work_minutes?: number;
                                     late_minutes?: number;
                                     early_leave_minutes?: number;

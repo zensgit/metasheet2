@@ -58,12 +58,13 @@ const emit = defineEmits<{
 const hintText = computed(() => {
   if (props.loading) return props.tr('Loading organizations…', '正在加载组织…')
   if (props.orgs.length === 0) return props.tr('No organization memberships.', '没有组织成员资格。')
-  if (props.orgs.length > 1 && !props.hasUsableClaim && !props.modelValue) {
+  if (props.orgs.length >= 1 && !props.hasUsableClaim && !props.modelValue) {
     return props.tr(
       'Choose an organization. The session will not invent one.',
       '请选择组织。会话不会自动指定。',
     )
   }
+  if (props.orgs.length <= 1) return props.tr('Session organization.', '会话组织。')
   return props.tr(
     'Session organization. Punch history still uses the Org ID filter.',
     '会话组织。打卡记录仍使用组织 ID 筛选框。',

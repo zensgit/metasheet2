@@ -130,7 +130,7 @@ describe('AttendanceView server clock and aligned rules', () => {
     vi.setSystemTime(new Date(device))
     await mount()
     expect(time()).toBe('10:00:00')
-    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · System default')
+    expect(timezone()).toBe('Attendance timezone: +08:00 · Asia/Shanghai · System default')
     expect(container.textContent).toContain('2026-04-15')
     expect(calendarTodayDates()).toEqual(['2026-04-15'])
     const today = requests.filter(url => url.pathname === '/api/attendance/records' && url.searchParams.get('pageSize') === '1')
@@ -140,6 +140,32 @@ describe('AttendanceView server clock and aligned rules', () => {
     expect(time()).toBe('10:00:01')
     expect(calendarTodayDates()).toEqual(['2026-04-15'])
     expect(requests.filter(url => url.pathname === '/api/attendance/records' && url.searchParams.get('pageSize') === '1')).toHaveLength(1)
+  })
+  function workWindow(): string {
+    return Array.from(container.querySelectorAll('[data-selfservice-card="rules"] .attendance__summary-item'))
+      .find(entry => ['Work window', '工作时间'].includes(entry.querySelector('span')?.textContent?.trim() ?? ''))
+      ?.querySelector('strong')?.textContent?.trim() ?? ''
+  }
+  it('labels the work window with the offset of the rule date', async () => {
+    useLocale().setLocale('en')
+    await mount()
+    expect(workWindow()).toBe('09:00-18:00 · +08:00 · Asia/Shanghai')
+    expect(workWindow()).not.toMatch(/utc|gmt/i)
+    app?.unmount()
+    zone = 'UTC'
+    await mount()
+    expect(workWindow()).toBe('09:00-18:00 · +00:00')
+    expect(workWindow()).not.toMatch(/utc|gmt/i)
+  })
+  it('anchors the hero timezone label at the server instant shown on the clock', async () => {
+    useLocale().setLocale('en')
+    vi.setSystemTime(new Date('2026-03-08T07:30:00Z'))
+    zone = 'America/New_York'
+    serverEpoch = Date.parse('2026-03-08T06:59:59.000Z') - mono
+    await mount()
+    expect(time()).toBe('01:59:59')
+    expect(timezone()).toBe('Attendance timezone: -05:00 · America/New_York · System default')
+    expect(timezone()).not.toMatch(/utc|gmt/i)
   })
   it.each([
     { ruleZone: 'America/Los_Angeles', deviceLocal: '2026-06-01T11:00:00', workDate: '2026-05-31', month: 'May 2026',
@@ -248,7 +274,7 @@ describe('AttendanceView server clock and aligned rules', () => {
     pending.resolve(response({ ok: true, data: rules(new URL('http://fixture.invalid')) }))
     await flush()
     expect(time()).toBe('10:00:00')
-    expect(timezone()).toContain('Asia/Shanghai')
+    expect(timezone()).toContain(locale === 'zh-CN' ? '+08:00 · 北京' : '+08:00 · Asia/Shanghai')
     expect(greeting()).toContain('2026-04-15')
     expect(clockStatus()).not.toBe(todayText)
     expect(container.textContent).not.toContain(loadingText)
@@ -296,7 +322,7 @@ describe('AttendanceView server clock and aligned rules', () => {
     retry.resolve(response({ ok: true, data: rules(new URL('http://fixture.invalid')) }))
     await flush()
     expect(time()).toBe('10:01:00')
-    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · System default')
+    expect(timezone()).toBe('Attendance timezone: +08:00 · Asia/Shanghai · System default')
     expect(container.textContent).not.toContain('The organization has no default attendance rule.')
     expect(container.textContent).not.toContain('Loading attendance info…')
   })
@@ -318,7 +344,7 @@ describe('AttendanceView server clock and aligned rules', () => {
     resample.resolve(response({ ok: true, data: rules(new URL('http://fixture.invalid')) }))
     await flush()
     expect(time()).toBe('10:01:00')
-    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · System default')
+    expect(timezone()).toBe('Attendance timezone: +08:00 · Asia/Shanghai · System default')
     expect(rulesError()).toBeNull()
     expect(rulesRetry()).toBeNull()
     hung.resolve(response({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED' } }, 422))
@@ -364,7 +390,7 @@ describe('AttendanceView server clock and aligned rules', () => {
     retry.resolve(response({ ok: true, data: rules(new URL('http://fixture.invalid')) }))
     await flush()
     expect(time()).toBe('10:00:00')
-    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · System default')
+    expect(timezone()).toBe('Attendance timezone: +08:00 · Asia/Shanghai · System default')
     expect(rulesCard()).toContain('aligned-group')
   })
   it.each([undefined, 'invalid'])('missing/malformed server sample %s stays unavailable, ordinary punch still submits without timezone/time', async sample => {
@@ -409,7 +435,7 @@ describe('AttendanceView server clock and aligned rules', () => {
     for (const [, options] of calls) expect(options?.omitHeaders).toEqual(ATTENDANCE_RULES_ME_OMIT_HEADERS)
     expect(time()).toBe(timezone === 'Asia/Tokyo' ? '01:30:00' : '00:30:00')
     expect(container.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('aligned-group')
-    expect(container.textContent).not.toContain('Attendance timezone: America/New_York')
+    expect(container.textContent).not.toMatch(/Attendance timezone:[^\n]*America\/New_York/)
   })
   it('uses the current instant context even when the asOf runtime rule has a different timezone', async () => {
     rulesReply = async url => response({ ok: true, data: rules(url, {
@@ -418,7 +444,7 @@ describe('AttendanceView server clock and aligned rules', () => {
     }) })
     await mount()
     expect(time()).toBe('10:00:00')
-    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · Approved business trip')
+    expect(timezone()).toBe('Attendance timezone: +08:00 · Asia/Shanghai · Approved business trip')
     expect(calendarTodayDates()).toEqual(['2026-04-15'])
   })
 
@@ -429,7 +455,7 @@ describe('AttendanceView server clock and aligned rules', () => {
         mode: 'multi_timezone', nextEffectiveBoundary: boundary },
     }) })
     await mount()
-    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · Employee configuration · Refresh at 4/15/2026, 10:00:01 AM')
+    expect(timezone()).toBe('Attendance timezone: +08:00 · Asia/Shanghai · Employee configuration · Refresh at 4/15/2026, 10:00:01 AM')
     const pending = deferred<Response>()
     rulesReply = () => pending.promise
     await tick(1_000)
@@ -442,7 +468,7 @@ describe('AttendanceView server clock and aligned rules', () => {
     }) }))
     await flush()
     expect(time()).toBe('11:00:01')
-    expect(timezone()).toBe('Attendance timezone: Asia/Tokyo · Approved business trip')
+    expect(timezone()).toBe('Attendance timezone: +09:00 · Asia/Tokyo · Approved business trip')
   })
 
   it('does not fall back to the runtime timezone when current context is missing', async () => {
@@ -469,9 +495,9 @@ describe('AttendanceView server clock and aligned rules', () => {
     })
     await mount()
     const titles = [...container.querySelectorAll('.attendance__calendar-cell')].map(cell => cell.getAttribute('title') ?? '')
-    expect(titles.find(title => title.startsWith('2026-04-15'))).toContain('Attendance timezone: Asia/Tokyo · Employee configuration')
-    expect(titles.find(title => title.startsWith('2026-04-16'))).toContain('Attendance timezone: Asia/Singapore · Approved business trip')
-    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · System default')
+    expect(titles.find(title => title.startsWith('2026-04-15'))).toContain('Attendance timezone: +09:00 · Asia/Tokyo · Employee configuration')
+    expect(titles.find(title => title.startsWith('2026-04-16'))).toContain('Attendance timezone: +08:00 · Asia/Singapore · Approved business trip')
+    expect(timezone()).toBe('Attendance timezone: +08:00 · Asia/Shanghai · System default')
   })
 
   it('rejects a calendar context attached to the wrong date without a month timezone fallback', async () => {
@@ -541,7 +567,7 @@ describe('AttendanceView server clock and aligned rules', () => {
     }
     await mount()
     expect(time()).toBe(accepted ? '10:00:05' : 'Server time unavailable')
-    expect(timezone()).toBe(accepted ? 'Attendance timezone: Asia/Shanghai · System default' : 'Attendance timezone unavailable')
+    expect(timezone()).toBe(accepted ? 'Attendance timezone: +08:00 · Asia/Shanghai · System default' : 'Attendance timezone unavailable')
   })
   it('a corrective response arriving after BFCache recovery cannot publish its old timezone', async () => {
     serverEpoch = Date.parse('2026-04-14T16:30:00Z') - mono
@@ -558,7 +584,7 @@ describe('AttendanceView server clock and aligned rules', () => {
     expect(time()).toBe('10:00:00')
     corrective.resolve(response({ ok: true, data: { resolvedAt: '2026-04-14T16:30:00.000Z', resolvedForDate: '2026-04-15', runtimeRule: { timezone: 'Asia/Tokyo' } } }))
     await flush()
-    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · System default')
+    expect(timezone()).toBe('Attendance timezone: +08:00 · Asia/Shanghai · System default')
     expect(time()).toBe('10:00:00')
   })
   it('refreshes new-day rules and today query at calibrated midnight', async () => {
@@ -585,7 +611,7 @@ describe('AttendanceView server clock and aligned rules', () => {
     await tick(1_000)
     expect(requests.filter(url => url.pathname === '/api/attendance/rules/me')).toHaveLength(2)
     expect(time()).toBe('10:01:00')
-    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · System default')
+    expect(timezone()).toBe('Attendance timezone: +08:00 · Asia/Shanghai · System default')
     expect(calendarTodayDates()).toEqual(['2026-04-15'])
     await tick(240_000)
     expect(time()).toBe('Server time unavailable')
@@ -610,7 +636,7 @@ describe('AttendanceView server clock and aligned rules', () => {
     old.resolve(response({ ok: true, data: { resolvedAt: '2026-04-01T00:00:00.000Z', resolvedForDate: '2026-04-01', runtimeRule: { timezone: 'UTC' } } }))
     await flush()
     expect(time()).toBe('10:01:00')
-    expect(timezone()).toBe('Attendance timezone: Asia/Shanghai · System default')
+    expect(timezone()).toBe('Attendance timezone: +08:00 · Asia/Shanghai · System default')
   })
   it('a punch between display ticks never sends an already expired explicit timezone', async () => {
     await mount()

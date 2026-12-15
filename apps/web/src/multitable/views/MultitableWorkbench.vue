@@ -3453,6 +3453,7 @@ async function deleteAttachment(attachmentId: string, context?: MetaAttachmentUp
 
 async function loadCommentsForRecord(recordId: string, options?: { highlightCommentId?: string | null; markReadCommentId?: string | null }) {
   if (!workbench.activeSheetId.value) return
+  const denial = recordDenials.get(recordId)
   const scope = deepLinkedRecord.value?.id === recordId && deepLinkedRecordCommentsScope.value
     ? deepLinkedRecordCommentsScope.value
     : {
@@ -3468,6 +3469,7 @@ async function loadCommentsForRecord(recordId: string, options?: { highlightComm
   // #5795: no mention-roster preload here any more — the composer searches as the user types
   // (searchCommentMentions), so opening a thread issues no term-less candidate request.
   await commentsState.loadComments(scope)
+  if (denial !== recordDenials.get(recordId) || selectedRecordId.value !== recordId) return
   highlightedCommentId.value = options?.highlightCommentId ?? null
   if (!selectedCommentFieldId.value && options?.highlightCommentId) {
     const derivedFieldId = resolveCommentThreadFieldId(options.highlightCommentId)
@@ -4341,11 +4343,49 @@ function invalidateBatchRestore() {
   batchRestore.value = { visible: false, phase: 'preview', loading: false, targetVersion: 1, recordIds: [], records: [], scope: [], restorableCount: 0, skippedCount: 0, executable: false, identity: null, resultRecords: [], restoredCount: 0 }
 }
 
-async function onReloadConflict() {
-  await grid.reloadCurrentPage()
-  if (selectedRecordId.value) {
-    await resolveDeepLink(selectedRecordId.value)
+// Invalidate older single-record reads without cancelling a different drawer's request.
+const recordDenials = new Map<string, number>()
+
+function discardDeniedRecord(recordId: string) {
+  recordDenials.set(recordId, (recordDenials.get(recordId) ?? 0) + 1)
+  grid.discardDeniedRecord(recordId)
+  if (exportSelectedRecordIds.value.has(recordId)) {
+    onGridSelectionChange([...exportSelectedRecordIds.value].filter(id => id !== recordId))
   }
+  if (deepLinkedRecord.value?.id === recordId) clearDeepLinkedRecordState()
+  if (selectedRecordId.value !== recordId) return
+  selectedRecordId.value = null
+  inspectorOpen.value = false
+  inspectorOpenerEl.value = null
+  showComments.value = false
+  resetCommentInteractionState()
+  commentsState.clearComments()
+}
+
+async function onReloadConflict() {
+  const pending = grid.conflict.value
+  const busyForm = () => activeViewType.value === 'form' && (formDirty.value || formSubmitting.value)
+  if (!pending || busyForm()) return
+  const { recordId, serverVersion } = pending
+  const copyVersion = () => deepLinkedRecord.value?.id === recordId ? deepLinkedRecord.value.version : undefined
+  const current = () => workbenchAlive && grid.conflict.value === pending && !busyForm()
+  // A different drawer may be open. Only a confirmed denial can retire the old row.
+  let denied = false
+  const acceptOffPage = async (isCurrent: () => boolean) => {
+    if (!current()) return false
+    const result = await refreshSelectedCopy(recordId, record => isCurrent() && current()
+      && record.id === recordId && record.version >= Math.max(serverVersion ?? 0, selectedRecordResolved.value?.version ?? 0, copyVersion() ?? 0))
+    denied = result === 'denied'
+    return !!result && isCurrent() && current()
+  }
+  const pageCurrent = await grid.reloadCurrentPage({ conflict: pending, copyVersion, acceptOffPage })
+  if (!pageCurrent?.() || !current()) return
+  const row = pageRowFor(recordId)
+  if (row && serverVersion !== undefined && row.version < serverVersion) return
+  if (activeViewType.value === 'form' && grid.rows.value.some(r => r.id === recordId)
+    && (!await acceptOffPage(pageCurrent) || !pageCurrent() || !current())) return
+  if (denied) return discardDeniedRecord(recordId)
+  grid.dismissConflict()
   showSuccess(wb('toast.loadedLatest', isZh.value))
 }
 
@@ -4663,29 +4703,35 @@ async function onFormSubmit(data: Record<string, unknown>) {
 }
 
 async function onSubmitComment(payload: { content: string; mentions: string[] }) {
-  if (!selectedRecordCommentsScope.value) return
+  const scope = selectedRecordCommentsScope.value
+  if (!scope) return
+  const denial = recordDenials.get(scope.targetId)
+  const current = () => workbenchAlive && denial === recordDenials.get(scope.targetId)
+    && selectedRecordCommentsScope.value?.containerId === scope.containerId
+    && selectedRecordCommentsScope.value.targetId === scope.targetId
+  const editing = selectedEditingCommentId.value
   try {
-    if (selectedEditingCommentId.value) {
-      await commentsState.updateComment(selectedEditingCommentId.value, {
+    if (editing) {
+      await commentsState.updateComment(editing, {
         content: payload.content,
         mentions: payload.mentions,
       })
-      showSuccess(wb('toast.commentUpdated', isZh.value))
     } else {
       await commentsState.addComment({
-        ...selectedRecordCommentsScope.value,
+        ...scope,
         content: payload.content,
         mentions: payload.mentions,
         targetFieldId: activeCommentFieldId.value ?? undefined,
         parentId: selectedReplyCommentId.value ?? undefined,
       })
-      showSuccess(wb('toast.commentAdded', isZh.value))
     }
+    if (!current()) return
+    showSuccess(wb(editing ? 'toast.commentUpdated' : 'toast.commentAdded', isZh.value))
     commentDraft.value = ''
     selectedReplyCommentId.value = null
     selectedEditingCommentId.value = null
   } catch (e: any) {
-    showError(commentsState.error.value ?? e.message ?? (selectedEditingCommentId.value ? wb('toast.commentUpdateFailed', isZh.value) : wb('toast.commentAddFailed', isZh.value)))
+    if (current()) showError(commentsState.error.value ?? e.message ?? wb(editing ? 'toast.commentUpdateFailed' : 'toast.commentAddFailed', isZh.value))
   }
 }
 
@@ -7157,14 +7203,7 @@ async function onBulkEditApply(payload: { mode: 'set' | 'clear'; fieldId: string
 
 // --- Deep-link record fetch (when record not in current page) ---
 
-// Record inspector v3 (2026-09-05, PR-A §1.1, §3 PR-A file line names `resolveDeepLink` as an
-// open trigger): every call here opens the inspector, including its two pre-existing "refresh an
-// ALREADY-selected/open record" call sites (onTimelinePatchDates/onHierarchyReparentRecord, guarded
-// there on `selectedRecordId.value === payload.recordId`, and onReloadConflict/onRetryConflict) —
-// in every one of those the panel was already open for that exact record (the conflict banner and
-// the timeline/hierarchy edit surfaces are themselves only reachable with the record already
-// selected in an open inspector), so this is a no-op re-assertion there, not a surprise reopen of a
-// panel the user had deliberately closed for some OTHER record.
+// Resolving a deep link opens the inspector. A conflict reload must not use this path.
 async function resolveDeepLink(recordId: string, options?: {
   openComments?: boolean
   highlightCommentId?: string | null
@@ -7174,6 +7213,7 @@ async function resolveDeepLink(recordId: string, options?: {
 }) {
   if (recordViewDenied.value) return
   const denialGeneration = inspectorDenialGeneration
+  const denial = recordDenials.get(recordId)
   // `open: true` is merged into whatever `selectRecord` opts this call already builds — NOT set on
   // `inspectorOpen` directly here — so a declined discard-changes prompt inside `selectRecord`'s own
   // guard cancels the open too (see that function's own comment; same fix as `openRecord`).
@@ -7194,6 +7234,7 @@ async function resolveDeepLink(recordId: string, options?: {
     })
     if (isCurrentEvidence?.() === false) return
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
+    if (denial !== recordDenials.get(recordId)) return
     // When the record shown is itself deep-linked, the drawer shows another record from here on: commit its focused
     // control first (selectRecord then finds none in the drawer, so the focus comes back from here).
     const moves = recordId !== selectedRecordId.value
@@ -7226,6 +7267,7 @@ async function resolveDeepLink(recordId: string, options?: {
     await selected
   } catch {
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
+    if (denial !== recordDenials.get(recordId)) return
     if (isCurrentEvidence) {
       if (isCurrentEvidence()) showError(isZh.value ? '当前无法访问来源记录。' : 'The source record is unavailable.')
       return
@@ -7246,6 +7288,7 @@ function clearDeepLinkedRecordState() {
 }
 
 async function mergeRemoteRecordContext(recordId: string): Promise<boolean> {
+  const denial = recordDenials.get(recordId)
   if (!recordId) return false
   const inPage = grid.rows.value.some((row) => row.id === recordId)
   const isSelected = selectedRecordId.value === recordId
@@ -7263,6 +7306,8 @@ async function mergeRemoteRecordContext(recordId: string): Promise<boolean> {
     })
     // An obsolete event is handled so it cannot trigger a fallback reload over the denial or retry.
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return true
+    // A retired realtime read is handled. Returning false would reload the whole view.
+    if (denial !== recordDenials.get(recordId)) return true
     const mergedInPage = grid.mergeRemoteRecord(ctx.record, {
       linkSummaries: ctx.linkSummaries,
       personSummaries: ctx.personSummaries,
@@ -7280,7 +7325,7 @@ async function mergeRemoteRecordContext(recordId: string): Promise<boolean> {
     }
     return mergedInPage || selectedRecordId.value === recordId
   } catch {
-    return denialGeneration !== inspectorDenialGeneration || recordViewDenied.value
+    return denialGeneration !== inspectorDenialGeneration || recordViewDenied.value || denial !== recordDenials.get(recordId)
   }
 }
 
@@ -7329,14 +7374,19 @@ async function refreshSelectedRecordContext(recordId: string) {
   }
   const inPage = grid.rows.value.some((row) => row.id === recordId)
   if (inPage) return
+  await refreshSelectedCopy(recordId)
+}
 
+async function refreshSelectedCopy(recordId: string, accept?: (record: MetaRecord) => boolean) {
   const denialGeneration = inspectorDenialGeneration
+  const denial = recordDenials.get(recordId)
   try {
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
-    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value || selectedRecordId.value !== recordId) return
+    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value
+      || denial !== recordDenials.get(recordId) || selectedRecordId.value !== recordId || (accept && !accept(ctx.record))) return false
     deepLinkedRecord.value = ctx.record
     deepLinkedRecordLinkSummaries.value = ctx.linkSummaries ?? {}
     deepLinkedRecordPersonSummaries.value = ctx.personSummaries ?? {}
@@ -7345,8 +7395,10 @@ async function refreshSelectedRecordContext(recordId: string) {
     deepLinkedRecordFieldPermissions.value = ctx.fieldPermissions ?? {}
     deepLinkedRecordViewPermissions.value = ctx.viewPermissions ?? {}
     deepLinkedRecordRowActions.value = ctx.rowActions ?? null
-  } catch {
-    // Silent best-effort refresh; explicit fetch paths surface errors.
+    return true
+  } catch (error) {
+    const failure = error as { status?: number; code?: string } | null
+    return failure?.status === 403 && failure.code === 'FORBIDDEN' ? 'denied' : false
   }
 }
 

@@ -23,8 +23,9 @@ const response = (data: unknown, ok = true) => ({ ok, json: async () => ({ succe
 let scopes: ReturnType<typeof effectScope>[] = []
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => { resolve = done })
-  return { promise, resolve }
+  let reject!: (error: unknown) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
 }
 async function waitForSwitchPost(orgId: string) {
   await vi.waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith('/api/auth/session-org',
@@ -111,6 +112,72 @@ describe('explicit session organization', () => {
     await pending
     expect(state.orgs.value).toEqual([])
     expect(state.currentOrgId.value).toBeNull()
+    expect(state.orgsLoaded.value).toBe(false)
+  })
+
+  it('marks the membership list loaded only after a valid reply for the current session', async () => {
+    mocks.apiFetch.mockResolvedValue(response({ orgs: ['org-a', 'org-b'], currentOrgId: 'org-a' }))
+    const state = session()
+    expect(state.orgsLoaded.value).toBe(false)
+    await state.loadSessionOrgs()
+    expect(state.orgsLoaded.value).toBe(true)
+  })
+
+  it('clears orgsLoaded when the principal changes after a successful load', async () => {
+    mocks.apiFetch.mockResolvedValue(response({ orgs: ['org-a', 'org-b'], currentOrgId: 'org-a' }))
+    const state = session()
+    await state.loadSessionOrgs()
+    expect(state.orgsLoaded.value).toBe(true)
+    useAuth().setToken(jwt('org-b'))
+    expect(state.orgs.value).toEqual([])
+    expect(state.orgsLoaded.value).toBe(false)
+  })
+
+  it('is not loaded while a reload is pending and stays not loaded when that reload fails', async () => {
+    const second = deferred<ReturnType<typeof response>>()
+    mocks.apiFetch
+      .mockResolvedValueOnce(response({ orgs: ['org-a'], currentOrgId: 'org-a' }))
+      .mockReturnValueOnce(second.promise)
+    const state = session()
+    await state.loadSessionOrgs()
+    expect(state.orgsLoaded.value).toBe(true)
+    const pending = state.loadSessionOrgs()
+    expect(state.orgsLoaded.value).toBe(false)
+    second.reject(new Error('offline'))
+    await pending
+    expect(state.orgsLoaded.value).toBe(false)
+  })
+
+  it('does not mark loaded from a reply superseded by a newer load', async () => {
+    const first = deferred<ReturnType<typeof response>>()
+    const second = deferred<ReturnType<typeof response>>()
+    mocks.apiFetch.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const state = session()
+    const earlier = state.loadSessionOrgs()
+    const later = state.loadSessionOrgs()
+    first.resolve(response({ orgs: ['org-a'], currentOrgId: 'org-a' }))
+    await earlier
+    expect(state.orgsLoaded.value).toBe(false)
+    second.resolve(response({ orgs: ['org-a', 'org-b'], currentOrgId: null }))
+    await later
+    expect(state.orgsLoaded.value).toBe(true)
+    expect(state.orgs.value).toEqual(['org-a', 'org-b'])
+  })
+
+  it('stays not loaded without a stored token and sends no request', async () => {
+    localStorage.clear()
+    const state = session()
+    await state.loadSessionOrgs()
+    expect(state.orgsLoaded.value).toBe(false)
+    expect(mocks.apiFetch).not.toHaveBeenCalled()
+  })
+
+  it('stays not loaded after an invalid reply', async () => {
+    mocks.apiFetch.mockResolvedValueOnce(response({}))
+    const state = session()
+    await state.loadSessionOrgs()
+    expect(state.orgsLoaded.value).toBe(false)
+    expect(state.errorMessage.value).toBe('SESSION_ORGS_UNAVAILABLE')
   })
 
   it('does not request memberships while the explicit session is changing', async () => {

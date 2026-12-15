@@ -113,6 +113,12 @@ export interface GridConflictState {
   nextLinkSummaries?: LinkedRecordSummary[]
 }
 
+interface ConflictReload {
+  conflict: GridConflictState
+  copyVersion?: () => number | undefined
+  acceptOffPage: (isCurrent: () => boolean) => Promise<boolean>
+}
+
 /**
  * Record inspector v3 PR-B2 (docs/development/multitable-record-inspector-v3-design-20260905.md §1.3
  * "Field-anchored server errors", §4 item 11): a patchCell REJECTION, kept with the HTTP status / error
@@ -873,6 +879,12 @@ export function useMultitableGrid(opts: {
   // `size` (setPageSize): read at that page size and adopt it only when the read lands — a failed or superseded
   // read leaves the size, page and rows as they were (never page-N rows labelled with the new size's page math).
   async function loadViewData(offset = 0, size?: number) {
+    await readPage(offset, size)
+  }
+
+  // A conflict reload may need a second read for a record outside the page. Only the
+  // request that actually installed this page can attest that it is still current.
+  async function readPage(offset: number, size?: number, reload?: ConflictReload): Promise<(() => boolean) | undefined> {
     const sid = opts.sheetId.value
     const vid = opts.viewId.value
     if (!sid) return
@@ -916,6 +928,10 @@ export function useMultitableGrid(opts: {
       else if (ownWrite) await ownWrite
       if (!isCurrentRequest()) return
       const loadIdentity = readGridWriteIdentity()
+      const current = () => isCurrentRequest() && contextId === rangeContextId
+        && sameGridWriteIdentity(loadIdentity, readGridWriteIdentity())
+        && (!reload || (conflict.value === reload.conflict && sameGridWriteIdentity(loadIdentity, rowsIdentity)))
+      if (reload && !current()) return
       const data = await client.loadView({
         sheetId: sid,
         viewId: vid || undefined,
@@ -926,13 +942,24 @@ export function useMultitableGrid(opts: {
         viewerFilter: viewerFilterParam.value,
         manualRowsOnly: onlyManual || undefined,
       })
-      if (!isCurrentRequest()) return
+      if (!isCurrentRequest() || (reload && !current())) return
       const serverPage = data.page
       const serverRows = data.rows ?? []
       if (serverPage && !serverRows.length && offset > 0 && offset >= serverPage.total) {
         const fallbackOffset = Math.max(0, Math.floor(Math.max(serverPage.total - 1, 0) / limit) * limit)
         if (fallbackOffset !== offset) {
-          await loadViewData(fallbackOffset, size)
+          return readPage(fallbackOffset, size, reload)
+        }
+      }
+      if (reload) {
+        const { recordId, serverVersion } = reload.conflict
+        const incoming = serverRows.find(row => row.id === recordId)
+        if (incoming) {
+          // A realtime update can advance this row while the page is in flight.
+          const shown = rows.value.find(row => row.id === recordId)
+          if (incoming.version < Math.max(serverVersion ?? 0, shown?.version ?? 0, reload.copyVersion?.() ?? 0)) return
+        } else if (!await reload.acceptOffPage(current) || !current()) {
+          // Keep the drawer mounted with its drafts until the record is available off-page.
           return
         }
       }
@@ -944,11 +971,8 @@ export function useMultitableGrid(opts: {
         conflict.value = null
       }
       rowsIdentity = loadIdentity
-      // A1: this is the RESET/REPLACE path (filter/sort/search/view/sheet change, pagination, mutation
-      // reload). It bumped latestLoadRequestId above, so any in-flight append is already superseded; here
-      // we also clear the accumulation latches so a fresh page-1 set starts a clean accumulation.
+      // A replacement starts a fresh accumulation.
       accumulationCapped.value = false
-      loadingMore.value = false
       linkSummaries.value = data.linkSummaries ?? {}
       personSummaries.value = data.personSummaries ?? {}
       attachmentSummaries.value = data.attachmentSummaries ?? {}
@@ -967,6 +991,7 @@ export function useMultitableGrid(opts: {
       if (data.view) syncFromView(data.view, vid || undefined)
       else resetViewState()
       if (contextId === rangeContextId) loadedRangeContextId = contextId
+      return current
     } catch (e: any) {
       if (!isCurrentRequest()) return
       error.value = e.message ?? fallback('grid.errorLoadViewData')
@@ -990,11 +1015,12 @@ export function useMultitableGrid(opts: {
         page.value = { offset: 0, limit: pageSize.value, total: 0, hasMore: false }
         accumulationCapped.value = false
       }
-      // This reset superseded any append in flight (whose own `finally` therefore leaves the flag alone) and will
-      // not land to clear it: clear it here, or scrolling stays blocked until some later reset succeeds.
-      loadingMore.value = false
     } finally {
-      if (requestId === latestLoadRequestId) loading.value = false
+      if (requestId === latestLoadRequestId) {
+        loading.value = false
+        // This request superseded the append even if we decided against installing the page.
+        loadingMore.value = false
+      }
     }
   }
 
@@ -1591,8 +1617,8 @@ export function useMultitableGrid(opts: {
     }
   }
 
-  async function reloadCurrentPage() {
-    await loadViewData(page.value.offset)
+  function reloadCurrentPage(reload?: ConflictReload) {
+    return readPage(page.value.offset, undefined, reload)
   }
 
   /**
@@ -1713,6 +1739,7 @@ export function useMultitableGrid(opts: {
     }
 
     try {
+      if (recordWriteQueues.get(recordId) !== turns) return CELL_WRITE_SUPERSEDED
       checkSession()
       const result = manualWrite
         ? await client.patchManualRowFields(recordId, {
@@ -1725,6 +1752,7 @@ export function useMultitableGrid(opts: {
           viewId,
           changes: [{ recordId, fieldId, value, expectedVersion }],
         })
+      if (recordWriteQueues.get(recordId) !== turns) return CELL_WRITE_SUPERSEDED
       const live = rows.value.find((r) => r.id === recordId)
       const liveVersion = live?.version
       applyPatchResult(result)
@@ -1780,6 +1808,7 @@ export function useMultitableGrid(opts: {
         historyIndex.value = editHistory.value.length - 1
       }
     } catch (e: any) {
+      if (recordWriteQueues.get(recordId) !== turns) return CELL_WRITE_SUPERSEDED
       // Revert optimistic update — unless the cell was written again meanwhile: it shows that newer write, which
       // now rolls back (and is undone) to what this one would have. The row as it is now is rolled back too when it
       // still shows this write (it was reloaded or merged meanwhile, and a waiting write put the value back).
@@ -1827,7 +1856,7 @@ export function useMultitableGrid(opts: {
       pendingCellPatches.value--
       const next = turns.waiting.shift()
       if (next) next.wake('send')
-      else recordWriteQueues.delete(recordId)
+      else if (recordWriteQueues.get(recordId) === turns) recordWriteQueues.delete(recordId)
     }
     return null
   }
@@ -2373,6 +2402,24 @@ export function useMultitableGrid(opts: {
     return true
   }
 
+  function discardDeniedRecord(recordId: string) {
+    // A write already sent can still answer after the row or even its queue is replaced.
+    const turns = recordWriteQueues.get(recordId)
+    if (turns) {
+      recordWriteQueues.delete(recordId)
+      for (const queued of turns.waiting.splice(0)) queued.wake(CELL_WRITE_SUPERSEDED)
+    }
+    removeRemoteRecord(recordId)
+    replaceRecordLinkSummaries(recordId)
+    replaceRecordPersonSummaries(recordId)
+    replaceRecordAttachmentSummaries(recordId)
+    delete rowActionOverrides.value[recordId]
+    for (let i = editHistory.value.length - 1; i >= 0; i--) {
+      if (editHistory.value[i].recordId === recordId) dropHistoryEntry(i)
+    }
+    if (conflict.value?.recordId === recordId) dismissConflict()
+  }
+
   function removeRemoteRecord(recordId: string): boolean {
     const nextRows = rows.value.filter((row) => row.id !== recordId)
     if (nextRows.length === rows.value.length) return false
@@ -2488,7 +2535,7 @@ export function useMultitableGrid(opts: {
     // A3: exposed as the single echo-application seam for the AI shortcut
     // run adapter (useAiShortcut synthesizes a PatchResult and feeds it here).
     applyPatchResult,
-    mergeRemoteRecord, applyRemoteRecordPatch, removeRemoteRecord,
+    mergeRemoteRecord, applyRemoteRecordPatch, removeRemoteRecord, discardDeniedRecord,
     undo, redo, clearEditHistory, dismissConflict, retryConflict,
     setGroupField, setGroupFields, setPageSize,
     setSearchQuery, resolveRowActions,

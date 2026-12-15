@@ -4,7 +4,7 @@
     <p v-else-if="failed">{{ attendanceTimezoneErrorMessage(errorCode, tr) ?? tr('Attendance timezone could not be confirmed. Refresh before submitting.', '无法确认考勤时区，请刷新后再提交。') }}</p>
     <template v-else-if="target">
       <p data-request-timezone-label>
-        {{ tr('Attendance timezone', '考勤时区') }}: {{ target.timezone }} · {{ target.workDate }}<template v-if="sourcePhrase">{{ tr(`, ${sourcePhrase.en}`, `，${sourcePhrase.zh}`) }}</template>
+        {{ tr('Attendance timezone', '考勤时区') }}: {{ zoneLabel }} · {{ target.workDate }}<template v-if="sourcePhrase">{{ tr(`, ${sourcePhrase.en}`, `，${sourcePhrase.zh}`) }}</template>
       </p>
       <p class="request-timezone__hint" data-request-timezone-hint>{{ tr('Enter the requested times in this timezone.', '申请时间按此时区填写。') }}</p>
     </template>
@@ -27,7 +27,8 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { attendanceTimezoneSourcePhrase } from './attendanceDayTimeContext'
+import { useLocale } from '../../composables/useLocale'
+import { attendanceTimezoneSourcePhrase, formatAttendanceZoneLabel } from './attendanceDayTimeContext'
 import { attendanceTimezoneErrorMessage } from './attendanceTimezoneError'
 import type { AttendanceTimezoneTarget } from './attendanceTimezoneTarget'
 import type { AttendanceWallTimeResult } from './attendanceWallTime'
@@ -45,6 +46,10 @@ const emit = defineEmits<{
   refresh: []
   select: [key: 'inAt' | 'outAt', value: string]
 }>()
+const { isZh } = useLocale()
+const zoneLabel = computed(() => props.target
+  ? formatAttendanceZoneLabel(props.target.timezone, props.target.workDate, isZh.value)
+  : '')
 const endpoints = [
   { key: 'inAt' as const, en: 'Start / requested in', zh: '开始／申请上班时间' },
   { key: 'outAt' as const, en: 'End / requested out', zh: '结束／申请下班时间' },
