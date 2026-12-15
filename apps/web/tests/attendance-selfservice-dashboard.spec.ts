@@ -822,6 +822,7 @@ describe('Attendance self-service dashboard', () => {
     HTMLElement.prototype.scrollIntoView = vi.fn()
     window.localStorage.clear()
     window.localStorage.setItem('metasheet_locale', 'en')
+    useLocale().setLocale('en')
     window.history.replaceState({}, '', '/attendance')
     installOverviewMock()
     container = document.createElement('div')
@@ -882,10 +883,10 @@ describe('Attendance self-service dashboard', () => {
     expect(container?.querySelector('[data-selfservice-request-followup]')?.textContent).toContain('Pending follow-up')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Shanghai Store A')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Morning rotation')
-    expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('09:00-18:00 · Asia/Shanghai')
-    expect(container?.textContent).toContain('Summary timezone context: UTC+08:00 · Asia/Shanghai')
-    expect(container?.textContent).toContain('Calendar timezone context: UTC+08:00 · Asia/Shanghai')
-    expect(container?.textContent).toContain('Request timezone context: Asia/Shanghai')
+    expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('09:00-18:00 · +08:00 · Asia/Shanghai')
+    expect(container?.textContent).toContain('Summary timezone context: +08:00 · Asia/Shanghai')
+    expect(container?.textContent).toContain('Calendar timezone context: +08:00 · Asia/Shanghai')
+    expect(container?.textContent).toContain('Request timezone context: +08:00 · Asia/Shanghai')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Mon, Tue, Wed, Thu, Fri')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Late 5m / Early 5m')
     expect(container?.querySelector('[data-selfservice-card="rules"]')?.textContent).toContain('Severe 30m / Absence 60m')
@@ -918,8 +919,8 @@ describe('Attendance self-service dashboard', () => {
     app.mount(container!)
     await flushUi(12)
 
-    expect(container!.textContent).toContain('Request report timezone context: UTC+08:00 · Asia/Shanghai')
-    expect(container!.textContent).toContain('Records timezone context: UTC+08:00 · Asia/Shanghai')
+    expect(container!.textContent).toContain('Request report timezone context: +08:00 · Asia/Shanghai')
+    expect(container!.textContent).toContain('Records timezone context: +08:00 · Asia/Shanghai')
     expect(container!.textContent).toContain('09:18')
     expect(container!.textContent).not.toContain('9:18:00 AM')
     expect(container!.textContent).not.toContain('1:18:00 AM')
@@ -1139,6 +1140,210 @@ describe('Attendance self-service dashboard', () => {
     const attention = container!.querySelector('[data-attendance-overview-attention]')
     expect(attention).toBeTruthy()
     expect(attention?.getAttribute('data-attendance-overview-attention-key')).not.toBe('punch_failure')
+  })
+
+  describe('AOI-6a Org ID fields', () => {
+    const membershipList = (...orgs: string[]) => jsonResponse(200, {
+      success: true, data: { orgs, currentOrgId: null },
+    })
+
+    function mockMemberships(reply: Response | Promise<Response>) {
+      localStorage.setItem('auth_token', 'synthetic-session')
+      const overview = vi.mocked(apiFetch).getMockImplementation()!
+      vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+        if (input === '/api/auth/session-orgs') return reply
+        if (String(input).startsWith('/api/attendance/decision-trace?')) {
+          return jsonResponse(400, { ok: false, error: { code: 'ORG_ID_REQUIRED' } })
+        }
+        return overview(input, init)
+      })
+    }
+
+    async function mountMode(mode: 'overview' | 'reports') {
+      app?.unmount()
+      app = createApp(AttendanceView, { mode })
+      app.mount(container!)
+      await flushUi()
+      return container!
+    }
+
+    function expectField(root: ParentNode, id: string, shown: boolean) {
+      expect.soft(Boolean(root.querySelector(`label[for="${id}"]`)), `${id} label`).toBe(shown)
+      expect.soft(Boolean(root.querySelector(`input#${id}`)), `${id} input`).toBe(shown)
+    }
+
+    const orgIdQueries = (endpoint: string) => vi.mocked(apiFetch).mock.calls
+      .map(([input]) => String(input))
+      .filter(url => url.startsWith(endpoint))
+      .map(url => new URLSearchParams(url.slice(endpoint.length)))
+      .filter(query => query.get('pageSize') !== '1')
+    const orgIdInput = (root: ParentNode, scope: string) =>
+      root.querySelector<HTMLInputElement>(`${scope} #attendance-org-id`)
+
+    it.each([
+      { state: 'zero memberships', prefill: '', reply: membershipList(), shown: false },
+      { state: 'one membership', prefill: 'org-a', reply: membershipList('org-a'), shown: false },
+      { state: 'two memberships', prefill: 'org-a', reply: membershipList('org-a', 'org-b'), shown: true },
+      { state: 'pending membership request', prefill: '', reply: new Promise<Response>(() => {}), shown: true },
+      { state: 'failed membership request', prefill: '', reply: jsonResponse(503, {}), shown: true },
+      { state: 'unavailable membership list', prefill: '', reply: jsonResponse(200, { success: true, data: {} }), shown: true },
+    ])('gates both Org ID filters and keeps the server-requested trace org field with $state', async ({ prefill, reply, shown }) => {
+      authMockState.sessionOrgId = prefill
+      mockMemberships(reply)
+      const reports = await mountMode('reports')
+      expect(vi.mocked(apiFetch).mock.calls.some(([input]) => input === '/api/auth/session-orgs')).toBe(true)
+      const moreFilters = reports.querySelector('.attendance__filters-more')!
+      expect(moreFilters.querySelector('#attendance-user-id')).not.toBeNull()
+      expectField(moreFilters, 'attendance-org-id', shown)
+
+      const overview = await mountMode('overview')
+      const historyFilters = overview.querySelector('[data-attendance-history-filters]')!
+      expect(historyFilters.querySelector('#attendance-user-id')).not.toBeNull()
+      expectField(historyFilters, 'attendance-org-id', shown)
+      expect(overview.querySelector('[data-decision-trace-self-org]')).toBeNull()
+      overview.querySelector<HTMLButtonElement>('[data-decision-trace-self-load]')!.click()
+      await flushUi()
+      expect(overview.querySelector('[data-trace-error-kind="org_required"]')).not.toBeNull()
+      // Shown only because the server answered ORG_ID_REQUIRED; never hidden by the membership count.
+      expectField(overview, 'attendance-decision-trace-self-org', true)
+    })
+
+    it('one membership with a different prefill still sends the prefill on report and history requests', async () => {
+      authMockState.sessionOrgId = 'org-z'
+      mockMemberships(membershipList('org-a'))
+      for (const { mode, button, endpoint } of [
+        { mode: 'reports', button: 'Reload report', endpoint: '/api/attendance/reports/requests?' },
+        { mode: 'overview', button: 'Refresh', endpoint: '/api/attendance/records?' },
+      ] as const) {
+        const root = await mountMode(mode)
+        vi.mocked(apiFetch).mockClear()
+        findButton(root, button).click()
+        await flushUi()
+        const queries = orgIdQueries(endpoint)
+        expect(queries.length, mode).toBeGreaterThan(0)
+        for (const query of queries) expect.soft(query.getAll('orgId'), mode).toEqual(['org-z'])
+      }
+    })
+
+    it('one membership with a different prefill keeps the box on both surfaces with that value', async () => {
+      authMockState.sessionOrgId = 'org-z'
+      mockMemberships(membershipList('org-a'))
+      const reports = await mountMode('reports')
+      expect.soft(orgIdInput(reports, '.attendance__filters-more')?.value, 'reports box').toBe('org-z')
+      const overview = await mountMode('overview')
+      expect.soft(orgIdInput(overview, '[data-attendance-history-filters]')?.value, 'overview box').toBe('org-z')
+    })
+
+    it('a value typed while the membership list is pending is still sent and keeps the box', async () => {
+      authMockState.sessionOrgId = ''
+      let release!: (reply: Response) => void
+      mockMemberships(new Promise<Response>(done => { release = done }))
+      const reports = await mountMode('reports')
+      const input = orgIdInput(reports, '.attendance__filters-more')
+      expect(input, 'box shown while pending').not.toBeNull()
+      input!.value = 'org-typo'
+      input!.dispatchEvent(new Event('input'))
+      await flushUi()
+      input!.focus()
+      release(membershipList('org-a'))
+      await flushUi()
+      expect(orgIdInput(reports, '.attendance__filters-more')).toBe(input)
+      expect(document.activeElement).toBe(input)
+      vi.mocked(apiFetch).mockClear()
+      findButton(reports, 'Reload report').click()
+      await flushUi()
+      const queries = orgIdQueries('/api/attendance/reports/requests?')
+      expect(queries.length).toBeGreaterThan(0)
+      for (const query of queries) expect.soft(query.getAll('orgId'), 'typed value still sent').toEqual(['org-typo'])
+      expect.soft(orgIdInput(reports, '.attendance__filters-more')?.value, 'typed box kept').toBe('org-typo')
+    })
+
+    it('a box kept for a non-member value stays mounted while it is cleared or set to the membership', async () => {
+      authMockState.sessionOrgId = 'org-z'
+      mockMemberships(membershipList('org-a'))
+      const reports = await mountMode('reports')
+      const input = orgIdInput(reports, '.attendance__filters-more')
+      expect(input, 'precondition: a differing prefill keeps the box').not.toBeNull()
+      for (const next of ['', 'org-a']) {
+        input!.value = next
+        input!.dispatchEvent(new Event('input'))
+        await flushUi()
+        expect.soft(orgIdInput(reports, '.attendance__filters-more'), `still mounted after typing '${next}'`).not.toBeNull()
+      }
+    })
+
+    it.each([
+      { label: 'prefill equals the membership', prefill: 'org-a', orgs: ['org-a'] },
+      { label: 'empty prefill and one membership', prefill: '', orgs: ['org-a'] },
+      { label: 'empty prefill and zero memberships', prefill: '', orgs: [] as string[] },
+    ])('hides both Org ID filters when $label', async ({ prefill, orgs }) => {
+      authMockState.sessionOrgId = prefill
+      mockMemberships(membershipList(...orgs))
+      const reports = await mountMode('reports')
+      expectField(reports.querySelector('.attendance__filters-more')!, 'attendance-org-id', false)
+      const overview = await mountMode('overview')
+      expectField(overview.querySelector('[data-attendance-history-filters]')!, 'attendance-org-id', false)
+    })
+
+    it('shows the Org ID box for zero memberships when the prefill is non-empty', async () => {
+      authMockState.sessionOrgId = 'default'
+      mockMemberships(membershipList())
+      const reports = await mountMode('reports')
+      expectField(reports.querySelector('.attendance__filters-more')!, 'attendance-org-id', true)
+      const overview = await mountMode('overview')
+      expectField(overview.querySelector('[data-attendance-history-filters]')!, 'attendance-org-id', true)
+    })
+
+    it('hiding a matching prefill does not clear it from report and history requests', async () => {
+      authMockState.sessionOrgId = 'org-a'
+      mockMemberships(membershipList('org-a'))
+      for (const { mode, button, endpoint } of [
+        { mode: 'reports', button: 'Reload report', endpoint: '/api/attendance/reports/requests?' },
+        { mode: 'overview', button: 'Refresh', endpoint: '/api/attendance/records?' },
+      ] as const) {
+        const root = await mountMode(mode)
+        vi.mocked(apiFetch).mockClear()
+        findButton(root, button).click()
+        await flushUi()
+        const queries = orgIdQueries(endpoint)
+        expect(queries.length, mode).toBeGreaterThan(0)
+        for (const query of queries) expect.soft(query.getAll('orgId'), mode).toEqual(['org-a'])
+        if (mode === 'reports') {
+          vi.mocked(apiFetch).mockClear()
+          findButton(root, 'Export CSV').click()
+          await flushUi()
+          findButton(root, 'Export Excel').click()
+          await flushUi()
+          const exports = orgIdQueries('/api/attendance/export?')
+          expect(exports.length, 'export requests').toBeGreaterThan(0)
+          for (const query of exports) expect.soft(query.getAll('orgId'), 'export').toEqual(['org-a'])
+        }
+      }
+    })
+
+    it.each([
+      { hint: 'synthetic-tenant-hint', expected: ['synthetic-tenant-hint'] },
+      { hint: '', expected: [] },
+    ])('preserves report and history orgId with one membership and tenant hint $hint', async ({ hint, expected }) => {
+      authMockState.sessionOrgId = hint
+      mockMemberships(membershipList('org-a'))
+      for (const { mode, button, endpoint } of [
+        { mode: 'reports', button: 'Reload report', endpoint: '/api/attendance/reports/requests?' },
+        { mode: 'overview', button: 'Refresh', endpoint: '/api/attendance/records?' },
+      ] as const) {
+        const root = await mountMode(mode)
+        vi.mocked(apiFetch).mockClear()
+        findButton(root, button).click()
+        await flushUi()
+        const queries = vi.mocked(apiFetch).mock.calls
+          .map(([input]) => String(input))
+          .filter(url => url.startsWith(endpoint))
+          .map(url => new URLSearchParams(url.slice(endpoint.length)))
+          .filter(query => query.get('pageSize') !== '1') // Exclude the separate today-only lookup.
+        expect(queries.length, mode).toBeGreaterThan(0)
+        for (const query of queries) expect.soft(query.getAll('orgId'), mode).toEqual(expected)
+      }
+    })
   })
 
   it('W2/4355 OD-O2: history filters start collapsed, expand without resetting values or firing new requests', async () => {
@@ -1779,10 +1984,12 @@ describe('Attendance self-service dashboard', () => {
     const workWindowText = () => Array.from(container?.querySelectorAll('[data-selfservice-card="rules"] .attendance__summary-item') ?? [])
       .find(entry => ['Work window', '工作时间'].includes(entry.querySelector('span')?.textContent?.trim() ?? ''))
       ?.querySelector('strong')?.textContent?.trim()
-    expect(workWindowText()).toBe('09:00-18:00 · Asia/Shanghai')
+    expect(workWindowText()).toBe('09:00-18:00 · +08:00 · Asia/Shanghai')
+    expect(workWindowText()).not.toMatch(/utc|gmt/i)
     useLocale().setLocale('zh-CN')
     await flushUi(4)
-    expect(workWindowText()).toBe('09:00-18:00 · Asia/Shanghai')
+    expect(workWindowText()).toBe('09:00-18:00 · +08:00 · 北京')
+    expect(workWindowText()).not.toMatch(/utc|gmt/i)
     useLocale().setLocale('en')
   })
 
@@ -1972,25 +2179,25 @@ describe('Attendance self-service dashboard', () => {
     expect(approved[0][1]).toContain('4/11/2026')
     // The offset it is shown in is on screen (a fall-back hour repeats wall times), and it is the
     // attendance zone's (Asia/Shanghai in this fixture), not the browser's.
-    expect(approved[0][1]).toMatch(/ \(GMT\+8\)$/)
+    expect(approved[0][1]).toMatch(/ \(\+08:00 · Asia\/Shanghai\)$/)
 
     const rejected = decisions('request-rejected')
     expect(rejected.map(([kind]) => kind)).toEqual(['rejected'])
     expect(rejected[0][1]).toMatch(/^Rejected at: /)
     expect(rejected[0][1]).toContain('4/9/2026')
     expect(rejected[0][1]).not.toContain('4/20/2026')
-    expect(rejected[0][1]).toMatch(/ \(GMT\+8\)$/)
+    expect(rejected[0][1]).toMatch(/ \(\+08:00 · Asia\/Shanghai\)$/)
 
     // The In/Out lines next to them carry the same attendance-zone offset, on the request list and
     // on the self-service card subtitle.
     const inOut = (id: string) => ['in', 'out'].map(side =>
       row(id)?.querySelector(`[data-attendance-request-${side}]`)?.textContent?.trim() ?? '')
     expect(inOut('request-approved')).toEqual([
-      expect.stringMatching(/^In: 4\/10\/2026, 6:30:00 PM \(GMT\+8\)$/),
-      expect.stringMatching(/^Out: 4\/10\/2026, 9:30:00 PM \(GMT\+8\)$/),
+      expect.stringMatching(/^In: 4\/10\/2026, 6:30:00 PM \(\+08:00 · Asia\/Shanghai\)$/),
+      expect.stringMatching(/^Out: 4\/10\/2026, 9:30:00 PM \(\+08:00 · Asia\/Shanghai\)$/),
     ])
     const requestsCard = container!.querySelector('[data-selfservice-card="requests"]')?.textContent ?? ''
-    expect(requestsCard).toMatch(/In: 4\/10\/2026, 6:30:00 PM \(GMT\+8\) · Out: 4\/10\/2026, 9:30:00 PM \(GMT\+8\)/)
+    expect(requestsCard).toMatch(/In: 4\/10\/2026, 6:30:00 PM \(\+08:00 · Asia\/Shanghai\) · Out: 4\/10\/2026, 9:30:00 PM \(\+08:00 · Asia\/Shanghai\)/)
   })
 
   it('hides approval actions from employee self-service request cards', async () => {

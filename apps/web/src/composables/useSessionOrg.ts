@@ -12,11 +12,13 @@ export function useSessionOrg() {
   const switching = ref(false)
   const errorMessage = ref('')
   const orgs = ref<string[]>([])
+  const orgsLoaded = ref(false)
   const currentOrgId = ref<string | null>(null)
   let generation = 0
   let listRequest = 0
   const invalidate = onAuthPrincipalChange(() => {
     generation++
+    orgsLoaded.value = false
     orgs.value = []
     currentOrgId.value = null
     errorMessage.value = ''
@@ -29,6 +31,7 @@ export function useSessionOrg() {
     const started = generation
     const request = ++listRequest
     const current = () => started === generation && signature === readAuthSessionSignature() && request === listRequest
+    orgsLoaded.value = false
     loading.value = true
     errorMessage.value = ''
     try {
@@ -48,6 +51,7 @@ export function useSessionOrg() {
       }
       orgs.value = payload.data.orgs
       currentOrgId.value = payload.data.currentOrgId
+      orgsLoaded.value = true
     } catch {
       if (current()) errorMessage.value = 'SESSION_ORGS_UNAVAILABLE'
     } finally {
@@ -103,7 +107,7 @@ export function useSessionOrg() {
   }
 
   return {
-    loading, switching, errorMessage, orgs, currentOrgId,
+    loading, switching, errorMessage, orgs, orgsLoaded, currentOrgId,
     selectedOrgId: computed(() => currentOrgId.value ?? ''),
     hasMultipleOrgs: computed(() => orgs.value.length > 1),
     loadSessionOrgs, switchSessionOrg,

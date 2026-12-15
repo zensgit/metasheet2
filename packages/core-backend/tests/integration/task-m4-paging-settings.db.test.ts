@@ -11,6 +11,7 @@ import { MetaSheetServer } from '../../src/index'
 import { completeTask, countPendingList, createTask, listTasksPage } from '../../src/services/task-records'
 import { dropTaskM4Fixtures, runSourceMutant, seedOrgMembers, seedTaskActor, type SeededTaskActor } from '../helpers/task-m4-fixtures'
 import { startTasksListener, tasksClient, type TasksClient, type TasksListener } from '../helpers/tasks-http-harness'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 /**
  * M4 PR-3a S3 (design task-m4-pr3a-backend-design-20260930.md §7, §8, §3.6, §10.7 gate 13).
@@ -336,6 +337,7 @@ describe('settings routes', () => {
     const me = await actor('sget', stamp, orgId, ['tasks:read'])
     const response = await app().get('/api/task-settings').set(auth(me.bearer))
     expect(response.status).toBe(200)
+    assertTaskResponse('GET', '/api/task-settings', response.status, response.body)
     expect(response.body).toEqual(DEFAULT_SETTINGS)
     expect(await settingsRow(me.userId, orgId)).toBeUndefined()
   })
@@ -351,6 +353,7 @@ describe('settings routes', () => {
     const zone = await server.patch('/api/task-settings').set(auth(me.bearer))
       .send({ timeZone: 'asia/shanghai', dailyReminderEnabled: true, defaultRemindPolicy: { mode: 'none' } })
     expect(zone.status).toBe(200)
+    assertTaskResponse('PATCH', '/api/task-settings', zone.status, zone.body)
     const expected = { badgeScope: 'off', dailyReminderEnabled: true, defaultRemindPolicy: { mode: 'none' }, timeZone: 'Asia/Shanghai' }
     expect(zone.body).toEqual(expected)
     const read = await server.get('/api/task-settings').set(auth(me.bearer))
@@ -780,11 +783,13 @@ describe('task cursor paging', () => {
     const filter = { view, status: 'open', q: 'CURSOR', limit: '1' }
     const first = await app().get('/api/tasks').query(filter).set(auth(me.bearer))
     expect(first.status).toBe(200)
+    assertTaskResponse('GET', '/api/tasks', first.status, first.body)
     expect(first.body.total).toBe(2)
     expect(first.body.items.map((row: { id: string }) => row.id)).toEqual(expected.slice(0, 1))
     expect(typeof first.body.nextCursor).toBe('string')
     const last = await app().get('/api/tasks').query({ ...filter, cursor: first.body.nextCursor }).set(auth(me.bearer))
     expect(last.status).toBe(200)
+    assertTaskResponse('GET', '/api/tasks', last.status, last.body)
     expect(last.body.total).toBe(2)
     expect(last.body.items.map((row: { id: string }) => row.id)).toEqual(expected.slice(1))
     expect(last.body.nextCursor).toBeNull()

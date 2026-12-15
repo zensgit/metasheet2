@@ -108,33 +108,11 @@ test('workflow only triggers for this lane or dispatch, with read-only access an
 })
 
 test('install, check, migrate, wait for health, seed, walk and verify in order without filters', () => {
-  const [checkout, project, node, pnpm, npmrc, install, wiring, types, credentials, migrate, start, health,
+  const [checkout, node, pnpm, npmrc, install, wiring, types, credentials, migrate, start, health,
     seed, browsers, walk, verify, upload] = job.steps
-  assert.equal(job.steps.length, 17)
-  for (const step of job.steps.slice(0, -2)) {
-    if (step !== project) assert.equal(step.if, undefined)
-  }
-  assert.equal(project.if, [
-    "github.event_name == 'pull_request'",
-    "&& github.event.pull_request.draft == true",
-    "&& github.event.pull_request.head.repo.full_name == github.repository",
-    "&& ((github.event.pull_request.number == 7225 && github.base_ref == 'codex/tasks-fullstack-browser-20261213')",
-    "|| (github.event.pull_request.number == 7230 && github.base_ref == 'codex/task-line-b1-browser-20261214')",
-    "|| (github.event.pull_request.number == 7235 && github.base_ref == 'codex/task-line-b3-browser-20261214'))",
-  ].join(' '))
+  assert.equal(job.steps.length, 16)
+  for (const step of job.steps.slice(0, -2)) assert.equal(step.if, undefined)
   assert.equal(checkout.uses, 'actions/checkout@v4')
-  assert.deepEqual(project.env, {
-    WORK_BASE: '35d39d477fa877b0259c31791a295f2dca3fc1da',
-    WORK_HEAD: '92d91ce993ab5bea1ba65eacd0722fea80dda3e2',
-    QUICK_HEAD: '9c1df8cb04c278ad5dbfa8f17ee95058e7c7c476',
-    REVIEWED_TREE: 'be1770c5b39bfa442f0fcf56c0525b92056837d3',
-  })
-  assert.deepEqual(project.run.trim().split('\n'), [
-    'git fetch --no-tags --depth=1 origin "$WORK_BASE" "$WORK_HEAD" "$QUICK_HEAD"',
-    'tree="$(git merge-tree --write-tree --merge-base="$WORK_BASE" "$QUICK_HEAD" "$WORK_HEAD")"',
-    'test "$tree" = "$REVIEWED_TREE"',
-    'git restore --source="$tree" --worktree -- apps/web/src packages/core-backend/src',
-  ])
   assert.equal(node.uses, 'actions/setup-node@v4')
   assert.equal(node.with['node-version'], '20.x')
   assert.equal(pnpm.uses, 'pnpm/action-setup@v4')
