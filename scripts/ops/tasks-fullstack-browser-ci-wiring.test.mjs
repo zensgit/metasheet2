@@ -111,38 +111,11 @@ test('workflow only triggers for this lane or dispatch, with read-only access an
 })
 
 test('install, check, migrate, wait for health, seed, walk and verify in order without filters', () => {
-  const [checkout, project, node, pnpm, npmrc, install, wiring, types, credentials, migrate, start, health,
+  const [checkout, node, pnpm, npmrc, install, wiring, types, credentials, migrate, start, health,
     seed, browsers, walk, verify, upload] = job.steps
-  assert.equal(job.steps.length, 17)
-  for (const step of job.steps.slice(0, -2)) {
-    if (step !== project) assert.equal(step.if, undefined)
-  }
-  assert.equal(project.if, [
-    "github.event_name == 'pull_request'",
-    "&& github.event.pull_request.draft == true",
-    "&& github.event.pull_request.head.repo.full_name == github.repository",
-    "&& ((github.event.pull_request.number == 7225 && github.base_ref == 'codex/tasks-fullstack-browser-20261213')",
-    "|| (github.event.pull_request.number == 7230 && github.base_ref == 'codex/task-line-b1-browser-20261214')",
-    "|| (github.event.pull_request.number == 7235 && github.base_ref == 'codex/task-line-b3-browser-20261214'))",
-  ].join(' '))
+  assert.equal(job.steps.length, 16)
+  for (const step of job.steps.slice(0, -2)) assert.equal(step.if, undefined)
   assert.equal(checkout.uses, 'actions/checkout@v4')
-  assert.deepEqual(project.env, {
-    WORK_BASE: '35d39d477fa877b0259c31791a295f2dca3fc1da',
-    WORK_HEAD: 'c967e5936e62c907760c113548ac2b255cdc22a8',
-    HANDLER_HEAD: 'd8e6d68084d3aa13bd59fefc9db5a6aa204a0746',
-    QUICK_BASE: '35d39d477fa877b0259c31791a295f2dca3fc1da',
-    QUICK_HEAD: 'f8aaf31e11ee2ebbd0fd79c55a99428b73d0cfe6',
-    DECISION_HEAD: '98b7336a399512c13fdd48fa7937fd816b19f3b7',
-    REVIEWED_TREE: 'f4f4bbced3f9738ea6c424763352b57c549dc68c',
-  })
-  assert.deepEqual(project.run.trim().split('\n'), [
-    'git fetch --no-tags --depth=1 origin "$WORK_BASE" "$WORK_HEAD" "$HANDLER_HEAD" "$QUICK_BASE" "$QUICK_HEAD" "$DECISION_HEAD"',
-    'work="$(git merge-tree --write-tree --merge-base="$WORK_BASE" "$WORK_HEAD" "$HANDLER_HEAD")"',
-    'quick="$(git merge-tree --write-tree --merge-base="$QUICK_BASE" "$work" "$QUICK_HEAD")"',
-    'tree="$(git merge-tree --write-tree --merge-base="$QUICK_BASE" "$quick" "$DECISION_HEAD")"',
-    'test "$tree" = "$REVIEWED_TREE"',
-    'git restore --source="$tree" --worktree -- apps/web/src packages/core-backend/src',
-  ])
   assert.equal(node.uses, 'actions/setup-node@v4')
   assert.equal(node.with['node-version'], '20.x')
   assert.equal(pnpm.uses, 'pnpm/action-setup@v4')

@@ -61,7 +61,7 @@ test('private binding and producer are closed, actor-bound and inert at construc
   assert.deepEqual(Object.keys(binding), ['createInitializationProducer'])
   // Y2 adds the two multi-target methods; the host gates them behind INTEGRATION_YIDA_MULTI_TARGET_ENABLED.
   assert.deepEqual(Object.keys(producer), ['initializeInTransaction', 'registerTargetInTransaction',
-    'listTargetsInTransaction', 'inspectDraftInTransaction'])
+    'listTargetsInTransaction', 'inspectDraftInTransaction', 'readInitializedConnectionInTransaction'])
   assert(Object.isFrozen(binding) && Object.isFrozen(producer))
   assert.equal(f.statements.length, 0)
   assert.throws(() => createYidaInitializationBinding({ security: f.security, db: {} }), fixed('INPUT'))
@@ -88,6 +88,56 @@ test('real three writers use only actual db.cjs CRUD and inspect real persisted 
   for (const secret of Object.values(request.material)) assert.equal(output.includes(secret), false)
   assert.equal(f.statements.some(sql => /integration_yida_(send_|delivery_|create_fence)/u.test(sql)), false)
 })
+test('#7250 private reader authenticates slot 1 only and preserves its optional organization and executor', async () => {
+  const [{ createYidaInitializationBinding }] = await modules
+  for (const withOrganization of [true, false]) {
+    const f = fixture(), request = await input()
+    if (!withOrganization) delete request.attestation.organizationId
+    const binding = createYidaInitializationBinding({ security: f.security })
+    const producer = binding.createInitializationProducer(actor())
+    await assert.rejects(producer.readInitializedConnectionInTransaction(f.raw), fixed('UNAVAILABLE'))
+    const first = await producer.initializeInTransaction(f.raw, request)
+    const second = structuredClone(request)
+    second.draft.config.target.formUuid = 'FORM-SECOND'
+    second.material.appSecret = 'synthetic-second'
+    await producer.registerTargetInTransaction(f.raw, second)
+    f.statements.length = 0
+    const source = await producer.readInitializedConnectionInTransaction(f.raw)
+    assert.deepEqual(source, { ...first, draft: { ...first.draft, reused: true },
+      appType: request.draft.config.target.appType, material: request.material,
+      ...(withOrganization ? { organizationId: request.attestation.organizationId } : {}) })
+    assert.ok(Object.isFrozen(source) && Object.isFrozen(source.material))
+    assert.ok(f.statements.every(sql => sql.startsWith('SELECT')))
+    assert.ok(f.statements.some(sql => sql.includes('integration_yida_approved_target') && sql.includes('FOR UPDATE')))
+    for (const override of [{ actorId: 'other-owner' }, { tenantId: 'other-tenant' }]) {
+      const other = binding.createInitializationProducer({ ...actor(), ...override })
+      await assert.rejects(other.readInitializedConnectionInTransaction(f.raw), fixed('UNAVAILABLE'))
+    }
+  }
+})
+
+test('#7250 private reader refuses stale material, forged evidence and a mismatched executor', async () => {
+  const [{ createYidaInitializationBinding }] = await modules
+  for (const cause of ['generation', 'revoked', 'evidence', 'app', 'executor', 'credential']) {
+    const f = fixture(), request = await input()
+    const producer = createYidaInitializationBinding({ security: f.security }).createInitializationProducer(actor())
+    await producer.initializeInTransaction(f.raw, request)
+    const stored = f.rows.get('integration_yida_credential_materials')[0]
+    const target = f.rows.get('integration_yida_approved_target')[0]
+    const seal = JSON.parse(await f.security.decrypt(target.evidence_encrypted))
+    if (cause === 'generation') stored.generation++
+    if (cause === 'revoked') stored.status = 'revoked'
+    if (cause === 'evidence') seal.ownerId = 'different-owner'
+    if (cause === 'app') seal.locator.appType = 'DIFFERENT_APP'
+    if (cause === 'executor') seal.attestation.executionIdentity = 'different-executor'
+    if (cause === 'credential') stored.material_encrypted = 'enc:invalid'
+    target.evidence_encrypted = await f.security.encrypt(JSON.stringify(seal))
+    f.statements.length = 0
+    await assert.rejects(producer.readInitializedConnectionInTransaction(f.raw), fixed('UNAVAILABLE'))
+    assert.ok(f.statements.every(sql => sql.startsWith('SELECT')))
+  }
+})
+
 test('closed input rejects forged scope, recovery extras and invalid material before SQL', async () => {
   const [{ createYidaInitializationBinding }] = await modules, f = fixture()
   const producer = createYidaInitializationBinding({ security: f.security }).createInitializationProducer(actor())

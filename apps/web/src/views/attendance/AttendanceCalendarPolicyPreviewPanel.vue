@@ -64,7 +64,7 @@
         <strong>{{ tr('Result', '结果') }}</strong>
         <span>{{ modeLabel(previewResult.mode) }}</span>
         <span>{{ previewResult.from }} → {{ previewResult.to }}</span>
-        <span>{{ previewResult.timezone }}</span>
+        <span>{{ timezoneLabel(previewResult.timezone) }}</span>
         <span>{{ previewResult.items.length }} {{ tr('day(s)', '天') }}</span>
       </div>
       <div v-if="previewResult.items.length === 0" class="attendance__empty">
@@ -110,6 +110,8 @@
 <script setup lang="ts">
 import AttendanceLocaleDateInput from './AttendanceLocaleDateInput.vue'
 import { computed, ref } from 'vue'
+import { useLocale } from '../../composables/useLocale'
+import { formatAttendanceZoneRangeLabel } from './attendanceDayTimeContext'
 import {
   EffectiveCalendarFetchError,
   fetchEffectiveCalendar,
@@ -130,6 +132,7 @@ const props = defineProps<{
 }>()
 
 const tr = props.tr
+const { isZh } = useLocale()
 
 const today = () => new Date().toISOString().slice(0, 10)
 const previewFrom = ref(today())
@@ -141,6 +144,12 @@ const includeDraftOverrides = ref(true)
 const previewLoading = ref(false)
 const previewError = ref('')
 const previewResult = ref<CalendarEffectiveResponse | null>(null)
+function timezoneLabel(zone: string | null | undefined): string {
+  const normalized = String(zone || '').trim()
+  if (!normalized) return ''
+  const result = previewResult.value
+  return formatAttendanceZoneRangeLabel(normalized, result?.from, result?.to, isZh.value)
+}
 const hasDraftOverrides = computed(() => Array.isArray(props.draftOverrides))
 const draftOverrideCount = computed(() => props.draftOverrides?.length ?? 0)
 

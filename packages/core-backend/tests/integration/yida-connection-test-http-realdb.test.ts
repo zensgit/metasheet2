@@ -18,6 +18,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { provisionYidaInitializationAnchor, type YidaInitializationDatabase } from '../../src/integration/yida-initialization-bootstrap'
 import { createYidaConnectionTestRuntime, type YidaConnectionTestRuntimeBinding } from '../../src/integration/yida-connection-test-runtime'
 import { createYidaInitializationRuntime, type YidaInitializationRuntimeBinding } from '../../src/integration/yida-initialization-runtime'
+import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime } from '../../src/integration/yida-saved-connection-runtime'
+import { YIDA_MULTI_TARGET_UP_SQL } from '../../src/db/migrations/zzzz20261103130000_add_integration_yida_multi_target_slots'
+import { YIDA_SAVED_CONNECTIONS_UP_SQL } from '../../src/db/migrations/zzzz20261204100000_create_integration_yida_saved_connections'
+import { YIDA_SAVED_CONNECTION_ORGANIZATION_UP_SQL } from '../../src/db/migrations/zzzz20261205100000_allow_integration_yida_saved_connection_without_organization'
 import { YIDA_OWNER_HTTP_PREFIX as PREFIX } from '../../src/integration/yida-owner-http-observation'
 import { createIntegrationYidaOwnerRouter, yidaOwnerJsonOnlyMiddleware, yidaOwnerNoStoreMiddleware,
   type YidaOwnerHttpPort } from '../../src/routes/integration-yida-owner'
@@ -30,6 +34,9 @@ const requireCjs = createRequire(import.meta.url)
 const importNative = requireCjs('../utils/yida-native-module-import.cjs') as (url: string) => Promise<Record<string, unknown>>
 // Literal on purpose: never imported from the exchange module.
 const DINGTALK_OAUTH_ENDPOINT = 'https://api.dingtalk.com/v1.0/oauth2/accessToken'
+const DINGTALK_FIELDS_ENDPOINT = 'https://api.dingtalk.com/v1.0/yida/forms/formFields'
+const secondForm = 'FORM-SYNTHETIC-B'
+const secondFields = [{ fieldId: 'textField_proj02', label: '项目号', componentName: 'TextField' }]
 const owner = Object.freeze({ actorId: 'synthetic-probe-owner', tenantId: 'synthetic-probe-tenant', workspaceId: null })
 const secondAdmin = Object.freeze({ ...owner, actorId: 'synthetic-probe-second-admin' })
 const otherCommand = '99999999-9999-4999-8999-999999999999'
@@ -53,6 +60,8 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
   let example: () => { config: unknown; text: string }
   let principal: { actorId: string; tenantId: string } = owner
   let enablement: unknown = 'false', tokenOutcome: 'ok' | 'reject' | 'unreachable' = 'ok'
+  let savedEnabled = false
+  const fieldReads: URL[] = []
   const stops: Array<() => Promise<void>> = [], sql: string[] = [], tokenBodies: Row[] = [], foreignFetch: string[] = []
   const logs: Array<Record<PropertyKey, unknown>> = []
   let logSpy: ReturnType<typeof vi.spyOn>
@@ -63,6 +72,13 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
   const security = Object.freeze({ async encrypt(value: string) { return 'enc:' + Buffer.from(value).toString('base64') },
     async decrypt(value: string) { return Buffer.from(value.slice(4), 'base64').toString() } })
   const syntheticFetch = (async (url: unknown, init?: RequestInit) => {
+    const endpoint = new URL(String(url))
+    if (savedEnabled && endpoint.origin + endpoint.pathname === DINGTALK_FIELDS_ENDPOINT
+      && init?.method === 'GET' && init.redirect === 'error' && init.body == null
+      && new Headers(init.headers).get('x-acs-dingtalk-access-token') === 'synthetic-probe-access-token') {
+      fieldReads.push(endpoint)
+      return new Response(JSON.stringify({ success: true, result: secondFields.map(field => ({ ...field, behavior: 'NORMAL' })) }))
+    }
     if (String(url) !== DINGTALK_OAUTH_ENDPOINT || init?.method !== 'POST' || init.redirect !== 'error') { foreignFetch.push('unexpected'); throw new Error('SYNTHETIC_UNEXPECTED_FETCH') }
     tokenBodies.push(JSON.parse(String(init.body)) as Row)
     if (tokenOutcome === 'reject') return new Response('{"code":"synthetic-invalid-client"}', { status: 401 })
@@ -89,9 +105,16 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     return result
   }
   async function start() {
-    const probeRuntime = createYidaConnectionTestRuntime({ database, fetch: syntheticFetch, readEnablement: () => enablement })
+    const savedSwitch = () => savedEnabled ? 'true' : 'false'
+    const shared = { database, readSavedConnectionsEnablement: savedSwitch, readFormFieldsEnablement: savedSwitch,
+      resolveSavedConnection: createYidaSavedConnectionResolver(security) }
+    const probeRuntime = createYidaConnectionTestRuntime({ ...shared, fetch: syntheticFetch, readEnablement: () => enablement })
     const probeRegistration = await probeRuntime.createPluginCapability().activate(createProbeBinding())
-    const initRuntime = createYidaInitializationRuntime({ database, security })
+    const savedRuntime = createYidaSavedConnectionRuntime({ database, security, readEnablement: savedSwitch,
+      hasVerifiedConnection: (actor, input) => probeRuntime.hasVerifiedConnection(actor, input) })
+    const initRuntime = createYidaInitializationRuntime({ ...shared, security,
+      hasVerifiedFormRead: (actor, input) => probeRuntime.hasVerifiedFormRead(actor, input),
+      saveFromInitialized: (trx, actor, input) => savedRuntime.saveFromInitializedInTransaction(trx, actor, input) })
     const initRegistration = await initRuntime.createPluginCapability().activate(createInitBinding({ security }))
     stops.push(() => probeRuntime.stop(), () => probeRegistration.stop(), () => initRuntime.stop(), () => initRegistration.stop())
     // The integration setup silences info; this one request logger runs at info like production.
@@ -104,7 +127,8 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     app.use(PREFIX, yidaOwnerNoStoreMiddleware, yidaOwnerJsonOnlyMiddleware, express.json({ limit: '64kb', strict: true }))
     // The authenticated principal, injected where the host's JWT middleware would have set it.
     app.use((req, _res, next) => { Object.assign(req, { user: { id: principal.actorId }, authenticatedTenantId: principal.tenantId }); next() })
-    app.use(PREFIX, createIntegrationYidaOwnerRouter({ sendEnabled: () => false } as unknown as YidaOwnerHttpPort, initRuntime, probeRuntime))
+    app.use(PREFIX, createIntegrationYidaOwnerRouter({ sendEnabled: () => false } as unknown as YidaOwnerHttpPort,
+      initRuntime, probeRuntime, undefined, undefined, savedRuntime))
     server = createServer(app)
     await new Promise<void>(resolve => server!.listen({ port: 0, host: '127.0.0.1' }, () => resolve()))
     return { initRuntime }
@@ -135,6 +159,31 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     expect(result.status).toBe(status); expect(result.headers['cache-control']).toBe('no-store')
     expect(result.body).toEqual({ ok: false, error: { code } })
   }
+  // #7250 starts with one legacy target. The connection picker and field read are enabled only after the seal.
+  async function initializedTarget(withOrganization = true) {
+    const { commandId } = await provisionYidaInitializationAnchor({ database }, { ownerId: owner.actorId, tenantId: owner.tenantId })
+    await start()
+    const source = example()
+    data(await http('POST', '/initialization', { commandId,
+      material: { ...pair(), systemToken: 'synthetic-probe-system-token', userId: 'synthetic-probe-user' },
+      draft: { config: source.config, rowsText: source.text, allocation: { mode: 'original' } },
+      attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-probe-review',
+        ...(withOrganization ? { organizationId: 'synthetic-probe-org' } : {}), executionIdentity: 'synthetic-probe-user' },
+    }), 201)
+    savedEnabled = true
+    enablement = 'true'
+    return { commandId, name: '合成应用连接', confirm: true }
+  }
+  const importConnection = (body: Row) => http('POST', '/connections/from-initialized', body)
+  const readSecondForm = (commandId: string, connectionId: unknown, appType = 'synthetic_stock_app') =>
+    http('POST', '/initialization/connection-test', { commandId, mode: 'saved', connectionId, form: { appType, formUuid: secondForm } })
+  // A stable snapshot verifies that existing rows have not been replaced or updated. No sealed bytes in diagnostics.
+  async function sealedTargetSnapshot() {
+    return (await admin.query(`SELECT a.slot, md5(row_to_json(a)::text) AS target, md5(row_to_json(i)::text) AS initialization,
+      md5(row_to_json(m)::text) AS material FROM integration_yida_approved_target a
+      JOIN integration_yida_initializations i ON i.target_ref=a.target_ref
+      JOIN integration_yida_credential_materials m ON m.credential_ref=a.credential_ref ORDER BY a.slot`)).rows
+  }
   beforeAll(async () => {
     savedEncryption = ['ENCRYPTION_KEY', 'ENCRYPTION_SALT'].map(key => [key, process.env[key]])
     process.env.ENCRYPTION_KEY = 'synthetic-probe-encryption-key-0123456789abcdef'
@@ -151,6 +200,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     ddl += '\n' + ((await import(pathToFileURL(path.join(root,
       'packages/core-backend/src/db/migrations/zzzz20261106110300_add_integration_yida_source_binding.ts')).href)) as
       { YIDA_SOURCE_BINDING_UP_SQL: string }).YIDA_SOURCE_BINDING_UP_SQL
+    ddl += '\n' + [YIDA_MULTI_TARGET_UP_SQL, YIDA_SAVED_CONNECTIONS_UP_SQL, YIDA_SAVED_CONNECTION_ORGANIZATION_UP_SQL].join('\n')
     pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 8, connectionTimeoutMillis: 5000, application_name: 'yida_connection_test_synthetic' })
     admin = await pool.connect()
     logSpy = vi.spyOn(winston.transports.Console.prototype, 'log').mockImplementation(function (info: Record<PropertyKey, unknown>, callback: () => void) {
@@ -174,6 +224,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     }
     sql.length = 0; tokenBodies.length = 0; foreignFetch.length = 0; logs.length = 0
     principal = owner; enablement = 'false'; tokenOutcome = 'ok'
+    savedEnabled = false; fieldReads.length = 0
   }, 30000)
   afterEach(async () => {
     for (const stop of stops.splice(0)) await stop()
@@ -250,6 +301,73 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     const sealed = await counts()
     denied(await probe(anchor.commandId), 409, 'YIDA_CONNECTION_TEST_CONFLICT')
     expect(tokenBodies).toEqual([]); expect(await counts()).toEqual(sealed)
+  })
+
+  it('#7250: concurrent confirmations import slot 1 once, then the saved connection reads only the fields of form B', async () => {
+    const input = await initializedTarget()
+    const before = await counts(), original = await sealedTargetSnapshot()
+    expect(original.map(row => row.slot)).toEqual([1])
+    expect(before).toMatchObject({ integration_yida_saved_connections: 0, integration_yida_target_registrations: 0 })
+    const status = data(await http('GET', '/initialization'), 200)
+    expect(status).toMatchObject({ status: 'initialized', sendEnabled: false, savedConnectionsEnabled: true })
+    const [first, second] = await Promise.all([importConnection(input), importConnection(input)])
+    const connection = data(first, 200)
+    expect(connection).toEqual({ connectionId: expect.any(String), name: input.name, appType: 'synthetic_stock_app',
+      organizationId: 'synthetic-probe-org', appKeyHint: 'sy***ey', executorHint: 'sy***er', version: 1 })
+    expect(data(second, 200)).toEqual(connection)
+    expect(data(await importConnection(input), 200)).toEqual(connection)
+    denied(await importConnection({ ...input, name: '另一条连接' }), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    expect(data(await http('GET', '/connections'), 200)).toEqual({ connections: [connection] })
+    const afterImport = { ...before, integration_yida_saved_connections: 1 }
+    expect(await counts()).toEqual(afterImport)
+    expect(tokenBodies).toEqual([]); expect(fieldReads).toEqual([])
+    const result = data(await readSecondForm(input.commandId, connection.connectionId), 200)
+    expect(result).toEqual({ commandId: input.commandId, mode: 'saved', outcome: 'ok', tokenIssued: true,
+      tokenRetained: false, externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok',
+        fields: secondFields.map(field => ({ ...field, parentId: null })) } })
+    expect(tokenBodies).toEqual([pair()])
+    expect(fieldReads.map(url => Object.fromEntries(url.searchParams))).toEqual([{ appType: connection.appType,
+      formUuid: secondForm, systemToken: 'synthetic-probe-system-token', userId: 'synthetic-probe-user' }])
+    expect(data(await http('GET', '/initialization'), 200)).toEqual(status)
+    expect(await sealedTargetSnapshot()).toEqual(original)
+    expect(await counts()).toEqual(afterImport)
+    const output = inspect(logs, { depth: null, colors: false, getters: false })
+    for (const value of [...Object.values(pair()), 'synthetic-probe-system-token', 'synthetic-probe-user', 'synthetic-probe-access-token'])
+      expect(output.includes(value)).toBe(false)
+  })
+
+  it('#7250: the anchor owner must explicitly confirm, and a different admin, tenant or application cannot import or reuse', async () => {
+    const input = await initializedTarget(false)
+    const before = await counts()
+    for (const extra of [{ confirm: false }, { appType: 'APP_OTHER' }, { material: pair() }, { userId: 'different-executor' }])
+      denied(await importConnection({ ...input, ...extra }), 400, 'YIDA_OWNER_HTTP_INPUT')
+    denied(await importConnection({ ...input, commandId: otherCommand }), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    const otherTenant = { ...owner, tenantId: 'synthetic-probe-other-tenant' }
+    // The owner belongs to both tenants, so the second tenant reaches the anchor scope check.
+    await admin.query('INSERT INTO user_orgs VALUES($1,$2,true)', [owner.actorId, otherTenant.tenantId])
+    for (const actor of [secondAdmin, otherTenant]) {
+      principal = actor
+      denied(await importConnection(input), 403, 'YIDA_INITIALIZATION_DENIED')
+    }
+    principal = owner
+    await admin.query('UPDATE user_orgs SET is_active=false WHERE user_id=$1 AND org_id=$2', [owner.actorId, owner.tenantId])
+    denied(await importConnection(input), 403, 'YIDA_INITIALIZATION_DENIED')
+    await admin.query('UPDATE user_orgs SET is_active=true WHERE user_id=$1 AND org_id=$2', [owner.actorId, owner.tenantId])
+    expect(await counts()).toEqual(before)
+    const connection = data(await importConnection(input), 200)
+    expect(connection).not.toHaveProperty('organizationId')
+    for (const actor of [secondAdmin, otherTenant]) {
+      principal = actor
+      denied(await readSecondForm(input.commandId, connection.connectionId), 403, 'YIDA_CONNECTION_TEST_DENIED')
+    }
+    principal = owner
+    denied(await readSecondForm(input.commandId, connection.connectionId, 'APP_OTHER'), 409, 'YIDA_CONNECTION_TEST_APP_MISMATCH')
+    data(await http('POST', `/connections/${connection.connectionId}/revoke`, { expectedVersion: 1 }), 200)
+    denied(await importConnection(input), 409, 'YIDA_INITIALIZATION_CONFLICT')
+    denied(await readSecondForm(input.commandId, connection.connectionId), 409, 'YIDA_CONNECTION_TEST_CONNECTION_REVOKED')
+    expect(data(await http('GET', '/connections'), 200)).toEqual({ connections: [] })
+    expect(await counts()).toEqual({ ...before, integration_yida_saved_connections: 1 })
+    expect(tokenBodies).toEqual([]); expect(fieldReads).toEqual([])
   })
 
   it('without a server anchor the probe is UNAVAILABLE; the actual Logger stays values-free on this path', async () => {

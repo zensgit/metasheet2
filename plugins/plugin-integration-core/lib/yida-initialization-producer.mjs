@@ -5,7 +5,7 @@ import { compileYidaDraft } from './yida-draft-plan.mjs'
 import { createInternalYidaDraftTransactionReader, createInternalYidaDraftTransactionWriter } from './yida-draft-plan-store.mjs'
 import {
   createInternalYidaAdditionalTargetTransactionWriter, createInternalYidaApprovedTargetTransactionLister,
-  createInternalYidaApprovedTargetTransactionWriter,
+  createInternalYidaApprovedTargetTransactionReader, createInternalYidaApprovedTargetTransactionWriter,
 } from './yida-approved-target-store.mjs'
 
 // Private persistence composition only. The host must first establish actual
@@ -106,6 +106,8 @@ export function createYidaInitializationBinding(options) {
         const writeDraft = createInternalYidaDraftTransactionWriter(options)
         const writeTarget = createInternalYidaApprovedTargetTransactionWriter(options)
         const readDraft = createInternalYidaDraftTransactionReader(options)
+        const readTarget = createInternalYidaApprovedTargetTransactionReader(options)
+        const readMaterial = credentialMaterials.createInternalYidaCredentialExecutionReader(options)
         // Y2 (host multi-target switch ON only): additional targets of the anchor owner.
         const writeAdditionalTarget = createInternalYidaAdditionalTargetTransactionWriter(options)
         const listTargets = createInternalYidaApprovedTargetTransactionLister(options)
@@ -144,6 +146,27 @@ export function createYidaInitializationBinding(options) {
               const requested = record(input, ['operationId'])
               const operationId = id(requested.operationId)
               return draftView(await readDraft(crud(rawTrx), { operationId }), true)
+            } catch (error) { closed(error) }
+          },
+          // #7250. Host only, under the initialization lock. Never accepts a caller-selected
+          // locator or executor. The target reader authenticates the original draft and seal.
+          async readInitializedConnectionInTransaction(rawTrx) {
+            try {
+              const trx = crud(rawTrx)
+              const { target, envelope, checked } = await readTarget(trx)
+              if (target.slot !== 1 || target.credential_generation !== 1) fail('UNAVAILABLE')
+              const current = await readMaterial(trx, { credentialRef: target.credential_ref, credentialGeneration: 1 })
+              const reviewed = envelope.attestation
+              if (current.tenantId !== context.tenantId || current.workspaceId !== null || current.ownerId !== context.ownerId
+                || current.credentialRef !== target.credential_ref || current.credentialGeneration !== 1
+                || current.userId !== reviewed.executionIdentity) fail('UNAVAILABLE')
+              return Object.freeze({
+                draft: draftView(checked, true), targetRef: target.target_ref, credentialRef: current.credentialRef,
+                credentialGeneration: current.credentialGeneration, appType: id(envelope.locator.appType),
+                ...(Object.hasOwn(reviewed, 'organizationId') ? { organizationId: id(reviewed.organizationId) } : {}),
+                material: Object.freeze({ appKey: current.appKey, appSecret: current.appSecret,
+                  systemToken: current.systemToken, userId: current.userId }),
+              })
             } catch (error) { closed(error) }
           },
         })

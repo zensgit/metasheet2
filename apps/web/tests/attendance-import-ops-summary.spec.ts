@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App } from 'vue'
 import AttendanceView from '../src/views/AttendanceView.vue'
+import { useLocale } from '../src/composables/useLocale'
 import { apiFetch } from '../src/utils/api'
 
 vi.mock('../src/composables/usePlugins', () => ({
@@ -82,6 +83,7 @@ describe('Attendance import ops summary', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     window.localStorage.setItem('metasheet_locale', 'en')
+    useLocale().setLocale('en')
     vi.mocked(apiFetch).mockImplementation(async () => jsonResponse(200, {
       ok: true,
       data: {
@@ -139,7 +141,9 @@ describe('Attendance import ops summary', () => {
     expect(planPanel.textContent).toContain('Group sync')
     expect(planPanel.textContent).toContain('auto-create groups')
     expect(planPanel.textContent).toContain('auto-assign members')
-    expect(planPanel.textContent).toContain('UTC+08:00 · Asia/Shanghai')
+    expect(planPanel.textContent).toContain('timezone +08:00 · Asia/Shanghai')
+    const syncAt = planPanel.textContent?.indexOf('timezone ') ?? -1
+    expect(planPanel.textContent?.slice(syncAt, syncAt + 48)).not.toMatch(/utc|gmt/i)
     expect(planPanel.textContent).toContain('Commit token: not prepared yet')
   })
 

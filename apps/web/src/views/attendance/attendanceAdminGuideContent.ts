@@ -222,7 +222,7 @@ export const attendanceGuideTopics: GuideTopic[] = [
     steps: [
       {
         path: ['Payroll templates → Timezone, start day, end day', '计薪模板 → 时区、起始日、结束日'],
-        detail: ['Chinese timezone labels show a place name, such as UTC+08:00 · 台北. The saved value is the IANA id. Start and end dates follow the anchor’s calendar day.', '中文时区显示地名，例如 UTC+08:00 · 台北。保存的是 IANA 标识。起止日期按锚点的日历日计算。'],
+        detail: ['Chinese timezone labels show a place name, such as +08:00 · 台北. The saved value is the IANA id. Start and end dates follow the anchor’s calendar day.', '中文时区显示地名，例如 +08:00 · 台北。保存的是 IANA 标识。起止日期按锚点的日历日计算。'],
       },
       {
         path: ['Payroll cycles → Generate cycles', '计薪周期 → 生成周期'],

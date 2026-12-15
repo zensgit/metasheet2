@@ -64,6 +64,7 @@ interface SchedulingBindings {
   loadRule: () => MaybePromise<void>
   ruleForm: RuleFormState
   ruleLoading: Ref<boolean>
+  savedRuleTimezone?: Ref<string | null>
   saveRule: () => MaybePromise<void>
   rotationRules: Ref<AttendanceRotationRule[]>
   rotationRuleLoading: Ref<boolean>
@@ -125,6 +126,7 @@ function createSchedulingBindings(overrides: Partial<SchedulingBindings> = {}): 
       workingDays: '1,2,3,4,5',
     }),
     ruleLoading: ref(false),
+    savedRuleTimezone: ref('UTC'),
     saveRule: vi.fn(),
     rotationRules: ref<AttendanceRotationRule[]>([
       {
@@ -671,15 +673,18 @@ describe('AttendanceSchedulingAdminSection', () => {
     expect(defaultRuleTimezone).toBeTruthy()
     expect(rotationTimezone).toBeTruthy()
     expect(shiftTimezone).toBeTruthy()
-    expect(defaultRuleTimezone!.value).toContain('UTC+00:00')
-    expect(rotationTimezone!.value).toContain('UTC+00:00')
-    expect(shiftTimezone!.value).toContain('UTC+00:00')
+    expect(defaultRuleTimezone!.value).toBe('+00:00')
+    expect(rotationTimezone!.value).toBe('+00:00')
+    expect(shiftTimezone!.value).toBe('+00:00')
+    expect(defaultRuleTimezone!.value).not.toMatch(/utc|gmt/i)
+    expect(rotationTimezone!.value).not.toMatch(/utc|gmt/i)
+    expect(shiftTimezone!.value).not.toMatch(/utc|gmt/i)
     expect(defaultRuleTimezone!.closest('[data-attendance-timezone-field]')!.querySelector('select')).toBeNull()
     defaultRuleTimezone!.dispatchEvent(new Event('focus'))
     await flushUi()
     const menu = defaultRuleTimezone!.closest('[data-attendance-timezone-field]')!
     expect(menu.querySelector('[data-attendance-timezone-menu]')?.textContent).toContain('Common timezones')
     expect(menu.querySelector('[data-attendance-timezone-menu]')?.textContent).toContain('Asia')
-    expect(menu.textContent).toContain('UTC (UTC+00:00)')
+    expect(menu.textContent).toContain('+00:00')
   })
 })
