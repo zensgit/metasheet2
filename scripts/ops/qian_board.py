@@ -118,6 +118,7 @@ ACTION = re.compile(
     re.I,
 )
 QUALIFIER = re.compile(
+    r'就比(?:那个|那份|那批)|(?:没|未)回完|'
     r'(?<!到)今天|当日|今日|属于.{1,8}部|部负责|\btoday\b|'
     r'挑出.{0,8}那批|只说|只报(?!行数|总数)|规格|数量变|用量|按(?!批次?算).{1,10}(?:算|列出)|'
     r'替代件|补.{0,5}货|按上次|你定|你拍板|自己选|先办|先做|白班|夜班|'
@@ -138,6 +139,7 @@ QUALIFIER = re.compile(
 
 
 AFTER_PROJECT = re.compile(
+    r'物料库|(?:这[次版批]|哪些)(?:的?bom|交接|仓库|备料|外购)|'
     r'的|里|中|上|还|有|没|待|到|目前|当前|实际|已经?|仍|正|现在|现有|最近|最新|开工|累计|从开工到|'
     r'备料|明细|外购|采购|确认|交接|仓库|库房|归档|存档|档案|现场|拉取|快照|缺件|轮到|'
     r'状况|进度|下的|共|总|一共|剩|未|需要|发生|怎么|多少|几[个条项行批]',
@@ -162,6 +164,10 @@ def named_project(question):
 def read_phrasing(q):
     # Strip only closed, non-filtering lead-ins. In particular, "only"
     # remains a qualifier unless the entire read names one built-in status.
+    # A glued-on field name is allowed only with both a current-project
+    # marker and a known predicate. Preserve codes like BOM-123 verbatim.
+    q = re.sub(r'((?:本|当前|这个)项目)\s*bom(?=改版|升版|换版|还缺|缺少|缺件|引用|里|中)',
+               r'\1的bom', q)
     report = re.fullmatch(
         r'我(?:在|要|想)(?:写|填|做|补|准备)项目(?:日|周|月)报[, ]+'
         r'((?:备料(?:表|这块)?)?有效(?:备料)?(?:行|明细|记录)(?:总计|共有|一共|有)?(?:几|多少)[条行]?[。?]?)', q,

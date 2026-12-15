@@ -1,4 +1,5 @@
 """P4.3 checks on synthetic training expressions, independent of held-out cases."""
+import hashlib
 import json
 import runpy
 import tempfile
@@ -60,6 +61,20 @@ class Replay(unittest.TestCase):
 
 
 class Paraphrases(unittest.TestCase):
+    def test_contrast_pairs_keep_restrictions(self):
+        raw = (ROOT / 'fixtures/qian-p43-contrast.json').read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), '40254a2971dd2eeacaaadee9820ff4fe148e0af78831a6c802cf447d532e98eb')
+        pairs = json.loads(raw)
+        self.assertEqual(len(pairs), 60)
+        self.assertEqual(len({r['question'] for r in pairs}), 60)
+        for index, row in enumerate(pairs):
+            with self.subTest(id=row['id']):
+                self.assertEqual(row['id'], f"pair-{index // 2 + 1:02}{'ab'[index % 2]}")
+                self.assertEqual(row['expectedIntent'] == 'clarify', bool(index % 2))
+                actual = suggest(row['question'])
+                if actual is not None or index % 2:
+                    self.assertEqual(actual, row['expectedIntent'])
+
     def test_second_field_or_command_does_not_expand_into_a_read(self):
         for q in [
             '归档前后有变化的只说规格变了的', '归档变化中哪些是用量改了的？',
@@ -72,6 +87,7 @@ class Paraphrases(unittest.TestCase):
             'Which purchases have no reply from the Acme supplier?',
             'What changed between archives, just the fasteners?',
             '我在做项目日报，今天归档了几批？', '我在写项目周报，待确认事项中属于设计部的有几条？',
+            '本项目BOM-001下面哪些物料缺件？', '项目BOM山庄的备料有效行有多少？',
         ]:
             with self.subTest(q=q):
                 self.assertEqual(suggest(q), 'clarify')

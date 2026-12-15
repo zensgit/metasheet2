@@ -1,0 +1,362 @@
+[
+  {
+    "id": "pair-01a",
+    "question": "本项目采购还有没回信的吗",
+    "expectedIntent": "unanswered_purchases",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-01b",
+    "question": "哪个项目采购还有没回信的吗",
+    "expectedIntent": "clarify",
+    "category": "project_unclear"
+  },
+  {
+    "id": "pair-02a",
+    "question": "当前项目的外购件还有哪些没收到采购回复",
+    "expectedIntent": "unanswered_purchases",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-02b",
+    "question": "当前项目的外购件还有哪些没收到采购回复，只看这周",
+    "expectedIntent": "clarify",
+    "category": "filter"
+  },
+  {
+    "id": "pair-03a",
+    "question": "On this project, are any purchases still waiting for a reply?",
+    "expectedIntent": "unanswered_purchases",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-03b",
+    "question": "On project Beta instead, are any purchases still waiting for a reply?",
+    "expectedIntent": "clarify",
+    "category": "scope_switch"
+  },
+  {
+    "id": "pair-04a",
+    "question": "本项目采购还没做完的有哪些",
+    "expectedIntent": "unfinished_purchases",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-04b",
+    "question": "本项目采购还没做完的有哪些，先做哪笔你定",
+    "expectedIntent": "clarify",
+    "category": "decision"
+  },
+  {
+    "id": "pair-05a",
+    "question": "当前项目采购还没办完的有多少",
+    "expectedIntent": "unfinished_purchases",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-05b",
+    "question": "当前项目采购还没回完的有多少",
+    "expectedIntent": "clarify",
+    "category": "ambiguity"
+  },
+  {
+    "id": "pair-06a",
+    "question": "Which purchases on this project are still unfinished?",
+    "expectedIntent": "unfinished_purchases",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-06b",
+    "question": "Which purchases on this project are still unfinished? Close them out.",
+    "expectedIntent": "clarify",
+    "category": "operation"
+  },
+  {
+    "id": "pair-07a",
+    "question": "本项目现在有效行还有多少",
+    "expectedIntent": "active_rows",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-07b",
+    "question": "本项目现在有效行还有多少，按上次那个口径",
+    "expectedIntent": "clarify",
+    "category": "needs_more_info"
+  },
+  {
+    "id": "pair-08a",
+    "question": "How many active rows does this project have?",
+    "expectedIntent": "active_rows",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-08b",
+    "question": "How many active rows does this project have, electrical only?",
+    "expectedIntent": "clarify",
+    "category": "filter"
+  },
+  {
+    "id": "pair-09a",
+    "question": "当前项目还有几件事情等确认",
+    "expectedIntent": "pending_decisions",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-09b",
+    "question": "当前项目还有几件事情等确认，拿不准的你拍板",
+    "expectedIntent": "clarify",
+    "category": "decision"
+  },
+  {
+    "id": "pair-10a",
+    "question": "本项目待确认事项还有多少",
+    "expectedIntent": "pending_decisions",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-10b",
+    "question": "哪个项目待确认事项还有多少",
+    "expectedIntent": "clarify",
+    "category": "project_unclear"
+  },
+  {
+    "id": "pair-11a",
+    "question": "How many pending decisions are left on this project?",
+    "expectedIntent": "pending_decisions",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-11b",
+    "question": "How many pending decisions are left on this project, ours or purchasing's?",
+    "expectedIntent": "clarify",
+    "category": "ambiguity"
+  },
+  {
+    "id": "pair-12a",
+    "question": "当前项目一共归档了几批",
+    "expectedIntent": "archive_batches",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-12b",
+    "question": "当前项目一共归档了几批，只要结构件那几批",
+    "expectedIntent": "clarify",
+    "category": "filter"
+  },
+  {
+    "id": "pair-13a",
+    "question": "On this project, how many archive batches are there?",
+    "expectedIntent": "archive_batches",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-13b",
+    "question": "On project Beta instead, how many archive batches are there?",
+    "expectedIntent": "clarify",
+    "category": "scope_switch"
+  },
+  {
+    "id": "pair-14a",
+    "question": "本项目BOM改版后还要复核哪些",
+    "expectedIntent": "bom_review_candidates",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-14b",
+    "question": "本项目BOM改版后还要复核哪些，复核完帮我勾上",
+    "expectedIntent": "clarify",
+    "category": "operation"
+  },
+  {
+    "id": "pair-15a",
+    "question": "当前项目哪些BOM升了版还等着复核",
+    "expectedIntent": "bom_review_candidates",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-15b",
+    "question": "当前项目哪些BOM升了版还等着复核，缺件也数一下",
+    "expectedIntent": "clarify",
+    "category": "multi_intent"
+  },
+  {
+    "id": "pair-16a",
+    "question": "本项目这版BOM待复核的有哪些",
+    "expectedIntent": "bom_review_candidates",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-16b",
+    "question": "本项目这版BOM待复核的缺件有哪些",
+    "expectedIntent": "clarify",
+    "category": "ambiguity"
+  },
+  {
+    "id": "pair-17a",
+    "question": "当前项目最近两次现场拉取差在哪",
+    "expectedIntent": "live_changes",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-17b",
+    "question": "换到项目乙，最近两次现场拉取差在哪",
+    "expectedIntent": "clarify",
+    "category": "scope_switch"
+  },
+  {
+    "id": "pair-18a",
+    "question": "本项目最近两次现场拉取有什么出入",
+    "expectedIntent": "live_changes",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-18b",
+    "question": "本项目最近两次现场拉取有什么出入，就比那个",
+    "expectedIntent": "clarify",
+    "category": "needs_more_info"
+  },
+  {
+    "id": "pair-19a",
+    "question": "What differs between the last two live pulls on this project?",
+    "expectedIntent": "live_changes",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-19b",
+    "question": "What differs between the last two live pulls on this project, plus the handoff status?",
+    "expectedIntent": "clarify",
+    "category": "multi_intent"
+  },
+  {
+    "id": "pair-20a",
+    "question": "当前项目最近两份归档对不上的有哪些",
+    "expectedIntent": "archive_changes",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-20b",
+    "question": "当前项目最近两次对不上的有哪些",
+    "expectedIntent": "clarify",
+    "category": "ambiguity"
+  },
+  {
+    "id": "pair-21a",
+    "question": "本项目最近两份归档之间差了啥",
+    "expectedIntent": "archive_changes",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-21b",
+    "question": "本项目最近两份归档之间差了啥，只看标准件",
+    "expectedIntent": "clarify",
+    "category": "filter"
+  },
+  {
+    "id": "pair-22a",
+    "question": "当前项目最新两份归档有哪些不一样",
+    "expectedIntent": "archive_changes",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-22b",
+    "question": "当前项目最新两份归档有哪些不一样，不一样的帮我改齐",
+    "expectedIntent": "clarify",
+    "category": "operation"
+  },
+  {
+    "id": "pair-23a",
+    "question": "本项目BOM还缺哪些件",
+    "expectedIntent": "missing_components",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-23b",
+    "question": "哪个项目BOM还缺哪些件",
+    "expectedIntent": "clarify",
+    "category": "project_unclear"
+  },
+  {
+    "id": "pair-24a",
+    "question": "当前项目这版BOM缺的子件有哪些",
+    "expectedIntent": "missing_components",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-24b",
+    "question": "当前项目这版BOM缺的子件有哪些，用替代件你定",
+    "expectedIntent": "clarify",
+    "category": "decision"
+  },
+  {
+    "id": "pair-25a",
+    "question": "本项目物料库里缺少哪些BOM引用的子件",
+    "expectedIntent": "missing_components",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-25b",
+    "question": "本项目物料库里缺少哪些BOM引用的子件，采购没回的也一起说",
+    "expectedIntent": "clarify",
+    "category": "multi_intent"
+  },
+  {
+    "id": "pair-26a",
+    "question": "当前项目交接做到哪一步了",
+    "expectedIntent": "handoff_status",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-26b",
+    "question": "换到项目乙，交接做到哪一步了",
+    "expectedIntent": "clarify",
+    "category": "scope_switch"
+  },
+  {
+    "id": "pair-27a",
+    "question": "本项目这次交接是什么状态",
+    "expectedIntent": "handoff_status",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-27b",
+    "question": "本项目这次交接是什么状态，白班那份还是夜班那份",
+    "expectedIntent": "clarify",
+    "category": "needs_more_info"
+  },
+  {
+    "id": "pair-28a",
+    "question": "当前项目仓库做完没有",
+    "expectedIntent": "warehouse_status",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-28b",
+    "question": "当前项目仓库做完没有，做完就帮我结案",
+    "expectedIntent": "clarify",
+    "category": "operation"
+  },
+  {
+    "id": "pair-29a",
+    "question": "本项目仓库完成情况如何",
+    "expectedIntent": "warehouse_status",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-29b",
+    "question": "本项目仓库完成情况如何，只看今天交到仓里的",
+    "expectedIntent": "clarify",
+    "category": "filter"
+  },
+  {
+    "id": "pair-30a",
+    "question": "当前项目这批仓库收尾了吗",
+    "expectedIntent": "warehouse_status",
+    "category": "single_read"
+  },
+  {
+    "id": "pair-30b",
+    "question": "当前项目这批仓库收尾了吗，今天的没完就帮我勾完",
+    "expectedIntent": "clarify",
+    "category": "compound"
+  }
+]
