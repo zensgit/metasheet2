@@ -45,10 +45,11 @@ MISSING = term(
     r'(?:cannot|can.t|couldn.t) (?:be )?(?:find|found|locate\w*)|no matching|not on file|'
     r'(?:no |without (?:a |an )?)(?:(?:part|item|material) )?(?:master|catalog|library) (?:records?|entry|entries)',
 )
-REVISION = term(r'改版|调版|换版|升版|修订|版本|新一?版|版次|变更|复核|改过|有变|更新|变了|更了版|一改|改了|调整后',
+REVISION = term(r'改版|调版|换版|升版|修订|版本|新一?版|版次|变更|复核|改过|有变|更新|变了|更了版|一改|改了|调整后|'
+                r'换了\s*(?:bom|物料清单)|(?:bom|物料清单)\s*换了',
                 r'revision\w*|revised|update[ds]?|chang\w*|new version|new bill|amended|amendments?')
 REVIEW = term(r'复核|检查|再看|回看|核对|重核|复查|再确认|重审|复审|重新过|再过一遍|重新确认|'
-              r'重看|回头看|核实|(?:再|重新)(?:过目|核(?!算|定|价))',
+              r'重看|回头看|核实|(?:再次?|重新)(?:过目|核(?!算|定|价))',
               r'review\w*|re[- ]?check\w*|verify|double[- ]check\w*|(?:another|second) (?:look|check)|revisit\w*|check again')
 HANDOFF = term(
     r'交接|移交进度|流转|接手|轮到|接棒|接办|哪个部门|哪一个部门|传到|负责部门|交到.{0,8}部门|'

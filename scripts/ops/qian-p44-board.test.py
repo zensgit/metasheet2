@@ -16,6 +16,18 @@ def suggest(question):
 
 
 class Concepts(unittest.TestCase):
+    def test_review_question_keeps_the_requested_row_scope(self):
+        for label in ('', '轴承', '液压泵', 'A12 型号的', '阀门类'):
+            with self.subTest(label=label):
+                q = f'换了物料清单后，哪些{label}备料行要再次核对？'
+                self.assertEqual(suggest(q), 'clarify' if label else 'bom_review_candidates')
+        for label in ('', 'bearing ', 'type B '):
+            with self.subTest(label=label):
+                q = f'Which {label}prep lines need review after the BOM revision?'
+                self.assertEqual(suggest(q), 'clarify' if label else 'bom_review_candidates')
+        self.assertEqual(suggest('请把 BOM 换了，再复核备料行。'), 'clarify')
+        self.assertEqual(suggest('请问刚换了 BOM，哪些需要回看核实的备料明细？'), 'bom_review_candidates')
+
     def test_scope_changes_with_the_predicate(self):
         pairs = [
             ('handoff_status', '当前交接到哪个部门了？', '麻烦交接到下一个部门。'),

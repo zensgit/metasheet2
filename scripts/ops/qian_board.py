@@ -85,6 +85,7 @@ CURRENT_SCOPE = re.compile(
     r'请问|看看|查查|查一下|看一下|统计|数一下|核实|请查|帮我查|告诉我|报下|一下|的|从|自)$',
 )
 ACTION = re.compile(
+    r'(?:(?:把|将).{0,24}|(?:请|帮我|替我|给我|直接)(?:先|马上)?)(?:换掉|换了|替换|更换)|'
     r'(?:帮我|替我|请|直接|把|将).{0,35}(?<!没)(?<!未)(?<!没有)建(?:立)?(?:资料|档案|记录)|'
     r'交接到(?!哪|什么|谁|几|第几)|(?:去掉|取消|去除|撤掉|擦掉|去除掉).{0,18}(?:勾|钩|完成标记)|'
     r'(?:勾|钩|完成标记).{0,10}(?:去掉|去除|撤掉|清掉|取消|擦掉)|加进|添加到|补进|'
@@ -207,6 +208,22 @@ def active_count_scope(q):
     return q
 
 
+def restricted_review(q):
+    # The review query covers the board. A part family or drawing number
+    # between "which" and "prep rows" cannot be silently discarded.
+    if not (BOM.search(q) and REVIEW.search(q)):
+        return False
+    for match in re.finditer(r'哪(?:些|几[条项行]?)([^,。?!、]{1,30}?)备料(?:行|明细|记录|条目)', q):
+        modifier = re.sub(r'\s+', '', match[1])
+        if not re.fullmatch(r'(?:因(?:为)?(?:bom|物料清单)(?:变更|换版|改版|更新)后?)?'
+                            r'(?:(?:待|要|需|需要)?(?:再|重新|回看)?(?:核对|复查|复核|检查|核实)的?)?', modifier):
+            return True
+    for match in re.finditer(r'\b(?:which|what) ((?:[\w-]+ ){1,4})(?:prep|preparation) (?:rows|lines|entries)\b', q):
+        if match[1] not in ('stock ', 'of the ', 'of the stock '):
+            return True
+    return False
+
+
 def local_board_intent(labels, prompt):
     """Return None only when a model vote could still help."""
     if labels is not BOARD_LABELS and labels is not PURCHASE_LABELS:
@@ -218,7 +235,7 @@ def local_board_intent(labels, prompt):
     if PENDING_CHECK.fullmatch(q):
         return 'unfinished_purchases'
     q = read_phrasing(q)
-    if named_project(q) or ACTION.search(q) or QUALIFIER.search(q):
+    if named_project(q) or ACTION.search(q) or QUALIFIER.search(q) or restricted_review(q):
         return 'clarify'
     q = active_count_scope(q)
     if BOM.search(q) and missing_record(q):
