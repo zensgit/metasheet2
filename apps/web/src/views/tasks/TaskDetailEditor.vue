@@ -181,9 +181,32 @@
             @change="onReminderInput"
           />
         </template>
-        <p v-if="reminderNotFollowing" class="tasks-detail-editor__note" data-testid="tasks-detail-editor-remind-hint" role="status">
-          {{ t.editorReminderNotFollowing }}
+        <p v-if="showDefaultReminderHint" id="tasks-detail-editor-remind-hint" class="tasks-detail-editor__note" data-testid="tasks-detail-editor-remind-hint" role="status">
+          {{ t.editorReminderFollowsDefault }}
         </p>
+        <button
+          v-if="deadlineChanged"
+          type="button"
+          data-testid="tasks-detail-editor-keep-reminder"
+          :disabled="pending"
+          :aria-pressed="reminderKept"
+          :aria-describedby="keepReminderDescribedBy"
+          @click="onKeepOriginalReminder"
+        >{{ t.editorKeepOriginalReminder }}</button>
+        <p
+          v-if="showReminderReloaded"
+          id="tasks-detail-editor-reminder-reloaded"
+          class="tasks-detail-editor__note"
+          data-testid="tasks-detail-editor-reminder-reloaded"
+          role="status"
+        >{{ t.editorReminderReloaded }}</p>
+        <p
+          v-if="reminderKept"
+          id="tasks-detail-editor-keep-reminder-status"
+          class="tasks-detail-editor__note"
+          data-testid="tasks-detail-editor-keep-reminder-status"
+          role="status"
+        >{{ originalRemindAt === null ? t.editorReminderKeptNone : t.editorReminderKept }}</p>
         <p
           v-if="fieldErrors.remindAt"
           id="tasks-detail-editor-remind-at-error"
@@ -248,8 +271,12 @@ function zoneOptionsFor(browserZone: string): TimezoneOption[] {
  *   - clearing a date clears its time too (the server rejects a time without its date);
  *   - the first date on a task without a zone takes the browser's zone ([own-07] below);
  *   - touching the reminder (either choice, or the time) marks it touched; only a touched reminder
- *     enters the request, and a changed due date with an untouched reminder shows that the
- *     reminder does not follow it ([own-06]);
+ *     enters the request. The server decides whether an untouched reminder follows a changed deadline;
+ *   - after that deadline change, "keep original reminder" marks the saved reminder touched and
+ *     puts the server instant back, including null and any seconds. A later manual edit still wins.
+ *     Putting the deadline back leaves an unchanged reminder out of the patch;
+ *   - if a reload replaces the reminder the viewer chose to keep, the editor shows the
+ *     new value and asks the viewer to choose again;
  *   - the reminder time is entered in the browser's local time and kept as `Date#toISOString()`;
  *     choosing "at a set time" without a time leaves `''`, which the pre-check reports;
  *   - the submit button is disabled while an action is pending or nothing differs;
@@ -279,6 +306,8 @@ const props = defineProps<{
   fieldErrors: Partial<Record<EditorErrorSlot, string>>
   serverUpdated: boolean
   pending: boolean
+  /** A reload replaced an explicit keep with the server reminder. The parent clears it. */
+  reminderReloaded: boolean
 }>()
 
 const emit = defineEmits<{
@@ -329,12 +358,34 @@ const conflictMessage = computed<string | null>(() => {
   return props.conflictVersion !== null ? fmt.value.versionConflict(props.conflictVersion) : t.value.versionConflictUnknown
 })
 
-// ASSUMPTION(task-m4-fe): [own-06] (PR-3a) — a PATCH never derives the reminder; changing the due
-// date leaves it where it is.
-const reminderNotFollowing = computed(() => {
+/** Due date, due time, or a zone change on a dated task: an untouched reminder may be recalculated. */
+const deadlineChanged = computed(() => {
   const changes = patch.value
-  return changes !== null && ('dueDate' in changes || 'dueTime' in changes) && !props.draft.remindTouched
+  if (changes === null) return false
+  return 'dueDate' in changes || 'dueTime' in changes
+    || (props.draft.dueDate !== null && changes.timeZone !== undefined && changes.timeZone !== props.task.timeZone)
 })
+
+const showDefaultReminderHint = computed(() => deadlineChanged.value && !props.draft.remindTouched)
+
+/** The reminder last saved on the server, `null` when the task has none. Seconds stay intact. */
+const originalRemindAt = computed(() => props.task.remindAt ?? null)
+
+/** Explicit keep of that saved value, including no reminder, while the deadline change remains. */
+const reminderKept = computed(() =>
+  deadlineChanged.value
+  && props.draft.remindTouched
+  && props.draft.remindAt === originalRemindAt.value,
+)
+
+/** The server reminder replaced an explicit keep, and the deadline edit is still open. */
+const showReminderReloaded = computed(() => props.reminderReloaded && deadlineChanged.value && !reminderKept.value)
+
+const keepReminderDescribedBy = computed(() => describedBy(
+  showDefaultReminderHint.value ? 'tasks-detail-editor-remind-hint' : null,
+  showReminderReloaded.value ? 'tasks-detail-editor-reminder-reloaded' : null,
+  reminderKept.value ? 'tasks-detail-editor-keep-reminder-status' : null,
+))
 
 /** The browser's zone when it is a usable IANA name, `''` otherwise (shared with the create form). */
 const browserZone = usableViewerTimeZone()
@@ -409,6 +460,10 @@ function isoFromLocalInput(value: string): string {
 }
 
 const reminderInputValue = computed(() => (props.draft.remindAt ? localInputValue(props.draft.remindAt) : ''))
+
+function onKeepOriginalReminder(): void {
+  update({ remindAt: originalRemindAt.value, remindTouched: true })
+}
 
 function onReminderMode(mode: 'none' | 'at'): void {
   if (mode === 'none') {

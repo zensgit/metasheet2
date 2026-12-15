@@ -13,7 +13,34 @@ const {
   GOVERNED_SHEET_WRITE_CODES,
   StockPreparationGovernedSheetWriteError,
   assertProbeWiredFor,
+  isStockPreparationNamespaceObjectId,
 } = require('./stock-preparation-governed-sheet-probe.cjs')
+const { MACHINE_WRITEBACK_FIELD_IDS } = require('./stock-preparation-templates.cjs')
+const { SANITIZATION_MARKER_PATTERN } = require('./payload-redaction.cjs')
+const {
+  MACHINE_COLUMN_WRITE_CODES,
+  assertNoMachineKeyField,
+  fenceVersionOf,
+  isHostVersionConflict,
+  machineColumnKeySet,
+  omitMachineColumns,
+  resolveRegisteredSheetMachineColumns,
+} = require('./generic-writer-machine-columns.cjs')
+
+// D2 (switch-on precondition for the YiDa issue-confirm write-back, register R-96): on a STOCK-PREP TARGET (a
+// provisioning object id in the stock-prep namespace, or a sheet the governed-sheet probe reports as registered) the
+// feedback writer never sends a machine write-back column (MACHINE_WRITEBACK_FIELD_IDS) — not on an update, not on a
+// create (round 2, F1) — and the strip set includes the physical ids the REGISTERED sheet binds (round 2, F0;
+// lib/generic-writer-machine-columns.cjs; an unresolvable binding refuses the write by its own reason). Each update
+// carries `expectedVersion` (the version read). On the host's VERSION_CONFLICT the row is re-read by key and the
+// stripped patch re-sent with the fresh version, at most FEEDBACK_FENCED_ATTEMPTS times in all (round 2, F2: an
+// incremental pipeline advances its watermark past this run, so no later run is guaranteed to feed the row again);
+// a row still conflicted after that is reported by the closed, retryable reason below. A row read without a usable
+// version is its own, NOT retryable reason (round 2, F5). Every other target is byte-identical to before.
+const ERP_FEEDBACK_VERSION_CONFLICT = 'ERP_FEEDBACK_VERSION_CONFLICT'
+const ERP_FEEDBACK_VERSION_UNREADABLE = 'ERP_FEEDBACK_VERSION_UNREADABLE'
+const ERP_FEEDBACK_MACHINE_COLUMNS_UNRESOLVED = 'ERP_FEEDBACK_MACHINE_COLUMNS_UNRESOLVED'
+const FEEDBACK_FENCED_ATTEMPTS = 3
 
 const DEFAULT_FIELD_MAP = Object.freeze({
   status: 'erpSyncStatus',
@@ -366,10 +393,108 @@ async function findRecordByKey(recordsApi, sheetId, physicalKeyField, key) {
 // request-supplied. Built WITHOUT a probe: an object id in the stock-prep namespace is refused 501 (the not-wired
 // backstop), every other object writes exactly as before. No resolved sheet: nothing can be governed and the host
 // refuses a write to no sheet on its own, so the probe is not asked (byte-identical to before PR-6).
+// Returns the probe's answer for a sheet that is not governed (null when no probe was asked) — D2 reads its
+// `registry.present` to recognise a registered stock-prep project sheet.
 async function assertFeedbackSheetWritable({ governedSheetProbe, sheetId, tenantId, objectId }) {
-  if (!assertProbeWiredFor({ governedSheetProbe, surface: 'erp_feedback', objectId })) return
-  if (sheetId === undefined || sheetId === null || sheetId === '') return
-  await governedSheetProbe.assertSheetWritable({ sheetId: String(sheetId), tenantId, surface: 'erp_feedback', objectId })
+  if (!assertProbeWiredFor({ governedSheetProbe, surface: 'erp_feedback', objectId })) return null
+  if (sheetId === undefined || sheetId === null || sheetId === '') return null
+  const answer = await governedSheetProbe.assertSheetWritable({ sheetId: String(sheetId), tenantId, surface: 'erp_feedback', objectId })
+  return answer === undefined ? null : answer
+}
+
+// D2: a stock-prep target = a namespace object id, or a sheet the probe answered as registered.
+function isStockPreparationMachineColumnTarget(objectId, answer) {
+  if (isStockPreparationNamespaceObjectId(objectId)) return true
+  return Boolean(answer && answer.registry && answer.registry.present === true)
+}
+
+/**
+ * D2 round 2 (F2): the fenced update of one feedback row with a BOUNDED re-read. Sends the stripped patch with the
+ * version read; on the host's VERSION_CONFLICT re-reads the row by its key and re-sends the SAME stripped patch with
+ * the fresh version — safe, because the patch never carries a machine column — at most FEEDBACK_FENCED_ATTEMPTS times
+ * in all. Answers 'patched' | 'conflicted' (still moving, or gone on the re-read: never created) | 'unreadable'.
+ * T-77: a re-send also answers 'superseded' when the row, as read (first read or a re-read), already carries a NEWER
+ * feedback than the one being re-sent (`isSuperseded(row)`, see resendSupersededBy).
+ */
+async function patchFeedbackRowFenced({ recordsApi, sheetId, physicalKeyField, key, existing, changes, isSuperseded = null }) {
+  let current = existing
+  for (let attempt = 1; ; attempt += 1) {
+    if (isSuperseded && isSuperseded(current)) return 'superseded'
+    const expectedVersion = fenceVersionOf(current)
+    if (expectedVersion === null) return 'unreadable'
+    try {
+      await recordsApi.patchRecord({ sheetId, recordId: current.id, changes, expectedVersion })
+      return 'patched'
+    } catch (error) {
+      if (!isHostVersionConflict(error)) throw error
+      if (attempt >= FEEDBACK_FENCED_ATTEMPTS) return 'conflicted'
+    }
+    current = await findRecordByKey(recordsApi, sheetId, physicalKeyField, key)
+    if (!current || !current.id) return 'conflicted'
+  }
+}
+
+// T-77, defence in depth for a re-send: the row already carries a feedback stamped LATER than the one being re-sent
+// (the feedback's own syncedAt field, compared as instants; only zoned date-times — anything else proves nothing and
+// the re-send goes ahead). The runner's ledger closes a row's registration once a fresher feedback for it has LANDED,
+// so this only matters when that close could not be written.
+// A date-time with an explicit zone (Z or ±hh:mm): the only form compared — a date-only, zone-less or free-form value
+// is read differently by different processes, so it proves nothing.
+const ZONED_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/
+function resendSupersededBy(row, physicalField, sentValue) {
+  if (!row || !isPlainObject(row.data) || !physicalField) return false
+  const onRow = row.data[physicalField]
+  if (typeof onRow !== 'string' || typeof sentValue !== 'string') return false
+  if (!ZONED_INSTANT.test(onRow) || !ZONED_INSTANT.test(sentValue)) return false
+  const rowAt = Date.parse(onRow)
+  const sentAt = Date.parse(sentValue)
+  return Number.isFinite(rowAt) && Number.isFinite(sentAt) && rowAt > sentAt
+}
+
+// T-77: one conflicted row's update as the runner registers it — the key and the LOGICAL feedback fields as they were
+// handed to updateRecords (never a physical id; a re-send goes through the same machine-column strip).
+function pendingUpdateOf(update, key) {
+  return {
+    key,
+    fields: objectOrEmpty(update.fields),
+    ...(update.status !== undefined ? { status: update.status } : {}),
+    ...(update.source !== undefined ? { source: update.source } : {}),
+  }
+}
+
+function normalizePendingUpdates(value) {
+  if (!Array.isArray(value)) return []
+  const updates = []
+  for (const update of value) {
+    if (!isPlainObject(update)) continue
+    const key = normalizeString(update.key)
+    if (!key || !isPlainObject(update.fields)) continue
+    updates.push(pendingUpdateOf(update, key))
+  }
+  return updates
+}
+
+// T-77: a registered update as writePending receives it — { key, fields, fieldsHex? } (encodePendingFields). Answers
+// { key, fields, exact } with the hex-carried values decoded (`exact` names those columns: not sanitized), or null.
+// A hex value that does not decode (the sanitizer truncated it) is dropped, so its column counts as missing.
+function decodePendingUpdate(update) {
+  if (!isPlainObject(update)) return null
+  const key = normalizeString(update.key)
+  if (!key || !isPlainObject(update.fields)) return null
+  const fields = { ...update.fields }
+  const exact = new Set()
+  if (isPlainObject(update.fieldsHex)) {
+    for (const [column, hex] of Object.entries(update.fieldsHex)) {
+      if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-f]*$/.test(hex)) continue
+      try {
+        fields[column] = JSON.parse(Buffer.from(hex, 'hex').toString('utf8'))
+        exact.add(column)
+      } catch {
+        // not decodable: the column stays missing
+      }
+    }
+  }
+  return { key, fields, exact }
 }
 
 // The feedback result's reason for a governance refusal (409 governed / 501 not wired) or a governance read that
@@ -381,6 +506,16 @@ function governanceFeedbackReasonOf(error) {
     return { reason: 'ERP_FEEDBACK_GOVERNED_SHEET_REFUSED', code: error.code }
   }
   return { reason: 'ERP_FEEDBACK_GOVERNANCE_UNREADABLE', code: error.code }
+}
+
+// D2 round 2 (F0): a stock-prep target whose machine columns could not be resolved, or whose lookup key IS one —
+// refused before any records IO; reported by its own reason and the closed code.
+function machineColumnFeedbackReasonOf(error) {
+  if (!error || error.name !== 'GenericWriterMachineColumnError' || typeof error.code !== 'string') return null
+  if (error.code === MACHINE_COLUMN_WRITE_CODES.UNRESOLVED || error.code === MACHINE_COLUMN_WRITE_CODES.KEY_REFUSED) {
+    return { reason: ERP_FEEDBACK_MACHINE_COLUMNS_UNRESOLVED, code: error.code }
+  }
+  return null
 }
 
 function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
@@ -412,47 +547,154 @@ function createMultitableFeedbackWriter({ context, governedSheetProbe } = {}) {
 
       const sheetId = await resolveObjectSheetId(provisioning, projectId, objectId)
       // PR-6: a governed stock-prep sheet is refused before the field resolve and before any records IO.
-      await assertFeedbackSheetWritable({ governedSheetProbe, sheetId, tenantId: normalizeString(input.tenantId), objectId })
+      const governance = await assertFeedbackSheetWritable({ governedSheetProbe, sheetId, tenantId: normalizeString(input.tenantId), objectId })
+      const machineTarget = isStockPreparationMachineColumnTarget(objectId, governance)
       const fieldIds = Array.from(new Set([
         keyField,
         ...updates.flatMap((update) => Object.keys(update.fields || {})),
+        ...(machineTarget ? MACHINE_WRITEBACK_FIELD_IDS : []),
       ]))
       const fieldIdMap = await resolveFields(provisioning, projectId, objectId, fieldIds)
+      // D2: the payload keys that name a machine column here — logical ids, their resolved physical ids, and (round 2,
+      // F0) on a REGISTERED sheet the physical ids its registry binding resolves to (refused when it cannot be).
+      let machineKeys = null
+      if (machineTarget) {
+        const physicalIds = MACHINE_WRITEBACK_FIELD_IDS.map((fieldId) => fieldIdMap[fieldId]).filter(Boolean)
+        if (governance && governance.registry && governance.registry.present === true) {
+          physicalIds.push(...await resolveRegisteredSheetMachineColumns({
+            governedSheetProbe,
+            provisioning,
+            sheetId: String(sheetId),
+            objectId,
+            candidateTenantIds: [normalizeString(input.tenantId)],
+            candidateProjectIds: [projectId],
+          }))
+        }
+        machineKeys = machineColumnKeySet({ physicalIds, logicalToPhysical: fieldIdMap })
+        assertNoMachineKeyField(machineKeys, [keyField], fieldIdMap, objectId)
+      }
       let patched = 0
       let created = 0
+      let conflicted = 0
+      let unreadable = 0
+      // T-77 (feedback recovery): the rows left unwritten, by key. `pendingUpdates` are the conflicted rows' updates
+      // exactly as they were handed in (logical fields), so the runner can register them and later re-send them
+      // through this same writer — feedback only, the target write is never repeated. `unreadableKeys` are not
+      // retryable (a retry reads the same row) and are reported, not registered.
+      const pendingUpdates = []
+      const unreadableKeys = []
+      // T-77 re-send mode (input.resend, set by writePending only): an update is sent ONLY to a row that exists — a row
+      // gone since the registration is reported in `goneKeys`, never re-created — and a row that already carries a
+      // newer feedback (input.resend.syncedAtField) is left alone and reported in `supersededKeys`.
+      const resend = isPlainObject(input.resend) ? input.resend : null
+      const goneKeys = []
+      const supersededKeys = []
+      const writtenKeys = []
+      const physicalKeyField = fieldIdMap[keyField] || keyField
+      // T-77: `input.rowReport` (a plain object the caller owns) is filled row by row AS the rows are written, so the
+      // caller knows which rows landed and which were left conflicted even when a later row throws. The result object
+      // itself is unchanged for every caller (E-03), except in re-send mode.
+      const report = isPlainObject(input.rowReport) ? input.rowReport : null
+      const noteRow = (bucket, value) => {
+        if (report) {
+          if (!Array.isArray(report[bucket])) report[bucket] = []
+          report[bucket].push(value)
+        }
+      }
+      const failedKeys = []
 
       for (const update of updates) {
         const key = normalizeString(update.key)
         if (!key) continue
-        const physicalKeyField = fieldIdMap[keyField] || keyField
-        const physicalChanges = toPhysicalData(update.fields || {}, fieldIdMap)
-        const existing = await findRecordByKey(recordsApi, sheetId, physicalKeyField, key)
-        if (existing && existing.id) {
-          await recordsApi.patchRecord({
-            sheetId,
-            recordId: existing.id,
-            changes: physicalChanges,
-          })
-          patched += 1
-        } else {
-          await recordsApi.createRecord({
-            sheetId,
-            data: {
-              [physicalKeyField]: key,
-              ...physicalChanges,
-            },
-          })
-          created += 1
+        try {
+          const physicalChanges = toPhysicalData(update.fields || {}, fieldIdMap)
+          const existing = await findRecordByKey(recordsApi, sheetId, physicalKeyField, key)
+          if (resend && !(existing && existing.id)) {
+            goneKeys.push(key)
+            continue
+          }
+          const guardField = resend && resend.syncedAtField ? (fieldIdMap[resend.syncedAtField] || resend.syncedAtField) : null
+          const guardValue = guardField && update.fields ? update.fields[resend.syncedAtField] : undefined
+          const isSuperseded = guardField ? (row) => resendSupersededBy(row, guardField, guardValue) : null
+          if (existing && existing.id && machineKeys) {
+            const changes = omitMachineColumns(physicalChanges, machineKeys).data
+            if (Object.keys(changes).length === 0) continue
+            const outcome = await patchFeedbackRowFenced({ recordsApi, sheetId, physicalKeyField, key, existing, changes, isSuperseded })
+            if (outcome === 'patched') {
+              patched += 1
+              writtenKeys.push(key)
+              noteRow('writtenKeys', key)
+            } else if (outcome === 'superseded') {
+              supersededKeys.push(key)
+            } else if (outcome === 'unreadable') {
+              unreadable += 1
+              unreadableKeys.push(key)
+              noteRow('unreadableKeys', key)
+            } else {
+              conflicted += 1
+              const pending = pendingUpdateOf(update, key)
+              pendingUpdates.push(pending)
+              noteRow('pendingUpdates', pending)
+            }
+            continue
+          }
+          if (existing && existing.id) {
+            if (isSuperseded && isSuperseded(existing)) {
+              supersededKeys.push(key)
+              continue
+            }
+            await recordsApi.patchRecord({
+              sheetId,
+              recordId: existing.id,
+              changes: physicalChanges,
+            })
+            patched += 1
+          } else {
+            // D2 round 2 (F1): a create on a stock-prep target carries no machine column. T-77 review P2: an update that
+            // named a machine column and has nothing left but the key after that strip creates no key-only row (the
+            // update path's rule); it is skipped and counts nothing.
+            let createChanges = physicalChanges
+            if (machineKeys) {
+              const shielded = omitMachineColumns(physicalChanges, machineKeys)
+              const remaining = Object.keys(shielded.data).filter((field) => field !== physicalKeyField)
+              if (shielded.stripped > 0 && remaining.length === 0) continue
+              createChanges = shielded.data
+            }
+            await recordsApi.createRecord({
+              sheetId,
+              data: {
+                [physicalKeyField]: key,
+                ...createChanges,
+              },
+            })
+            created += 1
+          }
+          writtenKeys.push(key)
+          noteRow('writtenKeys', key)
+        } catch (error) {
+          // A row-level failure that is not a version conflict stops a FIRST send as before (the rows before it are
+          // already in the report). A RE-SEND isolates it: that registration stays open, the others go on.
+          if (!resend) throw error
+          failedKeys.push(key)
         }
       }
 
       return {
-        ok: true,
+        ok: conflicted === 0 && unreadable === 0 && failedKeys.length === 0,
         sheetId,
         objectId,
         patched,
         created,
         written: patched + created,
+        // T-77 re-send mode only (every other caller's result is byte-identical to before): the rows by outcome.
+        ...(resend ? { writtenKeys, goneKeys, supersededKeys, failedKeys } : {}),
+        // D2: rows left unwritten (a stock-prep target only); absent when there were none. An unreadable version is
+        // not retryable and outranks a conflict as the reason (round 2, F5).
+        ...(conflicted > 0 ? { conflicted, pendingUpdates } : {}),
+        ...(unreadable > 0 ? { unreadable, unreadableKeys } : {}),
+        ...(unreadable > 0
+          ? { reason: ERP_FEEDBACK_VERSION_UNREADABLE, retryable: false }
+          : conflicted > 0 ? { reason: ERP_FEEDBACK_VERSION_CONFLICT, retryable: true } : {}),
       }
     },
   }
@@ -509,6 +751,11 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
     }
 
     try {
+      // T-77: the caller's row report (the runner's pending-feedback ledger) learns the resolved target here and is
+      // filled row by row by the staging writer — so it knows which rows landed even if a later row throws.
+      if (isPlainObject(input.rowReport)) {
+        input.rowReport.target = { projectId: String(projectId), objectId: String(objectId), keyField: String(keyField) }
+      }
       const result = await resolvedWriter.updateRecords({
         tenantId: input.tenantId,
         workspaceId: input.workspaceId,
@@ -523,7 +770,49 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
           status: item.status,
           source: item.source,
         })),
+        ...(isPlainObject(input.rowReport) ? { rowReport: input.rowReport } : {}),
       })
+      // D2: rows left unwritten — a version still moving after the bounded re-read (retryable), or a version that
+      // could not be read (not retryable). An incremental run that advances its watermark will NOT feed these rows
+      // again by itself (round 2, F2), so (T-77) the runner registers the conflicted rows from its `rowReport` (filled
+      // row by row above) and re-sends them as feedback only (lib/pipeline-runner.cjs, pending ERP feedback); the
+      // target write is not repeated. `pendingUpdates` also travel on this result and on the failOnError error's
+      // details, for a caller whose staging writer does not fill the row report.
+      const unreadableRows = result && Number.isInteger(result.unreadable) ? result.unreadable : 0
+      const conflictedRows = result && Number.isInteger(result.conflicted) ? result.conflicted : 0
+      if (unreadableRows > 0 || conflictedRows > 0) {
+        const reason = unreadableRows > 0 ? ERP_FEEDBACK_VERSION_UNREADABLE : ERP_FEEDBACK_VERSION_CONFLICT
+        const retryable = unreadableRows === 0
+        const pendingUpdates = normalizePendingUpdates(result.pendingUpdates)
+        const unreadableKeys = Array.isArray(result.unreadableKeys) ? result.unreadableKeys.map(String) : []
+        if (failOnError) {
+          throw new ErpFeedbackError(`${reason}: ${unreadableRows + conflictedRows} feedback row(s) were not written (${conflictedRows} still changing after ${FEEDBACK_FENCED_ATTEMPTS} fenced attempts, ${unreadableRows} read without a usable version)`, {
+            reason,
+            conflicted: conflictedRows,
+            unreadable: unreadableRows,
+            retryable,
+            projectId,
+            objectId,
+            keyField,
+            itemKeys: items.map((item) => item.key),
+            pendingUpdates,
+            unreadableKeys,
+          })
+        }
+        return {
+          ok: false,
+          skipped: false,
+          reason,
+          retryable,
+          projectId,
+          objectId,
+          keyField,
+          items,
+          pendingUpdates,
+          unreadableKeys,
+          result,
+        }
+      }
       return {
         ok: true,
         skipped: false,
@@ -540,7 +829,7 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
       if (failOnError) throw error
       // PR-6: a governance refusal / unreadable governance is reported by its own reason token and code (the
       // runner's run details carry `reason`); nothing was written. Every other failure is reported as before.
-      const governance = governanceFeedbackReasonOf(error)
+      const governance = governanceFeedbackReasonOf(error) || machineColumnFeedbackReasonOf(error)
       return {
         ok: false,
         skipped: false,
@@ -555,8 +844,166 @@ function createErpFeedbackWriter({ stagingWriter, context, logger, clock, govern
     }
   }
 
+  /**
+   * T-77: re-send registered feedback updates — FEEDBACK ONLY: no target adapter, no source read, nothing but the
+   * staging writer's updateRecords (so the governance probe, the machine-column strip and the fenced re-read all apply
+   * exactly as on the first send). Sent only:
+   *   - while feedback is enabled and this pipeline still resolves the SAME (projectId, objectId, keyField) the update
+   *     was registered against (else skipped, the registration kept: ERP_FEEDBACK_PENDING_TARGET_CHANGED);
+   *   - as the WHOLE feedback set of the current field map (status, ids, code, message, timestamp), and only when the
+   *     registration carries every one of those columns (else skipped, kept: ERP_FEEDBACK_PENDING_FIELDMAP_CHANGED) —
+   *     never a partial set that mixes a new status with an old message. A column the dead-letter sanitizer rewrote is
+   *     written as the sanitized text when it is the message column, and as null otherwise; never more than the field
+   *     map's columns (a registration cannot widen what feedback writes);
+   *   - to a row that still exists (never re-created: `goneKeys`), and not over a row that already carries a newer
+   *     feedback (`supersededKeys`); a row that fails for another reason does not stop the others (`failedKeys`).
+   * Never throws (failOnError does not apply: a re-send that fails leaves the registration open for the next run).
+   * Answers { ok, skipped, reason?, code?, written, writtenKeys, goneKeys, supersededKeys, failedKeys, skippedKeys,
+   * pendingUpdates, unreadableKeys }. A registration missing a column of the current field map is skipped on its own
+   * (`skippedKeys`, kept open), never holding back the rest of its group.
+   */
+  async function writePending(input = {}) {
+    const pipeline = input.pipeline || {}
+    const options = normalizeFeedbackOptions(pipeline, input.options)
+    const empty = { written: 0, writtenKeys: [], goneKeys: [], supersededKeys: [], failedKeys: [], skippedKeys: [], pendingUpdates: [], unreadableKeys: [] }
+    let enabled
+    try {
+      enabled = normalizeOptionalBoolean(options.enabled, 'erpFeedback.enabled')
+    } catch (error) {
+      return { ok: false, skipped: true, reason: 'ERP_FEEDBACK_OPTIONS_INVALID', ...empty }
+    }
+    if (enabled === false) return { ok: false, skipped: true, reason: 'ERP_FEEDBACK_DISABLED', ...empty }
+    const projectId = normalizeString(input.projectId)
+    const objectId = normalizeString(input.objectId)
+    const keyField = normalizeString(input.keyField)
+    if (
+      !projectId || !objectId || !keyField ||
+      normalizeString(resolveProjectId(pipeline, options)) !== projectId ||
+      normalizeString(resolveFeedbackObject(pipeline, options)) !== objectId ||
+      resolveKeyField(pipeline, options) !== keyField
+    ) {
+      return { ok: false, skipped: true, reason: 'ERP_FEEDBACK_PENDING_TARGET_CHANGED', ...empty }
+    }
+    // The feedback columns of the CURRENT field map, by role (DEFAULT_FIELD_MAP's six roles; a column may serve more
+    // than one role, as buildFeedbackFields allows).
+    const fieldMap = mergeFieldMap(options)
+    const columns = []
+    for (const role of Object.keys(DEFAULT_FIELD_MAP)) {
+      const column = fieldMap[role]
+      if (typeof column !== 'string' || column === '') {
+        return { ok: false, skipped: true, reason: 'ERP_FEEDBACK_PENDING_FIELDMAP_CHANGED', ...empty }
+      }
+      if (!columns.includes(column)) columns.push(column)
+    }
+    const messageColumn = fieldMap.responseMessage
+    const updates = []
+    // A registration that does not carry every column of the current field map is skipped ON ITS OWN (kept open, named
+    // in `skippedKeys`): it never holds back the others of its group.
+    const skippedKeys = []
+    for (const raw of Array.isArray(input.updates) ? input.updates : []) {
+      const update = decodePendingUpdate(raw)
+      if (!update) continue
+      if (!columns.every((column) => Object.prototype.hasOwnProperty.call(update.fields, column))) {
+        skippedKeys.push(update.key)
+        continue
+      }
+      const fields = {}
+      for (const column of columns) {
+        const value = update.fields[column]
+        // Only a value that went through the dead-letter sanitizer can carry its marker; a hex-carried one is exact.
+        const rewritten = !update.exact.has(column) && typeof value === 'string' && SANITIZATION_MARKER_PATTERN.test(value)
+        if (value !== null && typeof value === 'object') fields[column] = null
+        else if (rewritten) fields[column] = column === messageColumn ? value : null
+        else fields[column] = value === undefined ? null : value
+      }
+      updates.push({ key: update.key, fields })
+    }
+    const fieldMapChanged = skippedKeys.length > 0 ? { reason: 'ERP_FEEDBACK_PENDING_FIELDMAP_CHANGED' } : {}
+    if (updates.length === 0) {
+      return skippedKeys.length > 0
+        ? { ok: false, skipped: true, ...fieldMapChanged, ...empty, skippedKeys }
+        : { ok: true, skipped: true, reason: 'ERP_FEEDBACK_NO_ITEMS', ...empty }
+    }
+    if (!resolvedWriter || typeof resolvedWriter.updateRecords !== 'function') {
+      return { ok: false, skipped: true, reason: 'ERP_FEEDBACK_WRITER_MISSING', ...empty }
+    }
+    try {
+      const result = await resolvedWriter.updateRecords({
+        tenantId: input.tenantId,
+        workspaceId: input.workspaceId,
+        runId: input.runId,
+        pipelineId: pipeline.id,
+        projectId,
+        objectId,
+        keyField,
+        updates,
+        resend: { syncedAtField: fieldMap.syncedAt },
+      })
+      const keysOf = (value) => (result && Array.isArray(value) ? value.map(String) : [])
+      const pendingUpdates = normalizePendingUpdates(result && result.pendingUpdates)
+      const unreadableKeys = keysOf(result && result.unreadableKeys)
+      const failedKeys = keysOf(result && result.failedKeys)
+      const conflictedRows = result && Number.isInteger(result.conflicted) ? result.conflicted : 0
+      const unreadableRows = result && Number.isInteger(result.unreadable) ? result.unreadable : 0
+      // Only a writer that names its rows (the multitable writer does) proves any row written / gone / superseded; a
+      // writer that only counts proves nothing, and every registration stays open.
+      const named = Boolean(result) && Array.isArray(result.writtenKeys) &&
+        conflictedRows <= pendingUpdates.length && unreadableRows <= unreadableKeys.length
+      return {
+        ok: conflictedRows === 0 && unreadableRows === 0 && failedKeys.length === 0 && skippedKeys.length === 0,
+        skipped: false,
+        ...(unreadableRows > 0
+          ? { reason: ERP_FEEDBACK_VERSION_UNREADABLE }
+          : conflictedRows > 0 ? { reason: ERP_FEEDBACK_VERSION_CONFLICT }
+            : failedKeys.length > 0 ? { reason: 'ERP_FEEDBACK_WRITE_FAILED' } : fieldMapChanged),
+        skippedKeys,
+        written: result && Number.isFinite(Number(result.written)) ? Number(result.written) : 0,
+        writtenKeys: named ? keysOf(result.writtenKeys) : [],
+        goneKeys: named ? keysOf(result.goneKeys) : [],
+        supersededKeys: named ? keysOf(result.supersededKeys) : [],
+        failedKeys,
+        pendingUpdates,
+        unreadableKeys,
+      }
+    } catch (error) {
+      if (logger && typeof logger.warn === 'function') {
+        logger.warn(`[plugin-integration-core] pending ERP feedback re-send failed: ${error && error.message ? error.message : error}`)
+      }
+      const governance = governanceFeedbackReasonOf(error) || machineColumnFeedbackReasonOf(error)
+      return {
+        ok: false,
+        skipped: false,
+        reason: governance ? governance.reason : 'ERP_FEEDBACK_WRITE_FAILED',
+        ...(governance ? { code: governance.code } : {}),
+        ...empty,
+      }
+    }
+  }
+
+  /**
+   * T-77: how a registration stores one row's feedback fields so that a re-send writes exactly what the first send
+   * would have. The dead-letter store passes every payload through the payload sanitizer, which rewrites secret-shaped
+   * strings — right for the free-text MESSAGE column (it may quote a credential), wrong for an identifier (an ERP bill
+   * number that echoes a row key like 'SECTION-A-12345' would come back as a marker). So the message column(s) of the
+   * pipeline's field map are stored as they are (sanitized by the store), and every other column hex-encoded
+   * (`fieldsHex`, JSON of the value), which the sanitizer leaves intact. Answers { fields, fieldsHex }.
+   */
+  function encodePendingFields(input = {}) {
+    const options = normalizeFeedbackOptions(input.pipeline || {}, input.options)
+    const fieldMap = mergeFieldMap(options)
+    const fields = {}
+    const fieldsHex = {}
+    for (const [column, value] of Object.entries(isPlainObject(input.fields) ? input.fields : {})) {
+      if (column === fieldMap.responseMessage) fields[column] = value
+      else fieldsHex[column] = Buffer.from(JSON.stringify(value === undefined ? null : value), 'utf8').toString('hex')
+    }
+    return { fields, fieldsHex }
+  }
+
   return {
     writeBack,
+    writePending,
+    encodePendingFields,
     normalizeFeedbackItems,
   }
 }
@@ -565,6 +1012,10 @@ module.exports = {
   DEFAULT_FIELD_MAP,
   DEFAULT_OBJECT_BY_TARGET,
   ErpFeedbackError,
+  ERP_FEEDBACK_VERSION_CONFLICT,
+  ERP_FEEDBACK_VERSION_UNREADABLE,
+  ERP_FEEDBACK_MACHINE_COLUMNS_UNRESOLVED,
+  FEEDBACK_FENCED_ATTEMPTS,
   createErpFeedbackWriter,
   createMultitableFeedbackWriter,
   normalizeFeedbackItems,

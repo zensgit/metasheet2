@@ -41,11 +41,12 @@ function slotRace(error) {
   return Object.getOwnPropertyDescriptor(error, 'code')?.value === '23505'
     && Object.getOwnPropertyDescriptor(error, 'constraint')?.value === 'integration_yida_approved_target_pkey'
 }
-function record(value, keys) {
+function record(value, keys, optionalKey) {
   if (!value || typeof value !== 'object' || types.isProxy(value) || Array.isArray(value)) fail('INPUT')
   const proto = Object.getPrototypeOf(value)
   if (proto !== Object.prototype && proto !== null) fail('INPUT')
   const descriptors = Object.getOwnPropertyDescriptors(value)
+  if (optionalKey && !Object.hasOwn(descriptors, optionalKey)) keys = keys.filter(key => key !== optionalKey)
   if (Reflect.ownKeys(descriptors).length !== keys.length || keys.some(key => !Object.hasOwn(descriptors, key))) fail('INPUT')
   const result = {}
   for (const key of keys) {
@@ -65,9 +66,11 @@ function generation(value) {
   return value
 }
 function attestation(value) {
-  const result = record(value, ['kind', 'reviewRef', 'organizationId', 'executionIdentity'])
+  const result = record(value, ['kind', 'reviewRef', 'organizationId', 'executionIdentity'], 'organizationId')
   if (result.kind !== 'owner-reviewed-target') fail('INPUT')
-  for (const key of ['reviewRef', 'organizationId', 'executionIdentity']) opaque(result[key])
+  opaque(result.reviewRef)
+  if (Object.hasOwn(result, 'organizationId')) opaque(result.organizationId)
+  opaque(result.executionIdentity)
   return Object.freeze(result)
 }
 function cipher(value) {

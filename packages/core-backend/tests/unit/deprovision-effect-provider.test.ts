@@ -26,6 +26,8 @@ const dbMocks = vi.hoisted(() => ({
 }))
 const mutexMocks = vi.hoisted(() => ({
   lockUsersForAccessGraphWrite: vi.fn(),
+  // The declaration of the account: recorded here, its statements are not part of these cases.
+  declareUsersForAccessGraphWrite: vi.fn(async () => undefined),
 }))
 const rbacMocks = vi.hoisted(() => ({
   invalidateUserPerms: vi.fn(),
@@ -37,6 +39,7 @@ vi.mock('../../src/db/pg', () => ({
 }))
 vi.mock('../../src/directory/access-graph-mutex', () => ({
   lockUsersForAccessGraphWrite: mutexMocks.lockUsersForAccessGraphWrite,
+  declareUsersForAccessGraphWrite: mutexMocks.declareUsersForAccessGraphWrite,
 }))
 vi.mock('../../src/rbac/service', () => ({
   invalidateUserPerms: rbacMocks.invalidateUserPerms,
@@ -377,10 +380,20 @@ function evidenceShape(sql: string): string {
   throw new Error(`Unhandled SQL in evidence fake:\n${sql}`)
 }
 
+/** The owner of the event is read on the pool before the transaction, to be declared as its first lock. */
+function answerEventOwnerRead(owner = 'user-1'): void {
+  dbMocks.query.mockReset()
+  mutexMocks.declareUsersForAccessGraphWrite.mockClear()
+  dbMocks.query.mockImplementation(async (sql: string) => (
+    /^\s*SELECT local_user_id\s+FROM directory_deprovision_events/.test(sql) ? { rows: [{ local_user_id: owner }] } : { rows: [] }
+  ))
+}
+
 describe('restore acts on the provider the effect row witnesses', () => {
   beforeEach(() => {
     dbMocks.transaction.mockReset()
     rbacMocks.invalidateUserPerms.mockReset()
+    answerEventOwnerRead()
   })
 
   async function restoreWith(effect: { provider: string | null; grantRowCreated: boolean }) {
@@ -425,6 +438,41 @@ describe('restore acts on the provider the effect row witnesses', () => {
     await restoreDeprovisionEvent({ eventId: 'ev-1', mode: 'admin_force', adminUserId: 'admin', confirm: true, note: 'owner approved restore' })
     return client.recorded
   }
+
+  it('the owner of the event is read before the transaction and declared before the first statement of it', async () => {
+    let statementsAtDeclaration = -1
+    let client: { recorded: Recorded[] } | undefined
+    mutexMocks.declareUsersForAccessGraphWrite.mockImplementationOnce(async (declaring: unknown) => {
+      client = declaring as { recorded: Recorded[] }
+      statementsAtDeclaration = client.recorded.length
+    })
+    const recorded = await restoreWith({ provider: null, grantRowCreated: false })
+    expect(dbMocks.query.mock.calls.map(([sql]) => evidenceShape(String(sql)))).toEqual(['event_owner'])
+    expect(mutexMocks.declareUsersForAccessGraphWrite.mock.calls.map(([, userIds]) => userIds)).toEqual([['user-1']])
+    expect(statementsAtDeclaration).toBe(0)
+    // Inside the transaction the owner is read again, and the row is locked only after that.
+    const shapes = recorded.map(({ sql }) => evidenceShape(sql))
+    expect(shapes.indexOf('event_owner')).toBe(0)
+    expect(shapes.indexOf('lock_user')).toBeGreaterThan(shapes.indexOf('event_owner'))
+  })
+
+  it('an event whose owner inside the transaction is not the declared one stops before any row lock', async () => {
+    // The event did not exist when it was read ahead, or belongs to another account now.
+    for (const ahead of ['', 'someone-else']) {
+      answerEventOwnerRead(ahead)
+      const rows: Recorded[] = []
+      const client = recordedClient((shape) => {
+        if (shape === 'event_owner') return { rows: [{ local_user_id: 'user-1' }] }
+        throw new Error(`unexpected ${shape}`)
+      })
+      dbMocks.transaction.mockImplementation(async (handler: (c: typeof client) => Promise<unknown>) => handler(client))
+      await expect(restoreDeprovisionEvent({ eventId: 'ev-1', mode: 'admin_force', adminUserId: 'admin', confirm: true, note: 'owner approved restore' }))
+        .rejects.toMatchObject({ code: 'DRIFT_CONFLICT' })
+      rows.push(...client.recorded)
+      expect(rows.map(({ sql }) => evidenceShape(sql))).toEqual(['event_owner'])
+      expect(mutexMocks.declareUsersForAccessGraphWrite.mock.calls.map(([, userIds]) => userIds)).toEqual(ahead ? [[ahead]] : [])
+    }
+  })
 
   it('refuses a restore when the scope catalog cannot be verified', async () => {
     const store = await import('../../src/auth/strict-login-grant-store')
@@ -472,6 +520,7 @@ describe('compensation acts on the provider the creation effect witnesses', () =
     dbMocks.transaction.mockReset()
     mutexMocks.lockUsersForAccessGraphWrite.mockReset()
     rbacMocks.invalidateUserPerms.mockReset()
+    answerEventOwnerRead()
     mutexMocks.lockUsersForAccessGraphWrite.mockResolvedValue(
       new Map([['user-1', { id: 'user-1', isActive: true, activationStatus: 'activated', accessGeneration: 7 }]]),
     )
@@ -511,6 +560,24 @@ describe('compensation acts on the provider the creation effect witnesses', () =
     const outcome = compensateSupersededDenyGrant({ eventId: 'ev-1', adminUserId: 'admin', confirm: true, note: 'owner approved cleanup' })
     return { outcome, recorded: client.recorded }
   }
+
+  it('the owner of the event is declared before the first statement, and an owner that is another one inside the transaction stops the compensation before any row lock', async () => {
+    const { outcome, recorded } = await compensateWith({ provider: null, status: 'superseded' })
+    await outcome
+    expect(mutexMocks.declareUsersForAccessGraphWrite.mock.calls.map(([, userIds]) => userIds)).toEqual([['user-1']])
+    expect(mutexMocks.declareUsersForAccessGraphWrite.mock.invocationCallOrder[0]).toBeLessThan(mutexMocks.lockUsersForAccessGraphWrite.mock.invocationCallOrder[0])
+    expect(evidenceShape(recorded[0].sql)).toBe('event_owner')
+
+    for (const ahead of ['', 'someone-else']) {
+      answerEventOwnerRead(ahead)
+      mutexMocks.lockUsersForAccessGraphWrite.mockClear()
+      const stopped = await compensateWith({ provider: null, status: 'superseded' })
+      await expect(stopped.outcome).rejects.toMatchObject({ code: 'DRIFT_CONFLICT' })
+      expect(stopped.recorded.map(({ sql }) => evidenceShape(sql))).toEqual(['event_owner'])
+      expect(mutexMocks.lockUsersForAccessGraphWrite).not.toHaveBeenCalled()
+      expect(mutexMocks.declareUsersForAccessGraphWrite.mock.calls.map(([, userIds]) => userIds)).toEqual(ahead ? [[ahead]] : [])
+    }
+  })
 
   it('refuses a compensation when the scope catalog cannot be verified', async () => {
     const store = await import('../../src/auth/strict-login-grant-store')

@@ -201,7 +201,12 @@ export class ConnectionPool {
     }
   }
 
-  async transaction<T>(handler: (client: { query: TransactionQuery; __rawClient: PoolClient }) => Promise<T>): Promise<T> {
+  async transaction<T>(handler: (client: {
+    query: TransactionQuery
+    __rawClient: PoolClient
+    /** Stays true through completion; false just before release, and never true again. */
+    __isBorrowed: () => boolean
+  }) => Promise<T>): Promise<T> {
     const rawClient = await this.pool.connect()
     const depthContext: TransactionDepthContext = {
       active: true,
@@ -222,7 +227,7 @@ export class ConnectionPool {
           }
           return rawClient.query<R>(sqlOrConfig)
         }
-        const result = await handler({ query, __rawClient: rawClient })
+        const result = await handler({ query, __rawClient: rawClient, __isBorrowed: () => depthContext.active })
         await rawClient.query('COMMIT')
         return result
       } catch (e) {

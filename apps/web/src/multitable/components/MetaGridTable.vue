@@ -139,7 +139,7 @@
                 <MetaCellRenderer
                   v-else
                   :field="field"
-                  :value="item.row.data[field.id]"
+                  :value="cellDisplayValue(item.row, field.id)"
                   :link-summaries="props.linkSummaries?.[item.row.id]?.[field.id]"
                   :person-summaries="props.personSummaries?.[item.row.id]?.[field.id]"
                   :attachment-summaries="props.attachmentSummaries?.[item.row.id]?.[field.id]"
@@ -147,6 +147,10 @@
                   :fetch-record="props.fetchRecord"
                   @run="emit('run-button', { recordId: item.row.id, field })"
                 />
+                <small
+                  v-if="!isEditing(item.row.id, field.id) && demandDateFor(item.row.id, field.id)"
+                  class="meta-grid__demand-date-source"
+                >{{ demandDateSource(item.row.id, field.id) }}</small>
                 <button
                   v-if="resolveRowActions(item.row.id).canComment && focusRow === item.navIndex && focusCol === ci"
                   type="button"
@@ -179,9 +183,14 @@
           </tr>
           <tr v-if="!rows.length && !loading">
             <td :colspan="colSpan" class="meta-grid__empty">
-              <div class="meta-grid__empty-icon">&#x1F4CB;</div>
-              <div class="meta-grid__empty-title">{{ l('grid.noRecordsTitle') }}</div>
-              <div class="meta-grid__empty-hint">{{ l('grid.noRecordsHintPrefix') }} <strong>{{ l('grid.noRecordsHintAction') }}</strong> {{ l('grid.noRecordsHintSuffix') }}</div>
+              <div v-if="manualRowsOnly" class="meta-grid__empty-title" role="status" data-testid="grid-manual-rows-empty">
+                {{ manualRowLabel(manualRowFilterError ? 'filter.failed' : 'filter.empty', isZh) }}
+              </div>
+              <template v-else>
+                <div class="meta-grid__empty-icon">&#x1F4CB;</div>
+                <div class="meta-grid__empty-title">{{ l('grid.noRecordsTitle') }}</div>
+                <div class="meta-grid__empty-hint">{{ l('grid.noRecordsHintPrefix') }} <strong>{{ l('grid.noRecordsHintAction') }}</strong> {{ l('grid.noRecordsHintSuffix') }}</div>
+              </template>
             </td>
           </tr>
           <tr v-if="canCreate && filteredRows.length && !loading" class="meta-grid__add-row">
@@ -333,7 +342,7 @@
                 <MetaCellRenderer
                   v-else
                   :field="field"
-                  :value="row.data[field.id]"
+                  :value="cellDisplayValue(row, field.id)"
                   :link-summaries="props.linkSummaries?.[row.id]?.[field.id]"
                   :person-summaries="props.personSummaries?.[row.id]?.[field.id]"
                   :attachment-summaries="props.attachmentSummaries?.[row.id]?.[field.id]"
@@ -341,6 +350,10 @@
                   :fetch-record="props.fetchRecord"
                   @run="emit('run-button', { recordId: row.id, field })"
                 />
+                <small
+                  v-if="!isEditing(row.id, field.id) && demandDateFor(row.id, field.id)"
+                  class="meta-grid__demand-date-source"
+                >{{ demandDateSource(row.id, field.id) }}</small>
                 <button
                   v-if="resolveRowActions(row.id).canComment && focusRow === ri && focusCol === ci"
                   type="button"
@@ -382,7 +395,10 @@
           </tr>
           <tr v-if="!filteredRows.length && !loading">
             <td :colspan="colSpan" class="meta-grid__empty">
-              <template v-if="searchText">
+              <div v-if="manualRowsOnly" class="meta-grid__empty-title" role="status" data-testid="grid-manual-rows-empty">
+                {{ manualRowLabel(manualRowFilterError ? 'filter.failed' : 'filter.empty', isZh) }}
+              </div>
+              <template v-else-if="searchText">
                 <div class="meta-grid__empty-icon">&#x1F50D;</div>
                 <div class="meta-grid__empty-title">{{ l('grid.noMatchingTitle') }}</div>
                 <div class="meta-grid__empty-hint">{{ l('grid.noMatchingHint') }}</div>
@@ -445,7 +461,7 @@
          客户反馈 2026-10-27 (R74): the footer also carries 「跳转到第 [ ] 行」 (whenever there is more than one row, NOT
          tied to showPager, which is off on the flat page 1) and a 「+ 新建记录」 that needs no scrolling.
          人工补充行 B3: on a registered project sheet in state `allowed` that place holds 「+ 新增人工补充行」 instead. -->
-    <div v-if="showPager || showPageSizeSelect || showRowJump || showFooterAdd || showManualRowAdd" class="meta-grid__pagination">
+    <div v-if="showPager || showPageSizeSelect || showRowJump || showFooterAdd || showManualRowFooterAdd || manualRowFilterAvailable" class="meta-grid__pagination">
       <button
         v-if="showFooterAdd"
         type="button"
@@ -456,7 +472,7 @@
         <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ l('grid.addRecordInline') }}
       </button>
       <button
-        v-if="showManualRowAdd"
+        v-if="showManualRowFooterAdd"
         type="button"
         class="meta-grid__page-btn meta-grid__footer-add-btn"
         data-testid="grid-footer-add-manual-row"
@@ -464,6 +480,13 @@
       >
         <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ manualRowLabel('entry.create', isZh) }}
       </button>
+      <button
+        v-if="manualRowFilterAvailable"
+        type="button"
+        class="meta-grid__page-btn"
+        data-testid="grid-manual-row-filter"
+        @click="emit('toggle-manual-row-filter')"
+      >{{ manualRowLabel(manualRowsOnly ? 'filter.showAll' : 'filter.onlyManual', isZh) }}</button>
       <template v-if="showPager">
         <button class="meta-grid__page-btn" :disabled="currentPage <= 1" @click="emit('go-to-page', currentPage - 1)">&lsaquo; {{ l('grid.prev') }}</button>
         <span class="meta-grid__page-info">{{ currentPage }} / {{ totalPages }}</span>
@@ -554,6 +577,7 @@ import {
 } from '../utils/comment-affordance'
 import { isSystemField } from '../utils/system-fields'
 import { workbenchLabel } from '../utils/workbench-labels'
+import type { GridDemandDates } from '../composables/useStockPrepDemandDates'
 import { manualRowLabel } from '../utils/manual-row-labels'
 import { isManualSupplementMarked } from '../utils/manual-rows'
 import { isFieldAlwaysReadOnly, isFieldHumanWriteLocked } from '../utils/field-permissions'
@@ -619,6 +643,10 @@ const props = defineProps<{
    *  「新增人工补充行」, emitting `create-manual-row` — never `create-record`. The workbench passes it only in state
    *  `allowed` of a registered project sheet, where `canCreate` is off; absent / false ⇒ unchanged. */
   manualRowCreate?: boolean
+  manualRowFilterAvailable?: boolean
+  effectiveDemandDates?: GridDemandDates | null
+  manualRowsOnly?: boolean
+  manualRowFilterError?: boolean
   rangeContextKey?: string
   commitRange?: (changes: RangeChange[]) => Promise<unknown>
   columnWidths?: Record<string, number>
@@ -724,6 +752,7 @@ const emit = defineEmits<{
   (e: 'create-record'): void
   // 人工补充行 B3: the inline add row / footer entry in their 「新增人工补充行」 form (see `manualRowCreate`).
   (e: 'create-manual-row'): void
+  (e: 'toggle-manual-row-filter'): void
   (e: 'set-frozen', frozenLeftColumnIds: string[]): void
   (e: 'set-frozen-rows', frozenTopRowCount: number): void
   (e: 'set-aggregation', payload: { fieldId: string; fn: string | null }): void
@@ -951,9 +980,10 @@ function onPageSizeChange(event: Event) {
 // canCreate gate as the inline row (the workbench turns it off for a PLM-locked sheet, R68). An empty sheet keeps
 // its empty state, as the inline row does.
 const showFooterAdd = computed(() => props.canCreate === true && filteredRows.value.length > 0)
-// 人工补充行 B3: on a registered project sheet in state `allowed` the same two places (inline row, footer) carry
-// 「新增人工补充行」 — `manualRowCreate`, never together with the generic entry, under the same "rows exist" rule.
-const showManualRowAdd = computed(() => props.manualRowCreate === true && props.canCreate !== true && filteredRows.value.length > 0)
+const mayAddManualRow = computed(() => props.manualRowCreate === true && props.canCreate !== true)
+const showManualRowAdd = computed(() => mayAddManualRow.value && filteredRows.value.length > 0)
+// The footer keeps the write entry beside the filter, including when the selected scope has no rows.
+const showManualRowFooterAdd = computed(() => showManualRowAdd.value || (mayAddManualRow.value && props.manualRowFilterAvailable))
 
 // Row N is the number in the row-number column: startIndex + index + 1, where the index is into displayRows (the
 // server order on the flat path; the visible order on the grouped path, where row numbers are nav indices).
@@ -1528,6 +1558,22 @@ const isEditable = (recordId: string, f: MetaField) =>
 // 人工补充行 (OQ3): the row-head label — a display mark from the server's per-row actions, shown to every reader.
 const isManualSupplementRow = (recordId: string) => isManualSupplementMarked(props.rowActionOverrides?.[recordId])
 const isEditing = (rid: string, fid: string) => editCell.value?.recordId === rid && editCell.value?.fieldId === fid
+
+function demandDateFor(recordId: string, fieldId: string) {
+  const projection = props.effectiveDemandDates
+  return projection?.fieldId === fieldId ? projection.byRecord.get(recordId) : undefined
+}
+
+function cellDisplayValue(row: MetaRecord, fieldId: string) {
+  const date = demandDateFor(row.id, fieldId)
+  return date ? date.effectiveDemandDate : row.data[fieldId]
+}
+
+function demandDateSource(recordId: string, fieldId: string) {
+  const date = demandDateFor(recordId, fieldId)
+  if (!date || !date.valid || date.status === 'needs_review') return manualRowLabel('date.needsReview', isZh.value)
+  return manualRowLabel(date.status === 'manual' ? 'date.manual' : 'date.calculated', isZh.value)
+}
 
 function cellStyle(rid: string, fid: string, ci?: number, ri?: number) {
   const frozen = typeof ci === 'number' && isFrozen(ci)
@@ -2392,6 +2438,7 @@ thead .meta-grid__check-col {
 .meta-grid__row-pin--on { opacity: 0.9; }
 .meta-grid__row:hover { background: var(--ms-bg-page, #f5f6f8); }
 .meta-grid__row--selected, .meta-grid__row--focused { background: #ecf5ff; }
+.meta-grid__demand-date-source { margin-inline-start: 4px; color: var(--text-secondary, #555); }
 .meta-grid__cell { position: relative; padding: 6px 12px; border-bottom: 1px solid #eee; overflow: hidden; text-overflow: ellipsis; cursor: default; }
 .meta-grid__cell--editing { padding: 2px 4px; background: #fff; }
 .meta-grid__cell--readonly { color: #666; }

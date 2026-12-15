@@ -11,6 +11,7 @@ import { getLogContext, Logger, runWithLogContext, setLogContext } from '../../s
 import { isYidaOwnerHttpObservationPath, YIDA_OWNER_HTTP_PREFIX as PREFIX } from '../../src/integration/yida-owner-http-observation'
 import { correlationContextEnrichmentMiddleware, correlationErrorHandler, correlationIdMiddleware } from '../../src/middleware/correlation'
 import { methodOverrideMiddleware } from '../../src/middleware/method-override'
+import { applyRequestId, resolveRequestId } from '../../src/middleware/request-id'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const sentinels = Object.freeze({
@@ -64,8 +65,8 @@ function productionProducers(logger: Logger): { context: RequestHandler; request
     const javascript = ts.transpileModule(`(${selected[0].getText(source)})`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
     }).outputText
-    return new Function('setLogContext', 'crypto', 'isYidaOwnerHttpObservationPath', `return ${javascript}`)
-      .call({ logger }, setLogContext, crypto, isYidaOwnerHttpObservationPath) as RequestHandler
+    return new Function('setLogContext', 'crypto', 'isYidaOwnerHttpObservationPath', 'applyRequestId', 'resolveRequestId', `return ${javascript}`)
+      .call({ logger }, setLogContext, crypto, isYidaOwnerHttpObservationPath, applyRequestId, resolveRequestId) as RequestHandler
   }
   return { context: evaluate('setLogContext'), requestLog: evaluate('this.logger.info') }
 }

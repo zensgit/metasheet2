@@ -11,7 +11,9 @@ import {
   type DirectoryPickerOption,
   type DirectoryRoleCatalogItem,
 } from '../../views/directoryConfigPickerOptions'
+import { adminAccessRefusalMessage } from '../../utils/adminAccessRefusal'
 import { apiFetch } from '../../utils/api'
+import { describeCreateUserError, getCreateUserRuleHints } from '../../utils/createUserValidationCopy'
 import {
   DINGTALK_REDIRECT_URI_REQUIREMENT,
   formatDingTalkLoginEnvList,
@@ -20,9 +22,18 @@ import {
 } from '../../utils/dingtalkLoginConfig'
 import { subscribeToLocationChanges } from '../../utils/browserLocation'
 
+export interface DirectoryIntakePreviewMember {
+  externalUserId: string
+  name: string
+  departmentNames?: string[]
+  bindingState?: 'unbound' | 'linked' | 'manual_unbound' | 'needs_review'
+  localAccountLabel?: string | null
+}
+
 export function useDirectoryManagement() {
 
 type DirectoryIntegration = {
+  provider: string
   orgId?: string
   id: string
   name: string
@@ -35,6 +46,7 @@ type DirectoryIntegration = {
   lastSuccessAt: string | null
   lastError: string | null
   config: {
+    connectionDisabled?: true
     corpName?: string | null
     appName?: string | null
     identityStatus?: 'unverified' | 'verified' | 'mismatch'
@@ -81,13 +93,15 @@ type DirectorySyncPreview = {
   departmentsSeen: number
   accountsSeen: number
   wouldCreateAccounts: number
+  existingOwnerAccountCount?: number
   wouldDeactivateAccounts: number
   wouldDeactivateLinkedAccounts: number
   autoAdmissionMode: 'manual_only' | 'auto_for_scoped_departments'
   autoAdmissionCandidateCount: number
   autoAdmissionSkippedMissingEmailCount: number
   autoAdmissionExcludedCount: number
-  sampledNewAccounts: Array<{ externalUserId: string; name: string }>
+  sampledOwnedAccounts?: DirectoryIntakePreviewMember[]
+  sampledNewAccounts: DirectoryIntakePreviewMember[]
   sampledDeactivations: Array<{ externalUserId: string; name: string; linked: boolean }>
 }
 
@@ -478,7 +492,7 @@ const reviewProcessingAccountId = ref('')
 const reviewBatchProcessing = ref(false)
 const reviewBatchProgress = ref<ReviewBatchProgress | null>(null)
 const status = ref('')
-const statusTone = ref<'info' | 'error'>('info')
+const statusTone = ref<'info' | 'error' | 'warning'>('info')
 // #6467: on-demand check of the DingTalk login (OAuth) probe -- the same endpoint the login page
 // uses. Click-to-check rather than on mount, so opening this page sends no extra request.
 // The probe only reads the server configuration and enterprise allowlist: it does not verify the
@@ -1031,7 +1045,7 @@ const canSave = computed(() =>
 
 let statusSource: 'runs' | undefined
 
-function setStatus(message: string, tone: 'info' | 'error' = 'info', source?: 'runs') {
+function setStatus(message: string, tone: 'info' | 'error' | 'warning' = 'info', source?: 'runs') {
   statusSource = source
   status.value = message
   statusTone.value = tone
@@ -2159,6 +2173,8 @@ async function selectIntegration(
 }
 
 function readApiError(payload: unknown, fallback: string): string {
+  const shared = adminAccessRefusalMessage(payload)
+  if (shared) return shared
   const error = payload && typeof payload === 'object' ? (payload as { error?: { message?: unknown } }).error : undefined
   return typeof error?.message === 'string' && error.message.trim().length > 0 ? error.message : fallback
 }
@@ -2166,26 +2182,6 @@ function readApiError(payload: unknown, fallback: string): string {
 function readApiErrorCode(payload: unknown): string {
   const error = payload && typeof payload === 'object' ? (payload as { error?: { code?: unknown } }).error : undefined
   return typeof error?.code === 'string' ? error.code : ''
-}
-
-// #6259: the admit-user route answers a login-name rule failure with 400 INVALID_USERNAME and
-// `details.rule === 'login_name_ascii'` (English message unchanged). Localise by that code, never by
-// the English prose. Copy matches the create-user form (UserManagementView, #6257); when #6257's
-// shared copy module lands this can call it instead. Unknown codes return null (server message kept).
-const DIRECTORY_ADMISSION_LOGIN_NAME_RULE_COPY = '登录名只能用小写字母、数字和 . _ -，3–64 位且至少一个字母；中文姓名请填「姓名」栏'
-const DIRECTORY_ADMISSION_LOGIN_NAME_HINT = '登录名：只能用小写字母、数字和 . _ -，3–64 位且至少一个字母；中文姓名请填「姓名」栏。'
-
-function describeDirectoryAdmissionError(payload: unknown): string | null {
-  const error = payload && typeof payload === 'object'
-    ? (payload as { error?: { code?: unknown; details?: unknown } }).error
-    : undefined
-  const details = error?.details && typeof error.details === 'object' && !Array.isArray(error.details)
-    ? error.details as Record<string, unknown>
-    : null
-  if (error?.code === 'INVALID_USERNAME' && details?.rule === 'login_name_ascii') {
-    return DIRECTORY_ADMISSION_LOGIN_NAME_RULE_COPY
-  }
-  return null
 }
 
 async function readJson(response: Response): Promise<any> {
@@ -3027,6 +3023,8 @@ async function syncIntegration() {
       readAutoAdmissionOnboardingPackets(body?.data as Record<string, unknown> | undefined),
       integrationName,
     )
+    const runStats = body?.data?.run?.stats ?? {}
+    const conflictSummary = describeOwnershipConflicts(runStats)
     const autoAdmittedCount = Number(body?.data?.run?.stats?.autoAdmittedCount ?? 0)
     const autoAdmittedNoEmailCount = Number(body?.data?.run?.stats?.autoAdmittedNoEmailCount ?? 0)
     const autoAdmissionSkippedMissingEmailCount = Number(body?.data?.run?.stats?.autoAdmissionSkippedMissingEmailCount ?? 0)
@@ -3037,14 +3035,15 @@ async function syncIntegration() {
     const memberGroupDefaultRoleAssignmentsCount = Number(body?.data?.run?.stats?.memberGroupDefaultRoleAssignmentsCount ?? 0)
     const memberGroupDefaultNamespaceAdmissionsCount = Number(body?.data?.run?.stats?.memberGroupDefaultNamespaceAdmissionsCount ?? 0)
     if (
-      autoAdmittedCount > 0
+      conflictSummary
+      || autoAdmittedCount > 0
       || autoAdmittedNoEmailCount > 0
       || autoAdmissionSkippedMissingEmailCount > 0
       || autoAdmissionExcludedCount > 0
       || memberGroupsSyncedCount > 0
       || memberGroupGovernedUserCount > 0
     ) {
-      const parts = ['目录同步已完成']
+      const parts = [conflictSummary || '目录同步已完成']
       if (autoAdmittedCount > 0) parts.push(`自动准入 ${autoAdmittedCount} 位成员`)
       if (autoAdmittedNoEmailCount > 0) parts.push(`其中 ${autoAdmittedNoEmailCount} 位成员无邮箱，已生成平台登录账号和临时密码`)
       if (autoAdmissionSkippedMissingEmailCount > 0) parts.push(`${autoAdmissionSkippedMissingEmailCount} 位成员因缺少邮箱未自动创建`)
@@ -3066,7 +3065,7 @@ async function syncIntegration() {
             : `为 ${memberGroupGovernedUserCount} 位成员补齐默认治理`,
         )
       }
-      setStatus(parts.join('，'))
+      setStatus(parts.join('，'), conflictSummary ? 'warning' : 'info')
     } else {
       setStatus('目录同步已完成')
     }
@@ -3144,12 +3143,6 @@ async function previewSync() {
   } finally {
     if (isCurrentDirectoryContext(contextVersion, integration.id)) previewBusy.value = false
   }
-}
-
-function formatPreviewSample(entries: Array<{ externalUserId: string; name: string }>, total: number): string {
-  if (entries.length === 0) return '无'
-  const summary = entries.map((entry) => `${entry.name} (${entry.externalUserId})`).join('，')
-  return total > entries.length ? `${summary} 等 ${total} 人` : summary
 }
 
 function formatPreviewDeactivationSample(
@@ -3239,7 +3232,7 @@ async function pollAsyncRun(integrationId: string, runId: string, token: number)
         'error',
       )
     } else if (run.status === 'completed') {
-      setStatus(buildAsyncRunSummary(run))
+      setStatus(buildAsyncRunSummary(run), readNumericStat(run.stats, 'ownershipConflictCount') > 0 ? 'warning' : 'info')
     } else {
       setStatus(
         `后台同步以未识别的终态结束（运行 ${runId}，状态 ${run.status}），无法确认是否成功，请前往下方运行记录核对后再决定是否重试。`,
@@ -3262,9 +3255,14 @@ async function pollAsyncRun(integrationId: string, runId: string, token: number)
   }, DIRECTORY_RUN_POLL_INTERVAL_MS)
 }
 
+function describeOwnershipConflicts(stats: Record<string, unknown>): string {
+  const count = readNumericStat(stats, 'ownershipConflictCount')
+  return count > 0 ? `本次已同步 ${readNumericStat(stats, 'accountsSynced')} 人，归属待核验 ${count} 人。请在运行记录中核验成员归属` : ''
+}
+
 function buildAsyncRunSummary(run: DirectoryRun): string {
   const stats = run.stats ?? {}
-  const parts = [`后台同步已完成（运行 ${run.id}）`]
+  const parts = [describeOwnershipConflicts(stats) || `后台同步已完成（运行 ${run.id}）`]
   parts.push(
     `目录账号 ${readNumericStat(stats, 'accountsSynced')} / 目录部门 ${readNumericStat(stats, 'departmentsSynced')} / 待确认 ${readNumericStat(stats, 'pendingCount')} / 已链接 ${readNumericStat(stats, 'linkedCount')}`,
     ...formatDirectoryRunChanges(stats),
@@ -3886,15 +3884,20 @@ function onReviewSelectionChange(accountId: string, event: Event) {
   updateReviewSelection(accountId, target instanceof HTMLInputElement ? target.checked : false)
 }
 
-function focusReviewAccount(item: DirectoryReviewItem) {
+async function focusDirectoryAccount(integrationId: string, accountId: string, externalUserId: string) {
+  if (selectedIntegration.value?.id !== integrationId) return
   setDirectoryTab('accounts')
   accountStatusFilter.value = 'all'
-  focusedAccountId.value = item.account.id
+  focusedAccountId.value = accountId
   pendingFocusedAccountScroll.value = true
-  accountQuery.value = item.account.externalUserId
+  accountQuery.value = externalUserId
+  accountPage.value = 1
+  await loadAccounts(integrationId)
+}
+
+function focusReviewAccount(item: DirectoryReviewItem) {
   if (selectedIntegration.value) {
-    accountPage.value = 1
-    void loadAccounts(selectedIntegration.value.id)
+    void focusDirectoryAccount(selectedIntegration.value.id, item.account.id, item.account.externalUserId)
   }
 }
 
@@ -4289,7 +4292,7 @@ async function createAndBindDirectoryAccountUser(account: DirectoryAccount, cont
     if (!isCurrentDirectoryContext(contextVersion, integrationId)) return
     if (!response.ok || body?.ok !== true) {
       // #6259: known input-rule codes render Chinese copy; anything else keeps the server message.
-      throw new Error(describeDirectoryAdmissionError(body) ?? readApiError(body, '创建本地用户并绑定失败'))
+      throw new Error(describeCreateUserError(body?.error, 'zh') ?? readApiError(body, '创建本地用户并绑定失败'))
     }
     const data = body?.data as Record<string, unknown> | undefined
     const createdUser = readCreatedLocalUserOption(data ?? {}, nextDraft)
@@ -4946,9 +4949,7 @@ return {
   selectIntegration,
   readApiError,
   readApiErrorCode,
-  DIRECTORY_ADMISSION_LOGIN_NAME_RULE_COPY,
-  DIRECTORY_ADMISSION_LOGIN_NAME_HINT,
-  describeDirectoryAdmissionError,
+  DIRECTORY_ADMISSION_LOGIN_NAME_HINT: getCreateUserRuleHints('zh').loginName,
   readJson,
   loadIntegrations,
   readBindingDraft,
@@ -5021,7 +5022,6 @@ return {
   readActiveRunId,
   buildSyncInProgressMessage,
   previewSync,
-  formatPreviewSample,
   formatPreviewDeactivationSample,
   confirmAsyncSyncDiscardsOnboardingPackets,
   stopRunPolling,
@@ -5064,6 +5064,7 @@ return {
   selectVisibleReviewItems,
   selectVisibleRecommendedReviewItems,
   onReviewSelectionChange,
+  focusDirectoryAccount,
   focusReviewAccount,
   applyInitialDirectoryNavigationBeforeLoads,
   handleDirectoryNavigationChange,

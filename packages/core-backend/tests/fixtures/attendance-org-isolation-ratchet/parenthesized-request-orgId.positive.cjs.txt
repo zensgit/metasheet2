@@ -1,0 +1,7 @@
+const a = (req.query || {}).orgId
+const b = (req.body ?? {}).orgId
+const c = (request.params || defaultsFor(user)).orgId
+const d = (req?.headers || {})?.orgId
+const e = (req.body).orgId
+const f = (flag ? req.body : fallback).ORGID
+const g = (req.query || f(')')).orgId

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   encodeRecordCursor,
   decodeRecordCursor,
@@ -120,5 +120,37 @@ describe('queryRecordsWithCursor', () => {
     const query = makeMockQuery([])
     const result = await queryRecordsWithCursor({ query, sheetId: 'sheet1', limit: -10 })
     expect(result.items).toHaveLength(0)
+  })
+
+  describe.each(['asc', 'desc'] as const)('%s cursor pages', (direction) => {
+    it.each([
+      { order: 'unsorted', selection: 'without a filter', fieldId: undefined, filter: undefined },
+      { order: 'unsorted', selection: 'with an equality filter', fieldId: undefined, filter: { f1: 'active' } },
+      { order: 'sorted', selection: 'without a filter', fieldId: 'f1', filter: undefined },
+      { order: 'sorted', selection: 'with an equality filter', fieldId: 'f1', filter: { f1: 'active' } },
+    ])('uses consecutive placeholders in $order SQL $selection', async ({ fieldId, filter }) => {
+      const query = vi.fn(makeMockQuery([]))
+      await queryRecordsWithCursor({
+        query,
+        sheetId: 'sheet1',
+        cursor: encodeRecordCursor('rec_10', 'sort-value'),
+        filter,
+        sort: { fieldId, direction },
+        limit: 10,
+      })
+
+      const [sql, params = []] = query.mock.calls.find(([sql]) => sql.includes('FROM meta_records')) ?? ['', []]
+      const placeholders = [...new Set(Array.from(sql.matchAll(/\$(\d+)/g), (match) => Number(match[1])))]
+        .sort((left, right) => left - right)
+      expect(params).toHaveLength(Math.max(...placeholders))
+      expect(placeholders).toEqual(params.map((_, index) => index + 1))
+      expect(params).toEqual([
+        'sheet1',
+        ...(filter ? ['f1', 'active'] : []),
+        ...(fieldId ? [fieldId, 'sort-value'] : []),
+        'rec_10',
+        11,
+      ])
+    })
   })
 })

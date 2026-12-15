@@ -3051,23 +3051,31 @@ describe('Multitable sheet-scoped permissions API', () => {
     ])
   })
 
-  test('filters base listings to bases with at least one directly granted readable sheet', async () => {
+  test.each([false, true])('filters base listings to directly readable sheets (counts=%s)', async (counts) => {
     const { app } = await createApp({
       tokenPerms: [],
       queryHandler: async (sql, params) => {
+        if (sql.includes('SELECT DISTINCT rp.record_id')) return { rows: [{ record_id: 'hidden_row' }] }
+        if (sql.includes('SELECT conditional_read_rules')) return { rows: [] }
+        if (sql.startsWith('SET TRANSACTION')) return { rows: [] }
+        if (sql.includes('GROUP BY sheet_id') && sql.includes('FROM meta_records')) {
+          expect(sql).toContain('NOT (id = ANY($2::text[]))')
+          expect(params).toEqual([['sheet_allowed'], ['hidden_row']])
+          return { rows: [{ sheet_id: 'sheet_allowed', total: '12' }] }
+        }
         if (sql.includes('SELECT id, name, icon, color, owner_id, workspace_id') && sql.includes('FROM meta_bases')) {
           return {
             rows: [
-              { id: 'base_allowed', name: 'Visible Base', icon: 'table', color: '#1677ff', owner_id: 'owner_1', workspace_id: 'workspace_1' },
+              { id: 'base_allowed', created_at: '2026-01-01', creator_name: 'Lee', name: 'Visible Base', icon: 'table', color: '#1677ff', owner_id: 'owner_1', workspace_id: 'workspace_1' },
               { id: 'base_blocked', name: 'Hidden Base', icon: 'lock', color: '#f5222d', owner_id: 'owner_2', workspace_id: 'workspace_1' },
               { id: 'base_system', name: 'System Base', icon: 'users', color: '#722ed1', owner_id: 'owner_3', workspace_id: 'workspace_1' },
             ],
           }
         }
-        if (sql.includes("SELECT id, base_id, name, description, (to_jsonb(meta_sheets) ->> 'system_kind') AS system_kind FROM meta_sheets WHERE deleted_at IS NULL ORDER BY created_at ASC LIMIT 200")) {
+        if (sql.includes("FROM meta_sheets WHERE deleted_at IS NULL AND base_id = ANY")) {
           return {
             rows: [
-              { id: 'sheet_allowed', base_id: 'base_allowed', name: 'Visible Orders', description: 'Ops records' },
+              { id: 'sheet_allowed', base_id: 'base_allowed', name: 'Visible Orders', description: 'Ops records', row_level_read_permissions_enabled: true },
               { id: 'sheet_blocked', base_id: 'base_blocked', name: 'Hidden Payroll', description: 'Payroll records' },
               { id: 'sheet_people', base_id: 'base_system', name: 'People', description: '__metasheet_system:people__' },
             ],
@@ -3090,12 +3098,15 @@ describe('Multitable sheet-scoped permissions API', () => {
     })
 
     const response = await request(app)
-      .get('/api/multitable/bases')
+      .get('/api/multitable/bases').query({ includeRecordCounts: String(counts) })
       .expect(200)
 
     expect(response.body.data.bases).toEqual([
       {
         id: 'base_allowed',
+        createdAt: '2026-01-01',
+        creatorName: 'Lee',
+        ...(counts ? { recordCount: 12 } : {}),
         name: 'Visible Base',
         icon: 'table',
         color: '#1677ff',

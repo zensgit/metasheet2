@@ -76,9 +76,13 @@ test('missing history details propagate the locator failure', async () => {
   assert.deepEqual(page.calls, ['details-visible'])
 })
 
+// 2026-12-05: "Overview" is no longer a button of the attendance page's own row on new builds; it is an entry of the
+// application top bar, reached through the shared section helper (scripts/ops/attendance-shell-sections.mjs, which
+// still understands the row on earlier builds). The ordering this test pins is unchanged: return to the overview,
+// wait for the page, open the history filters, and only then fill the history fields.
 test('production flow opens filters after Overview and before filling history fields', async () => {
   const source = await readFile(new URL('./verify-attendance-production-flow.mjs', import.meta.url), 'utf8')
-  assert.match(source, /logInfo\('Returning to Overview'\)\s+await buttonByNames\(page, uiText\.overview\)\.click\(\)\s+await ensureAttendanceLoaded\(page\)\s+await ensureAttendanceHistoryFiltersOpen\(page\)\s+await page\.locator\('#attendance-from-date'\)\.fill\(workDate\)\s+await page\.locator\('#attendance-to-date'\)\.fill\(workDate\)\s+if \(userId\) \{\s+await page\.locator\('#attendance-user-id'\)\.fill\(userId\)/)
+  assert.match(source, /logInfo\('Returning to Overview'\)\s+await openAttendanceShellSection\(page, 'overview', exactNamePattern\(uiText\.overview\), timeoutMs\)\s+await ensureAttendanceLoaded\(page\)\s+await ensureAttendanceHistoryFiltersOpen\(page\)\s+await page\.locator\('#attendance-from-date'\)\.fill\(workDate\)\s+await page\.locator\('#attendance-to-date'\)\.fill\(workDate\)\s+if \(userId\) \{\s+await page\.locator\('#attendance-user-id'\)\.fill\(userId\)/)
 })
 
 test('main invocation is guarded by pathToFileURL for safe helper imports', async () => {

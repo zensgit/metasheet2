@@ -23,7 +23,8 @@ import type { YidaInitializationDatabase } from './yida-initialization-bootstrap
 export type YidaSetupDraftActor = Readonly<{ actorId: string; tenantId: string; workspaceId: null }>
 export type YidaSetupDraftMappingRow = Readonly<{ source: string; target: string; control: string; optionsText: string; yidaRequired: boolean }>
 export type YidaSetupDraftContent = Readonly<{
-  appType: string; formUuid: string; organizationId: string; connectionId: string
+  /** R-107 revision: the organization is optional; a draft may carry '' (typed nothing) or no key at all. */
+  appType: string; formUuid: string; organizationId?: string; connectionId: string
   mappingRows: readonly YidaSetupDraftMappingRow[]
   rowsText: string; allocationMode: 'original' | 'equal_integer' | 'equal_decimal_exact'; allocationProjectsText: string
   reviewRef: string
@@ -71,6 +72,8 @@ export const YIDA_SETUP_DRAFT_MAX_PAYLOAD_BYTES = 384 * 1024
 const ALLOCATION_MODES = ['original', 'equal_integer', 'equal_decimal_exact'] as const
 const CONTENT_KEYS = ['appType', 'formUuid', 'organizationId', 'connectionId', 'mappingRows', 'rowsText', 'allocationMode',
   'allocationProjectsText', 'reviewRef'] as const
+// Still a closed set (any other key is refused); only organizationId may be absent (R-107 revision, optional organization).
+const REQUIRED_CONTENT_KEYS = CONTENT_KEYS.filter(key => key !== 'organizationId')
 const ROW_KEYS = ['source', 'target', 'control', 'optionsText', 'yidaRequired'] as const
 
 function record(value: unknown, keys: readonly string[], required = keys): Row {
@@ -110,7 +113,7 @@ function text(value: unknown, maximumBytes: number): string {
 }
 /** The closed draft payload. There is no key that could carry appKey, appSecret, systemToken, userId or a token. */
 export function captureYidaSetupDraftContent(value: unknown): YidaSetupDraftContent {
-  const content = record(value, CONTENT_KEYS)
+  const content = record(value, CONTENT_KEYS, REQUIRED_CONTENT_KEYS)
   const connectionId = content.connectionId === '' ? '' : uuid(content.connectionId)
   if (!Array.isArray(content.mappingRows) || types.isProxy(content.mappingRows)
     || content.mappingRows.length > YIDA_SETUP_DRAFT_MAX_MAPPING_ROWS) fail('INPUT')
@@ -122,7 +125,8 @@ export function captureYidaSetupDraftContent(value: unknown): YidaSetupDraftCont
   })
   if (!ALLOCATION_MODES.includes(content.allocationMode as typeof ALLOCATION_MODES[number])) fail('INPUT')
   const captured: YidaSetupDraftContent = Object.freeze({
-    appType: line(content.appType, 128), formUuid: line(content.formUuid, 128), organizationId: line(content.organizationId, 128),
+    appType: line(content.appType, 128), formUuid: line(content.formUuid, 128),
+    ...(Object.hasOwn(content, 'organizationId') ? { organizationId: line(content.organizationId, 128) } : {}),
     connectionId, mappingRows: Object.freeze(mappingRows), rowsText: text(content.rowsText, 128 * 1024),
     allocationMode: content.allocationMode as YidaSetupDraftContent['allocationMode'],
     allocationProjectsText: text(content.allocationProjectsText, 64 * 1024), reviewRef: line(content.reviewRef, 128),

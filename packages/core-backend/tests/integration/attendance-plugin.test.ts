@@ -22,7 +22,7 @@ const require = createRequire(import.meta.url)
 type AttendancePluginTestModule = {
   __attendanceAutoShiftForTests?: {
     AUTO_SHIFT_AUTO_WRITE_SYSTEM_ROLE_TAG: string
-    runAttendanceAutoShiftAutoWriteOnce(db: unknown, options?: Record<string, unknown>): Promise<any>
+    runAttendanceAutoShiftAutoWriteOnce(db: unknown, options: Record<string, unknown> & { enforceSessionOrg: boolean }): Promise<any>
   }
   // Resets the plugin's module-level settings cache (60s TTL). Exposed by the plugin for test isolation.
   resetAttendanceSettingsCacheForTests?: () => void
@@ -413,6 +413,7 @@ attendanceIntegrationDescribe(
     : `Attendance Plugin Integration (${attendanceIntegrationMissingDbMessage})`,
   () => {
   let server: MetaSheetServer | undefined
+  let decisionHeaders: Record<string, string>
   let baseUrl: string | undefined
   let importUploadDir: string | undefined
   // Shared-DB isolation for the deployment-wide `system_configs` 'attendance.settings' row: this
@@ -633,6 +634,14 @@ attendanceIntegrationDescribe(
       throw new Error('Attendance integration server did not expose a TCP address.')
     }
     baseUrl = `http://127.0.0.1:${address.port}`
+    const issued = await requestAdminFixtureToken(`${baseUrl}/api/auth/dev-token?userId=${randomUUID()}&tenantId=default&roles=admin&perms=attendance:approve`)
+    const token = (issued.body as { token?: string })?.token
+    if (!token) throw new Error('Attendance approver fixture token missing')
+    decisionHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
+  })
+
+  const approve = (id: string, comment = 'ok') => requestJson(`${baseUrl}/api/attendance/requests/${id}/approve`, {
+    method: 'POST', headers: decisionHeaders, body: JSON.stringify({ comment }),
   })
 
   beforeEach(() => {
@@ -847,14 +856,7 @@ attendanceIntegrationDescribe(
       expect(leaveRequestRes.status).toBe(201)
       const leaveRequestId = (leaveRequestRes.body as { data?: { request?: { id?: string } } } | undefined)?.data?.request?.id
       if (leaveRequestId) {
-        const approveLeaveRes = await requestJson(`${baseUrl}/api/attendance/requests/${leaveRequestId}/approve`, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ comment: 'approve leave' }),
-        })
+        const approveLeaveRes = await approve(leaveRequestId, 'approve leave')
         expect(approveLeaveRes.status).toBe(200)
       }
     }
@@ -6629,7 +6631,6 @@ attendanceIntegrationDescribe(
         createdRequestIds.push(id as string)
         return id as string
       }
-      const approve = (id: string) => requestJson(`${baseUrl}/api/attendance/requests/${id}/approve`, { method: 'POST', headers, body: JSON.stringify({ comment: 'ok' }) })
       const lotsFor = async (reqId: string) => (await pool.query(
         `SELECT id, leave_type_code, amount_minutes, remaining_minutes, source_type, source_id, status
            FROM attendance_leave_balances WHERE org_id = 'default' AND source_key = $1`,
@@ -6643,6 +6644,12 @@ attendanceIntegrationDescribe(
       // (1) flag OFF → approving an overtime request writes NO comp-time lot or event.
       expect((await setFlag(false)).status).toBe(200)
       const offId = await createOvertime('2026-09-07', 90)
+      for (const action of ['approve', 'reject']) {
+        const own = await requestJson(`${baseUrl}/api/attendance/requests/${offId}/${action}`, {
+          method: 'POST', headers, body: JSON.stringify({ comment: 'Decision' }),
+        })
+        expect(own.status, JSON.stringify(own.body)).toBe(403)
+      }
       expect((await approve(offId)).status).toBe(200)
       expect(await lotsFor(offId)).toHaveLength(0)
 
@@ -7116,11 +7123,7 @@ attendanceIntegrationDescribe(
          WHERE id = $1`,
         [holidayRequestId],
       )
-      const approveRes = await requestJson(`${baseUrl}/api/attendance/requests/${holidayRequestId}/approve`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ comment: 'approve o2' }),
-      })
+      const approveRes = await approve(holidayRequestId, 'approve o2')
       expect(approveRes.status, approveRes.raw).toBe(200)
       metadata = await loadRequestMetadata(holidayRequestId)
       expect(metadata.overtimeSegmentation).toMatchObject({
@@ -7266,7 +7269,7 @@ attendanceIntegrationDescribe(
       // (2) replay idempotency: corrupt the draft snapshot, approve → recomputed identical inside the txn.
       const before = JSON.stringify(seg)
       await pool.query(`UPDATE attendance_requests SET metadata = jsonb_set(metadata, '{overtimeSegmentation,segments,holidayMinutes}', '999'::jsonb, true) WHERE id = $1`, [crossId])
-      expect((await requestJson(`${baseUrl}/api/attendance/requests/${crossId}/approve`, { method: 'POST', headers, body: JSON.stringify({ comment: 'approve ns3' }) })).status).toBe(200)
+      expect((await approve(crossId, 'approve ns3')).status).toBe(200)
       expect(JSON.stringify(await loadSeg(crossId))).toBe(before)
 
       // (3) more than one midnight still rejects with the stable code.
@@ -7414,7 +7417,7 @@ attendanceIntegrationDescribe(
       expect(reqRes.status).toBe(201)
       const otId = (reqRes.body as { data?: { request?: { id?: string } } } | undefined)?.data?.request?.id as string
       expect(otId).toBeTruthy()
-      expect((await requestJson(`${baseUrl}/api/attendance/requests/${otId}/approve`, { method: 'POST', headers, body: JSON.stringify({ comment: 'ok' }) })).status).toBe(200)
+      expect((await approve(otId)).status).toBe(200)
       // set segmentation AFTER approve so approve can't overwrite it; loadAttendanceSummary reads current metadata.
       await pool.query(
         `UPDATE attendance_requests SET metadata = jsonb_set(metadata, '{overtimeSegmentation}', $2::jsonb) WHERE id = $1`,
@@ -7562,7 +7565,7 @@ attendanceIntegrationDescribe(
       expect(reqRes.status).toBe(201)
       const reqId = (reqRes.body as { data?: { request?: { id?: string } } } | undefined)?.data?.request?.id
       expect(reqId).toBeTruthy()
-      expect((await requestJson(`${baseUrl}/api/attendance/requests/${reqId}/approve`, { method: 'POST', headers, body: JSON.stringify({ comment: 'ok' }) })).status).toBe(200)
+      expect((await approve(reqId)).status).toBe(200)
       expect((await getSummary()).fullAttendanceEligible).toBe(false)
     } finally {
       if (token && Object.keys(originalSettings).length > 0) await requestJson(`${baseUrl}/api/attendance/settings`, { method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(originalSettings) }).catch(() => undefined)
@@ -7655,11 +7658,7 @@ attendanceIntegrationDescribe(
         expect(requestId).toBeTruthy()
         if (!requestId) return null
         createdRequestIds.push(requestId)
-        const approveRes = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/approve`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ comment: 'approve o3' }),
-        })
+        const approveRes = await approve(requestId, 'approve o3')
         expect(approveRes.status, approveRes.raw).toBe(200)
         return requestId
       }
@@ -7789,7 +7788,6 @@ attendanceIntegrationDescribe(
         const r = await requestJson(`${baseUrl}/api/attendance/requests`, { method: 'POST', headers: hdr(token), body: JSON.stringify({ workDate, requestType: 'leave', leaveTypeId, minutes }) })
         expect(r.status).toBe(201); const id = (r.body as { data?: { request?: { id?: string } } } | undefined)?.data?.request?.id; createdRequestIds.push(id as string); return id as string
       }
-      const approve = (token: string, id: string) => requestJson(`${baseUrl}/api/attendance/requests/${id}/approve`, { method: 'POST', headers: hdr(token), body: JSON.stringify({ comment: 'ok' }) })
       const originalSettingsRes = await requestJson(`${baseUrl}/api/attendance/settings`, { headers: hdr(adminToken!) })
       expect(originalSettingsRes.status).toBe(200)
       originalSettings = (originalSettingsRes.body as { data?: Record<string, unknown> } | undefined)?.data ?? {}
@@ -7797,33 +7795,33 @@ attendanceIntegrationDescribe(
       // (1) DORMANT (policy off): personal_leave deducts NOWHERE → comp_time untouched (byte-identical floor).
       await putSettings({ leaveBalanceDeductionPolicy: { enabled: false, rules: [] } })
       await insertCompLot(users.dormant, 120)
-      expect((await approve(tokens.dormant, await createLeave(tokens.dormant, personalLeaveId, '2026-09-20', 60))).status).toBe(200)
+      expect((await approve(await createLeave(tokens.dormant, personalLeaveId, '2026-09-20', 60))).status).toBe(200)
       expect(await compRemaining(users.dormant)).toBe(120)
 
       // (2) ENABLED block, sufficient: personal_leave → comp_time pool deducts.
       await putSettings({ leaveBalanceDeductionPolicy: { enabled: true, rules: [{ requestLeaveType: 'personal_leave', deductFrom: ['comp_time'], insufficient: 'block' }] } })
       await insertCompLot(users.block, 120)
-      expect((await approve(tokens.block, await createLeave(tokens.block, personalLeaveId, '2026-09-20', 60))).status).toBe(200)
+      expect((await approve(await createLeave(tokens.block, personalLeaveId, '2026-09-20', 60))).status).toBe(200)
       expect(await compRemaining(users.block)).toBe(60)
 
       // (3) ENABLED block, insufficient: 422 + rollback (request pending, balance untouched).
       await insertCompLot(users.short, 60)
       const rShort = await createLeave(tokens.short, personalLeaveId, '2026-09-20', 120)
-      expect((await approve(tokens.short, rShort)).status).toBe(422)
+      expect((await approve(rShort)).status).toBe(422)
       expect((await pool.query('SELECT status FROM attendance_requests WHERE id=$1', [rShort])).rows[0].status).toBe('pending')
       expect(await compRemaining(users.short)).toBe(60)
 
       // (4) ENABLED partial, insufficient: deduct AVAILABLE, APPROVE (no throw); shortfall = 200−120 = 账3 absence.
       await putSettings({ leaveBalanceDeductionPolicy: { enabled: true, rules: [{ requestLeaveType: 'personal_leave', deductFrom: ['comp_time'], insufficient: 'partial_unpaid_absence' }] } })
       await insertCompLot(users.partial, 120)
-      expect((await approve(tokens.partial, await createLeave(tokens.partial, personalLeaveId, '2026-09-20', 200))).status).toBe(200)
+      expect((await approve(await createLeave(tokens.partial, personalLeaveId, '2026-09-20', 200))).status).toBe(200)
       expect(await compRemaining(users.partial)).toBe(0)
 
       // (5) NO DOUBLE-DEDUCT (the load-bearing invariant): a comp_time leave with a comp_time rule → only the
       // dedicated C3 block deducts; the rule path SKIPS comp_time. Balance drops by 60 ONCE (not to 0).
       await putSettings({ leaveBalanceDeductionPolicy: { enabled: true, rules: [{ requestLeaveType: 'comp_time', deductFrom: ['comp_time'], insufficient: 'block' }] } })
       await insertCompLot(users.nodbl, 120)
-      expect((await approve(tokens.nodbl, await createLeave(tokens.nodbl, compTimeLtId, '2026-09-20', 60))).status).toBe(200)
+      expect((await approve(await createLeave(tokens.nodbl, compTimeLtId, '2026-09-20', 60))).status).toBe(200)
       expect(await compRemaining(users.nodbl)).toBe(60)
     } finally {
       try {
@@ -7892,7 +7890,6 @@ attendanceIntegrationDescribe(
         createdRequestIds.push(id as string)
         return id as string
       }
-      const approve = (token: string, id: string) => requestJson(`${baseUrl}/api/attendance/requests/${id}/approve`, { method: 'POST', headers: hdr(token), body: JSON.stringify({ comment: 'ok' }) })
       const lotRow = async (id: string) => (await pool.query('SELECT remaining_minutes, status FROM attendance_leave_balances WHERE id = $1', [id])).rows[0] as { remaining_minutes: number; status: string }
       const deductEvents = async (reqId: string) => (await pool.query(
         `SELECT balance_id, delta_minutes, event_type FROM attendance_leave_balance_events
@@ -7904,7 +7901,7 @@ attendanceIntegrationDescribe(
       const lotA = await insertLot(uOk, { amount: 120, remaining: 120, expiresAt: '2099-06-01', grantedAt: '2026-01-01', tag: 'A' })
       const lotB = await insertLot(uOk, { amount: 120, remaining: 120, expiresAt: null, grantedAt: '2026-02-01', tag: 'B' })
       const reqOk = await createLeave(tokenOk, '2026-09-10', 180)
-      expect((await approve(tokenOk, reqOk)).status).toBe(200)
+      expect((await approve(reqOk)).status).toBe(200)
       expect(await lotRow(lotA)).toMatchObject({ remaining_minutes: 0, status: 'exhausted' })
       expect(await lotRow(lotB)).toMatchObject({ remaining_minutes: 60, status: 'active' })
       const evOk = await deductEvents(reqOk)
@@ -7914,7 +7911,7 @@ attendanceIntegrationDescribe(
       ])
 
       // (c) replay: re-approving the resolved request is rejected; balance + events unchanged.
-      expect((await approve(tokenOk, reqOk)).status).toBe(400)
+      expect((await approve(reqOk)).status).toBe(400)
       expect(await lotRow(lotA)).toMatchObject({ remaining_minutes: 0, status: 'exhausted' })
       expect(await lotRow(lotB)).toMatchObject({ remaining_minutes: 60, status: 'active' })
       expect(await deductEvents(reqOk)).toHaveLength(2)
@@ -7922,7 +7919,7 @@ attendanceIntegrationDescribe(
       // (b) insufficient → 422, approval blocked, request stays pending, balance untouched, no deduct event.
       const lotShort = await insertLot(uShort, { amount: 60, remaining: 60, expiresAt: null, grantedAt: '2026-01-01', tag: 'S' })
       const reqShort = await createLeave(tokenShort, '2026-09-11', 120)
-      const shortRes = await approve(tokenShort, reqShort)
+      const shortRes = await approve(reqShort)
       expect(shortRes.status).toBe(422)
       expect((shortRes.body as { error?: { code?: string } } | undefined)?.error?.code).toBe('COMP_TIME_BALANCE_INSUFFICIENT')
       const reqRow = (await pool.query('SELECT status FROM attendance_requests WHERE id = $1', [reqShort])).rows[0] as { status: string } | undefined
@@ -7936,7 +7933,7 @@ attendanceIntegrationDescribe(
       const lotOld = await insertLot(uFifo, { amount: 120, remaining: 120, expiresAt: null, grantedAt: '2026-01-01', tag: 'old' })
       const lotNew = await insertLot(uFifo, { amount: 120, remaining: 120, expiresAt: null, grantedAt: '2026-02-01', tag: 'new' })
       const reqFifo = await createLeave(tokenFifo, '2026-09-12', 180)
-      expect((await approve(tokenFifo, reqFifo)).status).toBe(200)
+      expect((await approve(reqFifo)).status).toBe(200)
       expect(await lotRow(lotOld)).toMatchObject({ remaining_minutes: 0, status: 'exhausted' })
       expect(await lotRow(lotNew)).toMatchObject({ remaining_minutes: 60, status: 'active' })
       expect((await deductEvents(reqFifo)).map(e => ({ balance_id: e.balance_id, delta: Number(e.delta_minutes) }))).toEqual([
@@ -8028,7 +8025,6 @@ attendanceIntegrationDescribe(
         createdRequestIds.push(id as string)
         return id as string
       }
-      const approve = (token: string, id: string) => requestJson(`${baseUrl}/api/attendance/requests/${id}/approve`, { method: 'POST', headers: hdr(token), body: JSON.stringify({ comment: 'ok' }) })
       const lotRemaining = async (id: string) => Number((await pool.query('SELECT remaining_minutes FROM attendance_leave_balances WHERE id = $1', [id])).rows[0].remaining_minutes)
       const reqStatus = async (id: string) => (await pool.query('SELECT status FROM attendance_requests WHERE id = $1', [id])).rows[0]?.status as string | undefined
       const annualDeducts = async (reqId: string) => (await pool.query(
@@ -8041,7 +8037,7 @@ attendanceIntegrationDescribe(
       const lotFull = await grantLot(uFull, 480, 'full')
       const tokFull = await tokenFor(uFull)
       const reqFull = await createLeave(tokFull!, '2026-09-10', 600)
-      expect((await approve(tokFull!, reqFull)).status).toBe(200)
+      expect((await approve(reqFull)).status).toBe(200)
       expect(await lotRemaining(lotFull)).toBe(0)
       expect(await annualDeducts(reqFull)).toEqual([-480])
 
@@ -8049,7 +8045,7 @@ attendanceIntegrationDescribe(
       const lotHalf = await grantLot(uHalf, 480, 'half')
       const tokHalf = await tokenFor(uHalf)
       const reqHalf = await createLeave(tokHalf!, '2026-09-10', 300)
-      expect((await approve(tokHalf!, reqHalf)).status).toBe(200)
+      expect((await approve(reqHalf)).status).toBe(200)
       expect(await lotRemaining(lotHalf)).toBe(240)
       expect(await annualDeducts(reqHalf)).toEqual([-240])
 
@@ -8057,7 +8053,7 @@ attendanceIntegrationDescribe(
       const lotShort = await grantLot(uShort, 240, 'short')
       const tokShort = await tokenFor(uShort)
       const reqShort = await createLeave(tokShort!, '2026-09-10', 600)
-      const shortRes = await approve(tokShort!, reqShort)
+      const shortRes = await approve(reqShort)
       expect(shortRes.status).toBe(422)
       expect((shortRes.body as { error?: { code?: string } } | undefined)?.error?.code).toBe('ANNUAL_LEAVE_BALANCE_INSUFFICIENT')
       expect(await reqStatus(reqShort)).toBe('pending')
@@ -8068,7 +8064,7 @@ attendanceIntegrationDescribe(
       const lotOdd = await grantLot(uOdd, 480, 'odd')
       const tokOdd = await tokenFor(uOdd)
       const reqOdd = await createLeave(tokOdd!, '2026-09-10', 7)
-      const oddRes = await approve(tokOdd!, reqOdd)
+      const oddRes = await approve(reqOdd)
       expect(oddRes.status).toBe(422)
       expect((oddRes.body as { error?: { code?: string } } | undefined)?.error?.code).toBe('ANNUAL_LEAVE_DEDUCTION_NOT_WHOLE')
       expect(await reqStatus(reqOdd)).toBe('pending')
@@ -8080,7 +8076,7 @@ attendanceIntegrationDescribe(
       const lotMulti = await grantLot(uMulti, 4800, 'multi')
       const tokMulti = await tokenFor(uMulti)
       const reqMulti = await createLeave(tokMulti!, '2026-09-10', 1200)
-      const multiRes = await approve(tokMulti!, reqMulti)
+      const multiRes = await approve(reqMulti)
       expect(multiRes.status).toBe(422)
       expect((multiRes.body as { error?: { code?: string } } | undefined)?.error?.code).toBe('ANNUAL_LEAVE_MULTI_DAY_UNSUPPORTED')
       expect(await reqStatus(reqMulti)).toBe('pending')
@@ -8088,7 +8084,7 @@ attendanceIntegrationDescribe(
       expect(await annualDeducts(reqMulti)).toHaveLength(0)
 
       // (E) replay: re-approve the resolved full-day request → 400; no double-deduct.
-      expect((await approve(tokFull!, reqFull)).status).toBe(400)
+      expect((await approve(reqFull)).status).toBe(400)
       expect(await lotRemaining(lotFull)).toBe(0)
       expect(await annualDeducts(reqFull)).toHaveLength(1)
 
@@ -8097,7 +8093,7 @@ attendanceIntegrationDescribe(
       const lotOff = await grantLot(uOff, 480, 'off')
       const tokOff = await tokenFor(uOff)
       const reqOff = await createLeave(tokOff!, '2026-09-10', 600)
-      expect((await approve(tokOff!, reqOff)).status).toBe(200)
+      expect((await approve(reqOff)).status).toBe(200)
       expect(await lotRemaining(lotOff)).toBe(480)
       expect(await annualDeducts(reqOff)).toHaveLength(0)
     } finally {
@@ -8167,7 +8163,7 @@ attendanceIntegrationDescribe(
         expect(create.status).toBe(201)
         const id = (create.body as { data?: { request?: { id?: string } } } | undefined)?.data?.request?.id as string
         createdRequestIds.push(id)
-        expect((await requestJson(`${baseUrl}/api/attendance/requests/${id}/approve`, { method: 'POST', headers, body: JSON.stringify({ comment: 'c4' }) })).status).toBe(200)
+        expect((await approve(id, 'c4')).status).toBe(200)
         return id
       }
       const lotFor = async (otId: string) => (await pool.query(
@@ -10462,6 +10458,9 @@ attendanceIntegrationDescribe(
       expect(lines[1]).toContain(workDate)
       expect(lines[1]).toContain(`${workDate}T09:00:00+09:00`)
       expect(lines[1]).toContain(`${workDate}T18:00:00+09:00`)
+      expect(lines[0]).not.toContain('first_in_at')
+      expect(lines[1]).not.toContain('T00:00:00.000Z')
+      expect(lines[1]).toContain('+09:00 · 东京')
       expect(lines[1]).not.toContain('GMT+')
       expect(lines[1]).not.toContain('Mon ')
     } finally {
@@ -11389,6 +11388,7 @@ attendanceIntegrationDescribe(
       if (!runner) throw new Error('auto-shift test runner missing')
       return runner(createPluginDbForTest(pool), {
         orgId,
+        enforceSessionOrg: false,
         now: new Date(`${now}T12:00:00.000Z`),
         logger: { warn: () => undefined, error: () => undefined, info: () => undefined },
         emitEvent: () => undefined,
@@ -12209,7 +12209,7 @@ attendanceIntegrationDescribe(
     const runSuffix = Date.now().toString(36)
     const testUserId = `attendance-request-item-${runSuffix}`
     const tokenRes = await requestNeutralFixtureToken(
-      `${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(testUserId)}&roles=admin&perms=attendance:read,attendance:write,attendance:admin,attendance:approve`
+      `${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(testUserId)}&tenantId=default&roles=admin&perms=attendance:read,attendance:write,attendance:admin,attendance:approve`
     )
     const token = (tokenRes.body as { token?: string } | undefined)?.token
     expect(token).toBeTruthy()
@@ -12288,7 +12288,7 @@ attendanceIntegrationDescribe(
     const runSuffix = Date.now().toString(36)
     const testUserId = `attendance-reject-note-${runSuffix}`
     const tokenRes = await requestNeutralFixtureToken(
-      `${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(testUserId)}&roles=admin&perms=attendance:read,attendance:write,attendance:admin,attendance:approve`
+      `${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(testUserId)}&tenantId=default&roles=admin&perms=attendance:read,attendance:write,attendance:admin,attendance:approve`
     )
     const token = (tokenRes.body as { token?: string } | undefined)?.token
     expect(token).toBeTruthy()
@@ -12320,10 +12320,7 @@ attendanceIntegrationDescribe(
 
     const emptyRejectRes = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/reject`, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
+      headers: decisionHeaders,
       body: JSON.stringify({ comment: '   ' }),
     })
     expect(emptyRejectRes.status).toBe(400)
@@ -12338,10 +12335,7 @@ attendanceIntegrationDescribe(
 
     const rejectRes = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/reject`, {
       method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
+      headers: decisionHeaders,
       body: JSON.stringify({ comment: rejectionComment }),
     })
     expect(rejectRes.status).toBe(200)
@@ -12375,7 +12369,7 @@ attendanceIntegrationDescribe(
     const runSuffix = Date.now().toString(36)
     const testUserId = `attendance-invalid-id-${runSuffix}`
     const tokenRes = await requestJson(
-      `${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(testUserId)}&roles=user&perms=attendance:read,attendance:write,attendance:admin`
+      `${baseUrl}/api/auth/dev-token?userId=${encodeURIComponent(testUserId)}&tenantId=default&roles=user&perms=attendance:read,attendance:write,attendance:admin`
     )
     const token = (tokenRes.body as { token?: string } | undefined)?.token
     expect(token).toBeTruthy()
@@ -12579,14 +12573,7 @@ attendanceIntegrationDescribe(
     expect(requestId).toBeTruthy()
     if (!requestId) return
 
-    const approveRes = await requestJson(`${baseUrl}/api/attendance/requests/${requestId}/approve`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ comment: 'approve request for record settlement test' }),
-    })
+    const approveRes = await approve(requestId, 'approve request for record settlement test')
     expect(approveRes.status).toBe(200)
     const approvedRecord = (approveRes.body as { data?: { record?: { status?: string } } } | undefined)?.data?.record
     expect(approvedRecord?.status).toBe('adjusted')
@@ -18501,10 +18488,11 @@ attendanceIntegrationDescribe(
       )
     }
 
-    async function runDigest(pool: Pool, org: string, now: Date, todayKey?: string): Promise<any> {
+    async function runDigest(pool: Pool, org: string, now: Date, todayKey?: string, enforceSessionOrg = false): Promise<any> {
       const seam = reportDigestSeam()
       expect(seam?.runAttendanceReportDigestOnce).toBeTruthy()
       return seam.runAttendanceReportDigestOnce(createPluginDbForTest(pool), {
+        enforceSessionOrg,
         orgId: org,
         now,
         todayKey,
@@ -18689,6 +18677,80 @@ attendanceIntegrationDescribe(
         await putDigestPolicy(adminToken, digestPolicy({ enabled: false })).catch(() => undefined)
         await cleanupDigestOrg(pool, org, userIds)
         await pool.end().catch(() => undefined)
+      }
+    })
+
+    it('requires exact active org membership for digest managers and excludes a moved subject', async () => {
+      if (!baseUrl || !attendanceIntegrationDbUrl) throw new Error('Digest integration fixture unavailable')
+      const suffix = randomUUID()
+      const org = `digest-a-${suffix}`
+      const otherOrg = `digest-b-${suffix}`
+      const subject = `subject-${suffix}`
+      const owner = `owner-${suffix}`
+      const movedSubject = `moved-subject-${suffix}`
+      const movedManager = `moved-manager-${suffix}`
+      const inactiveMembershipManager = `inactive-membership-manager-${suffix}`
+      const caseVariantManager = `case-variant-manager-${suffix}`
+      const inactiveUserManager = `inactive-user-manager-${suffix}`
+      const excludedManagers = [movedManager, inactiveMembershipManager, caseVariantManager, inactiveUserManager]
+      const users = [subject, owner, movedSubject, ...excludedManagers]
+      const token = await digestAdminToken(`digest-admin-${suffix}`)
+      if (!token) throw new Error('Digest admin fixture unavailable')
+      const pool = new Pool({ connectionString: attendanceIntegrationDbUrl })
+      const now = new Date('2026-12-01T12:00:00Z')
+      try {
+        for (const id of [subject, owner, movedSubject, movedManager]) await seedUser(pool, id, org)
+        await seedUser(pool, inactiveMembershipManager, org, { orgActive: false })
+        await seedUser(pool, caseVariantManager, org.toUpperCase())
+        await seedUser(pool, inactiveUserManager, org, { userActive: false })
+        const group = await seedGroup(pool, org, 'Digest group')
+        await seedMember(pool, org, group, subject)
+        await seedMember(pool, org, group, movedSubject)
+        await seedManager(pool, org, group, owner, 'owner')
+        await seedManager(pool, org, group, movedManager, 'sub_owner')
+        await seedManager(pool, org, group, inactiveMembershipManager, 'owner')
+        await seedManager(pool, org, group, caseVariantManager, 'sub_owner')
+        await seedManager(pool, org, group, inactiveUserManager, 'sub_owner')
+        for (const id of [movedSubject, movedManager]) {
+          await seedUser(pool, id, otherOrg)
+          await pool.query('DELETE FROM user_orgs WHERE org_id = $1 AND user_id = $2', [org, id])
+        }
+        expect(await putDigestPolicy(token, digestPolicy({
+          daily: { enabled: true, recipients: ['self', 'owner', 'sub_owner'] },
+        }))).toBe(200)
+        getAttendancePluginForTest().resetAttendanceSettingsCacheForTests?.()
+
+        const enforced = await withEnv('true', () => runDigest(pool, org, now, undefined, true))
+        expect(enforced.cadences[0]).toMatchObject({ rowsCreated: 3, rowsExisting: 0, ownerSkipped: 1, subOwnerSkipped: 2 })
+        const jobRows = await fetchDeliveries(pool, org)
+        expect(jobRows.map(row => [row.recipient_role, row.recipient_user_id, row.status])).toEqual([
+          ['owner', owner, 'pending'], ['subject', owner, 'pending'], ['subject', subject, 'pending'],
+        ])
+        expect(JSON.stringify(jobRows)).not.toContain(movedSubject)
+        expect(jobRows.filter(row => excludedManagers.includes(row.recipient_user_id))).toEqual([])
+
+        const repeated = await withEnv('true', () => runDigest(pool, org, now, undefined, true))
+        expect(repeated.cadences[0]).toMatchObject({ rowsCreated: 0, rowsExisting: 3, ownerSkipped: 1, subOwnerSkipped: 2 })
+        expect(await fetchDeliveries(pool, org)).toEqual(jobRows)
+
+        const legacy = await withEnv('true', () => runDigest(pool, org, now, undefined, false))
+        expect(legacy.cadences[0]).toMatchObject({ rowsCreated: 3, rowsExisting: 3, ownerSkipped: 1, subOwnerSkipped: 1 })
+        const legacyRows = await fetchDeliveries(pool, org)
+        for (const [id, role] of [
+          [movedManager, 'sub_owner'],
+          [inactiveMembershipManager, 'owner'],
+          [caseVariantManager, 'sub_owner'],
+        ]) {
+          expect(legacyRows.filter(row => row.recipient_user_id === id)).toMatchObject([{
+            recipient_role: role, status: 'pending',
+            source_key: expect.stringContaining(`:subject:${subject}:${role}:${id}:`),
+          }])
+        }
+        expect(legacyRows.filter(row => row.recipient_user_id === inactiveUserManager)).toEqual([])
+        expect(JSON.stringify(legacyRows)).not.toContain(movedSubject)
+      } finally {
+        await cleanupDigestOrg(pool, org, users)
+        await pool.end()
       }
     })
 
@@ -19189,14 +19251,14 @@ attendanceIntegrationDescribe(
 
         // (a) env flag unset (settings default enabled=false too, never PUT in this test) → byte-exact no-op.
         const resEnvOff = await withSchedTriggerEnv(undefined, () =>
-          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { enforceSessionOrg: false, now, requireActiveMembers: false }))
         expect(resEnvOff).toEqual({ ran: false, reason: 'disabled', orgs: [] })
         expect(await jobRowCount(pool, org)).toBe(0)
         expect(fake.store).toHaveLength(0)
 
         // (b) env on, but settings.enabled is still at its off default → still ran=false, still zero rows.
         const resSettingsOff = await withSchedTriggerEnv('true', () =>
-          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { enforceSessionOrg: false, now, requireActiveMembers: false }))
         expect(resSettingsOff).toEqual({ ran: false, reason: 'disabled', orgs: [] })
         expect(await jobRowCount(pool, org)).toBe(0)
         expect(fake.store).toHaveLength(0)
@@ -19235,7 +19297,7 @@ attendanceIntegrationDescribe(
         // even if the env check were deleted entirely, so this scenario is the one that actually proves
         // the env flag independently gates the runner (not just settings).
         const res = await withSchedTriggerEnv(undefined, () =>
-          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { enforceSessionOrg: false, now, requireActiveMembers: false }))
         expect(res).toEqual({ ran: false, reason: 'disabled', orgs: [] })
         expect(await jobRowCount(pool, org)).toBe(0)
         expect(fake.store).toHaveLength(0)
@@ -19271,7 +19333,7 @@ attendanceIntegrationDescribe(
         const logger = { warn() {}, error() {}, info() {} }
 
         const first = await withSchedTriggerEnv('true', () =>
-          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { enforceSessionOrg: false, now, requireActiveMembers: false }))
         expect(first.ran).toBe(true)
         expect(first.cadence).toBe('daily')
         const mine = first.orgs.find((o: { orgId: string }) => o.orgId === org)
@@ -19289,7 +19351,7 @@ attendanceIntegrationDescribe(
         // no-op (zero new job rows, zero additional multitable writes) — idempotency via the job's own
         // (org_id, idempotency_key) partial unique index PLUS the writer's dual source-fingerprint compare.
         const second = await withSchedTriggerEnv('true', () =>
-          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+          seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { enforceSessionOrg: false, now, requireActiveMembers: false }))
         const mineAgain = second.orgs.find((o: { orgId: string }) => o.orgId === org)
         expect(mineAgain).toMatchObject({ claimed: false, reason: 'already_completed', jobId: mine.jobId, idempotencyKey: mine.idempotencyKey })
         expect(await jobRowCount(pool, org)).toBe(1)
@@ -19329,7 +19391,7 @@ attendanceIntegrationDescribe(
         const fake = createFakeReportRecordsMultitable()
         const context = { api: { multitable: { provisioning: fake.provisioning, records: fake.records }, database: pluginDb } }
         const logger = { warn() {}, error() {}, info() {} }
-        const tick = () => withSchedTriggerEnv('true', () => seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { now }))
+        const tick = () => withSchedTriggerEnv('true', () => seam.runAttendanceReportSyncScheduledTriggerOnce(context, pluginDb, logger, { enforceSessionOrg: false, now, requireActiveMembers: false }))
         const mineOf = (res: { orgs: Array<{ orgId: string }> }) => res.orgs.find((o) => o.orgId === org)
 
         const t1 = mineOf(await tick())
@@ -20083,7 +20145,6 @@ attendanceIntegrationDescribe(
         createdRequestIds.push(id)
         return id
       }
-      const approve = (t: string, id: string) => requestJson(`${baseUrl}/api/attendance/requests/${id}/approve`, { method: 'POST', headers: hdr(t), body: JSON.stringify({ comment: 'ok' }) })
       const cancel = (t: string, id: string) => requestJson(`${baseUrl}/api/attendance/requests/${id}/cancel`, { method: 'POST', headers: hdr(t), body: JSON.stringify({ comment: 'withdraw' }) })
       const lotRow = async (id: string) => (await pool.query('SELECT remaining_minutes, status FROM attendance_leave_balances WHERE id = $1', [id])).rows[0] as { remaining_minutes: number; status: string }
       const events = async (lotId: string, reqId: string) => (await pool.query(
@@ -20095,7 +20156,7 @@ attendanceIntegrationDescribe(
       // (1) approve → deduct
       const lot = await insertLot(userId, 240, 'ok')
       const req = await createLeave(token, userId, 120)
-      expect((await approve(token, req)).status).toBe(200)
+      expect((await approve(req)).status).toBe(200)
       expect(await lotRow(lot)).toMatchObject({ remaining_minutes: 120, status: 'active' })
       expect(await events(lot, req)).toEqual([{ event_type: 'deduct', delta_minutes: -120, source_type: 'comp_time_leave' }])
 
@@ -20117,7 +20178,7 @@ attendanceIntegrationDescribe(
       // (4) §3a expired lot: deduct, then expire the lot → cancel does NOT restore it; reverse=0, unrecoverable surfaced
       const lotE = await insertLot(userExp, 120, 'exp')
       const reqE = await createLeave(tokenExp, userExp, 120)
-      expect((await approve(tokenExp, reqE)).status).toBe(200)
+      expect((await approve(reqE)).status).toBe(200)
       expect(await lotRow(lotE)).toMatchObject({ remaining_minutes: 0, status: 'exhausted' })
       await pool.query(`UPDATE attendance_leave_balances SET expires_at = '2000-01-01', status = 'expired' WHERE id = $1`, [lotE])
       const cancelE = await cancel(tokenExp, reqE)
@@ -20188,7 +20249,7 @@ attendanceIntegrationDescribe(
       expect(createRes.status).toBe(201)
       const req = (createRes.body as { data?: { request?: { id?: string } } } | undefined)?.data?.request?.id as string
       createdRequestIds.push(req)
-      expect((await requestJson(`${baseUrl}/api/attendance/requests/${req}/approve`, { method: 'POST', headers: hdr, body: JSON.stringify({ comment: 'ok' }) })).status).toBe(200)
+      expect((await approve(req)).status).toBe(200)
       expect(await lotRow(ownLot)).toMatchObject({ remaining_minutes: 120 })
 
       // ANOTHER user's lot with headroom (amount 500, remaining 100 → 400 a buggy restore could fill).

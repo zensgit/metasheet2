@@ -329,6 +329,12 @@ describe('the record is free again after every way a write can end', () => {
     s.world.patchFails = true
     sendUpdate(a, append(a, 'f1', '-A'))
     await until(() => s.bridge.getMetrics().flushFailureCount === 1, 3000, 'the failed write')
+    // The content of that write is in the document and not in the record: the document ends, its
+    // editor is told, and its generation is retired.
+    await until(() => a.invalidated.length === 1, 3000, 'the editor to be told')
+    expect(s.sync.getDoc(RECORD)).toBeUndefined()
+    expect(s.world.documents.control.get(RECORD)).toMatchObject({ writtenSeq: 0, confirmedSeq: 0, owner: null })
+    expect(s.world.records.get(RECORD)).toEqual({ f1: 'one', f2: 'two' })
     s.world.patchFails = false
     await nextWriteLands(s, 'b')
   })

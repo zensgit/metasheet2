@@ -16,9 +16,10 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { fieldPermissionsOfWriters } from '../../src/collab/yjs-contribution-writers'
-import type { YjsContribution } from '../../src/collab/yjs-record-bridge'
+import { YjsRecordGoneError, type YjsContribution } from '../../src/collab/yjs-record-bridge'
+import { isRealtimeEditingOfferedForRecord } from '../../src/collab/yjs-sheet-offer'
 import {
   FieldWritePermissionDeniedError,
   deriveFieldPermissions,
@@ -121,6 +122,7 @@ function bindingsOf(f: Facts): Record<string, unknown> {
     poolManager: { get: () => pool },
     loadSheetLiveness: async () => (f.live ? 'live' : 'deleted'),
     assertSheetLive: async () => { if (!f.live) throw new SheetNotLiveError('sheet-1', 'deleted' as never) },
+    YjsRecordGoneError,
     resolveSheetCapabilitiesForUser: async (_query: unknown, _sheetId: string, userId: string) => {
       f.reads.push(`capabilities:${userId}`)
       return {
@@ -160,13 +162,14 @@ const authCheckerOf = (f: Facts): AuthChecker => compile<AuthChecker>(AUTH_CHECK
 const fieldWriteCheckerOf = (f: Facts): FieldWriteChecker => compile<FieldWriteChecker>(FIELD_WRITE_CHECKER_TEXT, bindingsOf(f))
 const writeInputBuilderOf = (f: Facts): WriteInputBuilder => compile<WriteInputBuilder>(WRITE_INPUT_BUILDER_TEXT, bindingsOf(f))
 
-async function builderVerdict(f: Facts, fieldIds: string[], actorId = 'u', contributions?: YjsContribution[]): Promise<'allow' | 'refuse' | 'null' | 'not-live'> {
+async function builderVerdict(f: Facts, fieldIds: string[], actorId = 'u', contributions?: YjsContribution[]): Promise<'allow' | 'refuse' | 'null' | 'not-live' | 'record-gone'> {
   try {
     const input = await writeInputBuilderOf(f)(RECORD, Object.fromEntries(fieldIds.map((id) => [id, 'x'])), actorId, [actorId], contributions)
     return input ? 'allow' : 'null'
   } catch (error) {
     if (error instanceof FieldWritePermissionDeniedError) return 'refuse'
     if (error instanceof SheetNotLiveError) return 'not-live'
+    if (error instanceof YjsRecordGoneError) return 'record-gone'
     throw error
   }
 }
@@ -212,11 +215,12 @@ describe('fresh field-write check of the start-up code', () => {
     }
   })
 
-  it('a deleted sheet takes no realtime write; a record that is gone takes none', async () => {
+  it('a deleted sheet takes no realtime write; a record that is gone takes none, and the builder says which of the two it was', async () => {
     expect(await fieldWriteCheckerOf(facts({ live: false }))('u', RECORD, ['f1'])).toBe(false)
     expect(await builderVerdict(facts({ live: false }), ['f1'])).toBe('not-live')
     expect(await fieldWriteCheckerOf(facts({ recordExists: false }))('u', RECORD, ['f1'])).toBe(false)
-    expect(await builderVerdict(facts({ recordExists: false }), ['f1'])).toBe('null')
+    // Not "nothing to write": the record is gone, and the write ends its document.
+    expect(await builderVerdict(facts({ recordExists: false }), ['f1'])).toBe('record-gone')
   })
 
   it('a read that fails is answered as unknown, never as a refusal and never as permission', async () => {
@@ -319,8 +323,16 @@ describe('write-input builder of the start-up code: every field against the acto
     expect(single.reads.sort()).toEqual(['capabilities:u', 'scope:u'])
   })
 
-  it('a read that fails while the write input is built gives no input, as before', async () => {
-    expect(await builderVerdict(facts({ readFails: true }), ['f1'])).toBe('null')
+  it('a read that fails while the write input is built is thrown on: it is neither an input nor "nothing to write"', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await expect(builderVerdict(facts({ readFails: true }), ['f1'])).rejects.toThrow('connection reset')
+    vi.restoreAllMocks()
+  })
+
+  it('the builder of the start-up code never answers "nothing to write" by itself', () => {
+    // Null is the answer "nothing to write". The start-up builder has no such case: it returns an
+    // input or it throws.
+    expect(WRITE_INPUT_BUILDER_TEXT).not.toMatch(/return null\b/)
   })
 })
 
@@ -457,6 +469,31 @@ describe('the closures of the start-up code behind the real adapter, bridge and 
   })
 })
 
+describe('the check of whether realtime editing is offered, as the start-up code attaches it', () => {
+  const OFFER_CHECKER_TEXT = argumentOfCall('yjsWsAdapter.setOfferChecker', 0)
+  function offerChecker(kind: string | null, readFails = false): (recordId: string) => Promise<boolean> {
+    const pool = {
+      async query(sql: string) {
+        if (readFails) throw new Error('connection reset')
+        if (/FROM meta_records/.test(sql)) return { rows: [{ sheet_id: 'sheet-1' }] }
+        if (/FROM meta_sheets/.test(sql)) return { rows: [{ system_kind: kind, description: null }] }
+        if (/FROM approval_record_projection/.test(sql)) return { rows: [] }
+        throw new Error(`unexpected statement: ${sql}`)
+      },
+    }
+    return compile(OFFER_CHECKER_TEXT, { poolManager: { get: () => pool }, isRealtimeEditingOfferedForRecord })
+  }
+
+  it('answers yes for a record on an ordinary sheet and no for one on a system sheet', async () => {
+    await expect(offerChecker(null)(RECORD)).resolves.toBe(true)
+    await expect(offerChecker('people_directory')(RECORD)).resolves.toBe(false)
+  })
+
+  it('a read that fails is thrown on to the adapter, which takes it as not offered: the closure does not turn it into a yes', async () => {
+    await expect(offerChecker(null, true)(RECORD)).rejects.toThrow('connection reset')
+  })
+})
+
 describe('how the start-up code attaches them (text pins)', () => {
   const position = (text: string): number => {
     expect(SOURCE.split(text), text).toHaveLength(2)
@@ -469,6 +506,14 @@ describe('how the start-up code attaches them (text pins)', () => {
     expect(position('yjsBridge.setContributionChecker((recordId, contribution) => yjsWsAdapter.checkContribution(recordId, contribution))')).toBeLessThan(register)
     expect(position('yjsWsAdapter.setRealtimeProtection(this.realtimeProtection.protection, this.realtimeProtection.connections)')).toBeLessThan(register)
     expect(position('yjsWsAdapter.setBridge(yjsBridge)')).toBeLessThan(register)
+  })
+
+  it('the check of whether realtime editing is offered for a record is attached before the namespace is registered, and asks the one function that answers it', () => {
+    const attached = position('yjsWsAdapter.setOfferChecker((recordId) => {')
+    expect(attached).toBeLessThan(position('yjsWsAdapter.register(collabIO)'))
+    const body = SOURCE.slice(attached, attached + 260)
+    expect(body).toContain('return isRealtimeEditingOfferedForRecord(offerPool.query.bind(offerPool), recordId)')
+    position("const { isRealtimeEditingOfferedForRecord } = await import('./collab/yjs-sheet-offer')")
   })
 
   it('realtime protection is created and started before the collaboration server accepts connections, and the record editing namespace comes after', () => {

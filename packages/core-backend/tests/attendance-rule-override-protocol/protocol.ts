@@ -266,6 +266,24 @@ describe('partial rule overrides: registered handlers + real PostgreSQL + real s
     expect(await counts()).toEqual(before)
   })
 
+  it('#7036/#7037: both previews attribute early arrival and next-day checkout to one overnight shift without writes', async () => {
+    const input = await payload({ workStartTime: '22:00', workEndTime: '06:00', roundingMinutes: 1 })
+    const workDate = '2026-12-01'
+    const firstInAt = '2026-12-01T13:55:00.000Z'
+    const lastOutAt = '2026-12-01T22:00:00.000Z'
+    const before = await counts()
+    const imported = await invoke('preview', { ...input, rows: [{ userId: input.userId, workDate,
+      fields: { firstInAt: '21:55', lastOutAt: '06:00' } }] })
+    const rules = await invoke('rule-preview', { ruleSetId: input.ruleSetId, events: [
+      { userId: input.userId, eventType: 'check_in', occurredAt: firstInAt },
+      { userId: input.userId, eventType: 'check_out', occurredAt: lastOutAt },
+    ] })
+    const expected = [{ userId: input.userId, workDate, firstInAt, lastOutAt, workMinutes: 485, status: 'normal', lateMinutes: 0 }]
+    expect(imported).toMatchObject({ status: 200, errors: [], body: { data: { items: expected } } })
+    expect(rules).toMatchObject({ status: 200, errors: [], body: { data: { preview: expected } } })
+    expect(await counts()).toEqual(before)
+  })
+
   it('scope-denied actor gets exact 403 with no record, token, batch, item, event or job writes', async () => {
     const actor = randomUUID()
     await pool.query("INSERT INTO users(id,name) VALUES ($1,'synthetic scoped actor')", [actor])

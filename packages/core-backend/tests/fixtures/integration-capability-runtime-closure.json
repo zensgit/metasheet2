@@ -38,6 +38,10 @@
     "packages/core-backend/src/routes/auth.ts",
     "packages/core-backend/src/routes/automation-test-run-sample.ts",
     "packages/core-backend/src/routes/automation.ts",
+    "packages/core-backend/src/routes/business-assistant-empty-table.ts",
+    "packages/core-backend/src/routes/business-assistant-follow-up.ts",
+    "packages/core-backend/src/routes/business-assistant-shared-view.ts",
+    "packages/core-backend/src/routes/business-assistant.ts",
     "packages/core-backend/src/routes/cache-test.ts",
     "packages/core-backend/src/routes/canary-routes.ts",
     "packages/core-backend/src/routes/change-management.ts",
@@ -74,10 +78,12 @@
     "packages/core-backend/src/routes/method-probe.ts",
     "packages/core-backend/src/routes/metrics-demo.ts",
     "packages/core-backend/src/routes/multitable-ai.ts",
+    "packages/core-backend/src/routes/multitable-batch-push.ts",
     "packages/core-backend/src/routes/multitable-button.ts",
     "packages/core-backend/src/routes/multitable-copy-sheet.ts",
     "packages/core-backend/src/routes/multitable-record-approvals.ts",
     "packages/core-backend/src/routes/multitable-record-tasks.ts",
+    "packages/core-backend/src/routes/org-profile.ts",
     "packages/core-backend/src/routes/permissions.ts",
     "packages/core-backend/src/routes/platform-apps.ts",
     "packages/core-backend/src/routes/plm-embed-discussion-read.ts",
@@ -92,6 +98,7 @@
     "packages/core-backend/src/routes/snapshots.ts",
     "packages/core-backend/src/routes/spreadsheet-permissions.ts",
     "packages/core-backend/src/routes/spreadsheets.ts",
+    "packages/core-backend/src/routes/stock-preparation-row-handoffs.ts",
     "packages/core-backend/src/routes/tasks-http.ts",
     "packages/core-backend/src/routes/tasks-lists.ts",
     "packages/core-backend/src/routes/tasks-settings.ts",
@@ -797,6 +804,14 @@
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
     },
     {
+      "from": "packages/core-backend/src/multitable/stock-preparation-row-handoff.ts",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "6bd055f99cd664d7d0ca2dbda6195efcc9a95fd713278828ee48538003b93268",
+      "review": "Re-reviewed the R87 native-flow additions: deploymentHandoffConfig still loads only the constant plugins/plugin-integration-core/lib/stock-preparation-handoff.cjs validator from the source or compiled layout selected by existsSync. The new flow imports are type-only, and release/CC changes add no dynamic module target. Request and deployment data cannot select a module path."
+    },
+    {
       "from": "packages/core-backend/src/util/resolve-plugin-attendance-lib.ts",
       "specifier": "<non-literal>",
       "typeOnly": false,
@@ -949,20 +964,44 @@
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
     },
     {
+      "from": "scripts/ops/r88-v15-acceptance-db.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "9712e83eee1259dde23bb9b9447a75e7d01131ec933e2aae447cf99104a45a09",
+      "review": "The v15 database probe loads the installed backend database entry relative to the explicitly selected installation root. The check runs in a separate Node process."
+    },
+    {
+      "from": "scripts/ops/r88-v15-acceptance-db.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "9712e83eee1259dde23bb9b9447a75e7d01131ec933e2aae447cf99104a45a09",
+      "review": "The v15 probe resolves Kysely alongside the installed backend to issue its read-only SQL. The package selection must come from the verified installation."
+    },
+    {
+      "from": "scripts/ops/r88-v15-acceptance-readonly.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "e5938ba1fd29836c85f3ae4e93daf7889cfa964b3b0096c40433af8ca4b4cb2a",
+      "review": "The standalone acceptance command loads the v15 installer from the operator-selected trusted bundle. This import precedes its own package checks, so operators must independently verify the bundle source."
+    },
+    {
       "from": "scripts/ops/staging-attendance-auto-shift-a2-smoke.mjs",
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "require",
-      "sourceHash": "6bd547a07b78125c22bb63a615a41c3b8f02f9fcf3a98419e61df596bc9baa66",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
+      "sourceHash": "89532cf5d5f7605c8bea95fcf1d29a45a7c74d78b8d5634b19cbf9f446a2c00b",
+      "review": "The existing computed require loads the repo-relative attendance plugin for the staging smoke. Both ticks now receive the policy from the statically imported attendance flag reader."
     },
     {
       "from": "scripts/ops/staging-attendance-c5-delivery-smoke.ts",
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "85253d07597c144cf13456b361a5e65cbfd101a5138f88d5a4ff3a0fdfd84935",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
+      "sourceHash": "07176a8542b46f08e856433a485be0e263bd6acb1441d1f1063c8a2fd988aeea",
+      "review": "The staging smoke uses its existing dynamic loader for the worker, both producers and their shared core policy reader. All four calls supply fixed repo-relative paths."
     },
     {
       "from": "scripts/ops/staging-attendance-report-sync-a2-smoke.mjs",
@@ -1120,7 +1159,7 @@
   "resolutionInputs": [
     {
       "path": "packages/core-backend/package.json",
-      "sha256": "47e9ab7af977aabeb717fed6363d7f3f3a118ef22a972acdedbf68ef944ab4e9"
+      "sha256": "a31b07e4a2d9531c1fa8b293676b1e34fd8fd0d0217b9cf64b07f7fcb53a358c"
     },
     {
       "path": "packages/core-backend/tsconfig.json",

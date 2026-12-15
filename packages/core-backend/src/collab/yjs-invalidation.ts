@@ -48,6 +48,9 @@ export interface YjsInvalidatorParts {
 export function createYjsInvalidator(parts: YjsInvalidatorParts): YjsInvalidate {
   return async (recordIds, committedOwners) => {
     if (recordIds.length === 0) return
+    if (committedOwners?.some(target => target.epoch === undefined && target.committedVersion === undefined && target.retired !== true)) {
+      console.warn('[yjs] invalidation target lacks a generation, committed version or retirement marker')
+    }
     parts.bridge.cancelPending(recordIds, committedOwners)
     try {
       await parts.syncService.invalidateDocs(recordIds, committedOwners)
@@ -80,6 +83,25 @@ export function createAuthorizationRefusalHandler(invalidate: YjsInvalidate): Yj
   return async (recordId, error, owner) => {
     if (!(error instanceof YjsContributionRefusedError) && !(error instanceof FieldWritePermissionDeniedError)) return
     await invalidate([recordId], owner && [owner])
+  }
+}
+
+/**
+ * Every record write of the bridge that did not end in a written record ends the document it came
+ * from: the write threw (validation, record lock, a recovery in progress, a sheet that is not live, a
+ * changed column, an authorization reason), its input could not be built, the record is gone, or the
+ * write service returned without the record. The content of such a write is in the shared document
+ * and in its stored state, and not in the record; left in place it would be confirmed with the next
+ * write that succeeds. The document is invalidated through the invalidator above, so the editors
+ * are told and a reopened document is built from the committed record.
+ *
+ * A write whose builder answered that there is nothing to write is not unsuccessful and does not
+ * come here.
+ */
+export function createUnsuccessfulWriteHandler(invalidate: YjsInvalidate): YjsBridgeRefusalHandler {
+  return async (recordId, _error, owner) => {
+    if (owner) await invalidate([recordId], [owner])
+    else await invalidate([recordId])
   }
 }
 

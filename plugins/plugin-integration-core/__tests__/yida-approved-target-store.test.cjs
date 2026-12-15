@@ -134,10 +134,27 @@ test('foreign owner/tenant, locator, changed human proof or replacement credenti
   for (const key of ['organizationId', 'executionIdentity', 'reviewRef']) {
     await rejected(f.target.register({ ...request, attestation: { ...request.attestation, [key]: 'synthetic-changed' } }), 'CONFLICT')
   }
+  const omitted = { ...request.attestation }
+  delete omitted.organizationId
+  await rejected(f.target.register({ ...request, attestation: omitted }), 'CONFLICT')
   const replacement = await f.material.create({ material: secrets() })
   await rejected(f.target.register({ ...request, credentialRef: replacement.credentialRef }), 'CONFLICT')
   assert.equal(f.snapshot()[TARGET].length, 1); assert.equal(f.snapshot()[AUDIT].length, 1)
   assert.throws(() => f.stores({ ...scope, workspaceId: 'synthetic-workspace' }), { code: 'YIDA_APPROVED_TARGET_INPUT' })
+})
+
+test('omitted organization evidence replays exactly, while explicit invalid values and changed evidence remain refused', async () => {
+  const f = await fixture(), request = await f.request()
+  for (const organizationId of [undefined, null, '', ' ', ' synthetic-org']) {
+    await rejected(f.target.register({ ...request, attestation: { ...request.attestation, organizationId } }), 'INPUT')
+  }
+  const omitted = { ...request, attestation: { ...request.attestation } }
+  delete omitted.attestation.organizationId
+  const target = await f.target.register(omitted)
+  assert.equal((await f.target.register(omitted)).targetRef, target.targetRef)
+  assert.equal((await f.target.inspect()).targetRef, target.targetRef)
+  assert.deepEqual(f.readCipher(f.snapshot()[TARGET][0].evidence_encrypted).attestation, omitted.attestation)
+  await rejected(f.target.register(request), 'CONFLICT')
 })
 
 test('material revocation/generation rejects initial registration, and rotation invalidates evidence without clearing slot', async () => {

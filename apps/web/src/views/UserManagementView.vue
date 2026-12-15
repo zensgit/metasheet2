@@ -288,8 +288,11 @@
             data-create-user-org-select
           >
             <option value="">不指定组织（不写入组织归属）</option>
+            <option v-if="unverifiedInviteMembership" :value="createForm.attendanceOrgId" disabled>
+              {{ orgOptionLabel(createForm.attendanceOrgId) }}
+            </option>
             <option v-for="orgId in attendanceOrgOptions" :key="orgId" :value="orgId">
-              {{ orgId }}
+              {{ orgOptionLabel(orgId) }}
             </option>
           </select>
           <button
@@ -328,16 +331,27 @@
         </label>
       </div>
       <fieldset v-if="namespaceAdmissionCapability === 'ready'" class="user-admin__create-grid" data-testid="create-admission-namespaces">
-        <legend>插件使用（默认都不开通）</legend>
+        <legend>新用户的插件使用权限</legend>
         <p v-for="note in createAdmissionOffer.notes" :key="note" class="user-admin__hint" data-testid="create-admission-unknown">{{ note }}</p>
-        <p v-if="createAdmissionOffer.namespaces.length === 0 && createAdmissionOffer.notes.length === 0" class="user-admin__hint">没有可勾选的插件使用。</p>
+        <p v-if="attendancePluginOfferBlocked" class="user-admin__hint" data-testid="attendance-plugin-offer-blocked">
+          没有可勾选的考勤插件。请到
+          <router-link to="/admin/roles">角色管理</router-link>
+          确认「考勤员工」包含考勤读取和考勤写入，然后重新加载本页。
+        </p>
+        <p v-else-if="createAdmissionOffer.namespaces.length === 0 && createAdmissionOffer.notes.length === 0" class="user-admin__hint">没有可勾选的插件使用。</p>
         <label v-for="namespace in createAdmissionOffer.namespaces" :key="namespace" class="user-admin__toggle">
           <input
             type="checkbox"
-            :checked="createAdmissionNamespaces.includes(namespace)"
+            :checked="checkedCreateNamespaces().includes(namespace)"
+            :disabled="namespace === 'attendance' && !attendanceSetupReady"
             @change="toggleCreateAdmission(namespace, $event)"
           />
-          <span>{{ namespace }}</span>
+          <span>
+            {{ namespace === 'attendance' && employeeAttendancePreset ? '开通员工考勤' : admissionNamespaceTitle(namespace) }}
+            <small v-if="namespace === 'attendance' && employeeAttendancePreset">可查看本人考勤、上下班打卡和申请补卡。</small>
+            <small v-else-if="admissionNamespaceDetail(namespace)">{{ admissionNamespaceDetail(namespace) }}</small>
+            <small class="user-admin__code">{{ namespace }}</small>
+          </span>
         </label>
       </fieldset>
       <p v-else-if="namespaceAdmissionCapability === 'unavailable'" class="user-admin__hint" data-testid="namespace-admission-capability">
@@ -354,13 +368,14 @@
       </button>
       <p v-if="attendanceSetupLoadError" class="user-admin__hint">
         {{ attendanceSetupLoadError }}
+        <router-link to="/attendance?tab=admin">核对考勤配置与权限</router-link>
       </p>
       <p class="user-admin__hint" data-create-user-org-hint>{{ attendanceOrgHint }}</p>
       <p v-if="attendanceOnboardingOrgNote" class="user-admin__hint" data-create-user-attendance-org-note>
         {{ attendanceOnboardingOrgNote }}
       </p>
       <div class="user-admin__role-actions">
-        <button class="user-admin__button" type="button" :disabled="busy || namespaceAdmissionCapability !== 'ready'" @click="void requestCreateUser()">
+        <button class="user-admin__button" type="button" :disabled="busy || namespaceAdmissionCapability !== 'ready' || unverifiedInviteMembership" @click="void requestCreateUser()">
           创建用户
         </button>
         <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="!createdInviteMessage" @click="void copyInviteMessage()">
@@ -371,6 +386,7 @@
         新用户临时密码：{{ createdTemporaryPassword }}
       </p>
       <div v-if="createdAttendanceOnboardingTarget" class="user-admin__preset user-admin__attendance-next" data-attendance-onboarding-next-step>
+        <p v-if="createdAttendanceResult" data-testid="created-attendance-result">{{ createdAttendanceResult }}</p>
         <strong>下一步：补齐考勤配置</strong>
         <p>{{ createdAttendanceOnboardingSummary }}</p>
         <div class="user-admin__role-actions">
@@ -456,7 +472,7 @@
         </div>
         <div v-if="batchReport && batchReportFromInvite" class="user-admin__preset" data-testid="batch-import-report">
           <strong>导入结果：成功 {{ batchReport.successCount }}，失败 {{ batchReport.failureCount }}</strong>
-          <p v-for="item in batchReport.results" :key="`${item.index}-${item.email}`">{{ item.email || '—' }}：{{ item.message }}</p>
+          <p v-for="item in batchReport.results" :key="`${item.index}-${item.email}`">{{ item.email || '—' }}：{{ batchResultMessage(item) }}</p>
           <button class="user-admin__button user-admin__button--secondary" type="button" :disabled="batchReport.failureCount === 0" @click="downloadFailedRows()">下载失败行</button>
         </div>
       </div>
@@ -498,7 +514,7 @@
             v-model.trim="search"
             class="user-admin__search"
             type="search"
-            placeholder="搜索邮箱、用户名、手机号、姓名、员工号、部门或用户 ID"
+            placeholder="搜索邮箱、登录名、手机号、姓名、员工号、部门或用户 ID"
             aria-label="搜索成员"
             @keyup.enter="void loadUsers()"
           />
@@ -1132,7 +1148,8 @@
             </div>
             <div v-if="memberAdmission?.namespaceAdmissions?.length" class="user-admin__role-list">
               <article v-for="admission in memberAdmission.namespaceAdmissions || []" :key="admission.namespace" class="user-admin__role-card user-admin__role-card--namespace">
-                <strong>{{ admission.namespace }}</strong>
+                <strong>{{ admissionNamespaceTitle(admission.namespace) }}</strong>
+                <small class="user-admin__code">{{ admission.namespace }}</small>
                 <span v-if="admission.updatedAt">更新时间：{{ formatDate(admission.updatedAt) }}</span>
                 <div class="user-admin__chips">
                   <span class="user-admin__chip" :class="{ 'user-admin__chip--success': admission.hasRole, 'user-admin__chip--danger': !admission.hasRole }">
@@ -1457,13 +1474,16 @@ import {
   type UpdatePreviewRow,
 } from './adminUserBatch'
 import { copyText } from '../utils/clipboard'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useAuth } from '../composables/useAuth'
+import { onAuthSessionSwitch, parseJwtPayload, readAuthSessionSignature, readStoredToken } from '../composables/authPrincipal'
 import { useAdminAuthorizationOperation } from '../composables/useAdminAuthorizationOperation'
 import { useLocale } from '../composables/useLocale'
+import { useOrgOptionLabel } from '../composables/useOrgOptionLabel'
 import { userRecycleLabel, type UserRecycleLabelKey } from './userRecycleLabels'
 import { sanitizeCsvCell, sanitizeCsvRow } from '../utils/csvFormulaCell'
-import { apiFetch } from '../utils/api'
+import { adminAccessRefusalMessage } from '../utils/adminAccessRefusal'
+import { apiFetch, authHeaders } from '../utils/api'
 import { subscribeToLocationChanges } from '../utils/browserLocation'
 import { describeCreateUserError, getCreateUserRuleHints } from '../utils/createUserValidationCopy'
 import {
@@ -1478,7 +1498,6 @@ import {
   AUTHORIZATION_MEMBER_CHANGED_MESSAGE,
   AUTHORIZATION_NOT_CHECKED_MESSAGE,
   AUTHORIZATION_PENDING_MESSAGE,
-  AUTHORIZATION_PREVIEW_FAILED_MESSAGE,
   AUTHORIZATION_PRINCIPAL_CHANGED_MESSAGE,
   AUTHORIZATION_PRINCIPAL_MISSING_MESSAGE,
   INDEPENDENT_BATCH_FLOW_MESSAGE,
@@ -1492,7 +1511,11 @@ import {
   authorizationLiveReadAgrees,
   memberPageCanVerifyAction,
   describeAdmissionChange,
+  describeAuthorizationPreviewFailure,
   describeVerifiedAuthorization,
+  authorizationPreviewFailureIsCatalogChange,
+  namespacesImpliedByGrant,
+  presentAdmissionNamespace,
   buildAdmissionDisableAuthorization,
   buildAdmissionEnableAuthorization,
   buildCreateUserAuthorization,
@@ -1818,8 +1841,12 @@ const loadingSessions = ref(false)
 const loadingDingTalk = ref(false)
 const loadingAdmission = ref(false)
 const attendanceSetupLoading = ref(false)
+const attendanceSetupReady = ref(false)
+const createdAttendanceResult = ref('')
 const bulkBusy = ref(false)
-const busy = ref(false)
+const managementBusy = ref(false)
+const activeCreate = shallowRef<InviteCreation | null>(null)
+const busy = computed(() => managementBusy.value || activeCreate.value !== null)
 const status = ref('')
 const statusTone = ref<'info' | 'error'>('info')
 const search = ref('')
@@ -1981,15 +2008,22 @@ const attendanceSetupLoadError = ref('')
 const attendanceOrgOptions = ref<string[]>([])
 const attendanceOrgOptionsLoading = ref(false)
 const attendanceOrgOptionsFailed = ref(false)
+let inviteSession = captureInviteSession()
+let inviteActor = inviteSession.actor
+let inviteDisposed = false
+// Display text only. The option value and the create payload stay the membership id.
+const orgOptionLabel = useOrgOptionLabel()
 const presetModeFilter = ref<'' | 'platform' | 'attendance' | 'plm-workbench'>('')
 const selectedNamespace = ref('')
 const selectedUserId = ref('')
 const retainedSelectionId = ref('')
 const namespaceAdmissionCapability = ref<'unknown' | 'ready' | 'unavailable'>('unknown')
 const createAdmissionNamespaces = ref<string[]>([])
+const employeeAttendanceChoice = ref<boolean | null>(null)
 const authorizationDraft = ref<AdminAuthorizationDraft | null>(null)
 const authorizationPhrase = ref('')
-const authorizationBusy = ref(false)
+const memberAuthorizationBusy = ref(false)
+const authorizationBusy = computed(() => memberAuthorizationBusy.value || activeCreate.value !== null)
 const authorizationPanelHeld = ref(false)
 const authorizationDetached = ref(false)
 const authorizationOutcomeText = ref('')
@@ -1999,6 +2033,56 @@ const foreignAuthorizationReceipt = ref(false)
 const submittedRequest = ref<AdminAuthorizationRequest | null>(null)
 let authorizationFaultCode = ''
 let authorizationVerifyingToken: MemberToken | null = null
+
+function definiteAuthorizationRefusal(code: string): string | null {
+  if (code === 'USER_ACCESS_OUTCOME_UNKNOWN') return null
+  return adminAccessRefusalMessage({ code })
+}
+
+type AuthorizationFaultBinding = {
+  userId: string
+  operationId: number
+  code: string
+}
+
+const authorizationFaultSerial = ref(0)
+const authorizationFaultBinding = ref<AuthorizationFaultBinding | null>(null)
+
+function clearAuthorizationFaultBinding(): void {
+  authorizationFaultSerial.value += 1
+  authorizationFaultBinding.value = null
+}
+
+function beginAuthorizationFaultScope(): void {
+  clearAuthorizationFaultBinding()
+}
+
+function dropAuthorizationFaultBinding(operationId: number, userId: string): void {
+  if (operationId !== authorizationFaultSerial.value || userId !== selectedUserId.value.trim()) return
+  clearAuthorizationFaultBinding()
+}
+
+function rememberAuthorizationFault(operationId: number, userId: string, code: string): void {
+  if (operationId !== authorizationFaultSerial.value || userId !== selectedUserId.value.trim()) return
+  if (!code) {
+    authorizationFaultBinding.value = null
+    return
+  }
+  authorizationFaultBinding.value = { userId, operationId, code }
+}
+
+function boundAuthorizationFaultCode(): string {
+  const current = authorizationFaultBinding.value
+  if (!current) return ''
+  if (current.userId !== selectedUserId.value.trim() || current.operationId !== authorizationFaultSerial.value) return ''
+  return current.code
+}
+
+function authorizationContextCurrent(operationId: number, userId: string, principalId: string): boolean {
+  return operationId === authorizationFaultSerial.value
+    && userId === selectedUserId.value.trim()
+    && principalId === currentPrincipalId()
+}
 
 function currentPrincipalId(): string {
   const reader = auth.getCurrentUser
@@ -2015,20 +2099,36 @@ async function authorizationTransport(
   request: AdminAuthorizationTransportRequest,
 ): Promise<AdminAuthorizationTransportResponse> {
   const token = currentMemberToken()
-  const response = await apiFetch(request.path, {
-    method: request.method,
-    body: request.body === undefined ? undefined : JSON.stringify(request.body),
-    signal: request.signal,
-  })
-  const body = await readJson(response)
-  if (
-    request.method === 'POST'
-    && (response.status === 400 || response.status === 403 || response.status === 404 || response.status === 409 || response.status >= 500)
-    && memberTokenCurrent(token)
-  ) {
-    authorizationFaultCode = readErrorCode(body)
+  const operationId = authorizationFaultSerial.value
+  const userId = selectedUserId.value.trim()
+  const principalId = currentPrincipalId()
+  try {
+    const response = await apiFetch(request.path, {
+      method: request.method,
+      body: request.body === undefined ? undefined : JSON.stringify(request.body),
+      signal: request.signal,
+    })
+    const body = await readJson(response)
+    // An expired reply belongs to an earlier operation and writes nothing.
+    if (!memberTokenCurrent(token) || !authorizationContextCurrent(operationId, userId, principalId)) {
+      return { status: response.status, body }
+    }
+    if (request.method === 'GET') {
+      dropAuthorizationFaultBinding(operationId, userId)
+    } else if (
+      request.method === 'POST'
+      && (response.status === 400 || response.status === 403 || response.status === 404 || response.status === 409 || response.status >= 500)
+    ) {
+      authorizationFaultCode = readErrorCode(body)
+      rememberAuthorizationFault(operationId, userId, authorizationFaultCode)
+    }
+    return { status: response.status, body }
+  } catch (error) {
+    if (memberTokenCurrent(token) && authorizationContextCurrent(operationId, userId, principalId)) {
+      dropAuthorizationFaultBinding(operationId, userId)
+    }
+    throw error
   }
-  return { status: response.status, body }
 }
 
 const authorizationOperation = useAdminAuthorizationOperation({
@@ -2129,29 +2229,68 @@ const profileDraftPosition = ref('')
 const profileDraftHireDate = ref('')
 const appliedUserNavigationKey = ref('')
 const createUserRuleHints = getCreateUserRuleHints('zh')
-const createForm = ref<CreateUserForm>({
-  name: '',
-  email: '',
-  username: '',
-  mobile: '',
-  employeeNo: '',
-  department: '',
-  position: '',
-  hireDate: '',
-  attendanceGroupId: '',
-  defaultShiftId: '',
-  defaultShiftStartDate: '',
-  attendanceOrgId: '',
-  password: '',
-  presetId: '',
-  role: 'user',
-  roleId: '',
-  isActive: true,
-})
+function emptyCreateForm(): CreateUserForm {
+  return {
+    name: '',
+    email: '',
+    username: '',
+    mobile: '',
+    employeeNo: '',
+    department: '',
+    position: '',
+    hireDate: '',
+    attendanceGroupId: '',
+    defaultShiftId: '',
+    defaultShiftStartDate: '',
+    attendanceOrgId: '',
+    password: '',
+    presetId: '',
+    role: 'user',
+    roleId: '',
+    isActive: true,
+  }
+}
+const createForm = ref(emptyCreateForm())
+const unverifiedInviteMembership = computed(() =>
+  Boolean(createForm.value.attendanceOrgId) && !attendanceOrgOptions.value.includes(createForm.value.attendanceOrgId),
+)
 const selectedPreset = computed(() => accessPresets.value.find((preset) => preset.id === createForm.value.presetId) || null)
+// An unconfigured ordinary invite can use the existing self-service preset. An explicit
+// preset/role wins, and a locally broadened role must never become an automatic grant.
+const employeeAttendancePreset = computed(() => {
+  const form = createForm.value
+  if (form.role !== 'user' || (form.presetId && form.presetId !== 'attendance-employee')
+    || (form.roleId && form.roleId !== 'attendance_employee')) return null
+  const preset = accessPresets.value.find(item => item.id === 'attendance-employee')
+  const role = catalogRole('attendance_employee')
+  const selfPermissions = ['attendance:read', 'attendance:write']
+  if (preset?.role !== 'user' || preset.roleId !== 'attendance_employee' || !role
+    || !Array.isArray(role.permissions) || !Array.isArray(preset.permissions)
+    || !selfPermissions.every(code => preset.permissions.includes(code))
+    || ![...role.permissions, ...preset.permissions].every(code => selfPermissions.includes(code))) return null
+  return preset
+})
+const employeeAttendanceEnabled = computed(() => attendanceSetupReady.value
+  && namespaceAdmissionCapability.value === 'ready'
+  && (employeeAttendanceChoice.value ?? Boolean(employeeAttendancePreset.value)))
+const inviteGrantPreset = computed(() => selectedPreset.value
+  ?? (employeeAttendanceEnabled.value ? employeeAttendancePreset.value : null))
+const inviteGrantRoleId = computed(() => createForm.value.roleId.trim() || inviteGrantPreset.value?.roleId || '')
 const createAdmissionOffer = computed(() => offeredCreateNamespaces())
+const attendancePluginOfferBlocked = computed(() => {
+  const preset = selectedPreset.value
+  const roleId = createForm.value.roleId.trim()
+  const attendanceSelection = preset?.productMode === 'attendance'
+    || preset?.id.startsWith('attendance-') === true
+    || roleId.startsWith('attendance_')
+  return attendanceSelection && !createAdmissionOffer.value.namespaces.includes('attendance')
+})
 const presetInheritedPreview = computed(() => presetInheritedState())
 const attendanceOrgHint = computed(() => {
+  if (unverifiedInviteMembership.value) {
+    if (attendanceOrgOptionsLoading.value) return '正在核对已选所属组织。'
+    return '暂时无法确认已选所属组织，请重新选择或清除组织后再创建。'
+  }
   if (attendanceOrgOptionsFailed.value) return '组织列表暂不可用；不指定组织时不会写入组织归属。'
   if (!attendanceOrgOptionsLoading.value && attendanceOrgOptions.value.length === 0) {
     return '当前账号没有可选的组织；不指定组织时不会写入组织归属。'
@@ -2336,7 +2475,12 @@ const dialogPhase = computed<AdminAuthorizationOperationPhase | undefined>(() =>
   const draft = authorizationDraft.value
   if (!draft || draft.kind === 'create-user') return undefined
   if (authorizationDetached.value) return 'committed'
-  return authorizationOperation.phase.value
+  const phase = authorizationOperation.phase.value
+  if (
+    definiteAuthorizationRefusal(boundAuthorizationFaultCode())
+    && (phase === 'pending' || phase === 'unverified_no_read')
+  ) return 'validation_failed'
+  return phase
 })
 const dialogImpact = computed<ReadableAuthorizationImpact | null>(() => {
   if (!dialogPhase.value) return null
@@ -2800,12 +2944,12 @@ function memberTokenCurrent(token: MemberToken): boolean {
 
 function claimMemberBusy(token: MemberToken): void {
   busyToken = token
-  busy.value = true
+  managementBusy.value = true
 }
 
 function releaseMemberBusy(token: MemberToken): void {
   if (!busyToken || busyToken.generation !== token.generation || busyToken.userId !== token.userId) return
-  busy.value = false
+  managementBusy.value = false
   busyToken = null
 }
 
@@ -2895,7 +3039,7 @@ function resetMemberScopedState(): void {
   inviteRecords.value = []
   userAccessReadGeneration.value = nextAccessReadGeneration(userAccessReadGeneration.value)
   if (busyToken && !memberTokenCurrent(busyToken)) {
-    busy.value = false
+    managementBusy.value = false
     busyToken = null
   }
   if (statusScope === 'member' && statusMemberId !== selectedUserId.value) {
@@ -3338,18 +3482,109 @@ function formatShiftOptionTime(shift: AttendanceShiftOption): string {
   return ` · ${shift.workStartTime}-${shift.workEndTime}`
 }
 
-async function loadAttendanceOnboardingOptions(): Promise<void> {
+function captureInviteSession() {
+  const signature = readAuthSessionSignature()
+  const token = readStoredToken()
+  const claims = token ? parseJwtPayload(token) : null
+  const actor = claims?.sub ?? claims?.userId ?? claims?.id ?? token
+  let headers: Record<string, string> | null = null
+  if (signature !== 'invalid' && token) {
+    try { headers = authHeaders() } catch { /* An organization switch may still be publishing. */ }
+  }
+  return { signature, actor, headers }
+}
+
+type InviteSession = ReturnType<typeof captureInviteSession>
+type InviteCreation = { session: InviteSession; readbacks: AbortController; createdUserId: string | null }
+
+function sameInviteSession(left: InviteSession, right: InviteSession): boolean {
+  // An ordinary session can update its tenant hint without issuing a new token.
+  // Explicit sessions also carry a switch epoch, including when returning to the first org.
+  return left.signature === right.signature && left.headers?.Authorization === right.headers?.Authorization
+    && left.headers?.['x-tenant-id'] === right.headers?.['x-tenant-id']
+}
+
+function inviteStillCurrent(session: InviteSession): boolean {
+  return !inviteDisposed && session === inviteSession && session.headers !== null
+    && sameInviteSession(session, captureInviteSession())
+}
+
+function checkInviteRequest(session: InviteSession) {
+  return (headers: Headers): void => {
+    if (!inviteStillCurrent(session) || headers.get('authorization') !== session.headers?.Authorization
+      || headers.get('x-tenant-id') !== (session.headers?.['x-tenant-id'] ?? null)) {
+      throw new Error('邀请会话已更改，请重新确认。')
+    }
+  }
+}
+
+function syncInviteSession(): boolean {
+  if (inviteDisposed) return false
+  const current = captureInviteSession()
+  if (sameInviteSession(inviteSession, current)) return current.headers !== null
+  const pending = activeCreate.value
+  inviteSession = current
+  if (pending) {
+    activeCreate.value = null
+    pending.readbacks.abort()
+    if (pending.createdUserId && selectedUserId.value === pending.createdUserId) clearStaleUserSelection()
+  }
+  attendanceSetupReady.value = false
+  employeeAttendanceChoice.value = null
+  attendanceGroups.value = []
+  attendanceShifts.value = []
+  attendanceOrgOptions.value = []
+  attendanceSetupLoadError.value = ''
+  attendanceOrgOptionsFailed.value = false
+  attendanceSetupLoading.value = false
+  attendanceOrgOptionsLoading.value = false
+  const hadConfirmation = authorizationDraft.value?.kind === 'create-user'
+  if (hadConfirmation) clearAuthorization()
+  if (pending) {
+    setStatus(pending.createdUserId ? '已在原企业创建成员，请返回原企业查看。' : '上次邀请已发出，请在原企业核对邀请结果。')
+  } else if (hadConfirmation || createForm.value.attendanceGroupId || createForm.value.defaultShiftId) {
+    setStatus('会话已变更，请重新核对邀请中的考勤安排。')
+  }
+  createForm.value.attendanceGroupId = ''
+  createForm.value.defaultShiftId = ''
+  createForm.value.defaultShiftStartDate = ''
+  createdTemporaryPassword.value = ''
+  createdInviteMessage.value = ''
+  createdOnboarding.value = null
+  createdAttendanceResult.value = ''
+  createdAttendanceOnboardingTarget.value = null
+  // Keep the same admin's explicit membership choice through the switch barrier.
+  // A different account (or sign-out) starts a fresh invitation.
+  if (inviteSession.signature !== 'invalid') {
+    if (inviteSession.actor !== inviteActor) {
+      createForm.value = emptyCreateForm()
+      createAdmissionNamespaces.value = []
+    }
+    inviteActor = inviteSession.actor
+  }
+  if (inviteSession.headers) {
+    void loadAttendanceOnboardingOptions(inviteSession)
+    void loadAttendanceOrgOptions(inviteSession)
+  }
+  // A click that discovered this change belonged to the previous form.
+  return false
+}
+
+async function loadAttendanceOnboardingOptions(session: InviteSession): Promise<void> {
+  if (!inviteStillCurrent(session)) return
   attendanceSetupLoading.value = true
+  attendanceSetupReady.value = false
   attendanceSetupLoadError.value = ''
   try {
     const [groupsResponse, shiftsResponse] = await Promise.all([
-      apiFetch('/api/attendance/groups?page=1&pageSize=100'),
-      apiFetch('/api/attendance/shifts?page=1&pageSize=100'),
+      apiFetch('/api/attendance/groups?page=1&pageSize=100', { assertSession: checkInviteRequest(session) }),
+      apiFetch('/api/attendance/shifts?page=1&pageSize=100', { assertSession: checkInviteRequest(session) }),
     ])
     const [groupsPayload, shiftsPayload] = await Promise.all([
       readJson(groupsResponse),
       readJson(shiftsResponse),
     ])
+    if (!inviteStillCurrent(session)) return
     if (!groupsResponse.ok || groupsPayload.ok !== true) {
       throw new Error(String((groupsPayload.error as Record<string, unknown> | undefined)?.message || '加载考勤组失败'))
     }
@@ -3359,12 +3594,14 @@ async function loadAttendanceOnboardingOptions(): Promise<void> {
 
     attendanceGroups.value = normalizeAttendanceGroupOptions(groupsPayload)
     attendanceShifts.value = normalizeAttendanceShiftOptions(shiftsPayload)
+    attendanceSetupReady.value = true
   } catch {
+    if (!inviteStillCurrent(session)) return
     attendanceGroups.value = []
     attendanceShifts.value = []
-    attendanceSetupLoadError.value = '考勤配置选项暂不可用，可创建后从下一步进入考勤管理配置。'
+    attendanceSetupLoadError.value = '考勤配置选项暂不可用，暂不能在本次邀请中开通员工考勤。可创建后从下一步进入考勤管理配置。'
   } finally {
-    attendanceSetupLoading.value = false
+    if (inviteStillCurrent(session)) attendanceSetupLoading.value = false
   }
 }
 
@@ -3377,21 +3614,24 @@ function normalizeAttendanceOrgOptions(payload: Record<string, unknown>): string
   return Array.from(new Set(normalized))
 }
 
-async function loadAttendanceOrgOptions(): Promise<void> {
+async function loadAttendanceOrgOptions(session: InviteSession): Promise<void> {
+  if (!inviteStillCurrent(session)) return
   attendanceOrgOptionsLoading.value = true
   attendanceOrgOptionsFailed.value = false
   try {
-    const response = await apiFetch('/api/auth/session-orgs')
+    const response = await apiFetch('/api/auth/session-orgs', { assertSession: checkInviteRequest(session) })
     const payload = await readJson(response)
+    if (!inviteStillCurrent(session)) return
     const options = response.ok ? normalizeAttendanceOrgOptions(payload) : null
     if (!options) throw new Error('SESSION_ORGS_UNAVAILABLE')
     attendanceOrgOptions.value = options
   } catch {
+    if (!inviteStillCurrent(session)) return
     attendanceOrgOptions.value = []
     attendanceOrgOptionsFailed.value = true
   } finally {
-    // Loaded once at mount; the response's currentOrgId is deliberately ignored (never a default).
-    attendanceOrgOptionsLoading.value = false
+    // currentOrgId is deliberately ignored: membership is always an explicit choice.
+    if (inviteStillCurrent(session)) attendanceOrgOptionsLoading.value = false
   }
 }
 
@@ -3499,7 +3739,7 @@ async function fetchUserListPage(pageNumber: number, size: number, withMeta: boo
   const response = await apiFetch(`/api/admin/users?${params.toString()}`)
   const payload = await readJson(response)
   if (!response.ok || payload.ok !== true) {
-    throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载用户失败'))
+    throw new Error(displayedApiError(payload, '加载用户失败'))
   }
   const data = payload.data as {
     items?: ManagedUser[]
@@ -3541,16 +3781,40 @@ async function collectFilteredUsers(version = selectionFilterVersion): Promise<M
   return collected
 }
 
-async function loadUsers(): Promise<void> {
+function inviteReadbackCurrent(creation?: InviteCreation): boolean {
+  return !creation || (!creation.readbacks.signal.aborted && inviteStillCurrent(creation.session))
+}
+
+function fetchMemberRead(path: string, creation?: InviteCreation): Promise<Response> {
+  if (!creation) return apiFetch(path)
+  return apiFetch(path, { assertSession: checkInviteRequest(creation.session), signal: creation.readbacks.signal })
+}
+
+// A switched-away create can release its own spinner before the response body settles.
+// Each reader's release function already checks that a newer reader hasn't taken ownership.
+function finishMemberRead(creation: InviteCreation | undefined, release: () => void): () => void {
+  const signal = creation?.readbacks.signal
+  signal?.addEventListener('abort', release, { once: true })
+  return () => {
+    signal?.removeEventListener('abort', release)
+    release()
+  }
+}
+
+async function loadUsers(creation?: InviteCreation): Promise<void> {
+  if (!inviteReadbackCurrent(creation)) return
   const generation = ++userListGeneration
   loading.value = true
+  const finish = finishMemberRead(creation, () => {
+    if (generation === userListGeneration) loading.value = false
+  })
   try {
     const params = buildUserListParams(page.value, pageSize, true)
-    const response = await apiFetch(`/api/admin/users?${params.toString()}`)
+    const response = await fetchMemberRead(`/api/admin/users?${params.toString()}`, creation)
     const payload = await readJson(response)
-    if (generation !== userListGeneration) return
+    if (generation !== userListGeneration || !inviteReadbackCurrent(creation)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载用户失败'))
+      throw new Error(displayedApiError(payload, '加载用户失败'))
     }
     const data = payload.data as {
       items?: ManagedUser[]
@@ -3572,6 +3836,9 @@ async function loadUsers(): Promise<void> {
 
     const retainId = retainedSelectionId.value
     retainedSelectionId.value = ''
+    // Creation explicitly opened the new member. Only a navigation-driven refresh should
+    // reopen the member from the existing URL and issue that member's detail reads.
+    if (creation) return
     const requestedId = userNavigation.value.userId.trim()
     if (requestedId) {
       const requestedUser = users.value.find((item) => item.id === requestedId)
@@ -3592,7 +3859,7 @@ async function loadUsers(): Promise<void> {
       clearStaleUserSelection()
     }
   } catch (error) {
-    if (generation !== userListGeneration) return
+    if (generation !== userListGeneration || !inviteReadbackCurrent(creation)) return
     if (admissionFilterNamespace.value && admissionFilterStatus.value) {
       users.value = []
       userTotal.value = 0
@@ -3601,7 +3868,7 @@ async function loadUsers(): Promise<void> {
     }
     setStatus(error instanceof Error ? error.message : '加载用户失败', 'error')
   } finally {
-    if (generation === userListGeneration) loading.value = false
+    finish()
   }
 }
 
@@ -3610,7 +3877,7 @@ async function loadRoles(): Promise<void> {
     const response = await apiFetch('/api/admin/roles')
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载角色失败'))
+      throw new Error(displayedApiError(payload, '加载角色失败'))
     }
 
     const data = payload.data as { items?: RoleCatalogItem[] } | undefined
@@ -3627,7 +3894,7 @@ async function loadAccessPresets(): Promise<void> {
     const response = await apiFetch(`/api/admin/access-presets${params.size ? `?${params.toString()}` : ''}`)
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载访问预设失败'))
+      throw new Error(displayedApiError(payload, '加载访问预设失败'))
     }
 
     const data = payload.data as { items?: AccessPreset[] } | undefined
@@ -3639,19 +3906,22 @@ async function loadAccessPresets(): Promise<void> {
   }
 }
 
-async function loadInviteRecords(userId?: string): Promise<void> {
+async function loadInviteRecords(userId?: string, creation?: InviteCreation): Promise<void> {
+  if (!inviteReadbackCurrent(creation)) return
   const token: MemberToken | null = userId
     ? { userId, generation: userAccessReadGeneration.value }
     : null
   const ownedSerial = ++inviteReadSerial
   loadingInvites.value = true
+  const finish = finishMemberRead(creation, () => releaseOwnedLoading(loadingInvites, ownedSerial, inviteReadSerial, token))
   try {
     const params = new URLSearchParams({ page: '1', pageSize: '10' })
     if (userId) params.set('userId', userId)
-    const response = await apiFetch(`/api/admin/invites?${params.toString()}`)
+    const response = await fetchMemberRead(`/api/admin/invites?${params.toString()}`, creation)
     const payload = await readJson(response)
+    if (!inviteReadbackCurrent(creation)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载邀请记录失败'))
+      throw new Error(displayedApiError(payload, '加载邀请记录失败'))
     }
 
     const data = payload.data as { items?: Array<Record<string, unknown>> } | undefined
@@ -3675,12 +3945,13 @@ async function loadInviteRecords(userId?: string): Promise<void> {
         }))
       : []
   } catch (error) {
+    if (!inviteReadbackCurrent(creation)) return
     if (token && !memberTokenCurrent(token)) return
     const message = error instanceof Error ? error.message : '加载邀请记录失败'
     if (token) setMemberStatus(token, message, 'error')
     else setStatus(message, 'error')
   } finally {
-    releaseOwnedLoading(loadingInvites, ownedSerial, inviteReadSerial, token)
+    finish()
   }
 }
 
@@ -3697,7 +3968,7 @@ async function loadUserSessions(userId?: string): Promise<void> {
     const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/sessions`)
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载用户会话失败'))
+      throw new Error(displayedApiError(payload, '加载用户会话失败'))
     }
 
     const data = payload.data as { items?: Array<Record<string, unknown>> } | undefined
@@ -3728,7 +3999,7 @@ async function fetchUserAccessOrThrow(userId: string): Promise<UserAccess> {
   const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/access`)
   const payload = await readJson(response)
   if (!response.ok || payload.ok !== true) {
-    throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '加载用户权限失败'))
+    throw new Error(displayedApiError(payload, '加载用户权限失败'))
   }
   return payload.data as UserAccess
 }
@@ -3837,7 +4108,8 @@ async function loadDingTalkAccess(userId?: string): Promise<void> {
   }
 }
 
-async function loadMemberAdmission(userId?: string): Promise<void> {
+async function loadMemberAdmission(userId?: string, creation?: InviteCreation): Promise<void> {
+  if (!inviteReadbackCurrent(creation)) return
   if (!userId) {
     memberAdmission.value = null
     memberAdmissionLoadFailure.value = null
@@ -3847,31 +4119,37 @@ async function loadMemberAdmission(userId?: string): Promise<void> {
   const ownedSerial = ++admissionReadSerial
 
   loadingAdmission.value = true
+  const finish = finishMemberRead(creation, () => releaseOwnedLoading(loadingAdmission, ownedSerial, admissionReadSerial, token))
   try {
-    const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/member-admission`)
+    const response = await fetchMemberRead(`/api/admin/users/${encodeURIComponent(userId)}/member-admission`, creation)
     const payload = await readJson(response)
     // A late answer, including one from the first visit in A → B → A, must not overwrite the panel.
-    if (!memberTokenCurrent(token)) return
+    if (!memberTokenCurrent(token) || !inviteReadbackCurrent(creation)) return
     if (!response.ok || payload.ok !== true) {
       memberAdmission.value = null
       memberAdmissionLoadFailure.value = readSidePanelLoadFailure(payload)
       return
     }
 
-    const admission = memberAdmissionFromData(payload.data as Record<string, unknown> | undefined)
+    const data = payload.data as Record<string, unknown> | undefined
+    const admission = memberAdmissionFromData(data)
     if (admission.userId !== token.userId) {
       memberAdmission.value = null
       memberAdmissionLoadFailure.value = { correlationId: null }
       return
     }
     memberAdmission.value = admission
+    if (creation && Array.isArray(data?.namespaceAdmissions) && data.namespaceAdmissions.length === admission.namespaceAdmissions.length) {
+      const active = admission.namespaceAdmissions.some(item => item.namespace === 'attendance' && item.effective)
+      createdAttendanceResult.value = active ? '账号已创建，员工考勤已开通。' : '账号已创建，员工考勤未开通。'
+    }
     memberAdmissionLoadFailure.value = null
   } catch {
-    if (!memberTokenCurrent(token)) return
+    if (!memberTokenCurrent(token) || !inviteReadbackCurrent(creation)) return
     memberAdmission.value = null
     memberAdmissionLoadFailure.value = { correlationId: null }
   } finally {
-    releaseOwnedLoading(loadingAdmission, ownedSerial, admissionReadSerial, token)
+    finish()
   }
 }
 
@@ -3916,6 +4194,8 @@ function describeJoinDefaultOrgFailure(result: Extract<JoinDefaultOrgResult, { o
     return JOIN_DEFAULT_ORG_CONFLICT_MESSAGES[result.code]
   }
   if (result.status === 404 && result.code === 'DIRECTORY_LOCAL_NOT_FOUND') return JOIN_DEFAULT_ORG_USER_GONE
+  const shared = adminAccessRefusalMessage({ code: result.code })
+  if (shared) return shared
   return JOIN_DEFAULT_ORG_FAILURE
 }
 
@@ -4009,36 +4289,78 @@ function addUniqueNamespaces(target: string[], values: readonly string[]): void 
   }
 }
 
+function contributeReportedOrImplied(
+  source: object,
+  roleId: string,
+  permissionCodes: readonly unknown[],
+  missingNote: string,
+  namespaces: string[],
+  notes: string[],
+): boolean {
+  const implied = namespacesImpliedByGrant(roleId, permissionCodes)
+  const reported = Object.prototype.hasOwnProperty.call(source, 'admissionNamespaces')
+    ? readAdmissionNamespaceFact((source as { admissionNamespaces?: unknown }).admissionNamespaces)
+    : { known: false, namespaces: [] as string[] }
+  if (!reported.known) {
+    if (implied.length === 0) notes.push(missingNote)
+    else addUniqueNamespaces(namespaces, implied)
+    return implied.length > 0
+  }
+  if (reported.namespaces.length > 0) {
+    addUniqueNamespaces(namespaces, reported.namespaces)
+    return false
+  }
+  if (implied.length === 0) return false
+  addUniqueNamespaces(namespaces, implied)
+  return true
+}
+
 function offeredCreateNamespaces(): { namespaces: string[]; notes: string[] } {
   const namespaces: string[] = []
   const notes: string[] = []
-  const preset = selectedPreset.value
+  let implied = false
+  const preset = selectedPreset.value ?? employeeAttendancePreset.value
   if (preset) {
-    if (!Object.prototype.hasOwnProperty.call(preset, 'admissionNamespaces')) {
-      notes.push('所选预设没有报告可开通的插件范围。未列出的范围不会自动开通。')
-    } else {
-      const fact = readAdmissionNamespaceFact(preset.admissionNamespaces)
-      if (!fact.known) notes.push('所选预设没有报告可开通的插件范围。未列出的范围不会自动开通。')
-      else addUniqueNamespaces(namespaces, fact.namespaces)
-    }
+    implied = contributeReportedOrImplied(
+      preset,
+      preset.roleId || '',
+      Array.isArray(preset.permissions) ? preset.permissions : [],
+      '所选预设没有报告可开通的插件范围。未列出的范围不会自动开通。',
+      namespaces,
+      notes,
+    ) || implied
   }
   const roleId = createForm.value.roleId.trim()
   if (roleId) {
     const role = catalogRole(roleId)
     if (!role) notes.push('所选角色没有出现在角色目录里，不能列出它会开通的插件范围。')
-    else if (!Object.prototype.hasOwnProperty.call(role, 'admissionNamespaces')) {
-      notes.push('所选角色没有报告可开通的插件范围。未列出的范围不会自动开通。')
-    } else {
-      const fact = readAdmissionNamespaceFact(role.admissionNamespaces)
-      if (!fact.known) notes.push('所选角色没有报告可开通的插件范围。未列出的范围不会自动开通。')
-      else addUniqueNamespaces(namespaces, fact.namespaces)
+    else {
+      implied = contributeReportedOrImplied(
+        role,
+        role.id,
+        Array.isArray(role.permissions) ? role.permissions : [],
+        '所选角色没有报告可开通的插件范围。未列出的范围不会自动开通。',
+        namespaces,
+        notes,
+      ) || implied
     }
+  }
+  if (implied) {
+    notes.push('目录没有列出插件范围，下列选项是按权限码整理的。创建时会再核对，核对不过不会创建账号。')
   }
   return { namespaces, notes }
 }
 
+function admissionNamespaceTitle(namespace: string): string {
+  return presentAdmissionNamespace(namespace).title
+}
+
+function admissionNamespaceDetail(namespace: string): string {
+  return presentAdmissionNamespace(namespace).detail
+}
+
 function presetInheritedState(): { known: boolean; codes: string[] } {
-  const roleId = createForm.value.roleId.trim()
+  const roleId = inviteGrantRoleId.value
   if (!roleId) return { known: true, codes: [] }
   const role = catalogRole(roleId)
   if (!role) return { known: false, codes: [] }
@@ -4047,7 +4369,9 @@ function presetInheritedState(): { known: boolean; codes: string[] } {
 
 function checkedCreateNamespaces(): string[] {
   const allowed = new Set(offeredCreateNamespaces().namespaces)
-  return createAdmissionNamespaces.value.filter((namespace) => allowed.has(namespace))
+  const checked = createAdmissionNamespaces.value.filter(namespace => namespace !== 'attendance' && allowed.has(namespace))
+  if (allowed.has('attendance') && employeeAttendanceEnabled.value) checked.push('attendance')
+  return checked
 }
 
 function buildCreateRequestBody(): Record<string, unknown> {
@@ -4065,9 +4389,9 @@ function buildCreateRequestBody(): Record<string, unknown> {
     defaultShiftStartDate: createForm.value.defaultShiftStartDate || undefined,
     attendanceOrgId: createForm.value.attendanceOrgId || undefined,
     password: createForm.value.password || undefined,
-    presetId: createForm.value.presetId || undefined,
+    presetId: inviteGrantPreset.value?.id || undefined,
     role: createForm.value.role || undefined,
-    roleId: createForm.value.roleId || undefined,
+    roleId: inviteGrantRoleId.value || undefined,
     isActive: createForm.value.isActive,
     admissionNamespaces: checkedCreateNamespaces(),
   }
@@ -4075,13 +4399,13 @@ function buildCreateRequestBody(): Record<string, unknown> {
 
 function buildLiveCreateDraft(): AdminAuthorizationDraft {
   const inherited = presetInheritedState()
-  const roleId = createForm.value.roleId.trim()
+  const roleId = inviteGrantRoleId.value
   const role = roleId ? catalogRole(roleId) : undefined
   return buildCreateUserAuthorization({
     targetName: createForm.value.name || createForm.value.username || createForm.value.email || '新用户',
     roleId,
     roleName: role ? role.name : (roleId || '不分配角色'),
-    directPermissionCodes: selectedPreset.value?.permissions || [],
+    directPermissionCodes: inviteGrantPreset.value?.permissions || [],
     inheritedPermissionCodes: inherited.codes,
     inheritedKnown: inherited.known,
     admissionNamespaces: checkedCreateNamespaces(),
@@ -4166,8 +4490,25 @@ function readErrorCode(payload: Record<string, unknown>): string {
   return typeof payload.code === 'string' ? payload.code : ''
 }
 
+function displayedApiError(payload: unknown, fallback: string): string {
+  const shared = adminAccessRefusalMessage(payload)
+  if (shared) return shared
+  const error = payload && typeof payload === 'object'
+    ? (payload as Record<string, unknown>).error
+    : undefined
+  return String((error as Record<string, unknown> | undefined)?.message || fallback)
+}
+
+function batchResultMessage(item: Record<string, unknown>): string {
+  return adminAccessRefusalMessage(item) || (typeof item.message === 'string' ? item.message : '')
+}
+
 function toggleCreateAdmission(namespace: string, event: Event): void {
   const checked = event.target instanceof HTMLInputElement && event.target.checked
+  if (namespace === 'attendance') {
+    employeeAttendanceChoice.value = checked
+    return
+  }
   const current = new Set(createAdmissionNamespaces.value)
   if (checked) current.add(namespace)
   else current.delete(namespace)
@@ -4175,6 +4516,7 @@ function toggleCreateAdmission(namespace: string, event: Event): void {
 }
 
 function requestCreateUser(): void {
+  if (!syncInviteSession() || unverifiedInviteMembership.value) return
   if (busy.value || authorizationBusy.value) return
   if (namespaceAdmissionCapability.value !== 'ready') {
     setStatus('当前服务还不能按你的选择开通插件使用，已暂停创建，避免创建时自动开通。请重试加载。', 'error')
@@ -4304,7 +4646,7 @@ async function readMemberAdmissionOrThrow(userId: string): Promise<MemberAdmissi
   const response = await apiFetch(`/api/admin/users/${encodeURIComponent(userId)}/member-admission`)
   const payload = await readJson(response)
   if (!response.ok || payload.ok !== true) {
-    throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '成员准入回读失败'))
+    throw new Error(displayedApiError(payload, '成员准入回读失败'))
   }
   return memberAdmissionFromData(payload.data as Record<string, unknown> | undefined)
 }
@@ -4331,7 +4673,7 @@ async function updateDingTalkGrant(enabled: boolean): Promise<void> {
     const payload = await readJson(response)
     if (!memberTokenCurrent(token)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '更新钉钉登录状态失败'))
+      throw new Error(displayedApiError(payload, '更新钉钉登录状态失败'))
     }
     if (!dingTalkPayloadMatches(payload.data, token.userId)) {
       setMemberStatus(token, '更新钉钉登录状态失败', 'error')
@@ -4369,7 +4711,7 @@ async function bulkUpdateDingTalkGrants(enabled: boolean): Promise<void> {
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '批量更新钉钉扫码失败'))
+      throw new Error(displayedApiError(payload, '批量更新钉钉扫码失败'))
     }
 
     await loadUsers()
@@ -4405,7 +4747,7 @@ async function bulkDisableMissingOpenIdDingTalkGrants(): Promise<void> {
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '批量关闭缺 OpenID 钉钉扫码失败'))
+      throw new Error(displayedApiError(payload, '批量关闭缺 OpenID 钉钉扫码失败'))
     }
 
     await loadUsers()
@@ -4474,7 +4816,7 @@ async function submitBulkNamespaceEnable(): Promise<void> {
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '批量更新插件使用失败'))
+      throw new Error(displayedApiError(payload, '批量更新插件使用失败'))
     }
     const mismatches: string[] = []
     let detailAdmission: MemberAdmission | null = null
@@ -4535,7 +4877,7 @@ async function bulkUpdateNamespaceAdmissions(enabled: boolean): Promise<void> {
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '批量更新插件使用失败'))
+      throw new Error(displayedApiError(payload, '批量更新插件使用失败'))
     }
 
     await loadUsers()
@@ -4572,27 +4914,34 @@ function buildAttendanceAdminSectionLocation(sectionId: string): string {
   return `/attendance?${params.toString()}`
 }
 
-async function commitCreateUser(draft: AdminAuthorizationDraft): Promise<void> {
+async function commitCreateUser(draft: AdminAuthorizationDraft, creation: InviteCreation): Promise<void> {
+  const { session } = creation
   createdTemporaryPassword.value = ''
   createdInviteMessage.value = ''
   createdOnboarding.value = null
+  createdAttendanceResult.value = ''
   createdAttendanceOnboardingTarget.value = null
   try {
     const response = await apiFetch('/api/admin/users', {
       method: 'POST',
       body: JSON.stringify(draft.createPayload || {}),
+      assertSession: checkInviteRequest(session),
     })
     const payload = await readJson(response)
+    if (!inviteStillCurrent(session)) return
     if (!response.ok || payload.ok !== true) {
       const errorPayload = payload.error as Record<string, unknown> | undefined
       // Known validation codes render Chinese copy; anything else keeps the server message.
       const localizedError = describeCreateUserError(errorPayload, 'zh')
       if (localizedError) throw new Error(localizedError)
+      const shared = adminAccessRefusalMessage(errorPayload)
+      if (shared) throw new Error(shared)
       const detailText = Array.isArray(errorPayload?.details) ? `：${(errorPayload?.details as string[]).join('；')}` : ''
       throw new Error(String(errorPayload?.message || '创建用户失败') + detailText)
     }
 
     access.value = payload.data as UserAccess
+    creation.createdUserId = access.value.user.id
     syncProfileDraftFromAccess()
     selectedUserId.value = access.value.user.id
     retainedSelectionId.value = access.value.user.id
@@ -4601,43 +4950,27 @@ async function commitCreateUser(draft: AdminAuthorizationDraft): Promise<void> {
     createdOnboarding.value = ((payload.data as Record<string, unknown>).onboarding as OnboardingPacket | undefined) || null
     createdInviteMessage.value = String(createdOnboarding.value?.inviteMessage || '')
     createdAttendanceOnboardingTarget.value = buildAttendanceOnboardingTarget(access.value.user)
-    createForm.value = {
-      name: '',
-      email: '',
-      username: '',
-      mobile: '',
-      employeeNo: '',
-      department: '',
-      position: '',
-      hireDate: '',
-      attendanceGroupId: '',
-      defaultShiftId: '',
-      defaultShiftStartDate: '',
-      attendanceOrgId: '',
-      password: '',
-      presetId: '',
-      role: 'user',
-      roleId: '',
-      isActive: true,
-    }
+    createdAttendanceResult.value = '账号已创建，考勤开通结果待核对。'
+    createForm.value = emptyCreateForm()
     createAdmissionNamespaces.value = []
+    employeeAttendanceChoice.value = null
     presetModeFilter.value = ''
-    await Promise.all([loadUsers(), loadInviteRecords(access.value?.user.id), loadMemberAdmission(access.value?.user.id)])
-    setStatus('用户已创建')
+    await Promise.all([loadUsers(creation), loadInviteRecords(creation.createdUserId, creation), loadMemberAdmission(creation.createdUserId, creation)])
+    if (inviteStillCurrent(session)) setStatus('用户已创建')
   } catch (error) {
-    setStatus(error instanceof Error ? error.message : '创建用户失败', 'error')
+    if (inviteStillCurrent(session)) setStatus(error instanceof Error ? error.message : '创建用户失败', 'error')
   }
 }
 
 async function revokeInvite(record: InviteLedgerRecord): Promise<void> {
-  busy.value = true
+  managementBusy.value = true
   try {
     const response = await apiFetch(`/api/admin/invites/${encodeURIComponent(record.id)}/revoke`, {
       method: 'POST',
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '撤销邀请失败'))
+      throw new Error(displayedApiError(payload, '撤销邀请失败'))
     }
 
     await loadInviteRecords(selectedUserId.value || undefined)
@@ -4645,19 +4978,19 @@ async function revokeInvite(record: InviteLedgerRecord): Promise<void> {
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '撤销邀请失败', 'error')
   } finally {
-    busy.value = false
+    managementBusy.value = false
   }
 }
 
 async function resendInvite(record: InviteLedgerRecord): Promise<void> {
-  busy.value = true
+  managementBusy.value = true
   try {
     const response = await apiFetch(`/api/admin/invites/${encodeURIComponent(record.id)}/resend`, {
       method: 'POST',
     })
     const payload = await readJson(response)
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '重发邀请失败'))
+      throw new Error(displayedApiError(payload, '重发邀请失败'))
     }
 
     const data = payload.data as Record<string, unknown>
@@ -4668,7 +5001,7 @@ async function resendInvite(record: InviteLedgerRecord): Promise<void> {
   } catch (error) {
     setStatus(error instanceof Error ? error.message : '重发邀请失败', 'error')
   } finally {
-    busy.value = false
+    managementBusy.value = false
   }
 }
 
@@ -4729,7 +5062,7 @@ async function toggleUserStatus(): Promise<void> {
     const payload = await readJson(response)
     if (!memberTokenCurrent(token)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '更新用户状态失败'))
+      throw new Error(displayedApiError(payload, '更新用户状态失败'))
     }
 
     const snapshot = payload.data as UserAccess
@@ -4777,6 +5110,8 @@ async function resetPassword(): Promise<void> {
         passwordResetInlineError.value = inlineError
         return
       }
+      const shared = adminAccessRefusalMessage(errorPayload)
+      if (shared) throw new Error(shared)
       throw new Error(String(errorPayload?.message || '重置密码失败'))
     }
 
@@ -4804,7 +5139,7 @@ async function revokeSessions(): Promise<void> {
     const payload = await readJson(response)
     if (!memberTokenCurrent(token)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '强制下线失败'))
+      throw new Error(displayedApiError(payload, '强制下线失败'))
     }
 
     setMemberStatus(token, '该用户现有会话已失效')
@@ -4828,7 +5163,7 @@ async function revokeSingleSession(sessionId: string): Promise<void> {
     const payload = await readJson(response)
     if (!memberTokenCurrent(token)) return
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '踢下线失败'))
+      throw new Error(displayedApiError(payload, '踢下线失败'))
     }
 
     await loadUserSessions(token.userId)
@@ -4897,10 +5232,14 @@ async function previewAtomic(request: AdminAuthorizationRequest): Promise<void> 
     return
   }
   authorizationFaultCode = ''
+  beginAuthorizationFaultScope()
+  const operationId = authorizationFaultSerial.value
+  const targetUserId = request.targetUserId
   await authorizationOperation.preview(request)
   await authorizationOperation.whenSettled()
   if (!memberTokenCurrent(token)) return
   if (authorizationDetached.value || authorizationPanelHeld.value) return
+  if (selectedUserId.value.trim() !== targetUserId || authorizationFaultSerial.value !== operationId) return
   const phase = authorizationOperation.phase.value
   const detail = authorizationOperation.detail.value
   if (phase === 'awaiting_confirmation' || phase === 'previewing') return
@@ -4912,12 +5251,17 @@ async function previewAtomic(request: AdminAuthorizationRequest): Promise<void> 
     setMemberStatus(token, LAST_PLATFORM_ADMIN_MESSAGE, 'error')
     return
   }
-  if (phase === 'validation_failed' && authorizationFaultCode) {
+  const sharedRefusal = adminAccessRefusalMessage({ code: authorizationFaultCode })
+  if (sharedRefusal) {
+    setMemberStatus(token, sharedRefusal, 'error')
+    return
+  }
+  if (phase === 'validation_failed' && authorizationPreviewFailureIsCatalogChange(authorizationFaultCode)) {
     setMemberStatus(token, ROLE_VERSION_MISMATCH_MESSAGE, 'error')
     return
   }
   if (detail === 'preview_failed' || phase === 'idle' || phase === 'validation_failed') {
-    setMemberStatus(token, AUTHORIZATION_PREVIEW_FAILED_MESSAGE, 'error')
+    setMemberStatus(token, describeAuthorizationPreviewFailure(authorizationFaultCode), 'error')
   }
 }
 
@@ -4993,6 +5337,13 @@ async function settleAfterConfirm(token: MemberToken): Promise<void> {
       publishAuthorizationMessage(token, LAST_PLATFORM_ADMIN_MESSAGE, 'error')
       return
     }
+    const sharedRefusal = adminAccessRefusalMessage({ code: authorizationFaultCode })
+    if (sharedRefusal) {
+      publishAuthorizationMessage(token, sharedRefusal, 'error')
+      await refreshRejectedAuthorizationReads(token)
+      if (!authorizationDetached.value) publishAuthorizationMessage(token, sharedRefusal, 'error')
+      return
+    }
     // The panel stays held. A rejected 409 does not open a new clickable preview.
     publishAuthorizationMessage(token, ROLE_VERSION_MISMATCH_MESSAGE, 'error')
     await refreshRejectedAuthorizationReads(token)
@@ -5005,7 +5356,11 @@ async function settleAfterConfirm(token: MemberToken): Promise<void> {
     return
   }
   if (phase === 'pending' || phase === 'unverified_no_read') {
-    publishAuthorizationMessage(token, AUTHORIZATION_PENDING_MESSAGE, 'error')
+    publishAuthorizationMessage(
+      token,
+      adminAccessRefusalMessage({ code: authorizationFaultCode }) || AUTHORIZATION_PENDING_MESSAGE,
+      'error',
+    )
     return
   }
   if (phase === 'committed') await finishCommittedAuthorization(token)
@@ -5014,21 +5369,20 @@ async function settleAfterConfirm(token: MemberToken): Promise<void> {
 async function confirmAuthorization(): Promise<void> {
   const draft = authorizationDraft.value
   if (!draft || authorizationBusy.value || busy.value || authorizationPanelHeld.value) return
+  if (draft.kind === 'create-user' && !syncInviteSession()) return
   if (draft.requiresTypedPhrase && authorizationPhrase.value !== draft.requiresTypedPhrase) return
   if (!adminAuthorizationStillCurrent(draft, liveAuthorizationFingerprint())) {
     clearAuthorization()
     return
   }
   if (draft.kind === 'create-user') {
-    authorizationBusy.value = true
-    busy.value = true
-    const frozen = draft
+    const creation: InviteCreation = { session: inviteSession, readbacks: new AbortController(), createdUserId: null }
+    activeCreate.value = creation
     clearAuthorization()
     try {
-      await commitCreateUser(frozen)
+      await commitCreateUser(draft, creation)
     } finally {
-      authorizationBusy.value = false
-      busy.value = false
+      if (activeCreate.value === creation) activeCreate.value = null
     }
     return
   }
@@ -5042,18 +5396,19 @@ async function confirmAuthorization(): Promise<void> {
   const token: MemberToken = { userId: request.targetUserId, generation: userAccessReadGeneration.value }
   if (!memberTokenCurrent(token)) return
   // Synchronous latch. The dialog stays mounted so a second click cannot pass through.
-  authorizationBusy.value = true
+  memberAuthorizationBusy.value = true
   authorizationPanelHeld.value = true
   claimMemberBusy(token)
   submittedRequest.value = request
   authorizationFaultCode = ''
+  beginAuthorizationFaultScope()
   try {
     await authorizationOperation.confirm()
     await authorizationOperation.whenSettled()
     if (!memberTokenCurrent(token)) return
     await settleAfterConfirm(token)
   } finally {
-    authorizationBusy.value = false
+    memberAuthorizationBusy.value = false
     releaseMemberBusy(token)
   }
 }
@@ -5109,7 +5464,14 @@ function presentRecoveredAuthorization(): void {
   authorizationPanelHeld.value = true
   authorizationDraft.value = draft
   if (phase === 'pending' || phase === 'unverified_no_read') {
-    authorizationOutcomeText.value = AUTHORIZATION_PENDING_MESSAGE
+    const code = boundAuthorizationFaultCode()
+    const definite = definiteAuthorizationRefusal(code)
+    const outcomeUnknown = code === 'USER_ACCESS_OUTCOME_UNKNOWN'
+      ? adminAccessRefusalMessage({ code })
+      : null
+    const message = definite || outcomeUnknown || AUTHORIZATION_PENDING_MESSAGE
+    authorizationOutcomeText.value = message
+    setMemberStatus(currentMemberToken(), message, 'error')
   }
   if (phase === 'committed') void finishCommittedAuthorization(currentMemberToken())
 }
@@ -5117,17 +5479,21 @@ function presentRecoveredAuthorization(): void {
 function syncAuthorizationIdentity(): void {
   const next = currentPrincipalId()
   const previous = authorizationPrincipalSeen
-  if (previous && next !== previous && authorizationPanelHeld.value) markAuthorizationDetached('principal')
+  const principalChanged = previous.length > 0 && next !== previous
+  if (principalChanged) clearAuthorizationFaultBinding()
+  if (principalChanged && authorizationPanelHeld.value) markAuthorizationDetached('principal')
   authorizationPrincipalSeen = next
   authorizationOperation.syncContext()
-  if (!authorizationPanelHeld.value && previous && next !== previous) {
+  if (!authorizationPanelHeld.value && principalChanged) {
     clearAuthorization()
     setStatus(next ? AUTHORIZATION_PRINCIPAL_CHANGED_MESSAGE : AUTHORIZATION_PRINCIPAL_MISSING_MESSAGE, 'error')
+    presentRecoveredAuthorization()
   }
 }
 
 function onAuthorizationIdentitySignal(): void {
   syncAuthorizationIdentity()
+  syncInviteSession()
 }
 
 function assignRole(): void {
@@ -5203,7 +5569,7 @@ async function saveUserProfile(): Promise<void> {
       }
     }
     if (!response.ok || payload.ok !== true) {
-      throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || '更新用户资料失败'))
+      throw new Error(displayedApiError(payload, '更新用户资料失败'))
     }
 
     if (!assignAccessSnapshot(token, payload.data as UserAccess)) {
@@ -5419,7 +5785,7 @@ function batchReportFromPayload(
         results: error.details.results,
       }
     }
-    throw new Error(error?.message || '批量操作失败')
+    throw new Error(adminAccessRefusalMessage(error) || error?.message || '批量操作失败')
   }
   return {
     successCount: data.successCount || 0,
@@ -5918,7 +6284,7 @@ async function fetchRecyclePage(pageNumber: number): Promise<{ items: RecycleBin
   const response = await apiFetch(`/api/admin/users/recycle?${params.toString()}`)
   const payload = await readJson(response)
   if (!response.ok || payload.ok !== true) {
-    throw new Error(String((payload.error as Record<string, unknown> | undefined)?.message || recycleText('loading')))
+    throw new Error(displayedApiError(payload, recycleText('loading')))
   }
   const data = payload.data as { items?: RecycleBinUser[]; total?: number; retentionDays?: number } | undefined
   const items = Array.isArray(data?.items) ? data.items : []
@@ -6069,11 +6435,13 @@ watch(selectedRoleId, (roleId, previous) => {
 })
 
 watch(selectedUserId, (userId, previous) => {
+  if (userId !== previous) clearAuthorizationFaultBinding()
   if (previous && userId !== previous) {
     if (authorizationPanelHeld.value) markAuthorizationDetached('member')
     resetMemberScopedState()
   }
   authorizationOperation.syncContext()
+  presentRecoveredAuthorization()
 }, { flush: 'sync' })
 
 watch(() => authorizationOperation.phase.value, () => {
@@ -6086,7 +6454,7 @@ watch(() => authorizationOperation.receipt.value, (receipt) => {
 })
 
 watch(
-  [selectedUserId, selectedRoleId, createForm, createAdmissionNamespaces, roleCatalog, access, namespaceAdmissionCapability],
+  [selectedUserId, selectedRoleId, createForm, createAdmissionNamespaces, employeeAttendanceEnabled, inviteGrantPreset, roleCatalog, access, namespaceAdmissionCapability],
   () => {
     const draft = authorizationDraft.value
     if (!draft || authorizationBusy.value || authorizationPanelHeld.value || authorizationDetached.value) return
@@ -6118,14 +6486,18 @@ const stopUserLocationSync = subscribeToLocationChanges(() => {
   void handleUserNavigationChange()
 })
 
+const stopInviteSession = onAuthSessionSwitch(syncInviteSession)
 onMounted(async () => {
   window.addEventListener('keydown', onUserAdminKeydown)
   window.addEventListener('focus', onAuthorizationIdentitySignal)
   window.addEventListener('storage', onAuthorizationIdentitySignal)
-  await Promise.all([loadRoles(), loadUsers(), loadAccessPresets(), loadInviteRecords(), loadAttendanceOnboardingOptions(), loadAttendanceOrgOptions()])
+  await Promise.all([loadRoles(), loadUsers(), loadAccessPresets(), loadInviteRecords(), loadAttendanceOnboardingOptions(inviteSession), loadAttendanceOrgOptions(inviteSession)])
 })
 
 onUnmounted(() => {
+  inviteDisposed = true
+  activeCreate.value?.readbacks.abort()
+  stopInviteSession()
   window.removeEventListener('keydown', onUserAdminKeydown)
   window.removeEventListener('focus', onAuthorizationIdentitySignal)
   window.removeEventListener('storage', onAuthorizationIdentitySignal)

@@ -1,6 +1,7 @@
-import { createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { createApp, h, nextTick, ref, type App as VueApp, type Component, type Ref } from 'vue'
 import { afterEach, describe, expect, it } from 'vitest'
 import SessionOrgSwitcher from '../src/components/SessionOrgSwitcher.vue'
+import { orgOptionLabelsKey } from '../src/composables/useOrgOptionLabel'
 
 const tr = (en: string, _zh: string) => en
 
@@ -15,7 +16,7 @@ describe('SessionOrgSwitcher', () => {
     container = null
   })
 
-  function mount(props: Record<string, unknown>) {
+  function mount(props: Record<string, unknown>, labels?: Ref<ReadonlyMap<string, string>>) {
     container = document.createElement('div')
     document.body.appendChild(container)
     app = createApp({
@@ -23,6 +24,7 @@ describe('SessionOrgSwitcher', () => {
         return () => h(SessionOrgSwitcher as Component, props)
       },
     })
+    if (labels) app.provide(orgOptionLabelsKey, labels)
     app.mount(container)
     return container
   }
@@ -127,5 +129,26 @@ describe('SessionOrgSwitcher', () => {
     for (const select of selects) {
       expect(select.closest('label')!.getAttribute('for')).toBe(select.id)
     }
+  })
+
+  it('updates the option labels without changing the chosen membership ID', async () => {
+    const labels = ref(new Map([['org_a', 'Synthetic North'], ['org_b', 'Synthetic South']]))
+    const changed: string[] = []
+    const el = mount({
+      tr,
+      orgs: ['org_a', 'org_b'],
+      modelValue: 'org_a',
+      onChange: (id: string) => changed.push(id),
+    }, labels)
+    const select = el.querySelector<HTMLSelectElement>('select[name="sessionOrgId"]')!
+    const options = () => Array.from(select.options, option => [option.value, option.text.trim()])
+    expect(options()).toEqual([['org_a', 'Synthetic North'], ['org_b', 'Synthetic South']])
+    select.value = 'org_b'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(changed).toEqual(['org_b'])
+    labels.value = new Map([['org_a', 'North renamed'], ['elsewhere', 'Unavailable option']])
+    await nextTick()
+    expect(options()).toEqual([['org_a', 'North renamed'], ['org_b', 'org_b']])
+    expect(changed).toEqual(['org_b'])
   })
 })

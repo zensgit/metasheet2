@@ -4,9 +4,11 @@
 # scope (round 2, 2026-09-22): the union of the positional filter tokens of every gating
 # `vitest run` logical line in apps/web/scripts/run-required-web-tests.sh — not only its final `exec` line.
 # See docs/development/required-web-lane-token-manifest-guard-design-20260922.md §1.
+accountAvatar.spec.ts
 accountCenterRead.spec.ts
 accountIdentityDisplay
 adminAccess.spec.ts
+adminAccessRefusal
 adminAuthorizationConfirm.spec.ts
 adminPageContentSearch.spec.ts
 adminUserBatch
@@ -22,9 +24,11 @@ approval-canvas-commands
 approval-canvas-inspector-a11y
 approval-canvas-viewport
 approval-center
+approval-center-attendance-entry
 approval-center-detail-pane-controller
 approval-center-master-detail
 approval-center-notify-badges
+approval-center-remind-notify-summary
 approval-civil-date-tz-probe
 approval-comments-client
 approval-comments-panel
@@ -38,6 +42,7 @@ approval-department-field
 approval-detail-can-decide-current-node
 approval-detail-column-row-key
 approval-detail-field
+approval-detail-handler
 approval-detail-instance-consistency
 approval-detail-record-table
 approval-detail-return-candidates
@@ -69,7 +74,9 @@ approval-graph-summary
 approval-graph-topology-edit
 approval-handler-node-authoring
 approval-handler-node-config
+approval-instant-display
 approval-leave-preset-boundary-note
+approval-local-day-range
 approval-lock8-field-type-census
 approval-member-action-dialog-grammar
 approval-member-bar-operation-policy
@@ -83,6 +90,8 @@ approval-record-link
 approval-record-link-picker
 approval-route-preview-controller
 approval-route-preview-summary
+approval-simple-workflow
+approval-simple-workflow-people
 approval-store-detail-generation
 approval-template-authoring-approval-node-edit
 approval-template-authoring-canvas-inspector
@@ -165,11 +174,18 @@ attendance-server-clock-view.spec.ts
 attendance-server-clock.spec.ts
 attendanceAdminEndpointCompatibility
 attendanceAdminGuide.spec.ts
+attendanceApprovalRequestDetails
+attendanceApprovalRoute
+attendanceApprovalWorkspace
 attendanceAudienceChipField.spec.ts
 attendanceBusinessTripRequestCard
 attendanceCapabilityUnavailable
 attendanceCurrentTimeContext
 attendanceDayTimeContext
+attendanceDefaultRulePreflight.spec.ts
+attendanceDefaultRulePreflightNotice.spec.ts
+attendanceDefaultRulePreflightSave.spec.ts
+attendanceDefaultRuleTimezonePrefill.spec.ts
 attendanceEmployeeLeaveRequestCard
 attendanceEmployeeMakeupRequestCard
 attendanceEmployeeQuickActionIcons
@@ -183,9 +199,13 @@ attendancePayrollHelp.spec.ts
 attendanceProvisionRoleTemplates.spec.ts
 attendanceRecordRequestPrefill
 attendanceReportCalendar.spec.ts
+attendanceRequestDecisionTime
 attendanceRequestReviewEntitlement
 attendanceRequestTimezoneIntegration
 AttendanceScheduledFeatureStatus
+attendanceSchedulingOperations
+attendanceShellSections.spec.ts
+attendanceTimezoneLabelGuard.spec.ts
 attendanceTimezonePolicyPanel
 attendanceTimezoneTarget
 attendanceTodayWorkbench
@@ -232,10 +252,12 @@ directoryConfigPickers
 DirectoryDeprovisionEvidencePanel.spec.ts
 DirectoryIntegrationIdentityPanel.spec.ts
 directoryManagementView
+directoryMemberComparison
 employeeCardOAuthFlow
 featureFlags.plm.spec.ts
 featureFlagsApprovalAttachments
 featureFlagsApprovalMobile
+ForcePasswordChangeView.spec.ts
 formViewValidation
 fwb-rule-authoring
 fwb-rule-authoring-helpers
@@ -247,6 +269,7 @@ IntegrationRunDetail
 IntegrationStockPrepPanel
 IntegrationWorkbenchView
 lineDerivation
+localePreference.spec.ts
 LoginView.spec.ts
 managementRouteGuardFailClosed.spec.ts
 meta-ai-bulk-labels
@@ -306,8 +329,13 @@ multitable-automation-trigger-time
 multitable-b4-field-always-readonly
 multitable-barcode-field
 multitable-base-local-state
+multitable-batch-config-reuse
+multitable-batch-push
+multitable-batch-results
+multitable-batch-workflow-dry-run
 multitable-build-chart-option
 multitable-bulk-edit-dialog
+multitable-bulk-fill
 multitable-button-field-config
 multitable-button-run-client
 multitable-calendar-drag-reschedule
@@ -373,6 +401,7 @@ multitable-grid
 multitable-grid-cell-edit-commit-round2.spec.ts
 multitable-grid-cell-edit-commit.spec.ts
 multitable-grid-expand-record
+multitable-grid-manual-row-filter.spec.ts
 multitable-hierarchy-view
 multitable-history-center-ai-shortcut-label
 multitable-history-center-inline-diff
@@ -493,6 +522,10 @@ newTodoPill
 notificationApi.spec.ts
 notificationLabels.spec.ts
 notificationPreferences.spec.ts
+org-logo-editor.spec.ts
+org-logo-image.spec.ts
+org-profile-view.spec.ts
+orgProfileAdmin.spec.ts
 pageShell
 parallelBranchRunsView
 permission-match-parity
@@ -505,6 +538,7 @@ platform-app-launcher
 platform-app-shell
 platform-shell-nav.spec.ts
 public-multitable-form
+quickApproval
 realtime-clients-reconnect.spec.ts
 realtime-reconnect.spec.ts
 recordReportPresentation.spec.ts
@@ -521,7 +555,15 @@ serverFormDraft
 sessionCenterView.spec.ts
 SessionOrgSwitcher.spec.ts
 shared-comments-stub-client
+shell-attendance-nav.spec.ts
+shell-nav-menu.spec.ts
+shell-org-chip.spec.ts
+shell-recent-menu.spec.ts
+shell-topbar-groups.spec.ts
+shellOrgChipState.spec.ts
+shellRecentOpens.spec.ts
 statusTag
+stock-prep-flow-context.spec.ts
 StockPreparationCodeHelp
 stockPreparationConfirmationQueue
 StockPreparationDashboardView
@@ -573,6 +615,7 @@ StockPreparationUnitConfirmView
 StockPreparationWorkspace
 StockPreparationYidaOwnerSend
 StockPreparationYidaPreview
+StockPreparationYidaTargets
 stockPrepPermissionMatrix
 tasks-api-m3.spec.ts
 tasks-api-m4.spec.ts
@@ -645,8 +688,26 @@ tests/elearning-practice-admin.spec.ts
 tests/elearning-practice-client.spec.ts
 tests/elearning-practice-learner.spec.ts
 tests/elearning-routes.spec.ts
+tests/elearning-session-fetch-callsites.spec.ts
 tests/elearning-title-admin.spec.ts
+tests/gateway-diagnostics.spec.ts
+tests/multitable-assistant-follow-up.spec.ts
+tests/multitable-business-assistant.spec.ts
 tests/network-unavailable-copy.spec.ts
+tests/qian-nlu-board.spec.ts
+tests/qian-nlu-follow-up.spec.ts
+tests/qian-purchase-boundaries.spec.ts
+tests/qian-purchase-query-language.spec.ts
+tests/stock-prep-board-assistant-answers.spec.ts
+tests/stock-prep-board-assistant-interpret.spec.ts
+tests/stock-prep-bom-review.spec.ts
+tests/stock-prep-change-assistant.spec.ts
+tests/stock-prep-follow-up-client.spec.ts
+tests/stock-prep-follow-up-table.spec.ts
+tests/stock-prep-occurrence-review.spec.ts
+tests/stock-prep-operations-assistant.spec.ts
+tests/stock-prep-procurement-assistant.spec.ts
+tests/StockPreparationBoardAssistant.spec.ts
 tests/useAttendanceSessionGuard.spec.ts
 tests/useAuth.spec.ts
 tests/useSessionOrg.spec.ts
@@ -675,5 +736,10 @@ webhook-target-hint
 workflowHubView
 xlsx-mapping
 yidaInitializationClient
+yidaMappingCheck
+yidaTargetSettings
+yjs-awareness-presence.spec.ts
+yjs-client-outdated-notice.spec.ts
+yjs-document-invalidation.spec.ts
 yjs-document-reopen.spec.ts
 yjs-document-resync.spec.ts

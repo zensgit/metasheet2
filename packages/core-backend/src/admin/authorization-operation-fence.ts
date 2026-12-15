@@ -160,8 +160,74 @@ const YIDA_LAYOUT_FUNCTIONS = new Set(['integration_yida_generated_layout_immuta
 // authorization tables. Pin the entire ordered pg_proc projection, including bodies and settings.
 const PROJECT_DELETE_FUNCTION_PROFILE = '2704da5fa9cf8526d653851a30faef18a7df8971524ff9fa072cd0e2045b062f'
 
+// This trigger belongs to meta_records and cannot run from an authorization write.
+// Pin its complete pg_proc projection for both the original and project-retention migrations.
+const STOCK_PREP_HANDOFF_FUNCTION_PROFILES = new Set([
+  'f52748190e1a8979ffc3ea75fcc1f3a46330d0d9400e6dd178b13740901319bb',
+  '78079e3e6d7c769adca578fe69bf1b936570bcfca1355506ab96fae71b373071',
+])
+
+// Both functions belong to the native approval assignment/CC guard. Its triggers are on
+// approval tables outside the command's write closure. Pin their complete ordered catalog
+// rows as one addition so a partial install or extra overload cannot match either profile.
+const HANDOFF_RECIPIENT_FUNCTIONS = new Set([
+  'check_stock_prep_handoff_approval_recipient', 'stock_prep_handoff_recipient_in_org',
+])
+const HANDOFF_RECIPIENT_FUNCTION_PROFILE = 'deab19fdf0dd388da6fb5c69a7e63dfdb987e8ac10ed1d7d134bb572485539eb'
+
+// Measured after zzzz20261209120000_directory_web_login on PostgreSQL 15, C/UTF8.
+// The only new dependency on a fenced table is the inbound RESTRICT FK to directory_integrations.
+const DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE = '58596a7e88c444ff2418a1eb63408aef2959e8157ae271a3b9e81bf05d464873'
+
+// A permission operation only reads the three directory parents. Its writes cannot trigger
+// these three DELETE CASCADE edges or the run history's DELETE SET NULL edge.
+const DIRECTORY_OWNER_REVIEW_FOREIGN_KEY_PROFILE = 'cf5084a0f2c37b2a97f633c3c2630f6a3d1ec1586853d66faa66f10c5310f375'
+
 function belongsToYidaLayoutCatalog(section: number, row: CatalogRow): boolean {
   return section === 7 && YIDA_LAYOUT_FUNCTIONS.has(String(row.proname))
+}
+
+// MO-A1a directory sources (zzzz20261211120100_org_directory_sources, ADR v5 B.0/B.2) adds to the two fenced
+// directory tables: five columns that pin a connection and a sync run to their source, three foreign keys to
+// org_directory_sources, seven triggers, and the seven public trigger functions they call. Everything else the
+// slice adds lives outside `public` (schema `mo`) or on unfenced tables. A permission operation only reads these
+// tables, so it never fires the triggers. As with the precedents above: the addition may be absent (an image that
+// runs before the migration), and when present it must match this digest in full, measured on PostgreSQL 14.
+const DIRECTORY_SOURCES_CATALOG_ADDITIONS = '9974214b8f5f0bd9e84ca3c8508a46d32d65241a3fb76e4368b8cfa0a6e12e07'
+const DIRECTORY_SOURCES_COLUMNS = new Set([
+  'directory_integrations.source_live',
+  'directory_sync_runs.source_org_id', 'directory_sync_runs.source_provider',
+  'directory_sync_runs.source_tenant_key', 'directory_sync_runs.source_run_live',
+])
+const DIRECTORY_SOURCES_FOREIGN_KEYS = new Set(['di_source_fk', 'di_source_live_fk', 'dsr_source_live_fk'])
+const DIRECTORY_SOURCES_TRIGGERS = new Set([
+  '00_di_source_autocreate', '00_di_triple_change', 'di_sync_enable', 'di_source_reclaim',
+  'dsr_pin_source', 'dsr_source_fixed', 'dsr_first_sync',
+])
+const DIRECTORY_SOURCES_FUNCTIONS = new Set([
+  'mo_di_source_autocreate', 'mo_di_triple_change', 'mo_di_sync_enable', 'mo_di_source_reclaim_on_delete',
+  'mo_dsr_pin_source', 'mo_dsr_source_fixed', 'mo_dsr_first_sync',
+])
+
+function belongsToDirectorySourcesCatalog(section: number, row: CatalogRow): boolean {
+  switch (section) {
+    case 1: return DIRECTORY_SOURCES_COLUMNS.has(`${String(row.relname)}.${String(row.attname)}`)
+    case 2: return (row.source === 'directory_integrations' || row.source === 'directory_sync_runs')
+      && DIRECTORY_SOURCES_FOREIGN_KEYS.has(String(row.conname))
+    case 4: return DIRECTORY_SOURCES_TRIGGERS.has(String(row.tgname))
+    case 7: return DIRECTORY_SOURCES_FUNCTIONS.has(String(row.proname))
+    default: return false
+  }
+}
+
+/** The MO-A1a rows of a catalog (section order as in the schema queries); empty sections when absent. */
+export function authorizationOperationDirectorySourcesAdditionRows(rows: CatalogRow[][]): CatalogRow[][] {
+  return rows.map((catalog, section) => catalog.filter(row => belongsToDirectorySourcesCatalog(section, row)))
+}
+
+/** The MO-A1a addition's digest over raw catalog rows; used to measure and pin DIRECTORY_SOURCES_CATALOG_ADDITIONS. */
+export function authorizationOperationDirectorySourcesAdditionDigest(rows: CatalogRow[][]): string {
+  return schemaDigest(authorizationOperationDirectorySourcesAdditionRows(rows))
 }
 
 function schemaDigest(value: unknown): string {
@@ -182,10 +248,35 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   const d21 = rows.map(() => [] as CatalogRow[])
   const yidaLayout = rows.map(() => [] as CatalogRow[])
   const projectDeleteFunctions: CatalogRow[] = []
+  const handoffRecordFunctions: CatalogRow[] = []
+  const handoffRecipientFunctions: CatalogRow[] = []
+  const webLoginForeignKeys: CatalogRow[] = []
+  const ownerReviewForeignKeys: CatalogRow[] = []
+  const directorySources = rows.map(() => [] as CatalogRow[])
   for (const [section, catalog] of rows.entries()) {
     for (const row of catalog) {
+      if (belongsToDirectorySourcesCatalog(section, row)) {
+        directorySources[section].push(row)
+        continue
+      }
+      if (section === 2 && row.source === 'directory_account_owner_reviews') {
+        ownerReviewForeignKeys.push(row)
+        continue
+      }
+      if (section === 2 && row.source === 'directory_web_login') {
+        webLoginForeignKeys.push(row)
+        continue
+      }
       if (section === 7 && /^(?:stock_prep_project_delete_|sp_delete_business_)/.test(String(row.proname))) {
         projectDeleteFunctions.push(row)
+        continue
+      }
+      if (section === 7 && row.proname === 'guard_stock_prep_handoff_record') {
+        handoffRecordFunctions.push(row)
+        continue
+      }
+      if (section === 7 && HANDOFF_RECIPIENT_FUNCTIONS.has(String(row.proname))) {
+        handoffRecipientFunctions.push(row)
         continue
       }
       const partition = section === 2 && N78_FOREIGN_KEY_SOURCES.has(String(row.source)) ? n78
@@ -200,6 +291,12 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   // when both additions exist, each must match its own complete digest.
   if (n78[2].length > 0 && schemaDigest(n78) !== N78_CATALOG_ADDITIONS) return undefined
   if (projectDeleteFunctions.length > 0 && schemaDigest(projectDeleteFunctions) !== PROJECT_DELETE_FUNCTION_PROFILE) return undefined
+  if (handoffRecordFunctions.length > 0 && !STOCK_PREP_HANDOFF_FUNCTION_PROFILES.has(schemaDigest(handoffRecordFunctions))) return undefined
+  if (handoffRecipientFunctions.length > 0 && schemaDigest(handoffRecipientFunctions) !== HANDOFF_RECIPIENT_FUNCTION_PROFILE) return undefined
+  if (ownerReviewForeignKeys.length > 0 && schemaDigest(ownerReviewForeignKeys) !== DIRECTORY_OWNER_REVIEW_FOREIGN_KEY_PROFILE) return undefined
+  if (webLoginForeignKeys.length > 0 && schemaDigest(webLoginForeignKeys) !== DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE) return undefined
+  if (directorySources.some(section => section.length > 0)
+    && schemaDigest(directorySources) !== DIRECTORY_SOURCES_CATALOG_ADDITIONS) return undefined
   if (schemaDigest(additions) === B2_CATALOG_ADDITIONS
     && schemaDigest(yidaLayout) === YIDA_LAYOUT_CATALOG_ADDITIONS) return schemaDigest({ database, rows: base })
 }

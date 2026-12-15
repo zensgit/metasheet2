@@ -20,6 +20,7 @@ import {
   orgVouchExists,
 } from './departure-vouching'
 import { DEFAULT_LEGACY_LOGIN_GRANT_PROVIDER } from './login-grant-registry'
+import { requireDeclaredForWrite } from '../auth/user-access-lock'
 import { translateRecoveryConflict } from '../db/recovery-conflict'
 import { bumpSubjectAuthorizationVersions } from '../multitable/authz-version-protocol'
 import {
@@ -172,10 +173,15 @@ async function lockCandidateUser(
   client: DirectoryTransactionClient,
   localUserId: string,
 ): Promise<boolean> {
+  // The declaration check,
+  // which takes no lock, comes before the version row.
+  // The transaction this runs in declared its users as a complete set: a candidate outside it stops it.
+  requireDeclaredForWrite([localUserId])
   // D21 (Y5a): the subject authorization version row BEFORE the users-row lock, in this helper so
   // the order (subject → users, an admission's order) does not depend on whether the sync already
   // took the access-graph mutex for this candidate; a re-acquisition of a held row waits for nothing.
   await bumpSubjectAuthorizationVersions(client, [localUserId])
+  requireDeclaredForWrite([localUserId])
   const locked = await client.query(
     `SELECT id FROM users WHERE id = $1::text FOR UPDATE`,
     [localUserId],

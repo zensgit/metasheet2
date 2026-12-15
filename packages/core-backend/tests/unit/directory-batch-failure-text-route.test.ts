@@ -20,8 +20,14 @@ const pgMocks = vi.hoisted(() => ({
   transaction: vi.fn(),
 }))
 
+// An unbind reads the holder of the binding on the pool before its transaction, to declare it. That
+// read is answered here with the holder the transaction harness shows, apart from the queued outer reads.
 vi.mock('../../src/db/pg', () => ({
-  query: pgMocks.query,
+  query: (sql: string, params?: unknown[]) => (
+    /^\s*SELECT l\.local_user_id\s+FROM directory_account_links l\s+WHERE l\.directory_account_id = \$1\s+LIMIT 1\s*$/.test(String(sql))
+      ? Promise.resolve({ rows: [{ local_user_id: 'user-1' }] })
+      : pgMocks.query(sql, params)
+  ),
   transaction: pgMocks.transaction,
   pool: { query: pgMocks.query },
 }))
@@ -33,6 +39,7 @@ vi.mock('../../src/auth/invite-tokens', () => ({ issueInviteToken: vi.fn(() => '
 import { Logger } from '../../src/core/logger'
 import { adminDirectoryRouter } from '../../src/routes/admin-directory'
 import { strictLoginUninstalledRows } from '../utils/strict-login-uninstalled-fixture'
+import { deriveUserAccessLockKey } from '../../src/auth/user-access-lock'
 
 const MARKER = 'MARKER_r41_batch'
 const DRIVER_TEXT = `${MARKER} relation "directory_account_links" does not exist at 198.51.100.4:5432`
@@ -246,6 +253,52 @@ describe('R-41: a batch route\'s 200 `failed[].error` is a fixed sentence, never
     })
     expectNoMarker(res)
     expect(loggedTexts()).toContain(DRIVER_TEXT)
+  })
+
+  it('POST /accounts/batch-unbind: an item whose account is busy is passed on with the busy code and its retry mark; with nothing done the answer is 409', async () => {
+    // The key of the holder of account-2 is not granted within the wait of the declaration.
+    const busyKey = deriveUserAccessLockKey('user-1')
+    const arrange = () => installTransactionMock(async (sql, params) => {
+      if (/pg_advisory_xact_lock\(\$1::int4, \$2::int4\)/.test(sql) && params?.[1] === busyKey && busy.on) {
+        throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' })
+      }
+      if (/SELECT org_id\s+FROM directory_integrations/.test(sql)) return { rows: [{ org_id: 'default' }] }
+      if (/SELECT l\.local_user_id,[\s\S]*FROM directory_account_links l/.test(sql)) {
+        return { rows: [{ local_user_id: 'user-1', local_user_email: 'alpha@example.com', local_user_name: 'Alpha' }] }
+      }
+      return { rows: [] }
+    })
+    const busy = { on: false }
+    const transactions = { seen: 0 }
+    arrange()
+    const harness = pgMocks.transaction.getMockImplementation() as (handler: (client: unknown) => Promise<unknown>) => Promise<unknown>
+    // The first transaction is the unbind of account-1; from the second on the account is busy.
+    pgMocks.transaction.mockImplementation(async (handler: (client: unknown) => Promise<unknown>) => {
+      transactions.seen += 1
+      busy.on = transactions.seen >= 2
+      return harness(handler)
+    })
+    pgMocks.query.mockResolvedValueOnce({
+      rows: [summaryRow('account-1', { link_status: 'unmatched', match_strategy: 'manual_unbound', local_user_id: null, local_user_email: null, local_user_name: null })],
+    })
+
+    const partly = await invoke('/accounts/batch-unbind', { accountIds: ['account-1', 'account-2'] })
+
+    expect(partly.statusCode).toBe(200)
+    expect(partly.body).toMatchObject({
+      ok: true,
+      data: {
+        updatedCount: 1,
+        failedCount: 1,
+        failed: [{ accountId: 'account-2', error: 'The account is busy; retry this change.', code: 'USER_ACCESS_BUSY', retryable: true }],
+      },
+    })
+
+    transactions.seen = 1
+    const none = await invoke('/accounts/batch-unbind', { accountIds: ['account-2'] })
+
+    expect(none.statusCode).toBe(409)
+    expect(none.body).toEqual({ ok: false, error: { code: 'USER_ACCESS_BUSY', message: 'The account is busy; retry this change.', details: { retryable: true } } })
   })
 
   it('POST /accounts/batch-bind: item 2 fails untyped → failed[0].error is the fixed sentence', async () => {

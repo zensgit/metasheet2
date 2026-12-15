@@ -44,6 +44,8 @@ export function correlationIdMiddleware(req: Request, res: Response, next: NextF
   // authentication has attached `req.user`.
   runWithRequestContext({
     correlationId,
+    // The arrival of the request: the budget of a write that must finish within it counts from here.
+    receivedAt: Date.now(),
     ...(privateOwnerObservation ? { privateObservationSurface: 'yida-owner-http' as const } : {}),
   }, () => next())
 }

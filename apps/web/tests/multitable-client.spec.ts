@@ -11,6 +11,25 @@ import {
 import type { AutomationRule } from '../src/multitable/types'
 
 describe('MultitableApiClient', () => {
+  it('loads bound material context and preserves a null unbound result', async () => {
+    const data = { batchId: 'b', sheetId: 's', viewId: 'v', projectNo: 'qa', fields: [], rows: [] }
+    const fetchFn = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: null })))
+    const client = new MultitableApiClient({ fetchFn })
+    await expect(client.getStockPrepFlowContext('instance /1')).resolves.toEqual(data)
+    await expect(client.getStockPrepFlowContext('ordinary')).resolves.toBeNull()
+    expect(fetchFn.mock.calls[0][0]).toBe('/api/multitable/stock-prep-flow-context/instance%20%2F1')
+  })
+
+  it('retries only the pinned handoff flow and version', async () => {
+    const data = { id: 'batch', version: 4 }
+    const fetchFn = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, data })))
+    const client = new MultitableApiClient({ fetchFn })
+    await expect(client.retryStockPrepFlow('sheet', 'batch', 'op', 3, 'entry', 'attempt')).resolves.toEqual(data)
+    expect(fetchFn.mock.calls[0][0]).toBe('/api/multitable/sheets/sheet/stock-prep-handoffs/batch/retry-flow')
+    expect(JSON.parse(fetchFn.mock.calls[0][1].body)).toEqual({ operationId: 'op', expectedVersion: 3, phase: 'entry', expectedFlowId: 'attempt' })
+  })
+
   // 客户反馈 2026-10-21 item 1 (review round 1): the DingTalk person-recipient preflight wire contract.
   it('posts typed recipient ids to the preflight and keeps only strict booleans per id', async () => {
     const items = [
@@ -1127,6 +1146,27 @@ describe('MultitableApiClient', () => {
     const rows = await client.listRecordSubscriptionNotifications({ limit: 50 })
     expect(rows.map((r) => r.id)).toEqual(['note_sent'])
     expect(rows[0]).toMatchObject({ eventType: 'notification.sent', recordId: '', message: 'approval done' })
+  })
+
+  // 催办站内通知不挂表也不挂记录（sheetId、recordId 都是 ''）。未读数不按表过滤会算上它，所以规范化必须保留它；
+  // 其他事件类型的行没有 sheetId 时仍然丢掉。
+  it('listRecordSubscriptionNotifications keeps a sheet-less notification.sent row and still drops other sheet-less rows', async () => {
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({
+      ok: true,
+      data: {
+        items: [
+          { id: 'note_remind', sheetId: '', recordId: '', userId: 'user_1', eventType: 'notification.sent', actorId: 'user_2', revisionId: null, commentId: null, message: '【催办】甲 提醒你处理审批「采购申请」\n/approvals/apv_1', createdAt: '2026-10-27T08:30:12.861Z', readAt: null },
+          { id: 'note_upd', sheetId: '', recordId: 'rec_1', userId: 'user_1', eventType: 'record.updated', actorId: 'user_2', revisionId: 'rev_1', commentId: null, createdAt: '2026-10-27T08:30:12.861Z', readAt: null },
+          { id: 'note_cmt', sheetId: '', recordId: 'rec_1', userId: 'user_1', eventType: 'comment.created', actorId: 'user_2', revisionId: null, commentId: 'cmt_1', createdAt: '2026-10-27T08:30:12.861Z', readAt: null },
+        ],
+      },
+    }), { status: 200 }))
+    const client = new MultitableApiClient({ fetchFn })
+
+    const rows = await client.listRecordSubscriptionNotifications({ limit: 50 })
+    expect(rows.map((r) => r.id)).toEqual(['note_remind'])
+    expect(rows[0]).toMatchObject({ eventType: 'notification.sent', sheetId: '', recordId: '' })
+    expect(rows[0].message).toContain('/approvals/apv_1')
   })
 
   // Notification Center S1b — real-wire coverage for the 3 read-state methods (#1779/#1781 forward

@@ -317,6 +317,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useElearningDraft } from '../composables/useElearningDraft'
 import { useLocale } from '../composables/useLocale'
 import {
   ElearningApiError,
@@ -354,6 +355,7 @@ type BusyAction = 'loading' | 'create_bank' | 'load_questions' | 'import' | 'pap
 const BANK_PAGE_SIZE = 50
 const QUESTION_PAGE_SIZE = 100
 
+const draftSession = useElearningDraft()
 const { isZh } = useLocale()
 const ready = ref(false)
 const busyAction = ref<BusyAction | null>('loading')
@@ -401,13 +403,14 @@ function showValidation(key: Parameters<typeof elearningLabel>[0]): void {
 }
 
 async function runAction(action: BusyAction, operation: () => Promise<void>): Promise<boolean> {
-  if (busy.value) return false
+  if (busy.value || !draftSession.isCurrent()) return false
   busyAction.value = action
   status.value = ''
   try {
     await operation()
-    return true
+    return draftSession.isCurrent()
   } catch (error) {
+    if (!draftSession.isCurrent()) return false
     statusTone.value = 'error'
     status.value = formatError(error)
     return false
@@ -417,6 +420,7 @@ async function runAction(action: BusyAction, operation: () => Promise<void>): Pr
 }
 
 async function loadQuestions(page = questionPage.value): Promise<void> {
+  if (!draftSession.isCurrent()) return
   questions.value = []
   const bankId = selectedBankId.value
   if (loadedQuestionBankId.value !== bankId) {
@@ -428,7 +432,8 @@ async function loadQuestions(page = questionPage.value): Promise<void> {
     questionTotal.value = 0
     return
   }
-  const result = await listElearningBankQuestions(bankId, page, QUESTION_PAGE_SIZE)
+  const result = await listElearningBankQuestions(bankId, page, QUESTION_PAGE_SIZE, draftSession.fetch)
+  if (!draftSession.isCurrent()) return
   if (result.items.length === 0 && result.total > 0 && result.page > 1) {
     await loadQuestions(result.page - 1)
     return
@@ -439,7 +444,8 @@ async function loadQuestions(page = questionPage.value): Promise<void> {
 }
 
 async function loadBanks(preferredBankId?: string, page = bankPage.value): Promise<void> {
-  const result = await listElearningQuestionBanks(page, BANK_PAGE_SIZE)
+  const result = await listElearningQuestionBanks(page, BANK_PAGE_SIZE, draftSession.fetch)
+  if (!draftSession.isCurrent()) return
   if (result.items.length === 0 && result.total > 0 && result.page > 1) {
     await loadBanks(preferredBankId, result.page - 1)
     return
@@ -486,7 +492,8 @@ async function createBank(): Promise<void> {
     return
   }
   await runAction('create_bank', async () => {
-    const result = await createElearningQuestionBank(title)
+    const result = await createElearningQuestionBank(title, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     newBankTitle.value = ''
     await loadBanks(result.bankId, 1)
   })
@@ -518,8 +525,10 @@ async function importQuestions(): Promise<void> {
     return
   }
   await runAction('import', async () => {
-    const result = await importElearningQuestionBankXlsx(selectedBankId.value, file)
+    const result = await importElearningQuestionBankXlsx(selectedBankId.value, file, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     await loadQuestions(1)
+    if (!draftSession.isCurrent()) return
     statusTone.value = 'info'
     status.value = elearningAssessmentImported(result.importedCount, isZh.value)
   })
@@ -541,7 +550,8 @@ async function publishPaper(): Promise<void> {
     points: question.points,
   }))
   await runAction('paper', async () => {
-    const result = await publishElearningFixedPaper({ title, items })
+    const result = await publishElearningFixedPaper({ title, items }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     publishedPaper.value = result
     examTitle.value = examTitle.value.trim() || title
     passScore.value = Math.min(passScore.value, result.totalPoints)
@@ -597,7 +607,8 @@ async function publishExam(): Promise<void> {
       shuffleQuestions: shuffleQuestions.value,
       shuffleOptions: shuffleOptions.value,
       disclosurePolicy: disclosurePolicy.value,
-    })
+    }, draftSession.fetch)
+    if (!draftSession.isCurrent()) return
     publishedExam.value = result
     statusTone.value = 'info'
     status.value = elearningAssessmentExamPublished(result.totalPoints, isZh.value)
@@ -629,13 +640,15 @@ function questionTypeLabel(type: ElearningQuestionType): string {
 onMounted(() => {
   void (async () => {
     try {
-      const capabilities = await getElearningCapabilities()
+      const capabilities = await getElearningCapabilities(draftSession.fetch)
+      if (!draftSession.isCurrent()) return
       if (!isElearningAssessmentAdminReady(capabilities)) {
         throw new ElearningApiError('feature_disabled', 404)
       }
       ready.value = true
       await loadBanks()
     } catch (error) {
+      if (!draftSession.isCurrent()) return
       ready.value = false
       statusTone.value = 'error'
       status.value = formatError(error)

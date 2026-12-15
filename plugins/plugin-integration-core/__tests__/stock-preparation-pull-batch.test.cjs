@@ -1331,6 +1331,8 @@ test('PB-P2 WIRED (BI-1b): exactly these runtime files name stock-preparation-pu
     'lib/stock-preparation-pull-batch-settings.cjs',
     'lib/stock-preparation-pull-batch-status.cjs',
     'lib/stock-preparation-pull-batch-store.cjs',
+    // Reparented prep fields reuse the pure calendar-day validator; they do not read the ledger store.
+    'lib/stock-preparation-reparented-prep-fields.cjs',
     'lib/stock-preparation-table-actions.cjs',
     'lib/stock-preparation-templates.cjs',
   ])

@@ -1,3 +1,5 @@
+import { ACTIVE_ATTENDANCE_ORG_MEMBERS_SQL, INACTIVE_RECIPIENT_ERROR } from '../attendance/notification-membership'
+import { DirectoryConnectionError } from '../directory/connection-disable'
 import { randomBytes } from 'crypto'
 import { query as defaultQuery } from '../db/pg'
 import { Logger } from '../core/logger'
@@ -111,6 +113,7 @@ export interface AttendanceDeliveryChannel {
 }
 
 export interface AttendanceNotificationDeliveryWorkerOptions {
+  enforceSessionOrg: boolean
   query?: AttendanceNotificationDeliveryQuery
   channels?: AttendanceDeliveryChannel[]
   batchSize?: number
@@ -459,7 +462,7 @@ export class DingTalkAttendanceDeliveryChannel implements AttendanceDeliveryChan
 
     let config: DingTalkMessageConfig
     try {
-      config = await this.readConfig(recipient.integrationId)
+      config = { ...await this.readConfig(recipient.integrationId), integrationId: recipient.integrationId }
     } catch (error) {
       return classifyConfigError(error)
     }
@@ -827,6 +830,7 @@ export class WeComAttendanceDeliveryChannel implements AttendanceDeliveryChannel
 }
 
 export class AttendanceNotificationDeliveryWorker {
+  private readonly enforceSessionOrg: boolean
   private readonly query: AttendanceNotificationDeliveryQuery
   private readonly channelsByName: Map<string, AttendanceDeliveryChannel>
   private readonly batchSize: number
@@ -840,7 +844,11 @@ export class AttendanceNotificationDeliveryWorker {
   private running = false
   private claimLeaseExpiresAtMs = 0
 
-  constructor(options: AttendanceNotificationDeliveryWorkerOptions = {}) {
+  constructor(options: AttendanceNotificationDeliveryWorkerOptions) {
+    if (typeof options?.enforceSessionOrg !== 'boolean') {
+      throw new TypeError('Attendance delivery requires an explicit membership policy')
+    }
+    this.enforceSessionOrg = options.enforceSessionOrg
     this.query = options.query ?? (defaultQuery as AttendanceNotificationDeliveryQuery)
     this.channelsByName = new Map((options.channels ?? []).map((channel) => [channel.name, channel]))
     this.batchSize = clampDeliveryBatchSize(options.batchSize)
@@ -979,6 +987,28 @@ export class AttendanceNotificationDeliveryWorker {
   private async deliver(row: DeliveryRow): Promise<'sent' | 'retrying' | 'failed' | 'skipped' | 'outcome_unknown' | 'deferred' | 'lost-lease'> {
     const channel = this.channelsByName.get(row.channel)
     const attemptCount = Number(row.attempt_count)
+    if (
+      this.enforceSessionOrg
+      && (row.channel === DINGTALK_WORK_NOTIFICATION_CHANNEL_NAME || row.channel === WECOM_WORK_NOTIFICATION_CHANNEL_NAME)
+    ) {
+      let isMember: boolean
+      try {
+        const { rows } = await this.query(
+          `${ACTIVE_ATTENDANCE_ORG_MEMBERS_SQL} AND uo.org_id = $2 AND uo.user_id = $1`,
+          [row.recipient_user_id, row.org_id],
+        )
+        isMember = rows.length > 0
+      } catch {
+        const reason = 'attendance_recipient_membership_lookup_failed'
+        if (attemptCount >= this.maxAttempts) {
+          return await this.markFailed(row.id, reason, attemptCount) ? 'failed' : 'lost-lease'
+        }
+        return await this.markRetrying(row.id, reason, attemptCount) ? 'retrying' : 'lost-lease'
+      }
+      if (!isMember) {
+        return await this.markSkipped(row.id, INACTIVE_RECIPIENT_ERROR, attemptCount) ? 'skipped' : 'lost-lease'
+      }
+    }
     if (!channel) {
       return await this.markFailed(row.id, 'attendance_delivery_channel_not_configured', attemptCount)
         ? 'failed'
@@ -1270,6 +1300,7 @@ function isRetryableDingTalkErrorCode(code: number): boolean {
 }
 
 function classifyDingTalkSendError(error: unknown): AttendanceDeliveryChannelResult {
+  if (error instanceof DirectoryConnectionError) return { ok: false, retryable: (error.code === 'DIRECTORY_CONNECTION_BUSY' || error.statusCode >= 500), error: error.code }
   // PR #4046 Phase B — checked FIRST, before any shape-based bucket: the transport marks
   // send-tier failures whose outcome is unknowable (network error/timeout/5xx/malformed 2xx)
   // with isDingTalkOutcomeUnknown. Pre-fix these fell into the retryable buckets below and the

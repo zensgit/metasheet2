@@ -83,6 +83,8 @@ vi.mock('../../src/auth/session-revocation', () => ({
   revokeUserSessions: sessionMocks.revokeUserSessions,
 }))
 
+vi.mock('../../src/auth/directory-web-login', () => ({ readDirectoryWebLogin: vi.fn(async () => null) }))
+
 vi.mock('../../src/auth/dingtalk-login-source', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../src/auth/dingtalk-login-source')>(),
   resolveDingTalkLoginSource: vi.fn(async () => ({
@@ -438,7 +440,7 @@ describe('remaining routes/auth.ts recovery-conflict call sites', () => {
       })
       expect(res.statusCode).toBe(409)
       expect(res.body).toEqual(UNIFORM_409_BODY)
-      expect(dingtalkOauthMocks.exchangeCodeForUser).toHaveBeenCalledWith('auth-code', expect.objectContaining({ connectionId: null, strict: false }))
+      expect(dingtalkOauthMocks.exchangeCodeForUser).toHaveBeenCalledWith('auth-code', expect.objectContaining({ connectionId: null, strict: false }), undefined)
       census.record('auth:dingtalk-callback')
     })
 

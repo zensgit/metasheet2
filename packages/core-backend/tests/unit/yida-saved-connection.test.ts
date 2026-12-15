@@ -85,7 +85,7 @@ function fixture(options: { enablement?: unknown; allowed?: boolean; verified?: 
   const runtime = createYidaSavedConnectionRuntime({ database, security,
     readEnablement: () => enablement,
     hasVerifiedConnection: () => verified })
-  return { runtime, security, sql, table,
+  return { runtime, security, sql, table, query,
     get transactions() { return transactions }, set enablement(value: unknown) { enablement = value }, set allowed(value: boolean) { allowed = value },
     set verified(value: boolean) { verified = value } }
 }
@@ -102,6 +102,58 @@ describe('YiDa saved connections — runtime', () => {
   afterEach(() => {
     if (env.key === undefined) delete process.env.ENCRYPTION_KEY; else process.env.ENCRYPTION_KEY = env.key
     if (env.salt === undefined) delete process.env.ENCRYPTION_SALT; else process.env.ENCRYPTION_SALT = env.salt
+  })
+  const fromSlot = () => ({ targetRef: '00000000-0000-4000-8000-000000000010',
+    name: '已有应用', appType: 'APP_SYNTHETIC01', material: material() })
+  it('#7250 reseals a verified slot in the host transaction once, independently of candidate tests', async () => {
+    const f = fixture({ verified: false }), source = fromSlot(), trx = { query: f.query }
+    const summary = await f.runtime.saveFromInitializedInTransaction(trx, actor, source)
+    expect(summary.connectionId).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-8[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u)
+    expect(summary).toEqual({ connectionId: summary.connectionId, name: source.name, appType: source.appType,
+      appKeyHint: 'sy***89', executorHint: 'sy***01', version: 1 })
+    expect(await f.runtime.saveFromInitializedInTransaction(trx, actor, source)).toEqual(summary)
+    expect(f.transactions).toBe(0)
+    expect(f.table.size).toBe(1)
+    expect(f.security.encrypt).toHaveBeenCalledTimes(1)
+    expect(f.sql.filter(text => text.startsWith('INSERT'))).toHaveLength(1)
+    expect(f.sql.some(text => text.includes('FOR UPDATE'))).toBe(true)
+    const resolve = createYidaSavedConnectionResolver(f.security)
+    expect(await resolve(trx, actor.tenantId, summary.connectionId)).toEqual({
+      connectionId: summary.connectionId, appType: source.appType, version: 1, material: source.material,
+    })
+    expect(await resolve(trx, otherTenant.tenantId, summary.connectionId)).toBeNull()
+  })
+  it('#7250 never adopts an unrelated connection with the requested name', async () => {
+    const f = fixture(), source = fromSlot()
+    await f.runtime.save(actor, saved({ name: source.name }))
+    await expect(f.runtime.saveFromInitializedInTransaction({ query: f.query }, actor, source))
+      .rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_CONFLICT' })
+    expect(f.table.size).toBe(1)
+    expect(f.security.encrypt).toHaveBeenCalledTimes(1)
+  })
+  it.each(['rename', 'replace', 'revoke'])('#7250 refuses reimport after %s without changing the existing row', async mode => {
+    const f = fixture(), source = { ...fromSlot(), organizationId: 'synthetic-org' }, trx = { query: f.query }
+    const { connectionId: imported } = await f.runtime.saveFromInitializedInTransaction(trx, actor, source)
+    if (mode === 'replace') await f.runtime.replace(actor, imported, { expectedVersion: 1, material: material() })
+    if (mode === 'revoke') await f.runtime.revoke(actor, imported, { expectedVersion: 1 })
+    const before = structuredClone(f.table)
+    await expect(f.runtime.saveFromInitializedInTransaction(trx, actor, mode === 'rename'
+      ? { ...source, name: '另一个名字' } : source)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_CONFLICT' })
+    expect(f.table).toEqual(before)
+  })
+  it.each(['organization', 'owner', 'app', 'hints', 'material'])('#7250 authenticated replay rejects a changed %s', async mode => {
+    const f = fixture(), source = { ...fromSlot(), organizationId: 'synthetic-org' }, trx = { query: f.query }
+    const first = await f.runtime.saveFromInitializedInTransaction(trx, actor, source)
+    const row = f.table.get(first.connectionId)!
+    if (mode === 'organization') row.organization_id = null
+    if (mode === 'owner') row.created_by = 'other-owner'
+    if (mode === 'app') row.app_type = 'ANOTHER_APP'
+    if (mode === 'hints') row.executor_hint = 'synthetic-executor-01'
+    if (mode === 'material') source.material.appSecret = 'different-secret'
+    await expect(f.runtime.saveFromInitializedInTransaction(trx, actor, source))
+      .rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_UNAVAILABLE' })
+    expect(f.security.encrypt).toHaveBeenCalledTimes(1)
+    expect(f.table.size).toBe(1)
   })
   it('refuses to seal while the host encryption material is not ready (before any write)', async () => {
     delete process.env.ENCRYPTION_KEY
@@ -205,6 +257,35 @@ describe('YiDa saved connections — runtime', () => {
     ]) await rejected(f.runtime.save(actor, bad), 'INPUT')
     expect(f.table.size).toBe(0)
   })
+  // R-107 revision (2026-12-04): the organization is optional. Omitted = no key in, SQL NULL stored, no key out; never ''
+  // and never a default organization. A present value is still an id, so null/''/blank/padded/over-long stays INPUT.
+  it('saves a connection without an organization as NULL and returns it without the key; replace keeps it omitted', async () => {
+    const f = fixture()
+    const { organizationId: _organizationId, ...withoutOrganization } = saved()
+    for (const organizationId of [null, '', '   ', ' synthetic-org', 'x'.repeat(129), undefined]) {
+      await rejected(f.runtime.save(actor, { ...withoutOrganization, organizationId }), 'INPUT')
+    }
+    expect(f.transactions).toBe(0)
+    const summary = await f.runtime.save(actor, withoutOrganization)
+    expect(Object.hasOwn(summary, 'organizationId')).toBe(false)
+    expect(summary).toMatchObject({ name: '备料测试应用', appType: 'APP_SYNTHETIC01', version: 1 })
+    expect([...f.table.values()][0].organization_id).toBeNull()
+    const listed = (await f.runtime.list(actor)).connections
+    expect(listed).toEqual([summary])
+    const next = await f.runtime.replace(actor, summary.connectionId, { expectedVersion: 1, material: material() })
+    expect(next).toEqual({ ...summary, version: 2 })
+    expect([...f.table.values()][0].organization_id).toBeNull()
+  })
+  it('a stored row whose organization is present but not an id is UNAVAILABLE (only NULL means omitted)', async () => {
+    for (const organization_id of ['', ' padded', undefined]) {
+      const f = fixture()
+      const made = await f.runtime.save(actor, saved())
+      const row = f.table.get(made.connectionId)!
+      if (organization_id === undefined) delete row.organization_id
+      else row.organization_id = organization_id
+      await rejected(f.runtime.list(actor), 'UNAVAILABLE')
+    }
+  })
 })
 
 describe('YiDa saved connections — host resolver (inside an authorized transaction)', () => {
@@ -221,6 +302,13 @@ describe('YiDa saved connections — host resolver (inside an authorized transac
   it('returns the decrypted material for the tenant’s active connection', async () => {
     const resolved = await createYidaSavedConnectionResolver(security)(trx([row()]), actor.tenantId, connectionId)
     expect(resolved).toEqual({ connectionId, appType: 'APP_SYNTHETIC01', organizationId: 'synthetic-org', version: 1, material: material() })
+  })
+  it('a connection saved without an organization resolves without the key (never undefined, null or a default)', async () => {
+    const resolved = await createYidaSavedConnectionResolver(security)(trx([row({ organization_id: null })]), actor.tenantId, connectionId)
+    expect(resolved).toEqual({ connectionId, appType: 'APP_SYNTHETIC01', version: 1, material: material() })
+    expect(Object.hasOwn(resolved!, 'organizationId')).toBe(false)
+    await expect(createYidaSavedConnectionResolver(security)(trx([row({ organization_id: '' })]), actor.tenantId, connectionId))
+      .rejects.toMatchObject({ code: 'YIDA_SAVED_CONNECTION_UNAVAILABLE' })
   })
   it('null for another tenant’s, a revoked and an unknown connection', async () => {
     const resolve = createYidaSavedConnectionResolver(security)
@@ -282,8 +370,32 @@ describe('YiDa saved connections — HTTP contract (actual router, fake ports)',
     expect(await dispatch('POST', `/connections/${connectionId}/revoke`, { expectedVersion: 1 }, f.value))
       .toEqual({ status: 200, result: { ok: true, data: { connectionId, revoked: true } } })
   })
+  it('accepts only explicit confirmation for the initialized command and returns a masked connection', async () => {
+    const f = port()
+    const body = { commandId, name: summary.name, confirm: true }
+    const calls: unknown[] = []
+    const from: YidaInitializationHttpPort = { ...init, async createConnectionFromInitialized(owner, input, options) {
+      calls.push([owner, input, options.signal.aborted])
+      return summary
+    } }
+    const post = (payload: unknown, source = from) =>
+      dispatch('POST', '/connections/from-initialized', payload, f.value, { init: source })
+    for (const invalid of [{ commandId, name: summary.name }, { ...body, confirm: false }, { ...body, confirm: 'true' },
+      { ...body, name: ' ' }, { ...body, commandId: 'other' }, { ...body, material: material() },
+      { ...body, appType: summary.appType }, { ...body, targetRef: connectionId }, { ...body, tenantId: actor.tenantId }]) {
+      expect((await post(invalid)).status).toBe(400)
+    }
+    expect(calls).toEqual([])
+    expect(await post(body)).toEqual({ status: 200, result: { ok: true, data: summary } })
+    expect(calls).toEqual([[actor, body, false]])
+    expect(f.calls).toEqual([])
+    for (const source of [init, { ...init, async createConnectionFromInitialized() { return { ...summary, material: material() } } }]) {
+      expect(await post(body, source)).toEqual({ status: 503, result: { ok: false, error: { code: 'YIDA_OWNER_HTTP_UNAVAILABLE' } } })
+    }
+  })
   it('every path is the generic 404 while the switch is off', async () => {
     for (const [method, url] of [['GET', '/connections'], ['POST', '/connections'],
+      ['POST', '/connections/from-initialized'],
       ['POST', `/connections/${connectionId}/replace`], ['POST', `/connections/${connectionId}/revoke`]] as const) {
       expect(await dispatch(method, url, {}, port({ enabled: false }).value)).toEqual({ status: 404, result: { ok: false, error: { code: 'NOT_FOUND' } } })
     }
@@ -296,6 +408,28 @@ describe('YiDa saved connections — HTTP contract (actual router, fake ports)',
     const f = port()
     expect(await dispatch('POST', '/connections', body, f.value)).toEqual({ status: 400, result: { ok: false, error: { code: 'YIDA_OWNER_HTTP_INPUT' } } })
     expect(f.calls).toHaveLength(0)
+  })
+  it('R-107: saves and lists a connection without an organization; a present null, blank or padded value is refused', async () => {
+    const { organizationId: _organizationId, ...withoutOrganization } = summary
+    const other = { ...summary, connectionId: missingId, name: '备料第二应用' }
+    const f = port()
+    f.value.list = async () => ({ connections: [withoutOrganization, other] })
+    f.value.save = async (owner, input) => { f.calls.push({ method: 'save', args: [owner, input] }); return withoutOrganization }
+    expect(await dispatch('GET', '/connections', undefined, f.value))
+      .toEqual({ status: 200, result: { ok: true, data: { connections: [withoutOrganization, other] } } })
+    const body = { name: '备料测试应用', appType: 'APP_SYNTHETIC01', material: material() }
+    for (const organizationId of [null, '', '  ', ' padded', 'x'.repeat(129)]) {
+      expect((await dispatch('POST', '/connections', { ...body, organizationId }, f.value)).status).toBe(400)
+    }
+    expect(f.calls).toHaveLength(0)
+    expect(await dispatch('POST', '/connections', body, f.value))
+      .toEqual({ status: 201, result: { ok: true, data: withoutOrganization } })
+    expect(f.calls).toEqual([{ method: 'save', args: [actor, body] }])
+    expect(Object.hasOwn(f.calls[0].args[1] as object, 'organizationId')).toBe(false)
+    for (const organizationId of [null, '', ' padded']) {
+      f.value.list = async () => ({ connections: [{ ...summary, organizationId }] })
+      expect((await dispatch('GET', '/connections', undefined, f.value)).status).toBe(503)
+    }
   })
   it('a material echo in a reply is refused as UNAVAILABLE', async () => {
     const f = port()

@@ -25,6 +25,8 @@ import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-
  * the instance is reused across route changes) and the components are real.
  */
 
+const DEFAULT_REMINDER_HINT = '与默认时间一致的提醒会随截止日期调整。给原本没有截止日期和提醒的任务添加截止日期时，可能会按创建人的设置添加提醒。'
+
 const h_ = vi.hoisted(() => ({
   apiFetch: vi.fn(),
   loadTasksContext: vi.fn(),
@@ -561,6 +563,7 @@ describe('FE-4 editor — request bodies', () => {
     expect(control(el, 'time-zone').value).toBe('')
     await changeTo(el, 'start-date', '2031-03-10')
     expect(control(el, 'time-zone').value).toBe(BROWSER_ZONE)
+    expect(shown(el, 'tasks-detail-editor-keep-reminder')).toBeNull()
     await save(el)
     expect(patchBodies()).toEqual([`{"expectedVersion":3,"startDate":"2031-03-10","timeZone":"${BROWSER_ZONE}"}`])
   })
@@ -570,6 +573,7 @@ describe('FE-4 editor — request bodies', () => {
     const el = await mountAt('/tasks/t1')
     await changeTo(el, 'due-date', '2031-03-20')
     expect(control(el, 'time-zone').value).toBe('Asia/Tokyo')
+    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe(DEFAULT_REMINDER_HINT)
     await save(el)
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"dueDate":"2031-03-20","timeZone":"Asia/Tokyo"}'])
   })
@@ -577,6 +581,8 @@ describe('FE-4 editor — request bodies', () => {
   it('a zone change alone carries only the zone', async () => {
     const el = await mountAt('/tasks/t1')
     await typeInto(el, 'time-zone', 'Asia/Tokyo')
+    expect(text(el, 'tasks-detail-editor-keep-reminder')).toBe('保留原提醒')
+    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe(DEFAULT_REMINDER_HINT)
     await save(el)
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"timeZone":"Asia/Tokyo"}'])
   })
@@ -635,19 +641,121 @@ describe('FE-4 editor — request bodies', () => {
     expect(patchBodies()).toEqual([`{"expectedVersion":3,"remindAt":"${sent}"}`])
   })
 
-  it('the reminder enters a body only when touched; a changed due date shows that it does not follow', async () => {
+  it('the reminder enters a body only when touched; a changed due date explains when the reminder follows', async () => {
+    let reads = 0
+    const remindAt = '2031-03-20T01:30:00.000Z'
+    h_.patchReply.mockImplementation(() => jsonResponse(200, { id: 't1', version: 4, remindAt }))
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1 ? {} : { version: 4, dueDate: '2031-03-20', remindAt })))
     const el = await mountAt('/tasks/t1')
     expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
     await changeTo(el, 'due-date', '2031-03-20')
-    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe('提醒时刻不会自动跟随截止日期')
+    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe(DEFAULT_REMINDER_HINT)
     await save(el)
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"dueDate":"2031-03-20","timeZone":"Asia/Shanghai"}'])
+    expect(control(el, 'remind-at-input').value).toBe(localInput(remindAt))
+    expect(reads).toBe(2)
   })
 
   it('a change of the due time alone shows that note too', async () => {
     const el = await mountAt('/tasks/t1')
     await changeTo(el, 'due-time', '11:00')
-    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe('提醒时刻不会自动跟随截止日期')
+    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe(DEFAULT_REMINDER_HINT)
+  })
+
+  it.each([
+    ['existing time', '2031-03-15T01:30:47.123Z'],
+    ['no reminder', null],
+  ] as const)('keeps the original reminder with one click after a deadline edit: %s', async (_label, original) => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ remindAt: original })))
+    const el = await mountAt('/tasks/t1')
+    const action = 'tasks-detail-editor-keep-reminder'
+    expect(shown(el, action)).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    await changeTo(el, 'due-date', '2031-03-20')
+    expect(text(el, action)).toBe('保留原提醒')
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    await click(el, action)
+    expect(patchBodies()).toEqual([])
+    expect(text(el, 'tasks-detail-editor-keep-reminder-status')).toBe(
+      original === null ? '保存后仍不提醒。' : '保存时将保留原提醒时刻。',
+    )
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      { expectedVersion: 3, dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', remindAt: original },
+    ])
+  })
+
+  it('removes the keep action when the deadline edit is undone', async () => {
+    const el = await mountAt('/tasks/t1')
+    const previous = control(el, 'due-date').value
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    await changeTo(el, 'due-date', previous)
+    expect(shown(el, 'tasks-detail-editor-keep-reminder')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    expect(patchBodies()).toEqual([])
+  })
+
+  it('undoing the deadline while the title stays changed saves the title without a reminder or due fields', async () => {
+    const el = await mountAt('/tasks/t1')
+    const previous = control(el, 'due-date').value
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    await typeInto(el, 'title', 'Mine')
+    await changeTo(el, 'due-date', previous)
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{ expectedVersion: 3, title: 'Mine' }])
+  })
+
+  it('a start-date edit on a dated task does not show reminder keep controls or notes', async () => {
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'start-date', '2031-03-10')
+    expect(shown(el, 'tasks-detail-editor-keep-reminder')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{ expectedVersion: 3, startDate: '2031-03-10', timeZone: 'Asia/Shanghai' }])
+  })
+
+  it('disables keeping the reminder while the deadline save is pending', async () => {
+    const pending = deferred<Response>()
+    h_.patchReply.mockImplementationOnce(() => pending.promise)
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await save(el)
+    expect(disabled(el, 'tasks-detail-editor-keep-reminder')).toBe(true)
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      { expectedVersion: 3, dueDate: '2031-03-20', timeZone: 'Asia/Shanghai' },
+    ])
+    pending.resolve(jsonResponse(200, { id: 't1', version: 4 }))
+    await flush()
+  })
+
+  it('can keep the saved reminder after editing its time, then choose a different reminder', async () => {
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-time', '11:00')
+    await changeTo(el, 'remind-at-input', '2031-03-20T08:00')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    expect(control(el, 'remind-at-input').value).toBe(localInput('2031-03-15T01:30:00.000Z'))
+    await click(el, 'tasks-detail-editor-remind-none')
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      { expectedVersion: 3, dueTime: '11:00', timeZone: 'Asia/Shanghai', remindAt: null },
+    ])
+  })
+
+  it('a reselected reminder enters the same request as a changed deadline, even at its previous instant', async () => {
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-editor-remind-none')
+    await click(el, 'tasks-detail-editor-remind-at')
+    await changeTo(el, 'remind-at-input', localInput('2031-03-15T01:30:00.000Z'))
+    expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
+    await save(el)
+    expect(patchBodies()).toEqual(['{"expectedVersion":3,"dueDate":"2031-03-20","timeZone":"Asia/Shanghai","remindAt":"2031-03-15T01:30:00.000Z"}'])
   })
 
   it('touching the reminder hides that note', async () => {
@@ -1002,6 +1110,53 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     expect(patchBodies()[1]).toBe('{"expectedVersion":4,"title":"Mine"}')
   })
 
+  it.each([
+    ['keep saved time', '2031-03-15T01:30:47.123Z', true],
+    ['keep no reminder', null, true],
+    ['same instant', '2031-03-15T01:30:00.000Z', true],
+    ['explicit null', null, true],
+    ['untouched default', '2031-03-15T01:30:00.000Z', false],
+  ] as const)('adopts a concurrently changed reminder when retrying a deadline edit after 409: %s', async (selection, original, explicit) => {
+    conflictOnce(4)
+    const concurrentReminder = '2031-03-16T01:30:00.000Z'
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1
+      ? { remindAt: original }
+      : { version: 4, remindAt: concurrentReminder })))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    if (selection === 'keep saved time' || selection === 'keep no reminder') {
+      await click(el, 'tasks-detail-editor-keep-reminder')
+    } else if (explicit && original !== null) {
+      await click(el, 'tasks-detail-editor-remind-none')
+      await click(el, 'tasks-detail-editor-remind-at')
+      await changeTo(el, 'remind-at-input', localInput(original))
+    } else if (explicit) {
+      await click(el, 'tasks-detail-editor-remind-at')
+      await click(el, 'tasks-detail-editor-remind-none')
+    }
+    const fields = { dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', ...(explicit ? { remindAt: original } : {}) }
+    await save(el)
+    must(el, 'tasks-detail-editor-conflict')
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([{ expectedVersion: 3, ...fields }])
+    if (explicit) {
+      expect(text(el, 'tasks-detail-editor-reminder-reloaded')).toBe('已保存的提醒已有变化，现显示最新设置。如需保留这一设置，请点「保留原提醒」。')
+      expect(must(el, 'tasks-detail-editor-keep-reminder').getAttribute('aria-describedby')?.split(' ')).toContain('tasks-detail-editor-reminder-reloaded')
+    } else {
+      expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+    }
+    expect(shown(el, 'tasks-detail-editor-remind-hint')).not.toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    expect(control(el, 'remind-at').checked).toBe(true)
+    expect(control(el, 'remind-none').checked).toBe(false)
+    expect(control(el, 'remind-at-input').value).toBe(localInput(concurrentReminder))
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      { expectedVersion: 3, ...fields },
+      { expectedVersion: 4, dueDate: '2031-03-20', timeZone: 'Asia/Shanghai' },
+    ])
+  })
+
   it("[fe-19] a reminder touched and left at its value takes the reloaded one; the next save does not send the old reminder over it", async () => {
     conflictOnce(4)
     let reads = 0
@@ -1021,7 +1176,7 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"title":"Mine"}', '{"expectedVersion":4,"title":"Mine"}'])
   })
 
-  it('[fe-19] after that reload the reminder counts as untouched again: a due-date change shows that it does not follow', async () => {
+  it('[fe-19] after that reload the reminder counts as untouched again: a due-date change explains when the reminder follows', async () => {
     conflictOnce(4)
     let reads = 0
     h_.detailReply.mockImplementation(() => {
@@ -1034,7 +1189,7 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     await save(el)
     must(el, 'tasks-detail-editor-conflict')
     await changeTo(el, 'due-date', '2031-03-20')
-    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe('提醒时刻不会自动跟随截止日期')
+    expect(text(el, 'tasks-detail-editor-remind-hint')).toBe(DEFAULT_REMINDER_HINT)
   })
 
   it("[fe-19] across two reloads: a reload after the 409 rebases on the 409 reload, so the first reload's values never count as the viewer's", async () => {
@@ -1145,6 +1300,192 @@ describe('FE-4 editor — the draft across reloads and route edges', () => {
     await flush()
     await click(el, 'tasks-detail-add-assignee-submit')
   }
+
+  it.each([
+    ['time becomes none', '2031-03-15T01:30:47.123Z', null, false],
+    ['none becomes time', null, '2031-03-16T01:30:49.456Z', false],
+    ['keep latest none again', '2031-03-15T01:30:47.123Z', null, true],
+    ['keep latest milliseconds again', null, '2031-03-16T01:30:49.456Z', true],
+  ] as const)('refreshes a kept reminder after completing the task without a conflict: %s', async (_label, original, latest, keepAgain) => {
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1
+      ? { remindAt: original }
+      : { version: 4, status: 'done', remindAt: latest })))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).not.toBeNull()
+    await click(el, 'tasks-detail-complete-button')
+    expect(requests('POST', '/api/tasks/t1/complete')).toHaveLength(1)
+    expect(detailReads()).toBe(2)
+    expect(shown(el, 'tasks-detail-editor-conflict')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).not.toBeNull()
+    expect(shown(el, 'tasks-detail-editor-remind-hint')).not.toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    expect(control(el, 'remind-none').checked).toBe(latest === null)
+    expect(control(el, 'remind-at').checked).toBe(latest !== null)
+    if (latest === null) expect(shown(el, 'tasks-detail-editor-remind-at-input')).toBeNull()
+    else expect(control(el, 'remind-at-input').value).toBe(localInput(latest))
+    if (keepAgain) {
+      await click(el, 'tasks-detail-editor-keep-reminder')
+      expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+      expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
+      expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).not.toBeNull()
+    }
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      { expectedVersion: 4, dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', ...(keepAgain ? { remindAt: latest } : {}) },
+    ])
+  })
+
+  it.each(['conflict', 'complete'] as const)('keeps a genuinely changed manual reminder across a %s reload', async (reload) => {
+    const manual = new Date(2031, 2, 20, 8, 0).toISOString()
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1
+      ? {}
+      : { version: 4, remindAt: '2031-03-16T01:30:49.456Z' })))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await changeTo(el, 'remind-at-input', localInput(manual))
+    const fields = { dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', remindAt: manual }
+    if (reload === 'conflict') {
+      h_.patchReply.mockImplementationOnce(() => jsonResponse(409, { error: { code: 'VERSION_CONFLICT' }, currentVersion: 4 }))
+      await save(el)
+    } else await click(el, 'tasks-detail-complete-button')
+    expect(detailReads()).toBe(2)
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    expect(control(el, 'remind-at').checked).toBe(true)
+    expect(control(el, 'remind-at-input').value).toBe(localInput(manual))
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      ...(reload === 'conflict' ? [{ expectedVersion: 3, ...fields }] : []),
+      { expectedVersion: 4, ...fields },
+    ])
+  })
+
+  it.each(['2031-03-15T01:30:47.123Z', null] as const)('retains the keep selection when a conflict reload has the same saved reminder: %j', async (original) => {
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody({ version: ++reads === 1 ? 3 : 4, remindAt: original })))
+    h_.patchReply.mockImplementationOnce(() => jsonResponse(409, { error: { code: 'VERSION_CONFLICT' }, currentVersion: 4 }))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    await save(el)
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-remind-hint')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).not.toBeNull()
+    expect(control(el, 'remind-none').checked).toBe(original === null)
+    expect(control(el, 'remind-at').checked).toBe(original !== null)
+    await save(el)
+    const fields = { dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', remindAt: original }
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      { expectedVersion: 3, ...fields }, { expectedVersion: 4, ...fields },
+    ])
+  })
+
+  it('a conflict reload drops a kept reminder and shows the note, a later reload with the same reminder keeps the note, and choosing no reminder clears it', async () => {
+    const original = '2031-03-15T01:30:47.123Z'
+    const latest = '2031-03-16T01:30:49.456Z'
+    let reads = 0
+    h_.detailReply.mockImplementation(() => {
+      reads += 1
+      if (reads === 1) return jsonResponse(200, detailBody({ remindAt: original }))
+      if (reads === 2) return jsonResponse(200, detailBody({ version: 4, remindAt: latest }))
+      return jsonResponse(200, detailBody({ version: 5, remindAt: latest, title: 'Reloaded' }))
+    })
+    h_.patchReply.mockImplementationOnce(() => jsonResponse(409, { error: { code: 'VERSION_CONFLICT' }, currentVersion: 4 }))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    await save(el)
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).not.toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    await click(el, 'tasks-detail-complete-button')
+    expect(control(el, 'title').value).toBe('Reloaded')
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).not.toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    await click(el, 'tasks-detail-editor-remind-none')
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+    expect(shown(el, 'tasks-detail-editor-keep-reminder-status')).toBeNull()
+    await save(el)
+    expect(patchBodies().map((body) => JSON.parse(body))).toEqual([
+      { expectedVersion: 3, dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', remindAt: original },
+      { expectedVersion: 5, dueDate: '2031-03-20', timeZone: 'Asia/Shanghai', remindAt: null },
+    ])
+  })
+
+  it('a reload that adds a reminder shows no note when the reminder was never touched and started empty', async () => {
+    const added = '2031-03-16T01:30:49.456Z'
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1
+      ? { remindAt: null }
+      : { version: 4, remindAt: added })))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-complete-button')
+    expect(detailReads()).toBe(2)
+    expect(control(el, 'remind-at').checked).toBe(true)
+    expect(control(el, 'remind-at-input').value).toBe(localInput(added))
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+  })
+
+  it('a clean draft clears the note, so a new deadline edit does not bring it back', async () => {
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1
+      ? { remindAt: '2031-03-15T01:30:47.123Z' }
+      : { version: 4, remindAt: '2031-03-16T01:30:49.456Z' })))
+    h_.patchReply.mockImplementationOnce(() => jsonResponse(409, { error: { code: 'VERSION_CONFLICT' }, currentVersion: 4 }))
+    const el = await mountAt('/tasks/t1')
+    const previous = control(el, 'due-date').value
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    await save(el)
+    must(el, 'tasks-detail-editor-reminder-reloaded')
+    await changeTo(el, 'due-date', previous)
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    await changeTo(el, 'due-date', '2031-03-21')
+    must(el, 'tasks-detail-editor-keep-reminder')
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+  })
+
+  it('a reload that already holds the new deadline leaves no note for a later deadline edit', async () => {
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1
+      ? { remindAt: '2031-03-15T01:30:47.123Z' }
+      : { version: 4, dueAt: '2031-03-20T02:00:00.000Z', dueDate: '2031-03-20', remindAt: '2031-03-20T01:30:00.000Z' })))
+    const el = await mountAt('/tasks/t1')
+    await changeTo(el, 'due-date', '2031-03-20')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    await click(el, 'tasks-detail-complete-button')
+    expect(detailReads()).toBe(2)
+    expect(disabled(el, 'tasks-detail-editor-submit')).toBe(true)
+    await changeTo(el, 'due-date', '2031-03-21')
+    must(el, 'tasks-detail-editor-keep-reminder')
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+  })
+
+  it('exposes the reloaded reminder as a status and the keep button as pressed only once chosen, and the note goes away when the deadline change is undone', async () => {
+    let reads = 0
+    h_.detailReply.mockImplementation(() => jsonResponse(200, detailBody(++reads === 1
+      ? { remindAt: '2031-03-15T01:30:47.123Z' }
+      : { version: 4, remindAt: '2031-03-16T01:30:49.456Z' })))
+    h_.patchReply.mockImplementationOnce(() => jsonResponse(409, { error: { code: 'VERSION_CONFLICT' }, currentVersion: 4 }))
+    const el = await mountAt('/tasks/t1')
+    const previous = control(el, 'due-date').value
+    // The title stays edited, so putting the due date back leaves other edits in place. The note then hides only because the deadline change is gone.
+    await typeInto(el, 'title', 'Mine')
+    await changeTo(el, 'due-date', '2031-03-20')
+    expect(must(el, 'tasks-detail-editor-keep-reminder').getAttribute('aria-pressed')).toBe('false')
+    await click(el, 'tasks-detail-editor-keep-reminder')
+    expect(must(el, 'tasks-detail-editor-keep-reminder').getAttribute('aria-pressed')).toBe('true')
+    await save(el)
+    expect(must(el, 'tasks-detail-editor-reminder-reloaded').getAttribute('role')).toBe('status')
+    await changeTo(el, 'due-date', previous)
+    expect(shown(el, 'tasks-detail-editor-reminder-reloaded')).toBeNull()
+    expect(control(el, 'title').value).toBe('Mine')
+  })
 
   it('an unsaved draft survives an M3 action\'s reload, and the viewer is told the server changed', async () => {
     const el = await mountAt('/tasks/t1')
@@ -2199,6 +2540,188 @@ describe('package 1b — the names on the task', () => {
   const thread = (...items: Array<Record<string, unknown>>) => () => jsonResponse(200, { items, total: items.length })
   const authorTexts = (el: HTMLElement) => shownAll(el, 'tasks-detail-comment-author').map((node) => node.textContent?.trim())
 
+  it.each([
+    ['Chinese', {
+      zh: true, remove: '移除', edit: '编辑', deleteText: '删除',
+      assigneeNames: ['移除负责人「Shared label · u1」', '移除负责人「Shared label · u2」'],
+      followerName: '移除关注人「Shared label · u5」',
+      editName: '编辑「Shared label · u1」的评论', deleteName: '删除「Shared label · u1」的评论',
+    }],
+    ['English', {
+      zh: false, remove: 'Remove', edit: 'Edit', deleteText: 'Delete',
+      assigneeNames: ['Remove assignee "Shared label · u1"', 'Remove assignee "Shared label · u2"'],
+      followerName: 'Remove follower "Shared label · u5"',
+      editName: 'Edit comment by "Shared label · u1"', deleteName: 'Delete comment by "Shared label · u1"',
+    }],
+  ] as const)('names detail buttons after the displayed person in %s', async (_locale, {
+    zh, remove, edit, deleteText, assigneeNames, followerName, editName, deleteName,
+  }) => {
+    h_.zh = zh
+    h_.detailReply.mockImplementation(() => jsonResponse(200, memberBody({
+      canEdit: true, canManageMembers: true,
+    }, {
+      assignees: [{ userId: 'u1', completedAt: null }, { userId: 'u2', completedAt: null }],
+      followers: ['u5'],
+    })))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: 'Shared label', status: 'active' },
+      u2: { name: 'Shared label', status: 'active' },
+      u5: { name: 'Shared label', status: 'active' },
+    } }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u1'), commentRow('c2', 'u2')))
+    const el = await mountAt('/tasks/t1')
+    const buttonLabels = (testId: string) => shownAll(el, testId).map((button) => [
+      button.textContent?.trim(),
+      button.getAttribute('aria-label'),
+    ])
+    expect(assigneeTexts(el)).toEqual(['Shared label · u1', 'Shared label · u2'])
+    expect(authorTexts(el)).toEqual(['Shared label · u1', 'Shared label · u2'])
+    expect(buttonLabels('tasks-detail-assignee-remove')).toEqual(assigneeNames.map((name) => [remove, name]))
+    expect(buttonLabels('tasks-detail-follower-remove')).toEqual([[remove, followerName]])
+    expect(buttonLabels('tasks-detail-comment-edit')).toEqual([[edit, editName]])
+    expect(buttonLabels('tasks-detail-comment-delete')).toEqual([[deleteText, deleteName]])
+  })
+
+  it("names detail buttons with the plain name when the person's name is unique", async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, memberBody({
+      canEdit: true, canManageMembers: true,
+    }, {
+      assignees: [{ userId: 'u1', completedAt: null }],
+      followers: ['u5'],
+    })))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: '张三', status: 'active' },
+      u5: { name: '王五', status: 'active' },
+    } }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u1')))
+    const el = await mountAt('/tasks/t1')
+    expect(must(el, 'tasks-detail-assignee-remove').getAttribute('aria-label')).toBe('移除负责人「张三」')
+    expect(must(el, 'tasks-detail-follower-remove').getAttribute('aria-label')).toBe('移除关注人「王五」')
+    expect(must(el, 'tasks-detail-comment-edit').getAttribute('aria-label')).toBe('编辑「张三」的评论')
+    expect(must(el, 'tasks-detail-comment-delete').getAttribute('aria-label')).toBe('删除「张三」的评论')
+  })
+
+  it('disambiguates two assignees while keeping inactive and task access marks on their ids', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, body()))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: 'Shared name', status: 'active' },
+      u2: { name: 'Shared name', status: 'inactive' },
+    } }))
+    h_.peopleResolveReply.mockImplementation(() => jsonResponse(200, {
+      items: [{ id: 'u2', name: 'Shared name', detail: '', canUseTasks: false }], truncated: false,
+    }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u2')))
+    const el = await mountAt('/tasks/t1')
+    expect(assigneeTexts(el)).toEqual(['Shared name · u1', 'Shared name · u2', 'u3'])
+    const rows = shownAll(el, 'tasks-detail-assignee')
+    expect(rows.map((row) => row.querySelector('[data-testid="tasks-detail-person-inactive"]') !== null)).toEqual([false, true, false])
+    expect(rows.map((row) => row.querySelector('[data-testid="tasks-detail-person-no-access"]') !== null)).toEqual([false, true, false])
+    expect(authorTexts(el)).toEqual(['Shared name · u2'])
+    expect(shownAll(el, 'tasks-detail-comment-author-inactive')).toHaveLength(1)
+    expect(must(el, 'tasks-detail-comment-author').getAttribute('data-author-id')).toBe('u2')
+  })
+
+  it('disambiguates an assignee and a follower and removes the follower by id', async () => {
+    let followers = ['u5']
+    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), followers }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: 'Shared name', status: 'active' },
+      u5: { name: 'Shared name', status: 'active' },
+    } }))
+    h_.apiFetch.mockImplementation((path: string, init?: FetchInit) => {
+      if (init?.method !== 'DELETE' || path !== '/api/tasks/t1/followers/u5') return fakeFetch(path, init)
+      followers = []
+      return jsonResponse(200, { id: 't1', followers })
+    })
+    const el = await mountAt('/tasks/t1')
+    expect(assigneeTexts(el)).toEqual(['Shared name · u1', 'u2', 'u3'])
+    expect(must(el, 'tasks-detail-follower').querySelector('span')?.textContent).toBe('Shared name · u5')
+    await click(el, 'tasks-detail-follower-remove')
+    expect(requests('DELETE', '/api/tasks/t1/followers/u5')).toHaveLength(1)
+    expect(assigneeTexts(el)).toEqual(['Shared name', 'u2', 'u3'])
+  })
+
+  it('counts a repeated person once and keeps unnamed people as ids without counting an undisplayed creator', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), createdBy: 'u9', followers: ['u1', 'u5'] }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: 'Unique name', status: 'active' },
+      u2: { name: '', status: 'active' },
+      u5: { name: 'u3', status: 'active' },
+      u9: { name: 'Unique name', status: 'active' },
+    } }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u1'), commentRow('c2', 'u1'), commentRow('c3', 'u2')))
+    const el = await mountAt('/tasks/t1')
+    expect(assigneeTexts(el)).toEqual(['Unique name', 'u2', 'u3'])
+    expect(shownAll(el, 'tasks-detail-follower').map((row) => row.querySelector('span')?.textContent)).toEqual(['Unique name', 'u3'])
+    expect(authorTexts(el)).toEqual(['Unique name', 'Unique name', 'u2'])
+  })
+
+  it('updates both labels when a comment author lookup reveals a shared name', async () => {
+    const lookup = deferred<Response>()
+    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), canEdit: false }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: 'Shared name', status: 'active' },
+    } }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u8', { body: null, deleted: true })))
+    h_.peopleResolveReply.mockImplementation(() => lookup.promise)
+    const el = await mountAt('/tasks/t1')
+    expect(assigneeTexts(el)).toEqual(['Shared name', 'u2', 'u3'])
+    expect(authorTexts(el)).toEqual(['u8'])
+    lookup.resolve(jsonResponse(200, { items: [{ id: 'u8', name: 'Shared name', detail: '', canUseTasks: true }], truncated: false }))
+    await flush()
+    expect(assigneeTexts(el)).toEqual(['Shared name · u1', 'u2', 'u3'])
+    expect(authorTexts(el)).toEqual(['Shared name · u8'])
+  })
+
+  it('counts only visible comment authors while a comment is being edited', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), assignees: [{ userId: 'u2', completedAt: null }] }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: 'Shared name', status: 'active' },
+      u2: { name: 'Shared name', status: 'active' },
+    } }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u1')))
+    const el = await mountAt('/tasks/t1')
+    expect(assigneeTexts(el)).toEqual(['Shared name · u2'])
+    expect(authorTexts(el)).toEqual(['Shared name · u1'])
+    await click(el, 'tasks-detail-comment-edit')
+    expect(authorTexts(el)).toEqual([])
+    expect(assigneeTexts(el)).toEqual(['Shared name'])
+    await click(el, 'tasks-detail-comment-edit-cancel')
+    expect(assigneeTexts(el)).toEqual(['Shared name · u2'])
+    expect(authorTexts(el)).toEqual(['Shared name · u1'])
+  })
+
+  it('adds ids to both shared names when task people arrive after a directory name is shown', async () => {
+    const late = deferred<Response>()
+    h_.detailReply.mockImplementation(() => jsonResponse(200, body()))
+    h_.peopleReply.mockImplementation(() => late.promise)
+    h_.peopleResolveReply.mockImplementation(() => jsonResponse(200, {
+      items: [{ id: 'u1', name: 'Shared name', detail: '', canUseTasks: true }], truncated: false,
+    }))
+    const el = await mountAt('/tasks/t1')
+    expect(assigneeTexts(el)).toEqual(['Shared name', 'u2', 'u3'])
+    expect(shownAll(el, 'tasks-detail-follower').map((row) => row.querySelector('span')?.textContent)).toEqual(['u5'])
+    late.resolve(jsonResponse(200, { people: { u5: { name: 'Shared name', status: 'active' } } }))
+    await flush()
+    expect(shownAll(el, 'tasks-detail-follower').map((row) => row.querySelector('span')?.textContent)).toEqual(['Shared name · u5'])
+    expect(assigneeTexts(el)).toEqual(['Shared name · u1', 'u2', 'u3'])
+  })
+
+  it('still counts an author while one comment is edited and another is shown', async () => {
+    h_.detailReply.mockImplementation(() => jsonResponse(200, { ...body(), assignees: [{ userId: 'u2', completedAt: null }] }))
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
+      u1: { name: 'Shared name', status: 'active' },
+      u2: { name: 'Shared name', status: 'active' },
+    } }))
+    h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u1'), commentRow('c2', 'u1')))
+    const el = await mountAt('/tasks/t1')
+    expect(assigneeTexts(el)).toEqual(['Shared name · u2'])
+    expect(authorTexts(el)).toEqual(['Shared name · u1', 'Shared name · u1'])
+    await click(el, 'tasks-detail-comment-edit')
+    expect(authorTexts(el)).toEqual(['Shared name · u1'])
+    expect(assigneeTexts(el)).toEqual(['Shared name · u2'])
+  })
+
   function resolvedIdBatches(): string[][] {
     return h_.peopleResolveReply.mock.calls.map(([query]) => new URLSearchParams(query as string).get('ids')?.split(',') ?? [])
   }
@@ -2272,13 +2795,13 @@ describe('package 1b — the names on the task', () => {
   it("edit and delete still go by the author's id: shown on the viewer's own comment, not on another's with the same name", async () => {
     h_.detailReply.mockImplementation(() => jsonResponse(200, body()))
     h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {
-      u1: { name: '张三', status: 'active' },
-      u2: { name: '张三', status: 'active' },
+      u1: { name: 'Shared name', status: 'active' },
+      u2: { name: 'Shared name', status: 'active' },
     } }))
     h_.commentsReply.mockImplementation(thread(commentRow('c1', 'u1'), commentRow('c2', 'u2')))
     const el = await mountAt('/tasks/t1')
     const commentRows = shownAll(el, 'tasks-detail-comment')
-    expect(commentRows.map((row) => row.querySelector('[data-testid="tasks-detail-comment-author"]')?.textContent?.trim())).toEqual(['张三', '张三'])
+    expect(commentRows.map((row) => row.querySelector('[data-testid="tasks-detail-comment-author"]')?.textContent?.trim())).toEqual(['Shared name · u1', 'Shared name · u2'])
     expect(commentRows.map((row) => row.querySelector('[data-testid="tasks-detail-comment-edit"]') !== null)).toEqual([true, false])
     expect(commentRows.map((row) => row.querySelector('[data-testid="tasks-detail-comment-delete"]') !== null)).toEqual([true, false])
   })
@@ -2691,7 +3214,8 @@ describe('package 1b — account switches on the detail page', () => {
     localStorage.removeItem('auth_token')
     signIn(TOKEN_A)
     h_.detailReply.mockImplementation((id: string) => jsonResponse(200, memberBody({ canEdit: true, canManageMembers: true }, { id })))
-    h_.peopleReply.mockImplementation(() => jsonResponse(200, NAMES))
+    h_.peopleReply.mockImplementation((id: string) => jsonResponse(200,
+      id === 't1' && localStorage.getItem('auth_token') === TOKEN_B ? { people: {} } : NAMES))
     h_.peopleSearchReply.mockImplementation(() => jsonResponse(200, {
       items: [{ id: 'u7', name: '赵六', detail: 'zl***@example.test', canUseTasks: true }],
       hasMore: false,
@@ -2702,6 +3226,23 @@ describe('package 1b — account switches on the detail page', () => {
 
   afterEach(() => {
     localStorage.removeItem('auth_token')
+  })
+
+  it('keeps the new reader’s title and role when the previous reader’s detail arrives last', async () => {
+    const first = deferred<Response>()
+    h_.detailReply.mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => jsonResponse(200, memberBody({ canEdit: false, canManageMembers: false }, { title: 'Reader B title' })))
+    const el = await mountAt('/tasks/t1')
+    signInElsewhereWithEvent(TOKEN_B)
+    await flush()
+    expect(el.textContent).toContain('Reader B title')
+    expect(shown(el, 'tasks-detail-pick-assignee')).toBeNull()
+    first.resolve(jsonResponse(200, memberBody({ canEdit: true, canManageMembers: true }, { title: 'Reader A title' })))
+    await flush()
+    expect(requests('GET', '/api/tasks/t1')).toHaveLength(2)
+    expect(el.textContent).toContain('Reader B title')
+    expect(el.textContent).not.toContain('Reader A title')
+    expect(shown(el, 'tasks-detail-pick-assignee')).toBeNull()
   })
 
   for (const [how, switchTo] of [
@@ -2744,6 +3285,7 @@ describe('package 1b — account switches on the detail page', () => {
     await click(el, 'tasks-detail-pick-assignee')
     await searchFor(el, '赵')
     expect(pickerRows(el)).toEqual(['u7'])
+    h_.peopleReply.mockImplementation(() => jsonResponse(200, { people: {} }))
     signInElsewhereWithEvent(fakeToken({ sub: 'u1', tenantId: 'org_2', exp: 4102444800 }))
     await flush()
     expect(assigneeTexts(el)).toEqual(['u1', 'u2'])
@@ -2778,7 +3320,7 @@ describe('package 1b — account switches on the detail page', () => {
   function serveDirectoryAuthor(): void {
     h_.peopleResolveReply.mockImplementation((query: string) => {
       const ids = new URLSearchParams(query).get('ids')?.split(',') ?? []
-      return jsonResponse(200, { items: ids.includes('u8') ? [directoryAuthor] : [], truncated: false })
+      return jsonResponse(200, { items: ids.includes('u8') && localStorage.getItem('auth_token') === TOKEN_A ? [directoryAuthor] : [], truncated: false })
     })
   }
 
@@ -2811,7 +3353,7 @@ describe('package 1b — account switches on the detail page', () => {
     const late = deferred<Response>()
     h_.peopleResolveReply.mockImplementation((query: string) => {
       const ids = new URLSearchParams(query).get('ids')?.split(',') ?? []
-      return ids.includes('u8') ? late.promise : jsonResponse(200, { items: [], truncated: false })
+      return ids.includes('u8') && localStorage.getItem('auth_token') === TOKEN_A ? late.promise : jsonResponse(200, { items: [], truncated: false })
     })
     const el = await mountAt('/tasks/t1')
     expect(authorTexts(el)).toEqual(['张三', 'u8'])
@@ -2952,7 +3494,7 @@ describe('package 1b — account switches on the detail page', () => {
         await flush()
         await flush()
         expect(addBodies(kind)).toEqual(['{"userId":"u7"}'])
-        expect(detailReads()).toBe(1)
+        expect(detailReads()).toBe(2)
         expect(followerTexts(el)).toEqual(['u5'])
         expect(shown(el, ADD_ERROR[kind])).toBeNull()
         expect(shown(el, 'tasks-action-error')).toBeNull()
@@ -2972,7 +3514,7 @@ describe('package 1b — account switches on the detail page', () => {
       expect(addBodies(kind)).toEqual(['{"userId":"u7"}'])
       expect(shown(el, ADD_ERROR[kind])).toBeNull()
       expect(shown(el, 'tasks-action-error')).toBeNull()
-      expect(detailReads()).toBe(1)
+      expect(detailReads()).toBe(2)
     })
 
     for (const [how, switchTo] of [
@@ -2992,7 +3534,7 @@ describe('package 1b — account switches on the detail page', () => {
         await flush()
         await flush()
         expect(addBodies(kind)).toEqual(['{"userId":"u7"}'])
-        expect(detailReads()).toBe(1)
+        expect(detailReads()).toBe(3)
         expect(followerTexts(el)).toEqual(['u5'])
         expect(disabled(el, PICK[kind])).toBe(false)
       })
@@ -3007,7 +3549,7 @@ describe('package 1b — account switches on the detail page', () => {
       await click(el, 'task-people-picker-confirm')
       await flush()
       expect(addBodies(kind)).toEqual([])
-      expect(detailReads()).toBe(1)
+      expect(detailReads()).toBe(2)
       expect(h_.notifyTasksChanged).not.toHaveBeenCalled()
     })
 

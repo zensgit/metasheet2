@@ -838,7 +838,9 @@ describe('AuthService.refreshToken', () => {
     expect(query.mock.calls.map(call => call[0])).toEqual([
       'SET TRANSACTION ISOLATION LEVEL READ COMMITTED',
       expect.stringContaining("set_config('lock_timeout', LEAST(1000, NULLIF(setting::int, 0))::text, true)"),
-      expect.stringContaining('pg_advisory_xact_lock_shared'), expect.stringContaining('FOR SHARE'),
+      // The shared gate, then the shared user key, then the user row.
+      'SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)', 'SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)',
+      expect.stringContaining('FOR SHARE'),
       "SELECT set_config('lock_timeout', $1, true)",
       expect.stringContaining("set_config('statement_timeout', LEAST(1000, NULLIF(setting::int, 0))::text, true)"),
       expect.stringContaining('FROM user_session_revocations'), expect.stringContaining('FOR SHARE OF uo'),

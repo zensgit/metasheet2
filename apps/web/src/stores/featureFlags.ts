@@ -5,6 +5,7 @@ import { apiFetch } from '../utils/api'
 export type ProductMode = 'platform' | 'attendance' | 'plm-workbench'
 
 export interface ProductFeatures {
+  attendanceApprovalCenter: boolean
   attendance: boolean
   workflow: boolean
   attendanceAdmin: boolean
@@ -113,6 +114,7 @@ interface LoadProductFeatureOptions {
 }
 
 const DEFAULT_FEATURES: ProductFeatures = {
+  attendanceApprovalCenter: false,
   attendance: false,
   workflow: false,
   attendanceAdmin: false,
@@ -263,6 +265,7 @@ export function extractFeaturesFromPayload(payload: any): Partial<ProductFeature
   }
 
   return {
+    attendanceApprovalCenter: featuresNode.attendanceApprovalCenter === true,
     attendance: typeof featuresNode.attendance === 'boolean' ? featuresNode.attendance : undefined,
     workflow: typeof featuresNode.workflow === 'boolean' ? featuresNode.workflow : undefined,
     attendanceAdmin:
@@ -501,6 +504,7 @@ function resolveFeatures(
     approvalFwbWriteback,
     approvalCcUnreadBadge,
     approvalMineOutcomeBadge,
+    attendanceApprovalCenter: backend.attendanceApprovalCenter === true,
     attendanceGroupEffectivePolicyPanel,
     elearning,
     tasks,

@@ -510,3 +510,94 @@ describe('RoleMembersPanel atomic authorization', () => {
     expect(phaseText()).toBe('提交结果还不能确认。请重新读取。不会再次提交。')
   })
 })
+
+describe('RoleMembersPanel refusal stays with the request that produced it', () => {
+  function installRoster(decide: (url: string, method: string, body: Record<string, unknown> | null) => ReturnType<typeof jsonResponse> | Promise<ReturnType<typeof jsonResponse>>): void {
+    apiFetchMock.mockImplementation(async (url: string, init?: { method?: string; body?: string }) => {
+      const method = init?.method || 'GET'
+      const body = init?.body ? JSON.parse(init.body) as Record<string, unknown> : null
+      calls.push({ url: String(url), method, body })
+      const parsed = new URL(String(url), 'http://local.test')
+      if (parsed.pathname.includes('/members')) {
+        const roleId = decodeURIComponent(parsed.pathname.split('/').at(-2) || '')
+        const page = membersByRole[roleId] || { items: [], total: 0 }
+        return jsonResponse({ ok: true, data: { items: page.items, page: 1, pageSize: 20, total: page.total } })
+      }
+      if (parsed.pathname.endsWith('/access')) {
+        const userId = decodeURIComponent(parsed.pathname.split('/').at(-2) || '')
+        return jsonResponse({
+          ok: true,
+          data: { user: { id: userId, name: '甲一' }, roles: [...accessRoles] },
+        })
+      }
+      if (method === 'GET' && parsed.pathname.startsWith(`${COMMIT_PATH}/`)) {
+        return jsonResponse({ status: 'unknown_or_pending', clientOperationId: parsed.pathname.split('/').at(-1) })
+      }
+      return decide(parsed.pathname, method, body)
+    })
+  }
+
+  it('shows the first member pending sentence again after another member preview is refused', async () => {
+    installRoster((pathname, method, body) => {
+      if (pathname === PREVIEW_PATH && method === 'POST') {
+        if (body?.targetUserId === 'user-1') {
+          return jsonResponse({
+            ok: false,
+            error: { code: 'USER_ACCESS_BATCH_CAPACITY_EXCEEDED', message: 'This batch is over the account limit' },
+          }, 409)
+        }
+        const action = body?.action as { roleId?: string } | undefined
+        return jsonResponse(previewBody(action?.roleId || 'role-a'))
+      }
+      if (pathname === COMMIT_PATH && method === 'POST') {
+        return jsonResponse({ ok: false }, 503)
+      }
+      throw new Error(`unexpected ${method} ${pathname}`)
+    })
+    await mountPanel()
+    await selectMember('user-2')
+    button('[data-role-member-add]').click()
+    await freeze()
+    button('[data-testid="admin-authorization-confirm"]').click()
+    await freeze()
+    expect(phaseText()).toBe('提交结果还不能确认。请重新读取。不会再次提交。')
+
+    await selectMember('user-1')
+    button('[data-role-member-add]').click()
+    await freeze()
+    expect(phaseText()).toBe('这次操作涉及的账号数超过单次允许的上限，重试不会成功。请拆分成较小的批次，或联系系统管理员。')
+
+    await selectMember('user-2')
+    expect(phaseText()).toBe('提交结果还不能确认。请重新读取。不会再次提交。')
+    expect(phaseText()).not.toContain('拆分成较小的批次')
+  })
+
+  it('clears an outcome-unknown sentence when the next preview throws', async () => {
+    let previews = 0
+    installRoster((pathname, method, body) => {
+      if (pathname === PREVIEW_PATH && method === 'POST') {
+        previews += 1
+        if (previews === 1) {
+          return jsonResponse({
+            ok: false,
+            error: { code: 'USER_ACCESS_OUTCOME_UNKNOWN', message: 'outcome unknown' },
+          }, 503)
+        }
+        throw new Error('socket closed')
+      }
+      if (pathname === COMMIT_PATH && method === 'POST') return jsonResponse({ ok: false }, 500)
+      throw new Error(`unexpected ${method} ${pathname} ${JSON.stringify(body)}`)
+    })
+    await mountPanel()
+    await selectMember('user-1')
+    button('[data-role-member-add]').click()
+    await freeze()
+    expect(phaseText()).toBe('操作结果未确认，可能已经生效。请先刷新页面核对，再决定是否重试。')
+    button('[data-testid="admin-authorization-cancel"]').click()
+    await freeze()
+    button('[data-role-member-add]').click()
+    await freeze()
+    expect(phaseText()).toBe('服务器预览没有完成，尚未写入。')
+    expect(phaseText()).not.toContain('可能已经生效')
+  })
+})

@@ -130,6 +130,8 @@ function createDeadLetterStore({ db, idGenerator = crypto.randomUUID } = {}) {
     if (input.runId) where.run_id = requiredString(input.runId, 'runId')
     if (input.idempotencyKey) where.idempotency_key = requiredString(input.idempotencyKey, 'idempotencyKey')
     if (input.status) where.status = normalizeStatus(input.status)
+    // T-77: the runner lists a pipeline's open pending-ERP-feedback registrations by their error code.
+    if (input.errorCode) where.error_code = requiredString(input.errorCode, 'errorCode')
     const rows = unwrapRows(await db.select(TABLE, {
       where,
       orderBy: ['created_at', 'DESC'],
@@ -177,6 +179,29 @@ function createDeadLetterStore({ db, idGenerator = crypto.randomUUID } = {}) {
     return rowToDeadLetter(rows[0])
   }
 
+  // T-77: close an OPEN letter without replaying it (status 'discarded'): the runner's pending-ERP-feedback ledger uses it
+  // for a registration that was superseded by a fresher feedback, whose row is gone, or that cannot be re-sent as stored.
+  // `discardRunId` is recorded in last_replay_run_id (the run that closed it).
+  async function markDiscarded(input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new DeadLetterError('input must be an object')
+    }
+    const tenantId = requiredString(input.tenantId, 'tenantId')
+    const workspaceId = normalizeWorkspaceId(input.workspaceId)
+    const id = requiredString(input.id, 'id')
+    const rows = unwrapRows(await db.updateRow(TABLE, {
+      status: 'discarded',
+      last_replay_run_id: optionalString(input.discardRunId, 'discardRunId'),
+    }, {
+      tenant_id: tenantId,
+      workspace_id: workspaceId,
+      id,
+      status: 'open',
+    }))
+    if (!rows[0]) throw new DeadLetterError('dead letter not found or not open', { id, tenantId, workspaceId })
+    return rowToDeadLetter(rows[0])
+  }
+
   return {
     create: createDeadLetter,
     createDeadLetter,
@@ -185,6 +210,7 @@ function createDeadLetterStore({ db, idGenerator = crypto.randomUUID } = {}) {
     list: listDeadLetters,
     listDeadLetters,
     markReplayed,
+    markDiscarded,
   }
 }
 

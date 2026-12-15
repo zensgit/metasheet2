@@ -81,6 +81,30 @@ test('approval new-outcome badge switch (test report 2026-10-08): boolean, exact
   assert.equal(isActivated(spec, 'True'), false)
 })
 
+// 备料存档 switch (table-action MVP persist): gates the one route that writes the MVP snapshot tables, and predates the
+// manifest. Registered with the comparison its only reader performs (trim + lowercase), so flag status reports
+// ' TRUE ' as on rather than as a footgun.
+test('MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED manifest entry: case-insensitive true, danger high, single reader cited', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED
+  assert.ok(spec)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, true)
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationTableActionMvpPersistEnabled')
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+  const reader = readFileSync(path.join(root, 'plugins/plugin-integration-core/lib/http-routes.cjs'), 'utf8')
+  assert.ok(reader.includes('function stockPreparationTableActionMvpPersistEnabled() {'))
+  assert.ok(reader.includes("return String(process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED ?? '').trim().toLowerCase() === 'true'"))
+  // The single gated route, and the purpose text names it.
+  assert.ok(reader.includes("['POST', '/api/integration/table-actions/:actionId/mvp-persist', 'tableActionMvpPersist'],"))
+  assert.ok(spec.purpose.includes('POST /api/integration/table-actions/:actionId/mvp-persist'))
+  for (const value of ['true', 'TRUE', ' true ', 'True']) assert.equal(isActivated(spec, value), true, value)
+  for (const value of ['1', 'yes', 'on', '', undefined]) assert.equal(isActivated(spec, value), false, String(value))
+})
+
 // YiDa owner-run 测试连接 (ADR adr-yida-connection-test-20261028, R-64): its own default-OFF switch,
 // danger high like the send switch, exact literal only, independent of the send switch, every cited file real.
 test('INTEGRATION_YIDA_CONNECTION_TEST_ENABLED manifest entry: exact true, danger high, independent, sources exist', () => {
@@ -530,7 +554,9 @@ function globalHistoryFlagsInSource() {
   // registry that are read by plugin-integration-core rather than by core-backend (AGENTS.md: every
   // new env flag is registered here; the ADR §8 names this manifest explicitly). One family by name
   // shape, scanned in the plugin's lib — the two keys are the switch and the G1 role list. Every
-  // other MULTITABLE_STOCK_PREP_* the plugin reads predates this registry and stays out of scope.
+  // other MULTITABLE_STOCK_PREP_* the plugin reads predates this registry and stays out of scope, with one exception:
+  // MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED (备料存档, registered 2026-12-06 by exact name, see
+  // stockPrepMvpPersist below). The remaining pre-registry MULTITABLE_STOCK_PREP_* switches are still unregistered.
   // 人工补充行 B2 (ADR adr-stock-prep-manual-rows-20261030 §3.2 condition 5, §8 「B2 主机」 7): the HOST now reads the
   // switch too (multitable/stock-preparation-manual-rows-gate.ts), so both trees are scanned — the members-page precedent.
   const stockPrepProjectDelete = grepPluginFlagTokens('STOCK_PREPARATION_PROJECT_DELETE_[A-Z_0-9]*ENABLED')
@@ -544,6 +570,8 @@ function globalHistoryFlagsInSource() {
     ...grepPluginFlagTokens('STOCK_PREP_MEMBERS_PAGE_[A-Z_0-9]*'),
     ...grepFlagTokens('STOCK_PREP_MEMBERS_PAGE_[A-Z_0-9]*'),
   ].filter((t) => t.endsWith('_ENABLED') && !t.endsWith('_ENABLED_ENV'))
+  const qianReview = grepFlagTokens('QIAN_STOCK_REVIEW_TARGETS', { file: 'packages/core-backend/src/multitable/stock-preparation-bom-occurrence.ts' })
+  const stockPrepBoardAssistant = grepFlagTokens('STOCK_PREP_BOARD_ASSISTANT_[A-Z_0-9]*ENABLED', { file: 'plugins/plugin-integration-core/lib/http-routes.cjs' })
   // 批次标识 BI-1b (R-65): the pull-batch switch, read by the plugin lanes helper only. PLUGIN LIB ONLY (planner
   // decision P-9): the host never reads it (ruling C10) and its band module names it in a comment, which would defeat
   // the phantom half if packages/core-backend/src were scanned. `_ENABLED` only, so the pull-batch error codes
@@ -562,6 +590,10 @@ function globalHistoryFlagsInSource() {
   // PLUGIN LIB, this one exact name (grep -o answers only the literal): the error codes that share its suffix
   // (…PROJECT_TARGET_TENANT_CLAIM_REQUIRED, the bare TENANT_CLAIM_REQUIRED) are not flags and never match it.
   const stockPrepTenantClaim = grepPluginFlagTokens('MULTITABLE_STOCK_PREP_TENANT_CLAIM_REQUIRED')
+  // 备料表格动作落表 (a production-write switch that predates this registry, registered 2026-12-06): PLUGIN LIB, this one
+  // exact name, read by http-routes.cjs only. The refusal code STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED has
+  // a different prefix and suffix, so grep -o never answers it.
+  const stockPrepMvpPersist = grepPluginFlagTokens('MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED')
   // Derive the reviewed owner-send switches from actual core reads, including phantom detection; the one
   // non-boolean YiDa knob (the D20 unbound test-target list) is named exactly, as the e-learning and task
   // families do, so a list flag that source stops reading is still reported as a phantom.
@@ -587,7 +619,16 @@ function globalHistoryFlagsInSource() {
   // there: the plugin's older env flags go through its lenient parseBoolean and are NOT registered here.
   const attendanceCancelRound = grepFlagTokens('ATTENDANCE_CANCEL_ROUND_[A-Z_0-9]+', { file: ATTENDANCE_PLUGIN_SOURCE })
     .filter((t) => t.endsWith('_ENABLED'))
-  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
+  // Attendance org isolation (ADR §3.4, AOI-0): the `_V1` switch family, scanned as READS
+  // (`process.env.ATTENDANCE_…_V1`) in the plugin entry and every non-test plugin lib file, so a name that
+  // only survives in a comment or a message is not mistaken for a reader, and a new reader file joins the
+  // population by itself. Today the family is exactly the shadow switch, the enforce switch and the job
+  // fan-out switch; the plugin's older env flags (no `_V1` suffix) stay out of scope.
+  const attendanceSessionOrg = [
+    ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', attendancePluginSourceFiles()),
+    ...grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', [ATTENDANCE_CORE_MEMBERSHIP]),
+  ]
+  return [...new Set([...tokens, ...elearning, ...dingtalkTodoMirror, ...tasks, ...approvalBadges, ...stockPrepProjectSheets, ...stockPrepProjectDelete, ...stockPrepMembersPage, ...stockPrepBoardAssistant, ...qianReview, ...stockPrepPullBatch, ...stockPrepSheetRepair, ...stockPrepPilotPath, ...stockPrepTenantClaim, ...stockPrepMvpPersist, ...yidaOwner, ...yidaIssueConfirm, ...attendanceCancelRound, ...attendanceSessionOrg, ...userRecycle, ...strictSessionLifetime, ...externalNotifications, ...directoryDeprovision, ...realtimeRevalidation, ...automationClassB, ...integrationAutomationRun])].sort()
 }
 
 test('realtime revalidation flag: source-derived discovery requires registration', () => {
@@ -741,6 +782,108 @@ test('leave cancel-round launch flag: registered against the plugin reader, exac
   for (const value of [undefined, '', 'false']) assert.equal(isActivated(spec, value), false)
 })
 
+// Attendance org isolation (ADR census-and-adr v3.1 §3.4, AOI-0). Reads of the plugin's `_V1` switches in the
+// entry file and every non-test lib file: `process.env.NAME` only, so a name in a comment or a message is not a
+// reader. Node's own file APIs, not grep, so the scan reads the same bytes on every platform.
+const ATTENDANCE_CORE_MEMBERSHIP = 'packages/core-backend/src/attendance/notification-membership.ts'
+const ATTENDANCE_PLUGIN_LIB_DIR = 'plugins/plugin-attendance/lib'
+const ATTENDANCE_SESSION_ORG_LIB = `${ATTENDANCE_PLUGIN_LIB_DIR}/attendance-session-org.cjs`
+
+function attendancePluginSourceFiles() {
+  const libFiles = readdirSync(path.join(REPO_ROOT, ATTENDANCE_PLUGIN_LIB_DIR))
+    .filter((name) => name.endsWith('.cjs') && !name.includes('.test.'))
+    .sort()
+    .map((name) => `${ATTENDANCE_PLUGIN_LIB_DIR}/${name}`)
+  return [ATTENDANCE_PLUGIN_SOURCE, ...libFiles]
+}
+
+function grepAttendanceEnvReads(namePattern, files) {
+  const pattern = new RegExp(`process\\.env\\.(${namePattern})(?![A-Z_0-9])`, 'g')
+  const names = new Set()
+  for (const file of files) {
+    const text = readFileSync(path.join(REPO_ROOT, file), 'utf8')
+    for (const match of text.matchAll(pattern)) names.add(match[1])
+  }
+  return [...names].sort()
+}
+
+function readAttendanceLibFunctionBody(file, name) {
+  const source = readFileSync(path.join(REPO_ROOT, file), 'utf8').replace(/\r\n/g, '\n')
+  const match = new RegExp(`\\nfunction ${name}\\(\\) \\{\\n([\\s\\S]*?)\\n\\}\\n`).exec(source)
+  return match ? match[1].trim() : null
+}
+
+test('attendance org isolation: the _V1 read scan finds exactly the three registered switches', () => {
+  assert.deepEqual(grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', [ATTENDANCE_CORE_MEMBERSHIP]), ['ATTENDANCE_SESSION_ORG_ENFORCE_V1'])
+  assert.deepEqual(grepAttendanceEnvReads('ATTENDANCE_[A-Z_0-9]+_V1', attendancePluginSourceFiles()), [
+    'ATTENDANCE_JOB_ORG_FANOUT_V1',
+    'ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1',
+    'ATTENDANCE_SESSION_ORG_ENFORCE_V1',
+  ])
+})
+
+test('attendance org isolation: core reads only the registered enforce switch at its canonical site', () => {
+  const coreDir = 'packages/core-backend/src'
+  const flags = 'ATTENDANCE_SESSION_ORG_ENFORCE_V1|ATTENDANCE_SESSION_ORG_SHADOW_V2|ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1'
+  const reads = new RegExp(`\\bprocess\\s*\\.\\s*env\\s*(?:\\.\\s*(${flags})(?![\\w$])|\\[\\s*(['"])(${flags})\\2\\s*\\])`, 'g')
+  const hits = []
+  for (const filename of readdirSync(path.join(REPO_ROOT, coreDir), { recursive: true })) {
+    if (!/\.(?:[cm]?[jt]sx?|vue)$/.test(filename)) continue
+    const file = `${coreDir}/${filename.split(path.sep).join('/')}`
+    for (const match of readRepoSource(file).matchAll(reads)) {
+      hits.push([file, match[1] ?? match[3]])
+    }
+  }
+  assert.deepEqual(hits, [[ATTENDANCE_CORE_MEMBERSHIP, 'ATTENDANCE_SESSION_ORG_ENFORCE_V1']])
+})
+
+test('attendance org isolation: enforce and job fan-out switches are exact literal true at their readers', () => {
+  for (const [key, reader] of [
+    ['ATTENDANCE_SESSION_ORG_ENFORCE_V1', 'readAttendanceSessionOrgEnforceFlagV1'],
+    ['ATTENDANCE_JOB_ORG_FANOUT_V1', 'readAttendanceJobOrgFanoutFlagV1'],
+  ]) {
+    const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+    assert.ok(spec, `${key} must be registered in the manifest`)
+    assert.equal(spec.type, 'boolean')
+    assert.equal(spec.activationValue, 'true')
+    assert.equal(spec.caseInsensitive, undefined, 'the reader neither trims nor folds case')
+    assert.equal(spec.danger, 'high')
+    assert.deepEqual(spec.dependsOn, [], 'neither switch depends on the other (ADR §2.6, §3.4)')
+    assert.deepEqual(spec.conflictsWith, [])
+    const sources = [`${ATTENDANCE_SESSION_ORG_LIB}#${reader}`]
+    if (key === 'ATTENDANCE_SESSION_ORG_ENFORCE_V1') {
+      sources.push(`${ATTENDANCE_CORE_MEMBERSHIP}#${reader}`)
+      assert.ok(readRepoSource(ATTENDANCE_CORE_MEMBERSHIP).includes(`export function ${reader}(): boolean {\n  return process.env.${key} === 'true'\n}`))
+    }
+    assert.deepEqual(spec.source.split('; '), sources)
+    // The reader's own comparison, read from source: a reader that trims, folds case or goes through the
+    // plugin's lenient parseBoolean fails here.
+    assert.equal(readAttendanceLibFunctionBody(ATTENDANCE_SESSION_ORG_LIB, reader), `return process.env.${key} === 'true'`)
+    assert.equal(isActivated(spec, 'true'), true)
+    for (const value of ['TRUE', 'True', ' true', 'true ', '1', 'yes']) {
+      assert.equal(isActivated(spec, value), false, `${JSON.stringify(value)} must not activate`)
+    }
+    for (const value of [undefined, '', 'false']) assert.equal(isActivated(spec, value), false)
+  }
+})
+
+test('attendance org isolation: the shadow switch is an enum read once through its trimming parser', () => {
+  const key = 'ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1'
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.ok(spec, `${key} must be registered in the manifest`)
+  assert.equal(spec.type, 'enum')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(isActivated(spec, 'shadow'), false, 'an enum never participates in activation rules')
+  const plugin = readFileSync(path.join(REPO_ROOT, ATTENDANCE_PLUGIN_SOURCE), 'utf8').replace(/\r\n/g, '\n')
+  const reads = plugin.match(/process\.env\.ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1(?![A-Z_0-9])/g) ?? []
+  assert.equal(reads.length, 1, 'one read, at activation')
+  assert.match(
+    plugin,
+    /parseAttendanceOrgResolutionShadowModeV1\(\n\s+process\.env\.ATTENDANCE_SELF_SERVICE_ORG_RESOLUTION_V1,\n\s+\)/,
+  )
+})
+
 // Delegation rollouts. `_ENABLED` keeps the refusal code
 // DELEGATED_SCOPE_EXACT_DEPARTMENT_DISABLED and the include_children migration
 // constants out of the flag population.
@@ -821,7 +964,7 @@ test('DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED: exact true, danger high, indepen
 })
 
 test('completeness (source-derived, non-tautological): manifest covers every Global-History flag read in packages/core-backend/src, plus plugins/plugin-attendance/index.cjs for the ATTENDANCE_CANCEL_ROUND_ family', () => {
-  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED')])].sort()
+  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED'), ...grepFlagTokens('BUSINESS_ASSISTANT_ENABLED'), ...grepFlagTokens('ATTENDANCE_APPROVAL_CENTER_ENABLED')])].sort()
   assert.ok(
     sourceGH.length >= 20,
     `expected >=20 Global-History flags derived from source, got ${sourceGH.length} — the denylist is too broad or grep broke`,

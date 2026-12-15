@@ -97,6 +97,7 @@ const CLASSIFIED: readonly Classification[] = [
   { path: SYNC, owner: 'updateDirectoryIntegrationIdentity', kind: 'update-other-columns', contains: "SET config = COALESCE(config, '{}'::jsonb) || $2::jsonb, updated_at = NOW()", via: 'other-columns' },
   { path: SYNC, owner: 'markSyncFailure', kind: 'update-other-columns', contains: 'SET last_sync_at = NOW(),', via: 'other-columns' },
   { path: SYNC, owner: 'syncDirectoryIntegration', kind: 'update-other-columns', contains: 'SET last_sync_at = NOW(),', via: 'other-columns' },
+  { path: 'directory/connection-disable.ts', owner: 'disableDirectoryConnection', kind: 'update-other-columns', contains: "jsonb_build_object('connectionDisabled', true, 'connectionDisabledAppKey', config->>'appKey')", via: 'other-columns' },
   { path: 'directory/controlled-handover.ts', owner: 'applyDirectoryHandover', kind: 'update-other-columns', contains: 'SET updated_at=updated_at WHERE id=ANY($1::uuid[])', via: 'other-columns' },
   { path: 'integrations/dingtalk/work-notification-settings.ts', owner: 'saveDingTalkWorkNotificationAgentId', kind: 'update-other-columns', contains: "'{workNotificationAgentId}'", via: 'other-columns' },
   { path: CARD, owner: 'generateApprovalCardLinkSecret', kind: 'update-other-columns', contains: 'WHERE id = $1 AND provider = $4', via: 'other-columns' },
@@ -406,7 +407,7 @@ describe('census of statements that write directory_integrations', () => {
     expect(members).toHaveLength(CLASSIFIED.length)
     const byKind = (kind: WriteKind) => members.filter((member) => member.kind === kind).length
     expect({ insert: byKind('insert'), delete: byKind('delete'), source: byKind('update-source-columns'), other: byKind('update-other-columns'), builder: byKind('query-builder') })
-      .toEqual({ insert: 2, delete: 0, source: 3, other: 8, builder: 0 })
+      .toEqual({ insert: 2, delete: 0, source: 3, other: 9, builder: 0 })
   })
 
   it('the statements that decide an organisation\'s pull sources are the two gated writes and the local anchor', () => {

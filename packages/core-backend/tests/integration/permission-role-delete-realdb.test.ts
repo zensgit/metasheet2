@@ -301,13 +301,14 @@ describe('permission role delete real database', () => {
           const { rows } = await query<{ pid: number }>(
             `SELECT pid FROM pg_stat_activity
               WHERE wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid)) AND query = $2`,
-            [writerPid, 'SELECT id, name FROM roles WHERE id=$1 FOR UPDATE'],
+            [writerPid, 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)'],
           )
-          expect(rows, 'role DELETE must wait for the scope writer on the role row').toHaveLength(1)
+          expect(rows, 'role DELETE must wait for the scope writer on the key of the member both declare').toHaveLength(1)
           return rows[0]!.pid
         }, { timeout: 5000, interval: 25 })
 
-        // The role row is the first conflict. After assign commits, observe the same DELETE
+        // The key of the member is the first conflict: the delete declares it before it locks the
+        // role row, and the scope writer holds it. After assign commits, observe the same DELETE
         // transaction at the second lock, before allowing it to remove the audience.
         await gate.release()
         const admission = await admissionProbe

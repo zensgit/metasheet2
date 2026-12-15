@@ -149,10 +149,13 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useAdminAuthorizationOperation } from '../composables/useAdminAuthorizationOperation'
 import type { AdminAuthorizationOperationPhase } from '../composables/useAdminAuthorizationOperation'
 import { useAuth } from '../composables/useAuth'
-import type {
-  AdminAuthorizationImpact,
-  AdminAuthorizationTransportRequest,
-  AdminAuthorizationTransportResponse,
+import { adminAccessRefusalMessage } from '../utils/adminAccessRefusal'
+import {
+  ADMIN_AUTHORIZATION_OPERATIONS_PATH,
+  ADMIN_AUTHORIZATION_PREVIEW_PATH,
+  type AdminAuthorizationImpact,
+  type AdminAuthorizationTransportRequest,
+  type AdminAuthorizationTransportResponse,
 } from '../utils/adminAuthorizationOperation'
 import {
   adminAuthorizationStillCurrent,
@@ -222,6 +225,79 @@ let disposed = false
 
 const auth = useAuth()
 
+type MemberWriteRefusal = {
+  userId: string
+  roleId: string
+  operationId: number
+  error: unknown
+}
+
+const memberWriteOperationId = ref(0)
+const memberWriteRefusal = ref<MemberWriteRefusal | null>(null)
+
+function beginMemberWriteOperation(): void {
+  memberWriteOperationId.value += 1
+  memberWriteRefusal.value = null
+}
+
+function memberWriteContextCurrent(operationId: number, userId: string, roleId: string): boolean {
+  return operationId === memberWriteOperationId.value
+    && userId === selectedUserId.value
+    && roleId === props.roleId
+}
+
+function clearMemberWriteRefusal(): void {
+  memberWriteOperationId.value += 1
+  memberWriteRefusal.value = null
+}
+
+function dropMemberWriteRefusal(operationId: number, userId: string, roleId: string): void {
+  if (!memberWriteContextCurrent(operationId, userId, roleId)) return
+  clearMemberWriteRefusal()
+}
+
+function rememberMemberWriteRefusal(
+  request: AdminAuthorizationTransportRequest,
+  status: number,
+  body: unknown,
+  operationId: number,
+  userId: string,
+  roleId: string,
+): void {
+  if (!memberWriteContextCurrent(operationId, userId, roleId)) return
+  if (request.method !== 'POST') return
+  const tracked = request.path === ADMIN_AUTHORIZATION_OPERATIONS_PATH
+    || request.path === ADMIN_AUTHORIZATION_PREVIEW_PATH
+  if (!tracked) return
+  if (status < 400) {
+    memberWriteRefusal.value = null
+    return
+  }
+  const record = body && typeof body === 'object' && !Array.isArray(body)
+    ? body as Record<string, unknown>
+    : null
+  memberWriteRefusal.value = {
+    userId,
+    roleId,
+    operationId,
+    error: record?.error,
+  }
+}
+
+function memberWriteRefusalText(phase: AdminAuthorizationOperationPhase): string | null {
+  const current = memberWriteRefusal.value
+  if (!current) return null
+  if (
+    current.userId !== selectedUserId.value
+    || current.roleId !== props.roleId
+    || current.operationId !== memberWriteOperationId.value
+  ) return null
+  const mapped = adminAccessRefusalMessage(current.error)
+  const showsMapped = phase === 'validation_failed' || phase === 'pending' || phase === 'idle' || phase === 'forbidden'
+  if (mapped && showsMapped) return mapped
+  return null
+}
+
 function currentPrincipalId(): string {
   const id = auth.getCurrentUser()?.id
   return typeof id === 'string' ? id.trim() : ''
@@ -230,18 +306,28 @@ function currentPrincipalId(): string {
 async function authorizationTransport(
   request: AdminAuthorizationTransportRequest,
 ): Promise<AdminAuthorizationTransportResponse> {
-  const response = await apiFetch(request.path, {
-    method: request.method,
-    signal: request.signal,
-    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
-  })
-  let body: unknown
+  const operationId = memberWriteOperationId.value
+  const userId = selectedUserId.value
+  const roleId = props.roleId
   try {
-    body = await response.json()
-  } catch {
-    body = undefined
+    const response = await apiFetch(request.path, {
+      method: request.method,
+      signal: request.signal,
+      ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+    })
+    let body: unknown
+    try {
+      body = await response.json()
+    } catch {
+      body = undefined
+    }
+    if (request.method === 'GET') dropMemberWriteRefusal(operationId, userId, roleId)
+    else rememberMemberWriteRefusal(request, response.status, body, operationId, userId, roleId)
+    return { status: response.status, body }
+  } catch (error) {
+    dropMemberWriteRefusal(operationId, userId, roleId)
+    throw error
   }
-  return { status: response.status, body }
 }
 
 async function verifyRoleMembership(): Promise<boolean> {
@@ -366,6 +452,8 @@ function previewSummary(impact: AdminAuthorizationImpact | null): string {
 
 const operationPreviewText = computed(() => previewSummary(operationImpact.value))
 const operationStatusText = computed(() => {
+  const refusalText = memberWriteRefusalText(operationPhase.value)
+  if (refusalText) return refusalText
   const limited = receiptRecordsUnreadableEffects(operationImpact.value)
   const limit = limited ? ROLE_EFFECT_LIMIT : ''
   switch (operationPhase.value) {
@@ -588,6 +676,7 @@ async function openAuthorization(action: 'assign' | 'unassign'): Promise<void> {
   dialogVisible.value = true
   const openedEpoch = epoch.value
   operation.syncContext()
+  beginMemberWriteOperation()
   await operation.preview({
     targetUserId: userId,
     action: {
@@ -684,6 +773,7 @@ async function submitAuthorization(): Promise<void> {
   const frozenUserId = draft.targetUserId
   const frozenRoleId = draft.roleId
   submitting.value = true
+  beginMemberWriteOperation()
   try {
     await operation.confirm()
     await operation.whenSettled()
@@ -697,6 +787,7 @@ async function submitAuthorization(): Promise<void> {
 }
 
 watch(() => props.roleId, (roleId, previous) => {
+  clearMemberWriteRefusal()
   accessGeneration.value += 1
   epoch.value += 1
   searchGeneration.value += 1
@@ -720,6 +811,7 @@ watch(() => props.roleId, (roleId, previous) => {
 }, { immediate: true })
 
 watch(selectedUserId, () => {
+  clearMemberWriteRefusal()
   accessGeneration.value += 1
   epoch.value += 1
   closePendingAuthorization('确认对象已变化，本次未写入。')

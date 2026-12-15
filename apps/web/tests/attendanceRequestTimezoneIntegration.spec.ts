@@ -69,6 +69,13 @@ describe('actual request target prefill caller', () => {
     expect(f.status).not.toHaveBeenCalled()
     expect(f.scroll).not.toHaveBeenCalled()
   })
+  it('reports the attendance timezone (not a target shift timezone) when the target cannot be confirmed', async () => {
+    const f = fixture();const task = f.apply(draft('2026-01-07'))
+    f.target.value = null;f.waits[0].resolve();await task
+    expect(f.form.requestedInAt).toBe('')
+    expect(f.status).toHaveBeenCalledWith('无法确认考勤时区。', 'error')
+    expect(f.scroll).not.toHaveBeenCalled()
+  })
   it.each(['workDate', 'requestType'] as const)('does not fill after the user changes %s', async field => {
     const f = fixture();const task = f.apply(draft('2026-01-07'))
     f.form[field] = field === 'workDate' ? '2026-01-08' : 'leave'

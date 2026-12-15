@@ -84,6 +84,8 @@ export const ATTENDANCE_W7_CALCULATION_PATH_FILES_V1: readonly string[] = Object
   'plugins/plugin-attendance/lib/attendance-daily-calendar.cjs',
   'plugins/plugin-attendance/lib/attendance-timezone-calendar-day.cjs',
   'plugins/plugin-attendance/lib/attendance-timezone-companion-store.cjs',
+  // Export column text for stored local times. Both aggregate bans apply.
+  'plugins/plugin-attendance/lib/attendance-timezone-export-columns.cjs',
   'plugins/plugin-attendance/lib/attendance-timezone-frozen-windows.cjs',
   'plugins/plugin-attendance/lib/attendance-timezone-manage-authority.cjs',
   'plugins/plugin-attendance/lib/attendance-timezone-read-context.cjs',
@@ -98,6 +100,8 @@ export const ATTENDANCE_W7_CALCULATION_PATH_FILES_V1: readonly string[] = Object
   'plugins/plugin-attendance/lib/attendance-timezone-policy-store.cjs',
   'plugins/plugin-attendance/lib/attendance-timezone-policy.cjs',
   'packages/core-backend/src/attendance/attendance-multitable-cleaning-authority.ts',
+  // Notification jobs read active org membership and share the core enforcement policy here.
+  'packages/core-backend/src/attendance/notification-membership.ts',
   // Online punch identity and receipt framing feed the live calculation boundary;
   // both W6 aggregate bans apply, with no carve-out.
   'packages/core-backend/src/attendance/online-punch-request.ts',
@@ -210,11 +214,20 @@ export const ATTENDANCE_W7_CALCULATION_PATH_FILES_V1: readonly string[] = Object
   // WRITES a calculation itself (only an out-of-band audit row).
   'plugins/plugin-attendance/lib/attendance-org-resolution-shadow.cjs',
   'plugins/plugin-attendance/lib/attendance-punch-org-resolution.cjs',
+  // The inbox reads the request's frozen flow steps to determine approver eligibility.
+  'plugins/plugin-attendance/lib/approval-inbox.cjs',
   // Records/calendar pre-read identity boundary, not a calculation engine.
   // Keep the stricter partition: both W6 aggregate bans apply, with no carve-out.
   'plugins/plugin-attendance/lib/attendance-record-read-identity.cjs',
   'plugins/plugin-attendance/lib/attendance-report-managed-content-drift.cjs',
   'plugins/plugin-attendance/lib/attendance-report-cleaning-proposal.cjs',
+  // AOI-0 (attendance org isolation): shadow v2 recorder and the shared session-org resolver.
+  // Classified `calculation_path` for the same reason as attendance-org-resolution-shadow.cjs:
+  // both are `require`d from index.cjs, the recorder observes inside the request write boundary's
+  // transactions and reads org membership state, so both ban legs apply. Neither writes a
+  // calculation; the recorder writes only its own out-of-band shadow tables.
+  'plugins/plugin-attendance/lib/attendance-session-org-shadow.cjs',
+  'plugins/plugin-attendance/lib/attendance-session-org.cjs',
   'plugins/plugin-attendance/lib/attendance-shift-service.cjs',
   'plugins/plugin-attendance/lib/attendance-work-date-adapters.cjs',
   'plugins/plugin-attendance/lib/attendance-work-date-resolver.cjs',

@@ -1,14 +1,16 @@
-import { getYjsRecordOwner, type YjsRecordIncarnation } from './yjs-record-incarnation'
+import { getYjsRecordOwner, matchesYjsNotice, type YjsRecordIncarnation } from './yjs-record-incarnation'
 import * as Y from 'yjs'
 import * as syncProtocol from 'y-protocols/sync'
 import * as encoding from 'lib0/encoding'
 import * as decoding from 'lib0/decoding'
 import type { Server as SocketServer, Socket, Namespace } from 'socket.io'
-import type { YjsSyncService } from './yjs-sync-service'
+import { YjsDocHeldElsewhereError, type YjsSyncService } from './yjs-sync-service'
 import type { YjsContribution, YjsRecordBridge } from './yjs-record-bridge'
 import { baselineRealtimeProtection, type RealtimeProtection } from '../realtime-authz/protection'
 import type { CurrentAnswer, ProtectedConnections } from '../realtime-authz/protected-connections'
 import { bindingKey, type RealtimeSessionBinding } from '../realtime-authz/session-binding'
+import { canEditWhileLocked } from '../multitable/record-lock'
+import { mergeVisibilityOf, type YjsMergeVisibility } from './yjs-merge-visibility'
 
 // Message types
 const MSG_SYNC = 0
@@ -16,6 +18,9 @@ const MSG_SYNC = 0
 // the actual document; the ordinary record room still carries sync and presence messages.
 function incarnationRoom(owner: YjsRecordIncarnation): string {
   return `yjs-owner:${JSON.stringify([owner.recordId, owner.incarnation])}`
+}
+function generationRoom(owner: YjsRecordIncarnation, epoch: string, version: number): string {
+  return `yjs-epoch:${JSON.stringify([owner.recordId, owner.incarnation, epoch, version])}`
 }
 // const MSG_AWARENESS = 1  // Not used in POC
 
@@ -31,6 +36,13 @@ export type YjsAuthChecker = (
   userId: string,
   recordId: string,
 ) => Promise<YjsRecordAccess | null | 'unknown'>
+
+/**
+ * Callback that says whether realtime editing is offered for a record at all, whoever asks. Asked
+ * when a subscription is made, after the subscriber was found to have read access. A checker that
+ * rejects is taken as "not offered".
+ */
+export type YjsOfferChecker = (recordId: string) => Promise<boolean>
 
 /**
  * Callback to verify a JWT token and return the trusted userId.
@@ -49,15 +61,41 @@ export type YjsPresenceSnapshot = {
   users: YjsPresenceUser[]
 }
 
+/**
+ * The version of the record document protocol. A subscription names it, and one that names
+ * another, or none, is refused with `CLIENT_OUTDATED`: the page was loaded before this version.
+ */
+export const YJS_PROTOCOL_VERSION = 1
+
+/**
+ * What a subscription carries next to the record: the protocol version, and the generation the
+ * copy of the document on the client was made under. `null` says the client holds nothing of the
+ * document yet.
+ */
+export type YjsSubscribePayload = { recordId: string; protocol: number; generation: string | null }
+
+/** Sent when a subscription is taken, before the first sync step: the generation of the shared document. */
+/**
+ * `readOnly` is true when the record is locked and this subscriber is neither its locker nor its
+ * creator: what it sends is not taken, so the page shows the record without letting it be edited.
+ */
+export type YjsSubscribedPayload = { recordId: string; generation: string; readOnly: boolean }
+
 export type YjsInvalidatedPayload = {
   recordId: string
   /**
-   * `rest-write`: the document of this record is void; drop it and reopen the record.
+   * `reopen`: the copy this connection holds is not the shared document: the document was ended,
+   * or the copy was made under another generation. The client drops it and opens the record
+   * again with a new document.
    * `resync`: the document is still the shared one, but a change did not reach this subscriber;
-   * it stays subscribed and asks for what it is missing with a first sync step. A client that
-   * does not know this reason treats it like the other one, which is safe.
+   * it stays subscribed and asks for what it is missing with a first sync step.
+   * `refused`: a change of this connection was not taken. The client drops its copy and does not
+   * open the record again by itself.
+   * `locked`: a change of this connection was not taken because the record is locked and the sender
+   * is neither its locker nor its creator. The client drops its copy, shows the record without
+   * letting it be edited, and opens it again once.
    */
-  reason: 'rest-write' | 'resync'
+  reason: 'reopen' | 'resync' | 'refused' | 'locked'
 }
 
 /**
@@ -104,6 +142,8 @@ interface ArrivalContext {
   arrivedAt: number
   /** The shared document at arrival: the generation this change was made against. */
   doc: Y.Doc | undefined
+  /** The generation the subscription of the sender was answered with, as it was at arrival. */
+  subscribedGeneration: string | undefined
 }
 
 /**
@@ -116,6 +156,25 @@ export type StagedYjsUpdate =
   | { kind: 'noop' }
   | { kind: 'fields'; fieldIds: string[] }
   | { kind: 'undeterminable' }
+
+/** Whether an update carries nothing: no structure and no deletion. One that cannot be read does not count as empty. */
+export function isEmptyYjsUpdate(update: Uint8Array): boolean {
+  try {
+    const decoded = Y.decodeUpdate(update)
+    return decoded.structs.length === 0 && decoded.ds.clients.size === 0
+  } catch {
+    return false
+  }
+}
+
+/** Whether the state vector the decoder stands at names no client. One that cannot be read does not count as empty. */
+export function isEmptyYjsStateVector(decoder: decoding.Decoder): boolean {
+  try {
+    return Y.decodeStateVector(decoding.readVarUint8Array(decoder)).size === 0
+  } catch {
+    return false
+  }
+}
 
 export function stageYjsUpdate(doc: Y.Doc, update: Uint8Array): StagedYjsUpdate {
   const staging = new Y.Doc()
@@ -166,6 +225,8 @@ type SocketPresenceState = {
 export class YjsWebSocketAdapter {
   private bridge: YjsRecordBridge | null = null
   private authChecker: YjsAuthChecker | null = null
+  private offerChecker: YjsOfferChecker | null = null
+  private conflictHandler: ((recordId: string) => void) | null = null
   private tokenVerifier: YjsTokenVerifier | null = null
   private namespace: Namespace | null = null
   private fieldWriteChecker: YjsFieldWriteChecker | null = null
@@ -205,6 +266,34 @@ export class YjsWebSocketAdapter {
 
   /** Per-socket permission cache: socket.id → recordId → canWrite */
   private socketPermissions = new Map<string, Map<string, boolean>>()
+  /**
+   * Set at the first step of an orderly stop of the process. From then on no subscription is
+   * taken: it is not answered, and the page that asked edits the ordinary way. A connection that
+   * is subscribed goes on as before: its changes are checked, applied, stored and written.
+   */
+  private closing = false
+  /**
+   * Set at the cut of an orderly stop, after every subscriber was told that its copy is no longer
+   * taken. From then on no change is applied, and one that still arrives is answered as the change
+   * of a connection that is not subscribed. Nothing is dropped without a word.
+   */
+  private stopping = false
+  /**
+   * Subscriptions that said the client holds nothing of the document, by connection, until the
+   * state of the shared document has been handed to that connection. Until then nothing with
+   * content is taken from it: such a client has nothing of its own to bring.
+   */
+  private emptyClaims = new Map<string, Set<string>>()
+  /**
+   * The generation each subscription was answered with, by connection and record. The copy a
+   * client holds belongs to that generation. A change, or a request for the document, that comes
+   * from a subscription of another generation than the record document has now is not taken: the
+   * connection is told to open the record again. This holds however the generation changed, also
+   * where the connection has not yet acted on the notice it was sent.
+   */
+  private subscribedGenerations = new Map<string, Map<string, string>>()
+  /** How often a subscription that claimed to hold nothing sent something with content. A count only. */
+  private emptyClaimViolations = 0
 
   /** Per-record presence state: recordId → socketId → { userId, fieldId } */
   private recordPresence = new Map<string, Map<string, SocketPresenceState>>()
@@ -226,6 +315,19 @@ export class YjsWebSocketAdapter {
   /** Attach auth checker for record-level access control. */
   setAuthChecker(checker: YjsAuthChecker): void {
     this.authChecker = checker
+  }
+
+  /**
+   * Attach what ends a record document for everybody when a change conflicts with a value the
+   * server took in from the record: the invalidation every authoritative write runs.
+   */
+  setConflictHandler(handler: (recordId: string) => void): void {
+    this.conflictHandler = handler
+  }
+
+  /** Attach the check of whether realtime editing is offered for a record. */
+  setOfferChecker(checker: YjsOfferChecker): void {
+    this.offerChecker = checker
   }
 
   /** Attach the fresh per-write check of record and field write access. */
@@ -347,6 +449,16 @@ export class YjsWebSocketAdapter {
     }
   }
 
+  /** Whether realtime editing is offered for a record. What cannot be told is not offered. */
+  private async isOffered(recordId: string): Promise<boolean> {
+    if (!this.offerChecker) return true
+    try {
+      return (await this.offerChecker(recordId)) === true
+    } catch {
+      return false
+    }
+  }
+
   private localRoomSockets(room: string): Socket[] {
     if (!this.namespace) return []
     const ids = this.namespace.adapter.rooms.get(room)
@@ -363,8 +475,47 @@ export class YjsWebSocketAdapter {
     this.endQueuedChanges(recordId, socket.id)
     this.leaveRecordRooms(socket, recordId)
     this.socketPermissions.get(socket.id)?.delete(recordId)
+    this.emptyClaims.get(socket.id)?.delete(recordId)
+    this.subscribedGenerations.get(socket.id)?.delete(recordId)
     socket.emit('yjs:error', { recordId, code: 'FORBIDDEN', message: 'No read access' })
     if (this.removePresence(recordId, socket.id)) this.emitPresence(recordId)
+  }
+
+  /**
+   * The read check the delivery boundary runs for one recipient of content of a record: whether the
+   * user the connection is bound to may read the record, every field of it, right now.
+   */
+  private recordReadCheck(recordId: string): (binding: RealtimeSessionBinding) => Promise<boolean> {
+    return async (binding) => {
+      const access = await this.readAccess(binding.userId, recordId)
+      // Not answered: withheld from this recipient; it is not a refusal.
+      if (access === 'unknown') throw new Error('read access not answered')
+      return Boolean(access && access.canRead && access.canReadAllFields !== false)
+    }
+  }
+
+  /**
+   * Sends one sync message built from the shared document to the connection that asked for it.
+   * Baseline: the message is built and sent at once. Protected: it leaves through the delivery
+   * boundary like every other content of the record, so the same checks run in the same order as
+   * for a send to the room, and `build` runs only when all of them held, right before the send.
+   * `build` returns the bytes of the message, or null when there is nothing to send.
+   */
+  private async sendToRequester(socket: Socket, recordId: string, build: () => number[] | null): Promise<void> {
+    const send = (): void => {
+      const data = build()
+      if (data) socket.emit('yjs:message', { recordId, data })
+    }
+    if (!this.isProtected() || !this.connections) {
+      send()
+      return
+    }
+    const room = `yjs:${recordId}`
+    await this.connections.deliver([socket], send, {
+      resourceCheck: this.recordReadCheck(recordId),
+      onResourceDenied: (denied) => this.dropSubscription(denied as Socket, recordId),
+      stillSubscribed: (member) => (member as Socket).rooms.has(room),
+    }).catch(() => undefined)
   }
 
   /**
@@ -385,12 +536,7 @@ export class YjsWebSocketAdapter {
       served.add(socket as Socket)
       socket.emit(event, payload)
     }, {
-      resourceCheck: async (binding) => {
-        const access = await this.readAccess(binding.userId, recordId)
-        // Not answered: withheld from this recipient; it is not a refusal.
-        if (access === 'unknown') throw new Error('read access not answered')
-        return Boolean(access && access.canRead && access.canReadAllFields !== false)
-      },
+      resourceCheck: this.recordReadCheck(recordId),
       onResourceDenied: (socket) => this.dropSubscription(socket as Socket, recordId),
       stillSubscribed: (socket) => (socket as Socket).rooms.has(room),
     }).catch(() => undefined).then(() => {
@@ -560,6 +706,7 @@ export class YjsWebSocketAdapter {
     const owners = this.subscriptionOwners.get(socket)
     const owner = owners?.get(recordId)
     if (owner) socket.leave(incarnationRoom(owner))
+    if (owner?.epoch && owner.openedVersion !== undefined) socket.leave(generationRoom(owner, owner.epoch, owner.openedVersion))
     owners?.delete(recordId)
     socket.leave(`yjs:${recordId}`)
   }
@@ -583,26 +730,123 @@ export class YjsWebSocketAdapter {
       subscribed: !this.authChecker || this.socketPermissions.get(socket.id)?.has(recordId) === true,
       arrivedAt: Date.now(),
       doc: this.subscribedToDoc(socket, recordId, doc) ? doc : undefined,
+      subscribedGeneration: this.subscribedGenerations.get(socket.id)?.get(recordId),
     }
+  }
+
+  /**
+   * Whether a change must not be applied because of a value the server took into the document
+   * from the record. A change that writes such a field without its writer having seen the value
+   * is not applied. Whom that ends the document for is the caller's to say: `sender` before the
+   * sender was checked for anything, so that nobody who may not write can end the document for
+   * the others; `everybody` once it was, as after any write somebody else made. A change that
+   * cannot be attributed is refused. Returns true when the change was dealt with here. With
+   * nothing taken in, nothing is looked at.
+   */
+  private endsOnUnseenMerge(socket: Socket, recordId: string, doc: Y.Doc, update: Uint8Array, ends: 'sender' | 'everybody'): boolean {
+    const sync = this.syncService
+    if (typeof sync.hasMergeEntries !== 'function' || !sync.hasMergeEntries(recordId)) return false
+    const visibility: YjsMergeVisibility = mergeVisibilityOf(doc, update, (fieldId) => sync.mergeEntryOf(recordId, fieldId))
+    if (visibility === 'seen') return false
+    if (visibility === 'unattributable') {
+      this.refuseVisibly(socket, recordId, 'FORBIDDEN', 'Update cannot be attributed to record fields')
+      return true
+    }
+    if (ends === 'everybody' && this.conflictHandler) this.conflictHandler(recordId)
+    else this.tellInvalidated(socket, recordId)
+    return true
+  }
+
+  /**
+   * Whether the record is locked for this user: locked, and the user neither its locker nor its
+   * creator. The lock is the one the held document knows; the rule is the one the record write uses.
+   */
+  private lockedFor(recordId: string, userId: string | null): boolean {
+    const lock = typeof this.syncService.lockOf === 'function' ? this.syncService.lockOf(recordId) : null
+    return lock !== null && lock.locked && !canEditWhileLocked(userId, { lockedBy: lock.lockedBy, createdBy: lock.createdBy })
+  }
+
+  /** Whether a subscription that was answered with `generation` is one of the document the record has now. */
+  private isCurrentGeneration(recordId: string, generation: string | undefined): boolean {
+    return generation !== undefined && generation === this.syncService.generationOf(recordId)
   }
 
   /**
    * Tells one connection that its copy of a record document is no longer the shared one, and takes
    * it out of the record. The client leaves the document and reopens it from the shared state.
    */
-  private tellInvalidated(socket: Socket, recordId: string): void {
+  /**
+   * The first step of an orderly stop of the process. Synchronous: from the statement after the
+   * call no new subscription is taken. The connections that are subscribed are not touched: what
+   * they send is still checked, applied, stored and written, until the cut.
+   */
+  beginShutdown(): void {
+    this.closing = true
+  }
+
+  /**
+   * The cut of an orderly stop. Synchronous. Every subscriber of every record is told, now and
+   * without having sent anything, that its copy is no longer taken: the page drops the copy, does
+   * not open the record again, and its cells edit the ordinary way with what they hold. Then no
+   * change is applied any more. A change that is being held for an answer, or whose check runs,
+   * ends where it is: its sender has just been told. A change that arrives afterwards is answered
+   * as not subscribed. Connections are not closed. A second call does nothing.
+   */
+  endInbound(): void {
+    if (this.stopping) return
+    this.closing = true
+    if (this.namespace) {
+      for (const room of [...this.namespace.adapter.rooms.keys()]) {
+        if (!room.startsWith('yjs:')) continue
+        const recordId = room.slice('yjs:'.length)
+        for (const socket of this.localRoomSockets(room)) this.tellInvalidated(socket, recordId, 'refused')
+      }
+    }
+    this.stopping = true
+  }
+
+  /** After the cut of an orderly stop nobody is subscribed: what still arrives is answered so. */
+  private answerAfterTheCut(socket: Socket, recordId: string): void {
+    socket.emit('yjs:error', { recordId, code: 'FORBIDDEN', message: 'Not subscribed' })
+  }
+
+  private tellInvalidated(socket: Socket, recordId: string, reason: 'reopen' | 'refused' | 'locked' = 'reopen'): void {
+    if (this.stopping) return
     // Nothing further is taken from the copy this connection holds now.
     this.endQueuedChanges(recordId, socket.id)
     this.leaveRecordRooms(socket, recordId)
     this.socketPermissions.get(socket.id)?.delete(recordId)
-    socket.emit('yjs:invalidated', { recordId, reason: 'rest-write' } satisfies YjsInvalidatedPayload)
+    this.emptyClaims.get(socket.id)?.delete(recordId)
+    this.subscribedGenerations.get(socket.id)?.delete(recordId)
+    socket.emit('yjs:invalidated', { recordId, reason } satisfies YjsInvalidatedPayload)
     if (this.removePresence(recordId, socket.id)) this.emitPresence(recordId)
   }
 
   private refuseVisibly(socket: Socket, recordId: string, code: 'FORBIDDEN' | 'UNAVAILABLE', message: string): void {
+    if (this.stopping) return
     socket.emit('yjs:error', { recordId, code, message })
-    // The local document of this client now holds a change the server did not take.
-    this.tellInvalidated(socket, recordId)
+    // The local document of this client now holds a change the server did not take. It is told to
+    // drop it, and not to open the record again by itself: the same change would be refused again.
+    this.tellInvalidated(socket, recordId, 'refused')
+  }
+
+  /** Whether this subscription said it holds nothing and has not been handed the shared state yet. */
+  private claimsEmpty(socketId: string, recordId: string): boolean {
+    return this.emptyClaims.get(socketId)?.has(recordId) === true
+  }
+
+  /**
+   * A subscription that said it holds nothing sent something with content before it was handed the
+   * shared state. Nothing of it is applied; it is told to drop its copy and open the record again.
+   */
+  private refuseEmptyClaim(socket: Socket, recordId: string): void {
+    this.emptyClaimViolations += 1
+    this.tellInvalidated(socket, recordId, 'reopen')
+  }
+
+  /** Counts of the record document protocol. No content and no record id. */
+  getProtocolCounters(): { emptyClaimViolations: number } {
+    return { emptyClaimViolations: this.emptyClaimViolations }
   }
 
   /**
@@ -614,9 +858,26 @@ export class YjsWebSocketAdapter {
    * told once that its copy is void; what it had waiting is then ended without being read for.
    */
   private acceptIncomingUpdate(socket: Socket, recordId: string, update: Uint8Array, relayData: number[]): void {
+    if (this.stopping) {
+      this.answerAfterTheCut(socket, recordId)
+      return
+    }
     const arrival = this.arrivalOf(socket, recordId)
     if (!arrival.subscribed) {
       socket.emit('yjs:error', { recordId, code: 'FORBIDDEN', message: 'Not subscribed' })
+      return
+    }
+    // The subscription this change comes from was answered under another generation than the
+    // record document has now (or the record has no document here any more): the change was made
+    // against a copy that is not this document. It is not taken, whatever it would touch.
+    if (!this.isCurrentGeneration(recordId, arrival.subscribedGeneration)) {
+      this.tellInvalidated(socket, recordId)
+      return
+    }
+    // Whichever form it came in: before the shared state has been handed to a subscription that
+    // said it holds nothing, a write of it carries nothing or is not taken.
+    if (this.claimsEmpty(socket.id, recordId)) {
+      if (!isEmptyYjsUpdate(update)) this.refuseEmptyClaim(socket, recordId)
       return
     }
     const key = this.queueKeyOf(recordId, socket.id)
@@ -624,6 +885,9 @@ export class YjsWebSocketAdapter {
     const owner = arrival.userId ? `user:${arrival.userId}` : `connection:${socket.id}`
     const queued = this.enqueueWrite(recordId, socket.id, owner, async (number) => {
       for (;;) {
+        // The process is stopping and the cut was made: what waits here ends here, without a check.
+        // Its sender was told at the cut that its copy is no longer taken.
+        if (this.stopping) return
         // An earlier change of this sender was refused and the sender told to reopen the record:
         // what it sent before that is not processed, and nothing is read for it.
         if ((this.endedUpTo.get(key) ?? 0) >= number) return
@@ -633,7 +897,7 @@ export class YjsWebSocketAdapter {
           return
         }
         const outcome = await this.applyGuardedUpdate(socket, recordId, update, relayData, arrival)
-        if (outcome !== 'hold') return
+        if (outcome !== 'hold' || this.stopping) return
         if ((this.endedUpTo.get(key) ?? 0) >= number) return
         const remaining = arrival.arrivedAt + this.heldUpdateMaxMs - Date.now()
         if (remaining <= 0) {
@@ -646,6 +910,7 @@ export class YjsWebSocketAdapter {
         })
       }
     })
+    if (this.stopping) return
     if (queued === null) this.refuseVisibly(socket, recordId, 'UNAVAILABLE', 'Too many changes are waiting for this record; reopen it')
   }
 
@@ -671,6 +936,8 @@ export class YjsWebSocketAdapter {
       // The document this change was made against is gone, or is not the shared one any more
       // (invalidated or released since the change arrived, whether or not the record was reopened
       // meanwhile): a change is never carried over to another generation of the document. Say so.
+      // That the sender subscribed under the generation of this document was settled when the
+      // change arrived; a generation never changes under a document that stays.
       this.tellInvalidated(socket, recordId)
       return 'done'
     }
@@ -680,6 +947,12 @@ export class YjsWebSocketAdapter {
       this.refuseVisibly(socket, recordId, 'FORBIDDEN', 'Update cannot be attributed to record fields')
       return 'done'
     }
+    // A change of a field whose value the server took in from the record, by a writer that had
+    // not seen that value: refused here, early, before anything is read for it. Nobody has
+    // checked the sender yet, so this refusal is the sender's alone: its copy is void and it opens
+    // the record again; the document and the other editors are not touched. It is judged again
+    // right before it would be applied, because a value can be taken in while it waits.
+    if (this.endsOnUnseenMerge(socket, recordId, doc, update, 'sender')) return 'done'
     const baselineUserId = arrival.userId
     if (this.authChecker && !baselineUserId) {
       socket.emit('yjs:error', { recordId, code: 'UNAUTHENTICATED', message: 'Not authenticated' })
@@ -727,13 +1000,41 @@ export class YjsWebSocketAdapter {
       this.tellInvalidated(socket, recordId)
       return 'done'
     }
+    // A locked record takes changes from its locker and its creator only, by the rule the record
+    // write uses. A change of anybody else is not applied and not relayed: its sender is told that
+    // the record is locked, which is a notice of its own. Without this the change would sit in the
+    // shared document, be shown to the other editors, and be refused only when it is written.
+    if (this.lockedFor(recordId, userId ?? null)) {
+      this.tellInvalidated(socket, recordId, 'locked')
+      return 'done'
+    }
+    // Judged again, against what the server has taken in by now, in the stretch in which the
+    // change is applied: no wait lies between this and the application below. The sender has
+    // passed every check by now (it may write these fields, its session is current, the record is
+    // not locked for it), and the value was taken in while its change waited: a conflict between
+    // two writers that were both entitled, which ends the document for everybody.
+    if (this.endsOnUnseenMerge(socket, recordId, doc, update, 'everybody')) return 'done'
     if (userId) {
       const known = this.contributors.get(socket.id)
       this.contributors.set(socket.id, { userId, binding, closedAt: socket.connected ? null : (known?.closedAt ?? Date.now()) })
     }
+    // The cut of an orderly stop was made while the checks ran: the change is not applied. It would
+    // become a record write that nobody waits for any more. Its sender was told at the cut.
+    if (this.stopping) return 'done'
     Y.applyUpdate(doc, update, socket.id)
     this.emitToRecordRoom(recordId, 'yjs:update', { recordId, data: relayData }, socket)
     return 'done'
+  }
+
+  /**
+   * Sends a change the server itself made to a record document to the subscribers of the record:
+   * a value taken from the record so that the document catches up. It goes through the same
+   * delivery boundary as a change of a client: in protected mode every subscriber is checked again
+   * for its session and for read access to the record before it is sent anything.
+   */
+  relayServerUpdate(recordId: string, update: Uint8Array): void {
+    if (this.stopping) return
+    this.emitToRecordRoom(recordId, 'yjs:update', { recordId, data: Array.from(update) })
   }
 
   /** Attach JWT token verifier. */
@@ -785,18 +1086,30 @@ export class YjsWebSocketAdapter {
    * seed from the committed meta_records.data row.
    */
   notifyInvalidated(recordIds: string[], committedOwners?: YjsRecordIncarnation[]): void {
-    if (!this.namespace) return
-    const owners = new Map(committedOwners?.map(owner => [owner.recordId, owner]))
-    for (const recordId of [...new Set(recordIds.filter((id) => typeof id === 'string' && id.length > 0))]) {
-      // A control message without record content: it only says "your copy is no longer the shared
-      // one". It is sent to every subscriber directly, also while deliveries are withheld, because
-      // an editor that is not told keeps typing into a document that no longer exists.
-      const owner = owners.get(recordId)
-      if (committedOwners && !owner) continue
-      this.namespace.to(owner ? incarnationRoom(owner) : `yjs:${recordId}`).emit('yjs:invalidated', {
-        recordId,
-        reason: 'rest-write',
-      } satisfies YjsInvalidatedPayload)
+    if (!this.namespace || this.stopping) return
+    const byRecord = new Map<string, YjsRecordIncarnation[]>()
+    for (const target of committedOwners ?? []) {
+      const list = byRecord.get(target.recordId)
+      if (list) list.push(target)
+      else byRecord.set(target.recordId, [target])
+    }
+    for (const recordId of new Set(recordIds.filter(id => typeof id === 'string' && id.length > 0))) {
+      const payload = { recordId, reason: 'reopen' } satisfies YjsInvalidatedPayload
+      const targets = byRecord.get(recordId) ?? []
+      const rooms = committedOwners
+        ? new Set(targets.flatMap(target => target.retired ? [incarnationRoom(target)]
+          : target.documentEpoch && target.committedVersion !== undefined ? [generationRoom(target, target.documentEpoch, target.committedVersion)] : []))
+        : [`yjs:${recordId}`]
+      for (const room of rooms) this.namespace.to(room).emit('yjs:invalidated', payload)
+      const scoped = targets.filter(target => !target.retired)
+      if (!scoped.length) continue
+      for (const socket of this.localRoomSockets(`yjs:${recordId}`)) {
+        const subscribed = this.subscriptionOwners.get(socket)?.get(recordId)
+        if (subscribed && scoped.some(target => matchesYjsNotice(target, subscribed) &&
+          !(target.documentEpoch && target.documentEpoch === subscribed.epoch && target.committedVersion === subscribed.openedVersion))) {
+          this.tellInvalidated(socket, recordId, 'reopen')
+        }
+      }
     }
   }
 
@@ -882,8 +1195,22 @@ export class YjsWebSocketAdapter {
     })
 
     nsp.on('connection', (socket) => {
-      socket.on('yjs:subscribe', async ({ recordId }: { recordId: string }) => {
+      socket.on('yjs:subscribe', async (payload: Partial<YjsSubscribePayload> | null | undefined) => {
+        // The process is stopping: no new subscription is taken, and none is answered.
+        if (this.closing || this.stopping) return
+        const recordId = payload?.recordId
         if (!recordId || typeof recordId !== 'string') return
+        // A subscription that does not name this protocol version comes from a page loaded before
+        // it, whether it is a first subscription or a later one. Nothing is opened for it.
+        if (payload?.protocol !== YJS_PROTOCOL_VERSION) {
+          socket.emit('yjs:error', { recordId, code: 'CLIENT_OUTDATED', message: 'This page was loaded before an update; refresh it' })
+          return
+        }
+        const claimed = payload.generation
+        if (claimed !== null && (typeof claimed !== 'string' || claimed.length === 0)) {
+          socket.emit('yjs:error', { recordId, code: 'FORBIDDEN', message: 'Message not understood' })
+          return
+        }
 
         // ── Auth gate: userId is already verified by JWT middleware ──
         const userId = (await this.currentUser(socket))?.userId
@@ -913,17 +1240,41 @@ export class YjsWebSocketAdapter {
           }
           checkedAccess = access
         }
+        if (!(await this.isOffered(recordId))) {
+          socket.emit('yjs:error', { recordId, code: 'NOT_OFFERED', message: 'Realtime editing is not offered for this record' })
+          return
+        }
 
         let doc: Y.Doc
         try {
           doc = await this.syncService.getOrCreateDoc(recordId)
-        } catch {
-          // The document of this record cannot be served right now.
-          this.socketPermissions.get(socket.id)?.delete(recordId)
-          socket.emit('yjs:error', { recordId, code: 'UNAVAILABLE', message: 'Record document unavailable' })
+        } catch (error) {
+          // The document of this record cannot be served right now. Held by another instance: the
+          // client is told so, and tries again later.
+          socket.emit('yjs:error', error instanceof YjsDocHeldElsewhereError
+            ? { recordId, code: 'HELD_ELSEWHERE', message: 'Record document is being edited on another instance' }
+            : { recordId, code: 'UNAVAILABLE', message: 'Record document unavailable' })
           return
         }
         if (!socket.connected) return
+        // The cut of an orderly stop was made while this subscription was on its way: it is not
+        // made and not answered, like one that arrives after the cut. Nobody is subscribed then.
+        if (this.stopping) {
+          this.socketPermissions.get(socket.id)?.delete(recordId)
+          return
+        }
+        const generation = this.syncService.generationOf(recordId)
+        if (generation === undefined || this.syncService.getDoc(recordId) !== doc) {
+          // Ended between the open and here: this attempt acquired no subscription.
+          socket.emit('yjs:error', { recordId, code: 'UNAVAILABLE', message: 'Record document unavailable' })
+          return
+        }
+        if (claimed !== null && claimed !== generation) {
+          // The copy on the client was made under another generation: it is not this document, and
+          // nothing of it is taken. The subscription is not made.
+          this.tellInvalidated(socket, recordId, 'reopen')
+          return
+        }
         const room = `yjs:${recordId}`
         const owner = getYjsRecordOwner(doc)
         if (checkedAccess) {
@@ -942,12 +1293,29 @@ export class YjsWebSocketAdapter {
           const owners = this.subscriptionOwners.get(socket) ?? new Map<string, YjsRecordIncarnation>()
           const previous = owners.get(recordId)
           if (previous && previous.incarnation !== owner.incarnation) socket.leave(incarnationRoom(previous))
+          if (previous?.epoch && previous.openedVersion !== undefined && (previous.epoch !== owner.epoch ||
+              previous.incarnation !== owner.incarnation || previous.openedVersion !== owner.openedVersion)) {
+            socket.leave(generationRoom(previous, previous.epoch, previous.openedVersion))
+          }
           owners.set(recordId, owner)
           this.subscriptionOwners.set(socket, owners)
           socket.join(incarnationRoom(owner))
+          if (owner.epoch && owner.openedVersion !== undefined) socket.join(generationRoom(owner, owner.epoch, owner.openedVersion))
         }
         socket.join(room)
         this.upsertPresence(recordId, socket.id, userId, null)
+        if (claimed === null) {
+          let claims = this.emptyClaims.get(socket.id)
+          if (!claims) this.emptyClaims.set(socket.id, claims = new Set())
+          claims.add(recordId)
+        } else {
+          this.emptyClaims.get(socket.id)?.delete(recordId)
+        }
+        // The copy this connection holds from here on belongs to this generation.
+        let generations = this.subscribedGenerations.get(socket.id)
+        if (!generations) this.subscribedGenerations.set(socket.id, generations = new Map())
+        generations.set(recordId, generation)
+        socket.emit('yjs:subscribed', { recordId, generation, readOnly: this.lockedFor(recordId, userId) } satisfies YjsSubscribedPayload)
 
         // Start bridge observation if bridge is attached
         if (this.bridge) {
@@ -955,12 +1323,12 @@ export class YjsWebSocketAdapter {
         }
 
         // Send sync step 1
-        const encoder = encoding.createEncoder()
-        encoding.writeVarUint(encoder, MSG_SYNC)
-        syncProtocol.writeSyncStep1(encoder, doc)
-        socket.emit('yjs:message', {
-          recordId,
-          data: Array.from(encoding.toUint8Array(encoder)),
+        await this.sendToRequester(socket, recordId, () => {
+          if (this.syncService.getDoc(recordId) !== doc) return null
+          const encoder = encoding.createEncoder()
+          encoding.writeVarUint(encoder, MSG_SYNC)
+          syncProtocol.writeSyncStep1(encoder, doc)
+          return Array.from(encoding.toUint8Array(encoder))
         })
         this.emitPresence(recordId)
       })
@@ -969,6 +1337,10 @@ export class YjsWebSocketAdapter {
         'yjs:message',
         async ({ recordId, data }: { recordId: string; data: number[] }) => {
           if (!recordId || !data) return
+          if (this.stopping) {
+            this.answerAfterTheCut(socket, recordId)
+            return
+          }
 
           // ── Auth gate: must be subscribed to this record ──
           const perms = this.socketPermissions.get(socket.id)
@@ -1002,6 +1374,12 @@ export class YjsWebSocketAdapter {
 
           const doc = this.syncService.getDoc(recordId)
           if (!doc) return
+          // A request for the document from a subscription of another generation: the copy it
+          // would be merged into is not this document.
+          if (!this.isCurrentGeneration(recordId, this.subscribedGenerations.get(socket.id)?.get(recordId))) {
+            this.tellInvalidated(socket, recordId)
+            return
+          }
 
           if (syncType === syncProtocol.messageYjsSyncStep1) {
             if (!this.subscribedToDoc(socket, recordId, doc)) {
@@ -1016,37 +1394,32 @@ export class YjsWebSocketAdapter {
                 return
               }
             }
-            if (this.isProtected()) {
-              // Protected: the session and the read access of the requester are read again before
-              // any document state is returned.
-              const current = await this.currentUser(socket)
-              if (!current) return
-              if (this.authChecker) {
-                const access = await this.readAccess(current.userId, recordId)
-                // Not answered: no document state is returned, and the subscription is left alone.
-                if (access === 'unknown') return
-                if (!access || !access.canRead || access.canReadAllFields === false) {
-                  this.dropSubscription(socket, recordId)
-                  return
-                }
-              }
-              if (this.syncService.getDoc(recordId) !== doc || !socket.connected) return
-            }
-            const encoder = encoding.createEncoder()
-            encoding.writeVarUint(encoder, MSG_SYNC)
-            try {
-              syncProtocol.readSyncStep1(decoder, encoder, doc)
-            } catch {
-              socket.emit('yjs:error', { recordId, code: 'FORBIDDEN', message: 'Message not understood' })
+            // A subscription that said it holds nothing asks with an empty state vector, or is not answered.
+            const emptyClaim = this.claimsEmpty(socket.id, recordId)
+            if (emptyClaim && !isEmptyYjsStateVector(decoding.clone(decoder))) {
+              this.refuseEmptyClaim(socket, recordId)
               return
             }
-            const reply = encoding.toUint8Array(encoder)
-            if (reply.length > 1) {
-              socket.emit('yjs:message', {
-                recordId,
-                data: Array.from(reply),
-              })
-            }
+            // Protected: a request brings its connection up to date first; a connection that is not
+            // current is not answered. The document state then leaves through the delivery boundary.
+            if (this.isProtected() && !(await this.currentUser(socket))) return
+            let handed = false
+            await this.sendToRequester(socket, recordId, () => {
+              if (this.syncService.getDoc(recordId) !== doc || !socket.connected) return null
+              const encoder = encoding.createEncoder()
+              encoding.writeVarUint(encoder, MSG_SYNC)
+              try {
+                syncProtocol.readSyncStep1(decoder, encoder, doc)
+              } catch {
+                socket.emit('yjs:error', { recordId, code: 'FORBIDDEN', message: 'Message not understood' })
+                return null
+              }
+              const reply = encoding.toUint8Array(encoder)
+              handed = reply.length > 1
+              return handed ? Array.from(reply) : null
+            })
+            // The shared state is with this connection now: from here on its writes are its own edits.
+            if (emptyClaim && handed) this.emptyClaims.get(socket.id)?.delete(recordId)
             return
           }
 
@@ -1058,6 +1431,10 @@ export class YjsWebSocketAdapter {
         'yjs:update',
         async ({ recordId, data }: { recordId: string; data: number[] }) => {
           if (!recordId || !data) return
+          if (this.stopping) {
+            this.answerAfterTheCut(socket, recordId)
+            return
+          }
 
           // ── Auth gate: must be subscribed; write access is checked afresh for every update ──
           if (this.authChecker && !this.socketPermissions.get(socket.id)?.has(recordId)) {
@@ -1104,6 +1481,8 @@ export class YjsWebSocketAdapter {
         // Clean up cached permission for this record
         const perms = this.socketPermissions.get(socket.id)
         if (perms) perms.delete(recordId)
+        this.emptyClaims.get(socket.id)?.delete(recordId)
+        this.subscribedGenerations.get(socket.id)?.delete(recordId)
         if (this.removePresence(recordId, socket.id)) {
           this.emitPresence(recordId)
         }
@@ -1113,6 +1492,8 @@ export class YjsWebSocketAdapter {
         this.connections?.unregister(socket)
         this.retireContributor(socket.id)
         this.socketPermissions.delete(socket.id)
+        this.emptyClaims.delete(socket.id)
+        this.subscribedGenerations.delete(socket.id)
         this.socketUserId.delete(socket.id)
         for (const [recordId] of this.recordPresence) {
           if (this.removePresence(recordId, socket.id)) {

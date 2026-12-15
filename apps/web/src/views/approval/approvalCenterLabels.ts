@@ -45,6 +45,10 @@ export const CENTER_ZH = {
   attendanceTitle: '考勤审批',
   attendanceBody: '分给你的考勤审批（补卡、请假、加班等）也会出现在「待我处理」并计入待办数，点开后到考勤模块处理。',
   attendanceOpen: '待处理考勤审批',
+  attendanceFlowsEntry: '考勤审批流程',
+  workflowPlaceholder: '流程类型',
+  workflowAll: '全部类型',
+  workflowAttendance: '考勤',
   confirm: '确认',
   cancel: '取消',
   approve: '通过',
@@ -107,6 +111,10 @@ export const CENTER_EN: Record<keyof typeof CENTER_ZH, string> = {
   attendanceTitle: 'Attendance approvals',
   attendanceBody: 'Attendance approvals assigned to you (missed punches, leave, overtime and more) also appear under "Waiting for me" and count toward your to-do total. Open one to handle it in the attendance module.',
   attendanceOpen: 'Pending attendance approvals',
+  attendanceFlowsEntry: 'Attendance approval flows',
+  workflowPlaceholder: 'Workflow type',
+  workflowAll: 'All types',
+  workflowAttendance: 'Attendance',
   confirm: 'Confirm',
   cancel: 'Cancel',
   approve: 'Approve',
@@ -174,4 +182,28 @@ export const CENTER_PANE_EN: Record<keyof typeof CENTER_PANE_ZH, string> = {
   approve: 'Approve',
   reject: 'Reject',
   openFull: 'Open full details',
+}
+
+export const ATTENDANCE_TYPE_ZH = {
+  missed_check_in: '漏打上班卡',
+  missed_check_out: '漏打下班卡',
+  time_correction: '时间更正',
+  leave: '请假',
+  business_trip: '出差',
+  overtime: '加班',
+  outdoor_punch: '外勤打卡',
+  shift_swap: '换班',
+  schedule_dispatch: '调度',
+}
+
+export const ATTENDANCE_TYPE_EN: Record<keyof typeof ATTENDANCE_TYPE_ZH, string> = {
+  missed_check_in: 'Missed check-in',
+  missed_check_out: 'Missed check-out',
+  time_correction: 'Time correction',
+  leave: 'Leave',
+  business_trip: 'Business trip',
+  overtime: 'Overtime',
+  outdoor_punch: 'Outdoor punch',
+  shift_swap: 'Shift swap',
+  schedule_dispatch: 'Schedule dispatch',
 }

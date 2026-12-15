@@ -17,11 +17,17 @@
  * that a predicate failure does not trigger the org-guidance UI.
  */
 import { apiFetch } from '../utils/api'
+import { todoSessionGuard } from '../todo/session'
 
 export type TaskStatus = 'open' | 'done'
 export type CompletionMode = 'all' | 'any'
 export type TaskView = 'assigned' | 'following' | 'created' | 'delegated' | 'any_role'
 export type ReopenScope = 'self' | 'all'
+
+export interface SubtaskProgress {
+  done: number
+  total: number
+}
 
 export interface TaskListItem {
   id: string
@@ -30,6 +36,11 @@ export interface TaskListItem {
   completion_mode: CompletionMode
   created_by: string
   due_at: string | null
+  // Absent together when an older server still returns its original six columns.
+  due_date?: string | null
+  due_time?: string | null
+  time_zone?: string | null
+  subtask_progress?: SubtaskProgress
 }
 
 /** One row of `TaskDetail.assignees`. */
@@ -59,11 +70,13 @@ export interface TaskDetail {
   status: TaskStatus
   completionMode: CompletionMode
   createdBy: string
-  /** Non-null for a TIMED task; null for an all-day task (use `dueDate`/`timeZone` instead). */
+  /** Absolute due instant, including the derived end of the day for all-day tasks.
+   *  Only timed tasks and older bodies without a stored date display this viewer-local. */
   dueAt: string | null
-  /** `'YYYY-MM-DD'`, set for an all-day task. */
+  /** `'YYYY-MM-DD'`, set for all-day and timed tasks. A wall-clock date, never round-tripped
+   *  through `Date`/`Intl`, which would reinterpret it in the host's zone. */
   dueDate: string | null
-  /** `'HH:MM:SS'`, set alongside `dueDate` when the backend also tracked a time-of-day. */
+  /** `'HH:MM:SS'`, optionally set alongside `dueDate`. Same wall-clock caveat as `dueDate`. */
   dueTime: string | null
   timeZone: string | null
   assignees: TaskAssignee[]
@@ -149,9 +162,9 @@ export type GetTaskResult =
 type BaseResultKind = 'org_missing' | 'forbidden' | 'not_found' | 'error'
 
 export type ListTasksResult =
-  /** `total` (M4, PR-3a S3) is present when the body carries it as a non-negative integer and
-   *  absent otherwise; a body with a malformed `total` is an `error`. */
-  | { kind: 'ok'; items: TaskListItem[]; total?: number }
+  /** `total` is an optional non-negative integer; a malformed value is an error.
+   *  `nextCursor` continues paging, null ends it, and absence means offset paging. */
+  | { kind: 'ok'; items: TaskListItem[]; total?: number; nextCursor?: string | null }
   | { kind: 'predicate_error' }
   | { kind: BaseResultKind; status?: number }
 
@@ -275,6 +288,8 @@ export function resolveViewerTimeZone(): string {
 /** G2-core: the closed set of `GET /api/tasks?status=` (open | done | all). */
 export type TaskStatusFilter = 'open' | 'done' | 'all'
 
+export type TaskPage = { offset: number; cursor?: never } | { cursor: string; offset?: never }
+
 /** `GET /api/tasks?view=…`. Without `page` the request string is the M2 one; with it, the M4
  *  page parameters are appended (`limit` fixed at `TASK_PAGE_LIMIT`). The views call it without
  *  `page`; `total` is parsed but not used (`[fe-10]`). G2-core: `status`, when given, is sent as
@@ -283,11 +298,11 @@ export type TaskStatusFilter = 'open' | 'done' | 'all'
  *  default for an absent status. Title search: `q`, when given and not empty, is sent as `&q=` after
  *  the status (and before the page); without it the request string is unchanged. Encoding is inside
  *  the `try`: text that cannot be encoded (a lone surrogate) reads as a failed request, not a throw. */
-export async function listTasks(view: TaskView, page?: { offset: number }, status?: TaskStatusFilter, q?: string): Promise<ListTasksResult> {
+export async function listTasks(view: TaskView, page?: TaskPage, status?: TaskStatusFilter, q?: string): Promise<ListTasksResult> {
   const statusQuery = status === undefined ? '' : `&status=${encodeURIComponent(status)}`
-  const query = page === undefined ? '' : `&limit=${TASK_PAGE_LIMIT}&offset=${page.offset}`
   let response: Response
   try {
+    const query = page === undefined ? '' : `&${taskPageQuery(page)}`
     const searchQuery = q === undefined || q === '' ? '' : `&q=${encodeURIComponent(q)}`
     response = await apiFetch(`/api/tasks?view=${encodeURIComponent(view)}${statusQuery}${searchQuery}${query}`)
   } catch {
@@ -310,11 +325,13 @@ export async function listTasks(view: TaskView, page?: { offset: number }, statu
     return { kind: 'error', status: response.status }
   }
 
-  if (!Array.isArray(record.items)) return { kind: 'error', status: response.status }
-  const items = record.items as TaskListItem[]
-  if (record.total === undefined) return { kind: 'ok', items }
+  if (!Array.isArray(record.items) || !record.items.every(isTaskListItem)) return { kind: 'error', status: response.status }
+  const items = record.items
+  if (record.nextCursor !== undefined && (!isNullableString(record.nextCursor) || record.nextCursor === '')) return { kind: 'error', status: response.status }
+  const cursor = record.nextCursor === undefined ? {} : { nextCursor: record.nextCursor }
+  if (record.total === undefined) return { kind: 'ok', items, ...cursor }
   if (!isNonNegativeInteger(record.total)) return { kind: 'error', status: response.status }
-  return { kind: 'ok', items, total: record.total }
+  return { kind: 'ok', items, total: record.total, ...cursor }
 }
 
 function isNullableString(value: unknown): value is string | null {
@@ -480,10 +497,10 @@ function parseTaskDetailSource(value: unknown): TaskDetailSource | null {
 /** `GET /api/tasks/:id`. Per the backend contract, a missing task, an invisible one and one in
  *  another org are ALL a plain 404 — deliberately never distinguished server-side — so this never
  *  produces an `org_missing` kind; see `GetTaskResult`'s docblock. */
-export async function getTask(id: string): Promise<GetTaskResult> {
+export async function getTask(id: string, assertSession?: () => void): Promise<GetTaskResult> {
   let response: Response
   try {
-    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}`)
+    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}`, assertSession ? { assertSession } : undefined)
   } catch {
     return { kind: 'error', status: 0 }
   }
@@ -556,10 +573,16 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
   return { kind: 'error', status: response.status }
 }
 
-export async function completeTask(id: string): Promise<CompleteTaskResult> {
+export async function completeTask(id: string, options?: {
+  pending: { version: number; completionMode: CompletionMode }
+  assertSession: () => void
+}): Promise<CompleteTaskResult> {
   let response: Response
   try {
-    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/complete`, { method: 'POST' })
+    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/complete`, {
+      method: 'POST',
+      ...(options ? { assertSession: options.assertSession, body: JSON.stringify({ pending: options.pending }) } : {}),
+    })
   } catch {
     return { kind: 'error', status: 0 }
   }
@@ -1182,21 +1205,23 @@ export async function deleteTask(id: string): Promise<DeleteTaskResult> {
 // RULED(2026-10-07): [R15] — the page size every M4 collection endpoint is read with (the
 // server's upper bound) and the offset form.
 export const TASK_PAGE_LIMIT = 100
-/** Upper bound on pages one "read every page" call makes; past it the result has
- *  `items.length < total`. The value follows `COMMENTS_MAX_PAGES` (`[fe-13]`). */
+/** Bounds requests in one read-all call, including a restart. A remaining cursor or,
+ *  in offset mode, fewer items than total signals an incomplete read. */
 export const TASK_MAX_PAGES = 20
 
 /** Result of every M4 collection read. `org_missing` is the degraded body; a 404 is
  *  `not_found` (the list-scoped reads fold a missing org into it as well). */
 export type CollectionResult<T> =
-  | { kind: 'ok'; items: T[]; total: number }
+  /** `total` is the collection count. For task items, `nextCursor` continues paging,
+   *  null ends it, and absence means offset paging; other collections omit it. */
+  | { kind: 'ok'; items: T[]; total: number; nextCursor?: string | null }
   | { kind: 'org_missing' }
   | { kind: 'forbidden' }
   | { kind: 'not_found' }
   | { kind: 'error'; status?: number }
 
 /** One page of a collection endpoint. */
-async function readCollection<T>(path: string, isItem: (value: unknown) => value is T): Promise<CollectionResult<T>> {
+async function readCollection<T>(path: string, isItem: (value: unknown) => value is T, withCursor = false): Promise<CollectionResult<T>> {
   let response: Response
   try {
     response = await apiFetch(path)
@@ -1216,24 +1241,43 @@ async function readCollection<T>(path: string, isItem: (value: unknown) => value
   }
   if (!Array.isArray(record.items) || !record.items.every(isItem)) return { kind: 'error', status: response.status }
   if (!isNonNegativeInteger(record.total)) return { kind: 'error', status: response.status }
+  if (withCursor && record.nextCursor !== undefined) {
+    if (!isNullableString(record.nextCursor) || record.nextCursor === '') return { kind: 'error', status: response.status }
+    return { kind: 'ok', items: record.items, total: record.total, nextCursor: record.nextCursor }
+  }
   return { kind: 'ok', items: record.items, total: record.total }
 }
 
 /** Reads page after page (the `listComments` loop): the offset advances by rows read, a row seen
- *  twice is kept once by key, an empty page or `rowsRead >= total` ends the read, `isSuperseded`
- *  ends it early, `TASK_MAX_PAGES` bounds it. Any page failing fails the whole read. */
+ *  twice is kept once by key. An empty page ends the read; otherwise cursor mode stops at a null
+ *  `nextCursor`, and offset mode stops at `rowsRead >= total`. `isSuperseded` ends it early,
+ *  `TASK_MAX_PAGES` bounds it. Any page failing fails the whole read. */
 async function collectPages<T>(
-  fetchPage: (offset: number) => Promise<CollectionResult<T>>,
+  fetchPage: (offset: number, cursor?: string) => Promise<CollectionResult<T>>,
   keyOf: (item: T) => string,
-  options: { isSuperseded?: () => boolean } = {},
+  options: { isSuperseded?: () => boolean; withCursor?: boolean; cursor?: string } = {},
 ): Promise<CollectionResult<T>> {
   const items: T[] = []
   const seen = new Set<string>()
   let rowsRead = 0
   let total = 0
+  let nextCursor: string | null | undefined = options.cursor
+  let withCursor = options.withCursor
   for (let page = 0; page < TASK_MAX_PAGES; page += 1) {
-    const result = await fetchPage(rowsRead)
+    const cursor = withCursor ? nextCursor ?? undefined : undefined
+    const result = await fetchPage(rowsRead, cursor)
     if (result.kind !== 'ok') return result
+    if (cursor !== undefined && result.nextCursor === undefined) {
+      // An older server repeats its first page when it ignores a cursor.
+      items.length = 0
+      seen.clear()
+      rowsRead = 0
+      total = result.total
+      nextCursor = undefined
+      withCursor = false
+      if (options.isSuperseded?.()) break
+      continue
+    }
     rowsRead += result.items.length
     for (const item of result.items) {
       const key = keyOf(item)
@@ -1242,15 +1286,22 @@ async function collectPages<T>(
       items.push(item)
     }
     total = result.total
-    if (result.items.length === 0 || rowsRead >= total) break
+    if (withCursor) nextCursor = result.nextCursor
+    if (result.items.length === 0 || (withCursor && nextCursor !== undefined ? nextCursor === null : rowsRead >= total)) break
     if (options.isSuperseded?.()) break
   }
-  return { kind: 'ok', items, total: Math.max(total, rowsRead) }
+  return { kind: 'ok', items, total: Math.max(total, rowsRead),
+    ...(withCursor && nextCursor !== undefined ? { nextCursor } : {}),
+  }
 }
 
 /** Options of every "read every page" function. */
 export interface ReadAllOptions {
   isSuperseded?: () => boolean
+}
+
+function taskPageQuery(page: TaskPage): string {
+  return page.cursor === undefined ? pageQuery(page.offset) : `limit=${TASK_PAGE_LIMIT}&cursor=${encodeURIComponent(page.cursor)}`
 }
 
 function pageQuery(offset: number): string {
@@ -1292,7 +1343,7 @@ export interface TaskPatch {
   startTime?: string | null
   /** An IANA zone name; `null` clears the zone (only accepted when no date remains). */
   timeZone?: string | null
-  /** An ISO instant; `null` clears the reminder. Never derived by the server. */
+  /** An ISO instant; `null` clears the reminder. When omitted, a matching default reminder can follow the deadline. */
   remindAt?: string | null
 }
 
@@ -1313,7 +1364,7 @@ export interface TaskPatchRequest extends TaskPatch {
   expectedVersion: number
 }
 
-export type PatchTaskResult = { kind: 'ok'; id: string; version: number } | WriteFailure
+export type PatchTaskResult = { kind: 'ok'; id: string; version: number; remindAt?: string | null } | WriteFailure
 
 function isIdVersion(value: unknown): value is { id: string; version: number } {
   if (!value || typeof value !== 'object') return false
@@ -1336,7 +1387,12 @@ export async function patchTask(id: string, patch: TaskPatchRequest): Promise<Pa
   }
   const sent = await sendWrite(`/api/tasks/${encodeURIComponent(id)}`, 'PATCH', body)
   if (!sent.ok) return sent.failure
-  if (isIdVersion(sent.body)) return { kind: 'ok', id: sent.body.id, version: sent.body.version }
+  if (isIdVersion(sent.body)) {
+    const { id: savedId, version } = sent.body
+    // Older servers only return the version. The editor also reloads the detail after saving.
+    if (!('remindAt' in sent.body)) return { kind: 'ok', id: savedId, version }
+    if (isNullableString(sent.body.remindAt)) return { kind: 'ok', id: savedId, version, remindAt: sent.body.remindAt }
+  }
   return { kind: 'error', status: sent.status }
 }
 
@@ -1384,10 +1440,10 @@ export type GetTaskSettingsResult =
 
 /** `GET /api/task-settings`. A 404 covers both a missing route and a missing org (the contract
  *  does not distinguish them). */
-export async function getTaskSettings(): Promise<GetTaskSettingsResult> {
+export async function getTaskSettings(options?: { suppressUnauthorizedRedirect: true }): Promise<GetTaskSettingsResult> {
   let response: Response
   try {
-    response = await apiFetch('/api/task-settings')
+    response = await apiFetch('/api/task-settings', options)
   } catch {
     return { kind: 'error', status: 0 }
   }
@@ -1698,7 +1754,14 @@ export async function transferTaskListOwner(id: string, userId: string): Promise
 
 // ---- 3.2 list items (S7) ---------------------------------------------------------------------
 
-/** The strict form of a `TaskListItem` row (the list endpoints' snake_case six columns). */
+function validSubtaskProgress(value: unknown): boolean {
+  if (value === undefined) return true
+  if (!value || typeof value !== 'object') return false
+  const { done, total } = value as Record<string, unknown>
+  return isNonNegativeInteger(done) && isNonNegativeInteger(total) && done <= total
+}
+
+/** Both list endpoints use this shape. The deadline fields arrive together on newer servers. */
 function isTaskListItem(value: unknown): value is TaskListItem {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
@@ -1708,17 +1771,19 @@ function isTaskListItem(value: unknown): value is TaskListItem {
   if (record.completion_mode !== 'all' && record.completion_mode !== 'any') return false
   if (typeof record.created_by !== 'string') return false
   if (!isNullableString(record.due_at)) return false
-  return true
+  if (!validSubtaskProgress(record.subtask_progress)) return false
+  if (!('due_date' in record || 'due_time' in record || 'time_zone' in record)) return true
+  return isNullableString(record.due_date) && isNullableString(record.due_time) && isNullableString(record.time_zone)
 }
 
-/** `GET /api/task-lists/:id/items`, every page. Past `TASK_MAX_PAGES` the result has
- *  `items.length < total`. */
-export async function listTaskListItems(id: string, options: ReadAllOptions = {}): Promise<CollectionResult<TaskListItem>> {
+/** Reads every page of named list items. At the page bound, a remaining cursor or,
+ *  in offset mode, fewer items than total signals an incomplete read. */
+export async function listTaskListItems(id: string, options: ReadAllOptions & { cursor?: string } = {}): Promise<CollectionResult<TaskListItem>> {
   if (!isPathSafeSegment(id)) return { kind: 'not_found' }
   return collectPages(
-    (offset) => readCollection(`${listPath(id, '/items')}?${pageQuery(offset)}`, isTaskListItem),
+    (offset, cursor) => readCollection(`${listPath(id, '/items')}?${taskPageQuery(cursor === undefined ? { offset } : { cursor })}`, isTaskListItem, true),
     (item) => item.id,
-    options,
+    { ...options, withCursor: true },
   )
 }
 
@@ -1982,7 +2047,7 @@ function isPersonOption(value: unknown): value is PersonOption {
 async function readPeople(path: string, mode: 'search' | 'resolve'): Promise<SearchPeopleResult> {
   let response: Response
   try {
-    response = await apiFetch(path)
+    response = await apiFetch(path, { assertSession: todoSessionGuard() })
   } catch {
     return { kind: 'error', status: 0 }
   }

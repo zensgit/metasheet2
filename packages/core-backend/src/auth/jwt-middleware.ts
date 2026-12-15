@@ -275,6 +275,7 @@ export async function readOnlyAuthorizationJwtAuth(req: Request, res: Response, 
 export function isReadOnlyAuthorizationRequest(method: string, path: string): boolean {
   if (isReadOnlyPermissionCheckRequest(method, path)) return true
   const verb = method.toUpperCase()
+  if (['GET', 'HEAD', 'POST'].includes(verb) && /^\/api\/approvals\/[^/]+\/inbox-decision\/?$/i.test(path)) return true
   if (verb === 'POST' && (apiPathEquals(path, '/api/admin/authorization-operations')
     || apiPathEquals(path, '/api/admin/authorization-operations/preview'))) return true
   return (verb === 'GET' || verb === 'HEAD') && /^\/api\/admin\/authorization-operations\/[^/]+\/?$/i.test(path)

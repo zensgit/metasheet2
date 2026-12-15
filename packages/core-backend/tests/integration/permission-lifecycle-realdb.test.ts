@@ -27,6 +27,7 @@ import express from 'express'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { authService } from '../../src/auth/AuthService'
+import { deriveUserAccessLockKey, USER_ACCESS_LOCK_NAMESPACE } from '../../src/auth/user-access-lock'
 import { pool, query, transaction } from '../../src/db/pg'
 import { acquireRecoveryAuthorityLease } from '../../src/multitable/recovery-authorization-stability'
 import { RECOVERY_CONFLICT_HTTP_CODE, RECOVERY_CONFLICT_HTTP_MESSAGE } from '../../src/db/recovery-conflict'
@@ -78,6 +79,7 @@ const controlUserId = randomUUID()
 const bypassUserId = randomUUID()
 const rollbackUserId = randomUUID()
 const raceUserId = randomUUID()
+const admissionWaitUserId = randomUUID()
 const cacheUserId = randomUUID()
 const fixtureRoleIds = [operatorRoleId, holderRoleId, otherAdminRoleId]
 const ownedUserIds = [
@@ -95,6 +97,7 @@ const ownedUserIds = [
   bypassUserId,
   rollbackUserId,
   raceUserId,
+  admissionWaitUserId,
   cacheUserId,
 ]
 
@@ -1013,6 +1016,19 @@ describe.sequential('permission lifecycle real database', () => {
       .filter((pid) => Number.isInteger(pid) && pid > 0)
   }
 
+  /** Whether this server process waits, right now, for the key of this account. */
+  async function waitsForAccountKey(waiterPid: number, userId: string): Promise<boolean> {
+    // The lock table shows the two halves of a key as unsigned numbers.
+    const result = await query<{ n: number }>(
+      `SELECT count(*)::int AS n
+         FROM pg_locks
+        WHERE pid = $1::int AND locktype = 'advisory' AND objsubid = 2 AND NOT granted
+          AND classid::bigint = $2::bigint AND objid::bigint = $3::bigint`,
+      [waiterPid, USER_ACCESS_LOCK_NAMESPACE >>> 0, deriveUserAccessLockKey(userId) >>> 0],
+    )
+    return Number(result.rows[0]?.n ?? 0) === 1
+  }
+
   async function proveScopeAssignSerializedWithRevoke(
     targetUserId: string,
     order: 'actor-before-target' | 'target-before-actor',
@@ -1033,7 +1049,8 @@ describe.sequential('permission lifecycle real database', () => {
     let revokePid: number | null = null
     let assignPid: number | null = null
     let witnessedChain: number[] = []
-    let waitEdge: 'revoke' | 'gate' | null = null
+    let waitEdge: 'revoke' | null = null
+    let assignWaitsForAccountKey = false
     let revokeResult: HttpResult | undefined
     let assignResult: HttpResult | undefined
     try {
@@ -1059,21 +1076,14 @@ describe.sequential('permission lifecycle real database', () => {
             await new Promise((resolve) => setTimeout(resolve, 25))
             continue
           }
+          // In either order the scope assign waits for the revoke, not for the holder of the
+          // admission lock: both writers declare the target account before any other lock, and
+          // the revoke, which arrived first, holds its key.
           const blockers = await directBlockersOf(candidate)
-          if (order === 'actor-before-target') {
-            if (blockers.includes(revokePid) && !blockers.includes(lock.pid)) {
-              assignPid = candidate
-              waitEdge = 'revoke'
-            }
-          } else {
-            const directAssign = await waitForAdvisoryLockWaiterPid(lock.pid, {
-              ignorePids: [revokePid],
-              timeoutMs: 40,
-            })
-            if (directAssign === candidate && blockers.includes(lock.pid)) {
-              assignPid = candidate
-              waitEdge = 'gate'
-            }
+          if (blockers.includes(revokePid) && !blockers.includes(lock.pid)) {
+            assignWaitsForAccountKey = await waitsForAccountKey(candidate, targetUserId)
+            assignPid = candidate
+            waitEdge = 'revoke'
           }
           if (assignPid === null) await new Promise((resolve) => setTimeout(resolve, 25))
         }
@@ -1106,19 +1116,63 @@ describe.sequential('permission lifecycle real database', () => {
     expect(witnessedChain.slice().sort((left, right) => left - right)).toEqual(
       [revokePid, assignPid].slice().sort((left, right) => left - right),
     )
-    expect(waitEdge).toBe(order === 'actor-before-target' ? 'revoke' : 'gate')
+    expect(waitEdge, `${order}: the scope assign must wait for the revoke`).toBe('revoke')
+    expect(assignWaitsForAccountKey, `${order}: the scope assign must wait for the key of the target account`).toBe(true)
     expect(await roleHeld(targetUserId, STOCK_PREP_ADMIN_ROLE_ID)).toBe(false)
     expect(await scopeCount(targetUserId, 'stock-prep')).toBe(0)
     expect(await admissionEnabled(targetUserId, 'stock-prep')).toBe(false)
   }
 
-  it('serializes a department scope assign with revoke on that user admission lock', async () => {
-    const tree = requireDirectory()
-    // Actor and target admission locks are sorted. Actor-first makes the scope
-    // assign a transitive waiter; target-first makes both writers direct waiters.
-    await proveScopeAssignSerializedWithRevoke(actorBeforeTargetId, 'actor-before-target', tree)
-    await proveScopeAssignSerializedWithRevoke(targetBeforeActorId, 'target-before-actor', tree)
+  it('waits on the target admission lock during a standalone department scope assign', async () => {
+    const { parentDepartmentId } = requireDirectory()
+    const namespace = 'stock-prep'
+    assertOk(await post(rolePath(admissionWaitUserId, 'assign'), adminToken, { roleId: STOCK_PREP_ADMIN_ROLE_ID }))
+    assertOk(await patch(admissionPath(admissionWaitUserId), adminToken, { enabled: true }))
+    expect(await scopeCount(admissionWaitUserId, namespace)).toBe(0)
+
+    const lock = await holdNamespaceAdmissionLock(admissionWaitUserId)
+    const pendingAssign = post(
+      `/api/admin/role-delegation/users/${admissionWaitUserId}/scopes/assign`,
+      adminToken,
+      { namespace, directoryDepartmentId: parentDepartmentId },
+    )
+    void pendingAssign.catch(() => undefined)
+    try {
+      const assignPid = await waitForAdvisoryLockWaiterPid(lock.pid)
+      expect(assignPid, 'scope assign must wait directly for the target admission lock').not.toBeNull()
+      const held = await query<{ held: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM pg_locks
+           WHERE pid = $1::int AND locktype = 'advisory' AND objsubid = 2
+             AND granted AND mode = 'ExclusiveLock'
+             AND classid::bigint = $2::bigint AND objid::bigint = $3::bigint
+         ) AS held`,
+        [assignPid, USER_ACCESS_LOCK_NAMESPACE >>> 0, deriveUserAccessLockKey(admissionWaitUserId) >>> 0],
+      )
+      expect(held.rows, 'the waiting scope assign must already hold the exclusive target account key').toEqual([{ held: true }])
+    } finally {
+      await lock.release()
+      await pendingAssign.catch(() => undefined)
+    }
+
+    assertOk(await pendingAssign)
+    const persisted = await query<{ directory_department_id: string }>(
+      `SELECT directory_department_id FROM delegated_role_admin_scopes
+       WHERE admin_user_id = $1 AND namespace = $2`,
+      [admissionWaitUserId, namespace],
+    )
+    expect(persisted.rows).toEqual([{ directory_department_id: parentDepartmentId }])
   })
+
+  it.each([
+    ['actor-before-target', actorBeforeTargetId],
+    ['target-before-actor', targetBeforeActorId],
+  ] as const)(
+    'serializes a department scope assign with revoke on that user admission lock (%s)',
+    async (order, targetUserId) => {
+      await proveScopeAssignSerializedWithRevoke(targetUserId, order, requireDirectory())
+    },
+  )
 
   it.each(['department', 'member-group', 'template'] as const)(
     'does not leave a stock-prep %s scope when revoke commits after a paused insert',

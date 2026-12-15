@@ -174,16 +174,17 @@ describe('platform namespace admission bulk command through the real default roo
     expect(plan).toEqual({
       intent: 'SET_ADMISSION',
       roleIds: [],
-      userIds: ['actor', 'user-1', 'user-2'],
-      admissionUserIds: ['actor', 'user-1', 'user-2'],
+      userIds: ['user-1', 'user-2'],
+      admissionUserIds: ['user-1', 'user-2'],
       witness: {
         userIds: ['actor', 'user-1', 'user-2'],
         admissionUserIds: ['actor', 'user-1', 'user-2'],
       },
     })
     expect(plan.userIds).toBe(plan.admissionUserIds)
-    expect(plan.witness?.userIds).toBe(plan.userIds)
-    expect(plan.witness?.admissionUserIds).toBe(plan.userIds)
+    // The targets are one frozen list and the witnesses another: the operator is in the second only.
+    expect(plan.witness?.userIds).not.toBe(plan.userIds)
+    expect(plan.witness?.admissionUserIds).toBe(plan.witness?.userIds)
     expect(Object.keys(plan).sort()).toEqual(['admissionUserIds', 'intent', 'roleIds', 'userIds', 'witness'])
     expect(Object.keys(plan.witness ?? {}).sort()).toEqual(['admissionUserIds', 'userIds'])
     for (const value of [plan, plan.roleIds, plan.userIds, plan.admissionUserIds, plan.witness, plan.witness?.userIds, plan.witness?.admissionUserIds]) {
@@ -291,7 +292,8 @@ describe('platform namespace admission bulk command through the real default roo
         source: 'platform_admin',
       },
     ])
-    expect(planOf().userIds).toEqual(['actor', 'user-1', 'user-2'])
+    expect(planOf().userIds).toEqual(['user-1', 'user-2'])
+    expect(planOf().witness?.userIds).toEqual(['actor', 'user-1', 'user-2'])
     expect(input.userIds).toEqual(['neighbor'])
   })
 
@@ -418,8 +420,8 @@ describe('platform namespace admission bulk command through the real default roo
       plan: {
         intent: 'SET_ADMISSION',
         roleIds: [],
-        userIds: subjects,
-        admissionUserIds: subjects,
+        userIds: ['user-1', 'user-2'],
+        admissionUserIds: ['user-1', 'user-2'],
         witness: { userIds: subjects, admissionUserIds: subjects },
       },
     })

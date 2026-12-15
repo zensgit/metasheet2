@@ -58,7 +58,7 @@ const state: { pg: FieldRetypeConvertFakePg; perms: string[]; actor: string; hoo
   pg: new FieldRetypeConvertFakePg(emptyWorld()), perms: ADMIN_PERMS, actor: ACTOR, hook: undefined,
 }
 const yjsInvalidated: string[][] = []
-const captureOwners = vi.fn()
+const invalidateDocuments = vi.fn(async (ids: string[]) => { yjsInvalidated.push([...ids]) })
 const pinned = usePinnedServer()
 let setYjsInvalidatorForRoutes: typeof import('../../src/routes/univer-meta').setYjsInvalidatorForRoutes
 
@@ -107,8 +107,8 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
     state.actor = ACTOR
     state.hook = undefined
     yjsInvalidated.length = 0
-    captureOwners.mockClear()
-    setYjsInvalidatorForRoutes(async (ids, owners) => { yjsInvalidated.push([...ids]); captureOwners(owners) })
+    invalidateDocuments.mockClear()
+    setYjsInvalidatorForRoutes(invalidateDocuments)
   })
   afterEach(() => {
     vi.unstubAllEnvs()
@@ -632,8 +632,6 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
   test('select → text: rows the conversion did not touch are not touched by the undo either', async () => {
     const arranged = await converted('select', world([['r1', { [FIELD]: 'A' }], ['r2', { [FIELD]: '' }], ['r3', {}], ['r4', { [FIELD]: null }]]))
     expect(arranged.pg.world.records.map((r) => r.version)).toEqual([1, 1, 2, 2])
-    const incarnation = '66662cd0-5712-4859-b5f7-fb4c9fe73aa7'
-    arranged.pg.world.records[0].yjs_incarnation = incarnation
     const res = await undo({ convertRevisionId: arranged.id, confirm: CONFIRM })
     expect(res.status).toBe(200)
     expect(res.body.data).toMatchObject({ recordCount: 4, cells: { restored: 2, unchanged: 2 } })
@@ -642,9 +640,7 @@ describe('POST /fields/:fieldId/retype-undo (ADR §3 撤销)', () => {
     // post-commit: the collaborative document of EVERY live record is invalidated — r1 and r2 were not rewritten,
     // but the column they sit in changed type, and an open document still holds the cell as a select
     expect(yjsInvalidated.map((ids) => [...ids].sort())).toEqual([['r1', 'r2', 'r3', 'r4']])
-    expect(captureOwners).toHaveBeenLastCalledWith(['r1', 'r2', 'r3', 'r4'].map(recordId => ({
-      recordId, incarnation: recordId === 'r1' ? incarnation : null,
-    })))
+    expect(invalidateDocuments).toHaveBeenLastCalledWith(['r1', 'r2', 'r3', 'r4'])
   })
 
   test('an empty-sheet conversion can be undone: the field comes back, no record revision, no endpoint', async () => {

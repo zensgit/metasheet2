@@ -38,6 +38,9 @@ let adminContext: BrowserContext | undefined
 let employeePage: Page
 let adminPage: Page
 const priorCancelEntry = process.env.ATTENDANCE_CANCEL_ROUND_ENTRY_ENABLED
+// This suite drives the approval-center attendance workspace (`/approvals/attendance`), which the
+// login payload offers only when ATTENDANCE_APPROVAL_CENTER_ENABLED is exactly 'true' (off by default).
+const priorApprovalCenter = process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED
 const pageErrors: string[] = []
 let approvedTripId = ''
 const tripDay = new Date(targetDay.getTime() + 86_400_000)
@@ -78,7 +81,7 @@ async function recordRules(response: import('@playwright/test').Response, name: 
 async function openAdminRequest(requestId: string): Promise<void> {
   await adminPage.bringToFront()
   const focused = adminPage.waitForResponse(response => new URL(response.url()).pathname === '/api/attendance/requests/' + requestId)
-  await adminPage.goto(webBase + '/attendance?requestId=' + encodeURIComponent(requestId), { waitUntil: 'domcontentloaded' })
+  await adminPage.goto(webBase + '/approvals/attendance?tab=pending&requestId=' + encodeURIComponent(requestId), { waitUntil: 'domcontentloaded' })
   const response = await focused
   const body = await response.json()
   await writeFile(path.join(output, 'focused-request-diagnostic.json'), JSON.stringify({
@@ -89,9 +92,7 @@ async function openAdminRequest(requestId: string): Promise<void> {
   }, null, 2))
   expect(response.status(), body.error?.code).toBe(200)
   expect(body.data?.request?.id).toBe(requestId)
-  const tools = adminPage.locator('[data-attendance-request-tools]')
-  await tools.locator('summary').waitFor()
-  if (await tools.getAttribute('open') === null) await tools.locator('summary').click()
+  await adminPage.locator('main.attendance-approvals article').waitFor()
 }
 async function refreshEmployee() {
   await employeePage.bringToFront()
@@ -108,6 +109,7 @@ async function refreshEmployee() {
 describe('multi-timezone actual browser login, API and isolated PostgreSQL', () => {
   beforeAll(async () => {
     process.env.ATTENDANCE_CANCEL_ROUND_ENTRY_ENABLED = 'true'
+    process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED = 'true'
     await mkdir(output, { recursive: true })
     setScenarioInstant(initialServerInstant)
     admin = await fixture.start()
@@ -140,8 +142,8 @@ describe('multi-timezone actual browser login, API and isolated PostgreSQL', () 
     if (!address || typeof address === 'string') throw new Error('BROWSER_VITE_LOOPBACK_REQUIRED')
     webBase = 'http://127.0.0.1:' + address.port
     browser = await chromium.launch({ headless: true })
-    employeeContext = await browser.newContext({ timezoneId: 'America/New_York', viewport: { width: 1280, height: 900 } })
-    adminContext = await browser.newContext({ timezoneId: 'Asia/Tokyo', viewport: { width: 1280, height: 900 } })
+    employeeContext = await browser.newContext({ locale: 'en-US', timezoneId: 'America/New_York', viewport: { width: 1280, height: 900 } })
+    adminContext = await browser.newContext({ locale: 'en-US', timezoneId: 'Asia/Tokyo', viewport: { width: 1280, height: 900 } })
     employeePage = await employeeContext.newPage()
     adminPage = await adminContext.newPage()
     employeePage.setDefaultTimeout(90_000)
@@ -216,6 +218,8 @@ describe('multi-timezone actual browser login, API and isolated PostgreSQL', () 
     setBusinessTripInstantForTests(null)
     if (priorCancelEntry === undefined) delete process.env.ATTENDANCE_CANCEL_ROUND_ENTRY_ENABLED
     else process.env.ATTENDANCE_CANCEL_ROUND_ENTRY_ENABLED = priorCancelEntry
+    if (priorApprovalCenter === undefined) delete process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED
+    else process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED = priorApprovalCenter
   }, 60_000)
 
   it('logs in through the real form and shows the system default when multi-timezone is OFF', async () => {
@@ -258,7 +262,7 @@ describe('multi-timezone actual browser login, API and isolated PostgreSQL', () 
       const mobileSettings = adminPage.locator('[data-attendance-timezone-policy]')
       await mobileSettings.locator('[data-timezone-default]').scrollIntoViewIfNeeded()
       expect(await mobileSettings.locator('[data-timezone-default]').isVisible()).toBe(true)
-      expect(await mobileSettings.locator('[data-timezone-default]').textContent()).toBe('Asia/Singapore')
+      expect(await mobileSettings.locator('[data-timezone-default]').textContent()).toBe('+08:00 · Asia/Singapore')
       expect(await mobileSettings.locator('[data-timezone-enabled]').textContent()).toMatch(/Enabled|已启用/)
       expect(await mobileSettings.locator('[data-timezone-proposed]').isVisible()).toBe(true)
       expect(await mobileSettings.locator('[data-timezone-proposed]').isChecked()).toBe(true)
@@ -379,8 +383,8 @@ describe('multi-timezone actual browser login, API and isolated PostgreSQL', () 
     await card.locator('[data-trip-zone]').selectOption('Asia/Singapore')
     await card.locator('[data-trip-local="startAt"]').fill(tripWorkDate + 'T08:00')
     await card.locator('[data-trip-local="endAt"]').fill(tripEnd.toISOString().slice(0, 10) + 'T08:00')
-    expect(await card.locator('[data-trip-offset="startAt"]').textContent()).toContain('UTC+08:00')
-    expect(await card.locator('[data-trip-offset="endAt"]').textContent()).toContain('UTC+08:00')
+    expect(await card.locator('[data-trip-offset="startAt"]').textContent()).toContain('+08:00')
+    expect(await card.locator('[data-trip-offset="endAt"]').textContent()).toContain('+08:00')
     expect(await card.locator('[data-trip-submit]').isVisible()).toBe(true)
     await employeePage.screenshot({ path: path.join(output, 'desktop-real-trip-input.png'), fullPage: true })
     await employeePage.setViewportSize({ width: 390, height: 844 })
@@ -401,7 +405,7 @@ describe('multi-timezone actual browser login, API and isolated PostgreSQL', () 
     expect((await fixture.pool.query('SELECT request_id FROM attendance_business_trip_arrangements WHERE request_id=$1', [approvedTripId])).rows).toEqual([])
     await employeePage.setViewportSize({ width: 1280, height: 900 })
     await openAdminRequest(approvedTripId)
-    const row = adminPage.locator('[data-attendance-request-id="' + approvedTripId + '"]')
+    const row = adminPage.locator('main.attendance-approvals article')
     await row.waitFor()
     await adminPage.setViewportSize({ width: 390, height: 844 })
     try {
@@ -452,7 +456,7 @@ describe('multi-timezone actual browser login, API and isolated PostgreSQL', () 
     })
     const requestId = (await correction.json()).data.request.id
     await openAdminRequest(requestId)
-    const row = adminPage.locator('[data-attendance-request-id="' + requestId + '"]')
+    const row = adminPage.locator('main.attendance-approvals article')
     await row.waitFor()
     const approved = adminPage.waitForResponse(response => new URL(response.url()).pathname === '/api/attendance/requests/' + requestId + '/approve')
     await row.getByRole('button', { name: /^(Approve|批准)$/ }).click()
@@ -492,7 +496,7 @@ describe('multi-timezone actual browser login, API and isolated PostgreSQL', () 
     setScenarioInstant(cancelledAt)
     await employeePage.bringToFront()
     const summary = employeePage.waitForResponse(response => new URL(response.url()).pathname === '/api/attendance/requests/' + approvedTripId + '/cancel-round')
-    await employeePage.goto(webBase + '/attendance?requestId=' + encodeURIComponent(approvedTripId), { waitUntil: 'domcontentloaded' })
+    await employeePage.goto(webBase + '/approvals/attendance?tab=mine&requestId=' + encodeURIComponent(approvedTripId), { waitUntil: 'domcontentloaded' })
     expect((await summary).status()).toBe(200)
     const panel = employeePage.locator('[data-attendance-cancel-round="' + approvedTripId + '"]')
     await panel.locator('[data-cancel-round-launch]').click()
@@ -503,7 +507,7 @@ describe('multi-timezone actual browser login, API and isolated PostgreSQL', () 
     expect((await fixture.pool.query('SELECT cancelled_at FROM attendance_business_trip_arrangements WHERE request_id=$1', [approvedTripId])).rows).toEqual([{ cancelled_at: null }])
     await adminPage.bringToFront()
     const pending = adminPage.waitForResponse(value => new URL(value.url()).pathname === '/api/attendance/cancel-rounds/pending')
-    await adminPage.goto(webBase + '/attendance?requestId=' + encodeURIComponent(approvedTripId), { waitUntil: 'domcontentloaded' })
+    await adminPage.goto(webBase + '/approvals/attendance?tab=pending&requestId=' + encodeURIComponent(approvedTripId), { waitUntil: 'domcontentloaded' })
     const pendingResponse = await pending
     const pendingBody = await pendingResponse.json()
     const entries = pendingBody.data?.items
@@ -527,6 +531,7 @@ describe('multi-timezone actual browser login, API and isolated PostgreSQL', () 
     const cancellationBoundary = new Date(tripDay.getTime() + 86_400_000 + 10 * 3_600_000).toISOString()
     expect(arrangement.rows.map(row => ({ ...row, effective_end_at: row.effective_end_at.toISOString() }))).toEqual([{ effective_end_at: cancellationBoundary, version: 2, cancelled: true }])
     expect((await fixture.pool.query('SELECT context_fingerprint FROM attendance_timezone_context_companions WHERE org_id=$1 AND user_id=$2 ORDER BY work_date', [fixture.orgId, employee.userId])).rows).toEqual(stored.rows)
+    await employeePage.goto(webBase + '/attendance', { waitUntil: 'domcontentloaded' })
     await refreshEmployee()
     await employeePage.locator('[data-attendance-hero-timezone]').filter({ hasText: 'Approved business trip' }).waitFor()
     setScenarioInstant(cancellationBoundary)

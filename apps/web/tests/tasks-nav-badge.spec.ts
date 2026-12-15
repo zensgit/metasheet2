@@ -164,9 +164,10 @@ describe('app-level tasks nav entry + badge gating (P2-1)', () => {
     expect(navTasksLink(root)).toBeNull()
     expect(badgeOf(root)).toBeNull()
     expect(fetchPendingCountSpy).not.toHaveBeenCalled()
-    // The attendance-focused branch renders its OWN single link — proves the shell rendered.
+    // The attendance-focused branch renders its OWN links (the attendance sections, where it used
+    // to be a single link to /attendance) — proves the shell rendered.
     const hrefs = Array.from(root.querySelectorAll('a')).map((a) => a.getAttribute('href'))
-    expect(hrefs).toContain('/attendance')
+    expect(hrefs).toContain('/attendance?tab=overview')
   })
 
   // (b) plmWorkbench-focused shell hides the tasks entry entirely, even with tasks:read.

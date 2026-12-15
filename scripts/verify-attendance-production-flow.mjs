@@ -4,6 +4,7 @@ import os from 'os'
 import path from 'path'
 import { pathToFileURL } from 'node:url'
 import { selectAttendanceAdminWorkspaceSection } from './ops/attendance-admin-navigation.mjs'
+import { hasAttendanceShellSection, openAttendanceShellSection } from './ops/attendance-shell-sections.mjs'
 import { AcceptanceTenantError, verifyAcceptanceTokenTenant } from './ops/attendance-acceptance-preflight.mjs'
 import { randomUUID } from 'node:crypto'
 import { scopeAttendanceImportUrl } from './ops/attendance-import-scope.mjs'
@@ -264,10 +265,11 @@ async function getVisibleRecordsCard(page) {
   const recordsCard = getRecordsCard(page)
   if (await recordsCard.count() && await recordsCard.first().isVisible().catch(() => false)) return recordsCard
 
-  const reportsTab = buttonByNames(page, uiText.reports)
-  if (await reportsTab.count()) {
+  // The Reports section is an entry of the application top bar on builds from 2026-12 on, and a button of the
+  // page's own row before that (scripts/ops/attendance-shell-sections.mjs).
+  if (await hasAttendanceShellSection(page, 'reports', exactNamePattern(uiText.reports))) {
     logInfo('Records card not visible on overview; switching to Reports tab')
-    await reportsTab.first().click()
+    await openAttendanceShellSection(page, 'reports', exactNamePattern(uiText.reports), timeoutMs)
     await recordsCard.first().waitFor({ timeout: timeoutMs })
     return recordsCard
   }
@@ -276,9 +278,8 @@ async function getVisibleRecordsCard(page) {
 }
 
 async function switchToOverview(page) {
-  const overviewTab = buttonByNames(page, uiText.overview)
-  if (await overviewTab.count()) {
-    await overviewTab.first().click()
+  if (await hasAttendanceShellSection(page, 'overview', exactNamePattern(uiText.overview))) {
+    await openAttendanceShellSection(page, 'overview', exactNamePattern(uiText.overview), timeoutMs)
     await buttonByNames(page, uiText.checkIn).waitFor({ timeout: timeoutMs })
   }
 }
@@ -533,7 +534,7 @@ async function run() {
   }
 
   logInfo('Entering Admin Center')
-  await buttonByNames(page, uiText.adminCenter).click()
+  await openAttendanceShellSection(page, 'admin', exactNamePattern(uiText.adminCenter), timeoutMs)
   if (mobile) {
     await headingByNames(page, uiText.desktopRecommended).waitFor({ timeout: timeoutMs })
     await page.screenshot({ path: path.join(outputDir, '03-admin-mobile-gated.png'), fullPage: true })
@@ -734,7 +735,7 @@ async function run() {
 
   // 5) Back to overview and verify records can be refreshed for that date.
   logInfo('Returning to Overview')
-  await buttonByNames(page, uiText.overview).click()
+  await openAttendanceShellSection(page, 'overview', exactNamePattern(uiText.overview), timeoutMs)
   await ensureAttendanceLoaded(page)
   await ensureAttendanceHistoryFiltersOpen(page)
   await page.locator('#attendance-from-date').fill(workDate)

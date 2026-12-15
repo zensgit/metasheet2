@@ -104,6 +104,10 @@ const ALLOWLIST: Record<string, Record<string, { disposition: 'CHOKEPOINT' | 'SA
       disposition: 'CHOKEPOINT',
       reason: 'formula dry-run sample: allowedIds came from maskStoredRecordFieldIds',
     },
+    'row.data|outputIds': {
+      disposition: 'CHOKEPOINT',
+      reason: 'GET /view assistant rows are already masked by allowedFieldIds. Procurement and BOM bindings further restrict those same masked IDs before projection.',
+    },
     'row.data|allowedFieldIds': {
       disposition: 'CHOKEPOINT',
       reason: 'GET /view rows: allowedFieldIds reassigned via maskStoredRecordFieldIds before the row loop',

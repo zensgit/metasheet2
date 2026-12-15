@@ -21,6 +21,117 @@ const verifyScript = fs.readFileSync(verifyScriptPath, 'utf8')
 const packageWorkflow = fs.readFileSync(packageWorkflowPath, 'utf8')
 const mainVerifyWorkflow = fs.readFileSync(mainVerifyWorkflowPath, 'utf8')
 
+test('Linux apply leaves the live tree intact on staged migration refusal and activates only after approval', { skip: process.platform === 'win32' }, (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ms2-linux-migration-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const live = path.join(root, 'live')
+  const candidate = path.join(root, 'candidate')
+  const archive = path.join(root, 'candidate.tgz')
+  const staging = path.join(root, 'stage')
+  const report = path.join(root, 'events')
+  const bin = path.join(root, 'bin')
+  const plan = path.join(root, 'approved-plan.json')
+  const envFile = path.join(live, 'app.env')
+  const ops = 'scripts/ops'
+  const backend = 'packages/core-backend'
+  const migration = `${backend}/dist/src/db/migrate.js`
+
+  function write(directory, relative, text, mode = 0o644) {
+    const target = path.join(directory, relative)
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, text, { mode })
+  }
+
+  function snapshot(directory) {
+    return fs.readdirSync(directory, { recursive: true }).sort().map((name) => {
+      const item = path.join(directory, name)
+      const stat = fs.lstatSync(item)
+      const value = stat.isSymbolicLink() ? fs.readlinkSync(item) : stat.isDirectory() ? null : fs.readFileSync(item, 'hex')
+      return [name, stat.mode, value]
+    })
+  }
+
+  write(live, 'release.txt', 'r88-v12')
+  write(live, 'config/site.txt', 'keep local settings')
+  write(live, 'app.env', 'RUN_MIGRATIONS=1\nDB_FOR_TEST=approved\n', 0o600)
+  write(live, 'apps/web/dist/index.html', 'old-ui')
+  write(live, migration, 'throw new Error("old migration entrypoint invoked")')
+  write(live, `${backend}/node_modules/fixture/receipt.cjs`, 'module.exports = "installed dependencies"')
+  fs.symlinkSync('release.txt', path.join(live, 'site-version'))
+  const baseline = snapshot(live)
+
+  write(candidate, 'release.txt', 'corrected-package')
+  write(candidate, 'new-file.txt', 'introduced by the corrected package')
+  write(candidate, 'apps/web/dist/index.html', 'new-ui')
+  for (const helper of ['multitable-onprem-package-upgrade.sh', 'attendance-onprem-package-upgrade.sh', 'attendance-onprem-update.sh']) {
+    write(candidate, `${ops}/${helper}`, fs.readFileSync(path.join(repoRoot, ops, helper)), 0o755)
+  }
+  write(candidate, `${ops}/attendance-onprem-env-check.sh`, '#!/bin/bash\ntest -f "$ENV_FILE"\n', 0o755)
+  write(candidate, `${ops}/attendance-onprem-publish-web-dist.sh`, '#!/bin/bash\nprintf "publish\\n" >> "$FIXTURE_REPORT"\n', 0o755)
+  write(candidate, migration, String.raw`
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const [arg, plan, direction] = process.argv.slice(2)
+assert.deepEqual([arg, plan, direction], ['--apply-package-plan', process.env.FIXTURE_PLAN, 'up'])
+assert.equal(process.env.DB_FOR_TEST, 'approved')
+fs.appendFileSync(process.env.FIXTURE_REPORT, 'migration\n')
+if (JSON.parse(fs.readFileSync(plan, 'utf8')).stale) {
+  console.error('PACKAGE_MIGRATION_PLAN_CHANGED')
+  process.exit(1)
+}
+assert.equal(process.cwd(), process.env.FIXTURE_LIVE)
+assert.notEqual(__filename, path.join(process.cwd(), '${migration}'))
+assert.equal(fs.readFileSync('release.txt', 'utf8'), 'r88-v12')
+assert.equal(require('fixture/receipt.cjs'), process.env.FIXTURE_DEPS)
+`)
+  write(bin, 'pnpm', `#!/bin/bash
+set -eu
+test "$*" = 'install --frozen-lockfile'
+mkdir -p ${backend}/node_modules/fixture
+printf 'module.exports = "staged dependencies"' > ${backend}/node_modules/fixture/receipt.cjs
+if [[ "$PWD" != "$FIXTURE_LIVE" ]]; then printf 'preflight\n' >> "$FIXTURE_REPORT"; fi
+`, 0o755)
+  fs.mkdirSync(staging)
+  const tar = spawnSync('tar', ['-czf', archive, '-C', root, 'candidate'], { encoding: 'utf8' })
+  assert.equal(tar.status, 0, tar.stderr)
+
+  function run(installDeps, stale) {
+    fs.writeFileSync(plan, JSON.stringify({ stale }))
+    fs.writeFileSync(report, '')
+    return spawnSync('bash', [path.join(repoRoot, ops, 'multitable-onprem-apply-package.sh'), archive], {
+      cwd: live, encoding: 'utf8', env: {
+        ...process.env, PATH: bin + path.delimiter + process.env.PATH, DEPLOY_ROOT: live, ENV_FILE: envFile,
+        EXTRACT_PARENT: staging, MIGRATION_PLAN: plan, RUN_MIGRATIONS: '1', INSTALL_DEPS: installDeps,
+        BUILD_BACKEND: '0', BUILD_WEB: '0', RUN_HEALTHCHECK: '0', RESTART_SERVICE: '0', RELOAD_NGINX: '0',
+        FIXTURE_LIVE: fs.realpathSync(live), FIXTURE_PLAN: plan, FIXTURE_REPORT: report,
+        FIXTURE_DEPS: installDeps === '1' ? 'staged dependencies' : 'installed dependencies',
+      },
+    })
+  }
+
+  for (const installDeps of ['0', '1']) {
+    const denied = run(installDeps, true)
+    assert.equal(denied.status, 1, denied.stderr)
+    assert.match(denied.stderr, /PACKAGE_MIGRATION_PLAN_CHANGED/)
+    assert.deepEqual(snapshot(live), baseline)
+    assert.equal(fs.readFileSync(report, 'utf8'), installDeps === '1' ? 'preflight\nmigration\n' : 'migration\n')
+    assert.deepEqual(fs.readdirSync(staging), [])
+  }
+  const noRefresh = run('0', false)
+  assert.equal(noRefresh.status, 0, noRefresh.stderr)
+  assert.equal(fs.readFileSync(report, 'utf8'), 'migration\npublish\n')
+  assert.equal(fs.readFileSync(path.join(live, `${backend}/node_modules/fixture/receipt.cjs`), 'utf8'), 'module.exports = "installed dependencies"')
+  // Fixture-only reset so the dependency refresh path also starts from R88 files.
+  write(live, 'release.txt', 'r88-v12')
+  const accepted = run('1', false)
+  assert.equal(accepted.status, 0, accepted.stderr)
+  assert.equal(fs.readFileSync(report, 'utf8'), 'preflight\nmigration\npublish\n')
+  assert.equal(fs.readFileSync(path.join(live, 'release.txt'), 'utf8'), 'corrected-package')
+  assert.equal(fs.readFileSync(path.join(live, 'new-file.txt'), 'utf8'), 'introduced by the corrected package')
+  assert.deepEqual(fs.readdirSync(staging), [])
+})
+
 test('on-prem verifier requires the superseded audit migration marker', () => {
   assert.match(
     verifyScript,

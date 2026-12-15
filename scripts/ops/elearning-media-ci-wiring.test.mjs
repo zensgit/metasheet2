@@ -70,6 +70,7 @@ const WEB_SPECS = [
   'tests/elearning-practice-client.spec.ts',
   'tests/elearning-practice-learner.spec.ts',
   'tests/elearning-title-admin.spec.ts',
+  'tests/elearning-session-fetch-callsites.spec.ts',
 ]
 
 const WEB_GUARD_PATHS = [
@@ -140,6 +141,7 @@ const WEB_GUARD_PATHS = [
   'apps/web/tests/elearning-practice-client.spec.ts',
   'apps/web/tests/elearning-practice-learner.spec.ts',
   'apps/web/tests/elearning-title-admin.spec.ts',
+  'apps/web/tests/elearning-session-fetch-callsites.spec.ts',
   '.github/workflows/elearning-web-guard.yml',
 ]
 

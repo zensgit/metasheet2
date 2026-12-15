@@ -1,3 +1,4 @@
+import { useFeatureFlags } from '../stores/featureFlags'
 import type { RouteRecordRaw } from 'vue-router'
 import { AppRouteNames, ROUTE_PATHS } from './types'
 import { ATTENDANCE_RECORDS_PATH, ATTENDANCE_RECORDS_REDIRECT_TARGET } from './attendanceRecordsRedirect'
@@ -270,6 +271,12 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'Members and Authorization', titleZh: '成员与授权', requiresAuth: true, requiresAdmin: true }
   },
   {
+    path: '/admin/org-profile',
+    name: 'org-profile',
+    component: () => import('../views/OrgProfileView.vue'),
+    meta: { title: 'Enterprise Profile', titleZh: '企业信息', requiresAuth: true, requiresAdmin: true }
+  },
+  {
     path: '/admin/role-delegation',
     name: 'role-delegation',
     component: () => import('../views/RoleDelegationView.vue'),
@@ -384,6 +391,17 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'Todo Center', titleZh: '待办中心', requiresAuth: true, permissionsAnyOf: ['approvals:read', 'tasks:read'] }
   },
   {
+    path: '/approvals/attendance',
+    name: 'approval-attendance',
+    beforeEnter: to => useFeatureFlags().hasFeature('attendanceApprovalCenter') || {
+      name: 'attendance',
+      query: { section: 'attendance-overview-requests', ...(to.query.requestId ? { requestId: to.query.requestId } : {}) },
+      replace: true,
+    },
+    component: () => import('../views/approval/AttendanceApprovalWorkspace.vue'),
+    meta: { title: 'Attendance approvals', titleZh: '考勤审批', requiresAuth: true, requiredFeature: 'attendance' },
+  },
+  {
     path: '/approvals/new/:templateId',
     name: 'approval-create',
     component: () => import('../views/approval/ApprovalNewView.vue'),
@@ -437,6 +455,18 @@ export const appRoutes: RouteRecordRaw[] = [
     name: 'approval-template-create',
     component: () => import('../views/approval/TemplateAuthoringView.vue'),
     meta: { title: 'New Approval Template', titleZh: '新建审批表单', requiresAuth: true, permissions: ['approval-templates:manage'] }
+  },
+  {
+    path: '/approval-templates/quick-start',
+    name: 'approval-simple-workflow',
+    component: () => import('../views/approval/SimpleWorkflowView.vue'),
+    meta: { title: 'Simple Workflow Setup', titleZh: '简易流程配置', requiresAuth: true, permissions: ['approval-templates:manage'] }
+  },
+  {
+    path: '/approval-templates/:id/simple-edit',
+    name: 'approval-simple-workflow-edit',
+    component: () => import('../views/approval/SimpleWorkflowView.vue'),
+    meta: { title: 'Edit Simple Workflow', titleZh: '修改简易流程', requiresAuth: true, permissions: ['approval-templates:manage'] }
   },
   {
     path: '/approval-templates/:id/edit',

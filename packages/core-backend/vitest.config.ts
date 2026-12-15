@@ -29,6 +29,13 @@ export default defineConfig({
     // Most integration tests require database/external services and custom PluginLoader API.
     // Mock-DB integration tests (comment-flow, collab-ux-flow) can run without a live DB.
     exclude: [
+      // Native batch configuration reuse: executed whole-file in the required PostgreSQL lane.
+      'tests/integration/multitable-batch-push.db.test.ts',
+      'tests/integration/multitable-batch-migration.db.test.ts',
+      'tests/integration/multitable-batch-config-proposals.db.test.ts',
+      'tests/integration/multitable-batch-config-reuse.db.test.ts',
+      'tests/integration/multitable-batch-config-locks.db.test.ts',
+      'tests/integration/directory-connection-disable.realdb.test.ts',
       'tests/integration/security-events-directory.db.test.ts',
       'tests/integration/security-events-schema.db.test.ts',
       'tests/integration/admin-user-batch-review.db.test.ts',
@@ -122,6 +129,10 @@ export default defineConfig({
       // WHOLE FILE into .github/workflows/approval-realdb-revoke-terminal-guard.yml, which arms
       // EXPECT_DB=1.
       'tests/integration/approval-revoke-terminal-guard.db.test.ts',
+      // Enterprise profile (org_profiles): migration, membership SQL, the FOR SHARE re-check inside the
+      // write and concurrent writers. Excluded from the no-DB default job so `describeIfDatabase` cannot
+      // skip-green it; wired as a WHOLE FILE into .github/workflows/org-profiles-realdb.yml (EXPECT_DB=1).
+      'tests/integration/org-profiles.db.test.ts',
       // `canDecideCurrentNode` — the viewer-scoped decision affordance on the detail DTO, asserted
       // together with what the decision endpoint actually does for the same viewer. Requires real
       // PostgreSQL: the ROLE arm resolves through AuthService -> `user_roles` (the case is a
@@ -233,6 +244,10 @@ export default defineConfig({
       // reclaims a live long run. DATABASE_URL-gated; excluded here so the no-DB job cannot
       // skip-green it, and wired as a WHOLE FILE into the approval real-DB step.
       'tests/integration/directory-sync-run-lease.db.test.ts',
+      // MO-A1a directory sources: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
+      'tests/integration/org-directory-sources.db.test.ts',
+      // MO-S2b manifests vs the migrated schema: own scratch database; approval-db lane of plugin-tests.yml.
+      'tests/integration/org-reference-manifests.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.
@@ -379,6 +394,8 @@ export default defineConfig({
       // plugin-tests.yml (both points asserted by t2-source-freeze-ci-wiring.test.mjs).
       'tests/integration/directory-org-transfer-source-freeze.db.test.ts',
       'tests/integration/directory-controlled-handover.db.test.ts',
+      'tests/integration/directory-single-member-intake.db.test.ts',
+      'tests/integration/directory-member-comparison.db.test.ts',
       'tests/integration/dingtalk-login-repair.db.test.ts',
       // Privilege classification for security actions against real Postgres: one-statement grant read on a
       // read-committed transaction, refusal when any source cannot be read, superset of the authorization
@@ -526,6 +543,21 @@ export default defineConfig({
       'tests/integration/realtime-authority-read.db.test.ts',
       'tests/integration/realtime-revalidation.db.test.ts',
       'tests/integration/realtime-yjs-startup-wiring.db.test.ts',
+      // The stop of the whole server with client connections open: one server process per case on a
+      // real PostgreSQL, started by the file itself. Excluded from the no-DB job so describe.skip cannot
+      // report it green.
+      'tests/integration/server-stop-open-connections.db.test.ts',
+      // Realtime document control row: the migration and the conditional writes on a real PostgreSQL;
+      // excluded from the no-DB job so describe.skip cannot report them green.
+      'tests/integration/yjs-control-migration.db.test.ts',
+      'tests/integration/yjs-heartbeat-migration.db.test.ts',
+      'tests/integration/yjs-document-store.db.test.ts',
+      // More than one server process on one real PostgreSQL; each process is started by the file
+      // itself. Excluded from the no-DB job so describe.skip cannot report it green.
+      'tests/integration/yjs-two-processes.db.test.ts',
+      // User access protocol: lock state read from a second connection on a real PostgreSQL; excluded
+      // from the no-DB job so describe.skip cannot report it green.
+      'tests/integration/user-access-protocol.db.test.ts',
       // Database-side census of the classifier input tables (triggers, rules, function bodies,
       // users-locking functions, cascading foreign keys, the default expressions of the three
       // users columns the classifier reads, views and materialized views over an input table, the
@@ -1324,6 +1356,16 @@ export default defineConfig({
       // meaningless without real PostgreSQL.
       // Two-point wired: excluded here, whole-file run in plugin-tests.yml.
       'tests/integration/attendance-org-resolution-shadow.db.test.ts',
+      // AOI-0 shadow v2 carrier (attendance org isolation): the decision route's AsyncLocalStorage
+      // slot end to end (row org against the session org, on commit and on rollback, a forced
+      // serialization retry counted once), the core cancel-round entry reaching the cancel adapter
+      // without a session, and the run-marker heartbeat across processes killed without
+      // deactivate. Boots a real MetaSheetServer; meaningless without real PostgreSQL.
+      // Two-point wired: excluded here, whole-file run in plugin-tests.yml.
+      'tests/integration/attendance-session-org-shadow.db.test.ts',
+      'tests/integration/attendance-self-service-session-org.db.test.ts',
+      'tests/integration/attendance-report-session-org.db.test.ts',
+      'tests/integration/attendance-admin-config-session-org.db.test.ts',
       // #4556 W7-1b: OD-W7-10(a)'s four-cell matrix at the recompute route.
       // Seeds prior COMPLETED calculations with specific `context_snapshot.selector`
       // values against real CHECK constraints and deferred triggers, walks the
@@ -1412,6 +1454,7 @@ export default defineConfig({
       'tests/integration/attendance-timezone-policy-routes.db.test.ts',
       'tests/integration/attendance-business-trip.db.test.ts',
       'tests/integration/attendance-multitimezone-browser.db.test.ts',
+      'tests/integration/attendance-timezone-display-browser.db.test.ts',
       'tests/integration/attendance-timezone-policy-write-routes.db.test.ts',
       'tests/integration/attendance-timezone-target-routes.db.test.ts',
       'tests/integration/attendance-timezone-read-context.db.test.ts',
@@ -1431,8 +1474,10 @@ export default defineConfig({
       'tests/integration/attendance-plugin.test.ts',
       // Real HTTP/PG rollback and raw-event immutability; runs in the required attendance DB lane.
       'tests/integration/attendance-live-punch-order.db.test.ts',
+      'tests/integration/attendance-approval-center-access.db.test.ts',
       'tests/integration/attendance-online-punch-server-time.db.test.ts',
       'tests/integration/attendance-online-punch-replay.db.test.ts',
+      'tests/integration/attendance-approval-todo.db.test.ts',
       'tests/integration/attendance-schedule-dispatch.test.ts',
       // Real PostgreSQL; whole-file arg of the approval real-DB step, so the no-DB job must not collect it.
       'tests/integration/attendance-self-service-revocation-atomicity.db.test.ts',
@@ -1927,6 +1972,11 @@ export default defineConfig({
       // how it went un-run entirely) and wired as a WHOLE FILE into plugin-tests.yml's multitable
       // real-DB step, where DATABASE_URL is set and the in-suite sentinel fails-not-skips.
       'tests/integration/stock-preparation-fieldperm-write-gate-realdb.test.ts',
+      'tests/integration/stock-preparation-row-handoffs.db.test.ts',
+      // Executes in the migrated multitable DB lane, never as a no-DB skipped suite.
+      'tests/integration/stock-preparation-handoff-flow.db.test.ts',
+      'tests/integration/stock-preparation-row-handoff-migration.db.test.ts',
+      'tests/integration/stock-preparation-request-record-approval.db.test.ts',
       // multitable-view-config.api.test.ts uses an in-file MOCK pool (no live DB) and
       // self-contains its RBAC mocking — it runs under the default config + setup.ts, so
       // it stays IN the standard `test` job (runs on every PR, Node 18 + 20). Excluding it
@@ -2189,6 +2239,8 @@ export default defineConfig({
       'tests/integration/task-m4-realtime.db.test.ts',
       // G2-core status filter on GET /api/tasks: real DB, same lane as the files above.
       'tests/integration/task-g2-status-filter.db.test.ts',
+      // Two-session task page snapshots use the migrated database in tasks-realdb.yml.
+      'tests/integration/task-page-snapshots.db.test.ts',
       // The todo center's task source under the production wiring: real DB, same lane.
       'tests/integration/task-todo-source.db.test.ts',
       // Draft attachments bound on write (create-form uploads kept by the draft sweep): real DB, its own step in

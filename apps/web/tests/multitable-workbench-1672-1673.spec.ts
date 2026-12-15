@@ -11,6 +11,7 @@
  * proven by multitable-workbench-permission-wiring.spec.ts.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { initialized, ok, token } from './fixtures/yidaTargetSettings'
 import { createApp, defineComponent, h, nextTick, ref, computed, type App as VueApp, type Component } from 'vue'
 
 function stubComponent(name: string) {
@@ -21,6 +22,7 @@ let workbenchMock: any
 let gridMock: any
 let capsMock: any
 let hasFeatureMock: (feature: string) => boolean
+let integrationAdmin = false
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -64,6 +66,7 @@ vi.mock('../src/multitable/composables/useMultitableCommentRealtime', () => ({
 }))
 vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({
+    hasPermission: (value: string) => value === 'integration:admin' && integrationAdmin,
     getCurrentUserId: vi.fn().mockResolvedValue('user_1'),
     getAccessSnapshot: () => ({ userId: 'user_1', isAdmin: false, permissions: [] }),
     // useMultitableSheetPresence calls auth.getToken() unconditionally before opening the
@@ -75,7 +78,24 @@ vi.mock('../src/composables/useToast', () => ({
   useToast: () => ({ showSuccess: vi.fn(), showError: vi.fn() }),
 }))
 
-vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({ default: stubComponent('MetaGridTable') }))
+vi.mock('../src/multitable/components/MetaBusinessAssistantFollowUp.vue', () => ({ default: stubComponent('MetaBusinessAssistantFollowUp') }))
+vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
+  default: defineComponent({
+    emits: ['selection-change'],
+    setup(_, { emit }) {
+      return () => h('button', {
+        'data-stub-MetaGridTable': 'true',
+        onClick: () => emit('selection-change', ['rec_1']),
+      }, 'Select row')
+    },
+  }),
+}))
+vi.mock('../src/multitable/components/MetaExportDialog.vue', () => ({
+  default: defineComponent({
+    props: ['selectedRowCount'],
+    setup(props) { return () => h('div', { 'data-export-count': props.selectedRowCount }) },
+  }),
+}))
 vi.mock('../src/multitable/components/MetaFormView.vue', () => ({ default: stubComponent('MetaFormView') }))
 vi.mock('../src/multitable/components/MetaKanbanView.vue', () => ({ default: stubComponent('MetaKanbanView') }))
 vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({ default: stubComponent('MetaGalleryView') }))
@@ -95,6 +115,8 @@ vi.mock('../src/multitable/components/MetaToast.vue', () => ({ default: stubComp
 vi.mock('../src/multitable/components/MetaBasePicker.vue', () => ({ default: stubComponent('MetaBasePicker') }))
 vi.mock('../src/multitable/import/bulk-import', () => ({ bulkImportRecords: vi.fn() }))
 
+import MultitableWorkbench from '../src/multitable/views/MultitableWorkbench.vue'
+
 const fields = [
   { id: 'fld_1', name: 'Title', type: 'string', property: {}, order: 0, options: [] },
 ]
@@ -107,6 +129,7 @@ function createWorkbenchMock() {
     activeBaseId: ref('base_1'),
     activeSheetId: ref('sheet_1'),
     activeViewId: ref('view_1'),
+    businessAssistantFollowUpViewId: ref<string | null>(null),
     activeView: computed(() => views[0]),
     sheets: ref([{ id: 'sheet_1', name: 'Sheet 1', baseId: 'base_1', description: '' }]),
     fields: ref(fields),
@@ -198,7 +221,6 @@ describe('MultitableWorkbench #1672 / #1673', () => {
   })
 
   async function mountWorkbench() {
-    const MultitableWorkbench = (await import('../src/multitable/views/MultitableWorkbench.vue')).default
     app = createApp(defineComponent({ setup() { return () => h(MultitableWorkbench as Component) } }))
     app.mount(container!)
     await flushUi()
@@ -223,6 +245,98 @@ describe('MultitableWorkbench #1672 / #1673', () => {
     const texts = managerButtons().map((b) => b.textContent?.trim() ?? '')
     expect(texts.some((t) => t.includes('Workflow'))).toBe(true)
     expect(texts.some((t) => t.includes('Automations'))).toBe(true)
+  })
+
+  it('uses the authorized follow-up panel in place of the grid and its ordinary count action', async () => {
+    workbenchMock.client.businessAssistantCapabilities = vi.fn().mockResolvedValue({ enabled: true, canManage: false, mode: 'inherit' })
+    await mountWorkbench()
+    expect(container!.querySelector('[data-stub-MetaGridTable]')).toBeTruthy()
+
+    workbenchMock.businessAssistantFollowUpViewId.value = 'view_1'
+    await flushUi()
+    expect(container!.querySelector('[data-stub-MetaBusinessAssistantFollowUp]')).toBeTruthy()
+    expect(container!.querySelector('[data-stub-MetaGridTable]')).toBeNull()
+    expect(container!.querySelector('[data-stub-MetaToolbar]')).toBeNull()
+    container!.querySelector<HTMLButtonElement>('[data-action="open-business-assistant"]')!.click()
+    await flushUi()
+    const panel = container!.querySelector('[data-testid="business-assistant"]')
+    expect(panel).toBeTruthy()
+    expect(panel?.textContent).not.toContain('Count current view records')
+  })
+
+  it('#7251 exposes YiDa on a readable stock-preparation grid and forwards the real selection only while export is permitted', async () => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', token)
+    integrationAdmin = true
+    vi.stubGlobal('fetch', vi.fn(async () => ok(initialized)))
+    try {
+      workbenchMock.capabilities.value.stockPreparationRowHandoffs = true
+      workbenchMock.client.listStockPrepHandoffs = vi.fn().mockResolvedValue({ available: true, canCreate: true, batches: [] })
+      gridMock.rows.value = [{ id: 'rec_1', data: { fld_1: 'Material' } }]
+      await mountWorkbench()
+      const opener = () => container!.querySelector('[data-testid="sp-target-open"]')
+      expect(opener()).toBeTruthy()
+      container!.querySelector<HTMLButtonElement>('[data-stub-MetaGridTable]')!.click()
+      await flushUi()
+      expect(opener()?.textContent).toContain('已选 1 条')
+      capsMock.canExport.value = false
+      await flushUi()
+      expect(opener()).toBeNull()
+    } finally {
+      integrationAdmin = false
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('restores only permitted batch actions without stale selection after leaving the assistant follow-up view', async () => {
+    const capabilities = workbenchMock.capabilities.value
+    capabilities.stockPreparationRowHandoffs = true
+    capabilities.canSubmitApproval = true
+    workbenchMock.client.listStockPrepHandoffs = vi.fn().mockResolvedValue({ available: true, canCreate: true, batches: [] })
+    workbenchMock.businessAssistantFollowUpViewId.value = 'follow_up'
+    gridMock.rows.value = [{ id: 'rec_1', data: { fld_1: 'Material' } }]
+    await mountWorkbench()
+    const handoffs = () => container!.querySelector('.handoffs__bar')
+    const history = () => container!.querySelector('[data-testid="batch-push-history"]')
+    const push = () => container!.querySelector('[data-testid="batch-push-open"]')
+    const exportCount = () => container!.querySelector('[data-export-count]')?.getAttribute('data-export-count')
+
+    container!.querySelector<HTMLButtonElement>('[data-stub-MetaGridTable]')!.click()
+    await flushUi()
+    expect(handoffs()?.textContent).toContain('Hand off selected rows (1)')
+    expect(push()?.textContent).toContain('Push selected records (1)')
+    expect(exportCount()).toBe('1')
+
+    // Keep the same loaded rows. Only the view switch unmounts the grid and its checkboxes.
+    workbenchMock.activeViewId.value = 'follow_up'
+    await flushUi()
+    expect(container!.querySelector('[data-stub-MetaBusinessAssistantFollowUp]')).toBeTruthy()
+    expect(handoffs()).toBeNull()
+    expect(history()).toBeNull()
+    expect(push()).toBeNull()
+    expect(exportCount()).toBe('0')
+
+    workbenchMock.activeViewId.value = 'view_1'
+    await flushUi()
+    expect(container!.querySelector('[data-stub-MetaGridTable]')).toBeTruthy()
+    expect(handoffs()).toBeTruthy()
+    expect(handoffs()?.textContent).not.toContain('Hand off selected rows')
+    expect(history()).toBeTruthy()
+    expect(push()).toBeNull()
+    expect(exportCount()).toBe('0')
+
+    capabilities.canSubmitApproval = false
+    await flushUi()
+    expect(handoffs()).toBeTruthy()
+    expect(history()).toBeNull()
+    capabilities.stockPreparationRowHandoffs = false
+    capabilities.canSubmitApproval = true
+    await flushUi()
+    expect(handoffs()).toBeNull()
+    expect(history()).toBeTruthy()
+    expect(push()).toBeNull()
   })
 
   it('#1672 flushes a focused field edit by blurring the active element on page unload', async () => {

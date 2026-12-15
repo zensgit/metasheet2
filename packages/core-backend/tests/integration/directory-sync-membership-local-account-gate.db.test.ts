@@ -35,8 +35,10 @@ vi.mock('../../src/integrations/dingtalk/client', () => ({
   getDingTalkUserDetail: clientMocks.getDingTalkUserDetail,
 }))
 
+import { deriveUserAccessLockKey, requireDeclaredForWrite, USER_ACCESS_LOCK_NAMESPACE } from '../../src/auth/user-access-lock'
 import { activatePendingUser } from '../../src/auth/user-activate'
 import { query } from '../../src/db/pg'
+import { poolManager } from '../../src/integration/db/connection-pool'
 import { restoreDeprovisionEvent } from '../../src/directory/deprovision-evidence-api'
 import { bumpSubjectAuthorizationVersions } from '../../src/multitable/authz-version-protocol'
 import { createDirectoryIntegration, syncDirectoryIntegration } from '../../src/directory/directory-sync'
@@ -782,5 +784,201 @@ describeIfDatabase('directory sync and the local account — a link re-establish
     expect(await readMembership(userId, orgId)).toBe(false)
     expect(await readGrants(userId)).toEqual(grantsAfterDeparture)
     expect(await readEvidence(userId)).toEqual(evidence)
+  }, 60_000)
+})
+
+/**
+ * A run declares, as the first lock of its transaction, the local users it read before the
+ * transaction. The two cases below let the real run meet, under its locks, a user it did not
+ * declare, and look at what it does next.
+ */
+const USER_INVENTORY = /SELECT DISTINCT candidate\.local_user_id/
+
+/** Counts the reads of the local users a run makes outside its transaction; `afterFirst` runs once, after the first of them. */
+function watchUserReads(afterFirst?: () => Promise<void>) {
+  const manager = poolManager.get()
+  const original = manager.query.bind(manager) as (sql: string, params?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>
+  const reads: string[][] = []
+  const spy = vi.spyOn(manager, 'query').mockImplementation((async (sql: string, params?: unknown[]) => {
+    const result = await original(sql, params)
+    if (USER_INVENTORY.test(String(sql))) {
+      reads.push(result.rows.map((row) => String(row.local_user_id)).sort())
+      if (reads.length === 1 && afterFirst) await afterFirst()
+    }
+    return result
+  }) as never)
+  return { reads, restore: () => spy.mockRestore() }
+}
+
+/** The backend that waits, behind `holderPid`, for the key of `userId`. */
+async function waitForUserKeyWaiter(inspector: Pool, holderPid: number, userId: string, timeoutMs = 8000): Promise<number> {
+  const key = deriveUserAccessLockKey(userId)
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const result = await inspector.query<{ pid: number }>(
+      `SELECT l.pid
+         FROM pg_locks l
+        WHERE l.locktype = 'advisory' AND l.objsubid = 2 AND NOT l.granted
+          AND l.classid::bigint = $2::bigint AND l.objid::bigint = $3::bigint
+          AND $1::int = ANY(pg_blocking_pids(l.pid))
+        LIMIT 1`,
+      [holderPid, USER_ACCESS_LOCK_NAMESPACE, key < 0 ? key + 0x100000000 : key],
+    )
+    if (result.rows[0]?.pid) return Number(result.rows[0].pid)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error(`timed out waiting for a run to wait for the key of a user behind ${holderPid}`)
+}
+
+describeIfDatabase('directory sync and the local users it declared', () => {
+  let previousPending: string | undefined
+  const integrations: string[] = []
+  const users: string[] = []
+
+  beforeAll(() => {
+    previousPending = process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED
+    delete process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED
+  })
+
+  afterAll(async () => {
+    if (previousPending !== undefined) process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED = previousPending
+    for (const integrationId of integrations) {
+      await cleanupIntegration(integrationId, [...users, ...(await linkedUserIds(integrationId))])
+    }
+  })
+
+  it('a local user that appears after the run read its users stops the first transaction; the run reads again, declares that user, and is applied', async () => {
+    const tag = 'declared'
+    const person = member(tag, 'p')
+    const directory: MockDirectory = { dept: `gate-${tag}-dept-${TS}`, members: [person] }
+    armMockDirectory(directory)
+    const integration = await createDirectoryIntegration({
+      name: `gate-${tag}-${TS}`,
+      corpId: `gate-${tag}-corp-${TS}`,
+      appKey: `gate-${tag}-appkey-${TS}`,
+      appSecret: 'gate-secret',
+      admissionMode: 'manual_only',
+    })
+    integrations.push(integration.id)
+    const lateUserId = `gate-${tag}-late-${TS}`
+    users.push(lateUserId)
+
+    const pool = new Pool({ connectionString: process.env.DATABASE_URL })
+    const holder = await pool.connect()
+    // The user is committed right after the run read its users, outside the transaction of the run.
+    const watch = watchUserReads(async () => {
+      await pool.query(`INSERT INTO users (id, email, password_hash, is_active) VALUES ($1, $2, 'x', TRUE)`, [lateUserId, person.email])
+    })
+    let syncPromise: ReturnType<typeof syncDirectoryIntegration> | undefined
+    try {
+      // Another session holds the key of that user: a transaction that declares the user waits here.
+      await holder.query('BEGIN')
+      const holderPid = Number((await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid)
+      await holder.query('SELECT pg_advisory_xact_lock($1::int4, $2::int4)', [USER_ACCESS_LOCK_NAMESPACE, deriveUserAccessLockKey(lateUserId)])
+
+      syncPromise = syncDirectoryIntegration(integration.id, `system:gate-${tag}`, 'manual')
+      void syncPromise.catch(() => undefined)
+      // Barrier: a transaction of the run waits for the key of the late user. The first transaction
+      // did not declare that user, so it never asked for this key.
+      const waiterPid = await waitForUserKeyWaiter(pool, holderPid, lateUserId)
+      expect(waiterPid).toBeGreaterThan(0)
+      // By now the run has read its users twice: without the late user, then with it.
+      expect(watch.reads).toHaveLength(2)
+      expect(watch.reads[0]).not.toContain(lateUserId)
+      expect(watch.reads[1]).toContain(lateUserId)
+      await holder.query('COMMIT')
+
+      const result = await syncPromise
+      expect(result.run.status).toBe('completed')
+      // No third read: the second transaction was applied.
+      expect(watch.reads).toHaveLength(2)
+    } finally {
+      watch.restore()
+      await holder.query('ROLLBACK').catch(() => undefined)
+      if (syncPromise) await syncPromise.catch(() => undefined)
+      holder.release()
+      await pool.end()
+    }
+    // The late user is still there, and active.
+    expect((await readUser(lateUserId)).is_active).toBe(true)
+  }, 60_000)
+
+  it('a first transaction stopped after it admitted its accounts leaves nothing: the accounts are admitted once, by the second, and the work after commit is done for those users only', async () => {
+    const tag = 'attempts'
+    const invited = member(tag, 'i')
+    const packeted: DirectoryMember = { ...member(tag, 'n'), email: '' }
+    const directory: MockDirectory = { dept: `gate-${tag}-dept-${TS}`, members: [invited, packeted] }
+    armMockDirectory(directory)
+    const integration = await createDirectoryIntegration({
+      name: `gate-${tag}-${TS}`,
+      corpId: `gate-${tag}-corp-${TS}`,
+      appKey: `gate-${tag}-appkey-${TS}`,
+      appSecret: 'gate-secret',
+      admissionMode: 'auto_for_scoped_departments',
+      admissionDepartmentIds: [directory.dept],
+    })
+    integrations.push(integration.id)
+
+    const watch = watchUserReads()
+    const manager = poolManager.get()
+    const originalTransaction = manager.transaction.bind(manager) as (handler: (client: never) => Promise<unknown>) => Promise<unknown>
+    /** The ids of the user rows each transaction inserted, in the order of the transactions. */
+    const inserted: string[][] = []
+    let stopped = false
+    const spy = vi.spyOn(manager, 'transaction').mockImplementation(((handler: (client: never) => Promise<unknown>) =>
+      originalTransaction(async (client: never) => {
+        const real = client as { query: (sql: string, params?: unknown[]) => Promise<unknown> }
+        const mine: string[] = []
+        const watched = Object.create(real) as typeof real
+        watched.query = async (sql: string, params?: unknown[]) => {
+          const result = await real.query(sql, params)
+          if (/^\s*INSERT INTO users \(/.test(String(sql))) {
+            if (mine.length === 0) inserted.push(mine)
+            mine.push(String(params?.[0]))
+            if (!stopped) {
+              stopped = true
+              // The first transaction, after it created its first user, is refused a user it did
+              // not declare. The refusal is met here and not passed on: the transaction goes on.
+              try {
+                requireDeclaredForWrite([`gate-${tag}-undeclared-${TS}`])
+              } catch {
+                // Met and dropped, as a caller that treats it as the failure of one item would.
+              }
+            }
+          }
+          return result
+        }
+        return handler(watched as never)
+      })) as never)
+
+    let result!: Awaited<ReturnType<typeof syncDirectoryIntegration>>
+    try {
+      result = await syncDirectoryIntegration(integration.id, `system:gate-${tag}`, 'manual')
+    } finally {
+      spy.mockRestore()
+      watch.restore()
+    }
+    expect(result.run.status).toBe('completed')
+    expect(stopped).toBe(true)
+    // Two transactions created user rows, two each; the run read its users before each of them.
+    expect(inserted.map((ids) => ids.length)).toEqual([2, 2])
+    expect(watch.reads).toHaveLength(2)
+
+    const linked = (await linkedUserIds(integration.id)).sort()
+    users.push(...inserted.flat())
+    // What the first transaction created is gone; what the second created is what is linked.
+    expect(linked).toEqual([...inserted[1]].sort())
+    const survivors = await query<{ id: string }>(`SELECT id FROM users WHERE id = ANY($1::text[])`, [inserted[0]])
+    expect(survivors.rows).toEqual([])
+
+    const invitedUserId = String((await readLink(integration.id, invited.ext))?.local_user_id)
+    const packetedUserId = String((await readLink(integration.id, packeted.ext))?.local_user_id)
+    // After commit: one invitation, for the user that exists, and one onboarding packet, for the other.
+    const invites = await query<{ user_id: string }>(
+      `SELECT user_id FROM user_invites WHERE user_id = ANY($1::text[]) OR email = $2`,
+      [inserted.flat(), invited.email],
+    )
+    expect(invites.rows).toEqual([{ user_id: invitedUserId }])
+    expect(result.autoAdmissionOnboardingPackets.map((packet) => packet.userId)).toEqual([packetedUserId])
   }, 60_000)
 })

@@ -170,7 +170,7 @@ describe('switch off, the read does not answer: nobody is turned away, so there 
     await until(() => late.socket.connected, 2000, 'the held handshake')
     expect(late.events).toEqual(['connect'])
     const answered = new Promise<void>((resolve) => late.socket.once('yjs:message', () => resolve()))
-    late.socket.emit('yjs:subscribe', { recordId: RECORD })
+    late.socket.emit('yjs:subscribe', { recordId: RECORD, protocol: 1, generation: null })
     await answered
   })
 })

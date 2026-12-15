@@ -116,7 +116,7 @@ async function editor(user: User, recordId: string, options: { expectError?: boo
     if (type === syncProtocol.messageYjsSyncStep2) synced = true
     if (encoding.length(reply) > 1) socket.emit('yjs:message', { recordId, data: Array.from(encoding.toUint8Array(reply)) })
   })
-  socket.emit('yjs:subscribe', { recordId })
+  socket.emit('yjs:subscribe', { recordId, protocol: 1, generation: null })
   if (options.expectError) {
     await until(() => self.errors.length > 0, 8000, 'the subscription refusal')
     return self
@@ -153,7 +153,18 @@ let reader: User
 
 beforeAll(async () => {
   if (process.env.EXPECT_DB !== '1') return
-  for (const key of ['ENABLE_YJS_COLLAB', 'RBAC_TOKEN_TRUST', 'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED']) previous[key] = process.env[key]
+  // Realtime documents start only with their store settings given: the pool, its two session limits
+  // and the heartbeat timing. The holder limit is long, so a slow machine does not expire a heartbeat.
+  const storeSettings: Record<string, string> = {
+    YJS_STORE_POOL_MAX: '4',
+    YJS_STORE_STATEMENT_TIMEOUT_MS: '20000',
+    YJS_STORE_LOCK_TIMEOUT_MS: '10000',
+    YJS_HEARTBEAT_INTERVAL_MS: '3000',
+    YJS_HOLDER_EXPIRY_MS: '600000',
+    YJS_HEARTBEAT_STATEMENT_TIMEOUT_MS: '2000',
+  }
+  for (const key of ['ENABLE_YJS_COLLAB', 'RBAC_TOKEN_TRUST', 'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED', ...Object.keys(storeSettings)]) previous[key] = process.env[key]
+  Object.assign(process.env, storeSettings)
   process.env.ENABLE_YJS_COLLAB = 'true'
   process.env.RBAC_TOKEN_TRUST = 'false'
   delete process.env.EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED
@@ -192,6 +203,9 @@ afterAll(async () => {
     await admin.query('DELETE FROM meta_record_revisions WHERE sheet_id = $1', [SHEET_ID]).catch(() => undefined)
     await admin.query(`DELETE FROM meta_record_yjs_updates WHERE record_id LIKE $1`, [`rec_${RUN}_%`]).catch(() => undefined)
     await admin.query(`DELETE FROM meta_record_yjs_states WHERE record_id LIKE $1`, [`rec_${RUN}_%`]).catch(() => undefined)
+    await admin.query(`DELETE FROM meta_record_yjs_control WHERE record_id LIKE $1`, [`rec_${RUN}_%`]).catch(() => undefined)
+    // The heartbeat row of the server this file started: it holds nothing any more.
+    await admin.query(`DELETE FROM yjs_instance_heartbeats h WHERE NOT EXISTS (SELECT 1 FROM meta_record_yjs_control c WHERE c.owner_instance = h.instance_id)`).catch(() => undefined)
     await admin.query('DELETE FROM meta_records WHERE sheet_id = $1', [SHEET_ID])
     await admin.query('DELETE FROM meta_fields WHERE sheet_id = $1', [SHEET_ID])
     await admin.query('DELETE FROM meta_sheets WHERE id = $1', [SHEET_ID])

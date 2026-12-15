@@ -20,6 +20,7 @@
  */
 
 import { randomBytes } from 'crypto'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { Logger } from '../core/logger'
 import { getRedisClient } from '../db/redis'
 import { RedisLeaderLock, type RedisLeaderLockClient } from '../multitable/redis-leader-lock'
@@ -359,9 +360,10 @@ export function resolveAttendanceSchedulerIntervalMs(): number | undefined {
  * only; the delivery worker is the only path that may call a real notification channel. Lookahead defaults
  * to 1 day and is clamped inside the service.
  */
-export function resolveUnscheduledReminderJob(): AttendanceSchedulerJob | null {
+export function resolveUnscheduledReminderJob(enforceSessionOrg: boolean): AttendanceSchedulerJob | null {
   if (process.env.ATTENDANCE_UNSCHEDULED_REMINDER_ENABLED !== 'true') return null
   const service = new UnscheduledReminderService({
+    enforceSessionOrg,
     lookaheadDays: Number(process.env.ATTENDANCE_UNSCHEDULED_REMINDER_LOOKAHEAD_DAYS),
   })
   return {
@@ -376,9 +378,10 @@ export function resolveUnscheduledReminderJob(): AttendanceSchedulerJob | null {
  * worker is the only path that may call a real channel. Lookahead defaults to 7 days and is clamped
  * inside the service.
  */
-export function resolveCompTimeExpiryReminderJob(): AttendanceSchedulerJob | null {
+export function resolveCompTimeExpiryReminderJob(enforceSessionOrg: boolean): AttendanceSchedulerJob | null {
   if (process.env.ATTENDANCE_COMP_TIME_EXPIRY_REMINDER_ENABLED !== 'true') return null
   const service = new CompTimeExpiryReminderService({
+    enforceSessionOrg,
     lookaheadDays: Number(process.env.ATTENDANCE_COMP_TIME_EXPIRY_REMINDER_LOOKAHEAD_DAYS),
   })
   return {
@@ -396,9 +399,10 @@ export function resolveCompTimeExpiryReminderJob(): AttendanceSchedulerJob | nul
  * ATTENDANCE_NOTIFICATION_QUIET_HOURS_TZ (default Asia/Shanghai) gate dispatch — deployment-wide v1,
  * consistent with every other knob resolved here.
  */
-export function resolveAttendanceNotificationDeliveryJob(): AttendanceSchedulerJob | null {
+export function resolveAttendanceNotificationDeliveryJob(enforceSessionOrg: boolean): AttendanceSchedulerJob | null {
   if (process.env.ATTENDANCE_NOTIFICATION_DELIVERY_WORKER_ENABLED !== 'true') return null
   const worker = new AttendanceNotificationDeliveryWorker({
+    enforceSessionOrg,
     batchSize: Number(process.env.ATTENDANCE_NOTIFICATION_DELIVERY_BATCH_SIZE),
     leaseMs: Number(process.env.ATTENDANCE_NOTIFICATION_DELIVERY_LEASE_MS),
     maxAttempts: Number(process.env.ATTENDANCE_NOTIFICATION_DELIVERY_MAX_ATTEMPTS),
@@ -409,4 +413,14 @@ export function resolveAttendanceNotificationDeliveryJob(): AttendanceSchedulerJ
     name: 'attendance-notification-delivery',
     run: () => worker.runBatch(),
   }
+}
+
+// Snapshot the rollout once for every job registered by this scheduler instance.
+export function resolveAttendanceNotificationJobs(): AttendanceSchedulerJob[] {
+  const enforceSessionOrg = readAttendanceSessionOrgEnforceFlagV1()
+  return [
+    resolveUnscheduledReminderJob(enforceSessionOrg),
+    resolveCompTimeExpiryReminderJob(enforceSessionOrg),
+    resolveAttendanceNotificationDeliveryJob(enforceSessionOrg),
+  ].filter((job): job is AttendanceSchedulerJob => job !== null)
 }

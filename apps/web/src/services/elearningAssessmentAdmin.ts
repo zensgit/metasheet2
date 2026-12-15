@@ -179,10 +179,11 @@ async function requestJson(
   path: string,
   expectedStatus: number,
   init: RequestInit,
+  send: typeof apiFetch = apiFetch,
 ): Promise<unknown> {
   let response: Response
   try {
-    response = await apiFetch(path, init)
+    response = await send(path, init)
   } catch {
     fail('network_error', 0)
   }
@@ -193,11 +194,11 @@ async function requestJson(
   return payload
 }
 
-function postJson(path: string, body: Record<string, unknown>): Promise<unknown> {
+function postJson(path: string, body: Record<string, unknown>, send: typeof apiFetch): Promise<unknown> {
   return requestJson(path, 201, {
     method: 'POST',
     body: JSON.stringify(body),
-  })
+  }, send)
 }
 
 function parseOption(value: unknown, status: number): ElearningAdminQuestionOption {
@@ -310,8 +311,11 @@ export function isElearningAssessmentAdminReady(value: ElearningCapabilities): b
   return value.enabled && value.capabilities.content && value.capabilities.assessment
 }
 
-export async function createElearningQuestionBank(title: string): Promise<{ bankId: string }> {
-  const payload = await postJson('/api/elearning/assessment/question-banks', { title })
+export async function createElearningQuestionBank(
+  title: string,
+  send: typeof apiFetch = apiFetch,
+): Promise<{ bankId: string }> {
+  const payload = await postJson('/api/elearning/assessment/question-banks', { title }, send)
   if (!isPlainObject(payload) || !exactKeys(payload, ['bankId'])) failShape(201)
   return { bankId: requireUuid(payload.bankId, 201) }
 }
@@ -319,6 +323,7 @@ export async function createElearningQuestionBank(title: string): Promise<{ bank
 export async function listElearningQuestionBanks(
   page = 1,
   pageSize = 50,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningQuestionBankListResult> {
   const query = new URLSearchParams({
     page: String(requirePage(page, PAGE_MAX)),
@@ -328,6 +333,7 @@ export async function listElearningQuestionBanks(
     `/api/elearning/assessment/question-banks?${query.toString()}`,
     200,
     { method: 'GET' },
+    send,
   )
   return parseBankList(payload, 200)
 }
@@ -336,6 +342,7 @@ export async function listElearningBankQuestions(
   bankId: string,
   page = 1,
   pageSize = ELEARNING_ASSESSMENT_ADMIN_PAGE_SIZE_MAX,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningQuestionBankQuestionsResult> {
   const query = new URLSearchParams({
     page: String(requirePage(page, PAGE_MAX)),
@@ -346,6 +353,7 @@ export async function listElearningBankQuestions(
     `/api/elearning/assessment/question-banks/${id}/questions?${query.toString()}`,
     200,
     { method: 'GET' },
+    send,
   )
   return parseBankQuestions(payload, 200)
 }
@@ -353,6 +361,7 @@ export async function listElearningBankQuestions(
 export async function importElearningQuestionBankXlsx(
   bankId: string,
   file: File,
+  send: typeof apiFetch = apiFetch,
 ): Promise<{ importedCount: number }> {
   const id = encodeURIComponent(requireInputUuid(bankId))
   const payload = await requestJson(
@@ -363,6 +372,7 @@ export async function importElearningQuestionBankXlsx(
       headers: { 'Content-Type': ELEARNING_ASSESSMENT_XLSX_MIME },
       body: file,
     },
+    send,
   )
   if (!isPlainObject(payload) || !exactKeys(payload, ['importedCount'])) failShape(201)
   return { importedCount: requireSafeInt(payload.importedCount, 201, 1) }
@@ -370,6 +380,7 @@ export async function importElearningQuestionBankXlsx(
 
 export async function publishElearningFixedPaper(
   input: ElearningFixedPaperPublishRequest,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningFixedPaperResult> {
   const payload = await postJson('/api/elearning/assessment/papers', {
     title: input.title,
@@ -377,7 +388,7 @@ export async function publishElearningFixedPaper(
       questionRevisionId: item.questionRevisionId,
       points: item.points,
     })),
-  })
+  }, send)
   if (!isPlainObject(payload) || !exactKeys(payload, [
     'paperId',
     'status',
@@ -397,6 +408,7 @@ export async function publishElearningFixedPaper(
 
 export async function publishElearningPaperExam(
   input: ElearningPaperExamPublishRequest,
+  send: typeof apiFetch = apiFetch,
 ): Promise<ElearningPaperExamResult> {
   const payload = await postJson('/api/elearning/assessment/exams', {
     paperId: input.paperId,
@@ -409,7 +421,7 @@ export async function publishElearningPaperExam(
     shuffleQuestions: input.shuffleQuestions,
     shuffleOptions: input.shuffleOptions,
     disclosurePolicy: input.disclosurePolicy,
-  })
+  }, send)
   if (!isPlainObject(payload) || !exactKeys(payload, [
     'examId',
     'paperId',

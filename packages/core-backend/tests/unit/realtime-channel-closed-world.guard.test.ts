@@ -271,10 +271,12 @@ const EXPECTED: Record<string, Entry> = {
     ],
   },
   [`${B}/collab/yjs-websocket-adapter.ts`]: {
-    role: 'PROTECTED BOUNDARY. The record editing namespace checks the handshake, messages and delivery of record content. An invalidation notice carries no record content and can be sent while content delivery is withheld. It goes to subscribers of the invalidated record incarnation when its owner is known, or to the record room otherwise. A subscriber that missed a relayed change receives a resync notice.',
-    // A failed record-incarnation lookup during the first sync step sends UNAVAILABLE to the requester.
-    // The handler returns before encoding document state. yjs-hardening.test.ts covers the reply and retry.
-    counts: { socketIoImport: 1, namespace: 1, connectionHandler: 1, roomSend: 3, connectionRoomCall: 5, roomCall: 5, emit: 26 },
+    role: 'PROTECTED BOUNDARY. The record editing namespace: the handshake, every message and every send of record content to a record room are checked; an incoming change is applied only after its sender was checked. A sync message for the connection that asked for it leaves through the same delivery boundary, from one function. One send goes outside the delivery boundary on purpose: the invalidation notice, a control message without record content that tells subscribers their copy is no longer the shared one; it is sent to the whole record room also while deliveries are withheld. The resync notice to one subscriber that a relayed change did not reach is the same kind of control message.',
+    // emit: four more than before the subscription named a protocol version and a generation. Three are
+    // refusals of a subscription to the connection that sent it (an outdated page, a generation that is not
+    // understood, a document that ended while it was opened); one is the answer to a subscription that was
+    // taken, which carries the generation of the document and nothing of the record.
+    counts: { socketIoImport: 1, namespace: 1, connectionHandler: 1, roomSend: 3, connectionRoomCall: 8, roomCall: 8, emit: 31 },
     inbound: [
       // The transport of a handshake that is kept waiting: its close releases the waiter.
       'conn.once(\'close\')',
@@ -290,9 +292,12 @@ const EXPECTED: Record<string, Entry> = {
       'staging.on(\'afterTransaction\')',
     ],
     rooms: [
+      'socket.join(generationRoom(owner, owner.epoch, owner.openedVersion))',
       'socket.join(incarnationRoom(owner))',
       'socket.join(room)',
       'socket.leave(`yjs:${recordId}`)',
+      'socket.leave(generationRoom(owner, owner.epoch, owner.openedVersion))',
+      'socket.leave(generationRoom(previous, previous.epoch, previous.openedVersion))',
       'socket.leave(incarnationRoom(owner))',
       'socket.leave(incarnationRoom(previous))',
     ],
@@ -452,6 +457,40 @@ describe('closed world of realtime channels', () => {
     expect(actual).toEqual(expected)
   })
 
+  it('the record editing adapter sends record content to a room through one checked sender, and every caller of it is listed: a change of a client, a value the server itself took into the document, and who is present', () => {
+    const lines = readFileSync(join(REPO, `${B}/collab/yjs-websocket-adapter.ts`), 'utf8').split('\n')
+    const callers = lines.filter((line) => line.includes('this.emitToRecordRoom(')).map((line) => line.trim())
+    expect(callers).toEqual([
+      // A change of a client that passed every check, to the others.
+      "this.emitToRecordRoom(recordId, 'yjs:update', { recordId, data: relayData }, socket)",
+      // A value the server took into the document from the record, to every subscriber.
+      "this.emitToRecordRoom(recordId, 'yjs:update', { recordId, data: Array.from(update) })",
+      "this.emitToRecordRoom(recordId, 'yjs:presence', this.getPresenceSnapshot(recordId))",
+    ])
+    // The sends to a room that the counts above register all stand inside that one sender.
+    const from = lines.findIndex((line) => line.includes('private emitToRecordRoom('))
+    const to = lines.findIndex((line, index) => index > from && /^  }$/.test(line))
+    const inside = lines.slice(from, to + 1).join('\n')
+    const roomSends = /\.(to|in)\(\s*[^()]*(\([^()]*\))?[^()]*\)\s*\.emit\(/g
+    expect(from).toBeGreaterThan(-1)
+    expect((inside.match(roomSends) ?? []).length).toBe(2)
+    expect((lines.join('\n').match(roomSends) ?? []).length).toBe(EXPECTED[`${B}/collab/yjs-websocket-adapter.ts`].counts.roomSend)
+    // The one the server itself makes is reached through one method, which sends nothing once the
+    // process is stopping, and which one place in the product calls: where taken-in values are written.
+    const serverRelay = lines.findIndex((line) => line.includes('relayServerUpdate(recordId: string, update: Uint8Array): void {'))
+    expect(serverRelay).toBeGreaterThan(-1)
+    expect(lines.slice(serverRelay + 1, serverRelay + 3).map((line) => line.trim())).toEqual([
+      'if (this.stopping) return',
+      "this.emitToRecordRoom(recordId, 'yjs:update', { recordId, data: Array.from(update) })",
+    ])
+    const sources: string[] = []
+    walk(join(REPO, B), sources)
+    const calls = sources
+      .filter((file) => file.endsWith('.ts'))
+      .flatMap((file) => readFileSync(file, 'utf8').split('\n').filter((line) => /\.relayServerUpdate\(/.test(line)).map((line) => `${relative(join(REPO, B), file)}: ${line.trim()}`))
+    expect(calls).toEqual(['collab/yjs-catch-up.ts: if (applied.update) parts.adapter.relayServerUpdate(recordId, applied.update)'])
+  })
+
   it('every listed file states its role', () => {
     for (const [file, entry] of Object.entries(EXPECTED)) expect(entry.role.length, file).toBeGreaterThan(20)
   })
@@ -478,7 +517,8 @@ describe('closed world of realtime channels', () => {
     expect(index.split('.getIO()')).toHaveLength(2)
     expect(index).toContain('const collabIO = this.injector.get(ICollabService).getIO()')
     expect(index.split('yjsWsAdapter.register(collabIO)')).toHaveLength(2)
-    expect(index.split('collabIO')).toHaveLength(4)
+    expect(index).toContain('transports: collabIO.engine')
+    expect(index.split('collabIO')).toHaveLength(5)
   })
 
   it('no server-sent-event stream and no native WebSocket server exists in the deployable sources', () => {

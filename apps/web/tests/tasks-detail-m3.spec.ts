@@ -314,6 +314,7 @@ describe('TasksView detail — subtasks section', () => {
     expect(children[0].textContent).toContain('Child One')
     expect(children[1].textContent).toContain('Child Two')
     expect(children[1].textContent).toContain('已完成')
+    expect(shown(el, 'task-subtask-progress')?.textContent?.trim()).toBe('子任务已完成 1/2')
     expect(shown(el, 'tasks-detail-children-empty')).toBeNull()
   })
 
@@ -321,9 +322,37 @@ describe('TasksView detail — subtasks section', () => {
     h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ parentId: null, children: [] }) })
     const el = await mountAt('/tasks/t1')
 
+    expect(shown(el, 'task-subtask-progress')?.textContent?.trim()).toBe('子任务已完成 0/0')
     expect(shown(el, 'tasks-detail-children-empty')).toBeTruthy()
     expect(shown(el, 'tasks-detail-parent')).toBeNull()
     expect(shown(el, 'tasks-detail-make-independent')).toBeNull()
+  })
+
+  it.each(['before', 'after'] as const)('drops child progress when the viewer switches %s the detail returns', async (when) => {
+    const detail = deferred<{ kind: 'ok'; task: TaskDetailFixture }>()
+    const children: TaskChildFixture[] = [{ id: 'old-child', title: 'Child', status: 'done', completionMode: 'all', depth: 1 }]
+    h_.getTask.mockReturnValueOnce(detail.promise).mockResolvedValueOnce({ kind: 'ok', task: taskDetail({ children: [] }) })
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', 'first-viewer')
+    try {
+      const el = await mountAt('/tasks/t1')
+      const result = { kind: 'ok' as const, task: taskDetail({ children }) }
+      if (when === 'after') {
+        detail.resolve(result)
+        await flush()
+        expect(shown(el, 'task-subtask-progress')?.textContent?.trim()).toBe('子任务已完成 1/1')
+      }
+      localStorage.setItem('auth_token', 'second-viewer')
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      if (when === 'before') detail.resolve(result)
+      await vi.waitFor(() => expect(shown(el, 'task-subtask-progress')?.textContent?.trim()).toBe('子任务已完成 0/0'))
+      expect(shownAll(el, 'tasks-detail-child')).toEqual([])
+      expect(shown(el, 'tasks-detail-children-empty')).toBeTruthy()
+      expect(h_.getTask.mock.calls).toEqual([['t1'], ['t1']])
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
   })
 
   it('shows the "make independent" button only when the task has a parent', async () => {

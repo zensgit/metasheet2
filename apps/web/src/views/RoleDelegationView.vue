@@ -621,6 +621,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useAdminAuthorizationOperation } from '../composables/useAdminAuthorizationOperation'
 import { useAuth } from '../composables/useAuth'
+import { adminAccessRefusalMessage } from '../utils/adminAccessRefusal'
 import { apiFetch } from '../utils/api'
 import type {
   AdminAuthorizationAction,
@@ -849,6 +850,56 @@ const restoredReadAgain = ref(false)
 const submittedAuthorization = ref<AdminAuthorizationRequest | null>(null)
 let authorizationFaultCode = ''
 let authorizationFaultMessage = ''
+
+function definiteAuthorizationRefusal(code: string): string | null {
+  if (code === 'USER_ACCESS_OUTCOME_UNKNOWN') return null
+  return adminAccessRefusalMessage({ code })
+}
+
+type AuthorizationFaultBinding = {
+  userId: string
+  operationId: number
+  code: string
+}
+
+const authorizationFaultSerial = ref(0)
+const authorizationFaultBinding = ref<AuthorizationFaultBinding | null>(null)
+
+function clearAuthorizationFaultBinding(): void {
+  authorizationFaultSerial.value += 1
+  authorizationFaultBinding.value = null
+}
+
+function beginAuthorizationFaultScope(): void {
+  clearAuthorizationFaultBinding()
+}
+
+function dropAuthorizationFaultBinding(operationId: number, userId: string): void {
+  if (operationId !== authorizationFaultSerial.value || userId !== selectedUserId.value.trim()) return
+  clearAuthorizationFaultBinding()
+}
+
+function rememberAuthorizationFault(operationId: number, userId: string, code: string): void {
+  if (operationId !== authorizationFaultSerial.value || userId !== selectedUserId.value.trim()) return
+  if (!code) {
+    authorizationFaultBinding.value = null
+    return
+  }
+  authorizationFaultBinding.value = { userId, operationId, code }
+}
+
+function boundAuthorizationFaultCode(): string {
+  const current = authorizationFaultBinding.value
+  if (!current) return ''
+  if (current.userId !== selectedUserId.value.trim() || current.operationId !== authorizationFaultSerial.value) return ''
+  return current.code
+}
+
+function authorizationContextCurrent(operationId: number, userId: string, principalId: string): boolean {
+  return operationId === authorizationFaultSerial.value
+    && userId === selectedUserId.value.trim()
+    && principalId === currentPrincipalId()
+}
 const confirmationPhase = computed(() => (
   confirmationSubmission.value && pendingConfirmation.value
   && confirmationSubmission.value.token === pendingConfirmation.value.token
@@ -874,17 +925,34 @@ async function authorizationTransport(
   request: AdminAuthorizationTransportRequest,
 ): Promise<AdminAuthorizationTransportResponse> {
   const token = currentMemberToken()
-  const response = await apiFetch(request.path, {
-    method: request.method,
-    body: request.body === undefined ? undefined : JSON.stringify(request.body),
-    signal: request.signal,
-  })
-  const body = await readJson(response)
-  if (request.method === 'POST' && response.status >= 400 && memberTokenCurrent(token)) {
-    authorizationFaultCode = readErrorCode(body)
-    authorizationFaultMessage = readErrorMessage(body)
+  const operationId = authorizationFaultSerial.value
+  const userId = selectedUserId.value.trim()
+  const principalId = currentPrincipalId()
+  try {
+    const response = await apiFetch(request.path, {
+      method: request.method,
+      body: request.body === undefined ? undefined : JSON.stringify(request.body),
+      signal: request.signal,
+    })
+    const body = await readJson(response)
+    // An expired reply belongs to an earlier operation and writes nothing.
+    if (!memberTokenCurrent(token) || !authorizationContextCurrent(operationId, userId, principalId)) {
+      return { status: response.status, body }
+    }
+    if (request.method === 'GET') {
+      dropAuthorizationFaultBinding(operationId, userId)
+    } else if (request.method === 'POST' && response.status >= 400) {
+      authorizationFaultCode = readErrorCode(body)
+      authorizationFaultMessage = readErrorMessage(body)
+      rememberAuthorizationFault(operationId, userId, authorizationFaultCode)
+    }
+    return { status: response.status, body }
+  } catch (error) {
+    if (memberTokenCurrent(token) && authorizationContextCurrent(operationId, userId, principalId)) {
+      dropAuthorizationFaultBinding(operationId, userId)
+    }
+    throw error
   }
-  return { status: response.status, body }
 }
 
 const authorizationOperation = useAdminAuthorizationOperation({
@@ -972,6 +1040,8 @@ const exactDepartmentApplyBlocked = computed(() => (
 
 watch(selectedUserId, (userId, previous) => {
   if (previous !== userId) resetMemberScopedState()
+  clearAuthorizationFaultBinding()
+  restoredReadAgain.value = false
   const pending = pendingConfirmation.value
   if (pending && pending.targetUserId !== userId && confirmationPhase.value !== 'pending') {
     pendingConfirmation.value = null
@@ -1052,10 +1122,18 @@ function memberBusyBlocksRecovery(): boolean {
 }
 
 function presentAdoptedDelegation(): void {
-  if (confirmationSubmission.value || pendingConfirmation.value || memberBusyBlocksRecovery()) return
+  // An open confirmation owns the status. After it closes, or after another member
+  // is selected, a stored receipt shows its own reread instead of the previous refusal.
   const phase = currentAuthorizationPhase()
-  if (phase !== 'pending' && phase !== 'unverified_no_read' && phase !== 'committed') return
-  if (!authorizationOperation.clientOperationId.value) return
+  if (phase !== 'pending' && phase !== 'unverified_no_read' && phase !== 'committed') {
+    restoredReadAgain.value = false
+    return
+  }
+  if (confirmationSubmission.value || pendingConfirmation.value || memberBusyBlocksRecovery()) return
+  if (!authorizationOperation.clientOperationId.value) {
+    restoredReadAgain.value = false
+    return
+  }
   if (phase === 'committed' && authorizationOperation.verified.value) return
   const receipt = authorizationOperation.receipt.value
   if (receipt && receipt.targetUserId !== selectedUserId.value) return
@@ -1063,8 +1141,19 @@ function presentAdoptedDelegation(): void {
     void publishVerifiedDelegation(delegationAccessGeneration, receipt.targetUserId)
     return
   }
+  const code = boundAuthorizationFaultCode()
+  const definite = definiteAuthorizationRefusal(code)
+  if (definite) {
+    restoredReadAgain.value = false
+    setMemberStatus(currentMemberToken(), definite, 'error')
+    return
+  }
   restoredReadAgain.value = true
-  setMemberStatus(currentMemberToken(), AUTHORIZATION_PENDING_MESSAGE, 'error')
+  setMemberStatus(
+    currentMemberToken(),
+    adminAccessRefusalMessage({ code }) || AUTHORIZATION_PENDING_MESSAGE,
+    'error',
+  )
 }
 
 function setStatus(message: string, tone: 'info' | 'error' = 'info'): void {
@@ -1946,6 +2035,7 @@ async function previewDelegationRequest(request: AdminAuthorizationRequest): Pro
   }
   authorizationFaultCode = ''
   authorizationFaultMessage = ''
+  beginAuthorizationFaultScope()
   await authorizationOperation.preview(request)
   await authorizationOperation.whenSettled()
   if (!memberTokenCurrent(token)) return
@@ -1958,6 +2048,11 @@ async function previewDelegationRequest(request: AdminAuthorizationRequest): Pro
   }
   if (authorizationFaultCode === 'LAST_PLATFORM_ADMIN') {
     setMemberStatus(token, LAST_PLATFORM_ADMIN_MESSAGE, 'error')
+    return
+  }
+  const sharedRefusal = adminAccessRefusalMessage({ code: authorizationFaultCode })
+  if (sharedRefusal) {
+    setMemberStatus(token, sharedRefusal, 'error')
     return
   }
   if (authorizationFaultMessage) {
@@ -2037,14 +2132,30 @@ async function settleDelegationAuthorization(generation: number, targetUserId: s
   const phase = authorizationOperation.phase.value
   if (phase === 'validation_failed') {
     if (authorizationFaultCode === 'LAST_PLATFORM_ADMIN') setMemberStatus(token, LAST_PLATFORM_ADMIN_MESSAGE, 'error')
-    else setMemberStatus(token, authorizationFaultMessage || ROLE_VERSION_MISMATCH_MESSAGE, 'error')
+    else {
+      setMemberStatus(
+        token,
+        adminAccessRefusalMessage({ code: authorizationFaultCode }) || authorizationFaultMessage || ROLE_VERSION_MISMATCH_MESSAGE,
+        'error',
+      )
+    }
     return
   }
   if (phase === 'forbidden') {
-    setMemberStatus(token, authorizationFaultMessage || AUTHORIZATION_FORBIDDEN_MESSAGE, 'error')
+    setMemberStatus(
+      token,
+      adminAccessRefusalMessage({ code: authorizationFaultCode }) || authorizationFaultMessage || AUTHORIZATION_FORBIDDEN_MESSAGE,
+      'error',
+    )
     return
   }
   if (phase === 'pending' || phase === 'unverified_no_read') {
+    const definite = definiteAuthorizationRefusal(authorizationFaultCode)
+    if (definite) {
+      confirmationReadAgain.value = false
+      setMemberStatus(token, definite, 'error')
+      return
+    }
     await authorizationOperation.lookup()
     await authorizationOperation.whenSettled()
     if (!memberTokenCurrent(token)) return
@@ -2053,7 +2164,11 @@ async function settleDelegationAuthorization(generation: number, targetUserId: s
       return
     }
     confirmationReadAgain.value = true
-    setMemberStatus(token, AUTHORIZATION_PENDING_MESSAGE, 'error')
+    setMemberStatus(
+      token,
+      adminAccessRefusalMessage({ code: authorizationFaultCode }) || AUTHORIZATION_PENDING_MESSAGE,
+      'error',
+    )
     return
   }
   if (phase === 'committed') await publishVerifiedDelegation(generation, targetUserId)
@@ -2487,8 +2602,16 @@ async function rereadRestoredAuthorization(): Promise<void> {
     await publishVerifiedDelegation(token.generation, token.userId)
     return
   }
+  if (currentAuthorizationPhase() !== 'pending' && currentAuthorizationPhase() !== 'unverified_no_read') {
+    restoredReadAgain.value = false
+    return
+  }
   restoredReadAgain.value = true
-  setMemberStatus(token, AUTHORIZATION_PENDING_MESSAGE, 'error')
+  setMemberStatus(
+    token,
+    adminAccessRefusalMessage({ code: boundAuthorizationFaultCode() }) || AUTHORIZATION_PENDING_MESSAGE,
+    'error',
+  )
 }
 
 async function rereadDelegationAuthorization(): Promise<void> {
@@ -2510,7 +2633,11 @@ async function rereadDelegationAuthorization(): Promise<void> {
     return
   }
   confirmationReadAgain.value = true
-  setMemberStatus(token, AUTHORIZATION_PENDING_MESSAGE, 'error')
+  setMemberStatus(
+    token,
+    adminAccessRefusalMessage({ code: boundAuthorizationFaultCode() }) || AUTHORIZATION_PENDING_MESSAGE,
+    'error',
+  )
 }
 
 async function submitDelegationConfirmation(typedText: string): Promise<void> {
@@ -2554,6 +2681,7 @@ async function submitDelegationConfirmation(typedText: string): Promise<void> {
   submittedAuthorization.value = request
   authorizationFaultCode = ''
   authorizationFaultMessage = ''
+  beginAuthorizationFaultScope()
   claimMemberBusy(token)
   try {
     await authorizationOperation.confirm()
@@ -2564,10 +2692,12 @@ async function submitDelegationConfirmation(typedText: string): Promise<void> {
     releaseMemberBusy(token)
     if (confirmationSubmission.value?.token === confirmation.token) {
       const phase = currentAuthorizationPhase()
-      const unresolved = phase === 'pending'
+      const unresolved = !definiteAuthorizationRefusal(boundAuthorizationFaultCode()) && (
+        phase === 'pending'
         || phase === 'committing'
         || phase === 'unverified_no_read'
         || (phase === 'committed' && !authorizationOperation.verified.value)
+      )
       confirmationSubmission.value = { token: confirmation.token, phase: unresolved ? 'pending' : 'completed' }
     }
   }

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App } from 'vue'
+import type { LocationQuery } from 'vue-router'
 import DingTalkAuthCallbackView from '../src/views/DingTalkAuthCallbackView.vue'
 import { DINGTALK_CALLBACK_FAILURE_CODES } from '../src/utils/dingtalkLoginErrors'
 
@@ -12,12 +13,7 @@ const loadProductFeaturesMock = vi.fn()
 const resolveHomePathMock = vi.fn(() => '/attendance')
 const replaceMock = vi.fn(() => Promise.resolve())
 
-const routeState = {
-  query: {
-    code: 'auth-code',
-    state: 'state-1',
-  },
-}
+const routeState: { query: LocationQuery } = { query: {} }
 
 const localeMocks = vi.hoisted(() => ({ isZh: true }))
 vi.mock('../src/composables/useLocale', () => ({
@@ -75,8 +71,7 @@ describe('DingTalkAuthCallbackView', () => {
     replaceMock.mockResolvedValue(undefined)
     getTokenMock.mockReturnValue(null)
     bootstrapSessionMock.mockResolvedValue({ ok: false, status: 401, payload: null })
-    routeState.query.code = 'auth-code'
-    routeState.query.state = 'state-1'
+    routeState.query = { code: 'auth-code', state: 'state-1' }
     localeMocks.isZh = true
 
     container = document.createElement('div')
@@ -90,7 +85,12 @@ describe('DingTalkAuthCallbackView', () => {
     container = null
   })
 
-  it('stores the returned token and redirects to the backend-provided path', async () => {
+  it.each<{ format: string; query: LocationQuery }>([
+    { format: 'DingTalk authCode', query: { authCode: 'auth-code' } },
+    { format: 'legacy code', query: { code: 'auth-code' } },
+    { format: 'matching aliases', query: { authCode: 'auth-code', code: 'auth-code' } },
+  ])('exchanges the $format callback once and redirects to the backend-provided path', async ({ query }) => {
+    routeState.query = { ...query, state: 'state-1' }
     apiFetchMock.mockResolvedValue({
       ok: true,
       status: 200,
@@ -123,10 +123,12 @@ describe('DingTalkAuthCallbackView', () => {
     app.mount(container!)
     await flushUi(6)
 
+    expect(apiFetchMock).toHaveBeenCalledTimes(1)
     expect(apiFetchMock).toHaveBeenCalledWith(
       '/api/auth/dingtalk/callback',
       expect.objectContaining({
         method: 'POST',
+        body: JSON.stringify({ code: 'auth-code', state: 'state-1' }),
         suppressUnauthorizedRedirect: true,
       }),
     )
@@ -135,9 +137,15 @@ describe('DingTalkAuthCallbackView', () => {
     expect(replaceMock).toHaveBeenCalledWith('/workflows')
   })
 
-  it('shows an inline error when the callback is missing the code query param', async () => {
-    routeState.query.code = ''
-    routeState.query.state = ''
+  it.each<{ format: string; query: LocationQuery }>([
+    { format: 'missing code', query: {} },
+    { format: 'blank code', query: { authCode: ' ' } },
+    { format: 'repeated official code', query: { authCode: ['first', 'second'] } },
+    { format: 'repeated legacy code', query: { code: ['first', 'second'] } },
+    { format: 'conflicting aliases', query: { authCode: 'first', code: 'second' } },
+    { format: 'malformed official alias', query: { authCode: null, code: 'second' } },
+  ])('shows the existing inline error without exchanging a $format callback', async ({ query }) => {
+    routeState.query = { ...query, state: 'state-1' }
 
     app = createApp(DingTalkAuthCallbackView)
     app.mount(container!)
@@ -259,6 +267,7 @@ describe('DingTalkAuthCallbackView', () => {
       expect([...DINGTALK_CALLBACK_FAILURE_CODES]).toEqual([
         'ACCOUNT_ACTIVATION_INVALID',
         'ACCOUNT_PENDING_ACTIVATION',
+        'USER_ACCESS_OUTCOME_UNKNOWN',
         'activate_admin_required',
         'activate_commit_incomplete',
         'activate_connection_ambiguous',
@@ -286,6 +295,7 @@ describe('DingTalkAuthCallbackView', () => {
         'strict_connection_ambiguous',
         'unlinked_enabled_local_user',
         'unlinked_local_user',
+        'user_access_busy',
       ])
     })
 
@@ -299,6 +309,7 @@ describe('DingTalkAuthCallbackView', () => {
       ['grant_disabled', 403, true, '该账号的钉钉登录授权已关闭。请联系管理员核查。'],
       ['identity_ambiguous', 409, true, '该钉钉身份对应多个本地账号，无法确定要登录哪一个。请联系管理员核验。'],
       ['grant_state_unavailable', 503, true, '暂时无法核验钉钉登录授权。请稍后重新发起登录；不要为此更改账号或绑定。'],
+      ['USER_ACCESS_OUTCOME_UNKNOWN', 503, true, '账号激活结果未确认。请先联系管理员核对账号状态，不要直接重新激活。'],
       ['unlinked_enabled_local_user', 403, false, 'This DingTalk account is not linked to a local account that can sign in. Ask an administrator to verify the identity and complete the link.'],
       ['unlinked_local_user', 403, false, 'This DingTalk account is not linked to a local account. Ask an administrator to verify the identity and complete the link.'],
       ['local_user_disabled', 403, false, 'The linked local account cannot sign in right now (it may be disabled or deleted). Ask an administrator to check the account status.'],
@@ -306,6 +317,7 @@ describe('DingTalkAuthCallbackView', () => {
       ['grant_disabled', 403, false, 'DingTalk sign-in has been turned off for this account. Ask an administrator to check it.'],
       ['identity_ambiguous', 409, false, 'This DingTalk identity matches more than one local account, so the account to sign in cannot be determined. Ask an administrator to verify it.'],
       ['grant_state_unavailable', 503, false, 'DingTalk sign-in authorization cannot be verified right now. Start a new sign-in later; do not change accounts or bindings because of this.'],
+      ['USER_ACCESS_OUTCOME_UNKNOWN', 503, false, 'The activation outcome is unknown. Ask an administrator to check the account status before trying again.'],
     ])('shows the fixed guidance for %s (HTTP %i, zh=%s) and never the raw text', async (code, status, isZh, expected) => {
       localeMocks.isZh = isZh
       failWith({ success: false, code, error: `DingTalk account ${PRIVATE_EMAIL} ${PRIVATE_MARKER}` }, status)

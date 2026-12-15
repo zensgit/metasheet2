@@ -1,3 +1,4 @@
+import { readAttendanceWorkingDays } from './attendanceWorkingDays'
 import { reactive, ref, type Ref } from 'vue'
 import {
   calendarPolicyOverridesFromForm,
@@ -161,13 +162,6 @@ function splitNumberList(value?: string): number[] {
 function normalizeOptionalNumber(value: unknown): number | undefined {
   const num = typeof value === 'number' ? value : Number(value)
   return Number.isFinite(num) ? num : undefined
-}
-
-function parseWorkingDaysInput(value: string): number[] {
-  return value
-    .split(',')
-    .map((item) => Number(item.trim()))
-    .filter((item) => Number.isInteger(item) && item >= 0 && item <= 6)
 }
 
 export function useAttendanceAdminConfig({
@@ -569,7 +563,7 @@ export function useAttendanceAdminConfig({
         lateGraceMinutes: Number(ruleForm.lateGraceMinutes) || 0,
         earlyGraceMinutes: Number(ruleForm.earlyGraceMinutes) || 0,
         roundingMinutes: Number(ruleForm.roundingMinutes) || 0,
-        workingDays: parseWorkingDaysInput(ruleForm.workingDays),
+        workingDays: readAttendanceWorkingDays(ruleForm.workingDays, tr),
         orgId: getOrgId(),
       }
       const response = await apiFetchWithTimeout('/api/attendance/rules/default', {

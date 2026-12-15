@@ -255,6 +255,127 @@ describe('RoleManagementView — delete readback', () => {
   })
 })
 
+describe('RoleManagementView — admin refusal codes', () => {
+  async function saveRefusal(status: number, error: Record<string, unknown>): Promise<void> {
+    apiFetchMock.mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (url === '/api/permissions') return jsonResponse({ ok: true, data: PERMISSIONS })
+      if (url === '/api/admin/roles') return jsonResponse(roleCatalog(['stock-prep:read']))
+      if (isRoleMembersGet(url)) return membersResponse()
+      if (init?.method === 'PUT') return jsonResponse({ ok: false, error }, status)
+      throw new Error(`unexpected call ${url}`)
+    })
+    await mountView()
+    clickRole()
+    await flushUi()
+    clickSave()
+    await flushUi()
+  }
+
+  it.each([
+    [
+      'USER_ACCESS_BATCH_CAPACITY_EXCEEDED',
+      409,
+      'This batch is over the account limit',
+      '这次操作涉及的账号数超过单次允许的上限，重试不会成功。请拆分成较小的批次，或联系系统管理员。',
+    ],
+    [
+      'USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED',
+      503,
+      'Batch capacity is not configured',
+      '系统尚未配置批量操作的容量上限，此操作暂不可用，重试不会成功。请联系系统管理员。',
+    ],
+    [
+      'AUTHORIZATION_INPUT_PLAN_STALE',
+      409,
+      'Affected accounts changed while planning',
+      '处理过程中受影响的账号发生了变化，请刷新页面后重试。',
+    ],
+  ] as const)('shows Chinese for %s instead of the English server message', async (code, status, message, expected) => {
+    await saveRefusal(status, { code, message })
+    expect(statusText()).toBe(expected)
+    expect(statusText()).not.toContain(message)
+  })
+
+  it('treats a role write 500 without a known code as an unconfirmed result', async () => {
+    await saveRefusal(500, { message: 'Role write failed' })
+    expect(statusText()).toBe('操作结果未确认，可能已经生效。请先刷新页面核对，再决定是否重试。')
+    expect(statusText()).not.toContain('Role write failed')
+  })
+
+  it('treats a role create 500 without a known code as an unconfirmed result', async () => {
+    apiFetchMock.mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (url === '/api/permissions') return jsonResponse({ ok: true, data: PERMISSIONS })
+      if (url === '/api/admin/roles') return jsonResponse(roleCatalog(['stock-prep:read']))
+      if (isRoleMembersGet(url)) return membersResponse()
+      if (init?.method === 'POST') return jsonResponse({ ok: false, error: { message: 'Role create failed' } }, 500)
+      throw new Error(`unexpected call ${url}`)
+    })
+    await mountView()
+    ;(container?.querySelector('[data-role-new]') as HTMLButtonElement).click()
+    await flushUi()
+    const idInput = container?.querySelector('.admin-page__form-grid input') as HTMLInputElement
+    idInput.value = 'custom_role'
+    idInput.dispatchEvent(new Event('input'))
+    const nameInput = container?.querySelector('[data-role-name-input]') as HTMLInputElement
+    nameInput.value = '自定义角色'
+    nameInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    clickSave()
+    await flushUi()
+    expect(statusText()).toBe('操作结果未确认，可能已经生效。请先刷新页面核对，再决定是否重试。')
+    expect(statusText()).not.toContain('Role create failed')
+  })
+
+  it('treats a role delete 500 without a known code as an unconfirmed result', async () => {
+    apiFetchMock.mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (url === '/api/permissions') return jsonResponse({ ok: true, data: PERMISSIONS })
+      if (url === '/api/admin/roles') return jsonResponse(roleCatalog(['stock-prep:read']))
+      if (isRoleMembersGet(url)) return membersResponse()
+      if (init?.method === 'DELETE') return jsonResponse({ ok: false, error: { message: 'Role delete failed' } }, 502)
+      throw new Error(`unexpected call ${url}`)
+    })
+    await mountView()
+    clickRole()
+    await flushUi()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    try {
+      const button = [...(container?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
+        .find((item) => item.textContent?.trim() === '删除角色')
+      if (!button) throw new Error('delete button not found')
+      button.click()
+    } finally {
+      confirm.mockRestore()
+    }
+    await flushUi()
+    expect(statusText()).toBe('操作结果未确认，可能已经生效。请先刷新页面核对，再决定是否重试。')
+    expect(statusText()).not.toContain('Role delete failed')
+  })
+
+  it('shows the thrown message when a role create request fails before a response', async () => {
+    apiFetchMock.mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (url === '/api/permissions') return jsonResponse({ ok: true, data: PERMISSIONS })
+      if (url === '/api/admin/roles') return jsonResponse(roleCatalog(['stock-prep:read']))
+      if (isRoleMembersGet(url)) return membersResponse()
+      if (init?.method === 'POST') throw new Error('socket closed')
+      throw new Error(`unexpected call ${url}`)
+    })
+    await mountView()
+    ;(container?.querySelector('[data-role-new]') as HTMLButtonElement).click()
+    await flushUi()
+    const idInput = container?.querySelector('.admin-page__form-grid input') as HTMLInputElement
+    idInput.value = 'custom_role'
+    idInput.dispatchEvent(new Event('input'))
+    const nameInput = container?.querySelector('[data-role-name-input]') as HTMLInputElement
+    nameInput.value = '自定义角色'
+    nameInput.dispatchEvent(new Event('input'))
+    await flushUi()
+    clickSave()
+    await flushUi()
+    expect(statusText()).toBe('socket closed')
+    expect(statusText()).not.toContain('可能已经生效')
+  })
+})
+
 describe('RoleManagementView — save reconciliation', () => {
   it('does NOT claim a permission mismatch when it is the post-save RELOAD that failed', async () => {
     let rolesReads = 0

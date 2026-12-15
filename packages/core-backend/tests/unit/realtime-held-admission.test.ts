@@ -602,7 +602,7 @@ describe('switch off, read undecidable, record editing: a handshake waits and is
     expect(s.adapter.heldHandshakeCount()).toBe(0)
     // It is an ordinary baseline connection now.
     const synced = once(waiting, 'yjs:message')
-    waiting.emit('yjs:subscribe', { recordId: RECORD })
+    waiting.emit('yjs:subscribe', { recordId: RECORD, protocol: 1, generation: null })
     await synced
   })
 

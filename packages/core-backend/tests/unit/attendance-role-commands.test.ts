@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { deriveUserAccessLockKey, USER_ACCESS_LOCK_NAMESPACE, USER_BATCH_NAMESPACE } from '../../src/auth/user-access-lock'
 import type { AuthorizationInputPlan, AuthorizationInputTx } from '../../src/rbac/authorization-input-lock'
 import { mintAuthorizationInputBrand } from '../../src/rbac/authorization-input-brand'
 
@@ -98,9 +99,26 @@ function profileOf(row: UserRow) {
   }
 }
 
+/** The plan the command handed to the entry: its targets are the users it writes. */
+function plannedTargets(): ReadonlySet<string> {
+  return new Set((mocks.entry.mock.calls[0]?.[0] as AuthorizationInputPlan | undefined)?.userIds ?? [])
+}
+
+/**
+ * The declaration ahead of the world lock: the wait is bounded, the gate is taken, then one key per
+ * subject in key order, exclusive for a written user and shared for the operator, and the timeout
+ * found is restored.
+ */
+function declarationKinds(subjects: readonly string[]): string[] {
+  if (subjects.length === 0) return []
+  const targets = plannedTargets()
+  const keys = [...subjects].sort((a, b) => deriveUserAccessLockKey(a) - deriveUserAccessLockKey(b)).map((id) => (targets.has(id) ? 'user-key' : 'user-shared'))
+  return ['user-wait-bound', 'user-shared', ...keys, 'user-wait-restore']
+}
+
 function lockKinds(roleIds: readonly string[], subjects: readonly string[]): string[] {
   return [
-    'isolation', 'read-timeouts', 'set-timeouts', 'world',
+    'isolation', 'read-timeouts', 'set-timeouts', ...declarationKinds(subjects), 'world',
     ...roleIds.map(() => 'parent'),
     ...subjects.map(() => 'admission'),
     // D21 (Y5a): the access-graph mutex bumps the sorted subjects' version rows before the users rows.
@@ -116,10 +134,11 @@ function expectPrefix(roleIds: readonly string[], subjects: readonly string[], t
   expect(kinds()).toEqual([...lockKinds(roleIds, subjects), 'member-list', ...withBumps])
 }
 
-function expectPlan(intent: 'GRANT_ROLE' | 'REVOKE_ROLE', roleIds: readonly string[], subjects: readonly string[]) {
+function expectPlan(intent: 'GRANT_ROLE' | 'REVOKE_ROLE', roleIds: readonly string[], subjects: readonly string[], targets: readonly string[] = subjects.filter((id) => id !== 'actor')) {
   const plan = mocks.entry.mock.calls[0][0] as AuthorizationInputPlan
+  // The written users are the targets; the operator is named only as a witness unless it is one of them.
   expect(plan).toEqual({
-    intent, roleIds: [...roleIds], userIds: [...subjects], admissionUserIds: [...subjects],
+    intent, roleIds: [...roleIds], userIds: [...targets], admissionUserIds: [...targets],
     witness: { userIds: [...subjects], admissionUserIds: [...subjects] },
   })
   for (const value of [plan, plan.roleIds, plan.userIds, plan.admissionUserIds, plan.witness, plan.witness?.userIds, plan.witness?.admissionUserIds]) {
@@ -129,6 +148,10 @@ function expectPlan(intent: 'GRANT_ROLE' | 'REVOKE_ROLE', roleIds: readonly stri
 }
 
 function expectSubjectLocks(subjects: readonly string[]) {
+  const targets = plannedTargets()
+  const byKey = [...subjects].sort((a, b) => deriveUserAccessLockKey(a) - deriveUserAccessLockKey(b))
+  expect(paramsOf('user-key')).toEqual(byKey.filter((id) => targets.has(id)).map((id) => [USER_ACCESS_LOCK_NAMESPACE, deriveUserAccessLockKey(id)]))
+  expect(paramsOf('user-shared')).toEqual([[USER_BATCH_NAMESPACE, 0], ...byKey.filter((id) => !targets.has(id)).map((id) => [USER_ACCESS_LOCK_NAMESPACE, deriveUserAccessLockKey(id)])])
   expect(paramsOf('admission')).toEqual(subjects.map((id) => [`namespace-admission:${id}`]))
   expect(paramsOf('user-row')).toEqual(subjects.map((id) => [id]))
   // D21 (Y5a): the mutex bumps every locked subject's version row in one sorted statement, after the
@@ -151,6 +174,10 @@ function classify(sql: string): string {
   if (text === "SELECT current_setting('lock_timeout') AS lock_timeout, current_setting('statement_timeout') AS statement_timeout") return 'read-timeouts'
   if (text === "SELECT set_config('lock_timeout', $1, true) AS lock_timeout, set_config('statement_timeout', $2, true) AS statement_timeout") return 'set-timeouts'
   if (text === 'SELECT pg_advisory_xact_lock_shared(20261106, 1)') return 'world'
+  if (text === 'SELECT pg_advisory_xact_lock_shared($1::int4, $2::int4)') return 'user-shared'
+  if (text === 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)') return 'user-key'
+  if (text.startsWith("SELECT setting AS previous, set_config('lock_timeout', LEAST($1::int,")) return 'user-wait-bound'
+  if (text === "SELECT set_config('lock_timeout', $1, true)") return 'user-wait-restore'
   if (text === 'SELECT id::text AS id FROM roles WHERE id = $1::text FOR SHARE') return 'parent'
   if (text === 'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))') return 'admission'
   if (text.includes('activation_status') && text.includes('FOR UPDATE') && text.includes('FROM users') && !text.includes('FROM users u')) return 'user-row'
@@ -202,7 +229,8 @@ function answer(kind: string, params: unknown[]) {
     return row ? rowsOf([profileOf(row)]) : rowsOf([])
   }
   if (kind === 'assign-dml' || kind === 'revoke-dml') return rowsOf((params[0] as string[]).map((user_id) => ({ user_id })))
-  if (kind === 'isolation' || kind === 'set-timeouts' || kind === 'world' || kind === 'role-permissions') return rowsOf([])
+  if (kind === 'user-wait-bound') return rowsOf([{ previous: '0' }])
+  if (kind === 'isolation' || kind === 'set-timeouts' || kind === 'world' || kind === 'user-shared' || kind === 'user-key' || kind === 'user-wait-restore' || kind === 'role-permissions') return rowsOf([])
   throw new Error(`UNANSWERED_SQL ${kind}`)
 }
 
@@ -366,7 +394,7 @@ describe('attendance global role commands through the real authorization-input e
     const userIds = ['b-actor', 'm-user', 'a-user', 'm-user']
     const locked = ['a-user', 'b-actor', 'm-user']
     const result = await assignAttendanceGlobalRolesCommand(commandInput({ actorId: 'b-actor', userIds, includeProfile: true }))
-    expectPlan('GRANT_ROLE', assignParents, locked)
+    expectPlan('GRANT_ROLE', assignParents, locked, locked)
     expectSubjectLocks(locked)
     expect(paramsOf('assign-dml')).toEqual([[['b-actor', 'm-user', 'a-user'], CUSTOM, 'manual']])
     expect(paramsOf('targets')).toEqual([[userIds]])

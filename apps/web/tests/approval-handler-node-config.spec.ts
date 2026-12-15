@@ -232,6 +232,10 @@ describe('Lock-3 handler config surface + inspector tabs', () => {
     expect(section.querySelectorAll('[data-testid="approval-node-operation-policy-row"]')).toHaveLength(1)
     expect(section.querySelector('[data-testid="approval-node-operation-policy-add_reduce_sign"]')).toBeNull()
     expect(section.querySelector('[data-testid="approval-node-operation-policy-return"]')).toBeNull()
+    // Lock-5 §1.3 — no 审批意见 select on a handler: it completes by 办理 (not approve / reject), and
+    // its own comment rule is the 办理意见 checkbox in the handler section.
+    expect(section.querySelector('[data-testid="approval-node-comment-required"]')).toBeNull()
+    expect(section.querySelector('[data-testid="approval-node-comment-required-row"]')).toBeNull()
   })
 
   it('renders the handler roster (exactly HANDLER_ASSIGNEE_SOURCE_KINDS); the mode picker (会签/或签) and 办理意见 opt-in; NO approval-only controls (M7)', () => {
@@ -270,6 +274,16 @@ describe('Lock-3 handler config surface + inspector tabs', () => {
     expect(c.querySelector('[data-testid="approval-node-field-permissions"]')).toBeTruthy()
     // ...but the retired "只读将在后续版本…" not-yet-enforced hint no longer appears (G-13).
     expect(c.querySelector('[data-testid="approval-node-field-readonly-hint"]')).toBeNull()
+  })
+
+  it('explains separate answers and locks all submissions on an independent node', () => {
+    const api = createStubConfigApi({ handler_h: { nodeType: 'handler', assigneeSources: [{ kind: 'static_user', userIds: ['a', 'b'] }], handlerMode: 'all' } })
+    api.approvalNodeEditFor('handler_h')!.handlerWorkMode = 'independent'
+    const c = mountEditorFlat(handlerNode(), DEFAULT_APPROVAL_CAPABILITY_REGISTRY, api)
+    expect(c.textContent).toContain('独立并行办理')
+    const select = c.querySelector('[data-testid="handler-node-mode"]') as HTMLSelectElement
+    expect(select.value).toBe('all')
+    expect(select.disabled).toBe(true)
   })
 
   it('the mode picker writes the handler edit model (会签→或签)', async () => {

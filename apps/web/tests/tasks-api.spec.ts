@@ -19,6 +19,7 @@ import {
   listTaskListEvents,
   listTaskListMembers,
   listTasks,
+  listTaskListItems,
   reopenTask,
 } from '../src/tasks/tasksApi'
 
@@ -95,6 +96,25 @@ describe('listTasks', () => {
   })
 })
 
+describe('visible subtask counts on list reads', () => {
+  const row = { id: 'p', title: 'Parent', status: 'open', completion_mode: 'all', created_by: 'u1', due_at: null }
+
+  it.each([null, { done: -1, total: 2 }, { done: 2, total: 1 }, { done: 1, total: 1.5 }, { total: 1 }])(
+    'rejects invalid progress on either list endpoint (%j)', async (subtask_progress) => {
+      h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [{ ...row, subtask_progress }], total: 1 }))
+      await expect(listTasks('assigned')).resolves.toEqual({ kind: 'error', status: 200 })
+      await expect(listTaskListItems('list')).resolves.toEqual({ kind: 'error', status: 200 })
+    },
+  )
+
+  it('keeps old rows that omit progress as well as counted rows', async () => {
+    const items = [row, { ...row, id: 'new', subtask_progress: { done: 0, total: 3 } }]
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items, total: 2 }))
+    await expect(listTasks('assigned')).resolves.toEqual({ kind: 'ok', items, total: 2 })
+    await expect(listTaskListItems('list')).resolves.toEqual({ kind: 'ok', items, total: 2 })
+  })
+})
+
 describe('getTask', () => {
   // This fixture is the M2 wire shape (what today's backend sends). The parser fills the M3 tree
   // fields with root-task defaults when all three are absent — asserted via `withTreeDefaults`.
@@ -120,6 +140,19 @@ describe('getTask', () => {
       ...over,
     }
   }
+
+  it('guards both requests for a personal completion and sends the locked precondition', async () => {
+    const assertSession = vi.fn()
+    const pending = { version: 4, completionMode: 'all' } as const
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, fullTaskBody({ version: 4 })))
+      .mockResolvedValueOnce(jsonResponse(409, { error: { code: 'PENDING_CHANGED' } }))
+    await getTask('t1', assertSession)
+    await expect(completeTask('t1', { pending, assertSession })).resolves.toEqual({ kind: 'error', status: 409 })
+    expect(h.apiFetch.mock.calls).toEqual([
+      ['/api/tasks/t1', { assertSession }],
+      ['/api/tasks/t1/complete', { method: 'POST', assertSession, body: JSON.stringify({ pending }) }],
+    ])
+  })
 
   it('requests GET /api/tasks/:id (URI-encoded) and resolves ok with the full camelCase task', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, fullTaskBody({ id: 't 1' })))

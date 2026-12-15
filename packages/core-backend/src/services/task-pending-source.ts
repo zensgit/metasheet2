@@ -21,7 +21,7 @@ function requireOrg(viewer: PendingViewer): string {
   return viewer.orgId
 }
 
-function toPendingItem(row: Record<string, string>): PendingItem {
+function toPendingItem(row: PendingItem): PendingItem {
   return {
     source: row.source,
     id: row.id,
@@ -29,6 +29,7 @@ function toPendingItem(row: Record<string, string>): PendingItem {
     href: row.href,
     updatedAt: row.updatedAt,
     ...(row.dueAt ? { dueAt: row.dueAt } : {}),
+    ...(row.dueDate ? { dueDate: row.dueDate, dueTime: row.dueTime } : {}),
   }
 }
 

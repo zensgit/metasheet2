@@ -185,7 +185,8 @@ export type YidaSourceRowBinding = Readonly<{
  * held. Answers a frozen plain verdict (`{ authorized: true }` or `{ authorized: false, code }`); this service
  * maps it to its own fixed codes and never inspects anything else about it.
  */
-export type YidaSourceBindingReauthorizer = (trx: Queryable, actor: Readonly<Context>, binding: YidaSourceRowBinding) => Promise<unknown>
+export type YidaSourceBindingReauthorizer = (trx: Queryable, actor: Readonly<Context>, binding: YidaSourceRowBinding,
+  operationId?: string) => Promise<unknown>
 export type YidaSendAuthoritySelection = Readonly<{
   tenantId: string; workspaceId: null; ownerId: string; operationId: string; rowKey: string
   targetRef: string; targetRevision: 'evidence-1'; planRevision: string
@@ -236,6 +237,8 @@ type Dependencies = {
   unboundTestTargetRefs?: ReadonlySet<string>
   // D21 (§7.2): re-authorizes a BOUND row inside approve() / persistAdmission(); never consulted for an unbound row.
   // Absent = every bound row is refused (fail closed); the host runtime always wires it (yida-owner-runtime.ts).
+  checkSetting?: (trx: Queryable, actor: Readonly<Context>, targetRef: string, operationId: string,
+    binding?: YidaSourceRowBinding | null) => Promise<boolean>
   reauthorizeSourceBinding?: YidaSourceBindingReauthorizer
 }
 // A multi-target transaction names its target: explicitly (draft/preview/approve) or through the
@@ -262,6 +265,7 @@ export type YidaSendExecutionDependencies = Omit<Dependencies, 'primitives'> & {
 type ApprovalResult = YidaSendApprovalMetadata & Readonly<{ reused: boolean }>
 type ExecutionAnchor = Readonly<{
   grantId: string; admissionId: string; submissionId: string; ledgerId: string; grant: Readonly<Row>
+  retrySubmissionId?: string
 }>
 export type YidaSendExecutionHandle = Readonly<{
   context: Readonly<Context & { ownerId: string }>
@@ -269,10 +273,11 @@ export type YidaSendExecutionHandle = Readonly<{
   credentialBinding: YidaExecutionCredentialBinding
   resolveExecutionSnapshot(identity: unknown, options?: unknown): Promise<Readonly<Row>>
   loadCredential(binding: unknown, options?: unknown): Promise<YidaExecutionCredentialBinding & Readonly<{ appKey: string; appSecret: string }>>
+  closeForTokenFailure?(): Promise<void>
   close(): void
 }>
 
-function createApprovalInternals({ database, security, context, primitives, multiTarget, sheetSource, unboundTestTargetRefs, reauthorizeSourceBinding }: Dependencies,
+function createApprovalInternals({ database, security, context, primitives, multiTarget, sheetSource, unboundTestTargetRefs, reauthorizeSourceBinding, checkSetting }: Dependencies,
   executionPrimitives?: YidaSendExecutionPrimitives) {
   const multi = multiTarget === true
   const sheetSourceOnly = !multi && sheetSource === true
@@ -361,7 +366,10 @@ function createApprovalInternals({ database, security, context, primitives, mult
     if (selected.sourceBinding === null) return
     if (typeof reauthorizeSourceBinding !== 'function' || types.isProxy(reauthorizeSourceBinding)) fail('UNAVAILABLE')
     let verdict: unknown
-    try { verdict = await reauthorizeSourceBinding(trx, fixed, selected.sourceBinding) } catch { fail('UNAVAILABLE') }
+    try {
+      verdict = checkSetting ? await reauthorizeSourceBinding(trx, fixed, selected.sourceBinding, selected.operationId)
+        : await reauthorizeSourceBinding(trx, fixed, selected.sourceBinding)
+    } catch { fail('UNAVAILABLE') }
     assertReauthorizationVerdict(verdict)
   }
   function assertReauthorizationVerdict(verdict: unknown) {
@@ -487,6 +495,7 @@ function createApprovalInternals({ database, security, context, primitives, mult
       if (typeof rowBinding.keyValue !== 'string' || !rowBinding.keyValue) fail('UNAVAILABLE')
     }
     canonical(selected)
+    if (checkSetting && !await checkSetting(trx, fixed, targetRef, operationId, selected.sourceBinding)) fail('CONFLICT')
     // Preserve the original object's private port brand for the digest call.
     return selected
   }
@@ -640,11 +649,50 @@ function createApprovalInternals({ database, security, context, primitives, mult
     return Object.freeze(Object.fromEntries(GRANT_ANCHOR_KEYS.map(key => [key,
       key === 'approved_at_ms' || key === 'expires_at_ms' ? millis(row[key]) : row[key]])))
   }
-  async function persistAdmission(input: unknown): Promise<{ approval: ApprovalResult; anchor: ExecutionAnchor | null }> {
-    const parsed = record(input, ['grantId', 'submissionId']), grantId = id(parsed.grantId), submissionId = id(parsed.submissionId)
+  // #7251. An absent event (including a pre-migration installation) never means
+  // "safe to try again". The locked target and grant serialize both event writers.
+  async function retryInstalled(trx: Queryable) {
+    if (!multi) return false
+    const available = await trx.query("SELECT to_regclass('integration_yida_send_retry_events') IS NOT NULL AS installed")
+    return available.rows[0]?.installed === true
+  }
+  async function retryHistory(trx: Queryable, admission: Row) {
+    if (!await retryInstalled(trx)) return null
+    const result = await trx.query(`SELECT event, submission_id, actor_id FROM integration_yida_send_retry_events
+      WHERE admission_id = $1`, [admission.id])
+    if (!result.rows.length) return null
+    const failure = result.rows.find(item => item.event === 'token_failed')
+    const retry = result.rows.find(item => item.event === 'retry_authorized')
+    if (!failure || failure.submission_id !== admission.submission_id || result.rows.length !== (retry ? 2 : 1)
+      || result.rows.some(item => item.actor_id !== fixed.actorId)
+      || retry?.submission_id === admission.submission_id) fail('UNAVAILABLE')
+    return { retrySubmissionId: retry ? id(retry.submission_id) : null }
+  }
+  async function recordRetryEvent(trx: Queryable, admission: Row, event: 'token_failed' | 'retry_authorized', submissionId: string) {
+    const result = await trx.query(`INSERT INTO integration_yida_send_retry_events
+      (admission_id, event, predecessor, submission_id, actor_id) VALUES ($1, $2, $3, $4, $5)
+      RETURNING admission_id, event, submission_id, actor_id`,
+    [admission.id, event, event === 'retry_authorized' ? 'token_failed' : null, submissionId, fixed.actorId])
+    if (result.rows.length !== 1 || result.rows[0].admission_id !== admission.id || result.rows[0].event !== event
+      || result.rows[0].submission_id !== submissionId || result.rows[0].actor_id !== fixed.actorId) fail('UNAVAILABLE')
+  }
+  async function persistAdmission(input: unknown, execution = false): Promise<{ approval: ApprovalResult; anchor: ExecutionAnchor | null }> {
+    const keys = ['grantId', 'submissionId']
+    const parsed = record(input, execution && multi ? [...keys, 'retryConfirmed'] : keys, keys)
+    const grantId = id(parsed.grantId), submissionId = id(parsed.submissionId)
+    const retry = Object.hasOwn(parsed, 'retryConfirmed')
+    if (retry && parsed.retryConfirmed !== true) fail('INPUT')
     return transaction(async (trx, targetRef, bound, slot) => {
       const row = await grant(trx, targetRef, grantId), state = await facts(trx, row)
-      if (state.admission) {
+      if (retry) {
+        if (!state.admission || state.admission.submission_id === submissionId) fail('CONFLICT')
+        const history = await retryHistory(trx, state.admission)
+        if (!history) fail('CONFLICT')
+        if (history.retrySubmissionId !== null) {
+          if (history.retrySubmissionId !== submissionId) fail('CONFLICT')
+          return { approval: Object.freeze({ ...await metadata(trx, row), reused: true }), anchor: null }
+        }
+      } else if (state.admission) {
         if (state.admission.submission_id !== submissionId) fail('CONFLICT')
         // Historical observation only: never re-resolve or release a second permit.
         return { approval: Object.freeze({ ...await metadata(trx, row), reused: true }), anchor: null }
@@ -671,11 +719,23 @@ function createApprovalInternals({ database, security, context, primitives, mult
         payloadDigest: executionDigest, intent: 'create',
         sourceRecordDigest: selected.sourceRecordDigest, creationIdentityDigest: selected.creationIdentityDigest,
         sourceBinding: selected.sourceBinding })
-      if (prepared.reused !== false) fail('CONFLICT')
+      // Only a separately confirmed retry must find the exact existing snapshot. An
+      // ordinary admission still refuses every reuse, including an orphan prepared row.
+      if (prepared.reused !== retry) fail('CONFLICT')
       const ledger = prepared.record
       if (!ledger || ledger.tenantId !== fixed.tenantId || ledger.workspaceId !== null || ledger.ownerId !== fixed.actorId
         || ledger.operationId !== row.operation_id || ledger.rowKey !== row.row_key || ledger.intent !== 'create'
         || ledger.status !== 'prepared') fail('UNAVAILABLE')
+      if (retry) {
+        if (!state.admission || state.admission.ledger_id !== ledger.id) fail('CONFLICT')
+        await delivery(trx, row, state.admission, 'prepared')
+        if (await now(trx) >= millis(row.expires_at_ms)) fail('EXPIRED')
+        await recordRetryEvent(trx, state.admission, 'retry_authorized', submissionId)
+        const approval = Object.freeze({ ...await metadata(trx, row), reused: false })
+        return { approval, anchor: Object.freeze({ grantId, grant: grantAnchor(row),
+          admissionId: id(state.admission.id), ledgerId: id(state.admission.ledger_id),
+          submissionId: id(state.admission.submission_id), retrySubmissionId: submissionId }) }
+      }
       const admittedAt = await now(trx)
       if (admittedAt >= millis(row.expires_at_ms)) fail('EXPIRED')
       const result = await trx.query(`INSERT INTO integration_yida_send_admissions
@@ -721,7 +781,10 @@ function createApprovalInternals({ database, security, context, primitives, mult
     return transaction(async (trx, targetRef) => {
       const row = await grant(trx, targetRef, grantId), { admission } = await facts(trx, row)
       const ledger = admission ? await delivery(trx, row, admission) : null
-      return Object.freeze({ approval: await metadata(trx, row),
+      const approval = await metadata(trx, row)
+      const retryAvailable = multi && admission && ledger?.status === 'prepared' && !approval.revoked
+        && await now(trx) < approval.expiresAt && (await retryHistory(trx, admission))?.retrySubmissionId === null
+      return Object.freeze({ approval, ...(retryAvailable ? { retryAvailable: true as const } : {}),
         delivery: ledger ? Object.freeze({ id: id(ledger.id), status: ledger.status as string, durable: true as const }) : null })
     }, noCheckpoint, grantSelector(grantId))
   }
@@ -791,10 +854,12 @@ function createApprovalInternals({ database, security, context, primitives, mult
     if (!executionPrimitives?.previewInTransaction) fail('UNAVAILABLE')
     return transaction(async (trx, targetRef, bound) => {
       await assertOperationTarget(trx, bound, operationId)
+      if (checkSetting && !await checkSetting(trx, fixed, targetRef, operationId)) fail('CONFLICT')
       const result = await executionPrimitives.previewInTransaction!(trx, targeted({ operationId, rowKey }, targetRef, bound))
       const view = record(result, ['operationId', 'rowKey', 'planDigest', 'rowPayloadDigest', 'target', 'payload',
         'policy', 'canSend', 'externalWriteAttempted'])
-      const target = record(view.target, ['targetRef', 'identityKind', 'evidenceVersion', 'reviewRef', 'organizationId', 'appType', 'formUuid'])
+      const requiredTargetKeys = ['targetRef', 'identityKind', 'evidenceVersion', 'reviewRef', 'appType', 'formUuid']
+      const target = record(view.target, [...requiredTargetKeys, 'organizationId'], requiredTargetKeys)
       const policy = record(view.policy, ['intent', 'maxAttempts', 'maxTtlMs', 'requiresExplicitConfirmation', 'unknownMustNotRetry'])
       if (!Object.isFrozen(result) || view.operationId !== operationId || view.rowKey !== rowKey
         || view.canSend !== false || view.externalWriteAttempted !== false || target.targetRef !== targetRef
@@ -802,7 +867,8 @@ function createApprovalInternals({ database, security, context, primitives, mult
         || policy.intent !== 'create' || policy.maxAttempts !== 1 || policy.maxTtlMs !== MAX_TTL
         || policy.requiresExplicitConfirmation !== true || policy.unknownMustNotRetry !== true) fail('UNAVAILABLE')
       digest(view.planDigest); digest(view.rowPayloadDigest)
-      for (const key of ['targetRef', 'reviewRef', 'organizationId', 'appType', 'formUuid']) id(target[key])
+      for (const key of ['targetRef', 'reviewRef', 'appType', 'formUuid']) id(target[key])
+      if (Object.hasOwn(target, 'organizationId')) id(target.organizationId)
       if (!view.payload || typeof view.payload !== 'object' || Array.isArray(view.payload)
         || types.isProxy(view.payload) || !Object.isFrozen(view.payload)) fail('UNAVAILABLE')
       canonical(result)
@@ -814,13 +880,14 @@ function createApprovalInternals({ database, security, context, primitives, mult
     if (!executionPrimitives) fail('UNAVAILABLE')
     // No permit exists while BEGIN/prepare/audit/COMMIT is pending, or when the
     // COMMIT response is lost. Historical recovery never recreates a permit.
-    const { approval, anchor } = await persistAdmission(input)
+    const { approval, anchor } = await persistAdmission(input, true)
     if (!anchor || approval.reused) return Object.freeze({ approval, permit: null })
     const permit = Object.freeze({})
     permits.set(permit, anchor)
     return Object.freeze({ approval, permit })
   }
-  async function authenticatedExecution(anchor: ExecutionAnchor, expectedStatus: 'prepared' | 'dispatching', checkpoint: Checkpoint) {
+  async function authenticatedExecution(anchor: ExecutionAnchor, expectedStatus: 'prepared' | 'dispatching',
+    checkpoint: Checkpoint, tokenFailed = false) {
     if (!executionPrimitives) fail('UNAVAILABLE')
     return transaction(async (trx, targetRef, bound) => {
       const row = await checked(checkpoint, () => grant(trx, targetRef, anchor.grantId))
@@ -829,6 +896,8 @@ function createApprovalInternals({ database, security, context, primitives, mult
       const state = await checked(checkpoint, () => facts(trx, row))
       if (!state.admission || state.admission.id !== anchor.admissionId || state.admission.ledger_id !== anchor.ledgerId
         || state.admission.submission_id !== anchor.submissionId) fail('CONFLICT')
+      if (anchor.retrySubmissionId !== undefined
+        && (await retryHistory(trx, state.admission))?.retrySubmissionId !== anchor.retrySubmissionId) fail('CONFLICT')
       if (state.revocation) fail('REVOKED')
       if (await checked(checkpoint, () => now(trx)) >= millis(row.expires_at_ms)) fail('EXPIRED')
       const { selected } = await authenticatedSelection(trx, targetRef, row, checkpoint, bound)
@@ -844,6 +913,10 @@ function createApprovalInternals({ database, security, context, primitives, mult
       }
       await checked(checkpoint, () => delivery(trx, row, state.admission!, expectedStatus))
       if (await checked(checkpoint, () => now(trx)) >= millis(row.expires_at_ms)) fail('EXPIRED')
+      if (tokenFailed) {
+        if (anchor.retrySubmissionId !== undefined || expectedStatus !== 'prepared' || !await retryInstalled(trx)) fail('CONFLICT')
+        await recordRetryEvent(trx, state.admission, 'token_failed', anchor.submissionId)
+      }
       checkpoint()
       return { row, selected, material }
     }, checkpoint, grantSelector(anchor.grantId))
@@ -901,7 +974,16 @@ function createApprovalInternals({ database, security, context, primitives, mult
       finally { if (ownsBusy) busy = false }
     }
     function close() { closed = true }
-    return Object.freeze({ context: executionContext, operation, credentialBinding, resolveExecutionSnapshot, loadCredential, close })
+    async function closeForTokenFailure() {
+      // The runner has settled before its second resolver (and hence before claim).
+      // Consume the local handle synchronously, even if persistence or COMMIT fails.
+      const eligible = !closed && !busy && resolutions === 1 && loads > 0
+      close()
+      if (!eligible) fail('CONFLICT')
+      await authenticatedExecution(anchor, 'prepared', noCheckpoint, true)
+    }
+    return Object.freeze({ context: executionContext, operation, credentialBinding, resolveExecutionSnapshot, loadCredential, close,
+      ...(multi && anchor.retrySubmissionId === undefined ? { closeForTokenFailure } : {}) })
   }
   const approvals = Object.freeze({ approve, inspect, revoke, admit })
   return Object.freeze({ approvals, admitForExecution, takeExecution, observe, prepareDraft, proveDraftTarget, preview })

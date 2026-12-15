@@ -16,6 +16,7 @@
 //   LN-05  ON, ready: the preview says so, the create leg stamps BOTH physical cells, the link is finished by value and
 //          the batch closed; a no-create apply answers no_creates and opens nothing; a later pull's new part is 本次 =
 //          首次 = 第2批 while the batch-1 row keeps 第1批 (E10: never re-stamped)
+//   LN-05b Two allocations a millisecond apart across process-local midnight use consecutive calendar days.
 //   LN-06  ON, installing ⇒ the preview answers the reason; apply / large approve / large chunk refuse 409 with nothing
 //          written and the job untouched
 //   LN-07  ON, _sheet absent or pending ⇒ history_pending, unstamped, no ledger write
@@ -108,7 +109,8 @@ function untouchableStore() {
  * 本次拉取). `bandless`: the host's getFieldId answers no id for the band (the derivation degrades to "no band").
  */
 function mount({ ledger = 'real', band = true, sheet = 'born_empty', bandless = false, computed = false, wrapStore = null, logger } = {}) {
-  const clock = pbKit.createClock('2026-11-08T01:00:00.000Z')
+  // Batch labels use the process-local calendar. Anchor the fixture at 09:00 local in every TZ.
+  const clock = pbKit.createClock(new Date(2026, 10, 8, 9).toISOString())
   const ledgerDb = pbKit.createFakePullBatchDb({ clock })
   const lockEnv = lockKit.createInMemoryProjectWriteLock()
   // ONE database in production: the holder assert reads the lease row inside the ledger's transaction.
@@ -357,7 +359,7 @@ test('LN-05 ON, ready: the create leg stamps both physical cells; finished by va
       assert.deepEqual(again.applied.body.data.pullBatch, { stamped: false, reason: 'no_creates' })
       assert.equal(h.ledgerDb.rows(pbKit.T.batch).length, 1)
       // A later pull with a NEW part: 本次 = 首次 = 第2批 on the new row; the first row is never re-stamped (E10).
-      h.clock.set('2026-11-09T01:00:00.000Z')
+      h.clock.set(new Date(2026, 10, 9, 9).toISOString())
       addSecondPart(h)
       const later = await pull(h)
       assert.equal(later.applied.statusCode, 200, JSON.stringify(later.applied.body))
@@ -375,6 +377,98 @@ test('LN-05 ON, ready: the create leg stamps both physical cells; finished by va
           ...(batchNo === null ? { stamped: false, batchReason: 'no_creates' } : { stamped: true, batchNo, stampedRowCount: added }) })
       }
       assert.deepEqual(observations, expected)
+    })
+  } finally { h.restore() }
+})
+
+test('LN-05b batch labels and ledger days roll over at process-local midnight', async () => {
+  const h = mount()
+  try {
+    await withSwitch('true', async () => {
+      const midnight = new Date(2026, 10, 9)
+      h.clock.set(new Date(midnight.getTime() - 1).toISOString())
+      const first = await pull(h)
+      assert.equal(first.applied.statusCode, 200, JSON.stringify(first.applied.body))
+      assert.equal(first.applied.body.data.pullBatch.label, '第1批（2026-11-08）')
+
+      h.clock.advance(1)
+      addSecondPart(h)
+      const second = await pull(h)
+      assert.equal(second.applied.statusCode, 200, JSON.stringify(second.applied.body))
+      assert.equal(second.applied.body.data.pullBatch.label, '第2批（2026-11-09）')
+      assert.deepEqual(h.ledgerDb.rows(pbKit.T.batch).map((row) => row.display_day), ['2026-11-08', '2026-11-09'])
+    })
+  } finally { h.restore() }
+})
+
+test('a reparented prepared row keeps its values and first batch when the pull routes stamp the new batch', async () => {
+  const h = mount()
+  try {
+    await withSwitch('true', async () => {
+      addSecondPart(h)
+      const first = await pull(h)
+      assert.equal(first.applied.statusCode, 200, JSON.stringify(first.applied.body))
+      assert.equal(first.applied.body.data.pullBatch.batchNo, 1)
+      const old = (await sheetRows(h)).find((row) => row.data[h.physical('componentSourceId')] === 'PART-SYN')
+      const prepCells = {
+        [h.physical('materialType')]: 'synthetic-metal', [h.physical('blankType')]: 'synthetic-bar',
+        [h.physical('demandDate')]: '2028-02-29', [h.physical('leadTimeDays')]: 0,
+      }
+
+      // Add versioned PATCH behaviour to this mount's host fake so a subsequent query sees committed cells.
+      const queryRecords = h.records.queryRecords
+      const patched = new Map()
+      h.records.queryRecords = async (input) => (await queryRecords(input)).map((row) => patched.get(row.id) || row)
+      h.records.patchRecord = async ({ recordId, expectedVersion, changes }) => {
+        const current = (await sheetRows(h)).find((row) => row.id === recordId)
+        assert.ok(current)
+        if (expectedVersion !== undefined) assert.equal(expectedVersion, current.version)
+        const next = { ...current, version: current.version + 1, data: { ...current.data, ...changes } }
+        patched.set(recordId, next)
+        return next
+      }
+      h.records.replaceStockPreparationRecord = async ({ sheetId, predecessorId, expectedVersion, predecessorChanges, data }) => {
+        await h.records.patchRecord({ recordId: predecessorId, expectedVersion, changes: predecessorChanges })
+        return h.records.createRecord({ sheetId, data })
+      }
+      await h.records.patchRecord({ recordId: old.id, changes: prepCells })
+
+      const read = h.source.adapter.read
+      h.source.adapter.read = async (input) => {
+        const result = await read(input)
+        if (input.object === 'DN_PDM_OrderDetailInfo') {
+          result.records = result.records.filter((row) => row.part_id !== 'PART-SYN').map((row) => ({ ...row, quantity: '2' }))
+        }
+        if (input.object === 'DN_PDM_BomHeadInfo' && input.filters.part_id === 'PART-SYN2') {
+          result.records.push({ part_id: 'PART-SYN2', bom_id: 'BOM-SYN2', SysVer: 'V1', bom_able: true })
+        }
+        if (input.object === 'DN_PDM_BomDetailsInfo' && input.filters.bom_pid === 'BOM-SYN2') {
+          result.records.push({ bom_pid: 'BOM-SYN2', part_id: 'PART-SYN', Bom_ExAttr1: '1' })
+        }
+        return result
+      }
+      const next = await pull(h)
+      assert.equal(next.applied.statusCode, 200, JSON.stringify(next.applied.body))
+      assert.equal(next.applied.body.data.pullBatch.batchNo, 2)
+      const parts = (await sheetRows(h)).filter((row) => row.data[h.physical('componentSourceId')] === 'PART-SYN')
+      assert.equal(parts.length, 2)
+      const archived = parts.find((row) => row.id === old.id).data
+      const successor = parts.find((row) => row.id !== old.id).data
+      assert.equal(archived[h.physical('active')], false)
+      assert.match(archived[h.physical('pullBatch')], /^第1批/)
+      assert.equal(successor[h.physical('active')], true)
+      assert.match(successor[h.physical('pullBatch')], /^第2批/)
+      assert.equal(successor[h.physical('firstPullBatch')], archived[h.physical('firstPullBatch')])
+      for (const [fieldId, value] of Object.entries(prepCells)) {
+        assert.equal(successor[fieldId], value)
+        assert.equal(archived[fieldId], value)
+      }
+      assert.equal(successor[h.physical('stockPreparationStatus')], undefined)
+
+      const replay = await pull(h)
+      assert.equal(replay.applied.statusCode, 200, JSON.stringify(replay.applied.body))
+      assert.deepEqual(replay.applied.body.data.pullBatch, { stamped: false, reason: 'no_creates' })
+      assert.equal(h.ledgerDb.rows(pbKit.T.batch).length, 2)
     })
   } finally { h.restore() }
 })

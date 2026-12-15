@@ -86,6 +86,7 @@ on:
       - 'apps/web/tests/elearning-practice-client.spec.ts'
       - 'apps/web/tests/elearning-practice-learner.spec.ts'
       - 'apps/web/tests/elearning-title-admin.spec.ts'
+      - 'apps/web/tests/elearning-session-fetch-callsites.spec.ts'
       - '.github/workflows/elearning-web-guard.yml'
 
 jobs:
@@ -161,4 +162,5 @@ jobs:
             tests/elearning-practice-client.spec.ts \
             tests/elearning-practice-learner.spec.ts \
             tests/elearning-title-admin.spec.ts \
+            tests/elearning-session-fetch-callsites.spec.ts \
             --reporter=dot

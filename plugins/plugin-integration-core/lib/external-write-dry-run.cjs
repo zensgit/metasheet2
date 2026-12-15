@@ -56,6 +56,14 @@ const SAFE_WRITE_ERROR_CODES = new Set([
   // write-source built without its probe, is a TARGET fact, not an opaque WRITE_FAILED.
   'METASHEET_MULTITABLE_STOCK_PREP_GOVERNED_SHEET',
   'STOCK_PREP_GOVERNED_SHEET_PROBE_UNWIRED',
+  // D2 (R-96 switch-on precondition): the write-source's fenced update of a stock-prep target found the row moved
+  // between its read and its write — a RETRYABLE row fact (the row was not written), not an opaque WRITE_FAILED.
+  'METASHEET_MULTITABLE_VERSION_CONFLICT',
+  // D2 round 2: an unreadable row version (NOT retryable, F5); a registered stock-prep sheet whose machine write-back
+  // columns could not be resolved from its binding, and a lookup key that IS one (F0) — refused before any row IO.
+  'METASHEET_MULTITABLE_VERSION_UNREADABLE',
+  'METASHEET_MULTITABLE_MACHINE_COLUMNS_UNRESOLVED',
+  'METASHEET_MULTITABLE_MACHINE_COLUMN_KEY_REFUSED',
   'DATA_SOURCE_BRIDGE_CONFIG_ERROR',
   'DATA_SOURCE_GENERIC_QUERY_DISABLED_REQUIRED',
   'DATA_SOURCE_NOT_C6_WRITE_TARGET',
@@ -573,6 +581,39 @@ function classifyExisting({ existingRows, targetRecord, writableFields }) {
   return allEqual ? 'skip' : 'update'
 }
 
+// D2 round 2 (F3): the fields the value diff compares — the writable fields, minus those the write-source names as
+// machine write-back columns (`machineColumnDiffExclusions`, optional: only the multitable write-source has it).
+async function valueDiffFields(dataSourceWrites, targetConfig) {
+  if (!dataSourceWrites || typeof dataSourceWrites.machineColumnDiffExclusions !== 'function') return targetConfig.writableFields
+  const excluded = await dataSourceWrites.machineColumnDiffExclusions(targetConfig.dataSourceId, targetConfig.object, targetConfig.writableFields.slice())
+  if (!Array.isArray(excluded) || excluded.length === 0) return targetConfig.writableFields
+  const skip = new Set(excluded)
+  return targetConfig.writableFields.filter((field) => !skip.has(field))
+}
+
+// T-77 incremental review P2 (round 2): the write-source's preview runs the write's own per-object checks, and a target
+// misconfiguration it finds (a human-owned KEY field; ownership metadata it cannot verify) refuses the WHOLE plan — in
+// the dry-run no token is minted, in the apply's re-plan nothing is written — instead of a row the preview would call a
+// skip. Those guard errors carry no HTTP status, so they are re-thrown as a typed refusal under their OWN code (409 /
+// 503, values-free details: the object key and logical field names or the reason). Any other error passes unchanged.
+const PREVIEW_WRITE_REFUSAL_STATUS = Object.freeze({
+  METASHEET_MULTITABLE_OWNERSHIP_PROTECTED_KEY_FIELD: 409,
+  METASHEET_MULTITABLE_OWNERSHIP_UNVERIFIED: 503,
+})
+
+function previewWriteRefusal(error) {
+  if (!error || Number.isInteger(error.status)) return error
+  const code = typeof error.code === 'string' ? error.code : null
+  const status = code && Object.prototype.hasOwnProperty.call(PREVIEW_WRITE_REFUSAL_STATUS, code) ? PREVIEW_WRITE_REFUSAL_STATUS[code] : null
+  if (!status) return error
+  const details = isPlainObject(error.details) ? error.details : {}
+  return new ExternalWriteDryRunError(status, code, 'C6 write target refuses this plan (target configuration)', {
+    ...(typeof details.object === 'string' ? { object: details.object } : {}),
+    ...(Array.isArray(details.fields) ? { fields: details.fields.filter((field) => typeof field === 'string') } : {}),
+    ...(typeof details.reason === 'string' ? { reason: details.reason } : {}),
+  })
+}
+
 async function readSourceRows({ sourceAdapter, object, maxRows, filters }) {
   const records = []
   let cursor = null
@@ -785,6 +826,20 @@ async function computeExternalWritePlan(input = {}) {
   const planRows = []
   const policy = plannerWritePolicy(targetConfig, configuredAcceptancePolicy)
 
+  // D2 round 2 (F3): the writable fields that name a machine write-back column of a stock-prep target (only the
+  // multitable write-source answers, from what its `test()` resolved above) stay OUT of the value diff: the generic
+  // writer strips them anyway, so a difference there alone would plan an update that writes nothing — every run
+  // (churn, a version bump each apply). Every other target answers nothing and the diff is byte-identical.
+  const diffFields = await valueDiffFields(dataSourceWrites, targetConfig)
+  // T-77 review P2 (incremental round): a planned add or update whose payload the write-source would reduce to its key
+  // — after stripping the human-owned (manually kept) columns AND the machine write-back columns — is not written by
+  // the apply (insertRows / updateRows report it as machineColumnsOnlySkipped). The preview asks the write-source
+  // itself (`previewWriteSkip`: the very projection the write applies, not a second copy here), so it counts such a
+  // row as a skip, never as an add or update, and the confirmation token is minted on the counts the apply reports.
+  // Asked only when some writable field is a machine column (only a stock-prep multitable target); every other
+  // target makes no call and is byte-identical.
+  const asksWriteSkip = typeof dataSourceWrites.previewWriteSkip === 'function' &&
+    targetConfig.writableFields.some((field) => !diffFields.includes(field))
   const seenTargetKeyIdentities = new Set()
   for (const sourceRecord of sourceRead.records) {
     const transformed = transformRecord(sourceRecord, pipeline.fieldMappings || [])
@@ -837,12 +892,25 @@ async function computeExternalWritePlan(input = {}) {
       input.dataSourceOwnerPrincipal,
     )
     const existingRows = Array.isArray(lookup && lookup.data) ? lookup.data : []
-    const decision = classifyExisting({
+    const writeRow = writeRowFromRecord(transformed.value, targetConfig)
+    let decision = classifyExisting({
       existingRows,
       targetRecord: transformed.value,
-      writableFields: targetConfig.writableFields,
+      writableFields: diffFields,
     })
-    const writeRow = writeRowFromRecord(transformed.value, targetConfig)
+    let machineOnly = false
+    if (asksWriteSkip && (decision === 'add' || decision === 'update')) {
+      let skipReason
+      try {
+        skipReason = await dataSourceWrites.previewWriteSkip(targetConfig.dataSourceId, targetConfig.object, writeRow, policy)
+      } catch (error) {
+        throw previewWriteRefusal(error)
+      }
+      if (skipReason === 'machine_writeback_columns_only') {
+        decision = 'skip'
+        machineOnly = true
+      }
+    }
     counts[decision] += 1
     counts.planned += 1
     if (decision === 'held') rowErrorTypes.push('ambiguous_target_key')
@@ -854,6 +922,7 @@ async function computeExternalWritePlan(input = {}) {
     })
     rowFingerprints.push({
       status: decision,
+      ...(machineOnly ? { reason: 'machine_writeback_columns_only' } : {}),
       key: keyFingerprint,
       target: hashJson({
         key,
@@ -1158,22 +1227,53 @@ async function applyExternalWrite(input = {}) {
         throw createInjectedRowFailure()
       }
       if (row.decision === 'add') {
-        await plan.dataSourceWrites.insertRows(
+        const inserted = await plan.dataSourceWrites.insertRows(
           plan.targetConfig.dataSourceId,
           plan.targetConfig.object,
           [row.row],
           plan.policy,
           input.dataSourceOwnerPrincipal,
         )
+        // T-77 review P2: the multitable write-source inserted nothing for this row (after the machine write-back
+        // columns of a stock-prep target were stripped, only its key was left): a skip, not a write — as for update.
+        if (isPlainObject(inserted) && inserted.machineColumnsOnlySkipped === 1 &&
+            Array.isArray(inserted.data) && inserted.data.length === 0) {
+          counts.skip += 1
+          provenanceEvents.push(provenanceEvent({
+            pipeline: plan.pipeline,
+            revision: plan.revision,
+            runId,
+            targetKind: plan.targetConfig.kind,
+            row,
+            eventType: 'target_write_succeeded',
+            attrs: { decision: 'skip', writePerformed: false },
+          }))
+          continue
+        }
         counts.add += 1
       } else if (row.decision === 'update') {
-        await plan.dataSourceWrites.updateRows(
+        const updated = await plan.dataSourceWrites.updateRows(
           plan.targetConfig.dataSourceId,
           plan.targetConfig.object,
           [row.row],
           plan.policy,
           input.dataSourceOwnerPrincipal,
         )
+        // D2 round 2 (F3): the multitable write-source sent nothing for this row (its only change was a machine
+        // write-back column of a stock-prep target): a skip, not a write.
+        if (isPlainObject(updated) && updated.machineColumnsOnlySkipped === 1 && updated.rowCount === 0) {
+          counts.skip += 1
+          provenanceEvents.push(provenanceEvent({
+            pipeline: plan.pipeline,
+            revision: plan.revision,
+            runId,
+            targetKind: plan.targetConfig.kind,
+            row,
+            eventType: 'target_write_succeeded',
+            attrs: { decision: 'skip', writePerformed: false },
+          }))
+          continue
+        }
         counts.update += 1
       } else {
         counts.held += 1

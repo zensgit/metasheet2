@@ -10,6 +10,7 @@
     :rows-filtered="rowsFiltered === true && rowsTruncated !== true"
     :rows-searched="rowsSearched"
     :can-manage="true"
+    :identity-holds="identityHolds"
     :reload="reload"
     flat-testid="tasks-list"
     row-testid="tasks-list-item"
@@ -41,6 +42,7 @@ import TaskGroupBoard from './TaskGroupBoard.vue'
 import { listUserGroupItems, listUserGroups, type TaskGroup, type TaskListItem, type TaskPlacement } from '../../tasks/tasksApi'
 
 const props = defineProps<{
+  identityHolds: () => boolean
   /** The assigned view's rows, in the server's order. */
   items: TaskListItem[]
   /** TasksView's quiet re-read of the assigned view's rows. */
@@ -90,7 +92,7 @@ async function loadGroups(options: { quiet?: boolean } = {}): Promise<void> {
   const mine = groupsGeneration
   if (!options.quiet) groupsResult.value = { kind: 'loading' }
   const result = await listUserGroups()
-  if (mine !== groupsGeneration) return
+  if (mine !== groupsGeneration || !props.identityHolds()) return
   groupsResult.value =
     result.kind === 'ok' ? { kind: 'ok', groups: result.items, truncated: result.items.length < result.total } : { kind: 'unavailable' }
 }
@@ -99,8 +101,9 @@ async function loadPlacements(options: { quiet?: boolean } = {}): Promise<void> 
   placementsGeneration += 1
   const mine = placementsGeneration
   if (!options.quiet) placementsResult.value = { kind: 'loading' }
-  const result = await listUserGroupItems({ isSuperseded: () => mine !== placementsGeneration })
-  if (mine !== placementsGeneration) return
+  const isSuperseded = () => mine !== placementsGeneration || !props.identityHolds()
+  const result = await listUserGroupItems({ isSuperseded })
+  if (isSuperseded()) return
   placementsResult.value =
     result.kind === 'ok'
       ? { kind: 'ok', placements: result.items, truncated: result.items.length < result.total }

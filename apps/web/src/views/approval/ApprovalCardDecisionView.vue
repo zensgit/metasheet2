@@ -133,7 +133,7 @@ import {
 import { useAuth } from '../../composables/useAuth'
 import { readAuthSessionSignature } from '../../composables/authPrincipal'
 import { useLocale } from '../../composables/useLocale'
-import { isNetworkUnavailableError } from '../../utils/networkErrors'
+import { isGatewayInterferenceError, isNetworkUnavailableError } from '../../utils/networkErrors'
 import { CARD_EN, CARD_ZH, type CardOwnErrorKey } from './approvalCardDecisionLabels'
 
 const route = useRoute()
@@ -211,7 +211,10 @@ function cardErrorOf(error: unknown): ApprovalCardActionError | null {
 
 function outcomeMayBeUnknown(error: unknown, cardError: ApprovalCardActionError | null): boolean {
   const status = cardError?.status ?? 0
-  return isNetworkUnavailableError(error) || error instanceof UnreadableApprovalCardSummary
+  // A gateway-intercepted request (#6867: reset, or the server's answer replaced by a gateway page)
+  // never delivered a readable answer either, so the service may still have committed it.
+  return isNetworkUnavailableError(error) || isGatewayInterferenceError(error)
+    || error instanceof UnreadableApprovalCardSummary
     || status === 408 || status >= 500
 }
 

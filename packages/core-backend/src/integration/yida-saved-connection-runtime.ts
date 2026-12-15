@@ -1,29 +1,36 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { types } from 'node:util'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { getEncryptionMaterialIssues } from '../security/encrypted-secrets'
 import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
-import type { YidaInitializationDatabase } from './yida-initialization-bootstrap'
+import { YidaInitializationError, type YidaInitializationDatabase } from './yida-initialization-bootstrap'
 import { getYidaSealMaterialIssues } from './yida-initialization-runtime'
 
 // YiDa saved connections (issue #7066). After a read-only 测试连接 that read the form fields, the anchor owner may
 // save the four credential values as a named connection of ONE YiDa application; the next form of that application
 // is then tested and saved with the connection id only. The material is encrypted here, on the server, and never
-// leaves it: every reply carries the id, the name, appType, organizationId and two masked hints.
+// leaves it: every reply carries the id, the name, appType, organizationId (only when saved with one) and two masked hints.
 //
 // Not a send authority and no network: this runtime only reads and writes its own table. Sealing a target still
 // copies the material into that target's own generation-1 record; sending keeps its own switch and approvals.
 // Default OFF: INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED (exact 'true'), read before any DB work.
 export type YidaSavedConnectionActor = Readonly<{ actorId: string; tenantId: string; workspaceId: null }>
 export type YidaSavedConnectionMaterial = Readonly<{ appKey: string; appSecret: string; systemToken: string; userId: string }>
+// R-107 (2026-12-04 revision): the DingTalk organization is optional. A connection saved without one has no
+// organizationId key (stored as SQL NULL, never '' or a default organization) and keeps it that way: 更换 never
+// touches the organization, so a sealed target fed from it keeps exactly the evidence it was sealed with.
 export type YidaSavedConnectionSummary = Readonly<{
-  connectionId: string; name: string; appType: string; organizationId: string
+  connectionId: string; name: string; appType: string; organizationId?: string
   appKeyHint: string; executorHint: string; version: number
 }>
 export type YidaSavedConnectionResolved = Readonly<{
-  connectionId: string; appType: string; organizationId: string; version: number; material: YidaSavedConnectionMaterial
+  connectionId: string; appType: string; organizationId?: string; version: number; material: YidaSavedConnectionMaterial
 }>
 export type YidaSavedConnectionSecurity = { encrypt(value: string): Promise<string>; decrypt(value: string): Promise<string> }
+// Host-only writer. The initialization runtime supplies authenticated slot-1 data in its own transaction.
+export type YidaInitializedConnectionWriter = (trx: Queryable, actor: YidaSavedConnectionActor, source: Readonly<{
+  targetRef: string; name: string; appType: string; organizationId?: string; material: YidaSavedConnectionMaterial
+}>) => Promise<YidaSavedConnectionSummary>
 export type YidaSavedConnectionRuntimeDependencies = {
   database: YidaInitializationDatabase
   security: YidaSavedConnectionSecurity
@@ -111,9 +118,10 @@ export function maskYidaSavedConnectionHint(value: string): string {
 function summary(row: Row, tenantId: string): YidaSavedConnectionSummary {
   try {
     if (row.tenant_id !== tenantId || row.status !== 'active') fail('UNAVAILABLE')
+    // Only SQL NULL means "saved without an organization"; '' or a missing column is a broken row.
     return Object.freeze({ connectionId: uuid(row.connection_id), name: name(row.name), appType: appType(row.app_type),
-      organizationId: id(row.organization_id), appKeyHint: id(row.app_key_hint), executorHint: id(row.executor_hint),
-      version: version(row.version) })
+      ...(row.organization_id === null ? {} : { organizationId: id(row.organization_id) }),
+      appKeyHint: id(row.app_key_hint), executorHint: id(row.executor_hint), version: version(row.version) })
   } catch { fail('UNAVAILABLE') }
 }
 type Envelope = { purpose: string; schemaVersion: number; connectionId: string; tenantId: string; appType: string; version: number; material: YidaSavedConnectionMaterial }
@@ -155,8 +163,8 @@ export function createYidaSavedConnectionResolver(security: YidaSavedConnectionS
       if (row.status !== 'active') return null
       const shown = summary(row, tenantId)
       const material = await unseal(security, row)
-      return Object.freeze({ connectionId: shown.connectionId, appType: shown.appType, organizationId: shown.organizationId,
-        version: shown.version, material })
+      return Object.freeze({ connectionId: shown.connectionId, appType: shown.appType,
+        ...(shown.organizationId === undefined ? {} : { organizationId: shown.organizationId }), version: shown.version, material })
     } catch (error) { closeError(error) }
   }
 }
@@ -182,6 +190,18 @@ function captureActor(value: unknown): YidaSavedConnectionActor {
 }
 function isUniqueViolation(error: unknown): boolean {
   return !!error && typeof error === 'object' && !types.isProxy(error) && Object.getOwnPropertyDescriptor(error, 'code')?.value === '23505'
+}
+
+// One durable import per immutable slot-1 target. UUIDv8 keeps these ids disjoint from ordinary
+// randomUUID() connections. A revoke leaves the same primary key reserved even after erasing the material.
+function initializedConnectionId(actor: YidaSavedConnectionActor, targetRef: string): string {
+  const bytes = createHash('sha256').update(JSON.stringify([
+    'yida-initialized-connection-v1', actor.tenantId, actor.actorId, uuid(targetRef),
+  ])).digest()
+  bytes[6] = (bytes[6] & 0x0f) | 0x80
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = bytes.toString('hex', 0, 16)
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
 }
 
 export function createYidaSavedConnectionRuntime(dependencies: YidaSavedConnectionRuntimeDependencies) {
@@ -213,8 +233,58 @@ export function createYidaSavedConnectionRuntime(dependencies: YidaSavedConnecti
       closeError(error)
     }
   }
+  async function insert(trx: Queryable, actor: YidaSavedConnectionActor, connectionId: string,
+    shown: string, app: string, organizationId: string | null, material: YidaSavedConnectionMaterial) {
+    const taken = await trx.query(`SELECT connection_id FROM integration_yida_saved_connections
+      WHERE tenant_id=$1 AND name=$2 AND status='active'`, [actor.tenantId, shown])
+    if (taken.rows.length !== 0) fail('CONFLICT')
+    const sealed = await seal(security, { connectionId, tenantId: actor.tenantId, appType: app, version: 1, material })
+    const appHint = maskYidaSavedConnectionHint(material.appKey), executorHint = maskYidaSavedConnectionHint(material.userId)
+    requireEnabled()
+    const inserted = await trx.query(`INSERT INTO integration_yida_saved_connections
+      (connection_id,tenant_id,created_by,updated_by,name,app_type,organization_id,app_key_hint,executor_hint,version,status,material_encrypted)
+      VALUES ($1,$2,$3,$3,$4,$5,$6,$7,$8,1,'active',$9) RETURNING ${COLUMNS}`,
+    [connectionId, actor.tenantId, actor.actorId, shown, app, organizationId, appHint, executorHint, sealed])
+    if (inserted.rows.length !== 1) fail('UNAVAILABLE')
+    const saved = summary(inserted.rows[0] as Row, actor.tenantId)
+    if (saved.connectionId !== connectionId || saved.version !== 1 || saved.name !== shown || saved.appType !== app
+      || (saved.organizationId ?? null) !== organizationId || saved.appKeyHint !== appHint || saved.executorHint !== executorHint) fail('UNAVAILABLE')
+    return saved
+  }
+  // #7250. The caller already holds the live actor, initialization, target and material locks.
+  // A replay must still be the untouched active copy of that exact source. Never restore a revoked
+  // connection, overwrite a replacement or claim an unrelated connection that happens to share a name.
+  const saveFromInitializedInTransaction: YidaInitializedConnectionWriter = async (trx, actor, source) => {
+    try {
+      requireEnabled()
+      requireEncryptionReady()
+      const connectionId = initializedConnectionId(actor, source.targetRef)
+      const shown = name(source.name), app = appType(source.appType)
+      const organizationId = Object.hasOwn(source, 'organizationId') ? id(source.organizationId) : null
+      const material = captureYidaSavedConnectionMaterial(source.material)
+      const selected = await trx.query(`SELECT ${COLUMNS},created_by,material_encrypted FROM integration_yida_saved_connections
+        WHERE connection_id=$1 AND tenant_id=$2 FOR UPDATE`, [connectionId, actor.tenantId])
+      if (!selected.rows.length) return await insert(trx, actor, connectionId, shown, app, organizationId, material)
+      const row = selected.rows[0] as Row
+      if (selected.rows.length !== 1 || row.created_by !== actor.actorId || row.connection_id !== connectionId) fail('UNAVAILABLE')
+      if (row.status !== 'active' || row.version !== 1 || row.name !== shown) fail('CONFLICT')
+      const saved = summary(row, actor.tenantId)
+      if (saved.appType !== app || row.organization_id !== organizationId
+        || saved.appKeyHint !== maskYidaSavedConnectionHint(material.appKey)
+        || saved.executorHint !== maskYidaSavedConnectionHint(material.userId)) fail('UNAVAILABLE')
+      const original = await unseal(security, row)
+      if (original.appKey !== material.appKey || original.appSecret !== material.appSecret
+        || original.systemToken !== material.systemToken || original.userId !== material.userId) fail('UNAVAILABLE')
+      return saved
+    } catch (error) {
+      const code = ownErrors.get(error as object)
+      if (code === 'CONFLICT' || isUniqueViolation(error)) throw new YidaInitializationError('CONFLICT')
+      if (code === 'DISABLED' || code === 'ENCRYPTION_NOT_READY') throw new YidaInitializationError(code)
+      throw new YidaInitializationError('UNAVAILABLE')
+    }
+  }
   return Object.freeze({
-    enabled,
+    enabled, saveFromInitializedInTransaction,
     async list(actorInput: unknown): Promise<Readonly<{ connections: readonly YidaSavedConnectionSummary[] }>> {
       const actor = captureActor(actorInput)
       requireEnabled()
@@ -227,26 +297,18 @@ export function createYidaSavedConnectionRuntime(dependencies: YidaSavedConnecti
     },
     async save(actorInput: unknown, supplied: unknown): Promise<YidaSavedConnectionSummary> {
       const actor = captureActor(actorInput)
-      const input = record(supplied, ['name', 'appType', 'organizationId', 'material'])
-      const shown = name(input.name), app = appType(input.appType), organizationId = id(input.organizationId)
+      // organizationId is optional: absent = saved without one (NULL). A present value stays an id, so null, '',
+      // padding or an over-long value is refused before any DB work.
+      const input = record(supplied, ['name', 'appType', 'organizationId', 'material'], ['name', 'appType', 'material'])
+      const shown = name(input.name), app = appType(input.appType)
+      const organizationId = Object.hasOwn(input, 'organizationId') ? id(input.organizationId) : null
       const material = captureYidaSavedConnectionMaterial(input.material)
       requireEnabled()
       return run(async trx => {
         await authorize(trx, actor)
         requireVerified(actor, app, material)
         requireEncryptionReady()
-        const taken = await trx.query(`SELECT connection_id FROM integration_yida_saved_connections
-          WHERE tenant_id=$1 AND name=$2 AND status='active'`, [actor.tenantId, shown])
-        if (taken.rows.length !== 0) fail('CONFLICT')
-        const connectionId = randomUUID()
-        const sealed = await seal(security, { connectionId, tenantId: actor.tenantId, appType: app, version: 1, material })
-        const inserted = await trx.query(`INSERT INTO integration_yida_saved_connections
-          (connection_id,tenant_id,created_by,updated_by,name,app_type,organization_id,app_key_hint,executor_hint,version,status,material_encrypted)
-          VALUES ($1,$2,$3,$3,$4,$5,$6,$7,$8,1,'active',$9) RETURNING ${COLUMNS}`,
-        [connectionId, actor.tenantId, actor.actorId, shown, app, organizationId, maskYidaSavedConnectionHint(material.appKey),
-          maskYidaSavedConnectionHint(material.userId), sealed])
-        if (inserted.rows.length !== 1 || (inserted.rows[0] as Row).connection_id !== connectionId) fail('UNAVAILABLE')
-        return summary(inserted.rows[0] as Row, actor.tenantId)
+        return insert(trx, actor, randomUUID(), shown, app, organizationId, material)
       })
     },
     /** 更换: new material for the SAME application, verified by a read-only test first; version + 1. */

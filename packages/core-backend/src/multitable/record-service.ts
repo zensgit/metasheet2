@@ -21,6 +21,7 @@ import {
   normalizeJsonArray,
   validateLongTextValue,
   validatePersonValue,
+  serializeFieldRow,
   type MultitableField,
 } from './field-codecs'
 import { createPersonMemberResolver, personRestrictGroupIds } from './person-field-restriction'
@@ -44,7 +45,7 @@ import {
 import { getDefaultValidationRules, validateRecord } from './field-validation-engine'
 import { assertFieldSchemaUnchangedAfterFence } from './field-schema-fence-recheck'
 import type { FieldValidationConfig } from './field-validation'
-import { loadFieldsForSheet } from './loaders'
+import { loadFieldsForSheet, loadSheetFieldRows, snapshotSheetFieldDefinition, type SheetFieldDefinition } from './loaders'
 import { readYjsRecordOwners, retireYjsRecordDocuments, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import {
   createYjsInvalidationPostCommitHook,
@@ -63,6 +64,7 @@ import {
   type ManualRowsSheet,
 } from './stock-preparation-manual-rows-gate'
 import { manualRowKeyFor } from './stock-preparation-manual-rows'
+import { resolveManualParentBinding, linkManualParent } from './stock-preparation-parent-identity'
 import { pullBatchBandStampOf } from './stock-preparation-pull-batch-band'
 import { publishMultitableSheetRealtime } from './realtime-publish'
 import { mintOperation, sealOperation } from './operation-ledger'
@@ -636,8 +638,22 @@ export type FormulaRecalcHook = (
   recordIds: string[],
 ) => Promise<Array<{ recordId: string; data: Record<string, unknown> }>>
 
+export type PatchRecalcHook = (
+  query: QueryFn,
+  sheetId: string,
+  recordId: string,
+  changedFieldIds: string[],
+  fields: UniverMetaField[],
+  fieldRows: SheetFieldDefinition[],
+  skipped: { count: number },
+) => Promise<{
+  formulaData: Record<string, unknown>
+  relatedRecords: Array<{ sheetId: string; recordId: string; affectedFieldIds: string[] }>
+}>
+
 export class RecordService {
   private formulaRecalcHook?: FormulaRecalcHook
+  private patchRecalcHook?: PatchRecalcHook
 
   constructor(
     private pool: ConnectionPool,
@@ -652,6 +668,10 @@ export class RecordService {
   /** A-min-create: inject the route-supplied formula recalc hook (null clears it). */
   setFormulaRecalcHook(hook: FormulaRecalcHook | null): void {
     this.formulaRecalcHook = hook ?? undefined
+  }
+
+  setPatchRecalcHook(hook: PatchRecalcHook | null): void {
+    this.patchRecalcHook = hook ?? undefined
   }
 
   setYjsInvalidator(invalidator: YjsInvalidator | null): void {
@@ -742,7 +762,9 @@ export class RecordService {
       // 人工补充行, the parent pair (ADR §12.3 P3 – P5): both columns or neither, text or null, never a name without a
       // 图号, never the new row's own 图号. Judged on the data as submitted, before anything is written; the values
       // themselves are stored as submitted (the loop below does not rewrite a `string` cell).
-      if (manualSheet) assertManualRowParentPairForCreate(manualSheet, data)
+      if (manualSheet) assertManualRowParentPairForCreate(manualSheet, data, !!manualRow?.binding)
+      const stableParent = manualSheet && manualRow?.binding
+        ? await resolveManualParentBinding(query, manualSheet, recordId, data, manualRow.binding) : null
 
       const fieldById = buildCreateFieldGuardMap(fieldRes.rows)
       const linkUpdates = new Map<string, { ids: string[]; cfg: LinkFieldConfig }>()
@@ -979,6 +1001,8 @@ export class RecordService {
            RETURNING version`,
           [recordId, sheetId, JSON.stringify(patch), actorId],
         )
+
+      if (stableParent) await linkManualParent(query, sheetId, recordId, stableParent.id)
 
       if (linkUpdates.size > 0) {
         // Bidirectional / mirror links (design 2026-06-14 §4): a forward link write here changes what the
@@ -1527,14 +1551,24 @@ export class RecordService {
       if (occupied.rows.length > 0) {
         throw new RecordRestoreConflictError(`Record id is occupied, cannot restore: ${recordId}`)
       }
+      // The version of a record only ever goes up, across a delete and a restore too: the row comes
+      // back one above the version it was deleted at, which the trash row carries. A writer that
+      // still holds a version from before the delete can then never match the restored row again.
+      // A trash row that does not say which version the record was deleted at is not restored:
+      // starting over at a low version would bring back versions the record has already used.
+      const deletedAtVersion = Number(lockedRow.original_version)
+      if (!Number.isInteger(deletedAtVersion) || deletedAtVersion < 1) {
+        throw new RecordRestoreConflictError(`Record cannot be restored, the version it was deleted at is not recorded: ${recordId}`)
+      }
+      const restoreAtVersion = deletedAtVersion + 1
       let inserted: { rows: Array<{ version?: number }> }
       try {
-        // revision-emitted: trash restore — recordRecordRevision(action:'create', source:'restore') below.
+        // revision-emitted: trash restore — recordRecordRevision(action:'create', source:'rest') below.
         inserted = await query(
           `INSERT INTO meta_records (id, sheet_id, data, version, created_by, modified_by, created_at, updated_at)
-           VALUES ($1, $2, $3::jsonb, 1, $4, $5, COALESCE($6, now()), COALESCE($7, now()))
+           VALUES ($1, $2, $3::jsonb, $8, $4, $5, COALESCE($6, now()), COALESCE($7, now()))
            RETURNING version`,
-          [recordId, sheetId, JSON.stringify(snapshot), createdBy, actorId, originalCreatedAt, originalUpdatedAt],
+          [recordId, sheetId, JSON.stringify(snapshot), createdBy, actorId, originalCreatedAt, originalUpdatedAt, restoreAtVersion],
         )
       } catch (err) {
         // TOCTOU: a concurrent create/restore can take the id between the FOR UPDATE check and this INSERT.
@@ -1598,7 +1632,7 @@ export class RecordService {
           inboundOut = { replayed: 0, skipped: { neighborGone: 0, fieldGone: 0, fieldNotLink: 0, fieldMirror: 0, neighborDeclined: 0, alreadyPresent: 0 }, total: 0, recoverable: false }
         }
       }
-      const restoredVersion = Number((inserted.rows[0] as { version?: number } | undefined)?.version ?? 1)
+      const restoredVersion = Number((inserted.rows[0] as { version?: number } | undefined)?.version ?? restoreAtVersion)
       await recordRecordRevision(query, {
         sheetId,
         recordId,
@@ -1648,7 +1682,9 @@ export class RecordService {
       Object.keys(data),
     )
 
-    const fields = await loadFieldsForSheet(this.pool.query.bind(this.pool), sheetId)
+    const fieldRows = await loadSheetFieldRows(this.pool.query.bind(this.pool), sheetId)
+    const patchDefinitionRows = this.patchRecalcHook ? fieldRows.map(snapshotSheetFieldDefinition) : []
+    const fields = fieldRows.map(serializeFieldRow)
     if (fields.length === 0) {
       throw new RecordNotFoundError(`Sheet not found: ${sheetId}`)
     }
@@ -1928,8 +1964,9 @@ export class RecordService {
         const row = updateRes.rows[0] as { version: number; yjs_incarnation: string | null } | undefined
         if (!row) throw new RecordNotFoundError(`Record not found: ${recordId}`)
         nextVersion = Number(row.version)
-        owners.push({ recordId, incarnation: row.yjs_incarnation })
-        if (this.postCommitHooks.length) await retireYjsRecordDocuments(query, [recordId])
+        const owner = { recordId, incarnation: row.yjs_incarnation, retired: true }
+        owners.push(owner)
+        if (this.postCommitHooks.length) await retireYjsRecordDocuments(query, [owner])
         const revisionId = await recordRecordRevision(query, {
           sheetId,
           recordId,
@@ -2035,16 +2072,57 @@ export class RecordService {
       for (const hook of this.postCommitHooks) {
         try {
           await hook(context)
-        } catch (err) {
+        } catch {
           console.error(
-            `[record-service] Post-commit hook failed for record ${recordId} — downstream state may be stale until the next successful sync:`,
-            err,
+            '[record-service] Post-commit hook failed — downstream state may be stale until the next successful sync'
           )
         }
       }
     }
 
     const actorId = access.userId ?? 'system'
+    const changedFieldIds = Object.keys(patch)
+    let derived: Awaited<ReturnType<PatchRecalcHook>> = { formulaData: {}, relatedRecords: [] }
+    if (this.patchRecalcHook && changedFieldIds.length > 0) {
+      const skipped = { count: 0 }
+      try {
+        derived = await this.patchRecalcHook(this.pool.query.bind(this.pool), sheetId, recordId, changedFieldIds, fields, patchDefinitionRows, skipped)
+      } catch {
+        console.error('[record-service] Formula recalculation failed')
+      } finally {
+        if (skipped.count) console.warn('[record-service] Skipped derived writes after a concurrent change', skipped)
+      }
+    }
+
+    const affectedBySheet = new Map<string, { recordIds: Set<string>; fieldIds: Set<string> }>()
+    for (const related of derived.relatedRecords) {
+      if (related.affectedFieldIds.length === 0) continue
+      let group = affectedBySheet.get(related.sheetId)
+      if (!group) {
+        group = { recordIds: new Set(), fieldIds: new Set() }
+        affectedBySheet.set(related.sheetId, group)
+      }
+      group.recordIds.add(related.recordId)
+      for (const fieldId of related.affectedFieldIds) group.fieldIds.add(fieldId)
+    }
+    for (const [relatedSheetId, group] of affectedBySheet) {
+      const context: RecordPostCommitContext = {
+        sheetId: relatedSheetId,
+        recordIds: [...group.recordIds],
+        committedOwners: committedOwners.filter((owner) => group.recordIds.has(owner.recordId)),
+        actorId,
+        source: 'rest',
+      }
+      for (const hook of this.postCommitHooks) {
+        try {
+          await hook(context)
+        } catch {
+          console.error('[record-service] Post-commit hook failed for related records')
+        }
+      }
+    }
+
+    const formulaIds = Object.keys(derived.formulaData)
     publishMultitableSheetRealtime({
       spreadsheetId: sheetId,
       actorId,
@@ -2052,13 +2130,23 @@ export class RecordService {
       kind: 'record-updated',
       recordId,
       recordIds: [recordId],
-      fieldIds: Object.keys(patch),
+      fieldIds: formulaIds.length ? [...new Set([...changedFieldIds, ...formulaIds])] : changedFieldIds,
       recordPatches: [{
         recordId,
         version: nextVersion,
-        patch,
+        patch: formulaIds.length ? { ...patch, ...derived.formulaData } : patch,
       }],
     })
+    // The single-record response omits dependants, so the editor's tabs also need to refetch them.
+    for (const [relatedSheetId, group] of affectedBySheet) {
+      publishMultitableSheetRealtime({
+        spreadsheetId: relatedSheetId,
+        source: 'multitable',
+        kind: 'record-updated',
+        recordIds: [...group.recordIds],
+        fieldIds: [...group.fieldIds],
+      })
+    }
     // P1#2 REPLACE: flag OFF ⇒ legacy post-commit emit (byte-identical — the payload's actorId is the same
     // `access.userId ?? 'system'` value); flag ON ⇒ SUPPRESSED (the same-txn enqueue above is the delivery path).
     emitRecordEventIfLegacy(this.eventBus, 'multitable.record.updated', updatedEventPayload)

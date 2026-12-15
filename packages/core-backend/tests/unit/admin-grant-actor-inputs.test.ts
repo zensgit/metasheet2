@@ -27,6 +27,7 @@ import {
   adminGrantActorInputUpStatements,
   quoteAdminGrantActorInputIdent,
 } from '../../src/db/migrations/zzzz20261118090000_admin_grant_actor_inputs'
+import { isUserAccessBusyError, USER_ACCESS_LOCK_NAMESPACE } from '../../src/auth/user-access-lock'
 
 const ROOT = path.resolve(__dirname, '..', '..')
 const BROWSER_SOURCE = readFileSync(path.join(ROOT, 'src/auth/admin-grant-browser-context.ts'), 'utf8')
@@ -180,6 +181,32 @@ describe('admin grant actor inputs', () => {
     expect(called).toBe(false)
   })
 
+  it('lets a wait for the account that ran out through as it is, and answers the same code on a later statement as unavailable', async () => {
+    const lockWaitRanOut = () => Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' })
+    const issued: string[] = []
+    const runnerFailingAt = (fails: (sql: string, params?: unknown[]) => boolean) => async (handler: (executor: { query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }> }) => Promise<unknown>) => handler({
+      query: async (sql: string, params?: unknown[]) => {
+        issued.push(String(sql))
+        if (fails(String(sql), params)) throw lockWaitRanOut()
+        return { rows: /set_config\(/.test(String(sql)) ? [{ previous: '0' }] : [] }
+      },
+    })
+    const input = () => ({ session: contextFor(), passwordHash: BCRYPT_SHAPE })
+
+    // The key of the account is not granted: nothing was locked or written, the request may be made again.
+    const busy = await changeRequiredPasswordWithProvenance(input(), runnerFailingAt((sql, params) => sql === 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)' && params?.[0] === USER_ACCESS_LOCK_NAMESPACE) as never).catch((error: unknown) => error)
+    expect(isUserAccessBusyError(busy)).toBe(true)
+    expect(busy).not.toBeInstanceOf(AdminGrantActorInputError)
+    expect(issued.filter((sql) => /FOR UPDATE|FOR SHARE|^\s*(?:INSERT|UPDATE|DELETE)\b/i.test(sql))).toEqual([])
+
+    // The same database code after the declaration is not a busy account.
+    issued.length = 0
+    const later = await changeRequiredPasswordWithProvenance(input(), runnerFailingAt((sql) => /pg_catalog\.current_schemas|pg_namespace|pg_class/.test(sql)) as never).catch((error: unknown) => error)
+    expect(isUserAccessBusyError(later)).toBe(false)
+    expect(later).toMatchObject({ code: 'ADMIN_GRANT_CREDENTIAL_UNAVAILABLE' })
+    expect(issued.some((sql) => sql === 'SELECT pg_advisory_xact_lock($1::int4, $2::int4)')).toBe(true)
+  })
+
   it('refuses a swapping, throwing, or extra session field before the transaction', async () => {
     let called = false
     const runner = async () => {
@@ -272,6 +299,9 @@ describe('admin grant actor inputs', () => {
       'isBcryptHash(passwordHash)',
       'await transaction',
       'SET_READ_COMMITTED',
+      'SET_STATEMENT_TIMEOUT',
+      'declareUserAccess(executor, { exclusive: [userId] })',
+      'resolveAdminGrantInstallSchema',
       'statements.lockUser',
       'ensureWatermark',
       'statements.lockSession',

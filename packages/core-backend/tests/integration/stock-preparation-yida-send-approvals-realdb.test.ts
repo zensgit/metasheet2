@@ -1045,6 +1045,86 @@ databaseSuite('SA05 internal single-attempt approvals — real PG, ACL and priva
     return { draft, slot2 }
   }
 
+  it('#7251: one app, separate A8 and B5 targets, distinct parents with identical B payloads, no duplicate after editing', async () => {
+    await owner.query(multiTargetUp)
+    await registerProject()
+    const { sheet, rec, fld } = ids()
+    const parts: Row[] = ['parent-1', 'parent-2'].map(parentCode => ({
+      projectNo: 'DEMO-P1', componentCode: 'part1', componentName: 'Synthetic part', specification: 'spec',
+      material: 'demo', version: 'v1', parentCode, quantity: 6,
+    }))
+    const columns = Object.keys(parts[0])
+    const bindings: Record<string, string> = { idempotencyKey: fld('line') }
+    for (const [index, key] of columns.entries()) {
+      bindings[key] = fld('source7251' + index)
+      await owner.query('INSERT INTO public.meta_fields (id, sheet_id, name, type, "order", property) VALUES ($1, $2, $3, $4, $5, $6::jsonb)',
+        [bindings[key], sheet, 'Synthetic ' + index, key === 'quantity' ? 'number' : 'text', index + 10, '{}'])
+    }
+    for (const [index, part] of parts.entries()) {
+      const data = Object.fromEntries(columns.map(key => [bindings[key], part[key]]))
+      await owner.query('UPDATE public.meta_records SET data = data || $2::jsonb WHERE id = $1', [rec(index), JSON.stringify(data)])
+    }
+    function make(form: 'A' | 'B', profileVersion = 1): Input & { sourceBinding: Row } {
+      const sent = columns.slice(0, form === 'A' ? 8 : 5)
+      const fieldMap = sent.map((source, index) => ({ source, target: 'column' + (index + 1),
+        type: source === 'quantity' ? 'number' : 'string', required: source !== 'parentCode' }))
+      const config = { version: 2, kind: 'yida-form-protocol-static', intent: 'create',
+        target: { appType: 'synthetic_approval_app', formUuid: 'synthetic_form_' + form },
+        businessKey: form === 'A' ? sent.filter(key => key !== 'quantity') : ['idempotencyKey'],
+        emptyKeyFields: form === 'A' ? ['parentCode'] : [], fieldMap,
+        fieldCatalog: fieldMap.map(({ target, type, required }) => ({ id: target, control: type === 'number' ? 'number' : 'text', required })) }
+      const rowsText = JSON.stringify(parts.map((part, index) => ({
+        ...Object.fromEntries(sent.map(key => [key, part[key]])), idempotencyKey: LINES[index],
+      })))
+      return { config, allocation: { mode: 'original' }, rowsText,
+        sourceBinding: { sheetId: sheet, keyFieldId: fld('line'), profileVersion, profileDigest: 'a'.repeat(64),
+          fieldBindings: Object.fromEntries([...sent, 'idempotencyKey'].map(key => [key, bindings[key]])),
+          records: parts.map((part, index) => ({ recordId: rec(index), keyValue: LINES[index], projectNo: part.projectNo })) } }
+    }
+    const a = await fixture(make('A'))
+    const { config, allocation, rowsText } = make('B')
+    // The registration example is valid evidence of a layout, never a sendable source, even on a listed test slot.
+    const { draft: example, slot2 } = await addFormalTarget({ config, allocation, rowsText })
+    const multi = await session(context(), { multiTarget: true, unboundTestTargetRefs: new Set([slot2.targetRef]) })
+    const untouched = await evidence()
+    await rejected(multi.service.approve({ operationId: example.operationId, rowKey: example.rows[0].rowKey,
+      confirmationId: 'synthetic-example-confirmation', targetRef: slot2.targetRef }))
+    expect(await evidence()).toEqual(untouched)
+    const draft = await second.draft.createDraft(make('B'))
+    expect(draft.rows).toHaveLength(2)
+    for (const [index, row] of draft.rows.entries()) {
+      const grant = await multi.service.approve({ operationId: draft.operationId, rowKey: row.rowKey,
+        confirmationId: 'synthetic-B-confirmation-' + index, targetRef: slot2.targetRef })
+      const entry = await multi.service.admit({ grantId: grant.grantId, submissionId: 'synthetic-B-submission-' + index })
+      expect(entry.status).toBe('admitted')
+    }
+    const bRows = await tableRows(LEDGER)
+    expect(bRows.map(row => row.target_ref)).toEqual([slot2.targetRef, slot2.targetRef])
+    for (const key of ['business_key_digest', 'creation_identity_digest']) {
+      expect(new Set(bRows.map(row => row[key])).size).toBe(2)
+      expect(bRows.every(row => /^[0-9a-f]{64}$/.test(String(row[key])))).toBe(true)
+    }
+    const sealed = JSON.parse(await security.decrypt(String((await tableRows(APPROVAL))[0].snapshot_encrypted))) as Row
+    const selection = sealed.selection as Row
+    const plan = selection.plan as Compiled['plan']
+    const expected = { column1: 'DEMO-P1', column2: 'part1', column3: 'Synthetic part', column4: 'spec', column5: 'demo' }
+    same(plan.rows.map(row => row.payload), [expected, expected])
+    expect(Object.keys(selection.sourceBinding as Row)).not.toContain('profileVersion')
+    expect(Object.keys(selection.sourceBinding as Row)).not.toContain('profileDigest')
+    const edited = await second.draft.createDraft(make('B', 2))
+    expect(edited.operationId).not.toBe(draft.operationId)
+    const before = await evidence()
+    await rejected(multi.service.approve({ operationId: edited.operationId, rowKey: edited.rows[0].rowKey,
+      confirmationId: 'synthetic-B-again', targetRef: slot2.targetRef }), 'IDENTITY_RESERVED')
+    expect(await evidence()).toEqual(before)
+    const grantA = await multi.service.approve({ ...a.request, targetRef: a.targetRef })
+    await multi.service.admit({ grantId: grantA.grantId, submissionId: 'synthetic-A-submission' })
+    const rows = await tableRows(LEDGER)
+    expect(rows).toHaveLength(3)
+    const aRow = rows.find(row => row.target_ref === a.targetRef)!
+    expect(bRows.filter(row => row.creation_identity_digest === aRow.creation_identity_digest)).toHaveLength(1)
+  })
+
   it('CF2 (early rejection): a re-created record with the same key and project and a changed name is refused at approval with IDENTITY_RESERVED; the ACKed row, its audit and the form stay untouched', async () => {
     await registerProject()
     const f = await fixture(boundInput())

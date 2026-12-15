@@ -14,6 +14,8 @@ import {
   type Slot,
 } from 'vue'
 import ApprovalCenterView from '../src/views/approval/ApprovalCenterView.vue'
+import { ElMessage } from 'element-plus'
+import { remindApproval } from '../src/approvals/api'
 
 // ---------------------------------------------------------------------------
 // Test report 2026-10-08 — read-state badges on the approval center's tabs.
@@ -604,6 +606,69 @@ describe('ApprovalCenterView — tab read-state badges (test report 2026-10-08)'
       expect(q('[data-testid="approval-cc-unread-badge"]')?.getAttribute('data-badge-value')).toBe('2')
     })
 
+    it('keeps the list baseline when a push read finishes before the mount read', async () => {
+      const held = holdCountAnswers(getPendingCountSpy)
+      await mountView()
+      const baseline = held.get('all')!
+      countsFrameHandler!({ count: 0, unreadCount: 0 })
+      held.get('all')!.answer(4)
+      await flushUi()
+      baseline.answer(3)
+      await flushUi()
+      expect(q('.approval-center__stat strong')?.textContent).toBe('4')
+      expect(q('[data-testid="approval-new-todo-pill"]')?.textContent).toContain('1 条新待办')
+    })
+
+    it('waits for token replacement and ignores pushes while signed out', async () => {
+      const { TOKEN_KEYS, notifyAuthPrincipalChange } = await import('../src/composables/authPrincipal')
+      localStorage.setItem(TOKEN_KEYS[0], 'session-a')
+      try {
+        await mountView()
+        getPendingCountSpy.mockClear()
+        notifyAuthPrincipalChange()
+        localStorage.removeItem(TOKEN_KEYS[0])
+        await flushUi()
+        countsFrameHandler!({ count: 8, unreadCount: 0 })
+        expect(getPendingCountSpy).not.toHaveBeenCalled()
+        getPendingCountSpy.mockResolvedValue({ count: 2, unreadCount: 0 })
+        notifyAuthPrincipalChange()
+        localStorage.setItem(TOKEN_KEYS[0], 'session-b')
+        await flushUi()
+        expect(getPendingCountSpy).toHaveBeenCalledTimes(1)
+        expect(q('.approval-center__stat strong')?.textContent).toBe('2')
+      } finally {
+        localStorage.removeItem(TOKEN_KEYS[0])
+      }
+    })
+
+    it('re-reads queue permissions on push, ignoring older source and session answers', async () => {
+      const stats = () => Array.from(container!.querySelectorAll('.approval-center__stat strong'), el => el.textContent)
+      getPendingCountSpy.mockResolvedValue({ count: 1, unreadCount: 1 })
+      await mountView()
+      const listReads = loadPendingSpy.mock.calls.length
+      getPendingCountSpy.mockResolvedValue({ count: 1, unreadCount: 0 })
+      countsFrameHandler!({ count: 0, unreadCount: 0 })
+      await flushUi()
+      expect(stats()).toEqual(['1', '0'])
+      expect(loadPendingSpy).toHaveBeenCalledTimes(listReads)
+
+      const held = holdCountAnswers(getPendingCountSpy)
+      countsFrameHandler!({ count: 0, unreadCount: 0 })
+      await changeSource('platform')
+      held.get('platform')!.answer(2)
+      await flushUi()
+      held.get('all')!.fail()
+      await flushUi()
+      expect(stats()[0]).toBe('2')
+
+      countsFrameHandler!({ count: 0, unreadCount: 0 })
+      const { notifyAuthPrincipalChange } = await import('../src/composables/authPrincipal')
+      notifyAuthPrincipalChange()
+      held.get('platform')!.answer(7)
+      await flushUi()
+      expect(stats()).toEqual(['0', '0'])
+    })
+
     it('lock B: the header 待办 / 未读 numbers come from the pending count only — the CC count never feeds them', async () => {
       enabledFeatures.add('approvalCcUnreadBadge')
       getPendingCountSpy.mockResolvedValue({ count: 1, unreadCount: 1 })
@@ -810,6 +875,31 @@ describe('ApprovalCenterView — tab read-state badges (test report 2026-10-08)'
       await mountView()
 
       expect(q('[data-tooltip-content="1 new outcome(s)"]')).toBeTruthy()
+    })
+  })
+
+  // 列表行的「催办」：服务端带回站内通知计数时，提示里说明发给了几个人。
+  describe('催办 toast', () => {
+    it('says how many people got the in-app notification when the server returns the counts', async () => {
+      mockMyApprovals.value = [row('mine_pending', '审批中')]
+      vi.mocked(remindApproval).mockResolvedValueOnce({
+        ok: true,
+        data: {
+          id: 'mine_pending',
+          action: 'remind',
+          remindedAt: '2026-10-27T00:00:00Z',
+          bridged: false,
+          sourceSystem: 'platform',
+          notifiedUserCount: 2,
+          skippedRoleSeatCount: 0,
+        },
+      } as never)
+      await mountView()
+
+      ;(q('[data-testid="approval-urge-mine_pending"]') as HTMLButtonElement).click()
+      await flushUi()
+      expect(remindApproval).toHaveBeenCalledWith('mine_pending')
+      expect(ElMessage.success).toHaveBeenCalledWith('已催办，已发站内通知给 2 人')
     })
   })
 })

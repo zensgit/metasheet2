@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, useAttrs } from 'vue'
+import { parseAttendanceWorkingDays, workingDaysFormatError } from './attendanceWorkingDays'
 import { useLocale } from '../../composables/useLocale'
 
 defineOptions({ inheritAttrs: false })
@@ -8,6 +9,7 @@ const props = defineProps<{
   id?: string
   name?: string
   modelValue?: string
+  requireSelection?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -22,34 +24,26 @@ const displayOrder = [1, 2, 3, 4, 5, 6, 0]
 const labelsEn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 const labelsZh = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 
-function parseDays(value?: string): number[] {
-  const days = new Set<number>()
-  for (const part of String(value || '').split(/[\s,]+/)) {
-    if (!part) continue
-    const day = Number(part)
-    if (Number.isInteger(day) && day >= 0 && day <= 6) days.add(day)
-  }
-  return [...days].sort((left, right) => left - right)
-}
-
-const selected = computed(() => parseDays(props.modelValue))
-const storedValue = computed(() => selected.value.join(','))
-
-function write(days: number[], event?: Event): void {
-  const next = [...new Set(days)].filter((day) => day >= 0 && day <= 6).sort((left, right) => left - right).join(',')
-  emit('update:modelValue', next)
-  if (event) emit('input', event)
-}
+const parsed = computed(() => parseAttendanceWorkingDays(props.modelValue ?? ''))
+const selected = computed(() => parsed.value ?? [])
+const tr = (en: string, zh: string) => isZh.value ? zh : en
+const error = computed(() => {
+  if (parsed.value === null) return workingDaysFormatError(tr)
+  if (props.requireSelection && !parsed.value.length) return tr('At least one working day is required', '至少需要一个工作日')
+  return ''
+})
 
 function toggle(day: number): void {
   const next = selected.value.includes(day)
     ? selected.value.filter((item) => item !== day)
     : [...selected.value, day]
-  write(next)
+  emit('update:modelValue', next.sort((a, b) => a - b).join(','))
 }
 
 function onValueInput(event: Event): void {
-  write(parseDays((event.target as HTMLInputElement).value), event)
+  // Preserve invalid input until submit can reject it; never silently save a partial selection.
+  emit('update:modelValue', (event.target as HTMLInputElement).value)
+  emit('input', event)
 }
 
 function label(day: number): string {
@@ -58,13 +52,19 @@ function label(day: number): string {
 </script>
 
 <template>
-  <span class="weekday-chips" data-attendance-weekday-field>
+  <span
+    class="weekday-chips"
+    data-attendance-weekday-field
+    role="group"
+    :aria-invalid="!!error"
+    :aria-describedby="!selected.length && id ? id + '-hint' : undefined"
+  >
     <input
       :id="id"
       :name="name"
       class="attendance-locale-time__value"
       type="text"
-      :value="storedValue"
+      :value="modelValue"
       v-bind="attrs"
       tabindex="-1"
       @input="onValueInput"
@@ -81,6 +81,12 @@ function label(day: number): string {
     >
       {{ label(day) }}
     </button>
+    <small v-if="error" :id="id ? id + '-hint' : undefined" role="alert">
+      {{ error }}
+    </small>
+    <small v-else-if="!selected.length" :id="id ? id + '-hint' : undefined">
+      {{ tr('No working days selected; this setting schedules no regular attendance.', '未选择工作日，此设置不安排常规出勤。') }}
+    </small>
   </span>
 </template>
 
