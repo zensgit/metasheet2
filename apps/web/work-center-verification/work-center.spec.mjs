@@ -160,3 +160,21 @@ test('a task-only badge 401 preserves the active editor until recovery', async (
     state.resume()
   }
 })
+
+test('shows process steps inside My to-dos and keeps approvals separate on a narrow screen', async ({ page, openWork }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 800 })
+  await openWork({ handler: true })
+  await expect(page.getByTestId('nav-work-center-count')).toHaveText('9')
+  await menu(page).click()
+  const inbox = page.getByTestId('nav-todo-center')
+  await expect(inbox.locator('small')).toHaveText('含办理 1')
+  await expect(inbox).toBeInViewport({ ratio: 0.99 })
+  await expect(inbox.locator('.work-center-nav__count')).toHaveText('9')
+  await expect(page.getByTestId('nav-approvals').locator('.work-center-nav__count')).toHaveText('3')
+  await expect(page.getByTestId('nav-tasks').locator('.work-center-nav__count')).toHaveText('5')
+  await page.screenshot({ path: testInfo.outputPath('menu.png'), animations: 'disabled' })
+  await menu(page).click()
+  await page.getByTestId('todo-filter-handler').click()
+  await expect(page.getByTestId('todo-center-item')).toHaveCount(1)
+  await expect(page.getByTestId('todo-center-item')).toHaveAttribute('href', '/approvals/apv_mock_4')
+})

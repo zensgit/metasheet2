@@ -9,6 +9,8 @@
       <template v-else>{{ isZh ? '暂时无法完成，请查看任务详情' : 'Unable to complete this task. Check its details.' }}</template>
     </p>
 
+    <QuickApproval ref="decision" :is-zh="isZh" @refresh="refresh" />
+
     <p
       v-if="loadFailed"
       class="todo-center__status todo-center__status--failed"
@@ -94,6 +96,14 @@
                  silently resolve to a no-op/broken route — see `isSameOriginRelativeHref`'s docblock
                  below for why this is not an open-redirect fix (`router-link` never treats the string
                  as a URL to follow). -->
+            <button
+              v-if="isQuickApprovalEligible(item)"
+              type="button"
+              class="todo-center__quick-approval"
+              data-testid="todo-approval-open"
+              :aria-label="(isZh ? '快捷审批 ' : 'Quick approval ') + item.title"
+              @click="openDecision(item.id)"
+            >{{ isZh ? '快捷审批' : 'Quick approval' }}</button>
             <span
               v-if="!item.navigable"
               class="todo-center__item-link todo-center__item-link--unlinkable"
@@ -258,6 +268,7 @@ import { getAuthPrincipalKey, readAuthSessionSignature } from '../../composables
 import { onTodoSessionChange } from '../session'
 import { useTodoCountsRealtime, type TodoCountsUpdatedPayload } from '../useTodoCountsRealtime'
 import { isCancelRoundWorkflow } from '../../approvals/cancelRound'
+import QuickApproval from '../QuickApproval.vue'
 import { TASKS_SIGNAL_WINDOW_MS } from '../../tasks/useTasksBadge'
 import { useAuth } from '../../composables/useAuth'
 import { useFeatureFlags } from '../../stores/featureFlags'
@@ -344,8 +355,8 @@ function cancelRoundSubtypeLabel(): string {
   return isZh.value ? '撤销申请' : 'Cancellation request'
 }
 
-const SOURCE_LABELS_ZH: Record<string, string> = { approval: '审批', task: '任务' }
-const SOURCE_LABELS_EN: Record<string, string> = { approval: 'Approvals', task: 'Tasks' }
+const SOURCE_LABELS_ZH: Record<string, string> = { approval: '审批', handler: '办理', task: '任务' }
+const SOURCE_LABELS_EN: Record<string, string> = { approval: 'Approvals', handler: 'Process steps', task: 'Tasks' }
 
 function hasSession(): boolean {
   try {
@@ -404,7 +415,7 @@ function sourceLabel(source: string): string {
   return table[source] ?? source
 }
 
-const filters = computed(() => ['all', 'approval', 'task'].filter(key => key === 'all' || groups.value.some(g => g.source === key)))
+const filters = computed(() => ['all', 'approval', 'handler', 'task'].filter(key => key === 'all' || groups.value.some(g => g.source === key)))
 const keyword = computed(() => query.value.normalize('NFKC').trim().toLowerCase())
 const filteredGroups = computed(() => {
   const term = keyword.value
@@ -432,7 +443,7 @@ function clearSearch(): void {
 }
 
 function chooseSource(key: string): void {
-  if (key !== 'approval' && key !== 'task' && key !== 'all') return
+  if (key !== 'approval' && key !== 'handler' && key !== 'task' && key !== 'all') return
   restore = null
   source.value = key
   page.value = 1
@@ -468,6 +479,7 @@ function applyResult(response: TodoItemsResponse | null): void {
     // not "one source could not be checked".
     loadFailed.value = true
     groups.value = []
+    retireIneligibleQuickApproval()
     return
   }
   loadFailed.value = false
@@ -485,6 +497,30 @@ function applyResult(response: TodoItemsResponse | null): void {
         return { ...item, navigable, cancelRound: isCancelRoundWorkflow(item) }
       }),
   }))
+  retireIneligibleQuickApproval()
+}
+
+const decision = ref<InstanceType<typeof QuickApproval> | null>(null)
+let approvalSession = readAuthSessionSignature()
+
+function openDecision(id: string) {
+  const signature = approvalSession
+  void decision.value?.open(id, () => {
+    if (signature === 'invalid' || signature !== readAuthSessionSignature()) throw new Error('TODO_SESSION_CHANGED')
+  })
+}
+
+function isQuickApprovalEligible(item: RenderableItem): boolean {
+  return item.source === 'approval' && item.actionable === true && item.navigable && !item.cancelRound
+    && item.workflowKey === 'approval-product-template' && item.href === '/approvals/' + encodeURIComponent(item.id)
+}
+
+function retireIneligibleQuickApproval(): void {
+  decision.value?.retireUnlessEligible(id => {
+    const approvalGroup = groups.value.find(group => group.source === 'approval')
+    if (!approvalGroup || approvalGroup.status !== 'ok') return false
+    return approvalGroup.items.some(item => item.id === id && isQuickApprovalEligible(item))
+  })
 }
 
 let generation = 0
@@ -513,7 +549,9 @@ async function refresh(): Promise<void> {
       const others = result.items.filter(item => item?.source !== 'task')
       const applyTasks = (items: PendingItem[]) => applyResult({ ...result, items: [...others, ...items] })
       const more = await loadAdditionalTasks(tasks, getTodoTaskPage, current, (items) => {
-        if (!groups.value.length && page.value === 1) applyTasks(items)
+        // Drop withdrawn links even while subsequent task pages are loading.
+        applyTasks(items)
+        if (!filters.value.includes(source.value)) chooseSource('all')
       })
       if (!current()) return
       incomplete.value = more.incomplete
@@ -583,6 +621,8 @@ try {
 const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
   acceptPushes = false
   closeTaskSignalWindow()
+  decision.value?.retire()
+  approvalSession = 'invalid'
   generation += 1
   restore = null
   groups.value = []
@@ -596,6 +636,7 @@ const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
   listSession = 'invalid'
   void Promise.resolve().then(() => {
     if (disposed) return
+    approvalSession = readAuthSessionSignature()
     if (!hasSession()) {
       // Sign-out CONFIRMED: retire any push landing on the still-open socket too, same as the REST
       // re-read is retired above.
@@ -608,11 +649,18 @@ const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
   })
 })
 
+// Another handler can finish the step without notifying a former assignee.
+function refreshProcessSteps(): void {
+  if (acceptPushes && groups.value.some(group => group.source === 'handler')) void refresh()
+}
+
 onMounted(() => {
+  window.addEventListener('focus', refreshProcessSteps)
   void refresh()
 })
 
 onUnmounted(() => {
+  window.removeEventListener('focus', refreshProcessSteps)
   disposed = true
   generation += 1
   closeTaskSignalWindow()
@@ -790,6 +838,28 @@ defineExpose({ refresh })
 .todo-center__item-link--unlinkable {
   color: var(--el-text-color-secondary, #666);
   cursor: default;
+}
+
+.todo-center__item:has(.todo-center__quick-approval) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.todo-center__item:has(.todo-center__quick-approval) .todo-center__item-link {
+  flex: 1;
+  min-width: 0;
+}
+
+.todo-center__quick-approval {
+  order: 1;
+  flex: none;
+  background: transparent;
+  border: 1px solid var(--el-color-primary, #3465cd);
+  border-radius: 6px;
+  padding: 6px 10px;
+  color: var(--el-color-primary, #3465cd);
+  cursor: pointer;
 }
 
 .todo-center__item-main {

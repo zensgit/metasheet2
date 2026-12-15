@@ -318,6 +318,7 @@ jobs:
           tar -czf - \
             scripts/ops/attendance-staging-window-runner-remote.sh \
             scripts/ops/attendance-window-runner-pipeline.lib.sh \
+            scripts/ops/staging-learning-compose.py \
             scripts/ops/staging-rehearsal-authorization-check.cjs \
             scripts/ops/attendance-window-runner-mint-token.mjs \
             scripts/ops/attendance-w4w7-soak-load-generator.mjs \
