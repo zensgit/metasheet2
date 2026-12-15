@@ -1169,6 +1169,42 @@ describe('todo center view', () => {
       quick.viewer.mockReset().mockResolvedValue('me')
     })
 
+    it.each([
+      ['late detail', 'missing'], ['confirmation', 'missing'],
+      ['late detail', 'denied'], ['confirmation', 'denied'],
+      ['late detail', 'unavailable'], ['confirmation', 'unavailable'],
+    ])('retires a %s when the task source is %s', async (scenario, access) => {
+      let finish!: (value: unknown) => void
+      if (scenario === 'late detail') {
+        quick.get.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      } else {
+        quick.get.mockResolvedValueOnce({ kind: 'ok', task: { ...detail, completionMode: 'any' } })
+      }
+      const root = await mountView()
+      button(root).click()
+      await flushUi(10)
+      expect(quick.get).toHaveBeenCalledTimes(1)
+      if (scenario === 'confirmation') expect(confirm(root)).not.toBeNull()
+
+      if (access === 'denied') {
+        getTodoItemsSpy.mockRejectedValueOnce(new Error('HTTP 403'))
+      } else {
+        const sources = access === 'missing' ? { approval: 'ok' } : { task: 'unavailable' }
+        getTodoItemsSpy.mockResolvedValueOnce({ items: [], sources })
+      }
+      capturedOnCountsUpdated!({ count: 0, sources: { approval: 'ok' } })
+      await flushUi(8)
+      expect(root.querySelector('a[href="/tasks/tsk_1"]')).toBeNull()
+
+      capturedOnCountsUpdated!({ count: 1, sources: { task: 'ok' } })
+      await flushUi(8)
+      if (scenario === 'late detail') finish({ kind: 'ok', task: detail })
+      await flushUi(10)
+      expect(quick.post).not.toHaveBeenCalled()
+      expect(confirm(root)).toBeNull()
+      expect(button(root).disabled).toBe(false)
+    })
+
     it('keeps details separate and reloads personal pending even if the team is not done', async () => {
       const root = await mountView()
       expect(button(root).closest('a')).toBeNull()
