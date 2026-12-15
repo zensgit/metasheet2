@@ -463,10 +463,12 @@ const MEMBER_CLASSIFICATION: Record<SurfaceName, Record<string, 'FIELD_VALUE_WRI
     // Only visible since the AST rewrite of discoverClassMembers (it is a PropertyDeclaration, not a
     // method — the old line regex could not see it, which is the hole r2 tests-ci ② named).
     formulaRecalcHook: 'private state slot holding the injected recalc hook; not a callable port of the surface (its only setter, setFormulaRecalcHook, is classified below)',
+    patchRecalcHook: 'private state slot for the injected patch recalculation hook',
     deleteRecord: 'row-level delete; carries no field value, so there is nothing PER-FIELD to gate (row/ownership gates live in the service: canDeleteRecord + ensureRecordWriteAllowed)',
     listDeletedRecords: 'read path (recycle bin listing)',
     setPostCommitHooks: 'boot-time wiring; takes no record and no field value',
     setFormulaRecalcHook: 'boot-time wiring; takes no record and no field value',
+    setPatchRecalcHook: 'boot-time wiring for patch recalculation, takes no record or field value',
     setYjsInvalidator: 'boot-time wiring; back-compat shim over setPostCommitHooks',
   },
   'records.ts': {

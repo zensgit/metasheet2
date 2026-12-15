@@ -9,10 +9,8 @@
  *
  * Deliberately thin: this does not re-litigate the full behavior matrix (error fallbacks, reaction
  * increment/decrement bookkeeping, upsert-preserves-reactions, …) — that is already exhaustively
- * covered against the real MultitableApiClient in multitable-comments.spec.ts, and the shared
- * composable's method bodies are unchanged (byte-identical) from that pre-move file. The one thing
- * THIS file exists to prove is the seam itself: a plain object satisfying CommentsApiClient's 7
- * methods is sufficient, nothing more is reached for internally.
+ * covered against the real MultitableApiClient in multitable-comments.spec.ts. The stub also
+ * lets us control completion order when the active thread changes.
  *
  * S3a fix-round (2026-08-21, gate finding P2-1): this file previously carried a second copy of
  * the RATIFIED HI-1 "zero new data paths" source-scan (design-lock multitable-w2-unified-record-
@@ -76,6 +74,86 @@ describe('useMultitableComments against a minimal stub CommentsApiClient (non-mu
     expect(stub.listComments).toHaveBeenCalledWith({ containerId: 'container-1', targetId: 'target-1' })
     expect(state.comments.value).toHaveLength(1)
     expect(state.comments.value[0].content).toBe('hi')
+  })
+
+  it.each(['clear', 'replace', 'reject'])('ignores a retired comment read on %s', async (mode) => {
+    let finish!: () => void
+    const old = new Promise<{ comments: MultitableComment[] }>((resolve, reject) => {
+      finish = () => mode === 'reject' ? reject(new Error('stale')) : resolve({ comments: [makeComment()] })
+    })
+    const next = makeComment({ id: 'c2', targetId: 'target-2' })
+    const state = useMultitableComments(makeStubClient({
+      listComments: vi.fn().mockReturnValueOnce(old).mockResolvedValueOnce({ comments: [next] }),
+    }))
+    const pending = state.loadComments({ containerId: 'container-1', targetId: 'target-1' })
+    if (mode === 'clear') {
+      state.clearComments()
+      expect(state.loading.value).toBe(false)
+    } else {
+      await state.loadComments({ containerId: 'container-1', targetId: 'target-2' })
+    }
+    finish()
+    await pending
+    expect(state.comments.value).toEqual(mode === 'clear' ? [] : [next])
+    expect(state.error.value).toBeNull()
+    expect(state.loading.value).toBe(false)
+  })
+
+  it.each(['same', 'target', 'container'])('isolates the previous list while loading a %s thread that fails', async (change) => {
+    const old = makeComment()
+    const state = useMultitableComments(makeStubClient({
+      listComments: vi.fn().mockResolvedValueOnce({ comments: [old] }).mockRejectedValueOnce(new Error('offline')),
+    }))
+    await state.loadComments({ containerId: old.containerId, targetId: old.targetId })
+    const pending = state.loadComments({
+      containerId: change === 'container' ? 'container-2' : old.containerId,
+      targetId: change === 'target' ? 'target-2' : old.targetId,
+    })
+    const expected = change === 'same' ? [old] : []
+    expect(state.comments.value).toEqual(expected)
+    await pending
+    expect(state.comments.value).toEqual(expected)
+    expect(state.error.value).toBe('offline')
+  })
+
+  it.each([
+    ['add', 'replace'], ['update', 'replace'], ['add', 'clear'], ['update', 'clear'], ['add', 'refresh'],
+  ])('limits a late %s to its thread on %s', async (action, change) => {
+    const old = makeComment()
+    const next = makeComment({ id: 'c2', targetId: change === 'replace' ? 'target-2' : old.targetId })
+    let finish!: () => void
+    const reply = vi.fn().mockReturnValue(new Promise(resolve => { finish = () => resolve({ comment: old }) }))
+    const state = useMultitableComments(makeStubClient({
+      listComments: vi.fn().mockResolvedValueOnce({ comments: [old] }).mockResolvedValueOnce({ comments: [next] }),
+      createComment: reply,
+      updateComment: reply,
+    }))
+    await state.loadComments({ containerId: old.containerId, targetId: old.targetId })
+    const pending = action === 'add'
+      ? state.addComment({ containerId: old.containerId, targetId: old.targetId, content: 'new' })
+      : state.updateComment(old.id, { content: 'updated' })
+    if (change === 'clear') state.clearComments()
+    await state.loadComments({ containerId: next.containerId, targetId: next.targetId })
+    finish()
+    await pending
+    expect(state.comments.value).toEqual(change === 'refresh' ? [old, next] : [next])
+  })
+
+  it('keeps the replacement thread loading until its own response arrives', async () => {
+    let finish!: () => void
+    const next = new Promise<{ comments: MultitableComment[] }>(resolve => { finish = () => resolve({ comments: [] }) })
+    const state = useMultitableComments(makeStubClient({
+      listComments: vi.fn().mockResolvedValueOnce({ comments: [makeComment()] }).mockReturnValueOnce(next),
+    }))
+    const old = state.loadComments({ containerId: 'container-1', targetId: 'target-1' })
+    state.clearComments()
+    const pending = state.loadComments({ containerId: 'container-1', targetId: 'target-2' })
+    await old
+    expect(state.comments.value).toEqual([])
+    expect(state.loading.value).toBe(true)
+    finish()
+    await pending
+    expect(state.loading.value).toBe(false)
   })
 
   it('adds a comment through createComment and prepends it', async () => {

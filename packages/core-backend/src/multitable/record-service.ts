@@ -21,6 +21,7 @@ import {
   normalizeJsonArray,
   validateLongTextValue,
   validatePersonValue,
+  serializeFieldRow,
   type MultitableField,
 } from './field-codecs'
 import { createPersonMemberResolver, personRestrictGroupIds } from './person-field-restriction'
@@ -44,7 +45,7 @@ import {
 import { getDefaultValidationRules, validateRecord } from './field-validation-engine'
 import { assertFieldSchemaUnchangedAfterFence } from './field-schema-fence-recheck'
 import type { FieldValidationConfig } from './field-validation'
-import { loadFieldsForSheet } from './loaders'
+import { loadFieldsForSheet, loadSheetFieldRows, snapshotSheetFieldDefinition, type SheetFieldDefinition } from './loaders'
 import { readYjsRecordOwners, retireYjsRecordDocuments, type YjsRecordIncarnation } from '../collab/yjs-record-incarnation'
 import {
   createYjsInvalidationPostCommitHook,
@@ -637,8 +638,22 @@ export type FormulaRecalcHook = (
   recordIds: string[],
 ) => Promise<Array<{ recordId: string; data: Record<string, unknown> }>>
 
+export type PatchRecalcHook = (
+  query: QueryFn,
+  sheetId: string,
+  recordId: string,
+  changedFieldIds: string[],
+  fields: UniverMetaField[],
+  fieldRows: SheetFieldDefinition[],
+  skipped: { count: number },
+) => Promise<{
+  formulaData: Record<string, unknown>
+  relatedRecords: Array<{ sheetId: string; recordId: string; affectedFieldIds: string[] }>
+}>
+
 export class RecordService {
   private formulaRecalcHook?: FormulaRecalcHook
+  private patchRecalcHook?: PatchRecalcHook
 
   constructor(
     private pool: ConnectionPool,
@@ -653,6 +668,10 @@ export class RecordService {
   /** A-min-create: inject the route-supplied formula recalc hook (null clears it). */
   setFormulaRecalcHook(hook: FormulaRecalcHook | null): void {
     this.formulaRecalcHook = hook ?? undefined
+  }
+
+  setPatchRecalcHook(hook: PatchRecalcHook | null): void {
+    this.patchRecalcHook = hook ?? undefined
   }
 
   setYjsInvalidator(invalidator: YjsInvalidator | null): void {
@@ -1663,7 +1682,9 @@ export class RecordService {
       Object.keys(data),
     )
 
-    const fields = await loadFieldsForSheet(this.pool.query.bind(this.pool), sheetId)
+    const fieldRows = await loadSheetFieldRows(this.pool.query.bind(this.pool), sheetId)
+    const patchDefinitionRows = this.patchRecalcHook ? fieldRows.map(snapshotSheetFieldDefinition) : []
+    const fields = fieldRows.map(serializeFieldRow)
     if (fields.length === 0) {
       throw new RecordNotFoundError(`Sheet not found: ${sheetId}`)
     }
@@ -2051,16 +2072,57 @@ export class RecordService {
       for (const hook of this.postCommitHooks) {
         try {
           await hook(context)
-        } catch (err) {
+        } catch {
           console.error(
-            `[record-service] Post-commit hook failed for record ${recordId} — downstream state may be stale until the next successful sync:`,
-            err,
+            '[record-service] Post-commit hook failed — downstream state may be stale until the next successful sync'
           )
         }
       }
     }
 
     const actorId = access.userId ?? 'system'
+    const changedFieldIds = Object.keys(patch)
+    let derived: Awaited<ReturnType<PatchRecalcHook>> = { formulaData: {}, relatedRecords: [] }
+    if (this.patchRecalcHook && changedFieldIds.length > 0) {
+      const skipped = { count: 0 }
+      try {
+        derived = await this.patchRecalcHook(this.pool.query.bind(this.pool), sheetId, recordId, changedFieldIds, fields, patchDefinitionRows, skipped)
+      } catch {
+        console.error('[record-service] Formula recalculation failed')
+      } finally {
+        if (skipped.count) console.warn('[record-service] Skipped derived writes after a concurrent change', skipped)
+      }
+    }
+
+    const affectedBySheet = new Map<string, { recordIds: Set<string>; fieldIds: Set<string> }>()
+    for (const related of derived.relatedRecords) {
+      if (related.affectedFieldIds.length === 0) continue
+      let group = affectedBySheet.get(related.sheetId)
+      if (!group) {
+        group = { recordIds: new Set(), fieldIds: new Set() }
+        affectedBySheet.set(related.sheetId, group)
+      }
+      group.recordIds.add(related.recordId)
+      for (const fieldId of related.affectedFieldIds) group.fieldIds.add(fieldId)
+    }
+    for (const [relatedSheetId, group] of affectedBySheet) {
+      const context: RecordPostCommitContext = {
+        sheetId: relatedSheetId,
+        recordIds: [...group.recordIds],
+        committedOwners: committedOwners.filter((owner) => group.recordIds.has(owner.recordId)),
+        actorId,
+        source: 'rest',
+      }
+      for (const hook of this.postCommitHooks) {
+        try {
+          await hook(context)
+        } catch {
+          console.error('[record-service] Post-commit hook failed for related records')
+        }
+      }
+    }
+
+    const formulaIds = Object.keys(derived.formulaData)
     publishMultitableSheetRealtime({
       spreadsheetId: sheetId,
       actorId,
@@ -2068,13 +2130,23 @@ export class RecordService {
       kind: 'record-updated',
       recordId,
       recordIds: [recordId],
-      fieldIds: Object.keys(patch),
+      fieldIds: formulaIds.length ? [...new Set([...changedFieldIds, ...formulaIds])] : changedFieldIds,
       recordPatches: [{
         recordId,
         version: nextVersion,
-        patch,
+        patch: formulaIds.length ? { ...patch, ...derived.formulaData } : patch,
       }],
     })
+    // The single-record response omits dependants, so the editor's tabs also need to refetch them.
+    for (const [relatedSheetId, group] of affectedBySheet) {
+      publishMultitableSheetRealtime({
+        spreadsheetId: relatedSheetId,
+        source: 'multitable',
+        kind: 'record-updated',
+        recordIds: [...group.recordIds],
+        fieldIds: [...group.fieldIds],
+      })
+    }
     // P1#2 REPLACE: flag OFF ⇒ legacy post-commit emit (byte-identical — the payload's actorId is the same
     // `access.userId ?? 'system'` value); flag ON ⇒ SUPPRESSED (the same-txn enqueue above is the delivery path).
     emitRecordEventIfLegacy(this.eventBus, 'multitable.record.updated', updatedEventPayload)

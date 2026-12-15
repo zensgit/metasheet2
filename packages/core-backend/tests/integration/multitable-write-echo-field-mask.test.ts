@@ -29,12 +29,16 @@
  *
  * Seed non-negotiable: FLD_SECRET/FLD_FORMULA.property carry no `hidden` → deny is SOLELY layer-3.
  */
+import { setTimeout as delay } from 'node:timers/promises'
 import express, { type Express } from 'express'
 import request from 'supertest'
-import { afterAll, beforeAll, describe, expect, test } from 'vitest'
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
+import { MultitableFormulaEngine } from '../../src/multitable/formula-engine'
+import * as realtime from '../../src/multitable/realtime-publish'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { usePinnedServer } from '../utils/pinned-server'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 
@@ -66,7 +70,30 @@ const dbField = async (fieldId: string) => {
 const echoRec = (res: { body: { data?: { records?: Array<{ recordId: string; data: Record<string, unknown> }> } } }) =>
   res.body.data?.records?.find((r) => r.recordId === REC_ID)
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+async function waitsForLock(blockerPid: number, settled: () => boolean): Promise<boolean> {
+  while (!settled()) {
+    const answer = await q(
+      `SELECT EXISTS (
+         SELECT 1 FROM pg_stat_activity
+         WHERE datname = current_database() AND $1::integer = ANY(pg_blocking_pids(pid))
+       ) AS blocked`,
+      [blockerPid],
+    )
+    if (answer.rows[0]?.blocked === true) return true
+    await delay(10)
+  }
+  return false
+}
+
 describeIfDatabase('F3 write-echo field mask (real DB)', () => {
+  const raceServer = usePinnedServer()
+
   beforeAll(async () => {
     app = express()
     app.use(express.json())
@@ -88,6 +115,7 @@ describeIfDatabase('F3 write-echo field mask (real DB)', () => {
   })
 
   afterAll(async () => {
+    await q('DELETE FROM meta_config_revisions WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
     await q('DELETE FROM field_permissions WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
     await q('DELETE FROM meta_records WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
     await q('DELETE FROM meta_fields WHERE sheet_id = $1', [SHEET_ID]).catch(() => {})
@@ -141,5 +169,174 @@ describeIfDatabase('F3 write-echo field mask (real DB)', () => {
     expect(res.status).toBe(200)
     expect(res.body.data.record.data[FLD_SECRET]).toBe(await dbField(FLD_SECRET)) // present, equals persisted value
     currentUser = { id: USER_ID, roles: ['member'], perms: ['multitable:write'] }
+  })
+
+  test('single-record edits save the formula and include it in the response and realtime patch for readers', async () => {
+    const publish = vi.spyOn(realtime, 'publishMultitableSheetRealtime')
+    try {
+      currentUser = { id: USER_ID_2, roles: ['member'], perms: ['multitable:write'] }
+      const allowed = await patchReq(REC_ID, { sheetId: SHEET_ID, data: { [FLD_VISIBLE]: 50 } })
+      expect(allowed.status).toBe(200)
+      expect(await dbField(FLD_FORMULA)).toBe(51)
+      expect(allowed.body.data.record.data[FLD_FORMULA]).toBe(51)
+      expect(publish).toHaveBeenCalledTimes(1)
+      const allowedPayload = publish.mock.calls[0][0]
+      expect(allowedPayload.spreadsheetId).toBe(SHEET_ID)
+      expect(allowedPayload.fieldIds).toEqual([FLD_VISIBLE, FLD_FORMULA])
+      expect(allowedPayload.recordPatches?.[0]?.patch).toEqual({ [FLD_VISIBLE]: 50, [FLD_FORMULA]: 51 })
+
+      publish.mockClear()
+      currentUser = { id: USER_ID, roles: ['member'], perms: ['multitable:write'] }
+      const restricted = await patchReq(REC_ID, { sheetId: SHEET_ID, data: { [FLD_VISIBLE]: 60 } })
+      expect(restricted.status).toBe(200)
+      expect(await dbField(FLD_FORMULA)).toBe(61)
+      expect(restricted.body.data.record.data).not.toHaveProperty(FLD_FORMULA)
+      expect(publish).toHaveBeenCalledTimes(1)
+      const restrictedPayload = publish.mock.calls[0][0]
+      expect(restrictedPayload.spreadsheetId).toBe(SHEET_ID)
+      expect(restrictedPayload.fieldIds).toEqual([FLD_VISIBLE])
+      expect(restrictedPayload.recordPatches?.[0]?.patch).toEqual({ [FLD_VISIBLE]: 60 })
+    } finally {
+      publish.mockRestore()
+    }
+  })
+
+  test.each([
+    { target: 'field', table: 'meta_fields', id: FLD_FORMULA },
+    { target: 'record', table: 'meta_records', id: REC_ID },
+  ])('a committed edit skips the derived merge while the $target row is locked', async ({ table, id }) => {
+    currentUser = { id: USER_ID_2, roles: ['member'], perms: ['multitable:write'] }
+    raceServer.setApp(app)
+    const seed = await q(
+      'UPDATE meta_records SET data = $1::jsonb WHERE id = $2 RETURNING version',
+      [JSON.stringify({ [FLD_VISIBLE]: 10, [FLD_FORMULA]: 11, [FLD_SECRET]: SECRET_INITIAL }), REC_ID],
+    )
+    const version = Number(seed.rows[0]?.version)
+    const lockReady = deferred<number | null>()
+    const releaseLock = deferred<void>()
+    let lock: Promise<void> | undefined
+    let lockError: unknown
+    const original = MultitableFormulaEngine.prototype.evaluateField
+    const evaluate = vi.spyOn(MultitableFormulaEngine.prototype, 'evaluateField')
+      .mockImplementation(async function (this: MultitableFormulaEngine, ...args) {
+        const value = await original.call(this, ...args)
+        if (args[0] === `={${FLD_VISIBLE}}+1` && !lock) {
+          // Acquire the competing lock only after the primary PATCH has committed.
+          lock = poolManager.get().transaction(async ({ query }) => {
+            const result = await query(
+              `SELECT pg_backend_pid() AS pid FROM ${table} WHERE id = $1 FOR NO KEY UPDATE`,
+              [id],
+            )
+            lockReady.resolve(Number(result.rows[0]?.pid))
+            await releaseLock.promise
+          }).catch((error: unknown) => {
+            lockError = error
+            lockReady.resolve(null)
+          })
+          await lockReady.promise
+        }
+        return value
+      })
+    const publish = vi.spyOn(realtime, 'publishMultitableSheetRealtime')
+    let settled = false
+    const edit = request(raceServer.url())
+      .patch(`/api/multitable/records/${REC_ID}`)
+      .send({ sheetId: SHEET_ID, expectedVersion: version, data: { [FLD_VISIBLE]: 41 } })
+      .timeout({ deadline: 15000 })
+      .then((response) => response)
+      .finally(() => { settled = true })
+    try {
+      const blockerPid = await Promise.race([lockReady.promise, edit.then(() => null)])
+      expect(lockError).toBeUndefined()
+      expect(blockerPid).toEqual(expect.any(Number))
+      expect(Number.isInteger(blockerPid)).toBe(true)
+      if (blockerPid === null) throw new Error('The competing lock was not acquired')
+      const waited = await waitsForLock(blockerPid, () => settled)
+      if (waited) releaseLock.resolve(undefined)
+      const response = await edit
+
+      expect.soft(waited).toBe(false)
+      expect(response.status, response.body.error?.code).toBe(200)
+      expect.soft(response.body.data.record).toMatchObject({
+        version: version + 1,
+        data: { [FLD_VISIBLE]: 41, [FLD_FORMULA]: 11 },
+      })
+      expect.soft(await dbField(FLD_VISIBLE)).toBe(41)
+      expect.soft(await dbField(FLD_FORMULA)).toBe(11)
+      const recordEvents = publish.mock.calls.map(([event]) => event)
+        .filter((event) => event.kind === 'record-updated' && event.recordId === REC_ID)
+      expect(recordEvents).toHaveLength(1)
+      expect(recordEvents[0].recordPatches?.[0]?.patch).toEqual({ [FLD_VISIBLE]: 41 })
+    } finally {
+      releaseLock.resolve(undefined)
+      await Promise.allSettled([edit, lock])
+      publish.mockRestore()
+      evaluate.mockRestore()
+      currentUser = { id: USER_ID, roles: ['member'], perms: ['multitable:write'] }
+    }
+  })
+
+  test('an earlier record edit cannot overwrite a formula changed before its derived merge', async () => {
+    currentUser = { id: USER_ID_2, roles: ['member'], perms: ['multitable:write', 'multitable:manage-schema'] }
+    raceServer.setApp(app)
+    const oldExpression = `={${FLD_VISIBLE}}+1`
+    const newExpression = `={${FLD_VISIBLE}}+100`
+    const original = MultitableFormulaEngine.prototype.evaluateField
+    let overlap: {
+      oldValue: unknown
+      committedInput: unknown
+      schemaStatus: number
+      recomputed: unknown
+      freshValue: unknown
+    } | undefined
+    const evaluate = vi.spyOn(MultitableFormulaEngine.prototype, 'evaluateField')
+      .mockImplementation(async function (this: MultitableFormulaEngine, ...args) {
+        const value = await original.call(this, ...args)
+        if (args[0] === oldExpression) {
+          // The record transaction has committed and the old formula is evaluated. Complete
+          // the concurrent schema edit and its actual bulk recompute before the old value
+          // can reach the derived UPDATE. Only timing is injected, and both writes use PostgreSQL.
+          const committedInput = await dbField(FLD_VISIBLE)
+          const schema = await request(raceServer.url())
+            .patch(`/api/multitable/fields/${FLD_FORMULA}`)
+            .send({ property: { expression: newExpression } })
+            .timeout({ deadline: 10000 })
+          overlap = {
+            oldValue: value,
+            committedInput,
+            schemaStatus: schema.status,
+            recomputed: schema.body.data?.bulkRecompute,
+            freshValue: await dbField(FLD_FORMULA),
+          }
+        }
+        return value
+      })
+    const publish = vi.spyOn(realtime, 'publishMultitableSheetRealtime')
+    try {
+      const edit = await request(raceServer.url())
+        .patch(`/api/multitable/records/${REC_ID}`)
+        .send({ sheetId: SHEET_ID, data: { [FLD_VISIBLE]: 80 } })
+        .timeout({ deadline: 15000 })
+
+      expect(overlap).toEqual({
+        oldValue: 81,
+        committedInput: 80,
+        schemaStatus: 200,
+        recomputed: { attempted: 1, recomputed: 1, taintSkipped: 0, failed: false },
+        freshValue: 180,
+      })
+      expect(edit.status, edit.body.error?.code).toBe(200)
+      expect.soft(await dbField(FLD_VISIBLE)).toBe(80)
+      expect.soft(await dbField(FLD_FORMULA)).toBe(180)
+      expect.soft(edit.body.data.record.data).toMatchObject({ [FLD_VISIBLE]: 80, [FLD_FORMULA]: 180 })
+      const recordEvents = publish.mock.calls.map(([event]) => event)
+        .filter((event) => event.kind === 'record-updated' && event.recordId === REC_ID)
+      expect(recordEvents).toHaveLength(1)
+      expect(recordEvents[0].recordPatches?.[0]?.patch).toEqual({ [FLD_VISIBLE]: 80 })
+    } finally {
+      publish.mockRestore()
+      evaluate.mockRestore()
+      currentUser = { id: USER_ID, roles: ['member'], perms: ['multitable:write'] }
+    }
   })
 })
