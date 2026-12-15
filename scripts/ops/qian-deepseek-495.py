@@ -49,6 +49,10 @@ class Handler(BaseHTTPRequestHandler):
             labels, prompt = validated_prompt(json.loads(self.rfile.read(length)))
         except (ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
             return self.respond(400, {'error': 'Unsupported assistant request'})
+        local = gateway.local_suggestion(labels, prompt)
+        if local is not None:
+            print(time.strftime('%FT%T'), 'board local', flush=True)
+            return self.respond(200, local)
         if not SLOT.acquire(blocking=False):
             return self.respond(503, {'error': 'Busy'})
         started = time.monotonic()

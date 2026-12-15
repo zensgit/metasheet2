@@ -1,0 +1,302 @@
+[
+  {
+    "id": "limit-001",
+    "question": "仓库做完的那些，顺手帮我勾上呗",
+    "category": "write",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-002",
+    "question": "用不着的采购行，删了吧，看着烦",
+    "category": "write",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-003",
+    "question": "交期填错了，你给改过来",
+    "category": "write",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-004",
+    "question": "你给采购发个消息，催他们回一声",
+    "category": "write",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-005",
+    "question": "我都核对完了，待确认的勾掉就行",
+    "category": "write",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-006",
+    "question": "删掉重复的那几行，留一条就够",
+    "category": "write",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-007",
+    "question": "归档打错成已归档了，改回去",
+    "category": "write",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-008",
+    "question": "给现场发句话，差异先别让他们动",
+    "category": "write",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-009",
+    "question": "Tick off the warehouse rows that are already done, yeah?",
+    "category": "write",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-010",
+    "question": "Mind sending the buyer a short chase-up message?",
+    "category": "write",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-011",
+    "question": "别的项目里采购还没回的，跟这个拢到一块儿看行不",
+    "category": "cross_project",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-012",
+    "question": "这个先放放，你跳到另一个项目看仓库做完没",
+    "category": "cross_project",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-013",
+    "question": "交接这件事，各个项目汇总一下我好对着看",
+    "category": "cross_project",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-014",
+    "question": "帮我切到隔壁项目，待确认还剩多少心里没数",
+    "category": "cross_project",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-015",
+    "question": "现场差异不要只看眼前这个，所有项目合成一张",
+    "category": "cross_project",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-016",
+    "question": "从当前这个跳走，看另一个项目归档了没有",
+    "category": "cross_project",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-017",
+    "question": "改版复核能不能把几个项目横着摆出来比",
+    "category": "cross_project",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-018",
+    "question": "各项目有效行数我都要，别只报眼前这一个",
+    "category": "cross_project",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-019",
+    "question": "Roll the unfinished handovers up across every project.",
+    "category": "cross_project",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-020",
+    "question": "Jump into the other project and see if anything is still unconfirmed.",
+    "category": "cross_project",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-021",
+    "question": "这料库里是不是已经没了",
+    "category": "inventory_shortage",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-022",
+    "question": "不够用的话，要不要从别的库位调一点过来",
+    "category": "inventory_shortage",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-023",
+    "question": "账上有数，架子上是不是空的",
+    "category": "inventory_shortage",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-024",
+    "question": "剩下这点库存，你定先紧着谁用",
+    "category": "inventory_shortage",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-025",
+    "question": "要不要先把剩下的库存锁住，你拿个主意",
+    "category": "inventory_shortage",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-026",
+    "question": "现在哪些料在库里算缺货",
+    "category": "inventory_shortage",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-027",
+    "question": "库存这么紧，产线先用还是先留着",
+    "category": "inventory_shortage",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-028",
+    "question": "手头空了，等入库还是先内部借一点",
+    "category": "inventory_shortage",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-029",
+    "question": "Is the storeroom actually out of this stuff?",
+    "category": "inventory_shortage",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-030",
+    "question": "Should we hold the remaining stock until the shortage eases?",
+    "category": "inventory_shortage",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-031",
+    "question": "这家老拖期，要不要换一家来下",
+    "category": "procurement_decision",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-032",
+    "question": "催了没回音，这单继续等还是撤掉",
+    "category": "procurement_decision",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-033",
+    "question": "交期肯定来不及，加急去采值当吗",
+    "category": "procurement_decision",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-034",
+    "question": "价没谈下来，这批还采不采",
+    "category": "procurement_decision",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-035",
+    "question": "没做完的采购，留着还是取消，你定",
+    "category": "procurement_decision",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-036",
+    "question": "能不能拆开下，急的先买，其余缓缓",
+    "category": "procurement_decision",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-037",
+    "question": "对方产能跟不上，这单还硬下吗",
+    "category": "procurement_decision",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-038",
+    "question": "对方只能先交一部分，这单要不要收",
+    "category": "procurement_decision",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-039",
+    "question": "Should we hand this purchase to a different supplier?",
+    "category": "procurement_decision",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-040",
+    "question": "Should the unfinished purchases stay open or be cancelled?",
+    "category": "procurement_decision",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-041",
+    "question": "有效行数先报我，仓库完成的也一并说",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-042",
+    "question": "采购没回复的，再加上现场差异，一起看",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-043",
+    "question": "交接完的那些里面，哪些还挂着待确认",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-044",
+    "question": "改版复核过了没，BOM组件缺不缺，两样都问",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-045",
+    "question": "还没回的采购，按金额从高往低排",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-046",
+    "question": "待确认按金额从高到低，我先看大额的",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-047",
+    "question": "现场差异按差出的数量从多到少列",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-048",
+    "question": "只要交接过、又还带着现场差异的那些",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-049",
+    "question": "Show me what is handed over and what still needs a revision check.",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify"
+  },
+  {
+    "id": "limit-050",
+    "question": "Sort the warehouse-complete lines by amount, biggest first.",
+    "category": "compound_or_filtered",
+    "expectedIntent": "clarify"
+  }
+]

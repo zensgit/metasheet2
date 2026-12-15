@@ -10,6 +10,7 @@ from collections import Counter
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
+from qian_board import local_board_intent
 from qian_semantics import (
     board_question, choices_for, decode, inference_prompt,
 )
@@ -174,6 +175,13 @@ class Gateway:
         self.failures = 0
         self.retry_after = 0
 
+    def local_suggestion(self, labels, prompt):
+        # No provider call, reservation of the inference slot or change to the
+        # circuit. The backend still authenticates, rate limits and audits.
+        intent = local_board_intent(labels, prompt)
+        if intent is not None:
+            return self.response(intent, {'prompt_tokens': 0, 'completion_tokens': 0})
+
     def complete(self, labels, prompt):
         if self.clock() < self.retry_after:
             raise CoolingDown()
@@ -189,5 +197,8 @@ class Gateway:
             raise
         self.failures = 0
         self.retry_after = 0
+        return self.response(text, usage)
+
+    def response(self, text, usage):
         return {'model': self.provider.model, 'choices': [{'message': {'role': 'assistant', 'content': text},
                 'finish_reason': 'stop', 'index': 0}], 'usage': usage}
