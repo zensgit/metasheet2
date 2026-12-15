@@ -14,7 +14,7 @@ sum_metric() {
   awk -v metric="$metric_name" '
     # Label values can contain whitespace and braces. Strip the series name
     # and complete label set before reading the value (an optional timestamp follows).
-    sub("^" metric "(\\{.*\\})?[[:space:]]+", "") {
+    sub("^[[:blank:]]*" metric "(\\{.*\\})?[[:space:]]+", "") {
       sum += $1
     }
     END { printf "%.0f", sum + 0 }
@@ -85,7 +85,7 @@ counter_evidence=$(awk '
   {
     name = $1
     sub(/\{.*/, "", name)
-    if (!supported(name) || !sub("^" name "(\\{.*\\})?[[:space:]]+", "")) next
+    if (!supported(name) || !sub("^[[:blank:]]*" name "(\\{.*\\})?[[:space:]]+", "")) next
     if ($1 !~ /^[+-]?(0+(\.0*)?|\.0+)([eE][+-]?[0-9]+)?$/) state[name] = "other_sample"
     else if (state[name] != "other_sample") state[name] = "zero"
   }
