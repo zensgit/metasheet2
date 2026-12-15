@@ -8,7 +8,8 @@
  *     `unknown` and only the call sites know the payload.
  * The row pins a digest (`writerDigest`) of the bound declarations TOGETHER WITH everything they reach inside this
  * repository (not node_modules, not the TypeScript lib): type references, heritage, `typeof`, and — review round 2 —
- * the functions and methods they call and the declarations of identifiers handed to a caller-bound producer. A field
+ * the functions and methods they call or hand over by reference (`rows.map(helper)`), and the declarations of
+ * identifiers handed to a caller-bound producer. A field
  * added anywhere on that path — in a nested type, in a helper that assembles the output, in an object literal at a call
  * site — changes the digest, so the row must be reviewed again (its `refs` re-confirmed) before the guard is green.
  */
@@ -88,6 +89,14 @@ export function payloadWriterClosure(root: string, writer: PayloadWriter, progra
     return (symbol?.declarations ?? []).map(decl => ts.isVariableDeclaration(decl) ? decl.parent.parent : decl)
       .filter(decl => inRepo(decl.getSourceFile()))
   }
+  const functionDeclarationsOf = (at: ts.Identifier): ts.Node[] => {
+    let symbol = checker.getSymbolAtLocation(at)
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol)
+    return (symbol?.declarations ?? [])
+      .filter(decl => inRepo(decl.getSourceFile()) && (ts.isFunctionDeclaration(decl) || ts.isMethodDeclaration(decl)
+        || (ts.isVariableDeclaration(decl) && !!decl.initializer && (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer)))))
+      .map(decl => ts.isVariableDeclaration(decl) ? decl.parent.parent : decl)
+  }
   const queue: ts.Node[] = []
   for (const binding of bindings) {
     const name = binding.symbol ?? binding.type
@@ -128,6 +137,11 @@ export function payloadWriterClosure(root: string, writer: PayloadWriter, progra
       else if (ts.isCallExpression(child) || ts.isNewExpression(child)) refs.push(child.expression)
       // A caller-bound argument is usually a local built just before the call: follow its declaration.
       else if (isArgument && ts.isIdentifier(child)) refs.push(child)
+      // A function handed over by reference (`rows.map(serializeFieldRow)`, a callback, `this.helper`) is called later:
+      // follow it like a call. Only function-like declarations, so plain values read by a writer stay out.
+      else if (ts.isIdentifier(child) && !(ts.isCallExpression(child.parent) && child.parent.expression === child)) {
+        for (const decl of functionDeclarationsOf(child)) if (!seen.has(decl)) queue.push(decl)
+      }
       for (const ref of refs) for (const decl of declarationsOf(ref)) if (!seen.has(decl)) queue.push(decl)
       ts.forEachChild(child, visit)
     }

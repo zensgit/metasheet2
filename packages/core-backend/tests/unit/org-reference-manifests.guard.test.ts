@@ -128,6 +128,36 @@ describe('MO-S2b reference manifests (static)', () => {
     fs.rmSync(root, { recursive: true, force: true })
   })
 
+  // Review round 2 (found on the second rebase: main turned `rows.map(f => serializeFieldRow(f))` into
+  // `rows.map(serializeFieldRow)` and the helper fell out of every closure): a function handed over by reference is
+  // called later, so the closure follows it like a call — a plain function, a const arrow function and a method.
+  it('E11 acceptance: a helper the writer hands over by reference (map(fn), callback) is in the closure', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mo-s2b-e11-ref-'))
+    try {
+      const file = 'writer.ts'
+      const write = (helpers: string) => fs.writeFileSync(path.join(root, file), `${helpers}
+export class Rows { static tag(row: { id: string }) { return { ...row, tagged: true } } }
+export function buildPayload(rows: Array<{ id: string }>) {
+  return { items: rows.map(withOwner).map(normalize).map(Rows.tag) }
+}
+`)
+      const helpers = (owner: string, normalize: string) => `function withOwner(row: { id: string }) { return { ...row${owner} } }
+const normalize = (row: { id: string }) => ({ ...row${normalize} })`
+      write(helpers('', ''))
+      const writer = { kind: 'function' as const, file, symbol: 'buildPayload' }
+      const rows = { 'synthetic.payload': { writer, writerDigest: payloadWriterDigest(root, writer)! } }
+      expect(checkPayloadWriters(root, rows)).toEqual([])
+      write(helpers(', reviewerUserId: row.id', ''))
+      expect(checkPayloadWriters(root, rows), 'a function declaration passed to map').toMatchObject([{ key: 'synthetic.payload' }])
+      write(helpers('', ', reviewerUserId: row.id'))
+      expect(checkPayloadWriters(root, rows), 'a const arrow function passed to map').toMatchObject([{ key: 'synthetic.payload' }])
+      write(helpers('', ''))
+      const original = fs.readFileSync(path.join(root, file), 'utf8')
+      fs.writeFileSync(path.join(root, file), original.replace('tagged: true', 'tagged: true, reviewerUserId: row.id'))
+      expect(checkPayloadWriters(root, rows), 'a static method passed to map').toMatchObject([{ key: 'synthetic.payload' }])
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
+  })
+
   // E11 against the real writers (review round 1): a reference field added deep inside a registered payload must be found.
   function copyIntoScratch(files: string[]): string {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'mo-s2b-e11-real-'))
