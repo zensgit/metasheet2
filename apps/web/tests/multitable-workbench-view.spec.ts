@@ -2829,6 +2829,38 @@ describe('MultitableWorkbench view wiring', () => {
     expect(gridMock.patchBulkChanges.mock.calls[1][0]).toEqual([{ recordId: 'rec_2', fieldId: 'fld_title', value: 'Together', expectedVersion: 1 }])
   })
 
+  it('discards batch previews on denied reads but keeps them on a temporary failure', async () => {
+    gridMock.loadError = ref(null)
+    workbenchMock.capabilities.value.canSubmitApproval = true
+    workbenchMock.client.getBatchWorkflowSettings = vi.fn().mockResolvedValue({ groupFieldIds: [] })
+    mountWorkbench()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-select-rows]')!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-testid="batch-push-open"]')!.click()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-bulk-fill]')!.click()
+    gridMock.loadError.value = { kind: 'failed' }
+    await flushUi()
+    expect(document.body.querySelector('.bulk-fill')).not.toBeNull()
+    expect(document.body.querySelector('.batch-push')).not.toBeNull()
+
+    gridMock.rows.value = []
+    gridMock.loadError.value = { kind: 'denied' }
+    await flushUi()
+    expect(document.body.querySelector('.bulk-fill')).toBeNull()
+    expect(document.body.querySelector('.batch-push')).toBeNull()
+    expect(container!.querySelector('[data-testid="batch-push-history"]')).toBeNull()
+    expect(container!.querySelector('[data-bulk-fill]')).toBeNull()
+
+    gridMock.loadError.value = null
+    await flushUi()
+    expect(container!.querySelector('[data-testid="batch-push-history"]')).not.toBeNull()
+    expect(container!.querySelector('[data-testid="batch-push-open"]')).toBeNull()
+    expect(document.body.querySelector('.batch-push')).toBeNull()
+    expect(document.body.querySelector('.bulk-fill')).toBeNull()
+  })
+
   it('closes a bulk fill preview when its source sheet changes', async () => {
     mountWorkbench()
     await flushUi()

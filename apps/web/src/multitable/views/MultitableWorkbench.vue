@@ -373,7 +373,7 @@
           </div>
           <MtButton size="sm" data-testid="workbench-viewer-filter-clear" @click="onClearViewerFilter">{{ bomRelationsLabel('banner.clear', isZh) }}</MtButton>
         </div>
-        <template v-if="workbench.activeSheetId.value && !showDashboardView && !assistantFollowUpActive && !capabilitiesStale">
+        <template v-if="workbench.activeSheetId.value && !showDashboardView && !assistantFollowUpActive && !recordViewDenied && !capabilitiesStale">
           <StockPrepRowHandoffs
             v-if="canReadRowHandoffs || linkedHandoffId"
             :key="JSON.stringify([workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
@@ -387,6 +387,27 @@
             :sheet-id="workbench.activeSheetId.value" :fields="grid.visibleFields.value" :selected-ids="handoffSelection" :client="workbench.client"
           />
         </template>
+        <div
+          v-if="viewLoadError && !showDashboardView && activeViewType !== 'form'"
+          class="mt-workbench__conflict"
+          role="alert"
+          data-testid="workbench-view-load-error"
+          :data-load-error-kind="viewLoadError.kind"
+        >
+          <div class="mt-workbench__conflict-copy">
+            <strong>{{ wb(viewLoadError.kind === 'denied' ? 'viewLoad.denied' : 'viewLoad.failed', isZh) }}</strong>
+            <span v-if="grid.rows.value.length">{{ wb('viewLoad.staleRows', isZh) }}</span>
+          </div>
+          <MtButton
+            v-if="manualRowsFilterAvailable && manualRowsOnly && !grid.rows.value.length"
+            class="mt-workbench__conflict-btn" data-testid="workbench-view-load-error-show-all" @click="onToggleManualRowsFilter"
+          >
+            {{ manualRowLabel('filter.showAll', isZh) }}
+          </MtButton>
+          <MtButton class="mt-workbench__conflict-btn" data-testid="workbench-view-load-error-retry" @click="grid.reloadCurrentPage()">
+            {{ wb('viewLoad.retry', isZh) }}
+          </MtButton>
+        </div>
         <MetaBusinessAssistantFollowUp
           v-if="assistantFollowUpActive"
           ref="assistantFollowUpPanel"
@@ -424,6 +445,7 @@
           @submit="onFormSubmit" @open-link-picker="openLinkPicker" @open-person-picker="openPersonPicker" @update:dirty="formDirty = $event"
           @comment-field="onToggleFieldComments"
         />
+        <template v-else-if="viewLoadError && grid.rows.value.length === 0"></template>
         <MetaKanbanView
           v-else-if="activeViewType === 'kanban'"
           :rows="grid.rows.value" :fields="scopedAllFields" :loading="grid.loading.value"
@@ -575,7 +597,7 @@
       <MetaRecordInspector
         ref="recordInspectorRef"
         :class="{ 'meta-record-drawer--overlay': isInspectorOverlay }"
-        :visible="inspectorOpen && !!selectedRecordId" :record="selectedRecordResolved" :fields="scopedAllFields"
+        :visible="inspectorOpen && !!selectedRecordId && !recordViewDenied" :record="selectedRecordResolved" :fields="scopedAllFields"
         :inspector-field-layout="inspectorFieldLayout"
         :fetch-record="fetchLinkedRecordFn"
         :opener-el="inspectorOpenerEl"
@@ -1800,6 +1822,7 @@ watch(isRailDrawerOpen, (open) => {
 })
 
 const showDashboardView = ref(false)
+const viewLoadError = computed(() => grid.loadError?.value ?? null)
 const showTemplateLibrary = ref(false)
 const TemplateCenterRouteName = AppRouteNames.MULTITABLE_TEMPLATES
 // F7「把当前数据表存为模板」对话框状态。字段清单直接用 workbench.fields(已经在手上,零新请求),
@@ -2346,6 +2369,23 @@ const linkedHandoffId = computed(() => {
   return typeof value === 'string' ? value : ''
 })
 const canReadRowHandoffs = computed(() => capabilitySource.value?.stockPreparationRowHandoffs === true)
+const recordViewDenied = computed(() =>
+  viewLoadError.value?.kind === 'denied' && !showDashboardView.value && activeViewType.value !== 'form',
+)
+let inspectorDenialGeneration = 0
+watch(recordViewDenied, (denied) => {
+  if (!denied) return
+  inspectorDenialGeneration += 1
+  // Batch previews and the inspector hold their own copies beyond the grid page.
+  resetBulkEdit()
+  onGridSelectionChange([])
+  inspectorOpen.value = false
+  selectedRecordId.value = null
+  showComments.value = false
+  resetCommentInteractionState()
+  inspectorOpenerEl.value = null
+  clearDeepLinkedRecordState()
+})
 const manualRowsFilterAvailable = computed(() => (
   activeViewType.value === 'grid' && !capabilitiesStale.value && capabilitySource.value?.stockPreparationManualRowsFilter === true
 ))
@@ -3503,6 +3543,7 @@ async function searchCommentMentions(query: string): Promise<MetaCommentMentionS
 // the grid (plain click/arrow navigation, `openComments` absent) is UNCHANGED — it still only moves
 // the cursor (see `onSelectRecord` below), never this branch.
 async function selectRecord(recordId: string, opts?: { openComments?: boolean; open?: boolean; opener?: HTMLElement | null; highlightCommentId?: string | null; markReadCommentId?: string | null; targetFieldId?: string | null; discardConfirmed?: boolean }) {
+  if (recordViewDenied.value) return
   // Every move to another record (the drawer's previous / next, a duplicate, a new record, a deep link, the browser's
   // back / forward) commits the drawer's focused control first, and gives it the focus back after the move, or after
   // a declined discard prompt (the control still shows this record).
@@ -4050,11 +4091,13 @@ async function onManualParentDialogSubmit(values: { code: string | null; name: s
 async function refreshRecordAfterManualParentSave(recordId: string): Promise<void> {
   await grid.loadViewData(grid.page.value.offset)
   if (deepLinkedRecord.value?.id !== recordId) return
+  const denialGeneration = inspectorDenialGeneration
   try {
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
+    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (deepLinkedRecord.value?.id === recordId && ctx?.record) deepLinkedRecord.value = ctx.record
   } catch {
     // The page reload above already shows the row when it is on the page; a copy stays as it was until reopened.
@@ -7026,15 +7069,17 @@ const bulkFill = reactive<{
   refreshToken: number; generation: number
 }>({ rows: [], labels: {}, people: {}, completedIds: [], sheetId: null, viewId: null, result: null, refreshToken: 0, generation: 0 })
 
-watch([() => workbench.activeSheetId.value, () => workbench.activeViewId.value, currentUserId], () => {
+watch([() => workbench.activeSheetId.value, () => workbench.activeViewId.value, currentUserId], resetBulkEdit)
+function resetBulkEdit() {
   bulkFill.generation++
   bulkEditDialog.visible = false
+  bulkEditDialog.recordIds = []
   bulkFill.rows = []
   bulkFill.labels = {}
   bulkFill.people = {}
   bulkFill.completedIds = []
   bulkFill.result = null
-})
+}
 
 function onBulkEditRequest(payload: { mode: 'set' | 'clear'; recordIds: string[] }) {
   if (!effectiveRowActions.value.canEdit || bulkEditDialog.busy) return
@@ -7166,6 +7211,8 @@ async function resolveDeepLink(recordId: string, options?: {
   targetFieldId?: string | null
   isCurrentEvidence?: () => boolean
 }) {
+  if (recordViewDenied.value) return
+  const denialGeneration = inspectorDenialGeneration
   const denial = recordDenials.get(recordId)
   // `open: true` is merged into whatever `selectRecord` opts this call already builds — NOT set on
   // `inspectorOpen` directly here — so a declined discard-changes prompt inside `selectRecord`'s own
@@ -7186,6 +7233,7 @@ async function resolveDeepLink(recordId: string, options?: {
       viewId: workbench.activeViewId.value || undefined,
     })
     if (isCurrentEvidence?.() === false) return
+    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
     // When the record shown is itself deep-linked, the drawer shows another record from here on: commit its focused
     // control first (selectRecord then finds none in the drawer, so the focus comes back from here).
@@ -7218,6 +7266,7 @@ async function resolveDeepLink(recordId: string, options?: {
     void restoreDrawerFocus?.()
     await selected
   } catch {
+    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (denial !== recordDenials.get(recordId)) return
     if (isCurrentEvidence) {
       if (isCurrentEvidence()) showError(isZh.value ? '当前无法访问来源记录。' : 'The source record is unavailable.')
@@ -7249,11 +7298,14 @@ async function mergeRemoteRecordContext(recordId: string): Promise<boolean> {
     return true
   }
 
+  const denialGeneration = inspectorDenialGeneration
   try {
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
+    // An obsolete event is handled so it cannot trigger a fallback reload over the denial or retry.
+    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return true
     // A retired realtime read is handled. Returning false would reload the whole view.
     if (denial !== recordDenials.get(recordId)) return true
     const mergedInPage = grid.mergeRemoteRecord(ctx.record, {
@@ -7273,7 +7325,7 @@ async function mergeRemoteRecordContext(recordId: string): Promise<boolean> {
     }
     return mergedInPage || selectedRecordId.value === recordId
   } catch {
-    return denial !== recordDenials.get(recordId)
+    return denialGeneration !== inspectorDenialGeneration || recordViewDenied.value || denial !== recordDenials.get(recordId)
   }
 }
 
@@ -7326,13 +7378,15 @@ async function refreshSelectedRecordContext(recordId: string) {
 }
 
 async function refreshSelectedCopy(recordId: string, accept?: (record: MetaRecord) => boolean) {
+  const denialGeneration = inspectorDenialGeneration
   const denial = recordDenials.get(recordId)
   try {
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
-    if (denial !== recordDenials.get(recordId) || selectedRecordId.value !== recordId || (accept && !accept(ctx.record))) return false
+    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value
+      || denial !== recordDenials.get(recordId) || selectedRecordId.value !== recordId || (accept && !accept(ctx.record))) return false
     deepLinkedRecord.value = ctx.record
     deepLinkedRecordLinkSummaries.value = ctx.linkSummaries ?? {}
     deepLinkedRecordPersonSummaries.value = ctx.personSummaries ?? {}

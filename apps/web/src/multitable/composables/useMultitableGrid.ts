@@ -2,6 +2,7 @@ import { ref, computed, watch, type Ref, type ComputedRef, type WatchStopHandle 
 import { useLocale } from '../../composables/useLocale'
 import { getAuthPrincipalKey, parseJwtPayload, readStoredToken } from '../../composables/authPrincipal'
 import { authHeaders } from '../../utils/api'
+import { GATEWAY_INTERFERENCE } from '../../utils/networkErrors'
 import type {
   MetaCapabilityOrigin,
   LinkedRecordSummary,
@@ -38,6 +39,8 @@ export type FilterOperator =
   | 'contains' | 'doesNotContain'
   | 'isEmpty' | 'isNotEmpty'
   | 'greater' | 'greaterEqual' | 'less' | 'lessEqual'
+
+export type GridLoadError = { kind: 'denied' | 'failed' }
 
 export type FilterConjunction = 'and' | 'or'
 
@@ -675,6 +678,7 @@ export function useMultitableGrid(opts: {
   const rowActions = ref<MetaRowActions | null>(null)
   const rowActionOverrides = ref<Record<string, MetaRowActions>>({})
   const loading = ref(false)
+  const loadError = ref<GridLoadError | null>(null)
   // A1 infinite-scroll: a SEPARATE in-flight flag for append fetches (loadMore). It must NOT reuse
   // `loading` — `loading` drives the full-screen grid spinner and is set by every full reload, while an
   // append is a quiet background fetch that should not blank the grid. Used to dedup rapid scroll events.
@@ -731,6 +735,7 @@ export function useMultitableGrid(opts: {
   // Invalidate immediately, including an away/back roundtrip hidden by Vue's batched watcher.
   watch([opts.sheetId, opts.viewId], () => {
     rangeContextId++
+    loadError.value = null
     if (manualRowsOnly.value) {
       resetManualRowsScope(false)
       manualFilterResetCount.value++
@@ -899,6 +904,7 @@ export function useMultitableGrid(opts: {
     const limit = size ?? pageSize.value
     loading.value = true
     error.value = null
+    loadError.value = null
     try {
       // Persist dirty sort/filter before loading — but ONLY state that was loaded from `vid` itself. Anything
       // else is either the previous view's (create-view path: selectView + an explicit loadViewData run before
@@ -989,6 +995,26 @@ export function useMultitableGrid(opts: {
     } catch (e: any) {
       if (!isCurrentRequest()) return
       error.value = e.message ?? fallback('grid.errorLoadViewData')
+      // A 403 counts as denied only when it carries an error code; a page rewritten on the way and the password-change answer are failed loads.
+      const code = e?.code
+      const denied = e?.status === 403 && typeof code === 'string' && code.length > 0
+        && code !== GATEWAY_INTERFERENCE && code !== 'PASSWORD_CHANGE_REQUIRED'
+      const kind = denied ? 'denied' : 'failed'
+      loadError.value = { kind }
+      // Keep cached rows for a temporary failure within their original view.
+      const keepRows = loadedRangeContextId === contextId && kind === 'failed'
+      if (!keepRows) {
+        // The grid no longer shows these rows: drop the edit history and the conflict too, as a view switch does.
+        clearEditHistory()
+        dismissConflict()
+        rows.value = []
+        linkSummaries.value = {}
+        personSummaries.value = {}
+        attachmentSummaries.value = {}
+        rowActionOverrides.value = {}
+        page.value = { offset: 0, limit: pageSize.value, total: 0, hasMore: false }
+        accumulationCapped.value = false
+      }
     } finally {
       if (requestId === latestLoadRequestId) {
         loading.value = false
@@ -2485,7 +2511,7 @@ export function useMultitableGrid(opts: {
 
   return {
     // State
-    fields, rows, linkSummaries, personSummaries, attachmentSummaries, fieldPermissions, viewPermission, capabilityOrigin, rowActions, rowActionOverrides, loading, error, conflict, lastBatchId, page, hiddenFieldIds, fieldOrder, visibleFields, readOnlyFieldIds,
+    fields, rows, linkSummaries, personSummaries, attachmentSummaries, fieldPermissions, viewPermission, capabilityOrigin, rowActions, rowActionOverrides, loading, error, loadError, conflict, lastBatchId, page, hiddenFieldIds, fieldOrder, visibleFields, readOnlyFieldIds,
     pendingCellWriteCount,
     // A1 infinite-scroll accumulation state
     loadingMore, accumulationCapped,
