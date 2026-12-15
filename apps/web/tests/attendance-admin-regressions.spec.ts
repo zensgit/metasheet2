@@ -1554,6 +1554,115 @@ describe('Attendance admin regressions', () => {
     ).toBe(false)
   })
 
+  it('result edit: a frozen-zone refusal shows the fixed sentence, not the raw code', async () => {
+    useLocale().setLocale('zh-CN')
+    attendanceSettingsData = {
+      attendanceResultEditPolicy: {
+        enabled: true,
+        requireReason: true,
+        notifyAffectedEmployee: false,
+      },
+    }
+    attendanceAnomaliesData = [
+      {
+        recordId: 'record-frozen',
+        expectedCalculationId: '00000000-0000-4000-8000-000000000431',
+        expectedCalculationVersion: 3,
+        workDate: '2026-06-10',
+        status: 'late',
+        firstInAt: '2026-06-10T09:12:00.000Z',
+        lastOutAt: '2026-06-10T18:00:00.000Z',
+        workMinutes: 480,
+        lateMinutes: 12,
+        earlyLeaveMinutes: 0,
+        warnings: ['late'],
+        state: 'open',
+        request: null,
+        suggestedRequestType: 'time_correction',
+      },
+    ]
+    const fallback = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.includes('/api/attendance/anomaly-result-edits')) {
+        return jsonResponse(409, {
+          ok: false,
+          error: {
+            code: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT',
+            message: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT',
+          },
+        })
+      }
+      return fallback(input, init)
+    })
+
+    app = createAttendanceApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi(12)
+    container!.querySelector<HTMLButtonElement>('[data-attendance-result-edit-probe]')!.click()
+    await flushUi(12)
+    setInput(container!, '[data-attendance-result-edit-reason]', 'try a frozen day')
+    await flushUi(2)
+    container!.querySelector<HTMLButtonElement>('[data-attendance-result-edit-submit]')!.click()
+    await flushUi(16)
+
+    const error = container!.querySelector<HTMLElement>('[data-attendance-result-edit-error]')
+    expect(error?.textContent).toContain('这一天的时区已经冻结，因此写入已被拒绝，没有做任何修改。')
+    expect(error?.textContent).not.toContain('ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT')
+    useLocale().setLocale('en')
+  })
+
+  it('import: a frozen-zone refusal shows the fixed sentence, not the raw code', async () => {
+    useLocale().setLocale('zh-CN')
+    const fallback = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      const method = String(init?.method || 'GET').toUpperCase()
+      if (url.includes('/api/attendance/import/prepare') && method === 'POST') {
+        return jsonResponse(200, {
+          ok: true,
+          data: { commitToken: 'token-frozen', expiresAt: '2099-01-01T00:00:00.000Z' },
+        })
+      }
+      if (url.includes('/api/attendance/import/commit') && method === 'POST') {
+        return jsonResponse(409, {
+          ok: false,
+          error: {
+            code: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT',
+            message: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT',
+          },
+        })
+      }
+      return fallback(input, init)
+    })
+
+    app = createAttendanceApp(AttendanceView, { mode: 'admin' })
+    app.mount(container!)
+    await flushUi(8)
+    container!.querySelector<HTMLButtonElement>('[data-admin-anchor="attendance-admin-import"]')!.click()
+    await flushUi(4)
+    const mode = container!.querySelector<HTMLSelectElement>('#attendance-import-mode')
+    expect(mode).toBeTruthy()
+    mode!.value = 'merge'
+    mode!.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi(2)
+    const payload = container!.querySelector<HTMLTextAreaElement>('#attendance-import-payload')
+    expect(payload).toBeTruthy()
+    payload!.value = JSON.stringify({
+      mode: 'merge',
+      rows: [{ userId: 'employee-1', workDate: '2026-06-10' }],
+    })
+    payload!.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi(2)
+    container!.querySelector<HTMLButtonElement>('[data-import-run]')!.click()
+    await flushUi(16)
+
+    const message = container!.querySelector<HTMLElement>('.attendance__status-block--admin .attendance__status')
+    expect(message?.textContent).toContain('这一天的时区已经冻结，因此写入已被拒绝，没有做任何修改。')
+    expect(message?.textContent).not.toContain('ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT')
+    useLocale().setLocale('en')
+  })
+
   it('overview result-edit modal clears when anomalies reload starts', async () => {
     attendanceSettingsData = {
       attendanceResultEditPolicy: {
