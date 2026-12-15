@@ -7,6 +7,28 @@ import { useLocale } from '../src/composables/useLocale'
 import { apiFetch } from '../src/utils/api'
 import { ATTENDANCE_RULES_ME_OMIT_HEADERS } from '../src/views/attendance/rulesMeContract'
 import { resolveMakeupPunchRequestStatusCopy } from '../src/views/attendance/makeupPunchRequestStatus'
+import { attendanceTimezoneErrorMessage } from '../src/views/attendance/attendanceTimezoneError'
+
+function missingDefaultRuleCopy(locale: string): string {
+  const copy = attendanceTimezoneErrorMessage(
+    'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED',
+    (en, zh) => (locale === 'zh-CN' ? zh : en),
+  )
+  if (!copy) throw new Error('expected fixed copy for ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED')
+  return copy
+}
+
+function expectMissingDefaultRuleBanner(root: HTMLElement, locale: string): void {
+  const copy = missingDefaultRuleCopy(locale)
+  const banner = root.querySelector<HTMLElement>('.attendance__status-block')
+  expect(banner, 'expected status banner').toBeTruthy()
+  expect(banner!.querySelector('.attendance__status--error')?.textContent?.trim()).toBe(copy)
+  expect(banner!.textContent).toContain('ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED')
+  expect(banner!.textContent).toContain(locale === 'zh-CN' ? '代码:' : 'Code:')
+  expect(banner!.querySelector('button')).toBeNull()
+  expect(banner!.textContent).not.toContain('PRIVATE_SENTINEL')
+  expect(root.textContent).not.toContain('PRIVATE_SENTINEL')
+}
 
 const authMockState = vi.hoisted(() => ({
   currentUserId: 'swap-user-a',
@@ -1543,6 +1565,38 @@ describe('Attendance self-service dashboard', () => {
     expect(bodies).toHaveLength(1)
   })
 
+  it.each(['en', 'zh-CN'])('shows the missing-default-rule copy on leave submit (%s)', async (locale) => {
+    useLocale().setLocale(locale)
+    const baseMock = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      if (String(input) === '/api/attendance/requests' && init?.method === 'POST') {
+        return jsonResponse(422, {
+          ok: false,
+          error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', message: 'PRIVATE_SENTINEL' },
+        })
+      }
+      return baseMock(input, init)
+    })
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-selfservice-action="leave"]')!.click()
+    await flushUi()
+    const card = container!.querySelector<HTMLElement>('[data-attendance-leave-request-card]')!
+    setFormValue(card, '[data-leave-card-type]', 'leave-annual')
+    setFormValue(card, '[data-leave-card-start]', '2026-04-15T09:00')
+    setFormValue(card, '[data-leave-card-end]', '2026-04-15T11:00')
+    await flushUi()
+    const submit = card.querySelector<HTMLButtonElement>('[data-leave-card-submit]')!
+    expect(submit.disabled).toBe(false)
+    submit.click()
+    await flushUi()
+    expectMissingDefaultRuleBanner(container!, locale)
+    expect(container!.querySelector('.attendance__status-block')?.textContent).not.toContain(
+      locale === 'zh-CN' ? '重试提交申请' : 'Retry submit request',
+    )
+  })
+
   it('leave tile opens the dedicated leave card below 常用 and leaves the shared disclosure closed', async () => {
     app = createApp(AttendanceView, { mode: 'overview' })
     app.mount(container!)
@@ -2278,6 +2332,58 @@ describe('Attendance self-service dashboard', () => {
     )).toBe(true)
   })
 
+  it.each(['en', 'zh-CN'])('shows the missing-default-rule copy when final approve fails (%s)', async (locale) => {
+    useLocale().setLocale(locale)
+    const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : (input as Request).url
+      if (url.includes('/api/attendance/requests/request-foreign-pending/approve')) {
+        return jsonResponse(422, {
+          ok: false,
+          error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', message: 'PRIVATE_SENTINEL' },
+        })
+      }
+      if (url.includes('/api/attendance/requests?')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            items: [
+              {
+                id: 'request-foreign-pending',
+                work_date: '2026-04-15',
+                request_type: 'leave',
+                requested_in_at: '2026-04-15T09:00:00+08:00',
+                requested_out_at: '2026-04-15T18:00:00+08:00',
+                reason: 'Foreign owner pending request',
+                status: 'pending',
+                user_id: 'other-admin-x',
+                metadata: {},
+              },
+            ],
+          },
+        })
+      }
+      return baseImpl(input, init)
+    })
+
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    const row = container!.querySelector<HTMLElement>('[data-attendance-request-id="request-foreign-pending"]')
+    expect(row).toBeTruthy()
+    const approveLabel = locale === 'zh-CN' ? '批准' : 'Approve'
+    const approveButton = Array.from(row!.querySelectorAll<HTMLButtonElement>('button'))
+      .find(candidate => candidate.textContent?.trim() === approveLabel)
+    expect(approveButton).toBeTruthy()
+    approveButton!.click()
+    await flushUi(4)
+    expectMissingDefaultRuleBanner(container!, locale)
+    expect(container!.querySelector('.attendance__status-block')?.textContent).not.toContain(
+      locale === 'zh-CN' ? '重载申请' : 'Reload requests',
+    )
+  })
+
   it('still hides approve/reject for a pending request the viewer owns themselves, even with an explicit user_id (fix 2)', async () => {
     const baseImpl = vi.mocked(apiFetch).getMockImplementation()!
     vi.mocked(apiFetch).mockImplementation(async (input, init) => {
@@ -2972,6 +3078,34 @@ describe('Attendance self-service dashboard', () => {
     expect(pageText).toContain('Code: PUNCH_TOO_SOON')
     expect(pageText).toContain('Minimum punch interval is enforced by policy. Retry after the interval.')
     expect(pageText).toContain('Retry refresh')
+  })
+
+  it.each(['en', 'zh-CN'])('shows the missing-default-rule copy on punch (%s)', async (locale) => {
+    useLocale().setLocale(locale)
+    const defaultImpl = vi.mocked(apiFetch).getMockImplementation()
+    vi.mocked(apiFetch).mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url
+      if (url.includes('/api/attendance/punch')) {
+        expect((init as RequestInit | undefined)?.method).toBe('POST')
+        return jsonResponse(422, {
+          ok: false,
+          error: { code: 'ATTENDANCE_TIMEZONE_DEFAULT_REQUIRED', message: 'PRIVATE_SENTINEL' },
+        })
+      }
+      if (!defaultImpl) return jsonResponse(200, { ok: true, data: { items: [], total: 0 } })
+      return defaultImpl(input, init)
+    })
+
+    app = createApp(AttendanceView, { mode: 'overview' })
+    app.mount(container!)
+    await flushUi()
+
+    findButton(container!, locale === 'zh-CN' ? '下班打卡' : 'Check Out').click()
+    await flushUi(4)
+    expectMissingDefaultRuleBanner(container!, locale)
+    expect(container!.querySelector('.attendance__status-block')?.textContent).not.toContain(
+      locale === 'zh-CN' ? '重试刷新' : 'Retry refresh',
+    )
   })
 
   // PR2 review fix (Codex Blocking #1): the personal calendar must read a
