@@ -60,10 +60,6 @@ and set `EDITING_BROWSER` to `chromium` (default), `firefox` or `webkit` to repr
 The recovery cases exercise offline retries after a real conflict, drawer dismissal during
 recovery, leaving a filtered view and preservation of independent drafts. Chromium and WebKit
 each require 25 cases. Firefox also exercises two cached offline paths for a total of 27.
-The recovery cases depend on #7210. Only the same-repository recovery draft targeting the
-editing test branch uses the pinned fix on the temporary runner. The grid, workbench and
-shared comment loader must all match the pinned base or all match the complete fix.
-Manual runs and PRs targeting main use the checked-out product code.
 A skipped or missing case fails the run. Exit codes are 0 for a complete pass, 1 for a failed
 check and 2 for setup failure.
 

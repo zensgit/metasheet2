@@ -21,6 +21,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest'
 
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { usePinnedServer } from '../utils/pinned-server'
 
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 
@@ -91,6 +92,8 @@ async function seedMainRecord(recordId: string, seededFormula: number) {
 }
 
 describeIfDatabase('multitable formula-over-lookup foreign-field mask — write corruption (B1, real DB)', () => {
+  const singlePatchServer = usePinnedServer()
+
   beforeAll(async () => {
     app = buildApp(ALLOW_USER)
 
@@ -186,5 +189,45 @@ describeIfDatabase('multitable formula-over-lookup foreign-field mask — write 
     expect(res.status).toBe(200)
     expect(await readFormula(REC)).toBe(SEED) // unchanged
     expect(await readVersion(REC)).toBeGreaterThan(0)
+  })
+
+  test.each<{ label: string; key: string; userId: string; data: Record<string, unknown>; seed: number; expected: number }>([
+    {
+      label: 'recalculates after a link edit by a reader of the lookup source',
+      key: 'reader_link',
+      userId: ALLOW_USER,
+      data: { [FLD_LINK]: [REC_FY] },
+      seed: 6,
+      expected: 10,
+    },
+    {
+      label: 'preserves the formula after a link edit by a restricted user',
+      key: 'restricted_link',
+      userId: DENY_USER,
+      data: { [FLD_LINK]: [REC_FY] },
+      seed: 10,
+      expected: 10,
+    },
+    {
+      label: 'preserves the formula after an unrelated edit by a restricted user',
+      key: 'restricted_plain',
+      userId: DENY_USER,
+      data: { [FLD_PLAIN]: 'p1' },
+      seed: 6,
+      expected: 6,
+    },
+  ])('single-record PATCH $label', async ({ key, userId, data, seed, expected }) => {
+    const recordId = `rec_fw_single_${key}_${TS}`
+    await seedMainRecord(recordId, seed)
+    singlePatchServer.setApp(buildApp(userId))
+    const res = await request(singlePatchServer.url()).patch(`/api/multitable/records/${recordId}`).send({
+      sheetId: MS,
+      expectedVersion: 1,
+      data,
+    })
+    expect(res.type).toBe('application/json')
+    expect(res.status, res.body.error?.code).toBe(200)
+    expect(await readVersion(recordId)).toBe(2)
+    expect(await readFormula(recordId)).toBe(expected)
   })
 })

@@ -9,19 +9,19 @@
         <label for="attendance-trip-zone">{{ tr('Destination timezone', '目的地时区') }}</label>
         <select id="attendance-trip-zone" v-model="form.destinationTimezone" data-trip-zone>
           <option value="" disabled>{{ tr('Select timezone', '选择时区') }}</option>
-          <option v-for="zone in zones" :key="zone" :value="zone">{{ zone }}</option>
+          <option v-for="zone in zoneChoices" :key="zone.value" :value="zone.value">{{ zone.label }}</option>
         </select>
         <div v-for="field in endpoints" :key="field.key" class="trip-card__endpoint">
           <label :for="'attendance-trip-' + field.key">{{ tr(field.en, field.zh) }}</label>
           <input :id="'attendance-trip-' + field.key" v-model="form[field.key]" type="datetime-local" :data-trip-local="field.key" />
           <small v-if="resolved[field.key].kind === 'unique'" :data-trip-offset="field.key">
-            {{ tr('UTC offset', 'UTC 偏移') }}: {{ resolved[field.key].choices[0]?.offsetLabel }}
+            {{ tr('Offset', '偏移') }}: {{ resolved[field.key].choices[0]?.offsetLabel }}
           </small>
           <p v-if="resolved[field.key].kind === 'gap'" role="alert">
             {{ tr('This local time does not exist. Choose another time.', '该当地时间不存在，请调整时间。') }}
           </p>
           <label v-if="resolved[field.key].kind === 'fold'">
-            {{ tr('This time occurs twice. Confirm its UTC offset.', '该时间出现两次，请确认 UTC 偏移。') }}
+            {{ tr('This time occurs twice. Confirm its offset.', '该时间出现两次，请确认偏移。') }}
             <select v-model="selected[field.key]" :data-trip-fold="field.key">
               <option value="" disabled>{{ tr('Confirm offset', '确认偏移') }}</option>
               <option v-for="choice in resolved[field.key].choices" :key="choice.instant" :value="choice.instant">
@@ -42,11 +42,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
+import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
 import { apiFetch } from '../../utils/api'
 import { randomUuid } from '../../utils/uuid'
 import { useAttendanceSessionGuard } from '../../composables/useAttendanceSessionGuard'
-import { buildTimezoneOptions } from './attendanceTimezones'
+import { useLocale } from '../../composables/useLocale'
+import { buildTimezoneOptions, formatTimezoneOptionLabel } from './attendanceTimezones'
 import { resolveAttendanceWallTime, type AttendanceWallTimeResult } from './attendanceWallTime'
 
 const props = defineProps<{
@@ -54,18 +55,89 @@ const props = defineProps<{
   refreshRequests: () => Promise<void>
 }>()
 const guard = useAttendanceSessionGuard()
+const { isZh } = useLocale()
+let tripFallbackStart: string | null = null
+let tripFallbackNow = new Date()
+
+/** One clock reading for every zone that has nothing to submit, taken when the start text changes. */
+function tripFallbackAnchor(start: string): Date {
+  if (start !== tripFallbackStart) {
+    tripFallbackStart = start
+    tripFallbackNow = new Date()
+  }
+  return tripFallbackNow
+}
+
+/**
+ * The instant this zone would submit for the start text: the confirmed fold choice
+ * when that instant is one of this zone's choices, otherwise the unique resolution.
+ * Empty, invalid, gap, and an unconfirmed fold have no submitted instant.
+ */
+function tripSubmittedInstant(zone: string, start: string, confirmed: string): string | null {
+  if (!start) return null
+  const resolved = resolveAttendanceWallTime(start, zone)
+  if (resolved.kind === 'fold') {
+    return resolved.choices.some((choice) => choice.instant === confirmed) ? confirmed : null
+  }
+  if (resolved.kind === 'unique') return resolved.choices[0]?.instant ?? null
+  return null
+}
+
+function tripOptionAnchor(zone: string, start: string, confirmed: string, fallback: Date): Date {
+  const instant = tripSubmittedInstant(zone, start, confirmed)
+  if (!instant) return fallback
+  const at = new Date(instant)
+  return Number.isFinite(at.getTime()) ? at : fallback
+}
+function leadingOffsetMinutes(label: string): number {
+  const match = /^([+-])(\d{2}):(\d{2})/.exec(label.trim())
+  if (!match) return Number.POSITIVE_INFINITY
+  const sign = match[1] === '-' ? -1 : 1
+  return sign * (Number(match[2]) * 60 + Number(match[3]))
+}
 const fetch = guard.wrapFetch(apiFetch)
 const open = ref(false)
 const submitting = ref(false)
 const message = ref('')
 const failed = ref(false)
-const zones = buildTimezoneOptions()
 const endpoints = [
   { key: 'startAt' as const, en: 'Start (destination local time)', zh: '开始（目的地当地时间）' },
   { key: 'endAt' as const, en: 'End (destination local time)', zh: '结束（目的地当地时间）' },
 ]
 const form = reactive({ destinationTimezone: '', startAt: '', endAt: '', reason: '' })
 const selected = reactive({ startAt: '', endAt: '' })
+const zoneChoices = shallowRef<Array<{ value: string; label: string }>>([])
+let zoneChoiceSignature = ''
+function rebuildZoneChoices(): void {
+  const locale = isZh.value ? 'zh' as const : 'en' as const
+  const start = form.startAt.trim()
+  const confirmed = selected.startAt
+  const zones = buildTimezoneOptions()
+  const fallback = tripFallbackAnchor(start)
+  const anchors = zones.map((zone) => tripOptionAnchor(zone, start, confirmed, fallback).getTime())
+  const signature = `${locale}|${anchors.join(',')}`
+  if (signature === zoneChoiceSignature) return
+  zoneChoiceSignature = signature
+  const choices = zones.map((value, index) => ({
+    value,
+    label: formatTimezoneOptionLabel(value, new Date(anchors[index] ?? fallback.getTime()), locale),
+  }))
+  const collator = locale === 'zh' ? 'zh-CN' : 'en'
+  choices.sort((left, right) => {
+    const byOffset = leadingOffsetMinutes(left.label) - leadingOffsetMinutes(right.label)
+    if (byOffset !== 0) return byOffset
+    const leftPlace = left.label.includes(' · ') ? left.label.slice(left.label.indexOf(' · ') + 3) : ''
+    const rightPlace = right.label.includes(' · ') ? right.label.slice(right.label.indexOf(' · ') + 3) : ''
+    const byPlace = leftPlace.localeCompare(rightPlace, collator)
+    return byPlace !== 0 ? byPlace : left.value.localeCompare(right.value)
+  })
+  zoneChoices.value = choices
+}
+watch(
+  () => [form.startAt, selected.startAt, isZh.value] as const,
+  () => { rebuildZoneChoices() },
+  { immediate: true },
+)
 const resolved = computed(() => ({
   startAt: resolveAttendanceWallTime(form.startAt, form.destinationTimezone),
   endAt: resolveAttendanceWallTime(form.endAt, form.destinationTimezone),
