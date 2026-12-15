@@ -18,7 +18,7 @@
       </div>
     </header>
 
-    <p v-if="status" class="directory-admin__status" :class="`directory-admin__status--${statusTone}`">
+    <p v-if="status && !inlineStatusTarget" class="directory-admin__status" :class="`directory-admin__status--${statusTone}`">
       {{ status }}
     </p>
 
@@ -134,10 +134,10 @@
             <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || previewBusy || previewBlockedBySync || !selectedIntegration || selectedIntegration.config.connectionDisabled === true" @click="void previewSync()">
               {{ previewBusy ? '预览中...' : '预览同步' }}
             </button>
-            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || pollingRunId !== '' || !selectedIntegration || selectedIntegration.config.connectionDisabled === true" @click="void syncIntegration()">
+            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="manualSyncBlocked" @click="void syncIntegration()">
               手动同步
             </button>
-            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="busy || asyncSyncBusy || pollingRunId !== '' || !selectedIntegration || selectedIntegration.config.connectionDisabled === true" @click="void startAsyncSync()">
+            <button class="directory-admin__button directory-admin__button--secondary" type="button" :disabled="asyncSyncBlocked" @click="void startAsyncSync()">
               {{ asyncSyncBusy ? '启动中...' : pollingRunId ? '后台同步中...' : '后台同步' }}
             </button>
           </div>
@@ -188,6 +188,7 @@ const {
   alertSnapshotIntegrationId,
   alertsLoadFailed,
   alerts,
+  asyncSyncBlocked,
   asyncSyncBusy,
   busy,
   directoryTabs,
@@ -198,6 +199,7 @@ const {
   loadingAlerts,
   loadingAccounts,
   loadingSchedule,
+  manualSyncBlocked,
   pollingRunId,
   previewBlockedBySync,
   previewBusy,
@@ -211,6 +213,7 @@ const {
   scheduleSnapshot,
   scheduleLoadFailed,
   setDirectoryTab,
+  inlineStatusTarget,
   status,
   statusTone,
   startAsyncSync,

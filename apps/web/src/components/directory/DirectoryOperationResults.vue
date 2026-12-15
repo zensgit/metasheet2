@@ -1,6 +1,6 @@
 <template>
   <section
-    v-if="manualAdmissionResult || autoAdmissionOnboardingPackets.length > 0 || batchAdmissionOnboardingPackets.length > 0"
+    v-if="manualAdmissionResult || autoAdmissionOnboardingPackets.length > 0 || autoAdmissionPacketsIncomplete || batchAdmissionOnboardingPackets.length > 0"
     class="directory-admin__operation-results"
     data-testid="directory-operation-results"
     aria-label="本次操作结果"
@@ -84,11 +84,14 @@
       </pre>
     </article>
 
-    <article v-if="autoAdmissionOnboardingPackets.length > 0" class="directory-admin__progress-card">
+    <article v-if="autoAdmissionOnboardingPackets.length > 0 || autoAdmissionPacketsIncomplete" class="directory-admin__progress-card">
       <div class="directory-admin__section-head">
         <div>
           <h2>本次自动准入临时凭据</h2>
-          <p class="directory-admin__hint">以下无邮箱目录成员已自动创建本地用户，请通过安全渠道下发登录账号与临时密码。</p>
+          <p v-if="autoAdmissionPacketsIncomplete" class="directory-admin__status directory-admin__status--warning" role="alert">
+            本次自动准入的临时凭据不完整。当前可核对 {{ autoAdmissionOnboardingPackets.length }} 份，请先逐一核对成员和登录账号。再次同步无法找回本次凭据。
+          </p>
+          <p v-else class="directory-admin__hint">以下无邮箱目录成员已自动创建本地用户，请通过安全渠道下发登录账号与临时密码。</p>
         </div>
         <div class="directory-admin__actions">
           <button class="directory-admin__button directory-admin__button--secondary" type="button" @click="clearAutoAdmissionOnboardingPackets()">
@@ -134,7 +137,7 @@
             {{ packet.onboarding.acceptInviteUrl }}
           </a>
         </p>
-        <p v-else class="directory-admin__hint">
+        <p v-else-if="!autoAdmissionPacketsIncomplete" class="directory-admin__hint">
           该账号未生成邀请链接，请直接分发登录账号和临时密码。
         </p>
         <pre v-if="packet.onboarding?.inviteMessage" class="directory-admin__invite">
@@ -211,6 +214,7 @@ import { directoryManagementKey } from './useDirectoryManagement'
 
 const {
   autoAdmissionOnboardingPackets,
+  autoAdmissionPacketsIncomplete,
   batchAdmissionOnboardingPackets,
   buildUserManagementLocation,
   clearAutoAdmissionOnboardingPackets,

@@ -333,6 +333,41 @@ describe('directory config pickers', () => {
     expect((await save(root)).admissionDepartmentIds).toEqual(['gone-dept'])
   })
 
+  it.each([
+    ['admission', '填写部门 ID'],
+    ['exclude', '填写需要排除'],
+    ['member-group', '填写需要投影'],
+  ])('keeps manual %s IDs neutral until an integration can load departments', async (target, placeholder) => {
+    installApi(createIntegration())
+    const root = await mount()
+    button(root, '新建集成').click()
+    await flushUi()
+    apiFetchMock.mockClear()
+    const advanced = root.querySelector<HTMLDetailsElement>('[data-testid="directory-advanced-settings"]')!
+    advanced.open = true
+    const field = advanced.querySelector<HTMLTextAreaElement>(`textarea[placeholder^="${placeholder}"]`)!
+    field.value = '42'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    const area = await openPicker(root, `directory-${target}-department-picker`)
+    expect(chipTexts(area)).toEqual(['42'])
+    expect(area.querySelector('.directory-picker__chip--unknown')).toBeNull()
+    expect(area.textContent).toContain('请先同步一次目录以加载部门')
+    expect(apiFetchMock).not.toHaveBeenCalled()
+  })
+
+  it('loads candidates when a new draft with an open picker switches to an integration', async () => {
+    installApi(createIntegration({ admissionDepartmentIds: ['2', 'gone-dept'] }))
+    const root = await mount()
+    button(root, '新建集成').click()
+    await flushUi()
+    const area = await openPicker(root, 'directory-admission-department-picker')
+    root.querySelector<HTMLButtonElement>('.directory-admin__item')!.click()
+    await flushUi()
+    expect(countCalls('/api/admin/directory/integrations/dir-1/departments')).toBe(1)
+    expect(optionValues(area)).toEqual(['1', '2', '3'])
+    expect(chipTexts(area)).toEqual(['技术部', '未知部门（ID gone-dept）'])
+  })
+
   it('tells the admin to sync first when no departments are mirrored, and keeps the manual-ID fallback', async () => {
     installApi(createIntegration(), { departments: [] })
     const root = await mount()
@@ -492,6 +527,221 @@ describe('directory config pickers', () => {
     expect(payload.admissionDepartmentIds).toEqual(['3', 'not-yet-synced'])
     expect(payload.excludeDepartmentIds).toEqual(['3'])
     expect(payload.memberGroupDepartmentIds).toEqual(['2'])
+  })
+
+  function deferDepartmentLoad() {
+    installApi(createIntegration())
+    const implement = apiFetchMock.getMockImplementation()!
+    let resume: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    apiFetchMock.mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (url.includes('/departments')) await gate
+      return implement(url, init)
+    })
+    return resume
+  }
+
+  async function openDirectorySettings(): Promise<HTMLDivElement> {
+    const root = await mount()
+    const settings = root.querySelector('#directory-tab-settings') as HTMLButtonElement
+    expect(settings).toBeTruthy()
+    settings.click()
+    await flushUi()
+    expect(settings.getAttribute('aria-selected')).toBe('true')
+    return root
+  }
+
+  it('associates the visible root department label and hint with the manual input', async () => {
+    installApi(createIntegration())
+    const root = await openDirectorySettings()
+    const field = picker(root, 'directory-root-department-field')
+    const label = field.querySelector('label') as HTMLLabelElement
+    const input = field.querySelector('input[placeholder="默认 1"]') as HTMLInputElement
+    const hint = picker(field, 'directory-root-department-hint')
+    expect(label.textContent?.trim()).toBe('根部门 ID')
+    expect(label.control).toBe(input)
+    expect(hint.id).not.toBe('')
+    expect(input.getAttribute('aria-describedby')).toBe(hint.id)
+  })
+
+  it('moves focus to the root department select after activating the focused load button', async () => {
+    installApi(createIntegration())
+    const root = await openDirectorySettings()
+    const load = button(root, '从已同步部门中选择')
+    load.focus()
+    expect(document.activeElement).toBe(load)
+    load.click()
+    await flushUi()
+    const select = picker(root, 'directory-root-department-select') as HTMLSelectElement
+    const label = picker(root, 'directory-root-department-field').querySelector('label') as HTMLLabelElement
+    expect(label.textContent?.trim()).toBe('根部门')
+    expect(label.control).toBe(select)
+    expect(select.getAttribute('aria-label')).toBe('根部门')
+    expect(document.activeElement).toBe(select)
+  })
+
+  it('does not steal focus when it moves to another control before departments load', async () => {
+    const resume = deferDepartmentLoad()
+    const root = await openDirectorySettings()
+    const anchor = document.createElement('button')
+    anchor.type = 'button'
+    document.body.appendChild(anchor)
+    try {
+      const load = button(root, '从已同步部门中选择')
+      load.focus()
+      expect(document.activeElement).toBe(load)
+      load.click()
+      anchor.focus()
+      resume()
+      await flushUi()
+      const select = picker(root, 'directory-root-department-select')
+      expect(document.activeElement).toBe(anchor)
+      expect(document.activeElement).not.toBe(select)
+    } finally {
+      anchor.remove()
+    }
+  })
+
+  it('does not restore focus when settings is left and reselected before departments load', async () => {
+    const resume = deferDepartmentLoad()
+    const root = await openDirectorySettings()
+    const overview = root.querySelector('#directory-tab-overview') as HTMLButtonElement
+    const settings = root.querySelector('#directory-tab-settings') as HTMLButtonElement
+    const load = button(root, '从已同步部门中选择')
+    load.focus()
+    expect(document.activeElement).toBe(load)
+    load.click()
+    overview.click()
+    await flushUi()
+    expect(overview.getAttribute('aria-selected')).toBe('true')
+    settings.click()
+    await flushUi()
+    expect(settings.getAttribute('aria-selected')).toBe('true')
+    settings.focus()
+    settings.blur()
+    expect(document.activeElement).toBe(document.body)
+    resume()
+    await flushUi()
+    picker(root, 'directory-root-department-select')
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('keeps manual root department entry when the loaded department list is empty', async () => {
+    installApi(createIntegration(), { departments: [] })
+    const root = await openDirectorySettings()
+    const load = button(root, '从已同步部门中选择')
+    load.focus()
+    load.click()
+    await flushUi()
+    const field = picker(root, 'directory-root-department-field')
+    const input = field.querySelector('input[placeholder="默认 1"]') as HTMLInputElement
+    expect(field.querySelector('select')).toBeNull()
+    expect((field.querySelector('label') as HTMLLabelElement).control).toBe(input)
+    expect(input.getAttribute('aria-describedby')).toBe(picker(field, 'directory-root-department-hint').id)
+  })
+
+  it('retries a failed department load and recovers the select on the second GET', async () => {
+    const departmentsUrl = '/api/admin/directory/integrations/dir-1/departments'
+    installApi(createIntegration())
+    const implement = apiFetchMock.getMockImplementation()!
+    let failedOnce = false
+    apiFetchMock.mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (url === departmentsUrl && (init?.method ?? 'GET') === 'GET' && !failedOnce) {
+        failedOnce = true
+        return json({ ok: false }, 500)
+      }
+      return implement(url, init)
+    })
+    const root = await openDirectorySettings()
+    const load = button(root, '从已同步部门中选择')
+    load.focus()
+    load.click()
+    await flushUi()
+    const field = picker(root, 'directory-root-department-field')
+    const retry = button(root, '从已同步部门中选择')
+    expect(countCalls(departmentsUrl)).toBe(1)
+    expect(field.querySelector('select')).toBeNull()
+    expect(field.querySelector('input[placeholder="默认 1"]')).toBeTruthy()
+    expect(retry.disabled).toBe(false)
+    retry.focus()
+    expect(document.activeElement).toBe(retry)
+    retry.click()
+    await flushUi()
+    expect(countCalls(departmentsUrl)).toBe(2)
+    const select = picker(root, 'directory-root-department-select') as HTMLSelectElement
+    expect((picker(root, 'directory-root-department-field').querySelector('label') as HTMLLabelElement).control).toBe(select)
+    expect(document.activeElement).toBe(select)
+  })
+
+  it('keeps focus in place when an old root load finishes after returning to the same integration', async () => {
+    const integrationA = createIntegration()
+    const integrationB = { ...createIntegration(), id: 'dir-2', name: 'DingTalk B' }
+    const departmentsUrl = '/api/admin/directory/integrations/dir-1/departments'
+    let releaseFirst!: () => void
+    const firstLoad = new Promise<void>((resolve) => { releaseFirst = resolve })
+    let requests = 0
+    installApi(integrationA)
+    const defaultApi = apiFetchMock.getMockImplementation()!
+    apiFetchMock.mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (url === '/api/admin/directory/integrations') {
+        return json({ ok: true, data: { items: [integrationA, integrationB] } })
+      }
+      if (url !== departmentsUrl) return defaultApi(url, init)
+      const first = ++requests === 1
+      if (first) await firstLoad
+      const items = first ? [DEPARTMENTS[1]] : [DEPARTMENTS[2]]
+      return json({ ok: true, data: { items, total: items.length } })
+    })
+
+    const root = await openDirectorySettings()
+    const load = button(root, '从已同步部门中选择')
+    load.focus()
+    expect(document.activeElement).toBe(load)
+    load.click()
+    try {
+      expect(countCalls(departmentsUrl)).toBe(1)
+      for (const name of [integrationB.name, integrationA.name]) {
+        const item = Array.from(root.querySelectorAll<HTMLButtonElement>('.directory-admin__item'))
+          .find((candidate) => candidate.textContent?.includes(`用途：${name}`))!
+        item.focus()
+        item.click()
+        await flushUi()
+        expect(item.classList.contains('directory-admin__item--active')).toBe(true)
+      }
+
+      const admission = picker(root, 'directory-admission-department-picker')
+      const toggle = admission.querySelector<HTMLButtonElement>('.directory-picker__toggle')!
+      toggle.focus()
+      await openPicker(root, 'directory-admission-department-picker')
+      expect(countCalls(departmentsUrl)).toBe(2)
+      const select = picker(root, 'directory-root-department-select') as HTMLSelectElement
+      const optionIds = () => Array.from(select.options, (option) => option.value)
+      expect(optionIds()).toEqual(['1', '3'])
+
+      // A click on the page background can leave no control focused.
+      toggle.blur()
+      expect(document.activeElement).toBe(document.body)
+      expect(root.querySelector('#directory-tab-settings')?.getAttribute('aria-selected')).toBe('true')
+      releaseFirst()
+      await flushUi()
+      expect(optionIds()).toEqual(['1', '3'])
+      expect(countCalls(departmentsUrl)).toBe(2)
+      expect(document.activeElement, 'stale root load must not move focus').toBe(document.body)
+    } finally {
+      releaseFirst()
+    }
+  })
+
+  it('leaves focus alone when the root load button was not focused', async () => {
+    installApi(createIntegration())
+    const root = await openDirectorySettings()
+    expect(document.activeElement).toBe(document.body)
+    button(root, '从已同步部门中选择').click()
+    await flushUi()
+    picker(root, 'directory-root-department-select')
+    expect(document.activeElement).toBe(document.body)
   })
 
   it('keeps the root-department input with a first-sync hint until departments are loaded', async () => {

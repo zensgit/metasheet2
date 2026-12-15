@@ -278,6 +278,17 @@ describe('attendance web guard workflow contract', () => {
     expect(command!.split(/\s+/)).toContain(`tests/${spec}.spec.ts`)
   })
 
+  it('uses the merge group base for change detection', () => {
+    const doc = loadYaml(workflow) as {
+      on: Record<string, unknown>
+      jobs: Record<string, { steps: Array<{ id?: string; env?: Record<string, string> }> }>
+    }
+    expect(doc.on).toHaveProperty('merge_group')
+    const changes = doc.jobs['attendance-web-guard'].steps.find(step => step.id === 'changes')
+    expect(changes?.env?.BASE_SHA).toBe('${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}')
+    expect(changes?.env?.HEAD_SHA).toBe('${{ github.sha }}')
+  })
+
   it('creates one stable check for every pull request', () => {
     const pullRequestStart = workflow.indexOf('\n  pull_request:')
     const pushStart = workflow.indexOf('\n  push:', pullRequestStart)
@@ -472,16 +483,30 @@ describe('attendance web guard workflow contract', () => {
     }
   })
 
-  it('runs the department member comparison spec in both lanes when directory code or its spec changes', () => {
-    const spec = 'apps/web/tests/directoryMemberComparison.spec.ts'
-    const doc = loadYaml(workflow) as { on: { push: { paths: string[] } } }
+  it('covers the directory entry, panels and member workflows in both classifiers and test lanes', () => {
+    const doc = loadYaml(workflow) as {
+      on: { push: { paths: string[] } }
+      jobs: Record<string, { steps: Array<{ id?: string; run?: string }> }>
+    }
+    const changes = doc.jobs['attendance-web-guard'].steps.find(step => step.id === 'changes')
+    const classifier = changes?.run?.split('\n').map(line => line.trim())
+    const required = requiredLaneExecCommand(readFileSync(resolve(process.cwd(), 'scripts/run-required-web-tests.sh'), 'utf8')).split(/\s+/)
+    const targeted = targetedRunCommand(workflow).split(/\s+/)
     expect(doc.on.push.paths).toContain('apps/web/src/components/directory/**')
-    expect(doc.on.push.paths).toContain(spec)
-    expect(workflow).toContain('apps/web/src/components/directory/*|')
-    expect(workflow).toContain(spec + '|')
-    expect(targetedRunCommand(workflow).trim().split(/\s+/)).toContain('directoryMemberComparison')
-    expect(requiredLaneExecCommand(readFileSync(resolve(process.cwd(), 'scripts/run-required-web-tests.sh'), 'utf8'))
-      .split(/\s+/)).toContain('directoryMemberComparison')
+    expect(classifier).toContain('apps/web/src/components/directory/*|\\')
+    expect(doc.on.push.paths).toContain('apps/web/src/router/appRoutes.ts')
+    expect(classifier).toContain('apps/web/src/router/appRoutes.ts|\\')
+    for (const token of [
+      'directoryConfigPickers', 'DirectoryDeprovisionEvidencePanel.spec.ts', 'DirectoryIntegrationIdentityPanel.spec.ts',
+      'directoryManagementView', 'directoryMemberComparison', 'tests/directory-web-login.spec.ts',
+    ]) {
+      const spec = token.replace(/^tests\//, '').replace(/\.spec\.ts$/, '')
+      const path = `apps/web/tests/${spec}.spec.ts`
+      expect(doc.on.push.paths).toContain(path)
+      expect(classifier).toContain(`${path}|\\`)
+      expect(required).toContain(token)
+      expect(targeted).toContain(token)
+    }
   })
 
   // Attendance sections in the top bar (2026-12-05): the page's own row of section buttons is gone; the sections

@@ -2280,6 +2280,7 @@ exec npx vitest run \
   templateGalleryFilter \
   tests/adminAuditView.spec.ts \
   tests/authorizationAuditFeed.spec.ts \
+  tests/directory-web-login.spec.ts \
   tests/multitable-assistant-follow-up.spec.ts \
   tests/multitable-business-assistant.spec.ts \
   tests/qian-nlu-board.spec.ts \

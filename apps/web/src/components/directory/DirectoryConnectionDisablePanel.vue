@@ -5,9 +5,10 @@
     <label>停用范围
       <select v-model="scope" :disabled="busy" @change="resetPreview">
         <option value="integration">仅当前集成</option>
-        <option value="enterprise">本企业现有全部集成（同一本地组织和 Corp ID）</option>
+        <option value="enterprise">本企业全部集成</option>
       </select>
     </label>
+    <p v-if="scope === 'enterprise'">本企业范围仅包括同一本地组织和 Corp ID 下的现有集成。</p>
     <button type="button" :disabled="busy" @click="preview">预览停用影响</button>
     <template v-if="impact">
       <p>当前预览涉及 {{ impact.integrationCount }} 个集成，其中 {{ impact.disabledCount }} 个已停用。提交时按所选范围的现有集成执行。停止目录同步和相关发送，历史消息不会撤回。</p>
@@ -20,8 +21,9 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { apiFetch } from '../../utils/api'
+import { useDirectoryFetch } from './useDirectoryFetch'
 
+const apiFetch = useDirectoryFetch()
 const props = defineProps<{ integrationId: string }>()
 const emit = defineEmits<{ disabled: [] }>()
 const scope = ref<'integration' | 'enterprise'>('integration')

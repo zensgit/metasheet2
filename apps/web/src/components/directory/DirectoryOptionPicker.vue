@@ -5,7 +5,7 @@
         v-for="value in selected"
         :key="value"
         class="directory-picker__chip"
-        :class="{ 'directory-picker__chip--unknown': isUnknown(value) }"
+        :class="{ 'directory-picker__chip--unknown': !!readUnknownLabel(value) }"
         :data-value="value"
         :title="readChipTitle(value)"
       >
@@ -77,7 +77,7 @@ import type { DirectoryPickerOption } from '../../views/directoryConfigPickerOpt
 const props = withDefaults(defineProps<{
   selected: string[]
   options: DirectoryPickerOption[]
-  unknownLabel: (value: string) => string
+  unknownLabel: ((value: string) => string) | null
   multiple?: boolean
   loaded?: boolean
   loading?: boolean
@@ -138,15 +138,16 @@ const matchedOptions = computed(() => {
 })
 const visibleOptions = computed(() => matchedOptions.value.slice(0, Math.max(1, props.maxResults)))
 
-function isUnknown(value: string): boolean {
+function readUnknownLabel(value: string): string | undefined {
   // Only claim "unknown" once the candidate list really loaded; a failed load shows raw values.
-  return props.loaded && !props.loading && !props.error && !optionByValue.value.has(value)
+  if (!props.loaded || props.loading || props.error || optionByValue.value.has(value)) return
+  return props.unknownLabel?.(value)
 }
 
 function readChipLabel(value: string): string {
   const option = optionByValue.value.get(value)
   if (option) return option.label
-  return isUnknown(value) ? props.unknownLabel(value) : value
+  return readUnknownLabel(value) ?? value
 }
 
 function readChipDetail(value: string): string {

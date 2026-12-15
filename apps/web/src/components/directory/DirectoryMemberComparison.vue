@@ -143,9 +143,10 @@
 
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
-import { apiFetch } from '../../utils/api'
+import { useDirectoryFetch } from './useDirectoryFetch'
 import { directoryManagementKey } from './useDirectoryManagement'
 
+const apiFetch = useDirectoryFetch()
 const { selectedIntegration, formatDateTime } = inject(directoryManagementKey)!
 const categoryLabels = {
   create: '可新建账号',
