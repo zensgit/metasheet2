@@ -399,8 +399,8 @@ assert_threshold() {
     local comparison=""
     local status=""
 
-    # Check for NA status: latency metrics with zero samples
-    if [ "$unit" = "seconds" ] && [ "$sample_count" -eq 0 ]; then
+    # An empty histogram or cache denominator cannot yield a measured SLO.
+    if [ "$sample_count" -eq 0 ]; then
         status="na"
         comparison="N/A"
     else
@@ -492,11 +492,16 @@ main() {
 
     # Extract cache hit rate
     local cache_hit_json=$(calculate_cache_hit_rate_json "$temp_raw")
-    local cache_hit_rate=$(echo "$cache_hit_json" | jq -r '.hit_rate')
+    local cache_hit_rate=0
     local cache_hit_rate_source=$(echo "$cache_hit_json" | jq -r '.source')
     local cache_hits=$(echo "$cache_hit_json" | jq -r '.hits')
     local cache_misses=$(echo "$cache_hit_json" | jq -r '.misses')
     local cache_total=$(echo "$cache_hit_json" | jq -r '.total')
+    if [ "$cache_total" -gt 0 ]; then
+        # The helper rounds for display. Keep precision for the SLO comparison.
+        cache_hit_rate=$(bc -l <<< "100 * $cache_hits / $cache_total")
+        cache_hit_rate=${cache_hit_rate/#./0.}  # JSON requires a leading zero
+    fi
     log_info "Cache hit rate: ${cache_hit_rate}% (source=${cache_hit_rate_source}, hits=${cache_hits}, misses=${cache_misses}, total=${cache_total})"
 
     # Redis recent failures (15m): derive from last_failure_timestamp if present
@@ -585,7 +590,7 @@ main() {
             percentage)
                 # Map metric names to calculated values
                 case "$metric" in
-                    cache_hit_rate) actual_value=$cache_hit_rate;;
+                    cache_hit_rate) actual_value=$cache_hit_rate; sample_count=$cache_total;;
                     http_success_rate) actual_value=$http_success_rate;;
                     error_rate) actual_value=$error_rate;;
                 esac
@@ -642,6 +647,7 @@ main() {
     "cache_hits": $cache_hits,
     "cache_misses": $cache_misses,
     "cache_total": $cache_total,
+    "cache_counter_evidence": $(jq -c '.counter_evidence' <<< "$cache_hit_json"),
     "raw_fallback": $raw_fallback,
     "effective_fallback": $effective_fallback,
     "fallback_effective_ratio": $fallback_effective_ratio,
