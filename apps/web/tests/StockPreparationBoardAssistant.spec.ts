@@ -7,10 +7,11 @@ import {
   readStockPreparationProjectBoard, type StockPreparationFillTarget, type StockPreparationProjectBoard,
 } from '../src/services/integration/stockPreparation/projectBoard'
 
+const brief = vi.hoisted(() => vi.fn())
 const unexpectedRequest = vi.hoisted(() => vi.fn())
 vi.mock('../src/utils/api', () => ({ apiFetch: unexpectedRequest }))
 vi.mock('../src/multitable/api/client', () => ({
-  multitableClient: { interpretStockPreparationAssistant: unexpectedRequest, listBases: unexpectedRequest },
+  multitableClient: { procurementBrief: brief, interpretStockPreparationAssistant: unexpectedRequest, listBases: unexpectedRequest },
 }))
 vi.mock('../src/services/integration/stockPreparation/projectBoard', () => ({ readStockPreparationProjectBoard: vi.fn() }))
 vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ locale: ref('zh-CN') }) }))
@@ -48,6 +49,7 @@ afterEach(() => {
   followUp.mockReset()
   vi.mocked(readChangeExplanation).mockReset()
   unexpectedRequest.mockReset()
+  brief.mockReset()
 })
 function board(): StockPreparationProjectBoard {
   return {
@@ -402,5 +404,55 @@ describe('project board assistant', () => {
     ask(BOARD_QUESTIONS[0].zh)
     await vi.waitFor(() => expect(root.textContent).toContain('当前无法读取'))
     expect(root.textContent).not.toContain('来源：项目看板')
+  })
+})
+
+describe('optional model advice', () => {
+  const target = { sheetId: 's', viewId: 'v' }
+  async function start() {
+    const panel = await openPanel(target)
+    read.mockResolvedValue({ ...board(), fillTarget: target })
+    followUp.mockResolvedValue({
+      kind: 'answer', choice: { ...target, projectFieldId: 'p', fieldId: 'm', value: '外购' },
+      reviewed: 4, matched: 2, viewName: '采购', distinctMaterials: null, rows: [],
+      report: {
+        kind: 'daily', today: '2026-12-15', through: '2026-12-21', timeZone: 'Asia/Shanghai',
+        totals: { total: 2, completed: 1, overdue: 0, dueSoon: 1, undated: 0, awaiting: 1, unclearReply: 0, unknown: 0 },
+        tiers: { urgent: 0, attention: 1, routine: 0 }, suppliers: [],
+      },
+    })
+    let resolve!: (r: { action: string | null }) => void
+    brief.mockImplementationOnce(() => new Promise(r => { resolve = r }))
+    panel.ask('生成管理摘要')
+    await vi.waitFor(() => expect(panel.root.textContent).toContain('正在生成辅助建议'))
+    expect(panel.root.textContent).toContain('共 2 条外购，已完成 1 条')
+    expect(brief.mock.calls).toEqual([['s', 'soon']])
+    return { ...panel, resolve }
+  }
+
+  it('shows verified counts first, with no duplicate model request', async () => {
+    const { root, ask, resolve } = await start()
+    ask('生成管理摘要')
+    resolve({ action: '请先核对近期交付计划。' })
+    await vi.waitFor(() => expect(root.textContent).toContain('模型辅助建议 · 请先核对近期交付计划。'))
+    expect(brief).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the daily report when inference is unavailable', async () => {
+    const { root, resolve } = await start()
+    resolve({ action: null })
+    await vi.waitFor(() => expect(root.textContent).toContain('模型建议暂不可用'))
+    expect(root.textContent).toContain('共 2 条外购')
+    expect(root.textContent).toContain('今日待办')
+  })
+
+  it('drops delayed advice across a project change', async () => {
+    const { root, project, resolve } = await start()
+    project.value = 'P2'
+    await nextTick()
+    resolve({ action: '请先核对近期交付计划。' })
+    await nextTick()
+    expect(root.textContent).not.toContain('请先核对近期交付计划')
+    expect(root.textContent).not.toContain('共 2 条外购')
   })
 })

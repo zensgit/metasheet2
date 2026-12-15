@@ -82,7 +82,7 @@ if __name__ == '__main__':
     if args.profile:
         gateway = Gateway(adapter(json.loads(args.profile.read_text(encoding='utf8'))))
     if args.check:
-        print(gateway.provider.model)
+        print(gateway.provider.evidence_alias)
         sys.exit(0)
     endpoint = ROOT / 'qian.sock'
     endpoint.unlink(missing_ok=True)

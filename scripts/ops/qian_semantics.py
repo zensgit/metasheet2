@@ -290,11 +290,28 @@ def board_question(labels, prompt):
     return json.loads(prompt[len(prefix):])
 
 
+# Extra vetoes also apply to non-procurement votes. They never upgrade a
+# clarification to a read or replace one operation with another.
+EXTRA_CONSTRAINT = re.compile(
+    r'多个项目|项目之间|跨.{0,4}项目|(?:两个|三个|各个|每个|其余|别的|其他|其它|别家|另.{0,3}个)项目'
+    r'|(?:把|直接).{0,40}(?:打勾|勾上|打钩|勾选|填好|填入|改掉|删掉|标成|重置|设成|清掉|提交|确认掉)'
+    r'|(?:勾上|填上|标好|完成掉|改掉)(?:吧|去|一下|[！!]$)'
+    r'|供应商(?:名称)?(?:是|为|叫|[:：]|[“"‘\x27])|[“"‘\x27].{1,64}[”"’\x27](?:的)?(?:外购|采购|供应商)'
+    r'|(?:和|以及|同时|并且|另外).{0,6}(?:哪些|多少|几条|几行|几个|查查|列出|统计|告诉我)'
+    r'|\b(?:multiple projects|both projects|mark as|set to|followed by|including only)\b', re.I,
+)
+
+
+def scoped_vote(intent, question):
+    return 'clarify' if EXTRA_CONSTRAINT.search(question) else intent
+
+
 def decode(labels, prompt, token):
     # Models vote on a closed set. Only local code may emit the full answer.
     if isinstance(labels, list) and token not in choices_for(labels):
         raise ValueError()
     intent = choices_for(labels)[token]
     if labels is BOARD_LABELS or labels is PURCHASE_LABELS:
-        return checked_intent(intent, board_question(labels, prompt))
+        question = board_question(labels, prompt)
+        return scoped_vote(checked_intent(intent, question), question)
     return intent

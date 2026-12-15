@@ -59,6 +59,12 @@ jobs:
           node --test scripts/ops/qian-assistant-model-eval.test.mjs scripts/ops/qian-nlu-eval.test.mjs scripts/ops/qian-intent-review.test.mjs
           node --test scripts/ops/qian-purchase-fresh-eval.test.mjs
           node --test scripts/ops/qian-model-capture.test.mjs scripts/ops/qian-model-pilot.test.mjs
+          node --test scripts/ops/qian-deepseek-495.test.mjs scripts/ops/qian-p41-compare.test.mjs
+          python3 scripts/ops/qian-p41-adapters.test.py
+          python3 scripts/ops/qian-p41-capture.py "$RUNNER_TEMP/qian-local.json"
+          node scripts/ops/qian-p41-compare.mjs --cases scripts/ops/fixtures/qian-p41-standard.json \
+            --sha256 a3979b7cc7c8c0d5669d86a5cacd69344687c3109a6bca68375666fced86b0b4 \
+            --responses "$RUNNER_TEMP/qian-local.json" > "$RUNNER_TEMP/qian-local-report.json"
           pnpm --filter @metasheet/core-backend exec vitest run tests/unit/business-assistant-interpret.test.ts tests/unit/business-assistant-purchase-query.test.ts --retry=0
           node scripts/ops/qian-nlu-eval.mjs --output-dir artifacts/qian-nlu
       - name: Run DB migrations

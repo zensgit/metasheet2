@@ -7,16 +7,36 @@ import re
 import sys
 import time
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
 from qian_semantics import (
-    BOARD_LABELS, board_question, choices_for, decode, inference_prompt,
+    board_question, choices_for, decode, inference_prompt,
 )
 
 ALIAS = 'deepseek-v4.1-flash-495'
 MODEL_FILE = 'DeepSeek-V4.1-Flash-1017-UD-IQ1_S-00001-of-00005.gguf'
 TFIDF_MODEL = 'qian-tfidf-v1'
 TRAINING_SHA256 = '92831f8cb650caad14a6fac72606f1d125d4dd6d692a3ba558cfa45494e83ba7'
+
+
+class UnsupportedTask(ValueError):
+    """A local capability or input limit, not a fault of the provider."""
+
+
+class CoolingDown(RuntimeError):
+    """No upstream request has been made."""
+
+
+@lru_cache(maxsize=1)
+def transport_495():
+    # Loaded only for 495. Other machines need no Mac keychain.
+    sys.path.insert(0, str(Path.home() / '.agents/skills/deepseek-495/scripts'))
+    try:
+        from keychain495 import request
+        return request
+    finally:
+        sys.path.pop(0)
 
 
 def completion(reply, model):
@@ -33,26 +53,24 @@ def completion(reply, model):
 
 class DeepSeek495:
     model = ALIAS
+    evidence_alias = ALIAS
 
     def infer(self, labels, prompt):
-        # Import only when this adapter is used. Other hosts need no Mac keychain.
-        sys.path.insert(0, str(Path.home() / '.agents/skills/deepseek-495/scripts'))
-        try:
-            from keychain495 import request
-        finally:
-            sys.path.pop(0)
+        request = transport_495()
         model = request('/props')['model_alias']
         if PureWindowsPath(model).name != MODEL_FILE:
             raise ValueError()
         slots = request('/slots')
-        if len(slots) != 1 or slots[0]['is_processing']:
+        if len(slots) != 1:
             raise RuntimeError()
+        if slots[0]['is_processing']:
+            raise UnsupportedTask('Slot busy')
         chat = {'messages': [{'role': 'user', 'content': inference_prompt(labels, prompt)}],
                 'chat_template_kwargs': {'enable_thinking': False}}
         rendered = request('/apply-template', chat)['prompt']
         tokens = request('/tokenize', {'content': rendered, 'add_special': False, 'parse_special': True})['tokens']
         if len(tokens) > 96:
-            raise ValueError()
+            raise UnsupportedTask()
         grammar = 'root ::= [' + ''.join(choices_for(labels)) + ']'
         reply = request('/v1/chat/completions', dict(chat, model=model, temperature=0,
                         stream=False, cache_prompt=True, max_tokens=1, grammar=grammar), timeout=58)
@@ -68,6 +86,7 @@ class LoopbackChat:
             raise ValueError()
         self.model = model
         self.port = port
+        self.evidence_alias = 'loopback-' + hashlib.sha256(model.encode()).hexdigest()[:16]
 
     def infer(self, labels, prompt):
         # Use the same closed vocabulary even for servers without grammar support.
@@ -99,6 +118,7 @@ def features(question):
 class LocalTfidf:
     """CPU-only nearest example baseline for board intent; no prose or view inference."""
     model = TFIDF_MODEL
+    evidence_alias = TFIDF_MODEL
 
     def __init__(self):
         path = Path(__file__).resolve().parent / 'fixtures/qian-assistant-model-cases.json'
@@ -117,7 +137,10 @@ class LocalTfidf:
         return {k: v / norm for k, v in weights.items()}
 
     def infer(self, labels, prompt):
-        question = board_question(labels, prompt)
+        try:
+            question = board_question(labels, prompt)
+        except ValueError as error:
+            raise UnsupportedTask('Board tasks only') from error
         vec = self.normalize(features(question))
         scores = Counter()
         for doc, intent in self.docs:
@@ -153,12 +176,12 @@ class Gateway:
 
     def complete(self, labels, prompt):
         if self.clock() < self.retry_after:
-            raise RuntimeError('Provider cooling down')
-        if isinstance(self.provider, LocalTfidf):
-            board_question(labels, prompt)  # Unsupported tasks do not trip the circuit.
+            raise CoolingDown()
         try:
             token, usage = self.provider.infer(labels, prompt)
             text = decode(labels, prompt, token)
+        except UnsupportedTask:
+            raise
         except Exception:
             self.failures += 1
             if self.failures >= 3:

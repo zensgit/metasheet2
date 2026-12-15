@@ -208,7 +208,7 @@ v-for="option in procurement.data.options" :key="option" type="button"
             <StockPreparationPurchaseReport
               v-if="procurement.data.report" :report="procurement.data.report" :rows="procurement.data.rows"
               :truncated="procurement.data.truncated" :zh="locale === 'zh-CN'" :disabled="creating"
-              :action-text="procurement.action" :tier="procurement.filters.tier"
+              :action-text="procurement.action" :action-pending="procurement.actionPending" :tier="procurement.filters.tier"
               @prompt="followUp" @supplier="supplier => ask('unfinished_purchases', { filters: { supplier }, showCount: true })"
               @inspect="openEvidence" />
             <small v-if="procurement.filters.supplier && procurement.intent === 'unfinished_purchases'">
@@ -401,6 +401,7 @@ const followUpHint = ref<'week-scope' | 'query' | 'choice' | 'empty' | 'permissi
 type ProcurementState = PurchaseConversation & {
   brief?: boolean
   action?: string | null
+  actionPending?: boolean
   tenantId: string
   target: StockPreparationFillTarget
   data: ProcurementFollowUp
@@ -530,6 +531,9 @@ function reset() {
 watch(() => [props.projectNo, props.scope.tenantId, props.scope.workspaceId, props.target?.sheetId, props.target?.viewId, props.canReadPlan], clearConversation, { flush: 'sync' })
 watch(question, () => {
   questionVersion++
+  if (procurement.value?.actionPending) {
+    procurement.value = { ...procurement.value, actionPending: false }
+  }
   suggestion.value = null
   purchaseRetry.value = null
   restorable.value = null
@@ -649,6 +653,7 @@ const scopeWeek = computed(() => question.value.includes('下周') ? '下周' : 
 function submit() {
   if (sessionChanged() || busy.value || creating.value) return
   if (/^(?:请)?生成管理摘要[。！!？?]?$/.test(question.value.trim())) {
+    if (procurement.value?.actionPending) return
     return void ask('all_purchases', { filters: { report: 'daily' }, brief: true, showCount: true })
   }
   const submitted = question.value
@@ -918,24 +923,30 @@ async function ask(request: Question['id'] | PurchaseReadIntent | Interpretation
         notice.value = 'unavailable'
         return
       }
-      const readAt = new Date()
-      let action: string | null | undefined
+      const state: ProcurementState = {
+        brief: options.brief, intent, tenantId: board.tenantId, target: { ...board.fillTarget }, data,
+        readAt: new Date(), showCount: options.showCount === true,
+        filters, history: data.kind === 'answer' ? options.history ?? [] : [],
+      }
       if (options.brief && data.kind === 'answer' && data.report?.kind === 'daily') {
+        // The verified counts are ready independently of the optional model.
+        state.actionPending = true
+        procurement.value = state
+        busy.value = false
         const n = data.report.totals
         const focus = n.overdue ? 'overdue' : n.dueSoon ? 'soon' : n.undated || n.unknown || n.unclearReply
           ? 'verify' : n.awaiting ? 'waiting' : 'routine'
+        let action: string | null
         try {
           action = (await multitableClient.procurementBrief(board.fillTarget.sheetId, focus)).action ?? null
         } catch {
           action = null
         }
-        if (!isCurrent()) return
+        if (!isCurrent() || procurement.value !== state) return
+        procurement.value = { ...state, actionPending: false, action }
+        return
       }
-      procurement.value = {
-        brief: options.brief, action, intent, tenantId: board.tenantId, target: { ...board.fillTarget }, data,
-        readAt, showCount: options.showCount === true,
-        filters, history: data.kind === 'answer' ? options.history ?? [] : [],
-      }
+      procurement.value = state
       if (options.explainDeadline) followUpHint.value = 'deadline'
       if (evidenceId) {
         if (data.kind !== 'answer' || !data.rows.some(row => row.id === evidenceId)) {
