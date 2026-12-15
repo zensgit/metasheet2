@@ -496,10 +496,10 @@ function parseTaskDetailSource(value: unknown): TaskDetailSource | null {
 /** `GET /api/tasks/:id`. Per the backend contract, a missing task, an invisible one and one in
  *  another org are ALL a plain 404 — deliberately never distinguished server-side — so this never
  *  produces an `org_missing` kind; see `GetTaskResult`'s docblock. */
-export async function getTask(id: string): Promise<GetTaskResult> {
+export async function getTask(id: string, assertSession?: () => void): Promise<GetTaskResult> {
   let response: Response
   try {
-    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}`)
+    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}`, assertSession ? { assertSession } : undefined)
   } catch {
     return { kind: 'error', status: 0 }
   }
@@ -572,10 +572,16 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
   return { kind: 'error', status: response.status }
 }
 
-export async function completeTask(id: string): Promise<CompleteTaskResult> {
+export async function completeTask(id: string, options?: {
+  pending: { version: number; completionMode: CompletionMode }
+  assertSession: () => void
+}): Promise<CompleteTaskResult> {
   let response: Response
   try {
-    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/complete`, { method: 'POST' })
+    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/complete`, {
+      method: 'POST',
+      ...(options ? { assertSession: options.assertSession, body: JSON.stringify({ pending: options.pending }) } : {}),
+    })
   } catch {
     return { kind: 'error', status: 0 }
   }

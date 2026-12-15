@@ -79,7 +79,7 @@
             />
           </label>
           <p v-if="orgTimezone" class="setup-template-dialog__hint" data-setup-template-timezone-org>
-            {{ tr('Organization current value (from this org\'s saved attendance groups)', '组织现值（取自本组织已保存的考勤组）') }}: {{ orgTimezone }}
+            {{ tr('Organization current value (from this org\'s saved attendance groups)', '组织现值（取自本组织已保存的考勤组）') }}: {{ displayZone(orgTimezone) }}
           </p>
           <p v-else class="setup-template-dialog__hint setup-template-dialog__hint--required" data-setup-template-timezone-required>
             {{ tr(
@@ -234,7 +234,9 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useLocale } from '../../composables/useLocale'
 import AttendanceTimezoneSelect from './AttendanceTimezoneSelect.vue'
+import { formatTimezoneOptionLabel } from './attendanceTimezones'
 import {
   ATTENDANCE_SETUP_GROUP_FORM_FIELDS,
   ATTENDANCE_SETUP_SHIFT_FORM_FIELDS,
@@ -278,7 +280,13 @@ const emit = defineEmits<{
 }>()
 
 const tr = props.tr
+const { isZh } = useLocale()
 const pickLabel = (label: AttendanceSetupTemplateLabel): string => tr(label.en, label.zh)
+function displayZone(value: string | null | undefined): string {
+  const zone = String(value ?? '').trim()
+  if (!zone) return ''
+  return formatTimezoneOptionLabel(zone, new Date(), isZh.value ? 'zh' : 'en') || zone
+}
 
 // --- a11y: modal focus contract -------------------------------------------------------------
 // aria-modal only hides the background from assistive tech — it does not constrain the keyboard.
@@ -410,8 +418,8 @@ const fieldChanges = computed<FieldChangeRow[]>(() => {
       form: 'group',
       field: 'timezone',
       label: tr('Group · timezone', '考勤组 · 时区'),
-      current: props.currentGroup.timezone,
-      next: plan.group.timezone,
+      current: displayZone(props.currentGroup.timezone),
+      next: displayZone(plan.group.timezone),
     },
   ]
   if (plan.shift) {
@@ -434,8 +442,8 @@ const fieldChanges = computed<FieldChangeRow[]>(() => {
         form: 'shift',
         field: 'timezone',
         label: tr('Shift · timezone', '班次 · 时区'),
-        current: props.currentShift.timezone,
-        next: plan.shift.timezone,
+        current: displayZone(props.currentShift.timezone),
+        next: displayZone(plan.shift.timezone),
       },
       {
         form: 'shift',
