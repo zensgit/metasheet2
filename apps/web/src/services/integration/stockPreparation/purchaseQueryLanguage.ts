@@ -214,9 +214,9 @@ const readWords = [
   '清单', '明细', '列表', '记录', '条目', '单子', '那边', '这边', '货物', '东西', '产品', '行', '条', '项', '单', '件', '货', '料',
 ].sort((a, b) => b.length - a.length)
 
-function onlyReadWords(s: string) {
+function onlyReadWords(s: string, words = readWords) {
   while (s) {
-    const word = readWords.find(w => s.startsWith(w))
+    const word = words.find(w => s.startsWith(w))
     if (!word) return false
     s = s.slice(word.length)
   }
@@ -224,8 +224,65 @@ function onlyReadWords(s: string) {
 }
 
 const pendingWord = /(?:尚未|仍未|还未|还没|没|未)(?:有)?(?:交付|交货|交齐|交完|完成|完工|完结|办完|做完|办结|收尾|搞定|结束|交)|待交货|待完成/
-const weekWord = /本周|这周|这个星期|本星期|下周|下个星期|下星期/
+const weekWord = /[本这上下](?:周|个?星期|个?礼拜)/
+const deliveryWords = [
+  ...readWords, '得', '该', '先', '就', '要', '那部分', '之内', '内', '来着', '是啥', '呀', '呗',
+  '安排', '排上', '排着', '排期', '落在', '那波', '这波', '整周', '紧接着', '剩下', '眼下', '列出来',
+  '还欠着', '还挂着', '说',
+].sort((a, b) => b.length - a.length)
+
+// A spoken week replaces just the delivery window. Consume one delivery
+// predicate and reject any remaining qualifications, dates or second week.
+function deliveryWeek(input: string) {
+  const week = input.match(weekWord)?.[0]
+  if (!week || week.startsWith('上') || /几号|哪天|几交|何时|什么时候|什么日期|日期是什么|交期是什么|周几|星期几|礼拜几/.test(input)) return
+  const rest = input.replace(week, '')
+  if (weekWord.test(rest)) return
+  const predicate = /(?:会影响|需要|要|应|计划|承诺|预计)?(?:交货日期|交付日期|到期要交|到期|交货期|交货|交付|交期|(?:没|未)?交(?:上来|完)?)|要到货/
+  if (!/^(?:那|改看)?呢?$/.test(rest) && (!predicate.test(rest) || !onlyReadWords(rest.replace(predicate, ''), deliveryWords))) return
+  return week.startsWith('下') ? 'nextWeek' : 'thisWeek'
+}
+
 const tierWord = /紧急|需要关注|正常跟进/
+
+export type WeeklyPurchase = {
+  kind: 'weekly'
+  filters: { supplier?: string; deliveryWindow: 'thisWeek' | 'nextWeek' }
+  verifySupplier: boolean
+}
+
+// The two clauses must ask for one unfinished count and one subset of
+// that count. Never pass a leftover clause to a model or an unfiltered read.
+export function parseWeeklyPurchase(text: string, suppliers?: (string | null)[]): WeeklyPurchase | { kind: 'clarify' } | undefined {
+  if (text.length > 240 || !pendingWord.test(text) || !weekWord.test(text)) return
+  const input = text.trim().replace(/[。.!！?？]+$/, '').trim()
+  const clauses = input.split(/[？?。.！!，,；;]|(?=其中)/).map(part => part.trim()).filter(Boolean)
+  if (clauses.length < 2 || !pendingWord.test(clauses[0])) return
+  const clarify = { kind: 'clarify' } as const
+  if (clauses.length !== 2 || weekWord.test(clauses[0]) || /[\p{Cc}\p{Cf}@#~]/u.test(input)) return clarify
+  const second = clauses[1].replace(/ /g, '')
+  const deliveryWindow = deliveryWeek(second)
+  if (!deliveryWindow || !/交货|交期|交付|到期|要交/.test(second)) return clarify
+
+  // Only the three placeholders may follow a supplier name. No arbitrary
+  // operation, extra filter or second status may follow the first token.
+  const first = clauses[0].replace(/^(?:请问|请帮我|帮我|麻烦|请)?(?:查一下|看看|统计一下)?/, '')
+  const frame = first.replace(/(?:一共|总共)?还?有?(?:多少[条行项]?|几[条行项])/, '#')
+    .replace(pendingWord, '~').replace(/外购件|外购项|采购订单|采购项|采购单|外购|采购/, '@')
+  const start = frame.search(/[#~@]/)
+  if (start < 0 || !frame.includes('#') || !frame.includes('~')
+    || !/^[#~@](?:的?[#~@]){1,2}的?$/.test(frame.slice(start))) return clarify
+  const name = frame.slice(0, start).replace(/的$/, '')
+  if (!name) return frame.includes('@') ? { kind: 'weekly', filters: { deliveryWindow }, verifySupplier: false } : clarify
+  const quoted = supplierClause.exec(name)
+  const supplier = quoted ? (quoted[1] ?? quoted[2]).trim() : name.replace(/^供应商/, '')
+  if (!supplier || supplier.length > 120 || (quoted && quoted[0] !== name)) return clarify
+  if (!quoted && (!/^[\p{Script=Han}a-zA-Z0-9]{2,24}$/u.test(supplier)
+    || /项目|公司所有|全部|所有|同时|或者|以及|和|与|其中|这些|另外|订单|物料|仓库|回复|付款|库存|到货|通知|提交|改|删|发给|确认|撤销|转交|下单|催|帮我|只看|去掉|不要|按/.test(supplier)
+    || purchaseLimit('采购' + supplier))) return clarify
+  if (!quoted && suppliers && !suppliers.includes(supplier)) return clarify
+  return { kind: 'weekly', filters: { supplier, deliveryWindow }, verifySupplier: !quoted && !suppliers }
+}
 
 export function reportFollowUp(text: string, suppliers: (string | null)[], scoped: boolean): PurchaseQuery | undefined {
   if (text.length > 160) return
@@ -239,13 +296,12 @@ export function reportFollowUp(text: string, suppliers: (string | null)[], scope
     if (!onlyReadWords(rest)) return { kind: 'clarify' }
     return { kind: 'query', intent: 'unfinished_purchases', filters: { supplier }, showCount: true }
   }
-  const week = input.match(weekWord)?.[0]
-  if (week && (scoped || /^(?:其中|这些|这里面|这批里|里面)/.test(input))) {
-    const rest = input.replace(week, '').replace(/(?:会影响|需要|要|应|计划|承诺|预计)?(?:交货日期|交付日期|到期|交货|交付|交期|交货期|交)/, '')
-    if (scoped && onlyReadWords(rest)) {
-      return { kind: 'refine', filters: { deliveryWindow: week.startsWith('下') ? 'nextWeek' : 'thisWeek' }, showCount: true, replace: true }
+  if (weekWord.test(input) && (scoped || /^(?:其中|这些|这里面|这批里|里面)/.test(input))) {
+    const deliveryWindow = deliveryWeek(input)
+    if (scoped && deliveryWindow) {
+      return { kind: 'refine', filters: { deliveryWindow }, showCount: true, replace: true }
     }
-    if (/^(?:其中|这些|这里面|这批里|里面)/.test(input)) return { kind: 'clarify' }
+    if (/^(?:其中|这些|这里面|这批里|里面)/.test(input) || !/本周|下周/.test(input)) return { kind: 'clarify' }
   }
   const level = input.match(tierWord)?.[0]
   if (level && scoped) return { kind: 'clarify' }

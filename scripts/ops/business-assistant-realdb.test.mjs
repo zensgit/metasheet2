@@ -85,7 +85,7 @@ test('the always-on PostgreSQL workflow migrates and invokes the zero-skip runne
 test('the assistant UI regression files remain registered in both active web runners', () => {
   const files = [
     'multitable-assistant-follow-up.spec.ts', 'multitable-business-assistant.spec.ts',
-    'qian-nlu-board.spec.ts', 'qian-nlu-follow-up.spec.ts',
+    'qian-nlu-board.spec.ts', 'qian-nlu-follow-up.spec.ts', 'qian-batch-clarification.spec.ts', 'qian-p42-scenarios.spec.ts',
     'qian-purchase-boundaries.spec.ts', 'qian-purchase-query-language.spec.ts', 'StockPreparationBoardAssistant.spec.ts',
     'stock-prep-board-assistant-answers.spec.ts', 'stock-prep-board-assistant-interpret.spec.ts',
     'stock-prep-change-assistant.spec.ts', 'stock-prep-follow-up-client.spec.ts',

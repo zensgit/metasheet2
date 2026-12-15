@@ -1,0 +1,702 @@
+[
+  {
+    "question": "那本周还得交几条？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "d42-001"
+  },
+  {
+    "question": "这周该交的还有哪些呀？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "d42-002"
+  },
+  {
+    "question": "本周交期的帮我列一下呗。",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "d42-003"
+  },
+  {
+    "question": "先看这周要交货的是哪几条。",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "d42-004"
+  },
+  {
+    "question": "本周还欠着没交的有几项啊？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "d42-005"
+  },
+  {
+    "question": "这周计划交货的列出来看看。",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "d42-006"
+  },
+  {
+    "question": "就看本周要交的那部分吧。",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "d42-007"
+  },
+  {
+    "question": "本周交期内的有哪些？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "d42-008"
+  },
+  {
+    "question": "这周得交货的有几条来着？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "d42-009"
+  },
+  {
+    "question": "本周还没交完的是哪些？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "d42-010"
+  },
+  {
+    "question": "这周交的那几条是啥？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "d42-011"
+  },
+  {
+    "question": "本周要到货的有哪些呀？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "d42-012"
+  },
+  {
+    "question": "这周交货安排是哪几条？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "thisWeek",
+      "count": 2
+    },
+    "id": "d42-013"
+  },
+  {
+    "question": "那下周还得交几条？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "d42-014"
+  },
+  {
+    "question": "下周那边还有哪些要交的？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "d42-015"
+  },
+  {
+    "question": "帮我看看下周交期有几条。",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "d42-016"
+  },
+  {
+    "question": "下周排上的交货是哪些呀？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "d42-017"
+  },
+  {
+    "question": "下个星期要交货的有哪些？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "d42-018"
+  },
+  {
+    "question": "落在下周交期的列一下。",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "d42-019"
+  },
+  {
+    "question": "把下周交货的说一下。",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "d42-020"
+  },
+  {
+    "question": "下周那波还没交的是啥？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "d42-021"
+  },
+  {
+    "question": "下周整周要交的有几条？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "d42-022"
+  },
+  {
+    "question": "下周还挂着没交的有哪些啊？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "d42-023"
+  },
+  {
+    "question": "下个礼拜到期的是哪几条？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "d42-024"
+  },
+  {
+    "question": "下周该交的还有哪些呀？",
+    "context": [
+      "供应商履约分析",
+      "星河还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "星河",
+      "window": "nextWeek",
+      "count": 0
+    },
+    "id": "d42-025"
+  },
+  {
+    "question": "本周还排着交货的有几条？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "d42-026"
+  },
+  {
+    "question": "这周该交的还有几项？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "d42-027"
+  },
+  {
+    "question": "本周到期要交的明细给我看看。",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "d42-028"
+  },
+  {
+    "question": "这周交期的明细给我看看。",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "d42-029"
+  },
+  {
+    "question": "眼下这周要交的有哪些？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "d42-030"
+  },
+  {
+    "question": "这周还没交上来的有几条啊？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "d42-031"
+  },
+  {
+    "question": "本周这波要交的是哪些？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "d42-032"
+  },
+  {
+    "question": "这周排期交货的有几项？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "d42-033"
+  },
+  {
+    "question": "只看本周交期的那几条。",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "d42-034"
+  },
+  {
+    "question": "这周要交上来的料有哪些？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "d42-035"
+  },
+  {
+    "question": "本周剩下要交的有哪些？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "d42-036"
+  },
+  {
+    "question": "这周交期之内的有几条？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "thisWeek",
+      "count": 0
+    },
+    "id": "d42-037"
+  },
+  {
+    "question": "下周还排着交货的有几条？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "d42-038"
+  },
+  {
+    "question": "下周该交的还有几项？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "d42-039"
+  },
+  {
+    "question": "下周到期要交的明细给我看看。",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "d42-040"
+  },
+  {
+    "question": "下周交期的明细给我看看。",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "d42-041"
+  },
+  {
+    "question": "紧接着下周要交的有哪些？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "d42-042"
+  },
+  {
+    "question": "下周还没交上来的有几条啊？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "d42-043"
+  },
+  {
+    "question": "下周这波要交的是哪些？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "d42-044"
+  },
+  {
+    "question": "下周排期交货的有几项？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "d42-045"
+  },
+  {
+    "question": "只看下周交期的那几条。",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "d42-046"
+  },
+  {
+    "question": "下周要交上来的料有哪些？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "d42-047"
+  },
+  {
+    "question": "下周剩下要交的有哪些？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "d42-048"
+  },
+  {
+    "question": "下周交期之内的有几条？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "d42-049"
+  },
+  {
+    "question": "下个星期交货安排是哪几条？",
+    "context": [
+      "供应商履约分析",
+      "云海还有哪些没交？"
+    ],
+    "group": "window",
+    "expected": {
+      "supplier": "云海",
+      "window": "nextWeek",
+      "count": 1
+    },
+    "id": "d42-050"
+  }
+]

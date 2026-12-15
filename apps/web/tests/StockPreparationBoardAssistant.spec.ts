@@ -456,3 +456,152 @@ describe('optional model advice', () => {
     expect(root.textContent).not.toContain('共 2 条外购')
   })
 })
+
+describe('weekly delivery breakdowns', () => {
+  const target = { sheetId: 'sheet', viewId: 'fill' }
+  const source = { ...target, projectFieldId: 'project', fieldId: 'make' }
+  const choice = { ...source, value: '外购' }
+  const row = { id: 'one', label: '导轨', group: 'unanswered_unfinished' as const, manual: false, replyDate: null }
+  const total = {
+    kind: 'answer' as const, choice, viewName: '备料', projectTotal: true, reviewed: 5, matched: 2, distinctMaterials: null,
+    rows: [row, { ...row, id: 'two', label: '轴承' }],
+  }
+  const week = {
+    ...total, matched: 1, rows: [row],
+    deliveryPeriod: { today: '2026-12-15', from: '2026-12-14', to: '2026-12-20', timeZone: 'Asia/Shanghai' },
+  }
+  const question = '星河还有多少没交货？其中哪些会影响本周交付？'
+  const noSupplier = '未完成的外购件有多少条，其中下周交货的有哪些？'
+
+  it('checks both counts after confirmation and keeps the supplier on a week change', async () => {
+    const { root, ask } = await openPanel(target)
+    read.mockResolvedValue({ ...board(), fillTarget: target })
+    followUp.mockResolvedValueOnce({ kind: 'choose', source, options: ['外购', '自制'] })
+      .mockResolvedValueOnce(week).mockResolvedValueOnce(total)
+    ask(question)
+    const status = root.querySelector('[role=status]')!
+    await vi.waitFor(() => expect(status.textContent).toContain('哪个选项代表外购'))
+    Array.from(status.querySelectorAll('button')).find(b => b.textContent?.trim() === choice.value)!.click()
+    await vi.waitFor(() => expect(status.textContent).toContain('未完成外购共 2 行'))
+    expect(status.textContent).toContain('本周到期 1 行')
+    expect(status.textContent).toContain('导轨')
+    expect(status.textContent).not.toContain('轴承')
+    expect(status.textContent).toContain('2026-12-14 – 2026-12-20')
+    expect(followUp.mock.calls.slice(1).map(call => call[5])).toEqual([
+      { supplier: '星河', deliveryWindow: 'thisWeek' }, { supplier: '星河' },
+    ])
+    const next = { ...week, deliveryPeriod: { ...week.deliveryPeriod, from: '2026-12-21', to: '2026-12-27' } }
+    followUp.mockResolvedValueOnce({ ...next, matched: 0, rows: [] }).mockResolvedValueOnce(total)
+    ask('那下周呢？')
+    await vi.waitFor(() => expect(status.textContent).toContain('下周到期 0 行'))
+    expect(status.textContent).not.toContain('导轨')
+    expect(followUp.mock.calls.slice(-2).map(call => call[5])).toEqual([
+      { supplier: '星河', deliveryWindow: 'nextWeek' }, { supplier: '星河' },
+    ])
+    followUp.mockResolvedValueOnce(total)
+    ask('去掉交期条件')
+    await vi.waitFor(() => expect(status.textContent).toContain('轴承'))
+    expect(followUp).toHaveBeenLastCalledWith('unfinished_purchases', 'P1', target, choice, expect.any(Function), { supplier: '星河' })
+    expect(status.textContent).not.toContain('下周到期')
+    expect(unexpectedRequest).not.toHaveBeenCalled()
+  })
+
+  it('uses the server count when the preview is truncated and undoes the window with a fresh read', async () => {
+    read.mockResolvedValue({ ...board(), fillTarget: target })
+    followUp.mockResolvedValueOnce(week).mockResolvedValueOnce({ ...total, reviewed: 5, truncated: true, matched: 4 })
+    const { root, ask } = await openPanel(target)
+    ask(noSupplier.replace('下周', '本周'))
+    const status = root.querySelector('[role=status]')!
+    await vi.waitFor(() => expect(status.textContent).toContain('未完成外购共 4 行'))
+    expect(followUp.mock.calls.map(call => call[5])).toEqual([{ deliveryWindow: 'thisWeek' }, {}])
+    followUp.mockResolvedValueOnce(total)
+    status.querySelector<HTMLButtonElement>('[data-testid=purchase-undo]')!.click()
+    await vi.waitFor(() => expect(status.textContent).toContain('轴承'))
+    expect(followUp).toHaveBeenLastCalledWith('unfinished_purchases', 'P1', target, choice, expect.any(Function), {})
+    expect(status.textContent).not.toContain('未完成外购共')
+  })
+
+  it.each([
+    '另一个项目的星河还有多少没交货？其中哪些会影响本周交付？',
+    '删除星河还有多少没交货？其中哪些会影响本周交付？',
+    '星河和云海还有多少没交货？其中哪些会影响本周交付？',
+    '星河还有多少没交货？其中哪些会影响本周交付？帮我下单。',
+    '星河还有多少没交货？其中哪些会影响本周和下周交付？',
+    '星河还有多少没交货？其中哪些会影响本周交付并寄给我？',
+    '星河还有多少没交货？其中哪些会影响本周交付，按金额排序？',
+    '星河还有多少没交货？其中云海有哪些下周交付？',
+  ])('does not act on an unsupported clause in %s', async text => {
+    const { root, ask } = await openPanel(target)
+    ask(text)
+    await nextTick()
+    expect(root.querySelector('[data-testid=purchase-clarify],[data-testid=purchase-limit]')).toBeTruthy()
+    expect(read).not.toHaveBeenCalled()
+    expect(followUp).not.toHaveBeenCalled()
+    expect(unexpectedRequest).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { ...total, reviewed: 6 }, { ...total, matched: 0, rows: [] },
+    { ...total, rows: [total.rows[1]] }, { ...total, projectTotal: false }, { kind: 'unavailable' as const },
+  ])('discards both results if the total is inconsistent or cannot be verified %#', async base => {
+    const { root, ask } = await openPanel(target)
+    read.mockResolvedValue({ ...board(), fillTarget: target })
+    followUp.mockResolvedValueOnce(week).mockResolvedValueOnce(base)
+    ask(noSupplier.replace('下周', '本周'))
+    await vi.waitFor(() => expect(root.textContent).toContain('当前无法读取'))
+    expect(root.textContent).not.toContain('导轨')
+    expect(followUp).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects an unverified unquoted name instead of returning a false zero', async () => {
+    const { root, ask } = await openPanel(target)
+    read.mockResolvedValue({ ...board(), fillTarget: target })
+    followUp.mockResolvedValueOnce({ ...week, matched: 0, rows: [] }).mockResolvedValueOnce({ ...total, matched: 0, rows: [] })
+    ask(question)
+    await vi.waitFor(() => expect(root.textContent).toContain('未能按这个名称核实'))
+    expect(root.querySelector('[data-testid=purchase-count]')).toBeNull()
+    expect(root.querySelector('[data-testid=purchase-weekly]')).toBeNull()
+    expect(unexpectedRequest).not.toHaveBeenCalled()
+  })
+
+  it('requires a server period for the requested week before counting', async () => {
+    const { root, ask } = await openPanel(target)
+    read.mockResolvedValue({ ...board(), fillTarget: target })
+    followUp.mockResolvedValueOnce(week)
+    ask(noSupplier)
+    await vi.waitFor(() => expect(root.textContent).toContain('当前无法读取'))
+    expect(followUp).toHaveBeenCalledTimes(1)
+    expect(root.textContent).not.toContain('导轨')
+  })
+
+  it('does not publish a cross-project result during the second read', async () => {
+    const { root, project, ask } = await openPanel(target)
+    read.mockResolvedValue({ ...board(), fillTarget: target })
+    let resolve!: (value: typeof total) => void
+    followUp.mockResolvedValueOnce(week).mockImplementationOnce(() => new Promise(r => { resolve = r }))
+    ask(question)
+    await vi.waitFor(() => expect(followUp).toHaveBeenCalledTimes(2))
+    expect(root.textContent).not.toContain('导轨')
+    project.value = 'P2'
+    await nextTick()
+    resolve(total)
+    await Promise.resolve()
+    await nextTick()
+    expect(root.querySelector('[role=status]')?.textContent?.trim()).toBe('')
+  })
+})
+
+it.each([['归档快照', 'archive_changes'], ['现场拉取', 'live_changes']])('asks for a source before reading %s', async (source, intent) => {
+  const { root, ask } = await openPanel()
+  const query = vi.mocked(readChangeExplanation)
+  read.mockResolvedValue({ ...board(), fillTarget: { sheetId: 'sheet', viewId: 'fill' } })
+  query.mockResolvedValue({ source: { zh: source, en: source }, lines: [{ zh: '测试', en: 'Test' }], evidence: [] })
+  ask('上一批呢？')
+  await nextTick()
+  const status = root.querySelector('[role=status]')!
+  expect(status.textContent).toContain('归档快照还是现场拉取')
+  expect(read).not.toHaveBeenCalled()
+  Array.from(status.querySelectorAll('button')).find(b => b.textContent?.includes(source))!.click()
+  await vi.waitFor(() => expect(query).toHaveBeenCalledWith(intent, expect.objectContaining({ projectNo: 'P1' }), {}, false, expect.any(Function)))
+  expect(read).toHaveBeenCalledTimes(1)
+})

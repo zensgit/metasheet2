@@ -70,8 +70,16 @@
           <button type="button" @click="acceptInterpretation()">{{ t('按这个问题查询', 'Run this question') }}</button>
         </template>
         <p v-else-if="notice === 'scope' || notice === 'write' || notice === 'decision' || notice === 'order'" data-testid="purchase-limit">{{ label(limitMessages[notice]) }}</p>
-        <p v-else-if="notice === 'batch'">
-          {{ t('“上一批”指归档快照还是现场拉取？请选择下方对应的变化问题。', 'Does the previous batch mean an archived snapshot or a live pull? Choose the corresponding change question below.') }}
+        <div v-else-if="notice === 'batch'">
+          <p>{{ t('要比较的是归档快照还是现场拉取？请选择数据来源。', 'Do you mean archived snapshots or live pulls? Choose a source.') }}</p>
+          <div class="board-assistant__questions">
+            <button v-for="item in changeQuestions" :key="item.id" type="button" :disabled="busy || creating" @click="choose(item)">
+              {{ item.id === 'archive_changes' ? t('比较归档快照', 'Compare archived snapshots') : t('查看现场拉取变化', 'Check live changes') }}
+            </button>
+          </div>
+        </div>
+        <p v-else-if="notice === 'supplier-unverified'">
+          {{ t('未能按这个名称核实未完成的外购项。请在供应商履约分析中确认全名，再用双引号标出供应商名称。', 'No open purchases could be verified under this name. Check supplier performance and quote the exact supplier name.') }}
         </p>
         <template v-else-if="purchaseRetry && !creating">
           <p>{{ notice === 'interpretation-unavailable'
@@ -92,7 +100,8 @@
           <p>只看一个等级会遗漏其他风险。分级依据是采购完成状态、承诺交期和供应商回复，无法据此判断项目一定会延期。</p>
           <p>未完成且逾期或今天到期的列为紧急。交期在未来七天窗口之外且已回复的未完成项正常跟进。其余未完成或状态不明的需要关注。</p>
           <div class="board-assistant__questions">
-            <button v-for="level in ['紧急', '需要关注', '正常跟进']" :key="level" type="button"
+            <button
+              v-for="level in ['紧急', '需要关注', '正常跟进']" :key="level" type="button"
               :disabled="busy || creating" @click="followUp('只看' + level + '的物料')">只看{{ level }}</button>
             <button type="button" :disabled="busy || creating" @click="followUp('项目风险分析')">查看全部风险</button>
           </div>
@@ -196,6 +205,12 @@ v-for="option in procurement.data.options" :key="option" type="button"
             </div>
           </template>
           <template v-else-if="procurement.data.kind === 'answer'">
+            <p v-if="procurement.weeklyTotal != null" data-testid="purchase-weekly">
+              <strong>{{ t('未完成外购共', 'Unfinished purchase rows') }} {{ procurement.weeklyTotal }} {{ t('行，其中', 'including') }}
+                {{ procurement.filters.deliveryWindow === 'nextWeek' ? t('下周到期', 'due next week') : t('本周到期', 'due this week') }}
+                {{ procurement.data.matched }} {{ t('行。', 'rows.') }}</strong>
+              {{ t('下方仅列出所选周的核对明细。', 'Only rows for the selected week are listed below.') }}
+            </p>
             <p
               :class="{ 'board-assistant__count': procurement.showCount }"
               :data-testid="procurement.showCount ? 'purchase-count' : undefined">
@@ -211,7 +226,7 @@ v-for="option in procurement.data.options" :key="option" type="button"
               :action-text="procurement.action" :action-pending="procurement.actionPending" :tier="procurement.filters.tier"
               @prompt="followUp" @supplier="supplier => ask('unfinished_purchases', { filters: { supplier }, showCount: true })"
               @inspect="openEvidence" />
-            <small v-if="procurement.filters.supplier && procurement.intent === 'unfinished_purchases'">
+            <small v-if="(procurement.weekly || procurement.filters.supplier) && procurement.intent === 'unfinished_purchases'">
               {{ t('按采购未完成统计。承诺交期不能证明实际到货，也不能确定项目会延期。', 'Open purchase records and promised dates cannot confirm receipt or predict delays.') }}
             </small>
             <small v-if="procurement.data.deliveryPeriod">
@@ -306,6 +321,7 @@ v-for="option in procurement.data.options" :key="option" type="button"
         <p>{{ t('例如：供应商“星河”的外购件金额合计多少？可接着问“只看交期从2026-12-15到2026-12-20”。交期指承诺交货日期。', 'Try: Total amount for purchases from supplier “Star”. Then ask “Only delivery date from 2026-12-15 to 2026-12-20”. Delivery means promised delivery.') }}</p>
         <p>{{ t('供应商全名要加双引号。日期按采购回复日期筛选，包含起止两天。', 'Put the full supplier name in double quotes. Both ends of the purchase reply date range are included.') }}</p>
         <p>{{ purchaseExample }}</p>
+        <p v-if="locale === 'zh-CN'">也可以连着问“星河还有多少没交货？其中哪些会影响本周交付？”然后问“那下周呢？”</p>
       </details>
       <div class="board-assistant__shortcuts">
         <button
@@ -338,7 +354,8 @@ import {
 } from '../../../services/integration/stockPreparation/boardAssistant'
 import { suggestsPurchaseCompletion } from '../../../services/integration/stockPreparation/purchaseEnglish'
 import { isPurchaseCountRequest } from '../../../services/integration/stockPreparation/purchaseLanguage'
-import { reportFollowUp, purchaseLimit, parsePurchaseQuery, type PurchaseFilterCommand, type PurchaseFilters } from '../../../services/integration/stockPreparation/purchaseQueryLanguage'
+import { reportFollowUp, purchaseLimit, parsePurchaseQuery, parseWeeklyPurchase, type WeeklyPurchase, type PurchaseFilterCommand, type PurchaseFilters } from '../../../services/integration/stockPreparation/purchaseQueryLanguage'
+import { readWeeklyPurchase } from '../../../services/integration/stockPreparation/weeklyPurchase'
 import { nextPurchaseRead, type PurchaseConversation } from '../../../services/integration/stockPreparation/purchaseConversation'
 import { readStockPreparationProjectBoard, type StockPreparationProjectBoard, type StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
 import {
@@ -372,6 +389,7 @@ const purchaseExample = computed(() => t(
   '供应商“星河”，回复日期从2026-12-01到2026-12-13，未完成的外购件有几条？',
   'How many unfinished purchases from supplier "Star" with reply date from 2026-12-01 to 2026-12-13?',
 ))
+const changeQuestions = BOARD_QUESTIONS.filter(item => isChangeQuestion(item.id))
 const countQuestions = [
   { id: 'unanswered_purchases', zh: '有几条采购还没回复？', en: 'How many purchases have no reply?' },
   { id: 'unfinished_purchases', zh: '有几条采购还没完成？', en: 'How many purchases are unfinished?' },
@@ -395,10 +413,12 @@ const limitMessages = {
   decision: ['下单决策需要人工确认。可先查看项目风险分析。', 'Purchasing decisions require human review. Check project risks first.'],
   order: ['暂不支持指定排序或前几条筛选，未执行查询。', 'Custom sorting and top-N filters are unavailable. No query ran.'],
 } as const
-const notice = ref<keyof typeof limitMessages | 'risk-guide' | 'supplier-guide' | 'unsupported' | 'unavailable' | 'interpretation-unavailable' | 'purchase-clarify' | 'batch' | null>(null)
+const notice = ref<keyof typeof limitMessages | 'supplier-unverified' | 'risk-guide' | 'supplier-guide' | 'unsupported' | 'unavailable' | 'interpretation-unavailable' | 'purchase-clarify' | 'batch' | null>(null)
 const followUpHint = ref<'week-scope' | 'query' | 'choice' | 'empty' | 'permission' | 'combined' | 'deadline'
   | 'nothing_to_undo' | 'not_filtered' | 'read_only' | 'no_overlap' | null>(null)
 type ProcurementState = PurchaseConversation & {
+  weekly?: WeeklyPurchase
+  weeklyTotal?: number
   brief?: boolean
   action?: string | null
   actionPending?: boolean
@@ -643,8 +663,16 @@ function handlePurchaseCommand(command: PurchaseCommand | PurchaseFilterCommand)
     followUpHint.value = next
     return
   }
+  // Only repeat the two counts while the same supplier and status remain.
+  // All other refinements must preserve the full next selection.
+  const { deliveryWindow } = next.filters
+  const weekly: WeeklyPurchase | undefined = prior.weekly && next.intent === 'unfinished_purchases'
+    && next.filters.supplier === prior.weekly.filters.supplier
+    && (deliveryWindow === 'thisWeek' || deliveryWindow === 'nextWeek')
+    && Object.keys(next.filters).every(key => key === 'supplier' || key === 'deliveryWindow')
+    ? { ...prior.weekly, filters: { ...prior.weekly.filters, deliveryWindow } } : undefined
   void ask(next.intent, {
-    showCount: next.showCount, history: next.history, filters: next.filters, explainDeadline: command === 'deadline',
+    weekly, showCount: next.showCount, history: next.history, filters: next.filters, explainDeadline: command === 'deadline',
   })
 }
 
@@ -657,6 +685,13 @@ function submit() {
     return void ask('all_purchases', { filters: { report: 'daily' }, brief: true, showCount: true })
   }
   const submitted = question.value
+  const route = routeBoardQuestion(submitted)
+  if (route.kind === 'batch') {
+    reset()
+    question.value = submitted
+    notice.value = 'batch'
+    return
+  }
   const state = procurement.value
   const report = state?.data.kind === 'answer' ? state.data.report : undefined
   const blocked = /[“”"]/.test(question.value) ? undefined : purchaseLimit(question.value)
@@ -666,14 +701,23 @@ function submit() {
     notice.value = blocked
     return
   }
+  const suppliers = report?.kind === 'suppliers' ? report.suppliers.map(g => g.supplier) : undefined
+  const weekly = parseWeeklyPurchase(submitted, suppliers)
+  if (weekly?.kind === 'clarify') {
+    reset()
+    question.value = submitted
+    notice.value = blocked ?? 'purchase-clarify'
+    return
+  }
+  if (weekly) return void ask('unfinished_purchases', { weekly, showCount: true })
   if (state?.data.kind === 'answer' && state.filters.supplier && /供应商/.test(submitted)
     && /交货|交期|交付日期/.test(submitted) && /本周/.test(submitted) !== /下周/.test(submitted)
     && !/[“”"]/.test(submitted)) {
     followUpHint.value = 'week-scope'
     return
   }
-  const next = reportFollowUp(question.value, report?.suppliers.map(g => g.supplier) ?? [],
-    state?.data.kind === 'answer' && !!state.filters.supplier)
+  const next = reportFollowUp(question.value, suppliers ?? [],
+    state?.data.kind === 'answer' && (!!state.filters.supplier || !!state.weekly))
   if (next?.kind === 'query') return void ask(next.intent, { filters: next.filters, showCount: true })
   if (next?.kind === 'refine') return handlePurchaseCommand(next)
   if (report?.kind === 'suppliers' && next?.kind === 'clarify' && /验收|入库|到货|付款|结清|合同|履约|供货|交付|签收|收货|对账|结算/.test(submitted)) {
@@ -694,7 +738,6 @@ function submit() {
     notice.value = 'purchase-clarify'
     return
   }
-  const route = routeBoardQuestion(question.value)
   if (route.kind === 'command') return handlePurchaseCommand(route.command)
   if (route.kind === 'question') {
     const showCount = isProcurementQuestion(route.intent) && isPurchaseCountRequest(question.value)
@@ -717,8 +760,7 @@ function submit() {
       const { tenantId, target, intent, showCount, filters, history } = prior
       restorable.value = { tenantId, target, intent, showCount, filters, history, choice: prior.data.choice }
     }
-  } else if (route.kind === 'batch') notice.value = 'batch'
-  else if (props.target?.sheetId && props.target.viewId) void interpretQuestion(submitted)
+  } else if (props.target?.sheetId && props.target.viewId) void interpretQuestion(submitted)
   else notice.value = 'unsupported'
 }
 
@@ -818,13 +860,13 @@ function acceptInterpretation(format?: 'list' | 'count') {
 function confirmOption(value: string) {
   const state = procurement.value
   if (state?.data.kind !== 'choose') return
-  void ask(state.intent, { brief: state.brief, choice: { ...state.data.source, value }, showCount: state.showCount, filters: state.filters })
+  void ask(state.intent, { weekly: state.weekly, brief: state.brief, choice: { ...state.data.source, value }, showCount: state.showCount, filters: state.filters })
 }
 
 function openEvidence(recordId: string) {
   const state = procurement.value
   if (state?.data.kind !== 'answer') return
-  void ask(state.intent, { evidenceId: recordId, showCount: state.showCount, history: state.history, filters: state.filters })
+  void ask(state.intent, { weekly: state.weekly, evidenceId: recordId, showCount: state.showCount, history: state.history, filters: state.filters })
 }
 
 function navigateToRecord(target: StockPreparationFillTarget, id: string) {
@@ -833,6 +875,7 @@ function navigateToRecord(target: StockPreparationFillTarget, id: string) {
 }
 
 interface AskOptions {
+  weekly?: WeeklyPurchase
   brief?: boolean
   choice?: PurchaseChoice
   previousScope?: Pick<ProcurementState, 'tenantId' | 'target'>
@@ -916,17 +959,26 @@ async function ask(request: Question['id'] | PurchaseReadIntent | Interpretation
       // Reuse only the confirmed dictionary choice. The service rechecks its field IDs,
       // option membership and permissions against a fresh projection before counting.
       const choice = options.choice ?? (previous?.data.kind === 'answer' ? previous.data.choice : undefined)
-      const filters = options.filters ?? {}
-      const data = await readProcurementFollowUp(intent, projectNo, board.fillTarget, choice, isCurrent, filters)
+      const filters = options.weekly?.filters ?? options.filters ?? {}
+      const response = options.weekly
+        ? await readWeeklyPurchase(options.weekly, projectNo, board.fillTarget, choice, isCurrent)
+        : { data: await readProcurementFollowUp(intent, projectNo, board.fillTarget, choice, isCurrent, filters) }
       if (!isCurrent()) return
+      if (response === 'unverified_supplier') {
+        notice.value = 'supplier-unverified'
+        return
+      }
+      const { data, total } = response
       if (data.kind === 'unavailable') {
         notice.value = 'unavailable'
         return
       }
+      const history = options.history ?? (options.weekly
+        ? [{ intent, filters: filters.supplier ? { supplier: filters.supplier } : {}, showCount: true }] : [])
       const state: ProcurementState = {
-        brief: options.brief, intent, tenantId: board.tenantId, target: { ...board.fillTarget }, data,
+        weekly: options.weekly, weeklyTotal: total, brief: options.brief, intent, tenantId: board.tenantId, target: { ...board.fillTarget }, data,
         readAt: new Date(), showCount: options.showCount === true,
-        filters, history: data.kind === 'answer' ? options.history ?? [] : [],
+        filters, history: data.kind === 'answer' ? history : [],
       }
       if (options.brief && data.kind === 'answer' && data.report?.kind === 'daily') {
         // The verified counts are ready independently of the optional model.
