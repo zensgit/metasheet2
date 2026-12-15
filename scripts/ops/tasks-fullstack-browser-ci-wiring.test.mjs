@@ -52,6 +52,8 @@ test('each browser collects the entire spec set and the two harnesses collect no
     const files = entries.filter(spec => spec.tests.some(t => t.projectName === project)).map(spec => spec.file)
     assert.deepEqual([...new Set(files)].sort(), disk)
     assert.equal(files.filter(file => file === 'tasks-fullstack-handler.spec.ts').length, 1)
+    assert.equal(files.filter(file => file === 'tasks-fullstack-access.spec.ts').length, 1)
+    assert.equal(files.filter(file => file === 'tasks-fullstack-decision.spec.ts').length, 1)
   }
   for (const other of ['playwright.tasks-verification.config.ts', 'playwright.verification.config.ts']) {
     for (const spec of specs(list(other))) {
@@ -205,7 +207,14 @@ test('the grant targets come only from the synthetic organization prefix', async
   assert.ok(handler.includes('`handler_${browserName}`'))
   assert.doesNotMatch(handler, /signin_|B3_VARIANT|B3_CAPTURE/)
   assert.match(handler, /__APPROVAL_MOCK__.*value: false/)
-  const names = ['member_a', 'member_b', 'signin_chromium', 'signin_firefox', 'signin_webkit', 'handler_chromium', 'handler_firefox', 'handler_webkit', 'role_only', 'no_role', 'admin']
+  const decision = read('apps/web/' + folder + '/tasks-fullstack-decision.spec.ts')
+  assert.ok(decision.includes('`decision_${browserName}`'))
+  assert.doesNotMatch(decision, /signin_|B4_CAPTURE/)
+  assert.match(decision, /__APPROVAL_MOCK__.*value: false/)
+  const access = read('apps/web/' + folder + '/tasks-fullstack-access.spec.ts')
+  assert.match(access, /account\('paging'\)/)
+  assert.doesNotMatch(access, /route\.fulfill|role_only|signin_/)
+  const names = ['member_a', 'member_b', 'signin_chromium', 'signin_firefox', 'signin_webkit', 'handler_chromium', 'handler_firefox', 'handler_webkit', 'paging', 'decision_chromium', 'decision_firefox', 'decision_webkit', 'role_only', 'no_role', 'admin']
   assert.deepEqual(Object.keys(accounts).sort(), names.sort())
   for (const name of names) {
     const id = orgId + '_' + name
