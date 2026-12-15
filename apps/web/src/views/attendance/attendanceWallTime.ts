@@ -8,6 +8,22 @@ export interface AttendanceWallTimeResult {
   choices: AttendanceWallTimeChoice[]
 }
 
+// One formatter per zone. The trip card resolves every listed zone on each start edit,
+// so building a fresh DateTimeFormat per call dominated that rebuild.
+const wallTimeFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function wallTimeFormatter(timezone: string): Intl.DateTimeFormat {
+  let formatter = wallTimeFormatters.get(timezone)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US-u-ca-iso8601-nu-latn', {
+      timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    })
+    wallTimeFormatters.set(timezone, formatter)
+  }
+  return formatter
+}
+
 // Same offset probes and exact round-trip discipline as W4 strict time.
 // Unlike the multitable editor, attendance never picks a fold or repairs a gap.
 export function resolveAttendanceWallTime(local: string, timezone: string): AttendanceWallTimeResult {
@@ -30,10 +46,7 @@ export function resolveAttendanceWallTime(local: string, timezone: string): Atte
     || check.getUTCMinutes() !== fields[4] || check.getUTCSeconds() !== fields[5]) return invalid
   let formatter: Intl.DateTimeFormat
   try {
-    formatter = new Intl.DateTimeFormat('en-US-u-ca-iso8601-nu-latn', {
-      timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-    })
+    formatter = wallTimeFormatter(timezone)
   } catch { return invalid }
   const partsAt = (instant: number) => {
     const parts = Object.fromEntries(formatter.formatToParts(instant).map(part => [part.type, part.value]))
@@ -49,7 +62,7 @@ export function resolveAttendanceWallTime(local: string, timezone: string): Atte
     if (!partsAt(instant).every((part, index) => part === fields[index])) return []
     const seconds = Math.abs(offset) / 1000
     const pad = (value: number) => String(value).padStart(2, '0')
-    const offsetLabel = 'UTC' + (offset < 0 ? '-' : '+')
+    const offsetLabel = (offset < 0 ? '-' : '+')
       + pad(Math.floor(seconds / 3600)) + ':' + pad(Math.floor(seconds % 3600 / 60))
       + (seconds % 60 ? ':' + pad(seconds % 60) : '')
     return [{ instant: new Date(instant).toISOString(), offsetLabel }]

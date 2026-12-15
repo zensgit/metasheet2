@@ -180,6 +180,7 @@ attendanceDayTimeContext
 attendanceDefaultRulePreflight.spec.ts
 attendanceDefaultRulePreflightNotice.spec.ts
 attendanceDefaultRulePreflightSave.spec.ts
+attendanceDefaultRuleTimezonePrefill.spec.ts
 attendanceEmployeeLeaveRequestCard
 attendanceEmployeeMakeupRequestCard
 attendanceEmployeeQuickActionIcons
@@ -198,6 +199,7 @@ attendanceRequestReviewEntitlement
 attendanceRequestTimezoneIntegration
 AttendanceScheduledFeatureStatus
 attendanceShellSections.spec.ts
+attendanceTimezoneLabelGuard.spec.ts
 attendanceTimezonePolicyPanel
 attendanceTimezoneTarget
 attendanceTodayWorkbench
