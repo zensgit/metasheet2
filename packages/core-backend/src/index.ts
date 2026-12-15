@@ -735,6 +735,8 @@ export class MetaSheetServer {
     hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input),
     // Issue #7066: the connectionId form of initialize/register; its own default-OFF switch (exact 'true').
     readSavedConnectionsEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
+    saveFromInitialized: (trx, actor, input) =>
+      this.yidaSavedConnectionRuntime.saveFromInitializedInTransaction(trx, actor, input),
     resolveSavedConnection: this.yidaSavedConnectionResolver,
   })
   // Owner-run token-only 测试连接 before initialization: its own default-OFF switch, never the send

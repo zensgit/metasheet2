@@ -151,6 +151,101 @@ async function active(options: Parameters<typeof fixture>[0] = {}) {
 }
 const rejected = (promise: Promise<unknown>, code: string) => expect(promise).rejects.toMatchObject({ code: `YIDA_INITIALIZATION_${code}` })
 
+describe('#7250 create a named connection from the initialized slot', () => {
+  const request = { commandId, name: '已有应用', confirm: true as const }
+  const summary = { connectionId: '00000000-0000-8000-8000-000000000001', name: request.name,
+    appType: 'APP_FIRST', organizationId: 'synthetic-org', appKeyHint: 'sy***pp', executorHint: 'sy***er', version: 1 }
+  async function ready(initialized = true) {
+    let enabled: unknown = 'true'
+    const read = vi.fn(async (_trx: Queryable) => ({ draft: { ...draft, reused: true }, credentialRef, targetRef,
+      credentialGeneration: 1, appType: summary.appType, organizationId: summary.organizationId, material: input().material }))
+    const write = vi.fn(async (_trx: Queryable, _actor: unknown, _source: unknown) => summary)
+    const f = fixture({ createRuntime: deps => createYidaInitializationRuntime({
+      ...deps, readSavedConnectionsEnablement: () => enabled, saveFromInitialized: write,
+    }) })
+    await f.runtime.createPluginCapability().activate({ createInitializationProducer: context => ({
+      ...f.binding.createInitializationProducer(context), readInitializedConnectionInTransaction: read,
+    }) })
+    if (initialized) await f.runtime.initialize(actor, input())
+    f.sql.length = 0
+    return { f, read, write, set enabled(value: unknown) { enabled = value } }
+  }
+  it('reuses authorization and the locked transaction, captures the request, and returns only the summary', async () => {
+    const { f, read, write } = await ready()
+    const before = structuredClone(f.state)
+    const mutable = { ...request }
+    const created = f.runtime.createConnectionFromInitialized(actor, mutable)
+    mutable.name = 'late mutation'
+    expect(await created).toEqual(summary)
+    expect(f.state).toEqual(before)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(write.mock.calls[0][0]).toBe(read.mock.calls[0][0])
+    expect(write.mock.calls[0][1]).toEqual(actor)
+    expect(write.mock.calls[0][2]).toEqual({ targetRef, name: request.name, appType: summary.appType,
+      organizationId: summary.organizationId, material: input().material })
+    expect(f.sql.some(sql => sql.includes('pg_advisory_xact_lock'))).toBe(true)
+    expect(f.initialize).toHaveBeenCalledTimes(1)
+    expect(f.sql.some(sql => /INSERT|UPDATE|DELETE/u.test(sql))).toBe(false)
+  })
+  it('requires explicit confirmation, the original anchor command and live actor before accessing the slot', async () => {
+    const { f, read, write } = await ready()
+    const transactions = f.transactions
+    for (const change of [{ confirm: false }, { confirm: 'true' }, { name: '' }, { name: ' padded' },
+      { name: 'a'.repeat(65) }, { appType: 'APP_OTHER' }, { organizationId: 'other' }, { material: input().material }]) {
+      await rejected(f.runtime.createConnectionFromInitialized(actor, { ...request, ...change } as never), 'INPUT')
+    }
+    expect(f.transactions).toBe(transactions)
+    await rejected(f.runtime.createConnectionFromInitialized(actor, { ...request, commandId: targetRef }), 'CONFLICT')
+    await rejected(f.runtime.createConnectionFromInitialized(secondAdmin, request), 'DENIED')
+    await rejected(f.runtime.createConnectionFromInitialized({ ...actor, tenantId: 'other' }, request), 'DENIED')
+    f.memberships = false
+    await rejected(f.runtime.createConnectionFromInitialized(actor, request), 'DENIED')
+    expect(read).not.toHaveBeenCalled()
+    expect(write).not.toHaveBeenCalled()
+  })
+  it('refuses disabled, uninitialized and unsealable imports before reading any material', async () => {
+    const disabled = await ready(false)
+    disabled.enabled = true
+    await rejected(disabled.f.runtime.createConnectionFromInitialized(actor, request), 'DISABLED')
+    expect(disabled.f.transactions).toBe(0)
+    disabled.enabled = 'true'
+    await rejected(disabled.f.runtime.createConnectionFromInitialized(actor, request), 'CONFLICT')
+    expect(disabled.read).not.toHaveBeenCalled()
+    const initialized = await ready()
+    delete process.env.ENCRYPTION_KEY
+    await rejected(initialized.f.runtime.createConnectionFromInitialized(actor, request), 'ENCRYPTION_NOT_READY')
+    expect(initialized.read).not.toHaveBeenCalled()
+  })
+  it.each(['slot', 'generation', 'members', 'corrupt'])('rejects a mismatch in %s before saving', async cause => {
+    const { f, write } = await ready()
+    if (cause === 'slot') f.state.result!.target_ref = rowKey
+    if (cause === 'generation') f.state.material!.generation = 2
+    if (cause === 'members') f.state.members = []
+    if (cause === 'corrupt') delete f.state.target
+    await rejected(f.runtime.createConnectionFromInitialized(actor, request), 'UNAVAILABLE')
+    expect(write).not.toHaveBeenCalled()
+  })
+  it('remains cancellable during the private read, before the saved writer', async () => {
+    const { f, read, write } = await ready()
+    const controller = new AbortController()
+    const original = read.getMockImplementation()!
+    read.mockImplementationOnce(async trx => { controller.abort(); return original(trx) })
+    await rejected(f.runtime.createConnectionFromInitialized(actor, request, { signal: controller.signal }), 'CANCELLED')
+    expect(write).not.toHaveBeenCalled()
+  })
+  it('rolls back if enablement changes or a dependency returns extra fields', async () => {
+    const item = await ready()
+    const { f, write } = item
+    const commits = f.commits
+    write.mockResolvedValueOnce({ ...summary, material: input().material } as typeof summary)
+    await rejected(f.runtime.createConnectionFromInitialized(actor, request), 'UNAVAILABLE')
+    write.mockImplementationOnce(async () => { item.enabled = 'false'; return summary })
+    await rejected(f.runtime.createConnectionFromInitialized(actor, request), 'DISABLED')
+    expect(f.commits).toBe(commits)
+  })
+})
+
 describe('initialization host control and exact persistence query contracts', () => {
   it('registers and derives ready while send is OFF, without crypto, producer or writes', async () => {
     const { f } = await active()

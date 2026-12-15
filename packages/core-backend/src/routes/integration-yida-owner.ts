@@ -23,6 +23,8 @@ export type YidaOwnerHttpPort = Pick<ReturnType<typeof createYidaOwnerRuntime>,
 export type YidaInitializationHttpPort = Readonly<{
   status(actor: YidaOwnerActor, options: { signal: AbortSignal }): Promise<unknown>
   initialize(actor: YidaOwnerActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal: AbortSignal }): Promise<unknown>
+  createConnectionFromInitialized?(actor: YidaOwnerActor,
+    input: { commandId: string; name: string; confirm: true }, options: { signal: AbortSignal }): Promise<unknown>
   // Y2 (INTEGRATION_YIDA_MULTI_TARGET_ENABLED exact 'true' only): the anchor owner's targets.
   targets?(actor: YidaOwnerActor, options: { signal: AbortSignal }): Promise<unknown>
   registerTarget?(actor: YidaOwnerActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal: AbortSignal }): Promise<unknown>
@@ -812,6 +814,16 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     const result = await savedConnectionPort!.save(owner, { name: connectionName(body.name), appType: yidaPathId(body.appType),
       ...(Object.hasOwn(body, 'organizationId') ? { organizationId: literalId(body.organizationId) } : {}),
       material: connectionMaterial(body.material) })
+    return dto(() => savedConnectionSummary(result))
+  })))
+  // Only the server can resolve the original application, executor and initialized target.
+  router.post('/connections/from-initialized', whenSavedConnections(route(200, async (req, owner, signal) => {
+    const body = record(req.body, ['commandId', 'name', 'confirm'])
+    if (body.confirm !== true) fail()
+    const commandId = id(body.commandId)
+    const name = connectionName(body.name)
+    if (!initializationPort?.createConnectionFromInitialized) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
+    const result = await initializationPort.createConnectionFromInitialized(owner, { commandId, name, confirm: true }, { signal })
     return dto(() => savedConnectionSummary(result))
   })))
   router.post('/connections/:connectionId/replace', whenSavedConnections(route(200, async (req, owner) => {
