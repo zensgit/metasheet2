@@ -150,6 +150,32 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
         })
       }
     })
+
+    // Attack round: a synced connection whose enterprise key or provider changes only in case. Its earlier spelling has
+    // history and stays; the new spelling is a row of its own and takes the next claim number (claim numbers stay unique
+    // per case-folded enterprise). No other organization holds the enterprise, so nothing may block the switch.
+    it('a case-only rewrite of a synced connection is not another organization: ready, and the switch goes through', async () => {
+      await inTransaction(async c => {
+        await rewriteSyncedInCase(c)
+        const report = await readDirectorySourcesReadinessSnapshotOn(c)
+        expect(report.blockers.enterpriseInSeveralOrganizations).toBe(0)
+        expect(report.organizationsWithSeveralEnterprises).toBe(0)
+        expect(report.ready).toBe(true)
+        const switched = await c.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test'
+          WHERE rule = 'directory_sources' RETURNING mode`)
+        expect(switched.rows).toEqual([{ mode: 'enforcing' }])
+      })
+    })
+
+    it('another organization taking that enterprise is still one conflict, and the switch is refused', async () => {
+      await inTransaction(async c => {
+        const { corp } = await rewriteSyncedInCase(c)
+        await connection(`o-${uid()}`, corp, { client: c })
+        const report = await readDirectorySourcesReadinessSnapshotOn(c)
+        expect(report.blockers.enterpriseInSeveralOrganizations).toBe(1)
+        await refused(c.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'directory_sources'`), 'oir_sources_tenant_conflict', '23514')
+      })
+    })
   })
 
   // Mutation round (review): the enforcing branches, the row-shape constraints and the switch table's one-way and latch
@@ -175,6 +201,20 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
         const org = `o-${uid()}`
         await connection(org, `corp-${uid()}`, { client: c })
         await refused(insertSource(c, org, `corp-${uid()}`, { slot: 1 }), 'ods_one_live_source', '23505')
+      })
+    })
+
+    it('refuses a second spelling of an enterprise the organization holds: key (second live source), provider (claim index)', async () => {
+      const org = `o-${uid()}`, corp = `Ding${uid()}`
+      await inTransaction(async c => {
+        await enforce(c)
+        await connection(org, corp, { client: c })
+        await refused(connection(org, corp.toLowerCase(), { client: c }), 'ods_one_live_source', '23505')
+      })
+      await inTransaction(async c => {
+        await enforce(c)
+        await connection(org, corp, { client: c })
+        await refused(connection(org, corp, { client: c, provider: 'DingTalk' }), 'ods_tenant_claim', '23505')
       })
     })
 
@@ -318,6 +358,49 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
       await pool.query(`UPDATE directory_integrations SET name = $2, status = 'active' WHERE id = $1`, [id, `renamed-${uid()}`])
       expect((await sources(org)).map(s => s.tenant_key)).toEqual(['corp-t7b'])
       expect(await notes(org)).toEqual([])
+    })
+
+    // Attack round: what a case-only rewrite of a synced connection leaves behind. Enforcing refuses the rewrite itself
+    // (di_triple_immutable), so shadow mode notes it once; the earlier spelling is no other organization and no other source.
+    it('T7c: a case-only rewrite of a synced enterprise key is noted once, as a rewrite, not as another organization', async () => {
+      const org = `o-${uid()}`, corp = `Ding${uid()}`
+      const id = await syncedConnection(pool, org, corp)
+      await pool.query(`UPDATE directory_integrations SET corp_id = $2 WHERE id = $1`, [id, corp.toLowerCase()])
+      expect((await sources(org)).map(s => [s.tenant_key, s.slot, s.tenant_claim, s.synced]))
+        .toEqual([[corp, 0, 0, true], [corp.toLowerCase(), 1, 1, false]])
+      expect(await notes(org)).toEqual([{ rule: 'di_triple_immutable', tenant_key: corp.toLowerCase(), detail: 'rewritten in place' }])
+    })
+
+    it('T7d: a case-only rewrite of a synced provider is noted once, as a rewrite, not as another organization', async () => {
+      const org = `o-${uid()}`, corp = `corp-${uid()}`
+      const id = await syncedConnection(pool, org, corp)
+      await pool.query(`UPDATE directory_integrations SET provider = 'DingTalk' WHERE id = $1`, [id])
+      const rows = (await sources(org)).map(s => [s.provider, s.slot, s.tenant_claim, s.synced]).sort((x, y) => (String(x[0]) < String(y[0]) ? -1 : 1))
+      expect(rows).toEqual([['DingTalk', 0, 1, false], ['dingtalk', 0, 0, true]])
+      expect(await notes(org)).toEqual([{ rule: 'di_triple_immutable', tenant_key: corp, detail: 'rewritten in place' }])
+    })
+
+    it('T5b: a new connection spelling an enterprise its organization holds is noted as enforcing refuses it, never as another organization', async () => {
+      const keyOrg = `o-${uid()}`, providerOrg = `o-${uid()}`, corp = `Ding${uid()}`, other = `Ding${uid()}`
+      await connection(keyOrg, corp); await connection(keyOrg, corp.toLowerCase())
+      expect(await notes(keyOrg)).toEqual([{ rule: 'ods_one_live_source', tenant_key: corp.toLowerCase(), detail: 'slot 1' }])
+      await connection(providerOrg, other); await connection(providerOrg, other, { provider: 'DingTalk' })
+      expect(await notes(providerOrg)).toEqual([{ rule: 'ods_tenant_claim', tenant_key: other, detail: 'claim 1, same organization' }])
+    })
+
+    // Attack round: an empty enterprise key passes in shadow mode and is noted, as enforcing refuses it (ods_empty_key).
+    it('notes an empty enterprise key, from a connection and from a direct write', async () => {
+      await inTransaction(async c => {
+        const direct = `o-${uid()}`, viaConnection = `o-${uid()}`
+        const logged = async (org: string) => (await c.query(
+          `SELECT rule, tenant_key, detail FROM org_directory_source_shadow_log WHERE org_id = $1 ORDER BY id`, [org])).rows
+        await c.query(`INSERT INTO org_directory_sources (org_id, provider, tenant_key, slot, created_by, updated_by)
+          VALUES ($1, 'dingtalk', '   ', 0, 'test', 'test')`, [direct])
+        expect(await logged(direct)).toEqual([{ rule: 'ods_empty_key', tenant_key: '   ', detail: 'empty enterprise key' }])
+        await c.query('ALTER TABLE directory_integrations DROP CONSTRAINT directory_integrations_corp_id_canonical')
+        await connection(viaConnection, '', { client: c })
+        expect(await logged(viaConnection)).toEqual([{ rule: 'ods_empty_key', tenant_key: '', detail: 'empty enterprise key' }])
+      })
     })
 
     it('T8/T8c: a run that writes only its connection id is pinned; completion records first sync once', async () => {
@@ -603,6 +686,22 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
   })
 
   // ---- helpers bound to the scratch database ----
+  async function syncedConnection(runner: { query: Pool['query'] }, org: string, corp: string, provider = 'dingtalk'): Promise<string> {
+    const id = await connection(org, corp, { client: runner, provider })
+    await runner.query(`INSERT INTO directory_sync_runs (integration_id, status) VALUES ($1, 'completed')`, [id])
+    return id
+  }
+
+  /** One organization rewrites a synced connection's enterprise key in case, another its provider. */
+  async function rewriteSyncedInCase(c: Client): Promise<{ corp: string }> {
+    const corp = `Ding${uid()}`
+    const keyRewrite = await syncedConnection(c, `o-${uid()}`, corp)
+    await c.query(`UPDATE directory_integrations SET corp_id = $2 WHERE id = $1`, [keyRewrite, corp.toLowerCase()])
+    const providerRewrite = await syncedConnection(c, `o-${uid()}`, `corp-${uid()}`)
+    await c.query(`UPDATE directory_integrations SET provider = 'DingTalk' WHERE id = $1`, [providerRewrite])
+    return { corp }
+  }
+
   async function client(): Promise<Client> {
     const c = new Client({ connectionString: url, application_name: 'mo-a1a-race' })
     await c.connect()

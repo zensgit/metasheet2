@@ -350,7 +350,7 @@ describe.each(manifest.snapshots)('measured PostgreSQL $major authorization cata
 // 14.24 and 16.15 (identical rows; see the fixture README). Absent is accepted (an image that runs before the
 // migration); present must match in full.
 const directorySources: { rows: CatalogRow[][] } = JSON.parse(readFileSync(new URL('directory-sources-addition.json', fixtureRoot), 'utf8'))
-const DIRECTORY_SOURCES_DIGEST = '7980615f841350537c525e91e623501cae74031764b219647f588205f2e36c9d'
+const DIRECTORY_SOURCES_DIGEST = '9974214b8f5f0bd9e84ca3c8508a46d32d65241a3fb76e4368b8cfa0a6e12e07'
 const withDirectorySources = (rows: CatalogRow[][], addition: CatalogRow[][] = directorySources.rows) =>
   rows.map((section, index) => [...section, ...addition[index]])
 const additionRows = () => directorySources.rows.flatMap((section, index) => section.map((row, position) => ({ index, position, row })))

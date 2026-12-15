@@ -151,9 +151,12 @@ END $$`,
 
   `CREATE FUNCTION mo.mo_ods_insert_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF btrim(NEW.tenant_key) = '' AND mo.mo_rule_mode('directory_sources') = 'enforcing' THEN
-    RAISE EXCEPTION 'a directory source needs an enterprise key'
-      USING ERRCODE = '23514', CONSTRAINT = 'ods_empty_key';
+  IF btrim(NEW.tenant_key) = '' THEN
+    IF mo.mo_rule_mode('directory_sources') = 'enforcing' THEN
+      RAISE EXCEPTION 'a directory source needs an enterprise key'
+        USING ERRCODE = '23514', CONSTRAINT = 'ods_empty_key';
+    END IF;
+    PERFORM mo.mo_ods_note('ods_empty_key', NEW.org_id, NEW.provider, NEW.tenant_key, NULL, 'empty enterprise key');
   END IF;
   IF NEW.state = 'bound' THEN
     PERFORM mo.mo_ods_admit(NEW.id, NEW.org_id, NEW.provider, NEW.slot, NEW.tenant_claim);
@@ -209,9 +212,17 @@ END $$`,
   `CREATE TRIGGER ods_history_kept BEFORE DELETE ON org_directory_sources
     FOR EACH ROW EXECUTE FUNCTION mo.mo_ods_history_kept()`,
 
-  `CREATE FUNCTION mo.mo_di_source_ensure(p_org text, p_provider text, p_tenant text, p_integration uuid)
+  // Shadow notes say what enforcing mode would have refused. Claim numbers stay unique per case-folded enterprise (the
+  // index above keeps that race-safe), so a second spelling inside one organization also gets a number above 0 — but
+  // only another organization that claimed the enterprise earlier makes it held elsewhere (ods_tenant_one_org; the
+  // switch guard and the readiness report count the same thing). A new connection spelling an enterprise its own
+  // organization holds is noted as enforcing refuses it: the second live source of the provider (admit), else the claim
+  // index (ods_tenant_claim). A rewrite in place (p_rewrite) is refused as a whole by enforcing and noted once by the
+  // caller as di_triple_immutable; beyond that only what it leaves behind is noted: another organization holding the
+  // enterprise, or a live source of this provider for a different enterprise.
+  `CREATE FUNCTION mo.mo_di_source_ensure(p_org text, p_provider text, p_tenant text, p_integration uuid, p_rewrite boolean DEFAULT false)
 RETURNS void LANGUAGE plpgsql AS $$
-DECLARE v_slot smallint; v_claim smallint; v_try int := 0;
+DECLARE v_slot smallint; v_claim smallint; v_try int := 0; v_elsewhere boolean;
 BEGIN
   -- A locking read, not EXISTS: a concurrent reclaim of this very triple is waited for, and once it commits the
   -- row is gone and a new one is created here, so the caller's foreign key never meets a row deleted under it
@@ -245,11 +256,17 @@ BEGIN
       IF v_try >= 5 THEN RAISE; END IF;
     END;
   END LOOP;
-  IF v_slot > 0 THEN
+  v_elsewhere := v_claim > 0 AND EXISTS (SELECT 1 FROM public.org_directory_sources
+     WHERE lower(provider) = lower(p_provider) AND lower(tenant_key) = lower(p_tenant)
+       AND org_id <> p_org AND tenant_claim < v_claim);
+  IF v_slot > 0 AND (NOT p_rewrite OR EXISTS (SELECT 1 FROM public.org_directory_sources
+       WHERE org_id = p_org AND provider = p_provider AND slot IS NOT NULL AND lower(tenant_key) <> lower(p_tenant))) THEN
     PERFORM mo.mo_ods_note('ods_one_live_source', p_org, p_provider, p_tenant, p_integration, 'slot ' || v_slot);
   END IF;
-  IF v_claim > 0 THEN
+  IF v_elsewhere THEN
     PERFORM mo.mo_ods_note('ods_tenant_one_org', p_org, p_provider, p_tenant, p_integration, 'claim ' || v_claim);
+  ELSIF v_claim > 0 AND v_slot = 0 AND NOT p_rewrite THEN
+    PERFORM mo.mo_ods_note('ods_tenant_claim', p_org, p_provider, p_tenant, p_integration, 'claim ' || v_claim || ', same organization');
   END IF;
 END $$`,
 
@@ -349,7 +366,7 @@ BEGIN
   END IF;
   -- Reclaim the old triple first, so a repaired connection takes the slot it frees instead of the next one.
   PERFORM mo.mo_di_source_reclaim(OLD.org_id, OLD.provider, OLD.corp_id);
-  PERFORM mo.mo_di_source_ensure(NEW.org_id, NEW.provider, NEW.corp_id, NEW.id);
+  PERFORM mo.mo_di_source_ensure(NEW.org_id, NEW.provider, NEW.corp_id, NEW.id, true);
   PERFORM mo.mo_ods_note('di_triple_immutable', NEW.org_id, NEW.provider, NEW.corp_id, NEW.id, 'rewritten in place');
   IF NEW.sync_enabled THEN
     PERFORM mo.mo_di_sync_owner(NEW.id, NEW.org_id, NEW.provider, NEW.corp_id);
@@ -439,7 +456,10 @@ END $$`,
   `CREATE FUNCTION mo.mo_oir_sources_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF NOT (OLD.mode = 'shadow' AND NEW.mode = 'enforcing') THEN RETURN NEW; END IF;
-  IF EXISTS (SELECT 1 FROM public.org_directory_sources WHERE tenant_claim > 0) THEN
+  IF EXISTS (SELECT 1 FROM public.org_directory_sources s
+              WHERE EXISTS (SELECT 1 FROM public.org_directory_sources o
+                             WHERE lower(o.provider) = lower(s.provider) AND lower(o.tenant_key) = lower(s.tenant_key)
+                               AND o.org_id <> s.org_id AND o.tenant_claim < s.tenant_claim)) THEN
     RAISE EXCEPTION 'an enterprise is bound in more than one organization'
       USING ERRCODE = '23514', CONSTRAINT = 'oir_sources_tenant_conflict';
   END IF;
@@ -515,7 +535,7 @@ const DOWN: readonly string[] = [
   // Exactly this slice's functions, then the schema without CASCADE: an object this slice does not know about (in
   // `mo`, or depending on the tables above) makes the rollback fail instead of being dropped with it.
   `DROP FUNCTION mo.mo_oir_sources_guard(), mo.mo_di_sync_owner(uuid, text, text, text),
-    mo.mo_di_source_reclaim(text, text, text), mo.mo_di_source_ensure(text, text, text, uuid),
+    mo.mo_di_source_reclaim(text, text, text), mo.mo_di_source_ensure(text, text, text, uuid, boolean),
     mo.mo_ods_history_kept(), mo.mo_ods_guard(), mo.mo_ods_insert_guard(),
     mo.mo_ods_admit(uuid, text, text, smallint, smallint), mo.mo_ods_note(text, text, text, text, uuid, text),
     mo.mo_oir_guard(), mo.mo_refuse_row_removal(), mo.mo_multi_org_latched(), mo.mo_rule_mode(text)`,

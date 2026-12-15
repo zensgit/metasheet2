@@ -193,7 +193,7 @@ function belongsToYidaLayoutCatalog(section: number, row: CatalogRow): boolean {
 // slice adds lives outside `public` (schema `mo`) or on unfenced tables. A permission operation only reads these
 // tables, so it never fires the triggers. As with the precedents above: the addition may be absent (an image that
 // runs before the migration), and when present it must match this digest in full, measured on PostgreSQL 14.
-const DIRECTORY_SOURCES_CATALOG_ADDITIONS = '7980615f841350537c525e91e623501cae74031764b219647f588205f2e36c9d'
+const DIRECTORY_SOURCES_CATALOG_ADDITIONS = '9974214b8f5f0bd9e84ca3c8508a46d32d65241a3fb76e4368b8cfa0a6e12e07'
 const DIRECTORY_SOURCES_COLUMNS = new Set([
   'directory_integrations.source_live',
   'directory_sync_runs.source_org_id', 'directory_sync_runs.source_provider',

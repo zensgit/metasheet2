@@ -10,7 +10,8 @@
 import { readIsolationRule, type IsolationRulesQuery } from './isolation-rules'
 
 export interface DirectorySourcesBlockers {
-  /** Source rows whose enterprise is already held by another organization (claim number above 0). */
+  /** Source rows whose enterprise (case-folded) another organization claimed earlier. A second spelling inside one
+   *  organization also carries a claim number above 0, but is not held elsewhere and is not counted. */
   enterpriseInSeveralOrganizations: number
   /** Source rows with an empty enterprise key. */
   emptyEnterpriseKey: number
@@ -28,7 +29,7 @@ export interface DirectorySourcesReadiness {
   blockers: DirectorySourcesBlockers
   /** What enforcing mode would have refused so far: a count per rule of the shadow log. */
   shadowLog: Array<{ rule: string; count: number }>
-  /** Organizations holding more than one bound enterprise of some provider (today's union semantics), each counted once. */
+  /** Organizations holding more than one bound enterprise (case-folded) of some provider (today's union semantics), each counted once. */
   organizationsWithSeveralEnterprises: number
   /** Enterprise transfers not yet applied or cancelled (`failed` can be scanned again); counted only, no production adapter exists. */
   unfinishedEnterpriseTransfers: number
@@ -38,7 +39,9 @@ export interface DirectorySourcesReadiness {
 }
 
 const BLOCKER_SQL = `SELECT
-  (SELECT count(*) FROM org_directory_sources WHERE tenant_claim > 0) AS tenant_conflict,
+  (SELECT count(*) FROM org_directory_sources s WHERE EXISTS (SELECT 1 FROM org_directory_sources o
+      WHERE lower(o.provider) = lower(s.provider) AND lower(o.tenant_key) = lower(s.tenant_key)
+        AND o.org_id <> s.org_id AND o.tenant_claim < s.tenant_claim)) AS tenant_conflict,
   (SELECT count(*) FROM org_directory_sources WHERE btrim(tenant_key) = '') AS empty_key,
   (SELECT count(*) FROM (SELECT 1 FROM directory_integrations WHERE sync_enabled
       GROUP BY org_id, provider, corp_id HAVING count(*) > 1) s) AS sync_split,
@@ -52,7 +55,7 @@ const BLOCKER_SQL = `SELECT
 
 const SUMMARY_SQL = `SELECT
   (SELECT count(DISTINCT org_id) FROM (SELECT org_id FROM org_directory_sources WHERE state = 'bound'
-      GROUP BY org_id, provider HAVING count(*) > 1) m) AS several_enterprises,
+      GROUP BY org_id, lower(provider) HAVING count(DISTINCT lower(tenant_key)) > 1) m) AS several_enterprises,
   (SELECT count(*) FROM provider_org_transfers WHERE status NOT IN ('applied', 'cancelled')) AS unfinished_transfers,
   (SELECT count(*) FROM org_directory_sources WHERE first_synced_at IS NULL) AS never_synced,
   (SELECT count(*) FROM org_directory_sources) AS total,
