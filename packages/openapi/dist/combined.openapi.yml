@@ -42821,9 +42821,37 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: false
+        description: >-
+          For completion from My to-dos, send pending with the observed version
+          and mode. This requires read and write access and an unfinished
+          assignment for the caller. Omit pending for regular completion.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pending:
+                  type: object
+                  required:
+                    - version
+                    - completionMode
+                  properties:
+                    version:
+                      type: integer
+                      minimum: 1
+                      maximum: 9007199254740991
+                    completionMode:
+                      type: string
+                      enum:
+                        - all
+                        - any
       responses:
         '200':
-          description: Task completion state and version
+          description: >-
+            Task completion state and version. In all mode, done can be false
+            after the caller succeeds while other assignments remain open.
           content:
             application/json:
               schema:
@@ -42844,8 +42872,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TaskError'
+        '409':
+          description: >-
+            PENDING_CHANGED when the version, mode, open state or assignment has
+            changed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
         '422':
-          description: Unprocessable entity
+          description: >-
+            INVALID_PENDING for malformed conditions or ORG_MISSING for a
+            session without an organization
           content:
             application/json:
               schema:

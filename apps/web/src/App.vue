@@ -61,15 +61,6 @@
                 <ApprovalTodoBadge v-if="!isPublicRoute" :label="navLabels.approvalTodo" />
               </ShellChromeBoundary>
             </span>
-            <!-- B-2 (todo-center-design-lock v2.14 §2 "前端壳" row: 中心替换/推广该徽标) — the
-                 badge above is now DATA-wired to the todo center's own aggregate, but that alone
-                 left the page it aggregates into reachable only by typing /todo — no nav entry
-                 anywhere pointed at it. Same gate as the badge/审批中心 link in this shell, same
-                 nav-link styling, kept as its OWN entry rather than folded into `nav-approvals` or
-                 made the badge's own href — deliberately, so this addition cannot regress the
-                 existing "badge is a sibling of the link, never a child of it" contract the P1b
-                 comment above and approvalNavTodoBadge.spec.ts already pin. -->
-            <router-link v-if="canUseApprovals" to="/todo" class="nav-link" data-testid="nav-todo-center">{{ navLabels.todoCenter }}</router-link>
             <router-link
               v-if="canManageFocusedScope"
               to="/admin/role-delegation"
@@ -109,26 +100,16 @@
                  an app the catalog opened, so the catalog's entry lives in the 更多 menu below. -->
             <router-link to="/multitable" class="nav-link">{{ navLabels.multitable }}</router-link>
             <router-link v-if="hasFeature('workflow')" to="/workflows" class="nav-link">{{ navLabels.workflows }}</router-link>
-            <span v-if="canUseApprovals" class="nav-approvals">
-              <router-link to="/approvals" class="nav-link">{{ navLabels.approvals }}</router-link>
-              <ShellChromeBoundary>
-                <ApprovalTodoBadge v-if="!isPublicRoute" :label="navLabels.approvalTodo" />
-              </ShellChromeBoundary>
-            </span>
-            <!-- B-2: same entry as the plmWorkbenchFocused branch above — see that comment. In this
-                 shell the page also lists tasks, so task access alone reaches it. The focused branch
-                 above keeps its approval-only gate: /todo and /tasks are outside that shell. -->
-            <router-link v-if="canUseApprovals || canUseTasks" to="/todo" class="nav-link" data-testid="nav-todo-center">{{ navLabels.todoCenter }}</router-link>
-            <!-- M2: the persistent tasks 待办 badge (design lock §5.2). Same visibility gate as
-                 the link itself (`canUseTasks`); wrapped in `ShellChromeBoundary` so a badge-only
-                 failure cannot blank the shell, and gated
-                 on `!isPublicRoute` so it never polls off an anonymous/guest route. -->
-            <span v-if="canUseTasks" class="nav-tasks">
-              <router-link to="/tasks" class="nav-link" data-testid="nav-tasks">{{ navLabels.tasks }}</router-link>
-              <ShellChromeBoundary>
-                <TasksTodoBadge v-if="!isPublicRoute" :label="navLabels.tasksTodo" />
-              </ShellChromeBoundary>
-            </span>
+            <WorkCenterNav
+              v-if="canUseApprovals || canUseTasks"
+              :key="`${workSession}-${isPublicRoute}`"
+              :is-zh="isZh"
+              :approvals="canUseApprovals"
+              :tasks="canUseTasks"
+              :public-route="isPublicRoute"
+              :active="isCurrentRouteUnder(['/todo', '/approvals', '/tasks', '/task-lists']) && !moreMenuActive"
+              :full-path="route.fullPath"
+            />
             <!-- O2 / R-11: the nav link is a control like any other — it follows the route's own gate
                  (stock-prep:read), not the Data Factory's integration:write. Left on canUseIntegration
                  it would be a link that renders for a principal the guard immediately redirects: the
@@ -329,7 +310,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, provide, ref, watch } from 'vue'
+import { computed, onMounted, onScopeDispose, provide, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { adminAccessCapabilitiesState, reconcileAdminAccessCapabilities } from './composables/adminAccessCapabilities'
 import { useAuth } from './composables/useAuth'
@@ -339,7 +320,8 @@ import { provideOrgOptionLabels } from './composables/useOrgOptionLabel'
 import { usePlugins } from './composables/usePlugins'
 import ApprovalTodoBadge from './approvals/components/ApprovalTodoBadge.vue'
 import ApprovalBatchTransferNavEntry from './approvals/components/ApprovalBatchTransferNavEntry.vue'
-import TasksTodoBadge from './tasks/TasksTodoBadge.vue'
+import WorkCenterNav from './todo/WorkCenterNav.vue'
+import { onTodoSessionChange } from './todo/session'
 import { canSeeTasksEntry } from './tasks/tasksAccess'
 import ShellChromeBoundary from './components/ShellChromeBoundary.vue'
 import ShellNavMenu from './components/layout/ShellNavMenu.vue'
@@ -437,7 +419,11 @@ const canUseStockPreparation = computed(() => {
   void route.fullPath
   return canReachStockPrepWorkbench(getAccessSnapshot())
 })
+// A different account needs fresh per-user sockets even on the same route.
+const workSession = ref(0)
+onScopeDispose(onTodoSessionChange(() => { workSession.value++ }))
 const canUseApprovals = computed(() => {
+  void workSession.value
   void route.fullPath
   return hasPermission('approvals:read')
 })
@@ -447,6 +433,7 @@ const canUseApprovals = computed(() => {
 // The feature is checked first so that, while it is off, nothing about tasks renders or polls.
 // The rule lives in tasks/tasksAccess.ts so the record drawer's 派发任务 entry reads the same one.
 const canUseTasks = computed(() => {
+  void workSession.value
   void route.fullPath
   return canSeeTasksEntry({ hasFeature, hasPermission })
 })
@@ -550,8 +537,6 @@ const navLabels = computed(() => {
       approvals: '审批中心',
       // Values-free: names the surface, never the count or any row content.
       approvalTodo: '待办审批',
-      // B-2: the nav entry point into the cross-source todo center page (/todo).
-      todoCenter: '待办中心',
       apps: '应用',
       organizationPermissions: '组织与权限',
       // The menu trigger's text. Same as the group name in zh; shorter in en, where the full
@@ -571,9 +556,6 @@ const navLabels = computed(() => {
       automationRuns: '自动化运行',
       approvalMetrics: '审批 SLA',
       approvalBatchTransfer: '批量转交',
-      tasks: '任务',
-      // Values-free: names the surface, never the count.
-      tasksTodo: '待办任务',
       systemIntegration: '数据工厂',
       stockPreparation: '备料工作台',
       dataSources: '外接数据源',
@@ -596,7 +578,6 @@ const navLabels = computed(() => {
     workflows: 'Workflows',
     approvals: 'Approvals',
     approvalTodo: 'Pending approvals',
-    todoCenter: 'Todo Center',
     apps: 'Apps',
     organizationPermissions: 'Organization and permissions',
     organizationMenu: 'Organization',
@@ -613,8 +594,6 @@ const navLabels = computed(() => {
     automationRuns: 'Automation Runs',
     approvalMetrics: 'Approval SLA',
     approvalBatchTransfer: 'Batch Transfer',
-    tasks: 'Tasks',
-    tasksTodo: 'Pending tasks',
     systemIntegration: 'Data Factory',
     stockPreparation: 'Stock Preparation',
     dataSources: 'Data Sources',
@@ -863,10 +842,10 @@ html, body {
 
 /* P1b slice 1: groups the 审批中心 link with its 待办 badge into a single `.nav-links` flex item.
    Without it the badge is a peer entry — `.nav-links` puts its gap on BOTH sides of it, so the
-   badge sits as far from its own label as from the next nav entry. The tasks pair is the same
+   badge sits as far from its own label as from the next nav entry. The work center uses the same
    shape; without the rule its badge dropped under its label whenever the row was tight. */
 .nav-approvals,
-.nav-tasks {
+.work-center-nav {
   display: inline-flex;
   align-items: stretch;
   flex: 0 0 auto;
@@ -1099,7 +1078,7 @@ html, body {
    drawn on the pill as well; the transparent outline is what forced-colours modes draw instead. */
 .nav-links > .nav-link,
 .nav-links > .nav-approvals > .nav-link,
-.nav-links > .nav-tasks > .nav-link,
+.nav-links > .work-center-nav > .nav-link,
 .nav-links > .shell-nav-menu > .nav-link {
   /* On a one-line bar the entry is stretched to the bar's 58px; on a wrapped one each line is at
      least this tall, so the hover pill and the indicator keep their room. */
@@ -1113,7 +1092,7 @@ html, body {
 
 .nav-links > .nav-link::before,
 .nav-links > .nav-approvals > .nav-link::before,
-.nav-links > .nav-tasks > .nav-link::before,
+.nav-links > .work-center-nav > .nav-link::before,
 .nav-links > .shell-nav-menu > .nav-link::before {
   content: '';
   position: absolute;
@@ -1130,7 +1109,7 @@ html, body {
 
 .nav-links > .nav-link::after,
 .nav-links > .nav-approvals > .nav-link::after,
-.nav-links > .nav-tasks > .nav-link::after,
+.nav-links > .work-center-nav > .nav-link::after,
 .nav-links > .shell-nav-menu > .nav-link::after {
   content: '';
   position: absolute;
@@ -1147,7 +1126,7 @@ html, body {
 
 .nav-links > .nav-link:hover,
 .nav-links > .nav-approvals > .nav-link:hover,
-.nav-links > .nav-tasks > .nav-link:hover,
+.nav-links > .work-center-nav > .nav-link:hover,
 .nav-links > .shell-nav-menu > .nav-link:hover,
 .nav-links > .shell-nav-menu--open > .nav-link {
   background-color: transparent;
@@ -1156,7 +1135,7 @@ html, body {
 
 .nav-links > .nav-link:hover::before,
 .nav-links > .nav-approvals > .nav-link:hover::before,
-.nav-links > .nav-tasks > .nav-link:hover::before,
+.nav-links > .work-center-nav > .nav-link:hover::before,
 .nav-links > .shell-nav-menu > .nav-link:hover::before,
 .nav-links > .shell-nav-menu--open > .nav-link::before {
   background-color: var(--el-color-info-light-9);
@@ -1164,7 +1143,7 @@ html, body {
 
 .nav-links > .nav-link:focus-visible::before,
 .nav-links > .nav-approvals > .nav-link:focus-visible::before,
-.nav-links > .nav-tasks > .nav-link:focus-visible::before,
+.nav-links > .work-center-nav > .nav-link:focus-visible::before,
 .nav-links > .shell-nav-menu > .nav-link:focus-visible::before {
   box-shadow: 0 0 0 2px var(--ms-color-primary);
 }
@@ -1174,7 +1153,7 @@ html, body {
 .nav-links > .nav-link.router-link-active,
 .nav-links > .nav-link.nav-link--current,
 .nav-links > .nav-approvals > .nav-link.router-link-active,
-.nav-links > .nav-tasks > .nav-link.router-link-active,
+.nav-links > .work-center-nav > .nav-link.router-link-active,
 .nav-links > .shell-nav-menu > .nav-link.shell-nav-menu__trigger--active {
   color: var(--ms-color-primary);
 }
@@ -1182,17 +1161,17 @@ html, body {
 .nav-links > .nav-link.router-link-active::after,
 .nav-links > .nav-link.nav-link--current::after,
 .nav-links > .nav-approvals > .nav-link.router-link-active::after,
-.nav-links > .nav-tasks > .nav-link.router-link-active::after,
+.nav-links > .work-center-nav > .nav-link.router-link-active::after,
 .nav-links > .shell-nav-menu > .nav-link.shell-nav-menu__trigger--active::after {
   transform: scaleX(1);
 }
 
 /* The two badges sit against their label: the link gives up its right padding to the badge but
    for a 4px gap, and the badge is positioned so that it paints above the link's hover pill.
-   Three classes deep, so this outranks the badges' own scoped rules (the tasks badge carries a
-   margin of its own). The margins follow the link padding of each width tier below. */
+   Three classes deep, so this outranks the badges' own scoped rules. The margins follow the link padding of each width tier below. */
+.nav-links .work-center-nav > .work-center-nav__mark,
 .nav-links .nav-approvals > .approval-todo-badge,
-.nav-links .nav-tasks > .tasks-todo-badge {
+.nav-links .work-center-nav > .work-center-nav__badge {
   position: relative;
   align-self: center;
   margin-left: -10px;
@@ -1248,8 +1227,9 @@ html, body {
     font-size: 14px;
   }
 
+  .nav-links .work-center-nav > .work-center-nav__mark,
   .nav-links .nav-approvals > .approval-todo-badge,
-  .nav-links .nav-tasks > .tasks-todo-badge {
+  .nav-links .work-center-nav > .work-center-nav__badge {
     margin-left: -8px;
     margin-right: 10px;
   }
@@ -1269,8 +1249,9 @@ html, body {
     padding: 8px 10px;
   }
 
+  .nav-links .work-center-nav > .work-center-nav__mark,
   .nav-links .nav-approvals > .approval-todo-badge,
-  .nav-links .nav-tasks > .tasks-todo-badge {
+  .nav-links .work-center-nav > .work-center-nav__badge {
     margin-left: -6px;
     margin-right: 8px;
   }
@@ -1316,8 +1297,8 @@ html, body {
   .nav-links > .nav-link::after,
   .nav-links > .nav-approvals > .nav-link::before,
   .nav-links > .nav-approvals > .nav-link::after,
-  .nav-links > .nav-tasks > .nav-link::before,
-  .nav-links > .nav-tasks > .nav-link::after,
+  .nav-links > .work-center-nav > .nav-link::before,
+  .nav-links > .work-center-nav > .nav-link::after,
   .nav-links > .shell-nav-menu > .nav-link::before,
   .nav-links > .shell-nav-menu > .nav-link::after {
     transition: none;
