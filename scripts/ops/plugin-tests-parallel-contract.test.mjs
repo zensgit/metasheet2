@@ -187,6 +187,8 @@ const grantDbFiles = [
   'tests/integration/user-access-protocol.db.test.ts',
   // MO-A1a directory sources (own scratch database, all migrations).
   'tests/integration/org-directory-sources.db.test.ts',
+  // MO-S2b reference manifests vs the migrated schema (own scratch database, all migrations).
+  'tests/integration/org-reference-manifests.db.test.ts',
 ]
 
 function assertParallelWorkflow(doc) {
@@ -303,7 +305,7 @@ function assertParallelWorkflow(doc) {
         step.run = step.run.replace(reviewed, '\nEXPECTED_OPS_TESTS_COUNT=138\n')
       }
       if (suite === 'approval-db' && step.id === 'approval-real-db-integration') {
-        const approvalTail = '  --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 168\nnode scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json\n'
+        const approvalTail = '  --reporter=dot --reporter=json --outputFile.json=../../artifacts/approval-db/integration.json\nnode scripts/ops/vitest-zero-skip.mjs artifacts/approval-db/integration.json 169\nnode scripts/ops/api-token-issuance-report.mjs artifacts/approval-db/integration.json\n'
         assert.ok(step.run.endsWith(approvalTail), 'Keep the approval report, zero-skip and issuance checks together')
         step.run = step.run.replace(approvalTail, '  --reporter=dot\n')
         // Explicit additive suite: preserve the frozen original command byte-for-byte.

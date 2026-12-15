@@ -210,7 +210,7 @@ describe('tasks top-bar entry follows the tasks session feature (real shell, rea
       '/api/tasks/pending-count',
     ])
     expect(fetchLog.filter(url => url.includes('/api/todo/count')).map(url => new URL(url, 'http://localhost').searchParams.get('sources')))
-      .toEqual(['approval', 'approval,task'])
+      .toEqual(['approval,handler', 'approval,task,handler'])
   }, 30_000)
 })
 
