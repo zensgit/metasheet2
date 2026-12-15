@@ -1,0 +1,51 @@
+paths:
+  /api/todo/items:
+    get:
+      summary: List pending items across sources.
+      operationId: listTodoItems
+      security: [ { bearerAuth: [] } ]
+      parameters: &todoParameters
+        - in: query
+          name: sources
+          style: form
+          explode: true
+          allowEmptyValue: true
+          schema:
+            type: array
+            items: { type: string }
+        - { in: header, name: X-Viewer-Time-Zone, schema: { type: string } }
+      responses:
+        '200':
+          description: Pending items and source status
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TodoPendingItems' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': &todoForbidden
+          description: Forbidden
+          content:
+            application/json:
+              schema: &todoFailure
+                oneOf:
+                  - $ref: '#/components/schemas/ElearningError'
+                  - $ref: '#/components/schemas/ErrorResponse'
+        '500': &todoInternal
+          description: Internal error
+          content:
+            application/json:
+              schema: *todoFailure
+  /api/todo/count:
+    get:
+      summary: Count pending items across sources.
+      operationId: countTodoItems
+      security: [ { bearerAuth: [] } ]
+      parameters: *todoParameters
+      responses:
+        '200':
+          description: Pending count and source status
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TodoPendingCount' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': *todoForbidden
+        '500': *todoInternal
