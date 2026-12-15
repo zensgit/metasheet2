@@ -84,6 +84,8 @@ export const ATTENDANCE_W7_CALCULATION_PATH_FILES_V1: readonly string[] = Object
   'plugins/plugin-attendance/lib/attendance-daily-calendar.cjs',
   'plugins/plugin-attendance/lib/attendance-timezone-calendar-day.cjs',
   'plugins/plugin-attendance/lib/attendance-timezone-companion-store.cjs',
+  // Export column text for stored local times. Both aggregate bans apply.
+  'plugins/plugin-attendance/lib/attendance-timezone-export-columns.cjs',
   'plugins/plugin-attendance/lib/attendance-timezone-frozen-windows.cjs',
   'plugins/plugin-attendance/lib/attendance-timezone-manage-authority.cjs',
   'plugins/plugin-attendance/lib/attendance-timezone-read-context.cjs',

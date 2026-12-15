@@ -57,10 +57,6 @@ Reloading must hide that row and its conflict actions while the other row stays 
 **Multitable editing end-to-end** workflow runs for editing test changes and manual dispatch.
 Each job uses a fresh database and one worker without retries. Install the selected engine
 and set `EDITING_BROWSER` to `chromium` (default), `firefox` or `webkit` to reproduce a job.
-The conflict case requires the reload fix in #7210. Only the original same-repository
-editing draft targeting main applies it on a temporary runner. The grid, workbench and
-shared comment loader must all match the pinned main or all match the complete fix.
-Manual runs use the checked-out product code.
 A skipped or missing case fails the run. Exit codes are 0 for a complete pass, 1 for a failed
 check and 2 for setup failure.
 

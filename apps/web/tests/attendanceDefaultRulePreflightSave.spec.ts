@@ -55,6 +55,7 @@ async function flushUi(cycles = 8): Promise<void> {
 }
 
 const nativeSetInterval = window.setInterval.bind(window)
+const nativeResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions
 let heroClockSilenced = false
 
 function silenceAttendanceHeroClock(): void {
@@ -78,6 +79,7 @@ describe('default rule save preflight', () => {
   let app: App<Element> | null = null
   let container: HTMLDivElement | null = null
   let originalScrollIntoView: PropertyDescriptor | undefined
+  let restoreBrowserZone: (() => void) | null = null
   let previewResult: () => Promise<Response> | Response = () => jsonResponse(200, previewBody(0, 0))
   let putStatus = 200
   let ruleGetData: Record<string, unknown> | null = null
@@ -102,6 +104,10 @@ describe('default rule save preflight', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    const resolvedOptionsSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(function (this: Intl.DateTimeFormat) {
+      return { ...nativeResolvedOptions.call(this), timeZone: 'Asia/Shanghai' }
+    })
+    restoreBrowserZone = () => resolvedOptionsSpy.mockRestore()
     calls.length = 0
     previewResult = () => jsonResponse(200, previewBody(0, 0))
     putStatus = 200
@@ -162,6 +168,8 @@ describe('default rule save preflight', () => {
     container?.remove()
     app = null
     container = null
+    restoreBrowserZone?.()
+    restoreBrowserZone = null
     restoreAttendanceHeroClock()
     useLocale().setLocale('en')
     if (originalScrollIntoView) {
