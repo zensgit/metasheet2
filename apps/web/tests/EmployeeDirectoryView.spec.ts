@@ -55,7 +55,10 @@ it('reopens quick search after Escape with a fresh read-only listing for a publi
   app.mount(root)
   const trigger = root.querySelector<HTMLButtonElement>('.trigger')!
   const dialog = document.body.querySelector('dialog')!
-  dialog.showModal = vi.fn()
+  const focusAtOpen: boolean[] = []
+  dialog.showModal = vi.fn(() => {
+    focusAtOpen.push(document.activeElement === trigger)
+  })
   dialog.close = vi.fn(() => dialog.dispatchEvent(new Event('close')))
 
   trigger.click()
@@ -66,10 +69,12 @@ it('reopens quick search after Escape with a fresh read-only listing for a publi
   expect(dialog.close).toHaveBeenCalledOnce()
   expect(dialog.querySelector('.members')).toBeNull()
 
+  trigger.blur()
   trigger.click()
   await vi.waitFor(() => expect(dialog.querySelector('.members h2')?.textContent).toBe(refreshed.name))
   expect(request).toHaveBeenCalledTimes(2)
   expect(dialog.showModal).toHaveBeenCalledTimes(2)
+  expect(focusAtOpen).toEqual([true, true])
   expect(dialog.querySelector('.link')).toBeNull()
   expect(dialog.querySelector('.editor')).toBeNull()
 })
