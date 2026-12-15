@@ -166,8 +166,8 @@ import { poolManager } from '../../src/integration/db/connection-pool'
 // order (confirmed empirically: the local function wins), not a TypeScript-caught error (this file
 // is outside `tsconfig.json`'s `include` — `**/*.test.ts` only — so `tsc --noEmit` never sees it).
 import { pool as approvalServicePgPool } from '../../src/db/pg'
-import { pendingSourceRegistry, type PendingItem } from '../../src/services/pending-source-registry'
 import { buildApprovalCountsUpdatedPayload } from '../../src/services/approval-realtime'
+import { pendingSourceRegistry, type PendingItem } from '../../src/services/pending-source-registry'
 import { approvalPendingSource, APPROVAL_PENDING_SOURCE_NAME } from '../../src/services/approval-pending-source'
 import type { Pool } from 'pg'
 

@@ -355,8 +355,8 @@ function cancelRoundSubtypeLabel(): string {
   return isZh.value ? '撤销申请' : 'Cancellation request'
 }
 
-const SOURCE_LABELS_ZH: Record<string, string> = { approval: '审批', task: '任务' }
-const SOURCE_LABELS_EN: Record<string, string> = { approval: 'Approvals', task: 'Tasks' }
+const SOURCE_LABELS_ZH: Record<string, string> = { approval: '审批', handler: '办理', task: '任务' }
+const SOURCE_LABELS_EN: Record<string, string> = { approval: 'Approvals', handler: 'Process steps', task: 'Tasks' }
 
 function hasSession(): boolean {
   try {
@@ -415,7 +415,7 @@ function sourceLabel(source: string): string {
   return table[source] ?? source
 }
 
-const filters = computed(() => ['all', 'approval', 'task'].filter(key => key === 'all' || groups.value.some(g => g.source === key)))
+const filters = computed(() => ['all', 'approval', 'handler', 'task'].filter(key => key === 'all' || groups.value.some(g => g.source === key)))
 const keyword = computed(() => query.value.normalize('NFKC').trim().toLowerCase())
 const filteredGroups = computed(() => {
   const term = keyword.value
@@ -443,7 +443,7 @@ function clearSearch(): void {
 }
 
 function chooseSource(key: string): void {
-  if (key !== 'approval' && key !== 'task' && key !== 'all') return
+  if (key !== 'approval' && key !== 'handler' && key !== 'task' && key !== 'all') return
   restore = null
   source.value = key
   page.value = 1
@@ -549,7 +549,9 @@ async function refresh(): Promise<void> {
       const others = result.items.filter(item => item?.source !== 'task')
       const applyTasks = (items: PendingItem[]) => applyResult({ ...result, items: [...others, ...items] })
       const more = await loadAdditionalTasks(tasks, getTodoTaskPage, current, (items) => {
-        if (!groups.value.length && page.value === 1) applyTasks(items)
+        // Drop withdrawn links even while subsequent task pages are loading.
+        applyTasks(items)
+        if (!filters.value.includes(source.value)) chooseSource('all')
       })
       if (!current()) return
       incomplete.value = more.incomplete
@@ -647,11 +649,18 @@ const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
   })
 })
 
+// Another handler can finish the step without notifying a former assignee.
+function refreshProcessSteps(): void {
+  if (acceptPushes && groups.value.some(group => group.source === 'handler')) void refresh()
+}
+
 onMounted(() => {
+  window.addEventListener('focus', refreshProcessSteps)
   void refresh()
 })
 
 onUnmounted(() => {
+  window.removeEventListener('focus', refreshProcessSteps)
   disposed = true
   generation += 1
   closeTaskSignalWindow()
