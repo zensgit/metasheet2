@@ -746,7 +746,9 @@ import {
   isCancelRoundClientRefusal,
   isCancelRoundWorkflow,
 } from '../../approvals/cancelRound'
-import { useApprovalCountsRealtime, type ApprovalCountsUpdatedPayload } from '../../approvals/useApprovalCountsRealtime'
+import { useApprovalCountsRealtime } from '../../approvals/useApprovalCountsRealtime'
+import { getAuthPrincipalKey, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { onTodoSessionChange } from '../../todo/session'
 import { useApprovalListFieldSummary } from '../../approvals/useApprovalListFieldSummary'
 import { ensureUserNamesResolved } from '../../approvals/directoryResolve'
 import { createDetailPaneController } from '../../approvals/approvalCenterDetailPaneController'
@@ -1368,17 +1370,45 @@ function applyPendingBadgeCount(count: number, unreadCount: number): void {
   pendingTotalCount.value = Number.isFinite(count) ? count : 0
 }
 
+let pendingRequest = 0
+let listRequest = 0
+let acceptPendingReads = true
+const stopPendingSession = onTodoSessionChange(() => {
+  const transition = ++pendingRequest
+  listRequest = 0
+  acceptPendingReads = false
+  pendingBadgeCount.value = 0
+  pendingTotalCount.value = 0
+  pendingCountAtLoad.value = null
+  // useAuth notifies before updating storage. Re-check once the write has finished.
+  queueMicrotask(() => {
+    if (transition !== pendingRequest || readAuthSessionSignature() === 'invalid' || !getAuthPrincipalKey()) return
+    acceptPendingReads = true
+    void refreshPendingBadgeCount()
+  })
+})
+
 // G-B2-11: `resnapshot` ties a fresh server count to "the list was just (re)loaded" — see
 // `pendingCountAtLoad` below. Only call sites that ALSO reload the pending list (or are the very
 // first load) pass this; a bare badge poll must never move the baseline the pill compares against.
 async function refreshPendingBadgeCount(options?: { resnapshot?: boolean }): Promise<void> {
+  if (!acceptPendingReads) return
+  const request = ++pendingRequest
+  const source = sourceSystemFilter.value
+  const session = readAuthSessionSignature()
+  if (session === 'invalid') return
+  if (options?.resnapshot) {
+    listRequest = request
+    pendingCountAtLoad.value = null
+  }
+  const current = () => source === sourceSystemFilter.value && session === readAuthSessionSignature()
   try {
-    const result = await getPendingCount(sourceSystemFilter.value)
-    applyPendingBadgeCount(result.count, result.unreadCount)
-    if (options?.resnapshot) {
-      pendingCountAtLoad.value = result.count
-    }
+    const result = await getPendingCount(source)
+    if (!current()) return
+    if (request === pendingRequest) applyPendingBadgeCount(result.count, result.unreadCount)
+    if (request === listRequest) pendingCountAtLoad.value = result.count
   } catch {
+    if (request !== pendingRequest || !current()) return
     // Badge is decorative — do not surface errors here; the tab itself
     // surfaces list-load failures via `store.error`.
     pendingBadgeCount.value = 0
@@ -1386,15 +1416,11 @@ async function refreshPendingBadgeCount(options?: { resnapshot?: boolean }): Pro
   }
 }
 
-function handleRealtimeCountsUpdated(payload: ApprovalCountsUpdatedPayload): void {
-  const scopedCounts = payload.countsBySourceSystem?.[sourceSystemFilter.value] ?? payload
-  // Deliberately NOT resnapshotted: a realtime push updates the live count (and can therefore
-  // surface the G-B2-11 pill below) without ever moving `pendingCountAtLoad` — the whole point of
-  // the pill is to notice this push happened while the list itself sat unrefreshed.
-  applyPendingBadgeCount(scopedCounts.count, scopedCounts.unreadCount)
-  // The tab badges have no event of their own (test report 2026-10-08: no new realtime event in
-  // this slice). An existing counts frame — e.g. the one the server sends this user after their
-  // own mark-read — is used as a cue to re-ask; the frame's payload is never read for them.
+function handleRealtimeCountsUpdated(): void {
+  if (!acceptPendingReads) return
+  // Other recipients' push snapshots can lack their queue permissions. Ask with the
+  // current session. Keep the list, selection and new-item pill baseline intact.
+  void refreshPendingBadgeCount()
   void refreshTabBadgeCounts()
 }
 
@@ -1993,6 +2019,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  stopPendingSession()
+  listRequest = 0
+  acceptPendingReads = false
+  pendingRequest += 1
   window.removeEventListener('keydown', handleDetailPaneKeydown)
 })
 </script>

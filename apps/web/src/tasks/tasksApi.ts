@@ -17,6 +17,7 @@
  * that a predicate failure does not trigger the org-guidance UI.
  */
 import { apiFetch } from '../utils/api'
+import { todoSessionGuard } from '../todo/session'
 
 export type TaskStatus = 'open' | 'done'
 export type CompletionMode = 'all' | 'any'
@@ -1439,10 +1440,10 @@ export type GetTaskSettingsResult =
 
 /** `GET /api/task-settings`. A 404 covers both a missing route and a missing org (the contract
  *  does not distinguish them). */
-export async function getTaskSettings(): Promise<GetTaskSettingsResult> {
+export async function getTaskSettings(options?: { suppressUnauthorizedRedirect: true }): Promise<GetTaskSettingsResult> {
   let response: Response
   try {
-    response = await apiFetch('/api/task-settings')
+    response = await apiFetch('/api/task-settings', options)
   } catch {
     return { kind: 'error', status: 0 }
   }
@@ -2046,7 +2047,7 @@ function isPersonOption(value: unknown): value is PersonOption {
 async function readPeople(path: string, mode: 'search' | 'resolve'): Promise<SearchPeopleResult> {
   let response: Response
   try {
-    response = await apiFetch(path)
+    response = await apiFetch(path, { assertSession: todoSessionGuard() })
   } catch {
     return { kind: 'error', status: 0 }
   }

@@ -862,6 +862,10 @@ jobs:
           name: install-log-${{ matrix.node-version }}
           path: install.log
 
+      - name: Run Phase 5 cache and required sample contracts
+        run: |
+          node --test scripts/ops/phase5-cache-hit-rate-contract.test.mjs scripts/ops/phase5-required-samples-contract.test.mjs
+
       - name: Time Machine D2 archive real-DB fail-not-skip behavior
         run: node --test scripts/ops/multitable-d2-archive-fail-not-skip.test.mjs
 
@@ -2833,6 +2837,7 @@ jobs:
             tests/integration/yjs-document-store.db.test.ts \
             tests/integration/yjs-two-processes.db.test.ts \
             tests/integration/user-access-protocol.db.test.ts \
+            tests/integration/org-directory-sources.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
             tests/integration/directory-account-external-key-collision-mechanism.db.test.ts \

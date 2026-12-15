@@ -1,8 +1,8 @@
 import type { Injector } from '@wendellhu/redi'
 import { ICollabService, type ICollabService as CollabServicePort, type ILogger } from '../di/identifiers'
 import { pool } from '../db/pg'
+import { buildApprovalPendingConditions } from './approval-pending-query'
 import { buildAuthenticatedUserRoom } from './CollabService'
-import { attendanceRequestPartyExclusionCondition } from './approval-pending-query'
 
 export type ApprovalCountSourceSystem = 'all' | 'platform' | 'plm'
 
@@ -36,35 +36,18 @@ export async function computeApprovalPendingCounts(
     ? input.sourceSystem
     : null
   const roles = input.roles?.filter((role) => role.trim().length > 0) ?? []
-  const actorRolesParam = roles.length > 0 ? roles : ['__none__']
   const permissions = input.permissions?.filter((permission) => permission.trim().length > 0) ?? []
-  const actorPermissionsParam = permissions.length > 0 ? permissions : ['__none__']
-  const conditions = [
-    `a.is_active = TRUE`,
-    `i.status = 'pending'`,
-    `(
-      (a.assignment_type = 'user' AND a.assignee_id = $1)
-      OR (a.assignment_type = 'role' AND a.assignee_id = ANY($2))
-      OR (a.assignment_type = 'source_queue' AND a.assignee_id = ANY($3))
-    )`,
-    // Same attendance party exclusion as the shared pending query, so this push never counts an
-    // attendance request for its own employee, counterparty or filer.
-    attendanceRequestPartyExclusionCondition('i', '$1'),
-  ]
-  const params: unknown[] = [input.userId, actorRolesParam, actorPermissionsParam]
-
-  if (sourceSystem) {
-    conditions.push(`COALESCE(i.source_system, 'platform') = $${params.length + 1}`)
-    params.push(sourceSystem)
-  }
-
+  const { whereSql, params } = buildApprovalPendingConditions(
+    { actorId: input.userId, roles, permissions },
+    sourceSystem,
+  )
   const result = await query<{ count: string | number; unread_count: string | number }>(
     `SELECT COUNT(DISTINCT a.instance_id)::text AS count,
             COUNT(DISTINCT a.instance_id) FILTER (WHERE r.instance_id IS NULL)::text AS unread_count
      FROM approval_assignments a
      INNER JOIN approval_instances i ON i.id = a.instance_id
      LEFT JOIN approval_reads r ON r.instance_id = a.instance_id AND r.user_id = $1
-     WHERE ${conditions.join(' AND ')}`,
+     WHERE ${whereSql}`,
     params,
   )
 
