@@ -16,6 +16,49 @@ def suggest(question):
 
 
 class Concepts(unittest.TestCase):
+    def test_scope_changes_with_the_predicate(self):
+        pairs = [
+            ('handoff_status', '当前交接到哪个部门了？', '麻烦交接到下一个部门。'),
+            ('handoff_status', 'Which department holds the baton?', 'Assign the handoff to logistics.'),
+            ('warehouse_status', '仓库的勾打完了吗？', '请去掉仓库的完成勾。'),
+            ('warehouse_status', '仓库这步完成没？', '有效备料几行，仓库这步完成没？'),
+            ('active_rows', '备料有效行现在有几条？', '另一台机器的项目现在有几条有效备料行？'),
+            ('unanswered_purchases', '买进来的料还有哪些采购回复留空？', '限定冲压件，哪些采购回复留空？'),
+            ('unanswered_purchases', '我在整理催办清单，采购还有哪些没回消息？', '帮我催办采购没回消息的物料。'),
+            ('unanswered_purchases', 'Which purchases lack a reply?', 'Which purchases above $500 lack a reply?'),
+            ('unanswered_purchases', 'Which purchases have we heard nothing back about?', 'Which purchases lack a reply by vendor?'),
+            ('unfinished_purchases', 'Which parts are marked incomplete by our procurement team?',
+             'Which purchases are marked incomplete by buyer Allen?'),
+            ('unfinished_purchases', 'Which purchases are not yet complete?', 'Could we delay the unfinished purchases?'),
+            ('archive_changes', '最近两批归档有啥区别？', '最近两批有什么区别？'),
+            ('archive_batches', '归档里一共有几批记录？', '把当前的明细存入归档。'),
+            ('bom_review_candidates', 'BOM 调整后哪些记录得重新过目？', 'BOM 调整后外购件要分批买吗？'),
+            ('pending_decisions', 'How many confirmation requests remain open?',
+             'How many confirmation requests are assigned to quality control?'),
+            ('missing_components', 'BOM 中哪些件在资料库里缺记录？', 'BOM 中哪些件在货架上缺货？'),
+            ('missing_components', '物料主档里没这个号的 BOM 零件有哪些？', '把缺的 BOM 零件加进物料主档。'),
+            ('missing_components', 'List BOM references without a catalog entry.', 'Create a catalog entry for missing BOM parts.'),
+            ('missing_components', 'Which BOM references does the item master fail to match?',
+             'Which BOM references does the item master fail to match for line 3?'),
+            ('missing_components', '零件库里无法识别的 BOM 子件是哪些？', 'BOM 子件在货架上够用吗？'),
+            ('missing_components', 'BOM 引用的物料有哪些还未建立档案？', '请给缺失的 BOM 物料建立档案。'),
+            ('missing_components', 'BOM 里的组件有多少在主数据物料库检索不到？', 'BOM 里的组件库存缺多少？'),
+            ('pending_decisions', 'How many items are waiting on a confirmation?',
+             'How many items are waiting on a confirmation from vendor Solar?'),
+            ('bom_review_candidates', 'After a BOM amendment, which rows need another check?',
+             'After a BOM amendment, which rows need another check by supplier?'),
+            ('bom_review_candidates', 'What should I review after BOM updates?', 'Update the BOM review status to done.'),
+            ('bom_review_candidates', 'Which items should I double-check after the BOM revision?',
+             'Which BOM changes should I approve?'),
+            ('archive_changes', 'Compare the latest snapshot with the one before it.',
+             'Compare the latest snapshot with the one before March.'),
+        ]
+        for intent, read, extra in pairs:
+            with self.subTest(read=read):
+                self.assertEqual(suggest(read), intent)
+            with self.subTest(extra=extra):
+                self.assertEqual(suggest(extra), 'clarify')
+
     def test_unseen_combinations_of_subject_and_request(self):
         groups = {
             'unanswered_purchases': [

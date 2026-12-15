@@ -20,7 +20,7 @@ LIVE = term(r'现场|拉取|拉回|刷新|同步|实时拉',
             r'live|refresh\w*|pulls?(?!\s+up\b)|synce?d|syncs?|synchroni[sz]\w*')
 DIFF = term(
     r'差|变|动过|动了|(?:有无|有(?:啥|什么|哪些)?|没)出入|对一下|不同|不一样|对比|比较|比对|相比|'
-    r'改动|改了|调整|对得上|对不上|不一致|增减|改过|有无更新|更新了哪些|多了|(?<!多)少了|异同|改了啥',
+    r'改动|改了|调整|对得上|对不上|不一致|增减|改过|有无更新|更新了哪些|多了|(?<!多)少了|异同|区别|改了啥',
     r'chang\w*|compar\w*|diff\w*|delta|what (?:moved|was updated|is new)|what.s new|altered',
 )
 COUNT = term(
@@ -30,29 +30,38 @@ COUNT = term(
 )
 BOM = term(r'bom|(?:物料|零件|用料|部件)(?:清单|结构表)|用料表|物料表|明细结构',
            r'bill of materials|parts list|component list')
-LIBRARY = term(r'(?:零件|物料|子件|部件)(?:库|主档|主数据|档案)', r'(?:item|part|material)s? (?:library|master|catalog\w*)')
+LIBRARY = term(r'(?:零件|物料|子件|部件)(?:资料库|库|主档|主数据|档案)|资料库|基础资料',
+               r'(?:item|part|material)s? (?:library|master|catalog\w*)')
+LOOKUP_FAILED = term(
+    r'未识别|识别不出|无法识别|不认识|没(?:有)?(?:查|搜|检索|匹配)到|(?:搜|检索|匹配)不到|对不上|未匹配|无匹配',
+    r"(?:fails? to|failed to|cannot|can.t|couldn.t|doesn.t|does not) (?:recogn[is]ze|match|identify)|"
+    r"unrecogni[sz]ed|(?:have|has) no match",
+)
 MISSING = term(
     r'缺件|缺失|缺不缺|缺少|缺了|缺哪|缺的|漏|(?<!多)少了|找不到|查不到|未找到|不存在|查无|没(?:有)?记录|'
-    r'(?:未|没)(?:有)?(?:建档|建物料档|收录|录入|匹配上|维护)|未入库|没有对应|无对应|不在.{0,8}库|对不上号',
+    r'(?:未|没)(?:有)?(?:建档|建(?:立)?(?:物料档|资料|档案|记录)|收录|录入|匹配上|维护)|未入库|没有对应|无对应|不在.{0,8}库|对不上号|'
+    r'缺(?:少)?记录|没(?:有)?这(?:个)?号|(?:档案|主档|资料库|物料库|零件库)[里中]?(?:却|还)?没有',
     r'missing|absent|not found|unmatched|unknown (?:parts|components)|not (?:listed |present |registered )?in (?:the |our )?(?:part|material|item|catalog|library)\w*|'
-    r'(?:cannot|can.t|couldn.t) (?:be )?(?:find|found|locate\w*)|no matching|not on file',
+    r'(?:cannot|can.t|couldn.t) (?:be )?(?:find|found|locate\w*)|no matching|not on file|'
+    r'(?:no |without (?:a |an )?)(?:(?:part|item|material) )?(?:master|catalog|library) (?:records?|entry|entries)',
 )
-REVISION = term(r'改版|调版|换版|升版|修订|版本|新一?版|版次|变更|复核|改过|有变|更新|变了|更了版',
-                r'revision\w*|revised|updated|chang\w*|new version|new bill')
+REVISION = term(r'改版|调版|换版|升版|修订|版本|新一?版|版次|变更|复核|改过|有变|更新|变了|更了版|一改|改了|调整后',
+                r'revision\w*|revised|update[ds]?|chang\w*|new version|new bill|amended|amendments?')
 REVIEW = term(r'复核|检查|再看|回看|核对|重核|复查|再确认|重审|复审|重新过|再过一遍|重新确认|'
-              r'重看|回头看|核实|(?:再|重新)核(?!算|定|价)',
-              r'review\w*|re[- ]?check\w*|verify|double[- ]check\w*|another look|second look|revisit\w*|check again')
+              r'重看|回头看|核实|(?:再|重新)(?:过目|核(?!算|定|价))',
+              r'review\w*|re[- ]?check\w*|verify|double[- ]check\w*|(?:another|second) (?:look|check)|revisit\w*|check again')
 HANDOFF = term(
     r'交接|移交进度|流转|接手|轮到|接棒|接办|哪个部门|哪一个部门|传到|负责部门|交到.{0,8}部门|'
     r'交到哪一?个?环节|谁.{0,3}(?:接管|接收|接着办)|归谁|谁手里|轮谁|哪(?:一)?(?:个|道)?环节|'
     r'(?:流程|备料|这单|当前|现在|眼下).{0,10}(?:谁负责|哪一?[个道]?(?:工序|组|阶段|岗位))|'
     r'(?:流程|环节|步骤).{0,8}(?:到哪|在哪|走到|卡在)|流到哪',
     r'hand[- ]?(?:off|over)|whose turn|which (?:department|team|stage|step) (?:is (?:up|next|in charge)|has it|are we)|who (?:has|holds) the baton|'
+    r'which (?:team|department) (?:has|holds) the baton|'
     r'who(?:.s| is) (?:up |handling it |in charge )?(?:next|now)|who has it now|current (?:stage|step)',
 )
 WAREHOUSE = term(r'仓库|仓储|库房|仓管|库管', r'warehouse|warehousing')
 WAREHOUSE_STATE = term(r'办结|完工|结束|完毕|状态|进度|处理完|收完(?:了?吗|没|了?么)|走完|做完|忙完|'
-                       r'收工|办好|处理好|弄好|好了|好没|做得|进展|打[钩勾]|搞好|干完|到哪',
+                       r'收工|办好|处理好|弄好|好了|好没|做得|进展|打完?[钩勾]|[钩勾]打完|搞好|干完|到哪',
                        r'status|progress|wrapped up|all set|sign(?:ed)? off|finished|through|checked off')
 ACTIVE = term(r'有效|在生效|生效中|仍(?:然)?生效|还算数|(?:没|未)作废的|仍(?:在)?使用|还在用|'
               r'(?:剔掉|去掉|扣掉|扣除)无效(?:项|行|记录)', r'active|valid|in effect|in use')
@@ -61,8 +70,8 @@ PENDING = term(
     r'待.{0,2}确认|等.{0,5}确认|需.{0,3}确认|要人确认|未确认|没确认的?事项|事情没确认|确认事项|确认清单|'
     r'(?:待|等|得|要).{0,4}拍板|尚未确定|还没定|待定|待决|未决|待处理的确认|待裁决|没定下来|悬而未决|待核实',
     r'pending|unresolved|awaiting confirmation|outstanding (?:decisions?|confirmations?)|'
-    r'(?:decisions?|confirmations?) (?:are |still )*(?:open|left|outstanding)|'
-    r'(?:need|needs|needing|require|requires|waiting for|await) (?:a |our |to be )?(?:decision|confirmation|approval|confirmed|to confirm)',
+    r'(?:decisions?|confirmations?|confirmation requests?) (?:are |still |remain )*(?:open|left|outstanding)|'
+    r'(?:need|needs|needing|require|requires|waiting for|waiting on|await) (?:a |our |to be )?(?:decision|confirmation|approval|confirmed|to confirm)',
 )
 NEGATIVE = term(r'没|未|等|待|空|尚无|缺|留白|无|还差|不曾|不见|没有动静',
                 r"no|not|without|blank|empty|missing|waiting|awaiting|haven't|hasn't|yet to|still need|"
@@ -76,10 +85,10 @@ OPEN = term(r'没(?:有)?(?:结束|关单|办好|收工|做完|结清流程)|未
 NO_ANSWER = term(
     r'等着?.{0,6}(?:回复|答复|反馈|回话|回信|回音)|(?:未|没)(?:有)?(?:收到|等来|得到|给|见到)?'
     r'(?:采购(?:那头|那边)?的?)?(?:回[应复音话信答覆馈执]?|答复|反馈|动静)|(?:尚无|无|待)(?:回[应复音话信]|答复|反馈)|'
-    r'(?:回复|反馈|答复|回应|回音).{0,8}(?:空|没填|未填|没有|缺失|留白)|(?:一字|一个字|一句).{0,4}没回',
+    r'(?:回复|反馈|答复|回应|回音).{0,8}(?:空|没填|未填|没内容|没有|缺失|留白)|(?:一字|一个字|一句).{0,4}没回',
     r"(?:no|missing|blank|empty|without|waiting|awaiting|lack\w*|need|needs|no one|nothing|not|haven't|hasn't|yet to|never|nobody)"
     r".{0,42}(?:repl\w*|respond\w*|respons\w*|answers?|feedback|hear\w* back|get back|word back)|unanswered|"
-    r"(?:response|reply|feedback) (?:box |field |column )?(?:is |still )*(?:blank|empty|missing)",
+    r"heard nothing back|(?:response|reply|feedback) (?:box |field |column )?(?:is |still )*(?:blank|empty|missing)",
 )
 
 # Every required concept must be present. A predicate can occur before
@@ -99,6 +108,12 @@ READS = {
 }
 
 
+def missing_record(q):
+    # A general mismatch is evidence of a missing part only when the
+    # question explicitly refers to the part catalog.
+    return bool(MISSING.search(q) or LIBRARY.search(q) and LOOKUP_FAILED.search(q))
+
+
 def readings(q):
     """Build typed evidence without removing unrecognized qualifiers."""
     bom = BOM.search(q)
@@ -108,7 +123,7 @@ def readings(q):
     reference = bom or (live or LIBRARY.search(q)) and re.search(
         r'组件|零件|子件|缺件|引用|\b(?:parts?|components?|references?)\b', q,
     )
-    missing = reference and MISSING.search(q)
+    missing = reference and missing_record(q)
     purchase = (PURCHASE_TOPIC.search(q) or BUYER.search(q)) and not (warehouse or EXTRA_SCOPE.search(q))
     difference = DIFF.search(q)
     facts = {
