@@ -2340,7 +2340,13 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
         // #7134: the request's own employee cannot decide it, so another admin of the row org does.
         const decision = action === 'approve' || action === 'reject'
         const caller = decision ? await seedOrgActor(owner.orgId, 'attendance:admin') : owner
-        if (decision) await assignApprovalUser(request.approval, caller.userId)
+        if (decision) {
+          // A legacy-posture decision reads the admin grant from user_permissions (seedOrg grants the
+          // employee the same row); the users.permissions column alone satisfies only the shadow path.
+          await pool.query("INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'attendance:admin')", [caller.userId])
+          seededAdminPermissionUserIds.push(caller.userId)
+          await assignApprovalUser(request.approval, caller.userId)
+        }
         await expectEffect(action, request, caller.token, 200)
       })
 
