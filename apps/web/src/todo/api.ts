@@ -20,6 +20,7 @@
  * lane). The field stays optional and forward-looking rather than invented-and-asserted: nothing
  * here claims the backend sends it, only that a caller that DOES see it must not treat it as `0`.
  */
+import { todoSessionGuard } from './session'
 import { resolveViewerTimeZone } from '../tasks/tasksApi'
 import { apiGet, type ApiFetchOptions } from '../utils/api'
 
@@ -70,7 +71,10 @@ function todoPath(path: string, options?: TodoReadOptions): string {
 
 function todoRequestOptions(): ApiFetchOptions {
   const timeZone = resolveViewerTimeZone()
-  return timeZone ? { headers: { 'x-viewer-time-zone': timeZone } } : {}
+  return {
+    ...(timeZone ? { headers: { 'x-viewer-time-zone': timeZone } } : {}),
+    assertSession: todoSessionGuard(),
+  }
 }
 
 export async function getTodoItems(options?: TodoReadOptions): Promise<TodoItemsResponse> {
