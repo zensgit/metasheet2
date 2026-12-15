@@ -2242,6 +2242,7 @@ exec npx vitest run \
   StockPreparationWorkspace \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
+  StockPreparationYidaTargets \
   stockPrepPermissionMatrix \
   tasks-api-m3.spec.ts \
   tasks-api-m4.spec.ts \
@@ -2320,6 +2321,7 @@ exec npx vitest run \
   xlsx-mapping \
   yidaInitializationClient \
   yidaMappingCheck \
+  yidaTargetSettings \
   yjs-awareness-presence.spec.ts \
   yjs-client-outdated-notice.spec.ts \
   yjs-document-invalidation.spec.ts \

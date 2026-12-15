@@ -241,6 +241,6 @@ pnpm --filter @metasheet/web exec vitest run \
   tests/StockPreparationBoardAssistant.spec.ts \
   yidaInitializationClient \
   yidaInitializationRouteContract \
-  yidaTargetSettings \
   yidaMappingCheck \
+  yidaTargetSettings \
   --reporter=dot

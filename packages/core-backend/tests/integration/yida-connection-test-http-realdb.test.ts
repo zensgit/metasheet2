@@ -75,10 +75,10 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
   const fields = [...columns.map(c => ({ id: c.fieldId, type: 'string' })),
     { id: 'line', type: 'string', property: { stockPreparation: { key: true } } }]
   const delivered: Row[] = []
-  let multi = false, readable = true
+  let multi = false, readable = true, sheetLive = true
   const sheetId = 'synthetic-sheet'
   const sheet: YidaSheetSourceDependencies = {
-    async resolveAccess() { return { userId: principal.actorId, isAdminRole: false, canRead: true, canExport: true, live: true,
+    async resolveAccess() { return { userId: principal.actorId, isAdminRole: false, canRead: true, canExport: true, live: sheetLive,
       bounded: false, capabilities: {} } },
     async resolveProjectSheet(_req, id) { return id === sheetId ? { projectNo: 'project' } : null },
     async loadFields() { return fields },
@@ -284,7 +284,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     }
     sql.length = 0; tokenBodies.length = 0; foreignFetch.length = 0; logs.length = 0
     principal = owner; enablement = 'false'; tokenOutcome = 'ok'
-    savedEnabled = false; fieldReads.length = 0; multi = false; readable = true; delivered.length = 0
+    savedEnabled = false; fieldReads.length = 0; multi = false; readable = true; sheetLive = true; delivered.length = 0
   }, 30000)
   afterEach(async () => {
     for (const stop of stops.splice(0)) await stop()
@@ -414,6 +414,14 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     principal = secondAdmin
     denied(await list(), 403, 'YIDA_INITIALIZATION_DENIED')
     principal = owner
+    // Soft deletion retains rows and settings. Even their owner must not see, edit or prepare them.
+    sheetLive = false
+    denied(await list(), 403, 'YIDA_INITIALIZATION_DENIED')
+    denied(await post('save', { ...save, expectedVersion: 1 }), 403, 'YIDA_INITIALIZATION_DENIED')
+    denied(await post('state', { sheetId, targetRef, enabled: false, expectedVersion: 1 }), 403, 'YIDA_INITIALIZATION_DENIED')
+    denied(await prepare('shown'), 403, 'YIDA_INITIALIZATION_DENIED')
+    sheetLive = true
+    expect(data(await list(), 200)).toEqual({ settings: [{ ...settings, version: 1 }] })
     for (const row of ['excluded', 'blocked', 'missing']) expect(data(await prepare(row), 200)).toEqual({ matched: false, draft: null })
     readable = false
     expect((await prepare('shown')).status).toBe(400)
