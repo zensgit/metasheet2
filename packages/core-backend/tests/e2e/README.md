@@ -34,6 +34,37 @@ cd /path/to/metasheet2/packages/core-backend
 npx playwright test --config tests/e2e/playwright.config.ts
 ```
 
+## Multitable editing on a disposable stack
+
+From the repository root, install workspace dependencies and run `pnpm exec playwright install chromium`.
+Set `DATABASE_URL` to a fresh local PostgreSQL 15 database named `multitable_editing_test`, then run
+`bash scripts/verify-multitable-editing-e2e.sh`. Use a database you can discard. Each test creates
+its own base and records. No external integration services are needed.
+
+The script uses `FE_BASE_URL` and `API_BASE_URL` for separate loopback HTTP origins, defaulting
+to ports 18893 and 18943. It rejects remote targets. If the backend is down, it migrates the
+database and starts a development backend with trusted development tokens and local attachment
+storage. It also starts Vite if needed. It stops only the processes it started. Any servers
+already listening must be dedicated to this test database and configured to use each other.
+CI starts both services itself.
+The script obtains `AUTH_TOKEN` at runtime. Optionally provide `SECOND_AUTH_TOKEN` for another
+local identity. Otherwise the switch tests request a distinct development token.
+
+The four files exercise grid commits, cancellation and undo, drawer writes and conflicts,
+attachment uploads and removal, and account changes during queued edits. One drawer test uses
+a separate editor while the fixture owner denies read access to one row after a conflict.
+Reloading must hide that row and its conflict actions while the other row stays visible. The optional
+**Multitable editing end-to-end** workflow runs for editing test changes and manual dispatch.
+Each job uses a fresh database and one worker without retries. Install the selected engine
+and set `EDITING_BROWSER` to `chromium` (default), `firefox` or `webkit` to reproduce a job.
+A skipped or missing case fails the run. Exit codes are 0 for a complete pass, 1 for a failed
+check and 2 for setup failure.
+
+Only the report, service readiness logs, failure action timelines and synthetic cell screenshots under
+`artifacts/multitable-editing/run.*/evidence/` are uploaded. The script reads the database URL
+from the environment and removes its temporary uploads, raw logs, JSON and Playwright traces
+on exit. These files can contain development credentials.
+
 ## Staging / remote run
 
 The multitable RC smoke specs can run against a deployed staging stack without
