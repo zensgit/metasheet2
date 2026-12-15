@@ -104,8 +104,10 @@ describe('attendance approval reads with verified database memberships', () => {
       [scheduler.userId, [scheduler.userId, first.userId, second.userId]])
     await pool.query("INSERT INTO attendance_schedule_groups(id,org_id,name,code,source,is_active) VALUES($1,$2,'Dispatch group','dispatch-identity','manual',true)", [groupId, orgId])
     await pool.query("INSERT INTO attendance_shifts(id,org_id,name,work_start_time,work_end_time) VALUES($1,$2,'Morning','09:00','18:00')", [shiftId, orgId])
+    // The flow route files a flow under the organization the request names (none named: the default
+    // organization); the dispatch route looks the flow up in the signed organization, so name it.
     const flow = await fixture.request('/api/attendance/approval-flows', admin.token,
-      { name: 'Dispatch identity', requestType: 'schedule_dispatch', isActive: true, steps: [] })
+      { orgId, name: 'Dispatch identity', requestType: 'schedule_dispatch', isActive: true, steps: [] })
     expect(flow.status, flow.raw).toBe(201)
     const day = '2049-08-20'
     for (const [actor, subject] of [[first, first], [scheduler, second]]) {
@@ -164,7 +166,7 @@ describe('attendance approval reads with verified database memberships', () => {
       VALUES($1,$2,'user',$3,ARRAY['dispatch'], $4::jsonb,true,$3,$3)`,
     [randomUUID(), orgId, viewer.userId, JSON.stringify({ scheduleGroupIds: [groupId], userIds: [employee.userId] })])
     const flow = await fixture.request('/api/attendance/approval-flows', admin.token,
-      { name: 'Party dispatch', requestType: 'schedule_dispatch', isActive: true, steps: [] })
+      { orgId, name: 'Party dispatch', requestType: 'schedule_dispatch', isActive: true, steps: [] })
     expect(flow.status, flow.raw).toBe(201)
     const dispatch = await fixture.request('/api/attendance/schedule-dispatch-requests', viewer.token, {
       operationId: randomUUID(), userId: employee.userId, targetScheduleGroupId: groupId, targetShiftId: dispatchShiftId,
