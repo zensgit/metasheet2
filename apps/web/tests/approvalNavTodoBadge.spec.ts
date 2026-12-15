@@ -21,6 +21,13 @@ import { TOKEN_KEYS } from '../src/composables/authPrincipal'
 // is exercised for real in `apps/web/tests/todoCountsRealtime.spec.ts`, not here.
 
 const getTodoCountSpy = vi.fn()
+const getTaskSettingsSpy = vi.fn()
+const fetchPendingCountSpy = vi.fn()
+vi.mock('../src/tasks/tasksApi', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/tasks/tasksApi')>(),
+  getTaskSettings: (options: unknown) => getTaskSettingsSpy(options),
+  fetchPendingCount: () => fetchPendingCountSpy(),
+}))
 vi.mock('../src/todo/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/todo/api')>()
   return {
@@ -59,9 +66,8 @@ const mocks = vi.hoisted(() => ({
   features: [] as string[],
 }))
 
-// The tasks badge has its own spec and its own network reads; here only its presence in the nav matters.
-vi.mock('../src/tasks/TasksTodoBadge.vue', () => ({
-  default: { render: () => null },
+vi.mock('../src/tasks/useTasksCountsRealtime', () => ({
+  useTasksCountsRealtime: () => ({ disconnect: vi.fn() }),
 }))
 
 vi.mock('vue-router', () => ({
@@ -126,10 +132,13 @@ describe('app-level approval todo badge', () => {
     mocks.realtimeThrows = false
     mocks.routePath = '/multitable'
     mocks.routeMeta = { requiresAuth: true }
-    mocks.plmFocused = false
+    // The standalone approval badge belongs to the focused shell.
+    mocks.plmFocused = true
     mocks.features = []
     capturedOnCountsUpdated = null
     realtimeCallCount.value = 0
+    fetchPendingCountSpy.mockReset().mockResolvedValue({ kind: 'ok', count: 1 })
+    getTaskSettingsSpy.mockReset().mockResolvedValue({ kind: 'ok', settings: { badgeScope: 'overdue' } })
     getTodoCountSpy.mockReset()
     getTodoCountSpy.mockResolvedValue({ count: 0, sources: { approval: 'ok' } })
     // 判据 E tests drive `getAuthPrincipalKey()` through real storage — start from a clean slate so
@@ -143,6 +152,7 @@ describe('app-level approval todo badge', () => {
     app = null
     container = null
     for (const key of TOKEN_KEYS) localStorage.removeItem(key)
+    vi.useRealTimers()
     vi.clearAllMocks()
   })
 
@@ -206,30 +216,178 @@ describe('app-level approval todo badge', () => {
     expect(group.parentElement?.className).toContain('nav-links')
   })
 
-  // B-2 (todo-center-design-lock v2.14 §2 "前端壳" row: 中心替换/推广该徽标). Before this test, the
-  // todo center page (routed at /todo) was reachable only by typing the URL — nothing in the shell
-  // linked to it. A SEPARATE nav-link, not a repurposing of the 审批中心 link or the badge's own
-  // (non-existent) href, so the P1b "badge is a sibling, never a child" contract the test above
-  // pins stays intact — this entry is a peer of `.nav-approvals`, not inside it.
-  it('renders a 待办中心 nav-link to /todo, as a PEER of the 审批中心 group (not inside it)', async () => {
-    getTodoCountSpy.mockResolvedValue({ count: 0, sources: { approval: 'ok' } })
-    const root = await mountApp()
+  function platformSession(both = false): void {
+    mocks.plmFocused = false
+    localStorage.setItem(TOKEN_KEYS[0], 'viewer-a')
+    if (both) {
+      mocks.features = ['tasks']
+      mocks.permissions = ['approvals:read', 'tasks:read']
+    }
+  }
 
-    const todoLink = root.querySelector('[data-testid="nav-todo-center"]')
-    expect(todoLink).toBeTruthy()
-    expect(todoLink!.getAttribute('href')).toBe('/todo')
-    expect(todoLink!.textContent?.trim()).toBe('待办中心')
-    // Mutation guard companion to the test above: /todo must NOT have landed inside the
-    // `.nav-approvals` flex item (that assertion already pins its link set to exactly ['/approvals']).
-    expect(todoLink!.closest('.nav-approvals')).toBeNull()
+  function total(root: HTMLElement) {
+    return root.querySelector('[data-testid="nav-work-center-count"]')?.textContent?.trim()
+  }
+
+  async function toggleMenu(root: HTMLElement) {
+    root.querySelector<HTMLElement>('[data-shell-nav-menu-trigger="work-center"]')!.click()
+    await flushUi(8)
+  }
+
+  it.each([true, false])('opens to-dos directly and exposes only approvals (zh %s)', async (isZh) => {
+    platformSession()
+    mocks.isZh = isZh
+    getTodoCountSpy.mockResolvedValue({ count: 112, sources: { approval: 'ok' } })
+    const root = await mountApp()
+    const title = root.querySelector('[data-testid="nav-work-center"]')!
+    expect(title.getAttribute('href')).toBe('/todo')
+    expect(title.textContent?.trim()).toBe(isZh ? '工作中心' : 'Work Center')
+    expect(total(root)).toBe('99+')
+    await toggleMenu(root)
+    expect(root.querySelector('[data-testid="nav-todo-center"]')?.textContent).toContain(isZh ? '我的待办' : 'My to-dos')
+    expect(root.querySelector('[data-testid="nav-approvals"]')?.getAttribute('href')).toBe('/approvals')
+    expect(root.querySelector('[data-testid="nav-tasks"]')).toBeNull()
+    expect(getTodoCountSpy.mock.calls).toEqual([[{ sources: ['approval'] }]])
+    expect(getTaskSettingsSpy).not.toHaveBeenCalled()
   })
 
-  it('renders the 待办中心 nav-link in English under the en locale', async () => {
-    mocks.isZh = false
-    getTodoCountSpy.mockResolvedValue({ count: 0, sources: { approval: 'ok' } })
+  it.each(['overdue', 'overdue_or_today', 'off'])('uses the aggregate and keeps %s reminders separate', async (badgeScope) => {
+    platformSession(true)
+    getTaskSettingsSpy.mockResolvedValue({ kind: 'ok', settings: { badgeScope } })
+    getTodoCountSpy.mockResolvedValueOnce({ count: 8, sources: { approval: 'ok', task: 'ok' } })
+      .mockResolvedValueOnce({ count: 3, sources: { approval: 'ok' } })
+      .mockResolvedValueOnce({ count: 5, sources: { task: 'ok' } })
     const root = await mountApp()
+    expect(getTodoCountSpy.mock.calls).toEqual([[{ sources: ['approval', 'task'] }]])
+    expect(getTaskSettingsSpy).not.toHaveBeenCalled()
+    expect(total(root)).toBe('8')
+    await toggleMenu(root)
+    expect(getTodoCountSpy.mock.calls.slice(1)).toEqual([[{ sources: ['approval'] }], [{ sources: ['task'] }]])
+    expect(root.querySelector('[data-testid="nav-approvals"]')?.textContent).toContain('3')
+    expect(root.querySelector('[data-testid="nav-tasks"]')?.textContent).toContain('5')
+    const footer = root.querySelector('[data-testid="nav-work-center-reminder"]') as HTMLElement
+    if (badgeScope === 'off') expect(footer.style.display).toBe('none')
+    else expect(footer.textContent).toContain(badgeScope === 'overdue' ? '逾期' : '今天到期')
+    expect(total(root)).toBe('8')
+  })
 
-    expect(root.querySelector('[data-testid="nav-todo-center"]')?.textContent?.trim()).toBe('Todo Center')
+  it('refreshes the reminder number and label together when opened and polled', async () => {
+    vi.useFakeTimers()
+    platformSession(true)
+    getTodoCountSpy.mockImplementation(async ({ sources }) => sources.length === 2
+      ? { count: 8, sources: { approval: 'ok', task: 'ok' } }
+      : { count: sources[0] === 'approval' ? 3 : 5, sources: { [sources[0]]: 'ok' } })
+    const root = await mountApp()
+    const reminder = () => root.querySelector('[data-testid="nav-work-center-reminder"]')!.textContent
+    expect(fetchPendingCountSpy).toHaveBeenCalledTimes(1)
+    getTaskSettingsSpy.mockResolvedValue({ kind: 'ok', settings: { badgeScope: 'overdue_or_today' } })
+    fetchPendingCountSpy.mockResolvedValue({ kind: 'ok', count: 4 })
+    await toggleMenu(root)
+    expect(reminder()).toContain('今天到期')
+    expect(reminder()).toContain('4')
+    expect(getTaskSettingsSpy).toHaveBeenCalledWith({ suppressUnauthorizedRedirect: true })
+    getTaskSettingsSpy.mockResolvedValue({ kind: 'ok', settings: { badgeScope: 'overdue' } })
+    fetchPendingCountSpy.mockResolvedValue({ kind: 'ok', count: 1 })
+    await vi.advanceTimersByTimeAsync(60_000)
+    await flushUi()
+    expect(reminder()).not.toContain('今天到期')
+    expect(reminder()).toContain('1')
+    expect(total(root)).toBe('8')
+  })
+
+  it('never combines totals from disagreeing source snapshots', async () => {
+    platformSession(true)
+    getTodoCountSpy.mockResolvedValueOnce({ count: 8, sources: { approval: 'ok', task: 'ok' } })
+      .mockResolvedValueOnce({ count: 3, sources: { approval: 'ok' } })
+      .mockResolvedValueOnce({ count: 6, sources: { task: 'ok' } })
+    const root = await mountApp()
+    expect(total(root)).toBe('8')
+    await toggleMenu(root)
+    expect(total(root)).toBeUndefined()
+    expect(root.querySelector('[data-testid="nav-work-center-partial"]')?.textContent).toBe('部分待办暂不可用')
+  })
+
+  it('retains the healthy count without painting a degraded aggregate', async () => {
+    platformSession(true)
+    getTodoCountSpy.mockResolvedValueOnce({ count: 3, sources: { approval: 'ok', task: 'unavailable' } })
+      .mockResolvedValueOnce({ count: 3, sources: { approval: 'ok', task: 'unavailable' } })
+      .mockResolvedValueOnce({ count: 3, sources: { approval: 'ok' } })
+      .mockRejectedValueOnce(new Error('unavailable'))
+    const root = await mountApp()
+    await toggleMenu(root)
+    expect(total(root)).toBeUndefined()
+    expect(root.querySelector('[data-testid="nav-work-center-partial"]')?.textContent).toBe('部分待办暂不可用')
+    expect(root.querySelector('[data-testid="nav-approvals"]')?.textContent).toContain('3')
+    expect(root.querySelector('[data-testid="nav-tasks"]')?.textContent).toBe('任务中心')
+  })
+
+  it('re-evaluates source access in place on grant changes and replaces the socket on account changes', async () => {
+    platformSession(true)
+    const root = await mountApp()
+    mocks.permissions = ['tasks:read']
+    window.dispatchEvent(new StorageEvent('storage', { key: 'user_permissions' }))
+    await flushUi()
+    expect(root.querySelector('[data-testid="nav-approvals"]')).toBeNull()
+    expect(getTodoCountSpy).toHaveBeenLastCalledWith({ sources: ['task'] })
+    const old = realtimeCallCount.value
+    localStorage.setItem(TOKEN_KEYS[0], 'viewer-b')
+    window.dispatchEvent(new StorageEvent('storage', { key: TOKEN_KEYS[0] }))
+    await flushUi()
+    expect(realtimeCallCount.value).toBe(old + 1)
+    mocks.permissions = []
+    window.dispatchEvent(new StorageEvent('storage', { key: 'user_roles' }))
+    await flushUi()
+    expect(root.querySelector('[data-testid="nav-work-center"]')).toBeNull()
+  })
+
+  it('keeps partial totals unavailable until opening again successfully rechecks the aggregate', async () => {
+    platformSession(true)
+    const aggregate = { count: 8, sources: { approval: 'ok', task: 'ok' } }
+    let offline = true
+    getTodoCountSpy.mockImplementation(async ({ sources }) => {
+      if (sources.length === 2) return aggregate
+      if (sources[0] === 'approval') return { count: 3, sources: { approval: 'ok' } }
+      if (offline) throw new Error('unavailable')
+      return { count: 5, sources: { task: 'ok' } }
+    })
+    const root = await mountApp()
+    await toggleMenu(root)
+    expect(total(root)).toBeUndefined()
+    await toggleMenu(root)
+    expect(total(root)).toBeUndefined()
+    offline = false
+    await toggleMenu(root)
+    expect(total(root)).toBe('8')
+    expect(getTodoCountSpy.mock.calls.filter(([opts]) => opts.sources.length === 2).length).toBeGreaterThan(1)
+  })
+
+  it('drops a late aggregate across tabs and refreshes the full number on an approval push', async () => {
+    platformSession(true)
+    let answer!: (value: unknown) => void
+    const sources = { approval: 'ok', task: 'ok' }
+    getTodoCountSpy.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+      .mockResolvedValueOnce({ count: 8, sources })
+      .mockResolvedValueOnce({ count: 9, sources })
+    const root = await mountApp()
+    localStorage.setItem(TOKEN_KEYS[0], 'viewer-b')
+    window.dispatchEvent(new StorageEvent('storage', { key: TOKEN_KEYS[0] }))
+    await flushUi()
+    answer({ count: 32, sources })
+    await flushUi()
+    expect(total(root)).toBe('8')
+    capturedOnCountsUpdated!({ count: 1, sources: { approval: 'ok' } })
+    await flushUi()
+    expect(total(root)).toBe('9')
+  })
+
+  it('does not read personal counts on a public route', async () => {
+    platformSession(true)
+    mocks.routePath = '/login'
+    const root = await mountApp()
+    await toggleMenu(root)
+    expect(getTodoCountSpy).not.toHaveBeenCalled()
+    expect(getTaskSettingsSpy).not.toHaveBeenCalled()
+    expect(total(root)).toBeUndefined()
   })
 
   it('the badge reads the approval source only', async () => {
@@ -240,18 +398,23 @@ describe('app-level approval todo badge', () => {
     expect(getTodoCountSpy).toHaveBeenCalledWith({ sources: ['approval'] })
   })
 
-  it('task access alone shows the 待办中心 link in the platform shell, with no approval badge and no count read', async () => {
+  it('task access alone requests the task source without any approval links', async () => {
+    platformSession()
+    getTodoCountSpy.mockResolvedValue({ count: 5, sources: { task: 'ok' } })
     mocks.permissions = ['tasks:read']
     mocks.features = ['tasks']
     const root = await mountApp()
 
     expect(root.querySelector('[data-testid="nav-todo-center"]')).not.toBeNull()
     expect(root.querySelector('[data-testid="nav-tasks"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="nav-approvals"]')).toBeNull()
     expect(badgeOf(root)).toBeNull()
-    expect(getTodoCountSpy).not.toHaveBeenCalled()
+    expect(getTodoCountSpy.mock.calls).toEqual([[{ sources: ['task'] }]])
+    expect(total(root)).toBe('5')
   })
 
   it('task access without the tasks feature shows no 待办中心 link', async () => {
+    platformSession()
     mocks.permissions = ['tasks:read']
     mocks.features = []
     const root = await mountApp()
@@ -259,7 +422,7 @@ describe('app-level approval todo badge', () => {
     expect(root.querySelector('[data-testid="nav-todo-center"]')).toBeNull()
   })
 
-  it('the plm workbench shell keeps its 待办中心 link for approval access only', async () => {
+  it('PLM focus hides unsupported routes even for an approval reader', async () => {
     mocks.plmFocused = true
     mocks.features = ['tasks']
 
@@ -271,50 +434,35 @@ describe('app-level approval todo badge', () => {
 
     mocks.permissions = ['approvals:read']
     root = await mountApp()
-    expect(root.querySelector('[data-testid="nav-todo-center"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="nav-todo-center"]')).toBeNull()
+    expect(root.querySelector('a[href="/approvals"]')).not.toBeNull()
+    expect(root.querySelector('a[href="/tasks"]')).toBeNull()
   })
 
-  it('updates from the realtime counts composable without any further fetch', async () => {
+  it('re-reads the approval count with the current viewer permissions on realtime updates', async () => {
     getTodoCountSpy.mockResolvedValue({ count: 1, sources: { approval: 'ok' } })
     const root = await mountApp()
     expect(badgeOf(root)?.textContent?.trim()).toBe('1')
-
-    const fetchCallsBefore = getTodoCountSpy.mock.calls.length
-    expect(capturedOnCountsUpdated).toBeTypeOf('function')
-    capturedOnCountsUpdated!({ count: 4, sources: { approval: 'ok' } })
+    const before = getTodoCountSpy.mock.calls.length
+    getTodoCountSpy.mockResolvedValue({ count: 4, sources: { approval: 'ok' } })
+    capturedOnCountsUpdated!({ count: 2, sources: { approval: 'ok' } })
     await flushUi()
-
     expect(badgeOf(root)?.textContent?.trim()).toBe('4')
-    // No-auto-reload discipline: a push moves the number and triggers no additional read.
-    expect(getTodoCountSpy.mock.calls.length).toBe(fetchCallsBefore)
+    expect(getTodoCountSpy).toHaveBeenCalledTimes(before + 1)
+    expect(getTodoCountSpy).toHaveBeenLastCalledWith({ sources: ['approval'] })
   })
 
-  // Mutation guard for `handleCountsUpdated` reusing `applyResult()`: the PRIOR handler set
-  // `isUnavailable.value = false` unconditionally on every push, which was itself a second,
-  // divergent "is this trustworthy" judgment (the file-level note above names this explicitly).
-  // Restoring that unconditional reset makes this test red — a push reporting a source as
-  // `unavailable` must render the discriminable state, not the plain numeric badge.
-  it('renders the discriminable unavailable state when a realtime push itself reports a source unavailable (mutation guard: push handler must not force isUnavailable=false)', async () => {
+  it('shows the unavailable state if the authenticated re-read fails after a push', async () => {
     getTodoCountSpy.mockResolvedValue({ count: 1, sources: { approval: 'ok' } })
     const root = await mountApp()
     expect(badgeOf(root)?.textContent?.trim()).toBe('1')
-
-    capturedOnCountsUpdated!({ count: 3, sources: { approval: 'unavailable' } })
+    getTodoCountSpy.mockResolvedValue({ count: 0, sources: { approval: 'unavailable' } })
+    capturedOnCountsUpdated!({ count: 3, sources: { approval: 'ok' } })
     await flushUi()
-
     expect(unavailableBadgeOf(root)).toBeTruthy()
     expect(badgeOf(root)).toBeNull()
   })
 
-  // 判据 E, push half (sign-out): see `ApprovalTodoBadge.vue`'s file-level note — this closes the
-  // sign-out gap left open by the socket never being reconnected on a transition. Mutation guard
-  // (P3 hygiene, 2026-09-19: corrected from a stale description — the component does not call
-  // `hasSession()` inside `handleCountsUpdated`; the guard is the `acceptPushes` flag, set by the
-  // auth-transition listener's own deferred check below): deleting `handleCountsUpdated`'s
-  // `if (!acceptPushes) return` makes this red (the badge would repaint '9' after sign-out).
-  // Re-run 2026-09-19: `cp` backup → delete that line → `npx vitest run approvalNavTodoBadge` →
-  // 1 failed / 22 passed (this test, at the `expect(badgeOf(root)).toBeNull()` assertion right
-  // after the push) → `cp` restore → `cmp` byte-identical → 23/23 green again.
   it('E3 (sign-out): a push arriving on the still-open socket after sign-out must not repaint', async () => {
     localStorage.setItem('auth_token', 'principal-1-token')
     getTodoCountSpy.mockResolvedValue({ count: 2, sources: { approval: 'ok' } })
@@ -330,8 +478,10 @@ describe('app-level approval todo badge', () => {
     expect(badgeOf(root)).toBeNull()
     expect(unavailableBadgeOf(root)).toBeNull()
 
+    const reads = getTodoCountSpy.mock.calls.length
     capturedOnCountsUpdated!({ count: 9, sources: { approval: 'ok' } })
     await flushUi()
+    expect(getTodoCountSpy).toHaveBeenCalledTimes(reads)
 
     expect(badgeOf(root)).toBeNull()
     expect(unavailableBadgeOf(root)).toBeNull()
@@ -428,6 +578,14 @@ describe('app-level approval todo badge', () => {
 
   // B-2: with neither approval nor task access there is no entry into the page. The route accepts the
   // same two permissions (`appRoutes.ts`).
+  it('renders no work center for a principal with neither grant', async () => {
+    platformSession()
+    mocks.permissions = []
+    const root = await mountApp()
+    expect(root.querySelector('[data-testid="nav-work-center"]')).toBeNull()
+    expect(getTodoCountSpy).not.toHaveBeenCalled()
+  })
+
   it('renders no 待办中心 nav-link for a principal without approvals:read', async () => {
     mocks.permissions = []
     getTodoCountSpy.mockResolvedValue({ count: 7, sources: { approval: 'ok' } })

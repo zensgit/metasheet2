@@ -9,8 +9,8 @@
       <template v-if="taskId">
         <header class="tasks-view__header">
           <h1 id="tasks-view-title">{{ t.detailTitle }}</h1>
-          <router-link class="tasks-view__back-link" to="/tasks" data-testid="tasks-detail-back-link">
-            &larr; {{ t.backToList }}
+          <router-link class="tasks-view__back-link" :to="backPath" data-testid="tasks-detail-back-link">
+            &larr; {{ backPath === '/todo' ? t.backToTodos : t.backToList }}
           </router-link>
         </header>
 
@@ -937,9 +937,11 @@ import TaskDetailLists, { type DetailListsError, type MyListsState } from './Tas
 import TaskListsSidebar from './TaskListsSidebar.vue'
 import TaskPersonalGroups from './TaskPersonalGroups.vue'
 import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
+import { cameFromTodo } from '../../todo/todoReturn'
 
 const route = useRoute()
 const router = useRouter()
+const backPath = computed(() => cameFromTodo(route?.fullPath) ? '/todo' : '/tasks')
 
 /** `/tasks/:id`'s param, normalized: vue-router can hand back a `string[]` for a repeated segment,
  *  which this route never declares, but reading defensively costs nothing. */
@@ -2141,7 +2143,7 @@ async function refreshAfterFollowerWrite(id: string, options: { leaving?: boolea
   const token = detailActionToken
   await loadDetail(id)
   if (options.leaving && detailActionHolds(token) && taskId.value === id && detailResult.value.kind === 'not_found') {
-    await router.push('/tasks')
+    await router.push(backPath.value)
   }
 }
 
@@ -2376,7 +2378,7 @@ async function onDeleteConfirm(): Promise<void> {
       orgMissingFromAction.value = false
       deleteConfirmVisible.value = false
       notifyTasksChanged()
-      await router.push('/tasks')
+      await router.push(backPath.value)
       return
     }
     applyDetailFailure(result, undefined, (code) => { deleteError.value = code })
