@@ -1,14 +1,19 @@
 {
   "name": "@metasheet/cli",
   "version": "2.0.0-alpha.1",
-  "description": "MetaSheet CLI for plugin development",
+  "private": true,
+  "type": "module",
+  "description": "MetaSheet CLI",
   "bin": {
     "metasheet": "./dist/index.js"
   },
+  "files": [
+    "dist"
+  ],
   "scripts": {
-    "build": "tsc",
-    "dev": "tsc -w",
-    "test": "vitest"
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsc -p tsconfig.json -w",
+    "test": "tsc -p tsconfig.json && vitest run --watch=false"
   },
   "dependencies": {
     "commander": "^11.1.0",
