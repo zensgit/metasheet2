@@ -10,6 +10,7 @@ on:
       - 'packages/core-backend/tests/e2e/playwright.config.ts'
       - 'packages/core-backend/tests/e2e/playwright.editing.config.ts'
       - 'packages/core-backend/tests/e2e/multitable-helpers.ts'
+      - 'packages/core-backend/tests/e2e/multitable-conflict-recovery.e2e.spec.ts'
       - 'packages/core-backend/tests/e2e/multitable-grid-editing.e2e.spec.ts'
       - 'packages/core-backend/tests/e2e/multitable-record-drawer.e2e.spec.ts'
       - 'packages/core-backend/tests/e2e/multitable-attachments.e2e.spec.ts'
