@@ -239,5 +239,6 @@ pnpm --filter @metasheet/web exec vitest run \
   tests/stock-prep-procurement-assistant.spec.ts \
   tests/StockPreparationBoardAssistant.spec.ts \
   yidaInitializationClient \
+  yidaInitializationRouteContract \
   yidaMappingCheck \
   --reporter=dot
