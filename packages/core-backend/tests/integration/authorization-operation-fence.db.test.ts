@@ -210,7 +210,7 @@ suite('authorization operation table fence on a migrated synthetic database', ()
     } finally { await other.query('ROLLBACK') }
   })
 
-  // MO-A1a (zzzz20261211120000_org_directory_sources): the directory-sources addition is accepted when present in
+  // MO-A1a (zzzz20261211120100_org_directory_sources): the directory-sources addition is accepted when present in
   // full and when absent (an image that runs before the migration); a missing, changed or extra row refuses.
   it('accepts the registered MO-A1a directory-sources addition, present or absent', async () => {
     const query = (sql: string, params?: unknown[]) => other.query(sql, params)

@@ -18,7 +18,7 @@ import path from 'node:path'
 import { Kysely, PostgresDialect } from 'kysely'
 import { Client, Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import * as migration from '../../src/db/migrations/zzzz20261211120000_org_directory_sources'
+import * as migration from '../../src/db/migrations/zzzz20261211120100_org_directory_sources'
 import { listDirectorySourcesSnapshot, readDirectorySourcesReadinessSnapshot } from '../../src/org/readiness'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
 

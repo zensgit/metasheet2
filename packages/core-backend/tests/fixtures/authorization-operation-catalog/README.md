@@ -40,7 +40,7 @@ captures; the rows are not a separate live capture of 15, 16 or 17.
 
 ## MO-A1a directory-sources addition (`directory-sources-addition.json`)
 
-Migration `zzzz20261211120000_org_directory_sources` (ADR v5 B.0/B.2) adds to the two fenced directory
+Migration `zzzz20261211120100_org_directory_sources` (ADR v5 B.0/B.2) adds to the two fenced directory
 tables: five columns (`directory_integrations.source_live`; `directory_sync_runs.source_org_id`,
 `source_provider`, `source_tenant_key`, `source_run_live`), three foreign keys to `org_directory_sources`
 (`di_source_fk`, `di_source_live_fk`, `dsr_source_live_fk`), seven triggers and the seven `public` trigger

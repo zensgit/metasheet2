@@ -187,7 +187,7 @@ function belongsToYidaLayoutCatalog(section: number, row: CatalogRow): boolean {
   return section === 7 && YIDA_LAYOUT_FUNCTIONS.has(String(row.proname))
 }
 
-// MO-A1a directory sources (zzzz20261211120000_org_directory_sources, ADR v5 B.0/B.2) adds to the two fenced
+// MO-A1a directory sources (zzzz20261211120100_org_directory_sources, ADR v5 B.0/B.2) adds to the two fenced
 // directory tables: five columns that pin a connection and a sync run to their source, three foreign keys to
 // org_directory_sources, seven triggers, and the seven public trigger functions they call. Everything else the
 // slice adds lives outside `public` (schema `mo`) or on unfenced tables. A permission operation only reads these

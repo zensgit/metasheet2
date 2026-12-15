@@ -345,7 +345,7 @@ describe.each(manifest.snapshots)('measured PostgreSQL $major authorization cata
   })
 })
 
-// MO-A1a (zzzz20261211120000_org_directory_sources): five columns, three foreign keys, seven triggers and seven
+// MO-A1a (zzzz20261211120100_org_directory_sources): five columns, three foreign keys, seven triggers and seven
 // public trigger functions on the two fenced directory tables, measured with the production queries on PostgreSQL
 // 14.24 and 16.15 (identical rows; see the fixture README). Absent is accepted (an image that runs before the
 // migration); present must match in full.
