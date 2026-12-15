@@ -180,6 +180,7 @@ attendanceDayTimeContext
 attendanceDefaultRulePreflight.spec.ts
 attendanceDefaultRulePreflightNotice.spec.ts
 attendanceDefaultRulePreflightSave.spec.ts
+attendanceDefaultRuleTimezonePrefill.spec.ts
 attendanceEmployeeLeaveRequestCard
 attendanceEmployeeMakeupRequestCard
 attendanceEmployeeQuickActionIcons
@@ -198,6 +199,7 @@ attendanceRequestReviewEntitlement
 attendanceRequestTimezoneIntegration
 AttendanceScheduledFeatureStatus
 attendanceShellSections.spec.ts
+attendanceTimezoneLabelGuard.spec.ts
 attendanceTimezonePolicyPanel
 attendanceTimezoneTarget
 attendanceTodayWorkbench
@@ -530,6 +532,7 @@ platform-app-launcher
 platform-app-shell
 platform-shell-nav.spec.ts
 public-multitable-form
+quickApproval
 realtime-clients-reconnect.spec.ts
 realtime-reconnect.spec.ts
 recordReportPresentation.spec.ts
@@ -606,6 +609,7 @@ StockPreparationUnitConfirmView
 StockPreparationWorkspace
 StockPreparationYidaOwnerSend
 StockPreparationYidaPreview
+StockPreparationYidaTargets
 stockPrepPermissionMatrix
 tasks-api-m3.spec.ts
 tasks-api-m4.spec.ts
@@ -727,6 +731,7 @@ workflowHubView
 xlsx-mapping
 yidaInitializationClient
 yidaMappingCheck
+yidaTargetSettings
 yjs-awareness-presence.spec.ts
 yjs-client-outdated-notice.spec.ts
 yjs-document-invalidation.spec.ts

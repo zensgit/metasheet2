@@ -14,6 +14,7 @@ import { TASK_DEFAULT_GROUP_NAME } from '../../src/tasks/task-groups'
 import type { TaskListMemberRole } from '../../src/tasks/task-lists'
 import { dropTaskM4Fixtures, runSourceMutant, seedTaskActor, whileStructureLockHeld, type SeededTaskActor } from '../helpers/task-m4-fixtures'
 import { startTasksListener, tasksClient, type TasksClient, type TasksListener } from '../helpers/tasks-http-harness'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 /**
  * M4 PR-3a S5 (design task-m4-pr3a-backend-design-20260930.md §3.2, §4.2–§4.4, §10.4 list side,
@@ -201,6 +202,7 @@ describe('create', () => {
     const me = await actor('crt', stamp, orgId)
     const response = await app().post('/api/task-lists').set(auth(me.bearer)).send({ name: '  备料复核  ' })
     expect(response.status).toBe(200)
+    assertTaskResponse('POST', '/api/task-lists', response.status, response.body)
     const body = response.body
     expect(body).toEqual({
       id: expect.stringMatching(/^tlst_[A-Za-z0-9]+$/),
@@ -304,6 +306,7 @@ describe('read', () => {
     for (const [who, role] of [[owner, 'owner'], [editor, 'edit'], [reader, 'read']] as const) {
       const response = await app().get(`/api/task-lists/${listId}`).set(auth(who.bearer))
       expect(response.status).toBe(200)
+      assertTaskResponse('GET', '/api/task-lists/{id}', response.status, response.body)
       expect(response.body).toEqual({ ...created.body, myRole: role })
     }
   })
@@ -375,6 +378,7 @@ describe('my lists', () => {
     }
     const all = await app().get('/api/task-lists').query({ includeArchived: 'true' }).set(auth(me.bearer))
     expect(all.status).toBe(200)
+    assertTaskResponse('GET', '/api/task-lists', all.status, all.body)
     expect(ids(all.body)).toEqual([asOwner, asReader, archived].sort())
     expect(all.body.total).toBe(3)
     const reader = all.body.items.find((item: { id: string }) => item.id === asReader)
@@ -481,6 +485,7 @@ describe('rename', () => {
     const before = await listRow(listId)
     const byEditor = await app().patch(`/api/task-lists/${listId}`).set(auth(editor.bearer)).send({ name: '  复核  ' })
     expect(byEditor.status).toBe(200)
+    assertTaskResponse('PATCH', '/api/task-lists/{id}', byEditor.status, byEditor.body)
     expect(byEditor.body).toEqual({ ...created.body, name: '复核', updatedAt: expect.any(String), myRole: 'edit' })
     const after = await listRow(listId)
     expect(after.name).toBe('复核')
@@ -882,6 +887,7 @@ describe('events', () => {
     const response = await app().get(`/api/task-lists/${listId}/events`).set(auth(reader.bearer))
     expect(response.status).toBe(200)
     expect(Object.keys(response.body).sort()).toEqual(['items', 'total'])
+    assertTaskResponse('GET', '/api/task-lists/{id}/events', response.status, response.body)
     expect(response.body.total).toBe(4)
     expect(response.body.items.map((item: { eventType: string }) => item.eventType)).toEqual(['unarchived', 'archived', 'renamed', 'created'])
     const stored = await poolManager.get().query(

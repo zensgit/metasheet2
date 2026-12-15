@@ -11,6 +11,7 @@
  * proven by multitable-workbench-permission-wiring.spec.ts.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+import { initialized, ok, token } from './fixtures/yidaTargetSettings'
 import { createApp, defineComponent, h, nextTick, ref, computed, type App as VueApp, type Component } from 'vue'
 
 function stubComponent(name: string) {
@@ -21,6 +22,7 @@ let workbenchMock: any
 let gridMock: any
 let capsMock: any
 let hasFeatureMock: (feature: string) => boolean
+let integrationAdmin = false
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -64,6 +66,7 @@ vi.mock('../src/multitable/composables/useMultitableCommentRealtime', () => ({
 }))
 vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({
+    hasPermission: (value: string) => value === 'integration:admin' && integrationAdmin,
     getCurrentUserId: vi.fn().mockResolvedValue('user_1'),
     getAccessSnapshot: () => ({ userId: 'user_1', isAdmin: false, permissions: [] }),
     // useMultitableSheetPresence calls auth.getToken() unconditionally before opening the
@@ -259,6 +262,32 @@ describe('MultitableWorkbench #1672 / #1673', () => {
     const panel = container!.querySelector('[data-testid="business-assistant"]')
     expect(panel).toBeTruthy()
     expect(panel?.textContent).not.toContain('Count current view records')
+  })
+
+  it('#7251 exposes YiDa on a readable stock-preparation grid and forwards the real selection only while export is permitted', async () => {
+    const previous = localStorage.getItem('auth_token')
+    localStorage.setItem('auth_token', token)
+    integrationAdmin = true
+    vi.stubGlobal('fetch', vi.fn(async () => ok(initialized)))
+    try {
+      workbenchMock.capabilities.value.stockPreparationRowHandoffs = true
+      workbenchMock.client.listStockPrepHandoffs = vi.fn().mockResolvedValue({ available: true, canCreate: true, batches: [] })
+      gridMock.rows.value = [{ id: 'rec_1', data: { fld_1: 'Material' } }]
+      await mountWorkbench()
+      const opener = () => container!.querySelector('[data-testid="sp-target-open"]')
+      expect(opener()).toBeTruthy()
+      container!.querySelector<HTMLButtonElement>('[data-stub-MetaGridTable]')!.click()
+      await flushUi()
+      expect(opener()?.textContent).toContain('已选 1 条')
+      capsMock.canExport.value = false
+      await flushUi()
+      expect(opener()).toBeNull()
+    } finally {
+      integrationAdmin = false
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+      vi.unstubAllGlobals()
+    }
   })
 
   it('restores only permitted batch actions without stale selection after leaving the assistant follow-up view', async () => {

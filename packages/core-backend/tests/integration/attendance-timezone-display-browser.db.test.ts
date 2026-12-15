@@ -205,7 +205,7 @@ describe('attendance timezone display on the real backend (#7072 #7080 #7102 #71
     await adminPage.locator('#attendance-assignment-end-date').fill(assignTo)
     await adminPage.keyboard.press('Escape')
     await pickEmployee(adminPage, tokyo.userId)
-    const off = '班次设置：UTC+08:00 · 台北；当天考勤：UTC+00:00 · UTC，来自系统默认（多时区未启用）'
+    const off = '班次设置：+08:00 · 台北；当天考勤：+00:00，来自系统默认（多时区未启用）'
     await previewLines(adminPage, [off, off])
     await adminPage.locator('[data-attendance-shift-assignment-preview]').screenshot({ path: path.join(output, '1-assignment-preview-off.png') })
     expect(pageErrors).toEqual([])
@@ -230,7 +230,7 @@ describe('attendance timezone display on the real backend (#7072 #7080 #7102 #71
     expect((await fixture.pool.query('SELECT enabled,version FROM attendance_timezone_policies WHERE org_id=$1', [fixture.orgId])).rows)
       .toEqual([{ enabled: true, version: 1 }])
     await openSection(adminPage, 'attendance-admin-assignments')
-    const on = '班次设置：UTC+08:00 · 台北；当天考勤：UTC+00:00 · UTC，来自系统默认'
+    const on = '班次设置：+08:00 · 台北；当天考勤：+00:00，来自系统默认'
     await previewLines(adminPage, [on, on])
     await adminPage.locator('[data-attendance-shift-assignment-preview]').screenshot({ path: path.join(output, '2-assignment-preview-on-system-default.png') })
     expect(pageErrors).toEqual([])
@@ -245,12 +245,12 @@ describe('attendance timezone display on the real backend (#7072 #7080 #7102 #71
       expect(override.status, override.raw).toBe(201)
     }
     await pickEmployee(adminPage, taipeiGroup.userId)
-    const merged = '班次设置与当天考勤时区一致：UTC+08:00 · 台北，来自考勤组'
+    const merged = '班次设置与当天考勤时区一致：+08:00 · 台北，来自考勤组'
     const lines = await previewLines(adminPage, [merged, merged])
     for (let i = 0; i < 2; i += 1) expect(await lines.nth(i).getAttribute('data-shift-assignment-timezone-state')).toBe('same')
     await adminPage.locator('[data-attendance-shift-assignment-preview]').screenshot({ path: path.join(output, '3a-assignment-preview-group-same.png') })
     await pickEmployee(adminPage, tokyo.userId)
-    const tokyoLine = '班次设置：UTC+08:00 · 台北；当天考勤：UTC+09:00 · 东京，来自员工配置'
+    const tokyoLine = '班次设置：+08:00 · 台北；当天考勤：+09:00 · 东京，来自员工配置'
     await previewLines(adminPage, [tokyoLine, tokyoLine])
     await adminPage.locator('[data-attendance-shift-assignment-preview]').screenshot({ path: path.join(output, '3b-assignment-preview-employee-override.png') })
     expect(pageErrors).toEqual([])
@@ -263,9 +263,9 @@ describe('attendance timezone display on the real backend (#7072 #7080 #7102 #71
     await adminPage.keyboard.press('Escape')
     await pickEmployee(adminPage, newYork.userId)
     await previewLines(adminPage, [
-      '班次设置：UTC+08:00 · 台北；当天考勤：UTC-05:00 · 纽约，来自员工配置',
-      '班次设置：UTC+08:00 · 台北；当天考勤：UTC-05:00→UTC-04:00 · 纽约，来自员工配置',
-      '班次设置：UTC+08:00 · 台北；当天考勤：UTC-04:00 · 纽约，来自员工配置',
+      '班次设置：+08:00 · 台北；当天考勤：-05:00 · 纽约，来自员工配置',
+      '班次设置：+08:00 · 台北；当天考勤：-05:00→-04:00 · 纽约，来自员工配置',
+      '班次设置：+08:00 · 台北；当天考勤：-04:00 · 纽约，来自员工配置',
     ])
     await adminPage.locator('[data-attendance-shift-assignment-preview]').screenshot({ path: path.join(output, '4-assignment-preview-dst-start.png') })
     expect(pageErrors).toEqual([])
@@ -283,7 +283,7 @@ describe('attendance timezone display on the real backend (#7072 #7080 #7102 #71
     const zone = employeePage.locator('[data-attendance-hero-timezone]')
     await textIs(zone, '正在加载考勤信息…', 20_000)
     await employeePage.locator('[data-testid="attendance-hero-punch"]').screenshot({ path: path.join(output, '5a-overview-hero-loading.png') })
-    await textIs(zone, '考勤时区：Asia/Taipei · 考勤组')
+    await textIs(zone, '考勤时区：+08:00 · 台北 · 考勤组')
     await textIs(employeePage.locator('[data-testid="attendance-hero-time"]'), /^\d{2}:\d{2}:\d{2}$/)
     expect(await employeePage.locator('[data-testid="attendance-hero-punch"]').innerText()).not.toContain('不可用')
     expect(held).toBeGreaterThan(0)
@@ -299,7 +299,7 @@ describe('attendance timezone display on the real backend (#7072 #7080 #7102 #71
     const card = employeePage.locator('[data-attendance-makeup-request-card]')
     await card.waitFor()
     const label = card.locator('[data-request-timezone-label]')
-    await textIs(label, /^考勤时区: Asia\/Taipei · \d{4}-\d{2}-\d{2}，来自考勤组$/)
+    await textIs(label, /^考勤时区: \+08:00 · 台北 · \d{4}-\d{2}-\d{2}，来自考勤组$/)
     await textIs(card.locator('[data-request-timezone-hint]'), '申请时间按此时区填写。')
     await card.locator('[data-request-timezone]').scrollIntoViewIfNeeded()
     await card.screenshot({ path: path.join(output, '6-makeup-card-label.png') })
@@ -312,7 +312,7 @@ describe('attendance timezone display on the real backend (#7072 #7080 #7102 #71
     await employeePage.locator('[data-attendance-request-tools] > summary').click()
     await employeePage.locator('#attendance-request-work-date').fill(correctionDate)
     await employeePage.locator('#attendance-request-type').selectOption('time_correction')
-    await employeePage.locator('[data-request-timezone]').filter({ hasText: 'Asia/Taipei' }).waitFor({ timeout: 30_000 })
+    await employeePage.locator('[data-request-timezone]').filter({ hasText: '+08:00 · 台北' }).waitFor({ timeout: 30_000 })
     await employeePage.locator('#attendance-request-in').fill(correctionDate + 'T09:00')
     await employeePage.locator('#attendance-request-out').fill(correctionDate + 'T18:00')
     const requested = employeePage.waitForResponse(response => new URL(response.url()).pathname === '/api/attendance/requests' && response.request().method() === 'POST')
@@ -375,9 +375,9 @@ describe('attendance timezone display on the real backend (#7072 #7080 #7102 #71
     await row.scrollIntoViewIfNeeded()
     await row.screenshot({ path: path.join(output, '7b-employee-request-row.png') })
     const [year, month, day] = correctionDate.split('-').map(Number)
-    expect(employeeTexts.inOut).toEqual([`入: ${year}/${month}/${day} 09:00:00 (GMT+8)`, `出: ${year}/${month}/${day} 18:00:00 (GMT+8)`])
+    expect(employeeTexts.inOut).toEqual([`入: ${year}/${month}/${day} 09:00:00 (+08:00 · 台北)`, `出: ${year}/${month}/${day} 18:00:00 (+08:00 · 台北)`])
     expect(employeeTexts.decisions).toHaveLength(1)
-    expect(employeeTexts.decisions[0]).toMatch(/^审批通过时间: \d{4}\/\d{1,2}\/\d{1,2} \d{2}:\d{2}:\d{2} \(GMT\+8\)$/)
+    expect(employeeTexts.decisions[0]).toMatch(/^审批通过时间: \d{4}\/\d{1,2}\/\d{1,2} \d{2}:\d{2}:\d{2} \(\+08:00 · 台北\)$/)
     expect(pageErrors).toEqual([])
   }, 300_000)
 })

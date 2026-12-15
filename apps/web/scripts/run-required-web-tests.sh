@@ -1691,6 +1691,15 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # because `attendanceDefaultRulePreflight` alone would match all three. Each matches exactly one file under
 # apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The manifest
 # was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Default-zone prefill and offset labels (2026-12-14): TWO tokens added, each a new spec that no CI entry ran before.
+# `attendanceDefaultRuleTimezonePrefill.spec.ts` checks that an organization with no saved default rule is never
+# preset to UTC, that an unconfirmed zone stays empty, that Save refuses any unconfirmed UTC-like zone, and that
+# other forms keep their defaults; it goes right after `attendanceDefaultRulePreflightSave.spec.ts`.
+# `attendanceTimezoneLabelGuard.spec.ts` checks that attendance timezone labels read "+07:00 · place" with no
+# UTC/GMT letters; it goes between `attendanceShellSections.spec.ts` and `attendanceTimezonePolicyPanel`. Both are
+# full file names at their case-insensitive positions, each matches exactly one file under apps/web/tests, and a
+# substring check in BOTH directions over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
@@ -1819,6 +1828,7 @@ exec npx vitest run \
   attendanceDefaultRulePreflight.spec.ts \
   attendanceDefaultRulePreflightNotice.spec.ts \
   attendanceDefaultRulePreflightSave.spec.ts \
+  attendanceDefaultRuleTimezonePrefill.spec.ts \
   attendanceEmployeeLeaveRequestCard \
   attendanceEmployeeMakeupRequestCard \
   attendanceEmployeeQuickActionIcons \
@@ -1837,6 +1847,7 @@ exec npx vitest run \
   attendanceRequestTimezoneIntegration \
   AttendanceScheduledFeatureStatus \
   attendanceShellSections.spec.ts \
+  attendanceTimezoneLabelGuard.spec.ts \
   attendanceTimezonePolicyPanel \
   attendanceTimezoneTarget \
   attendanceTodayWorkbench \
@@ -2156,6 +2167,7 @@ exec npx vitest run \
   personal-view-client \
   platform-shell-nav.spec.ts \
   public-multitable-form \
+  quickApproval \
   realtime-clients-reconnect.spec.ts \
   realtime-reconnect.spec.ts \
   recordReportPresentation.spec.ts \
@@ -2231,6 +2243,7 @@ exec npx vitest run \
   StockPreparationWorkspace \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
+  StockPreparationYidaTargets \
   stockPrepPermissionMatrix \
   tasks-api-m3.spec.ts \
   tasks-api-m4.spec.ts \
@@ -2309,6 +2322,7 @@ exec npx vitest run \
   xlsx-mapping \
   yidaInitializationClient \
   yidaMappingCheck \
+  yidaTargetSettings \
   yjs-awareness-presence.spec.ts \
   yjs-client-outdated-notice.spec.ts \
   yjs-document-invalidation.spec.ts \
