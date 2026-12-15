@@ -1,6 +1,6 @@
 import { getApiBase } from '../utils/api'
 import { matchesPermission } from '../utils/permission-match'
-import { getCurrentScope, onScopeDispose } from 'vue'
+import { getCurrentScope, onScopeDispose, shallowRef, triggerRef } from 'vue'
 import { beginExplicitSessionOrgChange, clearExplicitSessionOrg, EXPLICIT_SESSION_ORG_KEY, installExplicitSessionOrg, ownsExplicitSessionOrgChange, restoreExplicitSessionOrg } from '../utils/explicitSessionOrg'
 // Single definitions, in a module with no dependencies of its own so a leaf that caches a
 // per-principal answer can import them without importing this whole surface. See
@@ -48,6 +48,8 @@ let sessionPromise: Promise<SessionBootstrapResult> | null = null
 let sessionToken: string | null = null
 let sessionCache: SessionBootstrapResult | null = null
 let sessionCacheOwner: ReturnType<typeof captureSession> | null = null
+// Only the shell subscribes. Do not make permission or request reads reactive.
+const accountDisplayChange = shallowRef<void>()
 let sessionRevision = 0
 let sessionIdentity: string | null = null
 let sessionWasExplicit = false
@@ -87,6 +89,7 @@ function observeExplicitSessionStorage(): void {
       if (event.storageArea && event.storageArea !== localStorage) return
       if (event.key !== null && event.key !== EXPLICIT_SESSION_ORG_KEY
         && !(TOKEN_KEYS as readonly string[]).includes(event.key)) return
+      triggerRef(accountDisplayChange)
       const token = readStoredToken()
       const marker = readMarker()
       const explicitTransition = observedMarker !== null || marker !== null
@@ -161,6 +164,7 @@ function resetSessionBootstrap(clearUserSnapshot = false, clearTenantHint = fals
   // navigation), and `bootstrapSession`'s no-token branch. Subscribers can only drop their own
   // per-principal state; see `authPrincipal.ts`.
   rememberSessionStorage()
+  triggerRef(accountDisplayChange)
   notifyAuthPrincipalChange()
 }
 
@@ -486,6 +490,7 @@ export function useAuth() {
     if (sessionToken !== existingToken || !matchingIdentity) {
       sessionCache = null
       sessionCacheOwner = null
+      triggerRef(accountDisplayChange)
     }
     sessionToken = existingToken
     sessionIdentity = startedIdentity
@@ -565,7 +570,10 @@ export function useAuth() {
     try {
       return await pending
     } finally {
-      if (sessionPromise === pending) sessionPromise = null
+      if (sessionPromise === pending) {
+        sessionPromise = null
+        triggerRef(accountDisplayChange)
+      }
     }
   }
 
@@ -587,6 +595,7 @@ export function useAuth() {
     sessionPromise = null
     persistUserSnapshot(extractSessionUser(payload))
     if (!explicitOrg) persistTenantHint(extractTenantHint(extractSessionUser(payload)))
+    triggerRef(accountDisplayChange)
   }
 
   function buildAuthHeaders(tokenOverride?: string | null): Record<string, string> {
@@ -648,6 +657,7 @@ export function useAuth() {
   }
 
   return {
+    accountDisplayChange,
     getToken,
     setToken,
     setExplicitSessionOrg,
