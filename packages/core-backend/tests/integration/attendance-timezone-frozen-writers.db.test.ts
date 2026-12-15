@@ -169,7 +169,11 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     expect(csv.status, csv.raw).toBe(200)
     const exported = await call(`/api/attendance/export?format=json&from=${day}&to=${day}`, employee.token, undefined, 'GET')
     expect(exported.status, exported.raw).toBe(200)
-    expect(exported.json.data.items.map((item: { timezone: string }) => item.timezone)).toEqual([frozenZone])
+    // The export shows the record's zone as its local-offset label, not the raw zone id.
+    const exportLabels: Record<string, string> = { UTC: '+00:00', 'Asia/Tokyo': '+09:00 · 东京' }
+    expect(exportLabels[frozenZone], `export label for ${frozenZone}`).toBeDefined()
+    expect(exported.json.data.items.map((item: { attendance_timezone: string }) => item.attendance_timezone))
+      .toEqual([exportLabels[frozenZone]])
     const other = currentZone === 'UTC' ? 'Asia/Shanghai' : 'UTC'
     const quiet = at(shift(day, 1), '20:00')
     const same = await saveDefault(currentZone, quiet)
