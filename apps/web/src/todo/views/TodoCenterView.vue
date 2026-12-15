@@ -555,7 +555,13 @@ async function refresh(): Promise<void> {
       })
       if (!current()) return
       incomplete.value = more.incomplete
-      applyTasks(more.items)
+      if (more.denied) {
+        const sources = { ...result.sources }
+        delete sources.task
+        applyResult({ items: others, sources })
+      } else {
+        applyTasks(more.items)
+      }
     } else {
       applyResult(result)
     }
