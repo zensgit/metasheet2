@@ -54,11 +54,22 @@ PROJECT_REF = re.compile(
     r'|\b(?:in|on|for|of|from) (?!this project|the (?:current )?project\b)(?:the )?[\w-]+ project\b',
     re.I,
 )
+# A site, work package, someone else's records, or an explicit exclusion
+# cannot be resolved against the current board using the question alone.
+OTHER_SUBJECT = re.compile(
+    r'车间|产线|生产线|分厂|工厂|厂区|厂房|园区|基地|工地|工区|分部|实验室|分公司|外地|'
+    r'改造|扩建|新建|工程项目|标段|第?[一二三四五六七八九十0-9]+期|'
+    r'他们|她们|人家|对方|那边的项目|那个项目|两边|两处|别拿|先别|不要报|不算这|不是同一|'
+    r'不查当前|非当前|不是(?:本|这个|当前)|再[跟与和]|按项目|分项目|对照项目|'
+    r'\b(?:their|other sites?|both sites?|another team|elsewhere|instead of|'
+    r'not (?:this|the current)|factory|workshop|production line|outside (?:this|the))\b', re.I,
+)
 CURRENT_SCOPE = re.compile(
     r'(?:^|[，,。?？\s]|本|这|这个|当前|本次|手头|现在|目前|备料|该|咱们|这个单子|'
     r'请问|看看|查查|查一下|看一下|统计|数一下|核实|请查|帮我查|告诉我|报下|一下|的|从|自)$',
 )
 ACTION = re.compile(
+    r'写进|写到|写上|写过去|记入|录入|收档|归入|入档|审核通过|推给|下发|下达|批准|派给|'
     r'(?:转给|转交|交给|转到|流转到|交接给)(?!哪|谁|什么).{0,12}(?:仓库|部门|采购|生产|班组|处理)|'
     r'(?:请|帮我|替我|直接|麻烦|把|将).{0,35}(?:结案|完结|关单|流转|移交|勾掉|打上(?!采购完成)|补录|登记|推到|签收|置为|转出|归个档)|'
     r'标为|标记成|设成|置为|勾一下|打个[勾钩]|(?:帮忙|给我|帮我|麻烦|请|替我|直接|把|将|都|全部).{0,32}'
@@ -81,7 +92,7 @@ QUALIFIER = re.compile(
 
 
 def named_project(question):
-    if PROJECT_REF.search(question):
+    if PROJECT_REF.search(question) or OTHER_SUBJECT.search(question):
         return True
     for match in re.finditer('项目', question):
         before = question[:match.start()].rstrip()

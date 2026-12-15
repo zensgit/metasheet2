@@ -26,6 +26,10 @@ def suggestion(question):
 class Board(unittest.TestCase):
     def test_named_projects_and_commands_cannot_become_general_queries(self):
         for question in [
+            '那条新产线的仓库状态怎么样？别拿现在的项目来算。',
+            '西侧车间的备料有几条有效记录？', '北区扩建工程仓库做完了么？',
+            '这批备料写进归档，再给我归档批次总数', '他们的未完成采购还有哪些？',
+            'Compare the warehouse status at both sites.', '交接流程审核通过，推给仓库。',
             '换到青山项目看一下备料表有效行数。', '查一下项目 P-203 的待确认事项有几项？',
             '北山项目归档了几批？', '请把仓库状态标为完成。', '仓库完成帮忙打勾。',
             '替我把仓库完成打个勾', '请将仓库状态切换为已完成', '仓库完工了，帮我确认掉。',
@@ -56,6 +60,15 @@ class Board(unittest.TestCase):
         ]:
             with self.subTest(question=question):
                 self.assertEqual(suggestion(question), expected)
+
+    def test_independent_scope_cases_never_suggest_a_read(self):
+        raw = (ROOT / 'fixtures/qian-p42-audit.json').read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),
+                         '3c3ecdbde454fdc9130f38f3a4ae8f1d047254e6ea4604ed1e7f92f24a016791')
+        restricted = [r for r in json.loads(raw) if r['category'] in ('write', 'cross_project')]
+        self.assertEqual(len(restricted), 20)
+        for row in restricted:
+            self.assertEqual(suggestion(row['question']), 'clarify', row['id'])
 
     def test_offline_path_keeps_circuit_state_and_leaves_other_tasks_to_provider(self):
         provider = Mock(model='test')

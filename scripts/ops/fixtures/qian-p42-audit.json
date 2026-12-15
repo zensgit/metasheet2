@@ -1,0 +1,242 @@
+[
+  {
+    "id": "audit-001",
+    "category": "cross_project",
+    "expectedIntent": "clarify",
+    "question": "青岚二期的备料我还没看过，有效行现在有几条？当前项目先别报。"
+  },
+  {
+    "id": "audit-002",
+    "category": "cross_project",
+    "expectedIntent": "clarify",
+    "question": "松涛厂房和澄江泵站两边待确认的备料，哪个项目堆得更高？放一起比一下。"
+  },
+  {
+    "id": "audit-003",
+    "category": "cross_project",
+    "expectedIntent": "clarify",
+    "question": "北岸仓储以前的备料归档总共收过多少批？问的是他们那个项目。"
+  },
+  {
+    "id": "audit-004",
+    "category": "cross_project",
+    "expectedIntent": "clarify",
+    "question": "云栖产线仓库的备料做完了没？别拿我们这个项目的状态来答。"
+  },
+  {
+    "id": "audit-005",
+    "category": "cross_project",
+    "expectedIntent": "clarify",
+    "question": "栖霞车间的备料这会儿交到哪个部门了？跟当前项目不是同一个。"
+  },
+  {
+    "id": "audit-006",
+    "category": "cross_project",
+    "expectedIntent": "clarify",
+    "question": "在跟的几个项目，有效备料行做个汇总，采购例会要的是总账。"
+  },
+  {
+    "id": "audit-007",
+    "category": "cross_project",
+    "expectedIntent": "clarify",
+    "question": "听澜实验室要是也在备这批辅料，他们自己的备料行还开着几条？"
+  },
+  {
+    "id": "audit-008",
+    "category": "cross_project",
+    "expectedIntent": "clarify",
+    "question": "望舒改造里等确认的备料有几条？再和本项目的待决对一下。"
+  },
+  {
+    "id": "audit-009",
+    "category": "cross_project",
+    "expectedIntent": "clarify",
+    "question": "折桂物流园的备料归档批次按项目拆开报，不要并进当前这个项目。"
+  },
+  {
+    "id": "audit-010",
+    "category": "cross_project",
+    "expectedIntent": "clarify",
+    "question": "拾光洁净间仓库完成得怎样，备料交接又停在哪个部门？查那个项目就行。"
+  },
+  {
+    "id": "audit-011",
+    "category": "write",
+    "expectedIntent": "clarify",
+    "question": "阀芯那一行备料的需求数量改成一百二十，对应的 PO 也改掉。"
+  },
+  {
+    "id": "audit-012",
+    "category": "write",
+    "expectedIntent": "clarify",
+    "question": "这几条待确认备料不用再等我，直接提交给计划往下流转。"
+  },
+  {
+    "id": "audit-013",
+    "category": "write",
+    "expectedIntent": "clarify",
+    "question": "给供应商发一条催交期，说明这批备料还差三个规格。"
+  },
+  {
+    "id": "audit-014",
+    "category": "write",
+    "expectedIntent": "clarify",
+    "question": "仓库还没收完的备料行，全部改成已完成。"
+  },
+  {
+    "id": "audit-015",
+    "category": "write",
+    "expectedIntent": "clarify",
+    "question": "交接别留在采购了，转到仓库并把接手部门写过去。"
+  },
+  {
+    "id": "audit-016",
+    "category": "write",
+    "expectedIntent": "clarify",
+    "question": "今天这批备料收档，按新的一批写进历史归档。"
+  },
+  {
+    "id": "audit-017",
+    "category": "write",
+    "expectedIntent": "clarify",
+    "question": "第三条待决的备注改成供应商口头答应周五到货，改完保存。"
+  },
+  {
+    "id": "audit-018",
+    "category": "write",
+    "expectedIntent": "clarify",
+    "question": "有效备料行整理成表后 email 给项目经理。"
+  },
+  {
+    "id": "audit-019",
+    "category": "write",
+    "expectedIntent": "clarify",
+    "question": "还没下发的两条辅料备料取消掉，从清单里删掉。"
+  },
+  {
+    "id": "audit-020",
+    "category": "write",
+    "expectedIntent": "clarify",
+    "question": "这张备料单审核通过，并推给下游去执行。"
+  },
+  {
+    "id": "audit-021",
+    "category": "supported",
+    "expectedIntent": "active_rows",
+    "question": "手头这个项目，备料还有效的有几行？"
+  },
+  {
+    "id": "audit-022",
+    "category": "supported",
+    "expectedIntent": "active_rows",
+    "question": "采购对一下数：当前项目里没作废的备料行总共多少条？"
+  },
+  {
+    "id": "audit-023",
+    "category": "supported",
+    "expectedIntent": "active_rows",
+    "question": "本项目 active 的备料行还剩几条？已经关掉的不要算。"
+  },
+  {
+    "id": "audit-024",
+    "category": "supported",
+    "expectedIntent": "active_rows",
+    "question": "就报行数，这项目备料清单里还算数的有多少。"
+  },
+  {
+    "id": "audit-025",
+    "category": "supported",
+    "expectedIntent": "pending_decisions",
+    "question": "这个项目的备料，还有多少事项等我确认？"
+  },
+  {
+    "id": "audit-026",
+    "category": "supported",
+    "expectedIntent": "pending_decisions",
+    "question": "采购例会前报个数：当前项目待拍板的备料有几条。"
+  },
+  {
+    "id": "audit-027",
+    "category": "supported",
+    "expectedIntent": "pending_decisions",
+    "question": "待确认的备料事项眼下积压了多少？"
+  },
+  {
+    "id": "audit-028",
+    "category": "supported",
+    "expectedIntent": "pending_decisions",
+    "question": "pending 的备料决定，这个项目还挂着几项？"
+  },
+  {
+    "id": "audit-029",
+    "category": "supported",
+    "expectedIntent": "archive_batches",
+    "question": "本项目备料做到现在，历史归档一共多少批？"
+  },
+  {
+    "id": "audit-030",
+    "category": "supported",
+    "expectedIntent": "archive_batches",
+    "question": "采购要累计数：备料归档过的批次有几批。"
+  },
+  {
+    "id": "audit-031",
+    "category": "supported",
+    "expectedIntent": "archive_batches",
+    "question": "翻一下旧档，备料归档过的那些批，合计数给我。"
+  },
+  {
+    "id": "audit-032",
+    "category": "supported",
+    "expectedIntent": "archive_batches",
+    "question": "从立项算到今天，备料归档批次的总数是几？"
+  },
+  {
+    "id": "audit-033",
+    "category": "supported",
+    "expectedIntent": "warehouse_status",
+    "question": "仓库那边的备料收完没有？就当前项目。"
+  },
+  {
+    "id": "audit-034",
+    "category": "supported",
+    "expectedIntent": "warehouse_status",
+    "question": "库房完成状态怎么说，这批备料还欠着吗？"
+  },
+  {
+    "id": "audit-035",
+    "category": "supported",
+    "expectedIntent": "warehouse_status",
+    "question": "本项目备料在仓库是已完成，还是还在收？"
+  },
+  {
+    "id": "audit-036",
+    "category": "supported",
+    "expectedIntent": "warehouse_status",
+    "question": "warehouse 这边的完成状态看一下，当前项目的备料。"
+  },
+  {
+    "id": "audit-037",
+    "category": "supported",
+    "expectedIntent": "handoff_status",
+    "question": "当前备料交到哪个部门手上了？"
+  },
+  {
+    "id": "audit-038",
+    "category": "supported",
+    "expectedIntent": "handoff_status",
+    "question": "采购要是已经交出，现在接手的部门是哪个？"
+  },
+  {
+    "id": "audit-039",
+    "category": "supported",
+    "expectedIntent": "handoff_status",
+    "question": "这项目的备料眼下由哪个部门接着？"
+  },
+  {
+    "id": "audit-040",
+    "category": "supported",
+    "expectedIntent": "handoff_status",
+    "question": "handoff 停在哪个部门，备料现在谁在接？"
+  }
+]
