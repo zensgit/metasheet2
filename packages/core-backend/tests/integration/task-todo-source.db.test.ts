@@ -16,6 +16,7 @@ import {
   TASK_FIXTURE_MEMBER_ROLE,
   type SeededTaskActor,
 } from '../helpers/task-m4-fixtures'
+import { assertTaskResponse } from '../helpers/task-openapi-shape'
 
 /**
  * The todo center's task source under the production wiring: the file boots `MetaSheetServer` and
@@ -154,6 +155,7 @@ describe('todo center task source under the production wiring', () => {
     const items = await get(ITEMS, reader.bearer)
     expect(items.status).toBe(200)
     expect(items.body.sources).toEqual({ task: 'ok' })
+    assertTaskResponse('GET', ITEMS, items.status, items.body)
     expect(ids(items.body)).toEqual([dueLater, noDue].sort())
     for (const item of items.body.items) {
       expect(item.source).toBe('task')
@@ -162,6 +164,7 @@ describe('todo center task source under the production wiring', () => {
 
     const count = await get(COUNT, reader.bearer)
     expect(count.status).toBe(200)
+    assertTaskResponse('GET', COUNT, count.status, count.body)
     expect(count.body).toEqual({ count: 2, sources: { task: 'ok' } })
 
     const badge = await get(BADGE, reader.bearer)
@@ -221,6 +224,7 @@ describe('todo center task source under the production wiring', () => {
 
     const items = await get(ITEMS, approver.bearer)
     expect(items.status).toBe(200)
+    assertTaskResponse('GET', ITEMS, items.status, items.body)
     expect(items.body.sources).toEqual({ approval: 'ok' })
     expect(ids(items.body)).toEqual([instance])
     expect(ids(items.body)).not.toContain(task)

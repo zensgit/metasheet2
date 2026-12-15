@@ -777,6 +777,14 @@ export const TASKS_FMT_ZH = {
   subtaskProgress: (done: number, total: number): string => `子任务已完成 ${done}/${total}`,
   /** Detail page assignee row — `when` is the already-formatted viewer-local instant. */
   completedAt: (when: string): string => `已完成于 ${when}`,
+  /** Accessible name of the assignee remove button using the displayed person label. */
+  assigneeRemoveNamed: (name: string): string => `移除负责人「${name}」`,
+  /** Accessible name of the follower remove button using the displayed person label. */
+  followerRemoveNamed: (name: string): string => `移除关注人「${name}」`,
+  /** Accessible name of the comment edit button using the displayed author label. */
+  commentEditNamed: (name: string): string => `编辑「${name}」的评论`,
+  /** Accessible name of the comment delete button using the displayed author label. */
+  commentDeleteNamed: (name: string): string => `删除「${name}」的评论`,
   /** The nav badge's `aria-label` / `title` — `label` is the nav entry's own label. */
   badgeUnavailable: (label: string): string => `${label}(数据不可用)`,
   badgeLoading: (label: string): string => `${label}加载中`,
@@ -822,6 +830,14 @@ export type TasksFmt = typeof TASKS_FMT_ZH
 export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFmt[K]>) => string } = {
   subtaskProgress: (done, total) => `Subtasks completed ${done}/${total}`,
   completedAt: (when) => `Completed at ${when}`,
+  /** Accessible name of the assignee remove button using the displayed person label. */
+  assigneeRemoveNamed: (name) => `Remove assignee "${name}"`,
+  /** Accessible name of the follower remove button using the displayed person label. */
+  followerRemoveNamed: (name) => `Remove follower "${name}"`,
+  /** Accessible name of the comment edit button using the displayed author label. */
+  commentEditNamed: (name) => `Edit comment by "${name}"`,
+  /** Accessible name of the comment delete button using the displayed author label. */
+  commentDeleteNamed: (name) => `Delete comment by "${name}"`,
   badgeUnavailable: (label) => `${label} (data unavailable)`,
   badgeLoading: (label) => `${label} loading`,
   badgeOff: (label) => `${label} badge off`,
