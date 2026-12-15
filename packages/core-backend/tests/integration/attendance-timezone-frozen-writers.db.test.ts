@@ -7,7 +7,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { getObjectFieldId } from '../../src/multitable/provisioning'
 import { createOnlinePunchDbFixture, punchClock } from '../utils/attendance-online-punch-db'
+import { seedAuthoritativePrior } from '../utils/attendance-record-calculation-prior'
 
 if (!process.env.ATTENDANCE_TEST_DATABASE_URL) throw new Error('ATTENDANCE_TIMEZONE_FROZEN_WRITERS_REAL_DATABASE_REQUIRED')
 const requireCjs = createRequire(import.meta.url)
@@ -30,11 +32,12 @@ const FROZEN_CONFLICT = 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT'
 // Every case owns its own past work date, later than the previous case's, so the punch
 // seam clock only moves forward and no case touches another case's day. The result
 // edit window (180 days by default) is measured against the real clock. Zones without
-// DST only.
+// DST only. Twenty-one cases at six-day gaps, plus the health check's day+2 punch,
+// still fit in that window when the first day is 150 days ago.
 const today = new Date().toISOString().slice(0, 10)
 const shift = (date: string, days: number) => new Date(Date.parse(date + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10)
 const at = (date: string, time: string) => `${date}T${time}:00.000Z`
-let nextCaseDay = shift(today, -100)
+let nextCaseDay = shift(today, -150)
 function caseDay() { const day = nextCaseDay; nextCaseDay = shift(nextCaseDay, 6); return day }
 let holidayOffset = 30
 const caseIt = (name: string, fn: () => Promise<void>) => it(name, fn, 240_000)
@@ -480,6 +483,221 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     const request = (await live.pool.query('SELECT status FROM attendance_requests WHERE id=$1 AND org_id=$2', [requestId, live.orgId])).rows
     expect(request).toEqual([{ status: 'rejected' }])
     expect(await rows(employee.userId)).toEqual(before)
+  })
+
+  async function untokenedRequest(employee: { token: string }, day: string, body: Record<string, unknown>) {
+    punchClock.setOnlinePunchInstantForTests(at(day, '19:00'))
+    const created = await call('/api/attendance/requests', employee.token, {
+      orgId: live.orgId, workDate: day, reason: 'synthetic untokened frozen writer', operationId: randomUUID(),
+      ...body,
+    })
+    expect(created.status, created.raw).toBe(201)
+    const requestId = created.json.data.request.id as string
+    await live.pool.query("UPDATE attendance_requests SET metadata = metadata - 'timezoneContextV1' WHERE id=$1 AND org_id=$2", [requestId, live.orgId])
+    return requestId
+  }
+
+  async function fullRows(userId: string) {
+    const records = (await live.pool.query(
+      'SELECT * FROM attendance_records WHERE org_id=$1 AND user_id=$2 ORDER BY work_date, id',
+      [live.orgId, userId],
+    )).rows
+    const companions = (await live.pool.query(
+      'SELECT * FROM attendance_timezone_context_companions WHERE org_id=$1 AND user_id=$2 ORDER BY work_date, record_id',
+      [live.orgId, userId],
+    )).rows
+    return { records, companions }
+  }
+
+  async function calendarFacts(userId: string, day: string) {
+    const record = (await live.pool.query(
+      `SELECT timezone, status, is_workday, late_minutes, early_leave_minutes, work_minutes
+       FROM attendance_records WHERE org_id=$1 AND user_id=$2 AND work_date=$3::date`,
+      [live.orgId, userId, day],
+    )).rows[0]
+    return { record, companion: (await recordOn(userId, day)).companion }
+  }
+
+  caseIt('C14 untokened leave approval on a frozen day keeps the frozen zone', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    await freezeDay(employee, day)
+    const leaveType = await call('/api/attendance/leave-types', admin.token, {
+      orgId: live.orgId, name: 'frozen writer leave ' + randomUUID(), requiresApproval: true, paid: true,
+    })
+    expect(leaveType.status, leaveType.raw).toBe(201)
+    const requestId = await untokenedRequest(employee, day, {
+      requestType: 'leave', leaveTypeId: leaveType.json.data.id,
+      requestedInAt: at(day, '09:00'), requestedOutAt: at(day, '12:00'),
+    })
+    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
+    const approved = await call(`/api/attendance/requests/${requestId}/approve`, admin.token, { orgId: live.orgId })
+    expect(approved.status, approved.raw).toBe(200)
+    expect((await recordOn(employee.userId, day)).record?.timezone).toBe('UTC')
+    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
+  })
+
+  caseIt('C15 untokened overtime approval on a frozen day keeps the frozen zone', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    // Overtime approval refuses to freeze an anchor without one published shift.
+    // The shift is assigned before the punch, as in C5: the day still freezes in the policy zone.
+    const shift = await call('/api/attendance/shifts', admin.token, {
+      orgId: live.orgId, name: 'frozen writer shanghai shift ' + randomUUID(), timezone: 'Asia/Shanghai',
+      start_time: '09:00', end_time: '18:00', is_overnight: false, late_grace_minutes: 0,
+      early_grace_minutes: 0, rounding_minutes: 0, working_days: [0, 1, 2, 3, 4, 5, 6],
+    })
+    expect(shift.status, shift.raw).toBe(201)
+    const assigned = await call('/api/attendance/assignments', admin.token, {
+      orgId: live.orgId, userId: employee.userId, shiftId: String(shift.json.data.id),
+      startDate: day, endDate: day, isActive: true,
+    })
+    expect(assigned.status, assigned.raw).toBe(201)
+    const { companionZone } = await freezeDay(employee, day)
+    expect(companionZone).toBe('UTC')
+    const rule = await call('/api/attendance/overtime-rules', admin.token, {
+      orgId: live.orgId, name: 'frozen writer overtime ' + randomUUID(), minMinutes: 0, roundingMinutes: 1, requiresApproval: true,
+    })
+    expect(rule.status, rule.raw).toBe(201)
+    const requestId = await untokenedRequest(employee, day, {
+      requestType: 'overtime', overtimeRuleId: rule.json.data.id,
+      requestedInAt: at(day, '09:00'), requestedOutAt: at(day, '10:00'),
+    })
+    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
+    const approved = await call(`/api/attendance/requests/${requestId}/approve`, admin.token, { orgId: live.orgId })
+    expect(approved.status, approved.raw).toBe(200)
+    expect((await recordOn(employee.userId, day)).record?.timezone).toBe('UTC')
+    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
+  })
+
+  caseIt('C16 untokened missed_check_in approval on a frozen day keeps the frozen zone', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    await freezeDay(employee, day)
+    const requestId = await untokenedRequest(employee, day, {
+      requestType: 'missed_check_in', requestedInAt: at(day, '09:00'),
+    })
+    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
+    const approved = await call(`/api/attendance/requests/${requestId}/approve`, admin.token, { orgId: live.orgId })
+    expect(approved.status, approved.raw).toBe(200)
+    expect((await recordOn(employee.userId, day)).record?.timezone).toBe('UTC')
+    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
+  })
+
+  caseIt('C17 cancelling an untokened request on a frozen day leaves the frozen rows unchanged', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    await freezeDay(employee, day)
+    const requestId = await untokenedRequest(employee, day, {
+      requestType: 'time_correction', requestedInAt: at(day, '09:00'), requestedOutAt: at(day, '18:00'),
+    })
+    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
+    const before = await fullRows(employee.userId)
+    const cancelled = await call(`/api/attendance/requests/${requestId}/cancel`, employee.token, {
+      orgId: live.orgId, comment: 'synthetic frozen cancel',
+    })
+    expect(cancelled.status, cancelled.raw).toBe(200)
+    const request = (await live.pool.query('SELECT status FROM attendance_requests WHERE id=$1 AND org_id=$2', [requestId, live.orgId])).rows
+    expect(request).toEqual([{ status: 'cancelled' }])
+    expect(await fullRows(employee.userId)).toEqual(before)
+    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
+  })
+
+  caseIt('C18 cleaning-apply on a frozen day keeps the frozen zone', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    const { recordId } = await freezeDay(employee, day)
+    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
+    // The route's seed reads a completed calculation. A punched legacy day has none, so this
+    // copies the report-suite prior (shadow: the record's zone and projection owner stay put).
+    await seedAuthoritativePrior(live.pool, live.orgId, employee.userId, recordId, day, 'shadow')
+    await live.pool.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'attendance_admin') ON CONFLICT DO NOTHING", [admin.userId])
+    await live.pool.query("INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'multitable:write') ON CONFLICT DO NOTHING", [admin.userId])
+    await live.pool.query(`INSERT INTO user_namespace_admissions (user_id, namespace, enabled, source)
+      VALUES ($1, 'attendance', true, 'test_fixture') ON CONFLICT DO NOTHING`, [admin.userId])
+    await live.configure(admin.token, { attendanceMultitableCleaningPolicy: { enabled: true } })
+    try {
+      const catalog = await call('/api/attendance/report-fields/sync', admin.token, { orgId: live.orgId })
+      expect(catalog.status, catalog.raw).toBe(200)
+      const sync = await call('/api/attendance/report-records/sync', admin.token, {
+        orgId: live.orgId, userId: employee.userId, from: day, to: day,
+      })
+      expect(sync.status, sync.raw).toBe(200)
+      expect(sync.json.data.degraded, sync.raw).not.toBe(true)
+      const field = (code: string) => getObjectFieldId(live.orgId + ':attendance', 'attendance_report_records', code)
+      const projection = await live.pool.query<{ id: string, version: number }>(`UPDATE meta_records p
+        SET data = p.data || $3::jsonb, version = version + 1
+        FROM attendance_report_projection_anchors a
+        WHERE p.id = a.projection_record_id AND a.canonical_record_id = $1 AND a.org_id = $2
+        RETURNING p.id, p.version`, [recordId, live.orgId, JSON.stringify({
+        [field('cleaning_requested')]: true,
+        [field('cleaning_reason')]: 'synthetic frozen writer correction',
+      })])
+      expect(projection.rows, sync.raw).toHaveLength(1)
+      // The apply body is strict { expectedVersion }. The legacy report resolver reads orgId
+      // from the query, the same way the session-org suite selects an org.
+      const applied = await call(`/api/attendance/report-records/${projection.rows[0].id}/cleaning-apply?orgId=${live.orgId}`, admin.token, {
+        expectedVersion: Number(projection.rows[0].version),
+      })
+      expect(applied.status, applied.raw).toBe(200)
+      expect((await recordOn(employee.userId, day)).record?.timezone).toBe('UTC')
+      await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
+    } finally {
+      await live.configure(admin.token, { attendanceMultitableCleaningPolicy: { enabled: false } })
+    }
+  })
+
+  caseIt('C19 legacy import into a frozen day keeps the frozen zone', async () => {
+    const employee = await employeeUser()
+    const day = caseDay()
+    await freezeDay(employee, day)
+    await mustSaveDefault('Asia/Shanghai', at(day, '20:00'))
+    // 08:50Z-18:05Z is on time for 09:00-18:00 UTC and late for 09:00-18:00 Asia/Shanghai.
+    const imported = await call('/api/attendance/import', admin.token, {
+      orgId: live.orgId, userId: employee.userId, mode: 'override',
+      rows: [{ userId: employee.userId, workDate: day, fields: { firstInAt: at(day, '08:50'), lastOutAt: at(day, '18:05') } }],
+    })
+    expect(imported.status, imported.raw).toBe(200)
+    const { record } = await recordOn(employee.userId, day)
+    expect(record).toMatchObject({ timezone: 'UTC', status: 'normal' })
+    await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
+  })
+
+  caseIt('C20 import after a post-freeze holiday uses the current calendar and the frozen zone', async () => {
+    const employee = await employeeUser()
+    const frozenDay = caseDay()
+    const plainDay = shift(frozenDay, 1)
+    await freezeDay(employee, frozenDay)
+    await mustSaveDefault('Asia/Shanghai', at(frozenDay, '20:00'))
+    punchClock.setOnlinePunchInstantForTests(at(shift(plainDay, 1), '20:00'))
+    for (const date of [frozenDay, plainDay]) {
+      const holiday = await call('/api/attendance/holidays', admin.token, {
+        date, name: 'synthetic frozen calendar ' + date, isWorkingDay: false,
+      })
+      expect(holiday.status, holiday.raw).toBe(201)
+    }
+    // 09:00Z-18:00Z is a normal working day. A holiday makes both days off; only the zone differs.
+    const committed = await importCommit(employee.userId, [
+      { day: frozenDay, in: '09:00', out: '18:00' },
+      { day: plainDay, in: '09:00', out: '18:00' },
+    ])
+    expect(committed.status, committed.raw).toBe(200)
+    const frozen = await calendarFacts(employee.userId, frozenDay)
+    const plain = await calendarFacts(employee.userId, plainDay)
+    const calendar = (facts: Awaited<ReturnType<typeof calendarFacts>>) => ({
+      status: facts.record?.status,
+      workday: facts.record?.is_workday,
+      late: Number(facts.record?.late_minutes),
+      early: Number(facts.record?.early_leave_minutes),
+      work: Number(facts.record?.work_minutes),
+    })
+    expect(calendar(frozen)).toEqual(calendar(plain))
+    expect(calendar(frozen)).toMatchObject({ status: 'off', workday: false, late: 0, early: 0 })
+    expect(frozen.record?.timezone).toBe('UTC')
+    expect(frozen.companion?.timezone).toBe('UTC')
+    expect(plain.record?.timezone).toBe('Asia/Shanghai')
+    expect(plain.companion).toBeUndefined()
+    await expectHealthy(employee, frozenDay, 'UTC', 'Asia/Shanghai')
   })
 
   // Last: enabling the policy is org-wide and is not undone.
