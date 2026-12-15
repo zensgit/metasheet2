@@ -832,7 +832,11 @@ describeIfDatabase('W4C-3b P13 request operation routes (real plugin, real Postg
       body: { orgId: admin.orgId, name: 'Trip filer', requestType: 'business_trip', steps: [{ approverUserIds: [handler.userId] }] },
     })
     expect(flow.status, flow.raw).toBe(201)
+    // Final approval publishes a trip only if no shift straddles its start or end (ATTENDANCE_TRIP_PARTIAL_SHIFT).
+    // The seeded rule works 09:00-18:00 at home in UTC and at the Tokyo destination (00:00-09:00 UTC), so each
+    // trip runs from one UTC midnight to the next.
     const start = new Date(Date.now() + 1728000000)
+    start.setUTCHours(0, 0, 0, 0)
     const fileTrip = async (actor: { token: string }, subjectId: string, offsetDays: number) => {
       const begin = new Date(start.getTime() + offsetDays * 86400000)
       const trip = await requestJson(baseUrl + '/api/attendance/business-trip-requests', {
