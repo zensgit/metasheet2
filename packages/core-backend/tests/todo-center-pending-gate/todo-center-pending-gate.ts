@@ -166,6 +166,7 @@ import { poolManager } from '../../src/integration/db/connection-pool'
 // order (confirmed empirically: the local function wins), not a TypeScript-caught error (this file
 // is outside `tsconfig.json`'s `include` — `**/*.test.ts` only — so `tsc --noEmit` never sees it).
 import { pool as approvalServicePgPool } from '../../src/db/pg'
+import { buildApprovalCountsUpdatedPayload } from '../../src/services/approval-realtime'
 import { pendingSourceRegistry, type PendingItem } from '../../src/services/pending-source-registry'
 import { approvalPendingSource, APPROVAL_PENDING_SOURCE_NAME } from '../../src/services/approval-pending-source'
 import type { Pool } from 'pg'
@@ -1078,6 +1079,54 @@ describe('todo-center pending-query production-path gate (real DB, dedicated pro
   })
 
   describe('A0 — shared query golden values (?sourceSystem=all, the real badge/center request shape)', () => {
+    it('matches REST on push for direct, queue, handler, double seat and already read assignments', async () => {
+      const cases = [
+        { userId: v1.id, count: 1, unreadCount: 1 },
+        { userId: v6.id, permissions: [SOURCE_QUEUE_PERMISSION_CODE_CLASS_6], count: 1, unreadCount: 1 },
+        { userId: v8.id, count: 0, unreadCount: 0 },
+        { userId: v11.id, roles: [ROLE_NAME_CLASS_11], count: 1, unreadCount: 1 },
+        { userId: v12.id, count: 1, unreadCount: 0 },
+      ]
+      for (const { count, unreadCount, ...viewer } of cases) {
+        const token = await devToken(baseUrl, viewer.userId)
+        const { status, body } = await fetchPendingCount(baseUrl, token, 'all')
+        expect(status).toBe(200)
+        const counts = { count, unreadCount }
+        expect(body).toMatchObject(counts)
+        const payload = await buildApprovalCountsUpdatedPayload({ ...viewer, reason: 'assignment' })
+        expect(payload).toMatchObject(counts)
+        expect(payload?.countsBySourceSystem).toEqual({
+          all: counts, platform: counts, plm: { count: 0, unreadCount: 0 },
+        })
+      }
+    })
+
+    it('separates a read PLM item from an unread platform item for the same viewer', async () => {
+      const id = `todo-center-pending-gate-mixed-${suffix}`
+      const token = await devToken(baseUrl, v1.id)
+      await seedInstance({ ...instance1, id, sourceSystem: 'plm' })
+      try {
+        await seedAssignment({ instanceId: id, assignmentType: 'user', assigneeId: v1.id, nodeKey: SHARED_SEAT_NODE_KEY })
+        await seedApprovalRead(v1.id, id)
+        const expected = {
+          all: { count: 2, unreadCount: 1 },
+          platform: { count: 1, unreadCount: 1 },
+          plm: { count: 1, unreadCount: 0 },
+        }
+        for (const source of ['all', 'platform', 'plm'] as const) {
+          const { status, body } = await fetchPendingCount(baseUrl, token, source)
+          expect(status).toBe(200)
+          expect(body).toMatchObject(expected[source])
+        }
+        const payload = await buildApprovalCountsUpdatedPayload({ userId: v1.id, reason: 'mark-read' })
+        expect(payload?.countsBySourceSystem).toEqual(expected)
+      } finally {
+        await pool().query('DELETE FROM approval_reads WHERE instance_id = $1', [id])
+        await pool().query('DELETE FROM approval_assignments WHERE instance_id = $1', [id])
+        await pool().query('DELETE FROM approval_instances WHERE id = $1', [id])
+      }
+    })
+
     it('class ① — user seat, pending, published, non-handler node ⇒ count 1', async () => {
       const token = await devToken(baseUrl, v1.id)
       const me = await fetchMe(baseUrl, token)

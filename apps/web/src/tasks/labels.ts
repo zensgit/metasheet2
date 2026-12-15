@@ -103,6 +103,7 @@ export const TASKS_ZH = {
   // /tasks/:id — detail page chrome
   detailTitle: '任务详情',
   backToList: '返回任务列表',
+  backToTodos: '返回我的待办',
   detailNotFound: '未找到该任务',
   detailForbidden: '您没有权限查看此任务',
   detailLoadFailed: '加载任务详情失败，请稍后重试',
@@ -500,6 +501,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
 
   detailTitle: 'Task details',
   backToList: 'Back to task list',
+  backToTodos: 'Back to my to-dos',
   detailNotFound: 'Task not found',
   detailForbidden: 'You do not have permission to view this task',
   detailLoadFailed: 'Could not load the task details. Please try again later.',
@@ -777,6 +779,14 @@ export const TASKS_FMT_ZH = {
   subtaskProgress: (done: number, total: number): string => `子任务已完成 ${done}/${total}`,
   /** Detail page assignee row — `when` is the already-formatted viewer-local instant. */
   completedAt: (when: string): string => `已完成于 ${when}`,
+  /** Accessible name of the assignee remove button using the displayed person label. */
+  assigneeRemoveNamed: (name: string): string => `移除负责人「${name}」`,
+  /** Accessible name of the follower remove button using the displayed person label. */
+  followerRemoveNamed: (name: string): string => `移除关注人「${name}」`,
+  /** Accessible name of the comment edit button using the displayed author label. */
+  commentEditNamed: (name: string): string => `编辑「${name}」的评论`,
+  /** Accessible name of the comment delete button using the displayed author label. */
+  commentDeleteNamed: (name: string): string => `删除「${name}」的评论`,
   /** The nav badge's `aria-label` / `title` — `label` is the nav entry's own label. */
   badgeUnavailable: (label: string): string => `${label}(数据不可用)`,
   badgeLoading: (label: string): string => `${label}加载中`,
@@ -822,6 +832,14 @@ export type TasksFmt = typeof TASKS_FMT_ZH
 export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFmt[K]>) => string } = {
   subtaskProgress: (done, total) => `Subtasks completed ${done}/${total}`,
   completedAt: (when) => `Completed at ${when}`,
+  /** Accessible name of the assignee remove button using the displayed person label. */
+  assigneeRemoveNamed: (name) => `Remove assignee "${name}"`,
+  /** Accessible name of the follower remove button using the displayed person label. */
+  followerRemoveNamed: (name) => `Remove follower "${name}"`,
+  /** Accessible name of the comment edit button using the displayed author label. */
+  commentEditNamed: (name) => `Edit comment by "${name}"`,
+  /** Accessible name of the comment delete button using the displayed author label. */
+  commentDeleteNamed: (name) => `Delete comment by "${name}"`,
   badgeUnavailable: (label) => `${label} (data unavailable)`,
   badgeLoading: (label) => `${label} loading`,
   badgeOff: (label) => `${label} badge off`,

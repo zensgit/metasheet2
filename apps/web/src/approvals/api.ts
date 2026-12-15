@@ -5,6 +5,7 @@
  * Uses apiFetch/apiGet/apiPost from project utils.
  * Includes mock fallback for development when backend is not available.
  */
+import { todoSessionGuard } from '../todo/session'
 import { apiFetch, apiGet, apiPost, type ApiFetchOptions } from '../utils/api'
 import { useLocale } from '../composables/useLocale'
 import type {
@@ -1649,7 +1650,7 @@ export async function getPendingCount(
     return { count: fallback, unreadCount: fallback }
   }
   const qs = sourceSystem ? `?sourceSystem=${encodeURIComponent(sourceSystem)}` : ''
-  return apiGet(`/api/approvals/pending-count${qs}`)
+  return apiGet(`/api/approvals/pending-count${qs}`, { assertSession: todoSessionGuard() })
 }
 
 /**
