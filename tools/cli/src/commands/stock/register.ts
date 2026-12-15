@@ -1,4 +1,4 @@
-import type { Command } from 'commander'
+import { InvalidArgumentError, type Command } from 'commander'
 import type { StockCommandDeps } from '../../api/stock.js'
 import { executeStockHandoffList, executeStockHandoffStatus } from './handoff.js'
 import { executeStockQueueList } from './queue.js'
@@ -7,6 +7,13 @@ import { executeStockStatus } from './status.js'
 
 export interface StockRegistrationDeps extends StockCommandDeps {
   setExitCode: (code: number) => void
+}
+
+function snapshotIdOption(value: string, previous?: string): string {
+  if (previous !== undefined || value.startsWith('--')) {
+    throw new InvalidArgumentError('请为每个快照查询选项指定一个标识。')
+  }
+  return value
 }
 
 function outputDeps(command: Command, deps: StockRegistrationDeps): StockCommandDeps {
@@ -57,7 +64,7 @@ export function registerStockCommands(parent: Command, deps: StockRegistrationDe
   const snapshot = stock.command('snapshot').description('只读查看 BOM 快照批次。指定基线后才比较，零计数不是对账结论。')
   snapshot.command('list')
     .description('按业务项目 ID 列出快照批次。空列表只表示没有可列出的批次。')
-    .requiredOption('--project-id <id>', '业务项目 ID，不是项目号')
+    .requiredOption('--project-id <id>', '业务项目 ID，不是项目号', snapshotIdOption)
     .addHelpText('after', '\n示例\n  metasheet stock snapshot list --project-id demo-project --json\n')
     .action(async (options: { projectId: string }, command: Command) => {
       const exitCode = await executeStockSnapshotList(options, outputDeps(command, deps))
@@ -65,7 +72,7 @@ export function registerStockCommands(parent: Command, deps: StockRegistrationDe
     })
   snapshot.command('diff <batchId>')
     .description('比较当前批次和显式指定的基线。基线必须不同，且不读取逐行差异。')
-    .requiredOption('--base <baseId>', '基线批次 ID，必须与当前批次不同')
+    .requiredOption('--base <baseId>', '基线批次 ID，必须与当前批次不同', snapshotIdOption)
     .addHelpText('after', '\n示例\n  metasheet stock snapshot diff batch-002 --base batch-001 --json\n')
     .action(async (batchId: string, options: { base: string }, command: Command) => {
       const exitCode = await executeStockSnapshotDiff(

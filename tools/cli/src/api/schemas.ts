@@ -170,7 +170,7 @@ const snapshotBatchSummarySchema = z.object({
   snapshotVersion: changeCountSchema,
   lineCount: changeCountSchema,
   incomplete: z.boolean(),
-})
+}).refine((batch) => batch.lineCount > 0 || batch.incomplete)
 
 export const snapshotListResponseSchema = envelope(z.object({
   projectId: textSchema,

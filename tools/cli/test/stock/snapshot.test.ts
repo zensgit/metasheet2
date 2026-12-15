@@ -132,6 +132,7 @@ describe('stock snapshot commands', () => {
   it.each([
     ['stock', 'snapshot', 'diff', 'batch-002'],
     ['stock', 'snapshot', 'diff', 'batch-002', '--base', 'batch-002'],
+    ['stock', 'snapshot', 'diff', 'batch-002', '--base', 'batch-002', '--base', 'batch-001'],
     ['stock', 'snapshot', 'diff', '', '--base', 'batch-001'],
     ['stock', 'snapshot', 'diff', '..', '--base', 'batch-001'],
     ['stock', 'snapshot', 'diff', 'a/b', '--base', 'batch-001'],
