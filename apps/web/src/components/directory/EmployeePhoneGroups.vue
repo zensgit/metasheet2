@@ -1,6 +1,7 @@
 <template>
   <section class="groups">
     <p>个人例外优先。同一人命中多个范围或多条规则时，按最严格的方式显示。未命中规则才沿用企业默认。</p>
+    <p>部门和直属主管按本地目录的主部门判断。修改用户资料或花名册里的部门不会改变手机号权限。</p>
     <p v-if="catalog.unresolved" class="warning">有 {{ catalog.unresolved }} 处关系失效或无法确认。相关号码将隐藏，请核对本地目录。</p>
     <p v-if="!catalog.departments.length" class="warning">未找到可用的本地部门。请先核对组织目录和主部门。</p>
     <div class="toolbar">
