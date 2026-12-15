@@ -134,6 +134,10 @@ const syntheticPreviewRealDbStep = {
     + '  --reporter=verbose\n',
 }
 
+const phase5CacheStep = {
+  name: 'Run Phase 5 cache and required sample contracts',
+  run: 'node --test scripts/ops/phase5-cache-hit-rate-contract.test.mjs scripts/ops/phase5-required-samples-contract.test.mjs\n',
+}
 const directoryClientLintStep = {
   name: 'Run DingTalk directory client lint',
   if: "matrix.node-version == '20.x'",
@@ -178,6 +182,8 @@ const grantDbFiles = [
   'tests/integration/yjs-document-store.db.test.ts',
   'tests/integration/yjs-two-processes.db.test.ts',
   'tests/integration/user-access-protocol.db.test.ts',
+  // MO-A1a directory sources (own scratch database, all migrations).
+  'tests/integration/org-directory-sources.db.test.ts',
 ]
 
 function assertParallelWorkflow(doc) {
@@ -243,6 +249,10 @@ function assertParallelWorkflow(doc) {
         'Keep the synthetic integration preview real-DB step immediately after the original lane')
     }
     if (suite === 'unit') {
+      const installLogIndex = actual.findIndex(step => step.name === 'Upload install log on failure')
+      assert.ok(installLogIndex >= 0, 'Keep the unit install log step')
+      assert.deepEqual(actual.splice(installLogIndex + 1, 1), [phase5CacheStep],
+        'Run both Phase 5 contracts immediately after the install log step')
       const lintIndex = actual.findIndex(step => step.name === 'Run linting')
       assert.ok(lintIndex >= 0, 'Keep the original lint step')
       assert.deepEqual(actual.splice(lintIndex + 1, 1), [directoryClientLintStep],
@@ -884,6 +894,9 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(line) && step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, line + line) },
+    doc => { doc.jobs.unit.steps.find(step => step.name === phase5CacheStep.name).if = false },
+    doc => { doc.jobs.unit.steps.find(step => step.name === phase5CacheStep.name).run = 'node --test scripts/ops/phase5-cache-hit-rate-contract.test.mjs\n' },
+    doc => { doc.jobs.unit.steps.push(structuredClone(phase5CacheStep)) },
     doc => { const steps = doc.jobs.unit.steps; steps.splice(steps.findIndex(step => step.name === directoryClientLintStep.name), 1) },
     doc => { doc.jobs.unit.steps.find(step => step.name === directoryClientLintStep.name).run += ' || true' },
     doc => { doc.jobs.unit.steps.find(step => step.name === directoryClientLintStep.name).if = false },

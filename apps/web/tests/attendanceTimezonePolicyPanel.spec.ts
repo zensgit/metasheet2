@@ -56,7 +56,7 @@ describe('attendance timezone policy panel', () => {
     expect(send).toHaveBeenCalledTimes(1)
     expect(send).toHaveBeenCalledWith('/api/attendance/timezone-policy')
     expect(text(f.root, '[data-timezone-enabled]')).toBe('未启用')
-    expect(text(f.root, '[data-timezone-default]')).toBe('Asia/Singapore')
+    expect(text(f.root, '[data-timezone-default]')).toBe('+08:00 · Asia/Singapore')
     expect(f.root.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false)
   })
 

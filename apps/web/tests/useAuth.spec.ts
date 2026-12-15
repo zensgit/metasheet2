@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { installPermissionSnapshotRefresh, useAuth } from '../src/composables/useAuth'
 import { effectScope } from 'vue'
 import { getAuthPrincipalKey, onAuthPrincipalChange } from '../src/composables/authPrincipal'
+import { apiFetch, authHeaders } from '../src/utils/api'
 
 describe('useAuth', () => {
   const store: Record<string, string> = {}
@@ -1206,6 +1207,125 @@ describe('useAuth', () => {
         finish(okSession(['stock-prep:read']))
         await flush()
       }
+    })
+  })
+  describe('stored tenant hint', () => {
+    const tokenWith = (claims: Record<string, unknown>) =>
+      `header.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 600, ...claims }))}.signature`
+    const sessionResponse = (user: Record<string, unknown>) => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: { user: { permissions: [], ...user } } }),
+    })
+
+    beforeEach(() => {
+      vi.useRealTimers()
+    })
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      window.history.replaceState({}, '', '/')
+    })
+
+    // The x-tenant-id header of a password login request, built by the real apiFetch.
+    async function loginRequestTenant(): Promise<string | null> {
+      const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, statusText: 'OK' })
+      vi.stubGlobal('fetch', fetchMock)
+      await apiFetch('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ identifier: 'u-1', password: 'synthetic' }),
+        suppressUnauthorizedRedirect: true,
+      })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      return (fetchMock.mock.calls[0]?.[1]?.headers as Headers).get('x-tenant-id')
+    }
+
+    it('T1 a claimless sign-in drops a stale stored hint, so no builder and no later login request sends it', async () => {
+      store.tenantId = 'stale-org'
+      store.workspaceId = 'stale-org'
+      const auth = useAuth()
+      auth.setToken(tokenWith({ userId: 'u-1' }))
+      auth.primeSession({ success: true, data: { user: { id: 'u-1' } } })
+      expect(store.tenantId).toBeUndefined()
+      expect(store.workspaceId).toBeUndefined()
+      expect(auth.buildAuthHeaders()['x-tenant-id']).toBeUndefined()
+      expect(authHeaders()['x-tenant-id']).toBeUndefined()
+      expect(await loginRequestTenant()).toBeNull()
+    })
+
+    // Without a membership read the client cannot tell these from a stale hint; the server decides.
+    it.each([
+      ['an org chosen by a multi-org user', 'tenantId', 'org-a'],
+      ['a zero-membership default tenant', 'tenantId', 'default'],
+      ['a platform admin working in another org', 'tenantId', 'org-x'],
+      ['a hint stored only under workspaceId', 'workspaceId', 'org-w'],
+    ])('T2 keeps %s through refresh and priming of a claimless session, with one request', async (_label, key, value) => {
+      const auth = useAuth()
+      auth.setToken(tokenWith({ userId: 'u-2' }))
+      if (key === 'tenantId') {
+        store.tenantId = value
+        store.workspaceId = value
+      } else {
+        store.workspaceId = value
+      }
+      const before = { tenantId: store.tenantId, workspaceId: store.workspaceId }
+      const fetchMock = vi.fn().mockResolvedValue(sessionResponse({ id: 'u-2' }))
+      vi.stubGlobal('fetch', fetchMock)
+      expect((await auth.bootstrapSession(true)).ok).toBe(true)
+      auth.primeSession({ success: true, data: { user: { id: 'u-2' } } })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect({ tenantId: store.tenantId, workspaceId: store.workspaceId }).toEqual(before)
+      expect(auth.buildAuthHeaders()['x-tenant-id']).toBe(value)
+      expect(authHeaders()['x-tenant-id']).toBe(value)
+    })
+
+    // A tenantless user next to a claim-bearing token is ambiguous: a sparse sign-in response
+    // (DingTalk, forced password change), a membership read that failed, or a refused claim.
+    it.each([
+      ['the sign-in response user', 'prime'],
+      ['the session read', 'bootstrap'],
+    ])('T3 keeps the hint a claim-bearing token stored when %s carries no tenant', async (_label, path) => {
+      const auth = useAuth()
+      auth.setToken(tokenWith({ userId: 'u-1', tenantId: 'org-a' }))
+      expect(store.tenantId).toBe('org-a')
+      if (path === 'prime') {
+        auth.primeSession({ success: true, data: { user: { id: 'u-1' } } })
+      } else {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sessionResponse({ id: 'u-1' })))
+        expect((await auth.bootstrapSession(true)).ok).toBe(true)
+      }
+      expect(store.tenantId).toBe('org-a')
+      expect(store.workspaceId).toBe('org-a')
+      expect(auth.buildAuthHeaders()['x-tenant-id']).toBe('org-a')
+      expect(authHeaders()['x-tenant-id']).toBe('org-a')
+    })
+
+    it('T4 a verified tenant from the session read replaces a different stored hint', async () => {
+      const auth = useAuth()
+      auth.setToken(tokenWith({ userId: 'u-1', tenantId: 'org-a' }))
+      store.tenantId = 'stale-org'
+      store.workspaceId = 'stale-org'
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sessionResponse({ id: 'u-1', tenantId: 'org-a' })))
+      expect((await auth.bootstrapSession(true)).ok).toBe(true)
+      expect(store.tenantId).toBe('org-a')
+      expect(store.workspaceId).toBe('org-a')
+    })
+
+    it('T5 stores the URL hint when the sign-in token carries no tenant', () => {
+      window.history.replaceState({}, '', '/login?tenantId=org-a')
+      const auth = useAuth()
+      auth.setToken(tokenWith({ userId: 'u-2' }))
+      expect(store.tenantId).toBe('org-a')
+      expect(store.workspaceId).toBe('org-a')
+    })
+
+    it('T6 priming stores the tenant of the sign-in response user', () => {
+      const auth = useAuth()
+      auth.setToken(tokenWith({ userId: 'u-1' }))
+      auth.primeSession({ success: true, data: { user: { id: 'u-1', tenantId: 'org-a' } } })
+      expect(store.tenantId).toBe('org-a')
+      expect(store.workspaceId).toBe('org-a')
     })
   })
 })

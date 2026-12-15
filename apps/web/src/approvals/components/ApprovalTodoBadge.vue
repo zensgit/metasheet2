@@ -115,81 +115,14 @@
 // first" into this component's two-state shape, so the outgoing principal's number never lingers
 // for the width of the new read.
 //
-// NOW REPOINTED at `todo:counts-updated` (`useTodoCountsRealtime`, `../../todo/`) instead of
-// `approval:counts-updated` — the former is computed by `pendingSourceRegistry.countPendingForUser`,
-// the SAME function `getTodoCount()` above reads; the latter is computed by
-// `approval-realtime.ts`'s `computeApprovalPendingCounts`, a pre-existing, KNOWN-DIVERGENT second
-// copy of the pending predicate (missing the handler-node exclusion) — subscribing to both would
-// re-admit that divergence into the rendered number. `handleCountsUpdated` reuses `applyResult()`
-// (the SAME function `refresh()` calls) rather than inventing its own degraded/unavailable check,
-// per the file-level "does NOT自行判断可见性" note above — the earlier version of this handler set
-// `isUnavailable.value = false` unconditionally, which was itself a second, divergent judgment.
-//
-// PARTIALLY covered by a session guard, one gap left open and re-attributed correctly (the prior
-// note here blamed "the realtime trigger point" — that unit is done now, and was never actually
-// where this gap lives): `useTodoCountsRealtime`'s socket connects with the token read ONCE, at
-// `ensureSocket()` time, and is never reconnected on an auth transition — only torn down on
-// unmount. `handleCountsUpdated` below checks a local `acceptPushes` flag before painting.
-// `acceptPushes` is NOT a live re-check of `hasSession()` at push time — most of this file's own
-// tests never set an `auth_token` at all, and a live check would drop every push in every test that
-// doesn't (a push arriving is not itself evidence of who is signed in). Instead it mirrors the
-// REST re-read's OWN timing: the listener's deferred microtask below (the same one that decides
-// whether to call `refresh()`) is the ONE place a transition's outcome — session remains, or not —
-// is actually resolved, so that is where `acceptPushes` is set. This closes the SIGN-OUT half (a
-// push landing on the still-open socket after a CONFIRMED sign-out is dropped, matching the
-// listener's own synchronous zeroing — see the E3 test). The ORG-SWITCH half remains open:
-// `onAuthPrincipalChange` DOES fire on a switch (see the corrected wiring note above), so the
-// microtask explicitly sets `acceptPushes = true` (a session remains) rather than merely leaving it
-// at its prior value — but the socket itself is never reconnected, so a push landing on the still-
-// open socket afterward can still describe the departing principal's data. Closing that requires
-// reconnecting the socket itself (re-authenticating with the new token) on the SAME
-// `onAuthPrincipalChange` event this file already subscribes to for the REST half — a change to
-// this composable's own connection lifecycle, not to the backend query, and a separate, larger unit
-// than this commit.
-//
-// CHECKED (fix round 4, gate `impl-gate-B2-round1-20260918.md` P3-7 — this was previously left as
-// an open question, not asserted either way; it is now): `todo:counts-updated`'s room is
-// per-user only, NOT per-org (`buildAuthenticatedUserRoom(userId)` returns the room name
-// "auth-user:" followed by the raw userId, `CollabService.ts:8-10` — no tenant/org component). But the deeper
-// reason a stale push here is harmless is that the COUNT ITSELF has no org dimension to be stale
-// about, at any layer this pipeline touches:
-//   grep -n 'tenant\|org' packages/core-backend/src/services/approval-pending-query.ts   → 0 hits
-// the shared SQL both `GET /api/todo/count` and this push read never filters or groups by
-// tenant/org. Every `PendingViewer`/`ApprovalPendingViewer` built on the way there
-// (`routes/todo.ts`'s `resolveTodoViewer`, `pending-source-registry.ts`,
-// `approval-pending-source.ts`'s `toApprovalPendingViewer`) carries only
-// `{ actorId, roles, permissions }` — no tenant field exists to plumb through even if the query
-// wanted one. THIS ALONE is enough for the conclusion below, independent of whether roles/
-// permissions themselves happen to vary by org.
-// Two more pieces, checked rather than assumed, that additionally rule out an org-varying
-// `roles`/`permissions` INPUT to that query: (a) the org-switch endpoint itself
-// (`routes/auth.ts`'s `POST /auth/session-org`) does not recompute them for the new org — its
-// `tokenUser` is built as `{ ...user, tenantId: chosen }`, carrying the SAME `user.roles`/
-// `user.permissions` forward, changing only `tenantId` — but that only proves THIS ONE TRANSITION
-// doesn't change them, not that they are org-invariant in general; so (b) the production
-// resolution path every authenticated request goes through (`AuthService.verifyToken` →
-// `getUserById(userId)`, a `WHERE id = $1` query with no tenant condition, → `resolveRbacProfile`
-// → `isAdmin(userId)`/`listUserPermissions(userId)` in `rbac/service.ts`) has NO tenant parameter
-// anywhere in that chain's signatures — not "this switch happened not to change it", but there is
-// no tenant input for it to vary BY, for any request, not only the one right after a switch.
-// So for one signed-in user, this query returns the IDENTICAL number regardless of which org's
-// token is currently active — there is no per-org value for a push (or a REST re-read) to be
-// stale RELATIVE TO. A push landing on the still-open socket after an org switch is therefore not
-// a wrong-org leak; it is the same org-invariant count the REST re-read would also return, before
-// and after the switch.
-// PRE-EXISTING, not introduced or worsened here: `approval:counts-updated` (`approval-realtime.ts`)
-// reads the SAME query shape through the SAME room-building function and has always had this
-// property. Whether "the todo/approval count spans every org a user belongs to, not just the
-// currently-active one" is the right product behavior is a separate question this gap does not
-// answer either way — orthogonal to P3-7, which was only about whether a STALE push could describe
-// a DIFFERENT org's data than a fresh one would (it cannot, because there is no such difference).
-// The socket-reconnection gap two paragraphs up remains open regardless of this finding — it is
-// about which TOKEN authenticates the connection, not about what the query returns.
+// A background publisher may not have the viewer's queue permissions. Treat its frame
+// only as an invalidation. Fetch with the current token, just as on initial mount.
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { getTodoCount, isTodoResponseDegraded, type TodoCountResponse } from '../../todo/api'
 import { useLocale } from '../../composables/useLocale'
-import { getAuthPrincipalKey, onAuthPrincipalChange } from '../../composables/authPrincipal'
-import { useTodoCountsRealtime, type TodoCountsUpdatedPayload } from '../../todo/useTodoCountsRealtime'
+import { getAuthPrincipalKey, readAuthSessionSignature } from '../../composables/authPrincipal'
+import { onTodoSessionChange } from '../../todo/session'
+import { useTodoCountsRealtime } from '../../todo/useTodoCountsRealtime'
 
 function hasSession(): boolean {
   try {
@@ -249,15 +182,8 @@ const displayCount = computed(() => (
 // below, NOT re-derived from live storage at push time.
 let acceptPushes = true
 
-// `todo:counts-updated` carries the SAME shape `getTodoCount()` resolves to (`{ count, sources,
-// degraded? }`), so the push path reuses `applyResult()` verbatim instead of a second judgment —
-// see the file-level note above for why that matters and what the prior handler got wrong.
-function handleCountsUpdated(payload: TodoCountsUpdatedPayload): void {
-  // A push that lands on this still-open socket after a CONFIRMED sign-out must not repaint —
-  // there is no principal left for it to describe, and the listener below has already zeroed the
-  // rendered state.
-  if (!acceptPushes) return
-  applyResult(payload)
+function handleCountsUpdated(): void {
+  if (acceptPushes && !disposed) void refresh()
 }
 
 // P1b round 2, item (3): this component lives in the APP SHELL, so a throw here takes the whole
@@ -284,15 +210,18 @@ let disposed = false
 async function refresh(): Promise<void> {
   generation += 1
   const mine = generation
+  const signature = readAuthSessionSignature()
+  if (signature === 'invalid') return
+  const current = () => !disposed && mine === generation && signature === readAuthSessionSignature()
   try {
     // This badge counts approvals only, whatever other sources the viewer's todo center lists.
     const result = await getTodoCount({ sources: ['approval'] })
     // Superseded by a later refresh — either a fresh call, or the transition listener's own bump
     // — says nothing about the principal this badge now represents.
-    if (mine !== generation) return
+    if (!current()) return
     applyResult(result)
   } catch {
-    if (mine !== generation) return
+    if (!current()) return
     // 判据 B: a failed read is exactly as untrustworthy as a `degraded: true` response — both
     // must render the discriminable "不可用" state, NOT the same "0" an empty list renders as.
     // (The prior badge collapsed this to `applyCount(0)`, which is indistinguishable from
@@ -302,11 +231,12 @@ async function refresh(): Promise<void> {
   }
 }
 
-const unsubscribeAuthPrincipal = onAuthPrincipalChange(() => {
+const unsubscribeAuthPrincipal = onTodoSessionChange(() => {
   // Retire the outgoing principal's read in flight SYNCHRONOUSLY, before anything about the new
   // principal is decided — a sign-out issues no read of its own below, so without this bump
   // nothing would ever supersede a read still in flight from before the transition.
   generation += 1
+  acceptPushes = false
   // The outgoing principal's number must not linger on screen for the width of the new read.
   pendingCount.value = 0
   isUnavailable.value = false

@@ -46,6 +46,7 @@ on:
     # The `paths` filter keeps it off unrelated PRs.
     paths:
       - 'packages/core-backend/src/services/approval-pending-query.ts'
+      - 'packages/core-backend/src/services/approval-realtime.ts'
       - 'packages/core-backend/src/services/approval-pending-source.ts'
       - 'packages/core-backend/src/services/handler-pending-query.ts'
       - 'packages/core-backend/src/services/handler-pending-source.ts'
@@ -80,6 +81,7 @@ on:
     branches: [main]
     paths:
       - 'packages/core-backend/src/services/approval-pending-query.ts'
+      - 'packages/core-backend/src/services/approval-realtime.ts'
       - 'packages/core-backend/src/services/approval-pending-source.ts'
       - 'packages/core-backend/src/services/handler-pending-query.ts'
       - 'packages/core-backend/src/services/handler-pending-source.ts'

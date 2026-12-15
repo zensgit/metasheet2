@@ -11,7 +11,7 @@
       <dt>{{ tr('Multiple timezones', '多时区') }}</dt>
       <dd data-timezone-enabled>{{ policy.enabled ? tr('Enabled', '已启用') : tr('Disabled', '未启用') }}</dd>
       <dt>{{ tr('System default timezone', '系统默认时区') }}</dt>
-      <dd data-timezone-default>{{ policy.systemDefault.timezone }}</dd>
+      <dd data-timezone-default>{{ systemDefaultLabel }}</dd>
     </dl>
     <p v-if="status === 'ready' && policy && !policy.enabled">
       {{ tr('When disabled, attendance uses the system default timezone.', '未启用多时区时，考勤使用系统默认时区。') }}
@@ -45,10 +45,13 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { apiFetch } from '../../utils/api'
+import { useLocale } from '../../composables/useLocale'
 import { useAttendanceSessionGuard } from '../../composables/useAttendanceSessionGuard'
 import { attendanceTimezoneErrorMessage } from './attendanceTimezoneError'
+import { formatTimezoneOptionLabel } from './attendanceTimezones'
 
 const props = defineProps<{ tr: (en: string, zh: string) => string }>()
+const { isZh } = useLocale()
 // Fired once a policy write is confirmed, so hosts can drop reads made under the old policy.
 const emit = defineEmits<{ saved: [] }>()
 
@@ -62,6 +65,10 @@ const guard = useAttendanceSessionGuard()
 const fetch = guard.wrapFetch(apiFetch)
 const status = ref<'idle' | 'loading' | 'ready' | 'error' | 'unavailable'>('idle')
 const policy = ref<TimezonePolicy | null>(null)
+const systemDefaultLabel = computed(() => {
+  const zone = policy.value?.systemDefault.timezone
+  return zone ? formatTimezoneOptionLabel(zone, new Date(), isZh.value ? 'zh' : 'en') : ''
+})
 interface TimezoneImpact {
   currentVersion: number
   proposedEnabled: boolean
