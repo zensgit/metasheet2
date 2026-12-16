@@ -698,6 +698,68 @@ describe('useAttendanceAdminImportWorkflow', () => {
     expect(setStatus).toHaveBeenCalledWith('Imported 2 rows. (processed=2, failed=0, elapsedMs=0)', 'info', undefined)
   })
 
+  it.each([
+    {
+      label: 'records changed before apply, no stored error',
+      job: { error: null, executionReasonCode: 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED' },
+      message: 'Some attendance records changed while this import was being applied (for example a punch, an approval, or a day\'s timezone being frozen). Nothing was written. Preview the file again, then import. If this message appears again, ask an attendance administrator.',
+    },
+    {
+      label: 'another reason, no stored error',
+      job: { error: null, executionReasonCode: 'SEGMENT_CALCULATION_SUSPENDED' },
+      message: 'Import job failed',
+    },
+    {
+      label: 'records changed before apply, stored error',
+      job: { error: 'stored job error', executionReasonCode: 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED' },
+      message: 'stored job error',
+    },
+  ])('a failed async import job reports its failure ($label)', async ({ job, message }) => {
+    const { workflow, setStatusFromError } = createWorkflow({
+      readImportDebugOptions: () => ({
+        forceUploadCsv: false,
+        forceAsyncImport: true,
+        forceTimeoutOnce: false,
+        pollIntervalMs: 1,
+        pollTimeoutMs: null,
+      }),
+      apiFetch: vi.fn(async (input: string, init?: RequestInit) => {
+        const url = String(input)
+        if (url === '/api/attendance/import/prepare') {
+          return jsonResponse(200, {
+            ok: true,
+            data: { commitToken: 'token-1', expiresAt: '2099-01-01T00:00:00.000Z' },
+          })
+        }
+        if (url === '/api/attendance/import/commit-async' && init?.method === 'POST') {
+          return jsonResponse(200, {
+            ok: true,
+            data: { job: { id: 'job-1', status: 'queued', kind: 'commit', progress: 0, total: 1 } },
+          })
+        }
+        if (url === '/api/attendance/import/jobs/job-1') {
+          return jsonResponse(200, {
+            ok: true,
+            data: { id: 'job-1', status: 'failed', kind: 'commit', progress: 0, total: 1, ...job },
+          })
+        }
+        throw new Error(`Unexpected request: ${url}`)
+      }),
+    })
+
+    workflow.importForm.payload = JSON.stringify({
+      source: 'manual',
+      rows: [{ userId: 'u-1', workDate: '2026-03-11' }],
+    })
+
+    await workflow.runImport()
+
+    expect(setStatusFromError).toHaveBeenCalledTimes(1)
+    const [error, , context] = vi.mocked(setStatusFromError).mock.calls[0]
+    expect(error).toMatchObject({ code: 'IMPORT_JOB_FAILED', message })
+    expect(context).toBe('import-run')
+  })
+
   it('blocks a macro workbook (.xlsm) at selection: no apiFetch, actionable zh error, file not stored', async () => {
     const readFileText = vi.fn(async () => 'should-not-be-read')
     const { workflow, apiFetch, setStatus } = createWorkflow({

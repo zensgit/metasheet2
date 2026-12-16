@@ -11,6 +11,7 @@ import {
   buildAttendanceImportAttributionFreezeV1,
   buildAttendanceImportPolicySourceProofV1,
 } from '../../src/attendance/w4c3a-import-proof'
+import { AttendanceSyncImportError } from '../../src/attendance/w4c3a-sync-import-kernel'
 
 const require = createRequire(import.meta.url)
 const fsp = require('node:fs/promises')
@@ -2903,6 +2904,127 @@ describe('attendance UUID route validation', () => {
     }))
     expect(db.query.mock.calls.map(([query]) => typeof query === 'string' ? query : String((query as { text?: unknown })?.text ?? query))
       .some(sql => sql.includes('INSERT INTO attendance_records'))).toBe(false)
+  })
+
+  describe('import apply refused because records changed after prepare', () => {
+    const planChangedCode = 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED'
+
+    function answerPrepareQueries(db: Awaited<ReturnType<typeof createHarness>>['db']) {
+      db.query.mockImplementation(async (query: unknown, paramsArg: unknown[] = []) => {
+        const sql = typeof query === 'string' ? query : String((query as { text?: unknown })?.text ?? query)
+        const params = typeof query === 'string'
+          ? paramsArg
+          : ((query as { values?: unknown[] })?.values ?? paramsArg)
+        const rbac = rbacQueryResult(sql, params)
+        if (rbac !== undefined) return rbac
+        const identity = importIdentifierQueryResult(sql, params, importEmployeeId)
+        if (identity !== undefined) return identity
+        const actor = actorContextQueryResult(sql)
+        if (actor !== undefined) return actor
+        if (sql.includes('FROM attendance_scheduler_scopes')) return [schedulerScopeImportRow()]
+        if (sql.includes('SELECT DISTINCT group_id') && sql.includes('FROM attendance_group_members')) return []
+        if (sql.includes('SELECT DISTINCT m.schedule_group_id')) {
+          return [{ schedule_group_id: scheduleGroupId, department_ref: 'factory-1' }]
+        }
+        if (sql.includes('FROM attendance_rules')) return []
+        if (sql.includes('SELECT value FROM system_configs')) return []
+        if (sql.includes('SELECT name, code, rule_set_id FROM attendance_groups')) return []
+        if (sql.includes('SET LOCAL statement_timeout')) return []
+        if (sql.includes('FROM attendance_holidays')) return []
+        if (sql.includes('FROM attendance_shift_assignments')) return []
+        if (sql.includes('FROM attendance_timezone_context_companions')) return []
+        if (sql.includes('FROM attendance_rotation_assignments')) return []
+        if (sql.includes('FROM attendance_records') && sql.includes('last_out_at IS NULL')) return []
+        if (sql.includes('FROM attendance_requests') && sql.includes("request_type = 'overtime'")) return []
+        if (sql.includes('FROM attendance_records ar')) return []
+        if (sql.includes('FROM attendance_records WHERE user_id = $1')) return []
+        throw new Error(`unexpected query: ${sql}`)
+      })
+    }
+
+    it.each([
+      'POST /api/attendance/import/commit',
+      'POST /api/attendance/import',
+    ])('%s answers 409 with the code when core refuses the apply', async (key) => {
+      const commitSyncImportPlan = vi.fn(async () => {
+        throw new AttendanceSyncImportError(planChangedCode)
+      })
+      const { db, logger, routes } = await createHarness('false', commitSyncImportPlan)
+      answerPrepareQueries(db)
+
+      const res = await invokeRoute(routes, key, {
+        body: {
+          rows: [
+            {
+              userId: importEmployeeId,
+              workDate: '2026-06-10',
+              fields: {
+                firstInAt: '2026-06-10T09:00:00.000Z',
+                lastOutAt: '2026-06-10T18:00:00.000Z',
+              },
+            },
+          ],
+        },
+        user: { id: 'scheduler-1', orgId: 'default' },
+      })
+
+      expect(commitSyncImportPlan).toHaveBeenCalledTimes(1)
+      expect(res.statusCode).toBe(409)
+      expect(res.body).toEqual({ ok: false, error: { code: planChangedCode, message: planChangedCode } })
+      expect(logger.error).not.toHaveBeenCalled()
+    })
+
+    it('integration sync answers 409 with the code when core refuses the apply', async () => {
+      vi.stubEnv('DINGTALK_ALLOWED_CORP_IDS', '')
+      const instant = '2026-06-10T09:00:00Z'
+      const column = { column_vo: { id: 'in' }, column_vals: [{ date: instant, value: instant }] }
+      const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) =>
+        Response.json(init?.method === 'POST' ? { result: { column_vals: [column] } } : { access_token: importEmployeeId }))
+      try {
+        const integrationId = '00000000-0000-4000-8000-000000000424'
+        const commitSyncImportPlan = vi.fn(async () => {
+          throw new AttendanceSyncImportError(planChangedCode)
+        })
+        const { db, logger, routes } = await createHarness('false', commitSyncImportPlan)
+        answerPrepareQueries(db)
+        const answerPrepare = db.query.getMockImplementation()!
+        const runUpdates: unknown[][] = []
+        db.query.mockImplementation(async (query: unknown, paramsArg: unknown[] = []) => {
+          const sql = typeof query === 'string' ? query : String((query as { text?: unknown })?.text ?? query)
+          // The integration route is gated by the attendance:import grant.
+          if (sql.includes('FROM user_permissions') && paramsArg[1] === 'attendance:import') return [{ ok: 1 }]
+          if (sql.includes('FROM attendance_integrations')) return [{
+            id: integrationId, org_id: 'default', type: 'dingtalk', status: 'active',
+            config: {
+              appKey: integrationId, appSecret: integrationId, userIds: [importEmployeeId],
+              columnIds: ['in'], columns: [{ id: 'in', alias: 'firstInAt' }],
+              userMapKeyField: 'userId', userMapSourceFields: ['userId'],
+            },
+          }]
+          if (sql.includes('INSERT INTO attendance_integration_runs')) return [{ id: 'sync-run' }]
+          if (sql.includes('UPDATE attendance_integration_runs')) {
+            runUpdates.push(paramsArg)
+            return [{ id: 'sync-run' }]
+          }
+          return answerPrepare(query, paramsArg)
+        })
+
+        const res = await invokeRoute(routes, 'POST /api/attendance/integrations/:id/sync', {
+          params: { id: integrationId },
+          body: { from: '2026-06-10', to: '2026-06-10' },
+          user: { id: 'scheduler-1', orgId: 'default' },
+        })
+
+        expect(commitSyncImportPlan).toHaveBeenCalledTimes(1)
+        expect(res.statusCode).toBe(409)
+        expect(res.body).toEqual({ ok: false, error: { code: planChangedCode, message: planChangedCode } })
+        expect(runUpdates.length).toBeGreaterThan(0)
+        expect(logger.error).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllEnvs()
+        fetched.mockRestore()
+      }
+    })
   })
 
   it('rejects scoped import commit outside scheduler scope before token consumption or writes', async () => {

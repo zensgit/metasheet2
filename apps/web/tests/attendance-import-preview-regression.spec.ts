@@ -1407,4 +1407,134 @@ describe('Attendance import preview regression', () => {
       .find(node => node.textContent?.includes('Async preview job'))
     expect(jobCard?.textContent).toContain(`Error: ${copy}`)
   })
+
+  const planChangedCode = 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED'
+
+  // Literal pins: not derived from the helper under test.
+  function planChangedCopy(locale: string): string {
+    return locale === 'zh-CN'
+      ? '导入期间，部分考勤记录已被改动（例如有人打卡、审批通过，或某天的时区已冻结），本次导入没有写入任何数据。请重新预览后再导入；如再次出现，请联系考勤管理员。'
+      : 'Some attendance records changed while this import was being applied (for example a punch, an approval, or a day\'s timezone being frozen). Nothing was written. Preview the file again, then import. If this message appears again, ask an attendance administrator.'
+  }
+
+  function mockAsyncCommitJob(job: Record<string, unknown>) {
+    vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+      const url = String(path)
+      if (url.startsWith('/api/attendance/import/prepare')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: { commitToken: 'token-async-commit', expiresAt: '2099-01-01T00:00:00.000Z' },
+        })
+      }
+      if (url.startsWith('/api/attendance/import/commit-async')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: {
+            job: { id: 'job-commit', batchId: 'batch-commit', status: 'queued', progress: 0, total: 1, kind: 'commit' },
+          },
+        })
+      }
+      if (url.startsWith('/api/attendance/import/jobs/')) {
+        return jsonResponse(200, {
+          ok: true,
+          data: { id: 'job-commit', batchId: 'batch-commit', status: 'failed', progress: 0, total: 1, kind: 'commit', ...job },
+        })
+      }
+      return jsonResponse(200, { ok: true, data: { items: [], summary: null } })
+    })
+  }
+
+  async function runMergeImport(payload: Record<string, unknown>) {
+    app = createApp(AttendanceView, { mode: 'admin' })
+    const vm = app.mount(container!)
+    await flushUi(6)
+    const setupState = (vm as any).$?.setupState as Record<string, any>
+    setupState.importMode = 'merge'
+    setupState.importForm.payload = JSON.stringify(payload)
+    await flushUi(2)
+    findImportSection(container!, useLocale().locale.value).querySelector<HTMLButtonElement>('[data-import-run]')!.click()
+  }
+
+  it.each(['en', 'zh-CN'])('import commit: records-changed 409 shows the fixed sentence on the banner (%s)', async (locale) => {
+    const previousLocale = useLocale().locale.value
+    useLocale().setLocale(locale)
+    try {
+      const copy = planChangedCopy(locale)
+      vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+        const url = String(path)
+        if (url.startsWith('/api/attendance/import/prepare')) {
+          return jsonResponse(200, {
+            ok: true,
+            data: { commitToken: 'token-plan-changed', expiresAt: '2099-01-01T00:00:00.000Z' },
+          })
+        }
+        if (url.startsWith('/api/attendance/import/commit')) {
+          return jsonResponse(409, { ok: false, error: { code: planChangedCode, message: planChangedCode } })
+        }
+        return jsonResponse(200, { ok: true, data: { items: [], summary: null } })
+      })
+
+      await runMergeImport({ source: 'manual', rows: [{ userId: 'user-1', workDate: '2026-03-01' }] })
+      await vi.waitFor(() => expect(container!.textContent).toContain(copy))
+      await flushUi()
+
+      const banner = container!.querySelector<HTMLElement>('.attendance__status-block--admin')!
+      expect(banner.querySelector('.attendance__status--error')?.textContent?.trim()).toBe(copy)
+      expect(banner.textContent).toContain(planChangedCode)
+      expect(banner.querySelector('button')?.textContent?.trim()).toBe(locale === 'zh-CN' ? '重试导入' : 'Retry import')
+      expect(banner.textContent).not.toContain(locale === 'zh-CN' ? '请刷新数据后重试。' : 'Refresh the data and try again.')
+    } finally {
+      useLocale().setLocale(previousLocale)
+    }
+  })
+
+  it.each(['en', 'zh-CN'])('async import job: a records-changed refusal shows the fixed sentence on the banner and job card (%s)', async (locale) => {
+    const previousLocale = useLocale().locale.value
+    useLocale().setLocale(locale)
+    try {
+      const copy = planChangedCopy(locale)
+      mockAsyncCommitJob({ error: null, executionReasonCode: planChangedCode })
+
+      await runMergeImport({ source: 'manual', csvFileId: 'csv-file-plan-changed' })
+      await vi.waitFor(() => expect(container!.textContent).toContain(copy))
+      await flushUi()
+
+      const banner = container!.querySelector<HTMLElement>('.attendance__status-block--admin')!
+      expect(banner.querySelector('.attendance__status--error')?.textContent?.trim()).toBe(copy)
+      expect(banner.textContent).toContain('IMPORT_JOB_FAILED')
+      expect(banner.textContent).toContain(locale === 'zh-CN'
+        ? '请先查看任务错误详情，再重试导入。'
+        : 'Inspect job error details, then retry import.')
+      expect(banner.querySelector('button')?.textContent?.trim()).toBe(locale === 'zh-CN' ? '重试导入' : 'Retry import')
+      const jobTitle = locale === 'zh-CN' ? '异步导入任务' : 'Async import job'
+      const errorLabel = locale === 'zh-CN' ? '错误' : 'Error'
+      const jobCard = Array.from(container!.querySelectorAll('.attendance__status'))
+        .find(node => node.querySelector('.attendance__requests-header span')?.textContent?.trim() === jobTitle)
+      expect(jobCard?.textContent).toContain(`${errorLabel}: ${copy}`)
+      expect(container!.textContent).not.toContain(locale === 'zh-CN' ? '导入任务失败' : 'Import job failed')
+    } finally {
+      useLocale().setLocale(previousLocale)
+    }
+  })
+
+  it.each([
+    { label: 'another reason, no stored error', job: { error: null, executionReasonCode: 'SEGMENT_CALCULATION_SUSPENDED' }, banner: 'Import job failed', card: null },
+    { label: 'records-changed reason, stored error', job: { error: 'Worker stopped unexpectedly', executionReasonCode: planChangedCode }, banner: 'Worker stopped unexpectedly', card: 'Error: Worker stopped unexpectedly' },
+  ])('async import job: other failures keep today\'s text ($label)', async ({ job, banner: bannerText, card }) => {
+    mockAsyncCommitJob(job)
+
+    await runMergeImport({ source: 'manual', csvFileId: 'csv-file-other-failure' })
+    await vi.waitFor(() => expect(container!.textContent).toContain(bannerText))
+    await flushUi()
+
+    const banner = container!.querySelector<HTMLElement>('.attendance__status-block--admin')!
+    expect(banner.querySelector('.attendance__status--error')?.textContent?.trim()).toBe(bannerText)
+    expect(banner.querySelector('button')?.textContent?.trim()).toBe('Retry import')
+    const jobCard = Array.from(container!.querySelectorAll('.attendance__status'))
+      .find(node => node.querySelector('.attendance__requests-header span')?.textContent?.trim() === 'Async import job')
+    expect(jobCard).toBeTruthy()
+    if (card) expect(jobCard?.textContent).toContain(card)
+    else expect(jobCard?.textContent).not.toContain('Error:')
+    expect(container!.textContent).not.toContain(planChangedCopy('en'))
+  })
 })
