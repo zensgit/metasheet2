@@ -2137,7 +2137,8 @@ export function useMultitableGrid(opts: {
   }
 
   async function patchRange(changes: RangeChange[]): Promise<PatchResult> {
-    const checkSession = captureWriteGuard()
+    const writeIdentity = readGridWriteIdentity()
+    const checkSession = captureWriteGuard(writeIdentity)
     if (rangePending || activeGridWrites) throw new Error('RANGE_BUSY')
     rangePending = true
     try {
@@ -2202,9 +2203,11 @@ export function useMultitableGrid(opts: {
             || Object.values(fieldMap).some(value => !Array.isArray(value)))))) {
         throw new Error('RANGE_INVALID')
       }
-      // A navigation or reload can replace rows while the atomic server write is pending.
-      if (opts.sheetId.value === sheetId && opts.viewId.value === viewId
-        && latestLoadRequestId === loadRequestId && rangeContextId === contextId) {
+      // A committed batch can outlive its submitter or the rows it targeted.
+      const sameContext = () => opts.sheetId.value === sheetId && opts.viewId.value === viewId
+        && latestLoadRequestId === loadRequestId && rangeContextId === contextId
+        && isWriteIdentityCurrent(writeIdentity)
+      if (sameContext()) {
         // Realtime may already have installed a newer revision for part of this batch.
         const liveVersions = new Map(rows.value.map(row => [row.id, row.version]))
         const superseded = new Set((result.updated ?? [])
@@ -2246,8 +2249,6 @@ export function useMultitableGrid(opts: {
         const refreshIds = [...new Set(capturedChanges.filter(change =>
           !superseded.has(change.recordId) && !scalarTypes.has(fieldsById.get(change.fieldId)!.type),
         ).map(change => change.recordId))]
-        const sameContext = () => opts.sheetId.value === sheetId && opts.viewId.value === viewId
-          && latestLoadRequestId === loadRequestId && rangeContextId === contextId
         let next = 0
         let refreshFailed = false
         await Promise.all(Array.from({ length: Math.min(4, refreshIds.length) }, async () => {
