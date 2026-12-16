@@ -68,6 +68,7 @@ const editing = ref<Person | null>(null), draft = ref('')
 const base = '/api/attendance-admin/roster'
 let open = false, applied = '', version = 0
 let session = readAuthSessionSignature()
+let pendingSave: Promise<Response> | undefined
 
 function toggle(e: Event) {
   notice.value = ''
@@ -86,10 +87,15 @@ function rosterRequest() {
 async function load() {
   version++
   const { current, assertSession } = rosterRequest()
-  saving.value = false
   editing.value = null
   loading.value = true
   loaded.value = false
+  if (pendingSave) {
+    // Closing invalidates the old response, but its write can still commit.
+    await pendingSave.catch(() => undefined)
+    if (!current()) return
+  }
+  saving.value = false
   const params = new URLSearchParams({ q: applied, page: String(page.value) })
   if (filter.value === 'none') params.set('unassigned','true')
   if (filter.value.startsWith('dept:')) params.set('department', filter.value.slice(5))
@@ -135,8 +141,12 @@ async function save() {
   if (!person || saving.value || !current()) return
   saving.value = true
   try {
-    const res = await apiFetch(base + '/' + encodeURIComponent(person.id) + '/department', {
+    const request = apiFetch(base + '/' + encodeURIComponent(person.id) + '/department', {
       assertSession, method: 'PUT', body: JSON.stringify({ expected: person.department, department: draft.value || null }),
+    })
+    pendingSave = request
+    const res = await request.finally(() => {
+      if (pendingSave === request) pendingSave = undefined
     })
     if (!current()) return
     notice.value = res.ok ? '正式部门已更新。' : res.status === 409 ? '资料已变更，请核对后再保存。' : '未保存，请核对当前权限及人员资料。'
@@ -147,6 +157,7 @@ async function save() {
 function switchSession() {
   const next = readAuthSessionSignature()
   if (session === next) return
+  pendingSave = undefined
   session = next; version++; items.value = []; groups.value = []; editing.value = null; loaded.value = false
   saving.value = false; keyword.value = applied = draft.value = notice.value = ''; filter.value = 'all'; page.value = 1
   if (open) void load()

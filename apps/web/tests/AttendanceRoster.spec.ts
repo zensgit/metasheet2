@@ -185,3 +185,91 @@ it('opens one editor immediately below the chosen row and returns focus to its b
     root.remove()
   }
 })
+
+it.each(['saved', 'invalidated', 'close', 'unmount', 'switch'])('waits for a pending department save across reopens: %s', async action => {
+  const fetch = vi.mocked(apiFetch).mockReset()
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  let finishSecond!: () => void
+  const second = new Promise<void>(resolve => { finishSecond = resolve })
+  let department = '生产'
+  fetch.mockImplementation(async (_url, options) => {
+    if (options?.method === 'PUT') {
+      const other = localStorage.getItem('auth_token') === 'second'
+      await (other ? second : pending)
+      department = other ? '装配' : '质检'
+      if (action === 'invalidated') options.assertSession!(new Headers())
+      return Response.json({ ok: true, data: { saved: true } })
+    }
+    const name = localStorage.getItem('auth_token') === 'second' ? '乙' : '甲'
+    return Response.json({ ok: true, data: {
+      items: [{ id: name, name, department, editable: true }], total: 1, pageSize: 30, groups: [],
+    } })
+  })
+  localStorage.setItem('auth_token', 'first')
+  const app = createApp(AttendanceRoster)
+  const root = document.createElement('div')
+  app.mount(root)
+  try {
+    const details = root.querySelector('details')!
+    const toggle = async () => {
+      const toggled = new Promise<void>(resolve => details.addEventListener('toggle', () => resolve(), { once: true }))
+      details.querySelector('summary')!.click()
+      await toggled
+      await nextTick()
+    }
+    await toggle()
+    await vi.waitFor(() => expect(root.querySelector('td')?.textContent).toBe('甲'))
+    const submit = async (value: string) => {
+      root.querySelector<HTMLButtonElement>('td button')!.click()
+      await nextTick()
+      const input = root.querySelector<HTMLInputElement>('input[list]')!
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+      input.form!.dispatchEvent(new Event('submit'))
+      await nextTick()
+    }
+    await submit('质检')
+    for (let i = 0; i < 4; i++) await toggle()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(details.open).toBe(true)
+    expect(root.querySelector('.person')).toBeNull()
+    expect(root.querySelector('select')!.disabled).toBe(true)
+    if (action === 'close') await toggle()
+    if (action === 'unmount') app.unmount()
+    if (action === 'switch') {
+      localStorage.setItem('auth_token', 'second')
+      window.dispatchEvent(new Event('storage'))
+      await vi.waitFor(() => expect(root.querySelector('td')?.textContent).toBe('乙'))
+      await submit('装配')
+    }
+    finish()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    if (action === 'switch') {
+      // The first save must not clear the second account's pending request.
+      await toggle()
+      await toggle()
+      expect(fetch).toHaveBeenCalledTimes(4)
+      expect(root.querySelector('.person')).toBeNull()
+      finishSecond()
+      await vi.waitFor(() => expect(root.querySelector('td')?.textContent).toBe('乙'))
+    }
+    const inactive = action === 'close' || action === 'unmount'
+    expect(fetch.mock.calls.map(([, options]) => options?.method ?? 'GET')).toEqual(
+      action === 'switch' ? ['GET', 'PUT', 'GET', 'PUT', 'GET']
+        : inactive ? ['GET', 'PUT'] : ['GET', 'PUT', 'GET'],
+    )
+    expect(root.querySelector('[role="status"]')).toBeNull()
+    if (!inactive) {
+      const switched = action === 'switch'
+      expect(root.querySelector('td')?.textContent).toBe(switched ? '乙' : '甲')
+      expect(root.querySelector('.person td:nth-child(4)')?.textContent).toContain(switched ? '装配' : '质检')
+      expect(root.querySelector('select')!.disabled).toBe(false)
+    }
+  } finally {
+    finish()
+    finishSecond()
+    if (root.hasChildNodes()) app.unmount()
+    localStorage.clear()
+  }
+})
