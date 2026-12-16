@@ -60,14 +60,18 @@
               <button>查找</button>
             </form>
             <div class="row">
-              <select v-model="viewerId" aria-label="预览对象">
+              <select v-model="viewerId" class="viewer-choice" aria-label="预览对象">
                 <option value="">{{ choices.length ? '选择同事预览，或仅查看统计' : '未找到同事，仅查看统计' }}</option>
                 <option v-for="person in choices" :key="person.id" :value="person.id">{{ labels.get(person.id) }}</option>
               </select>
               <button
                 v-if="scope === 'custom'" :disabled="!viewerId || rule.viewers.some(v => v.id === viewerId) || rule.viewers.length >= 100"
+                :aria-describedby="viewerId ? 'phone-viewer-summary' : undefined"
                 @click="rule.viewers.push({ id: viewerId, level: 'hidden' })">加入名单</button>
             </div>
+            <p v-if="viewerId" id="phone-viewer-summary" ref="viewerSummary" class="viewer-summary">
+              已选同事 · {{ labels.get(viewerId) }}
+            </p>
             <div v-if="pages > 1" class="row">
               <button :disabled="page === 1" @click="search(page - 1)">上一页</button>
               <span>{{ page }} / {{ pages }}</span>
@@ -135,6 +139,8 @@ const scope = ref<'inherit' | 'custom'>('inherit')
 const action = ref<'keep' | 'publish' | 'withdraw'>('keep')
 const phone = ref('')
 const viewerId = ref('')
+const viewerSummary = ref<HTMLElement>()
+watch(viewerId, () => viewerSummary.value?.scrollIntoView?.({ block: 'nearest' }), { flush: 'post' })
 const keyword = ref('')
 const choices = ref<Person[]>([])
 const labels = new Map<string, string>()
@@ -292,7 +298,8 @@ header { border-bottom: 1px solid #e2e8f0; }
 footer { justify-content: flex-end; border-top: 1px solid #e2e8f0; }
 .content { overflow-y: auto; padding: 0 22px 16px; }
 h2, h3, p { margin: 0; }
-header small, .preview p { overflow-wrap: anywhere; }
+.viewer-choice { overflow: hidden; text-overflow: ellipsis; }
+header small, .viewer-summary, .preview p { overflow-wrap: anywhere; }
 h2 { margin-top: 4px; font-size: 1.2rem; overflow-wrap: anywhere; }
 h3 { font-size: 1rem; margin-bottom: 10px; }
 small, p { color: #546780; font-weight: 400; line-height: 1.6; }
