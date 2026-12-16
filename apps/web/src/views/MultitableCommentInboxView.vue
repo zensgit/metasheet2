@@ -32,7 +32,7 @@
       <article v-for="item in inbox" :key="item.id" class="mt-comment-inbox__card" :class="{ 'mt-comment-inbox__card--unread': item.unread }">
         <div class="mt-comment-inbox__card-head">
           <div>
-            <strong>{{ item.authorName ?? item.authorId }}</strong>
+            <strong>{{ userNameLabel(item.authorName, item.authorId, isZh) }}</strong>
             <p class="mt-comment-inbox__meta">
               <span v-if="item.baseId" :title="item.baseId">Base {{ item.baseName ?? item.baseId }}</span>
               <span :title="resolveItemSheetId(item)">Sheet {{ item.sheetName ?? resolveItemSheetId(item) }}</span>
@@ -68,6 +68,8 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { useLocale } from '../composables/useLocale'
+import { userNameLabel } from '../shared/comments/utils/meta-comment-labels'
 import { useMultitableCommentInbox } from '../multitable/composables/useMultitableCommentInbox'
 import { useMultitableCommentInboxRealtime } from '../multitable/composables/useMultitableCommentInboxRealtime'
 import { multitableClient } from '../multitable/api/client'
@@ -76,6 +78,7 @@ import { formatBusinessTimestamp } from '../multitable/utils/business-timezone'
 import { AppRouteNames } from '../router/types'
 import { MtButton } from '../multitable/ui'
 
+const { isZh } = useLocale()
 const inboxState = useMultitableCommentInbox(multitableClient)
 const busyIds = ref<string[]>([])
 const openingId = ref<string | null>(null)

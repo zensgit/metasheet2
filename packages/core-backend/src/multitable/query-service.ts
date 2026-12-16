@@ -235,7 +235,7 @@ function toIsoString(value: unknown): string | null {
   return null
 }
 
-function injectSystemFieldValues(
+export function injectSystemFieldValues(
   data: Record<string, unknown>,
   row: any,
   fields: MultitableField[],

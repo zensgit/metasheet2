@@ -60,6 +60,29 @@ describe('useMultitableComments', () => {
     expect(state.comments.value[0].targetId).toBe('r1')
   })
 
+  it('keeps the reloaded comment when its create response arrives after the realtime read', async () => {
+    const scope = { containerId: 's1', targetId: 'r1' }
+    const created = {
+      ...scope, id: 'c2', authorId: 'u1', content: 'new', mentions: ['u2'], resolved: false, createdAt: '2026-01-02',
+    }
+    const reloaded = { ...created, content: 'edited', authorName: 'Sam', mentionLabels: { u2: 'Lee' } }
+    vi.spyOn(client, 'listComments')
+      .mockResolvedValueOnce({ comments: [] })
+      .mockResolvedValueOnce({ comments: [structuredClone(reloaded)] })
+    let finishCreate!: () => void
+    const pending = new Promise<void>((resolve) => { finishCreate = resolve })
+    vi.spyOn(client, 'createComment').mockReturnValue(pending.then(() => ({ comment: created })))
+
+    const state = useMultitableComments(client)
+    await state.loadComments(scope)
+    const saving = state.addComment({ ...scope, content: 'new', mentions: ['u2'] })
+    await state.loadComments(scope)
+    finishCreate()
+    await saving
+
+    expect(state.comments.value).toEqual([reloaded])
+  })
+
   it('passes targetFieldId when creating a comment from commentsScope', async () => {
     const newComment = { id: 'c3', containerId: 's1', targetId: 'r1', fieldId: 'fld_notes', mentions: [], authorId: 'u1', content: 'field note', resolved: false, createdAt: '2026-01-03' }
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true, data: { comment: newComment } }), { status: 200 }))

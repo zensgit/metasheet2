@@ -461,7 +461,9 @@ import { MultitableFormulaEngine } from '../multitable/formula-engine'
 import { FormulaEngine } from '../formula/engine'
 import { validateRecord, getDefaultValidationRules } from '../multitable/field-validation-engine'
 import type { FieldValidationConfig } from '../multitable/field-validation'
-import { assertRichLongTextToggleAllowed, BATCH1_FIELD_TYPES, coerceBatch1Value, withLayer2VisibilityKeys, isPersonSingleRecord, isRichLongTextProperty, normalizeMultiSelectValue, richLongTextToPlainText, validateLongTextValue, validatePersonValue } from '../multitable/field-codecs'
+import { assertRichLongTextToggleAllowed, BATCH1_FIELD_TYPES, coerceBatch1Value, withLayer2VisibilityKeys, isPersonSingleRecord, isRichLongTextProperty, isSystemFieldType, normalizeMultiSelectValue, richLongTextToPlainText, validateLongTextValue, validatePersonValue } from '../multitable/field-codecs'
+import { injectSystemFieldValues } from '../multitable/query-service'
+import { cellUserIds, loadCellUserNames, isActorField } from '../multitable/cell-user-names'
 import { assertLosslessFieldRetype, FieldRetypeNotLosslessError, FIELD_RETYPE_NOT_LOSSLESS_CODE } from '../multitable/field-retype-whitelist'
 import {
   canonicalFieldRetypeConvertPlanInput,
@@ -6914,6 +6916,28 @@ async function buildPersonSummaries(
     if (fieldMap.size > 0) result.set(row.id, fieldMap)
   }
   return result
+}
+
+async function buildReadPersonSummaries(
+  query: QueryFn,
+  rows: UniverMetaRecord[],
+  fields: UniverMetaField[],
+): Promise<Map<string, Map<string, PersonSummary[]>>> {
+  const summaries = await buildPersonSummaries(query, rows, fields.filter((field) => field.type === 'person'))
+  const actorFields = fields.filter(isActorField)
+  if (!actorFields.length) return summaries
+  const names = await loadCellUserNames(query, rows, actorFields)
+  for (const row of rows) {
+    for (const field of actorFields) {
+      const [id] = cellUserIds(row.data[field.id])
+      const display = names.get(id)
+      if (!display) continue
+      const byField = summaries.get(row.id) ?? new Map<string, PersonSummary[]>()
+      byField.set(field.id, [{ id, display }])
+      summaries.set(row.id, byField)
+    }
+  }
+  return summaries
 }
 
 /**
@@ -17909,7 +17933,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       let fields = visibleFields.filter((field) => fieldPermissions[field.id]?.visible !== false)
       // §2a.3 export taint-check (fail-closed) via the single CHOKEPOINT (maskStoredRecordFieldIds):
       // formula values are MATERIALIZED into meta_records.data, and this export path reads them RAW
-      // (no applyLookupRollup), so a formula over a lookup/rollup of an UNREADABLE foreign field would
+      // before computing lookups, so a formula over a lookup/rollup of an UNREADABLE foreign field would
       // leak the value. The chokepoint yields the taint-dropped allowed set; export additionally drops
       // the WHOLE formula column from the header `fields` list (consistent with field-level export
       // masking above), so re-derive `fields` from the masked set rather than mutating in place.
@@ -17973,10 +17997,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       // #4c follow-up: a LOOKUP column whose target field is a date-time exports each looked-up instant as the
       // target column's wall clock, not the raw ISO; #6204: a lookup of a `date` column exports each looked-up
-      // value as the `YYYY-MM-DD` day that column shows (same rule as the direct `date` export above). Lookups are
-      // computed on read (never materialized), so this map is filled only where the rows are hydrated through
-      // applyLookupRollup (the filtered branch below).
-      let exportLookupDateTimeZoneById = new Map<string, { zone: string; dateOnly: boolean }>()
+      // value as the `YYYY-MM-DD` day that column shows (same rule as the direct `date` export above).
       const projectRecord = (record: { data: Record<string, unknown> }): Array<string | number | boolean | null | undefined> => {
         const data = filterRecordDataByFieldIds(record.data, fieldIds)
         return fields.map((field) => {
@@ -18036,6 +18057,61 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       )
       const hasFilterOrSort = !!exportFilterInfo || exportSortRules.length > 0
 
+      const query = pool.query.bind(pool)
+      const linkFields = fields.filter((field) => field.type === 'link')
+      const attachmentFields = fields.filter((field) => field.type === 'attachment')
+      const userFields = fields.filter((field) => field.type === 'person' || isActorField(field))
+      const unknownUser = /^zh/i.test(req.get('accept-language') ?? '') ? '未知用户' : 'Unknown user'
+      // Resolve only the links used by this phase. A readable dependency can be hidden or unselected.
+      const linksFor = (columns: UniverMetaField[]) => {
+        const ids = new Set<string>()
+        for (const field of columns) {
+          if (field.type === 'link') ids.add(field.id)
+          const cfg = field.type === 'lookup' ? parseLookupFieldConfig(field.property)
+            : field.type === 'rollup' ? parseRollupFieldConfig(field.property) : null
+          if (cfg) ids.add(cfg.linkFieldId)
+        }
+        const links = visibleFields
+          .filter((field) => field.type === 'link' && ids.has(field.id) && filterSortFieldIds.has(field.id))
+          .map((field) => ({ fieldId: field.id, cfg: parseLinkFieldConfig(field.property) }))
+          .filter((entry): entry is RelationalLinkField => !!entry.cfg)
+        const compute = async (page: UniverMetaRecord[]) => {
+          const values = await loadLinkValuesByRecord(query, page.map((row) => row.id), links)
+          // Empty relational results are authoritative, including when stored data has stale IDs.
+          if (ids.size) {
+            for (const row of page) {
+              const byField = values.get(row.id) ?? new Map<string, string[]>()
+              for (const id of ids) if (!byField.has(id)) byField.set(id, [])
+              values.set(row.id, byField)
+            }
+          }
+          await applyLookupRollup(req, query, sheetId, columns, page, links, values)
+          return values
+        }
+        return { links, compute }
+      }
+      const output = linksFor(fields)
+      const selectedLinks = output.links.filter(({ fieldId }) => fieldIds.has(fieldId))
+      const exportLookupDateTimeZoneById = await resolveLookupDateTimeTargetZones(query, fields, output.links)
+      const hydrateExportPage = async (page: UniverMetaRecord[]) => {
+        if (!page.length) return
+        const links = await output.compute(page)
+        const titles = await buildLinkSummaries(req, query, sheetId, page, selectedLinks, links)
+        const files = await buildAttachmentSummaries(query, req, sheetId, page, attachmentFields)
+        const names = await loadCellUserNames(query, page, userFields)
+        for (const row of page) {
+          for (const { id } of linkFields) {
+            row.data[id] = (titles.get(row.id)?.get(id) ?? []).map((item) => item.display).filter(Boolean)
+          }
+          for (const { id } of attachmentFields) {
+            row.data[id] = (files.get(row.id)?.get(id) ?? []).filter((file) => file.filename !== file.id).map((file) => file.filename)
+          }
+          for (const { id } of userFields) {
+            row.data[id] = cellUserIds(row.data[id]).map((userId) => names.get(userId) ?? unknownUser)
+          }
+        }
+      }
+
       if (!hasFilterOrSort) {
         // No view filter/sort (or the only conditions were on masked fields) → keep #3003's full-sheet
         // cursor stream byte-identical: keyset-paginate the whole sheet up to XLSX_MAX_ROWS.
@@ -18047,8 +18123,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             cursor,
             limit: Math.min(5000, XLSX_MAX_ROWS - rows.length),
           })
-          for (const record of result.items) {
-            if (exportDeniedIds && exportDeniedIds.has(record.id)) continue
+          const page = exportDeniedIds ? result.items.filter((record) => !exportDeniedIds.has(record.id)) : result.items
+          await hydrateExportPage(page)
+          for (const record of page) {
             rows.push(projectRecord(record))
             if (rows.length >= XLSX_MAX_ROWS) {
               truncated = result.hasMore
@@ -18064,7 +18141,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // memory profile equals a filtered /view of the same sheet; the output stays bounded by
         // XLSX_MAX_ROWS. The masked projection (`projectRecord`) is reused unchanged afterward.
         const recordRes = await pool.query(
-          'SELECT id, version, data, created_at FROM meta_records WHERE sheet_id = $1 ORDER BY created_at ASC, id ASC',
+          `SELECT id, version, data, created_at${fields.some((field) => isSystemFieldType(field.type)) ? ', updated_at, created_by, modified_by' : ''} FROM meta_records WHERE sheet_id = $1 ORDER BY created_at ASC, id ASC`,
           [sheetId],
         )
         let all = (recordRes.rows as Array<{ id: unknown; version: unknown; data: unknown; created_at: unknown }>).map((r) => ({
@@ -18072,44 +18149,25 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           version: Number(r.version ?? 1),
           data: normalizeJson(r.data),
           createdAt: r.created_at as unknown,
+          source: r,
         }))
 
         // #18 row-level read-deny: drop denied records BEFORE filter/sort/cap so the filtered set, the
         // truncation flag, and the exported rows all exclude them (parity with the cursor branch).
         if (exportDeniedIds) all = all.filter((rec) => !exportDeniedIds.has(rec.id))
 
-        const relationalLinkFields = fields
-          .map((field) => (field.type === 'link' ? { fieldId: field.id, cfg: parseLinkFieldConfig(field.property) } : null))
-          .filter((value): value is { fieldId: string; cfg: LinkFieldConfig } => !!value && !!value.cfg)
-        const computedFieldIdSet = new Set(
-          visibleFields.filter((field) => field.type === 'lookup' || field.type === 'rollup').map((field) => field.id),
-        )
-        // Only materialize lookup/rollup when the filter OR sort actually references a computed field
-        // (same gate as /view's needsComputedFilterSort) — a scalar-only filtered export skips it.
-        const needsComputedFilterSort =
-          computedFieldIdSet.size > 0 &&
-          (exportSortRules.some((rule) => computedFieldIdSet.has(rule.fieldId)) ||
-            collectLeafConditions(exportFilterInfo).some((c) => computedFieldIdSet.has(c.fieldId)))
-        let linkValuesByRecord: Map<string, Map<string, string[]>> | null = null
-        if (needsComputedFilterSort && all.length > 0) {
-          linkValuesByRecord = await loadLinkValuesByRecord(pool.query.bind(pool), all.map((r) => r.id), relationalLinkFields)
-          await applyLookupRollup(req, pool.query.bind(pool), sheetId, fields, all, relationalLinkFields, linkValuesByRecord)
-          exportLookupDateTimeZoneById = await resolveLookupDateTimeTargetZones(pool.query.bind(pool), fields, relationalLinkFields)
-        }
-
-        // Link-FILTER materialization (parity with /view): a link condition matches on the linked
-        // records' PERMISSION-FILTERED display strings + ids from meta_links — never record.data — so a
-        // denied foreign link can neither match a value op nor leak its display. The summary map is used
-        // ONLY by the predicate below and then discarded (no new wire-egress channel).
-        const linkFilterFieldIds = new Set(
-          collectLeafConditions(exportFilterInfo).filter((c) => exportFieldTypeById.get(c.fieldId) === 'link').map((c) => c.fieldId),
-        )
-        const linkFilterFields = relationalLinkFields.filter((rl) => linkFilterFieldIds.has(rl.fieldId))
+        // Filtering and sorting depend on readable fields even when the download omits them.
+        const predicateIds = new Set(collectLeafConditions(exportFilterInfo).map((c) => c.fieldId))
+        const sortIds = new Set(exportSortRules.map((rule) => rule.fieldId))
+        const inputs = visibleFields.filter((field) => field.type === 'link' ? predicateIds.has(field.id)
+          : (field.type === 'lookup' || field.type === 'rollup') && (predicateIds.has(field.id) || sortIds.has(field.id)))
         let filterLinkValues: Map<string, Map<string, string[]>> | null = null
         let filterLinkSummaries: Map<string, Map<string, LinkedRecordSummary[]>> | null = null
-        if (linkFilterFields.length > 0 && all.length > 0) {
-          filterLinkValues = await loadLinkValuesByRecord(pool.query.bind(pool), all.map((r) => r.id), linkFilterFields)
-          filterLinkSummaries = await buildLinkSummaries(req, pool.query.bind(pool), sheetId, all, linkFilterFields, filterLinkValues)
+        if (inputs.length && all.length) {
+          const selection = linksFor(inputs)
+          filterLinkValues = await selection.compute(all)
+          const linkFilterFields = selection.links.filter(({ fieldId }) => predicateIds.has(fieldId))
+          filterLinkSummaries = await buildLinkSummaries(req, query, sheetId, all, linkFilterFields, filterLinkValues)
         }
 
         if (exportFilterInfo) {
@@ -18161,6 +18219,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // Cap the FILTERED set at XLSX_MAX_ROWS — truncation reflects the filtered count, not raw rows.
         truncated = all.length > XLSX_MAX_ROWS
         const capped = truncated ? all.slice(0, XLSX_MAX_ROWS) : all
+        for (const record of capped) record.data = injectSystemFieldValues(record.data, record.source, fields)
+        await hydrateExportPage(capped)
         for (const record of capped) rows.push(projectRecord(record))
       }
 
@@ -18848,10 +18908,21 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // Native person (人员) fields — distinct from link fields (legacy link-backed person is
       // `type='link'` and renders via linkSummaries; native person is `type='person'` and needs
       // personSummaries). Coexistence: a sheet may have both.
-      const personFields = visiblePropertyFields.filter((field) => field.type === 'person')
+      const personFields = visiblePropertyFields.filter((field) => field.type === 'person' || isActorField(field))
       const computedFieldIdSet = new Set(
         visiblePropertyFields.filter((f) => f.type === 'lookup' || f.type === 'rollup').map((f) => f.id),
       )
+
+      // Keep audit columns out of the wire record and out of search, filtering and sort keys.
+      const systemFields = fields.filter((field) => isSystemFieldType(field.type))
+      const auditColumns = systemFields.length ? ', updated_at, created_by, modified_by' : ''
+      const systemColumns = systemFields.length ? `, created_at${auditColumns}` : ''
+      const systemSources = new Map<string, Record<string, unknown>>()
+      const mapViewRow = (r: Record<string, unknown>): UniverMetaRecord => {
+        const id = String(r.id)
+        if (systemFields.length) systemSources.set(id, r)
+        return { id, version: Number(r.version ?? 1), data: normalizeJson(r.data), ...mapRecordLockState(r) }
+      }
 
       let rows: UniverMetaRecord[] = []
       let page: UniverMetaView['page'] | undefined
@@ -18878,7 +18949,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             const limitParamIndex = firstFieldParamIndex + searchableFieldIds.length
             const offsetParamIndex = limitParamIndex + 1
             const recordRes = await pool.query(
-              `SELECT id, version, data, locked, locked_by, locked_at, COUNT(*) OVER()::int AS total
+              `SELECT id, version, data, locked, locked_by, locked_at${systemColumns}, COUNT(*) OVER()::int AS total
                FROM meta_records
                WHERE ${selection.where} AND (${predicate})
                ORDER BY created_at ASC, id ASC
@@ -18886,12 +18957,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
               [...selection.params, searchLike, ...searchableFieldIds, limit, offset],
             )
 
-            rows = recordRes.rows.map((r: any) => ({
-              id: String(r.id),
-              version: Number(r.version ?? 1),
-              data: normalizeJson(r.data),
-              ...mapRecordLockState(r),
-            }))
+            rows = recordRes.rows.map(mapViewRow)
 
             let total = Number((recordRes.rows[0] as any)?.total ?? 0)
             if (rows.length === 0 && offset > 0) {
@@ -18906,23 +18972,18 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             page = { offset, limit, total, hasMore: offset + rows.length < total }
           } else {
             const recordRes = await pool.query(
-              `SELECT id, version, data, locked, locked_by, locked_at
+              `SELECT id, version, data, locked, locked_by, locked_at${systemColumns}
                FROM meta_records
                WHERE ${selection.where} AND (${predicate})
                ORDER BY created_at ASC, id ASC`,
               [...selection.params, searchLike, ...searchableFieldIds],
             )
 
-            rows = recordRes.rows.map((r: any) => ({
-              id: String(r.id),
-              version: Number(r.version ?? 1),
-              data: normalizeJson(r.data),
-              ...mapRecordLockState(r),
-            }))
+            rows = recordRes.rows.map(mapViewRow)
           }
         }
       } else if (hasInMemoryProcessing) {
-        const selectedRecordsSql = `SELECT id, version, data, created_at, locked, locked_by, locked_at FROM meta_records WHERE ${selection.where}`
+        const selectedRecordsSql = `SELECT id, version, data, created_at, locked, locked_by, locked_at${auditColumns} FROM meta_records WHERE ${selection.where}`
         const orderedRecordsSql = selectedRecordsSql + ' ORDER BY created_at ASC, id ASC'
         // View filters can need in-memory evaluation. Refuse before loading an unbounded sheet.
         let recordRes
@@ -18944,11 +19005,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         }
 
         let all = recordRes.rows.map((r: any) => ({
-          id: String(r.id),
-          version: Number(r.version ?? 1),
-          data: normalizeJson(r.data),
-          createdAt: (r as any).created_at as unknown,
-          lock: mapRecordLockState(r),
+          ...mapViewRow(r),
+          createdAt: r.created_at as unknown,
         }))
 
         const needsComputedFilterSort =
@@ -19052,12 +19110,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
         const total = sorted.length
         const paged = limit ? sorted.slice(offset, offset + limit) : sorted
-        rows = paged.map((r) => ({ id: r.id, version: r.version, data: r.data, ...r.lock }))
+        rows = paged.map(({ createdAt: _createdAt, ...record }) => record)
         if (limit) page = { offset, limit, total, hasMore: offset + rows.length < total }
       } else {
         if (limit) {
           const recordRes = await pool.query(
-            `SELECT id, version, data, locked, locked_by, locked_at, COUNT(*) OVER()::int AS total
+            `SELECT id, version, data, locked, locked_by, locked_at${systemColumns}, COUNT(*) OVER()::int AS total
              FROM meta_records
              WHERE ${selection.where}
              ORDER BY created_at ASC, id ASC
@@ -19065,12 +19123,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             [...selection.params, limit, offset],
           )
 
-          rows = recordRes.rows.map((r: any) => ({
-            id: String(r.id),
-            version: Number(r.version ?? 1),
-            data: normalizeJson(r.data),
-            ...mapRecordLockState(r),
-          }))
+          rows = recordRes.rows.map(mapViewRow)
 
           let total = Number((recordRes.rows[0] as any)?.total ?? 0)
           if (rows.length === 0 && offset > 0) {
@@ -19080,16 +19133,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           page = { offset, limit, total, hasMore: offset + rows.length < total }
         } else {
           const recordRes = await pool.query(
-            `SELECT id, version, data, locked, locked_by, locked_at FROM meta_records WHERE ${selection.where} ORDER BY created_at ASC, id ASC`,
+            `SELECT id, version, data, locked, locked_by, locked_at${systemColumns} FROM meta_records WHERE ${selection.where} ORDER BY created_at ASC, id ASC`,
             selection.params,
           )
 
-          rows = recordRes.rows.map((r: any) => ({
-            id: String(r.id),
-            version: Number(r.version ?? 1),
-            data: normalizeJson(r.data),
-            ...mapRecordLockState(r),
-          }))
+          rows = recordRes.rows.map(mapViewRow)
         }
       }
 
@@ -19178,6 +19226,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         })
       const plmDeleteBlockedIds = capabilities.canDeleteRecord ? plmRowDisplay.blockedIds : new Set<string>()
       for (const row of rows) {
+        row.data = injectSystemFieldValues(row.data, systemSources.get(row.id), systemFields)
         row.data = filterRecordDataByFieldIds(row.data, allowedFieldIds)
       }
       // SECURITY (record-level read leak): filter out records the user cannot read BEFORE building the
@@ -19292,7 +19341,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const personSummaries = personFields.length > 0
         ? filterRecordFieldSummaryMap(
             serializePersonSummaryMap(
-              await buildPersonSummaries(pool.query.bind(pool), rows, personFields),
+              await buildReadPersonSummaries(pool.query.bind(pool), rows, personFields),
             ),
             allowedFieldIds,
           )
@@ -20728,11 +20777,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       const recordRes = sheetId
         ? await pool.query(
-          'SELECT id, sheet_id, version, data, created_by, locked, locked_by, locked_at FROM meta_records WHERE id = $1 AND sheet_id = $2',
+          'SELECT id, sheet_id, version, data, created_by, modified_by, created_at, updated_at, locked, locked_by, locked_at FROM meta_records WHERE id = $1 AND sheet_id = $2',
           [recordId, sheetId],
         )
         : await pool.query(
-          'SELECT id, sheet_id, version, data, created_by, locked, locked_by, locked_at FROM meta_records WHERE id = $1',
+          'SELECT id, sheet_id, version, data, created_by, modified_by, created_at, updated_at, locked, locked_by, locked_at FROM meta_records WHERE id = $1',
           [recordId],
         )
       const row: any = recordRes.rows[0]
@@ -20790,6 +20839,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         visiblePropertyFields,
         new Set(visiblePropertyFields.filter((field) => securityFieldPermissions[field.id]?.visible !== false).map((field) => field.id)),
       )
+      record.data = injectSystemFieldValues(record.data, row, fields)
       record.data = filterRecordDataByFieldIds(record.data, allowedFieldIds)
       const linkSummaries = filterSingleRecordFieldSummaryMap(
         Object.fromEntries(
@@ -20813,11 +20863,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         : undefined
       // Native person (人员) display for the single-record drawer/form — same users-table join as the
       // grid view, masked through the SAME single-record layer-2∧3 composite as linkSummaries.
-      const personFieldsSingle = visiblePropertyFields.filter((field) => field.type === 'person')
+      const personFieldsSingle = visiblePropertyFields.filter((field) => field.type === 'person' || isActorField(field))
       const personSummaries = personFieldsSingle.length > 0
         ? filterSingleRecordFieldSummaryMap(
             serializePersonSummaryMap(
-              await buildPersonSummaries(pool.query.bind(pool), [record], personFieldsSingle),
+              await buildReadPersonSummaries(pool.query.bind(pool), [record], personFieldsSingle),
             )[record.id] ?? {},
             allowedFieldIds,
           )

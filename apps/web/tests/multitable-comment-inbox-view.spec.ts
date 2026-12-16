@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App } from 'vue'
+import { createApp, nextTick, type App } from 'vue'
+import { useLocale } from '../src/composables/useLocale'
 import MultitableCommentInboxView from '../src/views/MultitableCommentInboxView.vue'
 
 const apiFetchMock = vi.fn()
@@ -20,12 +21,6 @@ vi.mock('vue-router', async () => {
     }),
   }
 })
-
-vi.mock('../src/composables/useLocale', () => ({
-  useLocale: () => ({
-    isZh: ref(false),
-  }),
-}))
 
 vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({
@@ -73,6 +68,7 @@ describe('MultitableCommentInboxView', () => {
   let container: HTMLDivElement | null = null
 
   beforeEach(() => {
+    useLocale().setLocale('en')
     apiFetchMock.mockReset()
     pushSpy.mockReset()
     socketOnMock.mockReset()
@@ -156,9 +152,32 @@ describe('MultitableCommentInboxView', () => {
 
   afterEach(() => {
     if (app) app.unmount()
+    useLocale().setLocale('en')
     if (container) container.remove()
     app = null
     container = null
+  })
+
+  it('localizes missing inbox authors and keeps supplied names', async () => {
+    const comment = {
+      containerId: 'sheet_ops', targetId: 'rec_1', content: 'Review', createdAt: '2026-04-04T08:00:00.000Z',
+    }
+    const items = [
+      { ...comment, id: 'named', authorId: 'user_named', authorName: 'Reviewer' },
+      { ...comment, id: 'missing', authorId: 'user_missing' },
+    ]
+    apiFetchMock.mockReset()
+      .mockResolvedValueOnce(Response.json({ ok: true, data: { items, total: 2, limit: 50, offset: 0 } }))
+      .mockResolvedValueOnce(Response.json({ ok: true, data: { count: 0 } }))
+    app = createApp(MultitableCommentInboxView)
+    app.mount(container!)
+    const authors = () => Array.from(container!.querySelectorAll('.mt-comment-inbox__card-head strong'), el => el.textContent)
+    await flushUntil(() => authors().length === 2)
+    expect(authors()).toEqual(['Reviewer', 'Unknown user'])
+    useLocale().setLocale('zh-CN')
+    await nextTick()
+    expect(authors()).toEqual(['Reviewer', '未知用户'])
+    expect(container!.textContent).not.toContain('user_missing')
   })
 
   it('renders inbox items, opens multitable, and clears unread state locally', async () => {
@@ -174,9 +193,7 @@ describe('MultitableCommentInboxView', () => {
     // 客户反馈 2026-09-24 #4c follow-up: comment time in the business timezone (Asia/Shanghai default), 24-hour.
     expect(container?.querySelector('.mt-comment-inbox__footer > span')?.textContent?.trim()).toBe('2026-04-04 16:00')
 
-    // G-10 (docket #68): cards render entity display names, name-first (id ?? name fallback pattern
-    // mirrored from the existing authorName ?? authorId). The raw ids are demoted to a `title`
-    // tooltip attribute rather than removed outright.
+    // Entity names appear on the card. Their ids stay available in tooltips.
     expect(container?.textContent).toContain('Base Ops Base')
     expect(container?.textContent).toContain('Sheet Ops Sheet')
     expect(container?.textContent).toContain('View Grid View')

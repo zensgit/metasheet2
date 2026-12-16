@@ -53,7 +53,10 @@ export function useMultitableComments(api: CommentsApiClient) {
     submitting.value = true
     try {
       const data = await api.createComment(input)
-      if (owner === thread && data.comment) comments.value.unshift(data.comment)
+      // The realtime read can finish before this POST and already contain a newer copy.
+      if (owner === thread && data.comment && !comments.value.some((item) => item.id === data.comment.id)) {
+        comments.value.unshift(data.comment)
+      }
       return data.comment ?? null
     } catch (e: any) {
       if (owner === thread) error.value = e.message ?? fallback('comment.errorAdd')

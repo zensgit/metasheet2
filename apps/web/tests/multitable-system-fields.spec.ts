@@ -27,11 +27,12 @@ describe('multitable system fields', () => {
     const createdBy = formatFieldDisplay({
       field: { id: 'fld_created_by', name: 'Created by', type: 'createdBy' },
       value: 'user_1',
+      personSummaries: [{ id: 'user_1', display: 'Creator' }],
     })
 
     expect(createdTime).toContain('2026')
     expect(createdTime).not.toBe('2026-04-30T08:15:00.000Z')
-    expect(createdBy).toBe('user_1')
+    expect(createdBy).toBe('Creator')
   })
 
   it('formats autoNumber fields with prefix and zero padding', () => {
@@ -117,11 +118,21 @@ describe('multitable system fields', () => {
               version: 3,
               data: {
                 fld_created_at: '2026-04-30T08:15:00.000Z',
+                creator: 'user_1',
+                modifier: 'user_2',
               },
             },
           ],
+          personSummaries: {
+            rec_1: {
+              creator: [{ id: 'user_1', display: 'Creator' }],
+              owner: [{ id: 'user_2', display: 'Other field' }],
+            },
+          },
           visibleFields: [
             { id: 'fld_created_at', name: 'Created at', type: 'createdTime' },
+            { id: 'creator', name: 'Creator', type: 'createdBy' },
+            { id: 'modifier', name: 'Modifier', type: 'modifiedBy' },
           ],
           sortRules: [],
           loading: false,
@@ -144,6 +155,10 @@ describe('multitable system fields', () => {
 
     expect(container.querySelector('.meta-cell-editor')).toBeNull()
     expect(container.querySelector('.meta-cell-renderer__system')?.textContent).toContain('2026')
+    const actorCell = (name: string) => container.querySelector(`td[aria-label="${name}"] .meta-cell-renderer__system`)
+    expect(actorCell('Creator')?.textContent).toBe('Creator')
+    expect(actorCell('Modifier')?.textContent).toBe('Unknown user')
+    expect(actorCell('Modifier')?.getAttribute('title')).toBe('Unknown user')
     expect(patchSpy).not.toHaveBeenCalled()
 
     app.unmount()
