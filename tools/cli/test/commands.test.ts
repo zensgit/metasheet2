@@ -487,6 +487,22 @@ describe('C05 organization selection and doctor', () => {
     expect(cli.requests).toHaveLength(0)
   })
 
+  it('reads one saved session for a sheet list', async () => {
+    await cli.login()
+    const before = cli.requests.length
+    cli.responses.push(
+      success({ user }),
+      success(membership),
+      Response.json({ ok: true, data: { sheets: [{ id: 'demo-sheet', baseId: 'demo-base', name: '演示表' }] } }),
+    )
+    expect((await cli.json('sheet', 'list')).code).toBe(0)
+    expect(cli.requests.slice(before).map(({ path }) => path)).toEqual([
+      '/api/auth/me',
+      '/api/auth/session-orgs',
+      '/api/multitable/sheets',
+    ])
+  })
+
   it('reads one saved session for a stock command', async () => {
     await cli.login()
     const before = cli.requests.length

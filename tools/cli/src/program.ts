@@ -2,6 +2,8 @@ import { Command, CommanderError } from 'commander'
 import { StockCommandError } from './api/stock.js'
 import { authorizedRead, login, logout, openProfile, whoami } from './commands/auth.js'
 import { registerStockCommands } from './commands/stock/register.js'
+import { TableCommandError } from './api/table.js'
+import { registerTableCommands } from './commands/table/register.js'
 import { addProfile, listProfiles, useProfile } from './commands/config.js'
 import { doctor, formatChecks } from './commands/doctor.js'
 import { listOrgs, useOrg } from './commands/org.js'
@@ -178,7 +180,7 @@ export async function run(argv: readonly string[], deps: CliDeps, options: RunOp
     setExitCode: (code) => { stockExit = code },
     request: async (method, path) => {
       const opts = program.opts<GlobalOptions>()
-      if (method !== 'GET') throw new StockCommandError('INVALID_ARGUMENT', 'command', false, '备料命令只发送只读请求。')
+      if (method !== 'GET') throw new StockCommandError('INVALID_ARGUMENT', 'command', false, '当前命令只发送只读请求。')
       try {
         const tty = deps.isTTY ?? Boolean((deps.stdin ?? process.stdin).isTTY && process.stdout.isTTY && process.stderr.isTTY)
         const ctx = {
@@ -203,6 +205,42 @@ export async function run(argv: readonly string[], deps: CliDeps, options: RunOp
         if (error instanceof StockCommandError) throw error
         if (error instanceof CliError) {
           throw new StockCommandError(error.code, 'command', error.exitCode === ExitCode.unavailable, error.message)
+        }
+        throw error
+      }
+    },
+  })
+  registerTableCommands(program, {
+    stdout: deps.stdout,
+    stderr: deps.stderr,
+    setExitCode: (code) => { stockExit = code },
+    request: async (method, path) => {
+      const opts = program.opts<GlobalOptions>()
+      if (method !== 'GET') throw new TableCommandError('INVALID_ARGUMENT', 'command', false, '当前命令只发送只读请求。')
+      try {
+        const tty = deps.isTTY ?? Boolean((deps.stdin ?? process.stdin).isTTY && process.stdout.isTTY && process.stderr.isTTY)
+        const ctx = {
+          deps,
+          opts: { ...opts, timeout: opts.timeout ?? 15000, interactive: Boolean(opts.interactive) && !json && tty },
+        }
+        stockSession ??= (async () => {
+          if (opts.tokenStdin) {
+            if (!opts.profile) {
+              throw new TableCommandError('PROFILE_REQUIRED', 'command', false, '使用 --token-stdin 时请显式指定 --profile。')
+            }
+            const { profile } = await openProfile(ctx)
+            if (profile.expectedOrgId === null) {
+              throw new TableCommandError('ORG_REQUIRED', 'command', false, '请使用 metasheet org use <orgId> 绑定预期组织。')
+            }
+          }
+          return authorizedRead(ctx)
+        })()
+        const { transport, token } = await stockSession
+        return await transport.get(token, path, 'command')
+      } catch (error) {
+        if (error instanceof TableCommandError) throw error
+        if (error instanceof CliError) {
+          throw new TableCommandError(error.code, 'command', error.exitCode === ExitCode.unavailable, error.message, error.exitCode)
         }
         throw error
       }

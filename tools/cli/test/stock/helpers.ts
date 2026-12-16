@@ -130,6 +130,10 @@ export function harness(routes: Record<string, Route>) {
         || pathname === '/api/integration/stock-preparation/snapshot-batches'
         || /^\/api\/integration\/stock-preparation\/snapshot-batches\/[^/]+\/diff$/.test(pathname)
         || /^\/api\/multitable\/sheets\/[^/]+\/stock-prep-handoffs$/.test(pathname)
+        || pathname === '/api/multitable/sheets'
+        || pathname === '/api/multitable/fields'
+        || pathname === '/api/multitable/records'
+        || /^\/api\/multitable\/records\/[^/]+$/.test(pathname)
       expect(allowedPath).toBe(true)
       const names = [...new URLSearchParams(query).keys()]
       if (pathname === '/api/integration/stock-preparation/confirmation-decisions') {
@@ -141,6 +145,14 @@ export function harness(routes: Record<string, Route>) {
       } else if (pathname.endsWith('/diff')) {
         expect(names).toEqual(['baseSnapshotBatchId'])
         expect(path).not.toContain('/diff/rows')
+      } else if (pathname === '/api/multitable/fields') {
+        expect(names).toEqual(['sheetId'])
+      } else if (pathname === '/api/multitable/records') {
+        expect(names[0]).toBe('sheetId')
+        expect(names[1]).toBe('limit')
+        expect(names.every((name) => name === 'sheetId' || name === 'limit' || name === 'cursor' || name.startsWith('filter.'))).toBe(true)
+      } else if (pathname.startsWith('/api/multitable/records/')) {
+        expect(names).toEqual(['sheetId'])
       } else {
         expect(query).toBe('')
       }

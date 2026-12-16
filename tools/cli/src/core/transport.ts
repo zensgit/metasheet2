@@ -146,6 +146,10 @@ const stockReads = [
   /^\/api\/multitable\/sheets\/[^/?]+\/stock-prep-handoffs$/,
   /^\/api\/integration\/stock-preparation\/snapshot-batches\?projectId=[^&]+$/,
   /^\/api\/integration\/stock-preparation\/snapshot-batches\/[^/?]+\/diff\?baseSnapshotBatchId=[^&]+$/,
+  /^\/api\/multitable\/sheets$/,
+  /^\/api\/multitable\/fields\?sheetId=[^&]+$/,
+  /^\/api\/multitable\/records\?sheetId=[^&]+&limit=\d+(?:&cursor=[^&]+)?(?:&filter\.[^&=]+=[^&]*)*$/,
+  /^\/api\/multitable\/records\/[^/?]+\?sheetId=[^&]+$/,
 ]
 
 function isStockRead(path: string): boolean {
