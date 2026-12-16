@@ -428,6 +428,19 @@ function writeDurable(file, data, { createOnly = false, mode = 0o600 } = {}) {
 // reads app.env and for the backend process. Same rule as the R88 switch tool r88-yida-switches.cjs.
 const isSwitchKey = (key, caseInsensitive) => YIDA_PUSH_FLAGS.includes(key) || (caseInsensitive && YIDA_PUSH_FLAGS.includes(key.toUpperCase()))
 const switchVariants = (env, caseInsensitive) => Object.keys(env).filter(key => !YIDA_PUSH_FLAGS.includes(key) && isSwitchKey(key, caseInsensitive)).sort()
+
+// Capture the original PM2 spelling before switchEnv removes variants for the restart.
+// An exact name wins. Without one, all Windows spellings must agree on the baseline.
+function runningSwitches(env, caseInsensitive) {
+  const variants = switchVariants(env, caseInsensitive)
+  return Object.fromEntries(YIDA_PUSH_FLAGS.map(key => {
+    if (Object.hasOwn(env, key)) return [key, env[key]]
+    const values = variants.filter(name => name.toUpperCase() === key).map(name => env[name])
+    if (new Set(values).size > 1) throw new Error('Conflicting PM2 switch spellings for ' + key + '; nothing changed')
+    return [key, values[0] ?? null]
+  }))
+}
+
 // Active lines of the config file whose key is one of the seven in another letter case. The start
 // script imports the file line by line, so on Windows such a line later in the file overrides the
 // exact one: the installer refuses it before any write, like the switch tool.
@@ -507,6 +520,10 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
   const backups = path.join(root, 'output', 'r88-test-backup')
   const backup = path.join(backups, id)
   const touched = [...Object.keys(files).filter(rel => !rel.startsWith(assetsPrefix))].sort()
+  function liveHash(rel) {
+    const file = path.join(root, rel)
+    return fs.existsSync(file) ? hashFile(file) : null
+  }
 
   function guard(rollback) {
     if (rollback) {
@@ -575,7 +592,7 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
     }
     const { text, changed } = setEnvFlags(before, YIDA_PUSH_FLAGS)
     return { raw, before, text, changed, record, fileMode: fs.statSync(appEnv).mode & 0o777, baseline: running,
-      runningNow: Object.fromEntries(YIDA_PUSH_FLAGS.map(key => [key, running[key] ?? null])) }
+      runningNow: runningSwitches(instance.appEnv, caseInsensitive) }
   }
 
 
@@ -607,8 +624,7 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
   // when a failed install already restored it. Anything else is a later change: stop.
   function unchangedSinceInstall(snapshot) {
     for (const rel of Object.keys(snapshot.files)) {
-      const live = path.join(root, rel)
-      const current = fs.existsSync(live) ? hashFile(live) : null
+      const current = liveHash(rel)
       if (current !== files[rel] && current !== snapshot.files[rel]) {
         throw new Error('Installed file changed after this package was installed; rollback refused before any write: ' + rel)
       }
@@ -664,19 +680,34 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
     // found it, every key checked against that. Whatever cannot be put back is reported, never
     // reported as restored.
     async function restore(failed = null) {
-      const snapshot = guard(true) ?? readBackup(backup)
-      for (const rel of Object.keys(snapshot.files)) {
+      const snapshot = guard(true)
+      const previousFiles = failed ? failed.previous : snapshot.files
+      const incomplete = []
+      for (const [rel, previous] of Object.entries(previousFiles)) {
         const live = path.join(root, rel)
-        const previous = snapshot.files[rel]
-        if (previous === null) {
-          if (fs.existsSync(live)) fs.unlinkSync(live)
-        } else {
-          publish(path.join(backup, rel), live, previous)
+        const current = liveHash(rel)
+        if (current === previous) continue
+        if (current !== files[rel] || (failed && rel === index)) continue
+        if (previous === null) fs.unlinkSync(live)
+        else {
+          const source = previous === snapshot.files[rel] ? backup : failed.extra
+          publish(path.join(source, rel), live, previous)
+        }
+      }
+      function verifyRestored() {
+        // A restart hook or concurrent edit can change the live tree again.
+        const changed = Object.keys(previousFiles).filter(rel => liveHash(rel) !== previousFiles[rel])
+        if (changed.length) incomplete.push(changed.join(', ') + ' changed during the update')
+        if (incomplete.length) {
+          const status = changed.length ? '' : 'program files are restored, but '
+          throw new Error('Rollback incomplete: ' + status + incomplete.join('; ') + '. Check the backend before using it')
         }
       }
       const record = failed ? failed.switches?.record : readAppEnvBackup()
-      if (!record) return await restart()
-      const incomplete = []
+      if (!record) {
+        await restart()
+        return verifyRestored()
+      }
       if (!failed) {
         if (hashFile(appEnv) !== record.before) publish(appEnvCopy, appEnv, record.before)
       } else if (failed.wrote) {
@@ -687,9 +718,7 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
           incomplete.push(appEnvRel + ' changed after the installer wrote it and was left as it is')
         }
       }
-      const wanted = failed
-        ? Object.fromEntries(YIDA_PUSH_FLAGS.map(key => [key, failed.switches.baseline[key] ?? null]))
-        : record.runningBefore
+      const wanted = failed ? failed.switches.runningNow : record.runningBefore
       // After a failed install every other key also goes back to the value this run found.
       const others = {}
       if (failed) {
@@ -710,9 +739,7 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
         const others = differingKeys(baseline, otherKeysOf(after.appEnv, caseInsensitive))
         if (others.length) incomplete.push(others.length + ' other setting(s) of the running backend differ from before the install: ' + others.join(', '))
       }
-      if (incomplete.length) {
-        throw new Error('Rollback incomplete: program files are restored, but ' + incomplete.join('; ') + '. Check the backend before using it')
-      }
+      verifyRestored()
     }
 
     if (mode === 'rollback') {
@@ -723,7 +750,9 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
       return { mode, backup, ...(record ? { appEnvRestored: record.file, yidaSwitchesRestored: true, otherSettingsAsBeforeInstall: true } : {}) }
     }
 
+    const switches = yidaPush ? planSwitches(locked) : null
     // Publish a complete backup before touching the live tree. Keep it across rollback/re-install.
+    let original
     if (!fs.existsSync(backup)) {
       fs.mkdirSync(backups, { recursive: true })
       if (comparable(fs.realpathSync.native(backups)) !== comparable(backups)) throw new Error('Linked backup directory refused')
@@ -742,17 +771,17 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
       }
       fs.writeFileSync(path.join(temp, 'backup.json'), JSON.stringify({ version: 1, id, files: previous }, null, 2) + '\n')
       fs.renameSync(temp, backup)
+      original = previous
     } else {
       const existing = readBackup(backup)
       if (existing.id !== id) throw new Error('Backup directory holds a different package digest')
+      original = existing.files
     }
 
     // --enable-yida-push: the app.env copy and its record are written, flushed and read back before
     // anything on site changes. If any of that fails, the install stops here with nothing touched.
-    let switches = null
-    if (yidaPush) {
+    if (switches) {
       try {
-        switches = planSwitches(locked)
         let record = switches.record
         if (!record) {
           fs.mkdirSync(appEnvBackup, { recursive: true })
@@ -778,11 +807,35 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
       }
     }
     // What this run changed, for the automatic rollback: it undoes this run and nothing else.
-    const thisRun = { switches, wrote: null }
+    // The entry is published last. If a restart fails it must still be the original entry.
+    const thisRun = { switches, wrote: null, previous: { [index]: liveHash(index) }, extra: null }
+    function installFile(rel) {
+      const live = path.join(root, rel)
+      const before = liveHash(rel)
+      thisRun.previous[rel] = before
+      if (before === files[rel]) return
+      // Reuse the permanent backup where possible. A local repair since the first
+      // install needs a separate copy, without replacing the manual rollback point.
+      if (before !== null && before !== original[rel]) {
+        thisRun.extra ??= fs.mkdtempSync(backup + '.repair-')
+        const copy = path.join(thisRun.extra, rel)
+        copyNew(live, copy)
+        expectedHash(copy, before)
+      }
+      publish(path.join(payload, rel), live, files[rel])
+    }
+    function discardRepairCopy() {
+      if (!thisRun.extra) return
+      try {
+        fs.rmSync(thisRun.extra, { recursive: true, force: true, maxRetries: 3 })
+      } catch {
+        console.warn('Could not remove the temporary program backup: ' + path.basename(thisRun.extra))
+      }
+    }
     try {
       // Everything except the web entry and the immutable assets; the entry moves after /health.
       for (const rel of Object.keys(files).filter(rel => rel !== index && !rel.startsWith(assetsPrefix))) {
-        publish(path.join(payload, rel), path.join(root, rel), files[rel])
+        installFile(rel)
       }
       if (switches) {
         if (effectiveAppEnv(root) !== appEnvRel || hashFile(appEnv) !== sha256(switches.raw)) throw new Error(appEnvRel + ' changed during the install')
@@ -801,11 +854,14 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
       }
       // The frontend entry moves last, only after the restarted backend answers /health.
       expectedHash(path.join(payload, index), files[index])
-      publish(path.join(payload, index), path.join(root, index), files[index])
+      if (liveHash(index) !== thisRun.previous[index]) throw new Error('The web entry changed during the install')
+      if (thisRun.previous[index] !== files[index]) publish(path.join(payload, index), path.join(root, index), files[index])
     } catch (error) {
       try { await restore(thisRun) } catch (recovery) { throw new Error(error.message + '; rollback needs attention: ' + recovery.message) }
+      discardRepairCopy()
       throw new Error(error.message + '; restored the previous release')
     }
+    discardRepairCopy()
     return { mode, backup, pm2: { id: instance.id }, migrationsNotRunByInstaller: MIGRATIONS_NOT_RUN,
       ...(switches ? { yidaPush: { appEnv, appEnvFile: appEnvRel, flags: YIDA_PUSH_FLAGS, set: switches.changed, verifiedInBackendProcess: true } } : {}) }
   } finally {

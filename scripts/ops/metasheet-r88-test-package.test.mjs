@@ -19,7 +19,7 @@ const serverFiles = [backendEntry, ownerRoute, ...runnerDependencies, 'plugins/p
 const dbUrl = 'postgres://fixture-user@db.invalid:5432/metasheet'
 
 function fixture(t) {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'metasheet-r88-test-'))
+  const temp = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'metasheet-r88-test-'))
   t.after(() => {
     assert.equal(path.dirname(fs.realpathSync.native(temp)), fs.realpathSync.native(os.tmpdir()))
     fs.rmSync(temp, { recursive: true, force: true })
@@ -952,7 +952,7 @@ test('an app.env edited after the installer wrote it is left alone and the rollb
   assert.deepEqual(ctx.running(), { ...ctx.original, ...Object.fromEntries(YIDA_PUSH_FLAGS.map(key => [key, ctx.original[key] ?? 'false'])) })
 })
 
-test('a failed re-install that wrote nothing leaves the config file and the switches as it found them', async t => {
+test('a failed re-install keeps the working program, config and switches together until manual rollback', async t => {
   const ctx = yidaFixture(t)
   await ctx.go('install')
   const written = ctx.appEnv()
@@ -964,11 +964,98 @@ test('a failed re-install that wrote nothing leaves the config file and the swit
     if (++calls === 1) throw new Error('Could not confirm /health from the restarted PM2 backend')
   }
   await assert.rejects(ctx.go('install', { restart }), /restored the previous release/)
+  assert.equal(calls, 2)
+  assert.equal(ctx.read(index), html('new-22222222.js'))
+  for (const rel of serverFiles) assert.equal(ctx.read(rel), 'new-' + rel)
   assert.equal(ctx.appEnv(), written)
   assert.deepEqual(ctx.running(), opened)
   // The manual rollback still goes back to before the first install.
   await ctx.go('rollback', { yidaPush: false })
+  assert.equal(ctx.read(index), html('old-11111111.js'))
+  for (const rel of serverFiles) assert.equal(ctx.read(rel), 'old-' + rel)
   assert.doesNotMatch(ctx.appEnv(), /INTEGRATION_YIDA_\w+=true/)
+})
+
+test('automatic rollback restores the files present at the start of a repair, including absent files', async t => {
+  const { run, root, write, read } = fixture(t)
+  const { backup } = await run('install')
+  write(root, backendEntry, 'working local build')
+  fs.unlinkSync(path.join(root, ownerRoute))
+  let attempts = 0
+  await assert.rejects(run('install', { restart: async () => {
+    if (++attempts === 1) {
+      assert.equal(read(backendEntry), 'new-' + backendEntry)
+      assert.equal(read(ownerRoute), 'new-' + ownerRoute)
+      throw new Error('synthetic restart failure')
+    }
+    assert.equal(read(backendEntry), 'working local build')
+    assert.equal(fs.existsSync(path.join(root, ownerRoute)), false)
+  } }), /synthetic restart failure; restored the previous release/)
+  assert.equal(attempts, 2)
+  assert.equal(read(index), html('new-22222222.js'))
+  assert.equal(fs.readFileSync(path.join(backup, backendEntry), 'utf8'), 'old-' + backendEntry)
+  assert.deepEqual(fs.readdirSync(path.dirname(backup)), [path.basename(backup)])
+})
+
+test('an intervening program edit survives automatic rollback and prevents a success claim', async t => {
+  const ctx = yidaFixture(t)
+  const initial = ctx.appEnv()
+  let attempts = 0
+  const restart = async ({ env } = {}) => {
+    if (env) ctx.setRunning({ ...ctx.running(), ...env })
+    if (++attempts === 1) {
+      ctx.write(ctx.root, ownerRoute, 'local edit')
+      throw new Error('synthetic restart failure')
+    }
+  }
+  await assert.rejects(ctx.go('install', { restart }), error => {
+    assert.match(error.message, /rollback needs attention: Rollback incomplete: .*changed during the update/)
+    assert.doesNotMatch(error.message, /restored the previous release|program files are restored/)
+    return true
+  })
+  assert.equal(ctx.read(ownerRoute), 'local edit')
+  assert.equal(ctx.read(backendEntry), 'old-' + backendEntry)
+  assert.equal(ctx.appEnv(), initial)
+  assert.equal(ctx.running().INTEGRATION_YIDA_OWNER_SEND_ENABLED, 'false')
+})
+
+test('a changed web entry or a program edit during recovery prevents a false restore report', async t => {
+  const ctx = yidaFixture(t)
+  await ctx.go('install')
+  let calls = 0
+  const restart = async () => {
+    if (++calls === 1) {
+      ctx.write(ctx.root, index, html('local-entry.js'))
+      throw new Error('synthetic restart failure')
+    }
+    ctx.write(ctx.root, backendEntry, 'local recovery edit')
+  }
+  await assert.rejects(ctx.go('install', { restart }), error => {
+    assert.match(error.message, /rollback needs attention: Rollback incomplete/)
+    assert.ok(error.message.includes(index) && error.message.includes(backendEntry))
+    assert.doesNotMatch(error.message, /restored the previous release/)
+    return true
+  })
+  assert.equal(ctx.read(index), html('local-entry.js'))
+  assert.equal(ctx.read(backendEntry), 'local recovery edit')
+})
+
+test('cleanup of a temporary repair copy cannot obscure the result of a successful recovery', async t => {
+  const { run, root, write, read } = fixture(t)
+  await run('install')
+  write(root, backendEntry, 'local build')
+  const remove = fs.rmSync
+  const warning = t.mock.method(console, 'warn', () => {})
+  t.mock.method(fs, 'rmSync', (dir, options) => {
+    if (path.basename(dir).includes('.repair-')) throw new Error('synthetic cleanup failure')
+    return remove(dir, options)
+  })
+  let calls = 0
+  await assert.rejects(run('install', { restart: async () => {
+    if (++calls === 1) throw new Error('synthetic health failure')
+  } }), /synthetic health failure; restored the previous release/)
+  assert.equal(read(backendEntry), 'local build')
+  assert.match(warning.mock.calls[0].arguments[0], /temporary program backup/)
 })
 
 // Finding 3: the file the start script reads is the one backed up, written and restored.
@@ -1067,6 +1154,58 @@ test('on Windows another letter case of a switch in the PM2 record ends with the
   const off = Object.fromEntries(YIDA_PUSH_FLAGS.map(key => [key, ctx.original[key] ?? 'false']))
   assert.deepEqual(ctx.running(), { ...before, ...off, integration_yida_owner_send_enabled: 'false', Integration_Yida_Setup_Drafts_Enabled: 'false' })
   for (const [key, value] of Object.entries(ctx.running())) if (key.toUpperCase().startsWith('INTEGRATION_YIDA_')) assert.notEqual(value, 'true', key)
+})
+
+test('Windows rollback keeps a switch enabled under a lowercase name alone and prefers an existing exact name', async t => {
+  const ctx = yidaFixture(t)
+  // The owner switch also has an exact name set to false. The drafts switch has only the lowercase name.
+  ctx.setRunning({ ...ctx.running(), integration_yida_owner_send_enabled: 'true', integration_yida_setup_drafts_enabled: 'true' })
+  const checked = await ctx.go('check', { caseInsensitive: true })
+  assert.equal(checked.yidaPush.runningNow.INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED, 'true')
+  assert.equal(checked.yidaPush.runningNow.INTEGRATION_YIDA_OWNER_SEND_ENABLED, 'false')
+  const installed = await ctx.go('install', { caseInsensitive: true })
+  assert.deepEqual(ctx.record(installed.backup).runningBefore, checked.yidaPush.runningNow)
+  const rolled = await ctx.go('rollback', { caseInsensitive: true, yidaPush: false })
+  assert.equal(rolled.yidaSwitchesRestored, true)
+  assert.equal(ctx.running().integration_yida_setup_drafts_enabled, 'true')
+  assert.equal(ctx.running().INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED, 'true')
+  assert.equal(ctx.running().integration_yida_owner_send_enabled, 'false')
+  assert.equal(ctx.running().INTEGRATION_YIDA_OWNER_SEND_ENABLED, 'false')
+})
+
+test('Windows automatic recovery preserves an enabled mixed-case-only switch after a failed restart', async t => {
+  const ctx = yidaFixture(t)
+  const original = ctx.appEnv()
+  ctx.setRunning({ ...ctx.running(), Integration_Yida_Setup_Drafts_Enabled: 'true' })
+  let attempts = 0
+  const restart = async ({ env } = {}) => {
+    if (env) ctx.setRunning({ ...ctx.running(), ...env })
+    if (++attempts === 1) throw new Error('synthetic health failure')
+  }
+  await assert.rejects(ctx.go('install', { caseInsensitive: true, restart }), /synthetic health failure; restored the previous release/)
+  assert.equal(ctx.appEnv(), original)
+  assert.equal(ctx.running().Integration_Yida_Setup_Drafts_Enabled, 'true')
+  assert.equal(ctx.running().INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED, 'true')
+  assert.equal(ctx.running().INTEGRATION_YIDA_OWNER_SEND_ENABLED, 'false')
+  assert.equal(attempts, 2)
+})
+
+test('Windows refuses conflicting PM2 spellings without an exact switch name before any write', async t => {
+  const ctx = yidaFixture(t)
+  const original = ctx.appEnv()
+  const before = { ...ctx.running(), integration_yida_setup_drafts_enabled: 'true', Integration_Yida_Setup_Drafts_Enabled: 'false' }
+  ctx.setRunning(before)
+  for (const mode of ['check', 'install']) {
+    await assert.rejects(ctx.go(mode, { caseInsensitive: true }), error => {
+      assert.match(error.message, /conflict|ambiguous/i)
+      assert.match(error.message, /INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED/)
+      return true
+    })
+  }
+  assert.equal(fs.existsSync(path.join(ctx.root, 'output')), false)
+  assert.equal(ctx.appEnv(), original)
+  assert.deepEqual(ctx.restarts, [])
+  assert.deepEqual(ctx.running(), before)
 })
 
 test('a PM2 that does not take the other-casing restart fails the install and restores', async t => {
