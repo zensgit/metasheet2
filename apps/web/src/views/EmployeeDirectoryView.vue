@@ -204,6 +204,7 @@ label { display: grid; gap: 6px; font-size: .9rem; }
 .filters label:first-child { flex: 1 1 14rem; }
 .filters label:nth-child(2) { flex: 0 1 12rem; }
 .filters input, .filters select, .filters button { min-width: 0; min-height: 40px; }
+.filters select { height: max(40px, calc(1.5em + 18px)); }
 input, select, button { font: inherit; padding: 8px 12px; border-radius: 6px; border: 1px solid #bdc9d6; }
 button { background: #205298; color: white; cursor: pointer; }
 .secondary { color: #28384c; background: white; }
