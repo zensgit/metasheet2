@@ -216,7 +216,7 @@ h2 { font-size: 1.15rem; margin: 0; }
 .link { border: none; background: none; padding: 10px 0 0; }
 @media (max-width: 560px) {
   .filters label:first-child { flex-basis: 100%; }
-  .filters label:nth-child(2) { flex: 1 1 0; }
+  .filters label:nth-child(2) { flex: 1 1 6.5em; }
 }
 .editor { margin-top: 12px; gap: 8px; }
 .editor label { flex-basis: 100%; min-width: 0; grid-template-columns: minmax(0, 1fr); }
