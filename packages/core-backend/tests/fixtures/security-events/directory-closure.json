@@ -9401,7 +9401,7 @@
       "symbol": "manageGradeMembers",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "f5e708d034ac852c59f522d88a14b1be00e1c84a680e3372a950da8464e18fbd",
+      "sha256": "d9e57c34de4da59d415a86468f2217a3669884abb24ee5614f0d0a83933733c6",
       "coverage": "pending_other_source"
     },
     {
@@ -9441,7 +9441,7 @@
       "symbol": "readElearningGradebook",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "f2347d7454c605a4be76a89797473a238702ea3554db5b048099878b1c7a2991",
+      "sha256": "434723cbf14cc3ef598adf639a970a903d1562974267c2388300ef3b9b451bdd",
       "coverage": "pending_other_source"
     },
     {
