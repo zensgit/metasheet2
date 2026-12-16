@@ -5804,12 +5804,12 @@ async function saveUserProfile(): Promise<void> {
     const response = await apiFetch(`/api/admin/users/${encodeURIComponent(baselineUserId)}/profile`, {
       method: 'PATCH',
       body: JSON.stringify({
-        name: profileDraftName.value,
+        name: profileDraftName.value === (access.value.user.name || '') ? undefined : profileDraftName.value,
         mobile: profileDraftMobile.value,
-        employeeNo: profileDraftEmployeeNo.value,
+        employeeNo: profileDraftEmployeeNo.value === (access.value.user.employeeNo || '') ? undefined : profileDraftEmployeeNo.value,
         // A roster edit may have changed the department since this form opened.
         department: profileDraftDepartment.value === (access.value.user.department || '') ? undefined : profileDraftDepartment.value,
-        position: profileDraftPosition.value,
+        position: profileDraftPosition.value === (access.value.user.position || '') ? undefined : profileDraftPosition.value,
         hireDate: profileDraftHireDate.value === (access.value.user.hireDate || '') ? undefined : profileDraftHireDate.value,
         expectedMobile: baselineMobile,
       }),

@@ -1796,10 +1796,7 @@ describe('UserManagementView', () => {
     const profileCall = apiFetchMock.mock.calls.find((args) => String(args[0]) === '/api/admin/users/user-2/profile')
     if (!profileCall) throw new Error('Profile update request not found')
     expect(JSON.parse(String((profileCall[1] as RequestInit | undefined)?.body))).toEqual({
-      name: 'Bravo',
       mobile: '13800138000',
-      employeeNo: 'E-2002',
-      position: 'Assembler',
       expectedMobile: null,
     })
 
@@ -1832,7 +1829,7 @@ describe('UserManagementView', () => {
     await waitForCondition(() => container?.textContent?.includes('用户资料已更新') ?? false)
     const writes = apiFetchMock.mock.calls.filter(([url]) => url === '/api/admin/users/user-2/profile')
     expect(writes.map(([, init]) => readAuthorizationBody(init))).toEqual([{
-      name: 'Bravo', mobile: '', employeeNo: 'E-2002', position: 'Line Lead',
+      mobile: '', position: 'Line Lead',
       expectedMobile: null, ...(action === 'clear' ? { department: '' } : {}),
     }])
     expect(bravo.department).toBe(action === 'clear' ? null : 'Assembly')
@@ -1872,11 +1869,54 @@ describe('UserManagementView', () => {
     findButtonByText(container!, '保存资料').click()
     await waitForCondition(() => container?.textContent?.includes('用户资料已更新') ?? false)
     expect(writes().map(([, init]) => readAuthorizationBody(init))).toEqual([{
-      name: 'Bravo', mobile: '', employeeNo: 'E-2002', position: 'Line Lead',
+      mobile: '', position: 'Line Lead',
       expectedMobile: null, ...(action === 'clear' ? { hireDate: '' } : {}),
     }])
     expect(bravo.hireDate).toBe(action === 'clear' ? null : '2028-02-29')
     expect(hire.value).toBe(bravo.hireDate ?? '')
+  })
+
+  it.each(['keep', 'empty', 'edit'])('saves only edited name, employee number and position fields (%s)', async action => {
+    const state = createApiState()
+    const bravo = state.find(user => user.id === 'user-2')!
+    if (action === 'empty') Object.assign(bravo, { name: '甲', employeeNo: null, position: null })
+    if (action === 'edit') bravo.name = 'Bravo Lin  '
+    apiFetchMock.mockImplementation(createApiImplementation(callLog, state))
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    await openListedUser(container!, bravo.name.trim())
+    const field = (label: string) => container!.querySelector<HTMLInputElement>(`.user-admin__panel--detail input[placeholder="${label}"]`)!
+    const name = field('姓名')
+    const employeeNo = field('员工号，可留空')
+    const position = field('岗位，可留空')
+    const set = (input: HTMLInputElement, value: string) => {
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    expect([name.value, employeeNo.value, position.value]).toEqual([bravo.name, bravo.employeeNo ?? '', bravo.position ?? ''])
+    if (action === 'edit') {
+      set(name, '  Bravo Lin  ')
+      set(employeeNo, '')
+      set(position, '')
+    } else {
+      Object.assign(bravo, { name: 'Bravo Liu', employeeNo: 'E-301', position: 'Supervisor' })
+      set(name, 'Temporary')
+      set(name, action === 'empty' ? '甲' : 'Bravo')
+    }
+    set(field('部门，可留空'), '')
+    await flushUi()
+    findButtonByText(container!, '保存资料').click()
+    await waitForCondition(() => container?.textContent?.includes('用户资料已更新') ?? false)
+    const writes = apiFetchMock.mock.calls.filter(([url]) => url === '/api/admin/users/user-2/profile')
+    expect(writes.map(([, init]) => readAuthorizationBody(init))).toEqual([{
+      mobile: '', expectedMobile: null, department: '',
+      ...(action === 'edit' ? { name: 'Bravo Lin', employeeNo: '', position: '' } : {}),
+    }])
+    expect([name.value, employeeNo.value, position.value]).toEqual(
+      action === 'edit' ? ['Bravo Lin', '', ''] : ['Bravo Liu', 'E-301', 'Supervisor'],
+    )
   })
 
   it('can update attendance HR profile fields from the user detail panel', async () => {
@@ -1921,7 +1961,6 @@ describe('UserManagementView', () => {
     const profileCall = apiFetchMock.mock.calls.find((args) => String(args[0]) === '/api/admin/users/user-2/profile')
     if (!profileCall) throw new Error('Profile update request not found')
     expect(JSON.parse(String((profileCall[1] as RequestInit | undefined)?.body))).toEqual({
-      name: 'Bravo',
       mobile: '',
       employeeNo: 'E-2026-009',
       department: 'Assembly',
