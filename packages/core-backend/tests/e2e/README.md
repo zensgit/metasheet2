@@ -59,7 +59,7 @@ Each job uses a fresh database and one worker without retries. Install the selec
 and set `EDITING_BROWSER` to `chromium` (default), `firefox` or `webkit` to reproduce a job.
 The recovery cases exercise offline retries after a real conflict, drawer dismissal during
 recovery, leaving a filtered view and preservation of independent drafts. Chromium and WebKit
-each require 25 cases. Firefox also exercises two cached offline paths for a total of 27.
+each require 26 cases. Firefox also exercises two cached offline paths for a total of 28.
 A skipped or missing case fails the run. Exit codes are 0 for a complete pass, 1 for a failed
 check and 2 for setup failure.
 
