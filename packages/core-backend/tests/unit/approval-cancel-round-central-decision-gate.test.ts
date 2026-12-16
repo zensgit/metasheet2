@@ -12,8 +12,9 @@ import * as gate from '../../src/approvals/approval-cancel-round-central-decisio
  *
  *   1. the capability leaf: a request counts as dispatched by the entry port only when it is the very
  *      object that was registered, and only for the engine instance it was registered for;
- *   2. where the approval service calls the gate (order inside `dispatchAction`) and what the gate
- *      does before it reads anything;
+ *   2. where the approval service calls the gate (order inside `dispatchAction`), that the call is a
+ *      statement no caller, role or request field can skip, and the gate's whole body: what it does
+ *      before it reads anything, and that nothing else is in it;
  *   3. a census: the registration is called once in production, by the entry port, and the check once,
  *      by the approval service. A second registration anywhere would be a second door.
  *
@@ -38,6 +39,13 @@ function stripComments(source: string): string {
 }
 
 const squash = (text: string) => text.replace(/\s+/g, ' ').trim()
+
+/** A node's own source text with comments removed and whitespace squashed: layout never moves a pin. */
+const textOf = (node: ts.Node, tree: ts.SourceFile) => squash(stripComments(node.getText(tree)))
+
+const parse = (rel: string, source: string) => ts.createSourceFile(rel, source, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS)
+
+const hasModifier = (node: ts.HasModifiers, kind: ts.SyntaxKind) => (ts.getModifiers(node) ?? []).some((modifier) => modifier.kind === kind)
 
 describe('AOI-12 capability leaf', () => {
   it('names the refusal with one stable code and a values-free message', () => {
@@ -106,6 +114,43 @@ describe('AOI-12 capability leaf', () => {
     expect(source).not.toContain('attendance_')
     expect(source).not.toMatch(/addRoute\s*\(/)
   })
+
+  it('is closed: two constants, one private registry, two functions, and the exact body of each function', () => {
+    // The behaviour tests above try the copies they know of. This pins the text, so a check relaxed
+    // in a way no test here thought of (another key, another field of the request, another lookup)
+    // still has to change this file.
+    const tree = parse(LEAF_FILE, read(LEAF_FILE))
+    const shape = tree.statements.map((statement) => {
+      if (ts.isVariableStatement(statement)) {
+        const keyword = (statement.declarationList.flags & ts.NodeFlags.Const) !== 0 ? 'const' : 'not const'
+        const names = statement.declarationList.declarations.map((declaration) => declaration.name.getText(tree)).join(', ')
+        return `${hasModifier(statement, ts.SyntaxKind.ExportKeyword) ? 'export ' : ''}${keyword} ${names}`
+      }
+      if (ts.isFunctionDeclaration(statement)) {
+        return `${hasModifier(statement, ts.SyntaxKind.ExportKeyword) ? 'export ' : ''}function ${statement.name?.text}`
+      }
+      return `unexpected statement: ${textOf(statement, tree).slice(0, 80)}`
+    })
+    expect(shape).toEqual([
+      'export const CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE',
+      'export const CANCEL_ROUND_CENTRAL_DECISION_REFUSED_MESSAGE',
+      'const entryPortDispatches',
+      `export function ${GRANT}`,
+      `export function ${CHECK}`,
+    ])
+    const functionNamed = (name: string) =>
+      tree.statements.find((statement): statement is ts.FunctionDeclaration => ts.isFunctionDeclaration(statement) && statement.name?.text === name)!
+    const grant = functionNamed(GRANT)
+    expect(grant.parameters.map((parameter) => textOf(parameter, tree))).toEqual(['request: object', 'engineInstanceId: string'])
+    expect(textOf(grant.body!, tree)).toBe('{ entryPortDispatches.set(request, engineInstanceId) }')
+    const check = functionNamed(CHECK)
+    expect(check.parameters.map((parameter) => textOf(parameter, tree))).toEqual(['request: unknown', 'engineInstanceId: string'])
+    expect(textOf(check.body!, tree)).toBe(
+      "{ if (typeof request !== 'object' || request === null) return false "
+        + 'const grantedFor = entryPortDispatches.get(request) '
+        + "return typeof grantedFor === 'string' && grantedFor === engineInstanceId }",
+    )
+  })
 })
 
 describe('AOI-12 gate placement in the approval service', () => {
@@ -164,6 +209,64 @@ describe('AOI-12 gate placement in the approval service', () => {
     expect(body.split(GATE_CALL).length - 1).toBe(1)
   })
 
+  it('the gate call is unconditional: a statement of its own in the one try block of the dispatch, whoever the caller is', () => {
+    // The text pins above still hold when the call is wrapped (`if (...) await gate(...)`, `x || await
+    // gate(...)`, a callback, a try of its own). This reads the syntax tree from the method down:
+    // the call must be one of the try block's own statements, so no caller, role or request field
+    // decides whether it runs.
+    const tree = parse(SERVICE_FILE, service)
+    const methods: ts.MethodDeclaration[] = []
+    const everyCall: ts.CallExpression[] = []
+    const scan = (node: ts.Node): void => {
+      if (ts.isMethodDeclaration(node) && node.name.getText(tree) === 'dispatchAction') methods.push(node)
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === HELPER) everyCall.push(node)
+      ts.forEachChild(node, scan)
+    }
+    scan(tree)
+    expect(methods).toHaveLength(1)
+    const [method] = methods
+    expect(ts.isClassDeclaration(method.parent) && method.parent.name?.text).toBe('ApprovalProductService')
+    expect(method.parameters.map((parameter) => textOf(parameter.name, tree))).toEqual([
+      'id',
+      'request',
+      '{ inboxDecision, ...actor }',
+      'settlementCoordinationHandover',
+    ])
+    const attempts = method.body!.statements.filter(ts.isTryStatement)
+    expect(attempts).toHaveLength(1)
+    const statements = attempts[0].tryBlock.statements
+
+    const gateCallOf = (statement: ts.Statement): ts.CallExpression | null => {
+      if (!ts.isExpressionStatement(statement) || !ts.isAwaitExpression(statement.expression)) return null
+      const awaited = statement.expression.expression
+      return ts.isCallExpression(awaited) && ts.isIdentifier(awaited.expression) && awaited.expression.text === HELPER ? awaited : null
+    }
+    const gateStatements = statements.filter((statement) => gateCallOf(statement) !== null)
+    expect(gateStatements, 'exactly one statement of the try block is `await gate(...)`').toHaveLength(1)
+    const call = gateCallOf(gateStatements[0])!
+    // It is handed the locked client, the locked row and the dispatch's own request, as bare names.
+    expect(call.arguments.map((argument) => (ts.isIdentifier(argument) ? argument.text : `not a bare name: ${textOf(argument, tree)}`))).toEqual([
+      'client',
+      'instance',
+      'request',
+    ])
+    // ... and it is the only call to the helper in the file (compared by position, not by node).
+    expect(everyCall.map((node) => node.getStart(tree))).toEqual([call.getStart(tree)])
+
+    // Before the gate the try block is left only by a refusal that is thrown: nothing returns, and
+    // there is no loop to break out of. Bodies of nested functions are not part of this path.
+    const exits: string[] = []
+    const findExits = (node: ts.Node): void => {
+      if (ts.isFunctionLike(node)) return
+      if (ts.isReturnStatement(node) || ts.isBreakStatement(node) || ts.isContinueStatement(node)) exits.push(textOf(node, tree))
+      ts.forEachChild(node, findExits)
+    }
+    const before = statements.slice(0, statements.indexOf(gateStatements[0]))
+    expect(before.length).toBeGreaterThan(0)
+    for (const statement of before) findExits(statement)
+    expect(exits).toEqual([])
+  })
+
   it('no write statement and no inline query sits between the instance row lock and the gate', () => {
     const between = stripComments(body.slice(offsets.rowRead + 'FOR UPDATE`'.length, offsets.gate))
     expect(between.match(/\b(INSERT|UPDATE|DELETE)\b/g)).toBeNull()
@@ -190,6 +293,81 @@ describe('AOI-12 gate placement in the approval service', () => {
       for (const [index, offset] of at.entries()) expect(offset, steps[index]).toBeGreaterThan(-1)
       expect([...at].sort((a, b) => a - b)).toEqual(at)
       for (const step of steps.slice(0, 5)) expect(code.split(step).length - 1, step).toBe(1)
+    })
+
+    it('is closed: three parameters, four bare early returns with exactly these conditions, one read, one loop, nothing else', () => {
+      // The ordered-steps pin above does not see a statement ADDED between its steps, so one more
+      // early return (keyed on the caller, or on a field of the request a client fills in) would pass
+      // it. Here the whole body is pinned on the syntax tree.
+      const tree = parse(SERVICE_FILE, service)
+      const declarations = tree.statements.filter(
+        (statement): statement is ts.FunctionDeclaration => ts.isFunctionDeclaration(statement) && statement.name?.text === HELPER,
+      )
+      expect(declarations).toHaveLength(1)
+      const [declaration] = declarations
+      // Private to the module, and the caller is not among its parameters: it cannot tell callers apart.
+      expect((ts.getModifiers(declaration) ?? []).map((modifier) => modifier.getText(tree))).toEqual(['async'])
+      expect(declaration.parameters.map((parameter) => textOf(parameter, tree))).toEqual([
+        "client: Pick<ApprovalDbClient, 'query'>",
+        'instance: { id: string; workflow_key?: string | null }',
+        'request: ApprovalActionRequest',
+      ])
+
+      const statements = [...declaration.body!.statements]
+      expect(statements).toHaveLength(6)
+      const guards = statements.slice(0, 4)
+      for (const guard of guards) {
+        const bareEarlyReturn =
+          ts.isIfStatement(guard)
+          && guard.elseStatement === undefined
+          && ts.isReturnStatement(guard.thenStatement)
+          && guard.thenStatement.expression === undefined
+        expect(bareEarlyReturn, textOf(guard, tree)).toBe(true)
+      }
+      expect(guards.map((guard) => textOf((guard as ts.IfStatement).expression, tree))).toEqual([
+        '!isCancelRoundInstance(instance)',
+        "request.action !== 'approve' && request.action !== 'reject' && request.action !== 'revoke'",
+        '!readAttendanceSessionOrgEnforceFlagV1()',
+        `${CHECK}(request, instance.id)`,
+      ])
+      expect(ts.isVariableStatement(statements[4])).toBe(true)
+      expect(textOf(statements[4], tree)).toBe(
+        'const originals = await client.query<{ id: string; workflow_key: string | null; business_key: string | null }>( '
+          + '`SELECT o.id, o.workflow_key, o.business_key FROM approval_rounds r JOIN approval_instances o ON o.id = r.document_id '
+          + 'WHERE r.engine_instance_id = $1`, [instance.id], )',
+      )
+      expect(ts.isForOfStatement(statements[5])).toBe(true)
+      expect(textOf(statements[5], tree)).toBe(
+        'for (const original of originals.rows) { '
+          + "const classification = await classifyAttendanceRequestForInstanceV1(client, original, { lock: 'none' }) "
+          + "if (classification.kind === 'attendance') { "
+          + 'throw new ServiceError( CANCEL_ROUND_CENTRAL_DECISION_REFUSED_MESSAGE, 409, CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE, ) '
+          + '} }',
+      )
+
+      // The whole body, counted: the four early returns and the refusal are its only exits.
+      const counts = { returns: 0, ifs: 0, throws: 0, loops: 0, otherBranchesOrExits: 0, nestedFunctions: 0 }
+      const requestUses: string[] = []
+      const count = (node: ts.Node): void => {
+        if (ts.isReturnStatement(node)) counts.returns += 1
+        else if (ts.isIfStatement(node)) counts.ifs += 1
+        else if (ts.isThrowStatement(node)) counts.throws += 1
+        else if (ts.isForOfStatement(node)) counts.loops += 1
+        else if (ts.isFunctionLike(node)) counts.nestedFunctions += 1
+        else if (
+          ts.isConditionalExpression(node) || ts.isSwitchStatement(node) || ts.isTryStatement(node) || ts.isLabeledStatement(node)
+          || ts.isBreakStatement(node) || ts.isContinueStatement(node) || ts.isIterationStatement(node, false)
+        ) {
+          counts.otherBranchesOrExits += 1
+        }
+        if (ts.isIdentifier(node) && node.text === 'request') requestUses.push(textOf(node.parent, tree))
+        ts.forEachChild(node, count)
+      }
+      count(declaration.body!)
+      expect(counts).toEqual({ returns: 4, ifs: 5, throws: 1, loops: 1, otherBranchesOrExits: 0, nestedFunctions: 0 })
+      // Of the request, only the verb is read; the object itself goes to the capability check and
+      // nowhere else. No other field of it (comment, targets, anything a client sends) is consulted.
+      expect(requestUses).toEqual(['request.action', 'request.action', 'request.action', `${CHECK}(request, instance.id)`])
     })
 
     it('reads the switch through the canonical reader only', () => {

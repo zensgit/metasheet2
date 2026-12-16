@@ -79,6 +79,8 @@ let approver: FixtureUser
 let outsider: FixtureUser
 let leaveTypeId = ''
 let flowId = ''
+// The same flow with the platform admin as its named approver: a round whose only seat is an admin's.
+let adminFlowId = ''
 let templateId = ''
 let dayCounter = 0
 
@@ -133,18 +135,21 @@ function nextWorkDate() {
   return new Date(Date.UTC(2032, 0, 1) + dayCounter * 86_400_000).toISOString().slice(0, 10)
 }
 
-async function approvedLeave() {
-  const create = await http('POST', attendanceRoute('requests'), employee.token, {
+/** Who asks for the leave, and who the flow names to decide it. Defaults: the employee, the approver's flow. */
+type Parties = { requester?: FixtureUser; decider?: FixtureUser; flow?: string }
+
+async function approvedLeave({ requester = employee, decider = approver, flow = flowId }: Parties = {}) {
+  const create = await http('POST', attendanceRoute('requests'), requester.token, {
     workDate: nextWorkDate(),
     requestType: 'leave',
     leaveTypeId,
     minutes: 120,
-    approvalFlowId: flowId,
+    approvalFlowId: flow,
   })
   expect(create.status, create.raw).toBe(201)
   const requestId = create.body.data.request.id as string
   requestIds.add(requestId)
-  const approve = await http('POST', attendanceRoute(`requests/${requestId}/approve`), approver.token, { comment: 'ok' })
+  const approve = await http('POST', attendanceRoute(`requests/${requestId}/approve`), decider.token, { comment: 'ok' })
   expect(approve.status, approve.raw).toBe(200)
   const row = await q('SELECT status, approval_instance_id FROM attendance_requests WHERE id = $1', [requestId])
   expect(row.rows[0]?.status).toBe('approved')
@@ -154,14 +159,15 @@ async function approvedLeave() {
 }
 
 /** A real pending cancel round over an approved attendance leave; the seat is the flow's named approver. */
-async function pendingRound(): Promise<Round> {
-  const leave = await approvedLeave()
-  const launch = await http('POST', attendanceRoute(`requests/${leave.requestId}/cancel-round`), employee.token, {})
+async function pendingRound(parties: Parties = {}): Promise<Round> {
+  const { requester = employee, decider = approver } = parties
+  const leave = await approvedLeave(parties)
+  const launch = await http('POST', attendanceRoute(`requests/${leave.requestId}/cancel-round`), requester.token, {})
   expect(launch.status, launch.raw).toBe(201)
   const round = launch.body.data.round as { roundId: string; engineInstanceId: string }
   approvalIds.add(round.engineInstanceId)
   const seats = await q('SELECT assignee_id FROM approval_assignments WHERE instance_id = $1 AND is_active = TRUE', [round.engineInstanceId])
-  expect(seats.rows.map((row) => row.assignee_id)).toEqual([approver.userId])
+  expect(seats.rows.map((row) => row.assignee_id)).toEqual([decider.userId])
   return { ...leave, roundId: round.roundId, engineInstanceId: round.engineInstanceId }
 }
 
@@ -205,21 +211,26 @@ function expectRefused(reply: Reply) {
   expect(reply.body?.error?.message).toBe(REFUSED_MESSAGE)
 }
 
-// G3 / G4: a sent card for the approver's live seat on the round's own instance.
-async function sentDelivery(engineInstanceId: string, kind: 'work_notice_action_card' | 'interactive_card') {
+// G3 / G4: a sent card for the recipient's live seat on the round's own instance (the approver's, unless named).
+async function sentDelivery(
+  engineInstanceId: string,
+  kind: 'work_notice_action_card' | 'interactive_card',
+  recipient: FixtureUser = approver,
+) {
   const seat = await q(
     `SELECT a.node_key, a.entry_epoch::int AS entry_epoch, i.current_node_key
        FROM approval_assignments a JOIN approval_instances i ON i.id = a.instance_id
       WHERE a.instance_id = $1 AND a.assignee_id = $2 AND a.is_active = TRUE AND a.entry_epoch IS NOT NULL`,
-    [engineInstanceId, approver.userId],
+    [engineInstanceId, recipient.userId],
   )
   expect(seat.rows).toHaveLength(1)
   expect(seat.rows[0].node_key).toBe(seat.rows[0].current_node_key)
   const row = await deliveries.insertDingTalkApprovalCardDelivery(q, {
     instanceId: engineInstanceId,
     nodeKey: seat.rows[0].node_key as string,
-    recipientUserId: approver.userId,
-    recipientDingTalkUserId: CARD_OPERATOR,
+    recipientUserId: recipient.userId,
+    // Only the approver is linked as a card operator (the stream callback resolves the caller by it).
+    recipientDingTalkUserId: recipient === approver ? CARD_OPERATOR : `${CARD_OPERATOR}_${recipient.userId.slice(0, 8)}`,
     deliveryKind: kind,
     integrationId: kind === 'interactive_card' ? INTEGRATION : null,
     entryEpoch: seat.rows[0].entry_epoch as number,
@@ -231,8 +242,8 @@ async function sentDelivery(engineInstanceId: string, kind: 'work_notice_action_
 
 const linkTokenFor = (deliveryId: string) => createHmac('sha256', CARD_LINK_SECRET).update(deliveryId).digest('hex').slice(0, 32)
 
-const cardDecide = (deliveryId: string, decision: 'approve' | 'reject') =>
-  http('POST', `/api/approval-card-deliveries/${deliveryId}/actions`, approver.token, {
+const cardDecide = (deliveryId: string, decision: 'approve' | 'reject', caller: FixtureUser = approver) =>
+  http('POST', `/api/approval-card-deliveries/${deliveryId}/actions`, caller.token, {
     decision,
     t: linkTokenFor(deliveryId),
     comment: 'from the card',
@@ -469,6 +480,14 @@ describe('AOI-12 cancel-round decisions and the session org (real HTTP and Postg
     })
     expect(flow.status, flow.raw).toBe(201)
     flowId = flow.body.data.id as string
+    const adminFlow = await http('POST', attendanceRoute('approval-flows'), admin.token, {
+      orgId,
+      name: `AOI-12 the admin as the named approver ${RUN}`,
+      requestType: 'leave',
+      steps: [{ approverUserIds: [admin.userId] }],
+    })
+    expect(adminFlow.status, adminFlow.raw).toBe(201)
+    adminFlowId = adminFlow.body.data.id as string
 
     // Card fixtures: one directory connection, the approver linked as its card operator.
     await q(
@@ -596,12 +615,64 @@ describe('AOI-12 cancel-round decisions and the session org (real HTTP and Postg
       }
     }, 120_000)
 
+    it('A1b (G2, G3): a caller holding the admin role is refused like anyone else, with the seat or without it', async () => {
+      // The central doors hand the caller's stored roles to the dispatch, and this caller holds the
+      // platform admin role. The refusal has no exception for it.
+      const held = await q('SELECT role_id FROM user_roles WHERE user_id = $1', [admin.userId])
+      expect(held.rows.map((row) => row.role_id)).toContain('admin')
+
+      // Holding the round's only seat: nothing but the gate stands between this caller and the decision.
+      for (const action of ['approve', 'reject'] as const) {
+        const round = await pendingRound({ decider: admin, flow: adminFlowId })
+        const before = await roundState(round)
+        expect(before).toMatchObject({ outcome: 'pending', engine_status: 'pending', request_status: 'approved', seats: 1 })
+        expectRefused(await central(round.engineInstanceId, admin.token, { action, comment: 'central' }))
+        expect(await roundState(round), `${action} by the seated admin left the round as it was`).toEqual(before)
+      }
+
+      // As the round's own requester: the withdrawal.
+      const own = await pendingRound({ requester: admin })
+      const ownBefore = await roundState(own)
+      expect(ownBefore).toMatchObject({ outcome: 'pending', engine_status: 'pending', request_status: 'approved', seats: 1 })
+      expectRefused(await central(own.engineInstanceId, admin.token, { action: 'revoke' }))
+      expect(await roundState(own), 'revoke by the admin requester left the round as it was').toEqual(ownBefore)
+
+      // On somebody else's round, without a seat: the same answer, not the seat's or the requester's.
+      const other = await pendingRound()
+      const otherBefore = await roundState(other)
+      for (const action of ['approve', 'reject', 'revoke'] as const) {
+        expectRefused(await central(other.engineInstanceId, admin.token, { action, comment: 'central' }))
+      }
+      expect(await roundState(other)).toEqual(otherBefore)
+
+      // G3: the card delivery route hands the caller's roles over as well.
+      const carded = await pendingRound({ decider: admin, flow: adminFlowId })
+      const deliveryId = await sentDelivery(carded.engineInstanceId, 'work_notice_action_card', admin)
+      const cardedBefore = await roundState(carded)
+      const reply = await cardDecide(deliveryId, 'approve', admin)
+      expectRefused(reply)
+      expect(reply.body.data?.deliveryId).toBe(deliveryId)
+      expect(await cardState(deliveryId)).toBe('sent')
+      expect(await roundState(carded), 'approve from the card of the seated admin left the round as it was').toEqual(cardedBefore)
+    }, 180_000)
+
     it('A2 (G2): nothing a client sends stands in for the entry port (body fields and headers)', async () => {
       const round = await pendingRound()
       const before = await roundState(round)
       const forged = {
         action: 'reject',
-        comment: 'forged',
+        // Every field the central route forwards to the dispatch, each filled with something that
+        // looks like a credential. The gate reads the verb and nothing else of the request.
+        comment: `port:${round.engineInstanceId}`,
+        targetUserId: round.engineInstanceId,
+        targetNodeKey: round.engineInstanceId,
+        targetUserIds: [round.engineInstanceId],
+        targetAssignmentUserId: round.engineInstanceId,
+        addSignMode: 'parallel',
+        addSignAggregation: 'any',
+        fieldWrites: { entryPortDispatch: round.engineInstanceId },
+        attachmentIds: [round.engineInstanceId],
+        // Fields the route does not forward at all.
         entryPortDispatch: round.engineInstanceId,
         cancelRoundEntryPortDispatch: round.engineInstanceId,
         entryPort: { engineInstanceId: round.engineInstanceId },
