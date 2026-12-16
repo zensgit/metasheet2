@@ -730,8 +730,19 @@ function dismissAuthorization(): void {
   closePendingAuthorization()
   void nextTick(() => {
     if (!contextStill(token, userId, roleId) || props.actionsLocked || dialogVisible.value) return
-    if (rereadAllowed.value) rereadButton.value?.focus()
-    else if (!memberActionDisabled.value) trigger?.focus()
+    const target = rereadAllowed.value
+      ? rereadButton.value
+      : memberActionDisabled.value ? null : trigger
+    if (!target) return
+    target.focus({ preventScroll: true })
+    // WebKit can scroll the dismissed input's container one frame after Escape.
+    requestAnimationFrame(() => {
+      if (disposed) return
+      requestAnimationFrame(() => {
+        if (!contextStill(token, userId, roleId) || document.activeElement !== target) return
+        target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      })
+    })
   })
 }
 

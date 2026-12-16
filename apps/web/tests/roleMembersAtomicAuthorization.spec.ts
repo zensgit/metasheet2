@@ -295,6 +295,27 @@ afterEach(() => {
 })
 
 describe('RoleMembersPanel atomic authorization', () => {
+  it.each([false, true])('reveals the member action after Escape unless focus moved (moved: %s)', async moved => {
+    accessRoles = ['role-a']
+    await mountPanel()
+    await selectMember('user-1')
+    const trigger = button('[data-role-member-remove]')
+    const scroll = vi.fn()
+    trigger.scrollIntoView = scroll
+    trigger.click()
+    await freeze()
+    expect(document.activeElement).toBe(byTestId('admin-authorization-dialog'))
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await freeze()
+    expect(document.activeElement).toBe(trigger)
+    if (moved) memberButton('user-2').focus()
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    expect(document.activeElement).toBe(moved ? memberButton('user-2') : trigger)
+    expect(scroll.mock.calls).toEqual(moved ? [] : [[{ block: 'nearest', inline: 'nearest' }]])
+    expect(authorizationPosts().map(call => call.url)).toEqual([PREVIEW_PATH])
+  })
+
   it('sends the role request once and does not post the old role routes', async () => {
     await mountPanel()
     await selectMember('user-1')
