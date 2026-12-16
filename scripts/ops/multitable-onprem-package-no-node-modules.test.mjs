@@ -225,6 +225,33 @@ test('Linux apply leaves the live tree intact on staged migration refusal and ac
   }
 })
 
+test('Linux apply stops at a read-only deployment directory and migrates once after write access returns', {
+  // Root can write through the mode bits. The prepare failure below also covers privileged runners.
+  skip: process.platform !== 'linux' || process.getuid() === 0,
+}, (t) => {
+  const { run, live, snapshot, baseline, ledger, originalLedger, upgradedLedger, report, staging, state } = linuxApplyFixture(t)
+  const mode = fs.statSync(live).mode & 0o777
+  fs.chmodSync(live, 0o555)
+  try {
+    const denied = run('1', false, { restart: true })
+    assert.equal(denied.status, 1, denied.stderr)
+    assert.match(denied.stderr, /Deployment directory is not writable.*retry the original command/)
+    assert.doesNotMatch(denied.stderr, /RESUME_ACTIVATION=1/)
+    assert.equal(fs.readFileSync(report, 'utf8'), '')
+    assert.equal(fs.readFileSync(ledger, 'utf8'), originalLedger)
+    assert.deepEqual(snapshot(live), baseline)
+    assert.deepEqual(fs.readdirSync(staging), [])
+  } finally {
+    fs.chmodSync(live, mode)
+  }
+
+  const retry = run('1', false, { restart: true })
+  assert.equal(retry.status, 0, retry.stderr)
+  assert.equal(fs.readFileSync(report, 'utf8'), 'preflight\nledger\nmigration\npublish\nrestart\n')
+  assert.equal(fs.readFileSync(ledger, 'utf8'), upgradedLedger)
+  assert.equal(fs.existsSync(state), false)
+})
+
 for (const fail of ['after-commit', 'confirm', 'lost-response']) {
   test(`Linux apply resumes an interrupted commit without replaying migrations (${fail})`, { skip: process.platform === 'win32' }, (t) => {
     const { run, live, snapshot, baseline, ledger, upgradedLedger, report, state } = linuxApplyFixture(t)

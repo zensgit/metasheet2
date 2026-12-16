@@ -206,6 +206,8 @@ if [[ "$RESUME_ACTIVATION" == 1 ]]; then
   [[ -f "$activation_state" && ! -L "$activation_state" ]] || die 'No committed activation state or pending attempt to resume'
 elif [[ -e "$activation_state" || -L "$activation_state" ]]; then
   die 'Activation is incomplete. Correct the previous failure and rerun with RESUME_ACTIVATION=1 using the original inputs.'
+elif [[ "$RUN_MIGRATIONS" == 1 && ! -w "$DEPLOY_ROOT" ]]; then
+  die 'Deployment directory is not writable. No migration started. Restore write access and retry the original command.'
 fi
 if [[ "$RUN_MIGRATIONS" == "1" && ( "$EXTRACT_PARENT" == "$DEPLOY_ROOT" || "$EXTRACT_PARENT" == "$DEPLOY_ROOT/"* ) ]]; then
   die 'EXTRACT_PARENT must be outside the deployment root for a migration upgrade'

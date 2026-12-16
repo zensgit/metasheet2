@@ -59,6 +59,8 @@ Linux 从安装目录之外暂存新包，并用暂存包执行获准的迁移�
 
 ### Linux · 迁移中断或安装尚未完成
 
+若看到 `Deployment directory is not writable`，安装器已在迁移前停止。恢复安装账号对安装目录的写权限后，直接重试原命令，无需添加 `RESUME_ACTIVATION=1`。
+
 提交迁移前，安装器会先保存 `.metasheet-package-activation`。若遇到 `PACKAGE_MIGRATION_UNCONFIRMED`，或进程意外终止后该文件仍在，请保留文件和原日志，维持维护窗口，使用下方续跑命令核对账本。不要手动删除标记或改用新包。
 
 `PACKAGE_ACTIVATION_INCOMPLETE` 表示迁移已经成功，但文件覆盖、依赖安装、服务重启或健康检查尚未完成。安装目录可能已含新版文件。保持维护窗口，保留 `.metasheet-package-activation` 和原日志，先排除报错原因，再在原命令前加 `RESUME_ACTIVATION=1`。使用原来校验过的包、已确认的迁移清单、配置文件和安装选项。
