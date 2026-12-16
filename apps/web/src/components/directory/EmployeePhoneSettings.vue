@@ -58,12 +58,13 @@
           <section>
             <h3>{{ scope === 'custom' ? '指定同事与预览' : '选择预览对象' }}</h3>
             <form class="row" @submit.prevent="search(1)">
-              <input v-model.trim="keyword" type="search" maxlength="100" placeholder="输入姓名、部门或岗位" aria-label="查找预览对象">
+              <input ref="lookupInput" v-model.trim="keyword" type="search" maxlength="100" placeholder="输入姓名、部门或岗位" aria-label="查找预览对象">
               <button>查找</button>
             </form>
+            <p v-if="lookupState === 'failed'" role="alert" class="warning">未能查找同事，请重试。</p>
             <div class="row">
-              <select v-model="viewerId" class="viewer-choice" aria-label="预览对象">
-                <option value="">{{ choices.length ? '选择同事预览，或仅查看统计' : '未找到同事，仅查看统计' }}</option>
+              <select v-model="viewerId" class="viewer-choice" aria-label="预览对象" :disabled="!choices.length">
+                <option value="">{{ viewerPrompt }}</option>
                 <option v-for="person in choices" :key="person.id" :value="person.id">{{ labels.get(person.id) }}</option>
               </select>
               <button
@@ -148,6 +149,8 @@ const viewerId = ref('')
 const viewerSummary = ref<HTMLElement>()
 watch(viewerId, () => viewerSummary.value?.scrollIntoView?.({ block: 'nearest' }), { flush: 'post' })
 const keyword = ref('')
+const lookupInput = ref<HTMLInputElement>()
+const lookupState = ref<'edited' | 'failed'>()
 const choices = ref<Person[]>([])
 const labels = new Map<string, string>()
 const page = ref(1)
@@ -178,7 +181,28 @@ const draft = computed(() => {
 })
 watch(draft, () => { preview.value = undefined; error.value = '' }, { deep: true, flush: 'sync' })
 
+const viewerPrompt = computed(() => {
+  if (busy.value === 'search') return '正在查找同事…'
+  if (lookupState.value === 'edited') return '请先查找同事'
+  if (lookupState.value === 'failed') return '查找未完成'
+  return choices.value.length ? '选择同事预览，或仅查看统计' : '未找到同事，仅查看统计'
+})
+
+function resetLookup(state: 'edited' | 'failed') {
+  viewerId.value = ''
+  choices.value = []
+  page.value = pages.value = 1
+  lookupState.value = state
+}
+watch(keyword, () => resetLookup('edited'), { flush: 'sync' })
+watch(lookupState, state => {
+  if (state !== 'failed') return
+  lookupInput.value?.focus({ preventScroll: true })
+  lookupInput.value?.scrollIntoView?.({ block: 'center' })
+}, { flush: 'post' })
+
 function setChoices(items: Person[]) {
+  lookupState.value = undefined
   choices.value = items.map(({ id, name, department, position }) => {
     labels.set(id, [name || '未填写姓名', '成员 ID ' + id, department, position].filter(Boolean).join(' · '))
     return { id, name, department, position }
@@ -218,6 +242,7 @@ async function load() {
 async function search(next: number) {
   if (busy.value) return
   busy.value = 'search'
+  lookupState.value = undefined
   error.value = viewerId.value = ''
   try {
     const params = new URLSearchParams({ q: keyword.value, page: String(next) })
@@ -229,7 +254,8 @@ async function search(next: number) {
     page.value = next
     pages.value = Math.ceil(payload.data.total / payload.data.pageSize)
   } catch {
-    if (current()) error.value = '未能查找同事，请重试。'
+    if (!current()) return
+    resetLookup('failed')
   } finally {
     if (current()) busy.value = ''
   }

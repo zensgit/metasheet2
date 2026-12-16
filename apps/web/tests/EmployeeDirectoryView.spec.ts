@@ -394,6 +394,84 @@ it('keeps same-name members distinct across search pages, preview and personal g
   ])
 })
 
+it('drops the old selection and paging when a new lookup is typed without losing personal grants', async () => {
+  const page = reply({ items: [colleagues[1]], total: 2, pageSize: 1 })
+  request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply(settings)).mockResolvedValueOnce(page)
+    .mockResolvedValueOnce(reply({ ...impact, viewerLevel: 'masked' }))
+    .mockResolvedValueOnce(reply({ items: [member], total: 1, pageSize: 1 }))
+    .mockResolvedValueOnce(reply({ ...impact, viewerLevel: 'hidden' }))
+    .mockResolvedValueOnce(reply({ saved: true, version: 4 })).mockResolvedValueOnce(phoneList())
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  manage()
+  await vi.waitFor(() => expect(button('管理手机号')).toBeTruthy())
+  button('管理手机号').click()
+  await vi.waitFor(() => expect(button('预览影响')).toBeTruthy())
+  await select('可见范围', 'custom')
+  button('查找').click()
+  await vi.waitFor(() => expect(button('下一页')?.disabled).toBe(false))
+  await select('预览对象', 'viewer')
+  button('加入名单').click()
+  await nextTick()
+  await select('查看权限', 'masked')
+  button('预览影响').click()
+  await vi.waitFor(() => expect(button('确认保存')).toBeTruthy())
+
+  const keyword = root.querySelector<HTMLInputElement>('dialog input[type=search]')!
+  keyword.value = '装配'
+  keyword.dispatchEvent(new Event('input'))
+  await nextTick()
+  expect(button('下一页')).toBeUndefined()
+  expect(root.querySelector('.viewer-summary')).toBeNull()
+  expect(button('确认保存')).toBeUndefined()
+  expect(button('加入名单').disabled).toBe(true)
+  expect(root.querySelector('.entry')?.textContent).toContain('查看者')
+  expect(request).toHaveBeenCalledTimes(4)
+  button('查找').click()
+  await vi.waitFor(() => expect(root.querySelector('option[value=sample]')).toBeTruthy())
+  expect(Object.fromEntries(new URL(String(request.mock.calls[4][0]), location.href).searchParams)).toEqual({ q: '装配', page: '1' })
+  await select('预览对象', member.id)
+  button('预览影响').click()
+  await vi.waitFor(() => expect(button('确认保存')).toBeTruthy())
+  button('确认保存').click()
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(8))
+  const body = { version: 3, memberId: member.id, viewerId: member.id,
+    rule: { other: 'hidden', viewers: [{ id: 'viewer', level: 'masked' }] } }
+  expect(request.mock.calls.slice(5, 7).map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+    body, { ...body, proof: impact.proof },
+  ])
+})
+
+it('removes stale colleagues after a failed page lookup and distinguishes a successful empty retry', async () => {
+  request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply(settings))
+    .mockResolvedValueOnce(reply({ items: [member], total: 2, pageSize: 1 }))
+    .mockResolvedValueOnce(Response.json({ ok: false }, { status: 503 }))
+    .mockResolvedValueOnce(reply({ items: [], total: 0, pageSize: 1 }))
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  manage()
+  await vi.waitFor(() => expect(button('管理手机号')).toBeTruthy())
+  button('管理手机号').click()
+  await vi.waitFor(() => expect(button('预览影响')).toBeTruthy())
+  button('查找').click()
+  await vi.waitFor(() => expect(button('下一页')?.disabled).toBe(false))
+  await select('预览对象', member.id)
+  button('下一页').click()
+  await vi.waitFor(() => expect(root.querySelector('dialog [role=alert]')?.textContent).toContain('未能查找同事'))
+  const viewer = root.querySelector<HTMLSelectElement>('select[aria-label="预览对象"]')!
+  expect(Array.from(viewer.options, option => option.value)).toEqual([''])
+  expect(viewer.textContent).not.toContain('未找到同事')
+  const lookup = root.querySelector<HTMLInputElement>('dialog input[type=search]')!
+  expect(lookup.matches(':disabled')).toBe(false)
+  expect(document.activeElement).toBe(lookup)
+  expect(root.querySelector('.viewer-summary')).toBeNull()
+  expect(button('下一页')).toBeUndefined()
+  button('查找').click()
+  await vi.waitFor(() => expect(viewer.textContent).toContain('未找到同事'))
+  expect(root.querySelector('dialog [role=alert]')).toBeNull()
+  expect(request.mock.calls.slice(2).map(([url]) => new URL(String(url), location.href).searchParams.get('page'))).toEqual(['1', '2', '1'])
+})
+
 it('locks the email draft and competing editors while publishing a work email', async () => {
   let finish!: (r: Response) => void
   const list = () => reply({ items: colleagues, total: 3, pageSize: 2, departments: [], canPublish: true, canManagePhone: true })
