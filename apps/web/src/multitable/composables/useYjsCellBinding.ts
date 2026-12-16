@@ -238,10 +238,7 @@ export function useYjsCellBinding(options: UseYjsCellBindingOptions): YjsCellBin
         import('./useYjsTextField'),
       ])
       if (released) return
-      yjs = useYjsDocument(liveRecordId, {
-        registerUnmount: false,
-        onInvalidChange: options.onInvalidChange,
-      })
+      yjs = useYjsDocument(liveRecordId, { ...options, registerUnmount: false })
       useYjsTextFieldRuntime = useYjsTextField
 
       // Presence → per-field collaborators. `getFieldCollaborators` already

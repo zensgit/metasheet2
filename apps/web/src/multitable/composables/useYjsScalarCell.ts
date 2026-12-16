@@ -164,10 +164,7 @@ export function useYjsScalarCell<T = unknown>(options: UseYjsScalarCellOptions):
     try {
       const { useYjsDocument } = await import('./useYjsDocument')
       if (released) return
-      yjs = useYjsDocument(liveRecordId, {
-        registerUnmount: false,
-        onInvalidChange: options.onInvalidChange,
-      })
+      yjs = useYjsDocument(liveRecordId, { ...options, registerUnmount: false })
 
       stopErrorWatch = watch(() => yjs!.error.value, (err) => { if (err) fallback('error') })
       stopSyncedWatch = watch(() => yjs!.synced.value, () => refresh())
