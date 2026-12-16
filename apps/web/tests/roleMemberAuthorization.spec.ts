@@ -593,6 +593,7 @@ describe('RoleManagementView member authorization', () => {
     await flushUi()
     expect(dialogText()).toBe('')
     expect(document.activeElement).toBe(exit === 'change-member' ? memberRow('user-2') : trigger)
+    expect(feedback()).toBe('')
     expect(postCalls().map(call => call.url)).toEqual([PREVIEW_PATH])
   })
 

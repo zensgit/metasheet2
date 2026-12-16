@@ -706,6 +706,7 @@ function cancelAuthorization(): void {
     || phase === 'unverified_no_read'
     || phase === 'committing'
   ) return
+  if (phase === 'awaiting_confirmation' && feedback.value === operationStatusText.value) feedback.value = ''
   // The access read disables the opener before the dialog can remember it.
   const trigger = authorizationDraft.value?.kind === 'assign-role' ? addButton.value : removeButton.value
   const token = epoch.value
