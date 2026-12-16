@@ -52,7 +52,7 @@ const ORG = 'org-aoi13-identity'
 const REGISTRY_TABLE = 'plugin_multitable_object_registry'
 const MIRROR_PLUGIN = 'plugin-attendance'
 /** The gates that carry the fence (the prefix of a case key). Any other gate must equal the capture in C3 as well. */
-const FENCED_GATES: ReadonlySet<string> = new Set(['gate1', 'gate2', 'gate3', 'gate4'])
+const FENCED_GATES: ReadonlySet<string> = new Set(['gate1', 'gate2', 'gate3', 'gate4', 'gate6', 'gate6-target'])
 const ALL_GATES = ['gate1', 'gate2', 'gate3', 'gate4', 'gate6', 'gate6-target']
 const gateOf = (caseKey: string) => caseKey.slice(0, caseKey.indexOf(':'))
 

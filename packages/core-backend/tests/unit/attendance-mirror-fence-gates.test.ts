@@ -11,6 +11,9 @@
  *       e-learning loop cannot add a fenced id back.
  *   B4  gate 4, the user-keyed resolver (`resolveSheetCapabilitiesForUser`): it has no session, so a mirror answers
  *       "no authority" for everyone, the tenant argument is ignored, and the answer carries no admin flag.
+ *   B6  gate 6, the transaction-bound resolver (`resolveSheetCapabilitiesForUserOnQuery`): the same answer as gate
+ *       4, with the stage transcript unchanged; the dual target gate and the record-link read probe behind it
+ *       refuse an administrator without an edit of their own.
  *
  * (Gate 5, the comment inbox scope, is covered in comment-inbox-sheet-scope.test.ts.)
  *
@@ -57,6 +60,12 @@ import {
   resolveSheetCapabilitiesForAccess,
 } from '../../src/multitable/permission-service'
 import { resolveSheetCapabilitiesForUser } from '../../src/multitable/sheet-capabilities'
+import { probeRecordLinkReadableForUser } from '../../src/services/approval-record-link-read-projection'
+import {
+  RECORD_LINK_TARGET_AUTH_STAGES,
+  resolveRecordLinkTargetAuthOnQuery,
+  resolveSheetCapabilitiesForUserOnQuery,
+} from '../../src/services/approval-record-link-txn-auth'
 
 const SWITCH = 'ATTENDANCE_SESSION_ORG_ENFORCE_V1'
 const MIRROR_PLUGIN = 'plugin-attendance'
@@ -80,6 +89,9 @@ const PLAIN = 'sht_aoi13_plain'
 const NOT_MIRRORS = [UNREGISTERED, OTHER_PLUGIN, PLAIN]
 const ALL = [MIRROR_A, MIRROR_B, BROKEN, ...NOT_MIRRORS]
 const DERIVED_SHAPE = [MIRROR_A, MIRROR_B, BROKEN, UNREGISTERED, OTHER_PLUGIN]
+const KNOWN_SHEETS = [...ALL, MIRROR_B_CATALOG]
+const BASE = 'base_aoi13_gates'
+const RECORD = 'rec_aoi13_gates'
 
 const REGISTRY = [
   { sheet_id: MIRROR_A, project_id: `${ORG_A}:attendance`, object_id: RECORDS, plugin_name: MIRROR_PLUGIN },
@@ -115,7 +127,7 @@ async function query(sqlText: string, params: unknown[] = []): Promise<{ rows: u
   const sql = collapse(sqlText)
   statements.push({ sql, params })
   if (sql === 'SELECT deleted_at FROM meta_sheets WHERE id = $1') {
-    return rows(ALL.includes(String(params[0])) || params[0] === MIRROR_B_CATALOG ? [{ deleted_at: null }] : [])
+    return rows(KNOWN_SHEETS.includes(String(params[0])) ? [{ deleted_at: null }] : [])
   }
   if (sql.includes(REGISTRY_TABLE)) {
     const asked = (params[0] as string[]) ?? []
@@ -124,6 +136,26 @@ async function query(sqlText: string, params: unknown[] = []): Promise<{ rows: u
     return rows(REGISTRY
       .filter((row) => asked.includes(row.sheet_id) && (!bindsPlugin || row.plugin_name === params[1]))
       .map(({ plugin_name: _pluginName, ...row }) => row))
+  }
+  // The transaction-bound resolver (gate 6) reads the admin role, the codes and the target rows through the
+  // query it was given.
+  if (sql === 'SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2 LIMIT 1') {
+    return rows(rbacState.admin[String(params[0])] === true && params[1] === 'admin' ? [{ present: 1 }] : [])
+  }
+  if (sql.startsWith('SELECT DISTINCT permission_code AS code FROM (')) {
+    return rows((rbacState.perms[String(params[0])] ?? []).map((code) => ({ code })))
+  }
+  if (sql === 'SELECT id, base_id FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL') {
+    return rows(KNOWN_SHEETS.includes(String(params[0])) ? [{ id: params[0], base_id: BASE }] : [])
+  }
+  if (sql === 'SELECT id FROM meta_sheets WHERE id = $1 AND base_id = $2 AND deleted_at IS NULL') {
+    return rows(KNOWN_SHEETS.includes(String(params[0])) && params[1] === BASE ? [{ id: params[0] }] : [])
+  }
+  if (sql === 'SELECT owner_id FROM meta_bases WHERE id = $1 AND deleted_at IS NULL') {
+    return rows(params[0] === BASE ? [{ owner_id: null }] : [])
+  }
+  if (sql === 'SELECT id FROM meta_records WHERE id = $1 AND sheet_id = $2') {
+    return rows(params[0] === RECORD && KNOWN_SHEETS.includes(String(params[1])) ? [{ id: RECORD }] : [])
   }
   return rows([])
 }
@@ -369,6 +401,105 @@ describe('B4 gate 4 — the user-keyed resolver has no session: a mirror answers
         expect(fenced.capabilities.canRead, sheetId).toBe(true)
         expect(fenced.isAdminRole, sheetId).toBe(userId === ADMIN)
         expect(mirrorReads(), sheetId).toHaveLength(sheetId === PLAIN ? 0 : 1)
+      }
+    }
+  })
+})
+
+describe('B6 gate 6 — the transaction-bound resolver has no session either: a mirror answers "no authority" for everyone', () => {
+  const NO_AUTHORITY_KEYS = ['capabilities', 'isAdminRole', 'permissions']
+  const SHEET_STAGES = ['admin_role', 'permission_codes', 'sheet_scope', 'sheet_cap_eval']
+
+  beforeEach(() => {
+    // The dual target gate also asks for base read, which is a code of its own.
+    for (const userId of [MEMBER_A, MEMBER_B]) rbacState.perms[userId] = [...MEMBER_PERMS, 'multitable:base:read']
+  })
+
+  async function onQuery(sheetId: string, userId: string, precomputed?: { isAdminRole: boolean; permissions: string[] }) {
+    const transcript: string[] = []
+    const resolved = await resolveSheetCapabilitiesForUserOnQuery(query, sheetId, userId, transcript, precomputed)
+    return { resolved, transcript }
+  }
+
+  it('the owning organization\'s own member and an administrator get no authority; the stages are unchanged', async () => {
+    for (const userId of [MEMBER_B, ADMIN]) {
+      setSwitch(undefined)
+      const unfenced = await onQuery(MIRROR_B, userId)
+      expect(unfenced.resolved.capabilities.canRead, userId).toBe(true)
+      expect(unfenced.resolved.capabilities.canEditRecord, userId).toBe(true)
+      expect(unfenced.resolved.isAdminRole, userId).toBe(userId === ADMIN)
+      expect(unfenced.transcript).toEqual(SHEET_STAGES)
+      setSwitch('true')
+      statements = []
+
+      const fenced = await onQuery(MIRROR_B, userId)
+      expectNoCapability(fenced.resolved.capabilities as unknown as Record<string, unknown>, userId)
+      expect(fenced.resolved.isAdminRole, userId).toBe(false)
+      expect(fenced.resolved.permissions, userId).toEqual([])
+      expect(Object.keys(fenced.resolved).sort(), userId).toEqual(NO_AUTHORITY_KEYS)
+      // No new stage, no skipped stage.
+      expect(fenced.transcript, userId).toEqual(SHEET_STAGES)
+      expect(mirrorReads(), userId).toHaveLength(1)
+      expect(mirrorReads()[0].params[0], userId).toEqual([MIRROR_B])
+    }
+  })
+
+  it('facts handed in by the dual gate do not open a mirror, and a malformed plugin row is fenced as well', async () => {
+    const handedIn = await onQuery(MIRROR_B, ADMIN, { isAdminRole: true, permissions: ['multitable:admin'] })
+    expectNoCapability(handedIn.resolved.capabilities as unknown as Record<string, unknown>, 'handed in')
+    expect(handedIn.resolved.isAdminRole).toBe(false)
+    expect(handedIn.resolved.permissions).toEqual([])
+    for (const userId of [MEMBER_B, ADMIN]) {
+      const broken = await onQuery(BROKEN, userId)
+      expectNoCapability(broken.resolved.capabilities as unknown as Record<string, unknown>, userId)
+      expect(broken.resolved.isAdminRole, userId).toBe(false)
+    }
+  })
+
+  it('the dual target gate refuses an administrator on a mirror, with its stage list unchanged', async () => {
+    const target = { userId: ADMIN, baseId: BASE, sheetId: MIRROR_B }
+    setSwitch(undefined)
+    const unfenced = await resolveRecordLinkTargetAuthOnQuery(query, target)
+    expect(unfenced).toMatchObject({ ok: true, membershipOk: true, baseReadable: true, sheetReadable: true, isAdminRole: true })
+    expect(unfenced.stages).toEqual([...RECORD_LINK_TARGET_AUTH_STAGES])
+    setSwitch('true')
+
+    const fenced = await resolveRecordLinkTargetAuthOnQuery(query, target)
+    expect(fenced).toMatchObject({ ok: false, membershipOk: true, baseReadable: true, sheetReadable: false, isAdminRole: false })
+    expect(fenced.capabilities.canRead).toBe(false)
+    expect(fenced.stages).toEqual([...RECORD_LINK_TARGET_AUTH_STAGES])
+
+    // The owning organization's member is refused the same way: this path has no session to compare.
+    const memberTarget = { userId: MEMBER_B, baseId: BASE, sheetId: MIRROR_B }
+    setSwitch(undefined)
+    expect((await resolveRecordLinkTargetAuthOnQuery(query, memberTarget)).ok).toBe(true)
+    setSwitch('true')
+    expect(await resolveRecordLinkTargetAuthOnQuery(query, memberTarget)).toMatchObject({ ok: false, sheetReadable: false })
+  })
+
+  it('the record-link read probe behind the adapter refuses an administrator on a mirror', async () => {
+    const probe = (sheetId: string) => probeRecordLinkReadableForUser(query, { userId: ADMIN, baseId: BASE, sheetId, recordId: RECORD })
+    setSwitch(undefined)
+    expect(await probe(MIRROR_B)).toBe(true)
+    setSwitch('true')
+    expect(await probe(MIRROR_B)).toBe(false)
+    expect(await probe(BROKEN)).toBe(false)
+    // Not a mirror: the administrator still passes under enforcement.
+    for (const sheetId of NOT_MIRRORS) expect(await probe(sheetId), sheetId).toBe(true)
+  })
+
+  it('sheets that are not mirrors are untouched; a client-id sheet costs no statement', async () => {
+    for (const userId of [MEMBER_A, ADMIN]) {
+      for (const sheetId of NOT_MIRRORS) {
+        setSwitch(undefined)
+        const unfenced = await onQuery(sheetId, userId)
+        setSwitch('true')
+        statements = []
+        const fenced = await onQuery(sheetId, userId)
+        expect(fenced, sheetId).toEqual(unfenced)
+        expect(fenced.resolved.capabilities.canRead, sheetId).toBe(true)
+        expect(mirrorReads(), sheetId).toHaveLength(sheetId === PLAIN ? 0 : 1)
+        expect((await resolveRecordLinkTargetAuthOnQuery(query, { userId, baseId: BASE, sheetId })).ok, sheetId).toBe(true)
       }
     }
   })
