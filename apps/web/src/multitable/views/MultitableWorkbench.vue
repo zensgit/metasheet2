@@ -547,6 +547,7 @@
           v-else
           :key="rowsOwnerGeneration"
           ref="gridTableRef"
+          :capture-realtime-owner="captureRealtimeOwner"
           :rows="grid.rows.value" :visible-fields="scopedGridFields" :sort-rules="grid.sortRules.value"
           :loading="grid.loading.value" :current-page="grid.currentPage.value" :total-pages="grid.totalPages.value"
           :start-index="pageStartIndex" :selected-record-id="selectedRecordId" :can-edit="effectiveRowActions.canEdit"
@@ -3686,6 +3687,16 @@ function onSearchTextUpdate(text: string) {
 
 function onClearFilters() { grid.clearFilters(); grid.applySortFilter() }
 function onSetConjunction(c: FilterConjunction) { grid.filterConjunction.value = c; grid.sortFilterDirty.value = true }
+
+// An active realtime editor sends its changes directly, without a grid patch.
+function captureRealtimeOwner() {
+  const identity = grid.captureWriteIdentity()
+  return () => {
+    if (grid.isWriteIdentityCurrent(identity)) return true
+    showError(metaCoreLabel('grid.errorSessionChanged', isZh.value))
+    return false
+  }
+}
 
 function beginRowEdit() {
   const identity = grid.captureWriteIdentity()

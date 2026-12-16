@@ -90,6 +90,26 @@ describe('MetaCellEditor scalar Yjs wiring', () => {
     expect(onConfirm).toHaveBeenCalled()
   })
 
+  it('cancels a date edit before writing into another owner’s document', async () => {
+    const onCancel = vi.fn()
+    const onUpdate = vi.fn()
+    let current = true
+    scalarActive.value = true
+    scalarVal.value = '2024-02-28'
+    mountField({ id: 'fld_day', name: 'Day', type: 'date' }, '2024-02-28', {
+      captureRealtimeOwner: () => () => current,
+      onCancel, 'onUpdate:modelValue': onUpdate,
+    })
+    current = false
+    const input = container!.querySelector<HTMLInputElement>('input[type="date"]')!
+    input.value = '2024-02-29'
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(setValueMock).not.toHaveBeenCalled()
+    expect(onUpdate).not.toHaveBeenCalled()
+  })
+
   it('inactive number: REST path byte-identical — setValue not called, no yjs-commit on Enter', async () => {
     scalarActive.value = false
     const onUpdate = vi.fn(); const onConfirm = vi.fn(); const onYjsCommit = vi.fn()
