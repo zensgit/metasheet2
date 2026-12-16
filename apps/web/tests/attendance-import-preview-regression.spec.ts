@@ -1336,6 +1336,10 @@ describe('Attendance import preview regression', () => {
         .find(node => node.textContent?.includes(jobTitle))
       expect(jobCard?.textContent).toContain(`${errorLabel}: ${copy}`)
       expect(jobCard?.textContent).not.toContain(stored)
+      const taskTitle = locale === 'zh-CN' ? '预览任务' : 'Preview task'
+      const taskCard = Array.from(container!.querySelectorAll('.attendance__status'))
+        .find(node => node.querySelector('.attendance__requests-header span')?.textContent?.trim() === taskTitle)
+      expect(taskCard?.textContent).toContain(copy)
       expect(container!.textContent).not.toContain('PRIVATE_SENTINEL')
     } finally {
       useLocale().setLocale(previousLocale)
