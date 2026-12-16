@@ -1,4 +1,5 @@
 import { pool, query } from '../db/pg'
+import { recordCacheEvent } from '../metrics/phase5-cache'
 import { metrics } from '../metrics/metrics'
 import { Logger } from '../core/logger'
 import { isDatabaseSchemaError } from '../utils/database-errors'
@@ -143,7 +144,10 @@ async function readUserPermissionsFromPool(userId: string): Promise<string[]> {
 }
 
 export async function listUserPermissions(userId: string, runQuery?: RbacPermissionQueryFn): Promise<string[]> {
-  if (typeof runQuery === 'function') return readUserPermissionsOn(userId, runQuery)
+  if (typeof runQuery === 'function') {
+    recordCacheEvent('rbac_bypass')
+    return readUserPermissionsOn(userId, runQuery)
+  }
   // Each pool-path call reads committed rows (direct ∪ role ∪ legacy, then admission).
   // Cost is those indexed reads on every profile load instead of a 60s Map hit.
   // A hit would keep the other process's pre-commit allow or deny, including when

@@ -1,4 +1,5 @@
 import { metrics } from '../../metrics/metrics'
+import { recordCacheEvent } from '../../metrics/phase5-cache'
 import type { Cache, Result } from '../../types/cache'
 
 type Entry = { value: unknown; expiresAt?: number }
@@ -17,6 +18,7 @@ export class MemoryCache implements Cache {
   }
 
   async get<T = unknown>(key: string): Promise<Result<T | null>> {
+    recordCacheEvent('memory_read')
     const now = Date.now()
     const e = this.store.get(key)
     const kp = this.pattern(key)
@@ -33,6 +35,7 @@ export class MemoryCache implements Cache {
       metrics.cache_hits_total.inc({ impl: this.impl, key_pattern: kp })
       return { ok: true, value: e.value as T }
     } catch (error) {
+      recordCacheEvent('read_error')
       try { metrics.cache_errors_total.inc({ impl: this.impl, error_type: 'runtime' }) } catch { /* metrics unavailable */ }
       return { ok: false, error: error as Error }
     }

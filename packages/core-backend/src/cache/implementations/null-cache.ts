@@ -8,6 +8,7 @@
  * 3. Performance baseline (zero cache overhead)
  */
 
+import { recordCacheEvent } from '../../metrics/phase5-cache'
 import type { Cache, Result } from '../../types/cache'
 
 export class NullCache implements Cache {
@@ -15,6 +16,7 @@ export class NullCache implements Cache {
    * Always returns cache miss
    */
   async get<T = unknown>(_key: string): Promise<Result<T | null>> {
+    recordCacheEvent('null_bypass')
     return { ok: true, value: null }
   }
 

@@ -104,9 +104,9 @@ fetch_raw_metrics() {
     local metrics_url="$1"
     local temp_file="$2"
 
-    log_info "Fetching raw metrics from $metrics_url..."
+    log_info "Fetching raw metrics..."
 
-    local curl_args=(-fsS)
+    local curl_args=(-fs)
     local auth_header
     auth_header=$(metrics_auth_header)
     if [ -n "$auth_header" ]; then
@@ -114,7 +114,7 @@ fetch_raw_metrics() {
     fi
 
     if ! curl "${curl_args[@]}" "$metrics_url" > "$temp_file"; then
-        log_error "Failed to fetch metrics from $metrics_url"
+        log_error "Failed to fetch metrics"
         exit 1
     fi
 
@@ -492,6 +492,8 @@ main() {
 
     # Extract cache hit rate
     local cache_hit_json=$(calculate_cache_hit_rate_json "$temp_raw")
+    local cache_producer
+    cache_producer=$(node "$SCRIPT_DIR/phase5-cache-producer.mjs" "$temp_raw")
     local cache_hit_rate=0
     local cache_hit_rate_source=$(echo "$cache_hit_json" | jq -r '.source')
     local cache_hits=$(echo "$cache_hit_json" | jq -r '.hits')
@@ -635,13 +637,14 @@ main() {
     local final_json=$(cat <<EOF
 {
   "timestamp": "$(date -u +"%Y-%m-%dT%H:%M:%SZ")",
-  "metrics_url": "$metrics_url",
+  "metrics_url": "[redacted]",
   "configuration": {
     "count_cache_miss_as_fallback": $COUNT_CACHE_MISS_AS_FALLBACK,
     "thresholds_file": "$THRESHOLDS_FILE"
   },
   "percentiles": $(echo "$percentiles_json" | jq '.metrics'),
   "counters": {
+    "cache_producer": $cache_producer,
     "cache_hit_rate": $cache_hit_rate,
     "cache_hit_rate_source": "$cache_hit_rate_source",
     "cache_hits": $cache_hits,

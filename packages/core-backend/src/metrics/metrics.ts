@@ -10,6 +10,7 @@ import {
   createRecoveryArchiveObservability,
   RECOVERY_ARCHIVE_WORKER_RUN_KINDS,
 } from '../multitable/recovery-archive-observability'
+import { registerPhase5Cache } from './phase5-cache'
 import { TASK_DELIVERY_OUTCOMES } from '../tasks/task-delivery-protocol'
 
 export const registry = new client.Registry()
@@ -739,6 +740,7 @@ export function createMetricsAuthMiddleware(getToken: () => string | null = () =
 }
 
 export function installMetrics(app: Application) {
+  registerPhase5Cache(registry)
   const metricsAuthMiddleware = createMetricsAuthMiddleware()
 
   app.get('/metrics', metricsAuthMiddleware, async (_req, res) => {
