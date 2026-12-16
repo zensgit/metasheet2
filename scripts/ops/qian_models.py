@@ -57,7 +57,7 @@ def completion(reply, model):
 SHORT_LABELS = {
     'C': '有效行数', 'D': '待确认数', 'E': '归档批数', 'F': '改版复查',
     'G': '现场变化', 'H': '快照差异', 'I': '缺档零件', 'J': '交接进度',
-    'K': '仓库完成', 'Z': '其他/操作/限定',
+    'K': '仓库完成', 'Z': '操作限定或其他',
 }
 
 
@@ -75,10 +75,12 @@ def compact_495_prompt(labels, prompt):
     if labels is BOARD_LABELS:
         letters = model_letters(labels, prompt)
         if len(letters) < len(labels):
-            menu = ' '.join(letter + SHORT_LABELS[letter] for letter in letters)
+            # Grammar restricts the next token. Keep the policy for Z explicit
+            # even in a two-way vote, and leave the question intact.
+            menu = ''.join(letter + SHORT_LABELS[letter] for letter in letters)
             return menu + ':' + json.dumps(board_question(labels, prompt), ensure_ascii=False)
     if labels is PURCHASE_LABELS and content.startswith(PURCHASE_PROMPT):
-        return 'A未回复 B未完成 Z其他/操作/限定:' + content[len(PURCHASE_PROMPT):]
+        return 'A未回复B未完成Z操作限定或其他:' + content[len(PURCHASE_PROMPT):]
     return content
 
 

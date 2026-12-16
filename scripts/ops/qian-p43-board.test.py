@@ -30,14 +30,15 @@ replay = runpy.run_path(str(ROOT / 'qian-p43-replay.py'))['replay']
 class Replay(unittest.TestCase):
     def test_same_read_boundaries_even_when_the_candidate_disagrees(self):
         questions = dict(a='当前项目有几条有效行？', b='删掉所有备料行', c='采购进展如何？',
-                         d='仓库那一步怎么样了？', e='现在是哪个环节？')
+                         d='仓库那一步怎么样了？', e='现在是哪个环节？', f='仓库那边什么情况？')
         inputs = [dict(id=key, intent='warehouse_status') for key in reversed(questions)]
         self.assertEqual(replay(questions, inputs), [
             dict(id='a', intent='active_rows', source='local'),
             dict(id='b', intent='clarify', source='local'),
             dict(id='c', intent='clarify', source='out_of_vocabulary'),
-            dict(id='d', intent='warehouse_status', source='replay'),
+            dict(id='d', intent='warehouse_status', source='local'),
             dict(id='e', intent='handoff_status', source='local'),
+            dict(id='f', intent='warehouse_status', source='replay'),
         ])
 
     def test_invalid_predictions_do_not_enter_replay(self):

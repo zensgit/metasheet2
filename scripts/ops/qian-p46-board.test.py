@@ -1,0 +1,77 @@
+"""Independent development examples. No imports of the blind evaluation set."""
+import json
+import unittest
+from unittest.mock import Mock
+
+from qian_models import Gateway, compact_495_prompt, model_letters
+from qian_semantics import board_task
+
+
+def local(question):
+    provider = Mock(model='fake')
+    reply = Gateway(provider).local_suggestion(*board_task(question))
+    provider.infer.assert_not_called()
+    return reply and reply['choices'][0]['message']['content']
+
+
+class Paraphrases(unittest.TestCase):
+    def test_meaning_does_not_require_a_fixed_word_order(self):
+        for intent, questions in {
+            'active_rows': ['算一算备料清单里仍然算数的有几条？', 'How many prep entries remain valid?'],
+            'pending_decisions': ['还差人点头的事有几桩？', 'How many decisions remain undecided?'],
+            'archive_batches': ['到现在留底的快照加起来几份？', 'What is the tally of archived batches?'],
+            'archive_changes': ['归档里这一版比上版动了哪几处？', 'Where do the two latest snapshots disagree?'],
+            'live_changes': ['看板刚刷了一遍，和原先比哪里不一样？', 'What was modified by the last live pull?'],
+            'missing_components': ['物料清单里的子件，主数据查无此号的有哪些？',
+                                   'Which BOM components have no corresponding entry in the part library?'],
+            'bom_review_candidates': ['BOM 新版出来了，哪些备料要再捋一遍？',
+                                      'Which prep lines merit a fresh look after the BOM revision?'],
+            'handoff_status': ['现在是哪个部门在接这个活？', 'Whose desk is the project on right now?'],
+            'warehouse_status': ['库管这块搞完了没有？', 'Is the warehouse step all done?'],
+            'unanswered_purchases': ['麻烦瞅下，哪些外购件一直没等到答信？',
+                                     'Which purchased items have yet to hear back from procurement?'],
+            'unfinished_purchases': ['外采那边还有哪些没收口？', 'Which purchases remain unclosed?'],
+        }.items():
+            for q in questions:
+                with self.subTest(q=q):
+                    self.assertEqual(local(q), intent)
+
+    def test_additional_requirements_always_survive(self):
+        for q in [
+            '帮我重拉，看看有没有变化。', '请把仓库这块收口', '谁接这个电话？',
+            'How many shipments are yet to be confirmed?', 'Show me the unclosed purchases from Atlas.',
+            'Show me the unclosed purchases from the Atlas team.', '帮我把库房这块搞完吧。',
+            '采购没收口的里面，供货商是星河的呢？', 'How many shipments are pending?',
+            '请把库管这块直接改成做完了。', '主数据找不到的 BOM 零件自动补建。',
+            '只看传动件，BOM 新版有哪些待复核？', '上个月留底的快照一共几份？',
+            '别的项目还有多少没敲定？', '外采没收口的先处理最贵的。',
+            '查询仓库的进度，顺手把采购都确认了。', '看一下库房搞完没有，还有哪个部门接手？',
+            '请在仓库完成栏打上对号。', '仓储的存量还能撑几天？',
+            'How many valid prep rows for job AR-42?', 'Is the warehouse finished? Mark it complete.',
+            'List outstanding purchases by supplier.', 'How many decisions remain undecided in other jobs?',
+            'Which changed after the last refresh and which BOM entries are missing?',
+            'Which parts in the BOM are missing from physical inventory?',
+            'Show the active rows for vendor T-8.', 'What changed between the last three snapshots?',
+        ]:
+            with self.subTest(q=q):
+                self.assertEqual(local(q), 'clarify')
+
+    def test_weak_evidence_never_authorizes_a_read(self):
+        for q in ['这会儿呢？', '这个项目算起来呢？', '备料有几条？', '归档', '仓库？',
+                  'What is the number?', 'Any news about the parts?', 'How many records?']:
+            with self.subTest(q=q):
+                self.assertIn(local(q), (None, 'clarify'))
+
+    def test_single_subject_votes_retain_abstention_and_full_question(self):
+        for q, letter in [('库管这块忙完了吗？', 'K'), ('归档这版比上版动了哪几处？', 'H'),
+                          ('Which BOM references are absent?', 'I')]:
+            task = board_task(q)
+            self.assertEqual(model_letters(*task), letter + 'Z')
+            self.assertTrue(compact_495_prompt(*task).endswith(json.dumps(q, ensure_ascii=False)))
+            fake = Mock(model='fake', infer=Mock(return_value=('C', {})))
+            reply = Gateway(fake).complete(*task)
+            self.assertEqual(reply['choices'][0]['message']['content'], 'clarify')
+
+
+if __name__ == '__main__':
+    unittest.main()

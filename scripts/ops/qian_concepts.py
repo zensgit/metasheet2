@@ -3,6 +3,7 @@
 These are vocabulary fragments, not question templates. Evaluate all readings
 of the same text together so a later clause cannot silently replace a request.
 """
+import math
 import re
 
 from qian_semantics import COMPLETION, EXTRA_SCOPE, PURCHASE_TOPIC, REPLY, REPLY_EN, UNCHECKED_READ, pending_read
@@ -16,12 +17,12 @@ ARCHIVE = term(
     r'(?:归|存)(?:过|了|过了)?(?:(?:几|多少)[次回批份])?档|留档|快照|封存|存下来的版本|历史版本',
     r'archiv\w*|snapshots?|saved (?:copies|versions?|batches)',
 )
-LIVE = term(r'现场|拉取|拉回|刷新|同步|实时拉|拉料单|这一刷|刚刷|刷出来',
+LIVE = term(r'现场|拉取|拉回|刷新|同步|实时拉|拉料单|这一刷|刚刷|刷出来|重拉|重新拉|又拉了一|刷了(?:一)?(?:次|遍|下)',
             r'live|refresh\w*|pulls?(?!\s+up\b)|synce?d|syncs?|synchroni[sz]\w*')
 DIFF = term(
     r'差|变|动过|动了|(?:有无|有(?:啥|什么|哪些)?|没)出入|对一下|不同|不一样|对比|比较|比对|相比|'
     r'改动|改了|调整|对得上|对不上|不一致|增减|改过|有无更新|更新了哪些|多了|(?<!多)少了|异同|区别|改了啥',
-    r'chang\w*|compar\w*|diff\w*|delta|what (?:moved|was updated|is new)|what.s new|altered',
+    r'chang\w*|compar\w*|diff\w*|delta|what (?:moved|was updated|is new)|what.s new|altered|modified|disagree|deltas',
 )
 COUNT = term(
     r'多少|几[项个批轮条行次件份笔桩回张版处单组套档]|数字.{0,5}几|总(?:共|数|计|量)|数量|'
@@ -63,10 +64,12 @@ HANDOFF = term(
     r'谁接(?:着|了|下|$|[?。])|(?:到|归|在)哪边(?:了|处理|接|负责)|哪一?方接|'
     r'(?:交|接|传|转|走)到哪(?:一)?步|轮着谁|现在谁管|哪个岗|卡在哪一?步|'
     r'交接|移交进度|流转|接手|轮到|接棒|接办|哪个部门|哪一个部门|传到|负责部门|交到.{0,8}部门|'
+    r'谁(?:在|来)?接这(?:个)?(?:项目|单|活|份备料)|哪(?:一)?(?:组|部|个部门|边)(?:在|来)?(?:接|管|跟|办)|在哪个部门|'
     r'交到哪一?个?环节|谁.{0,3}(?:接管|接收|接着办)|归谁|谁手里|轮谁|哪(?:一)?(?:个|道)?环节|'
     r'(?:流程|备料|这单|当前|现在|眼下).{0,10}(?:谁负责|哪一?[个道]?(?:工序|组|阶段|岗位))|'
     r'(?:流程|环节|步骤).{0,8}(?:到哪|在哪|走到|卡在)|流到哪',
-    r'hand[- ]?(?:off|over)|whose turn|which (?:department|team|stage|step) (?:is (?:up|next|in charge)|has it|are we)|who (?:has|holds) the baton|'
+    r'hand[- ]?(?:off|over)|whose turn|whose desk is (?:this|the) (?:project|job) on|'
+    r'which (?:department|team|stage|step) (?:is (?:up|next|in charge)|has it|are we)|who (?:has|holds) the baton|'
     r'which (?:team|department) (?:has|holds) the baton|'
     r'who(?:.s| is) (?:up |handling it |in charge )?(?:next|now)|who has it now|current (?:stage|step)|'
     r'which (?:department|team) (?:has|is handling|is holding|is responsible for) (?:this|the) (?:job|project|prep|order)',
@@ -133,6 +136,74 @@ READS = {
     'unfinished_purchases': {'purchase', 'open'},
 }
 
+# Project paraphrases onto the same bilingual concept axes as the exact
+# parser. Never infer a project, supplier, quantity, or action from similarity.
+# Only the predicate may be approximate. Subjects still need direct evidence.
+PARAPHRASES = {
+    'count': term(r'加起来|合起来|一共几|拢共|一共多少|算一算|数目|报下数|报一下数|几(?:笔|宗|档|样|版)',
+                  r'combined number|grand total|headcount|rowcount'),
+    'active': term(r'仍(?:然)?算数|生效的|还作数|还算有效|依然有效|还在生效|未被作废|未被撤销',
+                   r'currently in force|still applicable|in effect|still count|remain in use'),
+    'decision': term(r'(?:还差|还欠|差个|没有|等着|等人|没能|尚未|还没|未).{0,4}(?:点头|定论|定案|敲定|定下|拍板|表决|确认|决定)|'
+                     r'要确认的事|尚无定论|拿不定|待人确认|确认.{0,5}(?:待办|悬着)',
+                     r'(?:decisions?|confirmations?) (?:are |still |remain |left )*(?:undecided|unconfirmed|unsettled|on hold|to make|to go)|'
+                     r'awaiting (?:a )?decision|need confirming|yet to be confirmed|waiting (?:on|for) approval'),
+    'difference': term(r'前后有啥|动了哪|调整过|有啥新|新增了什么|有什么新|哪里改|哪儿改|哪些地方动|变动点|增删|出入|改在哪',
+                       r'modifications?|mismatches?|diverge|what has moved|what got updated'),
+    'review': term(r'(?:再|重|回头|重新|再来)(?:去)?(?:捋|理|查验|看过|审|比|确认|验|对|核|过目|查|过一?遍)|'
+                   r'过目|回头检查|待校验|复查|复对|需.{0,2}校对',
+                   r'(?:fresh|closer|another) look|revisit|reassess\w*|reconsider\w*|verify again|look at again'),
+    'missing': term(r'主数据.{0,6}(?:空白|空缺|空的|没查着)|无档可查|查无此|没这个件|无此物料|没有资料|没查着|未查到|档案空缺',
+                    r'no (?:corresponding|associated|valid) (?:entries|entry|records?|matches?)|'
+                    r'not (?:recognized|recognised|registered|catalogued|cataloged)|(?:unlisted|uncatalogued|unregistered) (?:components?|parts?)'),
+    'progress': term(r'搞完|忙好|干好|做妥|收口|收了尾|完没完|结了没|结没结|办到哪|做得怎么样|办得怎样|打上对号了没|'
+                     r'(?:那|这)(?:一)?(?:步|块|边|环节).{0,3}(?:怎么样|如何|好了吗|行了吗)',
+                     r'all done|wrapped|where (?:does|do) .{0,24} stand|have .{0,15} finished|complete yet|still working'),
+    'open': term(r'(?:没有|未|还没|没|待)(?:有)?(?:收口|关掉|结掉|办利索|做妥|办妥|闭合|结清|走完|结束|结单|收好尾|干完)|还在跑流程|仍在处理中',
+                 r'unclosed|outstanding (?:purchases|purchase orders)|yet to close|not (?:yet )?closed|awaiting closure|remain to be done'),
+    'no_reply': term(r'(?:没|未|尚无|等不到|没等到)(?:有|收到|等到)?(?:答信|音儿|回音|回话|说法|信儿|音讯|动静|答复)|'
+                     r'(?:回复|答复|反馈).{0,6}(?:没动静|一片空白|没写|未写|没字|空着)',
+                     r'no word (?:back|from)|waiting to hear|yet to hear|heard nothing|gone unanswered|still silent'),
+}
+
+
+DECISION_SUBJECT = term(r'事项|事情|决定|决策|定论|定案|敲定|拍板|点头|确认项|确认单|待办',
+                        r'decisions?|confirmations?|approvals?')
+
+
+def nearest_read(q, evidence):
+    """Cosine with unit prototypes. Reject weak, ambiguous or incomplete matches."""
+    weak = {key for key, pattern in PARAPHRASES.items() if key not in evidence and pattern.search(q)}
+    if not weak:
+        return set()
+    # Discard incidental nouns such as "rows" in a BOM question. A shared
+    # predicate alone must never create a subject (e.g. "how many?").
+    anchors = {'rows', 'archive', 'live', 'reference', 'revision', 'warehouse', 'purchase', 'decision'}
+    subjects = anchors & evidence
+    if DECISION_SUBJECT.search(q):
+        subjects.add('decision')
+    candidates = {name: keys for name, keys in READS.items()
+                  if keys & subjects and keys & weak}
+    axes = set().union(*candidates.values())
+    vector = {key: 1 if key in evidence else 0.75 for key in axes & (weak | evidence)}
+    norm = math.sqrt(sum(v * v for v in vector.values()))
+    if not norm:
+        return set()
+    scores = {name: sum(vector.get(key, 0) for key in keys) / (norm * math.sqrt(len(keys)))
+              for name, keys in candidates.items()}
+    # A missing component scores at most sqrt(2/3). Preserve competing
+    # readings as ambiguity rather than breaking ties by insertion order.
+    matches = {name for name, score in scores.items() if score >= 0.90}
+    if not matches:
+        return set()
+    return {name for name, score in scores.items() if score >= max(scores.values()) - 0.10}
+
+
+def counts_differences(q):
+    return bool(re.search(r'哪几[处行项条个]|(?:多少|几)[处行项条个](?:改动|变化|差异|变动|不同)|'
+                          r'(?:改动|变化|变了|动了|改了|差异|变动|不同).{0,6}(?:多少|几)[处行项条个]|'
+                          r'\bhow many (?:rows |items )?(?:changes?|differences?|changed)\b', q))
+
 
 def missing_record(q):
     # A general mismatch is evidence of a missing part only when the
@@ -171,7 +242,7 @@ def ballot_domain(question):
         if missing != review:
             keys = 'I' if missing else 'F'
     if keys == 'EH':
-        count, diff = bool(COUNT.search(q)), bool(DIFF.search(q))
+        count, diff = bool(COUNT.search(q)) and not counts_differences(q), bool(DIFF.search(q))
         if count != diff:
             keys = 'E' if count else 'H'
     return keys + 'Z'
@@ -203,6 +274,8 @@ def readings(q):
     }
     evidence = {key for key, value in facts.items() if value}
     topics = {intent for intent, required in READS.items() if required <= evidence}
+    if not topics:
+        topics = nearest_read(q, evidence)
     # A refresh may explain why a part is missing. It is also possible
     # to ask about changes in one clause and missing records in another.
     if live and (missing or review):
@@ -211,8 +284,6 @@ def readings(q):
                                     not (BOM.search(c) or missing_record(c)) for c in clauses):
             topics.add('live_changes')
     # Counting differences between snapshots does not ask how many snapshots exist.
-    if difference and re.search(r'哪几[处行项条个]|(?:多少|几)[处行项条个](?:改动|变化|差异|变动|不同)|'
-                                r'(?:改动|变化|差异|变动|不同).{0,6}(?:多少|几)[处行项条个]|'
-                                r'\bhow many (?:rows |items )?(?:changes?|differences?|changed)\b', q):
+    if difference and counts_differences(q):
         topics.discard('archive_batches')
     return topics

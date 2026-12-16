@@ -4,7 +4,7 @@ import unicodedata
 
 from qian_concepts import (
     ACTIVE, ARCHIVE, BOM, BUYER, COUNT, DIFF, HANDOFF, LIVE, NEGATIVE, NO_ANSWER, PENDING,
-    REVIEW, ROWS, WAREHOUSE, missing_record, readings,
+    PARAPHRASES, REVIEW, ROWS, WAREHOUSE, missing_record, readings,
 )
 from qian_semantics import (
     BOARD_LABELS, PURCHASE_LABELS, COMPLETION, PURCHASE_TOPIC, PENDING_CHECK,
@@ -39,6 +39,8 @@ BUYER_PREAMBLE = re.compile(
 # Consume whole words. An unrecognised supplier or material before the
 # purchase subject must not silently disappear from a broader search.
 REPLY_WORDS = re.compile(
+    r'没等到|没等来|没听到|没有等到|给出过|给过|没发来|尚未收到|还未收到|没有收到|没有得到|'
+    r'跟单|清点一下|看看哪些|没回过|采购组|暂时|一直以来|仍然|至今没|至今未|一丁点|任何|'
     r'问过了?|问出去(?:了)?|问了|信儿|音信|音讯|'
     r'没人回[应复话信音]?|没有人回[应复话信音]?|'
     r'瞅一?眼|具体|提到|会上|想过一遍|过一遍|过一下|情况|连|些|样|人|吧|咱们|说的|讲的|提起|眼下|至今|这一批|'
@@ -99,6 +101,12 @@ CURRENT_SCOPE = re.compile(
     r'请问|看看|查查|查一下|看一下|统计|数一下|核实|请查|帮我查|告诉我|报下|一下|的|从|自|咱|数数)$',
 )
 ACTION = re.compile(
+    r'(?:^|请|把|帮忙|替我|帮我|麻烦|先|再|直接|现在)(?:重拉|重新拉取?|刷新一?下)|'
+    r'(?:请|把|将|给我|替我|直接|帮忙|帮我).{0,36}(?:收口|搞完|忙好|干好|做妥)(?:了|吧|一下)?[。,!? ]*$|'
+    r'自动补|补(?:建|齐|全|齐全)(?:资料|主数据|零件|记录|档案)?|替.{0,4}确认|批一下|打上对号|'
+    r'签字|签掉|签一下|办掉|发出来|发过去|发往|转发|代替|设一下|置成|发信|'
+    r'\b(?:set|change|mark|move|tick|check off|approve|close|clear|finish|complete|archive) (?:it|them|everything|those|these)\b|'
+    r'\b(?:remind|email|auto-?approve|reassign|message|notify|overwrite|unmark|amend|erase|forward|submit|escalate)\b|'
     r'(?<!没被)(?<!未被)勾(?:成|为|掉|选为)|勾齐[吧了。! ]*$|打成|存一?份|存一?版|'
     r'填(?:上|成|入|为|待|无|未|已)|(?:给我|帮我|请|替我|都)填|(?:请|帮忙|帮我|把|替我).{0,24}勾完没[处办打填勾做]|'
     r'都通过|一键|一律|勾起来|勾上去|改作|帮忙处理|转派|提交|发给|收下|标(?:记|注)(?:为|成|上)|'
@@ -132,6 +140,16 @@ ACTION = re.compile(
     re.I,
 )
 QUALIFIER = re.compile(
+    r'\b(?:shipments?|invoices?|payments?|contracts?|tickets?|emails?)\b|'
+    r'(?:供应商|供货商)(?:名叫|是|为|来自|叫)|'
+    r'(?:近|前|后|上|这|最近)(?:三|四|五|六|七|八|九|十|[3-9]|\d{2,})[次份批个轮版].{0,8}(?:归档|存档|快照)|'
+    r'\b(?:three|four|five|six|seven|eight|nine|ten|[3-9]|\d{2,}) (?:latest |archived )?(?:snapshots?|versions?|batches|archives?)\b|'
+    r'帮我选|该选|替我选|直接选|要先|先做哪|取舍|怎么安排|怎么处理|行不行|买多少|采购多少|多买|多订|少订|算不算缺|'
+    r'(?:只|仅)(?:要|挑|含|留|算|查|看)?(?:某|这家|第一|最后|编号|大于|小于)|'
+    r'按.{1,12}(?:分开|拆分|分类|归类|列一下|罗列|分列)|前(?:十|五|三|[0-9]+)名|'
+    r'下个月|本年度|去年|今年|指定|指定日期|交货期|应交|逾了期|拖期|超期|'
+    r'\b(?:earliest|cheapest|most expensive|choose|pick (?:a|one|the)|suggest|best option|'
+    r'per supplier|for each|from (?:supplier|vendor)|this quarter|due (?:this|next)|past due|delayed|later than)\b|'
     r'(?:只|仅)(?:关心|关注|考虑|要看|看一下|查询|想知道|对比)|'
     r'(?:下[面边]|底下|名下|下属|所属|范围内).{0,12}(?:行|明细|条目|复核|物料|子件)|'
     r'\b(?:for|from|at|in|of) (?:the )?(?:[\w-]+ ){0,3}(?:station|workcell|work center|workshop|site|facility)\b|'
@@ -201,6 +219,14 @@ def named_project(question):
 def context_clauses(q):
     """Recognize report framing without stripping arbitrary leading clauses."""
     q = re.sub(r'^(?:(?:你好|嗨)[, ]*)?(?:小千|qian)[,。! ]+', '', q)
+    # Strip complete reporting clauses only. Unrecognised qualifiers stay
+    # present for both the scope checks and the reply-field allowlist.
+    q = re.sub(r'^(?:(?:请|麻烦)(?:帮忙|你|帮我)?(?:瞅|瞧|看|核对|查)一?下|'
+               r'(?:我|我们|咱们)?(?:正在|准备|要|在)?(?:开|做|写|准备|整理)?'
+               r'(?:早会|晨会|例会|碰头会|周会|班前会|交班|交接班|汇报|周报|日报)'
+               r'(?:前|上|用|时|要用|要报数|对数|报数|要报个数|要用个数)?)[,:。 ]+', '', q)
+    q = re.sub(r'^(?:for (?:our |the |my )?(?:stand-?up|handover|shift change|briefing|daily report|'
+               r'team meeting|morning meeting|status report|weekly report)|quick question)[,:. ]+', '', q)
     q = re.sub(r'^(?:项目组|项目团队)(?=要|想|打算|希望|让我|让咱们)', '团队', q)
     q = re.sub(r'项目\s+handoff(?=\s+(?:现在|当前|进度|状态)|[?。]?$)', '项目交接', q)
     q = re.sub(r'^(?:我(?:来|在)?(?:对|核对|看)交接(?:本|记录|簿)|我接着跟|'
@@ -341,7 +367,13 @@ def local_board_intent(labels, prompt):
                                      or re.search(r'按供应商|供应商分|分组|交货|按部门|数量.{0,5}汇总', q)):
         return 'clarify'
     topics = readings(q)
+    if WAREHOUSE.search(q) and HANDOFF.search(q) and re.search(r'还有|以及|同时|另外|顺便|也要|\band\b', q):
+        return 'clarify'
     if (PURCHASE_TOPIC.search(q) or BUYER.search(q)) and not WAREHOUSE.search(q):
+        # The board has no vendor argument. A reply from the purchasing
+        # function is supported, a reply from an arbitrary name is not.
+        if re.search(r'\bfrom (?!(?:(?:our|the) )?(?:buyers?|procurement|purchasing|this project|this job)\b)\w+', q):
+            return 'clarify'
         if COMPLETION.search(q) and not NEGATIVE.search(q) and not topics:
             return 'clarify'
     if ((PENDING.search(q) and (HANDOFF.search(q) or WAREHOUSE.search(q))) or
@@ -374,7 +406,7 @@ def local_board_intent(labels, prompt):
     if intent == 'unanswered_purchases':
         if REPLY_EN.fullmatch(q) or REPLY_READ_EN.fullmatch(q):
             return intent
-        if not NO_ANSWER.search(q):
+        if not (NO_ANSWER.search(q) or PARAPHRASES['no_reply'].search(q)):
             return None
         if re.search(r'[\u4e00-\u9fff]', q) and REPLY_WORDS.sub('', q):
             return 'clarify'
