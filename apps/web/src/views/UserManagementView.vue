@@ -5778,7 +5778,8 @@ async function saveUserProfile(): Promise<void> {
         name: profileDraftName.value,
         mobile: profileDraftMobile.value,
         employeeNo: profileDraftEmployeeNo.value,
-        department: profileDraftDepartment.value,
+        // A roster edit may have changed the department since this form opened.
+        department: profileDraftDepartment.value === (access.value.user.department || '') ? undefined : profileDraftDepartment.value,
         position: profileDraftPosition.value,
         hireDate: profileDraftHireDate.value,
         expectedMobile: baselineMobile,

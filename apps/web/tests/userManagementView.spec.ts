@@ -1799,7 +1799,6 @@ describe('UserManagementView', () => {
       name: 'Bravo',
       mobile: '13800138000',
       employeeNo: 'E-2002',
-      department: 'Production',
       position: 'Assembler',
       hireDate: '2026-05-01',
       expectedMobile: null,
@@ -1807,6 +1806,38 @@ describe('UserManagementView', () => {
 
     await waitForCondition(() => container?.textContent?.includes('用户资料已更新') ?? false)
     expect(container?.textContent).toContain('手机号：13800138000')
+  })
+
+  it.each(['keep', 'clear'])('respects the department edit when saving a position from an older member form (%s)', async action => {
+    const state = createApiState()
+    const bravo = state.find(user => user.id === 'user-2')!
+    apiFetchMock.mockImplementation(createApiImplementation(callLog, state))
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    await openListedUser(container!, 'Bravo')
+    const department = container!.querySelector<HTMLInputElement>('input[placeholder="部门，可留空"]')!
+    const position = container!.querySelector<HTMLInputElement>('input[placeholder="岗位，可留空"]')!
+    expect(department.value).toBe('Production')
+    if (action === 'keep') {
+      bravo.department = 'Assembly' // The roster changed after the detail panel opened.
+    } else {
+      department.value = ''
+      department.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    position.value = 'Line Lead'
+    position.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    findButtonByText(container!, '保存资料').click()
+    await waitForCondition(() => container?.textContent?.includes('用户资料已更新') ?? false)
+    const writes = apiFetchMock.mock.calls.filter(([url]) => url === '/api/admin/users/user-2/profile')
+    expect(writes.map(([, init]) => readAuthorizationBody(init))).toEqual([{
+      name: 'Bravo', mobile: '', employeeNo: 'E-2002', position: 'Line Lead', hireDate: '2026-05-01',
+      expectedMobile: null, ...(action === 'clear' ? { department: '' } : {}),
+    }])
+    expect(bravo.department).toBe(action === 'clear' ? null : 'Assembly')
+    expect(department.value).toBe(bravo.department ?? '')
   })
 
   it('can update attendance HR profile fields from the user detail panel', async () => {
