@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 import { require as loadTs } from 'tsx/cjs/api'
 import { evaluate, percentile, validCase } from './qian-assistant-model-eval.mjs'
 
@@ -123,24 +124,58 @@ export function routeFreshBoard(question) {
   }
   const purchase = parsePurchaseQuery(question, false)
   if (!purchase) return
-  if (purchase.kind === 'query') return { intent: purchase.intent, showCount: purchase.showCount }
+  if (purchase.kind === 'query') return { intent: purchase.intent, showCount: purchase.showCount, filters: purchase.filters }
   return { intent: purchase.kind === 'clarify' ? 'clarify' : 'command' }
 }
 
-export function scoreLocal(cases, scope = 'local') {
+// The intent-only model has no way to express a filter. Keep its question
+// sets immutable and check richer local reads against a separate answer key.
+export function indexLocalReads(reads, frozen) {
+  const byQuestion = new Map()
+  for (const read of reads) {
+    const source = frozen.find(row => row.id === read.id)
+    if (!source || source.expectedIntent !== 'clarify' || source.question !== read.question
+      || byQuestion.has(read.question) || read.request !== 'list'
+      || !['unfinished_purchases', 'all_purchases'].includes(read.expectedIntent)
+      || !read.filters || !Object.keys(read.filters).length
+      || !Object.entries(read.filters).every(([key, value]) =>
+        (key === 'groupSupplier' && value === true) || (key === 'deliveryWindow' && value === 'overdue'))) {
+      throw new Error('INVALID_LOCAL_READ_FIXTURE')
+    }
+    byQuestion.set(read.question, read)
+  }
+  return byQuestion
+}
+
+const localReads = indexLocalReads(fixture('qian-local-purchase-reads'), [
+  ...fixture('qian-nlu-purchase-validation'), ...fixture('qian-nlu-purchase-smoke'),
+])
+
+export function boardExpectation(row) {
+  const read = localReads.get(row.question)
+  if (!read || row.expectedIntent !== 'clarify' || row.id !== read.id) return row
+  return { ...row, expectedIntent: read.expectedIntent, category: 'supported', request: read.request, filters: read.filters }
+}
+
+export function scoreLocal(rows, scope = 'local') {
+  const cases = rows.map(boardExpectation)
   const findings = []
   const hits = new Set()
   const shortcuts = new Set(BOARD_QUESTIONS.flatMap(({ zh, en }) => [zh, en]))
   const codes = new Set()
   let needsModel = 0
   let falseAccepts = 0
-  for (const { id, question, expectedIntent: expected, category, request } of cases) {
+  for (const { id, question, expectedIntent: expected, category, request, filters } of cases) {
     const finding = { scope, id, category, expected }
     if (scope === 'validation' && category === 'supported') {
       if (request !== 'count' && request !== 'list') throw new Error('INVALID_VALIDATION_FIXTURE')
       finding.expectedRequest = request
     }
     const route = routeFreshBoard(question)
+    if (!route && filters) {
+      findings.push({ ...finding, code: 'FILTERED_READ_MISSING' })
+      continue
+    }
     if (!route) {
       const shortcut = shortcuts.has(question)
       if (shortcut) codes.add('SHORTCUT_NOT_RECOGNIZED')
@@ -150,6 +185,10 @@ export function scoreLocal(cases, scope = 'local') {
     }
     // A batch prompt only resolves a batch ambiguity. Context commands earn no clarification credit.
     const observed = route.intent
+    if (observed === expected && !isDeepStrictEqual(route.filters ?? {}, filters ?? {})) {
+      findings.push({ ...finding, observed, code: 'PURCHASE_FILTER_MISMATCH' })
+      continue
+    }
     if (observed === expected && (!route.batch || category === 'ambiguous_previous_batch')) {
       // Match the board's presentation only after a successful purchase route.
       if (finding.expectedRequest) {

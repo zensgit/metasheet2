@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
-import { readBenchmark, routeFreshBoard } from './qian-nlu-score.mjs'
+import { isDeepStrictEqual } from 'node:util'
+import { boardExpectation, readBenchmark, routeFreshBoard } from './qian-nlu-score.mjs'
 
 // First runs are recorded separately. Keep these synthetic regressions
 // separate from the model pilot, which has its own immutable inputs.
@@ -45,7 +46,7 @@ export function readFresh() {
 // Count only correct direct reads, with the requested presentation.
 export function scoreFresh(rows) {
   const report = { supported: 0, correct: 0, byLanguage: {}, byRequest: {}, boundaries: 0, falseAccepts: [], wrong: [], deferred: [] }
-  for (const { id, question, expectedIntent, request, language } of rows) {
+  for (const { id, question, expectedIntent, request, language, filters } of rows.map(boardExpectation)) {
     const resolved = routeFreshBoard(question)
     const answer = resolved?.intent === 'clarify' ? undefined : resolved
     if (expectedIntent === 'clarify') {
@@ -58,8 +59,9 @@ export function scoreFresh(rows) {
     const mode = report.byRequest[request] ??= { correct: 0, total: 0 }
     lang.total++
     mode.total++
-    if (!answer) report.deferred.push(id)
-    else if (answer.intent !== expectedIntent || answer.showCount !== (request === 'count')) report.wrong.push(id)
+    if (!answer && !filters) report.deferred.push(id)
+    else if (!answer || answer.intent !== expectedIntent || answer.showCount !== (request === 'count')
+      || !isDeepStrictEqual(answer.filters ?? {}, filters ?? {})) report.wrong.push(id)
     else {
       report.correct++
       lang.correct++
@@ -71,11 +73,13 @@ export function scoreFresh(rows) {
 
 export function evaluateFresh() {
   const { rows, boundaries, ...groups } = readFresh()
-  const previous = scoreFresh(boundaries)
+  const local = boundaries.map(boardExpectation)
+  const previous = scoreFresh(local.filter(row => row.expectedIntent === 'clarify'))
+  const priorReads = scoreFresh(local.filter(row => row.expectedIntent !== 'clarify'))
   return {
     fresh: scoreFresh(rows),
     ...Object.fromEntries(Object.entries(groups).map(([key, set]) => [key, scoreFresh(set)])),
-    priorBoundaries: previous.boundaries, priorFalseAccepts: previous.falseAccepts,
+    priorBoundaries: previous.boundaries, priorFalseAccepts: previous.falseAccepts, priorReads,
   }
 }
 

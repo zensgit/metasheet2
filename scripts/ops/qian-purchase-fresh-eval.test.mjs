@@ -52,11 +52,17 @@ test('checks the secondary purchase parser and scores both intent and presentati
 })
 
 test('no wrong answers or false accepts on the independent set and prior boundaries', () => {
-  const { fresh, audit, smoke, english, recheck, spot, transfer, office, priorBoundaries, priorFalseAccepts } = evaluateFresh()
-  assert.equal(priorBoundaries, 110)
+  const { fresh, audit, smoke, english, recheck, spot, transfer, office, priorBoundaries, priorFalseAccepts, priorReads } = evaluateFresh()
+  assert.equal(priorBoundaries + priorReads.supported, 110)
+  assert.equal(priorReads.supported, 1)
+  assert.equal(priorReads.correct, 1)
+  assert.deepEqual(priorReads.wrong, [])
+  assert.deepEqual(priorReads.deferred, [])
+  assert.equal(smoke.supported, 25)
+  assert.equal(smoke.boundaries, 7)
   assert.deepEqual(priorFalseAccepts, [])
   for (const [set, minimum, counts] of [
-    [fresh, 31, 16], [audit, 24, 12], [smoke, 24, 12],
+    [fresh, 31, 16], [audit, 24, 12], [smoke, 25, 12],
     [english, 31, 15], [recheck, 23, 12], [spot, 16, 8],
     [transfer, 26, 12], [office, 17, 7],
   ]) {
@@ -65,4 +71,23 @@ test('no wrong answers or false accepts on the independent set and prior boundar
     assert.ok(set.correct >= minimum, 'purchase reads regressed')
     assert.ok(set.byRequest.count.correct >= counts, 'purchase counts regressed')
   }
+})
+
+test('overdue and supplier grouping require the whole filter with no broadened or deferred reads', () => {
+  const { boundaries, smoke } = readFresh()
+  const grouping = boundaries.find(row => row.id === 'check-041')
+  const overdue = smoke.find(row => row.id === 'smoke-029')
+  assert.equal(scoreFresh([grouping, overdue]).correct, 2)
+  assert.equal(grouping.expectedIntent, 'clarify')
+  assert.equal(overdue.expectedIntent, 'clarify')
+  const result = scoreFresh([
+    { ...grouping, expectedIntent: 'unfinished_purchases', request: 'list', filters: {} },
+    { ...overdue, expectedIntent: 'all_purchases', request: 'list', filters: { deliveryWindow: 'thisWeek' } },
+    { ...overdue, id: 'missing', expectedIntent: 'all_purchases', request: 'list', filters: { deliveryWindow: 'overdue' }, question: 'Unresolved test question' },
+    { ...overdue, id: 'unrelated' },
+    { ...grouping, question: 'Show all purchases' },
+  ])
+  assert.deepEqual(result.wrong, ['check-041', 'smoke-029', 'missing'])
+  assert.deepEqual(result.falseAccepts, ['unrelated', 'check-041'])
+  assert.deepEqual(result.deferred, [])
 })
