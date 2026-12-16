@@ -44,6 +44,8 @@ const WEB_SPECS = [
   'tests/elearning-client.spec.ts',
   'tests/elearning-app-client.spec.ts',
   'tests/elearning-app-installation-section.spec.ts',
+  'tests/elearning-gradebook.spec.ts',
+  'tests/elearning-shared-grade-table.spec.ts',
   'tests/elearning-analytics-admin.spec.ts',
   'tests/elearning-analytics-client.spec.ts',
   'tests/elearning-analytics-period.spec.ts',
@@ -75,6 +77,7 @@ const WEB_SPECS = [
 
 const WEB_GUARD_PATHS = [
   'apps/web/src/services/elearning.ts',
+  'apps/web/src/services/elearningGradebook.ts',
   'apps/web/src/services/elearningAnalytics.ts',
   'apps/web/src/services/elearningContent.ts',
   'apps/web/src/services/elearningCredit.ts',
@@ -83,6 +86,14 @@ const WEB_GUARD_PATHS = [
   'apps/web/src/services/elearningProfile.ts',
   'apps/web/src/services/elearningPortal.ts',
   'apps/web/src/services/elearningPractice.ts',
+  'apps/web/src/views/ElearningGradebookSection.vue',
+  'apps/web/src/views/ElearningPrivateGradeTable.vue',
+  'apps/web/src/views/ElearningGradeColumns.vue',
+  'apps/web/src/views/ElearningGradeMembers.vue',
+  'apps/web/src/views/ElearningSharedGradeTable.vue',
+  'apps/web/src/views/MultitableHomeView.vue',
+  'apps/web/src/multitable/components/MetaGridTable.vue',
+  'apps/web/src/multitable/utils/yjs-text-eligibility.ts',
   'apps/web/src/views/ElearningAdminView.vue',
   'apps/web/src/views/ElearningAnalyticsAdminSection.vue',
   'apps/web/src/views/ElearningAnalyticsPeriodSection.vue',
@@ -115,6 +126,8 @@ const WEB_GUARD_PATHS = [
   'apps/web/src/views/ElearningAppInstallationSection.vue',
   'apps/web/src/views/MyAppsLandingView.vue',
   'apps/web/src/views/PlatformAppShellView.vue',
+  'apps/web/tests/elearning-gradebook.spec.ts',
+  'apps/web/tests/elearning-shared-grade-table.spec.ts',
   'apps/web/tests/elearning-analytics-admin.spec.ts',
   'apps/web/tests/elearning-analytics-client.spec.ts',
   'apps/web/tests/elearning-analytics-period.spec.ts',
@@ -202,6 +215,7 @@ const V01_PARKED_FLAGS = [
 const L6_EXTENSION_FLAGS = [
   'ELEARNING_WATCH_CHALLENGE_ENABLED',
   'ELEARNING_ENROLLMENT_ENABLED',
+  'ELEARNING_GRADE_SHARING_ENABLED',
 ]
 
 const MEDIA_CLAIM_UNIT_FILES = [

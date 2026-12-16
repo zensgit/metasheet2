@@ -498,6 +498,15 @@ describe('auth login routes', () => {
     expect((response.body as Record<string, any>).data.features.attendanceAdmin).toBe(true)
   })
 
+  it.each(['true', 'true ', 'false'])('only advertises directed grade sharing for literal true (%s)', async flag => {
+    stubAllElearningCapabilitiesOn()
+    vi.stubEnv('ELEARNING_ENABLED', 'true')
+    vi.stubEnv('ELEARNING_GRADE_SHARING_ENABLED', flag)
+    const response = await loginAdminForElearningPayload()
+    expect(response.statusCode).toBe(200)
+    expect(response.body.data.features.elearningGradeSharing).toBe(flag === 'true' ? true : undefined)
+  })
+
   // Tasks: the web shows 任务, its badge and /tasks only when the session says tasks=true, which
   // must be exactly when TASKS_ENABLED is the literal 'true' (the same predicate that mounts
   // /api/tasks). Checked on both session payload producers the web reads: login and /me.

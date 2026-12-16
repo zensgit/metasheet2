@@ -58,6 +58,8 @@ export const ELEARNING_FOCUS_EXACT_PATHS: readonly string[] = Object.freeze([
   '/learn',
   '/admin/elearning',
   '/elearning/grading',
+  '/multitable/my-grades',
+  '/multitable/shared-grades',
 ])
 
 export function isElearningFocusExactPath(path: string): boolean {

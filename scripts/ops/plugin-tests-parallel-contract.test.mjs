@@ -278,6 +278,13 @@ function assertParallelWorkflow(doc) {
       assert.deepEqual(actual.splice(-1), [resultUpload(suite)])
     }
     for (const step of actual) {
+      if (suite === 'unit' && step.name === 'Run elearning V0.1 unit canaries') {
+        const addition = '  tests/unit/elearning-gradebook-routes.test.ts \\\n'
+        const predecessor = '  tests/unit/elearning-manual-grading-migration-contract.test.ts \\\n'
+        assert.equal(step.run.split(addition).length - 1, 1, 'Gradebook routes must run exactly once')
+        assert.ok(step.run.includes(predecessor + addition), 'Keep gradebook routes in the required elearning unit step')
+        step.run = step.run.replace(addition, '')
+      }
       if (suite === 'unit' && step.name === 'Run attendance work-date resolver W2 unit') {
         const addition = '  tests/unit/attendance-overnight-preview.test.ts \\\n'
         const predecessor = '  tests/unit/attendance-live-punch-work-date.test.ts \\\n'
@@ -921,6 +928,10 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { const step = doc.jobs.unit.steps.find(s => s.name === directoryClientLintStep.name); assert.ok(step.run.includes(' src/auth/external/wecom-identity-adapter.ts')); step.run = step.run.replace(' src/auth/external/wecom-identity-adapter.ts', '') },
     doc => { doc.jobs.unit.steps.pop() },
     doc => { doc.jobs.unit.steps.find(step => step.name === 'Run core-backend tests').run += ' -t selected' },
+    doc => {
+      const step = doc.jobs.unit.steps.find(step => step.name === 'Run elearning V0.1 unit canaries')
+      step.run = step.run.replace('  tests/unit/elearning-gradebook-routes.test.ts \\\n', '')
+    },
     doc => { doc.jobs['attendance-db'].steps.find(step => step.id === 'attendance-real-db-integration').if = false },
     doc => { doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration').run = 'echo skipped' },
     doc => { doc.jobs.contracts.steps.reverse() },
