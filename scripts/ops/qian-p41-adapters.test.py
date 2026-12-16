@@ -145,7 +145,8 @@ class Adapters(unittest.TestCase):
     def test_local_profile_can_start_and_revert_without_accessing_live_services(self):
         with tempfile.TemporaryDirectory(dir='/tmp') as temp:
             work = Path(temp)
-            for script in ('qian-deepseek-495.py', 'qian_models.py', 'qian_semantics.py', 'qian_board.py', 'qian_concepts.py'):
+            for script in ('qian-deepseek-495.py', 'qian_models.py', 'qian_semantics.py', 'qian_board.py',
+                           'qian_concepts.py', 'qian_read_scope.py', 'qian_context.py'):
                 shutil.copyfile(ROOT / script, work / script)
             (work / 'fixtures').mkdir()
             shutil.copy(ROOT / 'fixtures/qian-assistant-model-cases.json', work / 'fixtures')

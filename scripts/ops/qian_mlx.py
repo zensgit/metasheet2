@@ -43,9 +43,15 @@ class MlxLetters:
         )
         self._pieces = _letter_pieces(self._tokenizer)
 
-    def infer(self, content: str, count: int) -> tuple[str, dict]:
+    def infer(self, content: str, count: int, *, choices=None) -> tuple[str, dict]:
         if type(count) is not int or count <= 0:
             raise ValueError('Expected a positive integer letter count')
+        pieces = self._pieces
+        if choices is not None:
+            if not isinstance(choices, str) or 'Z' not in choices or not _LETTERS.issuperset(choices):
+                raise ValueError('Invalid board candidates')
+            domain = frozenset(choices)
+            pieces = {k: v for k, v in pieces.items() if domain.issuperset(v)}
 
         import mlx.core as mx
         from mlx_lm.models.cache import make_prompt_cache
@@ -71,7 +77,7 @@ class MlxLetters:
         remaining = count
         while remaining:
             logits = self._model(inputs[None], cache=cache)[0, -1]
-            allowed = mx.array(_allowed_ids(self._pieces, remaining))
+            allowed = mx.array(_allowed_ids(pieces, remaining))
             token_id = allowed[mx.argmax(logits[allowed])].item()
             generated.append(token_id)
             remaining -= len(self._pieces[token_id])

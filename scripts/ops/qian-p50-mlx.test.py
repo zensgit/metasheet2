@@ -99,7 +99,11 @@ class LocalMlxTests(unittest.TestCase):
                         self.assertEqual(model.infer('B', 1), (
                             'Z', {'prompt_tokens': 2, 'completion_tokens': 1},
                         ))
-                        self.assertEqual(fresh.call_count, 3)
+                        self.assertEqual(model.infer('ABC', 4, choices='Z')[0], 'ZZZZ')
+                        self.assertEqual(fresh.call_count, 4)
+                    for domain in ('AB', 'YZA', [], ''):
+                        with self.assertRaises(ValueError):
+                            model.infer('ABC', 1, choices=domain)
                     for count in (0, -1, True, 1.5):
                         with self.assertRaises(ValueError):
                             model.infer('A', count)

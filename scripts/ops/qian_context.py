@@ -1,0 +1,93 @@
+"""Remove self-contained reporting context from an already scope-checked read.
+
+The caller must apply scope and action checks to the original utterance.
+Only closed phrases at the edges may disappear. Never split at an arbitrary
+comma or use a meeting, a named owner or a previous turn to infer a subject.
+"""
+import re
+
+
+_MEETING = r'(?:项目|生产|工程|交班|交接)?(?:晨会|早会|例会|周会|碰头会|班前会|复盘)'
+_REPORT = r'(?:项目)?(?:汇报|简报|日报|周报|月报|报告)|(?:交接班?|交班)(?:记录|簿|本|情况)?'
+_SPEAKER = r'(?:主管|经理|师傅|班长|项目负责人|接班的同事|会上)'
+_ZH_LEAD = re.compile(
+    r'^(?:'
+    rf'我(?:刚|刚刚|才|正|正在|在|要|打算|准备)?(?:做|写|整理|准备)(?:{_REPORT}|{_MEETING})|'
+    r'我(?:刚|刚刚|才)?接班了?|我(?:得|要)去交班了?|我(?:来|要)?核?对一?下交接(?:情况|记录)|'
+    rf'(?:马上|快|要)?开{_MEETING}了|'
+    rf'(?:{_MEETING}|开会|交班)前想(?:问问|核一?下)|'
+    rf'(?:{_MEETING}|开会|会上|交班|资料交接)(?:上|时)?(?:要|得)?'
+    r'(?:报(?:个数|数|进度)|用(?:一?个(?:基数|数|准数))?|说一?下|核对批数|报数用)|'
+    r'我(?:先|想|要)?记个数|(?:跟|和)(?:主管|同事)对进度时要用|我好安排参会人员|'
+    rf'{_SPEAKER}(?:在)?(?:问|想知道|问起进度)'
+    r')[，,：:。] *'
+)
+# Retain the object of a reported question, even if it occurs before the
+# first comma. For example "主管问采购反馈，..." must keep "采购反馈".
+_ZH_SPEECH = re.compile(
+    rf'^(?:{_SPEAKER}(?:在)?问(?:起|到|的是)?|交接班说|'
+    rf'(?:{_MEETING}|交班)(?:上|时)(?:我)?(?:要|想|得)(?:说一?下|讲|看|逐行过一遍))'
+    r'(?=咱|本|这|当前|项目|采购|外购|买料|备料|仓库|库房|还有|有多少|最近|最新|因|BOM)',
+    re.I,
+)
+_ZH_TAIL = re.compile(r'[，,] *(?:交班|汇报|例会)(?:用|要说|要用)[。.]?$')
+
+_EVENT = (
+    r'(?:(?:shift|team|handover|handoff|status|project|daily|weekly|morning) )?'
+    r'(?:meeting|briefing|report|notes|log|call|update)'
+)
+_EN_LEAD = re.compile(
+    rf"^(?:(?:quick check )?for (?:my |the |our )?{_EVENT}|"
+    rf"(?:i )?need (?:a|the) (?:figure|tally|count|number) for (?:my |the |our )?{_EVENT}|"
+    r"i(?: am|['’]m) briefing the team|as i hand over this project)[,:.] +",
+    re.I,
+)
+_EN_TAIL = re.compile(
+    rf'(?<=[?.]) +i need (?:the (?:figure|number|count) for (?:my |the |our )?{_EVENT}|'
+    r'to update (?:my|the) (?:shift )?supervisor)[.]?$|'
+    r' +i should quote at handover(?=[?]$)',
+    re.I,
+)
+_COUNT_CONTEXT = re.compile(r'数|\b(?:number|figure|tally|count|quote)\b', re.I)
+_COUNT_ASK = re.compile(r'多少|几[行项批件个条笔]|[总行项批条]数|\b(?:how many|total|count|number|tally)\b', re.I)
+# A short follow-up such as "how many?" may depend on the removed
+# clause for its subject. Leave it to the original ambiguity checks.
+_SUBJECT = re.compile(
+    r'采购|外购|买料|备料|确认|决定|拍板|主意|归档|留档|存档|快照|BOM|物料|零件|'
+    r'现场|刷新|实时|部门|仓库|库房|'
+    r'\b(?:purchas\w*|procurement|bought-in|prep(?:aration)?|decisions?|confirmation|'
+    r'archiv\w*|snapshots?|parts?|components?|refresh\w*|live|departments?|warehous\w*)\b',
+    re.I,
+)
+_READ_CUE = re.compile(
+    r'多少|几|哪|什么|啥|谁|是否|了吗|了没|总数|行数|批数|条数|差异|差别|变化|变动|列一?下|列出|'
+    r"\b(?:what|which|where|who|how many|how much|is|are|has|have|show|list|compare|count)\b",
+    re.I,
+)
+
+
+def focus_read(question: str) -> str:
+    """Return the read verbatim, with only an explicit reporting frame removed."""
+    if not 0 < len(question) <= 240 or not question.isprintable():
+        return question
+    prefix = _ZH_LEAD.match(question) or _ZH_SPEECH.match(question) or _EN_LEAD.match(question)
+    suffix = _ZH_TAIL.search(question) or _EN_TAIL.search(question)
+    if not (prefix or suffix):
+        return question
+    start = prefix.end() if prefix else 0
+    end = suffix.start() if suffix else len(question)
+    core = question[start:end]
+    if suffix:
+        core += question[suffix.end():]  # Keep any terminal question mark.
+    if not _SUBJECT.search(core) or not _READ_CUE.search(core):
+        return question
+    # A tally can be a separate request. Keep it unless the remaining
+    # question already asks for a count of the same kind.
+    frame = question[:start] + question[end:]
+    if _COUNT_CONTEXT.search(frame) and not _COUNT_ASK.search(core):
+        return question
+    if '批数' in frame and not re.search(r'几批|多少批|批次?数', core):
+        return question
+    if '逐行' in frame and not re.search(r'哪(?:几|些)(?:备料)?行', core):
+        return question
+    return core

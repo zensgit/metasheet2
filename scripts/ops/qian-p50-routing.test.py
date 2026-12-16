@@ -33,7 +33,10 @@ class Routing(unittest.TestCase):
         for q in ('请把仓库标为已完成。', '本周未回复的采购有几条？', 'How many active rows in other projects?',
                   '昨儿完成的仓库那块能不能帮我查下', '我们组采购还没完成的有哪些',
                   'Is the warehouse checkbox ticked for my department?',
-                  'Compare the latest two snapshots for a single material.'):
+                  'Compare the latest two snapshots for a single material.',
+                  '给我看另外两份项目的BOM缺件情况', '只看售后组的归档批次数',
+                  'Give me the active row count in our department.',
+                  '请归档后把这份交给采购部', '请保存最新归档快照'):
             with self.subTest(q=q):
                 self.assertEqual(self.resolver.resolve(q, 'clarify'), Decision('clarify', 'boundary'))
                 self.assertEqual(content(self.gateway.local_suggestion(*board_task(q))), 'clarify')
@@ -120,6 +123,26 @@ class Routing(unittest.TestCase):
             review.assert_called_once_with(q, name)
         self.index.lookup.assert_called_once_with(q)
         self.provider.infer.assert_called_once_with(*task)
+
+    def test_completed_event_and_new_instruction_are_distinct(self):
+        self.index.lookup.return_value = replace(STRONG, support=.4)
+        for question, intent in (
+            ('最近保存的两份归档快照有什么变化？', 'archive_changes'),
+            ('Which department is looking after this project?', 'handoff_status'),
+            ('哪些采购项尚未得到回复？', 'unanswered_purchases'),
+            ('本项目缺的零件记录有哪些，BOM 没拉下来。', 'missing_components'),
+        ):
+            with self.subTest(question=question):
+                self.assertEqual(content(self.gateway.local_suggestion(*board_task(question))), intent)
+
+    def test_in_progress_requires_a_vote_and_a_single_read(self):
+        self.index.lookup.return_value = replace(STRONG, intent='unfinished_purchases',
+                                                 nearest='unfinished_purchases', support=.55)
+        task = board_task('List the lines for which procurement is still in progress.')
+        self.assertIsNone(self.gateway.local_suggestion(*task))
+        for vote, intent in [('A', 'clarify'), ('B', 'unfinished_purchases'), ('Z', 'clarify')]:
+            self.provider.infer.return_value = vote, USAGE
+            self.assertEqual(content(self.gateway.complete(*task)), intent)
 
     def test_index_failure_never_falls_through_to_a_model(self):
         for error in (ValueError, RuntimeError, ArithmeticError, OSError, Exception):

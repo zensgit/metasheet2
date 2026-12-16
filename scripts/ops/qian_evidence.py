@@ -126,14 +126,14 @@ _REPLY = term(
 )
 _OPEN = term(
     r'完成|办妥|办好|办完|收尾|收口|收工|结束|结案|完工|打[勾钩]|勾选?|选上|勾上|办结|搞定|处理完|'
-    r'结单|关闭|关单|完结|做完|结掉|完事|弄完|办利索|办理中|走完|办完',
+    r'结单|关闭|关单|完结|做完|结掉|完事|弄完|办利索|办理中|走完|办完|没结的',
     r'complete(?:d)?|completion|done|finish(?:ed)?|closed|incomplete|unclosed|unfinished|unchecked|unticked|'
-    r'checked|ticked|wrap(?:ped)? up|open|closure',
+    r'checked|ticked|wrap(?:ped)? up|open|closure|in progress',
 )
 _ABSENT = term(
     r'空(?:白|着)?|未|没(?:有)?|等(?:待|着)?|无|尚未|尚无|待|欠|缺|留白|(?:仍在|还在)(?=办理中)',
     r"not|no|none|nothing|unanswered|without|yet to|haven't|hasn't|isn't|aren't|waiting|awaiting|"
-    r"lack(?:ing)?|missing|blank|empty|outstanding|owed|still open|remain open|incomplete|unclosed|unfinished|unchecked|unticked",
+    r"lack(?:ing)?|missing|blank|empty|outstanding|owed|still open|remain open|incomplete|unclosed|unfinished|unchecked|unticked|still in progress",
 )
 _PURCHASE_CONTEXT = term(
     r'物料|料件|栏|列|格|状态|标记|框|复选框|还是|收到|得到|给出|见到|等到|等来|任何|至今|一直',
@@ -151,7 +151,9 @@ _READS = {
     'archive_changes': ((_ARCHIVE, _DIFF), (_COMPARE, _LIST, _BATCH, _ROWS, _COUNT)),
     'live_changes': ((c.LIVE, _DIFF), (_COMPARE, _LIST, _ROWS, _COUNT)),
     'bom_review_candidates': ((_BOM, _REVISION, _REVIEW), (_LIST, _ROWS, _COUNT, _REVIEW_CONTEXT)),
-    'missing_components': ((_REFERENCE, _PART, _MISSING), (_LIST, _ROWS, _COUNT, term(r'拉取|失败|卡住', r'pull|failed'))),
+    'missing_components': ((_REFERENCE, _PART, _MISSING), (_LIST, _ROWS, _COUNT, term(
+        r'拉取|失败|卡住', r'pull|failed|needed|go through',
+    ))),
     'handoff_status': ((_HANDOFF, _OWNER), (_WORK,)),
     'warehouse_status': ((c.WAREHOUSE, _PROGRESS), (_WORK,)),
     'unanswered_purchases': ((_PURCHASE, _REPLY, _ABSENT), (_PURCHASE_CONTEXT, _LIST, _ROWS, _COUNT)),

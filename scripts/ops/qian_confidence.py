@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from typing import Optional
 
+from qian_context import focus_read
 from qian_evidence import candidate_allowed
 from qian_vectors import CLASSES, load_index
 
@@ -20,6 +21,7 @@ class Resolver:
         # Existing scope, mutation, ambiguity and input validation take precedence.
         if local == 'clarify':
             return Decision('clarify', 'boundary')
+        question = focus_read(question)
         try:
             match = self.index.lookup(question)
         except Exception:
@@ -48,7 +50,7 @@ class Resolver:
 
     @staticmethod
     def reviewed_vote(question, intent):
-        return intent if candidate_allowed(question, intent) else 'clarify'
+        return intent if candidate_allowed(focus_read(question), intent) else 'clarify'
 
 
 def installed(folder):
