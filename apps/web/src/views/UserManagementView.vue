@@ -270,7 +270,7 @@
               <a :href="createdOnboarding.acceptInviteUrl" target="_blank" rel="noreferrer">{{ createdOnboarding.acceptInviteUrl }}</a>
             </p>
             <pre v-if="createdInviteMessage" class="user-admin__invite">{{ createdInviteMessage }}</pre>
-            <div class="onboarding-layout">
+            <div class="onboarding-layout" :inert="creating || undefined">
               <div class="onboarding-profile">
                 <h3><Postcard aria-hidden="true" />基本信息</h3>
                 <UserOnboardingTemplates v-if="inviteOpen" :key="templateRevision" :scope="templateScope" :snapshot="templateSnapshot" :apply-settings="applyTemplate" />
@@ -481,7 +481,7 @@
           </div>
           <footer class="onboarding-footer">
             <label class="user-admin__toggle">
-              <input v-model="createForm.isActive" type="checkbox" />
+              <input v-model="createForm.isActive" type="checkbox" :disabled="creating" />
               <span>创建后立即启用</span>
             </label>
             <button v-if="createdInviteMessage" class="user-admin__button user-admin__button--secondary" type="button" @click="void copyInviteMessage()">

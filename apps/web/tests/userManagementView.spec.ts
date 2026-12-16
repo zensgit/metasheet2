@@ -2899,6 +2899,10 @@ describe('UserManagementView', () => {
         const modal = field<HTMLElement>('.user-admin__modal--open')
         try {
           expect(creates()).toHaveLength(1)
+          if (mode === 'create') {
+            expect(name().closest('[inert]')).toBe(field('.onboarding-layout'))
+            expect(field<HTMLInputElement>('.onboarding-footer input').disabled).toBe(true)
+          }
           window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
           field<HTMLButtonElement>('.onboarding-close').click()
           field<HTMLButtonElement>('.user-admin__modal-backdrop').click()
@@ -2916,6 +2920,10 @@ describe('UserManagementView', () => {
         expect(creates()).toHaveLength(mode === 'create' ? 1 : 2)
         const panel = field<HTMLElement>(mode === 'create' ? '.onboarding-single' : '[data-testid="batch-import-panel"]')
         expect(panel.style.display).not.toBe('none')
+        if (mode === 'create') {
+          expect(name().closest('[inert]')).toBeNull()
+          expect(field<HTMLInputElement>('.onboarding-footer input').disabled).toBe(false)
+        }
         expect(modal.textContent).toContain('Temp#123456')
         field<HTMLButtonElement>('.onboarding-close').click()
         await flushUi()
