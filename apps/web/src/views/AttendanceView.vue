@@ -6764,7 +6764,7 @@
                   {{ tr('Preview rows', '预览行数') }}: {{ importAsyncJob.preview?.total ?? 0 }} / {{ importAsyncJob.preview?.rowCount }}
                 </div>
                 <div class="attendance__field-hint">{{ importPreviewTimezoneHint }}</div>
-                <div v-if="importAsyncJob.error">{{ tr('Error', '错误') }}: {{ importAsyncJobErrorText }}</div>
+                <div v-if="importAsyncJobErrorText">{{ tr('Error', '错误') }}: {{ importAsyncJobErrorText }}</div>
               </div>
               <div v-if="importCsvWarnings.length" class="attendance__status attendance__status--error">
                 <div>{{ tr('CSV warnings', 'CSV 警告') }}: {{ importCsvWarnings.join('; ') }}</div>
@@ -10624,6 +10624,11 @@ import AttendanceTimezonePolicyPanel from './attendance/AttendanceTimezonePolicy
 import AttendanceDefaultRulePreflightNotice from './attendance/AttendanceDefaultRulePreflightNotice.vue'
 import { useAttendanceDefaultRulePreflight } from './attendance/useAttendanceDefaultRulePreflight'
 import { attendanceTimezoneErrorMessage } from './attendance/attendanceTimezoneError'
+import {
+  ATTENDANCE_IMPORT_PLAN_CHANGED_CODE,
+  attendanceImportApplyRefusalMessage,
+  attendanceImportJobRefusalMessage,
+} from './attendance/attendanceImportApplyRefusal'
 import AttendanceBusinessTripRequestCard from './attendance/AttendanceBusinessTripRequestCard.vue'
 import AttendanceRequestTimezoneFields from './attendance/AttendanceRequestTimezoneFields.vue'
 import { useAttendanceRequestTimezone } from './attendance/useAttendanceRequestTimezone'
@@ -12118,6 +12123,7 @@ interface AttendanceImportJob {
   progressPercent?: number
   throughputRowsPerSec?: number
   error?: string | null
+  executionReasonCode?: string | null
   preview?: {
     items?: AttendanceImportPreviewItem[]
     total?: number
@@ -14552,7 +14558,7 @@ function importJobErrorCode(message: string): string {
 
 const importAsyncJobErrorText = computed(() => {
   const stored = String(importAsyncJob.value?.error || '')
-  if (!stored) return ''
+  if (!stored) return attendanceImportJobRefusalMessage(importAsyncJob.value, tr) ?? ''
   return attendanceTimezoneErrorMessage(importJobErrorCode(stored), tr) ?? stored
 })
 
@@ -21769,7 +21775,10 @@ async function pollImportJob(jobId: string): Promise<AttendanceImportJob> {
       importAsyncJob.value = job
       if (job.status === 'completed') return job
       if (job.status === 'failed') {
-        throw createImportJobStateError('IMPORT_JOB_FAILED', job.error || tr('Import job failed', '导入任务失败'))
+        throw createImportJobStateError(
+          'IMPORT_JOB_FAILED',
+          job.error || attendanceImportJobRefusalMessage(job, tr) || tr('Import job failed', '导入任务失败'),
+        )
       }
       if (job.status === 'canceled') {
         throw createImportJobStateError('IMPORT_JOB_CANCELED', tr('Import job canceled', '导入任务已取消'))
@@ -22435,6 +22444,11 @@ function classifyStatusError(
       '请确认为 CSV 文件（非 Excel .xlsx/.xls），且包含「日期」与「姓名/工号」列；若是钉钉导出的 Excel，请先「另存为 → CSV」。',
     )
     meta.action = context === 'import-run' ? 'retry-run-import' : 'retry-preview-import'
+  } else if (code === ATTENDANCE_IMPORT_PLAN_CHANGED_CODE) {
+    // The frozen plan no longer held at apply (async worker, or sync frozen-zone recheck); nothing
+    // was written. Keep the import retry.
+    message = attendanceImportApplyRefusalMessage(code, tr) ?? rawMessage
+    meta.action = defaultAction
   } else if (code === 'IMPORT_JOB_TIMEOUT') {
     message = tr('Async import job is still running in background.', '异步导入任务仍在后台运行。')
     meta.hint = tr('Use "Resume import job" to continue polling, or open the async job card for manual controls.', '可点击“恢复导入任务”继续轮询，或在异步任务卡片中手动处理。')
