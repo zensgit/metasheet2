@@ -3821,24 +3821,29 @@ function normalizeAttendanceOrgOptions(payload: Record<string, unknown>): string
   return Array.from(new Set(normalized))
 }
 
+let attendanceOrgOptionsGeneration = 0
 async function loadAttendanceOrgOptions(session: InviteSession): Promise<void> {
   if (!inviteStillCurrent(session)) return
+  const generation = ++attendanceOrgOptionsGeneration
+  const current = () => generation === attendanceOrgOptionsGeneration && inviteStillCurrent(session)
+  // Keep the explicit selection visible, but recheck it before inviting from another tab.
+  attendanceOrgOptions.value = []
+  if (authorizationDraft.value?.kind === 'create-user' && createForm.value.attendanceOrgId) clearAuthorization()
   attendanceOrgOptionsLoading.value = true
   attendanceOrgOptionsFailed.value = false
   try {
     const response = await apiFetch('/api/auth/session-orgs', { assertSession: checkInviteRequest(session) })
     const payload = await readJson(response)
-    if (!inviteStillCurrent(session)) return
+    if (!current()) return
     const options = response.ok ? normalizeAttendanceOrgOptions(payload) : null
     if (!options) throw new Error('SESSION_ORGS_UNAVAILABLE')
     attendanceOrgOptions.value = options
   } catch {
-    if (!inviteStillCurrent(session)) return
-    attendanceOrgOptions.value = []
+    if (!current()) return
     attendanceOrgOptionsFailed.value = true
   } finally {
     // currentOrgId is deliberately ignored: membership is always an explicit choice.
-    if (inviteStillCurrent(session)) attendanceOrgOptionsLoading.value = false
+    if (current()) attendanceOrgOptionsLoading.value = false
   }
 }
 
@@ -5605,7 +5610,7 @@ async function settleAfterConfirm(token: MemberToken): Promise<void> {
 async function confirmAuthorization(): Promise<void> {
   const draft = authorizationDraft.value
   if (!draft || authorizationBusy.value || busy.value || authorizationPanelHeld.value) return
-  if (draft.kind === 'create-user' && (!syncInviteSession() || unverifiedAttendance.value)) return
+  if (draft.kind === 'create-user' && (!syncInviteSession() || unverifiedInviteMembership.value || unverifiedAttendance.value)) return
   if (draft.requiresTypedPhrase && authorizationPhrase.value !== draft.requiresTypedPhrase) return
   if (!adminAuthorizationStillCurrent(draft, liveAuthorizationFingerprint())) {
     clearAuthorization()

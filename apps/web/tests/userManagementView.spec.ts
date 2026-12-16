@@ -2387,6 +2387,86 @@ describe('UserManagementView', () => {
       expect(findButtonByText(container!, '确认导入').disabled).toBe(true)
     })
 
+    it.each(['removed', 'unavailable'])('blocks a stale single invite during a template organization refresh (%s)', async outcome => {
+      mountWith({ sessionOrgs: ['org-alpha'] })
+      await flushUi(20)
+      findButtonByText(container!, '邀请用户').click()
+      await flushUi(20)
+      const panel = container!.querySelector<HTMLElement>('.user-admin__panel--create')!
+      const email = panel.querySelector<HTMLInputElement>('input[type="email"]')!
+      email.value = 'invite@example.test'
+      email.dispatchEvent(new Event('input', { bubbles: true }))
+      const name = panel.querySelector<HTMLInputElement>('input[placeholder="请输入姓名"]')!
+      name.value = '组织测试'
+      name.dispatchEvent(new Event('input', { bubbles: true }))
+      await setSelectValue(orgSelect(), 'org-alpha')
+      const submit = findButtonByText(panel, '生成邀请')
+      expect(submit.disabled).toBe(false)
+
+      const base = apiFetchMock.getMockImplementation()!
+      let release!: () => void
+      const pending = new Promise<void>(resolve => { release = resolve })
+      onTestFinished(release)
+      apiFetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+        if (input !== '/api/auth/session-orgs') return base(input, init)
+        await pending
+        return outcome === 'unavailable' ? createJsonResponse({}, 503)
+          : createJsonResponse({ success: true, data: { orgs: ['org-beta'] } })
+      })
+      findButtonByText(panel, '批量导入').click()
+      await flushUi()
+      findButtonByText(panel, '下载 CSV 模板').click()
+      await flushUi(20)
+      findButtonByText(panel, '单个邀请').click()
+      await flushUi()
+      expect(orgSelect().disabled).toBe(true)
+      const blocked = submit.disabled
+      submit.click()
+      await flushUi()
+      const staleConfirm = container!.querySelector<HTMLButtonElement>('[data-testid="admin-authorization-confirm"]')
+      release()
+      await flushUi(20)
+      staleConfirm?.click()
+      await flushUi(20)
+      expect(apiFetchMock.mock.calls.filter(([url, init]) => url === '/api/admin/users' && init?.method === 'POST')).toEqual([])
+      expect(blocked).toBe(true)
+      expect(staleConfirm).toBeNull()
+      expect(orgSelect().value).toBe('org-alpha')
+      expect(submit.disabled).toBe(true)
+      findButtonByText(panel, '清除组织').click()
+      await flushUi()
+      expect(submit.disabled).toBe(false)
+    })
+
+    it('keeps the latest template organization refresh after an older response arrives', async () => {
+      mountWith({ sessionOrgs: ['org-alpha'] })
+      await flushUi(20)
+      findButtonByText(container!, '邀请用户').click()
+      await flushUi(20)
+      findButtonByText(container!, '批量导入').click()
+      await flushUi()
+      const base = apiFetchMock.getMockImplementation()!
+      let release!: () => void
+      const pending = new Promise<void>(resolve => { release = resolve })
+      onTestFinished(release)
+      let reads = 0
+      apiFetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+        if (input !== '/api/auth/session-orgs') return base(input, init)
+        if (++reads === 2) return createJsonResponse({ success: true, data: { orgs: ['org-beta'] } })
+        await pending
+        return base(input, init)
+      })
+      const download = findButtonByText(container!, '下载 CSV 模板')
+      download.click()
+      download.click()
+      await flushUi(20)
+      expect(reads).toBe(2)
+      expect(Array.from(orgSelect().options, option => option.value)).toEqual(['', 'org-beta'])
+      release()
+      await flushUi(20)
+      expect(Array.from(orgSelect().options, option => option.value)).toEqual(['', 'org-beta'])
+    })
+
     it('lists the session orgs but never pre-selects one, even when it is the only option', async () => {
       mountWith({ sessionOrgs: ['org-alpha'] })
       await flushUi(20)
