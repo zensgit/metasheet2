@@ -2140,6 +2140,7 @@ describe('UserManagementView', () => {
     hireDateInput.dispatchEvent(new Event('input', { bubbles: true }))
     await setSelectValue(groupSelect, '11111111-1111-4111-8111-111111111111')
     await setSelectValue(shiftSelect, '22222222-2222-4222-8222-222222222222')
+    expect(shiftStartDateInput.value).toBe('2026-05-29')
     shiftStartDateInput.value = '2026-06-01'
     shiftStartDateInput.dispatchEvent(new Event('input', { bubbles: true }))
     await flushUi(2)
@@ -2536,6 +2537,16 @@ describe('UserManagementView', () => {
         findButtonByText(container!, '创建用户').click()
         await flushUi(20)
       }
+
+      it('does not pin the automatic hire date as an explicit shift start', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        findButtonByText(container!, '创建用户').click()
+        await flushUi(20)
+        expect(field<HTMLInputElement>('input[aria-label="入职日期（可选）"]').value).not.toBe('')
+        await setSelectValue(shift(), 'alpha-shifts')
+        expect(start().value).toBe('')
+      })
 
       it.each(['groups', 'shifts', 'unavailable'])('rechecks a retained choice on reopen after losing %s', async lost => {
         mountCatalogues()
@@ -7920,6 +7931,65 @@ describe('UserManagementView authorization handlers', () => {
     select.dispatchEvent(new Event('change', { bubbles: true }))
     await flushUi()
   }
+
+  it('defaults hire date on local create open only and preserves edits and clearing on reopen', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(new Date(2026, 11, 30, 23, 55))
+    install()
+    const root = await mount()
+    async function open(label: string) {
+      root.querySelector<HTMLButtonElement>('.onboarding-close')?.click()
+      await flushUi()
+      findButtonByText(root, label).click()
+      await flushUi()
+      return root.querySelector<HTMLInputElement>('input[aria-label="入职日期（可选）"]')!
+    }
+
+    vi.setSystemTime(new Date(2026, 11, 31, 0, 5))
+    expect((await open('创建用户')).value).toBe('2026-12-31')
+    vi.setSystemTime(new Date(2027, 0, 1, 0, 5))
+    expect((await open('创建用户')).value).toBe('2027-01-01')
+    expect((await open('邀请用户')).value).toBe('')
+    let date = await open('创建用户')
+    expect(date.value).toBe('2027-01-01')
+    for (const value of ['2027-02-03', '']) {
+      date.value = value
+      date.dispatchEvent(new Event('input', { bubbles: true }))
+      date = await open('创建用户')
+      expect(date.value).toBe(value)
+    }
+  })
+
+  it.each([false, true])('submits the opening day unless cleared and resets the next hire date (clear=%s)', async clear => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    vi.setSystemTime(new Date(2026, 11, 31, 23, 55))
+    install()
+    const root = await mount()
+    findButtonByText(root, '创建用户').click()
+    await flushUi()
+    const panel = root.querySelector<HTMLElement>('.user-admin__panel--create')!
+    const date = panel.querySelector<HTMLInputElement>('input[aria-label="入职日期（可选）"]')!
+    for (const [selector, value] of [['input[placeholder="请输入姓名"]', '示例甲'], ['input[type="email"]', 'hire@example.test']]) {
+      const input = panel.querySelector<HTMLInputElement>(selector)!
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    if (clear) {
+      date.value = ''
+      date.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    vi.setSystemTime(new Date(2027, 0, 1, 0, 5))
+    await flushUi()
+    findButtonByText(panel, '确认创建').click()
+    await confirmAdminAuthorization(root)
+    await waitForCondition(() => postCalls().some(call => call.url === '/api/admin/users'))
+    const body = postCalls().find(call => call.url === '/api/admin/users')!.body
+    if (clear) expect(body).not.toHaveProperty('hireDate')
+    else expect(body.hireDate).toBe('2026-12-31')
+    await waitForCondition(() => date.value === '2027-01-01')
+  })
 
   it('preserves role loading errors on open and clears the previous invitation validation on reopen', async () => {
     install()

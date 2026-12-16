@@ -292,7 +292,7 @@
                   </label>
                   <p class="user-admin__hint" id="onboarding-login-rule" data-create-user-rule="login-name">{{ createUserRuleHints.loginName }}</p>
                   <label>入职日期
-                    <input v-model="createForm.hireDate" class="user-admin__search" type="date" aria-label="入职日期（可选）" />
+                    <input v-model="createForm.hireDate" class="user-admin__search" type="date" aria-label="入职日期（可选）" @input="createForm.hireDateEdited = true" />
                   </label>
                 </div>
                 <h3><OfficeBuilding aria-hidden="true" />组织与考勤</h3>
@@ -1778,6 +1778,7 @@ type CreateUserForm = {
   department: string
   position: string
   hireDate: string
+  hireDateEdited: boolean
   attendanceGroupId: string
   defaultShiftId: string
   defaultShiftStartDate: string
@@ -2292,6 +2293,10 @@ const profileDraftPosition = ref('')
 const profileDraftHireDate = ref('')
 const appliedUserNavigationKey = ref('')
 const createUserRuleHints = getCreateUserRuleHints('zh')
+function defaultHireDate(): string {
+  return onboardingMode.value === 'create' ? formatDateInput(new Date()) : ''
+}
+
 function emptyCreateForm(): CreateUserForm {
   return {
     name: '',
@@ -2301,7 +2306,8 @@ function emptyCreateForm(): CreateUserForm {
     employeeNo: '',
     department: '',
     position: '',
-    hireDate: '',
+    hireDate: inviteOpen.value ? defaultHireDate() : '',
+    hireDateEdited: false,
     attendanceGroupId: '',
     defaultShiftId: '',
     defaultShiftStartDate: '',
@@ -3418,6 +3424,7 @@ watch([inviteOpen, inviteTab], ([open, tab]) => {
 function openInvite(mode: 'create' | 'invite'): void {
   if (statusScope.value === 'invite') setStatus('')
   onboardingMode.value = mode
+  if (!createForm.value.hireDateEdited) createForm.value.hireDate = defaultHireDate()
   inviteTab.value = 'single'
   createdOnboarding.value = null
   createdTemporaryPassword.value = createdInviteMessage.value = ''
@@ -5258,7 +5265,7 @@ function clearConflictingPreset(): void {
 }
 
 watch(() => createForm.value.defaultShiftId, (shiftId) => {
-  if (shiftId && !createForm.value.defaultShiftStartDate && createForm.value.hireDate) {
+  if (shiftId && !createForm.value.defaultShiftStartDate && createForm.value.hireDateEdited && createForm.value.hireDate) {
     createForm.value.defaultShiftStartDate = createForm.value.hireDate
   }
   if (!shiftId) {
