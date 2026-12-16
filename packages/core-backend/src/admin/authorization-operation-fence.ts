@@ -181,6 +181,16 @@ const HANDOFF_RECIPIENT_FUNCTIONS = new Set([
 ])
 const HANDOFF_RECIPIENT_FUNCTION_PROFILE = 'deab19fdf0dd388da6fb5c69a7e63dfdb987e8ac10ed1d7d134bb572485539eb'
 
+// zzzz20261216190000_attendance_records_frozen_timezone_guard: one BEFORE UPDATE trigger on
+// attendance_records (not a fenced table) and the public function it calls. No authorization write
+// touches attendance_records, so a permission operation never fires it. As with the precedents above,
+// the function may be absent (an image that runs before the migration); when present, its complete
+// ordered pg_proc projection must match. Measured on PostgreSQL 14.24, C/UTF8, on a database migrated
+// with the final migration file: the section-7 query above, this function's rows only,
+// sha256(JSON.stringify(rows)) as schemaDigest computes it. Measured on PostgreSQL 14 only; the CI
+// PostgreSQL 14-17 real-DB matrix (permission-authorization-operation-realdb.yml) must pass with it.
+const ATTENDANCE_FROZEN_TIMEZONE_GUARD_FUNCTION_PROFILE = 'cbed269b7898455c427fb0a28356e7d5baf4b929fac7294786a205677e2b4ff6'
+
 // Measured after zzzz20261209120000_directory_web_login on PostgreSQL 15, C/UTF8.
 // The only new dependency on a fenced table is the inbound RESTRICT FK to directory_integrations.
 const DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE = '58596a7e88c444ff2418a1eb63408aef2959e8157ae271a3b9e81bf05d464873'
@@ -256,6 +266,7 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   const projectDeleteFunctions: CatalogRow[] = []
   const handoffRecordFunctions: CatalogRow[] = []
   const handoffRecipientFunctions: CatalogRow[] = []
+  const frozenTimezoneGuardFunctions: CatalogRow[] = []
   const webLoginForeignKeys: CatalogRow[] = []
   const ownerReviewForeignKeys: CatalogRow[] = []
   const directorySources = rows.map(() => [] as CatalogRow[])
@@ -285,6 +296,10 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
         handoffRecipientFunctions.push(row)
         continue
       }
+      if (section === 7 && row.proname === 'attendance_records_frozen_timezone_guard') {
+        frozenTimezoneGuardFunctions.push(row)
+        continue
+      }
       const partition = section === 2 && N78_FOREIGN_KEY_SOURCES.has(String(row.source)) ? n78
         : belongsToB2Catalog(section, row) ? additions
           : belongsToD21Catalog(section, row) ? d21
@@ -299,6 +314,8 @@ function readBaseProfile(database: CatalogRow | null, rows: CatalogRow[][]): str
   if (projectDeleteFunctions.length > 0 && schemaDigest(projectDeleteFunctions) !== PROJECT_DELETE_FUNCTION_PROFILE) return undefined
   if (handoffRecordFunctions.length > 0 && !STOCK_PREP_HANDOFF_FUNCTION_PROFILES.has(schemaDigest(handoffRecordFunctions))) return undefined
   if (handoffRecipientFunctions.length > 0 && schemaDigest(handoffRecipientFunctions) !== HANDOFF_RECIPIENT_FUNCTION_PROFILE) return undefined
+  if (frozenTimezoneGuardFunctions.length > 0
+    && schemaDigest(frozenTimezoneGuardFunctions) !== ATTENDANCE_FROZEN_TIMEZONE_GUARD_FUNCTION_PROFILE) return undefined
   if (ownerReviewForeignKeys.length > 0 && schemaDigest(ownerReviewForeignKeys) !== DIRECTORY_OWNER_REVIEW_FOREIGN_KEY_PROFILE) return undefined
   if (webLoginForeignKeys.length > 0 && schemaDigest(webLoginForeignKeys) !== DIRECTORY_WEB_LOGIN_FOREIGN_KEY_PROFILE) return undefined
   if (directorySources.some(section => section.length > 0)
