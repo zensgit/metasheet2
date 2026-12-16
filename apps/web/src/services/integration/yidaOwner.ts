@@ -72,11 +72,14 @@ export interface YidaOwnerPreview extends YidaOwnerSelection {
   readonly canSend: false
   readonly externalWriteAttempted: false
 }
-export interface YidaOwnerApprovalInput extends YidaOwnerSelection {
+export type YidaOwnerApprovalInput = YidaOwnerSelection & {
   readonly confirmationId: string
   readonly acknowledgeOnce: true
   readonly ttlMs?: number
-}
+} & (
+  | { readonly planDigest?: never; readonly rowPayloadDigest?: never }
+  | { readonly targetRef: string } & Pick<YidaOwnerPreview, 'planDigest' | 'rowPayloadDigest'>
+)
 export interface YidaOwnerApproval {
   readonly grantId: string
   readonly operationId: string
@@ -498,11 +501,16 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
     },
     approve(input: YidaOwnerApprovalInput, signal?: AbortSignal): Promise<YidaOwnerApprovalResult> {
       const body = checkedInput(() => {
-        const row = object(input, ['operationId', 'rowKey', 'confirmationId', 'acknowledgeOnce'], ['ttlMs', 'targetRef'])
+        const row = object(input, ['operationId', 'rowKey', 'confirmationId', 'acknowledgeOnce'],
+          ['ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest'])
         if (row.acknowledgeOnce !== true) invalid()
+        const has = (key: string) => Object.prototype.hasOwnProperty.call(row, key)
+        const bound = has('planDigest') || has('rowPayloadDigest')
+        if (bound && (!has('targetRef') || !has('planDigest') || !has('rowPayloadDigest'))) invalid()
         return { operationId: uuid(row.operationId), rowKey: uuid(row.rowKey), confirmationId: uuid(row.confirmationId), acknowledgeOnce: true,
-          ...(Object.prototype.hasOwnProperty.call(row, 'ttlMs') ? { ttlMs: integer(row.ttlMs, 1, 900000) } : {}),
-          ...(Object.prototype.hasOwnProperty.call(row, 'targetRef') ? { targetRef: uuid(row.targetRef) } : {}) }
+          ...(bound ? { planDigest: digest(row.planDigest), rowPayloadDigest: digest(row.rowPayloadDigest) } : {}),
+          ...(has('ttlMs') ? { ttlMs: integer(row.ttlMs, 1, 900000) } : {}),
+          ...(has('targetRef') ? { targetRef: uuid(row.targetRef) } : {}) }
       })
       return request('/approvals', 'POST', 201, value => {
         const result = approvalResult(value)
