@@ -76,6 +76,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     { id: 'line', type: 'string', property: { stockPreparation: { key: true } } }]
   const delivered: Row[] = []
   let multi = false, readable = true, sheetLive = true
+  let observeSourceLocks: (() => Promise<void>) | undefined
   const sheetId = 'synthetic-sheet'
   const sheet: YidaSheetSourceDependencies = {
     async resolveAccess() { return { userId: principal.actorId, isAdminRole: false, canRead: true, canExport: true, live: sheetLive,
@@ -181,7 +182,10 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       } })
       const runtime = createYidaOwnerRuntime({ database, security, fetch: syntheticFetch, readEnablement: multiSwitch,
         readMultiTargetEnablement: multiSwitch, checkSetting: checkYidaSetting,
-        reauthorizeSourceBinding: async () => Object.freeze(readable ? { authorized: true } : { authorized: false, code: 'FIELD' }) })
+        reauthorizeSourceBinding: async () => {
+          await observeSourceLocks?.()
+          return Object.freeze(readable ? { authorized: true } : { authorized: false, code: 'FIELD' })
+        } })
       const registration = await runtime.createPluginCapability().activate(createBinding({ db, security }))
       stops.push(() => runtime.stop(), () => registration.stop())
       send = runtime
@@ -288,6 +292,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     savedEnabled = false; fieldReads.length = 0; multi = false; readable = true; sheetLive = true; delivered.length = 0
   }, 30000)
   afterEach(async () => {
+    observeSourceLocks = undefined
     for (const stop of stops.splice(0)) await stop()
     if (server) { const owned = server; server = undefined; owned.closeAllConnections(); await new Promise<void>(resolve => owned.close(() => resolve())) }
     expect(foreignFetch).toEqual([])
@@ -471,7 +476,11 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     expect((await counts()).integration_yida_send_admissions).toBe(0)
     expect(data(await state(true, 2), 200)).toMatchObject({ version: 3, enabled: true })
     expect((await approve(next)).status).toBe(409)
-    const live = data(await approve(await select(3)), 201)
+    const current = await select(3)
+    // Disabling the setting blocks use of the old grant but does not revoke its reservation.
+    denied(await approve(current), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
+    expect(data(await http('POST', '/approvals/' + stale.grantId + '/revoke', {}), 200)).toMatchObject({ revoked: true })
+    const live = data(await approve(current), 201)
     expect(delivered).toEqual([])
     tokenOutcome = 'reject'
     expect(data(await send(live.grantId), 200)).toMatchObject({ status: 'prepared', retryAvailable: true, externalWriteAttempted: false })
@@ -562,14 +571,56 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     const second = await reviewedItem(targetRef, 'second')
     expect(second.selection.operationId).not.toBe(first.selection.operationId)
     const previous = data(await http('POST', '/approvals', first.command), 201)
+    const legacy = { ...second.selection, confirmationId: randomUUID(), acknowledgeOnce: true }
+    denied(await http('POST', '/approvals', legacy), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
     denied(await http('POST', '/approvals', second.command), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
     denied(await http('POST', '/preview', second.selection), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
     expect((await counts()).integration_yida_send_approvals).toBe(1)
     expect(data(await http('POST', '/approvals/' + previous.grantId + '/revoke', {}), 200)).toMatchObject({ revoked: true })
     expect(data(await http('POST', '/approvals', first.command), 201)).toMatchObject({ status: 'revoked', reused: true })
     data(await http('POST', '/preview', second.selection), 200)
+    const single = data(await http('POST', '/approvals', legacy), 201)
+    expect(single).toMatchObject({ status: 'approved', reused: false })
+    expect(data(await http('POST', '/approvals', legacy), 201)).toEqual({ ...single, reused: true })
+    denied(await http('POST', '/approvals', { ...first.command, confirmationId: randomUUID() }), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
+    expect((await counts()).integration_yida_send_approvals).toBe(2)
+    expect(data(await http('POST', '/approvals/' + single.grantId + '/revoke', {}), 200)).toMatchObject({ revoked: true })
     expect(data(await http('POST', '/approvals', second.command), 201)).toMatchObject({ status: 'approved', reused: false })
     expect(delivered).toEqual([])
+  }, 30000)
+
+  it('#7279: holds the view but leaves the record to the D21 version lock order on every source check', async () => {
+    const { targetRef, post, save } = await managedTarget()
+    data(await post('save', save), 200)
+    // Probe the real locks from another session at entry to the synthetic D21 authority.
+    const observed: Array<{ viewLocked: boolean; recordLocked: boolean }> = []
+    async function locked(query: string) {
+      try {
+        const result = await admin.query(query)
+        if (result.rows.length !== 1) throw new Error('synthetic row missing')
+        return false
+      } catch (error) {
+        if ((error as { code?: string }).code === '55P03') return true
+        throw error
+      }
+    }
+    observeSourceLocks = async () => {
+      observed.push({
+        viewLocked: await locked("SELECT id FROM meta_views WHERE id='synthetic-view' FOR UPDATE NOWAIT"),
+        recordLocked: await locked("SELECT id FROM meta_records WHERE id='shown' FOR NO KEY UPDATE NOWAIT"),
+      })
+    }
+    const { command } = await reviewedItem(targetRef, 'shown')
+    expect(observed).toHaveLength(1)
+    const grant = data(await http('POST', '/approvals', command), 201)
+    expect(observed).toHaveLength(2)
+    expect(data(await http('POST', '/approvals', command), 201)).toMatchObject({ grantId: grant.grantId, reused: true })
+    expect(observed).toHaveLength(3)
+    expect(data(await http('POST', '/submissions', { grantId: grant.grantId, submissionId: randomUUID() }), 200))
+      .toMatchObject({ status: 'acknowledged' })
+    expect(observed.length).toBeGreaterThanOrEqual(5) // admission and execution
+    for (const observation of observed) expect(observation).toEqual({ viewLocked: true, recordLocked: false })
+    expect(delivered).toHaveLength(1)
   }, 30000)
 
   it('#7279: losing source access during token exchange stops delivery without refunding the consumed attempt', async () => {

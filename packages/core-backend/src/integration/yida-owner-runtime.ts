@@ -209,7 +209,7 @@ function record(value: unknown, keys: readonly string[], required = keys): Row {
 }
 function id(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value
-    || /[\u0000-\u001f\u007f]/u.test(value)) fail('INPUT')
+    || Array.from(value).some(char => char < ' ' || char === '\u007f')) fail('INPUT')
   return value
 }
 function actor(value: unknown): YidaOwnerActor {
@@ -444,7 +444,7 @@ export function createYidaOwnerRuntime(dependencies: YidaOwnerRuntimeDependencie
         run.dependencies.add(pending)
         try { return await pending } finally { run.dependencies.delete(pending) }
       }
-      async function checked<R>(operation: () => Promise<R>): Promise<R> {
+      const checked = async <R>(operation: () => Promise<R>): Promise<R> => {
         checkpoint()
         const result = await tracked(operation())
         checkpoint()

@@ -55,20 +55,20 @@
         <p v-if="group.historical">历史授权和投递只供核对、撤销或按原条件重试，不加入本次清单。</p>
         <p v-else>{{ summary(group.entries) }}</p>
         <article
-          v-for="item in group.entries" :key="item.key"
+          v-for="item in group.entries" :key="item.round + ':' + item.key"
           :data-testid="(item.blockedByHistory ? 'sp-duplicate-' : 'sp-delivery-') + item.key"
         >
           <header>
             <label>
               <input v-if="eligible(item)" v-model="item.selected" type="checkbox" :disabled="busy" data-testid="sp-batch-pick">
-              <strong>{{ item.setting.name }} · {{ item.label }}</strong>
-              <small v-if="item.label !== item.recordId">{{ item.recordId }}</small>
+              <strong>{{ item.setting.name }} · {{ item.hideContent ? item.recordId : item.label }}</strong>
+              <small v-if="!item.hideContent && item.label !== item.recordId">{{ item.recordId }}</small>
             </label>
             <span role="status">{{ status(item) }}</span>
           </header>
           <p>{{ item.setting.config.target.appType }} / {{ item.setting.config.target.formUuid }} · 配置 v{{ item.setting.version }}</p>
           <template v-if="item.preview">
-            <details v-if="item.excluded !== 'denied'" open>
+            <details v-if="!item.hideContent" open>
               <summary>实际发送字段和值</summary>
               <dl>
                 <template v-for="(value, key) in item.preview.payload" :key="key">
@@ -76,6 +76,7 @@
                 </template>
               </dl>
             </details>
+            <p v-else>当前无法确认来源读取权限，已隐藏字段内容。</p>
             <p v-if="item.grant">授权号 <code>{{ item.grant.grantId }}</code> · 有效至 {{ new Date(item.grant.expiresAt).toLocaleString() }}</p>
             <div class="yida-delivery__actions">
               <template v-if="eligible(item) || (item.approvalUnknown && current(item))">

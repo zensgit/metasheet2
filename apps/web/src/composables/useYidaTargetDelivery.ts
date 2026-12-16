@@ -12,6 +12,7 @@ export interface YidaDelivery {
   readonly label: string
   readonly round: number
   preview?: YidaOwnerPreview
+  hideContent?: boolean
   excluded?: Exclusion
   blockedByHistory?: boolean
   selected?: boolean
@@ -44,6 +45,9 @@ export function deliverySize(items: readonly YidaDelivery[]) {
 
 function failure(item: YidaDelivery, error: unknown) {
   const code = error instanceof YidaOwnerClientError ? error.code : ''
+  // A lost read permission can also surface as a conflict or a masked submission
+  // failure. A later grant lookup only proves metadata, never source readability.
+  item.hideContent = true
   item.selected = false
   item.excluded = 'review'
   if (code.endsWith('_DENIED')) {
@@ -141,7 +145,7 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
   }
   function sendable(item: YidaDelivery) {
     const grant = item.grant
-    return !!grant && item.round === round.value && !item.submitted && !item.uncertain && current(item)
+    return !!grant && item.round === round.value && !item.submitted && !item.uncertain && !item.hideContent && current(item)
       && grant.status === 'approved' && !grant.revoked && grant.remainingAttempts === 1 && unexpired(grant)
   }
   function retryable(item: YidaDelivery) {
@@ -150,7 +154,7 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
   }
   function status(item: YidaDelivery) {
     if (item.authorizing) return '正在授权'
-    if (item.approvalUnknown) return '授权结果待核对'
+    if (item.approvalUnknown) return current(item) ? '授权结果待核对' : '历史授权结果待核对，不能加入当前清单'
     if (item.uncertain) return '结果待核实，已暂停发送'
     const state = item.observed?.delivery?.status
     if (state === 'acknowledged') return '已收到成功应答，业务结果待核实'
@@ -167,6 +171,7 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
     if (item.excluded === 'denied') return '无权'
     if (item.excluded) return '待核对'
     if (!current(item) || item.round !== round.value) return revocable(item) ? '历史授权，重新预览前请先撤销' : '不在本次清单'
+    if (item.hideContent && revocable(item)) return '请撤销原授权后重新预览'
     if (item.grant) return sendable(item) ? '已授权，待发送' : '请核对授权状态'
     return item.preview ? '可授权' : '正在生成预览'
   }
@@ -183,7 +188,10 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
   function preview() {
     if (busy.value || review.value) return
     reset()
-    const retained = new Set(history.value.map(i => i.key))
+    // A lost authorization response has no grant id. After the configuration
+    // changes its old command cannot be replayed. Let the server check occupancy
+    // for the new version instead of permanently suppressing that preview.
+    const retained = new Set(history.value.filter(i => !i.approvalUnknown || current(i)).map(i => i.key))
     active.value = [...selectedTargets.value.values()].flatMap(setting => rows.value.map(recordId => {
       const key = setting.targetRef + '-' + recordId
       const item = shallowReactive<YidaDelivery>({ key, setting, recordId, round: round.value, label: props.labels[recordId] || recordId })
@@ -235,6 +243,8 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
         targetRef: preview.target.targetRef, planDigest: preview.planDigest, rowPayloadDigest: preview.rowPayloadDigest,
         confirmationId: randomUuid(), acknowledgeOnce: true, ttlMs: 900000 })
       item.grant = await props.client.approve(item.confirmation, signal)
+      // A successful live approval authenticates the exact preview again.
+      item.hideContent = item.grant.status !== 'approved' || item.grant.revoked || item.round !== round.value || !current(item)
       item.approvalUnknown = false; item.excluded = undefined
     } catch (error) {
       item.approvalUnknown = failure(item, error)
@@ -255,17 +265,22 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
         await requestApproval(item)
       }
       if (generation !== round.value || signal.aborted) return
-      queue.value = frozen.filter(sendable)
+      // Keep the exact order and membership. Only sendable grants are displayed.
+      // Recovery may make a member ready, but cannot add to a newer list.
+      queue.value = frozen
       const pending = frozen.filter(item => item.approvalUnknown).length
-      progress.value = `已授权 ${queue.value.length} 项 · 失败或失效 ${frozen.length - queue.value.length - pending} 项 · 授权待核对 ${pending} 项`
+      const ready = approved.value.length
+      progress.value = `已授权 ${ready} 项 · 失败或失效 ${frozen.length - ready - pending} 项 · 授权待核对 ${pending} 项`
     })
   }
   function authorize(item: YidaDelivery) {
     if (review.value || !item.checked || (!eligible(item) && !(item.approvalUnknown && current(item)))) return
+    const recovering = item.approvalUnknown
     return process(async generation => {
       progress.value = ''
       await requestApproval(item)
-      if (generation !== round.value || signal.aborted || !sendable(item)) return
+      if (generation !== round.value || signal.aborted || recovering) return
+      if (!sendable(item) && !(individualList && item.approvalUnknown)) return
       // A later individual action starts its own list; do not extend a confirmed batch.
       queue.value = individualList ? [...queue.value, item] : [item]
       individualList = true
@@ -282,9 +297,9 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
       const result = again ? await props.client.retry({ ...input, acknowledgeOnce: true }, signal) : await props.client.submit(input, signal)
       accept(item, result)
     } catch (error) {
-      if (!(error instanceof YidaOwnerClientError) || /_(?:UNAVAILABLE|CANCELLED|RESPONSE_INVALID)$/u.test(error.code)) {
+      if (failure(item, error)) {
         item.error = '提交结果未确认，请按授权号核对记录，勿重新创建。'
-      } else failure(item, error)
+      }
     }
   }
   function sendApproved(single?: YidaDelivery) {

@@ -367,6 +367,8 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
         .mockResolvedValueOnce(ok(b1.grant(), 201)).mockResolvedValueOnce(ok(b2.grant(), 201))
       await click('sp-batch-confirm')
       expect(a2.card().textContent).toContain('重新预览')
+      expect(a2.card().querySelector('dl')).toBeNull()
+      expect(a2.card().textContent).not.toContain('底座')
       expect(q('sp-batch-progress').textContent).toContain('已授权 3 项 · 失败或失效 1 项')
       expect(q('sp-batch-send-list').querySelectorAll('li')).toHaveLength(3)
       expect(sent('/submissions')).toEqual([])
@@ -424,6 +426,69 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       expect(q('sp-observe', a1.card())).toBeTruthy()
       expect(q('sp-target-send-approved').disabled).toBe(true)
       expect(sent('/submissions')).toEqual([])
+    })
+
+    it('restores a lost approval in its exact reviewed position without discarding other successes or including prior grants', async () => {
+      await arrange()
+      await approve(1)
+      await click('sp-batch-all'); await click('sp-batch-review')
+      fetchSpy.mockResolvedValueOnce(ok(a2.grant(), 201))
+        .mockResolvedValueOnce(denied('YIDA_OWNER_RUNTIME_UNAVAILABLE', 503))
+        .mockResolvedValueOnce(ok(b2.grant(), 201))
+      await click('sp-batch-confirm')
+      expect(q('sp-batch-send-list').querySelectorAll('li')).toHaveLength(2)
+      expect(b1.card().querySelector('dl')).toBeNull()
+      await click('sp-approve-check', b1.card())
+      fetchSpy.mockResolvedValueOnce(ok({ ...b1.grant(), reused: true }, 201))
+      await click('sp-approve', b1.card())
+      const commands = sent('/approvals')
+      expect(commands[4]).toEqual(commands[2])
+      const entries = [...q('sp-batch-send-list').querySelectorAll('li')]
+      expect(entries).toHaveLength(3)
+      const recovered = [a2, b1, b2]
+      recovered.forEach((item, i) => {
+        expect(entries[i].textContent).toContain(item.response.payload.component0)
+        expect(entries[i].textContent).toContain(item.response.target.formUuid)
+      })
+      expect(sent('/submissions')).toEqual([])
+      await send(recovered)
+    })
+
+    it('does not replace or expand a newer batch when recovering an earlier approval from the same preview', async () => {
+      await arrange()
+      await click('sp-batch-pick', a1.card()); await click('sp-batch-review')
+      fetchSpy.mockRejectedValueOnce(new Error('lost response'))
+      await click('sp-batch-confirm')
+      await click('sp-batch-pick', b1.card()); await confirm([b1])
+      await click('sp-approve-check', a1.card())
+      fetchSpy.mockResolvedValueOnce(ok({ ...a1.grant(), reused: true }, 201))
+      await click('sp-approve', a1.card())
+      expect(sent('/approvals')[2]).toEqual(sent('/approvals')[0])
+      expect(q('sp-batch-send-list').querySelectorAll('li')).toHaveLength(1)
+      await send([b1])
+    })
+
+    it('lets a revised setting recheck an ambiguous earlier operation with the server without replaying it', async () => {
+      await open(); await prepare([1])
+      await click('sp-batch-all'); await click('sp-batch-review')
+      fetchSpy.mockRejectedValueOnce(new Error('lost response'))
+      await click('sp-batch-confirm')
+      fetchSpy.mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok({ settings: [setting(1, { version: 2 })] }))
+      await click('sp-target-reload')
+      expect(find('sp-approve')).toBeNull()
+      fetchSpy.mockResolvedValueOnce(ok({ matched: true, draft: a2.source }))
+        .mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_IDENTITY_RESERVED'))
+      await click('sp-target-preview')
+      expect(sent('/target-settings/draft').map(i => i.version)).toEqual([1, 2])
+      expect(q('sp-batch-counts').textContent).toContain('重复 1')
+      expect(q('sp-target-send-approved').disabled).toBe(true)
+      fetchSpy.mockResolvedValueOnce(ok({ matched: true, draft: a2.source }))
+        .mockResolvedValueOnce(ok({ ...a2.response, payload: a1.response.payload }))
+      await click('sp-target-preview')
+      expect(q('sp-batch-counts').textContent).toContain('可授权 1')
+      expect(sent('/approvals')).toHaveLength(1)
+      expect(sent('/submissions')).toEqual([])
+      expect(find('sp-batch-send-list')).toBeNull()
     })
 
     it('invalidates the review on selection changes and halts a running list even when the selection returns', async () => {
@@ -486,6 +551,27 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
         expect(sent('/submissions').map(i => i.grantId)).toEqual([a1.grant().grantId])
         expect(q('sp-target-send-approved').disabled).toBe(true)
       } finally { vi.useRealTimers() }
+    })
+
+    it.each([
+      ['YIDA_SHEET_SOURCE_DENIED', 403],
+      ['YIDA_SEND_APPROVAL_CONFLICT', 409],
+      ['YIDA_OWNER_RUNTIME_UNAVAILABLE', 503],
+    ] as const)('hides source content after %s and never restores it from grant metadata alone', async (code, status) => {
+      await open(); await prepare([1]); await approve(1)
+      expect(a1.card().querySelector('dl')).toBeTruthy()
+      fetchSpy.mockResolvedValueOnce(denied(code, status))
+      await click('sp-target-send-approved')
+      expect(a1.card().querySelector('dl')).toBeNull()
+      expect(a1.card().textContent).not.toContain('齿轮')
+      fetchSpy.mockResolvedValueOnce(ok({ approval: approval(1), delivery: null }))
+      await click('sp-observe', a1.card())
+      expect(a1.card().querySelector('dl')).toBeNull()
+      expect(a1.card().textContent).not.toContain('齿轮')
+      expect(find('sp-batch-send-list')).toBeNull()
+      expect(find('sp-send')).toBeNull()
+      expect(q('sp-revoke', a1.card())).toBeTruthy()
+      expect(sent('/submissions')).toHaveLength(1)
     })
 
     it('does not resubmit a refused item or expose its payload after losing row access', async () => {
