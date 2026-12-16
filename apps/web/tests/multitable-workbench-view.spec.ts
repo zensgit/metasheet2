@@ -3167,6 +3167,7 @@ describe('MultitableWorkbench view wiring', () => {
 
   it.each([
     ['local', 'success'], ['remote', 'success'], ['local', 'error'], ['remote', 'error'],
+    ['expand', 'success'], ['expand', 'error'], ['reopen', 'success'],
     ['account', 'success'], ['switch back', 'error'], ['switch back', 'success'],
     ['denied then recovered', 'success'], ['denied then recovered', 'error'],
     ['sheet', 'success'], ['view', 'error'], ['base', 'success'],
@@ -3175,7 +3176,8 @@ describe('MultitableWorkbench view wiring', () => {
     signInRecentBases('user-wb-a')
     const client = workbenchMock.client
     const first = createDeferred<unknown>()
-    const next = action === 'local' ? 'rec_1' : 'rec_next'
+    const manual = action === 'expand' || action === 'reopen'
+    const next = action === 'local' || manual ? 'rec_1' : 'rec_next'
     const result = (id: string) => ({ record: { id, version: 1, data: { fld_title: 'Reminder' } } })
     client.getRecord.mockReturnValueOnce(first.promise).mockResolvedValueOnce(result(next))
     client.getRecordSubscriptionUnreadCount = vi.fn().mockResolvedValue(0)
@@ -3201,11 +3203,18 @@ describe('MultitableWorkbench view wiring', () => {
       container!.querySelectorAll<HTMLButtonElement>('[data-test="notification-item"]')[index].click()
       await flushUi()
     }
+    async function expand() {
+      container!.querySelector<HTMLButtonElement>('[data-expand-record="rec_1"]')!.click()
+      await flushUi()
+      expect(container!.querySelector('[data-record-drawer]')?.getAttribute('data-record-drawer')).toBe(next)
+    }
+    if (action === 'reopen') await expand()
     await pick(0)
     expect(client.getRecord).toHaveBeenCalledWith('rec_first', { sheetId, viewId: switchSheet ? undefined : 'view_grid' })
     const newer = action === 'local' || action === 'remote'
     const storage = () => window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
     if (newer) await pick(1)
+    if (manual) await expand()
     if (action === 'denied then recovered') {
       gridMock.loadError.value = { kind: 'denied' }
       await flushUi()
@@ -3235,7 +3244,7 @@ describe('MultitableWorkbench view wiring', () => {
     await flushUi()
     const opensFirst = action === 'same account' || action === 'other sheet'
     const drawer = container!.querySelector('[data-record-drawer]')?.getAttribute('data-record-drawer')
-    expect(drawer).toBe(opensFirst ? 'rec_first' : newer ? next : undefined)
+    expect(drawer).toBe(opensFirst ? 'rec_first' : (newer || manual) ? next : undefined)
     expect(loadCommentsSpy.mock.calls.filter(([scope]) => scope?.targetId === 'rec_first')).toHaveLength(opensFirst ? 1 : 0)
     expect(showErrorSpy).toHaveBeenCalledTimes(action === 'current' ? 1 : 0)
   })

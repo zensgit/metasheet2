@@ -3549,7 +3549,7 @@ async function searchCommentMentions(query: string): Promise<MetaCommentMentionS
 // every one of those callers already threads it through this single function. `select-record` from
 // the grid (plain click/arrow navigation, `openComments` absent) is UNCHANGED — it still only moves
 // the cursor (see `onSelectRecord` below), never this branch.
-async function selectRecord(recordId: string, opts?: { openComments?: boolean; open?: boolean; opener?: HTMLElement | null; highlightCommentId?: string | null; markReadCommentId?: string | null; targetFieldId?: string | null; discardConfirmed?: boolean }) {
+async function selectRecord(recordId: string, opts?: { openComments?: boolean; open?: boolean; opener?: HTMLElement | null; highlightCommentId?: string | null; markReadCommentId?: string | null; targetFieldId?: string | null; discardConfirmed?: boolean; fromNotification?: boolean }) {
   if (recordViewDenied.value) return
   // Every move to another record (the drawer's previous / next, a duplicate, a new record, a deep link, the browser's
   // back / forward) commits the drawer's focused control first, and gives it the focus back after the move, or after
@@ -3561,6 +3561,8 @@ async function selectRecord(recordId: string, opts?: { openComments?: boolean; o
     void restoreDrawerFocus?.()
     return
   }
+  // A selection that passed the discard prompt supersedes a pending bell lookup.
+  if (!opts?.fromNotification) notificationNavigation += 1
   selectedRecordId.value = recordId
   void restoreDrawerFocus?.()
   // `open` (from `openRecord`/`resolveDeepLink`) or `openComments` — set ONLY after the discard
@@ -7244,7 +7246,7 @@ async function resolveDeepLink(recordId: string, options?: {
   const { isCurrentEvidence, isCurrentNotification, ...recordOptions } = options ?? {}
   const isCurrent = isCurrentNotification ?? isCurrentEvidence
   if (isCurrent?.() === false) return
-  const selectOpts = { ...recordOptions, open: true }
+  const selectOpts = { ...recordOptions, open: true, fromNotification: !!isCurrentNotification }
   // First check if it's in the current rows
   const inPage = !isCurrentEvidence && grid.rows.value.find((r) => r.id === recordId)
   if (inPage) {
