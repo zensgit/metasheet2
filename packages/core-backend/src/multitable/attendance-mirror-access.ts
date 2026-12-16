@@ -159,7 +159,7 @@ export async function isAttendanceMirrorFencedWithoutSession(
  * Pure. A copy of the capabilities with EVERY key that starts with `can` set to false — keyed by prefix, not by
  * a list, so a capability added later is denied here by default. No key is kept.
  */
-export function restrictAttendanceMirrorCapabilities<T extends object>(capabilities: T): T {
+export function restrictAttendanceMirrorCapabilities<T extends { canRead: boolean }>(capabilities: T): T {
   const restricted: Record<string, unknown> = { ...capabilities }
   for (const key of Object.keys(restricted)) {
     if (key.startsWith('can')) restricted[key] = false
