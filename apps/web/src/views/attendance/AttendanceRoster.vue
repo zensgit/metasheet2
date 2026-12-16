@@ -53,8 +53,16 @@
   </details>
 </template>
 
+<script lang="ts">
+import type { App } from 'vue'
+
+// An in-flight write can outlive the management page that submitted it.
+type PendingSave = { request: Promise<Response>; sameSession: () => boolean }
+const savesByApp = new WeakMap<App, Set<PendingSave>>()
+</script>
+
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { getCurrentInstance, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { apiFetch } from '../../utils/api'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../../composables/authPrincipal'
 
@@ -68,7 +76,9 @@ const editing = ref<Person | null>(null), draft = ref('')
 const base = '/api/attendance-admin/roster'
 let open = false, applied = '', version = 0
 let session = readAuthSessionSignature()
-let pendingSave: Promise<Response> | undefined
+const app = getCurrentInstance()!.appContext.app
+const saves = savesByApp.get(app) ?? new Set<PendingSave>()
+savesByApp.set(app, saves)
 
 function toggle(e: Event) {
   notice.value = ''
@@ -78,11 +88,12 @@ function toggle(e: Event) {
 }
 function rosterRequest() {
   const request = version, owner = session
-  const current = () => open && request === version && owner === readAuthSessionSignature()
+  const sameSession = () => owner === readAuthSessionSignature()
+  const current = () => open && request === version && sameSession()
   function assertSession() {
     if (!current()) throw new Error('ROSTER_SESSION_CHANGED')
   }
-  return { current, assertSession }
+  return { current, assertSession, sameSession }
 }
 async function load() {
   version++
@@ -90,9 +101,10 @@ async function load() {
   editing.value = null
   loading.value = true
   loaded.value = false
-  if (pendingSave) {
-    // Closing invalidates the old response, but its write can still commit.
-    await pendingSave.catch(() => undefined)
+  for (const save of saves) {
+    if (!save.sameSession()) continue
+    saving.value = true
+    await save.request.catch(() => undefined)
     if (!current()) return
   }
   saving.value = false
@@ -137,17 +149,16 @@ async function cancel(event: Event) {
 }
 async function save() {
   const person = editing.value
-  const { current, assertSession } = rosterRequest()
+  const { current, assertSession, sameSession } = rosterRequest()
   if (!person || saving.value || !current()) return
   saving.value = true
   try {
     const request = apiFetch(base + '/' + encodeURIComponent(person.id) + '/department', {
       assertSession, method: 'PUT', body: JSON.stringify({ expected: person.department, department: draft.value || null }),
     })
-    pendingSave = request
-    const res = await request.finally(() => {
-      if (pendingSave === request) pendingSave = undefined
-    })
+    const pending = { request, sameSession }
+    saves.add(pending)
+    const res = await request.finally(() => saves.delete(pending))
     if (!current()) return
     notice.value = res.ok ? '正式部门已更新。' : res.status === 409 ? '资料已变更，请核对后再保存。' : '未保存，请核对当前权限及人员资料。'
     await load()
@@ -157,7 +168,6 @@ async function save() {
 function switchSession() {
   const next = readAuthSessionSignature()
   if (session === next) return
-  pendingSave = undefined
   session = next; version++; items.value = []; groups.value = []; editing.value = null; loaded.value = false
   saving.value = false; keyword.value = applied = draft.value = notice.value = ''; filter.value = 'all'; page.value = 1
   if (open) void load()

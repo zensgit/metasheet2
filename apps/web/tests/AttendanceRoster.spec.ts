@@ -1,4 +1,4 @@
-import { createApp, nextTick } from 'vue'
+import { createApp, h, nextTick, ref } from 'vue'
 import { expect, it, vi } from 'vitest'
 import AttendanceRoster from '../src/views/attendance/AttendanceRoster.vue'
 import { apiFetch } from '../src/utils/api'
@@ -186,7 +186,9 @@ it('opens one editor immediately below the chosen row and returns focus to its b
   }
 })
 
-it.each(['saved', 'invalidated', 'close', 'unmount', 'switch'])('waits for a pending department save across reopens: %s', async action => {
+it.each([
+  'saved', 'invalidated', 'close', 'unmount', 'switch', 'remount', 'newSession', 'newApp',
+])('waits for a pending department save across reopens: %s', async action => {
   const fetch = vi.mocked(apiFetch).mockReset()
   let finish!: () => void
   const pending = new Promise<void>(resolve => { finish = resolve })
@@ -198,7 +200,7 @@ it.each(['saved', 'invalidated', 'close', 'unmount', 'switch'])('waits for a pen
       const other = localStorage.getItem('auth_token') === 'second'
       await (other ? second : pending)
       department = other ? '装配' : '质检'
-      if (action === 'invalidated') options.assertSession!(new Headers())
+      if (action === 'invalidated' || action === 'remount') options.assertSession!(new Headers())
       return Response.json({ ok: true, data: { saved: true } })
     }
     const name = localStorage.getItem('auth_token') === 'second' ? '乙' : '甲'
@@ -207,11 +209,12 @@ it.each(['saved', 'invalidated', 'close', 'unmount', 'switch'])('waits for a pen
     } })
   })
   localStorage.setItem('auth_token', 'first')
-  const app = createApp(AttendanceRoster)
+  const visible = ref(true)
+  let app = createApp({ render: () => visible.value ? h(AttendanceRoster) : null })
   const root = document.createElement('div')
   app.mount(root)
   try {
-    const details = root.querySelector('details')!
+    let details = root.querySelector('details')!
     const toggle = async () => {
       const toggled = new Promise<void>(resolve => details.addEventListener('toggle', () => resolve(), { once: true }))
       details.querySelector('summary')!.click()
@@ -230,7 +233,32 @@ it.each(['saved', 'invalidated', 'close', 'unmount', 'switch'])('waits for a pen
       await nextTick()
     }
     await submit('质检')
-    for (let i = 0; i < 4; i++) await toggle()
+    if (['remount', 'newSession', 'newApp'].includes(action)) {
+      const old = details
+      visible.value = false
+      await nextTick()
+      expect(root.querySelector('details')).toBeNull()
+      if (action === 'newSession') localStorage.setItem('auth_token', 'second')
+      if (action === 'newApp') {
+        app.unmount()
+        app = createApp(AttendanceRoster)
+        app.mount(root)
+      } else {
+        visible.value = true
+        await nextTick()
+      }
+      details = root.querySelector('details')!
+      expect(details).not.toBe(old)
+      await toggle()
+      if (action !== 'remount') {
+        await vi.waitFor(() => expect(root.querySelector('td')?.textContent).toBe(action === 'newSession' ? '乙' : '甲'))
+        expect(root.querySelector('select')!.disabled).toBe(false)
+        expect(fetch).toHaveBeenCalledTimes(3)
+        return
+      }
+    } else {
+      for (let i = 0; i < 4; i++) await toggle()
+    }
     expect(fetch).toHaveBeenCalledTimes(2)
     expect(details.open).toBe(true)
     expect(root.querySelector('.person')).toBeNull()
@@ -242,6 +270,14 @@ it.each(['saved', 'invalidated', 'close', 'unmount', 'switch'])('waits for a pen
       window.dispatchEvent(new Event('storage'))
       await vi.waitFor(() => expect(root.querySelector('td')?.textContent).toBe('乙'))
       await submit('装配')
+      // Returning to either session must wait for its own outstanding write.
+      for (const account of ['first', 'second']) {
+        localStorage.setItem('auth_token', account)
+        window.dispatchEvent(new Event('storage'))
+        await nextTick()
+        expect(fetch).toHaveBeenCalledTimes(4)
+        expect(root.querySelector('select')!.disabled).toBe(true)
+      }
     }
     finish()
     await new Promise(resolve => setTimeout(resolve, 0))
