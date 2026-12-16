@@ -253,6 +253,9 @@ async function readRows(req: Request, input: YidaSheetSourceInput, dependencies:
     if (records.length > YIDA_SHEET_SOURCE_LIMITS.maxScan) fail('LIMIT')
     const allowed = await dependencies.readableRecordIds(input.sheetId, access.userId, access.isAdminRole,
       records.map(record => record.id), access.capabilities)
+    // Only a readable, existing row can be reported as filtered. Missing and inaccessible
+    // rows get the same refusal so a selected id cannot reveal whether a record exists.
+    if (selected && (!allowed.has(selected.recordId) || !records.some(row => row.id === selected.recordId))) fail('DENIED')
     const rows: Record<string, string | number | boolean>[] = []
     let sourceDigest: string | undefined
     for (const record of records) {

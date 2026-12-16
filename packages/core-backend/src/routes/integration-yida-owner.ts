@@ -696,10 +696,14 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   }))
   router.post('/approvals', route(201, async (req, owner) => {
     const multi = multiTargetEnabled()
-    const input = record(req.body, ['operationId', 'rowKey', 'confirmationId', 'acknowledgeOnce'], multi ? ['ttlMs', 'targetRef'] : ['ttlMs'])
+    const input = record(req.body, ['operationId', 'rowKey', 'confirmationId', 'acknowledgeOnce'],
+      multi ? ['ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest'] : ['ttlMs'])
     if (input.acknowledgeOnce !== true) fail()
+    const reviewed = Object.hasOwn(input, 'planDigest') || Object.hasOwn(input, 'rowPayloadDigest')
+    if (reviewed && !Object.hasOwn(input, 'targetRef')) fail()
     const result = await port.approve(owner, { operationId: id(input.operationId), rowKey: id(input.rowKey),
       confirmationId: id(input.confirmationId), ...(Object.hasOwn(input, 'ttlMs') ? { ttlMs: integer(input.ttlMs, 1, 900000) } : {}),
+      ...(reviewed ? { planDigest: digest(input.planDigest), rowPayloadDigest: digest(input.rowPayloadDigest) } : {}),
       ...(Object.hasOwn(input, 'targetRef') ? { targetRef: id(input.targetRef) } : {}) })
     return dto(() => metadata(result, true))
   }))

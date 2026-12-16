@@ -66,7 +66,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
   let createInitBinding: (options: { security: { encrypt(v: string): Promise<string>; decrypt(v: string): Promise<string> } }) => YidaInitializationRuntimeBinding
   let example: () => { config: unknown; text: string }
   let principal: { actorId: string; tenantId: string } = owner
-  let enablement: unknown = 'false', tokenOutcome: 'ok' | 'reject' | 'unreachable' = 'ok'
+  let enablement: unknown = 'false', tokenOutcome: 'ok' | 'reject' | 'unreachable' | 'lose-read' = 'ok'
   const components = Array.from({ length: 5 }, (_, i) => ({
     fieldId: 'textField_col' + i, label: '列' + (i + 1), componentName: 'TextField', required: i === 0,
   }))
@@ -122,6 +122,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     tokenBodies.push(JSON.parse(String(init.body)) as Row)
     if (tokenOutcome === 'reject') return new Response('{"code":"synthetic-invalid-client"}', { status: 401 })
     if (tokenOutcome === 'unreachable') throw new TypeError('synthetic fetch failed')
+    if (tokenOutcome === 'lose-read') readable = false
     return new Response(JSON.stringify({ accessToken: 'synthetic-probe-access-token', expireIn: 7200 }), { status: 200 })
   }) as typeof fetch
   const database: YidaInitializationDatabase = { async transaction<T>(work: (trx: Queryable) => Promise<T>) {
@@ -180,7 +181,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       } })
       const runtime = createYidaOwnerRuntime({ database, security, fetch: syntheticFetch, readEnablement: multiSwitch,
         readMultiTargetEnablement: multiSwitch, checkSetting: checkYidaSetting,
-        reauthorizeSourceBinding: async () => Object.freeze({ authorized: readable }) })
+        reauthorizeSourceBinding: async () => Object.freeze(readable ? { authorized: true } : { authorized: false, code: 'FIELD' }) })
       const registration = await runtime.createPluginCapability().activate(createBinding({ db, security }))
       stops.push(() => runtime.stop(), () => registration.stop())
       send = runtime
@@ -363,7 +364,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     expect(tokenBodies).toEqual([]); expect(await counts()).toEqual(sealed)
   })
 
-  it('#7251: registers B, saves its five fields, intersects one selected row, invalidates stale grants and retries B only', async () => {
+  async function managedTarget() {
     multi = true
     await admin.query(readFileSync(path.join(root, 'packages/core-backend/migrations/087_create_integration_stock_prep_project_target.sql'), 'utf8'))
     await admin.query(YIDA_TARGET_SETTINGS_UP_SQL.replaceAll('public.', ident(schema) + '.'))
@@ -379,7 +380,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     const viewId = 'synthetic-view'
     await admin.query(`INSERT INTO meta_views VALUES($1,$2,'{"conjunction":"and","conditions":[{"fieldId":"source0","operator":"is","value":"project"}]}')`, [viewId, sheetId])
     const values = ['project', 'drawing', 'part', 'spec', 'material']
-    for (const id of ['shown', 'excluded', 'blocked']) {
+    for (const id of ['shown', 'second', 'excluded', 'blocked']) {
       await admin.query('INSERT INTO meta_records VALUES($1,$2,$3::jsonb)', [id, sheetId, JSON.stringify({
         line: 'private-' + id, ...Object.fromEntries(columns.map((c, i) => [c.fieldId, i === 0 && id === 'excluded' ? 'other' : values[i]])),
       })])
@@ -402,6 +403,26 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     const post = (op: string, body: Row) => http('POST', '/target-settings/' + op, body)
     const list = () => post('list', { sheetId })
     const prepare = (recordId: string, version = 1) => post('draft', { sheetId, targetRef, version, recordId })
+    async function addTarget(formUuid: string) {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000)
+      try {
+        data(await http('POST', '/initialization/connection-test', { commandId: initial.commandId, connectionId, mode: 'saved',
+          form: { appType, formUuid } }), 200)
+        const thirdConfig = { ...config, target: { appType, formUuid } }
+        const third = data(await http('POST', '/targets', { connectionId, commandId: randomUUID(),
+          draft: { config: thirdConfig, rowsText: JSON.stringify([example]), allocation: { mode: 'original' } },
+          attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-third' } }), 201)
+        expect(third.targets).toHaveLength(3)
+        const thirdRef = (third.registered as Row).targetRef
+        data(await post('save', { ...save, targetRef: thirdRef, config: thirdConfig, name: '合成 C' }), 200)
+        return { thirdRef, thirdConfig }
+      } finally { clock.mockRestore() }
+    }
+    return { old, appType, targetRef, settings, config, fieldMap, fieldCatalog, values, save, post, list, prepare, addTarget }
+  }
+
+  it('#7251: registers B, saves its five fields, intersects one selected row, invalidates stale grants and retries B only', async () => {
+    const { old, appType, targetRef, settings, config, fieldMap, fieldCatalog, values, save, post, list, prepare, addTarget } = await managedTarget()
     expect(data(await list(), 200)).toEqual({ settings: [] })
     denied(await post('save', { ...save, confirmRequired: false }), 400, 'YIDA_OWNER_HTTP_INPUT')
     denied(await post('save', { ...save, config: { ...config, fieldMap: fieldMap.slice(1) } }), 400, 'YIDA_INITIALIZATION_INPUT')
@@ -422,7 +443,8 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     denied(await prepare('shown'), 403, 'YIDA_INITIALIZATION_DENIED')
     sheetLive = true
     expect(data(await list(), 200)).toEqual({ settings: [{ ...settings, version: 1 }] })
-    for (const row of ['excluded', 'blocked', 'missing']) expect(data(await prepare(row), 200)).toEqual({ matched: false, draft: null })
+    expect(data(await prepare('excluded'), 200)).toEqual({ matched: false, draft: null })
+    for (const row of ['blocked', 'missing']) denied(await prepare(row), 403, 'YIDA_SHEET_SOURCE_DENIED')
     readable = false
     expect((await prepare('shown')).status).toBe(400)
     readable = true
@@ -466,26 +488,134 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       columns: columns.map((c, i) => ({ ...c, fieldId: columns[[0, 1, 2, 4, 3][i]].fieldId })) }
     expect(data(await post('save', edited), 200)).toMatchObject({ version: 4, columns: edited.columns })
     expect((await approve(await select(4))).status).toBe(409)
-    const extraForm = 'FORM-SYNTHETIC-C'
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000)
-    try {
-      data(await http('POST', '/initialization/connection-test', { commandId: initial.commandId, connectionId, mode: 'saved',
-        form: { appType, formUuid: extraForm } }), 200)
-      const thirdConfig = { ...config, target: { appType, formUuid: extraForm } }
-      const third = data(await http('POST', '/targets', { connectionId, commandId: randomUUID(),
-        draft: { config: thirdConfig, rowsText: JSON.stringify([example]), allocation: { mode: 'original' } },
-        attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-third' } }), 201)
-      expect(third.targets).toHaveLength(3)
-      const thirdRef = (third.registered as Row).targetRef
-      data(await post('save', { ...save, targetRef: thirdRef, config: thirdConfig, name: '合成 C' }), 200)
-      data(await state(false, 4), 200)
-      expect(data(await list(), 200).settings).toEqual(expect.arrayContaining([
-        expect.objectContaining({ targetRef, version: 5, enabled: false, columns: edited.columns }),
-        expect.objectContaining({ targetRef: thirdRef, version: 1, enabled: true, config: thirdConfig }),
-      ]))
-    } finally { clock.mockRestore() }
+    const { thirdRef, thirdConfig } = await addTarget('FORM-SYNTHETIC-C')
+    data(await state(false, 4), 200)
+    expect(data(await list(), 200).settings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ targetRef, version: 5, enabled: false, columns: edited.columns }),
+      expect.objectContaining({ targetRef: thirdRef, version: 1, enabled: true, config: thirdConfig }),
+    ]))
     expect(delivered).toHaveLength(1)
     expect(await sealedTargetSnapshot()).toEqual(old)
+  }, 30000)
+
+  async function reviewedItem(targetRef: unknown, recordId: string) {
+    const draft = data(await http('POST', '/target-settings/draft', { sheetId, targetRef, version: 1, recordId }), 200).draft as Row
+    const selection = { operationId: draft.operationId, rowKey: (draft.rows as Row[])[0].rowKey, targetRef }
+    const { planDigest, rowPayloadDigest } = data(await http('POST', '/preview', selection), 200)
+    return { selection, command: { ...selection, planDigest, rowPayloadDigest, confirmationId: randomUUID(), acknowledgeOnce: true } }
+  }
+
+  it('#7279: two rows and two targets get independent, replay-safe approvals and only send on explicit submission', async () => {
+    const { targetRef, post, save, addTarget } = await managedTarget()
+    data(await post('save', save), 200)
+    const extraForm = 'FORM-SYNTHETIC-C'
+    const { thirdRef } = await addTarget(extraForm)
+    const exchanges = tokenBodies.length
+    const items = []
+    for (const target of [targetRef, thirdRef]) {
+      for (const recordId of ['shown', 'second']) items.push(await reviewedItem(target, recordId))
+    }
+    expect((await admin.query('SELECT * FROM subject_authorization_versions')).rows).toEqual([])
+    const approve = (command: Row) => http('POST', '/approvals', command)
+    const { selection, command } = items[0]
+    const badPlan = { ...command, planDigest: '0'.repeat(64) }
+    const badRow = { ...command, rowPayloadDigest: 'f'.repeat(64) }
+    for (const invalid of [badPlan, badRow, { ...command, targetRef: thirdRef }]) {
+      denied(await approve(invalid), 409, 'YIDA_SEND_APPROVAL_CONFLICT')
+    }
+    expect((await counts()).integration_yida_send_approvals).toBe(0)
+    const pair = await Promise.all([approve(command), approve(command)])
+    const grants = pair.map(reply => data(reply, 201))
+    expect(grants.map(g => g.reused).sort()).toEqual([false, true])
+    expect(grants[0]).toEqual({ ...grants[1], reused: grants[0].reused })
+    expect(grants[0]).toMatchObject({ ...selection, remainingAttempts: 1, maxAttempts: 1 })
+    expect(Number(grants[0].expiresAt) - Number(grants[0].approvedAt)).toBe(900000)
+    for (const invalid of [badPlan, badRow, { ...command, ttlMs: 1000 }]) {
+      denied(await approve(invalid), 409, 'YIDA_SEND_APPROVAL_CONFLICT')
+    }
+    denied(await approve({ ...command, confirmationId: randomUUID() }), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
+    denied(await http('POST', '/preview', selection), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
+    const ready = [grants[0]]
+    for (const item of items.slice(1)) ready.push(data(await approve(item.command), 201))
+    expect(new Set(ready.map(g => g.grantId)).size).toBe(4)
+    expect(await counts()).toMatchObject({ integration_yida_send_approvals: 4, integration_yida_send_approval_audit: 4,
+      integration_yida_send_admissions: 0, integration_yida_delivery_ledger: 0 })
+    expect(tokenBodies).toHaveLength(exchanges)
+    expect(delivered).toEqual([])
+    for (const { grantId } of ready) {
+      const submission = { grantId, submissionId: randomUUID() }
+      expect(data(await http('POST', '/submissions', submission), 200)).toMatchObject({ status: 'acknowledged', reused: false })
+      expect(data(await http('POST', '/submissions', submission), 200)).toMatchObject({ status: 'acknowledged', reused: true })
+    }
+    expect(delivered.map(item => item.form)).toEqual([secondForm, secondForm, extraForm, extraForm])
+    expect(await counts()).toMatchObject({ integration_yida_send_approvals: 4, integration_yida_send_approval_audit: 8,
+      integration_yida_send_admissions: 4, integration_yida_delivery_ledger: 4 })
+    expect(data(await approve(command), 201)).toMatchObject({ grantId: ready[0].grantId, status: 'admitted', remainingAttempts: 0, reused: true })
+    denied(await http('POST', '/preview', selection), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
+  }, 30000)
+
+  it('#7279: a live grant reserves this target and business key across operations until revoked or expired', async () => {
+    const { targetRef, post, save } = await managedTarget()
+    data(await post('save', save), 200)
+    await admin.query(`UPDATE meta_records SET data=data || '{"line":"private-shown","source2":"another"}' WHERE id='second'`)
+    const first = await reviewedItem(targetRef, 'shown')
+    const second = await reviewedItem(targetRef, 'second')
+    expect(second.selection.operationId).not.toBe(first.selection.operationId)
+    const previous = data(await http('POST', '/approvals', first.command), 201)
+    denied(await http('POST', '/approvals', second.command), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
+    denied(await http('POST', '/preview', second.selection), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
+    expect((await counts()).integration_yida_send_approvals).toBe(1)
+    expect(data(await http('POST', '/approvals/' + previous.grantId + '/revoke', {}), 200)).toMatchObject({ revoked: true })
+    expect(data(await http('POST', '/approvals', first.command), 201)).toMatchObject({ status: 'revoked', reused: true })
+    data(await http('POST', '/preview', second.selection), 200)
+    expect(data(await http('POST', '/approvals', second.command), 201)).toMatchObject({ status: 'approved', reused: false })
+    expect(delivered).toEqual([])
+  }, 30000)
+
+  it('#7279: losing source access during token exchange stops delivery without refunding the consumed attempt', async () => {
+    const { targetRef, post, save } = await managedTarget()
+    data(await post('save', save), 200)
+    const { command } = await reviewedItem(targetRef, 'shown')
+    const { grantId } = data(await http('POST', '/approvals', command), 201)
+    const submission = { grantId, submissionId: randomUUID() }
+    const exchanges = tokenBodies.length
+    tokenOutcome = 'lose-read'
+    denied(await http('POST', '/submissions', submission), 503, 'YIDA_OWNER_RUNTIME_UNAVAILABLE')
+    expect(readable).toBe(false)
+    readable = true
+    tokenOutcome = 'ok'
+    const replay = data(await http('POST', '/submissions', submission), 200)
+    expect(replay).toMatchObject({ status: 'prepared', reused: true, externalWriteAttempted: false })
+    expect(replay.retryAvailable).not.toBe(true)
+    expect(tokenBodies).toHaveLength(exchanges + 1)
+    expect(delivered).toEqual([])
+    expect(await counts()).toMatchObject({ integration_yida_send_approvals: 1, integration_yida_send_approval_audit: 2,
+      integration_yida_send_admissions: 1, integration_yida_delivery_ledger: 1 })
+  }, 30000)
+
+  it('#7279: changed sources and lost read permission block affected items before confirmation, replay or send', async () => {
+    const { targetRef, post, save } = await managedTarget()
+    data(await post('save', save), 200)
+    const first = await reviewedItem(targetRef, 'shown')
+    const second = await reviewedItem(targetRef, 'second')
+    const approve = (command: Row) => http('POST', '/approvals', command)
+    readable = false
+    denied(await http('POST', '/preview', first.selection), 409, 'YIDA_SEND_APPROVAL_CONFLICT')
+    denied(await approve(first.command), 409, 'YIDA_SEND_APPROVAL_CONFLICT')
+    readable = true
+    await admin.query(`UPDATE meta_records SET data=data || '{"source2":"updated"}' WHERE id='shown'`)
+    denied(await approve(first.command), 409, 'YIDA_SEND_APPROVAL_CONFLICT')
+    const grant = data(await approve(second.command), 201)
+    readable = false
+    denied(await approve(second.command), 409, 'YIDA_SEND_APPROVAL_CONFLICT')
+    denied(await http('POST', '/submissions', { grantId: grant.grantId, submissionId: randomUUID() }), 503, 'YIDA_OWNER_RUNTIME_UNAVAILABLE')
+    readable = true
+    expect(data(await approve(second.command), 201)).toEqual({ ...grant, reused: true })
+    data(await post('state', { sheetId, targetRef, enabled: false, expectedVersion: 1 }), 200)
+    denied(await approve(second.command), 409, 'YIDA_SEND_APPROVAL_CONFLICT')
+    expect(await counts()).toMatchObject({ integration_yida_send_approvals: 1, integration_yida_send_approval_audit: 1,
+      integration_yida_send_admissions: 0, integration_yida_delivery_ledger: 0 })
+    expect(delivered).toEqual([])
   }, 30000)
 
   it('#7250: concurrent confirmations import slot 1 once, then the saved connection reads only the fields of form B', async () => {

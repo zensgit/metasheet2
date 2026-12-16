@@ -243,6 +243,272 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(commands[1]).toEqual(commands[0])
     expect(find('sp-retry')).toBeNull()
   })
+  describe('#7279 reviewed row and target batches', () => {
+    function pair(slot: number, record: number) {
+      const code = slot + (record - 1) * 4
+      const recordId = 'record' + record, targetRef = id(slot)
+      const source = draft(code), data = preview(slot)
+      const binding = { targetRef, operationId: source.operationId, rowKey: source.rows[0].rowKey,
+        planDigest: code.toString(16).padStart(64, 'a'), rowPayloadDigest: code.toString(16).padStart(64, 'b') }
+      const response = { ...data, operationId: binding.operationId, rowKey: binding.rowKey,
+        planDigest: binding.planDigest, rowPayloadDigest: binding.rowPayloadDigest,
+        payload: { ...data.payload, component0: 'source-' + recordId } }
+      const grant = () => ({ ...approval(code), targetRef, reused: false })
+      const result = (status: string, retry = false) => {
+        const value = submitted(code, status, retry)
+        return { ...value, approval: { ...value.approval, targetRef } }
+      }
+      return { slot, recordId, targetRef, source, binding, response, grant, result, card: () => row(slot, recordId) }
+    }
+    const a1 = pair(1, 1), a2 = pair(1, 2), b1 = pair(2, 1), b2 = pair(2, 2)
+    const grid = [a1, a2, b1, b2]
+    function matched(item: typeof a1) {
+      fetchSpy.mockResolvedValueOnce(ok({ matched: true, draft: item.source })).mockResolvedValueOnce(ok(item.response))
+    }
+    function denied(code: string, status = 409) {
+      return new Response(JSON.stringify({ ok: false, error: { code } }), { status, headers: { 'Content-Type': 'application/json' } })
+    }
+    async function arrange(filtered = false) {
+      selectedIds.value = ['record1', 'record2']
+      await open()
+      for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
+      for (const item of grid) {
+        if (filtered && item === b2) fetchSpy.mockResolvedValueOnce(ok({ matched: false, draft: null }))
+        else matched(item)
+      }
+      await click('sp-target-preview')
+      await flush()
+      expect(sent('/target-settings/draft').map(i => [i.targetRef, i.recordId])).toEqual(grid.map(i => [i.targetRef, i.recordId]))
+      expect(sent('/approvals')).toEqual([])
+      expect(sent('/submissions')).toEqual([])
+    }
+    async function confirm(items: typeof grid) {
+      await click('sp-batch-review')
+      const list = q('sp-batch-final')
+      expect(list.querySelectorAll('li')).toHaveLength(items.length)
+      items.forEach((item, index) => {
+        const entry = list.querySelectorAll('li')[index]
+        expect(entry.textContent).toContain(item.response.target.formUuid)
+        expect(entry.textContent).toContain(item.response.payload.component0)
+      })
+      for (const item of items) fetchSpy.mockResolvedValueOnce(ok(item.grant(), 201))
+      const button = q('sp-batch-confirm')
+      button.click(); button.click()
+      await flush()
+      expect(sent('/submissions')).toEqual([])
+    }
+    async function send(items: typeof grid) {
+      for (const item of items) fetchSpy.mockResolvedValueOnce(ok(item.result('acknowledged')))
+      const button = q('sp-target-send-approved')
+      button.click(); button.click()
+      await flush()
+      expect(sent('/submissions').map(i => i.grantId)).toEqual(items.map(i => i.grant().grantId))
+    }
+
+    it('confirms four independent grants once, then sends only the four reviewed pairs on a separate click', async () => {
+      await arrange()
+      expect(q('sp-batch-review').disabled).toBe(true)
+      expect(q('sp-batch-counts').textContent).toContain('可授权 4')
+      await click('sp-batch-all')
+      expect(q('sp-batch-size').textContent).toContain('2 行 · 2 个目标 · 4 项')
+      await click('sp-batch-review')
+      expect(find('sp-target-send-approved')).toBeNull()
+      await click('sp-batch-back')
+      expect(sent('/approvals')).toEqual([])
+      await confirm(grid)
+      const commands = sent('/approvals')
+      expect(commands).toHaveLength(4)
+      expect(new Set(commands.map(item => item.confirmationId)).size).toBe(4)
+      grid.forEach((item, i) => expect(commands[i]).toEqual({ ...item.binding,
+        confirmationId: expect.any(String), acknowledgeOnce: true, ttlMs: 900000 }))
+      expect(q('sp-batch-send-list').querySelectorAll('li')).toHaveLength(4)
+      await send(grid)
+      expect(q('sp-target-send-approved').disabled).toBe(true)
+      expect(q('sp-batch-progress').textContent).toContain('收到应答 4')
+    })
+
+    it('omits B2 outside the view and A1 deselected by the user, with distinct row and target counts', async () => {
+      await arrange(true)
+      expect(b2.card().textContent).toContain('已跳过')
+      expect(q('sp-batch-counts').textContent).toContain('已过滤 1')
+      await click('sp-batch-target', q('sp-batch-group-' + id(2)))
+      expect(q('sp-batch-size').textContent).toContain('1 行 · 1 个目标 · 1 项')
+      await click('sp-batch-target', q('sp-batch-group-' + id(1)))
+      await click('sp-batch-pick', a1.card())
+      expect(q('sp-batch-all').indeterminate).toBe(true)
+      expect(q('sp-batch-size').textContent).toContain('2 行 · 2 个目标 · 2 项')
+      await confirm([a2, b1])
+      expect(sent('/approvals').map(i => i.rowKey)).toEqual([a2.binding.rowKey, b1.binding.rowKey])
+      await send([a2, b1])
+    })
+
+    it('summarizes duplicate identities, denied and stale items separately and excludes them from all selections', async () => {
+      selectedIds.value = ['record1', 'record2', 'record1']
+      await open()
+      for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
+      matched(a1)
+      fetchSpy.mockResolvedValueOnce(ok({ matched: true, draft: a2.source }))
+        .mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_IDENTITY_RESERVED'))
+        .mockResolvedValueOnce(denied('YIDA_SHEET_SOURCE_DENIED', 403))
+        .mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_CONFLICT'))
+      await click('sp-target-preview')
+      expect(sent('/target-settings/draft')).toHaveLength(4)
+      expect(q('sp-batch-counts').textContent).toContain('可授权 1 · 已过滤 0 · 重复 1 · 无权 1 · 待核对 1')
+      await click('sp-batch-all')
+      await confirm([a1])
+      expect(sent('/approvals')).toHaveLength(1)
+      await send([a1])
+    })
+
+    it('continues independent grants after drift, shows only successes and never retries successful or unknown submissions', async () => {
+      await arrange()
+      await click('sp-batch-all'); await click('sp-batch-review')
+      fetchSpy.mockResolvedValueOnce(ok(a1.grant(), 201)).mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_CONFLICT'))
+        .mockResolvedValueOnce(ok(b1.grant(), 201)).mockResolvedValueOnce(ok(b2.grant(), 201))
+      await click('sp-batch-confirm')
+      expect(a2.card().textContent).toContain('重新预览')
+      expect(q('sp-batch-progress').textContent).toContain('已授权 3 项 · 失败或失效 1 项')
+      expect(q('sp-batch-send-list').querySelectorAll('li')).toHaveLength(3)
+      expect(sent('/submissions')).toEqual([])
+      fetchSpy.mockResolvedValueOnce(ok(a1.result('acknowledged'))).mockResolvedValueOnce(ok(b1.result('prepared', true)))
+        .mockResolvedValueOnce(ok(b2.result('outcome_unknown')))
+      await click('sp-target-send-approved')
+      expect(sent('/submissions').map(i => i.grantId)).toEqual([a1, b1, b2].map(i => i.grant().grantId))
+      expect(q('sp-batch-progress').textContent).toContain('收到应答 1 项 · 明确失败 1 项')
+      expect(b2.card().textContent).toContain('禁止重发')
+      expect(document.querySelectorAll('[data-testid=sp-retry]')).toHaveLength(1)
+      await click('sp-retry-check', b1.card())
+      fetchSpy.mockResolvedValueOnce(ok(b1.result('acknowledged')))
+      await click('sp-retry', b1.card())
+      expect(sent('/submissions/retry').map(i => i.grantId)).toEqual([b1.grant().grantId])
+      expect(find('sp-retry')).toBeNull()
+    })
+
+    it('keeps a prior live grant visible for revocation but never adds it to a later send list', async () => {
+      await arrange()
+      await approve(1)
+      await click('sp-target-pick-1'); await click('sp-target-pick-1')
+      expect(q('sp-target-send-approved').disabled).toBe(true)
+      for (const item of [a2, b1, b2]) matched(item)
+      await click('sp-target-preview')
+      expect(q('sp-revoke', a1.card())).toBeTruthy()
+      expect(q('sp-batch-counts').textContent).toContain('重复 1')
+      await click('sp-batch-pick', b1.card())
+      await confirm([b1])
+      expect(q('sp-target-send-approved').textContent).toContain('1')
+      await send([b1])
+    })
+
+    it('does not pull an earlier individual approval from this preview into a confirmed batch', async () => {
+      await arrange()
+      await approve(1)
+      await click('sp-batch-pick', b1.card())
+      await confirm([b1])
+      expect(q('sp-send', a1.card())).toBeTruthy()
+      await send([b1])
+    })
+
+    it('retains an ambiguous approval across previews and reuses its exact command only after explicit reconfirmation', async () => {
+      await open(); await prepare([1])
+      await click('sp-batch-all'); await click('sp-batch-review')
+      fetchSpy.mockRejectedValueOnce(new Error('lost response'))
+      await click('sp-batch-confirm')
+      expect(a1.card().textContent).toContain('授权结果待核对')
+      await click('sp-target-preview')
+      expect(sent('/target-settings/draft')).toHaveLength(1)
+      expect(sent('/approvals')).toHaveLength(1)
+      fetchSpy.mockResolvedValueOnce(ok({ ...a1.grant(), reused: true }, 201))
+      await click('sp-approve-check', a1.card()); await click('sp-approve', a1.card())
+      const [first, retry] = sent('/approvals')
+      expect(retry).toEqual(first)
+      expect(q('sp-observe', a1.card())).toBeTruthy()
+      expect(q('sp-target-send-approved').disabled).toBe(true)
+      expect(sent('/submissions')).toEqual([])
+    })
+
+    it('invalidates the review on selection changes and halts a running list even when the selection returns', async () => {
+      await arrange()
+      await click('sp-batch-all'); await click('sp-batch-review')
+      selectedIds.value.push('record3')
+      await flush()
+      expect(find('sp-batch-confirm')).toBeNull()
+      expect(sent('/approvals')).toEqual([])
+      selectedIds.value.pop()
+      await flush()
+      for (const item of grid) matched(item)
+      await click('sp-target-preview'); await flush()
+      await click('sp-batch-all'); await click('sp-batch-review')
+      let finish!: (r: Response) => void
+      fetchSpy.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+      await click('sp-batch-confirm')
+      expect(q('sp-batch-progress').textContent).toContain('正在授权 1/4')
+      selectedIds.value.splice(0, 1)
+      await flush()
+      selectedIds.value.unshift('record1')
+      await flush()
+      finish(ok(a1.grant(), 201))
+      await flush()
+      expect(sent('/approvals')).toHaveLength(1)
+      expect(q('sp-observe', a1.card())).toBeTruthy()
+      expect(q('sp-target-send-approved').disabled).toBe(true)
+      expect(sent('/submissions')).toEqual([])
+    })
+
+    it('drops expired grants from the visible queue without a new selection or network call', async () => {
+      vi.useFakeTimers()
+      try {
+        await open(); await prepare([1]); await approve(1)
+        expect(q('sp-target-send-approved').textContent).toContain('1')
+        await vi.advanceTimersByTimeAsync(900001)
+        await flush()
+        expect(q('sp-target-send-approved').disabled).toBe(true)
+        expect(find('sp-batch-send-list')).toBeNull()
+        expect(a1.card().textContent).toContain('已过期')
+        expect(sent('/submissions')).toEqual([])
+      } finally { vi.useRealTimers() }
+    })
+
+    it('rechecks every expiry before transport, including when a previous send is still running', async () => {
+      vi.useFakeTimers()
+      try {
+        await open(); await prepare([1, 2])
+        await click('sp-batch-all'); await click('sp-batch-review')
+        fetchSpy.mockResolvedValueOnce(ok(a1.grant(), 201))
+          .mockResolvedValueOnce(ok({ ...b1.grant(), expiresAt: Date.now() + 1000 }, 201))
+        await click('sp-batch-confirm')
+        let finish!: (r: Response) => void
+        fetchSpy.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+        await click('sp-target-send-approved')
+        expect(q('sp-batch-progress').textContent).toContain('正在发送 1/2')
+        await vi.advanceTimersByTimeAsync(1200)
+        finish(ok(a1.result('acknowledged'))); await flush()
+        expect(b1.card().textContent).toContain('已过期')
+        expect(sent('/submissions').map(i => i.grantId)).toEqual([a1.grant().grantId])
+        expect(q('sp-target-send-approved').disabled).toBe(true)
+      } finally { vi.useRealTimers() }
+    })
+
+    it('does not resubmit a refused item or expose its payload after losing row access', async () => {
+      await open()
+      for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
+      matched(a1); matched(b1)
+      await click('sp-target-preview')
+      await click('sp-batch-all'); await confirm([a1, b1])
+      fetchSpy.mockResolvedValueOnce(denied('YIDA_SHEET_SOURCE_DENIED', 403))
+        .mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_CONFLICT'))
+      await click('sp-target-send-approved')
+      expect(a1.card().textContent).toContain('无权')
+      expect(a1.card().querySelector('dl')).toBeNull()
+      expect(b1.card().textContent).toContain('重新预览')
+      expect(find('sp-retry')).toBeNull()
+      await click('sp-target-send-approved')
+      await click('sp-target-preview')
+      expect(sent('/submissions')).toHaveLength(2)
+      expect(sent('/target-settings/draft')).toHaveLength(2)
+      expect(sent('/submissions/retry')).toEqual([])
+    })
+  })
+
   it('clears the panel and ignores pending previews after a tenant change', async () => {
     await open(); await click('sp-target-pick-2')
     let finish!: (r: Response) => void

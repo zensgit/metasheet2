@@ -212,7 +212,7 @@ export type YidaTargetSettings = ReturnType<typeof createYidaTargetSettings>
 // draft must not attach a newer configuration to an older operation. Generic draft calls cannot
 // bypass an existing managed sheet/target pair by omitting the operation association.
 export async function checkYidaSetting(trx: Queryable, actor: Actor, targetRef: string, operationId: string,
-  binding?: { sheetId: string; recordId: string } | null): Promise<boolean> {
+  binding?: { sheetId: string; recordId: string } | null, requireManaged = false): Promise<boolean> {
   const scope = [actor.tenantId, actor.actorId, targetRef]
   const result = await trx.query(`SELECT o.sheet_id,o.record_id,o.source_digest,o.version,s.enabled,
       s.version AS current_version,s.definition->>'viewId' AS view_id
@@ -221,6 +221,7 @@ export async function checkYidaSetting(trx: Queryable, actor: Actor, targetRef: 
     WHERE o.tenant_id=$1 AND o.owner_id=$2 AND o.target_ref=$3 AND o.operation_id=$4 FOR SHARE OF s,o`,
   [...scope, operationId])
   if (!result.rows.length) {
+    if (requireManaged) return false
     if (!binding) return true
     const managed = await trx.query(`SELECT 1 FROM public.integration_yida_target_settings
       WHERE tenant_id=$1 AND owner_id=$2 AND target_ref=$3 AND sheet_id=$4 FOR SHARE`, [...scope, binding.sheetId])
