@@ -58,10 +58,6 @@ function setSwitch(value: string | undefined): void {
   if (value === undefined) delete process.env[SWITCH]
   else process.env[SWITCH] = value
 }
-afterEach(() => {
-  setSwitch(priorSwitch)
-})
-
 type Call = { sql: string; params: unknown[] }
 function recordingQuery(rows: unknown[] = []) {
   const calls: Call[] = []
@@ -73,6 +69,11 @@ function recordingQuery(rows: unknown[] = []) {
 }
 const throwingQuery = vi.fn(async () => {
   throw new Error('the fence issued a statement it must not issue')
+})
+afterEach(() => {
+  setSwitch(priorSwitch)
+  // One shared mock: forget its calls, so a case that fails on a statement cannot fail the cases after it.
+  throwingQuery.mockClear()
 })
 
 describe('AOI-13 mirror identification — switch and statement cost', () => {

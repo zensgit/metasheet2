@@ -304,7 +304,11 @@ describe('B3 gate 3 — the readable-id resolver fences mirrors before its admin
     expect(await readable(member(MEMBER_B, ORG_B))).toEqual([MIRROR_B, ...NOT_MIRRORS])
     expect(await readable(member(MEMBER_A, ORG_A))).toEqual([MIRROR_A, ...NOT_MIRRORS])
     expect(await readable(member(MEMBER_B))).toEqual(NOT_MIRRORS)
+    statements = []
     expect(await readable(member(MEMBER_A, ORG_A), [MIRROR_B, BROKEN])).toEqual([])
+    // Everything fenced: the registry read is the only statement, nothing is asked about an empty id list.
+    expect(statements).toHaveLength(1)
+    expect(mirrorReads()).toHaveLength(1)
   })
 
   it('has no administrator exception: the admin result lacks the mirror of another organization', async () => {
