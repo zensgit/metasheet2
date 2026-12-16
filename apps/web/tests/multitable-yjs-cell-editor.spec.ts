@@ -108,6 +108,25 @@ describe('MetaCellEditor Yjs binding eligibility', () => {
     return container!
   }
 
+  it.each(['bad\0', 'literal\\0'])('keeps rejected text out of the REST draft, case %#', async (text) => {
+    const onYjsCommit = vi.fn()
+    const onUpdate = vi.fn()
+    const setText = vi.fn()
+    useYjsCellBindingMock.mockReturnValueOnce({ active: ref(true), text: ref(''), setText, collaborators: ref([]), release: vi.fn() })
+    const root = await mountEditor({ onYjsCommit, 'onUpdate:modelValue': onUpdate })
+    const [options] = useYjsCellBindingMock.mock.calls[0] as unknown as [{ hasInvalidInput: () => boolean }]
+    let invalid: boolean | undefined
+    setText.mockImplementation(() => { invalid = options.hasInvalidInput?.() })
+    const input = root.querySelector('input')!
+    input.value = text
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    expect(invalid).toBe(text.includes('\0'))
+    expect(setText).toHaveBeenCalledTimes(1)
+    expect(onUpdate.mock.calls).toEqual(invalid ? [] : [[text]])
+    expect(onYjsCommit).toHaveBeenCalledTimes(1)
+  })
+
   it('cancels the rejected edit before it can fall back to a REST commit', async () => {
     const onCancel = vi.fn()
     const onConfirm = vi.fn()

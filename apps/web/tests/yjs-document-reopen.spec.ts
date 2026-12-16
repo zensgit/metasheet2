@@ -21,6 +21,7 @@ interface FakeSocket {
   /** Called when the page tries the same connection again; the test then fires what the server answers. */
   connect: ReturnType<typeof vi.fn>
   on(event: string, handler: Handler): FakeSocket
+  off(): void
   fire(event: string, ...args: unknown[]): void
 }
 
@@ -39,6 +40,7 @@ vi.mock('socket.io-client', () => ({
         handlers.set(event, [...(handlers.get(event) ?? []), handler])
         return socket
       },
+      off() { handlers.clear() },
       fire(event, ...args) {
         if (event === 'connect') socket.connected = true
         if (event === 'disconnect') socket.connected = false
@@ -79,12 +81,12 @@ async function flush(): Promise<void> {
   await vi.advanceTimersByTimeAsync(0)
 }
 
-async function openRecord(recordId = 'rec_1', onInvalidChange?: () => void) {
+async function openRecord(recordId = 'rec_1', onInvalidChange?: () => void, hasInvalidInput?: () => boolean) {
   const recordRef = shallowRef<string | null>(recordId)
   let api: ReturnType<typeof useYjsDocument> | null = null
   app = createApp(defineComponent({
     setup() {
-      api = useYjsDocument(recordRef as never, { onInvalidChange })
+      api = useYjsDocument(recordRef as never, { onInvalidChange, hasInvalidInput })
       return () => h('div')
     },
   }))
@@ -649,6 +651,88 @@ describe('record editing: a handshake that is refused for now, with a document t
 })
 
 describe('VALIDATION_ERROR invalidation', () => {
+  const refusal = { recordId: 'rec_1', code: 'VALIDATION_ERROR' }
+  function token(sub: string, serial = 1) {
+    return 'test.' + btoa(JSON.stringify({ sub, tenantId: 'first', serial })) + '.test'
+  }
+
+  async function closeAfterInput(invalid = true) {
+    const { useAuth } = await vi.importActual<typeof import('../src/composables/useAuth')>('../src/composables/useAuth')
+    const auth = useAuth()
+    auth.setToken(token('self'))
+    const cancel = vi.fn()
+    const { api } = await openRecord('rec_1', cancel, () => invalid)
+    const socket = sockets[0]
+    socket.fire('connect')
+    api.doc.value!.getMap('fields').set('text', invalid ? 'bad\0' : 'good')
+    expect(socket.emit.mock.calls.filter(([event]) => event === 'yjs:update')).toHaveLength(1)
+    app!.unmount()
+    app = null
+    expect(api.doc.value).toBeNull()
+    return { cancel, socket, auth }
+  }
+
+  it('only notifies the original sender once after a quick close, even with a new editor open', async () => {
+    const { socket, cancel, auth } = await closeAfterInput()
+    expect(socket.disconnect).not.toHaveBeenCalled()
+    expect(socket.emit).not.toHaveBeenCalledWith('yjs:unsubscribe', expect.anything())
+    auth.setToken(token('self', 2))
+    const newCancel = vi.fn()
+    const { api } = await openRecord('rec_1', newCancel)
+    const current = api.doc.value
+    const notice = vi.fn()
+    const off = onYjsInvalidChange(notice)
+    try {
+      socket.fire('yjs:error', { ...refusal, recordId: 'other' })
+      expect(notice).not.toHaveBeenCalled()
+      socket.fire('yjs:error', refusal)
+      socket.fire('yjs:error', refusal)
+      socket.fire('yjs:invalidated', { recordId: 'rec_1', reason: 'refused' })
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(notice.mock.calls).toEqual([[]])
+      expect(socket.disconnect).toHaveBeenCalledTimes(1)
+      expect(cancel).not.toHaveBeenCalled()
+      expect(newCancel).not.toHaveBeenCalled()
+      expect(api.doc.value).toBe(current)
+      expect(sockets).toHaveLength(2)
+    } finally {
+      off()
+    }
+  })
+
+  it.each(['account', 'org', 'unobserved', 'expiry', 'disconnect', 'invalidation', 'valid'])(
+    'does not surface a late rejection after %s', async (mode) => {
+      const { socket, cancel, auth } = await closeAfterInput(mode !== 'valid')
+      const notice = vi.fn()
+      const off = onYjsInvalidChange(notice)
+      try {
+        if (mode !== 'valid') expect(socket.disconnect).not.toHaveBeenCalled()
+        if (mode === 'account') {
+          // Both changes happen before the next microtask.
+          auth.setToken(token('other'))
+          auth.setToken(token('self'))
+          await flush()
+        } else if (mode === 'org') {
+          localStorage.setItem('tenantId', 'another')
+          window.dispatchEvent(new StorageEvent('storage', { key: 'tenantId' }))
+          localStorage.setItem('tenantId', 'first')
+        } else if (mode === 'unobserved') localStorage.setItem('tenantId', 'another')
+        else if (mode === 'expiry') await vi.advanceTimersByTimeAsync(90_000)
+        else if (mode === 'disconnect') socket.fire('disconnect', 'transport close')
+        else if (mode === 'invalidation') socket.fire('yjs:invalidated', { recordId: 'rec_1', reason: 'refused' })
+        if (mode !== 'unobserved') expect(socket.disconnect).toHaveBeenCalledTimes(1)
+        socket.fire('yjs:error', refusal)
+        await vi.advanceTimersByTimeAsync(90_000)
+        expect(notice).not.toHaveBeenCalled()
+        expect(cancel).not.toHaveBeenCalled()
+        expect(socket.disconnect).toHaveBeenCalledTimes(1)
+        expect(sockets).toHaveLength(1)
+      } finally {
+        off()
+      }
+    },
+  )
+
   it.each([
     ['English', false],
     ['Chinese', true],

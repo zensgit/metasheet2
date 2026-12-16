@@ -7,7 +7,7 @@
       class="meta-cell-editor__input"
       type="date"
       :value="dateControlValue(scalarActive ? scalarValue : modelValue)"
-      @input="commitScalar(($event.target as HTMLInputElement).value)"
+      @input="commitDateOrChoice(($event.target as HTMLInputElement).value)"
       @keydown.enter="onEnterScalarConfirm"
       @keydown.escape="onEscapeCancel"
       @keydown.tab="onScalarTab"
@@ -179,7 +179,7 @@
       ref="inputRef"
       class="meta-cell-editor__select"
       :value="(scalarActive ? scalarValue : modelValue) ?? ''"
-      @change="commitScalar(($event.target as HTMLSelectElement).value); scalarConfirm()"
+      @change="commitDateOrChoice(($event.target as HTMLSelectElement).value); scalarConfirm()"
       @keydown.escape="onEscapeCancel"
     >
       <option value="">—</option>
@@ -397,7 +397,7 @@ import {
   locationAddressValue,
   locationValueFromAddress,
 } from '../../utils/field-display'
-import { resolveDateTimeTimezone } from '../../utils/business-timezone'
+import { dayKeyOrdinal, resolveDateTimeTimezone } from '../../utils/business-timezone'
 import MetaDateTimeInput from './MetaDateTimeInput.vue'
 import { useYjsCellBinding, type YjsCellBinding } from '../../composables/useYjsCellBinding'
 import { useYjsScalarCell, type YjsScalarCellBinding } from '../../composables/useYjsScalarCell'
@@ -587,6 +587,8 @@ const fieldIdRef = computed<string | null>(() => {
   if (!props.recordId) return null
   return props.field.id
 })
+// A local hint only. The server still decides whether the update is valid.
+let invalidYjsInput = false
 const inertYjsBinding: YjsCellBinding = {
   active: ref(false),
   text: ref(''),
@@ -611,6 +613,7 @@ const yjsBinding = yjsEligibleAtSetup
   ? useYjsCellBinding({
       recordId: computed<string | null>(() => recordIdRef.value ?? null),
       fieldId: fieldIdRef,
+      hasInvalidInput: () => invalidYjsInput,
       onInvalidChange: () => emit('cancel'),
       onFallback: (reason) => {
         if (reason === 'disabled') return // expected, no noise
@@ -686,6 +689,7 @@ const scalarBinding = scalarEligibleAtSetup
   ? useYjsScalarCell({
       recordId: computed<string | null>(() => recordIdRef.value ?? null),
       fieldId: scalarFieldIdRef,
+      hasInvalidInput: () => invalidYjsInput,
       onInvalidChange: () => emit('cancel'),
       // Dual-reader for string-stored atomics so a persisted Y.Text reads as a string.
       coerceText: !!props.field && STRING_STORED_ATOMIC_YJS_TYPES.includes(props.field.type),
@@ -748,11 +752,20 @@ function onDateTimeBlur(e: FocusEvent) {
 }
 const scalarValue = computed(() => scalarBinding.value.value)
 
+function commitDateOrChoice(next: string | string[]) {
+  const invalidDate = props.field.type === 'date' && typeof next === 'string' && next !== ''
+    && (next.startsWith('0000') || dayKeyOrdinal(next) === null)
+  const hasNul = Array.isArray(next) ? next.some(value => value.includes('\0')) : next.includes('\0')
+  invalidYjsInput = scalarActive.value && (invalidDate || hasNul)
+  commitScalar(next)
+}
+
 // Mirror onTextInput: when the scalar Yjs path is live, drive the Y.Map (LWW)
 // AND emit update:modelValue so the parent's edit buffer/preview stays in sync.
 // Inactive → only the emit fires (REST path, byte-identical to before).
 function commitScalar(next: unknown) {
   if (scalarActive.value) scalarBinding.setValue(next)
+  if (invalidYjsInput) return // Do not put a rejected candidate in the REST draft.
   emit('update:modelValue', next)
 }
 // Mirror onTextConfirm: signal yjs-commit so the host skips the redundant REST
@@ -784,7 +797,9 @@ function onTextInput(event: Event) {
   if (yjsActive.value) {
     // Drive Y.Text; mirror via update:modelValue so parent state
     // (undo buffers, derived cell previews) stays in sync.
+    invalidYjsInput = next.includes('\0')
     yjsBinding.setText(next)
+    if (invalidYjsInput) return
   }
   emit('update:modelValue', next)
 }
@@ -1034,7 +1049,7 @@ function onMultiSelectChange(event: Event) {
   // drives the Y.Map when live (Y.Map.set stores a plain array — NOT a Y.Array — so
   // the bridge flushes it verbatim through patchRecords) and always mirrors via
   // update:modelValue. Inactive → byte-identical REST emit.
-  commitScalar(Array.from(select.selectedOptions).map((option) => option.value))
+  commitDateOrChoice(Array.from(select.selectedOptions).map((option) => option.value))
 }
 
 const linkButtonLabel = computed(() => {

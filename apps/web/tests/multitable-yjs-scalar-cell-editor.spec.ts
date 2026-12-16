@@ -62,6 +62,24 @@ describe('MetaCellEditor scalar Yjs wiring', () => {
   let loadedEditor: any
   beforeEach(async () => { loadedEditor = await loadEditor() })
 
+  it.each(['2026-02-29', '2024-02-29', ''])('keeps invalid dates out of the REST draft, case %#', async (day) => {
+    scalarActive.value = true
+    const onYjsCommit = vi.fn()
+    const onUpdate = vi.fn()
+    mountField({ id: 'day', type: 'date', name: 'Day' }, '', { onYjsCommit, 'onUpdate:modelValue': onUpdate })
+    const [options] = useYjsScalarCellMock.mock.calls[0] as unknown as [{ hasInvalidInput: () => boolean }]
+    let invalid: boolean | undefined
+    setValueMock.mockImplementationOnce(() => { invalid = options.hasInvalidInput?.() })
+    const input = container!.querySelector('input')!
+    Object.defineProperty(input, 'value', { configurable: true, get: () => day })
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    expect(invalid).toBe(day === '2026-02-29')
+    expect(setValueMock).toHaveBeenCalledTimes(1)
+    expect(onUpdate.mock.calls).toEqual(invalid ? [] : [[day]])
+    expect(onYjsCommit).toHaveBeenCalledTimes(1)
+  })
+
   it('cancels the rejected edit before it can fall back to a REST commit', async () => {
     const onCancel = vi.fn()
     const onConfirm = vi.fn()

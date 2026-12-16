@@ -53,6 +53,7 @@ export interface UseYjsScalarCellOptions {
   /** Soft-fallback notification; callers MUST continue with REST regardless. */
   onFallback?: (reason: 'timeout' | 'error' | 'disabled') => void
   onInvalidChange?: () => void
+  hasInvalidInput?: () => boolean
 }
 
 export interface YjsScalarCellBinding<T = unknown> {

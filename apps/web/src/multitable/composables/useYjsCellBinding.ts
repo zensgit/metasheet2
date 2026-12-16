@@ -81,6 +81,7 @@ export interface UseYjsCellBindingOptions {
    */
   onFallback?: (reason: 'timeout' | 'error' | 'disabled') => void
   onInvalidChange?: () => void
+  hasInvalidInput?: () => boolean
 }
 
 export interface YjsCellBinding {

@@ -430,7 +430,7 @@ const SEARCH_DEBOUNCE_MS = 150
 
 type GridWriteIdentity = { principal: string | null; tenant: string | undefined; orgClaim: string } | null
 
-function readGridWriteIdentity(): GridWriteIdentity {
+export function readGridWriteIdentity(): GridWriteIdentity {
   try {
     const token = readStoredToken()
     const claim = token ? parseJwtPayload(token)?.tenantId : undefined
@@ -444,7 +444,7 @@ function readGridWriteIdentity(): GridWriteIdentity {
   }
 }
 
-function sameGridWriteIdentity(left: GridWriteIdentity, right: GridWriteIdentity): boolean {
+export function sameGridWriteIdentity(left: GridWriteIdentity, right: GridWriteIdentity): boolean {
   return left !== null && right !== null && left.principal === right.principal
     && left.tenant === right.tenant && left.orgClaim === right.orgClaim
 }
