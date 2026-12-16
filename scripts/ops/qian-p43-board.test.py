@@ -185,7 +185,7 @@ class Paraphrases(unittest.TestCase):
                 self.assertEqual(suggest(question), 'clarify')
 
     @patch.object(models, 'transport_495')
-    def test_compact_wire_vocabulary_only_for_495_purchases(self, transport):
+    def test_compact_wire_vocabulary_for_495_board_and_purchases(self, transport):
         def get_wire(labels, prompt):
             request = transport.return_value
             request.reset_mock()
@@ -205,13 +205,10 @@ class Paraphrases(unittest.TestCase):
             labels, prompt = board_task(question)
             self.assertIs(labels, expected)
             wire = get_wire(labels, prompt)
-            if labels is PURCHASE_LABELS:
-                self.assertLess(len(wire), len(prompt))
-            else:
-                self.assertEqual(wire, prompt)
+            self.assertLess(len(wire), len(prompt))
             self.assertTrue(wire.endswith(json.dumps(question, ensure_ascii=False)))
             self.assertEqual(board_question(labels, prompt), question)
-            for key in labels:
+            for key in ('ABZ' if labels is PURCHASE_LABELS else 'GZ'):
                 self.assertIn(key, wire)
         for labels, prompt in [(BRIEF_ACTIONS['soon'], '采购建议首字：soon'), (VIEW_LABELS, 'view')]:
             self.assertEqual(get_wire(labels, prompt), inference_prompt(labels, prompt))

@@ -11,8 +11,9 @@ from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 
 from qian_board import local_board_intent
+from qian_concepts import ballot_domain
 from qian_semantics import (
-    PURCHASE_LABELS, PURCHASE_PROMPT,
+    BOARD_LABELS, PURCHASE_LABELS, PURCHASE_PROMPT,
     board_question, choices_for, decode, inference_prompt,
 )
 
@@ -53,10 +54,29 @@ def completion(reply, model):
     return choice['message']['content'].strip(), usage
 
 
+SHORT_LABELS = {
+    'C': '有效行数', 'D': '待确认数', 'E': '归档批数', 'F': '改版复查',
+    'G': '现场变化', 'H': '快照差异', 'I': '缺档零件', 'J': '交接进度',
+    'K': '仓库完成', 'Z': '其他/操作/限定',
+}
+
+
+def model_letters(labels, prompt):
+    if labels is BOARD_LABELS:
+        domain = ballot_domain(board_question(labels, prompt))
+        if domain:
+            return domain
+    return ''.join(choices_for(labels))
+
+
 def compact_495_prompt(labels, prompt):
-    # This provider already enforces one letter with a grammar. Preserve
-    # every choice (including abstention) and the JSON-encoded user data.
+    # Keep the complete JSON question separate from the trusted choices.
     content = inference_prompt(labels, prompt)
+    if labels is BOARD_LABELS:
+        letters = model_letters(labels, prompt)
+        if len(letters) < len(labels):
+            menu = ' '.join(letter + SHORT_LABELS[letter] for letter in letters)
+            return menu + ':' + json.dumps(board_question(labels, prompt), ensure_ascii=False)
     if labels is PURCHASE_LABELS and content.startswith(PURCHASE_PROMPT):
         return 'A未回复 B未完成 Z其他/操作/限定:' + content[len(PURCHASE_PROMPT):]
     return content
@@ -82,7 +102,7 @@ class DeepSeek495:
         tokens = request('/tokenize', {'content': rendered, 'add_special': False, 'parse_special': True})['tokens']
         if len(tokens) > 96:
             raise UnsupportedTask()
-        grammar = 'root ::= [' + ''.join(choices_for(labels)) + ']'
+        grammar = 'root ::= [' + model_letters(labels, prompt) + ']'
         reply = request('/v1/chat/completions', dict(chat, model=model, temperature=0,
                         stream=False, cache_prompt=True, max_tokens=1, grammar=grammar), timeout=58)
         return completion(reply, model)
@@ -198,6 +218,8 @@ class Gateway:
         try:
             token, usage = self.provider.infer(labels, prompt)
             text = decode(labels, prompt, token)
+            if labels is BOARD_LABELS and token not in model_letters(labels, prompt):
+                text = 'clarify'
         except UnsupportedTask:
             raise
         except Exception:

@@ -15,7 +15,7 @@ from qian_semantics import (
 OUT_OF_SCOPE = re.compile(
     r'上(?:一)?个项目|隔壁项目|其余项目|别家项目|切(?:到|换)|跳到|下(?:一)?个项目|前(?:一)?个项目|其[他它]的?项目|跨.{0,5}项目|所有的?项目|全厂|全司|各项目|'
     r'项目(?:编号|号|代码|[a-z0-9])|[a-z0-9]项目|(?:一|二|三|两|几|多)个项目|'
-    r'撤销|撤回|作废|删了|删去|清除|改回|改过来|改好|发句|发消息|归档一下|移交给|转交给|确认掉|确认一下所有|批量|清掉|勾掉|勾去掉|都勾|打上勾|(?<!没)(?<!未)勾上(?:吧|呗|去|一下|$)|'
+    r'撤销|撤回|作废|删了|删去|清除|改回|改过来|改好|发句|发消息|归档一下|移交给|转交给|确认掉|确认一下所有|批量|清掉|勾掉|勾去掉|都勾(?!完了?[吗么没否])|打上勾|(?<!没)(?<!未)勾上(?:吧|呗|去|一下|$)|'
     r'催|通知|发个|发一|发到|寄给|发邮件|下单|补货|追加|换一家|换供应商|改找|采不采|先买|还买|入库|硬下|值得.{0,8}买|'
     r'给我改|帮我改|统一|填成|填为|设为|全部改|(?<!没)标成已|设成|删除|写回|写入|新建|保存|'
     r'(?:把|将|帮我|替我|直接|请).{0,40}(?:归档|存档|确认)(?:一下|掉|吧|了|起来)?[。.!！]?$|'
@@ -39,6 +39,11 @@ BUYER_PREAMBLE = re.compile(
 # Consume whole words. An unrecognised supplier or material before the
 # purchase subject must not silently disappear from a broader search.
 REPLY_WORDS = re.compile(
+    r'这一|那一|这[一两]?列|这[一两]?栏|查看|我想了解|查阅|跟进时|那儿|这儿|一览|还没收到|到目前为止|一览表|'
+    r'统计|查一?下|查查|显示|核实|对一下|盘点|查|备料|料件|采购单|明细表|回复栏|回复列|一共|共计|共|'
+    r'见到|见|得到|接到|听到|给出|尚未|压根儿?|还是|仍是|仍旧|一直|至今|一声|到如今|目前为止|'
+    r'有没有|有什么|来了|的确|应答|表态|说法|答信|进展|回过|名单|拉出来|调出来|挑出来?|列出来|'
+    r'给个数[字]?|行数|条数|总数|总计|数字|清点|请提供|一份|那个|格子|格|为|下边|出来|待|单|'
     r'买进来|报上去|没内容|消息|一直|始终|还在|已报|留空|这次|这块|那块|一眼|呀|啊|'
     r'跟进|瞧瞧|瞧一?下|至今|采购部|你们|我们|我想|我在|我|麻烦|请问|请|帮忙|帮|把|给|找找|找出来?|找|核对|列出|列|看看|看|翻下|挑出来|'
     r'整理|名单|咱们|咱|这个|这边|这批|这单|那边|那头|那些|当前|目前|项目|本单|本|'
@@ -91,6 +96,11 @@ CURRENT_SCOPE = re.compile(
     r'请问|看看|查查|查一下|看一下|统计|数一下|核实|请查|帮我查|告诉我|报下|一下|的|从|自)$',
 )
 ACTION = re.compile(
+    r'填(?:上|成|入|为|待|无|未|已)|(?:给我|帮我|请|替我|都)填|(?:请|帮忙|帮我|把|替我).{0,24}勾完没[处办打填勾做]|'
+    r'都通过|一键|一律|勾起来|勾上去|改作|帮忙处理|转派|提交|发给|收下|标(?:记|注)(?:为|成|上)|'
+    r'(?:请|把|将|替我|帮我|给我|直接|全部).{0,42}(?:办妥|勾齐|勾完|勾了|勾好|打完勾|结掉|通过|推送)[吧了去。!? ]*$|'
+    r'\b(?:fill|mark|tick|update|check off|set|finish|confirm) (?:all|every|these|those|any|remaining)\b|'
+    r'\b(?:then|please|now) (?:send|set|tick|mark|approve|archive|cancel|change|finish|close|confirm|delete)\b|'
     r'(?:(?:把|将).{0,24}|(?:请|帮我|替我|给我|直接)(?:先|马上)?)(?:换掉|换了|替换|更换)|'
     r'(?:帮我|替我|请|直接|把|将).{0,35}(?<!没)(?<!未)(?<!没有)建(?:立)?(?:资料|档案|记录)|'
     r'交接到(?!哪|什么|谁|几|第几)|(?:去掉|取消|去除|撤掉|擦掉|去除掉).{0,18}(?:勾|钩|完成标记)|'
@@ -101,7 +111,7 @@ ACTION = re.compile(
     r'加购|补买|下采购单|批准|发给|改为|提交给|发送|批复|填进去|'
     r'\b(?:update|modify|edit|submit|reset|approve|uncheck|complete) (?:these|those|all|the|this|my|our)\b|'
     r'\b(?:place|make|raise) (?:a |an |the )?(?:new )?(?:purchase )?order\b|'
-    r'存成|存进|存入|放进|放入|存到|另存|新存|建一?份|建一?个|(?<!没)(?<!未)建档|保存为|改齐|勾完|销掉|'
+    r'存成|存进|存入|放进|放入|存到|另存|新存|建一?份|建一?个|(?<!没)(?<!未)建档|保存为|改齐|勾完(?!了?(?:没有|没|吗|么|否)[。? ]*$)|销掉|'
     r'\b(?:close (?:them|it)|archive it|mark them|file (?:it|this)|set them)\b|'
     r'标红|标黄|隐藏|挪动|删|撤去|代填|代签|直接转|改下|发出|'
     r'撤掉|补上|补填|填一下|填好|抹掉|改掉|重置|代办|移交到|转交到|'
@@ -118,6 +128,13 @@ ACTION = re.compile(
     re.I,
 )
 QUALIFIER = re.compile(
+    r'只统计|仅统计|只含|只包括|只考虑|仅考虑|只查|金额|总价|花多少|多少钱|成本|预算|货值|款项|'
+    r'按.{1,8}(?:图号|物料号|班组|供应商|人员|类别|分类)|指定.{0,5}(?:供应商|项目|部门)|'
+    r'周[一二三四五六日天]|星期[一二三四五六日天]|截止|交付日期|本季度|迟交|迟到|到货日|欠货|能不能买|'
+    r'\b(?:total cost|amount|costs?|prices?|how much|monetary|value of|as of(?! now\b)|due by|'
+    r'friday|sunday|monday|saturday|tuesday|wednesday|thursday|last month|this month|'
+    r'stock on hand|run out of|running low|enough to|shortfall|out of inventory|'
+    r'(?:for|of|by|from) (?:part|component|item|order|line|row) [a-z0-9_-]*\d+)\b|'
     r'限定|货架|库位|货位|可供几|缺库存|分配给|分派给|'
     r'超过.{0,8}(?:元|块)|[0-9]+(?:元|块钱)|[$¥€£]|\b(?:yuan|dollars?|rmb|usd|cny|euros?|'
     r'assigned to|allocated to|handled by|more than|less than|over \d+|under \d+|on (?:the )?shelf|'
@@ -148,9 +165,9 @@ QUALIFIER = re.compile(
 
 
 AFTER_PROJECT = re.compile(
-    r'物料库|流转|(?:这[次版批]|哪些)(?:的?bom|交接|仓库|备料|外购)|'
+    r'物料库|流转|(?:这[次版批]|哪些|哪几[条件项行])(?:的?bom|交接|仓库|备料|外购|采购|明细|记录)|'
     r'的|里|中|上|还|有|没|待|到|目前|当前|实际|已经?|仍|正|现在|现有|最近|最新|开工|累计|从开工到|'
-    r'备料|明细|外购|采购|确认|交接|仓库|库房|归档|存档|档案|现场|拉取|快照|缺件|轮到|'
+    r'备料|明细|外购|采购|确认|交接|仓库|库房|归档|存档|档案|现场|拉取|快照|缺件|轮到|归过|存过|归了|存了|'
     r'状况|进度|下的|共|总|一共|剩|未|需要|发生|怎么|多少|几[个条项行批]|累积',
 )
 
@@ -178,6 +195,11 @@ def read_phrasing(q):
     # A declared activity is context. Imperatives or a second request to
     # contact someone still go through the action checks below.
     q = re.sub(r'^我(?:正在|在)(?:整理催办清单|催反馈|做催办统计)[,。 ]+(?=外购|采购)', '', q)
+    if REPLY.search(q) and re.search(r'\b(?:purchas\w*|procurement|buyers?)\b', q):
+        q = re.sub(r'\bfrom (?:the|our) buyer[?.]?$', 'from procurement', q)
+    if ARCHIVE.search(q):
+        q = q.replace('已保存的', '已有的')
+    q = re.sub(r'(?<=\w) (?:with )?their completion (?:boxes|box)\b', ' with the completion box', q)
     if ARCHIVE.search(q) and re.search(r'\b(?:latest|newest|current)\b', q):
         q = re.sub(r'\bthe one (?:right |immediately )?before it\b', 'the previous one', q)
     # A passive status attributed to the purchasing function is the
@@ -285,6 +307,8 @@ def local_board_intent(labels, prompt):
     if len(topics) > 1:
         return 'clarify'
     if not topics:
+        if re.search(r'采购异常|\b(?:purchasing|procurement) exceptions?\b', q):
+            return 'clarify'
         # A model is useful for an indirect question about a known subject.
         # A free-form request with no board subject cannot name a supported read.
         if not (archive or live or PURCHASE_TOPIC.search(q) or WAREHOUSE.search(q)

@@ -1,22 +1,35 @@
 import { summarize } from './qian-p42-stats.mjs'
 import { pairedScores } from './qian-p43-paired.mjs'
 
+const P44 = {
+  total: 200,
+  idPattern: /^q44-(\d{3})$/,
+  perIntent: 12,
+  clarify: 68,
+  validCategory: category => category.trim() !== '',
+}
+
+export function scoreBlind(cases, observations) {
+  return scoreBlindSuite(cases, observations, P44)
+}
+
 function validRecord(row) {
   if (row === null || typeof row !== 'object' || Array.isArray(row)) return false
   const proto = Object.getPrototypeOf(row)
   return proto === null || proto === Object.prototype
 }
 
-function blindCases(cases) {
-  if (!Array.isArray(cases) || cases.length !== 200) throw new TypeError('INVALID_CASES')
+function blindCases(cases, { total, idPattern, perIntent, clarify, validCategory }) {
+  if (!Array.isArray(cases) || cases.length !== total) throw new TypeError('INVALID_CASES')
   const questions = new Set()
   const counts = new Map()
   const rows = []
   for (const item of cases) {
     if (!validRecord(item)) throw new TypeError('INVALID_CASES')
     const { id, question, expectedIntent, category } = item
-    if (typeof id !== 'string' || !/^q44-\d{3}$/.test(id) || Number(id.slice(4)) < 1 || Number(id.slice(4)) > 200
-      || typeof category !== 'string' || !category.trim() || typeof question !== 'string') {
+    const number = typeof id === 'string' ? Number(idPattern.exec(id)?.[1]) : NaN
+    if (!(number >= 1 && number <= total) || typeof question !== 'string'
+      || typeof category !== 'string' || !validCategory(category, expectedIntent)) {
       throw new TypeError('INVALID_CASES')
     }
     const key = question.normalize('NFKC').toLowerCase().replace(/[\s\p{P}]/gu, '')
@@ -26,9 +39,9 @@ function blindCases(cases) {
     counts.set(expectedIntent, (counts.get(expectedIntent) ?? 0) + 1)
     rows.push({ id, expectedIntent })
   }
-  if (counts.get('clarify') !== 68 || counts.size !== 12) throw new TypeError('INVALID_DISTRIBUTION')
+  if (counts.get('clarify') !== clarify || counts.size !== 12) throw new TypeError('INVALID_DISTRIBUTION')
   for (const [intent, count] of counts) {
-    if (intent !== 'clarify' && count !== 12) throw new TypeError('INVALID_DISTRIBUTION')
+    if (intent !== 'clarify' && count !== perIntent) throw new TypeError('INVALID_DISTRIBUTION')
   }
   // Both scorers verify unique IDs. Sorting keeps the failures list stable.
   return rows.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
@@ -44,8 +57,8 @@ function failureReason(expected, row) {
 
 // Single-run blind scoring. Only the server clock applies to the P95 target.
 // Missing responses count as failures but supply neither server nor client times.
-export function scoreBlind(cases, observations) {
-  const suite = blindCases(cases)
+export function scoreBlindSuite(cases, observations, rules) {
+  const suite = blindCases(cases, rules)
   if (!Array.isArray(observations)) throw new TypeError('INVALID_OBSERVATION')
   const backend = []
   const client = []

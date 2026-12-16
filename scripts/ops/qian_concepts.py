@@ -13,7 +13,7 @@ def term(zh, en):
 
 
 ARCHIVE = term(
-    r'(?:归|存)(?:过|了|过了)?(?:几次|多少次)?档|留档|快照|封存|归过几回档|存下来的版本',
+    r'(?:归|存)(?:过|了|过了)?(?:(?:几|多少)[次回批份])?档|留档|快照|封存|存下来的版本|历史版本',
     r'archiv\w*|snapshots?|saved (?:copies|versions?|batches)',
 )
 LIVE = term(r'现场|拉取|拉回|刷新|同步|实时拉',
@@ -24,7 +24,7 @@ DIFF = term(
     r'chang\w*|compar\w*|diff\w*|delta|what (?:moved|was updated|is new)|what.s new|altered',
 )
 COUNT = term(
-    r'多少|几[项个批轮条行次件份笔桩回张版处单]|数字.{0,5}几|总(?:共|数|计|量)|数量|'
+    r'多少|几[项个批轮条行次件份笔桩回张版处单组套档]|数字.{0,5}几|总(?:共|数|计|量)|数量|'
     r'[批行条件项份次笔]数|记录数|事项数|统计|数数|数一数|报个数|给个数|合计|数一下|几多',
     r'how many|number|count|total|tally|how often',
 )
@@ -33,44 +33,57 @@ BOM = term(r'bom|(?:物料|零件|用料|部件)(?:清单|结构表)|用料表|�
 LIBRARY = term(r'(?:零件|物料|子件|部件)(?:资料库|库|主档|主数据|档案)|资料库|基础资料',
                r'(?:item|part|material)s? (?:library|master|catalog\w*)')
 LOOKUP_FAILED = term(
+    r'没对上|对不着|没(?:有)?对应|没有这条|没这条|没(?:有)?这个|无此|尚无|查不出|搜不出|找不着|对不起来|'
     r'未识别|识别不出|无法识别|不认识|没(?:有)?(?:查|搜|检索|匹配)到|(?:搜|检索|匹配)不到|对不上|未匹配|无匹配',
     r"(?:fails? to|failed to|cannot|can.t|couldn.t|doesn.t|does not) (?:recogn[is]ze|match|identify)|"
     r"unrecogni[sz]ed|(?:have|has) no match",
 )
 MISSING = term(
+    r'缺档|无档|无记录|无资料|未建|查不着|找不着|没(?:有)?(?:主档|档案|资料)|没有匹配|匹配不上|'
     r'缺件|缺失|缺不缺|缺少|缺了|缺哪|缺的|漏|(?<!多)少了|找不到|查不到|未找到|不存在|查无|没(?:有)?记录|'
     r'(?:未|没)(?:有)?(?:建档|建(?:立)?(?:物料档|资料|档案|记录)|收录|录入|匹配上|维护)|未入库|没有对应|无对应|不在.{0,8}库|对不上号|'
     r'缺(?:少)?记录|没(?:有)?这(?:个)?号|(?:档案|主档|资料库|物料库|零件库)[里中]?(?:却|还)?没有',
     r'missing|absent|not found|unmatched|unknown (?:parts|components)|not (?:listed |present |registered )?in (?:the |our )?(?:part|material|item|catalog|library)\w*|'
     r'(?:cannot|can.t|couldn.t) (?:be )?(?:find|found|locate\w*)|no matching|not on file|'
-    r'(?:no |without (?:a |an )?)(?:(?:part|item|material) )?(?:master|catalog|library) (?:records?|entry|entries)',
+    r"(?:no |(?:without|lack|lacking|don't have|do not have) (?:a |an )?)(?:(?:part|item|material) )?"
+    r'(?:(?:master|catalog|library) )?(?:records?|entry|entries)|not in (?:our |the )?(?:catalog|library)|'
+    r'need(?:s|ing)? (?:a |an )?(?:catalog|library|master) (?:record|entry)|'
+    r"(?:can.t|cannot|couldn.t) (?:we|i|you) (?:find|locate|match)",
 )
 REVISION = term(r'改版|调版|换版|升版|修订|版本|新一?版|版次|变更|复核|改过|有变|更新|变了|更了版|一改|改了|调整后|'
-                r'换了\s*(?:bom|物料清单)|(?:bom|物料清单)\s*换了',
+                r'换了\s*(?:bom|物料清单)|(?:bom|物料清单)\s*换了|有调整|修改后|调整了|替换后|新版次|重发|改动后',
                 r'revision\w*|revised|update[ds]?|chang\w*|new version|new bill|amended|amendments?')
-REVIEW = term(r'复核|检查|再看|回看|核对|重核|复查|再确认|重审|复审|重新过|再过一遍|重新确认|'
+REVIEW = term(r'复核|检查|再看|回看|回查|重查|复检|重检|核对|重核|复查|再确认|重审|复审|重新过|再过一遍|重新确认|'
               r'重看|回头看|核实|(?:再次?|重新)(?:过目|核(?!算|定|价))',
               r'review\w*|re[- ]?check\w*|verify|double[- ]check\w*|(?:another|second) (?:look|check)|revisit\w*|check again')
 HANDOFF = term(
+    r'谁接(?:着|了|下|$|[?。])|(?:到|归|在)哪边(?:了|处理|接|负责)|哪一?方接|'
+    r'(?:交|接|传|转|走)到哪(?:一)?步|轮着谁|现在谁管|哪个岗|卡在哪一?步|'
     r'交接|移交进度|流转|接手|轮到|接棒|接办|哪个部门|哪一个部门|传到|负责部门|交到.{0,8}部门|'
     r'交到哪一?个?环节|谁.{0,3}(?:接管|接收|接着办)|归谁|谁手里|轮谁|哪(?:一)?(?:个|道)?环节|'
     r'(?:流程|备料|这单|当前|现在|眼下).{0,10}(?:谁负责|哪一?[个道]?(?:工序|组|阶段|岗位))|'
     r'(?:流程|环节|步骤).{0,8}(?:到哪|在哪|走到|卡在)|流到哪',
     r'hand[- ]?(?:off|over)|whose turn|which (?:department|team|stage|step) (?:is (?:up|next|in charge)|has it|are we)|who (?:has|holds) the baton|'
     r'which (?:team|department) (?:has|holds) the baton|'
-    r'who(?:.s| is) (?:up |handling it |in charge )?(?:next|now)|who has it now|current (?:stage|step)',
+    r'who(?:.s| is) (?:up |handling it |in charge )?(?:next|now)|who has it now|current (?:stage|step)|'
+    r'which (?:department|team) (?:has|is handling|is holding|is responsible for) (?:this|the) (?:job|project|prep|order)',
 )
 WAREHOUSE = term(r'仓库|仓储|库房|仓管|库管', r'warehouse|warehousing')
 WAREHOUSE_STATE = term(r'办结|完工|结束|完毕|状态|进度|处理完|收完(?:了?吗|没|了?么)|走完|做完|忙完|'
+                       r'勾完|勾齐|全勾|办妥|完事|齐了|处理好|弄完|勾了|勾上|收尾|完成度|'
                        r'收工|办好|处理好|弄好|好了|好没|做得|进展|打完?[钩勾]|[钩勾]打完|搞好|干完|到哪',
                        r'status|progress|wrapped up|all set|sign(?:ed)? off|finished|through|checked off')
 ACTIVE = term(r'有效|在生效|生效中|仍(?:然)?生效|还算数|(?:没|未)作废的|仍(?:在)?使用|还在用|'
+              r'起作用|(?:还|仍)生效|生效的|(?:没|未)失效|(?:去掉|剔除|扣除)失效的|'
               r'(?:剔掉|去掉|扣掉|扣除)无效(?:项|行|记录)', r'active|valid|in effect|in use')
 ROWS = term(r'记录|备料|明细|行|条目|料表', r'rows?|lines?|records?|entries|prep list')
 PENDING = term(
+    r'未拍板|没拍板|(?:还|尚|暂)?没(?:有)?(?:给出|得到|做出|作出)?确认(?:结论|结果|意见)|'
+    r'(?:待|等|需|还要|没).{0,5}(?:决定|点头|定夺|敲定|拿主意)|待定案|未定案|未决策|还悬着|'
     r'待.{0,2}确认|等.{0,5}确认|需.{0,3}确认|要人确认|未确认|没确认的?事项|事情没确认|确认事项|确认清单|'
     r'(?:待|等|得|要).{0,4}拍板|尚未确定|还没定|待定|待决|未决|待处理的确认|待裁决|没定下来|悬而未决|待核实',
     r'pending|unresolved|awaiting confirmation|outstanding (?:decisions?|confirmations?)|'
+    r'decisions? (?:are |still )*(?:waiting to be made|left to make|yet to be made|needed)|'
     r'(?:decisions?|confirmations?|confirmation requests?) (?:are |still |remain )*(?:open|left|outstanding)|'
     r'(?:need|needs|needing|require|requires|waiting for|waiting on|await) (?:a |our |to be )?(?:decision|confirmation|approval|confirmed|to confirm)',
 )
@@ -80,17 +93,23 @@ NEGATIVE = term(r'没|未|等|待|空|尚无|缺|留白|无|还差|不曾|不见
 BUYER = term(r'采购员|采买|买手|采办|购入', r'bought[- ]in|ordered parts|external purchases')
 ANSWER = term(r'给.{0,3}消息|回个话|回过|音讯|回讯|回消息|给信|动静|回报|回填|有回音',
               r'get back|got(?:ten)? back|heard from|heard anything|word back|replying')
-OPEN = term(r'没(?:有)?(?:结束|关单|办好|收工|做完|结清流程)|未(?:办妥|了结|办好)|尚未收尾|还在办理|待办|未闭环|未完成',
-            r'(?:still|remain|left|hanging) open|not yet done|to[- ]do list|(?:have |has )?yet to (?:be )?(?:finish\w*|complete\w*)|'
+OPEN = term(r'(?:没(?:有)?|未)(?:结束|关单|办好|收工|做完|结清流程|走完|办妥|了结|收尾|完事|完工|结清|结单|做完|完毕)|'
+            r'尚未收尾|还在办理|待办|未闭环|未完成|还在办|还没完|还没好|待完成',
+            r'(?:still )?need (?:procurement|purchasing|the buyers) to (?:wrap up|finish)|'
+            r'(?:still|remain|left|hanging) open|(?:awaiting|pending) completion|not yet done|to[- ]do list|(?:have |has )?yet to (?:be )?(?:finish\w*|complete\w*)|'
             r'(?:need|left) to (?:finish|wrap up)|(?:not|haven.t) wrapped up')
 NO_ANSWER = term(
+    r'没(?:有)?见(?:到)?采购(?:部|员)?(?:给|回)(?:消息|音信|回音)|'
+    r'(?:没|未)(?:有)?(?:给|给出|发|留下|看到|见到?)?(?:任何)?(?:消息|说法|表态|回音|回过话)|'
     r'等着?.{0,6}(?:回复|答复|反馈|回话|回信|回音)|(?:未|没)(?:有)?(?:收到|等来|得到|给|见到)?'
     r'(?:采购(?:那头|那边)?的?)?(?:回[应复音话信答覆馈执]?|答复|反馈|动静)|(?:尚无|无|待)(?:回[应复音话信]|答复|反馈)|'
     r'(?:回复|反馈|答复|回应|回音).{0,8}(?:空|没填|未填|没内容|没有|缺失|留白)|(?:一字|一个字|一句).{0,4}没回',
     r"(?:no|missing|blank|empty|without|waiting|awaiting|lack\w*|need|needs|no one|nothing|not|haven't|hasn't|yet to|never|nobody)"
     r".{0,42}(?:repl\w*|respond\w*|respons\w*|answers?|feedback|hear\w* back|get back|word back)|unanswered|"
-    r"heard nothing back|(?:response|reply|feedback) (?:box |field |column )?(?:is |still )*(?:blank|empty|missing)",
+    r"heard nothing back|(?:not|haven't|hasn't|nobody.s) (?:yet )?(?:answered|gotten back)|"
+    r"(?:response|reply|feedback) (?:box |field |cell |column )?(?:is |still )*(?:blank|empty|missing)",
 )
+PART_REFERENCE = term(r'组件|零件|子件|缺件|引用|部件|料号', r'parts?|components?|references?')
 
 # Every required concept must be present. A predicate can occur before
 # its subject and multiple satisfied readings require clarification.
@@ -115,15 +134,50 @@ def missing_record(q):
     return bool(MISSING.search(q) or LIBRARY.search(q) and LOOKUP_FAILED.search(q))
 
 
+def ballot_domain(question):
+    """Narrow a model vote only for one explicit board subject.
+
+    These are candidates, never a prediction. Keep Z available even for
+    a single subject. Compound inputs are handled at the read boundary.
+    """
+    q = question.casefold()
+    parts = BOM.search(q) or LIBRARY.search(q)
+    domains = [
+        keys for keys, present in (
+            ('FI', parts),
+            ('EH', ARCHIVE.search(q)),
+            ('GI' if PART_REFERENCE.search(q) else 'G', LIVE.search(q)),
+            ('K', WAREHOUSE.search(q)),
+            ('J', HANDOFF.search(q)),
+            ('C', ACTIVE.search(q) and ROWS.search(q)),
+            ('D', not parts and (PENDING.search(q) or re.search(
+                r'确认|拍板|\b(?:decisions?|confirmations?)\b', q,
+            ))),
+        ) if present
+    ]
+    if len(domains) != 1:
+        return None
+    keys = domains[0]
+    # Keep both options if the predicate is missing or conflicts. The
+    # classifier can always abstain, even with one candidate remaining.
+    if keys == 'FI':
+        missing, review = missing_record(q), bool(REVIEW.search(q))
+        if missing != review:
+            keys = 'I' if missing else 'F'
+    if keys == 'EH':
+        count, diff = bool(COUNT.search(q)), bool(DIFF.search(q))
+        if count != diff:
+            keys = 'E' if count else 'H'
+    return keys + 'Z'
+
+
 def readings(q):
     """Build typed evidence without removing unrecognized qualifiers."""
     bom = BOM.search(q)
     live = LIVE.search(q)
     warehouse = WAREHOUSE.search(q)
     review = bom and REVISION.search(q) and REVIEW.search(q)
-    reference = bom or (live or LIBRARY.search(q)) and re.search(
-        r'组件|零件|子件|缺件|引用|\b(?:parts?|components?|references?)\b', q,
-    )
+    reference = bom or (live or LIBRARY.search(q)) and PART_REFERENCE.search(q)
     missing = reference and missing_record(q)
     purchase = (PURCHASE_TOPIC.search(q) or BUYER.search(q)) and not (warehouse or EXTRA_SCOPE.search(q))
     difference = DIFF.search(q)
@@ -144,7 +198,7 @@ def readings(q):
     evidence = {key for key, value in facts.items() if value}
     topics = {intent for intent, required in READS.items() if required <= evidence}
     # Counting differences between snapshots does not ask how many snapshots exist.
-    if difference and re.search(r'(?:多少|几)[处行项条个](?:改动|变化|差异|变动|不同)|'
+    if difference and re.search(r'哪几[处行项条个]|(?:多少|几)[处行项条个](?:改动|变化|差异|变动|不同)|'
                                 r'(?:改动|变化|差异|变动|不同).{0,6}(?:多少|几)[处行项条个]|'
                                 r'\bhow many (?:rows |items )?(?:changes?|differences?|changed)\b', q):
         topics.discard('archive_batches')
