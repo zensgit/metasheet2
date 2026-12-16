@@ -12,12 +12,44 @@ def local(question):
 
 
 class SingleRead(unittest.TestCase):
+    def test_context_cannot_remove_a_second_task(self):
+        pairs = [
+            ('missing_components', 'BOM 中哪些零件在库里还没建资料？', '把 BOM 中库里没资料的零件建档。'),
+            ('missing_components', '本次拉取哪些零件在物料库里还缺档案？', '刷新有什么变化，BOM 哪些零件缺档？'),
+            ('missing_components', '物料清单引用的件有哪些还没在物料库建档？', '帮我在物料库建档。'),
+            ('unfinished_purchases', "I'm taking over from the buyer. List the purchases still unfinished.",
+             'List unfinished purchases for the testing station.'),
+            ('active_rows', '备料表里作废的不算，明细总共几行？', '作废这几行，备料表还剩多少行？'),
+            ('active_rows', 'For the project update, how many active prep rows?', 'Update the active rows for this project.'),
+            ('unanswered_purchases', '我在核对采购回复情况，外购里哪几项连个回音都没？', '催一下没回音的外购件。'),
+            ('unanswered_purchases', '哪些外购项一直没人回呢？', '备料表里面那些空白怎么回事？'),
+            ('unanswered_purchases', '采购问过了，外购件里哪些仍没音讯？',
+             '帮我给没音讯的外购件发消息。'),
+            ('unanswered_purchases', '小千，哪些外购项没信儿？', '小千，哪些外购项没信儿？只要甲类。'),
+            ('warehouse_status', 'Has the stockroom finished its part?', '把仓储这一列勾成完成。'),
+            ('warehouse_status', '库管有没有把这些行都标成完成？', '能帮我把这些行都标成仓库完成吗？'),
+            ('archive_batches', '看看项目目录里留存了几批备料快照？', '看看隔壁项目目录里留存了几批备料快照？'),
+            ('handoff_status', '咱项目的 handoff 进度如何？', '替我把本项目的 handoff 改成已完成。'),
+            ('bom_review_candidates', '项目组要核对 BOM 改版后的备料复核清单。', 'BOM 改版后支架下面哪些备料记录需复核？'),
+            ('live_changes', '这趟刷新变了什么？', '这趟刷新变了什么？仅关心数量调大的。'),
+            ('live_changes', '看板刚刷出来，跟之前有什么变化？', '备料跟以前比有什么变化？'),
+            ('bom_review_candidates', '物料清单动过了，要再核对哪些？', '帮我改一下物料清单里的采购信息。'),
+            ('bom_review_candidates', '调过版的物料清单需要复查哪些记录？', 'Show BOM review candidates over budget.'),
+            ('pending_decisions', '待拍板的数量目前是几？', '哪几项采购超预算还没答复？'),
+        ]
+        for intent, q, extra in pairs:
+            with self.subTest(question=q):
+                self.assertEqual(local(q), intent)
+            with self.subTest(question=extra):
+                self.assertEqual(local(extra), 'clarify')
+
     def test_indirect_predicates(self):
         for intent, samples in {
             'pending_decisions': ['几件事没拍板？', '目前还得等人点头的事情总共多少件？',
                                   'How many decisions are waiting to be made?'],
             'archive_batches': ['快照一共存了几份？', '这项目归过几次档了？', '归档的批次数目报个数。'],
-            'active_rows': ['去掉失效的，备料明细还剩多少行？', 'Count the prep lines still in effect.'],
+            'active_rows': ['去掉失效的，备料明细还剩多少行？', '在用的备料记录数有多少？',
+                            'Count the prep lines still in effect.'],
             'bom_review_candidates': ['BOM 有调整，哪些行要再过一遍？', 'BOM 更新后回查哪些备料记录？'],
             'missing_components': ["Which BOM parts don't have a part record?", 'BOM 用的料号在零件主档里没对上的有哪些？'],
             'unanswered_purchases': ['统计一下采购反馈那一栏空着的外购行数。', '这批外购还没见采购给消息的都有啥？',
@@ -26,7 +58,8 @@ class SingleRead(unittest.TestCase):
             'live_changes': ['这回同步下来跟之前相比改了啥？', 'What is different since the last refresh?'],
             'archive_changes': ['哪几行在最近两批存档之间有改动？', 'Compare the two latest saved versions.'],
             'handoff_status': ['这单备料现在该谁接？', '备料流程到哪一步了？', 'Who is handling the handover now?'],
-            'warehouse_status': ['库房那一步都勾完没？', '仓储这步办妥了吗？', 'Is warehouse work done yet?'],
+            'warehouse_status': ['库房那一步都勾完没？', '仓储这步办妥了吗？', 'Is warehouse work done yet?',
+                                 'How far along is the stockroom step?'],
         }.items():
             for q in samples:
                 with self.subTest(question=q):
@@ -38,6 +71,8 @@ class SingleRead(unittest.TestCase):
             'Which purchase rows lack a reply from the supplier?', '请在仓库的空项上勾齐',
             '采购回复空白的有多少条，未完成的呢？', '换个项目看仓库勾完没。', '采购未完成的金额合计几块钱？',
             '这次没回信的外购按金额排个名。', '按图号统计有效备料行。', '把库房这步勾完。', '归档完发给我。',
+            '仓储实存的 BOM 用料还差几件？', 'BOM 里哪些件不够生产两台？',
+            'Which BOM parts are missing from physical stock?', 'Is there a supply shortfall in the warehouse?',
             '把本项目没拍板的都通过。', '只统计线束的有效行数', '这次刷新，物料够生产两套吗？',
             'How much is still outstanding in unfinished purchases?', 'Show unfinished orders as of Monday.',
             'How many warehouse jobs are done in the other project?', 'Do we have enough parts to finish the BOM?',

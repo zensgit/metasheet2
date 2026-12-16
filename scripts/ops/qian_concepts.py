@@ -16,7 +16,7 @@ ARCHIVE = term(
     r'(?:归|存)(?:过|了|过了)?(?:(?:几|多少)[次回批份])?档|留档|快照|封存|存下来的版本|历史版本',
     r'archiv\w*|snapshots?|saved (?:copies|versions?|batches)',
 )
-LIVE = term(r'现场|拉取|拉回|刷新|同步|实时拉',
+LIVE = term(r'现场|拉取|拉回|刷新|同步|实时拉|拉料单|这一刷|刚刷|刷出来',
             r'live|refresh\w*|pulls?(?!\s+up\b)|synce?d|syncs?|synchroni[sz]\w*')
 DIFF = term(
     r'差|变|动过|动了|(?:有无|有(?:啥|什么|哪些)?|没)出入|对一下|不同|不一样|对比|比较|比对|相比|'
@@ -25,7 +25,8 @@ DIFF = term(
 )
 COUNT = term(
     r'多少|几[项个批轮条行次件份笔桩回张版处单组套档]|数字.{0,5}几|总(?:共|数|计|量)|数量|'
-    r'[批行条件项份次笔]数|记录数|事项数|统计|数数|数一数|报个数|给个数|合计|数一下|几多',
+    r'[批行条件项份次笔]数|记录数|事项数|统计|数数|数一数|报个数|给个数|合计|数一下|几多|'
+    r'(?:数|数量)(?:现在|目前|到底)?(?:是|有)几(?:呀|啊|呢)?[?。 ]*$',
     r'how many|number|count|total|tally|how often',
 )
 BOM = term(r'bom|(?:物料|零件|用料|部件)(?:清单|结构表)|用料表|物料表|明细结构',
@@ -33,12 +34,14 @@ BOM = term(r'bom|(?:物料|零件|用料|部件)(?:清单|结构表)|用料表|�
 LIBRARY = term(r'(?:零件|物料|子件|部件)(?:资料库|库|主档|主数据|档案)|资料库|基础资料',
                r'(?:item|part|material)s? (?:library|master|catalog\w*)')
 LOOKUP_FAILED = term(
+    r'(?:档案|记录|条目|物料档|资料|主档|主数据)(?:都|还|也)?没(?:有)?|缺.{0,14}(?:档案|记录|主档|主数据|资料)|'
     r'没对上|对不着|没(?:有)?对应|没有这条|没这条|没(?:有)?这个|无此|尚无|查不出|搜不出|找不着|对不起来|'
     r'未识别|识别不出|无法识别|不认识|没(?:有)?(?:查|搜|检索|匹配)到|(?:搜|检索|匹配)不到|对不上|未匹配|无匹配',
     r"(?:fails? to|failed to|cannot|can.t|couldn.t|doesn.t|does not) (?:recogn[is]ze|match|identify)|"
     r"unrecogni[sz]ed|(?:have|has) no match",
 )
 MISSING = term(
+    r'缺(?:主档|主数据|档案|资料)|缺.{0,12}(?:的档案|的记录|的主档)|'
     r'缺档|无档|无记录|无资料|未建|查不着|找不着|没(?:有)?(?:主档|档案|资料)|没有匹配|匹配不上|'
     r'缺件|缺失|缺不缺|缺少|缺了|缺哪|缺的|漏|(?<!多)少了|找不到|查不到|未找到|不存在|查无|没(?:有)?记录|'
     r'(?:未|没)(?:有)?(?:建档|建(?:立)?(?:物料档|资料|档案|记录)|收录|录入|匹配上|维护)|未入库|没有对应|无对应|不在.{0,8}库|对不上号|'
@@ -47,13 +50,13 @@ MISSING = term(
     r'(?:cannot|can.t|couldn.t) (?:be )?(?:find|found|locate\w*)|no matching|not on file|'
     r"(?:no |(?:without|lack|lacking|don't have|do not have) (?:a |an )?)(?:(?:part|item|material) )?"
     r'(?:(?:master|catalog|library) )?(?:records?|entry|entries)|not in (?:our |the )?(?:catalog|library)|'
-    r'need(?:s|ing)? (?:a |an )?(?:catalog|library|master) (?:record|entry)|'
+    r'(?:don.t|doesn.t|do not|does not) exist in|need(?:s|ing)? (?:a |an )?(?:catalog|library|master) (?:record|entry)|'
     r"(?:can.t|cannot|couldn.t) (?:we|i|you) (?:find|locate|match)",
 )
-REVISION = term(r'改版|调版|换版|升版|修订|版本|新一?版|版次|变更|复核|改过|有变|更新|变了|更了版|一改|改了|调整后|'
-                r'换了\s*(?:bom|物料清单)|(?:bom|物料清单)\s*换了|有调整|修改后|调整了|替换后|新版次|重发|改动后',
+REVISION = term(r'(?:改|调|换|升)(?:过|了)?版|修订|版本|新一?版|版次|变更|复核|改过|有变|更新|变了|更了版|一改|改了|调整后|'
+                r'换了\s*(?:bom|物料清单)|(?:bom|物料清单)\s*换了|有调整|修改后|调整了|替换后|新版次|重发|改动后|动过',
                 r'revision\w*|revised|update[ds]?|chang\w*|new version|new bill|amended|amendments?')
-REVIEW = term(r'复核|检查|再看|回看|回查|重查|复检|重检|核对|重核|复查|再确认|重审|复审|重新过|再过一遍|重新确认|'
+REVIEW = term(r'复核|检查|再看|回看|回查|重查|重对|复检|重检|核对|重核|复查|再确认|重审|复审|重新过|再过一遍|重新确认|'
               r'重看|回头看|核实|(?:再次?|重新)(?:过目|核(?!算|定|价))',
               r'review\w*|re[- ]?check\w*|verify|double[- ]check\w*|(?:another|second) (?:look|check)|revisit\w*|check again')
 HANDOFF = term(
@@ -68,13 +71,13 @@ HANDOFF = term(
     r'who(?:.s| is) (?:up |handling it |in charge )?(?:next|now)|who has it now|current (?:stage|step)|'
     r'which (?:department|team) (?:has|is handling|is holding|is responsible for) (?:this|the) (?:job|project|prep|order)',
 )
-WAREHOUSE = term(r'仓库|仓储|库房|仓管|库管', r'warehouse|warehousing')
+WAREHOUSE = term(r'仓库|仓储|库房|仓管|库管', r'warehouse|warehousing|stockroom')
 WAREHOUSE_STATE = term(r'办结|完工|结束|完毕|状态|进度|处理完|收完(?:了?吗|没|了?么)|走完|做完|忙完|'
                        r'勾完|勾齐|全勾|办妥|完事|齐了|处理好|弄完|勾了|勾上|收尾|完成度|'
                        r'收工|办好|处理好|弄好|好了|好没|做得|进展|打完?[钩勾]|[钩勾]打完|搞好|干完|到哪',
-                       r'status|progress|wrapped up|all set|sign(?:ed)? off|finished|through|checked off')
+                       r'status|progress|wrapped up|all set|sign(?:ed)? off|finished|through|checked off|how far along')
 ACTIVE = term(r'有效|在生效|生效中|仍(?:然)?生效|还算数|(?:没|未)作废的|仍(?:在)?使用|还在用|'
-              r'起作用|(?:还|仍)生效|生效的|(?:没|未)失效|(?:去掉|剔除|扣除)失效的|'
+              r'起作用|(?:还|仍)生效|生效的|在用的(?:备料|行|记录|明细)|(?:没|未)失效|(?:去掉|剔除|扣除)失效的|'
               r'(?:剔掉|去掉|扣掉|扣除)无效(?:项|行|记录)', r'active|valid|in effect|in use')
 ROWS = term(r'记录|备料|明细|行|条目|料表', r'rows?|lines?|records?|entries|prep list')
 PENDING = term(
@@ -99,6 +102,8 @@ OPEN = term(r'(?:没(?:有)?|未)(?:结束|关单|办好|收工|做完|结清流
             r'(?:still|remain|left|hanging) open|(?:awaiting|pending) completion|not yet done|to[- ]do list|(?:have |has )?yet to (?:be )?(?:finish\w*|complete\w*)|'
             r'(?:need|left) to (?:finish|wrap up)|(?:not|haven.t) wrapped up')
 NO_ANSWER = term(
+    r'(?:没(?:有)?|尚无|一直无)(?:回信|信儿|音信|音讯|消息)|'
+    r'(?:回音|回复|答复|回应|音信|消息)(?:也|都)?没(?:有)?|(?:还|一直)?没(?:有)?人(?:答复|回应|回复|反馈|回(?=[呢啊吗么了的,。?]|$))|'
     r'没(?:有)?见(?:到)?采购(?:部|员)?(?:给|回)(?:消息|音信|回音)|'
     r'(?:没|未)(?:有)?(?:给|给出|发|留下|看到|见到?)?(?:任何)?(?:消息|说法|表态|回音|回过话)|'
     r'等着?.{0,6}(?:回复|答复|反馈|回话|回信|回音)|(?:未|没)(?:有)?(?:收到|等来|得到|给|见到)?'
@@ -197,6 +202,13 @@ def readings(q):
     }
     evidence = {key for key, value in facts.items() if value}
     topics = {intent for intent, required in READS.items() if required <= evidence}
+    # A refresh may explain why a part is missing. It is also possible
+    # to ask about changes in one clause and missing records in another.
+    if live and (missing or review):
+        clauses = re.split(r'[,。?!;]|以及|顺便|同时|另外|\band\b', q)
+        if len(clauses) > 1 and any(LIVE.search(c) and DIFF.search(c) and
+                                    not (BOM.search(c) or missing_record(c)) for c in clauses):
+            topics.add('live_changes')
     # Counting differences between snapshots does not ask how many snapshots exist.
     if difference and re.search(r'哪几[处行项条个]|(?:多少|几)[处行项条个](?:改动|变化|差异|变动|不同)|'
                                 r'(?:改动|变化|差异|变动|不同).{0,6}(?:多少|几)[处行项条个]|'
