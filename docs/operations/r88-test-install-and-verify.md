@@ -254,6 +254,53 @@ node .\metasheet-r88-test-package.mjs install <安装根目录> 8900
    - 跨批次沿用（#7165）：只在合成/测试项目上验，先拉子组件、填材料类型等人工字段并保存，再改拉上级组件，已填值应仍在填写视图里。**不要在正式项目上重拉验证。**
 6. 回读 `output\r88-test-backup\<摘要>\backup.json` 确认备份存在，别删。
 
+### 6.1 装后单独开启云课堂（学习中心）
+
+安装器保持原配置。统一新包打包时，将 `docs/operations/` 下的 `r88-elearning-switches.cjs` 和 `r88-elearning-readonly.sql` 与本说明放在同一目录。已发布的 R88 v15 另取这两份配套文件，无需重装。工具只将 `ELEARNING_ENABLED` 设为小写字面值 `true` 或 `false`，不修改宜搭、课程内容、通知等其他键。
+
+**先做只读核对**
+
+1. 等装包、迁移及装后验收结束。与协调者确认重启窗口，期间不要同时运行宜搭开关工具、安装、迁移或回退。在安装根目录用管理该服务的 Windows 账号打开 PowerShell，保存根目录后切到工具目录。以下假设后端健康端口为 `8900`，如有不同请填实际端口。
+
+   ```powershell
+   $root = (Get-Location).Path
+   Set-Location -LiteralPath (Read-Host '输入工具目录的完整路径')
+   node .\r88-elearning-switches.cjs show "$root"
+   ```
+
+2. 现场核对 `effectiveFile`。根目录的 `app.env` 优先，缺少时才用 `docker\app.env`。检查 `status=online`、`fileCaseConflicts` 为空、`fileSwitches.ELEARNING_ENABLED` 至多一项。工具只接受唯一的 `metasheet-backend`，工作目录及入口脚本都要属于该安装。发现重名、配置键大小写冲突、重复行或 `notifications.anyOn=true` 时先停下核实，不要绕过。通知可能触发外发。
+3. 记录 `switches`、`switchCaseVariants`、`otherKeys` 和 `otherKeysDigest`。若总开关在配置和进程中都已为 `true` 且没有相反大小写值，直接验收。若 `content.running` 或 `content.configured` 为 `false`，分别表示进程或文件未确认 `ELEARNING_CONTENT_ENABLED=true`。**总开关可以单独打开，但学员课程列表要求内容开关也已生效。** 缺少时记录阻塞，另行确认变更范围。不要自行补开其他键。
+4. 请现场数据库管理员在已核实为当前后端所用的 PostgreSQL 库执行 `r88-elearning-readonly.sql`，整份运行。脚本只读、最后回滚，只给总数。缺表、查询失败或仍有待迁移项时停下核查，不在此步骤迁移。`no_active_org` 是无有效组织的活跃账号数，`multiple_active_orgs` 是多组织账号数。角色计数只统计直接分配的角色。`enabled_orgs` 和 `self_study_candidates` 是全库汇总，不能证明某个账号已经可用。
+
+**开启及回退**
+
+经批准后，在上面的同一窗口执行。开关是整个后端的配置，课程和应用状态按组织核对。确保配置目录只有运维人员可读。
+
+```powershell
+node .\r88-elearning-switches.cjs apply on "$root" 8900
+if ($LASTEXITCODE -ne 0) { throw '开启未确认，先核对现场状态及备份' }
+node .\r88-elearning-switches.cjs show "$root"
+```
+
+工具先在生效文件旁独占创建 `app.env.before-elearning-<时间>-<进程号>`，逐字节核对备份，再写总开关。备份含敏感配置，仅留现场。工具按 PM2 数字 ID 重启后端，若 Windows PM2 记录里有旧大小写键，可能多次重启以统一值。要求最后一行 `OK`、新进程亲自应答 `/health` 200、文件及 PM2 各种拼写的总开关均为 `true`，其余键数量和摘要与开启前相同。
+
+失败时先跑 `show`。若提示未改动，排除原因后再决定是否执行。若文件或 PM2 已改且开启前为关闭状态，先确认仍是原安装、备份可用且其他配置未变。用以下命令明确写入 `false` 并重启，后端已停机也可用。不要直接用整份旧备份覆盖后续改动，也不要只删除文件里的开关行。出现其他键变化、文件损坏或进程不匹配时保留备份，停止重试并报运维。
+
+```powershell
+node .\r88-elearning-switches.cjs apply off "$root" 8900
+if ($LASTEXITCODE -ne 0) { throw '回退未确认，保留备份并报运维' }
+node .\r88-elearning-switches.cjs show "$root"
+```
+
+确认开关各拼写均为 `false`、其他键摘要未变、健康检查 200，刷新后学习中心入口消失。回退不删除课程、账号、组织或学习记录。
+
+**管理员与学员分别验收**
+
+- 管理员和试用学员都要有有效的组织归属。平台管理员在「用户管理 → 所属组织」逐人核对，多组织账号切到课程所在组织后重新登录。缺归属、出现 `ORG_CONTEXT_REQUIRED` 或组织不明时，只记缺口。不要自动加入默认组织，这可能同时影响考勤名册。
+- 管理员核对「插件」中 `plugin-elearning` 已激活，目标组织「应用 → 学习中心 → 云课堂安装」显示已启用。未安装或未启用时由获授权的管理员按「安装 → 启用」处理。已具备 `elearning:admin` 的管理员进入 `/admin/elearning`，确认标题「云课堂管理」。普通用户核对角色和「插件使用」均已开通，管理角色 `plugin_elearning_admin` 权限较大，学员使用 `plugin_elearning_viewer`（`elearning:read`）。此次开关操作不代办授权、安装或人员变更。
+- 学员重新登录，在「我的应用 → 学习中心」进入 `/learn`。浏览器网络面板中核对 `GET /api/elearning/capabilities` 返回 200、`enabled` 和 `capabilities.content` 均为 `true`，`GET /api/elearning/me/courses` 返回 200。至少一门已发布课程的当前可见范围要覆盖该学员，界面显示「自学」，响应有 `access.kind=visibility`。只有指派课或空列表时，记录“自学未验过”。不要为验收在现场建课、指派或提交学习记录。
+- 回报开关及内容状态、备份是否核验、健康检查状态、其他键摘要是否一致、SQL 汇总、两个角色的界面结果与接口状态码。不要回传配置文件、备份、原始日志、账号信息、地址或请求头。
+
 ## 七、回退
 
 ```powershell
