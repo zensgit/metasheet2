@@ -602,8 +602,8 @@ describe('AOI-12 cancel-round decisions and the session org (real HTTP and Postg
       const forged = {
         action: 'reject',
         comment: 'forged',
-        entryPortDispatch: true,
-        cancelRoundEntryPortDispatch: true,
+        entryPortDispatch: round.engineInstanceId,
+        cancelRoundEntryPortDispatch: round.engineInstanceId,
         entryPort: { engineInstanceId: round.engineInstanceId },
         portCredential: round.engineInstanceId,
         grantedFor: round.engineInstanceId,
