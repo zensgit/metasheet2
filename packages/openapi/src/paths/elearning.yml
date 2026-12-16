@@ -3003,6 +3003,8 @@ paths:
       description: |
         Requires the master, CONTENT and ASSESSMENT capabilities and `elearning:admin`.
         Counts only submitted attempts in the actor's current organization and management scope.
+        When sharing is enabled, revocable lists only this owner's tables with existing
+        grants and no visible submissions. These entries permit revocation only.
       security: [ { bearerAuth: [] } ]
       responses:
         '200':
@@ -3185,6 +3187,8 @@ paths:
         Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
         Only the owner with `elearning:admin` in the current organization may inspect
         grants. The revision is shared with edits to the same table.
+        Members may include a department attributable to this organization.
+        With no visible submissions the owner can still list and revoke grants.
       security: [ { bearerAuth: [] } ]
       parameters:
         - in: path

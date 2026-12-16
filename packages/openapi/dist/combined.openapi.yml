@@ -13932,6 +13932,26 @@ components:
                 description: >-
                   The authenticated actor's private table for this version, or
                   null.
+        revocable:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - courseVersionId
+              - title
+              - version
+              - privateTableId
+            properties:
+              courseVersionId:
+                $ref: '#/components/schemas/ElearningUuid'
+              title:
+                type: string
+              version:
+                type: integer
+                minimum: 1
+              privateTableId:
+                $ref: '#/components/schemas/ElearningUuid'
     ElearningGradebookResult:
       type: object
       additionalProperties: false
@@ -14298,6 +14318,9 @@ components:
                 minLength: 1
                 maxLength: 256
               name:
+                type: string
+                minLength: 1
+              department:
                 type: string
                 minLength: 1
               role:
@@ -31375,6 +31398,11 @@ paths:
 
         Counts only submitted attempts in the actor's current organization and
         management scope.
+
+        When sharing is enabled, revocable lists only this owner's tables with
+        existing
+
+        grants and no visible submissions. These entries permit revocation only.
       security:
         - bearerAuth: []
       responses:
@@ -31590,6 +31618,10 @@ paths:
         inspect
 
         grants. The revision is shared with edits to the same table.
+
+        Members may include a department attributable to this organization.
+
+        With no visible submissions the owner can still list and revoke grants.
       security:
         - bearerAuth: []
       parameters:

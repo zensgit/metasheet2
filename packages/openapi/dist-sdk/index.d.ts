@@ -11780,6 +11780,8 @@ export interface paths {
          * List course versions with visible submitted attempts
          * @description Requires the master, CONTENT and ASSESSMENT capabilities and `elearning:admin`.
          *     Counts only submitted attempts in the actor's current organization and management scope.
+         *     When sharing is enabled, revocable lists only this owner's tables with existing
+         *     grants and no visible submissions. These entries permit revocation only.
          */
         get: operations["listElearningGradebookCourses"];
         put?: never;
@@ -11880,6 +11882,8 @@ export interface paths {
          * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
          *     Only the owner with `elearning:admin` in the current organization may inspect
          *     grants. The revision is shared with edits to the same table.
+         *     Members may include a department attributable to this organization.
+         *     With no visible submissions the owner can still list and revoke grants.
          */
         get: operations["listElearningGradeTableMembers"];
         put?: never;
@@ -27511,6 +27515,12 @@ export interface components {
                  */
                 privateTableId: string | null;
             }[];
+            revocable?: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+                title: string;
+                version: number;
+                privateTableId: components["schemas"]["ElearningUuid"];
+            }[];
         };
         ElearningGradebookResult: {
             items: components["schemas"]["ElearningGradebookItems"];
@@ -27616,6 +27626,7 @@ export interface components {
             members: {
                 userId: string;
                 name: string;
+                department?: string;
                 /** @enum {string} */
                 role: "viewer" | "editor";
             }[];

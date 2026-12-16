@@ -793,6 +793,99 @@ describe('e-learning gradebook (real PostgreSQL and XLSX)', () => {
 })
 
 describe('directed grade table collaboration', () => {
+  it('lists only the owner’s empty shared tables for revocation and removes them after the last revoke', async () => {
+    await withRolledBackDb(async (client, db) => {
+      const f = await seedFixture(client)
+      const { orgId, managerId, noScopeManagerId: peer, versionId } = f
+      const owner = { orgId, actorId: managerId, isGlobalAdmin: false }
+      await client.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')", [managerId])
+      const saved = await readElearningGradebook(db, owner, { kind: 'saveTable', versionId })
+      if (!('tableId' in saved)) throw new Error('missing table')
+      const { tableId } = saved
+      const change = (revision: number, userId: string, role: 'viewer' | 'editor' | 'revoke') =>
+        manageGradeMembers(db, owner, tableId, { userId, revision, role })
+      await change(0, peer, 'editor')
+      await change(1, f.outsideLearnerId, 'viewer')
+      const courses = { kind: 'courses', includeRevocable: true } as const
+      const list = () => readElearningGradebook(db, owner, courses)
+      const summary = { courseVersionId: versionId, title: 'Read course v1', version: 1, privateTableId: tableId }
+      const visible = { items: [{ ...summary, attemptCount: 1 }] }
+      expect(await list()).toEqual(visible)
+      await client.query('UPDATE user_orgs SET is_active = FALSE WHERE user_id = $1', [f.inScopeLearnerId])
+      expect(await readElearningGradebook(db, owner, { kind: 'courses' })).toEqual({ items: [] })
+      expect(await list()).toEqual({ items: [], revocable: [summary] })
+      await expect(readElearningGradebook(db, owner, { kind: 'table', tableId })).rejects.toMatchObject({ code: 'not_found' })
+      await expect(change(2, peer, 'viewer')).rejects.toMatchObject({ code: 'not_found' })
+      const newcomer = randomUUID()
+      await seedUser(client, newcomer, orgId)
+      await expect(change(2, newcomer, 'viewer')).rejects.toMatchObject({ code: 'not_found' })
+      await client.query('UPDATE user_orgs SET is_active = FALSE WHERE user_id = $1', [f.outsideLearnerId])
+      expect(await readElearningGradebook(db, { orgId, actorId: peer, isGlobalAdmin: true }, courses)).toEqual({ items: [] })
+      const foreign = orgId + '-foreign'
+      await client.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, TRUE)', [managerId, foreign])
+      expect(await readElearningGradebook(db, { ...owner, orgId: foreign, isGlobalAdmin: true }, courses)).toEqual({ items: [] })
+      expect((await manageGradeMembers(db, owner, tableId)).members).toHaveLength(2)
+      await expect(change(1, peer, 'revoke')).rejects.toMatchObject({ code: 'revision_conflict' })
+      await change(2, peer, 'revoke')
+      expect(await list()).toEqual({ items: [], revocable: [summary] })
+      expect(await change(3, f.outsideLearnerId, 'revoke')).toEqual({ revision: 4, members: [] })
+      expect(await list()).toEqual({ items: [] })
+      await client.query('UPDATE user_orgs SET is_active = TRUE WHERE user_id = $1', [f.inScopeLearnerId])
+      expect(await list()).toEqual(visible)
+      const formerEditor = { actorId: peer, orgId }
+      expect(await accessSharedGrades(db, formerEditor)).toEqual({ items: [] })
+      await expect(accessSharedGrades(db, formerEditor, tableId)).rejects.toMatchObject({ code: 'not_found' })
+      await expect(accessSharedGrades(db, formerEditor, tableId, {
+        revision: 4, op: 'setCell', columnId: randomUUID(), attemptId: f.inScopeAttemptId, value: 'edit',
+      })).rejects.toMatchObject({ code: 'not_found' })
+    })
+  })
+
+  it('distinguishes names using the local active directory and only falls back to an unambiguous profile', async () => {
+    await withRolledBackDb(async (client, db) => {
+      const { orgId, managerId, inScopeLearnerId: first, noScopeManagerId: second, versionId } = await seedFixture(client)
+      const owner = { orgId, actorId: managerId, isGlobalAdmin: true }
+      await client.query("INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')", [managerId])
+      await client.query("UPDATE users SET name = 'Sam', department = '  Local  ' WHERE id IN ($1, $2)", [first, second])
+      const saved = await readElearningGradebook(db, owner, { kind: 'saveTable', versionId })
+      if (!('tableId' in saved)) throw new Error('missing table')
+      const { tableId } = saved
+      // A second, alphabetically earlier department must not displace the primary one.
+      await client.query(`UPDATE directory_departments d SET name='Accounting' FROM directory_integrations i
+        WHERE d.integration_id=i.id AND i.org_id=$1 AND d.external_department_id='outside'`, [orgId])
+      await client.query(`INSERT INTO directory_account_departments (directory_account_id, directory_department_id, is_primary)
+        SELECT l.directory_account_id, d.id, FALSE FROM directory_account_links l
+        JOIN directory_accounts a ON a.id=l.directory_account_id
+        JOIN directory_departments d ON d.integration_id=a.integration_id
+        WHERE l.local_user_id=$1 AND d.external_department_id='outside'`, [first])
+      const one = { userId: first, name: 'Sam', role: 'editor', department: 'Allowed' }
+      const two = { userId: second, name: 'Sam', role: 'viewer' }
+      const list = () => manageGradeMembers(db, owner, tableId)
+      await manageGradeMembers(db, owner, tableId, { userId: first, role: 'editor', revision: 0 })
+      const granted = await manageGradeMembers(db, owner, tableId, { userId: second, role: 'viewer', revision: 1 })
+      expect(granted).toEqual({ revision: 2, members: [one, { ...two, department: 'Local' }] })
+      await client.query("UPDATE users SET department = '   ' WHERE id = $1", [second])
+      expect(await list()).toEqual({ revision: 2, members: [one, two] })
+      const foreign = orgId + '-foreign'
+      await client.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $3, TRUE), ($2, $3, TRUE)', [first, second, foreign])
+      await client.query("UPDATE users SET department = 'Private' WHERE id IN ($1, $2)", [first, second])
+      const integration = randomUUID()
+      const department = randomUUID()
+      await client.query(`INSERT INTO directory_integrations (id, org_id, provider, name, status, corp_id)
+        VALUES ($1, $2, 'dingtalk', 'Other', 'active', $3)`, [integration, foreign, randomUUID()])
+      await client.query(`INSERT INTO directory_departments (id, integration_id, provider, external_department_id, name, is_active)
+        VALUES ($1, $2, 'dingtalk', 'other', 'Other', TRUE)`, [department, integration])
+      await seedDirectoryUser(client, second, integration, department)
+      expect(await list()).toEqual({ revision: 2, members: [one, two] })
+      await client.query(`UPDATE directory_departments d SET is_active=FALSE FROM directory_integrations i
+        WHERE d.integration_id=i.id AND i.org_id=$1 AND d.external_department_id='allowed'`, [orgId])
+      expect(await list()).toEqual({ revision: 2, members: [{ ...one, department: 'Accounting' }, two] })
+      await client.query("UPDATE directory_integrations SET status='paused' WHERE org_id=$1", [orgId])
+      await client.query('UPDATE user_orgs SET is_active = FALSE WHERE org_id=$1', [foreign])
+      expect(await list()).toEqual({ revision: 2, members: [{ userId: first, name: 'Sam', role: 'editor' }, two] })
+    })
+  })
+
   it('follows later submissions in the invited department and keeps that ceiling after a role change', async () => {
     await withRolledBackDb(async (client, db) => {
       const f = await seedFixture(client)
