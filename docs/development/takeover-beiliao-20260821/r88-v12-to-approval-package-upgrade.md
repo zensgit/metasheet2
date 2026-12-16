@@ -57,7 +57,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File $bootstrap `
 
 Linux 从安装目录之外暂存新包，并用暂存包执行获准的迁移。配置文件仍使用站点实际 `app.env`。迁移清单被拒时，旧安装目录和依赖保留原样。若迁移命令未返回成功，先核对同一数据库的账本，再决定是否生成新清单。设置 `EXTRACT_PARENT` 时指向安装目录之外有足够空间的目录。
 
-### Linux · 迁移已提交，安装尚未完成
+### Linux · 迁移中断或安装尚未完成
+
+提交迁移前，安装器会先保存 `.metasheet-package-activation`。若遇到 `PACKAGE_MIGRATION_UNCONFIRMED`，或进程意外终止后该文件仍在，请保留文件和原日志，维持维护窗口，使用下方续跑命令核对账本。不要手动删除标记或改用新包。
 
 `PACKAGE_ACTIVATION_INCOMPLETE` 表示迁移已经成功，但文件覆盖、依赖安装、服务重启或健康检查尚未完成。安装目录可能已含新版文件。保持维护窗口，保留 `.metasheet-package-activation` 和原日志，先排除报错原因，再在原命令前加 `RESUME_ACTIVATION=1`。使用原来校验过的包、已确认的迁移清单、配置文件和安装选项。
 
@@ -66,7 +68,11 @@ RESUME_ACTIVATION=1 DEPLOY_ROOT="$install_root" ENV_FILE="$site_env" \
   MIGRATION_PLAN="$approved_plan" bash "$unpacked/scripts/ops/multitable-onprem-apply-package.sh" "$archive"
 ```
 
-续跑会核对该安装目录保存的文件指纹，并只读确认当前数据库账本等于原清单的提交后账本。核对通过才重新覆盖同一包、补装依赖并按原选项启动和检查服务，迁移命令不会再次执行。完成后自动移除状态文件。如配置、清单或账本已经变化，保持维护窗口并报研发核对，保留当前数据库和恢复状态。
+续跑会核对原始输入并只读查询账本。续跑期间不会再次执行迁移。
+
+- 已确认提交且账本匹配，或待确认的账本已从清单中的迁移前状态变为提交后状态时，继续安装同一包，补装依赖并按原选项启动和检查服务。完成后自动移除状态文件。
+- 若提交结果待确认，账本仍处于迁移前状态，安装器移除待确认标记并停止，不会激活新包。看到 `Still at the approved pre-migration ledger` 后，去掉 `RESUME_ACTIVATION=1` 再按原命令安装。前后账本相同且未确认执行成功的空迁移也按此处理。
+- 输入不符、账本不可读或不符合上述条件时，保留恢复状态，保持维护窗口并联系研发核对。
 
 ## Windows 恢复路径 A · 迁移失败且账本指纹相同
 

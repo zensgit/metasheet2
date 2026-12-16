@@ -21,7 +21,8 @@ RUN_HEALTHCHECK="${RUN_HEALTHCHECK:-1}"
 
 extract_root=""
 activation_state=""
-activation_pending=0
+activation_phase=""
+state_temp=""
 
 function die() {
   echo "[multitable-onprem-apply-package] ERROR: $*" >&2
@@ -84,11 +85,21 @@ function find_package_root() {
 
 function cleanup() {
   local result=$?
-  if [[ "$result" != 0 && "$activation_pending" == 1 ]]; then
+  if [[ "$activation_phase" == migrating ]]; then
+    # A failed client can have lost the response to a committed transaction.
+    local observed
+    if observed="$(migration_ledger)" && [[ "$observed" == "$before" && "$(activation_identity)" == "$install_identity" ]]; then
+      rm -- "$activation_state"
+    else
+      info 'PACKAGE_MIGRATION_UNCONFIRMED: keep the recovery state and rerun with RESUME_ACTIVATION=1 using the original inputs.'
+    fi
+  fi
+  if [[ "$result" != 0 && "$activation_phase" == committed ]]; then
     info "PACKAGE_ACTIVATION_INCOMPLETE (exit ${result}): database migration succeeded; activation is incomplete."
     info "After correcting the failure, rerun the same command with RESUME_ACTIVATION=1 and the original archive, env file and approved migration plan."
     info "Recovery state: ${activation_state}"
   fi
+  [[ -n "$state_temp" ]] && rm -f -- "$state_temp" || true
   [[ -n "$extract_root" ]] && rm -rf "$extract_root" || true
 }
 trap cleanup EXIT
@@ -122,15 +133,31 @@ function staged_database_command() (
   local -r migrate="$1"
   shift
   # Match the installed runtime's working directory for relative secret-file paths.
-  if [[ -d "$DEPLOY_ROOT" ]]; then cd "$DEPLOY_ROOT"; fi
+  cd "$DEPLOY_ROOT" || exit 1
   set +u
   set -a
   # shellcheck disable=SC1090
-  source "$ENV_FILE"
+  source "$ENV_FILE" || exit 1
   set +a
   set -u
   run env NODE_ENV=production node "$migrate" "$@"
 )
+
+function migration_ledger() {
+  local line
+  line="$(staged_database_command "$staged_migrate" --ledger | sed -n '/^MIGRATION_LEDGER_SHA256=/p')" || return 1
+  [[ "$line" =~ ^MIGRATION_LEDGER_SHA256=[a-f0-9]{64}$ ]] || return 1
+  printf '%s\n' "${line#*=}"
+}
+
+function save_activation_state() {
+  state_temp="$(mktemp "${activation_state}.XXXXXX")"
+  printf '%s\n' "$1" > "$state_temp"
+  sync -- "$state_temp"
+  mv -T -- "$state_temp" "$activation_state"
+  state_temp=""
+  sync -- "$DEPLOY_ROOT"
+}
 
 function hash_file() {
   # Hash stdin so unusual file names do not affect the digest format.
@@ -167,13 +194,16 @@ EXTRACT_PARENT="$(realpath -m -- "$EXTRACT_PARENT")"
 [[ -f "$ENV_FILE" ]] || die "ENV_FILE not found: ${ENV_FILE}"
 ENV_FILE="$(abs_path "$ENV_FILE")"
 activation_state="${DEPLOY_ROOT}/.metasheet-package-activation"
+if [[ "$RUN_MIGRATIONS" == 1 && "$RESUME_ACTIVATION" == 0 && ! -d "$DEPLOY_ROOT" ]]; then
+  run mkdir -p "$DEPLOY_ROOT"
+fi
 if [[ -d "$DEPLOY_ROOT" ]]; then
   require_cmd flock
   exec {deploy_lock}<"$DEPLOY_ROOT"
   flock -n "$deploy_lock" || die 'An installer already holds the deployment lock'
 fi
 if [[ "$RESUME_ACTIVATION" == 1 ]]; then
-  [[ -f "$activation_state" && ! -L "$activation_state" ]] || die 'No committed activation state to resume'
+  [[ -f "$activation_state" && ! -L "$activation_state" ]] || die 'No committed activation state or pending attempt to resume'
 elif [[ -e "$activation_state" || -L "$activation_state" ]]; then
   die 'Activation is incomplete. Correct the previous failure and rerun with RESUME_ACTIVATION=1 using the original inputs.'
 fi
@@ -182,10 +212,15 @@ if [[ "$RUN_MIGRATIONS" == "1" && ( "$EXTRACT_PARENT" == "$DEPLOY_ROOT" || "$EXT
 fi
 if [[ "$RUN_MIGRATIONS" == 1 ]]; then
   require_cmd sha256sum
+  require_cmd sync
   install_identity="$(activation_identity)"
   if [[ "$RESUME_ACTIVATION" == 1 ]]; then
-    [[ "$(cat -- "$activation_state")" == "$install_identity" ]] || die 'Activation inputs differ from the recorded attempt'
-    activation_pending=1
+    saved_state="$(cat -- "$activation_state")"
+    case "$saved_state" in
+      "$install_identity") activation_phase=committed ;;
+      "pending:$install_identity") activation_phase=pending ;;
+      *) die 'Activation inputs differ from the recorded attempt' ;;
+    esac
   fi
 fi
 mkdir -p "$EXTRACT_PARENT"
@@ -207,24 +242,34 @@ if [[ "$RUN_MIGRATIONS" == "1" ]]; then
   prepare_staged_backend "$package_root"
   [[ "$(activation_identity)" == "$install_identity" ]] || die 'Activation inputs changed during staging'
   staged_migrate="${package_root}/packages/core-backend/dist/src/db/migrate.js"
+  plan_ledgers="$(node -e '
+    const plan = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+    const digest = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+    if (plan.direction !== "up" || !digest(plan.before) || !digest(plan.after)) process.exit(1);
+    console.log(plan.before, plan.after);
+  ' "$MIGRATION_PLAN")"
+  read -r before after <<< "$plan_ledgers"
+  ledger="$(migration_ledger)" || die 'Could not confirm the current database ledger'
+  [[ "$(activation_identity)" == "$install_identity" ]] || die 'Activation inputs changed during the database check'
   if [[ "$RESUME_ACTIVATION" == 1 ]]; then
-    expected_ledger="$(node -e '
-      const plan = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-      if (plan.direction !== "up" || !/^[a-f0-9]{64}$/.test(plan.after)) process.exit(1);
-      console.log(`MIGRATION_LEDGER_SHA256=${plan.after}`);
-    ' "$MIGRATION_PLAN")"
-    ledger="$(staged_database_command "$staged_migrate" --ledger | sed -n '/^MIGRATION_LEDGER_SHA256=/p')"
-    [[ "$ledger" == "$expected_ledger" ]] || die 'Current database ledger does not match the approved post-migration ledger'
+    # No recorded success and no transition (including a no-op plan) cannot authorize activation.
+    if [[ "$activation_phase" == pending && "$ledger" == "$before" ]]; then
+      rm -- "$activation_state"
+      die 'Still at the approved pre-migration ledger. No activation performed. Retry the original command without RESUME_ACTIVATION.'
+    fi
+    [[ "$ledger" == "$after" ]] || die 'Current database ledger does not match the approved post-migration ledger'
     info 'Confirmed the committed ledger; resuming activation without running migrations'
   else
+    [[ "$ledger" == "$before" ]] || die 'PACKAGE_MIGRATION_PLAN_CHANGED: current ledger differs from the approved starting point'
+    # Persist intent before the transaction. A crash after COMMIT must leave a way to check its outcome.
+    save_activation_state "pending:$install_identity"
     info 'Running approved migrations from staging before changing live files'
+    activation_phase=migrating
     staged_database_command "$staged_migrate" --apply-package-plan "$MIGRATION_PLAN" up
-    activation_pending=1
-    run mkdir -p "$DEPLOY_ROOT"
-    # Use an atomic rename so a re-run never accepts a partially written record.
-    state_temp="$(mktemp "${DEPLOY_ROOT}/.metasheet-package-activation.XXXXXX")"
-    printf '%s\n' "$install_identity" > "$state_temp"
-    mv -T -- "$state_temp" "$activation_state"
+  fi
+  if [[ "$activation_phase" != committed ]]; then
+    activation_phase=committed
+    save_activation_state "$install_identity"
     info 'Approved migrations complete; activating the package'
   fi
   [[ "$(activation_identity)" == "$install_identity" ]] || die 'Activation inputs changed before updating live files'
@@ -259,9 +304,9 @@ cd "$DEPLOY_ROOT"
   "${DEPLOY_ROOT}/scripts/ops/multitable-onprem-package-upgrade.sh"
 )
 
-if [[ "$activation_pending" == 1 ]]; then
+if [[ "$activation_phase" == committed ]]; then
   rm -- "$activation_state"
-  activation_pending=0
+  activation_phase=""
 fi
 
 info "Package deploy complete"

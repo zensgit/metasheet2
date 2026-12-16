@@ -21,7 +21,7 @@ const verifyScript = fs.readFileSync(verifyScriptPath, 'utf8')
 const packageWorkflow = fs.readFileSync(packageWorkflowPath, 'utf8')
 const mainVerifyWorkflow = fs.readFileSync(mainVerifyWorkflowPath, 'utf8')
 
-test('Linux apply leaves the live tree intact on staged migration refusal and activates only after approval', { skip: process.platform === 'win32' }, (t) => {
+function linuxApplyFixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ms2-linux-migration-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const live = path.join(root, 'live')
@@ -54,7 +54,7 @@ test('Linux apply leaves the live tree intact on staged migration refusal and ac
 
   write(live, 'release.txt', 'r88-v12')
   write(live, 'config/site.txt', 'keep local settings')
-  write(live, 'app.env', 'RUN_MIGRATIONS=1\nDB_FOR_TEST=approved\n', 0o600)
+  write(live, 'app.env', 'RUN_MIGRATIONS=1\nDB_FOR_TEST=approved\nFIXTURE_INSTALLER_PID=$$\n', 0o600)
   write(live, 'apps/web/dist/index.html', 'old-ui')
   write(live, migration, 'throw new Error("old migration entrypoint invoked")')
   write(live, `${backend}/node_modules/fixture/receipt.cjs`, 'module.exports = "installed dependencies"')
@@ -77,6 +77,17 @@ const [arg, plan, direction] = process.argv.slice(2)
 if (arg === '--ledger') {
   fs.appendFileSync(process.env.FIXTURE_REPORT, 'ledger\n')
   console.log('MIGRATION_LEDGER_SHA256=' + fs.readFileSync(process.env.FIXTURE_LEDGER, 'utf8'))
+  if (process.env.FIXTURE_FAIL === 'change-plan') fs.appendFileSync(process.env.FIXTURE_PLAN, ' ')
+  if (process.env.FIXTURE_FAIL === 'ledger' ||
+      (process.env.FIXTURE_FAIL === 'recheck' && fs.readFileSync(process.env.FIXTURE_REPORT, 'utf8').includes('migration\n'))) process.exit(56)
+  process.exit(0)
+}
+function interrupt(stage) {
+  if (process.env.FIXTURE_FAIL !== stage) return
+  // The sourced fixture records the PID of the installer shell, not its migration subprocess.
+  const pid = Number(process.env.FIXTURE_INSTALLER_PID)
+  assert.ok(Number.isSafeInteger(pid) && pid > 1)
+  process.kill(pid, 'SIGKILL')
   process.exit(0)
 }
 assert.deepEqual([arg, plan, direction], ['--apply-package-plan', process.env.FIXTURE_PLAN, 'up'])
@@ -90,8 +101,18 @@ assert.equal(process.cwd(), process.env.FIXTURE_LIVE)
 assert.notEqual(__filename, path.join(process.cwd(), '${migration}'))
 assert.equal(fs.readFileSync('release.txt', 'utf8'), 'r88-v12')
 assert.equal(require('fixture/receipt.cjs'), process.env.FIXTURE_DEPS)
+interrupt('before-commit')
 fs.writeFileSync(process.env.FIXTURE_LEDGER, JSON.parse(fs.readFileSync(plan, 'utf8')).after)
+interrupt('after-commit')
+if (process.env.FIXTURE_FAIL === 'lost-response') process.exit(57)
 `)
+  write(bin, 'mv', `#!/bin/bash
+if [[ "\${!#}" == "$FIXTURE_LIVE/.metasheet-package-activation" ]]; then
+  if [[ "$FIXTURE_FAIL" == prepare && ! -f "\${!#}" ]]; then exit 54; fi
+  if [[ "$FIXTURE_FAIL" == confirm && -f "\${!#}" ]]; then exit 55; fi
+fi
+PATH="\${PATH#*:}" exec mv "$@"
+`, 0o755)
   write(bin, 'pnpm', `#!/bin/bash
 set -eu
 test "$*" = 'install --frozen-lockfile'
@@ -114,10 +135,12 @@ exit 0
   const tar = spawnSync('tar', ['-czf', archive, '-C', root, 'candidate'], { encoding: 'utf8' })
   assert.equal(tar.status, 0, tar.stderr)
 
+  const originalLedger = '0'.repeat(64)
   const upgradedLedger = 'a'.repeat(64)
+  fs.writeFileSync(ledger, originalLedger)
   const state = path.join(live, '.metasheet-package-activation')
-  function run(installDeps, stale, { resume = false, fail = '', restart = false, migration = '1', archivePath = archive } = {}) {
-    fs.writeFileSync(plan, JSON.stringify({ stale, direction: 'up', after: upgradedLedger }))
+  function run(installDeps, stale, { resume = false, fail = '', restart = false, migration = '1', archivePath = archive, after = upgradedLedger } = {}) {
+    fs.writeFileSync(plan, JSON.stringify({ stale, direction: 'up', before: originalLedger, after }))
     fs.writeFileSync(report, '')
     return spawnSync('bash', [path.join(repoRoot, ops, 'multitable-onprem-apply-package.sh'), archivePath], {
       cwd: live, encoding: 'utf8', env: {
@@ -131,23 +154,29 @@ exit 0
     })
   }
 
+  return { run, root, archive, live, baseline, backend, snapshot, write, ledger, originalLedger, upgradedLedger, report, staging, state }
+}
+
+test('Linux apply leaves the live tree intact on staged migration refusal and activates only after approval', { skip: process.platform === 'win32' }, (t) => {
+  const { run, root, archive, live, baseline, backend, snapshot, write, ledger, originalLedger, upgradedLedger, report, staging, state } = linuxApplyFixture(t)
   for (const installDeps of ['0', '1']) {
     const denied = run(installDeps, true)
     assert.equal(denied.status, 1, denied.stderr)
     assert.match(denied.stderr, /PACKAGE_MIGRATION_PLAN_CHANGED/)
     assert.deepEqual(snapshot(live), baseline)
-    assert.equal(fs.readFileSync(report, 'utf8'), installDeps === '1' ? 'preflight\nmigration\n' : 'migration\n')
+    assert.equal(fs.readFileSync(report, 'utf8'), (installDeps === '1' ? 'preflight\n' : '') + 'ledger\nmigration\nledger\n')
     assert.deepEqual(fs.readdirSync(staging), [])
   }
   const noRefresh = run('0', false)
   assert.equal(noRefresh.status, 0, noRefresh.stderr)
-  assert.equal(fs.readFileSync(report, 'utf8'), 'migration\npublish\n')
+  assert.equal(fs.readFileSync(report, 'utf8'), 'ledger\nmigration\npublish\n')
   assert.equal(fs.readFileSync(path.join(live, `${backend}/node_modules/fixture/receipt.cjs`), 'utf8'), 'module.exports = "installed dependencies"')
   // Fixture-only reset so the dependency refresh path also starts from R88 files.
+  fs.writeFileSync(ledger, originalLedger)
   write(live, 'release.txt', 'r88-v12')
   const accepted = run('1', false)
   assert.equal(accepted.status, 0, accepted.stderr)
-  assert.equal(fs.readFileSync(report, 'utf8'), 'preflight\nmigration\npublish\n')
+  assert.equal(fs.readFileSync(report, 'utf8'), 'preflight\nledger\nmigration\npublish\n')
   assert.equal(fs.readFileSync(path.join(live, 'release.txt'), 'utf8'), 'corrected-package')
   assert.equal(fs.readFileSync(path.join(live, 'new-file.txt'), 'utf8'), 'introduced by the corrected package')
   assert.deepEqual(fs.readdirSync(staging), [])
@@ -157,9 +186,10 @@ exit 0
   assert.match(unrecorded.stderr, /No committed activation state/)
 
   for (const [fail, exitCode, events] of [
-    ['deps', 52, 'preflight\nmigration\n'],
-    ['restart', 53, 'preflight\nmigration\npublish\nrestart\n'],
+    ['deps', 52, 'preflight\nledger\nmigration\n'],
+    ['restart', 53, 'preflight\nledger\nmigration\npublish\nrestart\n'],
   ]) {
+    fs.writeFileSync(ledger, originalLedger)
     write(live, 'release.txt', 'r88-v12')
     const broken = run('1', false, { fail, restart: true })
     assert.equal(broken.status, exitCode, broken.stderr)
@@ -167,7 +197,7 @@ exit 0
     assert.match(broken.stderr, /RESUME_ACTIVATION=1/)
     assert.equal(fs.readFileSync(report, 'utf8'), events)
     assert.equal(fs.readFileSync(path.join(live, 'release.txt'), 'utf8'), 'corrected-package')
-    assert.ok(fs.existsSync(state))
+    assert.match(fs.readFileSync(state, 'utf8'), /^[a-f0-9]{64}\n$/)
 
     for (const migration of ['0', '1']) {
       assert.match(run('1', false, { migration }).stderr, /Activation is incomplete/)
@@ -193,6 +223,84 @@ exit 0
     assert.equal(fs.existsSync(state), false)
     assert.deepEqual(fs.readdirSync(staging), [])
   }
+})
+
+for (const fail of ['after-commit', 'confirm', 'lost-response']) {
+  test(`Linux apply resumes an interrupted commit without replaying migrations (${fail})`, { skip: process.platform === 'win32' }, (t) => {
+    const { run, live, snapshot, baseline, ledger, upgradedLedger, report, state } = linuxApplyFixture(t)
+    const broken = run('0', false, { fail })
+    if (fail === 'after-commit') assert.equal(broken.signal, 'SIGKILL', broken.stderr)
+    else assert.equal(broken.status, fail === 'confirm' ? 55 : 57, broken.stderr)
+    assert.equal(fs.readFileSync(ledger, 'utf8'), upgradedLedger)
+    assert.ok(fs.existsSync(state), 'the approval must survive a crash before confirmation')
+    assert.deepEqual(snapshot(live).filter(([name]) => name !== path.basename(state)), baseline)
+    assert.match(run('0', false).stderr, /Activation is incomplete/)
+    assert.match(run('0', true, { resume: true }).stderr, /Activation inputs differ/)
+    assert.equal(fs.readFileSync(report, 'utf8'), '')
+
+    // A failed read printing the expected hash, or a different ledger, cannot authorize activation.
+    const pending = fs.readFileSync(state)
+    for (const readFail of ['ledger', 'change-plan', '']) {
+      if (!readFail) fs.writeFileSync(ledger, 'c'.repeat(64))
+      const refused = run('0', false, { resume: true, fail: readFail })
+      assert.notEqual(refused.status, 0)
+      assert.equal(fs.readFileSync(report, 'utf8'), 'ledger\n')
+      assert.deepEqual(fs.readFileSync(state), pending)
+    }
+    fs.writeFileSync(ledger, upgradedLedger)
+    const resumed = run('0', false, { resume: true })
+    assert.equal(resumed.status, 0, resumed.stderr)
+    assert.equal(fs.readFileSync(report, 'utf8'), 'ledger\npublish\n')
+    assert.equal(fs.existsSync(state), false)
+  })
+}
+
+test('Linux apply records approval before migration and permits a clean retry after a pre-commit interruption', { skip: process.platform === 'win32' }, (t) => {
+  const { run, live, snapshot, baseline, ledger, originalLedger, report, state } = linuxApplyFixture(t)
+  fs.writeFileSync(ledger, 'b'.repeat(64))
+  assert.match(run('0', false).stderr, /PACKAGE_MIGRATION_PLAN_CHANGED/)
+  assert.equal(fs.readFileSync(report, 'utf8'), 'ledger\n')
+  assert.deepEqual(snapshot(live), baseline)
+  fs.writeFileSync(ledger, originalLedger)
+  const denied = run('0', false, { fail: 'prepare' })
+  assert.equal(denied.status, 54, denied.stderr)
+  assert.equal(fs.readFileSync(report, 'utf8'), 'ledger\n')
+  assert.deepEqual(snapshot(live), baseline)
+  const broken = run('0', false, { fail: 'before-commit' })
+  assert.equal(broken.signal, 'SIGKILL', broken.stderr)
+  assert.equal(fs.readFileSync(ledger, 'utf8'), originalLedger)
+  assert.ok(fs.existsSync(state))
+  const refused = run('0', false, { resume: true })
+  assert.notEqual(refused.status, 0)
+  assert.match(refused.stderr, /pre-migration ledger/)
+  assert.equal(fs.readFileSync(report, 'utf8'), 'ledger\n')
+  assert.deepEqual(snapshot(live), baseline)
+  const fresh = run('0', false)
+  assert.equal(fresh.status, 0, fresh.stderr)
+  assert.equal(fs.readFileSync(report, 'utf8'), 'ledger\nmigration\npublish\n')
+})
+
+test('Linux apply keeps the pending attempt if the ledger cannot be read after a migration error', { skip: process.platform === 'win32' }, (t) => {
+  const { run, live, snapshot, baseline, report, state } = linuxApplyFixture(t)
+  const rejected = run('0', true, { fail: 'recheck' })
+  assert.equal(rejected.status, 1)
+  assert.match(rejected.stderr, /PACKAGE_MIGRATION_UNCONFIRMED/)
+  assert.ok(fs.existsSync(state))
+  assert.match(run('0', true, { resume: true }).stderr, /pre-migration ledger/)
+  assert.equal(fs.readFileSync(report, 'utf8'), 'ledger\n')
+  assert.deepEqual(snapshot(live), baseline)
+})
+
+test('Linux apply requires a confirmed success for plans with identical before and after ledgers', { skip: process.platform === 'win32' }, (t) => {
+  const { run, live, snapshot, baseline, report, originalLedger } = linuxApplyFixture(t)
+  const attempt = (options) => run('0', false, { after: originalLedger, ...options })
+  assert.equal(attempt({ fail: 'before-commit' }).signal, 'SIGKILL')
+  assert.match(attempt({ resume: true }).stderr, /pre-migration ledger/)
+  assert.equal(fs.readFileSync(report, 'utf8'), 'ledger\n')
+  assert.deepEqual(snapshot(live), baseline)
+  const retried = attempt({})
+  assert.equal(retried.status, 0, retried.stderr)
+  assert.equal(fs.readFileSync(report, 'utf8'), 'ledger\nmigration\npublish\n')
 })
 
 test('on-prem verifier requires the superseded audit migration marker', () => {
