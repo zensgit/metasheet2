@@ -77,6 +77,14 @@ it('reopens quick search after Escape with a fresh read-only listing for a publi
   expect(focusAtOpen).toEqual([true, true])
   expect(dialog.querySelector('.link')).toBeNull()
   expect(dialog.querySelector('.editor')).toBeNull()
+
+  const close = dialog.querySelector<HTMLButtonElement>('header button')!
+  expect(dialog.querySelector('.results .members')).not.toBeNull()
+  expect(close.closest('.results')).toBeNull()
+  close.click()
+  await nextTick()
+  expect(dialog.close).toHaveBeenCalledTimes(2)
+  expect(dialog.querySelector('.results')).toBeNull()
 })
 
 it.each(['page', 'quick', 'denied', 'search', 'switch'])('reserves space only during the active directory refresh (%s)', async action => {
