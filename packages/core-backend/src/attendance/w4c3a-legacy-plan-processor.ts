@@ -178,6 +178,8 @@ export async function acquireAttendanceLegacyPlanClass11V1(
   await acquireAttendanceCalculationTargetLocks(trx, identities)
 }
 
+const PLAN_EFFECTS_SAVEPOINT = 'w4c3a_legacy_plan_effects'
+
 function assembleCallbacks(
   connection: AttendanceW4TransactionClientV1,
 ): AttendanceLegacyPlanWorkerCallbacksV1<AttendanceW4TransactionClientV1> {
@@ -272,6 +274,14 @@ function assembleCallbacks(
     },
     async recheckPreconditions(trx, plan) {
       return lockAndRecheckAttendanceLegacyPlanPreconditionsV1(trx, plan)
+    },
+    // Inside the runner's SERIALIZABLE transaction. Locks taken before the savepoint
+    // (class 00/10/11, the job row) stay held after a rollback to it.
+    async openPlanEffectsSavepoint(trx) {
+      await trx.query(`SAVEPOINT ${PLAN_EFFECTS_SAVEPOINT}`, [])
+    },
+    async rollbackToPlanEffectsSavepoint(trx) {
+      await trx.query(`ROLLBACK TO SAVEPOINT ${PLAN_EFFECTS_SAVEPOINT}`, [])
     },
     async executeVerifiedPlan(trx, job, plan, registryClaim) {
       return executeAttendanceCanonicalImportPlanV1(trx, {

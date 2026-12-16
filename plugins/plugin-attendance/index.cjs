@@ -6614,6 +6614,14 @@ function formatEngineConfigError(error) {
   return { message, details }
 }
 
+// The attendance_records trigger that keeps a frozen record's zone (core migration
+// zzzz20261216190000) refuses a re-zoning write with SQLSTATE 23514 and this constraint
+// name. The core sync import host rethrows that pg error unchanged. Matched on code and
+// constraint only, never on the message text.
+function isAttendanceFrozenTimezoneGuardRefusal(error) {
+  return error?.code === '23514' && error?.constraint === 'attendance_records_frozen_timezone_guard'
+}
+
 function isDatabaseSchemaError(error) {
   if (error?.code === '42P01') return true
   if (error?.code === '42703') return true
@@ -45090,6 +45098,10 @@ module.exports = {
 	            res.status(422).json({ ok: false, error: { code: errorCode, message: errorCode } })
 	            return
 	          }
+	          if (isAttendanceFrozenTimezoneGuardRefusal(error)) {
+	            res.status(409).json({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT', message: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT' } })
+	            return
+	          }
 	          if (isDatabaseSchemaError(error)) {
 	            res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: 'Attendance tables missing' } })
 	            return
@@ -45782,6 +45794,10 @@ module.exports = {
 	          res.status(422).json({ ok: false, error: { code: errorCode, message: errorCode } })
 	          return
 	        }
+	        if (isAttendanceFrozenTimezoneGuardRefusal(error)) {
+	          res.status(409).json({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT', message: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT' } })
+	          return
+	        }
 	        if (isDatabaseSchemaError(error)) {
 	          res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: 'Attendance tables missing' } })
 	          return
@@ -46284,6 +46300,10 @@ module.exports = {
 	          }
 	          if (errorCode === 'W4C3A_IMPORT_FREEZE_INVALID') {
 	            res.status(422).json({ ok: false, error: { code: errorCode, message: errorCode } })
+	            return
+	          }
+	          if (isAttendanceFrozenTimezoneGuardRefusal(error)) {
+	            res.status(409).json({ ok: false, error: { code: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT', message: 'ATTENDANCE_TIMEZONE_FROZEN_CONTEXT_CONFLICT' } })
 	            return
 	          }
 	          logger.error('Attendance integration sync failed', error)
