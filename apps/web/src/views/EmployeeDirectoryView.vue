@@ -1,5 +1,5 @@
 <template>
-  <component :is="quickSearch ? 'section' : 'main'" class="directory" :class="{ compact: quickSearch }">
+  <component :is="quickSearch ? 'section' : 'main'" ref="panel" class="directory" :style="{ minHeight }" :class="{ compact: quickSearch, refreshing: minHeight }">
     <router-link v-if="!quickSearch" to="/home">我的应用</router-link>
     <h1 v-if="!quickSearch">内部通讯录</h1>
     <form class="filters" @submit.prevent="search">
@@ -12,8 +12,8 @@
       <button v-if="canManagePhone" type="button" class="secondary phone-default" :disabled="saving" @click="openPhone()">企业手机号设置</button>
     </form>
     <p v-if="message" role="status">{{ message }}</p>
-    <p v-if="loading" role="status">正在读取通讯录…</p>
-    <p v-else-if="readError" role="alert">{{ readError }} <button class="secondary" @click="load">重试</button></p>
+    <p v-if="loading" class="loading" role="status">正在读取通讯录…</p>
+    <p v-else-if="readError" role="alert">{{ readError }} <button class="secondary" @click="load()">重试</button></p>
     <template v-else>
       <p v-if="!members.length">没有找到符合条件的成员。</p>
       <template v-else>
@@ -79,6 +79,8 @@ function validPhone(phone: Member['phone']) {
   )
 }
 
+const panel = ref<HTMLElement>()
+const minHeight = ref('')
 const members = ref<Member[]>([])
 const departments = ref<string[]>([])
 const keyword = ref('')
@@ -122,11 +124,14 @@ let refreshAfterEdit = false
 function onQuickSearch(event: Event) {
   quickSearchOpen = (event as CustomEvent<boolean>).detail
   if (quickSearchOpen) {
+    if (!editing.value && !phoneEdit.value && members.value.length && panel.value) {
+      minHeight.value = `${panel.value.offsetHeight}px`
+    }
     for (const member of members.value) delete member.phone
   } else if (editing.value) {
     refreshAfterEdit = true
   } else if (!phoneEdit.value) {
-    void load()
+    void load(true)
   }
 }
 
@@ -148,10 +153,12 @@ async function cancelEmail() {
   emailButtons.get(id)?.focus()
 }
 
-async function load() {
+async function load(keepPosition = false) {
   refreshAfterEdit = false
   generation++
   const { current, assertSession } = directoryRequest()
+  // Keep the scroll range while stale contacts are absent from the DOM.
+  minHeight.value = keepPosition && panel.value ? `${panel.value.offsetHeight}px` : ''
   loading.value = true
   members.value = []
   canPublish.value = canManagePhone.value = false
@@ -186,7 +193,10 @@ async function load() {
   } catch {
     if (current()) readError.value = '暂时无法读取通讯录。'
   } finally {
-    if (current()) loading.value = false
+    if (current()) {
+      loading.value = false
+      if (!quickSearchOpen) minHeight.value = ''
+    }
   }
 }
 function openPhone(member?: Member) {
@@ -249,7 +259,7 @@ function syncSession() {
   saving.value = false
   search()
 }
-function focused() { syncSession(); if (!quickSearchOpen && !loading.value && !editing.value && !phoneEdit.value) void load() }
+function focused() { syncSession(); if (!quickSearchOpen && !loading.value && !editing.value && !phoneEdit.value) void load(true) }
 const unsubscribe = onAuthSessionSwitch(syncSession)
 const stopLocationSync = subscribeToLocationChanges(syncSession)
 onMounted(() => {
@@ -275,6 +285,8 @@ onUnmounted(() => {
 <style scoped>
 .directory { max-width: 70rem; margin: 0 auto; padding: clamp(16px, 4vw, 48px); color: #223047; }
 .directory.compact { padding: 0; }
+.refreshing { overflow-anchor: none; }
+.loading { position: sticky; top: 12px; }
 .directory h1 { margin: 12px 0 22px; }
 .directory a, .link { color: #2455a4; }
 .filters, nav, .editor { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
@@ -283,6 +295,7 @@ label { display: grid; gap: 6px; font-size: .9rem; }
 .filters label:first-child { flex: 1 1 14rem; }
 .filters label:nth-child(2) { flex: 0 1 12rem; }
 .filters input, .filters select, .filters button { min-width: 0; min-height: 40px; }
+.filters select { height: max(40px, calc(1.5em + 18px)); }
 input, select, button { font: inherit; padding: 8px 12px; border-radius: 6px; border: 1px solid #bdc9d6; }
 button { background: #205298; color: white; cursor: pointer; }
 .secondary { color: #28384c; background: white; }
@@ -298,7 +311,7 @@ h2 { font-size: 1.15rem; margin: 0 0 4px; }
 .phone-default { margin-left: auto; }
 @media (max-width: 560px) {
   .filters label:first-child { flex-basis: 100%; }
-  .filters label:nth-child(2) { flex: 1 1 0; }
+  .filters label:nth-child(2) { flex: 1 1 6.5em; }
   .filters .secondary { flex: 1 0 100%; margin-left: 0; }
 }
 .editor { margin-top: 12px; gap: 8px; }

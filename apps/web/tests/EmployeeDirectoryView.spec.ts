@@ -86,6 +86,45 @@ it('reopens quick search after Escape with a fresh read-only listing for a publi
   expect(dialog.querySelector('.editor')).toBeNull()
 })
 
+it.each(['page', 'quick', 'denied', 'search', 'switch'])('reserves space only during the active directory refresh (%s)', async action => {
+  let finish!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => { finish = resolve })
+  let newer!: (response: Response) => void
+  const replacement = new Promise<Response>(resolve => { newer = resolve })
+  request.mockResolvedValueOnce(card()).mockReturnValueOnce(pending).mockReturnValueOnce(replacement)
+  mount(action === 'quick')
+  await vi.waitFor(() => expect(root.querySelector('li')).toBeTruthy())
+  const panel = root.querySelector<HTMLElement>('.directory')!
+  Object.defineProperty(panel, 'offsetHeight', { value: 2400 })
+  expect(panel.style.minHeight).toBe('')
+  window.dispatchEvent(new Event('focus'))
+  await nextTick()
+  expect(panel.style.minHeight).toBe('2400px')
+  expect(root.querySelector('li')).toBeNull()
+  expect(request.mock.calls[1][0]).toBe(request.mock.calls[0][0])
+  const replaced = action === 'search' || action === 'switch'
+  if (action === 'switch') {
+    localStorage.setItem('auth_token', 'second')
+    window.dispatchEvent(new Event('storage'))
+  } else if (action === 'search') {
+    root.querySelector('form')!.dispatchEvent(new Event('submit'))
+  }
+  if (replaced) {
+    await nextTick()
+    expect(panel.style.minHeight).toBe('')
+    newer(card(false, []))
+    await vi.waitFor(() => expect(panel.textContent).toContain('没有找到符合条件的成员'))
+  }
+  finish(action === 'denied' ? Response.json({ ok: false }, { status: 403 }) : card())
+  if (replaced) await new Promise(resolve => setTimeout(resolve, 0))
+  await vi.waitFor(() => expect(panel.querySelector('[role="status"]')).toBeNull())
+  expect(panel.style.minHeight).toBe('')
+  expect(panel.querySelector('li') !== null).toBe(!replaced && action !== 'denied')
+  expect(panel.querySelector('[role="alert"]') !== null).toBe(action === 'denied')
+  expect(request).toHaveBeenCalledTimes(replaced ? 3 : 2)
+})
+
+
 it('returns to page one when the last member on page two is removed', async () => {
   const page = (items: typeof member[], total: number) => Response.json({
     ok: true, data: { canPublish: false, departments: ['装配'], items, total, pageSize: 1 },
@@ -212,6 +251,32 @@ it.each(['hidden', 'masked', 'full'] as const)('rechecks the original search aft
   expect(root.textContent?.includes('*** **** 0000')).toBe(level === 'masked')
   expect(root.querySelector('a[href^="tel:"]')?.getAttribute('href') ?? null).toBe(level === 'full' ? 'tel:' + fullNumber : null)
 })
+
+it('keeps the page height if a focus refresh finishes under quick search', async () => {
+  let finish!: (response: Response) => void
+  request.mockResolvedValueOnce(listed('full'))
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce(listed('hidden')).mockResolvedValueOnce(listed('masked'))
+  mount()
+  await vi.waitFor(() => expect(root.querySelector('a[href^="tel:"]')).toBeTruthy())
+  const page = root.querySelector<HTMLElement>('.directory')!
+  Object.defineProperty(page, 'offsetHeight', { value: 2400 })
+  window.dispatchEvent(new Event('focus'))
+  await nextTick()
+  expect(page.querySelector('li')).toBeNull()
+  const { panel, close } = openQuickSearch()
+  await vi.waitFor(() => expect(panel.querySelector('li')).toBeTruthy())
+  finish(listed('full'))
+  await vi.waitFor(() => expect(page.querySelector('li')).toBeTruthy())
+  expect(page.innerHTML).not.toContain(fullNumber)
+  expect(page.style.minHeight).toBe('2400px')
+  close()
+  await vi.waitFor(() => expect(page.textContent).toContain('*** **** 0000'))
+  expect(page.style.minHeight).toBe('')
+  expect(page.querySelector('a[href^="tel:"]')).toBeNull()
+  expect(request).toHaveBeenCalledTimes(4)
+})
+
 
 it.each(['open', 'closed'])('ignores an earlier full list arriving with quick search %s', async timing => {
   let finish!: (response: Response) => void
@@ -360,7 +425,7 @@ it('keeps same-name members distinct across search pages, preview and personal g
   await select('可见范围', 'custom')
   root.querySelector('dialog form')!.dispatchEvent(new Event('submit'))
   const options = () => root.querySelector<HTMLSelectElement>('select[aria-label="预览对象"]')!.options
-  const nextPage = () => Array.from(root.querySelectorAll('dialog button')).find(b => b.textContent === '下一页')
+  const nextPage = () => Array.from(root.querySelectorAll<HTMLButtonElement>('dialog button')).find(b => b.textContent === '下一页')
   await vi.waitFor(() => expect(nextPage()?.disabled).toBe(false))
   expect(options()[1].text).toContain('成员 ID sample')
   nextPage()!.click()
