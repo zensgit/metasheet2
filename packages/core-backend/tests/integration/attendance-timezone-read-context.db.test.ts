@@ -76,6 +76,20 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
       (SELECT count(*)::int FROM attendance_timezone_policy_audit WHERE org_id=$1) AS audit,
       (SELECT count(*)::int FROM attendance_timezone_context_companions WHERE org_id=$1) AS companions`, [live.orgId])).rows
   }
+  // The frozen-zone guard trigger refuses a re-zone of a frozen record, so a case that needs
+  // that damage manufactures it with triggers off, in its own transaction on its own client.
+  async function tamperRecordZone(recordId: string, timezone: string) {
+    const client = await live.pool.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query("SET LOCAL session_replication_role = 'replica'")
+      await client.query('UPDATE attendance_records SET timezone=$1 WHERE id=$2 AND org_id=$3', [timezone, recordId, live.orgId])
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally { client.release() }
+  }
   beforeAll(async () => {
     punchClock.setOnlinePunchInstantForTests(instant(0, 0.5))
     admin = await live.start(); employee = await live.user(false)
@@ -427,7 +441,7 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     // A genuine record/companion timezone mismatch still fails closed in both
     // formats. Only this fixture's record changes; the frozen snapshot never does.
     const recordId = records.body.data.items[0].id
-    await live.pool.query("UPDATE attendance_records SET timezone='Asia/Tokyo' WHERE id=$1 AND org_id=$2", [recordId, live.orgId])
+    await tamperRecordZone(recordId, 'Asia/Tokyo')
     try {
       for (const format of ['csv', 'json']) {
         const invalid = await get(exportPath + '&format=' + format, subject.token)
@@ -442,6 +456,59 @@ describe('readonly current, target-date calendar and stored export actual HTTP/P
     expect(rules.body.data.runtimeRule).toMatchObject({ source: 'rule', timezone: 'UTC' })
     expect(rules.body.data.resolvedAt).toBe(rules.body.data.attendanceTimeContext.resolvedForInstant)
     expect(await state()).toEqual(before)
+  })
+  it('the database refuses an UPDATE or an upsert update arm that re-zones a frozen record', async () => {
+    const subject = await live.user()
+    const frozenDay = day(-40), plainDay = day(-41)
+    punchClock.setOnlinePunchInstantForTests(instant(-40, 9))
+    const punched = await live.request('/api/attendance/punch', subject.token, { orgId: live.orgId, operationId: randomUUID(), eventType: 'check_in' })
+    expect(punched.status, punched.body.error?.code).toBe(200)
+    const frozen = (await live.pool.query(`SELECT r.id, r.timezone AS record_zone, c.timezone AS frozen_zone
+      FROM attendance_records r JOIN attendance_timezone_context_companions c ON c.record_id=r.id AND c.org_id=r.org_id
+      WHERE r.org_id=$1 AND r.user_id=$2 AND r.work_date=$3::date`, [live.orgId, subject.userId, frozenDay])).rows
+    expect(frozen).toHaveLength(1)
+    const { id: recordId, frozen_zone: frozenZone } = frozen[0]
+    expect(frozen[0].record_zone).toBe(frozenZone)
+    const otherZone = frozenZone === 'Asia/Tokyo' ? 'UTC' : 'Asia/Tokyo'
+    // A record of the same subject without a companion: its zone is not frozen.
+    const plainId = randomUUID()
+    await live.pool.query(`INSERT INTO attendance_records (id,org_id,user_id,work_date,timezone,status,is_workday)
+      VALUES ($1,$2,$3,$4::date,$5,'normal',true)`, [plainId, live.orgId, subject.userId, plainDay, frozenZone])
+    const zoneOf = async (id: string) => (await live.pool.query('SELECT timezone FROM attendance_records WHERE id=$1', [id])).rows[0].timezone
+    const refusal = { code: '23514', constraint: 'attendance_records_frozen_timezone_guard', table: 'attendance_records', schema: 'public' }
+
+    try {
+      await expect(live.pool.query('UPDATE attendance_records SET timezone=$1 WHERE id=$2', [otherZone, recordId])).rejects.toMatchObject(refusal)
+      await expect(live.pool.query(`INSERT INTO attendance_records (user_id,org_id,work_date,timezone,status,is_workday)
+        VALUES ($1,$2,$3::date,$4,'normal',true)
+        ON CONFLICT (user_id, work_date, org_id) DO UPDATE SET timezone = EXCLUDED.timezone`,
+      [subject.userId, live.orgId, frozenDay, otherZone])).rejects.toMatchObject(refusal)
+      expect(await zoneOf(recordId)).toBe(frozenZone)
+      // A repair back to the companion zone passes: the trigger fires (the zone changes) and accepts it.
+      await tamperRecordZone(recordId, otherZone)
+      expect(await zoneOf(recordId)).toBe(otherZone)
+      // The trigger fires only when the zone changes: another column of this diverged record still writes.
+      await expect(live.pool.query('UPDATE attendance_records SET work_minutes=work_minutes WHERE id=$1', [recordId])).resolves.toMatchObject({ rowCount: 1 })
+      expect(await zoneOf(recordId)).toBe(otherZone)
+      await expect(live.pool.query('UPDATE attendance_records SET timezone=$1 WHERE id=$2', [frozenZone, recordId])).resolves.toMatchObject({ rowCount: 1 })
+      // Writing the same zone and writing other columns pass.
+      await expect(live.pool.query('UPDATE attendance_records SET timezone=$1, updated_at=now() WHERE id=$2', [frozenZone, recordId])).resolves.toMatchObject({ rowCount: 1 })
+      await expect(live.pool.query('UPDATE attendance_records SET work_minutes=work_minutes WHERE id=$1', [recordId])).resolves.toMatchObject({ rowCount: 1 })
+      // A record without a companion can still be re-zoned.
+      await expect(live.pool.query('UPDATE attendance_records SET timezone=$1 WHERE id=$2', [otherZone, plainId])).resolves.toMatchObject({ rowCount: 1 })
+      expect(await zoneOf(recordId)).toBe(frozenZone)
+      expect(await zoneOf(plainId)).toBe(otherZone)
+    } finally {
+      // Without the guard the first statement re-zones the frozen day; put both days back so
+      // later org-wide calendar cases do not inherit a zone this case wrote.
+      if (await zoneOf(recordId) !== frozenZone) await tamperRecordZone(recordId, frozenZone)
+      await live.pool.query('UPDATE attendance_records SET timezone=$1 WHERE id=$2', [frozenZone, plainId])
+    }
+    // Checked last, so a missing trigger shows as the refusals above failing first. tgtype 19 is
+    // ROW (1) | BEFORE (2) | UPDATE (16); an empty tgattr means no UPDATE OF column list.
+    const trigger = (await live.pool.query(`SELECT t.tgenabled, t.tgtype, t.tgattr::text AS tgattr FROM pg_trigger t
+      WHERE t.tgrelid='public.attendance_records'::regclass AND t.tgname='trg_attendance_records_zz_frozen_timezone_guard'`)).rows
+    expect(trigger).toEqual([{ tgenabled: 'O', tgtype: 19, tgattr: '' }])
   })
   it('an actual optional-source SQL failure is a values-free 503, never an OFF fallback', async () => {
     const before = await state()
