@@ -587,6 +587,8 @@ npx vitest run \
   tests/elearning-client.spec.ts \
   tests/elearning-app-client.spec.ts \
   tests/elearning-app-installation-section.spec.ts \
+  tests/elearning-gradebook.spec.ts \
+  tests/elearning-shared-grade-table.spec.ts \
   tests/elearning-analytics-admin.spec.ts \
   tests/elearning-analytics-client.spec.ts \
   tests/elearning-analytics-period.spec.ts \

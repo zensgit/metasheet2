@@ -9361,6 +9361,86 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/services/elearning-grade-sharing.ts",
+      "symbol": "manageGradeMembers",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "f5e708d034ac852c59f522d88a14b1be00e1c84a680e3372a950da8464e18fbd",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-grade-sharing.ts",
+      "symbol": "audit",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "da9cf1df331fa21049fb812ae4b87cf5d736fe389b5dc7155373917c872ac891",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-grade-sharing.ts",
+      "symbol": "audit",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "fdc68f20df6a89cb9cda2a3c26e9188c6d4f17a81bbc5d9243f9cb686b659552",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-grade-workspace.ts",
+      "symbol": "audit",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "6db7294a794c73bf813b859391188c572261f093a494653d7d12f29e687268d1",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-grade-workspace.ts",
+      "symbol": "audit",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "e61af7431fe4ba9aec4a595ff21c6fdd24e58a6f6c04d4977f21af95dfc2d62d",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-gradebook.ts",
+      "symbol": "readElearningGradebook",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "f2347d7454c605a4be76a89797473a238702ea3554db5b048099878b1c7a2991",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-gradebook.ts",
+      "symbol": "audit",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "536079d26a22efa5139b5db50cbf9440e6f886b09bcd1e726e822d83730d3318",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-gradebook.ts",
+      "symbol": "audit",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "c9ba0bcd68df143144b6d9d0bc3acb1e5747168153382ca1aae5031aabcbd183",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-gradebook.ts",
+      "symbol": "audit",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 2,
+      "sha256": "ed72e08f11f11e83031785b06d949efadcf9c923adfec205ffa9c2e730732e21",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/elearning-gradebook.ts",
+      "symbol": "audit",
+      "category": "audit-sql-text",
+      "ordinal": 2,
+      "sha256": "d731fd503ab483bd1b48337eb72e53469185519bd151aa95a5c2bb765120230d",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/services/elearning-media-runtime.ts",
       "symbol": "bootElearningMediaRuntime",
       "category": "warning-or-error",
