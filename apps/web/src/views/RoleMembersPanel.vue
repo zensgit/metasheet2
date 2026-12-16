@@ -50,6 +50,7 @@
       <div class="role-members__actions">
         <button
           class="role-members__add"
+          ref="addButton"
           data-role-member-add
           type="button"
           :disabled="memberActionDisabled"
@@ -59,6 +60,7 @@
         </button>
         <button
           class="role-members__remove"
+          ref="removeButton"
           data-role-member-remove
           type="button"
           :disabled="memberActionDisabled"
@@ -145,7 +147,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useAdminAuthorizationOperation } from '../composables/useAdminAuthorizationOperation'
 import type { AdminAuthorizationOperationPhase } from '../composables/useAdminAuthorizationOperation'
 import { useAuth } from '../composables/useAuth'
@@ -216,6 +218,8 @@ const phrase = ref('')
 const writeBusy = ref(false)
 const submitting = ref(false)
 const dialogVisible = ref(false)
+const addButton = ref<HTMLButtonElement | null>(null)
+const removeButton = ref<HTMLButtonElement | null>(null)
 const accessGeneration = ref(0)
 const epoch = ref(0)
 const frozenHeldRoleIds = ref<string[]>([])
@@ -702,7 +706,15 @@ function cancelAuthorization(): void {
     || phase === 'unverified_no_read'
     || phase === 'committing'
   ) return
+  // The access read disables the opener before the dialog can remember it.
+  const trigger = authorizationDraft.value?.kind === 'assign-role' ? addButton.value : removeButton.value
+  const token = epoch.value
+  const userId = selectedUserId.value
+  const roleId = props.roleId
   closePendingAuthorization()
+  void nextTick(() => {
+    if (contextStill(token, userId, roleId) && !memberActionDisabled.value) trigger?.focus()
+  })
 }
 
 function dismissAuthorization(): void {
