@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { createApp, nextTick, ref, type App, type Ref } from 'vue'
+import { createApp, h, nextTick, ref, type App, type Ref } from 'vue'
 import UserManagementView from '../src/views/UserManagementView.vue'
 import { orgOptionLabelsKey } from '../src/composables/useOrgOptionLabel'
 import { useLocale } from '../src/composables/useLocale'
@@ -1784,6 +1784,131 @@ describe('UserManagementView', () => {
       registerRouterLink(app)
       app.mount(container!)
       await flushUi(20)
+    })
+
+    it.each(['success', 'rejected', 'offline', 'lost receipt', 'delayed receipt', 'remount', 'leave', 'different session'])('waits for the original profile write before returning to that member (%s)', async scenario => {
+      const mounted = ref(true)
+      const original = localStorage.getItem('auth_token')!
+      onTestFinished(() => localStorage.setItem('auth_token', original))
+      if (scenario === 'remount') {
+        app!.unmount()
+        app = createApp({ render: () => mounted.value ? h(UserManagementView) : null })
+        registerRouterLink(app)
+        app.mount(container!)
+        await flushUi(20)
+      }
+      const base = createApiImplementation(callLog)
+      let finish!: () => void
+      let attempts = 0
+      apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+        if (String(input).endsWith('/profile') && ++attempts === 1) {
+          const committed = scenario.endsWith('receipt') ? await base(input, init) : null
+          await new Promise<void>(resolve => { finish = resolve })
+          if (scenario === 'offline' || scenario === 'lost receipt') throw new Error('offline')
+          if (committed) return committed
+          if (scenario === 'rejected') return createJsonResponse({ ok: false }, 503)
+        }
+        return base(input, init)
+      })
+      const button = await edit('Alpha', 'First')
+      button.click()
+      await flushUi()
+      onTestFinished(() => finish?.())
+      expect(attempts).toBe(1)
+      const close = () => container!.querySelector<HTMLButtonElement>('.user-admin__detail-close')!.click()
+      if (scenario === 'remount') {
+        mounted.value = false
+        await nextTick()
+        expect(container!.querySelector('.user-admin__panel--detail')).toBeNull()
+        mounted.value = true
+        await flushUi(20)
+      } else {
+        close()
+        expect((await edit('Bravo', 'Other')).disabled).toBe(false)
+        close()
+      }
+      const reads = () => callLog.filter(url => url === '/api/admin/users/user-1/access').length
+      const before = reads()
+      if (scenario === 'different session') localStorage.setItem('auth_token', 'another-test-admin')
+      findUserRow(container!, 'Alpha').querySelector<HTMLButtonElement>('button.user-admin__user-body')!.click()
+      await flushUi(20)
+      try {
+        if (scenario === 'different session') {
+          expect(reads()).toBe(before + 1)
+          expect(disabledCount()).toBe(0)
+        } else {
+          expect(reads()).toBe(before)
+          expect(job()).toBeNull()
+          expect(container!.textContent).toContain('正在等待资料保存完成')
+          if (scenario === 'leave') {
+            close()
+            await edit('Bravo', 'New draft')
+          }
+        }
+      } finally {
+        finish()
+        await flushUi(30)
+      }
+      expect(attempts).toBe(1)
+      if (scenario === 'leave') {
+        expect(reads()).toBe(before)
+        expect(job().value).toBe('New draft')
+        return
+      }
+      expect(reads()).toBe(before + 1)
+      expect(job().value).toBe(['success', 'remount', 'delayed receipt', 'lost receipt'].includes(scenario) ? 'First' : '')
+      expect(disabledCount()).toBe(0)
+      expect(container!.textContent).not.toContain('正在等待资料保存完成')
+      if (['offline', 'lost receipt', 'rejected'].includes(scenario)) {
+        job().value = 'Retry'
+        job().dispatchEvent(new Event('input', { bubbles: true }))
+        await flushUi()
+        findButtonByText(container!, '保存资料').click()
+        await waitForCondition(() => container!.textContent!.includes('用户资料已更新'))
+        expect(attempts).toBe(2)
+        expect(job().value).toBe('Retry')
+      }
+    })
+
+    it.each(['filtered', 'switched', 'late error'])('checks the list before reopening the saved member (%s)', async scenario => {
+      const base = createApiImplementation(callLog)
+      let finish!: () => void
+      let refresh!: () => void
+      apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+        if (String(input).endsWith('/profile')) await new Promise<void>(resolve => { finish = resolve })
+        if (String(input).startsWith('/api/admin/users?')) {
+          await new Promise<void>(resolve => { refresh = resolve })
+          if (scenario === 'late error') throw new Error('Old profile list')
+          return createJsonResponse({ ok: true, data: { items: [], total: 0 } })
+        }
+        return base(input, init)
+      })
+      const original = localStorage.getItem('auth_token')!
+      onTestFinished(() => {
+        finish?.()
+        refresh?.()
+        localStorage.setItem('auth_token', original)
+      })
+      const button = await edit('Alpha', 'First')
+      button.click()
+      await flushUi()
+      const close = () => container!.querySelector<HTMLButtonElement>('.user-admin__detail-close')!.click()
+      close()
+      await openListedUser(container!, 'Bravo')
+      close()
+      findUserRow(container!, 'Alpha').querySelector<HTMLButtonElement>('button.user-admin__user-body')!.click()
+      finish()
+      await waitForCondition(() => !!refresh)
+      const exposed = !!job()
+      const rows = () => container!.querySelectorAll('button.user-admin__user-body').length
+      const originalCount = rows()
+      if (scenario !== 'filtered') localStorage.setItem('auth_token', 'new-test-admin')
+      refresh()
+      await flushUi(30)
+      expect(container!.textContent).not.toContain('Old profile list')
+      expect(rows()).toBe(scenario === 'filtered' ? 0 : originalCount)
+      expect(exposed).toBe(false)
+      expect(job()).toBeNull()
     })
 
     it.each([200, 503])('keeps the next member locked when a previous receipt arrives (%s)', async status => {

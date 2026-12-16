@@ -1484,6 +1484,12 @@
 
         </template>
 
+        <div v-else-if="waitingForProfile && memberTokenCurrent(waitingForProfile)" class="user-admin__section">
+          <div class="user-admin__section-head">
+            <p class="user-admin__hint" role="status">正在等待资料保存完成…</p>
+            <button class="user-admin__button user-admin__button--secondary user-admin__detail-close" type="button" @click="closeUserDetail()">关闭</button>
+          </div>
+        </div>
         <div v-else-if="selectedUserId" class="user-admin__empty" data-testid="user-access-unread">
           该用户的访问快照未读，不能把上一名用户的角色或空列表当作当前状态。
         </div>
@@ -1512,6 +1518,7 @@
 </template>
 
 <script setup lang="ts">
+import { useProfileWrites } from '../composables/useProfileWrites'
 import MemberAdmissionListFilter from '../components/MemberAdmissionListFilter.vue'
 import {
   buildImportTemplateCsv, normalizeImportRows, USER_IMPORT_HEADERS,
@@ -3073,6 +3080,8 @@ let busyToken: MemberToken | null = null
 
 type MemberToken = { userId: string; generation: number }
 
+const profileWrites = useProfileWrites()
+const waitingForProfile = shallowRef<MemberToken | null>(null)
 const profileSaveToken = shallowRef<MemberToken | null>(null)
 const userProfileSavePending = computed(() => profileSaveToken.value !== null && memberTokenCurrent(profileSaveToken.value))
 
@@ -4022,9 +4031,11 @@ function finishMemberRead(creation: InviteCreation | undefined, release: () => v
   }
 }
 
-async function loadUsers(creation?: InviteCreation, profileToken?: MemberToken): Promise<void> {
+async function loadUsers(creation?: InviteCreation, profileToken?: MemberToken & { sameSession: () => boolean }): Promise<void> {
   if (!inviteReadbackCurrent(creation)) return
   const generation = ++userListGeneration
+  const current = () => generation === userListGeneration && inviteReadbackCurrent(creation)
+    && (!profileToken || (!inviteDisposed && profileToken.sameSession()))
   loading.value = true
   const finish = finishMemberRead(creation, () => {
     if (generation === userListGeneration) loading.value = false
@@ -4033,7 +4044,7 @@ async function loadUsers(creation?: InviteCreation, profileToken?: MemberToken):
     const params = buildUserListParams(page.value, pageSize, true)
     const response = await fetchMemberRead(`/api/admin/users?${params.toString()}`, creation)
     const payload = await readJson(response)
-    if (generation !== userListGeneration || !inviteReadbackCurrent(creation)) return
+    if (!current()) return
     if (!response.ok || payload.ok !== true) {
       throw new Error(displayedApiError(payload, '加载用户失败'))
     }
@@ -4079,7 +4090,7 @@ async function loadUsers(creation?: InviteCreation, profileToken?: MemberToken):
       clearStaleUserSelection()
     }
   } catch (error) {
-    if (generation !== userListGeneration || !inviteReadbackCurrent(creation) || (profileToken && !memberTokenCurrent(profileToken))) return
+    if (!current() || (profileToken && !memberTokenCurrent(profileToken))) return
     if (admissionFilterNamespace.value && admissionFilterStatus.value) {
       users.value = []
       userTotal.value = 0
@@ -4254,9 +4265,18 @@ async function selectUser(userId: string): Promise<void> {
   access.value = null
   selectedUserId.value = userId
   const token = currentMemberToken()
+  const pending = profileWrites.pending(userId)
+  const current = () => !inviteDisposed && memberTokenCurrent(token) && (!pending || pending.sameSession())
   try {
+    if (pending) {
+      waitingForProfile.value = token
+      await pending.done
+      if (!current()) return
+      await loadUsers(undefined, { ...token, sameSession: pending.sameSession })
+      if (!current()) return
+    }
     const snapshot = await fetchUserAccessOrThrow(userId)
-    if (!memberTokenCurrent(token)) return
+    if (!current()) return
     if (!assignAccessSnapshot(token, snapshot)) {
       setMemberStatus(token, '用户访问快照与当前选择不一致，未覆盖角色状态', 'error')
       return
@@ -4268,12 +4288,14 @@ async function selectUser(userId: string): Promise<void> {
       }
       appliedUserNavigationKey.value = navigationKey
     }
-    if (!memberTokenCurrent(token)) return
+    if (!current()) return
     await Promise.all([loadInviteRecords(userId), loadUserSessions(userId), loadDingTalkAccess(userId), loadMemberAdmission(userId)])
   } catch (error) {
-    if (!memberTokenCurrent(token)) return
+    if (!current()) return
     access.value = null
     setMemberStatus(token, error instanceof Error ? error.message : '加载用户权限失败', 'error')
+  } finally {
+    if (waitingForProfile.value === token) waitingForProfile.value = null
   }
 }
 
@@ -5796,6 +5818,11 @@ async function saveUserProfile(): Promise<void> {
     return
   }
   const token = currentMemberToken()
+  const session = captureInviteSession()
+  const sameSession = () => sameInviteSession(session, captureInviteSession())
+  const current = () => !inviteDisposed && memberTokenCurrent(token) && sameSession()
+  const finish = profileWrites.begin(token.userId, sameSession)
+  if (!finish) return
   profileSaveToken.value = token
   claimMemberBusy(token)
   // Snapshot the mobile we believed the server held when we rendered the
@@ -5818,13 +5845,13 @@ async function saveUserProfile(): Promise<void> {
       }),
     })
     const payload = await readJson(response)
-    if (!memberTokenCurrent(token)) return
+    if (!current()) return
     if (response.status === 409) {
       const errorCode = (payload.error as Record<string, unknown> | undefined)?.code
       if (errorCode === 'PROFILE_MOBILE_CONFLICT') {
         try {
           const latestAccess = await fetchUserAccessOrThrow(baselineUserId)
-          if (!memberTokenCurrent(token)) return
+          if (!current()) return
           if (!assignAccessSnapshot(token, latestAccess)) {
             setMemberStatus(token, '用户手机号已被其他操作更新，请刷新后重试', 'error')
             return
@@ -5836,7 +5863,7 @@ async function saveUserProfile(): Promise<void> {
           // If the refresh itself failed we must not advertise a stale value
           // as the "latest" — it would mislead the admin about what the
           // backend currently holds.
-          if (!memberTokenCurrent(token)) return
+          if (!current()) return
           setMemberStatus(token, '用户手机号已被其他操作更新，请刷新后重试', 'error')
         }
         return
@@ -5850,13 +5877,14 @@ async function saveUserProfile(): Promise<void> {
       setMemberStatus(token, '更新用户资料失败', 'error')
       return
     }
-    await loadUsers(undefined, token)
-    if (!memberTokenCurrent(token)) return
+    await loadUsers(undefined, { ...token, sameSession })
+    if (!current()) return
     setMemberStatus(token, '用户资料已更新')
   } catch (error) {
-    if (!memberTokenCurrent(token)) return
+    if (!current()) return
     setMemberStatus(token, error instanceof Error ? error.message : '更新用户资料失败', 'error')
   } finally {
+    finish()
     if (profileSaveToken.value === token) profileSaveToken.value = null
     releaseMemberBusy(token)
   }
