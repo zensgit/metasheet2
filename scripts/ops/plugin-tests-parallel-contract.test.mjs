@@ -547,6 +547,13 @@ function assertParallelWorkflow(doc) {
         const adminConfigAddition = '  tests/integration/attendance-admin-config-session-org.db.test.ts \\\n'
         assert.equal(step.run.split(adminConfigAddition).length - 1, 1, 'Admin config session-org DB suite must run exactly once')
         assert.ok(step.run.includes(reportAddition + adminConfigAddition), 'Keep the admin config suite right after report')
+        // AOI-13 (attendance org isolation): explicit additive suite. The mirror read fence real-DB suite runs
+        // whole-file right after the admin config suite; the frozen original command is otherwise preserved
+        // byte-for-byte.
+        const mirrorFenceAddition = '  tests/integration/attendance-mirror-fence-session-org.db.test.ts \\\n'
+        assert.equal(step.run.split(mirrorFenceAddition).length - 1, 1, 'Mirror fence session-org DB suite must run exactly once')
+        assert.ok(step.run.includes(adminConfigAddition + mirrorFenceAddition), 'Keep the mirror fence suite right after admin config')
+        step.run = step.run.replace(mirrorFenceAddition, '')
         step.run = step.run.replace(adminConfigAddition, '')
         step.run = step.run.replace(reportAddition, '')
         step.run = step.run.replace(selfServiceAddition, '')
@@ -764,6 +771,7 @@ for (const [file, predecessor] of [
   ['tests/integration/attendance-self-service-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
   ['tests/integration/attendance-report-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
   ['tests/integration/attendance-admin-config-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
+  ['tests/integration/attendance-mirror-fence-session-org.db.test.ts', 'tests/integration/attendance-punch-org-resolution.db.test.ts'],
   ['tests/integration/attendance-timezone-display-browser.db.test.ts', 'tests/integration/attendance-multitimezone-browser.db.test.ts'],
 ]) {
   test(`${file} wiring rejects omissions, duplicates, relocation, wrong lanes and unknown additions`, () => {
