@@ -13,6 +13,7 @@ import { up as w4c3aUp } from '../../src/db/migrations/zzzz20260730120000_w4c3a_
 import { up as rollbackUp } from '../../src/db/migrations/zzzz20260731120000_w4c3a_import_rollback_foundation'
 import { up as timezoneCompanionsUp } from '../../src/db/migrations/zzzz20261012120000_create_attendance_timezone_context_companions'
 import { up as frozenTimezoneGuardUp } from '../../src/db/migrations/zzzz20261216190000_attendance_records_frozen_timezone_guard'
+import { createAttendanceLegacyPlanCommitConnectionV1 } from '../../src/attendance/w4c3a-legacy-plan-commit-connection'
 import { createAttendanceLegacyPlanProcessorV1 } from '../../src/attendance/w4c3a-legacy-plan-processor'
 import { createAttendanceLegacyPlanReservationHostV1 } from '../../src/attendance/w4c3a-legacy-plan-reservation-host'
 import {
@@ -1114,9 +1115,13 @@ describeIfDatabase('W4C-3a P06 sync import host (fresh PostgreSQL)', () => {
           groupWarnings: _groupWarnings,
           ...syncInput
         } = hostInput({ ...fixture, batchId, strategy: 'values' })
+        // The same connection the production port hands both hosts (index.ts).
         const connection = async () => {
           const client = await pool.connect()
-          return { client, release: () => client.release() }
+          return {
+            client: createAttendanceLegacyPlanCommitConnectionV1(client),
+            release: (error?: Error) => client.release(error),
+          }
         }
         const reserved = await createAttendanceLegacyPlanReservationHostV1({ acquireConnection: connection })
           .reserveLegacyImportPlanV1({ ...syncInput, legacyInputFingerprint: 'e'.repeat(64) })
