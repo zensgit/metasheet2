@@ -108,10 +108,17 @@ const PLAIN = 'sht_aoi13_' + randomBytes(6).toString('hex')
 const UNREGISTERED = derivedShapeId()
 const OTHER_PLUGIN = derivedShapeId()
 const NOT_MIRRORS = [PLAIN, UNREGISTERED, OTHER_PLUGIN]
-/** Malformed rows of the mirror plugin. */
+/**
+ * Malformed rows of the mirror plugin, both under organization C's project. Each one fails exactly ONE check of
+ * the classification, so each check is decided on its own:
+ *   - BROKEN names a known object, at a sheet id its project and object do not derive;
+ *   - UNKNOWN_OBJECT sits at the very id its project and object derive (set once organization C exists), and
+ *     only its object id is not one of the plugin's.
+ */
 const BROKEN = derivedShapeId()
-const UNKNOWN_OBJECT = derivedShapeId()
-const MALFORMED = [BROKEN, UNKNOWN_OBJECT]
+const UNKNOWN_OBJECT_ID = 'attendance_report_unknown_object'
+let UNKNOWN_OBJECT = ''
+let MALFORMED: string[] = []
 
 const projectOf = (orgId: string) => orgId + ':attendance'
 const sheetOf = (orgId: string, object: MirrorObject) => getObjectSheetId(projectOf(orgId), OBJECTS[object])
@@ -352,8 +359,10 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
     // Organization C has no mirror of its own, so these two rows meet no (project, object) uniqueness.
     await seedSheet(BROKEN, 'registry row deriving another id')
     await register(BROKEN, projectOf(memberC.orgId), OBJECTS.records, MIRROR_PLUGIN)
+    UNKNOWN_OBJECT = getObjectSheetId(projectOf(memberC.orgId), UNKNOWN_OBJECT_ID)
+    MALFORMED = [BROKEN, UNKNOWN_OBJECT]
     await seedSheet(UNKNOWN_OBJECT, 'registry row with an unknown object')
-    await register(UNKNOWN_OBJECT, projectOf(memberC.orgId), 'attendance_report_unknown_object', MIRROR_PLUGIN)
+    await register(UNKNOWN_OBJECT, projectOf(memberC.orgId), UNKNOWN_OBJECT_ID, MIRROR_PLUGIN)
   }, 420_000)
 
   afterAll(async () => {
@@ -373,13 +382,8 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
 
   describe('enforcement on', () => {
     beforeAll(async () => {
+      // Nothing of a mirror is touched here: an own-organization refusal must turn D1 red, not this hook.
       await activate(true)
-      // B's own member comments on B's own mirror row, under enforcement: the candidate for the inbox cases.
-      const comment = await http('/api/comments', memberB.token, {
-        method: 'POST', body: { spreadsheetId: mirrorB.records, rowId: mirrorB.rowId, content: 'synthetic comment' },
-      })
-      expect(comment.status, JSON.stringify(comment.body)).toBe(201)
-      commentId = String(comment.body.data.comment.id)
     }, 60_000)
 
     it('D0 control: the plugin registered every mirror under its own name and at the derived sheet id', async () => {
@@ -404,7 +408,7 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
       expect(new Set([...mirrorA.all, ...mirrorB.all]).size).toBe(6)
     })
 
-    it('D1 each member reads and edits the mirror of its own organization, and the cleaning review list loads', async () => {
+    it('D1 each member reads, edits and comments on the mirror of its own organization, and the cleaning review list loads', async () => {
       await expectReadable(mirrorA.records, memberA.token, 'member A, own records mirror')
       for (const sheetId of mirrorB.all) {
         const list = await recordsOf(sheetId, memberB.token)
@@ -438,6 +442,14 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
       expect(proposals.body.data.records[0].id).toBe(mirrorB.rowId)
       expect(proposals.body.data.records[0].data[requested]).toBe(true)
       expect(proposals.body.data.records[0].data[reason]).toBe('synthetic correction')
+
+      // B's own member comments on B's own mirror row, under enforcement: the candidate for the inbox cases.
+      const comment = await http('/api/comments', memberB.token, {
+        method: 'POST', body: { spreadsheetId: mirrorB.records, rowId: mirrorB.rowId, content: 'synthetic comment' },
+      })
+      expect(comment.status, JSON.stringify(comment.body)).toBe(201)
+      commentId = String(comment.body.data.comment.id)
+      expect(commentId).not.toBe('')
     }, 60_000)
 
     it('D2 a member of another organization cannot read, list, edit or comment on the mirror', async () => {
@@ -547,6 +559,20 @@ describe('AOI-13 attendance mirror read fence through HTTP and PostgreSQL', () =
     })
 
     it('D7 a malformed registry row of the plugin leaves its sheet unreadable for everyone', async () => {
+      // Control: each row fails one check only. The first is not at the id its project and object derive; the
+      // second is, and its object id is the only thing wrong with it.
+      expect(MALFORMED).toEqual([BROKEN, UNKNOWN_OBJECT])
+      expect(BROKEN).not.toBe(sheetOf(memberC.orgId, 'records'))
+      expect(UNKNOWN_OBJECT).toBe(getObjectSheetId(projectOf(memberC.orgId), UNKNOWN_OBJECT_ID))
+      expect(Object.values(OBJECTS)).not.toContain(UNKNOWN_OBJECT_ID)
+      const rows = await query(
+        'SELECT sheet_id, project_id, object_id, plugin_name FROM plugin_multitable_object_registry WHERE sheet_id = ANY($1::text[]) ORDER BY object_id',
+        [MALFORMED],
+      )
+      expect(rows.rows).toEqual([
+        { sheet_id: BROKEN, project_id: projectOf(memberC.orgId), object_id: OBJECTS.records, plugin_name: MIRROR_PLUGIN },
+        { sheet_id: UNKNOWN_OBJECT, project_id: projectOf(memberC.orgId), object_id: UNKNOWN_OBJECT_ID, plugin_name: MIRROR_PLUGIN },
+      ])
       for (const sheetId of MALFORMED) {
         // The organization named in the row, the other organizations, and both administrators.
         for (const actor of [memberC, memberA, memberB, adminA, adminB]) {
