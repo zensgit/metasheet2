@@ -422,6 +422,41 @@ it('locks the email draft and competing editors while publishing a work email', 
   expect(root.textContent).toContain('工作邮箱已更新')
 })
 
+it('returns to an invalid number before preview and clears its message when corrected', async () => {
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply(settings)).mockResolvedValueOnce(reply(impact))
+  manage()
+  await vi.waitFor(() => expect(button('管理手机号')).toBeTruthy())
+  button('管理手机号').click()
+  await vi.waitFor(() => expect(button('预览影响')).toBeTruthy())
+  await select('号码操作', 'publish')
+  const phone = root.querySelector<HTMLInputElement>('input[type=tel]')!
+  phone.value = '123456'
+  phone.dispatchEvent(new Event('input'))
+  const preview = button('预览影响')
+  preview.focus()
+  preview.click()
+  await nextTick()
+  const alert = root.querySelector('dialog [role=alert]')!
+  expect(alert.textContent).toBe('请输入 7 至 15 位数字，可在开头添加 + 号。')
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(document.activeElement).toBe(phone)
+  expect(phone.getAttribute('aria-invalid')).toBe('true')
+  expect(document.getElementById(phone.getAttribute('aria-describedby')!)).toBe(alert)
+
+  phone.value = '+10000000000'
+  phone.dispatchEvent(new Event('input'))
+  await nextTick()
+  expect(root.querySelector('dialog [role=alert]')).toBeNull()
+  expect(phone.hasAttribute('aria-invalid')).toBe(false)
+  expect(phone.hasAttribute('aria-describedby')).toBe(false)
+  preview.click()
+  await vi.waitFor(() => expect(button('确认保存')).toBeTruthy())
+  expect(document.activeElement).toBe(root.querySelector('.preview h3'))
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
 it('binds personal publishing to the preview and refetches the cards after saving', async () => {
   request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply(settings))
     .mockResolvedValueOnce(reply({ ...impact, viewerLevel: 'full' }))
@@ -766,6 +801,8 @@ it('requires reselecting a returning role member independently in every previous
 })
 
 it('requires a separate confirmation for each preview that renews role access', async () => {
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
   const group = { owner: { kind: 'all' }, viewers: [{ kind: 'role', id: 'lead', members: ['a'], level: 'full' }], other: 'hidden' }
   const preview = { ...groupImpact, reconfirm: 2 }
   request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply({ ...groupSettings, groups: [group] }))
@@ -778,6 +815,7 @@ it('requires a separate confirmation for each preview that renews role access', 
     button('预览影响').click()
     await vi.waitFor(() => expect(button('确认保存')).toBeTruthy())
     expect(root.querySelector('.preview')?.textContent).toContain('有 2 项角色授权需要重新确认')
+    expect(document.activeElement).toBe(root.querySelector('.preview h3'))
     const acknowledge = root.querySelector<HTMLInputElement>('.preview input[type="checkbox"]')!
     expect(acknowledge.checked).toBe(false)
     expect(button('确认保存').disabled).toBe(true)

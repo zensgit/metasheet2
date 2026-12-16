@@ -24,9 +24,11 @@
                 <option v-if="settings.published" value="withdraw">撤下号码</option>
               </select>
               <input
-                v-if="action === 'publish'" v-model.trim="phone" type="tel" aria-label="通讯录手机号" maxlength="16"
+                v-if="action === 'publish'" ref="phoneInput" v-model.trim="phone" type="tel" aria-label="通讯录手机号" maxlength="16"
+                :aria-invalid="phoneError ? 'true' : undefined" :aria-describedby="phoneError ? 'phone-error' : undefined"
                 placeholder="输入 7 至 15 位号码" autocomplete="off">
             </div>
+            <p v-if="phoneError" id="phone-error" role="alert" class="warning">{{ phoneError }}</p>
             <p>{{ action === 'withdraw' ? '撤下后，所有人的名片视图都将隐藏此号码。' : '仅用于当前组织。不会同步登录手机号，也不会在这里回显已公布的号码。' }}</p>
           </section>
           <section>
@@ -88,7 +90,7 @@
         </section>
       </fieldset>
       <section v-if="preview" class="preview" role="status">
-        <h3>保存后{{ member ? '的可见人数' : '的可见人次' }}</h3>
+        <h3 ref="previewTitle" tabindex="-1">保存后{{ member ? '的可见人数' : '的可见人次' }}</h3>
         <div class="counts"><span v-for="(label, level) in levels" :key="level">{{ label }} <b>{{ preview[level] }}</b></span></div>
         <p v-if="preview.conflicts" class="warning">规则冲突 {{ preview.conflicts }} 人次，按更严格的方式显示。</p>
         <p v-if="preview.empty" class="warning">空交集 {{ preview.empty }} 张名片，规则叠加后无人可见。</p>
@@ -138,6 +140,10 @@ const rule = ref<Rule>({ other: 'hidden', viewers: [] })
 const scope = ref<'inherit' | 'custom'>('inherit')
 const action = ref<'keep' | 'publish' | 'withdraw'>('keep')
 const phone = ref('')
+const phoneInput = ref<HTMLInputElement>()
+const phoneError = ref('')
+const previewTitle = ref<HTMLElement>()
+watch([phone, action], () => { phoneError.value = '' }, { flush: 'sync' })
 const viewerId = ref('')
 const viewerSummary = ref<HTMLElement>()
 watch(viewerId, () => viewerSummary.value?.scrollIntoView?.({ block: 'nearest' }), { flush: 'post' })
@@ -232,7 +238,11 @@ async function search(next: number) {
 async function submit(method: 'POST' | 'PUT') {
   if (busy.value || !settings.value || groupEditor.value?.invalid || (method === 'PUT' && !approved.value)) return
   if (action.value === 'publish' && !/^\+?[0-9]{7,15}$/.test(phone.value)) {
-    error.value = '请输入 7 至 15 位数字，可在开头添加 + 号。'
+    error.value = ''
+    phoneError.value = '请输入 7 至 15 位数字，可在开头添加 + 号。'
+    await nextTick()
+    phoneInput.value?.focus({ preventScroll: true })
+    phoneInput.value?.scrollIntoView?.({ block: 'center' })
     return
   }
   // A settings reread cannot refresh the phone already shown on the directory card.
@@ -274,7 +284,10 @@ async function submit(method: 'POST' | 'PUT') {
     if (current()) {
       busy.value = ''
       await nextTick()
-      if (content.value) content.value.scrollTop = content.value.scrollHeight
+      if (method === 'POST' && previewTitle.value) {
+        previewTitle.value.focus({ preventScroll: true })
+        previewTitle.value.scrollIntoView?.({ block: 'start' })
+      } else if (content.value) content.value.scrollTop = content.value.scrollHeight
     }
   }
 }
@@ -319,6 +332,7 @@ button:disabled { opacity: .55; cursor: default; }
 .entry { margin-top: 10px; }
 .entry span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .preview { background: #f1f6ff; margin-top: 14px; padding: 14px; border-radius: 10px; }
+.preview h3 { scroll-margin-top: 14px; }
 .counts { justify-content: space-between; font-size: .86rem; flex-wrap: wrap; }
 .warning { color: #944a10; }
 @media (max-width: 460px) {
