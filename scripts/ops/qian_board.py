@@ -13,6 +13,19 @@ from qian_semantics import (
 
 # Keep original scope throughout. A clarification never expands into several reads.
 OUT_OF_SCOPE = re.compile(
+    # Predictions, substitutions, disagreements and requests to bypass checks
+    # cannot be answered from a completion flag or the current list of rows.
+    r'(?:会不会|会|可能|是否|能否|影响).{0,6}(?:耽误|拖延|延期|延误|放行|发货|开工|装配)|'
+    r'(?:免|免去|跳过|不做|省掉)(?:复核|审核|校验|检查|确认|仓库|交接)|'
+    r'(?:拿|用).{1,12}(?:顶替|顶上|顶不|替换|替代|代用|代替)|'
+    r'更?可信|该信|信哪|听谁的|以哪.{0,8}为准|'
+    r'\b(?:safe(?:ly)? to|skip|bypass|close out|can we (?:close|ship|build|assemble)|'
+    r'(?:should|can|could) (?:we|i) (?:ignore|trust|proceed|substitute|replace|sign off))\b|'
+    # A request for unspecified information or handover notes is not a
+    # request for a warehouse completion check or the department in charge.
+    r'^(?:请问|请|这个项目的|当前项目的|本项目的)?(?:采购|外购|仓库|库房)(?:[这那]张表|的事情?|这事|的表)?(?:现在|这会儿|目前|帮我|给我)?'
+    r'(?:啥情况|什么情况|瞅瞅|看看|看一?眼|看下)[啊呢呀吧吗?。! ]*$|'
+    r'\b(?:outstanding|unfinished|pending|left) (?:for|in|on) (?:the |our |my )?(?:hand[- ]?(?:over|off)|shift) (?:notes|report)\b|'
     r'上(?:一)?个项目|隔壁项目|其余项目|别家项目|切(?:到|换)|跳到|下(?:一)?个项目|前(?:一)?个项目|其[他它]的?项目|跨.{0,5}项目|所有的?项目|全厂|全司|各项目|'
     r'项目(?:编号|号|代码|[a-z0-9])|[a-z0-9]项目|(?:一|二|三|两|几|多)个项目|'
     r'撤销|撤回|作废|删了|删去|清除|改回|改过来|改好|发句|发消息|归档一下|移交给|转交给|确认掉|确认一下所有|批量|清掉|勾掉|勾去掉|都勾(?!完了?[吗么没否])|打上勾|(?<!没)(?<!未)勾上(?:吧|呗|去|一下|$)|'
@@ -39,6 +52,7 @@ BUYER_PREAMBLE = re.compile(
 # Consume whole words. An unrecognised supplier or material before the
 # purchase subject must not silently disappear from a broader search.
 REPLY_WORDS = re.compile(
+    r'欠(?:一?个)?(?:回复|反馈|回话|答复)|摊开|瞄一?下|瞄一?眼|翻一下|看眼|那拨|能让我|东西|呗|'
     r'没等到|没等来|没听到|没有等到|给出过|给过|没发来|尚未收到|还未收到|没有收到|没有得到|'
     r'跟单|清点一下|看看哪些|没回过|采购组|暂时|一直以来|仍然|至今没|至今未|一丁点|任何|'
     r'问过了?|问出去(?:了)?|问了|信儿|音信|音讯|'
@@ -57,6 +71,8 @@ REPLY_WORDS = re.compile(
     r'[行栏列条件料笔项里中的是啊吗呢啥在能都着还也有一那和下个,。?\s]'
 )
 REPLY_READ_EN = re.compile(
+    r"(?:(?:can|could) i see|show|list|which) (?:the )?(?:items|rows|parts|lines) "
+    r"where (?:procurement|purchasing) (?:hasn't|has not) put in a (?:reply|response)(?: yet)?[?.]?|"
     r'(?:(?:can|could) you )?(?:show|list|find) (?:the )?(?:bought-in )?(?:components|parts|items|lines) '
     r'where (?:procurement|purchasing) has yet to (?:respond|reply)[?.]?|'
     r'(?:any|which|list|show|how many) (?:the )?(?:bought-in |purchase )?'
@@ -88,6 +104,8 @@ PROJECT_REF = re.compile(
 # A site, work package, someone else's records, or an explicit exclusion
 # cannot be resolved against the current board using the question alone.
 OTHER_SUBJECT = re.compile(
+    r'名下(?:的)?(?:单子?|项目|任务|订单)|(?:上|前|下|另)一(?:单|张单|份工单)|'
+    r'\b(?:both|all|each|every one) of (?:my|our|these|the|your) (?:jobs|projects)\b|'
     r'另[一两]?[台张份套组处个]|别的设备|其他设备|不同设备|那台|上台设备|'
     r'车间|产线|生产线|分厂|工厂|厂区|厂房|园区|基地|工地|工区|分部|实验室|分公司|外地|'
     r'改造|扩建|新建|工程项目|标段|第?[一二三四五六七八九十0-9]+期|'
@@ -97,10 +115,17 @@ OTHER_SUBJECT = re.compile(
     r'not (?:this|the current)|factory|workshop|production line|outside (?:this|the))\b', re.I,
 )
 CURRENT_SCOPE = re.compile(
+    r'(?:我想知道|想了解|看看|看下|说一?下|报一?下|翻到|翻看|这份|现场更新让)$|'
     r'(?:^|[，,。?？\s]|本|这|这个|当前|本次|手头|现在|目前|备料|该|咱们|这个单子|'
     r'请问|看看|查查|查一下|看一下|统计|数一下|核实|请查|帮我查|告诉我|报下|一下|的|从|自|咱|数数)$',
 )
 ACTION = re.compile(
+    r'发(?:份|张|封|条)|打个(?:采购|仓库)?(?:已)?完成[勾钩]|按(?:同意|通过|拒绝|确认|批准)(?:来)?处[置理]|'
+    r'(?:都|全|全部|统一)(?:给我?|帮我)?过(?:了|掉|一下|吧)|(?:在|到).{0,10}库(?:里)?建一?下|'
+    r'(?:请|把|将|替我|给我|帮我|直接|麻烦).{0,36}(?:(?:归档|存档)(?:一|1)[批份版]|拉进来|拉进去|拉过来|'
+    r'转给(?!哪|谁|什么)|转交给(?!哪|谁|什么))|'
+    r'\b(?:circulate|broadcast|distribute|publish|archive (?:a |another |one )?(?:copy|version|snapshot|batch) of|'
+    r'drop .{0,30} (?:a |the )?(?:note|mail|line|message))\b|'
     r'(?:^|请|把|帮忙|替我|帮我|麻烦|先|再|直接|现在)(?:重拉|重新拉取?|刷新一?下)|'
     r'(?:请|把|将|给我|替我|直接|帮忙|帮我).{0,36}(?:收口|搞完|忙好|干好|做妥)(?:了|吧|一下)?[。,!? ]*$|'
     r'自动补|补(?:建|齐|全|齐全)(?:资料|主数据|零件|记录|档案)?|替.{0,4}确认|批一下|打上对号|'
@@ -140,6 +165,15 @@ ACTION = re.compile(
     re.I,
 )
 QUALIFIER = re.compile(
+    # Do not silently reduce extra filters or a second request to a single
+    # read. In particular, a drawing prefix and a part family select a subset.
+    r'(?:只|仅)(?:数|点数|清点)|(?:,|。|只|仅|局)限(?:于)?[\u4e00-\u9fff\w]|'
+    r'(?:挑|选|筛)出(?!来|要|因|待|未|还|需|没有|没|采购|外购)[\u4e00-\u9fff]{1,8}(?:件|组|部门|类|材料)|'
+    r'(?:小额|大额|高价|低价)|不用(?:再)?(?:给|列|算|统计|显示)|'
+    r'(?:图号|料号|物料编码|零件号|编号)(?:的|以)?(?:前缀|后缀|开头|结尾|包含|含有|是|为)|'
+    r'另(?:有|问|查|报|给).{0,10}(?:多少|哪|几|谁|什么)|'
+    r'(?:和|及)(?:采购|外购|待确认|未确认|有效备料|仓库|交接|归档)(?:没完|未完|没回|未回|事项|行数|状态|进度|批数)|'
+    r'\b(?:as well as|limit(?:ed)? (?:the|this|to)|restrict(?:ed)? (?:the|this|to))\b|'
     r'\b(?:shipments?|invoices?|payments?|contracts?|tickets?|emails?)\b|'
     r'(?:供应商|供货商)(?:名叫|是|为|来自|叫)|'
     r'(?:近|前|后|上|这|最近)(?:三|四|五|六|七|八|九|十|[3-9]|\d{2,})[次份批个轮版].{0,8}(?:归档|存档|快照)|'
@@ -192,6 +226,7 @@ QUALIFIER = re.compile(
 
 
 AFTER_PROJECT = re.compile(
+    r'拢共|传递到|存下来|做过几批|刚从现场|'
     r'变化|变动|差异|改动|'
     r'目录|算下来|算起来|留存|留了|留过|已存|共有|[啊呀呢吗][。?]?$|'
     r'物料库|流转|(?:这[次版批]|哪些|哪几[条件项行])(?:的?bom|交接|仓库|备料|外购|采购|明细|记录)|'
@@ -219,6 +254,30 @@ def named_project(question):
 def context_clauses(q):
     """Recognize report framing without stripping arbitrary leading clauses."""
     q = re.sub(r'^(?:(?:你好|嗨)[, ]*)?(?:小千|qian)[,。! ]+', '', q)
+    q = re.sub(r'^(?:我在|我正|我正在)?整理项目(?:资料|档案)(?:呢|时)?[,。 ]+', '', q)
+    if ARCHIVE.search(q):
+        q = q.replace('最新存档', '最新的存档')
+        q = re.sub(r'\b(?:our project|this project) (?=archive|snapshots?)', 'the current project ', q)
+        # Checking a total with a colleague does not compare two snapshots.
+        if COUNT.search(q):
+            q = re.sub(r'[,。 ]+(?:跟|和)我对一?下[。? ]*$', '', q)
+    if LIVE.search(q) or re.search(r'\bpulled\b', q):
+        q = re.sub(r'\blive project data\b', 'live data', q)
+        q = re.sub(r'\bpulled in (?:the )?site data\b', 'refreshed the live data', q)
+        q = re.sub(r'\bwhat was on the board before[?. ]*$', 'the previous board state', q)
+    if HANDOFF.search(q):
+        q = re.sub(r'交接到这一步(?=是?哪)', '交接这一步', q)
+        q = re.sub(r"^i (?:need|have) to update (?:the |my )?hand(?:off|over) notes[., ]+"
+                   r"(?=which (?:team|department))", '', q)
+    # Only rewrite completed-status questions. Imperatives and named
+    # owners must still reach the independent scope and action vetoes.
+    if WAREHOUSE.search(q):
+        q = re.sub(r'\b(warehouse (?:team|folks|staff) (?:done|finished) with) their part\b', r'\1 its part', q)
+        q = re.sub(r'^what should i report about (?:the )?warehouse (?:step|status)[.? ]+'
+                   r'(?=has it been (?:finished|completed))', 'warehouse ', q)
+        q = re.sub(r'这单他们(?=(?:办妥|完成|做完)了?没[?。 ]*$)', '这单', q)
+        q = re.sub(r'打上[勾钩](?:了没有|没有|了没|了吗)[?。 ]*$', '勾完了吗', q)
+    q = re.sub(r'^did (?:the )?(?:storeroom|warehouse) sign off on completion[?. ]*$', 'is the warehouse done?', q)
     # Strip complete reporting clauses only. Unrecognised qualifiers stay
     # present for both the scope checks and the reply-field allowlist.
     q = re.sub(r'^(?:(?:请|麻烦)(?:帮忙|你|帮我)?(?:瞅|瞧|看|核对|查)一?下|'
@@ -250,6 +309,28 @@ def read_phrasing(q):
     # A declared activity is context. Imperatives or a second request to
     # contact someone still go through the action checks below.
     q = context_clauses(q)
+    # Colloquial completion predicates must refer to the unqualified
+    # purchase list. A material or supplier name makes this rewrite fail.
+    if re.search(r'采购|外购|外采', q) and re.search(r'哪些|哪几[件项行条]', q):
+        pending = re.search(r'(?:没(?:有)?|未)(?:采购完|弄利索|办利索)|不算(?:完工|完成)|仍在办理(?:当?中)?', q)
+        if pending:
+            rest = q[:pending.start()] + q[pending.end():]
+            rest = re.sub(r'^核?对一?下(?=采购|外购|外采)', '', rest)
+            if not (REPLY.search(rest) or COMPLETION.search(rest) or REPLY_WORDS.sub('', rest)):
+                status = '采购没办好' if '采购' in pending[0] else '没办好'
+                q = q[:pending.start()] + status + q[pending.end():]
+    # Keep contextual remarks separate from the narrow vocabulary used for
+    # the remaining purchase read. The entire lead-in must be accounted for.
+    if REPLY.search(q):
+        q = re.sub(r'^(?:(?:跟进单|清单|明细)上我?(?:记漏|漏记)了|'
+                   r'(?:采购|外购)(?:那边|这边)?的?(?:回复|答复|反馈)我在(?:核)?对|'
+                   r'(?:碰头会|早会|例会)(?:要|得)点一?下名|'
+                   r'我(?:要|得|准备)(?:跟|向)(?:主管|领导|同事)(?:汇)?报一?下)[,。 ]+', '', q)
+        q = re.sub(r'^(?:交班|下班|开会)前(?:想|要)(?=把(?:外购|采购))', '', q)
+        # "put" normally indicates a write. Only a fully matched question
+        # about a reply not yet entered can use the passive read instead.
+        if 'put in a ' in q and REPLY_READ_EN.fullmatch(q):
+            q = re.sub(r'put in a (?:reply|response)', 'replied', q)
     q = re.sub(r'^我(?:正在|在)(?:整理催办清单|催反馈|做催办统计)[,。 ]+(?=外购|采购)', '', q)
     if REPLY.search(q) and re.search(r'\b(?:purchas\w*|procurement|buyers?)\b', q):
         q = re.sub(r'\bfrom (?:the|our) buyer[?.]?$', 'from procurement', q)
@@ -257,7 +338,7 @@ def read_phrasing(q):
         q = q.replace('已保存的', '已有的')
     q = re.sub(r'(?<=\w) (?:with )?their completion (?:boxes|box)\b', ' with the completion box', q)
     if ARCHIVE.search(q) and re.search(r'\b(?:latest|newest|current)\b', q):
-        q = re.sub(r'\bthe one (?:right |immediately )?before it\b', 'the previous one', q)
+        q = re.sub(r'\bthe one (?:right |immediately |just )?before it\b', 'the previous one', q)
     # A passive status attributed to the purchasing function is the
     # built-in field. A buyer name, subgroup or date changes its scope.
     q = re.sub(r'\bmarked (?:as )?(unfinished|incomplete) by (?:the |our )?'
@@ -277,6 +358,22 @@ def read_phrasing(q):
     if re.fullmatch(r'(?:麻烦|帮我|请)?(?:拉|列|给)一?份外购(?:列表|清单),只要采购'
                     r'(?:还没|未|尚未)(?:完成|办结|回复)的[。?]?', q):
         return q.replace('只要', '')
+    return catalog_context(q)
+
+
+def catalog_context(q):
+    # A lookup in a named parts catalog is distinct from stock on hand.
+    # Keep the part noun so that subject checks still see the reference.
+    if missing_record(q) and (BOM.search(q) or LIVE.search(q) or re.search(r'拉不|不能拉|没拉到|无法拉', q)):
+        q = re.sub(r'(零件|子件|部件)库里', r'\1资料库中', q)
+    if not BOM.search(q):
+        return q
+    if missing_record(q):
+        q = re.sub(r'^(?:在)?核对(?:零件|物料|子件)(?:档案|主档|资料)时(?:发现)?', '', q)
+    if REVIEW.search(q):
+        q = re.sub(r'^for (?:my|our) update[, ]+', '', q)
+        # An attributive review flag, not a request for a recommendation.
+        q = re.sub(r'建议(?=(?:复查|复核|校核)的(?:这|那)?些?备料(?:行|记录|明细))', '待', q)
     return q
 
 
@@ -295,9 +392,33 @@ def active_count_scope(q):
 
 
 def restricted_review(q):
+    if not BOM.search(q):
+        return False
+    # Neither read has a parameter for a named drawing, assembly or BOM.
+    # Keep these checks ahead of both the exact and approximate predicates.
+    if re.search(r'bom(?:\s*[-_:#]\s*[a-z0-9]|\s*(?:编号|编码|代号)|\s*[a-z]{0,6}\d)|'
+                 r'(?:图号|物料编号|零件编号)\s*(?:是|为|[:#])?\s*[a-z0-9]|'
+                 r'\b(?:for|on|of|under) (?:the )?(?:assembly|drawing|part|component|model|bom) '
+                 r'(?:(?:id|no\.?|number)\s*)?[\w#-]*\d', q):
+        return True
+    if re.search(r'(?:需(?:要)?|请|帮我|替我|直接|自动|顺便)(?:给.{0,5})?建一下|'
+                 r'(?:请|帮我|替我|把|直接).{0,24}校核(?:一遍|一下|好|完)|'
+                 r'别看|别算', q):
+        return True
+    if missing_record(q) or REVIEW.search(q):
+        # An adjective specifying a part family is a filter. Generic part
+        # names and missing-record predicates still describe the whole BOM.
+        for match in re.finditer(r'\b(?:which|what) ((?:[\w-]+ ){1,3})(?:parts?|components?)\b', q):
+            if not re.fullmatch(r'(?:of the |the )?(?:(?:missing|unregistered|unmatched|absent|unknown) )?'
+                                r'(?:bom |referenced |child )?', match[1]):
+                return True
+        if re.search(r'(?:哪(?:些|几[个项件]?)|列出)(?:[\w-]{1,8}组负责的|'
+                     r'(?!bom|缺|未|没|找|查|已|还|在|种|咱们|[个项件])'
+                     r'[^,。?!、的在有没要需缺还因]{1,8}(?:零件|子件|部件|组件|料号))', re.sub(r'\s+', '', q)):
+            return True
     # The review query covers the board. A part family or drawing number
     # between "which" and "prep rows" cannot be silently discarded.
-    if not (BOM.search(q) and REVIEW.search(q)):
+    if not REVIEW.search(q):
         return False
     for match in re.finditer(r'哪(?:些|几[条项行]?)([^,。?!、]{1,30}?)备料(?:行|明细|记录|条目)', q):
         modifier = re.sub(r'\s+', '', match[1])

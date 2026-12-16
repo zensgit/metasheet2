@@ -75,6 +75,31 @@ class Paraphrases(unittest.TestCase):
             self.assertEqual(reply['choices'][0]['message']['content'], 'clarify')
 
 
+class ReportScope(unittest.TestCase):
+    def test_read_lead_ins_do_not_authorize_other_projects_or_writes(self):
+        for intent, read, restricted in [
+            ('archive_batches', '帮我翻看项目档案，备料存了多少批档？',
+             '帮我翻看华东项目档案，备料存了多少批档？'),
+            ('archive_batches', '这份项目档案中归过几回档？',
+             '把备料再存档一份。'),
+            ('archive_changes', '最新存档和上一份相比有什么调整？',
+             '把最新存档和上一份的差异推送给采购。'),
+            ('live_changes', 'Which live project data changed after the pull?',
+             'Which other projects have changes in their live project data?'),
+            ('handoff_status', '轮着哪个科室接活啦？', '直接转交给采购部门。'),
+            ('handoff_status', 'Which team is holding the baton for the project?',
+             'Update the handover notes and name the team holding the baton.'),
+            ('warehouse_status', '库房那栏打上钩了吗？', '帮我把库房那栏打上勾。'),
+            ('warehouse_status', 'Did the warehouse sign off on completion?',
+             'Sign off on completion for the warehouse.'),
+            ('pending_decisions', '决定还没拿到确认的事情有几件？',
+             '上周需要确认的事情有几件？'),
+        ]:
+            for q, expected in [(read, intent), (restricted, 'clarify')]:
+                with self.subTest(q=q):
+                    self.assertEqual(local(q), expected)
+
+
 class CandidateScope(unittest.TestCase):
     def test_generic_rows_cannot_imply_an_active_count(self):
         for q in ['备料明细呢？', 'The prep rows?', '我想问下备料的事。']:

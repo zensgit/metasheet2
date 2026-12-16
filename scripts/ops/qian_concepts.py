@@ -14,6 +14,7 @@ def term(zh, en):
 
 
 ARCHIVE = term(
+    r'进档|入过档|留底|档案(?:里|中|目录|里面).{0,6}存(?:有|了|过)|'
     r'(?:归|存)(?:过|了|过了)?(?:(?:几|多少)[次回批份])?档|留档|快照|封存|存下来的版本|历史版本',
     r'archiv\w*|snapshots?|saved (?:copies|versions?|batches)',
 )
@@ -25,10 +26,11 @@ DIFF = term(
     r'chang\w*|compar\w*|diff\w*|delta|what (?:moved|was updated|is new)|what.s new|altered|modified|disagree|deltas',
 )
 COUNT = term(
+    r'显示(?:的)?(?:数目|数字)?(?:是|有)?几(?:呀|呢|啊)?[?。 ]*$|报一?下数|几个?数|'
     r'多少|几[项个批轮条行次件份笔桩回张版处单组套档]|数字.{0,5}几|总(?:共|数|计|量)|数量|'
     r'[批行条件项份次笔]数|记录数|事项数|统计|数数|数一数|报个数|给个数|合计|数一下|几多|'
     r'(?:数|数量)(?:现在|目前|到底)?(?:是|有)几(?:呀|啊|呢)?[?。 ]*$',
-    r'how many|number|count|total|tally|how often',
+    r'how many|number|numbers-wise|count|total|tally|how often',
 )
 BOM = term(r'bom|(?:物料|零件|用料|部件)(?:清单|结构表)|用料表|物料表|明细结构',
            r'bill of materials|parts list|component list')
@@ -42,6 +44,7 @@ LOOKUP_FAILED = term(
     r"unrecogni[sz]ed|(?:have|has) no match",
 )
 MISSING = term(
+    r'(?:没|未)(?:有)?建过档|(?:主档|主数据|档案|资料库|零件库|物料库)[里中]?(?:还|仍)?没(?:有)?找到|'
     r'缺(?:主档|主数据|档案|资料)|缺.{0,12}(?:的档案|的记录|的主档)|'
     r'缺档|无档|无记录|无资料|未建|查不着|找不着|没(?:有)?(?:主档|档案|资料)|没有匹配|匹配不上|'
     r'缺件|缺失|缺不缺|缺少|缺了|缺哪|缺的|漏|(?<!多)少了|找不到|查不到|未找到|不存在|查无|没(?:有)?记录|'
@@ -52,15 +55,18 @@ MISSING = term(
     r"(?:no |(?:without|lack|lacking|don't have|do not have) (?:a |an )?)(?:(?:part|item|material) )?"
     r'(?:(?:master|catalog|library) )?(?:records?|entry|entries)|not in (?:our |the )?(?:catalog|library)|'
     r'(?:don.t|doesn.t|do not|does not) exist in|need(?:s|ing)? (?:a |an )?(?:catalog|library|master) (?:record|entry)|'
-    r"(?:can.t|cannot|couldn.t) (?:we|i|you) (?:find|locate|match)",
+    r"(?:can.t|cannot|couldn.t) (?:we|i|you|(?:our|the) system) (?:find|locate|match)|"
+    r"unable to (?:find|locate|match) (?:in (?:the |our )?(?:master|catalog|library)|(?:parts?|components?))",
 )
 REVISION = term(r'(?:改|调|换|升)(?:过|了)?版|修订|版本|新一?版|版次|变更|复核|改过|有变|更新|变了|更了版|一改|改了|调整后|'
-                r'换了\s*(?:bom|物料清单)|(?:bom|物料清单)\s*换了|有调整|修改后|调整了|替换后|新版次|重发|改动后|动过',
-                r'revision\w*|revised|update[ds]?|chang\w*|new version|new bill|amended|amendments?')
+                r'换了\s*(?:bom|物料清单)|(?:bom|物料清单)\s*(?:换了|修过|修了)|有调整|修改后|调整了|替换后|新版次|重发|改动后|动过',
+                r'revision\w*|revised|update[ds]?|chang\w*|new (?:version|bill|bom)|amended|amendments?')
 REVIEW = term(r'复核|检查|再看|回看|回查|重查|重对|复检|重检|核对|重核|复查|再确认|重审|复审|重新过|再过一遍|重新确认|'
-              r'重看|回头看|核实|(?:再次?|重新)(?:过目|核(?!算|定|价))',
-              r'review\w*|re[- ]?check\w*|verify|double[- ]check\w*|(?:another|second) (?:look|check)|revisit\w*|check again')
+              r'重看|回头看|核实|校核|(?:再次?|重新)(?:过目|过一眼|核(?!算|定|价))',
+              r'review\w*|re[- ]?check\w*|verify|double[- ]check\w*|(?:another|second) (?:look|check|pass)|revisit\w*|check again')
 HANDOFF = term(
+    r'(?:哪(?:一)?个?|什么)(?:科室|部门|科)(?:手上|手里|接|在办|来办|负责|处理|了|啦|[?。])|'
+    r'(?:轮着|轮至|交棒给|传给|接力到)(?:了)?(?:哪|谁)|'
     r'谁接(?:着|了|下|$|[?。])|(?:到|归|在)哪边(?:了|处理|接|负责)|哪一?方接|'
     r'(?:交|接|传|转|走)到哪(?:一)?步|轮着谁|现在谁管|哪个岗|卡在哪一?步|'
     r'交接|移交进度|流转|接手|轮到|接棒|接办|哪个部门|哪一个部门|传到|负责部门|交到.{0,8}部门|'
@@ -70,7 +76,7 @@ HANDOFF = term(
     r'(?:流程|环节|步骤).{0,8}(?:到哪|在哪|走到|卡在)|流到哪',
     r'hand[- ]?(?:off|over)|whose turn|whose desk is (?:this|the) (?:project|job) on|'
     r'which (?:department|team|stage|step) (?:is (?:up|next|in charge)|has it|are we)|who (?:has|holds) the baton|'
-    r'which (?:team|department) (?:has|holds) the baton|'
+    r'which (?:team|department) (?:has|holds|is holding|has got) the baton|'
     r'who(?:.s| is) (?:up |handling it |in charge )?(?:next|now)|who has it now|current (?:stage|step)|'
     r'which (?:department|team) (?:has|is handling|is holding|is responsible for) (?:this|the) (?:job|project|prep|order)',
 )
@@ -79,16 +85,19 @@ WAREHOUSE_STATE = term(r'办结|完工|结束|完毕|状态|进度|处理完|收
                        r'勾完|勾齐|全勾|办妥|完事|齐了|处理好|弄完|勾了|勾上|收尾|完成度|'
                        r'收工|办好|处理好|弄好|好了|好没|做得|进展|打完?[钩勾]|[钩勾]打完|搞好|干完|到哪',
                        r'status|progress|wrapped up|all set|sign(?:ed)? off|finished|through|checked off|how far along')
-ACTIVE = term(r'有效|在生效|生效中|仍(?:然)?生效|还算数|(?:没|未)作废的|仍(?:在)?使用|还在用|'
+ACTIVE = term(r'有效|在生效|生效中|仍(?:然)?生效|还算数|算数的|(?:没|未)作废的|仍(?:在)?使用|还在用|'
               r'起作用|(?:还|仍)生效|生效的|在用的(?:备料|行|记录|明细)|(?:没|未)失效|(?:去掉|剔除|扣除)失效的|'
               r'(?:剔掉|去掉|扣掉|扣除)无效(?:项|行|记录)', r'active|valid|in effect|in use')
 ROWS = term(r'记录|备料|明细|行|条目|料表', r'rows?|lines?|records?|entries|prep list')
 PENDING = term(
+    r'(?:还差|还没拿到|需要|得|还得|要)确认(?:的?事|一下|的|[?。 ]|$)|'
+    r'(?:确认台账|确认账本).{0,14}(?:还没|未|没有)确认|'
     r'(?:事项|事情|决定)(?:还|仍|尚)?没(?:有)?确认(?:的|完)?[呢呀啊吗?。 ]*$|'
     r'未拍板|没拍板|(?:还|尚|暂)?没(?:有)?(?:给出|得到|做出|作出)?确认(?:结论|结果|意见)|'
     r'(?:待|等|需|还要|没).{0,5}(?:决定|点头|定夺|敲定|拿主意)|待定案|未定案|未决策|还悬着|'
     r'待.{0,2}确认|等.{0,5}确认|需.{0,3}确认|要人确认|未确认|没确认的?事项|事情没确认|确认事项|确认清单|'
     r'(?:待|等|得|要).{0,4}拍板|尚未确定|还没定|待定|待决|未决|待处理的确认|待裁决|没定下来|悬而未决|待核实',
+    r"items? (?:that )?(?:haven't been confirmed|have not been confirmed|still to confirm)|"
     r'pending|unresolved|awaiting confirmation|outstanding (?:decisions?|confirmations?)|'
     r'decisions? (?:are |still )*(?:waiting to be made|left to make|yet to be made|needed)|'
     r'(?:decisions?|confirmations?|confirmation requests?) (?:are |still |remain )*(?:open|left|outstanding)|'
@@ -102,10 +111,15 @@ ANSWER = term(r'给.{0,3}消息|回个话|回过|音讯|回讯|回消息|给信|
               r'get back|got(?:ten)? back|heard from|heard anything|word back|replying')
 OPEN = term(r'(?:没(?:有)?|未)(?:结束|关单|办好|收工|做完|结清流程|走完|办妥|了结|收尾|完事|完工|结清|结单|做完|完毕)|'
             r'尚未收尾|还在办理|待办|未闭环|未完成|还在办|还没完|还没好|待完成',
+            r"^(?:(?:could|can) you (?:walk me through|show me|list)|i(?:'d| would) like to see|which|show|list) "
+            r"(?:the )?(?:purchasing|procurement|purchase) (?:tasks|lines|items|rows) (?:that )?"
+            r"(?:(?:aren't|weren't) marked (?:as )?(?:complete|done)|still to be (?:finished|completed))(?=[?.]?$)|"
+            r'^which (?:items|rows|tasks|lines) does (?:purchasing|procurement) still have to (?:finish(?: up)?|complete)(?=[?.]?$)|'
             r'(?:still )?need (?:procurement|purchasing|the buyers) to (?:wrap up|finish)|'
             r'(?:still|remain|left|hanging) open|(?:awaiting|pending) completion|not yet done|to[- ]do list|(?:have |has )?yet to (?:be )?(?:finish\w*|complete\w*)|'
             r'(?:need|left) to (?:finish|wrap up)|(?:not|haven.t) wrapped up')
 NO_ANSWER = term(
+    r'(?:没(?:有)?|欠)(?:一?个)(?:答复|回复|反馈|回话|回应|回音)|'
     r'(?:没(?:有)?|尚无|一直无)(?:回信|信儿|音信|音讯|消息)|'
     r'(?:回音|回复|答复|回应|音信|消息)(?:也|都)?没(?:有)?|(?:还|一直)?没(?:有)?人(?:答复|回应|回复|反馈|回(?=[呢啊吗么了的,。?]|$))|'
     r'没(?:有)?见(?:到)?采购(?:部|员)?(?:给|回)(?:消息|音信|回音)|'
@@ -115,6 +129,8 @@ NO_ANSWER = term(
     r'(?:回复|反馈|答复|回应|回音).{0,8}(?:空|没填|未填|没内容|没有|缺失|留白)|(?:一字|一个字|一句).{0,4}没回',
     r"(?:no|missing|blank|empty|without|waiting|awaiting|lack\w*|need|needs|no one|nothing|not|haven't|hasn't|yet to|never|nobody)"
     r".{0,42}(?:repl\w*|respond\w*|respons\w*|answers?|feedback|hear\w* back|get back|word back)|unanswered|"
+    r"^(?:looking (?:down|at) the list of (?:bought-in|purchased) (?:parts|items)(?: for my review)?, )?"
+    r"(?:where|which items) are we (?:still )?owed (?:a reply|a response|an answer) by (?:purchasing|procurement)(?=[?.]?$)|"
     r"heard nothing back|(?:not|haven't|hasn't|nobody.s) (?:yet )?(?:answered|gotten back)|"
     r"(?:response|reply|feedback) (?:box |field |cell |column )?(?:is |still )*(?:blank|empty|missing)",
 )
@@ -156,10 +172,10 @@ PARAPHRASES = {
     'missing': term(r'主数据.{0,6}(?:空白|空缺|空的|没查着)|无档可查|查无此|没这个件|无此物料|没有资料|没查着|未查到|档案空缺',
                     r'no (?:corresponding|associated|valid) (?:entries|entry|records?|matches?)|'
                     r'not (?:recognized|recognised|registered|catalogued|cataloged)|(?:unlisted|uncatalogued|unregistered) (?:components?|parts?)'),
-    'progress': term(r'搞完|忙好|干好|做妥|收口|收了尾|完没完|结了没|结没结|办到哪|做得怎么样|办得怎样|打上对号了没|'
+    'progress': term(r'搞完|忙好|干好|做妥|收口|收了尾|收好尾|完没完|结了没|结没结|办到哪|做得怎么样|办得怎样|打上对号了没|'
                      r'(?:那|这)(?:一)?(?:步|块|边|环节).{0,3}(?:怎么样|如何|好了吗|行了吗)',
                      r'all done|wrapped|where (?:does|do) .{0,24} stand|have .{0,15} finished|complete yet|still working'),
-    'open': term(r'(?:没有|未|还没|没|待)(?:有)?(?:收口|关掉|结掉|办利索|做妥|办妥|闭合|结清|走完|结束|结单|收好尾|干完)|还在跑流程|仍在处理中',
+    'open': term(r'(?:没有|未|还没|没|待)(?:有)?(?:收口|关掉|结掉|做妥|办妥|闭合|结清|走完|结束|结单|收好尾|干完)|还在跑流程|仍在处理中',
                  r'unclosed|outstanding (?:purchases|purchase orders)|yet to close|not (?:yet )?closed|awaiting closure|remain to be done'),
     'no_reply': term(r'(?:没|未|尚无|等不到|没等到)(?:有|收到|等到)?(?:答信|音儿|回音|回话|说法|信儿|音讯|动静|答复)|'
                      r'(?:回复|答复|反馈).{0,6}(?:没动静|一片空白|没写|未写|没字|空着)',
