@@ -393,6 +393,15 @@ def local_board_intent(labels, prompt):
             return 'clarify'
         if re.search(r'采购异常|\b(?:purchasing|procurement) exceptions?\b', q):
             return 'clarify'
+        # A reference to the board alone gives no basis for choosing a
+        # query. Keep genuinely indirect questions about a named subject.
+        if ROWS.search(q) and not (
+                ACTIVE.search(q) or COUNT.search(q) or PENDING.search(q)
+                or PURCHASE_TOPIC.search(q) or WAREHOUSE.search(q) or BOM.search(q)
+                or live or archive or HANDOFF.search(q)
+                or any(pattern.search(q) for pattern in PARAPHRASES.values())
+                or re.search(r'确认|部门|派到|轮到|环节|归谁|哪个组|\b(?:approvals?|decisions?|handover|departments?|parts?|team)\b', q)):
+            return 'clarify'
         # A model is useful for an indirect question about a known subject.
         # A free-form request with no board subject cannot name a supported read.
         if not (archive or live or PURCHASE_TOPIC.search(q) or WAREHOUSE.search(q)

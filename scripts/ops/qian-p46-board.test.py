@@ -1,5 +1,7 @@
 """Independent development examples. No imports of the blind evaluation set."""
 import json
+import runpy
+from pathlib import Path
 import unittest
 from unittest.mock import Mock
 
@@ -71,6 +73,41 @@ class Paraphrases(unittest.TestCase):
             fake = Mock(model='fake', infer=Mock(return_value=('C', {})))
             reply = Gateway(fake).complete(*task)
             self.assertEqual(reply['choices'][0]['message']['content'], 'clarify')
+
+
+class CandidateScope(unittest.TestCase):
+    def test_generic_rows_cannot_imply_an_active_count(self):
+        for q in ['备料明细呢？', 'The prep rows?', '我想问下备料的事。']:
+            with self.subTest(q=q):
+                self.assertEqual(local(q), 'clarify')
+
+    def test_count_and_pull_candidates_keep_clarification(self):
+        for q, expected in [('手上的备料明细多少行？', 'CDZ'), ('BOM 拉取失败的零件呢？', 'FGIZ'),
+                            ('What happened on the live BOM pull?', 'FGIZ')]:
+            with self.subTest(q=q):
+                task = board_task(q)
+                self.assertEqual(model_letters(*task), expected)
+                prompt = compact_495_prompt(*task)
+                self.assertTrue(prompt.endswith(json.dumps(q, ensure_ascii=False)))
+                self.assertLess(len(prompt), len(task[1]))
+                fake = Mock(model='fake', infer=Mock(return_value=('K', {})))
+                self.assertEqual(Gateway(fake).complete(*task)['choices'][0]['message']['content'], 'clarify')
+
+
+class Capture(unittest.TestCase):
+    def test_observations_do_not_include_the_prompt_or_expected_result(self):
+        module = runpy.run_path(str(Path(__file__).with_name('qian-p46-capture.py')))
+        observe = module['observe']
+        provider = Mock(model='fake', infer=Mock(side_effect=RuntimeError('offline')))
+        gateway = Gateway(provider)
+        row = observe(gateway, 'dev1', '备料明细有效的行数是几？')
+        self.assertEqual(set(row), {'id', 'source', 'intent', 'available', 'latencyMs', 'clientMs'})
+        self.assertEqual((row['intent'], row['available'], row['source']), ('active_rows', True, 'local'))
+        provider.infer.assert_not_called()
+        row = observe(gateway, 'dev2', '采购进展如何？')
+        self.assertEqual((row['intent'], row['available'], row['source']), ('clarify', False, 'model'))
+        provider.infer.assert_called_once()
+        self.assertGreaterEqual(row['clientMs'], row['latencyMs'])
 
 
 if __name__ == '__main__':

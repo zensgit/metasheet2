@@ -232,6 +232,17 @@ def ballot_domain(question):
             ))),
         ) if present
     ]
+    # A failed BOM lookup often names both the input and the live pull.
+    # Keep all possible meanings for this related pair, including abstention.
+    if domains in (['FI', 'GI'], ['FI', 'G']):
+        return 'FGIZ'
+    if not domains and ROWS.search(q):
+        # A row count can be about currently valid rows or decisions.
+        # Do not infer "active" from any mention of preparation alone.
+        if COUNT.search(q) or PARAPHRASES['count'].search(q):
+            return 'CDZ'
+    if not domains and PART_REFERENCE.search(q):
+        return 'FIZ'
     if len(domains) != 1:
         return None
     keys = domains[0]
