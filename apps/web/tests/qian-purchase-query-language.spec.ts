@@ -1,7 +1,8 @@
+import { weeklyCases, reportCases } from './fixtures/assistant-purchase-scenarios'
 import { describe, expect, it } from 'vitest'
 import { routeBoardQuestion } from '../src/services/integration/stockPreparation/boardAssistant'
 import { nextPurchaseRead, type PurchaseConversation } from '../src/services/integration/stockPreparation/purchaseConversation'
-import { parsePurchaseQuery } from '../src/services/integration/stockPreparation/purchaseQueryLanguage'
+import { parsePurchaseQuery, parseWeeklyPurchase, purchaseLimit, reportFollowUp } from '../src/services/integration/stockPreparation/purchaseQueryLanguage'
 
 const supplier = { supplier: '星河' }
 const interval = { replyDateFrom: '2026-12-01', replyDateTo: '2026-12-13' }
@@ -163,7 +164,7 @@ describe('purchase query language on the project board', () => {
 
   it.each([
     '查未完成', '全部外购件', '只看未回复的', '这几条里面还有哪些没完成？', '撤销上一步筛选',
-    '把没完成采购的料按供应商分开列出来好吗？', '外购件里哪些还没收到供应商回复？',
+    '外购件里哪些还没收到供应商回复？',
     'Which purchases are unfinished?', 'Show purchases waiting for a supplier reply.',
     'Show me the purchases with no reply yet and still open.',
   ])('leaves ordinary board questions to the original router for %s', text => {
@@ -235,5 +236,230 @@ describe('compound purchase follow-ups', () => {
     expect(follow(next, 'Remove the reply date filter')).toMatchObject({ intent: next.intent, filters: supplier })
     expect(follow(next, 'Remove the supplier filter')).toMatchObject({ intent: next.intent, filters: single })
     expect(nextPurchaseRead(next, 'undo_filter', false)).toEqual(prior)
+  })
+})
+
+describe('purchase totals over promised delivery dates', () => {
+  it.each([
+    '供应商“星河”交期从2026-12-15到2026-12-20未完成的外购件金额合计多少？',
+    'Total amount for unfinished purchases from supplier "星河" with delivery date from 2026-12-15 to 2026-12-20.',
+  ])('preserves all requested dimensions for %s', text => {
+    expect(routeBoardQuestion(text).kind).toBe('unrecognized')
+    expect(parsePurchaseQuery(text)).toMatchObject({
+      kind: 'query', intent: 'unfinished_purchases',
+      filters: { supplier: '星河', deliveryFrom: '2026-12-15', deliveryTo: '2026-12-20', sumCny: true },
+    })
+  })
+  it.each(['交期2026-02-29的外购件有几条？', '修改外购件金额', 'Total amount in USD for purchases',
+    '交期从2026-12-21到2026-12-20的外购件金额多少？', '交期2026-12-16回复日期2026-12-13的外购件有几条？'])('declines %s', text => {
+    expect(parsePurchaseQuery(text)).toEqual({ kind: 'clarify' })
+  })
+  it('intersects a second delivery period, then restores the original scope', () => {
+    const current: PurchaseConversation = {
+      intent: 'all_purchases', filters: { ...supplier, sumCny: true, deliveryFrom: '2026-12-15', deliveryTo: '2026-12-20' },
+      history: [], showCount: false,
+    }
+    const command = parsePurchaseQuery('只看交期从2026-12-17到2026-12-25', true)
+    if (command?.kind !== 'refine') throw new Error('expected relative delivery filter')
+    const next = nextPurchaseRead(current, command, false)
+    if (typeof next === 'string') throw new Error(next)
+    expect(next.filters).toEqual({ ...current.filters, deliveryFrom: '2026-12-17' })
+    expect(nextPurchaseRead(next, 'undo_filter', false)).toEqual(current)
+  })
+})
+
+describe('promised delivery periods and supplier grouping', () => {
+  it.each([
+    ['本周交货的外购件有几条？', { deliveryWindow: 'thisWeek' }],
+    ['How many purchases are due this week?', { deliveryWindow: 'thisWeek' }],
+    ['Group purchases due next week by supplier', { deliveryWindow: 'nextWeek', groupSupplier: true }],
+    ['按供应商统计下周交货的外购件金额合计多少？', { deliveryWindow: 'nextWeek', groupSupplier: true, sumCny: true }],
+    ['月底当天交货的外购件有几条？', { deliveryWindow: 'monthEnd' }],
+    ['本月底前交货的外购件有哪些？', { deliveryWindow: 'throughMonthEnd' }],
+    ['哪些外购件交期逾期了？', { deliveryWindow: 'overdue' }],
+    ['Show overdue purchases', { deliveryWindow: 'overdue' }],
+  ])('reads %s', (q, filters) => {
+    expect(routeBoardQuestion(q).kind).toBe('unrecognized')
+    expect(parsePurchaseQuery(q)).toMatchObject({ kind: 'query', intent: 'all_purchases', filters })
+  })
+
+  it('keeps the pending status when grouping', () => {
+    expect(parsePurchaseQuery('把没完成采购的料按供应商分开列出来好吗？')).toMatchObject({
+      kind: 'query', intent: 'unfinished_purchases', filters: { groupSupplier: true },
+    })
+  })
+
+  it.each(['下周交货的外购件按金额排序', '修改本周交期', 'Show overdue purchases in all projects', '供应商“本周”下周交货的外购件按人分组'])('does not drop scope from %s', q => {
+    expect(parsePurchaseQuery(q)).toEqual({ kind: 'clarify' })
+  })
+})
+
+describe('purchase exceptions and supplier delivery summaries', () => {
+  it.each([
+    ['采购异常有哪些？', 'unfinished_purchases', {}],
+    ['Why are purchases overdue?', 'unfinished_purchases', { deliveryWindow: 'overdue' }],
+    ['统计下周各供应商交付情况', 'all_purchases', { deliveryWindow: 'nextWeek', groupSupplier: true }],
+    ['Group delivery amounts by supplier for this week', 'all_purchases', { deliveryWindow: 'thisWeek', groupSupplier: true, sumCny: true }],
+  ])('retains the entire read for %s', (question, intent, filters) => {
+    expect(parsePurchaseQuery(question)).toMatchObject({ kind: 'query', intent, filters })
+  })
+
+  it.each([
+    '本周供应商交付汇总，只看星河', '请分析采购异常并发送催单',
+    'Explain overdue purchases for a different project', 'Review procurement exceptions and delete them',
+    'On this job, which items are waiting for procurement to finish by Friday?',
+    '采购还没办好的明细有哪些，按金额排序？',
+  ])('does not drop extra constraints or actions from %s', question => {
+    expect(routeBoardQuestion(question).kind).not.toBe('question')
+    expect(parsePurchaseQuery(question)?.kind).not.toBe('query')
+  })
+})
+
+describe('read-only reports for the current project', () => {
+  it.each([
+    ['哪些物料可能影响交付？', 'risk'], ['分析项目风险', 'risk'], ['Project delivery risks', 'risk'],
+    ['供应商履约分析', 'suppliers'], ['供应商逾期占比', 'suppliers'], ['Supplier performance', 'suppliers'],
+    ['生成今天的采购日报', 'daily'], ['采购日报', 'daily'], ['Daily procurement report', 'daily'],
+  ])('routes %s to a standalone scoped report', (q, report) => {
+    expect(routeBoardQuestion(q).kind).toBe('unrecognized')
+    expect(parsePurchaseQuery(q)).toEqual({ kind: 'query', intent: 'all_purchases', filters: { report }, showCount: true })
+  })
+  it.each(['只看星河的采购日报', '上周供应商履约分析', 'Send daily procurement report', 'Project risks for another project'])(
+    'does not silently discard qualifiers in %s', q => {
+      expect(parsePurchaseQuery(q)?.kind).not.toBe('query')
+    },
+  )
+})
+
+describe('report drilldowns', () => {
+  it('requires the full supplier name from the current report', () => {
+    expect(reportFollowUp('请问星河还有哪些没交？', ['星河'], false)).toMatchObject({
+      intent: 'unfinished_purchases', filters: supplier,
+    })
+    expect(reportFollowUp('星河还有哪些没交？', ['星河工业'], false)).toEqual({ kind: 'clarify' })
+    expect(reportFollowUp('删除星河还有哪些没交？', ['星河'], false)).toEqual({ kind: 'clarify' })
+  })
+  it('only narrows an existing supplier scope for a relative week', () => {
+    const q = '其中哪些会影响本周交付？'
+    expect(reportFollowUp(q, [], false)).toEqual({ kind: 'clarify' })
+    expect(reportFollowUp(q, [], true)).toMatchObject({ kind: 'refine', filters: { deliveryWindow: 'thisWeek' } })
+  })
+  it('recognizes a risk tier without accepting a send request', () => {
+    expect(reportFollowUp('只看紧急的物料', [], false)).toMatchObject({ filters: { tier: 'urgent', report: 'risk' } })
+    expect(reportFollowUp('发送紧急的物料', [], false)).toBeUndefined()
+  })
+})
+
+describe('scoped procurement follow-ups', () => {
+  it.each(['请帮我列一下星河未完成的外购订单', '星河那边还有什么采购单没办完呢？'])('matches a visible supplier in %s', q => {
+    expect(reportFollowUp(q, ['星河', '乙星'], false)).toMatchObject({ intent: 'unfinished_purchases', filters: supplier })
+  })
+  it.each(['乙星星河还有哪些没交', '星河下月未完成的订单', '星河没完成的订单帮我改掉', '除星河外有哪些没交'])('never broadens %s', q => {
+    expect(reportFollowUp(q, ['星河', '乙星'], false)).toEqual({ kind: 'clarify' })
+  })
+  it('keeps the supplier across consecutive week changes', () => {
+    const state: PurchaseConversation = { intent: 'unfinished_purchases', filters: supplier, history: [], showCount: true }
+    const first = reportFollowUp('这周交货的有哪些？', [], true)
+    if (first?.kind !== 'refine') throw Error('missing week')
+    const next = nextPurchaseRead(state, first, true)
+    if (typeof next === 'string') throw Error(next)
+    expect(next.filters).toEqual({ ...supplier, deliveryWindow: 'thisWeek' })
+    const second = reportFollowUp('那下周呢？', [], true)
+    if (second?.kind !== 'refine') throw Error('missing next week')
+    expect(nextPurchaseRead(next, second, true)).toMatchObject({ filters: { ...supplier, deliveryWindow: 'nextWeek' } })
+    expect(reportFollowUp('其中本周和下周一起交的', [], true)).toEqual({ kind: 'clarify' })
+    expect(reportFollowUp('其中紧急的有哪些', [], true)).toEqual({ kind: 'clarify' })
+  })
+  it('allows one risk level only', () => {
+    expect(reportFollowUp('帮我筛选一下风险等级为需要关注的物料', [], false)).toMatchObject({ filters: { tier: 'attention' } })
+    expect(reportFollowUp('紧急和正常跟进的物料', [], false)).toBeUndefined()
+  })
+})
+
+describe('purchase decisions and real-world milestones', () => {
+  it.each([
+    ['能替我做采购下单决定吗？', 'decision'],
+    ['请查另一个项目采购项', 'scope'],
+    ['采购日报晚点再发吗？', 'write'],
+    ['帮我更新一下采购记录', 'write'],
+  ])('keeps %s local', (text, limit) => {
+    expect(purchaseLimit(text)).toBe(limit)
+  })
+  it('distinguishes pending purchase from receipt or settlement', () => {
+    expect(reportFollowUp('星河有哪些外购项没做完？', ['星河'], false)).toMatchObject({ intent: 'unfinished_purchases' })
+    for (const step of ['到货', '验收', '付款', '入库']) {
+      expect(reportFollowUp('星河有哪些外购项没完成' + step, ['星河'], false)).toEqual({ kind: 'clarify' })
+    }
+  })
+})
+
+describe('supplier and risk drilldowns', () => {
+  it.each(reportCases)('retains the drilldown for $id', q => {
+    const parsed = reportFollowUp(q.question, q.group === 'supplier' ? ['星河', '乙星'] : [], q.group === 'window')
+    if (q.group === 'supplier') {
+      expect(parsed).toMatchObject({ kind: 'query', filters: { supplier: q.expected.supplier } })
+    } else {
+      const tier = q.expected.tier === '紧急' ? 'urgent' : q.expected.tier === '正常跟进' ? 'routine' : 'attention'
+      expect(parsed).toMatchObject({ kind: 'query', filters: { tier, report: 'risk' } })
+    }
+  })
+})
+
+describe('weekly procurement follow-up context', () => {
+  it.each(weeklyCases)('keeps the current supplier and chooses one week for $id', ({ context, question, expected }) => {
+    const prior = reportFollowUp(context[1]!, ['星河', '乙星'], false)
+    if (prior?.kind !== 'query') throw new Error('expected a supplier selection')
+    const current = { ...prior, history: [] }
+    const command = reportFollowUp(question, [], true)
+    if (command?.kind !== 'refine') throw new Error('expected a single delivery window')
+    const next = nextPurchaseRead(current, command, true)
+    expect(next).toMatchObject({
+      intent: 'unfinished_purchases',
+      filters: { supplier: expected.supplier, deliveryWindow: expected.window },
+    })
+  })
+
+  it.each([
+    '上周交货的有多少条？', '上周和本周要交货的是哪些？', '这周下周交货的列出来。',
+    '把下周要交的改成已完成', '下周交期改成上周', '请看另一个项目下周交货的物料',
+    '下周交货的改看乙星', '下周交货的都发给我', '本周要交付的有哪些？另外删掉购物清单',
+    '本周几号？', '下周交货日期是什么？', '本周交期是什么时候？', '下周几交货？',
+    '本周有多少条已经到货？', '本周没付款有几条？', '下周预计交货的有哪些，按价格排序',
+  ])('does not discard a constraint in %s', question => {
+    expect(reportFollowUp(question, [], true)?.kind).not.toBe('refine')
+  })
+})
+
+describe('unfinished purchase counts with a delivery subset', () => {
+  it.each([
+    ['星河还有多少没交货？其中哪些会影响本周交付？', '星河', 'thisWeek', true],
+    ['请问星河的外购件有几项没完成，里面下周交货的是哪些？', '星河', 'nextWeek', true],
+    ['供应商“乙星”的未完成采购项有多少？其中哪些要在下个星期交货？', '乙星', 'nextWeek', false],
+    ['未完成的外购件还有几条？这里面本周到期的有多少条？', undefined, 'thisWeek', false],
+    ['还有多少条没完成的采购项，其中哪些要这周交货？', undefined, 'thisWeek', false],
+  ] as const)('parses both clauses for %s', (input, supplier, deliveryWindow, verifySupplier) => {
+    expect(parseWeeklyPurchase(input)).toEqual({
+      kind: 'weekly', filters: { ...(supplier ? { supplier } : {}), deliveryWindow }, verifySupplier,
+    })
+  })
+
+  it('uses the exact visible name when starting from a supplier report', () => {
+    const text = '星河还有多少没交货？其中哪些会影响本周交付？'
+    expect(parseWeeklyPurchase(text, ['星河工业'])).toEqual({ kind: 'clarify' })
+    expect(parseWeeklyPurchase(text, ['星河', '星河工业'])).toMatchObject({ filters: supplier, verifySupplier: false })
+  })
+
+  it.each([
+    '上周未完成的外购件有多少？其中本周交货的有哪些？',
+    '其它项目的外购件还有几条没完成，其中哪些本周到期？',
+    '星河还有多少没交货？其中哪些上周交货？',
+    '星河还有多少没交货？其中哪些下周交货？帮我通知采购。',
+    '星河还有多少没交货？其中下周交货日期是什么？',
+    '未完成的外购件有几件？其中本周到期的是哪些？',
+    '星河还有多少没交货？其中哪些要在本周交货和下周交货？',
+    '星河还有多少没交货？其中哪些承诺本周交货，另外哪些按金额排序？',
+    '供应商“星河”的外购件有几条未完成？其中哪些下周交货？改成已完成。',
+  ])('rejects extra scopes and unsupported operations in %s', q => {
+    expect(parseWeeklyPurchase(q)).toEqual({ kind: 'clarify' })
   })
 })

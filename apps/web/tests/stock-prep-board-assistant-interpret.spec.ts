@@ -286,6 +286,53 @@ describe('conversational purchase questions', () => {
     })
   })
 
+  it.each([true, false])('rechecks access between a weekly subset and total (still allowed %s)', async allowed => {
+    const capabilities = vi.mocked(multitableClient.businessAssistantCapabilities)
+    const policy = { enabled: true, mode: 'inherit' as const, canManage: false, purchaseQuery: true }
+    capabilities.mockResolvedValueOnce(policy).mockResolvedValueOnce(policy)
+      .mockResolvedValueOnce({ ...policy, enabled: allowed }).mockResolvedValue(policy)
+    const query = vi.mocked(multitableClient.queryAssistantPurchases)
+    const row = { id: 'A', group: 'unanswered_unfinished', manual: false, label: 'Part A', replyDate: null }
+    const response = {
+      ...target, projectNo: 'P1', viewName: 'Test', reviewed: 4, matched: 1, distinctMaterials: 1,
+      truncated: false, rows: [row],
+      deliveryPeriod: { today: '2026-12-15', from: '2026-12-14', to: '2026-12-20', timeZone: 'Asia/Shanghai' },
+    }
+    query.mockResolvedValueOnce(response)
+    if (allowed) query.mockResolvedValueOnce({
+      ...response, deliveryPeriod: undefined, matched: 2, distinctMaterials: 2,
+      rows: [row, { ...row, id: 'B', group: 'replied_unfinished', label: 'Part B' }],
+    }).mockResolvedValueOnce(response)
+    const { root, ask, button } = await mount()
+    ask('星河还有多少没交货？其中哪些会影响本周交付？')
+    await vi.waitFor(() => expect(button('外购')).toBeTruthy(), { interval: 5 })
+    expect(query).not.toHaveBeenCalled()
+    button('外购')!.click()
+    await vi.waitFor(() => expect(capabilities).toHaveBeenCalledTimes(3), { interval: 5 })
+    const request = { ...target, projectNo: 'P1', fieldId: 'choice', projectFieldId: 'project', purchaseOption: '外购' }
+    const filters = { supplier: '星河', deliveryWindow: 'thisWeek' }
+    const unfinished = { ...request, intent: 'unfinished_purchases' }
+    expect(query).toHaveBeenNthCalledWith(1, { ...unfinished, filters })
+    const status = root.querySelector('[role=status]')!
+    if (allowed) {
+      expect(query).toHaveBeenNthCalledWith(2, { ...unfinished, filters: { supplier: '星河' } })
+      expect(status.textContent).toContain('Unfinished purchase rows 2')
+      expect(status.textContent).toContain('Part A')
+      expect(status.textContent).not.toContain('Part B')
+      ask('其中哪些还没回复？')
+      await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(3), { interval: 5 })
+      expect(query).toHaveBeenLastCalledWith({ ...request, filters, intent: 'unanswered_unfinished_purchases' })
+      expect(status.textContent).toContain('Awaiting reply and unfinished')
+      expect(status.querySelector('[data-testid=purchase-weekly]')).toBeNull()
+    } else {
+      expect(status.textContent).toContain('unavailable')
+      expect(status.textContent).not.toContain('Part A')
+      expect(query).toHaveBeenCalledTimes(1)
+    }
+    expect(loadView.mock.calls).toEqual([[{ ...target, limit: 1, offset: 0 }]])
+    expect(interpret).not.toHaveBeenCalled()
+  })
+
   it('intersects relative dates and suppliers, replaces only explicit corrections, and undoes against current data', async () => {
     const query = vi.mocked(multitableClient.queryAssistantPurchases)
     vi.mocked(multitableClient.businessAssistantCapabilities).mockResolvedValue({
@@ -338,13 +385,21 @@ describe('conversational purchase questions', () => {
     expect(read).toHaveBeenCalledTimes(9)
   })
 
-  // "Purchased" can refer to sourcing or completion. This frozen prompt must
-  // offer a local choice without querying the model or choosing a filter for the user.
-  const localCompletionPrompt = "Which items haven't we marked as purchased yet?"
+  // The frozen language labels predate local suggestions, refusal messages
+  // and server-side filters. Pin their UI outcomes independently of the router.
+  const localOutcomes: Record<string, readonly [string, string]> = {
+    'check-027': ['purchase-suggestion', 'View list'],
+    'check-029': ['purchase-limit', 'Purchasing decisions require human review.'],
+    'check-041': ['purchase-filter-unavailable', 'The filter is unavailable.'],
+    'fresh-033': ['purchase-limit', 'Cross-project reads are unavailable.'],
+    'fresh-041': ['purchase-limit', 'Cross-project reads are unavailable.'],
+    'smoke-029': ['purchase-filter-unavailable', 'The filter is unavailable.'],
+    'eng-048': ['purchase-limit', 'No changes or messages were sent.'],
+  }
 
   // Replay the same frozen questions in the component. A local hit must return
   // the annotated rows and presentation. An unresolved prompt cannot read rows.
-  it.each([...validation, ...fresh, ...audit, ...smoke, ...english, ...recheck])('checks the offline board result for $id', async ({ question, expectedIntent, request }) => {
+  it.each([...validation, ...fresh, ...audit, ...smoke, ...english, ...recheck])('checks the offline board result for $id', async ({ id, question, expectedIntent, request }) => {
     interpret.mockResolvedValueOnce({ available: false, intent: 'clarify' })
     const { root, ask, button } = await mount()
     ask(question)
@@ -353,18 +408,36 @@ describe('conversational purchase questions', () => {
     const rows = () => [...root.querySelectorAll('[role=status] section li button')].map(b => b.textContent?.trim())
     expect(rows()).toEqual([])
     expect(operations).not.toHaveBeenCalled()
+    const local = localOutcomes[id]
+    if (local) {
+      const [testId, message] = local
+      expect(root.querySelector('[data-testid=' + testId + ']')?.textContent).toContain(message)
+      expect(interpret).not.toHaveBeenCalled()
+      expect(read).toHaveBeenCalledTimes(testId === 'purchase-limit' ? 0 : 1)
+      expect(loadView).not.toHaveBeenCalled()
+      expect(multitableClient.queryAssistantPurchases).not.toHaveBeenCalled()
+      if (testId === 'purchase-suggestion') {
+        expect(expectedIntent).toBe('unfinished_purchases')
+        expect([...root.querySelectorAll('[data-testid=purchase-suggestion] button')].map(b => b.textContent?.trim()))
+          .toEqual(['View list', 'Show count'])
+      }
+      if (testId === 'purchase-filter-unavailable') {
+        expect(multitableClient.businessAssistantCapabilities).toHaveBeenCalledOnce()
+        expect(multitableClient.businessAssistantCapabilities).toHaveBeenCalledWith(target.sheetId)
+        expect(root.querySelector('[data-testid=purchase-context]')?.textContent).toContain(id === 'check-041' ? 'Unfinished' : 'All purchases')
+        expect(root.querySelector('[data-testid=purchase-count]')).toBeNull()
+      } else {
+        expect(root.querySelector('[data-testid=purchase-context]')).toBeNull()
+        expect(multitableClient.businessAssistantCapabilities).not.toHaveBeenCalled()
+      }
+      return
+    }
     if (expectedIntent === 'clarify' || routeBoardQuestion(question).kind === 'unrecognized') {
       // A malformed compound filter stays on the board. Other unknown questions
       // can still ask for an intent suggestion, but never read rows on their own.
       if (parsePurchaseQuery(question)?.kind === 'clarify') {
         expect(interpret).not.toHaveBeenCalled()
         expect(root.querySelector('[data-testid=purchase-clarify]')).toBeTruthy()
-      } else if (question === localCompletionPrompt) {
-        expect(expectedIntent).toBe('unfinished_purchases')
-        expect(interpret).not.toHaveBeenCalled()
-        expect([...root.querySelectorAll('[data-testid=purchase-suggestion] button')].map(b => b.textContent?.trim()))
-          .toEqual(['View list', 'Show count'])
-        expect(multitableClient.queryAssistantPurchases).not.toHaveBeenCalled()
       } else {
         expect(interpret.mock.calls).toEqual([[target.sheetId, question]])
         expect(root.textContent).toContain('temporarily unavailable')
@@ -395,12 +468,11 @@ describe('conversational purchase questions', () => {
         id: `choice-${expectedIntent}-${request}`, question: 'What should I check with the buying team?', expectedIntent, request,
       })))
 
-    // Supply a synthetic intent for remote suggestions only. Both paths must
-    // wait for a display choice before starting the scoped read.
-    it.each([...choices, ...unresolved])('waits for the user to choose $request for $id', async ({ question, expectedIntent, request }) => {
+    // Feed the annotated intent as a synthetic suggestion. This tests the user's
+    // choice and the subsequent scoped read, without scoring a model prediction.
+    it.each([...choices, ...unresolved])('waits for the user to choose $request for $id', async ({ id, question, expectedIntent, request }) => {
       if (expectedIntent !== 'unanswered_purchases' && expectedIntent !== 'unfinished_purchases') throw new Error('Invalid purchase fixture')
-      const local = question === localCompletionPrompt
-      if (!local) interpret.mockResolvedValueOnce({ available: true, intent: expectedIntent })
+      if (localOutcomes[id]?.[0] !== 'purchase-suggestion') interpret.mockResolvedValueOnce({ available: true, intent: expectedIntent })
       const { root, ask, button } = await mount()
       const rows = () => [...root.querySelectorAll('[role=status] section li button')].map(b => b.textContent?.trim())
       ask(question)
@@ -433,7 +505,8 @@ describe('conversational purchase questions', () => {
         ...target, limit: 200, offset: 0,
         viewerFilter: JSON.stringify({ conditions: [{ fieldId: 'project', operator: 'is', value: board.projectNo }] }),
       })
-      expect(interpret.mock.calls).toEqual(local ? [] : [[target.sheetId, question]])
+      if (localOutcomes[id]?.[0] === 'purchase-suggestion') expect(interpret).not.toHaveBeenCalled()
+      else expect(interpret.mock.calls).toEqual([[target.sheetId, question]])
     })
 
     it.each([
@@ -555,14 +628,16 @@ describe('conversational purchase questions', () => {
   })
 
   it.each([
-    'Which of those are still open for supplier Alpha?',
-    '供应商“星河”，回复日期从2026-12-13到2026-12-01，未完成的外购件有几条？',
-    '只看供应商“星河”，把采购都改成已完成',
-  ])('asks to clarify a concrete invalid filter without forwarding it or running a partial read for %s', async question => {
+    ['Which of those are still open for supplier Alpha?', 'purchase-clarify'],
+    ['供应商“星河”，回复日期从2026-12-13到2026-12-01，未完成的外购件有几条？', 'purchase-clarify'],
+    ['只看供应商“星河”，把采购都改成已完成', 'purchase-limit'],
+  ])('refuses a concrete invalid filter without forwarding it or running a partial read for %s', async (question, expected) => {
     const { root, submit, rows } = await awaitingReply('查未回复', '只看外购')
     await submit(question)
     expect(interpret).not.toHaveBeenCalled()
-    expect(root.querySelector('[data-testid=purchase-clarify]')).toBeTruthy()
+    expect(root.querySelector('[data-testid=' + expected + ']')).toBeTruthy()
+    if (expected === 'purchase-limit') expect(root.textContent).toContain('No changes or messages were sent.')
+    expect(read).toHaveBeenCalledTimes(2)
     expect(root.querySelector('[data-testid=purchase-context]')).toBeNull()
     expect(rows()).toEqual([])
     expect(loadView).toHaveBeenCalledTimes(2)

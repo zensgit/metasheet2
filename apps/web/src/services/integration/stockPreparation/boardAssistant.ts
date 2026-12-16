@@ -147,6 +147,24 @@ for (const key of Object.keys(purchaseCommands) as (keyof typeof purchaseCommand
   for (const phrase of purchaseCommands[key]) commandByPhrase.set(phrase, key)
 }
 
+// A comparison without a source needs a choice, never an implicit read.
+// Consume the whole request, including the tail, so a second action, named
+// project, date or supplier cannot silently disappear into the picker.
+function needsChangeSource(normalized: string) {
+  if (/^(?:what (?:has )?changed (?:from|since|between) |(?:please )?(?:compare |show (?:the )?(?:changes|differences) between ))?(?:the )?(?:(?:previous|last|prior) (?:batch|version)|(?:last|latest|most recent) (?:two|2) (?:batches|versions))$/.test(normalized)) return true
+  const text = normalized.replace(/[，,。？?！!：:\s]/g, '')
+  if (!/(?:上(?:一|个)?(?:次|批|回|轮|版)|前一(?:次|批|轮|版)|之前那批|(?:最近|最新|最后)(?:的)?(?:两|二|2)(?:次|批|轮|版))/.test(text)) return false
+  // Only vocabulary for an unqualified comparison is accepted here.
+  const vocabulary = [
+    '能不能|能否|可以|请问|请|麻烦|帮忙|帮我|给我|我想|我要|看一下|看看|看下|查一下|查下|列出来|列出|说说|告诉我|具体|哪些|哪里|什么|怎么|多少|地方|内容|明细',
+    '记录|数据|备料|清单|版本|批次|这一次|前一次|上一次|上一个|上个|上一|前一|之前|最近|最后|最新|那|这|两|二|2|个|批|次|回|轮|版|上|本|到|现在|现今',
+    '跟|把|和|与|从|有|没|是|的|吗|呢|吧|了|过|更|相比|相较|比较|对比|比对|比|起来|变动|变更|变化|变|差异|差别|区别|差|在|改动|改|调整|不同|不一样|对得上|之间|一|何',
+  ]
+  const rest = text.replace(new RegExp(vocabulary.join('|'), 'g'), '')
+  return rest === '' && (/比|变|差|改|调整|不同|不一样|对得上|区别/.test(text)
+    || /^(?:上一批|上批|上一版|上个版本|上次|最近两批)(?:呢)?$/.test(text))
+}
+
 // Local read patterns cannot emit table, share or refresh actions. The panel alone
 // may ask the model for a suggestion when the complete input cannot be resolved.
 export function routeBoardQuestion(text: string) {
@@ -156,10 +174,7 @@ export function routeBoardQuestion(text: string) {
   if (command) return { kind: 'command', command } as const
   const intent = EXACT_QUESTIONS.get(normalized)
   if (intent) return { kind: 'question', intent } as const
-  if ([
-    '上一批', '上一批呢', '上一批有哪些变化', '上一批有什么变化', '上一批变了什么',
-    'previous batch', 'last batch', 'what changed from the last batch', 'what changed since the previous batch',
-  ].includes(normalized)) return { kind: 'batch' } as const
+  if (needsChangeSource(normalized)) return { kind: 'batch' } as const
   return parsePurchaseRead(normalized) ?? { kind: 'unrecognized' } as const
 }
 

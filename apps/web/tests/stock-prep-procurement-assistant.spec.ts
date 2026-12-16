@@ -58,6 +58,30 @@ describe('project purchase totals', () => {
     capability.mockResolvedValue({ enabled: true, mode: 'inherit', canManage: false, purchaseQuery: true })
   })
 
+  it('checks supplier counts, signal dates and row attribution before showing reports', async () => {
+    const totals = { total: 1, completed: 0, overdue: 1, awaiting: 1, dueSoon: 0, undated: 0, unclearReply: 0, unknown: 0 }
+    const entry = { supplier: 'Star', ...totals }
+    const report = { tiers: { urgent: 1, attention: 0, routine: 0 }, kind: 'suppliers', today: '2026-12-14', through: '2026-12-20', timeZone: 'Asia/Shanghai', totals, suppliers: [entry] }
+    const signals = { tier: 'urgent', state: 'overdue', response: 'awaiting', due: '2026-12-13' }
+    const item = { ...row, group: 'purchased', supplier: 'Star', signals }
+    const sample = { ...result, rows: [item], report }
+    const ask = () => readProcurementFollowUp('all_purchases', 'P1', target, choice, current, { report: 'suppliers' })
+    query.mockResolvedValueOnce(sample)
+    expect(await ask()).toMatchObject({ kind: 'answer', report, canCreateFollowUp: false, canSaveView: false })
+    for (const patch of [
+      { report: { ...report, tiers: { urgent: 0, attention: 0, routine: 0 } } },
+      { rows: [{ ...item, signals: { ...signals, tier: 'routine' } }] },
+      { report: undefined }, { report: { ...report, kind: 'risk' } },
+      { report: { ...report, suppliers: [{ ...entry, overdue: 0 }] } },
+      { report: { ...report, totals: { ...totals, completed: 1 } } },
+      { rows: [{ ...item, supplier: 'Other' }] },
+      { rows: [{ ...item, signals: { ...signals, due: report.today } }] },
+    ]) {
+      query.mockResolvedValueOnce({ ...sample, ...patch })
+      expect(await ask()).toEqual({ kind: 'unavailable' })
+    }
+  })
+
   it('uses one scoped read and withholds unsupported actions even on an over-permissive response', async () => {
     query.mockResolvedValueOnce(result)
     expect(await read()).toMatchObject({
