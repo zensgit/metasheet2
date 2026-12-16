@@ -74,7 +74,11 @@
         class="role-members__operation"
         data-testid="role-member-authorization-status"
       >
-        <p data-testid="role-member-authorization-phase">{{ operationStatusText }}</p>
+        <p
+          data-testid="role-member-authorization-phase"
+          :class="{ 'role-members__feedback': feedbackInStatus }"
+          :data-tone="feedbackInStatus ? feedbackTone : undefined"
+        >{{ operationStatusText }}</p>
         <p v-if="operationPreviewText" data-testid="role-member-authorization-preview">{{ operationPreviewText }}</p>
         <button
           class="role-members__reread"
@@ -99,7 +103,7 @@
       </div>
     </div>
 
-    <p v-if="feedback" class="role-members__feedback" :data-tone="feedbackTone">{{ feedback }}</p>
+    <p v-if="feedback && !feedbackInStatus" class="role-members__feedback" :data-tone="feedbackTone">{{ feedback }}</p>
 
     <p v-if="loading" class="role-members__status">正在加载成员...</p>
     <p v-else-if="failed" class="role-members__status">成员名单暂时不可用</p>
@@ -507,6 +511,10 @@ const showOperationStatus = computed(() => {
   return dialogVisible.value && phase === 'awaiting_confirmation'
 })
 
+const feedbackInStatus = computed(() => (
+  showOperationStatus.value && Boolean(feedback.value) && feedback.value === operationStatusText.value
+))
+
 function contextStill(token: number, userId: string, roleId: string): boolean {
   return token === epoch.value && selectedUserId.value === userId && props.roleId === roleId && !disposed
 }
@@ -899,16 +907,23 @@ watch(() => [props.roleId, props.focusUserId] as const, ([roleId, userId]) => {
 }
 
 .role-members__write {
+  flex-wrap: wrap;
   align-items: flex-start;
 }
 
 .role-members__operation {
-  flex: 1;
+  flex: 1 1 22rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex-wrap: wrap;
   justify-content: flex-start;
   border: 1px solid #e2e8f0;
   border-radius: 10px;
   padding: 8px 10px;
+}
+
+.role-members__operation p {
+  margin: 0;
 }
 
 .role-members__query {

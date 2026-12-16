@@ -517,6 +517,7 @@ describe('RoleMembersPanel atomic authorization', () => {
     await freeze()
     expect(container?.querySelector('[data-testid="admin-authorization-dialog"]')).toBeNull()
     expect(document.activeElement).toBe(byTestId('role-member-authorization-reread'))
+    expect(container?.textContent?.match(/提交结果还不能确认。请重新读取。不会再次提交。/g)).toEqual([phaseText()])
     expect(button('[data-role-member-add]').disabled).toBe(true)
     expect(button('[data-role-member-remove]').disabled).toBe(true)
     await selectMember('user-2')
