@@ -1766,6 +1766,89 @@ describe('UserManagementView', () => {
     expect(container?.textContent).toContain('插件使用已开通')
   })
 
+  describe('pending member profile saves', () => {
+    const job = () => container!.querySelector<HTMLInputElement>('input[placeholder="岗位，可留空"]')!
+    const disabledCount = () => job().closest('.user-admin__create-grid')!.querySelectorAll('input:disabled').length
+
+    async function edit(name: string, value: string) {
+      await openListedUser(container!, name)
+      expect(disabledCount()).toBe(0)
+      job().value = value
+      job().dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+      return findButtonByText(container!, '保存资料')
+    }
+
+    beforeEach(async () => {
+      app = createApp(UserManagementView)
+      registerRouterLink(app)
+      app.mount(container!)
+      await flushUi(20)
+    })
+
+    it.each([200, 503])('keeps the next member locked when a previous receipt arrives (%s)', async status => {
+      const base = createApiImplementation(callLog)
+      const release: Array<() => void> = []
+      apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+        if (String(input).endsWith('/profile')) {
+          const first = release.length === 0
+          await new Promise<void>(resolve => release.push(resolve))
+          if (first && status === 503) return createJsonResponse({ ok: false }, status)
+        }
+        return base(input, init)
+      })
+      const first = await edit('Alpha', 'First')
+      first.click()
+      first.click()
+      await flushUi()
+      expect(release).toHaveLength(1)
+      expect(disabledCount()).toBe(6)
+      container!.querySelector<HTMLButtonElement>('.user-admin__detail-close')!.click()
+      await openListedUser(container!, 'Alpha')
+      expect(disabledCount()).toBe(6)
+      container!.querySelector<HTMLButtonElement>('.user-admin__detail-close')!.click()
+      const second = await edit('Bravo', 'Second')
+      second.click()
+      await flushUi()
+      expect(release).toHaveLength(2)
+      release[0]()
+      await flushUi(20)
+      expect(disabledCount()).toBe(6)
+      expect(second.disabled).toBe(true)
+      expect(job().value).toBe('Second')
+      release[1]()
+      await waitForCondition(() => container?.textContent?.includes('用户资料已更新') ?? false)
+      expect(disabledCount()).toBe(0)
+      expect(job().value).toBe('Second')
+    })
+
+    it('restores the draft after failure and keeps it locked through the retry readback', async () => {
+      const save = await edit('Bravo', 'Retry')
+      apiFetchMock.mockResolvedValueOnce(createJsonResponse({ ok: false }, 503))
+      save.click()
+      await flushUi(20)
+      expect(disabledCount()).toBe(0)
+      expect(job().value).toBe('Retry')
+      expect(save.disabled).toBe(false)
+
+      const base = createApiImplementation(callLog)
+      let release: (() => void) | undefined
+      apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+        if (new URL(String(input), 'http://localhost').pathname === '/api/admin/users') {
+          await new Promise<void>(resolve => { release = resolve })
+        }
+        return base(input, init)
+      })
+      save.click()
+      await waitForCondition(() => !!release)
+      expect(disabledCount()).toBe(6)
+      release!()
+      await waitForCondition(() => container?.textContent?.includes('用户资料已更新') ?? false)
+      expect(disabledCount()).toBe(0)
+      expect(job().value).toBe('Retry')
+    })
+  })
+
   it('can update user mobile profile and persist the refreshed detail snapshot', async () => {
     app = createApp(UserManagementView)
     registerRouterLink(app)

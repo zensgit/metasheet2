@@ -948,7 +948,7 @@
                 <p class="user-admin__hint">管理员可直接维护姓名和手机号，用于目录推荐绑定与钉钉匹配。</p>
               </div>
             </div>
-            <div class="user-admin__create-grid">
+            <fieldset class="user-admin__create-grid" aria-label="基础资料" :disabled="userProfileSavePending" :aria-busy="userProfileSavePending">
               <input
                 v-model.trim="profileDraftName"
                 class="user-admin__search"
@@ -987,10 +987,10 @@
                 type="date"
                 aria-label="入职日期，可留空"
               />
-            </div>
+            </fieldset>
             <div class="user-admin__role-actions">
-              <button class="user-admin__button" type="button" :disabled="busy || !hasProfileDraftChanges" @click="void saveUserProfile()">
-                保存资料
+              <button class="user-admin__button" type="button" :disabled="busy || userProfileSavePending || !hasProfileDraftChanges" @click="void saveUserProfile()">
+                {{ userProfileSavePending ? '保存中…' : '保存资料' }}
               </button>
             </div>
           </div>
@@ -3072,6 +3072,9 @@ let statusMemberId = ''
 let busyToken: MemberToken | null = null
 
 type MemberToken = { userId: string; generation: number }
+
+const profileSaveToken = shallowRef<MemberToken | null>(null)
+const userProfileSavePending = computed(() => profileSaveToken.value !== null && memberTokenCurrent(profileSaveToken.value))
 
 function currentMemberToken(): MemberToken {
   return { userId: selectedUserId.value, generation: userAccessReadGeneration.value }
@@ -5786,7 +5789,7 @@ function toggleRoleAssignAdmission(namespace: string, event: Event): void {
 }
 
 async function saveUserProfile(): Promise<void> {
-  if (!access.value || access.value.user.id !== selectedUserId.value) return
+  if (busy.value || userProfileSavePending.value || !access.value || access.value.user.id !== selectedUserId.value) return
   const input = profileHireDateInput.value
   if (input?.willValidate && !input.validity.valid) {
     input.focus()
@@ -5794,6 +5797,7 @@ async function saveUserProfile(): Promise<void> {
     return
   }
   const token = currentMemberToken()
+  profileSaveToken.value = token
   claimMemberBusy(token)
   // Snapshot the mobile we believed the server held when we rendered the
   // form; the backend uses this as a CAS witness on UPDATE so a concurrent
@@ -5854,6 +5858,7 @@ async function saveUserProfile(): Promise<void> {
     if (!memberTokenCurrent(token)) return
     setMemberStatus(token, error instanceof Error ? error.message : '更新用户资料失败', 'error')
   } finally {
+    if (profileSaveToken.value === token) profileSaveToken.value = null
     releaseMemberBusy(token)
   }
 }
@@ -7327,6 +7332,19 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+}
+
+fieldset.user-admin__create-grid {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+fieldset.user-admin__create-grid .user-admin__search {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .user-admin__bulkbar {
