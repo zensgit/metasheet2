@@ -1,3 +1,4 @@
+import type { YidaTargetSettings } from '../integration/yida-target-settings'
 import { types } from 'node:util'
 import { Router, type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express'
 import { yidaOwnerRuntimeErrorCode, type createYidaOwnerRuntime, type YidaOwnerActor } from '../integration/yida-owner-runtime'
@@ -23,6 +24,8 @@ export type YidaOwnerHttpPort = Pick<ReturnType<typeof createYidaOwnerRuntime>,
 export type YidaInitializationHttpPort = Readonly<{
   status(actor: YidaOwnerActor, options: { signal: AbortSignal }): Promise<unknown>
   initialize(actor: YidaOwnerActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal: AbortSignal }): Promise<unknown>
+  createConnectionFromInitialized?(actor: YidaOwnerActor,
+    input: { commandId: string; name: string; confirm: true }, options: { signal: AbortSignal }): Promise<unknown>
   // Y2 (INTEGRATION_YIDA_MULTI_TARGET_ENABLED exact 'true' only): the anchor owner's targets.
   targets?(actor: YidaOwnerActor, options: { signal: AbortSignal }): Promise<unknown>
   registerTarget?(actor: YidaOwnerActor, input: YidaInitializationInput | YidaInitializationConnectionInput, options: { signal: AbortSignal }): Promise<unknown>
@@ -186,10 +189,12 @@ function delivery(value: unknown) {
   return { id: id(row.id), status: row.status, durable: true }
 }
 function observation(value: unknown) {
-  const row = record(value, ['approval', 'delivery'])
+  const row = record(value, ['approval', 'delivery'], ['retryAvailable'])
   const approval = metadata(row.approval), result = delivery(row.delivery)
   if ((approval.ledgerId === null) !== (result === null) || (result && result.id !== approval.ledgerId)) fail()
-  return { approval, delivery: result }
+  if (Object.hasOwn(row, 'retryAvailable') && (row.retryAvailable !== true || result?.status !== 'prepared'
+    || approval.status !== 'admitted' || approval.revoked)) fail()
+  return { approval, delivery: result, ...(row.retryAvailable === true ? { retryAvailable: true as const } : {}) }
 }
 function draft(value: unknown) {
   const row = record(value, ['targetRef', 'operationId', 'status', 'identityKind', 'canSend', 'canApply',
@@ -233,8 +238,11 @@ function preview(value: unknown) {
     payload: projected, policy, canSend: false, externalWriteAttempted: false }
 }
 function submission(value: unknown) {
-  const row = record(value, ['approval', 'delivery', 'reused', 'status', 'externalWriteAttempted', 'businessVerified', 'durable'])
-  const observed = observation({ approval: row.approval, delivery: row.delivery })
+  const row = record(value, ['approval', 'delivery', 'reused', 'status', 'externalWriteAttempted', 'businessVerified', 'durable'],
+    ['retryAvailable'])
+  if (Object.hasOwn(row, 'retryAvailable') && (row.status !== 'prepared' || row.durable !== true || row.externalWriteAttempted !== false)) fail()
+  const observed = observation({ approval: row.approval, delivery: row.delivery,
+    ...(Object.hasOwn(row, 'retryAvailable') ? { retryAvailable: row.retryAvailable } : {}) })
   if (typeof row.status !== 'string' || ![...deliveryStates, 'state_unconfirmed', 'not_started'].includes(row.status)
     || typeof row.reused !== 'boolean' || typeof row.durable !== 'boolean' || row.businessVerified !== false
     || typeof row.externalWriteAttempted !== 'boolean' || (row.reused && row.externalWriteAttempted !== false)) fail()
@@ -413,13 +421,15 @@ function formReadView(value: unknown, includeRejection: boolean) {
   const rejection = Object.hasOwn(row, 'rejection') ? formReadRejection(row.rejection) : undefined
   const seen = new Set<string>()
   const fields = row.fields.map(item => {
-    const field = record(item, ['fieldId', 'label', 'componentName', 'parentId'])
+    const field = record(item, ['fieldId', 'label', 'componentName', 'parentId'], ['required'])
+    if (Object.hasOwn(field, 'required') && field.required !== true) fail()
     if (typeof field.fieldId !== 'string' || !YIDA_FIELD_ID.test(field.fieldId) || seen.has(field.fieldId)
       || typeof field.componentName !== 'string' || !YIDA_COMPONENT.test(field.componentName)
       || typeof field.label !== 'string' || field.label.length > 256 || /[\u0000-\u001f\u007f-\u009f]/u.test(field.label)
       || (field.parentId !== null && (typeof field.parentId !== 'string' || !YIDA_FIELD_ID.test(field.parentId)))) fail()
     seen.add(field.fieldId)
-    return { fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId }
+    return { fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId,
+      ...(field.required === true ? { required: true as const } : {}) }
   })
   // Legacy pages allow only outcome and fields. Validate the full port result for both versions.
   return { outcome: row.outcome, fields, ...(includeRejection && rejection !== undefined ? { rejection } : {}) }
@@ -609,7 +619,7 @@ export { YIDA_OWNER_HTTP_PREFIX } from '../integration/yida-owner-http-observati
 export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initializationPort?: YidaInitializationHttpPort,
   connectionTestPort?: YidaConnectionTestHttpPort, sheetSource?: YidaSheetSourceDependencies,
   reconciliationPort?: YidaReconciliationHttpPort, savedConnectionPort?: YidaSavedConnectionHttpPort,
-  setupDraftPort?: YidaSetupDraftHttpPort): Router {
+  setupDraftPort?: YidaSetupDraftHttpPort, targetSettings?: YidaTargetSettings): Router {
   const router = Router()
   // Issue #7066 shape bit, read per request (exact 'true' in the saved-connection runtime). OFF = the connection paths
   // fall through to the generic 404 and the test/initialization bodies keep their original closed key sets.
@@ -737,6 +747,50 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     if (!multiTargetEnabled()) { next(); return }
     return handler(req, res, next)
   }
+  router.post('/submissions/retry', whenMultiTarget(route(200, async (req, owner, signal) => {
+    const input = record(req.body, ['grantId', 'submissionId', 'acknowledgeOnce'])
+    if (input.acknowledgeOnce !== true) fail()
+    const result = await port.submit(owner, { grantId: id(input.grantId), submissionId: id(input.submissionId),
+      retryConfirmed: true }, { signal })
+    return dto(() => submission(result))
+  })))
+  // Resolve the authoritative target list before any sheet read. The server owns the configuration,
+  // bindings and preview, the client selects only one version and one record per operation.
+  function settingRoute(kind: 'list' | 'save' | 'state' | 'draft') {
+    return whenMultiTarget(route(200, async (req, owner, signal) => {
+      if (!sheetSource || !initializationPort?.targets || !targetSettings) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
+      const data = await initializationPort.targets(owner, { signal })
+      const { targets } = targetsView(data)
+      const perform = (input: Parameters<YidaTargetSettings['execute']>[4]) =>
+        targetSettings.execute(req, owner, sheetSource, targets, input, signal, async supplied => {
+          const result = await port.prepareDraft(owner, supplied)
+          return draft(result)
+        })
+      if (kind === 'list') return perform({ kind, sheetId: literalId(record(req.body, ['sheetId']).sheetId) })
+      if (kind === 'draft') {
+        const body = record(req.body, ['sheetId', 'targetRef', 'version', 'recordId'])
+        if (!sendEnabled()) fail('YIDA_OWNER_RUNTIME_DISABLED')
+        return perform({ kind, sheetId: literalId(body.sheetId), targetRef: id(body.targetRef),
+          version: integer(body.version, 1, 2147483647), recordId: literalId(body.recordId) })
+      }
+      const keys = ['sheetId', 'targetRef', 'expectedVersion', 'enabled']
+      const body = kind === 'state' ? record(req.body, keys) : record(req.body,
+        [...keys, 'name', 'config', 'columns', 'connectionId', 'confirmRequired'], ['viewId'])
+      if (typeof body.enabled !== 'boolean') fail()
+      const scope = { sheetId: literalId(body.sheetId), targetRef: id(body.targetRef), enabled: body.enabled,
+        expectedVersion: integer(body.expectedVersion, kind === 'state' ? 1 : 0, 2147483646) }
+      if (kind === 'state') return perform({ kind, ...scope })
+      if (body.confirmRequired !== true) fail()
+      if (!savedConnectionsEnabled() || !connectionTestEnabled() || !formFieldsReadEnabled()) fail('YIDA_CONNECTION_TEST_DISABLED')
+      return perform({ kind, ...scope, definition: { name: connectionName(body.name), config: body.config,
+        columns: body.columns, connectionId: id(body.connectionId),
+        ...(Object.hasOwn(body, 'viewId') ? { viewId: literalId(body.viewId) } : {}) } })
+    }))
+  }
+  router.post('/target-settings/list', settingRoute('list'))
+  router.post('/target-settings/save', settingRoute('save'))
+  router.post('/target-settings/state', settingRoute('state'))
+  router.post('/target-settings/draft', settingRoute('draft'))
   router.get('/targets', whenMultiTarget(route(200, async (req, owner, signal) => {
     empty(req.body)
     if (!initializationPort?.targets) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
@@ -812,6 +866,16 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     const result = await savedConnectionPort!.save(owner, { name: connectionName(body.name), appType: yidaPathId(body.appType),
       ...(Object.hasOwn(body, 'organizationId') ? { organizationId: literalId(body.organizationId) } : {}),
       material: connectionMaterial(body.material) })
+    return dto(() => savedConnectionSummary(result))
+  })))
+  // Only the server can resolve the original application, executor and initialized target.
+  router.post('/connections/from-initialized', whenSavedConnections(route(200, async (req, owner, signal) => {
+    const body = record(req.body, ['commandId', 'name', 'confirm'])
+    if (body.confirm !== true) fail()
+    const commandId = id(body.commandId)
+    const name = connectionName(body.name)
+    if (!initializationPort?.createConnectionFromInitialized) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
+    const result = await initializationPort.createConnectionFromInitialized(owner, { commandId, name, confirm: true }, { signal })
     return dto(() => savedConnectionSummary(result))
   })))
   router.post('/connections/:connectionId/replace', whenSavedConnections(route(200, async (req, owner) => {

@@ -504,6 +504,10 @@ describe('labels — key parity between the ZH and EN tables', () => {
 // FMT key keeps a new function from slipping past the three checks below.
 const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   completedAt: ['2026-10-01 17:30'],
+  assigneeRemoveNamed: ['u2'],
+  followerRemoveNamed: ['u2'],
+  commentEditNamed: ['u2'],
+  commentDeleteNamed: ['u2'],
   subtaskProgress: [2, 5],
   badgeUnavailable: ['X'],
   badgeLoading: ['X'],
@@ -532,6 +536,32 @@ const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
 }
 
 describe('labels — every value is in its own language', () => {
+  it('uses the displayed person label in all task detail action names', () => {
+    const label = 'Shared label · u2'
+    expect([
+      TASKS_FMT_ZH.assigneeRemoveNamed(label),
+      TASKS_FMT_ZH.followerRemoveNamed(label),
+      TASKS_FMT_ZH.commentEditNamed(label),
+      TASKS_FMT_ZH.commentDeleteNamed(label),
+    ]).toEqual([
+      '移除负责人「Shared label · u2」',
+      '移除关注人「Shared label · u2」',
+      '编辑「Shared label · u2」的评论',
+      '删除「Shared label · u2」的评论',
+    ])
+    expect([
+      TASKS_FMT_EN.assigneeRemoveNamed(label),
+      TASKS_FMT_EN.followerRemoveNamed(label),
+      TASKS_FMT_EN.commentEditNamed(label),
+      TASKS_FMT_EN.commentDeleteNamed(label),
+    ]).toEqual([
+      'Remove assignee "Shared label · u2"',
+      'Remove follower "Shared label · u2"',
+      'Edit comment by "Shared label · u2"',
+      'Delete comment by "Shared label · u2"',
+    ])
+  })
+
   it('every ZH string contains CJK', () => {
     const offenders = Object.entries(TASKS_ZH).filter(([, value]) => !CJK.test(value)).map(([key]) => key)
     expect(offenders).toEqual([])

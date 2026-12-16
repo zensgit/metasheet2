@@ -24,6 +24,7 @@ approval-canvas-commands
 approval-canvas-inspector-a11y
 approval-canvas-viewport
 approval-center
+approval-center-attendance-entry
 approval-center-detail-pane-controller
 approval-center-master-detail
 approval-center-notify-badges
@@ -172,6 +173,9 @@ attendance-server-clock-view.spec.ts
 attendance-server-clock.spec.ts
 attendanceAdminEndpointCompatibility
 attendanceAdminGuide.spec.ts
+attendanceApprovalRequestDetails
+attendanceApprovalRoute
+attendanceApprovalWorkspace
 attendanceAudienceChipField.spec.ts
 attendanceBusinessTripRequestCard
 attendanceCapabilityUnavailable
@@ -198,6 +202,7 @@ attendanceRequestDecisionTime
 attendanceRequestReviewEntitlement
 attendanceRequestTimezoneIntegration
 AttendanceScheduledFeatureStatus
+attendanceSchedulingOperations
 attendanceShellSections.spec.ts
 attendanceTimezoneLabelGuard.spec.ts
 attendanceTimezonePolicyPanel
@@ -532,6 +537,7 @@ platform-app-launcher
 platform-app-shell
 platform-shell-nav.spec.ts
 public-multitable-form
+quickApproval
 realtime-clients-reconnect.spec.ts
 realtime-reconnect.spec.ts
 recordReportPresentation.spec.ts
@@ -608,6 +614,7 @@ StockPreparationUnitConfirmView
 StockPreparationWorkspace
 StockPreparationYidaOwnerSend
 StockPreparationYidaPreview
+StockPreparationYidaTargets
 stockPrepPermissionMatrix
 tasks-api-m3.spec.ts
 tasks-api-m4.spec.ts
@@ -729,6 +736,7 @@ workflowHubView
 xlsx-mapping
 yidaInitializationClient
 yidaMappingCheck
+yidaTargetSettings
 yjs-awareness-presence.spec.ts
 yjs-client-outdated-notice.spec.ts
 yjs-document-invalidation.spec.ts

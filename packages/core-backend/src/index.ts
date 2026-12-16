@@ -246,6 +246,7 @@ import {
   registerCancelRoundCancelledEventDelivery,
 } from './core/attendance-cancellation-execution-port'
 import { buildApprovalCancelRoundEntryPort } from './approvals/approval-cancel-round-entry-port'
+import { isAdmin as isRbacAdmin, userHasPermission } from './rbac/service'
 import {
   deriveApprovalInstanceOrgIdWithSelector,
   ApprovalOrgUnresolvedError,
@@ -285,6 +286,7 @@ import { tasksRouter } from './routes/tasks'
 import { setTaskCountsBroadcaster } from './services/task-counts-realtime'
 import { pendingSourceRegistry } from './services/pending-source-registry'
 import { approvalPendingSource } from './services/approval-pending-source'
+import { handlerPendingSource } from './services/handler-pending-source'
 import { taskPendingSource } from './services/task-pending-source'
 import { authRouter } from './routes/auth'
 import { securityActionParseErrorHandler, securityActionsRouter } from './routes/security-actions'
@@ -507,6 +509,7 @@ import { createYidaConnectionTestRuntime } from './integration/yida-connection-t
 import { createYidaSavedConnectionResolver, createYidaSavedConnectionRuntime } from './integration/yida-saved-connection-runtime'
 import { createYidaSetupDraftRuntime } from './integration/yida-setup-draft-runtime'
 import { createYidaReconciliationRuntime } from './integration/yida-reconciliation-runtime'
+import { checkYidaSetting, createYidaTargetSettings } from './integration/yida-target-settings'
 import { createYidaSheetSourceHostDependencies } from './integration/yida-sheet-source-host'
 import { createYidaSourceBindingReauthorizer } from './integration/yida-source-reauthorization-host'
 import { isYidaOwnerHttpObservationPath } from './integration/yida-owner-http-observation'
@@ -719,6 +722,7 @@ export class MetaSheetServer {
     // D21 (design baseline v2.3 §7.2): a bound row is re-authorized inside the approval and admission transactions
     // from the rows the protocol locked there, never from the request or the RBAC cache.
     reauthorizeSourceBinding: createYidaSourceBindingReauthorizer(),
+    checkSetting: checkYidaSetting,
     warn: yidaOwnerRuntimeWarn,
   })
   // Issue #7066: reads one tenant's active saved connection inside the caller's already authorized transaction.
@@ -734,6 +738,8 @@ export class MetaSheetServer {
     hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input),
     // Issue #7066: the connectionId form of initialize/register; its own default-OFF switch (exact 'true').
     readSavedConnectionsEnablement: () => process.env.INTEGRATION_YIDA_SAVED_CONNECTIONS_ENABLED,
+    saveFromInitialized: (trx, actor, input) =>
+      this.yidaSavedConnectionRuntime.saveFromInitializedInTransaction(trx, actor, input),
     resolveSavedConnection: this.yidaSavedConnectionResolver,
   })
   // Owner-run token-only 测试连接 before initialization: its own default-OFF switch, never the send
@@ -2270,6 +2276,7 @@ export class MetaSheetServer {
     }))
     // 路由：待办中心（todo-center-design-lock §3/§4）。任务来源随任务路由一起注册。
     pendingSourceRegistry.register(approvalPendingSource)
+    pendingSourceRegistry.register(handlerPendingSource)
     this.app.use(todoRouter())
     const taskRoutes = tasksRouter()
     if (taskRoutes) {
@@ -2365,7 +2372,13 @@ export class MetaSheetServer {
       this.yidaConnectionTestRuntime, createYidaSheetSourceHostDependencies(), this.yidaReconciliationRuntime,
       // Issue #7066: the saved-connection port (without it the /connections paths and the connectionId bodies stay off even
       // with the switch ON) and the setup-draft port.
-      this.yidaSavedConnectionRuntime, this.yidaSetupDraftRuntime))
+      this.yidaSavedConnectionRuntime, this.yidaSetupDraftRuntime, createYidaTargetSettings({
+        database: { transaction: yidaOwnerTransaction },
+        enabled: () => this.yidaOwnerRuntime.multiTargetEnabled(),
+        resolveSavedConnection: this.yidaSavedConnectionResolver,
+        verifyTargetConnection: (actor, input, options) => this.yidaInitializationRuntime.verifyTargetConnection(actor, input, options),
+        hasVerifiedFormRead: (actor, input) => this.yidaConnectionTestRuntime.hasVerifiedFormRead(actor, input, true),
+      })))
     this.app.use(YIDA_OWNER_HTTP_PREFIX, yidaOwnerParseErrorHandler)
     // AI routes — internal/not-in-OpenAPI, per-route guards; platform JWT
     // comes from the global /api/** middleware above:
@@ -3064,6 +3077,14 @@ export class MetaSheetServer {
         // description; every other plugin gets undefined and the consumer's fail-closed path.
         approvalAssigneeResolver:
           manifest.name === 'plugin-attendance' ? this.buildApprovalAssigneeResolverPort() : undefined,
+        getAttendanceApprovalInboxAccess: manifest.name === 'plugin-attendance'
+          ? async (userId: string, tab: 'mine' | 'pending' | 'processed') => {
+              if (await isRbacAdmin(userId)) return { fullAdmin: true }
+              if (tab !== 'mine' && await userHasPermission(userId, 'attendance:admin')) return { fullAdmin: true }
+              const permission = tab === 'mine' ? 'attendance:read' : 'attendance:approve'
+              return await userHasPermission(userId, permission) ? { fullAdmin: false } : null
+            }
+          : undefined,
         // Approval change-request lock v5.9, product entry v2 phase A + A2 (P-1 Q1′ = (i)): the
         // cancel-round entry port. Least-privilege like approvalAssigneeResolver — ONLY
         // plugin-attendance receives it; every other plugin gets undefined, and without it the

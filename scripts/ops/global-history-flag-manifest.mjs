@@ -49,6 +49,16 @@
 /** @type {FlagSpec[]} */
 export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
   {
+    key: 'ATTENDANCE_APPROVAL_CENTER_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'low',
+    purpose: 'Routes attendance handling to the approval center. The workbench handles requests by default.',
+    source: 'packages/core-backend/src/routes/auth.ts#buildFeaturePayload',
+  },
+  {
     key: 'BUSINESS_ASSISTANT_ENABLED',
     type: 'boolean',
     activationValue: 'true',

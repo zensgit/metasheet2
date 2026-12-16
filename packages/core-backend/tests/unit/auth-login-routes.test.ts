@@ -512,6 +512,20 @@ describe('auth login routes', () => {
     ['exact true', 'true', true],
   ] as const
 
+  it.each(TASKS_FLAG_CASES)('publishes attendance handling mode on login for %s', async (_label, value, expected) => {
+    const saved = process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED
+    if (value === undefined) delete process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED
+    else process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED = value
+    try {
+      const response = await loginAdminForElearningPayload()
+      expect(response.statusCode).toBe(200)
+      expect((response.body as Record<string, any>).data.features.attendanceApprovalCenter).toBe(expected)
+    } finally {
+      if (saved === undefined) delete process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED
+      else process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED = saved
+    }
+  })
+
   async function withTasksEnabledEnv<T>(value: string | undefined, run: () => Promise<T>): Promise<T> {
     const had = Object.prototype.hasOwnProperty.call(process.env, 'TASKS_ENABLED')
     const previous = process.env.TASKS_ENABLED

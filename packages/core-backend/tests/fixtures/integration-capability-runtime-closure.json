@@ -964,6 +964,30 @@
       "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
     },
     {
+      "from": "scripts/ops/r88-v15-acceptance-db.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "9712e83eee1259dde23bb9b9447a75e7d01131ec933e2aae447cf99104a45a09",
+      "review": "The v15 database probe loads the installed backend database entry relative to the explicitly selected installation root. The check runs in a separate Node process."
+    },
+    {
+      "from": "scripts/ops/r88-v15-acceptance-db.cjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "require",
+      "sourceHash": "9712e83eee1259dde23bb9b9447a75e7d01131ec933e2aae447cf99104a45a09",
+      "review": "The v15 probe resolves Kysely alongside the installed backend to issue its read-only SQL. The package selection must come from the verified installation."
+    },
+    {
+      "from": "scripts/ops/r88-v15-acceptance-readonly.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "e5938ba1fd29836c85f3ae4e93daf7889cfa964b3b0096c40433af8ca4b4cb2a",
+      "review": "The standalone acceptance command loads the v15 installer from the operator-selected trusted bundle. This import precedes its own package checks, so operators must independently verify the bundle source."
+    },
+    {
       "from": "scripts/ops/staging-attendance-auto-shift-a2-smoke.mjs",
       "specifier": "<non-literal>",
       "typeOnly": false,

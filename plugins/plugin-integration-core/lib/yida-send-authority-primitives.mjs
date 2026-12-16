@@ -9,7 +9,8 @@ import sendBudgetModule from './yida-send-budget.cjs'
 import { createInternalYidaApprovedTargetTransactionReader } from './yida-approved-target-store.mjs'
 import { createInternalYidaDraftTransactionReader, createInternalYidaDraftTransactionWriter } from './yida-draft-plan-store.mjs'
 import { compileYidaSendDraft, yidaDraftPlanErrorKind } from './yida-draft-plan.mjs'
-import { buildYidaStaticPlan, parseYidaStaticRows, yidaGeneratedLayout, yidaTransformSourceColumns } from './yida-static-plan.mjs'
+import { buildYidaStaticPlan, parseYidaStaticRows, yidaGeneratedLayout, yidaTransformSourceColumns,
+  yidaUsesSourceIdentity } from './yida-static-plan.mjs'
 import { expandYidaProjectAllocationRows } from './stock-preparation-yida-allocation.mjs'
 
 // Host-private composition, never a plugin API/route/authority callback. The
@@ -128,6 +129,16 @@ function reconstructRows(compiled) {
   const sourceRows = compiled.plan.rows.map(planned => Object.fromEntries(config.fieldMap
     .filter(field => Object.hasOwn(planned.payload, field.target))
     .map(field => [field.source, planned.payload[field.target]])))
+  if (yidaUsesSourceIdentity(config)) {
+    // The original registration example can be replayed by the target reader, but it
+    // cannot be selected for preview, approval or admission, even on a test slot.
+    for (const [index, row] of sourceRows.entries()) {
+      const spec = compiled.rowSpecs[index], binding = spec.sourceBinding
+      if (!binding || binding.fieldBindings.idempotencyKey !== binding.keyFieldId
+        || !spec.sourceRecordDigest || !spec.creationIdentityDigest) fail('CONFLICT')
+      row.idempotencyKey = digest(spec.creationIdentityDigest)
+    }
+  }
   const verified = buildYidaStaticPlan({ config, rows: sourceRows })
   if (verified.rows.length !== compiled.plan.rows.length || verified.evidence.invalid !== 0
     || verified.evidence.duplicateKeyCount !== 0 || verified.canApply !== false
@@ -285,12 +296,14 @@ function createPrimitives(options) {
   // Pure: no transaction, no target, no material. Every row of the draft is assessed with the exact
   // snapshot shape sendBudget builds, the unknown fields taken at their worst case (which dominates
   // every real value), so a draft that passes here passes sendBudget at approval and admission.
-  // v2 is unchanged: { withinBudget: true } without assessing (its payload is bounded by its rows).
+  // Legacy v2 is unchanged. The source-only projection adds its fixed digest to the snapshot.
   function draftSendBudget(input) {
     try {
       const source = record(input, draftKeys(input))
       const compiled = compileYidaSendDraft(source)
-      if (compiled.source.config.version !== 3) return Object.freeze({ withinBudget: true })
+      if (compiled.source.config.version !== 3 && !yidaUsesSourceIdentity(compiled.source.config)) {
+        return Object.freeze({ withinBudget: true })
+      }
       // create only: reconstructRows refuses any other intent (CONFLICT), as prepareDraft does.
       const { sourceRows, verified } = reconstructRows(compiled)
       const within = verified.rows.every((planned, index) => {

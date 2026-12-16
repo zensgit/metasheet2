@@ -256,7 +256,9 @@ function definitionFields(text, answer, typed) {
       else if (item.behavior == null || item.behavior === '') componentName = 'MissingBehaviorComponent'
       else if (item.behavior !== 'NORMAL') componentName = 'NonEditableComponent'
     }
-    fields.push(Object.freeze({ fieldId: item.fieldId, label: labelOf(item.label, typed), componentName, parentId }))
+    // Retain affirmative typed evidence only. Absence does not establish that a control is optional.
+    fields.push(Object.freeze({ fieldId: item.fieldId, label: labelOf(item.label, typed), componentName, parentId,
+      ...(typed && item.required === true ? { required: true } : {}) }))
   }
   if (parsed.result.length && fields.length === 0) readFail('RESPONSE', answer, seen.size === 0 ? 'field_id_missing' : 'parent_type')
   return Object.freeze(fields)

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { types } from 'node:util'
-import { yidaProtocolBusinessKey } from './yida-static-plan.mjs'
+import { YIDA_SOURCE_IDENTITY_ALGORITHM, yidaProtocolBusinessKey } from './yida-static-plan.mjs'
 
 // R-71 ⑦.5 cut-over reconciliation: PURE functions only (no IO, no clock, no network).
 // A legacy YiDa record that is already in the customer's form is registered in the delivery ledger
@@ -94,6 +94,9 @@ export function yidaReconcileKeyFields(keyDefinition) {
  * empty-allowed. A different layout would compute digests that are not the send path's digests.
  */
 export function assertYidaReconcileLayout({ keyDefinition, expectedKeyTargets, projectKeyTarget }) {
+  // A source-only key is not stored on the remote form. Never search/register by
+  // the visible values, even when the five columns happen to identify a single row.
+  if (plainObject(keyDefinition) && ownValue(keyDefinition, 'algorithm') === YIDA_SOURCE_IDENTITY_ALGORITHM) fail('CONFLICT')
   const fields = yidaReconcileKeyFields(keyDefinition)
   if (!Array.isArray(expectedKeyTargets) || expectedKeyTargets.length !== fields.length
     || expectedKeyTargets.some(target => typeof target !== 'string')) fail('CONFLICT')
@@ -111,6 +114,9 @@ export function assertYidaReconcileLayout({ keyDefinition, expectedKeyTargets, p
 export function yidaObservedBusinessKey({ locator, keyDefinition, formData }) {
   if (!plainObject(locator) || typeof locator.appType !== 'string' || typeof locator.formUuid !== 'string') fail('INPUT')
   if (!plainObject(formData)) fail('INPUT')
+  if (plainObject(keyDefinition) && ownValue(keyDefinition, 'algorithm') === YIDA_SOURCE_IDENTITY_ALGORITHM) {
+    return Object.freeze({ comparable: false })
+  }
   const fields = yidaReconcileKeyFields(keyDefinition)
   const pairs = []
   for (const field of fields) {

@@ -244,6 +244,10 @@ export default defineConfig({
       // reclaims a live long run. DATABASE_URL-gated; excluded here so the no-DB job cannot
       // skip-green it, and wired as a WHOLE FILE into the approval real-DB step.
       'tests/integration/directory-sync-run-lease.db.test.ts',
+      // MO-A1a directory sources: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
+      'tests/integration/org-directory-sources.db.test.ts',
+      // MO-S2b manifests vs the migrated schema: own scratch database; approval-db lane of plugin-tests.yml.
+      'tests/integration/org-reference-manifests.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.
@@ -1470,6 +1474,7 @@ export default defineConfig({
       'tests/integration/attendance-plugin.test.ts',
       // Real HTTP/PG rollback and raw-event immutability; runs in the required attendance DB lane.
       'tests/integration/attendance-live-punch-order.db.test.ts',
+      'tests/integration/attendance-approval-center-access.db.test.ts',
       'tests/integration/attendance-online-punch-server-time.db.test.ts',
       'tests/integration/attendance-online-punch-replay.db.test.ts',
       'tests/integration/attendance-approval-todo.db.test.ts',

@@ -93,10 +93,13 @@ function build(options) {
     if (value !== 'true') { observePromise(value); fail('DISABLED') }
   }
   async function observe(grantId) {
-    const observed = record(await config.authority.observe({ grantId }), ['approval', 'delivery'])
+    const observed = record(await config.authority.observe({ grantId }), ['approval', 'delivery', 'retryAvailable'], ['approval', 'delivery'])
     // The actual core authority owns and freezes this metadata. Its public
     // projection contains neither material, plan data nor execution permits.
-    return Object.freeze({ approval: metadata(observed.approval, grantId), delivery: deliveryView(observed.delivery) })
+    const approval = metadata(observed.approval, grantId), delivery = deliveryView(observed.delivery)
+    if (Object.hasOwn(observed, 'retryAvailable') && (observed.retryAvailable !== true || delivery?.status !== 'prepared'
+      || approval.ledgerId !== delivery.id || approval.status !== 'admitted' || approval.revoked)) fail('UNAVAILABLE')
+    return Object.freeze({ approval, delivery, ...(observed.retryAvailable ? { retryAvailable: true } : {}) })
   }
   async function inspect(input) {
     try { return await observe(id(record(input, ['grantId']).grantId)) } catch (error) { closed(error) }
@@ -104,10 +107,12 @@ function build(options) {
   async function submit(input, options = {}) {
     let handle, client
     try {
-      const parsed = record(input, ['grantId', 'submissionId'])
+      const parsed = record(input, ['grantId', 'submissionId', 'retryConfirmed'], ['grantId', 'submissionId'])
+      if (Object.hasOwn(parsed, 'retryConfirmed') && parsed.retryConfirmed !== true) fail('INPUT')
       const grantId = id(parsed.grantId), submissionId = id(parsed.submissionId), signal = signalOf(options)
       cancellation(signal); enabled()
-      const admitted = record(await config.authority.admitForExecution({ grantId, submissionId }), ['approval', 'permit'])
+      const admitted = record(await config.authority.admitForExecution({ grantId, submissionId,
+        ...(parsed.retryConfirmed ? { retryConfirmed: true } : {}) }), ['approval', 'permit'])
       // Gate 1 (R-71 ⑦.1): once admission has committed, the one-time grant is consumed and the
       // business key is permanently fenced. From here on the signal is not consulted by this port;
       // it is handed to the runner as the run's lifetime signal (host deactivate/stop), which may
@@ -127,11 +132,13 @@ function build(options) {
       if (handle.operation.operationId !== approval.operationId || handle.operation.rowKey !== approval.rowKey) fail('UNAVAILABLE')
       enabled()
       const actualExchange = tokenExchangeModule.createDingTalkAppTokenExchange({ fetch: config.fetch })
+      let exchangeStarted = false
       const exchangeToken = async (material, options) => {
         // A token request is external IO too. Recheck the literal switch after
         // the potentially slow live authority/material transaction, not only
         // before starting the runner. This does not claim atomic socket revoke.
         cancellation(options.signal); enabled()
+        exchangeStarted = true
         return actualExchange(material, options)
       }
       client = tokenClientModule.createYidaTokenClient({ loadCredential: handle.loadCredential, exchangeToken,
@@ -141,7 +148,23 @@ function build(options) {
       const runner = createYidaDeliveryRunner({ db: config.db, context: handle.context,
         resolveExecutionSnapshot: handle.resolveExecutionSnapshot, tokenClient: client,
         formTransport: transport, readEnablement, timeoutMs })
-      const execution = await runner.run(handle.operation, signal === undefined ? {} : { signal })
+      let execution
+      try {
+        execution = await runner.run(handle.operation, signal === undefined ? {} : { signal })
+      } catch (error) {
+        // #7251: only the original run can leave a durable pre-claim failure.
+        // No live refresh or handle may survive publication of that evidence.
+        if (!runner.isPreclaimTokenFailure(error) || !exchangeStarted || parsed.retryConfirmed
+          || typeof handle.closeForTokenFailure !== 'function') throw error
+        await client.disposeAndDrain()
+        client = undefined
+        cancellation(signal); enabled()
+        await handle.closeForTokenFailure()
+        const failed = await observe(grantId)
+        if (failed.retryAvailable !== true || failed.delivery?.id !== approval.ledgerId) fail('UNAVAILABLE')
+        return Object.freeze({ ...failed, reused: false, status: 'prepared', externalWriteAttempted: false,
+          businessVerified: false, durable: true })
+      }
       const history = await observe(grantId)
       if (![...STATES, 'state_unconfirmed'].includes(execution.status) || typeof execution.durable !== 'boolean'
         || typeof execution.externalWriteAttempted !== 'boolean' || execution.businessVerified !== false) fail('UNAVAILABLE')

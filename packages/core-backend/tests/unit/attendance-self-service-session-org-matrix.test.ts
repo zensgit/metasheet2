@@ -138,12 +138,20 @@ function seededRows(routeId: string, sql: string, params: unknown[]) {
     if (scopedRequest && sql.startsWith('SELECT * FROM attendance_requests WHERE id = $1 AND org_id = $2')) {
       return [{ ...requestRow, request_type: 'business_trip' }]
     }
+    // #7134's detail reads the row, its applicant name, decision cursor and latest snapshot in one
+    // statement, and first asks whether the id is a pending schedule dispatch (it is not here).
+    if (scopedRequest && sql.includes('FROM attendance_requests ar LEFT JOIN approval_instances ai')) {
+      return [{ ...requestRow, request_type: 'business_trip', snapshot_version: 1, snapshot_fingerprint: 'fixture-fingerprint' }]
+    }
+    if (sql.includes('FROM attendance_schedule_dispatch_requests d')) return []
     if (sql.includes('FROM attendance_request_calculation_snapshots') && params[0] === SESSION && params[1] === ID) {
       return [{ version: 1, payload_fingerprint: 'fixture-fingerprint' }]
     }
   }
   if (scopedRequest && sql.startsWith('SELECT id, user_id, status, request_type, approval_instance_id FROM attendance_requests')) {
-    return [requestRow]
+    // #7134: a requester cannot decide their own cancel round, so the seated actor decides another
+    // employee's request.
+    return [routeId === 'P38318' ? { ...requestRow, user_id: 'employee' } : requestRow]
   }
   if (params[0] === SESSION && params[1] === ID) {
     if (sql.includes('FROM attendance_schedule_dispatch_requests d')) return [dispatchRow]
@@ -382,12 +390,21 @@ const leaveTuples: Partial<Record<Case, ShadowTuple>> = {
   bodySelector: ['present', 'mismatch', 'different', 'pass'],
   numericSelector: ['present', 'mismatch', 'different', 'pass'],
 }
+const p37960GuardRefused = new Set<Case>([
+  'selector', 'claimless', 'headerPrincipal', 'headerSelector', 'bodySelector', 'numericSelector', 'blankSelector',
+])
 function expectedShadowTuple(id: string, key: Case): ShadowTuple | null {
   if (id === 'P52566' && key !== 'unnamed' && key !== 'claimless' && key !== 'defaultClaim') return null
   if (id === 'P38556') {
     return key === 'unnamed' || key === 'defaultClaim' ? ['present', 'absent', 'equal', 'pass'] : null
   }
   if (id === 'P30916' && key === 'numericSelector') return ['present', 'mismatch', 'rejected', 'not_found']
+  // #7134's request detail resolves its legacy org with the group-route guard, which refuses a
+  // missing authenticated org, a header-only principal and any selector that does not name that org.
+  if (id === 'P37960' && p37960GuardRefused.has(key)) {
+    const [claim, selector, , proposed] = routeTuples[key]
+    return [claim, selector, 'rejected', proposed]
+  }
   if (id === 'P52517') return leaveTuples[key] ?? routeTuples[key]
   const [claim, selector, legacy, proposed] = routeTuples[key]
   // Generic creation measures its stamp in the transaction slot. The scripted boundary
