@@ -194,6 +194,45 @@ it.each(['storage', 'location'])('clears the prior filter when the organization 
   expect(new URL(String(url), window.location.href).searchParams.get('department')).toBe('')
 })
 
+it.each(['results', 'empty', 'offline', 'input'])('restores focus after a failed page and retry (%s)', async outcome => {
+  const page = () => Response.json({
+    ok: true, data: { items: [member], total: 2, pageSize: 1, departments: ['装配'] },
+  })
+  request.mockResolvedValueOnce(page()).mockResolvedValueOnce(Response.json({ ok: false }, { status: 503 }))
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  mount()
+  await vi.waitFor(() => expect(root.querySelector('nav')).not.toBeNull())
+  const next = root.querySelector<HTMLButtonElement>('nav button:last-child')!
+  next.focus()
+  next.click()
+  const retry = () => root.querySelector<HTMLButtonElement>('[role="alert"] button')
+  await vi.waitFor(() => expect(retry()).not.toBeNull())
+  expect(document.activeElement).toBe(retry())
+
+  if (outcome === 'offline') {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers() })
+    request.mockRejectedValue(new TypeError('offline'))
+  } else if (outcome === 'empty') request.mockResolvedValueOnce(card(false, [])).mockResolvedValueOnce(card(false, []))
+  else request.mockResolvedValueOnce(page())
+  retry()!.click()
+  await nextTick()
+  const input = root.querySelector<HTMLInputElement>('input[type="search"]')!
+  if (outcome === 'input') input.focus()
+  if (outcome === 'offline') await vi.runAllTimersAsync()
+  await vi.waitFor(() => expect(root.querySelector('.loading')).toBeNull())
+  if (outcome === 'offline') expect(document.activeElement).toBe(retry())
+  else if (outcome === 'empty') expect(document.activeElement?.textContent).toBe('没有找到符合条件的成员。')
+  else {
+    expect(root.querySelector('.count')?.textContent).toContain('第 2 页')
+    expect(document.activeElement).toBe(outcome === 'input' ? input : root.querySelector('.count'))
+  }
+  const pages = request.mock.calls.map(([url]) => new URL(String(url), location.href).searchParams.get('page'))
+  if (outcome === 'offline') expect(pages).toEqual(['1', '2', '2', '2', '2'])
+  else expect(pages).toEqual(outcome === 'empty' ? ['1', '2', '2', '1'] : ['1', '2', '2'])
+})
+
 it.each([false, true])('focuses the new page summary on next and previous (quick=%s)', async quick => {
   const page = (name: string) => Response.json({
     ok: true, data: { items: [{ ...member, name }], total: 2, pageSize: 1, departments: [] },

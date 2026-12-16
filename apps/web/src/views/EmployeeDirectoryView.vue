@@ -13,11 +13,11 @@
     </form>
     <p v-if="message" role="status">{{ message }}</p>
     <p v-if="loading" class="loading" role="status">正在读取通讯录…</p>
-    <p v-else-if="readError" role="alert">{{ readError }} <button class="secondary" @click="load()">重试</button></p>
+    <p v-else-if="readError" role="alert">{{ readError }} <button ref="pageResult" class="secondary" @click="load('page')">重试</button></p>
     <template v-else>
-      <p v-if="!members.length">没有找到符合条件的成员。</p>
+      <p v-if="!members.length" ref="pageResult" tabindex="-1">没有找到符合条件的成员。</p>
       <template v-else>
-        <p ref="summary" class="count" tabindex="-1">
+        <p ref="pageResult" class="count" tabindex="-1">
           <span v-if="total > pageSize">第 {{ page }} 页 · </span>共 {{ total }} 位成员
         </p>
         <ul class="members">
@@ -56,7 +56,7 @@ const props = defineProps<{ quickSearch?: boolean }>()
 
 type Member = { id: string; name: string | null; department: string | null; position: string | null; workEmail: string | null }
 const panel = ref<HTMLElement>()
-const summary = ref<HTMLElement | null>(null)
+const pageResult = ref<HTMLElement | null>(null)
 const minHeight = ref('')
 const members = ref<Member[]>([])
 const departments = ref<string[]>([])
@@ -151,14 +151,16 @@ async function load(reason?: 'refresh' | 'page') {
     if (current()) {
       loading.value = false
       minHeight.value = ''
+      if (reason === 'page') await focusPageResult(current)
     }
   }
+}
 
-  if (reason !== 'page') return
+async function focusPageResult(current: () => boolean) {
   await nextTick()
-  const el = summary.value
+  const el = pageResult.value
   if (!current() || !el) return
-  // The pager unmounts while loading. Respect any focus the user moved in the meantime.
+  // The pager or retry button unmounts while loading. Respect any focus the user moved in the meantime.
   if (document.activeElement !== document.body && document.activeElement !== panel.value?.closest('dialog')) return
   el.focus({ preventScroll: true })
   if (document.activeElement === el) el.scrollIntoView?.({ block: 'start', inline: 'nearest' })
