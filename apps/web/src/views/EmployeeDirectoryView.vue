@@ -11,7 +11,7 @@
       </select></label>
       <button>查询</button>
     </form>
-    <p v-if="message" role="status">{{ message }}</p>
+    <p v-if="emailResult && !emailResult.memberId" class="email-result" role="status" tabindex="-1">{{ emailResult.text }}</p>
     <p v-if="loading" class="loading" role="status">正在读取通讯录…</p>
     <p v-else-if="readError" role="alert">{{ readError }} <button ref="pageResult" class="secondary" @click="load('page')">重试</button></p>
     <template v-else>
@@ -27,6 +27,7 @@
             <div v-if="member.workEmail" class="contact">
               <span>工作邮箱</span><a :href="'mailto:' + encodeURIComponent(member.workEmail)">{{ member.workEmail }}</a>
             </div>
+            <p v-if="emailResult?.memberId === member.id" class="email-result" role="status" tabindex="-1">{{ emailResult.text }}</p>
             <form v-if="canPublish && editing === member.id" class="editor" @submit.prevent="publish(member, $event)">
               <label>本组织可见的工作邮箱<input v-model.trim="email" type="email" maxlength="254" placeholder="留空以撤下邮箱"></label>
               <p v-if="missingReceipt" role="alert" tabindex="-1">未取得保存回执，请刷新后核对。</p>
@@ -77,10 +78,12 @@ const canPublish = ref(false)
 const editing = ref('')
 const email = ref('')
 const missingReceipt = ref(false)
-const message = ref('')
+type EmailResult = { memberId: string; text: string }
+const emailResult = ref<EmailResult>()
 const saving = ref(false)
 let appliedKeyword = ''
 let generation = 0
+let publication = 0
 // An ordinary session can switch the organization hint without changing tokens.
 function directorySession() {
   const signature = readAuthSessionSignature()
@@ -113,7 +116,8 @@ async function cancelEmail() {
   emailButtons.get(id)?.focus()
 }
 
-async function load(reason?: 'refresh' | 'page') {
+async function load(reason?: 'refresh' | 'page', result?: EmailResult): Promise<void> {
+  emailResult.value = undefined
   generation++
   const { current, assertSession } = directoryRequest()
   // Keep the scroll range while stale contacts are absent from the DOM.
@@ -137,11 +141,11 @@ async function load(reason?: 'refresh' | 'page') {
     if (department.value && !departments.value.includes(department.value)) {
       department.value = ''
       page.value = 1
-      return void load(reason === 'page' ? 'page' : undefined)
+      return load(reason === 'page' ? 'page' : undefined, result)
     }
     if (page.value > 1 && !payload.data.items.length) {
       page.value = 1
-      return void load(reason === 'page' ? 'page' : undefined)
+      return load(reason === 'page' ? 'page' : undefined, result)
     }
     members.value = payload.data.items
     total.value = payload.data.total
@@ -153,23 +157,26 @@ async function load(reason?: 'refresh' | 'page') {
     if (current()) {
       loading.value = false
       minHeight.value = ''
-      if (reason === 'page') await focusPageResult(current)
+      if (result) {
+        const listed = canPublish.value && members.value.some(member => member.id === result.memberId)
+        emailResult.value = listed ? result : { memberId: '', text: result.text }
+      }
+      if (reason === 'page' || result) await focusPageResult(current, !!result)
     }
   }
 }
 
-async function focusPageResult(current: () => boolean) {
+async function focusPageResult(current: () => boolean, afterSave = false) {
   await nextTick()
-  const el = pageResult.value
+  const el = afterSave && !readError.value ? panel.value?.querySelector<HTMLElement>('.email-result') : pageResult.value
   if (!current() || !el) return
-  // The pager or retry button unmounts while loading. Respect any focus the user moved in the meantime.
+  // The initiating control unmounts while loading. Respect any focus the user moved in the meantime.
   if (document.activeElement !== document.body && document.activeElement !== panel.value?.closest('dialog')) return
   el.focus({ preventScroll: true })
-  if (document.activeElement === el) el.scrollIntoView?.({ block: 'start', inline: 'nearest' })
+  if (document.activeElement === el) el.scrollIntoView?.({ block: afterSave ? 'center' : 'start', inline: 'nearest' })
 }
 function search() {
   page.value = 1
-  message.value = ''
   appliedKeyword = keyword.value
   void load()
 }
@@ -179,7 +186,7 @@ async function edit(member: Member, event: Event) {
   missingReceipt.value = false
   editing.value = member.id
   email.value = member.workEmail ?? ''
-  message.value = ''
+  emailResult.value = undefined
   await nextTick()
   if (editing.value !== member.id) return
   const input = card?.querySelector<HTMLInputElement>('.editor input')
@@ -190,18 +197,25 @@ async function publish(member: Member, event: Event) {
   const owner = session
   const { current, assertSession } = directoryRequest()
   if (saving.value || !current()) return
+  const attempt = ++publication
   const editor = event.currentTarget as HTMLFormElement
+  const submitted = email.value
+  const sameDraft = () => current() && editing.value === member.id && panel.value?.contains(editor) && email.value === submitted
   missingReceipt.value = false
   saving.value = true
   try {
     const response = await apiFetch('/api/employee-directory/' + encodeURIComponent(member.id) + '/work-email', {
-      assertSession, method: 'PUT', body: JSON.stringify({ workEmail: email.value || null, expected: member.workEmail }),
+      assertSession, method: 'PUT', body: JSON.stringify({ workEmail: submitted || null, expected: member.workEmail }),
     })
-    if (!current()) return
-    message.value = response.ok ? '工作邮箱已更新。' : response.status === 409 ? '工作邮箱已被修改，请核对最新值。' : '工作邮箱未保存。'
-    await load()
+    if (!sameDraft()) {
+      // Keep the next save based on the confirmed value without replacing a newer draft.
+      if (current() && response.ok) member.workEmail = submitted || null
+      return
+    }
+    const text = response.ok ? '工作邮箱已更新。' : response.status === 409 ? '工作邮箱已被修改，请核对最新值。' : '工作邮箱未保存。'
+    await load('refresh', { memberId: member.id, text })
   } catch {
-    if (!current() || editing.value !== member.id || !panel.value?.contains(editor)) return
+    if (!sameDraft()) return
     missingReceipt.value = true
     await nextTick()
     if (!current() || document.activeElement !== document.body) return
@@ -209,7 +223,7 @@ async function publish(member: Member, event: Event) {
     warning?.focus({ preventScroll: true })
     if (warning && document.activeElement === warning) editor.scrollIntoView?.({ block: 'center', inline: 'nearest' })
   } finally {
-    if (owner === session) saving.value = false
+    if (attempt === publication && owner === session) saving.value = false
   }
 }
 function syncSession() {
@@ -269,6 +283,7 @@ h2 { font-size: 1.15rem; margin: 0; }
 .editor label { flex-basis: 100%; min-width: 0; grid-template-columns: minmax(0, 1fr); }
 .editor input { min-width: 0; }
 .editor [role="alert"] { flex-basis: 100%; margin: 0; padding: 8px 10px; color: #854306; background: #fff5dc; border-radius: 6px; }
+.email-result { margin: 10px 0 0; padding: 8px 10px; color: #194887; background: #edf5ff; border-radius: 6px; }
 .count { color: #516278; }
 nav { align-items: center; }
 </style>

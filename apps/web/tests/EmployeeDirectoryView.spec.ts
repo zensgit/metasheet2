@@ -357,6 +357,152 @@ it.each(['cancel', 'elsewhere', 'retry', 'reload'])('keeps a lost save receipt w
   }
 })
 
+it.each(['saved', 'conflict', 'denied', 'removed', 'revoked', 'retry', 'moved', 'switch'])(
+  'places a confirmed email result only on the refreshed member or its fallback (%s)', async action => {
+    const other = { ...member, id: 'other' }
+    const conflict = action === 'conflict'
+    const denied = action === 'denied'
+    const text = conflict ? '工作邮箱已被修改，请核对最新值。' : denied ? '工作邮箱未保存。' : '工作邮箱已更新。'
+    const latest = conflict ? 'changed@example.invalid' : 'saved@example.invalid'
+    const refreshed = Response.json({
+      ok: true,
+      data: {
+        canPublish: action !== 'revoked', departments: ['装配'], total: 2, pageSize: 30,
+        items: [{ ...member, workEmail: denied ? null : latest }, other],
+      },
+    })
+    let finish!: (response: Response) => void
+    request.mockResolvedValueOnce(card(true, [other, member]))
+      .mockResolvedValueOnce(Response.json({}, { status: conflict ? 409 : denied ? 403 : 200 }))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    document.body.appendChild(root)
+    onTestFinished(() => root.remove())
+    mount()
+    const buttons = () => root.querySelectorAll<HTMLButtonElement>('.members button.link')
+    await vi.waitFor(() => expect(buttons()).toHaveLength(2))
+    buttons()[1].click()
+    await nextTick()
+    const input = root.querySelector<HTMLInputElement>('.editor input')!
+    input.value = 'saved@example.invalid'
+    input.dispatchEvent(new Event('input'))
+    input.form!.dispatchEvent(new Event('submit'))
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3))
+    const outside = document.body.appendChild(document.createElement('button'))
+    onTestFinished(() => outside.remove())
+    if (action === 'moved') outside.focus()
+    if (action === 'switch') {
+      request.mockResolvedValueOnce(card(true))
+      localStorage.setItem('tenantId', 'next-org')
+      window.dispatchEvent(new Event('storage'))
+      await vi.waitFor(() => expect(buttons()).toHaveLength(1))
+      finish(refreshed)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(root.querySelectorAll('.members li')).toHaveLength(1)
+      expect(root.textContent).not.toContain(text)
+      expect(root.textContent).not.toContain(latest)
+      return
+    }
+    finish(action === 'retry' ? new Response(null, { status: 503 }) : action === 'removed' ? card(true, [other]) : refreshed)
+    await vi.waitFor(() => expect(root.querySelector('.loading')).toBeNull())
+    const statuses = root.querySelectorAll('[role="status"]')
+    expect(statuses).toHaveLength(1)
+    expect(statuses[0].textContent).toBe(text)
+    const retry = root.querySelector<HTMLButtonElement>('[role="alert"] button')
+    expect(document.activeElement === (action === 'retry' ? retry : action === 'moved' ? outside : statuses[0])).toBe(true)
+    expect(request.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET'])
+    if (action === 'retry') {
+      expect(statuses[0].closest('li')).toBeNull()
+      request.mockResolvedValueOnce(card(true))
+      retry!.click()
+      await vi.waitFor(() => expect(buttons()).toHaveLength(1))
+      expect(request.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET', 'GET'])
+    } else if (action === 'removed' || action === 'revoked') {
+      expect(statuses[0].closest('li')).toBeNull()
+      expect(buttons()).toHaveLength(action === 'removed' ? 1 : 0)
+      request.mockResolvedValueOnce(card())
+      window.dispatchEvent(new Event('focus'))
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4))
+    } else {
+      const first = root.querySelector('.members li')!
+      expect(statuses[0].closest('li') === first).toBe(true)
+      expect(first.querySelector('a')?.textContent ?? null).toBe(denied ? null : latest)
+      buttons()[0].click()
+      await nextTick()
+      expect(root.querySelector<HTMLInputElement>('.editor input')?.value).toBe(denied ? '' : latest)
+    }
+    expect(root.textContent).not.toContain(text)
+  },
+)
+
+it('keeps the current draft when the previous email save finishes', async () => {
+  let finish!: (response: Response) => void
+  request.mockResolvedValueOnce(card(true)).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  mount()
+  await vi.waitFor(() => expect(root.querySelector('.members .link')).toBeTruthy())
+  root.querySelector<HTMLButtonElement>('.members .link')!.click()
+  await nextTick()
+  const input = root.querySelector<HTMLInputElement>('.editor input')!
+  input.value = 'first@example.invalid'
+  input.dispatchEvent(new Event('input'))
+  input.form!.dispatchEvent(new Event('submit'))
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+  const locked = input.disabled
+  if (!locked) {
+    input.value = 'second@example.invalid'
+    input.dispatchEvent(new Event('input'))
+  }
+  if (locked) request.mockResolvedValueOnce(card(true))
+  finish(Response.json({ ok: true, data: { saved: true } }))
+  if (locked) {
+    await vi.waitFor(() => expect(root.textContent).toContain('工作邮箱已更新。'))
+    expect(root.querySelector('.editor')).toBeNull()
+    expect(request).toHaveBeenCalledTimes(3)
+  } else {
+    await vi.waitFor(() => expect(input.form!.querySelector('button')!.disabled).toBe(false))
+    expect(root.querySelector<HTMLInputElement>('.editor input')?.value).toBe('second@example.invalid')
+    expect(root.textContent).not.toContain('工作邮箱已更新。')
+    expect(request).toHaveBeenCalledTimes(2)
+    request.mockResolvedValueOnce(Response.json({ ok: true, data: { saved: true } })).mockResolvedValueOnce(card(true))
+    input.form!.dispatchEvent(new Event('submit'))
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4))
+    expect(request.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'PUT', 'PUT', 'GET'])
+    expect(JSON.parse(String(request.mock.calls[2][1]?.body))).toEqual({
+      workEmail: 'second@example.invalid', expected: 'first@example.invalid',
+    })
+  }
+})
+
+it('keeps a later email save locked after switching organizations and back', async () => {
+  let first!: (response: Response) => void
+  let last!: (response: Response) => void
+  request.mockResolvedValueOnce(card(true)).mockReturnValueOnce(new Promise(resolve => { first = resolve }))
+    .mockResolvedValueOnce(card()).mockResolvedValueOnce(card(true))
+    .mockReturnValueOnce(new Promise(resolve => { last = resolve })).mockResolvedValueOnce(card(true))
+  mount()
+  async function submit() {
+    await vi.waitFor(() => expect(root.querySelector('.members .link')).toBeTruthy())
+    root.querySelector<HTMLButtonElement>('.members .link')!.click()
+    await nextTick()
+    root.querySelector('.editor')!.dispatchEvent(new Event('submit'))
+    await nextTick()
+    expect(root.querySelector<HTMLButtonElement>('.editor button')?.disabled).toBe(true)
+  }
+  await submit()
+  for (const tenant of ['other', '']) {
+    if (tenant) localStorage.setItem('tenantId', tenant)
+    else localStorage.removeItem('tenantId')
+    window.dispatchEvent(new Event('storage'))
+    await nextTick()
+  }
+  await submit()
+  first(Response.json({ ok: true }))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(root.querySelector<HTMLButtonElement>('.editor button')?.disabled).toBe(true)
+  last(Response.json({ ok: true }))
+  await vi.waitFor(() => expect(root.textContent).toContain('工作邮箱已更新。'))
+  expect(request.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'PUT', 'GET', 'GET', 'PUT', 'GET'])
+})
+
 it.each(['GET', 'PUT'])('ignores late %s authentication failures after a session switch', async method => {
   let finish!: (response: Response) => void
   const pending = new Promise<Response>(resolve => { finish = resolve })
