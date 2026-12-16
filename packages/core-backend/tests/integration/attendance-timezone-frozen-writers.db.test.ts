@@ -194,8 +194,20 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
     expect(nextOut.status, nextOut.raw).toBe(200)
   }
 
+  // Manufactures a record whose zone disagrees with its frozen companion. Triggers are off in
+  // its own transaction on its own client, so the damage can still be made once a database
+  // guard refuses a re-zone of a frozen record.
   async function tamperZone(recordId: string, timezone: string) {
-    await live.pool.query('UPDATE attendance_records SET timezone=$1 WHERE id=$2 AND org_id=$3', [timezone, recordId, live.orgId])
+    const client = await live.pool.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query("SET LOCAL session_replication_role = 'replica'")
+      await client.query('UPDATE attendance_records SET timezone=$1 WHERE id=$2 AND org_id=$3', [timezone, recordId, live.orgId])
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally { client.release() }
   }
 
   beforeAll(async () => {
