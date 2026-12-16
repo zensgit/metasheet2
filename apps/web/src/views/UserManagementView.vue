@@ -364,7 +364,7 @@
                     </select>
                   </label>
                   <label>班次生效日期
-                    <input v-model="createForm.defaultShiftStartDate" class="user-admin__search" type="date" aria-label="默认班次生效日期（可选）" :disabled="!createForm.defaultShiftId || missingShift" aria-describedby="onboarding-shift-rule" />
+                    <input v-model="createForm.defaultShiftStartDate" class="user-admin__search" type="date" aria-label="默认班次生效日期（可选）" :disabled="!createForm.defaultShiftId || missingShift" aria-describedby="onboarding-shift-rule" @input="createForm.shiftStartEdited = true" />
                   </label>
                 </div>
                 <p v-if="unverifiedAttendance && attendanceSetupLoading" class="user-admin__hint" role="status">正在核对考勤配置…</p>
@@ -1782,6 +1782,7 @@ type CreateUserForm = {
   attendanceGroupId: string
   defaultShiftId: string
   defaultShiftStartDate: string
+  shiftStartEdited: boolean
   attendanceOrgId: string
   password: string
   presetId: string
@@ -2311,6 +2312,7 @@ function emptyCreateForm(): CreateUserForm {
     attendanceGroupId: '',
     defaultShiftId: '',
     defaultShiftStartDate: '',
+    shiftStartEdited: false,
     attendanceOrgId: '',
     password: '',
     presetId: '',
@@ -5269,13 +5271,14 @@ function clearConflictingPreset(): void {
   if (!createForm.value.roleId && selectedPreset.value?.roleId) createForm.value.presetId = ''
 }
 
-watch(() => createForm.value.defaultShiftId, (shiftId) => {
-  if (shiftId && !createForm.value.defaultShiftStartDate && createForm.value.hireDateEdited && createForm.value.hireDate) {
-    createForm.value.defaultShiftStartDate = createForm.value.hireDate
-  }
-  if (!shiftId) {
-    createForm.value.defaultShiftStartDate = ''
-  }
+watch([
+  () => createForm.value.defaultShiftId,
+  () => createForm.value.hireDate,
+  () => createForm.value.hireDateEdited,
+], ([shiftId, hireDate, hireDateEdited]) => {
+  const form = createForm.value
+  if (!shiftId) form.shiftStartEdited = false
+  if (!form.shiftStartEdited) form.defaultShiftStartDate = shiftId && hireDateEdited ? hireDate : ''
 })
 
 watch(namespaceOptions, (options) => {

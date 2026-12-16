@@ -2649,6 +2649,34 @@ describe('UserManagementView', () => {
         await flushUi(20)
       }
 
+      it.each([
+        { hire: '2027-01-13', manual: null, expected: '2027-01-13' },
+        { hire: '', manual: null, expected: '' },
+        { hire: '2027-01-13', manual: '2027-02-06', expected: '2027-02-06' },
+        { hire: '2027-01-13', manual: '', expected: '' },
+      ])('updates the copied shift start for hire "$hire" but respects a manual start of $manual', async ({ hire, manual, expected }) => {
+        mountCatalogues()
+        await flushUi(20)
+        findButtonByText(container!, '创建用户').click()
+        await flushUi(20)
+        const date = field<HTMLInputElement>('input[aria-label="入职日期（可选）"]')
+        const edit = async (input: HTMLInputElement, value: string) => {
+          input.value = value
+          input.dispatchEvent(new Event('input', { bubbles: true }))
+          await flushUi(2)
+        }
+        await edit(date, '2027-01-08')
+        await setSelectValue(shift(), 'alpha-shifts')
+        expect(start().value).toBe('2027-01-08')
+        if (manual !== null) await edit(start(), manual)
+        await edit(date, hire)
+        expect(start().value).toBe(expected)
+        const body = await fillRequiredAndSubmit()
+        expect(body.hireDate).toBe(hire || undefined)
+        expect(body.defaultShiftId).toBe('alpha-shifts')
+        expect(body.defaultShiftStartDate).toBe(expected || undefined)
+      })
+
       it('does not pin the automatic hire date as an explicit shift start', async () => {
         mountCatalogues()
         await flushUi(20)
