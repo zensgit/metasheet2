@@ -498,13 +498,13 @@ def restricted_review(q):
     # between "which" and "prep rows" cannot be silently discarded.
     if not REVIEW.search(q):
         return False
-    for match in re.finditer(r'哪(?:些|几[条项行]?)([^,。?!、]{1,30}?)备料(?:行|明细|记录|条目)', q):
+    for match in re.finditer(r'哪(?:些|几[条项行]?)([^,。?!、]{0,30}?)备料(?:行|明细|记录|条目)', q):
         modifier = re.sub(r'\s+', '', match[1])
         if not re.fullmatch(r'(?:因(?:为)?(?:bom|物料清单)(?:变更|换版|改版|更新)后?)?'
                             r'(?:(?:待|要|需|需要)?(?:再|重新|回看)?(?:核对|复查|复核|检查|核实)的?)?', modifier):
             return True
     for match in re.finditer(r'\b(?:which|what) ((?:[\w-]+ ){1,4})(?:prep|preparation) (?:rows|lines|entries)\b', q):
-        if match[1] not in ('stock ', 'material ', 'of the ', 'of the stock ', 'of the material '):
+        if match[1] not in ('stock ', 'material ', 'of the ', 'of the stock ', 'of the material ', 'our material ', 'our stock '):
             return True
     return False
 
@@ -520,6 +520,48 @@ def local_board_intent(labels, prompt, *, semantic=False):
     if out_of_scope(q):
         return 'clarify'
     q = focus_read(q)
+    intent = _read_intent(q, semantic)
+    if not semantic or intent != 'clarify':
+        return intent
+    # Only the semantic path can reconsider a syntactically ambiguous
+    # read. The original focused text must contain a single complete read.
+    if not _can_reconsider(q):
+        return 'clarify'
+    from qian_evidence import conversational_read
+    return None if conversational_read(q) else 'clarify'
+
+
+def _can_reconsider(q):
+    # In a one-topic status question the pronoun can refer to the team.
+    # Keep the original question for all evidence and classifier checks.
+    scope = q
+    if (WAREHOUSE.search(q) or PURCHASE_TOPIC.search(q)) and not re.search(r'项目|单子|工单|project|job', q):
+        scope = re.sub(r'他们(?=的?(?:那一步|已完成|还没|答复))|\btheir (?=part\b)', '', scope)
+    scope = re.sub(r'(?:^|(?<=[,。 ]))项目下(?=现有)|(?<=这)项目(?=[里眼])|(?<=本)项目(?=尚)', '', scope)
+    modifiers = re.sub(r'\bjust the (?=(?:number|valid rows)\b)|只要(?=数字)', '', q)
+    # Check all vetoes. Disambiguate only bounded phrases whose meaning
+    # is established by the adjacent words. No general exception for
+    # "before", archive/confirm verbs, or text following the first read.
+    modifiers = re.sub(r'作废的别算|不算作废的', '有效的', modifiers)
+    if BOM.search(q):
+        modifiers = re.sub(r'再查(?=一遍)', '复查', modifiers)
+        modifiers = re.sub(r'(?<!物料)库里(?=根本没登记|没这条记录)', '物料库里', modifiers)
+    if LIVE.search(q):
+        modifiers = re.sub(r'\bbefore and after\b|\b(?:just )?before (?:the )?(?:live )?refresh\b',
+                           'refresh comparison', modifiers)
+    else:
+        modifiers = re.sub(r'^(?:quick check )?before (?:my |the |our |we )?'
+                           r'(?:shift ends|call|meeting|review|start the review)[,.] ', '', modifiers)
+    if ARCHIVE.search(q):
+        modifiers = re.sub(r'(?<=多少批次)批量|(?<=几次)批量', '', modifiers)
+        modifiers = re.sub(r'\bacross the (?:two (?:newest|latest)|(?:last|latest) two) (?:batches|snapshots)\b',
+                           'between snapshots', modifiers)
+    return not (ACTION.search(q) or scoped_vote('read', q) == 'clarify' or named_project(scope)
+                or restricted_review(q) or QUALIFIER.search(modifiers) or OUT_OF_SCOPE.search(modifiers)
+                or UNSUPPORTED.search(q))
+
+
+def _read_intent(q, semantic):
     if PENDING_CHECK.fullmatch(q):
         return 'unfinished_purchases'
     # "点一下" can mean click. Only a closed count of batches within

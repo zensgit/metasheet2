@@ -16,6 +16,20 @@ _OTHER_BOARD = re.compile(
 # The board cannot select an owner, part family or field. These constraints
 # often follow the apparent question. Do not discard text after punctuation.
 _SUBSET = re.compile(
+    # A state, material family or changed field can restrict a read even
+    # without an explicit "only". These arguments have no board equivalent.
+    r'(?:高|低|最高|最低)优先级|加急|紧急件|重点件|标准件|非标件|自制件|通用件|钣金件|'
+    r'(?:数量|规格|用量|型号|图号|单价|交期|材质|单位)(?:这)?(?:一?列|字段|项)?'
+    r'(?:有过?|发生过?|出现了?)?(?:变化|变动|更改|改动|改了|调整|不同|不一致)(?:过)?的|'
+    r'(?:单独|专门)(?:给我)?(?:查|看|列)|'
+    r'\b(?:(?:high|low|top|highest|lowest)[ -]priority|priority (?:items?|lines?)|critical parts?|'
+    r'urgent|safety[- ]critical|standard parts?|custom parts?|marked (?:as )?critical)\b|'
+    r'\b(?:only|just) (?:the )?(?:changes? (?:to|in) )?(?:quantit(?:y|ies)|prices?|dimensions?|part numbers?)\b|'
+    r'(?:领导|主管|同事|师傅|经理|经办人|他们|她们|我们|你们)(?:负责|跟进|经办|名下)?的'
+    r'(?:采购|外购|备料|待确认|归档|快照|复核|零件)|'
+    r'(?:有|没|未|待)(?:回复|回话|完成|办完|答复)[^?。]{0,25}(?:也看|也给|再看|另外|以及|还要|顺便)[^?。]{0,15}'
+    r'(?:回复|回话|完成|办完|答复)|'
+    r'\b(?:which|what|how many)\b[^?]{1,90},\s*(?:and )?(?:which|what|how many)\b|'
     r'名下|(?:属于|归属|归在|隶属|挂在)(?!哪|谁|什么)[^,。?!]{1,9}(?:组|科|部|班|工段|工位)|'
     r'(?<!哪)(?<!哪个)(?<!哪一个)(?<!哪一)(?<!什么)'
     r'(?:组|科室|工段|团队|[小老阿][\u4e00-\u9fff]{1,2}|[\u4e00-\u9fff]{1,3}(?:师傅|主管|经理))'
@@ -33,6 +47,8 @@ _SUBSET = re.compile(
 )
 # "I need this for handover" is context. "Added since handover" is a filter.
 _TIME_WINDOW = re.compile(
+    r'(?:会前|会后|开会前|开会后|散会前|散会后)(?:有|一共|总共|才|刚|新|加|提交|开始|录入|的(?:备料|待确认|采购))|'
+    r'\b(?:was|were|had|did)\b[^?]{0,90}\bbefore (?:the |that |our )?(?:meeting|call|review|shift)\b|'
     r'(?:早班|白班|晚班|中班|夜班|上个班|这个班|本班|上一班|下一班)(?!的?(?:例?会|交接会|汇报|报告|交班会))'
     r'(?:所|才|期间|里|内|时|负责|经手|完成|提交|新增|加的|填的|存|做|录入|归档|的(?:备料|数据|记录|采购|任务|交接|快照|批次|仓库|外购|待确认|归档))|'
     r'\b(?:by|from|during|on|in|for|since|over) (?:the |our |this |last )?'
@@ -50,7 +66,12 @@ _TIME_WINDOW = re.compile(
 _FLAG = r'(?:标记|标志|标识|勾选|[勾钩]|对号|标签|红点)'
 _CLEAR = r'(?:摘掉|摘了|摘下|拿掉|拿下|解除|划掉|清零|去除|撤下|消掉|消去|消除|清除|清掉|清空|清理|擦掉|撤掉|抹掉|抹去|取消|去掉|移除|删掉|删除|撤销)'
 _ACTION = re.compile(
-    _CLEAR + r'[^,。?!]{0,10}' + _FLAG + r'|' + _FLAG + r'[^,。?!]{0,8}' + _CLEAR + r'|'
+    r'(?:把|请|帮忙|帮我|替我|给我|都|全部|直接|批量)[^,。?!]{0,32}'
+    r'(?:处理一下|处理掉|处理完|办一下|确认一下|归档一下|存档一下)(?:吧|去|呗|好)?[!。 ]*$|'
+    r'\b(?:process|resolve|clear|finali[sz]e|'
+    r'cancel|complete|archive|mark) (?:all )?(?:these |those |the )?(?:open |pending |unfinished )'
+    r'(?:purchase|order|confirmation|decision|item|row|batch|snapshot)s?\b|'
+    + _CLEAR + r'[^,。?!]{0,10}' + _FLAG + r'|' + _FLAG + r'[^,。?!]{0,8}' + _CLEAR + r'|'
     r'(?:转到|转交给|交给|移交给|推给|转给|转至|转交至|派给|分给|交到)(?!了?(?:哪|谁|什么|何))'
     r'[\u4e00-\u9fff]{1,7}(?:部|科室|组|工段|班组|团队)(?:吧|去|办|接|处理|[。?!, ]|$)|'
     r'(?:流程|工单|单子|项目|交接)(?:直接|再|往下)?(?:推|传|转|交|流转)(?:过去|下去|出去)|'
@@ -64,6 +85,12 @@ _ACTION = re.compile(
     r'\b(?:move|pass|route|forward|push|hand)\b[^.?!]{0,36}\bto (?:the )?(?:[\w-]+ ){0,3}(?:team|department)\b',
 )
 _DECISION = re.compile(
+    r'合不合适|(?:最|更|比较|才|适不)合适|更合理|最适合|更适合|妥当|划算|'
+    r'(?:(?:有(?:没有)?|没)必要|用不用|要不要|需不需要|值得|是否需要|需要我|要我)(?:先|去|给|让|叫|再|现在|马上|直接)?'
+    r'[^,。?!]{0,12}(?:催|联系|通知|暂停|停|等一等|继续|取消|放行|调整|改|搁置|顺延|安排|补|上报)|'
+    r'该交给谁|应交给谁|谁(?:来|去)做|先催|优先(?:做|办|处理|安排|看|跟进|拿)|'
+    r'\b(?:worth (?:it|doing)|which (?:team|department|supplier|vendor) should|who should|should (?:this|that|the)|'
+    r'most suitable|best (?:person|team|department|course|choice)|prioriti[sz]e|do we need to (?:stop|halt|delay|chase))\b|'
     r'(?:能(?:不能|否)?|可(?:不可以|以|否)|允许|是否能|要不要)(?:先|接着|提前|现在|直接|继续|马上|开始|再){0,3}'
     r'(?:开干|开工|放行|开做|投产|生产|装配|发货|进入下|走下|交给下|往下做|干[不吗么]|沿用|用[不吗么?])|'
     r'(?:停线|停产|停机|停工|停摆|断供|断料|误工|延期|延误|延迟)(?:的?风险|的?可能|吗|[?。]|$)|'
@@ -74,6 +101,12 @@ _DECISION = re.compile(
 # Handover can be the occasion on which an unspecified issue was discussed.
 # It does not identify that issue, or ask about the handover's current stage.
 _UNRESOLVED = re.compile(
+    # The handoff card can tell the current stage, not reconstruct a log.
+    r'(?:交接|移交|流转|经手|转交)[^,。?!]{0,18}(?:从头到尾|历史|全过程|轨迹|路径|明细记录|'
+    r'经过|经手过|哪些人|所有人|每一?个?人|每一步|时间线|时间点|何时|几点)|'
+    r'(?:历次|每次|全部|完整的?|所有的?)(?:交接|流转|转交)(?:过程|记录|明细|历史)|'
+    r'\b(?:(?:hand[- ]?(?:off|over)|transfer) (?:history|timeline|trail|log of|timestamps?)|'
+    r'(?:who|which departments?) (?:has|have) (?:ever |already )?(?:handled|touched|worked on))\b|'
     r'(?:交接|交班|接班|会上|例会|早会|上次)[^,。?!]{0,8}(?:提到|说过|谈过|讨论过|说)的'
     r'(?:(?:那|这)(?:个|件|项|几件|几个)|问题|情况|事项|事儿)|'
     r'\b(?:points?|issues?|topics?|things?|items?|matters?|questions?|concerns?) (?:that )?'

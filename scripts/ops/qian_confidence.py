@@ -3,8 +3,9 @@ from dataclasses import dataclass
 from typing import Optional
 
 from qian_context import focus_read
-from qian_evidence import candidate_allowed
+from qian_evidence import candidate_allowed, conversational_read
 from qian_models import model_letters
+from qian_read_scope import out_of_scope
 from qian_semantics import board_task
 from qian_vectors import CLASSES, load_index
 
@@ -79,19 +80,40 @@ class Resolver:
             return Decision('clarify', 'semantic')
         # The classifiers cannot supply a missing subject or a missing
         # predicate. Independent evidence must point to the same read.
-        agrees = (match.intent == vote.intent or
-                  (match.nearest == vote.intent and match.similarity >= .93))
-        if agrees and vote.margin >= .10 and vote.support >= .40:
-            candidates = [name for name in CLASSES if candidate_allowed(question, name)]
-            if candidates == [vote.intent]:
-                if decisive:
-                    return Decision(vote.intent, 'semantic')
-                return Decision(None, 'model')
-        return Decision('clarify', 'insufficient')
+        if vote.support < .40 or vote.margin < .10:
+            return Decision('clarify', 'insufficient')
+        exact = match.intent == vote.intent
+        nearby = match.nearest == vote.intent and match.similarity >= .93
+        if not (exact or nearby):
+            return Decision('clarify', 'insufficient')
+        candidate, framed = Resolver._candidate(question)
+        if candidate != vote.intent or (framed and not exact):
+            return Decision('clarify', 'insufficient')
+        # For a framed read, several strong, consistent neighbours can
+        # corroborate a moderate probe vote. A lone neighbour never can.
+        corroborated = (framed and nearby and match.support >= .60
+                        and match.margin >= .25 and match.agreement >= 4)
+        if decisive or corroborated:
+            return Decision(candidate, 'semantic')
+        return Decision(None, 'model')
 
     @staticmethod
-    def reviewed_vote(question, intent):
-        return intent if candidate_allowed(focus_read(question), intent) else 'clarify'
+    def _candidate(question):
+        supported = [name for name in CLASSES if candidate_allowed(question, name)]
+        if supported:
+            return (supported[0] if len(supported) == 1 else None), False
+        return conversational_read(question), True
+
+    def reviewed_vote(self, question, intent):
+        q = focus_read(question)
+        if self.probe is None:
+            return intent if candidate_allowed(q, intent) else 'clarify'
+        if out_of_scope(question):
+            return 'clarify'
+        # Repeat the same deterministic selection after decoding. A model
+        # cannot switch to a label from the wider vocabulary.
+        candidate, _ = self._candidate(q)
+        return intent if candidate and candidate == intent else 'clarify'
 
 
 def installed(folder):

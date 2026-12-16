@@ -205,3 +205,154 @@ def candidate_allowed(question: str, intent: str) -> bool:
     if intent == 'bom_review_candidates' and not _REVIEW_ASK.search(q):
         return False
     return _covered(q, (_FRAME, *required, *context))
+
+
+
+
+# Conversational questions can mix a reporting frame with a specific read.
+# Give each read its own extra vocabulary. Fully account for the question,
+# including any background clause, before a classifier can recover a read.
+_DISCOURSE = term(
+    r'[、:;!，。？！“”‘’（）()…—]|请提供|提供|给我看|给我|让我|麻烦|劳驾|可否|能|能帮忙|帮忙|'
+    r'翻一?下|翻看|看一?看|看下|看板上|显示|查一?查|找找|找一?下|帮忙|拿到|知道|说下|说一说|'
+    r'提醒我|想问|想确认|确认一下|想|要|需要|能给|方便|请教|告诉|报下|来个|有无|还有|有没有|'
+    r'项目(?=[里的下,。? ]|$)|这项目|这单子|这单|这份|咱这|本次|本单|这一单|眼看|当前|现在|手上|手头|'
+    r'核一?下|对一?下|整理|翻|过一?下|核对|记一?下|做个?|看看|照着|统计|要用|了解|听说|'
+    r'我来|刚才?|这会|接班|上班|换班|交班|早会|开会|例会|会议|会上|开早会|会前|晨会|'
+    r'交接(?:单|本|清册|表|簿|班)|记录本|汇报|资料|报表|同事|领导|师傅|进度|情况|核个数|'
+    r'几条|几项|已经|正在|不全|尚|我在填|我在补|来接手|接着跟|有人问|看出来|'
+    r'跟采购|替同事|一句话|一个字|料提给|就没|已经回过|待确认事项|'
+    r'眼前|仍旧|有的|这单里|那些|哪些|哪几|手里|单子|清册|前面|表上|他们|人家|'
+    r'[下干得来给看等说呀啊吧呢吗么哦啦呗要把上啥刚还再没只都个儿那一前后过也了]',
+    r"i'm|we're|i've|we've|i'll|i'd|what's|what|how|who|which|where|when|many|got|getting|"
+    r"at the moment|right|now|actually|already|so|far|need|needed|just|quick|quickly|"
+    r"checking|counting|checking on|looking|reviewing|going|through|running|current|up|out|back|"
+    r"please|remind me|bring|read|off|down|what|hand[- ]?over|handoff|shift|"
+    r"have got|numbers|if|details|asked|could|get|there|summary|"
+    r"meeting|call|notes?|briefing|summary|updates?|report|reporting|tracker|screen|"
+    r"before (?:my |the |our |we )?(?:shift ends|call|meeting|review|start the review)|"
+    r"my|we|our|i|it|they|their|them|ours|this|your|have|myself|been|need|"
+    r"take|another|look|give|now|checking|against|project's|material(?:s)?|preparation|prep|sheet|list",
+)
+_TALLY_CONTEXT = term(
+    r'总计|合计|一共|总共|剩余|剩下|数一?下|数字|个数|报数|现有|共有|到底|多少|一共有|'
+    r'作废的别算|不算作废的|不用展开看内容|批量归档|只要数字|只报数字|只要个数|条目|笔|有效|几|条|次|份|行|笔|批|共|总|总数|目前为止',
+    r'queue|things?|active|put down|grand|overall|total|number|tally|separate|figure|amount of|size of|count|entries|on record|added up',
+)
+_BUYING_CONTEXT = term(
+    r'跟单|轮到|交班本|对采购|回复单|没人回|回过话|回过|回信|没下文|不是已完成|采购部|采购员|外购件|外购|采购项|采买|物料|料件|料|每一|哪几笔|几样|几条|几项|提给|报给|'
+    r'拿来|一眼|明细|单子|清单|那部分|部分|东西|具体|一下|一声|一句话|连个|一个字|至今|'
+    r'一直|说过|有过|没人|没能|没有人|无人|没给|未给|给过|过了|之后|以后|得到|收到|等到|'
+    r'剩下|还剩|依然|到现在|等待|等着|未结|办|做|搞|处理|进度|业务|事项|清册|出|条目|'
+    r'回应|答复|回话|回音|消息|回过话|没回|未回|还在等|还差|出来|开|哪几行|哪几项|哪几条',
+    r"purchasing|procurement|buyers?|buying|purchase|orders?|bought[- ]in|parts?|components?|"
+    r"tasks?|requests?|team|side|anything|ones?|to do|yet|pending|missing|not yet|still|left|"
+    r"they've|hasn't|haven't|without|has yet|had|come|received|there's|yet to|back to|working on",
+)
+_ENGINEERING_CONTEXT = term(
+    r'完|查一遍|牵扯|查无|拉|取不进来|查不到|少了|重新过目|没法拉|根本|就取不出来|工程|'
+    r'物料|零部件|料件|子件|部件|零件|结构|清单|资料|档案|主档|档|物料库|零件库|库里|库中|'
+    r'系统|查询|登记|建档|没录过|没登记|未登记|遗漏|存在|里头|出现|因为|导致|造成|所以|拉取|'
+    r'取数|这次|才|漏掉|引用|找不到|没法|无法|失败|出来|这张|要|受|影响|牵涉|涉及|'
+    r'版本|换了|变过|改过|换掉|新|变了|版|一下|原来|再|重新|回头|过目|检查|再查|核实|确认|'
+    r'一遍|一眼|一下|哪几条|哪几项|还得|候选|明细|记录|要再|更新后|有哪些|看一下',
+    r"on file|file|database|master|part|records?|missing|failed|cannot|unable|to fetch|pull|material|"
+    r"lack of|find|import|parts?|line|lines|items|entries|for|from|after|since|following|by|"
+    r"affected|revision|review|check|checking|verification|another|go over|again|require|old|new|"
+    r"need|flagged|due|after|in front of|against|version|double[- ]check",
+)
+_ACTIVITY_CONTEXT = term(
+    r'现在|最新|上次|本次|前后|当前|前一|最新一|期|内容|之间|地方|结果|不同|相对|之前|出来|'
+    r'这一?|那一?|上回|这回|比起|对照|相比|又|现场表|现场数据|刚才|刷新|一刷|刚刷|'
+    r'最新两批|上两批|变了啥|变了什么|看出来|比一下|两次|各处',
+    r"compared|with|before|after|refresh|refreshed|live|shop floor|on site|against|across|"
+    r"project archive|before and after|looked away|while|review|reloaded|newest|two|last|most recent|previous|most recently|those|versions?|snapshots?|batch|batches|"
+    r"just|data|current|change|changes|difference|results?|received|during|coming|into|rundown|differs?",
+)
+_STAGE_CONTEXT = term(
+    r'部门|处于|接收|经办|交到|负责|完成|处理|环节|这关|那关|收尾|收工|这一步|那一步|'
+    r'他们|接着|哪一个|哪个|这份|接手|流程|眼下|快好|显示|状态|这边|手里|走完|'
+    r'过了|接着办|已经|完了|了没|没有|做到|进行|看板|负责的|这道|关|事儿|接收方',
+    r"department|stage|step|part|side|task|team|nearly|operation|process|job|work|"
+    r"with|handled|being|passed|along|earlier|their|wrapped|over|responsible|in charge",
+)
+_EXTRA = {
+    'active_rows': _TALLY_CONTEXT, 'pending_decisions': _TALLY_CONTEXT, 'archive_batches': _TALLY_CONTEXT,
+    'unanswered_purchases': _BUYING_CONTEXT, 'unfinished_purchases': _BUYING_CONTEXT,
+    'bom_review_candidates': _ENGINEERING_CONTEXT, 'missing_components': _ENGINEERING_CONTEXT,
+    'live_changes': _ACTIVITY_CONTEXT, 'archive_changes': _ACTIVITY_CONTEXT,
+    'handoff_status': _STAGE_CONTEXT, 'warehouse_status': _STAGE_CONTEXT,
+}
+
+
+# An expression can end inside a longer phrase, e.g. 还有效 ("still
+# valid") begins with 还有 ("there are"). Allow overlapping spans, never
+# a gap that could contain an unknown qualifier.
+def _fully_recognised(q, vocabulary):
+    through = 0
+    for pos in range(len(q)):
+        if pos > through:
+            return False
+        for pattern in vocabulary:
+            word = pattern.match(q, pos)
+            if word:
+                through = max(through, word.end())
+    return through == len(q)
+
+
+# A subject alone is insufficient. Different readings require different
+# predicates, even where several of them share the same framing vocabulary.
+_ALTERNATIVES = {
+    ('handoff_status', 1): term(r'当前的?接收部门|现任部门', r'current department'),
+    ('warehouse_status', 1): term(r'这关过了|收尾|走完|办利索', r'finished|wrapped up'),
+    ('unfinished_purchases', 1): term(r'未结|没结', r'open'),
+    ('unfinished_purchases', 2): term(r'不是已完成|未结', r'open'),
+    ('missing_components', 2): term(r'少了|没录过|没登记|没这条记录|查无', r'lack of|gaps?'),
+    ('pending_decisions', 1): term(r'没定', r'still (?:got|have) to'),
+    ('bom_review_candidates', 1): term(r'换了版本|换掉了|改物料清单', r'reissued'),
+    ('bom_review_candidates', 2): term(r'再查|核实|重新过目', r'verification|check again'),
+    ('live_changes', 1): term(r'变了啥', r'before and after'),
+}
+_CONVERSATION = {
+    name: tuple(_either(p, _ALTERNATIVES[name, i]) if (name, i) in _ALTERNATIVES else p
+                for i, p in enumerate(required))
+    for name, (required, _) in _READS.items()
+}
+
+
+def conversational_read(question: str):
+    """One typed read, with no unrecognised text or second operation."""
+    q = unicodedata.normalize('NFKC', question).casefold().strip().replace('’', "'")
+    if (not 0 < len(q) <= 240 or _IMPERATIVE.search(q) or _INVERTED.search(q)
+            or re.search(r'[?!]\s*\S|[;；]|\band (?:what|when|how|which|show|where|list|count)\b', q)):
+        return None
+    # A reporting occasion is not an as-of filter. Only permit a
+    # fronted occasion followed by a separate present-tense question.
+    if re.search(r'\bbefore\b', q) and not c.LIVE.search(q):
+        if not re.match(r'^(?:quick check )?before (?:my |the |our |we )?'
+                        r'(?:shift ends|call|meeting|review|start the review)[,.?!] ', q):
+            return None
+        if re.search(r'\b(?:was|were|had|did|then|earlier|previously|before .+ before)\b', q):
+            return None
+    if re.search(r'再归档|归档一下|批量归档一下|(?:把|将|都|再|帮我|请)[^。?!]{0,32}'
+                 r'(?:确认|归档|存档)(?:一下|掉|吧|了|起来)?[。.! ]*$|'
+                 r'只看|只查|只列|只算|只统计|只要(?!数字)|仅限|仅查|只限|单独|筛选|'
+                 r'\b(?:only|except|excluding)\b|\bjust (?!(?:the )?(?:number|valid rows|before|after)\b)', q):
+        return None
+    matches = []
+    for name, required in _CONVERSATION.items():
+        context = _READS[name][1]
+        if not all(p.search(q) for p in required):
+            continue
+        if name == 'warehouse_status' and not _STATUS_ASK.search(q):
+            continue
+        if name == 'bom_review_candidates' and not _REVIEW_ASK.search(q):
+            continue
+        if name in ('unanswered_purchases', 'unfinished_purchases'):
+            if not (_LIST.search(q) or _COUNT.search(q) or re.search(r'明细|清单|名单|\bitems?\b', q)):
+                continue
+            if _OPEN.search(q) and _REPLY.search(q):
+                continue
+        if _fully_recognised(q, (_FRAME, *required, *context, _DISCOURSE, _EXTRA[name])):
+            matches.append(name)
+    return matches[0] if len(matches) == 1 else None
