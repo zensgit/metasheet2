@@ -1,5 +1,5 @@
 /* eslint-disable vue/one-component-per-file -- Tests mount isolated apps with local component stubs. */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import AdminAuthorizationConfirmDialog from '../src/views/AdminAuthorizationConfirmDialog.vue'
 import {
@@ -353,6 +353,12 @@ describe('admin authorization confirmation', () => {
       opener = null
     })
 
+    function pressTab(shiftKey = false) {
+      const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+      document.activeElement?.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    }
+
     function draft(admissionKnown: boolean) {
       return buildRoleMembershipAuthorization({
         action: 'unassign',
@@ -390,6 +396,7 @@ describe('admin authorization confirmation', () => {
       }
       const app = createApp(AdminAuthorizationConfirmDialog, dialogProps)
       app.mount(host)
+      onTestFinished(() => app.unmount())
       await flush()
       return { cancelled }
     }
@@ -486,13 +493,18 @@ describe('admin authorization confirmation', () => {
       const admissionText = host?.querySelector('[data-testid="admin-authorization-admissions"]')?.textContent || ''
       expect(admissionText.replace('目前看不出这次会不会改变插件使用。', '')).not.toContain('不会改变插件使用')
 
-      dialog?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
       const phrase = host?.querySelector('[data-testid="admin-authorization-phrase"]')
+      const cancel = host?.querySelector('[data-testid="admin-authorization-cancel"]')
+      expect(host?.querySelector<HTMLButtonElement>('[data-testid="admin-authorization-confirm"]')?.disabled).toBe(true)
+      pressTab()
       expect(document.activeElement).toBe(phrase)
-
-      const cancel = host?.querySelector('[data-testid="admin-authorization-cancel"]') as HTMLButtonElement
-      cancel.focus()
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+      pressTab()
+      expect(document.activeElement).toBe(cancel)
+      pressTab(true)
+      expect(document.activeElement).toBe(phrase)
+      pressTab(true)
+      expect(document.activeElement).toBe(cancel)
+      pressTab()
       expect(document.activeElement).toBe(phrase)
 
       document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
@@ -595,9 +607,13 @@ describe('admin authorization confirmation', () => {
         expect(confirm.disabled).toBe(true)
         expect(document.activeElement).toBe(close)
         expect(host.querySelector('[data-testid="admin-authorization-outcome"]')?.textContent).toContain('角色已分配，准入未开')
-        close.focus()
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
-        expect(host.querySelector('[data-testid="admin-authorization-dialog"]')?.contains(document.activeElement)).toBe(true)
+        const readAgain = host.querySelector('[data-testid="admin-authorization-read-again"]')
+        pressTab()
+        expect(document.activeElement).toBe(readAgain)
+        pressTab()
+        expect(document.activeElement).toBe(close)
+        pressTab(true)
+        expect(document.activeElement).toBe(readAgain)
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
         expect(host.querySelector('[data-testid="admin-authorization-dialog"]')).toBeTruthy()
       } finally {
