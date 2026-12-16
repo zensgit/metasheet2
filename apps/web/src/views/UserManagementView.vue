@@ -980,6 +980,8 @@
                 placeholder="岗位，可留空"
               />
               <input
+                :key="access.user.id"
+                ref="profileHireDateInput"
                 v-model="profileDraftHireDate"
                 class="user-admin__search"
                 type="date"
@@ -2292,6 +2294,7 @@ const profileDraftEmployeeNo = ref('')
 const profileDraftDepartment = ref('')
 const profileDraftPosition = ref('')
 const profileDraftHireDate = ref('')
+const profileHireDateInput = ref<HTMLInputElement | null>(null)
 const appliedUserNavigationKey = ref('')
 const createUserRuleHints = getCreateUserRuleHints('zh')
 function defaultHireDate(): string {
@@ -5784,6 +5787,12 @@ function toggleRoleAssignAdmission(namespace: string, event: Event): void {
 
 async function saveUserProfile(): Promise<void> {
   if (!access.value || access.value.user.id !== selectedUserId.value) return
+  const input = profileHireDateInput.value
+  if (input?.willValidate && !input.validity.valid) {
+    input.focus()
+    input.reportValidity()
+    return
+  }
   const token = currentMemberToken()
   claimMemberBusy(token)
   // Snapshot the mobile we believed the server held when we rendered the
@@ -5801,7 +5810,7 @@ async function saveUserProfile(): Promise<void> {
         // A roster edit may have changed the department since this form opened.
         department: profileDraftDepartment.value === (access.value.user.department || '') ? undefined : profileDraftDepartment.value,
         position: profileDraftPosition.value,
-        hireDate: profileDraftHireDate.value,
+        hireDate: profileDraftHireDate.value === (access.value.user.hireDate || '') ? undefined : profileDraftHireDate.value,
         expectedMobile: baselineMobile,
       }),
     })

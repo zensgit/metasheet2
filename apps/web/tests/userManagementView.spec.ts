@@ -1800,7 +1800,6 @@ describe('UserManagementView', () => {
       mobile: '13800138000',
       employeeNo: 'E-2002',
       position: 'Assembler',
-      hireDate: '2026-05-01',
       expectedMobile: null,
     })
 
@@ -1833,11 +1832,51 @@ describe('UserManagementView', () => {
     await waitForCondition(() => container?.textContent?.includes('用户资料已更新') ?? false)
     const writes = apiFetchMock.mock.calls.filter(([url]) => url === '/api/admin/users/user-2/profile')
     expect(writes.map(([, init]) => readAuthorizationBody(init))).toEqual([{
-      name: 'Bravo', mobile: '', employeeNo: 'E-2002', position: 'Line Lead', hireDate: '2026-05-01',
+      name: 'Bravo', mobile: '', employeeNo: 'E-2002', position: 'Line Lead',
       expectedMobile: null, ...(action === 'clear' ? { department: '' } : {}),
     }])
     expect(bravo.department).toBe(action === 'clear' ? null : 'Assembly')
     expect(department.value).toBe(bravo.department ?? '')
+  })
+
+  it.each(['dated', 'empty', 'clear'])('preserves concurrent hire dates unless intentionally cleared (%s)', async action => {
+    const state = createApiState()
+    const bravo = state.find(user => user.id === 'user-2')!
+    if (action === 'empty') bravo.hireDate = null
+    apiFetchMock.mockImplementation(createApiImplementation(callLog, state))
+    app = createApp(UserManagementView)
+    registerRouterLink(app)
+    app.mount(container!)
+    await flushUi(20)
+    await openListedUser(container!, 'Bravo')
+    const hire = container!.querySelector<HTMLInputElement>('input[aria-label="入职日期，可留空"]')!
+    const position = container!.querySelector<HTMLInputElement>('input[placeholder="岗位，可留空"]')!
+    expect(hire.value).toBe(bravo.hireDate ?? '')
+    bravo.hireDate = '2028-02-29'
+    if (action === 'clear') {
+      hire.value = ''
+      hire.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    position.value = 'Line Lead'
+    position.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    const writes = () => apiFetchMock.mock.calls.filter(([url]) => url === '/api/admin/users/user-2/profile')
+    hire.setCustomValidity('Incomplete date')
+    const report = vi.spyOn(hire, 'reportValidity')
+    findButtonByText(container!, '保存资料').click()
+    await flushUi()
+    expect(writes()).toHaveLength(0)
+    expect(report).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(hire)
+    hire.setCustomValidity('')
+    findButtonByText(container!, '保存资料').click()
+    await waitForCondition(() => container?.textContent?.includes('用户资料已更新') ?? false)
+    expect(writes().map(([, init]) => readAuthorizationBody(init))).toEqual([{
+      name: 'Bravo', mobile: '', employeeNo: 'E-2002', position: 'Line Lead',
+      expectedMobile: null, ...(action === 'clear' ? { hireDate: '' } : {}),
+    }])
+    expect(bravo.hireDate).toBe(action === 'clear' ? null : '2028-02-29')
+    expect(hire.value).toBe(bravo.hireDate ?? '')
   })
 
   it('can update attendance HR profile fields from the user detail panel', async () => {
@@ -8157,6 +8196,34 @@ describe('UserManagementView authorization handlers', () => {
       date = await open('创建用户')
       expect(date.value).toBe(value)
     }
+  })
+
+  it('does not carry an incomplete hire date into a newly created member', async () => {
+    install()
+    const root = await mount()
+    await openListedUser(root, 'Alpha')
+    const profileDate = () => root.querySelector<HTMLInputElement>('input[aria-label="入职日期，可留空"]')!
+    expect(profileDate().value).toBe('')
+    profileDate().setCustomValidity('Incomplete date')
+    root.querySelector<HTMLButtonElement>('.user-admin__detail-close')!.click()
+    findButtonByText(root, '创建用户').click()
+    await flushUi()
+    const panel = root.querySelector<HTMLElement>('.user-admin__panel--create')!
+    for (const [selector, value] of [
+      ['input[placeholder="请输入姓名"]', '示例甲'],
+      ['input[type="email"]', 'hire@example.test'],
+      ['input[aria-label="入职日期（可选）"]', ''],
+    ]) {
+      const input = panel.querySelector<HTMLInputElement>(selector)!
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    await flushUi()
+    findButtonByText(panel, '确认创建').click()
+    await confirmAdminAuthorization(root)
+    await waitForCondition(() => root.querySelector('[data-testid="selected-user-heading"]')?.textContent?.includes('示例甲') ?? false)
+    expect(profileDate().value).toBe('')
+    expect(profileDate().validity.valid).toBe(true)
   })
 
   it.each([false, true])('submits the opening day unless cleared and resets the next hire date (clear=%s)', async clear => {
