@@ -79,6 +79,7 @@
         <button
           class="role-members__reread"
           type="button"
+          ref="rereadButton"
           data-testid="role-member-authorization-reread"
           :disabled="!rereadAllowed || submitting"
           @click="void rereadAuthorization()"
@@ -220,6 +221,7 @@ const submitting = ref(false)
 const dialogVisible = ref(false)
 const addButton = ref<HTMLButtonElement | null>(null)
 const removeButton = ref<HTMLButtonElement | null>(null)
+const rereadButton = ref<HTMLButtonElement | null>(null)
 const accessGeneration = ref(0)
 const epoch = ref(0)
 const frozenHeldRoleIds = ref<string[]>([])
@@ -706,7 +708,12 @@ function cancelAuthorization(): void {
     || phase === 'unverified_no_read'
     || phase === 'committing'
   ) return
-  if (phase === 'awaiting_confirmation' && feedback.value === operationStatusText.value) feedback.value = ''
+  dismissAuthorization()
+}
+
+function dismissAuthorization(): void {
+  if (dialogBusy.value) return
+  if (operationPhase.value === 'awaiting_confirmation' && feedback.value === operationStatusText.value) feedback.value = ''
   // The access read disables the opener before the dialog can remember it.
   const trigger = authorizationDraft.value?.kind === 'assign-role' ? addButton.value : removeButton.value
   const token = epoch.value
@@ -714,22 +721,10 @@ function cancelAuthorization(): void {
   const roleId = props.roleId
   closePendingAuthorization()
   void nextTick(() => {
-    if (contextStill(token, userId, roleId) && !memberActionDisabled.value) trigger?.focus()
+    if (!contextStill(token, userId, roleId) || props.actionsLocked || dialogVisible.value) return
+    if (rereadAllowed.value) rereadButton.value?.focus()
+    else if (!memberActionDisabled.value) trigger?.focus()
   })
-}
-
-function dismissAuthorization(): void {
-  if (dialogBusy.value) return
-  dialogVisible.value = false
-  const phase = operation.phase.value
-  if (
-    phase === 'pending'
-    || phase === 'committed'
-    || phase === 'verified'
-    || phase === 'unverified_no_read'
-  ) return
-  authorizationDraft.value = null
-  phrase.value = ''
 }
 
 async function rereadAuthorization(): Promise<void> {
@@ -827,7 +822,9 @@ watch(selectedUserId, () => {
   clearMemberWriteRefusal()
   accessGeneration.value += 1
   epoch.value += 1
-  closePendingAuthorization('确认对象已变化，本次未写入。')
+  feedback.value = ''
+  const previewOnly = operationPhase.value === 'previewing' || operationPhase.value === 'awaiting_confirmation'
+  closePendingAuthorization(previewOnly ? '确认对象已变化，本次未写入。' : undefined)
   operation.syncContext()
   void recoverSelectedReceipt()
 })
