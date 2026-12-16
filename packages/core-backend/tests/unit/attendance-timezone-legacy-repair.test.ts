@@ -38,6 +38,8 @@ function database(initialRecord = structuredClone(record)) {
   let posture: Record<string, unknown>[] = []
   let admin = true
   let member = true
+  const touches: unknown[][] = []
+  let touchedRows: Record<string, unknown>[] = [{ id: initialRecord.id }]
   const client = {
     release() {},
     async query(query: string, args: unknown[] = []) {
@@ -52,10 +54,15 @@ function database(initialRecord = structuredClone(record)) {
           context_fingerprint: args[9], original_freeze_fingerprint: args[10],
           frame_snapshot: JSON.parse(String(args[11])), original_freeze_snapshot: JSON.parse(String(args[12])) }
       }
+      if (query.includes('UPDATE attendance_records')) {
+        touches.push(args)
+        return { rows: touchedRows }
+      }
       return { rows: [] }
     },
   }
-  return { pool: { async connect() { return client } }, sql, record: initialRecord,
+  return { pool: { async connect() { return client } }, sql, record: initialRecord, touches,
+    touched: (value: Record<string, unknown>[]) => { touchedRows = value },
     companion: () => companion, posture: (value: Record<string, unknown>[]) => { posture = value },
     admin: (value: boolean) => { admin = value }, member: (value: boolean) => { member = value } }
 }
@@ -105,6 +112,28 @@ describe('reviewed ordinary legacy timezone repair', () => {
     for (const index of [rolloutIndex, runtimeIndex, recordIndex]) expect(index).toBeGreaterThanOrEqual(0)
     expect(rolloutIndex).toBeLessThan(runtimeIndex)
     expect(runtimeIndex).toBeLessThan(recordIndex)
+    // After the companion append, one value-preserving write of the same record, then COMMIT;
+    // the replay that found the companion writes nothing.
+    const insertIndex = applySql.findIndex(sql => sql.includes('INSERT INTO attendance_timezone_context_companions'))
+    const touchIndex = applySql.findIndex(sql => sql.includes('UPDATE attendance_records'))
+    expect(applySql.filter(sql => sql.includes('UPDATE attendance_records'))).toHaveLength(1)
+    expect(applySql[touchIndex].replace(/\s+/g, ' ')).toBe('UPDATE attendance_records SET updated_at=updated_at WHERE id=$1 AND org_id=$2 AND user_id=$3 AND work_date=$4::date RETURNING id')
+    expect(recordIndex).toBeLessThan(insertIndex)
+    expect(touchIndex).toBe(insertIndex + 1)
+    expect(applySql[touchIndex + 1]).toBe('COMMIT')
+    expect(db.touches).toEqual([['legacy-record', orgId, 'employee', '2026-10-14']])
+  })
+
+  it('apply refuses and rolls back when the record write does not find exactly the locked record', async () => {
+    const db = database()
+    const preview = await previewAttendanceTimezoneLegacyRepairV1(db.pool, input())
+    db.touched([])
+    await expect(applyAttendanceTimezoneLegacyRepairV1(db.pool, { ...input(), approvedSourceSha256: preview.sourceSha256, approvedPlanSha256: preview.planSha256 }))
+      .rejects.toMatchObject({ code: 'ATTENDANCE_TIMEZONE_LEGACY_REPAIR_RECORD_CHANGED' })
+    const applySql = db.sql.slice(db.sql.indexOf('BEGIN ISOLATION LEVEL READ COMMITTED'))
+    expect(applySql.filter(sql => sql.includes('UPDATE attendance_records'))).toHaveLength(1)
+    expect(applySql.at(-1)).toBe('ROLLBACK')
+    expect(applySql).not.toContain('COMMIT')
   })
 
   it.each(['shadow', 'eligible', 'authoritative', 'suspended'])('refuses persisted %s independently of environment capability', async state => {
