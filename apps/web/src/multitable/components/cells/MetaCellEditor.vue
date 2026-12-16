@@ -624,6 +624,7 @@ const inertYjsBinding: YjsCellBinding = {
 const yjsEligibleAtSetup = !ownerRejected && isYjsTextEligible(props.field, props.recordId, props.modelValue)
 const yjsBinding = yjsEligibleAtSetup
   ? useYjsCellBinding({
+      canConnect: ownsEdit ? allowRealtimeEdit : undefined,
       recordId: computed<string | null>(() => recordIdRef.value ?? null),
       fieldId: fieldIdRef,
       onFallback: (reason) => {
@@ -698,6 +699,7 @@ const inertScalarBinding: YjsScalarCellBinding = {
 const scalarEligibleAtSetup = !ownerRejected && !!props.field && isScalarYjsType(props.field.type) && !!props.recordId
 const scalarBinding = scalarEligibleAtSetup
   ? useYjsScalarCell({
+      canConnect: ownsEdit ? allowRealtimeEdit : undefined,
       recordId: computed<string | null>(() => recordIdRef.value ?? null),
       fieldId: scalarFieldIdRef,
       // Dual-reader for string-stored atomics so a persisted Y.Text reads as a string.
