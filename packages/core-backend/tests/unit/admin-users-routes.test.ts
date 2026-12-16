@@ -5447,7 +5447,8 @@ describe('admin-users routes', () => {
     })
 
     // Hash the ordered pool/client SQL (including whitespace), binds, status and JSON body
-    // from main a78ec4822. Only the two independently generated UUIDs are substituted.
+    // from main a78ec4822. Check the calendar projection explicitly, then compare
+    // with the original column expression and the two generated UUIDs substituted.
     const selectorDigest = '4bead85625666c20d932359c505e483ff90073116e9130692c1cc05f155d8852'
     const defaultDigest = 'c59377f55e6ba658f6c89cc7de672b096cba8c076b3b68d0564213781e173e69'
     const membershipDigest = '17fd503df4c60b6609a251535dea11f4c91addeb6d2a1e35509613ab158b99c5'
@@ -5475,7 +5476,12 @@ describe('admin-users routes', () => {
       expect(data.attendanceOnboarding?.orgId ?? null).toBe(org)
       const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
       expect(data.user.id).toMatch(uuid)
-      let bytes = JSON.stringify([pgMocks.capture, res.statusCode, res.body]).replaceAll(data.user.id, '<user-id>')
+      const calendar = `to_char(hire_date, 'YYYY-MM-DD') AS "hireDate"`
+      expect(pgMocks.capture?.filter(([, sql]) => sql.includes(calendar))).toHaveLength(1)
+      const baseline = pgMocks.capture?.map(([source, sql, binds]) => [
+        source, sql.replace(calendar, 'hire_date AS "hireDate"'), binds,
+      ])
+      let bytes = JSON.stringify([baseline, res.statusCode, res.body]).replaceAll(data.user.id, '<user-id>')
       const assignmentId = data.attendanceOnboarding?.defaultShift?.assignmentId
       if ('defaultShiftId' in fields) {
         expect(assignmentId).toMatch(uuid)

@@ -332,6 +332,26 @@ describe('permission UX admin through production routes and real PostgreSQL', ()
     expect(columns.rows.every(row => row.is_nullable === 'NO')).toBe(true)
   })
 
+  it('returns hire dates as calendar dates or null in member details and both delegated lists', async () => {
+    const a = await audience()
+    expectStatus(await assignScope(a.actorId, a.directory.parentId), 200)
+    await memberGroup(a.actorId, [a.outsideUserId])
+    const day = '2028-02-29'
+    await query('UPDATE users SET hire_date = $1::date WHERE id = ANY($2::text[])', [day, [a.parentUserId, a.outsideUserId]])
+
+    const detail = await get(platformId, `/api/admin/users/${a.parentUserId}/access`)
+    expectStatus(detail, 200)
+    const scoped = await candidates(a.actorId)
+    expectStatus(scoped, 200)
+    const items = payload<{ items: Array<{ id: string; hireDate: string | null }> }>(scoped).items
+    expect({
+      detail: payload<{ user: { hireDate: string } }>(detail).user.hireDate,
+      department: items.find(item => item.id === a.parentUserId)?.hireDate,
+      group: items.find(item => item.id === a.outsideUserId)?.hireDate,
+      empty: items.find(item => item.id === a.childUserId)?.hireDate,
+    }).toEqual({ detail: day, department: day, group: day, empty: null })
+  })
+
   it('separates live platform authority, RBAC permission authority, and misleading claims or is_admin flags', async () => {
     const cases = [
       { options: { role: 'admin' }, platform: true, permissions: false },
