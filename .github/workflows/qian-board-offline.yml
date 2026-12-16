@@ -30,5 +30,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - name: Install NumPy for the synthetic index round trip
+        run: 'python3 -m pip install --only-binary=:all: --no-deps numpy==2.2.6'
       - name: Verify synthetic suites, read boundaries and offline reports
         run: bash scripts/ops/qian-board-offline.sh

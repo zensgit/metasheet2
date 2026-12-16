@@ -225,6 +225,8 @@ def checked_intent(intent, question):
         r'(?:目前|现在|当前)?采购(?:还|仍)?在(?:办理|处理)中的(?:物料|明细|外购件|行)(?:有)?(?:哪些|几条|多少行)[？?]?'
         r'|(?:for this (?:job|project), )?(?:how many|which) (?:external )?purchases '
         r'(?:are (?:still )?waiting (?:for completion|to be (?:finished|completed))|have yet to be marked (?:complete|done))[?]?'
+        r'|(?:please )?(?:show(?: me)?|list) (?:the )?(?:parts|rows|items|lines) for which '
+        r'(?:procurement|purchasing) is still in progress[?.]?'
         r'|(?:list|show|which) (?:the )?(?:parts|rows|items) (?:that )?(?:still )?need (?:procurement|purchasing) to (?:wrap up|finish)[?.]?',
         question.strip(), re.I,
     ):

@@ -2,6 +2,9 @@
 import re
 import unicodedata
 
+from qian_context import focus_read
+from qian_read_scope import out_of_scope
+
 from qian_concepts import (
     ACTIVE, ARCHIVE, BOM, BUYER, COUNT, DIFF, HANDOFF, LIVE, NEGATIVE, NO_ANSWER, PENDING,
     PARAPHRASES, REVIEW, ROWS, WAREHOUSE, missing_record, readings,
@@ -53,6 +56,7 @@ BUYER_PREAMBLE = re.compile(
 # purchase subject must not silently disappear from a broader search.
 REPLY_WORDS = re.compile(
     r'备料表|数一数|能查到|尚未填写|未填写|没填写|没有填写|'
+    r'瞅瞅|看看|现有|事项|发了询问以后|发过询问后|'
     r'从外(?:面|头|边)买(?:来)?|想看一?下|'
     r'欠(?:一?个)?(?:回复|反馈|回话|答复)|摊开|瞄一?下|瞄一?眼|翻一下|看眼|那拨|能让我|东西|呗|'
     r'没等到|没等来|没听到|没有等到|给出过|给过|没发来|尚未收到|还未收到|没有收到|没有得到|'
@@ -117,6 +121,7 @@ OTHER_SUBJECT = re.compile(
     r'not (?:this|the current)|factory|workshop|production line|outside (?:this|the))\b', re.I,
 )
 CURRENT_SCOPE = re.compile(
+    r'(?:我们|眼下|主管问|瞅下|瞧下|查查|查下|刚刷新了?的?现场|刷新了?下现场)$|'
     r'(?:想知道|想了解|看下|说一?下|报一?下|翻到|翻看|这份|现场更新让)$|'
     r'(?:^|[，,。?？\s]|本|这|这个|当前|本次|手头|现在|目前|备料|该|咱们|这个单子|'
     r'请问|看看|查查|查一下|看一下|统计|数一下|核实|请查|帮我查|告诉我|报下|一下|的|从|自|咱|数数)$',
@@ -170,6 +175,10 @@ ACTION = re.compile(
 QUALIFIER = re.compile(
     # Do not silently reduce extra filters or a second request to a single
     # read. In particular, a drawing prefix and a part family select a subset.
+    r'昨儿|今儿|前天|后天|(?:我们|咱们|俺们|本|我)(?:的小?|小)?(?:组|部门|车间|班组|工段)|'
+    r'\b(?:for|in|from|within|by) (?:my|our) (?:department|team|group|workshop)\b|'
+    r'\b(?:for|in|from|within|by) (?:one|a single|a specific|a particular) '
+    r'(?:departments?|teams?|groups?|workshops?|materials?|components?|parts?|vendors?|suppliers?)\b|'
     r'(?:只|仅)(?:数|点数|清点)|(?:,|。|只|仅|局)限(?:于)?[\u4e00-\u9fff\w]|'
     r'(?:挑|选|筛)出(?!来|要|因|待|未|还|需|没有|没|采购|外购)[\u4e00-\u9fff]{1,8}(?:件|组|部门|类|材料)|'
     r'(?:小额|大额|高价|低价)|不用(?:再)?(?:给|列|算|统计|显示)|'
@@ -229,13 +238,14 @@ QUALIFIER = re.compile(
 
 
 AFTER_PROJECT = re.compile(
+    r'交给哪|现由哪|得确认|下(?:的|已|留有|共有)|最后两(?:次|批|份|版)|'
     r'是否已(?:经)?完成.{0,6}交接|开始备料|这[儿里]|交到哪|'
     r'拢共|传递到|存下来|做过几批|刚从现场|'
     r'变化|变动|差异|改动|'
     r'目录|算下来|算起来|留存|留了|留过|已存|共有|[啊呀呢吗][。?]?$|'
     r'物料库|流转|(?:这[次版批]|哪些|哪几[条件项行])(?:的?bom|交接|仓库|备料|外购|采购|明细|记录)|'
     r'的|里|中|上|还|有|没|待|到|目前|当前|实际|已经?|仍|正|现在|现有|最近|最新|开工|累计|从开工到|'
-    r'备料|明细|外购|采购|确认|交接|仓库|库房|归档|存档|档案|现场|拉取|快照|缺件|轮到|归过|存过|归了|存了|'
+    r'备料|明细|外购|采购|确认|交接|仓库|库房|归档|存档|档案|现场|拉取|快照|缺件|缺的?(?:零件|子件|部件)(?:记录|档案)|轮到|归过|存过|归了|存了|'
     r'状况|进度|下的|共|总|一共|剩|未|需要|发生|怎么|多少|几[个条项行批]|累积',
 )
 
@@ -324,11 +334,18 @@ def read_phrasing(q):
     # marker and a known predicate. Preserve codes like BOM-123 verbatim.
     # A declared activity is context. Imperatives or a second request to
     # contact someone still go through the action checks below.
-    q = context_clauses(q)
+    q = field_phrasing(context_clauses(q))
     # Counts attached to the current refresh plan are an existing
     # read. "写入" without an explicit past marker remains a write.
     if re.fullmatch(r'(?:请问|查一?下|请查|我想知道)?(?:当前|本次|这次)(?:的)?(?:现场)?刷新计划(?:中|里)?'
                     r'(?:涉及|覆盖|有)?(?:多少|几)行(?:已(?:经)?写入|待执行|待复核)?[?。]?', q):
+        q = '当前现场刷新有哪些变化?'
+    # The current proposal and confirmed plan are two stages reported by
+    # the same live summary. Never treat a request to run the plan as a read.
+    if re.fullmatch(r'(?:看板上|请问|请说明)?(?:当前|本次|这次)的?(?:现场)?刷新(?:计划|提议)(?:是什么|是什么状态|怎么样)[?。]?|'
+                    r'(?:quick question[.,] )?how many (?:rows|lines) (?:does the current (?:board )?refresh '
+                    r'(?:proposal|plan) (?:cover|include)|in the current (?:board )?refresh plan are awaiting '
+                    r'(?:execution|review))[?.]?', q):
         q = '当前现场刷新有哪些变化?'
     # An archive comparison reports its built-in change categories.
     # Only the change type is in scope, never another grouping.
@@ -402,16 +419,52 @@ def read_phrasing(q):
     return catalog_context(q)
 
 
+def field_phrasing(q):
+    """Resolve field names and passive states without discarding their arguments."""
+    if WAREHOUSE.search(q):
+        # Possessives referring back to the warehouse step. Do not extend
+        # this to an unspecified team's records.
+        q = re.sub(r'\b((?:staff|folks|team) in the warehouse (?:done|finished) with) their part\b',
+                   r'\1 its part', q)
+        q = re.sub(r'\b(?:work|step) assigned to the warehouse\b', 'warehouse step', q)
+        q = re.sub(r'(?:需要|想|请帮我)确认一?下(?=仓库(?:部门)?是否)', '查查', q)
+    q = re.sub(r'库里(?=负责的(?:那|这)一?步)', '仓库', q)
+    if ARCHIVE.search(q):
+        q = re.sub(r'((?:最近|最新)(?:存的)?两[份版])项目快照', r'\1快照', q)
+        # A saved snapshot as the object of a count or comparison.
+        q = re.sub(r'(?<=下)保存的(?=归档批次)', '已有的', q)
+        q = re.sub(r'最近保存的(?=两[批份版](?:归档|存档|快照))', '最近的', q)
+        q = re.sub(r'已(?:经)?归入档案的', '已归档的', q)
+        if re.search(r'(?:最新|这次).{0,9}归档.{0,10}上一次归档', q):
+            q = q.replace('放在一起看', '对比')
+        q = re.sub(r'\bthe one filed (?:right |immediately )?before it\b', 'the previous one', q)
+        if COUNT.search(q):
+            q = re.sub(r'^我?(?:核)?对一下[, ]+', '', q)
+    if ACTIVE.search(q) and ROWS.search(q) and COUNT.search(q):
+        q = re.sub(r'按(?:当前|目前)?有效的?口径算', '按有效口径', q)
+    if PURCHASE_TOPIC.search(q):
+        q = re.sub(r'(等着?|没等到)(?:对方|人家)(?=回(?:复|话|信|消息)|答复)', r'\1', q)
+        q = re.sub(r'(?<=采购)工作还?(?=有哪|中)', '事项', q)
+        q = re.sub(r"(?:isn't|is not) (?:yet )?complete(?: yet)?\b", 'is incomplete', q)
+        q = re.sub(r'\bstill have to finish(?: up)?\b', 'still need to finish', q)
+        q = re.sub(r'还不能算(?:办完|完成)了?', '还没完成', q)
+    return q
+
+
 def catalog_context(q):
     # A lookup in a named parts catalog is distinct from stock on hand.
     # Keep the part noun so that subject checks still see the reference.
     if missing_record(q) and (BOM.search(q) or LIVE.search(q) or re.search(r'拉不|不能拉|没拉到|无法拉', q)):
         q = re.sub(r'(零件|子件|部件)库里', r'\1资料库中', q)
+    if re.search(r'(?:零件|子件|部件)(?:的)?(?:档案|记录)', q) and missing_record(q):
+        q = re.sub(r'清单没拉成|拉清单时', '拉取清单时', q)
     if not BOM.search(q):
         return q
     if missing_record(q):
+        q = re.sub(r'^我(?:要|想)?(?:跟|和)工程部核对一下[, ]+', '', q)
         q = re.sub(r'^(?:在)?核对(?:零件|物料|子件)(?:档案|主档|资料)时(?:发现)?', '', q)
     if REVIEW.search(q):
+        q = re.sub(r'(?<=要)再看(?=的)', '复查', q)
         q = re.sub(r'^for (?:my|our) update[, ]+', '', q)
         # An attributive review flag, not a request for a recommendation.
         q = re.sub(r'建议(?=(?:复查|复核|校核)的(?:这|那)?些?备料(?:行|记录|明细))', '待', q)
@@ -480,6 +533,9 @@ def local_board_intent(labels, prompt):
     q = unicodedata.normalize('NFKC', raw).strip().casefold().replace('’', "'")
     if not q or len(q) > 240 or re.search(r'[\x00-\x1f\u200b-\u200f]', q):
         return 'clarify'
+    if out_of_scope(q):
+        return 'clarify'
+    q = focus_read(q)
     if PENDING_CHECK.fullmatch(q):
         return 'unfinished_purchases'
     # "点一下" can mean click. Only a closed count of batches within
@@ -544,7 +600,7 @@ def local_board_intent(labels, prompt):
         if COMPLETION.search(q) and not NEGATIVE.search(q) and not topics:
             return 'clarify'
     if ((PENDING.search(q) and (HANDOFF.search(q) or WAREHOUSE.search(q))) or
-            (PURCHASE_TOPIC.search(re.sub(r'物料(?:清单|库|主档|主数据)', '', q))
+            (PURCHASE_TOPIC.search(re.sub(r'物料(?:清单|库|主档|主数据|档案)', '', q))
              and (archive or live or HANDOFF.search(q))) or
             (BOM.search(q) and missing_record(q) and REVIEW.search(q))):
         return 'clarify'

@@ -32,3 +32,20 @@ P4.3 回放也接受仅含 `id` 和 `intent` 的 JSON 数组。使用 `--holdout
 ## 可选适配器
 
 `python3 -B qian-local-adapter.py --check` 只检查配置。如需启用本机 Unix 套接字，使用 `--socket` 指定当前用户独占目录中的新路径。默认的离线分类器仅支持看板。操作员可通过 `--profile` 显式指定本地配置，其字段为 `adapter`（取值 `loopback`）、`model`（本机别名）和 `port`（非特权端口）。该模式只允许回环地址，不接受调用方提供的地址、令牌或任意模型切换。请仅使用已批准的本机服务与合成输入。
+
+## P5.0 置信度与对比
+
+`qian_p50_training.py` 生成 12 类共 576 条训练样例。测试验证训练集与七套评测题归一化后无重叠。安装 NumPy 后，离线检查还会以合成向量验证建索引、加载和查询。CI 包含这项检查。
+
+如需启用可选的本地向量检索，请预先准备 NumPy、ONNX Runtime 和 tokenizers。在独立目录内放置可信的 384 维 E5 编码器 `onnx/model_int8.onnx`、`tokenizer.json`，以及包含独立校验值 `model_sha256` 和 `tokenizer_sha256` 的 `encoder.json`。运行 `python3 -B qian-p50-index.py 目录`，然后在启动本地适配器时指定 `--index-dir 目录`。索引绑定编码器、训练内容和标签顺序。更换输入须在新目录构建。规则已要求澄清时，向量结果不能解除限制。
+
+在 `scripts/ops` 中运行以下命令可以查看 500 道合成题的执行计划。这两条命令不加载模型。
+
+```bash
+python3 -B qian-p50-direct.py --model baseline
+python3 -B qian-p50-direct.py --model baseline --single
+```
+
+实际采集需指定独立的 `--output` 路径，以及明确的 `--profile` 或本机 MLX 模型的 `--model-dir` 与 `--bundle-sha256`。MLX 使用已安装的 mlx-lm 和经过核对的本地文件。目录摘要算法见 `directory_digest`。三组匿名槽位分别为 `baseline`、`candidate-a` 和 `candidate-b`。使用 `--resume` 时必须保持题库、槽位、批大小及本机配置一致。回环接口无法识别同一别名背后的权重更换，换权重后请新建输出文件。
+
+`node qian-p50-compare.mjs baseline.ndjson candidate-a.ndjson candidate-b.ndjson` 比较三组同批大小的完整结果。默认每次十题。单题测量需在采集与比较命令中同时使用 `--single`，预热不计入测量。分批耗时不能作为单次请求延迟。请将索引、模型和断点文件保存在版本库外。

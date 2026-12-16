@@ -14,16 +14,17 @@ def term(zh, en):
 
 
 ARCHIVE = term(
+    r'存下来的档|归进档案|'
     r'进档|入过档|留底|档案(?:里|中|目录|里面).{0,6}存(?:有|了|过)|'
     r'(?:归|存)(?:过|了|过了)?(?:(?:几|多少)[次回批份])?档|留档|快照|封存|存下来的版本|历史版本',
     r'archiv\w*|snapshots?|saved (?:copies|versions?|batches)',
 )
-LIVE = term(r'现场|拉取|拉回|刷新|同步|实时拉|拉料单|这一刷|刚刷|刷出来|重拉|重新拉|又拉了一|刷了(?:一)?(?:次|遍|下)',
+LIVE = term(r'现场|拉取|拉回|刷新|同步|实时拉|拉料单|这一刷|刚刷|刷完|刷出来|重拉|重新拉|又拉了一|刷了(?:一)?(?:次|遍|下)',
             r'live|refresh\w*|pulls?(?!\s+up\b)|synce?d|syncs?|synchroni[sz]\w*')
 DIFF = term(
     r'差|变|动过|动了|(?:有无|有(?:啥|什么|哪些)?|没)出入|对一下|不同|不一样|对比|比较|比对|相比|'
     r'改动|改了|调整|对得上|对不上|不一致|增减|改过|有无更新|更新了哪些|多了|(?<!多)少了|异同|区别|改了啥',
-    r'chang\w*|compar\w*|diff\w*|delta|what (?:moved|was updated|is new)|what.s new|altered|modified|disagree|deltas',
+    r'chang\w*|compar\w*|diff\w*|delta|what (?:moved|was updated|is new|updates)|what.s new|altered|modified|disagree|deltas',
 )
 COUNT = term(
     r'显示(?:的)?(?:数目|数字)?(?:是|有)?几(?:呀|呢|啊)?[?。 ]*$|报一?下数|几个?数|'
@@ -37,6 +38,8 @@ BOM = term(r'bom|(?:物料|零件|用料|部件)(?:清单|结构表)|用料表|�
 LIBRARY = term(r'(?:零件|物料|子件|部件)(?:资料库|库|主档|主数据|档案)|资料库|基础资料',
                r'(?:item|part|material)s? (?:library|master|catalog\w*)')
 LOOKUP_FAILED = term(
+    r'(?:没(?:有)?|无)(?:物料|零件|部件|子件)库(?:中的|里的)?(?:记录|条目|档案)|'
+    r'(?:零件|物料|部件|子件)库(?:里|中)?(?:尚|仍)?未登记|'
     r'(?:档案|记录|条目|物料档|资料|主档|主数据)(?:都|还|也)?没(?:有)?|缺.{0,14}(?:档案|记录|主档|主数据|资料)|'
     r'没对上|对不着|没(?:有)?对应|没有这条|没这条|没(?:有)?这个|无此|尚无|查不出|搜不出|找不着|对不起来|'
     r'未识别|识别不出|无法识别|不认识|没(?:有)?(?:查|搜|检索|匹配)到|(?:搜|检索|匹配)不到|对不上|未匹配|无匹配',
@@ -59,13 +62,14 @@ MISSING = term(
     r"(?:can.t|cannot|couldn.t) (?:we|i|you|(?:our|the) system) (?:find|locate|match)|"
     r"unable to (?:find|locate|match) (?:in (?:the |our )?(?:master|catalog|library)|(?:parts?|components?))",
 )
-REVISION = term(r'(?:改|调|换|升)(?:过|了)?版|修订|版本|新一?版|版次|变更|复核|改过|有变|更新|变了|更了版|一改|改了|调整后|'
+REVISION = term(r'(?:改|调|换|升)(?:过|了)?版|修订|版本|新一?版|版次|变更|复核|改过|有变|更新|变了|更了版|一改|改了|调整后|改动|'
                 r'换了\s*(?:bom|物料清单)|(?:bom|物料清单)\s*(?:换了|修过|修了)|有调整|修改后|调整了|替换后|新版次|重发|改动后|动过',
                 r'revision\w*|revised|update[ds]?|chang\w*|new (?:version|bill|bom)|amended|amendments?')
 REVIEW = term(r'复核|检查|再看|回看|回查|重查|重对|复检|重检|核对|重核|复查|再确认|重审|复审|重新过|再过一遍|重新确认|'
               r'重看|回头看|核实|校核|(?:再次?|重新)(?:过目|过一眼|核(?!算|定|价))',
               r'review\w*|re[- ]?check\w*|verify|double[- ]check\w*|(?:another|second) (?:look|check|pass)|revisit\w*|check again')
 HANDOFF = term(
+    r'负责这一步的部门|'
     r'(?:哪(?:一)?个?|什么)(?:科室|部门|科)(?:手上|手里|接|在办|来办|负责|处理|了|啦|[?。])|'
     r'(?:轮着|轮至|交棒给|传给|接力到)(?:了)?(?:哪|谁)|'
     r'谁接(?:着|了|下|$|[?。])|(?:到|归|在)哪边(?:了|处理|接|负责)|哪一?方接|'
@@ -75,6 +79,7 @@ HANDOFF = term(
     r'交到哪一?个?环节|谁.{0,3}(?:接管|接收|接着办)|归谁|谁手里|轮谁|哪(?:一)?(?:个|道)?环节|'
     r'(?:流程|备料|这单|当前|现在|眼下).{0,10}(?:谁负责|哪一?[个道]?(?:工序|组|阶段|岗位))|'
     r'(?:流程|环节|步骤).{0,8}(?:到哪|在哪|走到|卡在)|流到哪',
+    r"(?:which|what) department(?:'s turn| is (?:looking after|(?:the|this) (?:project|job) sitting with))|"
     r'hand[- ]?(?:off|over)|whose turn|whose desk is (?:this|the) (?:project|job) on|'
     r'which (?:department|team|stage|step) (?:is (?:up|next|in charge)|has it|are we)|who (?:has|holds) the baton|'
     r'which (?:team|department) (?:has|holds|is holding|has got) the baton|'
@@ -86,11 +91,12 @@ WAREHOUSE_STATE = term(r'办结|完工|结束|完毕|状态|进度|处理完|收
                        r'勾完|勾齐|全勾|办妥|完事|齐了|处理好|弄完|勾了|勾上|收尾|完成度|'
                        r'收工|办好|处理好|弄好|好了|好没|做得|进展|打完?[钩勾]|[钩勾]打完|搞好|干完|到哪',
                        r'status|progress|wrapped up|all set|sign(?:ed)? off|finished|through|checked off|how far along')
-ACTIVE = term(r'有效|在生效|生效中|仍(?:然)?生效|还算数|算数的|(?:没|未)作废的|仍(?:在)?使用|还在用|'
+ACTIVE = term(r'有效|在生效|生效中|仍(?:然)?生效|还算数|算数的|(?:行|条)算数|(?:没|未)作废的|仍(?:在)?使用|还在用|'
               r'起作用|(?:还|仍)生效|生效的|在用的(?:备料|行|记录|明细)|(?:没|未)失效|(?:去掉|剔除|扣除)失效的|'
               r'(?:剔掉|去掉|扣掉|扣除)无效(?:项|行|记录)', r'active|valid|in effect|in use')
 ROWS = term(r'记录|备料|明细|行|条目|料表', r'rows?|lines?|records?|entries|prep list')
 PENDING = term(
+    r'事没确认下来|尚未(?:作出|做出)决定|'
     r'(?:还差|还没拿到|需要|得|还得|要)确认(?:的?事|一下|的|[,;?。 ]|$)|'
     r'(?:确认台账|确认账本).{0,14}(?:还没|未|没有)确认|'
     r'(?:事项|事情|决定)(?:还|仍|尚)?没(?:有)?确认(?:的|完)?[呢呀啊吗?。 ]*$|'
@@ -121,6 +127,7 @@ OPEN = term(r'(?:没(?:有)?|未)(?:结束|关单|办好|收工|做完|结清流
             r'(?:still|remain|left|hanging) open|(?:awaiting|pending) completion|not yet done|to[- ]do list|(?:have |has )?yet to (?:be )?(?:finish\w*|complete\w*)|'
             r'(?:need|left) to (?:finish|wrap up)|(?:not|haven.t) wrapped up')
 NO_ANSWER = term(
+    r'(?:没|尚无|未)人(?:回话|回应|答复)|'
     r'(?:没(?:有)?|欠)(?:一?个)(?:答复|回复|反馈|回话|回应|回音)|'
     r'(?:没(?:有)?|尚无|一直无)(?:回信|信儿|音信|音讯|消息)|'
     r'(?:回音|回复|答复|回应|音信|消息)(?:也|都)?没(?:有)?|(?:还|一直)?没(?:有)?人(?:答复|回应|回复|反馈|回(?=[呢啊吗么了的,。?]|$))|'
