@@ -20,15 +20,26 @@ TRAIN = ('p41-standard', 'p42-audit', 'p42-blind', 'p42-limits', 'p43-blind', 'p
 DIGEST = 'e60df80d03ea6ad1974f11568e81e561a55eb5e159fd51a2e61409fed6bb0fe1'
 LAYER = 27
 SIZE = 2560
-ROWS = 2100
+CORPORA = {
+    1: (TRAIN, DIGEST, 2100),
+    2: (TRAIN + ('p51-blind', 'p52-blind'),
+        '32fb54cd0dd8cfee3b4240bd48d440fd27c8f4147da3b9f5290326dc7c62dceb', 3100),
+}
 
 
-def corpus():
-    files = [(ROOT / 'fixtures' / ('qian-' + suffix + '.json')).read_bytes() for suffix in TRAIN]
-    if hashlib.sha256(b''.join(files)).hexdigest() != DIGEST:
+def reference(version):
+    if type(version) is not int or version not in CORPORA:
+        raise ValueError('Unknown reference corpus')
+    return CORPORA[version]
+
+
+def corpus(version=1):
+    names, digest, count = reference(version)
+    files = [(ROOT / 'fixtures' / ('qian-' + suffix + '.json')).read_bytes() for suffix in names]
+    if hashlib.sha256(b''.join(files)).hexdigest() != digest:
         raise ValueError('Unexpected reference data')
     rows = [(r['question'], CLASSES.index(r['expectedIntent'])) for src in files for r in json.loads(src)]
-    if len(set(q for q, _ in rows)) != ROWS or len(rows) != ROWS:
+    if len(set(q for q, _ in rows)) != count or len(rows) != count:
         raise ValueError('Bad example count')
     return rows
 
@@ -78,36 +89,39 @@ class Encoder:
         return np.asarray(pooled / mx.linalg.norm(pooled, axis=1, keepdims=True))
 
 
-def metadata(data):
-    return dict(version=1, classes=list(CLASSES), layer=LAYER, count=ROWS, corpus=DIGEST, index=checksum(data))
+def metadata(data, version=1):
+    _, digest, count = reference(version)
+    return dict(version=version, classes=list(CLASSES), layer=LAYER, count=count, corpus=digest, index=checksum(data))
 
 
-def build(bundle):
+def build(bundle, version=1):
     import numpy as np
-    rows = corpus()
+    rows = corpus(version)
+    count = len(rows)
     encoder = Encoder(bundle / 'model')
     tokens = [encoder.tokens(q) for q, _ in rows]
-    order = sorted(range(ROWS), key=lambda i: len(tokens[i]))
-    features = np.empty((ROWS, SIZE), dtype=np.float32)
-    for start in range(0, ROWS, 16):
+    order = sorted(range(count), key=lambda i: len(tokens[i]))
+    features = np.empty((count, SIZE), dtype=np.float32)
+    for start in range(0, count, 16):
         indices = order[start:start + 16]
         features[indices] = encoder.features([tokens[i] for i in indices])
     x = features.astype(np.float64)
     kernel = np.exp(3 * (x @ x.T - 1))
-    kernel.flat[::ROWS + 1] += .01
+    kernel.flat[::count + 1] += .01
     target = np.eye(len(CLASSES))[[k for _, k in rows]]
     weights = np.linalg.solve(kernel, target).astype(np.float32)
-    validate(features, weights)
+    validate(features, weights, version)
     data = bundle / 'probe.npz'
     with data.open('xb') as f:
         np.savez(f, features=features, weights=weights)
     with (bundle / 'probe.json').open('x') as f:
-        json.dump(metadata(data), f)
+        json.dump(metadata(data, version), f)
 
 
-def validate(features, weights):
+def validate(features, weights, version=1):
     import numpy as np
-    if (features.shape != (ROWS, SIZE) or weights.shape != (ROWS, len(CLASSES))
+    _, _, count = reference(version)
+    if (features.shape != (count, SIZE) or weights.shape != (count, len(CLASSES))
             or features.dtype != np.float32 or weights.dtype != np.float32
             or not np.isfinite(weights).all()
             or not np.allclose(np.linalg.norm(features, axis=1), 1, atol=.0001)):
@@ -118,11 +132,13 @@ class Probe:
     def __init__(self, bundle):
         import numpy as np
         path = bundle / 'probe.npz'
-        if json.loads((bundle / 'probe.json').read_text()) != metadata(path):
+        manifest = json.loads((bundle / 'probe.json').read_text())
+        version = manifest.get('version') if isinstance(manifest, dict) else None
+        if manifest != metadata(path, version):
             raise ValueError('Incompatible probe')
         with np.load(path, allow_pickle=False) as data:
             self.x, self.weights = data['features'], data['weights']
-        validate(self.x, self.weights)
+        validate(self.x, self.weights, version)
         self.encoder = Encoder(bundle / 'model')
 
     def predict(self, question):
@@ -149,10 +165,10 @@ def serve(bundle):
 if __name__ == '__main__':
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=('build', 'serve'))
+    parser.add_argument('command', choices=('build', 'build53', 'serve'))
     parser.add_argument('bundle', type=Path)
     args = parser.parse_args()
-    if args.command == 'build':
-        build(args.bundle)
+    if args.command in ('build', 'build53'):
+        build(args.bundle, 2 if args.command == 'build53' else 1)
     else:
         serve(args.bundle)

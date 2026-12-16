@@ -211,7 +211,8 @@ class Gateway:
     def local_suggestion(self, labels, prompt):
         # No provider call, reservation of the inference slot or change to the
         # circuit. The backend still authenticates, rate limits and audits.
-        intent = local_board_intent(labels, prompt, semantic=getattr(self.resolver, 'probe', None) is not None)
+        intent = local_board_intent(labels, prompt, semantic=getattr(self.resolver, 'probe', None) is not None,
+                                    lexicon=getattr(self.resolver, 'lexicon', None))
         if self.resolver is not None and (labels is BOARD_LABELS or labels is PURCHASE_LABELS):
             intent = self.resolver.resolve(board_question(labels, prompt), intent).intent
         if intent is not None:

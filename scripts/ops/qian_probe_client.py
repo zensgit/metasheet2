@@ -16,6 +16,7 @@ from qian_semantics import BOARD_LABELS
 
 STARTUP_SECONDS = 35.0
 REQUEST_SECONDS = 2.0
+DRAIN_SECONDS = .75
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,10 @@ class Vote:
     margin: float
 
 
+class _NoReply(TimeoutError):
+    """No part of this response has been consumed yet."""
+
+
 def _read(pipe, deadline):
     # A readable pipe can still contain just a prefix. Never block on readline().
     data = bytearray()
@@ -32,8 +37,8 @@ def _read(pipe, deadline):
         remaining = deadline - monotonic()
         if remaining <= 0 or not select.select([pipe], [], [], remaining)[0]:
             if data:
-                raise ValueError('Incomplete frame')
-            raise TimeoutError()
+                raise TimeoutError('Incomplete frame')
+            raise _NoReply()
         chunk = os.read(pipe.fileno(), 1024)
         if not chunk or len(data) + len(chunk) > 1024:
             raise ValueError('Invalid frame')
@@ -63,6 +68,8 @@ def _handshake(child, deadline, ready):
         valid = False
     if not valid:
         child.kill()
+        child.stdin.close()
+        child.stdout.close()
         child.wait()
     ready.set_result(valid)
 
@@ -85,6 +92,8 @@ class ProbeClient:
             str(Path(__file__).with_name('qian-p51-probe.py')), 'serve', str(bundle),
         ]
         self._lock = threading.Lock()
+        self._recovered = threading.Event()
+        self._recovered.set()
         self._seq = 0
         self._closed = False
         self._child = None
@@ -118,6 +127,46 @@ class ProbeClient:
             raise ValueError()
         return True
 
+    def _recover(self, seq, deadline):
+        # This worker exclusively owns the pipes until it sets _recovered.
+        # A slightly late, complete reply can save a full cold start. Its
+        # prediction is discarded even if it matches the original sequence.
+        try:
+            if seq is not None:
+                try:
+                    _vote(_read(self._child.stdout, deadline), seq)
+                    return
+                except Exception:
+                    pass
+            self._discard()
+            if not self._closed:
+                try:
+                    self._start()
+                except Exception:
+                    # No restart loop. A later request may try again.
+                    self._discard()
+        finally:
+            self._recovered.set()
+
+    def _exchange(self, question, deadline):
+        self._seq += 1
+        try:
+            _write(self._child.stdin, self._seq, question, deadline)
+            vote = _vote(_read(self._child.stdout, deadline), self._seq)
+            if monotonic() < deadline:
+                return vote
+        except TimeoutError as exc:
+            # Never try to drain a partial write or response.
+            seq = self._seq if isinstance(exc, _NoReply) else None
+            self._recovered.clear()
+            try:
+                threading.Thread(target=self._recover, args=(seq, deadline + DRAIN_SECONDS),
+                                 daemon=True).start()
+            except Exception:
+                self._recovered.set()
+                raise
+        return None
+
     def predict(self, question: str) -> Vote:
         deadline = monotonic() + REQUEST_SECONDS
         if type(question) is not str or not 0 < len(question) <= 1000 or not question.strip():
@@ -125,22 +174,20 @@ class ProbeClient:
         if not self._lock.acquire(timeout=max(0, deadline - monotonic())):
             raise RuntimeError('Probe busy')
         try:
-            if self._closed or monotonic() >= deadline:
+            if (self._closed or not self._recovered.wait(max(0, deadline - monotonic()))
+                    or monotonic() >= deadline):
                 raise RuntimeError('Probe unavailable')
             try:
                 if self._child is not None and self._child.poll() is not None:
                     self._discard(deadline)
                 if self._child is None:
                     self._start()
-                if self._ready(deadline):
-                    self._seq += 1
-                    _write(self._child.stdin, self._seq, question, deadline)
-                    vote = _vote(_read(self._child.stdout, deadline), self._seq)
-                    if monotonic() >= deadline:
-                        raise TimeoutError()
-                    return vote
+                if self._ready(deadline) and monotonic() < deadline:
+                    vote = self._exchange(question, deadline)
+                    if vote is not None:
+                        return vote
             except Exception:
-                # No reply, including a late one, can cross into another request.
+                # Malformed replies invalidate the session immediately.
                 self._discard(deadline)
             raise RuntimeError('Probe unavailable')
         finally:
@@ -162,4 +209,5 @@ class ProbeClient:
             if not self._closed:
                 self._closed = True
                 atexit.unregister(self.close)
+                self._recovered.wait()
                 self._discard()

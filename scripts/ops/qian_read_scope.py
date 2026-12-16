@@ -16,6 +16,14 @@ _OTHER_BOARD = re.compile(
 # The board cannot select an owner, part family or field. These constraints
 # often follow the apparent question. Do not discard text after punctuation.
 _SUBSET = re.compile(
+    r'(?:等着?|找|让|由|请|归|转给|给)(?:小|老|阿)[\u4e00-\u9fff]{1,2}(?:再|去|来|先|负责)?'
+    r'(?:核|确认|复|看|检查|处理|经办|接手|跟进)|'
+    r'(?:装配|生产|加工|备料|工程|设计|技术|采购|计划|质检|检验|仓库|仓储)'
+    r'(?:[一二三四五六七八九十甲乙丙丁0-9]+|[a-z])(?:组|队|部|车间|班)|'
+    r'(?:数量|用量|金额|单价|规格|库存|批量)[^,。?]{0,4}(?:大于|小于|不超|多于|少于|至少|不低于|高于|低于|[<>≥≤])|'
+    r'\b(?:with|having|where|whose|for) (?:an? |the )?(?:empty|blank|missing|no|unfilled) '
+    r'(?:part|item|drawing|order|material|serial|line|reference) (?:numbers?|ids?|codes?|fields?)\b|'
+    r'\b(?:quantity|cost|amount|price|material|drawing|part number|specification|supplier|vendor) (?:column|field)\b|'
     # A state, material family or changed field can restrict a read even
     # without an explicit "only". These arguments have no board equivalent.
     r'(?:高|低|最高|最低)优先级|加急|紧急件|重点件|标准件|非标件|自制件|通用件|钣金件|'
@@ -102,6 +110,8 @@ _ACTION = re.compile(
     r'\b(?:move|pass|route|forward|push|hand)\b[^.?!]{0,36}\bto (?:the )?(?:[\w-]+ ){0,3}(?:team|department)\b',
 )
 _DECISION = re.compile(
+    r'(?:帮我|替我|麻烦你?|给我)(?:决定|选择|定一?下|挑选|挑个|安排|确定人选)|'
+    r'\b(?:decide|choose|recommend|suggest) (?:who|what|whether|which|how|if|the|a)\b|'
     r'合不合适|(?:最|更|比较|才|适不)合适|更合理|最适合|更适合|妥当|划算|'
     r'(?:(?:有(?:没有)?|没)必要|用不用|要不要|需不需要|值得|是否需要|需要我|要我)(?:先|去|给|让|叫|再|现在|马上|直接)?'
     r'[^,。?!]{0,12}(?:催|联系|通知|暂停|停|等一等|继续|取消|放行|调整|改|搁置|顺延|安排|补|上报)|'

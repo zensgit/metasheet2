@@ -11,6 +11,8 @@ from qian_semantics import BOARD_LABELS
 
 FIXTURE = Path(__file__).parent / 'fixtures/qian-p50-blind.json'
 SHA256 = '2e5c3254b441152ffb806cdba69ec502bf01c38ce5e13547eaa4880eb7ee6ff3'
+P53_FIXTURE = FIXTURE.with_name('qian-p53-blind.json')
+P53_SHA256 = 'f21a53c96a3e4793301292396126b7181d48588e738a4785a3c2feb5c777965e'
 VOCABULARY = ''.join(BOARD_LABELS)
 MODELS = {
     'qwen25': ('Qwen2.5-1.5B-Instruct-4bit', '8b403126fc14f14cfc99bb4cfa72ecbc129ea677',
@@ -26,9 +28,9 @@ PROMPT = (
 )
 
 
-def inputs():
-    data = FIXTURE.read_bytes()
-    if hashlib.sha256(data).hexdigest() != SHA256:
+def inputs(path=FIXTURE, digest=SHA256):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError('Packet digest mismatch')
     return [(row['id'], row['question']) for row in json.loads(data)]
 
@@ -81,17 +83,22 @@ def provider(key, model_dir):
     return MlxLetters(path)
 
 
-def plan(rows, size, key):
+def plan(rows, size, key, digest=SHA256):
     for start in range(0, len(rows), size):
         block = rows[start:start + size]
         prompt = prepare(block)
-        identity = dict(model=key, packet=SHA256, ids=[k for k, _ in block],
+        identity = dict(model=key, packet=digest, ids=[k for k, _ in block],
                         promptSha256=hashlib.sha256(prompt.encode()).hexdigest())
         yield identity, prompt
 
 
-def capture(key, engine, output, resume=False, size=10):
-    requests = list(plan(inputs(), size, key))
+def capture(key, engine, output, resume=False, size=10, *, p53=False):
+    if p53:
+        if key != '495' or size != 1:
+            raise ValueError('P5.3 requires one question per 495 call')
+        requests = list(plan(inputs(P53_FIXTURE, P53_SHA256), 1, key, P53_SHA256))
+    else:
+        requests = list(plan(inputs(), size, key))
     completed = []
     if resume:
         completed = [json.loads(line) for line in output.read_text().splitlines()]
@@ -131,11 +138,14 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--resume', action='store_true')
     parser.add_argument('--single', action='store_true', help='Send one question per request after a synthetic warm-up')
+    parser.add_argument('--p53', action='store_true', help='Use the pinned P5.3 packet, with --model 495 --single')
     args = parser.parse_args()
+    if args.p53 and (not args.single or args.model != '495'):
+        parser.error('P5.3 requires --model 495 --single')
     engine = provider(args.model, args.model_dir)
     if args.single:
         if args.model == '495':
             while args.output.with_suffix('.pause').exists() or not engine.ready():
                 time.sleep(2)
         engine.infer(prepare([('pilot', 'List the active prep rows.')]), 1)
-    capture(args.model, engine, args.output, args.resume, size=1 if args.single else 10)
+    capture(args.model, engine, args.output, args.resume, size=1 if args.single else 10, p53=args.p53)

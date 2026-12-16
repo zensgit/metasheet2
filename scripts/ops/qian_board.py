@@ -509,7 +509,7 @@ def restricted_review(q):
     return False
 
 
-def local_board_intent(labels, prompt, *, semantic=False):
+def local_board_intent(labels, prompt, *, semantic=False, lexicon=None):
     """Return None only when a model vote could still help."""
     if labels is not BOARD_LABELS and labels is not PURCHASE_LABELS:
         return None
@@ -528,7 +528,7 @@ def local_board_intent(labels, prompt, *, semantic=False):
     if not _can_reconsider(q):
         return 'clarify'
     from qian_evidence import conversational_read
-    return None if conversational_read(q) else 'clarify'
+    return None if conversational_read(q, lexicon) else 'clarify'
 
 
 def _can_reconsider(q):
@@ -538,12 +538,18 @@ def _can_reconsider(q):
     if (WAREHOUSE.search(q) or PURCHASE_TOPIC.search(q)) and not re.search(r'项目|单子|工单|project|job', q):
         scope = re.sub(r'他们(?=的?(?:那一步|已完成|还没|答复))|\btheir (?=part\b)', '', scope)
     scope = re.sub(r'(?:^|(?<=[,。 ]))项目下(?=现有)|(?<=这)项目(?=[里眼])|(?<=本)项目(?=尚)', '', scope)
+    scope = re.sub(r'项目(?=例会|周报|早会)', '', scope)
+    scope = re.sub(r'(?:当前|这个|本|这)项目(?=在用的?备料|在库房|所有已归档|里采购)', '当前项目的', scope)
     modifiers = re.sub(r'\bjust the (?=(?:number|valid rows)\b)|只要(?=数字)', '', q)
     # Check all vetoes. Disambiguate only bounded phrases whose meaning
     # is established by the adjacent words. No general exception for
     # "before", archive/confirm verbs, or text following the first read.
     modifiers = re.sub(r'作废的别算|不算作废的', '有效的', modifiers)
+    modifiers = re.sub(r'只要(?=批数|行数|总数)|按(?:现在|当前)?(?:生效|有效)的?行?来?算', '', modifiers)
+    if PURCHASE_TOPIC.search(q):
+        modifiers = re.sub(r'\bfirst (?=reply\b)', '', modifiers)
     if BOM.search(q):
+        modifiers = re.sub(r'\bshould (?=go through another (?:review|check))', 'need to ', modifiers)
         modifiers = re.sub(r'再查(?=一遍)', '复查', modifiers)
         modifiers = re.sub(r'(?<!物料)库里(?=根本没登记|没这条记录)', '物料库里', modifiers)
     if LIVE.search(q):
@@ -554,7 +560,8 @@ def _can_reconsider(q):
                            r'(?:shift ends|call|meeting|review|start the review)[,.] ', '', modifiers)
     if ARCHIVE.search(q):
         modifiers = re.sub(r'(?<=多少批次)批量|(?<=几次)批量', '', modifiers)
-        modifiers = re.sub(r'\bacross the (?:two (?:newest|latest)|(?:last|latest) two) (?:batches|snapshots)\b',
+        modifiers = re.sub(r'\bacross the (?:two (?:newest|latest|most recent)|(?:last|latest) two) '
+                           r'(?:batches|snapshots|saves)\b',
                            'between snapshots', modifiers)
     return not (ACTION.search(q) or scoped_vote('read', q) == 'clarify' or named_project(scope)
                 or restricted_review(q) or QUALIFIER.search(modifiers) or OUT_OF_SCOPE.search(modifiers)

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from qian_context import focus_read
-from qian_evidence import candidate_allowed, conversational_read
+from qian_evidence import candidate_allowed, conversational_read, unknown_argument
 from qian_models import model_letters
 from qian_read_scope import out_of_scope
 from qian_semantics import board_task
@@ -17,7 +17,8 @@ class Decision:
 
 
 class Resolver:
-    def __init__(self, index, probe=None):
+    def __init__(self, index, probe=None, lexicon=None):
+        self.lexicon = lexicon
         self.index = index
         self.probe = probe
 
@@ -66,10 +67,11 @@ class Resolver:
             return Decision(None, 'model')
         return Decision('clarify', 'insufficient')
 
-    @staticmethod
-    def _combine(question, local, match, vote):
+    def _combine(self, question, local, match, vote):
         decisive = vote.support >= .50 and vote.margin >= .25
         if local is not None:
+            if unknown_argument(question, local, self.lexicon):
+                return Decision('clarify', 'argument')
             # Do not substitute a new query for one already recognized.
             if vote.intent == local:
                 return Decision(local, 'rules')
@@ -86,7 +88,7 @@ class Resolver:
         nearby = match.nearest == vote.intent and match.similarity >= .93
         if not (exact or nearby):
             return Decision('clarify', 'insufficient')
-        candidate, framed = Resolver._candidate(question)
+        candidate, framed = self._candidate(question)
         if candidate != vote.intent or (framed and not exact):
             return Decision('clarify', 'insufficient')
         # For a framed read, several strong, consistent neighbours can
@@ -97,12 +99,11 @@ class Resolver:
             return Decision(candidate, 'semantic')
         return Decision(None, 'model')
 
-    @staticmethod
-    def _candidate(question):
+    def _candidate(self, question):
         supported = [name for name in CLASSES if candidate_allowed(question, name)]
         if supported:
             return (supported[0] if len(supported) == 1 else None), False
-        return conversational_read(question), True
+        return conversational_read(question, self.lexicon), True
 
     def reviewed_vote(self, question, intent):
         q = focus_read(question)
@@ -121,5 +122,9 @@ def installed(folder):
     bundle = folder.with_name('qian-probe-v1')
     if bundle.exists() or bundle.is_symlink():
         from qian_probe_client import ProbeClient
-        return Resolver(index, ProbeClient(bundle))
+        import json
+        from qian_read_lexicon import read_lexicon
+        version = json.loads((bundle / 'probe.json').read_text())['version']
+        lexicon = read_lexicon(bundle) if version == 2 else None
+        return Resolver(index, ProbeClient(bundle), lexicon)
     return Resolver(index)
