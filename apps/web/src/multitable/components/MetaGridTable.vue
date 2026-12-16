@@ -320,6 +320,7 @@
                   :field="field"
                   :model-value="editCell!.value"
                   :record-id="disableCollaboration || isManualFillableCell(row.id, field.id) ? null : row.id"
+                  :capture-realtime-owner="isYjsCollabEnabled() ? props.captureRealtimeOwner : undefined"
                   :upload-fn="props.uploadFn"
                   :delete-attachment-fn="props.deleteAttachmentFn"
                   :attachment-summaries="props.attachmentSummaries?.[row.id]?.[field.id]"
@@ -688,6 +689,7 @@ const props = defineProps<{
   // Footer 「跳转到第 [ ] 行」 (客户反馈 2026-10-27): the server's row count for the current filter/search. Absent →
   // no jump box (mounts that do not page through the composable stay exactly as they were).
   totalRows?: number
+  captureRealtimeOwner?: () => () => boolean
   uploadFn?: MetaAttachmentUploadFn
   deleteAttachmentFn?: MetaAttachmentDeleteFn
   canComment?: boolean

@@ -171,6 +171,23 @@ const MAX_EPOCH_MS = 8.64e15
 // date-time parsing (import / REST / filters) is unchanged.
 const DATE_ONLY_HOUR_OFFSET_RE = /(\d{1,2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?)([+-]\d{2})$/
 
+// Writes accept the grid's explicit grammars. The more permissive Date.parse fallback is for
+// reading historical values only: it can silently move an impossible day to the next month.
+export function isValidDateOnlyInput(value: unknown, timeZone: string): boolean {
+  if (typeof value === 'number') return Number.isInteger(value) && formatDateOnlyValue(value, timeZone) !== null
+  if (typeof value !== 'string' || /[\u0001-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(value)) return false
+  const text = normalizeDateTimeText(value).replace(DATE_ONLY_HOUR_OFFSET_RE, '$1$2:00')
+  if (!text) return true
+  if (text.startsWith('0000')) return false
+  if (!WALL_CLOCK_RE.test(text)) {
+    const absolute = ABSOLUTE_RE.exec(text)
+    if (!absolute) return false
+    const offset = absolute[8].replace(':', '')
+    if (offset.length > 1 && (Number(offset.slice(1, 3)) > 23 || Number(offset.slice(3)) > 59)) return false
+  }
+  return formatDateOnlyValue(text, timeZone) !== null
+}
+
 /**
  * #6181: `YYYY-MM-DD` of a STORED `date` (date-only) value — the day the grid shows it on (the web's
  * `formatDateOnlyValue`, #6178; apps/web business-timezone.ts since #6204):

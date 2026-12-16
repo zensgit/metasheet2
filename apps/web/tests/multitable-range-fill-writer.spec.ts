@@ -749,3 +749,80 @@ describe('range canonical read-back lock state', () => {
     expect(grid.rows.value[0].canUnlock).toBeUndefined()
   })
 })
+
+describe('range read-back ownership', () => {
+  it.each([
+    ['account', 'ack'], ['organization', 'ack'], ['renewal', 'ack'],
+    ['account', 'read'], ['organization', 'read'], ['renewal', 'read'],
+  ])(
+    'binds the range read to its submitter when %s changes before %s', async (change, phase) => {
+      const token = (sub: string, serial: number) => 'test.' + btoa(JSON.stringify({ sub, serial })) + '.test'
+      const initial = token('account-a', 1)
+      const next = change === 'account' ? token('account-b', 1) : change === 'renewal' ? token('account-a', 2) : initial
+      const tenant = change === 'organization' ? 'org-b' : 'org-a'
+      localStorage.setItem('auth_token', initial)
+      localStorage.setItem('tenantId', 'org-a')
+      const ack = deferred<Response>()
+      const detail = deferred<Response>()
+      const submitted: boolean[] = []
+      const reads: boolean[] = []
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        const headers = new Headers(init.headers)
+        const as = (account: string, org: string) =>
+          headers.get('Authorization') === 'Bearer ' + account && headers.get('x-tenant-id') === org
+        const path = url.split('?')[0]
+        if (path.endsWith('/api/multitable/view')) return response({
+          fields: [{ id: 'f1', name: 'Person', type: 'person', property: { limitSingleRecord: false } }],
+          rows: [{ id: 'r1', version: 5, data: { f1: [] } }],
+          meta: { permissions: { rowActions: { canEdit: true, canDelete: false, canComment: true } } },
+        })
+        if (path.endsWith('/api/multitable/patch')) {
+          submitted.push(as(initial, 'org-a'))
+          return ack.promise
+        }
+        if (path.endsWith('/api/multitable/records/r1')) {
+          reads.push(phase === 'ack' ? as(next, tenant) : as(initial, 'org-a'))
+          return detail.promise
+        }
+        throw new Error('Unexpected request')
+      })
+      const snapshot = response(recordContext({ id: 'r1', version: 7, data: { f1: ['member'], detail: true } }, {
+        personSummaries: { f1: [{ id: 'member', display: 'Synthetic' }] },
+      }))
+      try {
+        const grid = useMultitableGrid({ sheetId: ref('s1'), viewId: ref('v1'), client: new MultitableApiClient() })
+        await vi.waitFor(() => expect(grid.loading.value).toBe(false))
+        const original = grid.captureWriteIdentity()
+        expect(grid.isWriteIdentityCurrent(original)).toBe(true)
+        const write = grid.patchRange([{ recordId: 'r1', fieldId: 'f1', value: ['member'], expectedVersion: 5 }])
+        await vi.waitFor(() => expect(submitted).toEqual([true]))
+        const acknowledge = () => ack.resolve(response({ updated: [{ recordId: 'r1', version: 6 }] }))
+        if (phase === 'read') {
+          acknowledge()
+          await vi.waitFor(() => expect(reads).toEqual([true]))
+        }
+        localStorage.setItem('auth_token', next)
+        localStorage.setItem('tenantId', tenant)
+        const renewed = change === 'renewal'
+        expect(grid.isWriteIdentityCurrent(original)).toBe(renewed)
+        if (phase === 'ack') acknowledge()
+        detail.resolve(snapshot)
+        expect((await write).updated).toEqual([{ recordId: 'r1', version: 6 }])
+        expect({
+          originalRowsOwner: grid.isRowsIdentity(original),
+          reads,
+          installedDetail: grid.rows.value[0].data.detail === true,
+          installedVersion: grid.rows.value[0].version,
+          installedSummary: !!grid.personSummaries.value.r1?.f1?.length,
+        }).toEqual({
+          originalRowsOwner: true, reads: renewed || phase === 'read' ? [true] : [],
+          installedDetail: renewed, installedVersion: renewed ? 7 : phase === 'read' ? 6 : 5, installedSummary: renewed,
+        })
+      } finally {
+        vi.unstubAllGlobals()
+        localStorage.removeItem('auth_token')
+        localStorage.removeItem('tenantId')
+      }
+    },
+  )
+})

@@ -7874,6 +7874,14 @@
     },
     {
       "file": "packages/core-backend/src/services/CommentService.ts",
+      "symbol": "writeResponse",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "16bf933fb1a1d6451708bb40c03ea8f5aead95c948169e33e1da426cec97030e",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/services/CommentService.ts",
       "symbol": "canNotifyUserAboutCommentTarget",
       "category": "warning-or-error",
       "ordinal": 1,

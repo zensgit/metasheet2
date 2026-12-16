@@ -51,15 +51,19 @@ The script obtains `AUTH_TOKEN` at runtime. Optionally provide `SECOND_AUTH_TOKE
 local identity. Otherwise the switch tests request a distinct development token.
 
 The five files exercise grid commits, cancellation and undo, drawer writes and conflicts,
-attachment uploads and removal, and account changes during queued edits. One drawer test uses
+attachment uploads and removal, and account changes during queued edits. They also check calendar
+field choices, sample totals after an edit and Chinese inbox and public form prompts. One drawer test uses
 a separate editor while the fixture owner denies read access to one row after a conflict.
-Reloading must hide that row and its conflict actions while the other row stays visible. The optional
+Reloading must hide that row and its conflict actions while the other row stays visible.
+Two cases check the creator label in the grid and downloaded CSV, then author labels before and
+after a live notification prompts the browser to fetch comments again. The second case registers
+a synthetic reader in the disposable database and grants read access to the test sheet. The optional
 **Multitable editing end-to-end** workflow runs for editing test changes and manual dispatch.
 Each job uses a fresh database and one worker without retries. Install the selected engine
 and set `EDITING_BROWSER` to `chromium` (default), `firefox` or `webkit` to reproduce a job.
 The recovery cases exercise offline retries after a real conflict, drawer dismissal during
 recovery, leaving a filtered view and preservation of independent drafts. Chromium and WebKit
-each require 25 cases. Firefox also exercises two cached offline paths for a total of 27.
+each require 33 cases. Firefox also exercises two cached offline paths for a total of 35.
 A skipped or missing case fails the run. Exit codes are 0 for a complete pass, 1 for a failed
 check and 2 for setup failure.
 

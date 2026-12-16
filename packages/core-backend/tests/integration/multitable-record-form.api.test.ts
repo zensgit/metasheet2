@@ -127,7 +127,11 @@ describe('Multitable record and form context API', () => {
     const { app } = await createApp({
       tokenPerms: ['multitable:read', 'comments:write'],
       queryHandler: async (sql, params) => {
-        if (sql.includes('SELECT id, sheet_id, version, data, created_by, locked, locked_by, locked_at FROM meta_records WHERE id = $1')) {
+        if (sql === 'SELECT id, sheet_id FROM meta_records WHERE id = $1 AND sheet_id = $2') {
+          expect(params).toEqual(['rec_1', 'sheet_orders'])
+          return { rows: [{ id: 'rec_1', sheet_id: 'sheet_orders' }] }
+        }
+        if (sql.includes('SELECT id, sheet_id, version, data, created_by, modified_by, created_at, updated_at, locked, locked_by, locked_at FROM meta_records WHERE id = $1')) {
           expect(params).toEqual(['rec_1'])
           return {
             rows: [{
@@ -609,6 +613,10 @@ describe('Multitable record and form context API', () => {
     const { app } = await createApp({
       tokenPerms: ['multitable:read', 'multitable:write', 'comments:write'],
       queryHandler: async (sql, params) => {
+        if (sql === 'SELECT id, sheet_id FROM meta_records WHERE id = $1 AND sheet_id = $2') {
+          expect(params).toEqual(['rec_perm_1', 'sheet_ops'])
+          return { rows: [{ id: 'rec_perm_1', sheet_id: 'sheet_ops' }] }
+        }
         if (sql.includes('SELECT id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config FROM meta_views WHERE id = $1')) {
           expect(params).toEqual(['view_ops_permissions'])
           return {
@@ -625,7 +633,7 @@ describe('Multitable record and form context API', () => {
             }],
           }
         }
-        if (sql.includes('SELECT id, sheet_id, version, data, created_by, locked, locked_by, locked_at FROM meta_records WHERE id = $1 AND sheet_id = $2')) {
+        if (sql.includes('SELECT id, sheet_id, version, data, created_by, modified_by, created_at, updated_at, locked, locked_by, locked_at FROM meta_records WHERE id = $1 AND sheet_id = $2')) {
           expect(params).toEqual(['rec_perm_1', 'sheet_ops'])
           return {
             rows: [{
@@ -661,7 +669,7 @@ describe('Multitable record and form context API', () => {
             }],
           }
         }
-        if (sql.includes('SELECT id, sheet_id, version, data, created_by, locked, locked_by, locked_at FROM meta_records WHERE id = $1')) {
+        if (sql.includes('SELECT id, sheet_id, version, data, created_by, modified_by, created_at, updated_at, locked, locked_by, locked_at FROM meta_records WHERE id = $1')) {
           expect(params).toEqual(['rec_perm_1'])
           return {
             rows: [{
@@ -765,6 +773,16 @@ describe('Multitable record and form context API', () => {
     const { app } = await createApp({
       tokenPerms: ['multitable:read'],
       queryHandler: async (sql, params) => {
+        if (sql === 'SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL') {
+          const id = params?.[0]
+          expect(params).toHaveLength(1)
+          expect(['sheet_orders', 'sheet_vendors']).toContain(id)
+          return { rows: [{ id, base_id: 'base_ops', name: id === 'sheet_orders' ? 'Orders' : 'Vendors', description: null }] }
+        }
+        if (sql === "SELECT description, (to_jsonb(s) ->> 'system_kind') AS system_kind FROM meta_sheets s WHERE id = $1") {
+          expect(params).toEqual(['sheet_orders'])
+          return { rows: [{ description: null, system_kind: null }] }
+        }
         if (sql.includes('SELECT id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config FROM meta_views WHERE id = $1')) {
           expect(params).toEqual(['view_orders'])
           return {
@@ -896,6 +914,10 @@ describe('Multitable record and form context API', () => {
     const { app } = await createApp({
       tokenPerms: ['multitable:read'],
       queryHandler: async (sql, params) => {
+        if (sql === "SELECT description, (to_jsonb(s) ->> 'system_kind') AS system_kind FROM meta_sheets s WHERE id = $1") {
+          expect(params).toEqual(['sheet_orders'])
+          return { rows: [{ description: null, system_kind: null }] }
+        }
         if (sql.includes('SELECT id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config FROM meta_views WHERE id = $1')) {
           expect(params).toEqual(['view_orders_search'])
           return {
