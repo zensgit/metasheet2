@@ -364,7 +364,7 @@
                     </select>
                   </label>
                   <label>班次生效日期
-                    <input v-model="createForm.defaultShiftStartDate" class="user-admin__search" type="date" aria-label="默认班次生效日期（可选）" :disabled="!createForm.defaultShiftId || missingShift" aria-describedby="onboarding-shift-rule" @input="createForm.shiftStartEdited = true" />
+                    <input :key="shiftStartRevision" v-model="createForm.defaultShiftStartDate" class="user-admin__search" type="date" aria-label="默认班次生效日期（可选）" :disabled="!createForm.defaultShiftId || missingShift" aria-describedby="onboarding-shift-rule" @input="createForm.shiftStartEdited = true" />
                   </label>
                 </div>
                 <p v-if="unverifiedAttendance && attendanceSetupLoading" class="user-admin__hint" role="status">正在核对考勤配置…</p>
@@ -1529,7 +1529,7 @@ import { importOnboardingRows } from './importOnboardingRows'
 import { Close, Lock, Message, OfficeBuilding, Postcard, User as UserIcon } from '@element-plus/icons-vue'
 import UserOnboardingTemplates from './UserOnboardingTemplates.vue'
 import { readOnboardingSettings, type OnboardingSettings } from './userOnboardingSettings'
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useAuth } from '../composables/useAuth'
 import { onAuthSessionSwitch, parseJwtPayload, readAuthSessionSignature, readStoredToken } from '../composables/authPrincipal'
 import { useAdminAuthorizationOperation } from '../composables/useAdminAuthorizationOperation'
@@ -3414,6 +3414,7 @@ async function loadProfileOptions(session: InviteSession): Promise<boolean> {
   return false
 }
 
+const shiftStartRevision = ref(0)
 const onboardingScroll = ref<HTMLElement | null>(null)
 watch([inviteOpen, createdOnboarding, createdTemporaryPassword], () => {
   if (inviteOpen.value && onboardingScroll.value) onboardingScroll.value.scrollTop = 0
@@ -4741,6 +4742,18 @@ function toggleCreateAdmission(namespace: string, event: Event): void {
   createAdmissionNamespaces.value = [...current]
 }
 
+function validateOnboardingDates(): boolean {
+  const dates = onboardingScroll.value?.querySelectorAll<HTMLInputElement>('input[type="date"]')
+  const field = Array.from(dates ?? []).find(input => input.willValidate && !input.validity.valid)
+  if (!field) return true
+  clearAuthorization()
+  void nextTick(() => {
+    field.focus()
+    field.reportValidity()
+  })
+  return false
+}
+
 function requestCreateUser(): void {
   if (!syncInviteSession() || unverifiedInviteMembership.value || unverifiedAttendance.value) return
   if (onboardingMode.value === 'invite' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(createForm.value.email)) {
@@ -4753,6 +4766,7 @@ function requestCreateUser(): void {
     setStatus('当前服务还不能按你的选择开通插件使用，已暂停创建，避免创建时自动开通。请重试加载。', 'error')
     return
   }
+  if (!validateOnboardingDates()) return
   authorizationPhrase.value = ''
   authorizationDraft.value = buildLiveCreateDraft()
 }
@@ -5275,8 +5289,10 @@ watch([
   () => createForm.value.defaultShiftId,
   () => createForm.value.hireDate,
   () => createForm.value.hireDateEdited,
-], ([shiftId, hireDate, hireDateEdited]) => {
+], ([shiftId, hireDate, hireDateEdited], [previousShiftId]) => {
   const form = createForm.value
+  // A partial native date can survive a reset to the same empty model value.
+  if (!shiftId && previousShiftId) shiftStartRevision.value++
   if (!shiftId) form.shiftStartEdited = false
   if (!form.shiftStartEdited) form.defaultShiftStartDate = shiftId && hireDateEdited ? hireDate : ''
 })
@@ -5620,6 +5636,7 @@ async function confirmAuthorization(): Promise<void> {
     return
   }
   if (draft.kind === 'create-user') {
+    if (!validateOnboardingDates()) return
     const creation: InviteCreation = { session: inviteSession, readbacks: new AbortController(), createdUserId: null }
     activeCreate.value = creation
     clearAuthorization()

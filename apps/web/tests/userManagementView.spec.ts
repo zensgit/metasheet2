@@ -2677,6 +2677,57 @@ describe('UserManagementView', () => {
         expect(body.defaultShiftStartDate).toBe(expected || undefined)
       })
 
+      it.each([
+        { key: 'hire', stage: 'preview' },
+        { key: 'shift', stage: 'preview' },
+        { key: 'hire', stage: 'confirm' },
+        { key: 'shift', stage: 'confirm' },
+      ])('blocks an incomplete $key date at $stage but accepts an empty date', async ({ key, stage }) => {
+        mountCatalogues()
+        await flushUi(20)
+        findButtonByText(container!, '创建用户').click()
+        await flushUi(20)
+        await setSelectValue(shift(), 'alpha-shifts')
+        const input = key === 'shift' ? start() : field<HTMLInputElement>('input[aria-label="入职日期（可选）"]')
+        input.value = ''
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await flushUi(2)
+        const submit = findButtonByText(container!, '确认创建')
+        if (stage === 'confirm') {
+          submit.click()
+          await flushUi()
+        }
+        // A partial native date can still read as '' without a further input event.
+        input.setCustomValidity('Incomplete date')
+        const report = vi.spyOn(input, 'reportValidity')
+        if (stage === 'confirm') await confirmAdminAuthorization(container!)
+        else submit.click()
+        await flushUi(8)
+        expect(creates()).toHaveLength(0)
+        expect(container!.querySelector('[data-testid="admin-authorization-confirm"]')).toBeNull()
+        expect(report).toHaveBeenCalledTimes(1)
+        input.setCustomValidity('')
+        const body = await fillRequiredAndSubmit()
+        expect(body).not.toHaveProperty(key === 'shift' ? 'defaultShiftStartDate' : 'hireDate')
+      })
+
+
+      it('discards an incomplete shift date when removing and reselecting the shift', async () => {
+        mountCatalogues()
+        await flushUi(20)
+        findButtonByText(container!, '创建用户').click()
+        await flushUi(20)
+        await setSelectValue(shift(), 'alpha-shifts')
+        start().setCustomValidity('Incomplete date')
+        await setSelectValue(shift(), '')
+        expect(start().disabled).toBe(true)
+        await setSelectValue(shift(), 'alpha-shifts')
+        expect(start().value).toBe('')
+        expect(start().validity.valid).toBe(true)
+        expect(await fillRequiredAndSubmit()).not.toHaveProperty('defaultShiftStartDate')
+      })
+
+
       it('does not pin the automatic hire date as an explicit shift start', async () => {
         mountCatalogues()
         await flushUi(20)
