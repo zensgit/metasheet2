@@ -22,7 +22,6 @@ export function createElearningGradebookRouter(deps: GradebookDeps): Router | nu
   if (!enabled()) return null
 
   const router = Router()
-  const path = '/api/elearning/admin/gradebook'
   const context: RequestHandler = (req, res, next) => {
     res.set('Cache-Control', 'private, no-store')
     if (!enabled()) res.status(404).json({ error: 'not_found' })
@@ -74,11 +73,11 @@ export function createElearningGradebookRouter(deps: GradebookDeps): Router | nu
       }
     }
   }
-  router.get(path + '/courses', context, deps.adminGuard, handle('courses'))
-  router.get(path + '/:courseVersionId', context, deps.adminGuard, handle('results'))
-  router.post(path + '/:courseVersionId/export', context, deps.adminGuard, handle('export'))
-  router.post(path + '/:courseVersionId/private-table', context, deps.adminGuard, handle('saveTable'))
-  router.get(path + '/private-tables/:tableId', context, deps.adminGuard, handle('table'))
+  router.get('/api/elearning/admin/gradebook/courses', context, deps.adminGuard, handle('courses'))
+  router.get('/api/elearning/admin/gradebook/:courseVersionId', context, deps.adminGuard, handle('results'))
+  router.post('/api/elearning/admin/gradebook/:courseVersionId/export', context, deps.adminGuard, handle('export'))
+  router.post('/api/elearning/admin/gradebook/:courseVersionId/private-table', context, deps.adminGuard, handle('saveTable'))
+  router.get('/api/elearning/admin/gradebook/private-tables/:tableId', context, deps.adminGuard, handle('table'))
   const parse = json({ limit: '8kb' })
   const parsePatch: RequestHandler = (req, res, next) => {
     parse(req, res, error => {
@@ -86,17 +85,15 @@ export function createElearningGradebookRouter(deps: GradebookDeps): Router | nu
       else next()
     })
   }
-  router.patch(path + '/private-tables/:tableId', context, deps.adminGuard, parsePatch, handle('edit'))
+  router.patch('/api/elearning/admin/gradebook/private-tables/:tableId', context, deps.adminGuard, parsePatch, handle('edit'))
   const sharing: RequestHandler = (_req, res, next) => {
     if (!isElearningGradeSharingEnabled(deps.env ?? process.env)) res.status(404).json({ error: 'not_found' })
     else next()
   }
-  const members = path + '/private-tables/:tableId/members'
-  router.get(members, context, sharing, deps.adminGuard, handle('members'))
-  router.patch(members, context, sharing, deps.adminGuard, parsePatch, handle('members'))
-  const shared = '/api/elearning/grade-tables'
-  router.get(shared, context, sharing, handle('invitations'))
-  router.get(shared + '/:tableId', context, sharing, handle('shared'))
-  router.patch(shared + '/:tableId', context, sharing, parsePatch, handle('shared'))
+  router.get('/api/elearning/admin/gradebook/private-tables/:tableId/members', context, sharing, deps.adminGuard, handle('members'))
+  router.patch('/api/elearning/admin/gradebook/private-tables/:tableId/members', context, sharing, deps.adminGuard, parsePatch, handle('members'))
+  router.get('/api/elearning/grade-tables', context, sharing, handle('invitations'))
+  router.get('/api/elearning/grade-tables/:tableId', context, sharing, handle('shared'))
+  router.patch('/api/elearning/grade-tables/:tableId', context, sharing, parsePatch, handle('shared'))
   return router
 }
