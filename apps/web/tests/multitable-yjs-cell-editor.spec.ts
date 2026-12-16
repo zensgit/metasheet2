@@ -108,6 +108,16 @@ describe('MetaCellEditor Yjs binding eligibility', () => {
     return container!
   }
 
+  it('cancels the rejected edit before it can fall back to a REST commit', async () => {
+    const onCancel = vi.fn()
+    const onConfirm = vi.fn()
+    await mountEditor({ onCancel, onConfirm })
+    const options = useYjsCellBindingMock.mock.calls[0] as unknown as [{ onInvalidChange: () => void }]
+    options[0].onInvalidChange()
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(onConfirm).not.toHaveBeenCalled()
+  })
+
   it('the text input does not let the record be edited once the binding says it is locked for this user, and does otherwise', async () => {
     const binding = (readOnly: boolean) => ({ active: ref(false), text: ref(''), setText: vi.fn(), collaborators: ref([]), release: vi.fn(), readOnly: ref(readOnly) })
     useYjsCellBindingMock.mockReturnValueOnce(binding(true))

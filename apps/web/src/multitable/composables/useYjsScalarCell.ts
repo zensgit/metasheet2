@@ -52,6 +52,7 @@ export interface UseYjsScalarCellOptions {
   coerceText?: boolean
   /** Soft-fallback notification; callers MUST continue with REST regardless. */
   onFallback?: (reason: 'timeout' | 'error' | 'disabled') => void
+  onInvalidChange?: () => void
 }
 
 export interface YjsScalarCellBinding<T = unknown> {
@@ -163,7 +164,10 @@ export function useYjsScalarCell<T = unknown>(options: UseYjsScalarCellOptions):
     try {
       const { useYjsDocument } = await import('./useYjsDocument')
       if (released) return
-      yjs = useYjsDocument(liveRecordId, { registerUnmount: false })
+      yjs = useYjsDocument(liveRecordId, {
+        registerUnmount: false,
+        onInvalidChange: options.onInvalidChange,
+      })
 
       stopErrorWatch = watch(() => yjs!.error.value, (err) => { if (err) fallback('error') })
       stopSyncedWatch = watch(() => yjs!.synced.value, () => refresh())

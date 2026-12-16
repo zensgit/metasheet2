@@ -80,6 +80,7 @@ export interface UseYjsCellBindingOptions {
    * MUST continue with REST. `disabled` is emitted once if the flag is off.
    */
   onFallback?: (reason: 'timeout' | 'error' | 'disabled') => void
+  onInvalidChange?: () => void
 }
 
 export interface YjsCellBinding {
@@ -237,7 +238,10 @@ export function useYjsCellBinding(options: UseYjsCellBindingOptions): YjsCellBin
         import('./useYjsTextField'),
       ])
       if (released) return
-      yjs = useYjsDocument(liveRecordId, { registerUnmount: false })
+      yjs = useYjsDocument(liveRecordId, {
+        registerUnmount: false,
+        onInvalidChange: options.onInvalidChange,
+      })
       useYjsTextFieldRuntime = useYjsTextField
 
       // Presence → per-field collaborators. `getFieldCollaborators` already

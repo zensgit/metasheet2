@@ -9,6 +9,7 @@ import { useAuth } from '../../composables/useAuth'
 import { useLocale } from '../../composables/useLocale'
 import { metaCoreLabel } from '../utils/meta-core-labels'
 import { reportYjsClientOutdated } from '../utils/yjsClientOutdatedNotice'
+import { reportYjsInvalidChange } from '../utils/yjsInvalidChangeNotice'
 import { reportYjsRecordLocked } from '../utils/yjsRecordLockedNotice'
 import {
   SESSION_ENDED_EVENT,
@@ -84,6 +85,7 @@ export interface UseYjsDocumentOptions {
    * available; those callers must pass false and call dispose() themselves.
    */
   registerUnmount?: boolean
+  onInvalidChange?: () => void
 }
 
 export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocumentOptions = {}) {
@@ -341,6 +343,14 @@ export function useYjsDocument(recordId: Ref<string | null>, options: UseYjsDocu
     })
 
     socket.on('yjs:error', ({ recordId: rid2, code, message: msg }: { recordId: string; code: string; message: string }) => {
+      if (code === 'VALIDATION_ERROR') {
+        if (opened !== socket || rid2 !== currentRecordId) return
+        error.value = metaCoreLabel('yjs.invalidChange', isZh.value)
+        disconnect()
+        options.onInvalidChange?.()
+        reportYjsInvalidChange()
+        return
+      }
       if (code === 'HELD_ELSEWHERE') {
         // Another instance of the server holds the document for now. Nothing is shown: the record
         // is opened again after the backoff, as after any refusal that will pass.

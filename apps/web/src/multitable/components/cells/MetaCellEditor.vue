@@ -611,6 +611,7 @@ const yjsBinding = yjsEligibleAtSetup
   ? useYjsCellBinding({
       recordId: computed<string | null>(() => recordIdRef.value ?? null),
       fieldId: fieldIdRef,
+      onInvalidChange: () => emit('cancel'),
       onFallback: (reason) => {
         if (reason === 'disabled') return // expected, no noise
         // Soft warning only — the REST path remains fully usable.
@@ -685,6 +686,7 @@ const scalarBinding = scalarEligibleAtSetup
   ? useYjsScalarCell({
       recordId: computed<string | null>(() => recordIdRef.value ?? null),
       fieldId: scalarFieldIdRef,
+      onInvalidChange: () => emit('cancel'),
       // Dual-reader for string-stored atomics so a persisted Y.Text reads as a string.
       coerceText: !!props.field && STRING_STORED_ATOMIC_YJS_TYPES.includes(props.field.type),
       onFallback: (reason) => {

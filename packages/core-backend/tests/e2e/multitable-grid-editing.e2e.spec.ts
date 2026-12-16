@@ -28,6 +28,18 @@ async function pressAndSave(target: Locator, key: string) {
 
 test('Enter saves a text cell and the value survives a reload', async ({ page, request }) => {
   const { title, text, read, initial } = await openGrid(page, request)
+  const invalid = await openEditor(title, 'Alpha')
+  await invalid.fill('bad\u0000input')
+  await expect(invalid).toHaveValue('bad\u0000input')
+  const [refused] = await Promise.all([
+    page.waitForResponse((res) =>
+      res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/multitable/patch'),
+    invalid.press('Enter'),
+  ])
+  expect(refused.status()).toBe(400)
+  await expect(title.locator('.meta-cell-renderer')).toHaveText('Alpha')
+  expect(await read()).toEqual(initial)
+
   const editor = await openEditor(title, 'Alpha')
   await editor.fill('Edited title')
   await pressAndSave(editor, 'Enter')

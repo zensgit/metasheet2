@@ -462,6 +462,7 @@ import { FormulaEngine } from '../formula/engine'
 import { validateRecord, getDefaultValidationRules } from '../multitable/field-validation-engine'
 import type { FieldValidationConfig } from '../multitable/field-validation'
 import { assertRichLongTextToggleAllowed, BATCH1_FIELD_TYPES, coerceBatch1Value, withLayer2VisibilityKeys, isPersonSingleRecord, isRichLongTextProperty, normalizeMultiSelectValue, richLongTextToPlainText, validateLongTextValue, validatePersonValue } from '../multitable/field-codecs'
+import { cellInputError } from '../multitable/cell-input'
 import { assertLosslessFieldRetype, FieldRetypeNotLosslessError, FIELD_RETYPE_NOT_LOSSLESS_CODE } from '../multitable/field-retype-whitelist'
 import {
   canonicalFieldRetypeConvertPlanInput,
@@ -19689,6 +19690,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const hiddenFieldIds = new Set(view.hiddenFieldIds ?? [])
       const data = parsed.data.data ?? {}
       const fieldErrors: Record<string, string> = {}
+      const historicalDays = new Map<string, string>()
       const patch: Record<string, unknown> = {}
       const linkUpdates = new Map<string, { ids: string[]; cfg: LinkFieldConfig }>()
       // Attachment fields as stored: the submitter's own draft uploads among them are bound to the record in the
@@ -19722,6 +19724,19 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         }
         if (field.readOnly === true || field.type === 'lookup' || field.type === 'rollup') {
           fieldErrors[fieldId] = 'Field is readonly'
+          continue
+        }
+
+        const inputError = cellInputError(field.type, value)
+        if (inputError) {
+          // Form edits submit unchanged fields too. Keep a possible old day for required checks,
+          // then compare it to the locked row before writing. NUL and create errors stay immediate.
+          if (parsed.data.recordId && field.type === 'date' && inputError === 'Invalid date') {
+            historicalDays.set(fieldId, inputError)
+            patch[fieldId] = value
+          } else {
+            fieldErrors[fieldId] = inputError
+          }
           continue
         }
 
@@ -19837,18 +19852,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         patch[fieldId] = value
       }
 
-      if (Object.keys(fieldErrors).length > 0) {
-        const hiddenOnly = Object.values(fieldErrors).every((message) => message === 'Field is hidden')
-        const readonlyOnly = Object.values(fieldErrors).every((message) => message === 'Field is readonly')
-        return res.status(hiddenOnly || readonlyOnly ? 403 : 400).json({
-          ok: false,
-          error: {
-            code: hiddenOnly ? 'FIELD_HIDDEN' : readonlyOnly ? 'FIELD_READONLY' : 'VALIDATION_ERROR',
-            message: hiddenOnly ? 'Hidden field update rejected' : readonlyOnly ? 'Readonly field update rejected' : 'Validation failed',
-            fieldErrors,
-          },
-        })
-      }
+      if (Object.keys(fieldErrors).length > 0) throw new RecordServicePatchFieldValidationError(fieldErrors)
 
       // --- Field validation rules ---
       const validationFields = fields.map((f) => {
@@ -19932,7 +19936,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
         if (recordId) {
           const currentRes = await query(
-            'SELECT id, version, created_by, locked, locked_by FROM meta_records WHERE id = $1 AND sheet_id = $2 FOR UPDATE',
+            historicalDays.size
+              ? 'SELECT id, version, created_by, locked, locked_by, data FROM meta_records WHERE id = $1 AND sheet_id = $2 FOR UPDATE'
+              : 'SELECT id, version, created_by, locked, locked_by FROM meta_records WHERE id = $1 AND sheet_id = $2 FOR UPDATE',
             [recordId, view.sheetId],
           )
           if ((currentRes as any).rows.length === 0) {
@@ -19949,6 +19955,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           if (typeof parsed.data.expectedVersion === 'number' && parsed.data.expectedVersion !== serverVersion) {
             throw new VersionConflictError(recordId, serverVersion)
           }
+
+          for (const [fieldId, message] of historicalDays) {
+            if (!isDeepStrictEqual(currentRow.data[fieldId], patch[fieldId])) fieldErrors[fieldId] = message
+            delete patch[fieldId]
+          }
+          if (Object.keys(fieldErrors).length > 0) throw new RecordServicePatchFieldValidationError(fieldErrors)
 
           if (Object.keys(patch).length > 0) {
             // lock-guarded: form-submit EDIT (B2) — ensureRecordNotLocked enforced just above.
@@ -20266,6 +20278,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     } catch (err) {
       if (err instanceof PublicFormGrantRefused) return res.status(403).json({ ok: false, error: { code: 'DINGTALK_GRANT_REQUIRED', message: 'A DingTalk-authorized account is required for this form' } })
       if (err instanceof SheetNotLiveError) return sendSheetNotLive(res, err.liveness)
+      if (err instanceof RecordServicePatchFieldValidationError) {
+        return res.status(err.statusCode).json({
+          ok: false, error: { code: err.code, message: err.message, fieldErrors: err.fieldErrors },
+        })
+      }
       const writerFenceResponse = sendWriterFenceConflict(res, err)
       if (writerFenceResponse) return writerFenceResponse
       if (err instanceof VersionConflictError) {

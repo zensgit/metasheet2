@@ -57,6 +57,8 @@ vi.mock('../src/composables/useAuth', () => ({
   }),
 }))
 
+import { onYjsInvalidChange } from '../src/multitable/utils/yjsInvalidChangeNotice'
+import { useLocale } from '../src/composables/useLocale'
 import { useYjsDocument } from '../src/multitable/composables/useYjsDocument'
 import { metaCoreLabel } from '../src/multitable/utils/meta-core-labels'
 import { onYjsRecordLocked, reportYjsRecordLocked, resetYjsRecordLockedNoticeForTests } from '../src/multitable/utils/yjsRecordLockedNotice'
@@ -77,12 +79,12 @@ async function flush(): Promise<void> {
   await vi.advanceTimersByTimeAsync(0)
 }
 
-async function openRecord(recordId = 'rec_1') {
+async function openRecord(recordId = 'rec_1', onInvalidChange?: () => void) {
   const recordRef = shallowRef<string | null>(recordId)
   let api: ReturnType<typeof useYjsDocument> | null = null
   app = createApp(defineComponent({
     setup() {
-      api = useYjsDocument(recordRef as never)
+      api = useYjsDocument(recordRef as never, { onInvalidChange })
       return () => h('div')
     },
   }))
@@ -643,5 +645,76 @@ describe('record editing: a handshake that is refused for now, with a document t
     sockets[1].fire('connect')
     expect(subscriptions(sockets[1])).toEqual([{ recordId: 'rec_1', protocol: 1, generation: null }])
     expect(api.error.value).toBeNull()
+  })
+})
+
+describe('VALIDATION_ERROR invalidation', () => {
+  it.each([
+    ['English', false],
+    ['Chinese', true],
+  ] as const)('discards the change and shows the %s safe message once', async (_locale, zh) => {
+    const message = metaCoreLabel('yjs.invalidChange', zh)
+    const { locale, setLocale } = useLocale()
+    const previous = locale.value
+    setLocale(zh ? 'zh-CN' : 'en')
+    expect(message).toContain(zh ? '重新打开' : 'Reopen')
+    const cancel = vi.fn()
+    const { api } = await openRecord('rec_1', cancel)
+    const notice = vi.fn()
+    const off = onYjsInvalidChange(notice)
+
+    try {
+      sockets[0].fire('yjs:error', {
+        recordId: 'rec_1',
+        code: 'VALIDATION_ERROR',
+        message: 'untrusted',
+      })
+      sockets[0].fire('yjs:invalidated', {
+        recordId: 'rec_1',
+        reason: 'refused',
+      })
+      await vi.advanceTimersByTimeAsync(LONG)
+      await flush()
+
+      expect(sockets).toHaveLength(1)
+      expect(api.doc.value).toBeNull()
+      expect(api.error.value).toBe(message)
+      expect(api.error.value).not.toContain('untrusted')
+      expect(cancel).toHaveBeenCalledTimes(1)
+      expect(notice).toHaveBeenCalledTimes(1)
+    } finally {
+      setLocale(previous)
+      off()
+    }
+  })
+
+  it('ignores a validation error for another record', async () => {
+    const cancel = vi.fn()
+    const { api } = await openRecord('rec_1', cancel)
+    const doc = api.doc.value
+    const notice = vi.fn()
+    const off = onYjsInvalidChange(notice)
+
+    try {
+      sockets[0].fire('yjs:error', {
+        recordId: 'rec_2',
+        code: 'VALIDATION_ERROR',
+        message: 'untrusted',
+      })
+      sockets[0].fire('yjs:invalidated', {
+        recordId: 'rec_2',
+        reason: 'refused',
+      })
+      await vi.advanceTimersByTimeAsync(LONG)
+      await flush()
+
+      expect(sockets).toHaveLength(1)
+      expect(api.doc.value).toBe(doc)
+      expect(api.error.value).toBeNull()
+      expect(cancel).not.toHaveBeenCalled()
+      expect(notice).not.toHaveBeenCalled()
+    } finally {
+      off()
+    }
   })
 })

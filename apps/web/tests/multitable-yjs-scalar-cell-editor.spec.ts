@@ -62,6 +62,16 @@ describe('MetaCellEditor scalar Yjs wiring', () => {
   let loadedEditor: any
   beforeEach(async () => { loadedEditor = await loadEditor() })
 
+  it('cancels the rejected edit before it can fall back to a REST commit', async () => {
+    const onCancel = vi.fn()
+    const onConfirm = vi.fn()
+    mountField({ id: 'fld_day', name: 'Day', type: 'date' }, '2024-02-29', { onCancel, onConfirm })
+    const options = useYjsScalarCellMock.mock.calls[0] as unknown as [{ onInvalidChange: () => void }]
+    options[0].onInvalidChange()
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(onConfirm).not.toHaveBeenCalled()
+  })
+
   it('constructs a scalar binding for a number field with a record id', () => {
     mountField({ id: 'fld_qty', name: 'Qty', type: 'number' }, 1)
     expect(useYjsScalarCellMock).toHaveBeenCalledTimes(1)
