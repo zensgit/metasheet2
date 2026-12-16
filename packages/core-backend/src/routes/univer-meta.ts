@@ -7198,15 +7198,23 @@ export function extractMultitableRecordCreateContextFromUrl(value: unknown): { s
 async function createSeededSheet(args: { sheetId: string; name: string; description?: string | null; query?: QueryFn }): Promise<void> {
   const pool = poolManager.get()
 
+  const nameId = buildId('fld')
+  const qtyId = buildId('fld')
+  const priceId = buildId('fld')
+  const totalId = buildId('fld')
+  const priorityId = buildId('fld')
+  const relatedId = buildId('fld')
+  const expression = `={${qtyId}}*{${priceId}}`
+
   // 显式标注成宽类型（而不是让 TS 从字面量推出一个窄联合），这样下面那条 link 守卫的 `field.type ===
   // 'link'` 是一条真判断，模板被改回 link 时守卫才拦得住，而不是被 TS 判成"永假比较"。
   const fields: Array<{ id: string; name: string; type: UniverMetaField['type']; order: number; property: Record<string, unknown> }> = [
-    { id: buildId('fld'), name: '产品名称', type: 'string' as const, order: 1, property: {} },
-    { id: buildId('fld'), name: '数量', type: 'number' as const, order: 2, property: {} },
-    { id: buildId('fld'), name: '单价', type: 'number' as const, order: 3, property: {} },
-    { id: buildId('fld'), name: '总价', type: 'formula' as const, order: 4, property: {} },
+    { id: nameId, name: '产品名称', type: 'string' as const, order: 1, property: {} },
+    { id: qtyId, name: '数量', type: 'number' as const, order: 2, property: {} },
+    { id: priceId, name: '单价', type: 'number' as const, order: 3, property: {} },
+    { id: totalId, name: '总价', type: 'formula' as const, order: 4, property: { expression } },
     {
-      id: buildId('fld'),
+      id: priorityId,
       name: '优先级',
       type: 'select' as const,
       order: 5,
@@ -7225,79 +7233,29 @@ async function createSeededSheet(args: { sheetId: string; name: string; descript
     // 都自带一个点「选择关联记录」必 400 的坏字段 —— 这是用户报告里坏字段的主产源。种子记录在这一列里
     // 放的本来就是 'PLM#6' 这种外部单号文本（不是记录 id），所以按它实际承载的语义降为 string：不猜目标
     // 表、不凭空建第二张表，示例数据原样可读。真想要关联就在「管理字段」里新建 link 并选目标表。
-    { id: buildId('fld'), name: '关联', type: 'string' as const, order: 6, property: {} },
+    { id: relatedId, name: '关联', type: 'string' as const, order: 6, property: {} },
   ]
 
-  const byName = new Map(fields.map(f => [f.name, f.id] as const))
-  const nameId = byName.get('产品名称')!
-  const qtyId = byName.get('数量')!
-  const priceId = byName.get('单价')!
-  const totalId = byName.get('总价')!
-  const priorityId = byName.get('优先级')!
-  const relatedId = byName.get('关联')!
-
-  const records: Array<{ id: string; version: number; data: Record<string, unknown> }> = [
-    {
-      id: buildId('rec'),
-      version: 1,
-      data: {
-        [nameId]: '产品A',
-        [qtyId]: 10,
-        [priceId]: 100,
-        [totalId]: '=B1*C1',
-        [priorityId]: 'P0',
-        [relatedId]: 'PLM#6',
-      },
-    },
-    {
-      id: buildId('rec'),
-      version: 1,
-      data: {
-        [nameId]: '产品B',
-        [qtyId]: 20,
-        [priceId]: 150,
-        [totalId]: '=B2*C2',
-        [priorityId]: 'P1',
-        [relatedId]: 'PLM#7',
-      },
-    },
-    {
-      id: buildId('rec'),
-      version: 1,
-      data: {
-        [nameId]: '产品C',
-        [qtyId]: 15,
-        [priceId]: 200,
-        [totalId]: '=B3*C3',
-        [priorityId]: 'P2',
-        [relatedId]: 'PLM#8',
-      },
-    },
-    {
-      id: buildId('rec'),
-      version: 1,
-      data: {
-        [nameId]: '产品D',
-        [qtyId]: 25,
-        [priceId]: 120,
-        [totalId]: '=B4*C4',
-        [priorityId]: 'P1',
-        [relatedId]: 'PLM#9',
-      },
-    },
-    {
-      id: buildId('rec'),
-      version: 1,
-      data: {
-        [nameId]: '合计',
-        [qtyId]: '',
-        [priceId]: '',
-        [totalId]: '=SUM(D1:D4)',
-        [priorityId]: '',
-        [relatedId]: '',
-      },
-    },
+  const sampleProducts = [
+    { name: '产品A', qty: 10, price: 100, priority: 'P0', related: 'PLM#6' },
+    { name: '产品B', qty: 20, price: 150, priority: 'P1', related: 'PLM#7' },
+    { name: '产品C', qty: 15, price: 200, priority: 'P2', related: 'PLM#8' },
+    { name: '产品D', qty: 25, price: 120, priority: 'P1', related: 'PLM#9' },
+    { name: '产品E', qty: 12, price: 80, priority: 'P2', related: 'PLM#10' },
   ]
+
+  const records = sampleProducts.map(product => ({
+    id: buildId('rec'),
+    version: 1,
+    data: {
+      [nameId]: product.name,
+      [qtyId]: product.qty,
+      [priceId]: product.price,
+      [totalId]: product.qty * product.price,
+      [priorityId]: product.priority,
+      [relatedId]: product.related,
+    },
+  }))
 
   const run = async (query: QueryFn) => {
     // D-H1: GET /view?seed=true and POST /sheets?seed=true write meta_sheets / meta_fields / meta_records.
@@ -7346,6 +7304,8 @@ async function createSeededSheet(args: { sheetId: string; name: string; descript
         [field.id, args.sheetId, field.name, field.type, JSON.stringify(field.property ?? {}), field.order],
       )
     }
+
+    await syncFormulaDependencies(query, args.sheetId, totalId, multitableFormulaEngine.extractFieldReferences(expression))
 
     for (const record of records) {
       // revision-exempt: createSeededSheet template scaffold — hardcoded demo preset at sheet birth, not

@@ -758,7 +758,10 @@ function emitConfigUpdate(next: Partial<Required<MetaCalendarViewConfig>>) {
   })
   dateFieldId.value = normalized.dateFieldId
   viewMode.value = normalized.defaultView
-  pendingConfigKey.value = JSON.stringify(normalized)
+  // The parent resolves an omitted end field on save. Keep an explicit reset in the picker.
+  pendingConfigKey.value = JSON.stringify(normalized.dateFieldId
+    ? normalizeCalendarConfig(resolveCalendarViewConfig(props.fields, normalized))
+    : normalized)
   emit('update-view-config', {
     config: normalized,
   })

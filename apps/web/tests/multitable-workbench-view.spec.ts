@@ -2214,8 +2214,13 @@ describe('MultitableWorkbench view wiring', () => {
 
     const banner = container!.querySelector('[data-capability-origin-banner="true"]')
     expect(banner?.getAttribute('data-capability-origin-source')).toBe('sheet-grant')
-    expect(banner?.textContent).toContain('Shared sheet access')
+    expect(banner?.querySelector('strong')?.textContent).toBe('Shared sheet access')
     expect(banner?.textContent).toContain('direct sheet share')
+
+    useLocale().setLocale('zh-CN')
+    await nextTick()
+    expect(banner?.querySelector('strong')?.textContent).toBe('共享数据表权限')
+    expect(banner?.querySelector('span')?.textContent).toBe('您可以通过直接共享访问此数据表，权限不只取决于您的工作区角色。')
   })
 
   it('explains which actions are limited when sheet scope narrows access', async () => {
