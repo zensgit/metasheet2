@@ -174,6 +174,7 @@ QUALIFIER = re.compile(
 
 
 AFTER_PROJECT = re.compile(
+    r'变化|变动|差异|改动|'
     r'目录|算下来|算起来|留存|留了|留过|已存|共有|[啊呀呢吗][。?]?$|'
     r'物料库|流转|(?:这[次版批]|哪些|哪几[条件项行])(?:的?bom|交接|仓库|备料|外购|采购|明细|记录)|'
     r'的|里|中|上|还|有|没|待|到|目前|当前|实际|已经?|仍|正|现在|现有|最近|最新|开工|累计|从开工到|'
@@ -278,7 +279,7 @@ def restricted_review(q):
                             r'(?:(?:待|要|需|需要)?(?:再|重新|回看)?(?:核对|复查|复核|检查|核实)的?)?', modifier):
             return True
     for match in re.finditer(r'\b(?:which|what) ((?:[\w-]+ ){1,4})(?:prep|preparation) (?:rows|lines|entries)\b', q):
-        if match[1] not in ('stock ', 'of the ', 'of the stock '):
+        if match[1] not in ('stock ', 'material ', 'of the ', 'of the stock ', 'of the material '):
             return True
     return False
 
@@ -303,7 +304,13 @@ def local_board_intent(labels, prompt):
         q = re.sub(r'(?:还)?(?:没|未)(?:有)?在(?:零件|物料|部件|子件)库(?:里)?建档', '未建档', q)
         if missing_record(q) and re.search(r'档案|建档|记录|主档|主数据|条目|资料', q):
             q = re.sub(r'(?:在|到)库里', '在物料库里', q)
+            q = re.sub(r'(?<!物料)库里(?=(?:还)?(?:没|未)(?:有)?建档)', '物料库里', q)
     if WAREHOUSE.search(q):
+        # A completion mark provides no evidence of quantities on hand,
+        # even when a question mentions the warehouse or assembly step.
+        if re.search(r'够|能装几|能装多少|能做几|能做多少|能撑|足不足|充足|'
+                     r'\b(?:last us|cover (?:the|our|this)|how many can we (?:make|assemble))\b', q):
+            return 'clarify'
         q = re.sub(r'有没有把(?:眼前|当前|这批)?(?:这些|全部|所有)?行都?标成完成(?=了?[吗么?。]*$)', '是否已完成', q)
     if '点一下' in q and ARCHIVE.search(q):
         return 'clarify'

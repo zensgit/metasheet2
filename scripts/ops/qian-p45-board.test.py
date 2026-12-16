@@ -12,6 +12,26 @@ def local(question):
 
 
 class SingleRead(unittest.TestCase):
+    def test_stock_sufficiency_is_not_a_completion_mark(self):
+        for q in ['库房的垫圈够下批用吗？', '仓储那批料够今天装机吗？', '仓库里这批货能装多少台？',
+                  'Does the warehouse have enough motors for assembly?', '库管手头的螺母够组装吗？']:
+            with self.subTest(question=q):
+                self.assertEqual(local(q), 'clarify')
+
+    def test_generic_material_field_and_confirmation_count(self):
+        for intent, q in [
+            ('pending_decisions', '还有几件事项没确认？'),
+            ('pending_decisions', '未交班前核个数，多少事项还没有确认？'),
+            ('bom_review_candidates', 'Which material prep rows do we review after a BOM change?'),
+            ('clarify', 'Which metal prep rows do we review after a BOM change?'),
+            ('live_changes', '这回现场刷新的项目变化有哪些？'),
+            ('clarify', '查下项目星辰今天的现场变化。'),
+            ('missing_components', '因库里未建档而影响 BOM 拉取的子件有哪些？'),
+            ('clarify', '哪些 BOM 物料库里没货了？'),
+        ]:
+            with self.subTest(question=q):
+                self.assertEqual(local(q), intent)
+
     def test_context_cannot_remove_a_second_task(self):
         pairs = [
             ('missing_components', 'BOM 中哪些零件在库里还没建资料？', '把 BOM 中库里没资料的零件建档。'),
