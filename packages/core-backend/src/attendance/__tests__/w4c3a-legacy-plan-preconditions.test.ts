@@ -350,6 +350,51 @@ describe('lockAndRecheckAttendanceLegacyRecordPreconditionsV1 frozen timezone co
     ])
   })
 
+  it('compares each existing write with its own companion zone', async () => {
+    const taipei = existingTarget(1, 'Asia/Taipei')
+    const tokyo = existingTarget(2, 'Asia/Tokyo')
+    const db = queryStub([
+      [taipei.row],
+      [{ revision: '4' }],
+      [tokyo.row],
+      [{ revision: '4' }],
+      // Row order is not plan order: each row is matched by record id.
+      [
+        { record_id: tokyo.write.recordId, timezone: 'Asia/Tokyo' },
+        { record_id: taipei.write.recordId, timezone: 'Asia/Taipei' },
+      ],
+    ])
+    await expect(
+      lockAndRecheckAttendanceLegacyRecordPreconditionsV1(
+        db,
+        plan([taipei.write, tokyo.write]),
+      ),
+    ).resolves.toBe(true)
+    expect(companionCalls(db)).toEqual([4])
+  })
+
+  it('refuses the plan when only the first of several existing writes differs', async () => {
+    const differing = existingTarget(1, 'Asia/Taipei')
+    const matching = existingTarget(2, 'Asia/Tokyo')
+    const db = queryStub([
+      [differing.row],
+      [{ revision: '4' }],
+      [matching.row],
+      [{ revision: '4' }],
+      [
+        { record_id: differing.write.recordId, timezone: 'UTC' },
+        { record_id: matching.write.recordId, timezone: 'Asia/Tokyo' },
+      ],
+    ])
+    await expect(
+      lockAndRecheckAttendanceLegacyRecordPreconditionsV1(
+        db,
+        plan([differing.write, matching.write]),
+      ),
+    ).resolves.toBe(false)
+    expect(companionCalls(db)).toEqual([4])
+  })
+
   it('does not read companions for missing-record writes', async () => {
     const missingOnly = queryStub([[{ revision: '0' }], []])
     await expect(

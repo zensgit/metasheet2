@@ -169,7 +169,7 @@ async function createBase(pool: Pool): Promise<void> {
 // A frozen day: the companion insert trigger requires the record to already
 // be in the companion's zone.
 async function insertTimezoneCompanion(
-  pool: Pool,
+  db: Pick<PoolClient, 'query'>,
   input: {
     recordId: string
     orgId: string
@@ -178,7 +178,7 @@ async function insertTimezoneCompanion(
     timezone: string
   },
 ): Promise<void> {
-  await pool.query(
+  await db.query(
     `INSERT INTO attendance_timezone_context_companions (
        record_id, org_id, user_id, work_date, timezone,
        absolute_start_at, absolute_end_at,
@@ -925,4 +925,125 @@ describeIfDatabase('W4C-3a record precondition locks (real PostgreSQL)', () => {
       recheckInOwnTransaction([matching, unfrozen, differing]),
     ).resolves.toBe(false)
   })
+
+  it('compares each frozen day with the zone of its own write', async () => {
+    const taipei = await seedZonedExistingWrite({
+      workDate: '2026-08-13',
+      recordTimezone: 'Asia/Taipei',
+      writeTimezone: 'Asia/Taipei',
+    })
+    const tokyo = await seedZonedExistingWrite({
+      workDate: '2026-08-13',
+      recordTimezone: 'Asia/Tokyo',
+      writeTimezone: 'Asia/Tokyo',
+    })
+    for (const [write, timezone] of [
+      [taipei, 'Asia/Taipei'],
+      [tokyo, 'Asia/Tokyo'],
+    ] as const) {
+      await insertTimezoneCompanion(pool, {
+        recordId: write.recordId,
+        orgId,
+        userId: write.userId,
+        workDate: write.workDate,
+        timezone,
+      })
+    }
+    await expect(recheckInOwnTransaction([taipei, tokyo])).resolves.toBe(true)
+  })
+
+  it('refuses the plan when only the first of several frozen days differs', async () => {
+    const differing = await seedZonedExistingWrite({
+      workDate: '2026-08-14',
+      recordTimezone: 'UTC',
+      writeTimezone: 'Asia/Taipei',
+    })
+    const matching = await seedZonedExistingWrite({
+      workDate: '2026-08-14',
+      recordTimezone: 'Asia/Tokyo',
+      writeTimezone: 'Asia/Tokyo',
+    })
+    for (const [write, timezone] of [
+      [differing, 'UTC'],
+      [matching, 'Asia/Tokyo'],
+    ] as const) {
+      await insertTimezoneCompanion(pool, {
+        recordId: write.recordId,
+        orgId,
+        userId: write.userId,
+        workDate: write.workDate,
+        timezone,
+      })
+    }
+    await expect(
+      recheckInOwnTransaction([differing, matching]),
+    ).resolves.toBe(false)
+  })
+
+  it('blocks a companion insert behind the recheck row lock until the apply has re-zoned the day', async () => {
+    const write = await seedZonedExistingWrite({
+      workDate: '2026-08-15',
+      recordTimezone: 'UTC',
+      writeTimezone: 'Asia/Taipei',
+    })
+    // The apply writes NOT NULL metric columns; the recheck ignores them.
+    const applyWrite: LegacyImportRecordWritePlanV1 = {
+      ...write,
+      workMinutes: 480,
+      lateMinutes: 0,
+      earlyLeaveMinutes: 0,
+      status: 'normal',
+      isWorkday: true,
+    }
+    const worker = await pool.connect()
+    const freezer = await pool.connect()
+    try {
+      await worker.query('BEGIN ISOLATION LEVEL SERIALIZABLE')
+      await expect(
+        lockAndRecheckAttendanceLegacyRecordPreconditionsV1(
+          trx(worker),
+          plan([applyWrite]),
+        ),
+      ).resolves.toBe(true)
+
+      // The freezer finds the record still in UTC and waits on the recheck
+      // lock before the apply has written anything.
+      const freezerPid = Number(
+        (await freezer.query('SELECT pg_backend_pid() AS pid')).rows[0].pid,
+      )
+      const insert = insertTimezoneCompanion(freezer, {
+        recordId: write.recordId,
+        orgId,
+        userId: write.userId,
+        workDate: write.workDate,
+        timezone: 'UTC',
+      })
+      void insert.catch(() => undefined)
+      await waitUntilLockBlocked(pool, freezerPid)
+
+      await applyAttendanceLegacyRecordEffectsV1(
+        trx(worker),
+        plan([applyWrite]),
+      )
+      await worker.query('COMMIT')
+      await expect(insert).rejects.toMatchObject({
+        code: '23503',
+        message: 'ATTENDANCE_TIMEZONE_FROZEN_REFERENCE_INVALID',
+      })
+      const state = await pool.query(
+        `SELECT r.timezone,
+                (SELECT count(*)::int
+                   FROM attendance_timezone_context_companions c
+                  WHERE c.record_id = r.id) AS companions
+           FROM attendance_records r
+          WHERE r.id = $1::uuid`,
+        [write.recordId],
+      )
+      expect(state.rows).toEqual([{ timezone: 'Asia/Taipei', companions: 0 }])
+    } finally {
+      await worker.query('ROLLBACK').catch(() => undefined)
+      worker.release()
+      freezer.release()
+    }
+  }, 30000)
 })

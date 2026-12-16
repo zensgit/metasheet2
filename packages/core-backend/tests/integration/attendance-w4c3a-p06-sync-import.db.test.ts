@@ -1131,7 +1131,7 @@ describeIfDatabase('W4C-3a P06 sync import host (fresh PostgreSQL)', () => {
     return state.rows[0] as Record<string, unknown>
   }
 
-  it.each(['legacy', 'authoritative'] as const)(
+  it.each(['legacy', 'shadow', 'authoritative'] as const)(
     'refuses a sync import (%s posture) that would re-zone a day frozen after prepare',
     async (posture) => {
       const previousAllowlist =
@@ -1142,7 +1142,7 @@ describeIfDatabase('W4C-3a P06 sync import host (fresh PostgreSQL)', () => {
       const workDate = '2026-08-03'
       const frozenTimezone = 'UTC'
       try {
-        if (posture === 'authoritative') {
+        if (posture !== 'legacy') {
           process.env.ATTENDANCE_SHIFT_SEGMENT_CALCULATION_ENABLED = orgId
           await pool.query(
             `INSERT INTO attendance_calculation_rollout_state
@@ -1151,11 +1151,16 @@ describeIfDatabase('W4C-3a P06 sync import host (fresh PostgreSQL)', () => {
                      'synthetic_staging')`,
             [orgId, actorId],
           )
-          for (const [state, priorState, version] of [
+          // Legal rollout path: legacy -> shadow [-> eligible -> authoritative].
+          const steps = [
             ['shadow', 'legacy', 2],
             ['eligible', 'shadow', 3],
             ['authoritative', 'eligible', 4],
-          ] as const) {
+          ] as const
+          for (const [state, priorState, version] of steps.slice(
+            0,
+            posture === 'shadow' ? 1 : steps.length,
+          )) {
             await pool.query(
               `UPDATE attendance_calculation_rollout_state
                   SET state = $2, prior_state = $3, version = $4
@@ -1165,7 +1170,7 @@ describeIfDatabase('W4C-3a P06 sync import host (fresh PostgreSQL)', () => {
           }
         }
         expect((await loadP08Org(pool, orgId)).acceptedWritePosture).toBe(
-          posture === 'authoritative' ? 'authoritative' : 'legacy_projection_only',
+          posture === 'legacy' ? 'legacy_projection_only' : posture,
         )
         const recordId = await seedRecordInZone({
           orgId,
