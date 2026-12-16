@@ -1959,6 +1959,20 @@ test('web-specs.sh: PROPAGATES a failing runner exit code (kills a `|| true` / t
   assert.equal(res.status, 7, "the runner's own exit status must reach the workflow step unaltered")
 })
 
+test('YiDa setup specs are guarded on push and selected by the required web lane', () => {
+  const specs = readdirSync(join(repoRoot, 'apps/web/tests')).filter((name) =>
+    /^(?:StockPreparationYida|yida).*\.spec\.ts$/.test(name),
+  )
+  assert.ok(specs.includes('yidaInitializationRouteContract.spec.ts'))
+  assert.ok(specs.includes('StockPreparationYidaPreviewDraft.spec.ts'))
+  const tokens = readFileSync(join(repoRoot, 'apps/web/scripts/run-required-web-tests.tokens'), 'utf8')
+    .split(/\r?\n/).filter((line) => line && !line.startsWith('#'))
+  for (const name of specs) {
+    assert.ok(WEB_SPEC_ROSTER_ENTRIES.includes('apps/web/tests/' + name), 'Missing YiDa guard path for ' + name)
+    assert.ok(tokens.some((token) => name.includes(token)), 'Missing required web filter for ' + name)
+  }
+})
+
 test('web-specs.sh: every guarded apps/web spec in the roster is actually RUN by the web guard (kills a gutted spec list)', () => {
   const { argv } = runWebSpecsScriptWithPnpmShim()
   assert.notEqual(argv, null, 'the runner must have been invoked')

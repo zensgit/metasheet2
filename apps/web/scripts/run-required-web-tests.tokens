@@ -735,6 +735,7 @@ webhook-target-hint
 workflowHubView
 xlsx-mapping
 yidaInitializationClient
+yidaInitializationRouteContract
 yidaMappingCheck
 yidaTargetSettings
 yjs-awareness-presence.spec.ts
