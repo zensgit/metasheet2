@@ -1,12 +1,13 @@
 /**
  * AOI-13 (attendance org isolation) — the mirror read fence changes NOTHING while it does not apply.
  *
- * The fence sits in five host functions: the listing filter, the request-keyed resolver, the readable-id
- * resolver, the user-keyed resolver and the transaction-bound resolver. This file records, for each of them,
- * the RESULT and the ordered STATEMENT LIST (collapsed text plus parameters) they produce for a client-id sheet
- * and for a derived-shape sheet that no plugin registered, for an admin, a reader, a writer, an identity with no
- * code and a sheet-scoped member, with and without an organization on the access — and compares them, as
- * canonical JSON, with tests/fixtures/attendance-mirror-fence-off-byte-identity.json.
+ * The host reads a sheet's authority through five functions: the listing filter, the request-keyed resolver, the
+ * readable-id resolver, the user-keyed resolver and the transaction-bound resolver (`FENCED_GATES` below names
+ * the ones that carry the fence). This file records, for each of the five, the RESULT and the ordered STATEMENT
+ * LIST (collapsed text plus parameters) they produce for a client-id sheet and for a derived-shape sheet that no
+ * plugin registered, for an admin, a reader, a writer, an identity with no code and a sheet-scoped member, with
+ * and without an organization on the access — and compares them, as canonical JSON, with
+ * tests/fixtures/attendance-mirror-fence-off-byte-identity.json.
  *
  * PROVENANCE. The fixture was captured on the claim commit of this slice, whose tree equals main
  * 1a79398632d512848a5de49ebd7591912813848f, BEFORE any file under packages/core-backend/src was edited
@@ -20,7 +21,8 @@
  *   C2  switch on, client-id sheet: equal to the capture (no statement is added for an id that cannot be a
  *       host-derived sheet).
  *   C3  switch on, derived-shape sheet without a registry row of the attendance plugin: the same results, and
- *       exactly ONE more statement per call — the registry read, asked only about the derived-shape ids.
+ *       exactly ONE more statement per call of a fenced gate — the registry read, asked only about the
+ *       derived-shape ids. A gate that carries no fence adds none.
  *
  * Mock query, no database. Route-level identity is not captured here: this slice edits no route file.
  */
@@ -49,6 +51,10 @@ const DERIVED = 'sheet_0123456789abcdef01234567'
 const ORG = 'org-aoi13-identity'
 const REGISTRY_TABLE = 'plugin_multitable_object_registry'
 const MIRROR_PLUGIN = 'plugin-attendance'
+/** The gates that carry the fence (the prefix of a case key). Any other gate must equal the capture in C3 as well. */
+const FENCED_GATES: ReadonlySet<string> = new Set(['gate1', 'gate2', 'gate3', 'gate4'])
+const ALL_GATES = ['gate1', 'gate2', 'gate3', 'gate4', 'gate6', 'gate6-target']
+const gateOf = (caseKey: string) => caseKey.slice(0, caseKey.indexOf(':'))
 
 const USERS = {
   admin: { id: 'u_aoi13_admin', admin: true, perms: [] as string[] },
@@ -268,7 +274,8 @@ describe('AOI-13 mirror fence — byte identity where the fence does not apply',
     }
   }, 120_000)
 
-  it.skipIf(Boolean(CAPTURE_TARGET))('C3 switch on, derived-shape sheet without a registry row: same results, exactly one more statement', async () => {
+  it.skipIf(Boolean(CAPTURE_TARGET))('C3 switch on, derived-shape sheet without a registry row: same results; a fenced gate adds exactly one statement', async () => {
+    expect([...new Set(CASES.map((testCase) => gateOf(testCase.key)))].sort()).toEqual([...ALL_GATES].sort())
     const candidates = CASES.filter((testCase) => testCase.sheets === 'derived' || testCase.sheets === 'both')
     expect(candidates.length).toBeGreaterThan(0)
     for (const testCase of candidates) {
@@ -277,9 +284,9 @@ describe('AOI-13 mirror fence — byte identity where the fence does not apply',
       const expected = baseline[testCase.key]
       expect(JSON.stringify(observed.result), testCase.key).toBe(JSON.stringify(expected.result))
       const added = observed.statements.filter(isMirrorRegistryRead)
-      expect(added, testCase.key).toHaveLength(1)
+      expect(added, testCase.key).toHaveLength(FENCED_GATES.has(gateOf(testCase.key)) ? 1 : 0)
       // Asked about the derived-shape ids only: a client id never reaches the registry.
-      expect(added[0].params[0], testCase.key).toEqual([DERIVED])
+      for (const statement of added) expect(statement.params[0], testCase.key).toEqual([DERIVED])
       const rest = observed.statements.filter((statement) => !isMirrorRegistryRead(statement))
       expect(JSON.stringify(rest), testCase.key).toBe(JSON.stringify(expected.statements))
     }
