@@ -31014,6 +31014,7 @@ async function loadPayrollCycles() {
     }
     adminForbidden.value = false
     payrollCycles.value = data.data?.items ?? []
+    return payrollCycles.value
   } catch (error: any) {
     setStatus(readErrorMessage(error, tr('Failed to load payroll cycles', '加载计薪周期失败')), 'error')
   } finally {
@@ -31130,11 +31131,9 @@ async function savePayrollCycle() {
     adminForbidden.value = false
     const savedCycle = data.data ?? null
     const savedCycleId = savedCycle?.id ?? payrollCycleEditingId.value
-    await loadPayrollCycles()
-    // The saved row from the response wins: a failed reload leaves the list holding the pre-save row.
-    const selectedCycle = savedCycle?.id
-      ? savedCycle
-      : savedCycleId ? payrollCycles.value.find(item => item.id === savedCycleId) ?? null : null
+    const refreshedCycles = await loadPayrollCycles()
+    const refreshedCycle = savedCycleId ? refreshedCycles?.find(item => item.id === savedCycleId) : null
+    const selectedCycle = refreshedCycle ?? savedCycle
     if (selectedCycle?.id) {
       editPayrollCycle(selectedCycle)
     } else {

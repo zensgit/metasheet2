@@ -3735,6 +3735,33 @@ describe('Attendance admin regressions', () => {
       expectCycleTrafficScoped()
     })
 
+    it('refreshes the saved form from the newer list row before diffing the next update', async () => {
+      const section = await openPayrollCycles()
+      await editCycle(section, 'May payroll')
+      setInput(section, '#attendance-payroll-cycle-name', 'May payroll (renamed)')
+      await flushUi(2)
+
+      cycleUpdateResponder = ({ body }) => {
+        const savedResponse = applyCycleUpdate('cycle-a', body)
+        cycleRows[0]!.endDate = '2026-05-30'
+        cycleUpdateResponder = null
+        return savedResponse
+      }
+      await clickUpdate(section)
+
+      expect(inputValue(section, '#attendance-payroll-cycle-end')).toBe('2026-05-30')
+
+      setInput(section, '#attendance-payroll-cycle-end', '2026-05-31')
+      await flushUi(2)
+      await clickUpdate(section)
+
+      expect(cycleUpdates).toEqual([
+        { url: '/api/attendance/payroll-cycles/cycle-a/update', body: { name: 'May payroll (renamed)', orgId: PAYROLL_ORG_ID } },
+        { url: '/api/attendance/payroll-cycles/cycle-a/update', body: { endDate: '2026-05-31', orgId: PAYROLL_ORG_ID } },
+      ])
+      expectCycleTrafficScoped()
+    })
+
     it('a successful save with a failing list refresh takes the baseline from the save response', async () => {
       const section = await openPayrollCycles()
       await editCycle(section, 'May payroll')
