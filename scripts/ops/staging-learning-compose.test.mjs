@@ -258,6 +258,12 @@ test('P42 preserves learning and the private assistant while deploying the reque
   assert.equal(model.networks.qian495.internal, true)
   assert.deepEqual(Object.keys(qian495.networks), ['qian495'])
   assert.equal(qian495.read_only, true)
+  // Compose 2.38 and 5 serialize the same non-creating bind differently.
+  for (const bind of [{}, { create_host_path: false }]) {
+    const compatible = structuredClone(model)
+    for (const mount of compatible.services.qian495.volumes) mount.bind = bind
+    assert.equal(run('verify-deploy', live, JSON.stringify(compatible)), 0)
+  }
   for (const service of [web, redis, postgres, qian495]) {
     assert.ok(!JSON.stringify(service).includes(assistant.MULTITABLE_AI_MODEL))
     assert.ok(!JSON.stringify(service).includes(secret))
@@ -286,6 +292,12 @@ test('P42 preserves learning and the private assistant while deploying the reque
     c => { delete c.services.backend.networks.qian495 },
     c => { delete c.services.qian495 },
     c => { c.services.qian495.read_only = false },
+    c => { delete c.services.qian495.volumes[0].bind },
+    c => { c.services.qian495.volumes[0].bind = { create_host_path: true } },
+    c => { c.services.qian495.volumes[0].bind = { create_host_path: 0 } },
+    c => { c.services.qian495.volumes[0].bind = { create_host_path: false, propagation: 'shared' } },
+    c => { c.services.qian495.volumes[0].read_only = false },
+    c => { c.services.qian495.volumes[0].source = join(home, 'unrelated') },
     c => { c.services.web.volumes.push(c.services.qian495.volumes[0]) },
     c => { c.services.backend.volumes.push({ type: 'bind', source: join(home, '.metasheet2'), target: '/unexpected' }) },
   ]) {

@@ -153,7 +153,14 @@ def verify_assistant(candidate, live, env):
     require(peer.keys() == expected.keys())
     for key, value in expected.items():
         if key == "volumes":
-            require(sorted(peer[key], key=lambda v: v["target"]) == value)
+            mounts = sorted(peer[key], key=lambda v: v["target"])
+            require(len(mounts) == len(value))
+            for mount, wanted in zip(mounts, value):
+                # Compose 2.38 omits a false create_host_path in rendered JSON.
+                # Accept only that empty bind object or an explicit boolean false.
+                bind = mount["bind"]
+                require(bind == {} or (bind == wanted["bind"] and bind["create_host_path"] is False))
+                require(mount["read_only"] is True and {**mount, "bind": wanted["bind"]} == wanted)
         else:
             require(peer[key] == value)
     private = {Path(m["source"]) for m in expected["volumes"]}
