@@ -20,21 +20,22 @@ const digest = createHash('sha256').update(packet).digest('hex')
 
 // Use the capture script's real planner as the serialization oracle. Do not
 // call inputs(), instantiate a provider, or read any real cases or captures.
-const plan = JSON.parse(execFileSync('python3', ['-B', '-c', `
+const plans = JSON.parse(execFileSync('python3', ['-B', '-c', `
 import json, runpy, sys
 plan = runpy.run_path('qian-p50-direct.py')['plan']
-print(json.dumps([identity for identity, _ in plan(json.load(sys.stdin), 10, '495')]))
+rows = json.load(sys.stdin)
+print(json.dumps({size: [identity for identity, _ in plan(rows, size, '495')] for size in [1, 10]}))
 `], {
   cwd: new URL('.', import.meta.url),
   input: JSON.stringify(cases.map(row => [row.id, row.question])),
 }))
 
-function captures() {
+function captures(size = 10) {
   return Object.fromEntries(['495', 'qwen25', 'qwen3'].map((model, i) => [
-    model, plan.map((identity, j) => ({
+    model, plans[size].map((identity, j) => ({
       ...identity, model, packet: digest, ids: [...identity.ids],
-      intents: cases.slice(j * 10, j * 10 + 10).map(row => row.expectedIntent),
-      available: true, usage: { prompt_tokens: 103, completion_tokens: 6 },
+      intents: cases.slice(j * size, j * size + size).map(row => row.expectedIntent),
+      available: true, usage: { prompt_tokens: 103, completion_tokens: Math.min(6, size) },
       batchMs: (i + 1) * (j + 1),
     })),
   ]))
@@ -83,6 +84,17 @@ test('full captures from Python plans, failure accounting and all three paired d
     falseAcceptsDelta: 0, medianBatchDeltaMs: 25.5,
   })
   assert.doesNotMatch(JSON.stringify(report), /样本|q50-|active_rows|TimeoutError/)
+})
+
+test('single-question calls must have their own prompt, timing and token budget', () => {
+  const rows = captures(1)
+  const report = compareDirect(packet, encode(rows), digest, 1)
+  assert.equal(report.runs['495'].batchMs.p95, 475)
+  assert.equal(report.runs.qwen25.amortizedMs, 501)
+  assert.throws(() => compareDirect(packet, encode(rows), digest), /INCOMPLETE_RUN/)
+  assert.throws(() => compareDirect(packet, encode(rows), digest, 2), /INVALID_BATCH_SIZE/)
+  rows.qwen3[20].usage.completion_tokens = 2
+  assert.throws(() => compareDirect(packet, encode(rows), digest, 1), /INVALID_USAGE/)
 })
 
 test('rejects packet drift, including identical prompt tampering across all three models', () => {

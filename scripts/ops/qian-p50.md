@@ -53,6 +53,20 @@ done
 node scripts/ops/qian-p50-compare.mjs "$out/495.ndjson" "$out/qwen25.ndjson" "$out/qwen3.ndjson"
 ```
 
+另做逐题复核以区分语义错误和多题顺序错误。固定题包、菜单、题序和解码设置，改成单问题数组与单字母答案，先用一条额外的合成问题预热。三份逐题结果与批测结果分开封存。重现时运行以下命令。
+
+```sh
+set -e
+python3 scripts/ops/qian-p50-direct.py --single --model 495 --output "$out/one-495.ndjson"
+for key in qwen25 qwen3
+do
+  "$mlx/bin/python" scripts/ops/qian-p50-direct.py --single --model "$key" --output "$out/one-$key.ndjson"
+done
+node scripts/ops/qian-p50-compare.mjs --single "$out/one-495.ndjson" "$out/one-qwen25.ndjson" "$out/one-qwen3.ndjson"
+```
+
+逐题模式的 batchMs 包含 500 次单题计时，P95 取第 475 个有序值。读取 usage 以验证生成 token 数不超过输出预算。两种模式均只允许在相同题包、顺序和提示摘要下做配对比较。
+
 中断可用 `--resume` 接续已封存批次，不选择性重跑错题。失败批次按全错统计。均摊耗时是 50 次整批推理耗时之和除以 500，排除权重加载、空闲等待和批间间隔。批次 P95 取第 48 个有序值。硬件和推理引擎不同，速度反映整套运行配置。
 
 staging 单题评测使用已部署的 AiProviderClient 和 stockPreparationIntentPrompt，服务端计时包括到桥接服务的往返。P95 取 500 个时长中的第 475 个。模型调用以实际非零用量为准。前端回放单列。以上都不包含读取真实业务表，结果只说明当前意图识别范围。

@@ -9,7 +9,6 @@ import { scoreBlind, timing } from './qian-p50-report.mjs'
 
 const packetSha256 = '2e5c3254b441152ffb806cdba69ec502bf01c38ce5e13547eaa4880eb7ee6ff3'
 const models = ['495', 'qwen25', 'qwen3']
-const batchSize = 10
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 
 function promptDigest(block) {
@@ -34,7 +33,7 @@ function validUsage(usage) {
     && [usage.prompt_tokens, usage.completion_tokens].every(n => Number.isSafeInteger(n) && n > 0)
 }
 
-function scoreDirect(cases, packet, model, text) {
+function scoreDirect(cases, packet, model, text, batchSize) {
   if (typeof text !== 'string') throw new TypeError('MISSING_RUN')
   const lines = text.replace(/\r?\n$/, '').split(/\r?\n/)
   if (lines.length * batchSize !== cases.length) throw new TypeError('INCOMPLETE_RUN')
@@ -55,7 +54,7 @@ function scoreDirect(cases, packet, model, text) {
       throw new TypeError('INVALID_BATCH')
     }
     if (available) {
-      if (!validUsage(row.usage)) throw new TypeError('INVALID_USAGE')
+      if (!validUsage(row.usage) || row.usage.completion_tokens > batchSize) throw new TypeError('INVALID_USAGE')
     } else {
       if (typeof row.error !== 'string' || !/^[A-Za-z_]\w*$/.test(row.error)
         || intents.some(value => value !== 'clarify')) throw new TypeError('INVALID_FAILURE')
@@ -96,12 +95,13 @@ function pair(cases, left, right) {
   }
 }
 
-export function compareDirect(caseBytes, captures, expectedSha256 = packetSha256) {
+export function compareDirect(caseBytes, captures, expectedSha256 = packetSha256, batchSize = 10) {
+  if (![1, 10].includes(batchSize)) throw new TypeError('INVALID_BATCH_SIZE')
   const packet = sha256(caseBytes)
   if (packet !== expectedSha256) throw new TypeError('PACKET_MISMATCH')
   const cases = parseJson(caseBytes)
   if (!Array.isArray(cases) || cases.length !== 500) throw new TypeError('INVALID_CASES')
-  const runs = models.map(model => scoreDirect(cases, packet, model, captures[model]))
+  const runs = models.map(model => scoreDirect(cases, packet, model, captures[model], batchSize))
   return {
     packet, batchSize,
     runs: Object.fromEntries(runs.map(run => [run.model, run.summary])),
@@ -111,14 +111,16 @@ export function compareDirect(caseBytes, captures, expectedSha256 = packetSha256
 
 if (isMainModule(import.meta.url)) {
   const paths = process.argv.slice(2)
+  const single = paths[0] === '--single'
+  if (single) paths.shift()
   if (paths.length !== models.length) {
-    console.error('Usage: node qian-p50-compare.mjs 495.ndjson qwen25.ndjson qwen3.ndjson')
+    console.error('Usage: node qian-p50-compare.mjs [--single] 495.ndjson qwen25.ndjson qwen3.ndjson')
     process.exitCode = 1
   } else {
     try {
       const cases = readFileSync(new URL('./fixtures/qian-p50-blind.json', import.meta.url))
       const captures = Object.fromEntries(models.map((model, i) => [model, readFileSync(paths[i], 'utf8')]))
-      console.log(JSON.stringify(compareDirect(cases, captures), null, 2))
+      console.log(JSON.stringify(compareDirect(cases, captures, packetSha256, single ? 1 : 10), null, 2))
     } catch (error) {
       // Never echo a filesystem path, packet content or capture line.
       const code = error instanceof TypeError && /^[A-Z_]+$/.test(error.message)

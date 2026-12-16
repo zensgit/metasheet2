@@ -130,5 +130,12 @@ if __name__ == '__main__':
     parser.add_argument('--model-dir', type=Path, default=Path.home() / '.cache/qian-eval-models')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--resume', action='store_true')
+    parser.add_argument('--single', action='store_true', help='Send one question per request after a synthetic warm-up')
     args = parser.parse_args()
-    capture(args.model, provider(args.model, args.model_dir), args.output, args.resume)
+    engine = provider(args.model, args.model_dir)
+    if args.single:
+        if args.model == '495':
+            while args.output.with_suffix('.pause').exists() or not engine.ready():
+                time.sleep(2)
+        engine.infer(prepare([('pilot', 'List the active prep rows.')]), 1)
+    capture(args.model, engine, args.output, args.resume, size=1 if args.single else 10)
