@@ -1849,6 +1849,79 @@ describe('UserManagementView', () => {
     })
   })
 
+  it.each([
+    { query: '', result: 'ok' },
+    { query: '?userId=user-1', result: 'ok' },
+    { query: '?userId=user-1&source=directory-sync', result: 'ok' },
+    { query: '?userId=user-1', result: 'empty' },
+    { query: '?userId=user-1', result: 'error' },
+  ])('keeps a new selection through a late profile list refresh ($query, $result)', async ({ query, result }) => {
+    window.history.replaceState({}, '', '/admin/users' + query)
+    app = createApp(UserManagementView)
+    registerRouterLink(app, true)
+    app.mount(container!)
+    await flushUi(20)
+    if (!query) await openListedUser(container!, 'Alpha')
+    const heading = () => container!.querySelector('[data-testid="selected-user-heading"]')!.textContent
+    const job = () => container!.querySelector<HTMLInputElement>('input[placeholder="岗位，可留空"]')!
+    const fill = async (value: string) => {
+      job().value = value
+      job().dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+    }
+    expect(heading()).toContain('Alpha')
+    await fill('First')
+    const base = createApiImplementation(callLog)
+    let release: (() => void) | undefined
+    apiFetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      if (!release && new URL(String(input), 'http://localhost').pathname === '/api/admin/users') {
+        await new Promise<void>(resolve => { release = resolve })
+        if (result === 'error') return createJsonResponse({ ok: false }, 503)
+        if (result === 'empty') return createJsonResponse({ ok: true, data: { items: [], total: 0 } })
+      }
+      return base(input, init)
+    })
+    findButtonByText(container!, '保存资料').click()
+    await waitForCondition(() => !!release)
+    container!.querySelector<HTMLButtonElement>('.user-admin__detail-close')!.click()
+    await openListedUser(container!, 'Bravo')
+    await fill('Second')
+    expect(heading()).toContain('Bravo')
+    release!()
+    await flushUi(20)
+    expect(heading()).toContain('Bravo')
+    expect(job().value).toBe('Second')
+    expect(findButtonByText(container!, '保存资料').disabled).toBe(false)
+    expect(container!.querySelector('.user-admin__status--error')).toBeNull()
+
+    findButtonByText(container!, '保存资料').click()
+    await waitForCondition(() => container?.textContent?.includes('用户资料已更新') ?? false)
+    expect(heading()).toContain('Bravo')
+    expect(job().value).toBe('Second')
+  })
+
+  it('still clears the saved member when missing from the refreshed list', async () => {
+    window.history.replaceState({}, '', '/admin/users?userId=user-1')
+    app = createApp(UserManagementView)
+    registerRouterLink(app, true)
+    app.mount(container!)
+    await flushUi(20)
+    const job = container!.querySelector<HTMLInputElement>('input[placeholder="岗位，可留空"]')!
+    job.value = 'First'
+    job.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    const base = createApiImplementation(callLog)
+    apiFetchMock.mockImplementation((input: unknown, init?: RequestInit) => {
+      if (new URL(String(input), 'http://localhost').pathname === '/api/admin/users') {
+        return Promise.resolve(createJsonResponse({ ok: true, data: { items: [], total: 0 } }))
+      }
+      return base(input, init)
+    })
+    findButtonByText(container!, '保存资料').click()
+    await waitForCondition(() => !container!.querySelector('[data-testid="selected-user-heading"]'))
+    expect(container!.querySelector('.user-admin__user-body')).toBeNull()
+  })
+
   it('can update user mobile profile and persist the refreshed detail snapshot', async () => {
     app = createApp(UserManagementView)
     registerRouterLink(app)

@@ -4022,7 +4022,7 @@ function finishMemberRead(creation: InviteCreation | undefined, release: () => v
   }
 }
 
-async function loadUsers(creation?: InviteCreation): Promise<void> {
+async function loadUsers(creation?: InviteCreation, profileToken?: MemberToken): Promise<void> {
   if (!inviteReadbackCurrent(creation)) return
   const generation = ++userListGeneration
   loading.value = true
@@ -4057,10 +4057,9 @@ async function loadUsers(creation?: InviteCreation): Promise<void> {
 
     const retainId = retainedSelectionId.value
     retainedSelectionId.value = ''
-    // Creation explicitly opened the new member. Only a navigation-driven refresh should
-    // reopen the member from the existing URL and issue that member's detail reads.
-    if (creation) return
-    const requestedId = userNavigation.value.userId.trim()
+    // A profile readback must not replay an earlier deep link over a manual selection.
+    if (creation || (profileToken && !memberTokenCurrent(profileToken))) return
+    const requestedId = profileToken ? '' : userNavigation.value.userId.trim()
     if (requestedId) {
       const requestedUser = users.value.find((item) => item.id === requestedId)
       if (!requestedUser) {
@@ -4080,7 +4079,7 @@ async function loadUsers(creation?: InviteCreation): Promise<void> {
       clearStaleUserSelection()
     }
   } catch (error) {
-    if (generation !== userListGeneration || !inviteReadbackCurrent(creation)) return
+    if (generation !== userListGeneration || !inviteReadbackCurrent(creation) || (profileToken && !memberTokenCurrent(profileToken))) return
     if (admissionFilterNamespace.value && admissionFilterStatus.value) {
       users.value = []
       userTotal.value = 0
@@ -5851,7 +5850,7 @@ async function saveUserProfile(): Promise<void> {
       setMemberStatus(token, '更新用户资料失败', 'error')
       return
     }
-    await loadUsers()
+    await loadUsers(undefined, token)
     if (!memberTokenCurrent(token)) return
     setMemberStatus(token, '用户资料已更新')
   } catch (error) {
