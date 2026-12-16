@@ -299,6 +299,64 @@ it('returns to page one when the last member on page two is removed', async () =
   expect(document.activeElement).toBe(root.querySelector('.count'))
 })
 
+it.each(['cancel', 'elsewhere', 'retry', 'reload'])('keeps a lost save receipt with the edited member (%s)', async action => {
+  const items = [member, { ...member, id: 'second' }]
+  request.mockResolvedValueOnce(card(true, items)).mockRejectedValueOnce(new TypeError('offline'))
+  const outside = document.createElement('button')
+  document.body.append(root, outside)
+  onTestFinished(() => { root.remove(); outside.remove() })
+  mount()
+  await vi.waitFor(() => expect(root.querySelectorAll('.members li')).toHaveLength(2))
+  const second = root.querySelectorAll('.members li')[1]
+  const edit = () => second.querySelector<HTMLButtonElement>('button.link')!.click()
+  edit()
+  await nextTick()
+  const input = second.querySelector<HTMLInputElement>('input[type=email]')!
+  input.value = 'test@example.invalid'
+  input.dispatchEvent(new Event('input'))
+  input.blur()
+  const form = input.form!
+  form.dispatchEvent(new Event('submit'))
+  if (action === 'elsewhere') outside.focus()
+  const text = '未取得保存回执，请刷新后核对。'
+  await vi.waitFor(() => expect(root.textContent).toContain(text))
+  const warning = form.querySelector<HTMLElement>('[role="alert"]')
+  expect(warning?.textContent).toBe(text)
+  expect(root.textContent?.split(text)).toHaveLength(2)
+  expect(document.activeElement === (action === 'elsewhere' ? outside : warning)).toBe(true)
+  expect(input.value).toBe('test@example.invalid')
+  expect(form.querySelector('button')?.disabled).toBe(false)
+  expect(request.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'PUT'])
+  if (action === 'retry') {
+    request.mockRejectedValueOnce(new TypeError('offline'))
+    form.dispatchEvent(new Event('submit'))
+    await nextTick()
+    expect(root.textContent).not.toContain(text)
+    await vi.waitFor(() => expect(form.querySelector('[role="alert"]')?.textContent).toBe(text))
+    expect(document.activeElement === form.querySelector('[role="alert"]')).toBe(true)
+    expect(request).toHaveBeenCalledTimes(3)
+  } else if (action === 'reload') {
+    request.mockResolvedValueOnce(card(true, items))
+    localStorage.setItem('tenantId', 'next-org')
+    window.dispatchEvent(new Event('storage'))
+    await vi.waitFor(() => expect(root.querySelectorAll('.members button.link')).toHaveLength(2))
+    expect(second.isConnected).toBe(false)
+    root.querySelectorAll<HTMLButtonElement>('.members button.link')[1].click()
+    await nextTick()
+    expect(root.querySelector<HTMLInputElement>('.editor input')?.value).toBe('')
+    expect(root.textContent).not.toContain(text)
+    expect(request).toHaveBeenCalledTimes(3)
+  } else {
+    form.querySelector<HTMLButtonElement>('button[type=button]')!.click()
+    await nextTick()
+    expect(root.textContent).not.toContain(text)
+    edit()
+    await nextTick()
+    expect(root.textContent).not.toContain(text)
+    expect(request).toHaveBeenCalledTimes(2)
+  }
+})
+
 it.each(['GET', 'PUT'])('ignores late %s authentication failures after a session switch', async method => {
   let finish!: (response: Response) => void
   const pending = new Promise<Response>(resolve => { finish = resolve })

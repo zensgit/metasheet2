@@ -27,8 +27,9 @@
             <div v-if="member.workEmail" class="contact">
               <span>工作邮箱</span><a :href="'mailto:' + encodeURIComponent(member.workEmail)">{{ member.workEmail }}</a>
             </div>
-            <form v-if="canPublish && editing === member.id" class="editor" @submit.prevent="publish(member)">
+            <form v-if="canPublish && editing === member.id" class="editor" @submit.prevent="publish(member, $event)">
               <label>本组织可见的工作邮箱<input v-model.trim="email" type="email" maxlength="254" placeholder="留空以撤下邮箱"></label>
+              <p v-if="missingReceipt" role="alert" tabindex="-1">未取得保存回执，请刷新后核对。</p>
               <button :disabled="saving">保存</button>
               <button class="secondary" type="button" :disabled="saving" @click="cancelEmail">取消</button>
             </form>
@@ -75,6 +76,7 @@ const readError = ref('')
 const canPublish = ref(false)
 const editing = ref('')
 const email = ref('')
+const missingReceipt = ref(false)
 const message = ref('')
 const saving = ref(false)
 let appliedKeyword = ''
@@ -174,6 +176,7 @@ function search() {
 function turn(step: number) { page.value += step; void load('page') }
 async function edit(member: Member, event: Event) {
   const card = (event.currentTarget as HTMLElement).closest('li')
+  missingReceipt.value = false
   editing.value = member.id
   email.value = member.workEmail ?? ''
   message.value = ''
@@ -183,10 +186,12 @@ async function edit(member: Member, event: Event) {
   input?.focus({ preventScroll: true })
   input?.form?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
 }
-async function publish(member: Member) {
+async function publish(member: Member, event: Event) {
   const owner = session
   const { current, assertSession } = directoryRequest()
   if (saving.value || !current()) return
+  const editor = event.currentTarget as HTMLFormElement
+  missingReceipt.value = false
   saving.value = true
   try {
     const response = await apiFetch('/api/employee-directory/' + encodeURIComponent(member.id) + '/work-email', {
@@ -196,7 +201,13 @@ async function publish(member: Member) {
     message.value = response.ok ? '工作邮箱已更新。' : response.status === 409 ? '工作邮箱已被修改，请核对最新值。' : '工作邮箱未保存。'
     await load()
   } catch {
-    if (current()) message.value = '未取得保存回执，请刷新后核对。'
+    if (!current() || editing.value !== member.id || !panel.value?.contains(editor)) return
+    missingReceipt.value = true
+    await nextTick()
+    if (!current() || document.activeElement !== document.body) return
+    const warning = editor.querySelector<HTMLElement>('[role="alert"]')
+    warning?.focus({ preventScroll: true })
+    if (warning && document.activeElement === warning) editor.scrollIntoView?.({ block: 'center', inline: 'nearest' })
   } finally {
     if (owner === session) saving.value = false
   }
@@ -257,6 +268,7 @@ h2 { font-size: 1.15rem; margin: 0; }
 .editor { margin-top: 12px; gap: 8px; }
 .editor label { flex-basis: 100%; min-width: 0; grid-template-columns: minmax(0, 1fr); }
 .editor input { min-width: 0; }
+.editor [role="alert"] { flex-basis: 100%; margin: 0; padding: 8px 10px; color: #854306; background: #fff5dc; border-radius: 6px; }
 .count { color: #516278; }
 nav { align-items: center; }
 </style>
