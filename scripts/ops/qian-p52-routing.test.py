@@ -54,6 +54,26 @@ class ConversationalReads(unittest.TestCase):
             '会前一共有多少待确认事项？', '其他项目，哪些采购未结？',
         ))
 
+    def test_filters_on_duration_or_age_are_not_plain_totals(self):
+        self.blocked((
+            '待确认超过三天的事项现在积了多少件？', '哪些采购已经等了72小时还没回？',
+            '本项目过去两周有多少批归档？', '备料待确认事项里，挂了半个月的有几项？',
+            '待确认超过３个工作日的有多少？', '待确认事项里三天以上的有多少？',
+            'How many pending confirmations are older than three days?',
+            'Which purchased parts have been unanswered for 72 hours?',
+            'Which purchase items have been open at least five business days?',
+            'How many snapshots did we archive in the last 2 weeks?',
+            'How many unconfirmed items are 3 days old?',
+        ))
+
+    def test_calendar_context_not_a_filter(self):
+        from qian_read_scope import out_of_scope
+        for q in ('We have ten minutes before the meeting. How many decisions are open?',
+                  'I have a meeting in 3 days. How many rows are active?',
+                  '还有十分钟开会，帮我报一下现有归档批数。', '待确认有三件吗？'):
+            with self.subTest(q=q):
+                self.assertFalse(out_of_scope(q))
+
     def test_writes_cannot_be_treated_as_declared_status(self):
         self.blocked((
             '把这几项待确认都确认一下。', '把这几批快照归档。', '批量归档一下这几批。',

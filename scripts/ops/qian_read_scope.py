@@ -61,6 +61,23 @@ _TIME_WINDOW = re.compile(
     r'(?:shift (?:started|changed)|change of shift|handover))\b',
 )
 
+# The board exposes totals, without a minimum age or a rolling interval.
+# Recognise relative durations only in a filter construction. A countdown
+# to a meeting does not make the board question time-limited.
+_ZH_SPAN = (r'(?:\d+(?:\.\d+)?|[零一二两三四五六七八九十百千万半]+|几|数)'
+            r'个?(?:工作日|小时|钟头|分钟|星期|礼拜|个月|天|日|周|月|年)')
+_EN_SPAN = (r'(?:\d+(?:\.\d+)?|an?|one|two|three|four|five|six|seven|eight|nine|ten|several)'
+            r'(?:\+?[- ]?)(?:(?:working|business)[ -])?(?:minutes?|hours?|hrs?|days?|weeks?|months?|years?|h)\b')
+_ELAPSED = re.compile(
+    r'(?:超过|超出|逾|至少|多于|少于|不满|满了?|不超过|长于|大于|小于|等于|已达|达到|'
+    r'最近|过去|近|这|前|[<>≤≥]=?)\s*' + _ZH_SPAN + r'|'
+    + _ZH_SPAN + r'(?:以上|以下|以内|内|之?[前后]|没|未|尚未|还没|多了?|了?的|仍)|'
+    r'(?:挂了?|等了?|停留|积压了?|搁了?|卡了?|拖了?|滞留了?)' + _ZH_SPAN + r'|'
+    r'(?:\b(?:older than|more than|longer than|at least|less than|fewer than|over|under|'
+    r'within|past|last|previous|for|beyond|since)\s+|[<>≤≥]=?\s*)' + _EN_SPAN + r'|'
+    r'\b' + _EN_SPAN + r'(?:[ -](?:ago|old|or (?:more|less|older|longer)|and (?:older|over)|or earlier)\b|\+)',
+)
+
 # A request to route work to a named destination is distinct from asking
 # which department currently has it. Likewise a flag can be read, not erased.
 _FLAG = r'(?:标记|标志|标识|勾选|[勾钩]|对号|标签|红点)'
@@ -121,5 +138,5 @@ def out_of_scope(question: str) -> bool:
     q = re.sub(r'\s+', ' ', q).strip()
     q = re.sub(r'(?<=[\u4e00-\u9fff]) +(?=[\u4e00-\u9fff])', '', q)
     return any(pattern.search(q) for pattern in (
-        _OTHER_BOARD, _SUBSET, _TIME_WINDOW, _ACTION, _DECISION, _UNRESOLVED,
+        _OTHER_BOARD, _SUBSET, _TIME_WINDOW, _ELAPSED, _ACTION, _DECISION, _UNRESOLVED,
     ))
