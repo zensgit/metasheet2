@@ -223,12 +223,16 @@ class Gateway:
         self.failures = 0
         self.retry_after = 0
 
-    def local_suggestion(self, labels, prompt):
+    def local_suggestion(self, labels, prompt, *, require_available=False):
         # No provider call, reservation of the inference slot or change to the
         # circuit. The backend still authenticates, rate limits and audits.
-        intent = local_board_intent(labels, prompt)
+        intent = local_board_intent(labels, prompt, semantic=getattr(self.resolver, 'probe', None) is not None)
         if self.resolver is not None and (labels is BOARD_LABELS or labels is PURCHASE_LABELS):
-            intent = self.resolver.resolve(board_question(labels, prompt), intent).intent
+            decision = self.resolver.resolve(board_question(labels, prompt), intent)
+            # A safe fallback is still an outage for offline evaluation.
+            if require_available and decision.source in ('probe_error', 'index_error'):
+                raise RuntimeError('Local classifier unavailable')
+            intent = decision.intent
         if intent is not None:
             return self.response(intent, {'prompt_tokens': 0, 'completion_tokens': 0})
 

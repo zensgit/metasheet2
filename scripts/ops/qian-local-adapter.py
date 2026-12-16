@@ -68,11 +68,14 @@ if __name__ == '__main__':
     parser.add_argument('--socket', type=Path, help='Choose a new path inside a private directory')
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--index-dir', type=Path, help='Explicitly enable a trusted local vector index')
+    parser.add_argument('--probe-dir', type=Path, help='Cross-check the vector index with a local semantic classifier')
     args = parser.parse_args()
+    if args.probe_dir is not None and args.index_dir is None:
+        parser.error('--probe-dir requires --index-dir')
     gateway = Gateway(configured(args.profile))
     if args.index_dir is not None:
         from qian_confidence import installed
-        gateway.resolver = installed(args.index_dir)
+        gateway.resolver = installed(args.index_dir, probe_dir=args.probe_dir)
     if args.check:
         print(gateway.provider.evidence_alias)
     elif not args.socket:

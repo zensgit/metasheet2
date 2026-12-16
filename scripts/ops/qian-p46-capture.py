@@ -2,11 +2,10 @@
 import argparse
 import hashlib
 import json
-import time
 from pathlib import Path
 
 from qian_models import Gateway, configured
-from qian_semantics import board_task
+from qian_board_capture import observe
 
 PACKET = Path(__file__).resolve().parent / 'fixtures/qian-p46-blind.json'
 DIGEST = '5b6b89e54e9125d9a038fc77eb6e573a61cee8cafe67016370397cd482b5d276'
@@ -17,24 +16,6 @@ def questions():
     if hashlib.sha256(packet).hexdigest() != DIGEST:
         raise ValueError('Case hash mismatch')
     return [(item['id'], item['question']) for item in json.loads(packet)]
-
-
-def observe(gateway, key, question):
-    start = time.monotonic()
-    task = board_task(question)
-    ready = time.monotonic()
-    reply = gateway.local_suggestion(*task)
-    source = 'local' if reply else 'model'
-    try:
-        result = reply or gateway.complete(*task)
-        intent = result['choices'][0]['message']['content']
-        available = True
-    except (RuntimeError, ValueError, TypeError, OSError, LookupError):
-        print(key, 'unavailable', flush=True)
-        intent, available = 'clarify', False
-    end = time.monotonic()
-    return dict(id=key, source=source, intent=intent, available=available,
-                latencyMs=round((end - ready) * 1000, 4), clientMs=round((end - start) * 1000, 4))
 
 
 def capture(output, provider=None):

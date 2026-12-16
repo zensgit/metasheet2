@@ -38,13 +38,13 @@ class SyntheticTraining(unittest.TestCase):
     def test_training_and_all_synthetic_evaluations_are_disjoint(self):
         used = {training.normalized(q) for q, _ in training.training_rows(vectors.CLASSES)}
         packets = sorted(Path(__file__).with_name('fixtures').glob('qian-p[0-9][0-9]-*.json'))
-        self.assertEqual(len(packets), 7)
+        self.assertEqual(len(packets), 8)
         for packet in packets:
             for row in json.loads(packet.read_bytes()):
                 key = training.normalized(row['question'])
                 self.assertNotIn(key, used, row['id'])
                 used.add(key)
-        self.assertEqual(len(used), 576 + 1710)
+        self.assertEqual(len(used), 576 + 1710 + 500)
 
     def test_changed_duplicate_or_incomplete_training_is_rejected(self):
         rows = training.examples()

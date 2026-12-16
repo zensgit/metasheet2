@@ -55,6 +55,7 @@ BUYER_PREAMBLE = re.compile(
 # Consume whole words. An unrecognised supplier or material before the
 # purchase subject must not silently disappear from a broader search.
 REPLY_WORDS = re.compile(
+    r'我在翻|捋一?捋|按外购明细|问了一圈|回执|会(?:议)?上要|'
     r'备料表|数一数|能查到|尚未填写|未填写|没填写|没有填写|'
     r'瞅瞅|看看|现有|事项|发了询问以后|发过询问后|'
     r'从外(?:面|头|边)买(?:来)?|想看一?下|'
@@ -238,6 +239,8 @@ QUALIFIER = re.compile(
 
 
 AFTER_PROJECT = re.compile(
+    r'底下(?=(?:归档|存档)记录的?批次总数)|开始到现在(?=(?:一共|共)?(?:做过)?(?:几|多少)批归档[?。 ]*$)|'
+    r'(?:应|该)?填(?:几|多少|哪个部门)[?。 ]*$|'
     r'交给哪|现由哪|得确认|下(?:的|已|留有|共有)|最后两(?:次|批|份|版)|'
     r'是否已(?:经)?完成.{0,6}交接|开始备料|这[儿里]|交到哪|'
     r'拢共|传递到|存下来|做过几批|刚从现场|'
@@ -421,6 +424,17 @@ def read_phrasing(q):
 
 def field_phrasing(q):
     """Resolve field names and passive states without discarding their arguments."""
+    # Only normalize a reported total or a state. Keep each argument and
+    # leave imperative forms and any following qualifiers to the vetoes.
+    if re.search(r'行数|条数|批数|总数', q):
+        q = re.sub(r'(?:应(?:该)?|该)填(?=几[条行批]?[?。 ]*$|多少[条行批]?[?。 ]*$)', '有', q)
+    if COUNT.search(q):
+        q = re.sub(r'按(?:归档|存档)批次?算(?=是?(?:多少|几)批[?。 ]*$)', '按批次算', q)
+        if not re.search(r'请|帮|给我|麻烦|把|将', q):
+            q = re.sub(r'存进(?:去?了(?=(?:多少|几)批[?。 ]*$)|去(?=(?:多少|几)批了[?。 ]*$))', '存档了', q)
+    q = re.sub(r'^(?:从?外(?:边|面|头)?)?买的(?:那些|这批)?(?:东西|料件?|物料)(?=[, 。])', '外购件', q)
+    q = re.sub(r'^before i (?:call|meet with) (purchasing|procurement), '
+               r'((?:which|what) (?:items|lines|parts) on )their list\b', r'\2the \1 list', q)
     if WAREHOUSE.search(q):
         # Possessives referring back to the warehouse step. Do not extend
         # this to an unspecified team's records.
@@ -443,6 +457,8 @@ def field_phrasing(q):
     if ACTIVE.search(q) and ROWS.search(q) and COUNT.search(q):
         q = re.sub(r'按(?:当前|目前)?有效的?口径算', '按有效口径', q)
     if PURCHASE_TOPIC.search(q):
+        q = re.sub(r'(?:还得|仍需)接着办的(?=采购(?:具体)?有?哪几[笔项件][啊呀呢吗?。 ]*$)', '尚未办完的', q)
+        q = re.sub(r'(?<=等)(?:对方|人家)回(?:个)?(?:消息|信儿?)', '回复', q)
         q = re.sub(r'(等着?|没等到)(?:对方|人家)(?=回(?:复|话|信|消息)|答复)', r'\1', q)
         q = re.sub(r'(?<=采购)工作还?(?=有哪|中)', '事项', q)
         q = re.sub(r"(?:isn't|is not) (?:yet )?complete(?: yet)?\b", 'is incomplete', q)
@@ -458,6 +474,9 @@ def catalog_context(q):
         q = re.sub(r'(零件|子件|部件)库里', r'\1资料库中', q)
     if re.search(r'(?:零件|子件|部件)(?:的)?(?:档案|记录)', q) and missing_record(q):
         q = re.sub(r'清单没拉成|拉清单时', '拉取清单时', q)
+    if LIVE.search(q) and re.search(r'(?:^|[, ])哪些(?:零件|子件|部件)因(?:没|未)建物料档案', q):
+        q = re.sub(r'^我(?:要|想)?找建档的同事核一?下[, ]+', '', q)
+        q = re.sub(r'(?:没|未)建物料档案', '缺物料档案', q)
     if not BOM.search(q):
         return q
     if missing_record(q):
@@ -525,7 +544,7 @@ def restricted_review(q):
     return False
 
 
-def local_board_intent(labels, prompt):
+def local_board_intent(labels, prompt, *, semantic=False):
     """Return None only when a model vote could still help."""
     if labels is not BOARD_LABELS and labels is not PURCHASE_LABELS:
         return None
@@ -597,7 +616,8 @@ def local_board_intent(labels, prompt):
         # function is supported, a reply from an arbitrary name is not.
         if re.search(r'\bfrom (?!(?:(?:our|the) )?(?:buyers?|procurement|purchasing|this project|this job)\b)\w+', q):
             return 'clarify'
-        if COMPLETION.search(q) and not NEGATIVE.search(q) and not topics:
+        if COMPLETION.search(q) and not NEGATIVE.search(q) and not topics and not (
+                semantic and re.search(r'\bstill (?:have|need) to\b', q)):
             return 'clarify'
     if ((PENDING.search(q) and (HANDOFF.search(q) or WAREHOUSE.search(q))) or
             (PURCHASE_TOPIC.search(re.sub(r'物料(?:清单|库|主档|主数据|档案)', '', q))
@@ -629,7 +649,8 @@ def local_board_intent(labels, prompt):
         # A free-form request with no board subject cannot name a supported read.
         if not (archive or live or PURCHASE_TOPIC.search(q) or WAREHOUSE.search(q)
                 or BOM.search(q) or ROWS.search(q) or PENDING.search(q)
-                or re.search(r'确认|环节|派到|部门|轮到|\b(?:decision|handover|buyer|parts?)s?\b', q)):
+                or re.search(r'确认|环节|派到|部门|轮到|\b(?:decision|handover|buyer|parts?)s?\b', q)
+                or semantic and re.search(r'拍板|待定|经办|留底|档案|\b(?:departments?|handoffs?|archives?)\b', q)):
             return 'clarify'
         return None
     intent = topics.pop()
