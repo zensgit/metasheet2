@@ -579,7 +579,13 @@ describe('AOI-12 census: one registration site, one check site', () => {
     expect(censusOf(SERVICE_FILE, CHECK)).toEqual({ calls: 1, declarations: 0, references: 2, stringDispatch: false })
   })
 
-  it('the refusal code is minted in one place: the literal lives in the leaf only', () => {
-    expect(mentioning(gate.CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE)).toEqual([LEAF_FILE])
+  it('the refusal code is minted in one place: outside the web client the literal lives in the leaf only', () => {
+    // A client may name the code to translate it (the web copy table, in a slice of its own); a
+    // client cannot mint a refusal. Everything else under the four roots stays pinned to the leaf:
+    // the server, every plugin, the other packages and the ops scripts.
+    const WEB_CLIENT = join('apps', 'web') + sep
+    expect(production.some((rel) => rel.startsWith(WEB_CLIENT))).toBe(true)
+    const holders = mentioning(gate.CANCEL_ROUND_CENTRAL_DECISION_REFUSED_CODE)
+    expect(holders.filter((rel) => !rel.startsWith(WEB_CLIENT))).toEqual([LEAF_FILE])
   })
 })

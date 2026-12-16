@@ -12,6 +12,9 @@
  *   G4  the card stream callback                          refused under enforcement, and the card says so.
  * The legacy approve / reject routes and the inbox decision already refuse a cancel round; they are
  * kept here as closed controls, compared across the two switch states.
+ * Under enforcement the refusal has no exception: not for a caller holding the admin role (A1b), not
+ * for anything a request carries (A2, A3, A13). The door that stays open, G1, finds the request in
+ * the caller's session org only (A14).
  *
  * Enforcement is flipped the way a deployment flips it: the switch plus a re-activation of the plugin
  * (which reads the switch at activation). The core reads it per dispatch. The few rows that change
@@ -659,10 +662,12 @@ describe('AOI-12 cancel-round decisions and the session org (real HTTP and Postg
     it('A2 (G2): nothing a client sends stands in for the entry port (body fields and headers)', async () => {
       const round = await pendingRound()
       const before = await roundState(round)
+      // The gate reads the verb and nothing else of the request. First, the fields the central route
+      // forwards to the dispatch that a reject does not otherwise look at, each filled with something
+      // that looks like a credential, next to fields the route does not forward at all. The caller
+      // holds the seat, so a gate that let any of them through would apply the reject.
       const forged = {
         action: 'reject',
-        // Every field the central route forwards to the dispatch, each filled with something that
-        // looks like a credential. The gate reads the verb and nothing else of the request.
         comment: `port:${round.engineInstanceId}`,
         targetUserId: round.engineInstanceId,
         targetNodeKey: round.engineInstanceId,
@@ -670,9 +675,6 @@ describe('AOI-12 cancel-round decisions and the session org (real HTTP and Postg
         targetAssignmentUserId: round.engineInstanceId,
         addSignMode: 'parallel',
         addSignAggregation: 'any',
-        fieldWrites: { entryPortDispatch: round.engineInstanceId },
-        attachmentIds: [round.engineInstanceId],
-        // Fields the route does not forward at all.
         entryPortDispatch: round.engineInstanceId,
         cancelRoundEntryPortDispatch: round.engineInstanceId,
         entryPort: { engineInstanceId: round.engineInstanceId },
@@ -684,12 +686,24 @@ describe('AOI-12 cancel-round decisions and the session org (real HTTP and Postg
         roles: ['attendance_approver'],
       }
       expectRefused(await central(round.engineInstanceId, approver.token, forged))
+      expect(await roundState(round), 'the forged reject left the round as it was').toEqual(before)
+      // Then the two riders the route forwards by key presence, and headers. The refusal comes before
+      // the service's own answer to a rider on the wrong verb.
       expectRefused(
-        await central(round.engineInstanceId, approver.token, { action: 'approve' }, {
-          'x-cancel-round-entry-port': round.engineInstanceId,
-          'x-attendance-entry-port': '1',
-          'x-org-id': orgId,
-        }),
+        await central(
+          round.engineInstanceId,
+          approver.token,
+          {
+            action: 'approve',
+            fieldWrites: { entryPortDispatch: round.engineInstanceId },
+            attachmentIds: [round.engineInstanceId],
+          },
+          {
+            'x-cancel-round-entry-port': round.engineInstanceId,
+            'x-attendance-entry-port': '1',
+            'x-org-id': orgId,
+          },
+        ),
       )
       expect(await roundState(round)).toEqual(before)
     }, 60_000)
@@ -729,6 +743,25 @@ describe('AOI-12 cancel-round decisions and the session org (real HTTP and Postg
         code: REFUSED_CODE,
       })
       expect(await roundState(second)).toEqual(before)
+
+      // The same on the round the request WAS granted for. A credential bound to an instance but
+      // carried by the object's shape would refuse the two dispatches above and still pass here.
+      // The copy is refused by the gate; the port's own request passes it and gets the next answer
+      // of a round that is already finished (no active seat), so the two can be told apart.
+      const firstBefore = await roundState(first)
+      expect(firstBefore).toMatchObject({ outcome: 'rejected', seats: 0 })
+      const sameRoundCopy = Object.create(Object.getPrototypeOf(captured), Object.getOwnPropertyDescriptors(captured))
+      await expect(service.dispatchAction(first.engineInstanceId, sameRoundCopy, actor)).rejects.toMatchObject({
+        name: 'ServiceError',
+        statusCode: 409,
+        code: REFUSED_CODE,
+      })
+      await expect(service.dispatchAction(first.engineInstanceId, captured as never, actor)).rejects.toMatchObject({
+        name: 'ServiceError',
+        statusCode: 403,
+        code: 'APPROVAL_ASSIGNMENT_REQUIRED',
+      })
+      expect(await roundState(first)).toEqual(firstBefore)
     }, 120_000)
 
     it('A4 order: after the version precondition and the verb gate, before the requester and seat answers', async () => {
@@ -867,6 +900,7 @@ describe('AOI-12 cancel-round decisions and the session org (real HTTP and Postg
       expect(await directReject(withRequest, granted), 'granted for this instance').toBe(PASSED)
       expect(await directReject(withoutRequest, granted), 'granted for another instance id').toBe(REFUSED)
       expect(await directReject(withRequest, { ...granted }), 'a spread copy of the granted request').toBe(REFUSED)
+      expect(await directReject(withRequest, Object.create(granted)), 'an object whose prototype is the granted request').toBe(REFUSED)
 
       // The switch is the exact literal. These rows change only the text the core reads; the call
       // never enters the plugin, and the literal is put back before anything else runs.
@@ -883,6 +917,80 @@ describe('AOI-12 cancel-round decisions and the session org (real HTTP and Postg
         expect(await roundState({ engineInstanceId: id })).toMatchObject({ outcome: 'pending', engine_status: 'pending', records: 0 })
       }
     }, 60_000)
+
+    it('A14 (G1): the attendance routes look the request up in the session org only, and refuse a session without one', async () => {
+      // The other half of the guarantee: the one door left open is bound to the session org. The two
+      // callers are the two people who can end this round, its seated approver and its requester, so
+      // a route that found the row from another org's session would end it.
+      const round = await pendingRound()
+      const before = await roundState(round)
+      const otherOrg = randomUUID()
+      const answer = (reply: Reply) => [reply.status, reply.body?.error?.code, reply.body?.error?.message]
+      const REQUEST_NOT_FOUND = [404, 'NOT_FOUND', 'Request not found']
+      const ORG_NOT_FOUND = [404, 'NOT_FOUND', 'Organization not found']
+      const ORG_REQUIRED = [403, 'SESSION_ORG_REQUIRED', 'An authenticated session organization is required']
+      const decide = (token: string, query = '', headers: Record<string, string> = {}) =>
+        http(
+          'POST',
+          `/api/attendance/requests/${round.requestId}/cancel-round/actions${query}`,
+          token,
+          { action: 'reject', expectedRoundId: round.roundId, comment: 'from another session' },
+          headers,
+        )
+      const withdraw = (token: string, query = '', headers: Record<string, string> = {}) =>
+        http('POST', `/api/attendance/requests/${round.requestId}/cancel-round/withdraw${query}`, token, { expectedRoundId: round.roundId }, headers)
+      // A session of `member` whose org claim is `claim`, or one with no org claim at all.
+      const session = async (member: FixtureUser, claim: string | null) => {
+        const minted = await fixture.request(
+          `/api/auth/dev-token?userId=${member.userId}${claim ? `&tenantId=${claim}` : ''}&roles=viewer&perms=attendance:read,attendance:write,attendance:admin`,
+          undefined,
+          undefined,
+          'GET',
+        )
+        expect(minted.status).toBe(200)
+        if (claim) expect(minted.body.payload.tenantId).toBe(claim)
+        else expect(minted.body.payload).not.toHaveProperty('tenantId')
+        return minted.body.token as string
+      }
+
+      // Both are members of a second org for the length of this case only.
+      for (const member of [approver, employee]) {
+        await q('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [member.userId, otherOrg])
+      }
+      try {
+        const approverElsewhere = await session(approver, otherOrg)
+        const employeeElsewhere = await session(employee, otherOrg)
+        // No selector, or the session's own org named: the row is looked up in that org and is not there.
+        for (const query of ['', `?orgId=${otherOrg}`]) {
+          expect(answer(await decide(approverElsewhere, query)), `decide from the other org ${query}`).toEqual(REQUEST_NOT_FOUND)
+          expect(answer(await withdraw(employeeElsewhere, query)), `withdraw from the other org ${query}`).toEqual(REQUEST_NOT_FOUND)
+        }
+        // Naming the request's own org does not move the session there.
+        expect(answer(await decide(approverElsewhere, `?orgId=${orgId}`))).toEqual(ORG_NOT_FOUND)
+        expect(answer(await withdraw(employeeElsewhere, `?orgId=${orgId}`))).toEqual(ORG_NOT_FOUND)
+
+        // No org claim: refused before any lookup, whatever org the request names and however it names it.
+        const approverUnbound = await session(approver, null)
+        const employeeUnbound = await session(employee, null)
+        const namings: Array<[string, Record<string, string>]> = [
+          ['', {}],
+          [`?orgId=${orgId}`, {}],
+          ['', { 'x-org-id': orgId }],
+        ]
+        for (const [query, headers] of namings) {
+          expect(answer(await decide(approverUnbound, query, headers)), `decide without an org claim ${query}`).toEqual(ORG_REQUIRED)
+          expect(answer(await withdraw(employeeUnbound, query, headers)), `withdraw without an org claim ${query}`).toEqual(ORG_REQUIRED)
+        }
+        expect(await roundState(round), 'none of the refused calls touched the round').toEqual(before)
+      } finally {
+        await q('DELETE FROM user_orgs WHERE org_id = $1', [otherOrg])
+      }
+
+      // Positive control: the same round and the same approver, from a session in the request's own org.
+      const reject = await portDecide(round, approver.token, 'reject', 'not now')
+      expect(reject.status, reject.raw).toBe(200)
+      expect(await roundState(round)).toMatchObject({ outcome: 'rejected', request_status: 'approved' })
+    }, 120_000)
   })
 
   describe('enforcement off', () => {
