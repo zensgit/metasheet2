@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { createApp, h, nextTick, render, type App } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import ElementPlus from 'element-plus'
@@ -637,6 +637,47 @@ it('idle card session drops queued and future observations after unmount', async
     remove.mockRestore()
     read.mockRestore()
   }
+})
+
+it.each(['storage', 'local'])('hides the card during an unresolved decision on %s change', async signal => {
+  const post = deferredResponse()
+  onTestFinished(() => post.resolve(json({}, 503)))
+  const replacement = 'synthetic-replacement-session'
+  const requests = prepareCardSession((method, path) => {
+    if (method === 'GET' && path === deliveryApi) return json({ data: summary(false) })
+    if (method === 'POST' && path === deliveryApi + '/actions') return post.promise
+    return json({}, 503)
+  })
+  const { page } = await openReceivedCard()
+  await enterCardDraft(page)
+  page.querySelector<HTMLButtonElement>('button[data-testid="card-decision-approve"]')!.click()
+  const initial = [
+    ['GET', deliveryApi + '?t=' + cardToken, 'Bearer ' + issuedSession],
+    ['POST', deliveryApi + '/actions', 'Bearer ' + issuedSession],
+  ]
+  await vi.waitFor(() => expect(withoutCapabilityRefresh(requests)).toEqual(initial))
+  window.dispatchEvent(new Event('focus'))
+  await nextTick()
+  expect(page.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Synthetic employee draft')
+  expect(page.querySelector<HTMLButtonElement>('button[data-testid="card-decision-approve"]')?.disabled).toBe(true)
+  if (signal === 'local') useAuth().setToken(replacement)
+  else {
+    replaceStoredSession(replacement)
+    window.dispatchEvent(new Event('storage'))
+  }
+  await expectChangedSession(page, replacement)
+  expect(withoutCapabilityRefresh(requests)).toEqual(initial)
+  page.querySelector<HTMLButtonElement>('button[data-testid="card-decision-retry"]')!.click()
+  await vi.waitFor(() => expect(page.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe(''))
+  await enterCardDraft(page)
+  const fresh = page.querySelector('textarea')
+  post.resolve(json({ data: summary(true) }))
+  await post.promise
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(page.querySelector('textarea')).toBe(fresh)
+  expect(page.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('Synthetic employee draft')
+  expect(page.querySelector<HTMLButtonElement>('button[data-testid="card-decision-approve"]')?.disabled).toBe(false)
+  expect(withoutCapabilityRefresh(requests)).toEqual([...initial, ['GET', deliveryApi + '?t=' + cardToken, 'Bearer ' + replacement]])
 })
 
 it.each([503, 'offline', 400, 404, 200] as const)('discards a decision response after another employee signs in (%s)', async result => {

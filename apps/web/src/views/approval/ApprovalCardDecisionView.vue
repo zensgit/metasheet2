@@ -479,12 +479,12 @@ async function submit(decision: 'approve' | 'reject') {
 }
 
 function noteIdleCardSession(): void {
-  if (loading.value || submitting.value) return
+  if (loading.value) return
   const visit = cardVisit
   const rendered = summarySession
   // The auth signal can precede the storage write in the same turn.
   queueMicrotask(() => {
-    if (visit !== cardVisit || summarySession !== rendered || loading.value || submitting.value) return
+    if (visit !== cardVisit || summarySession !== rendered || loading.value) return
     if (!summary.value) {
       if ((loadErrorKey.value === 'sessionChanged' && !auth.getToken())
         || ((needsLogin.value || launching.value) && loginSession !== readAuthSessionSignature())) {
@@ -493,6 +493,11 @@ function noteIdleCardSession(): void {
       return
     }
     if (readAuthSessionSignature() === rendered) return
+    if (submitting.value) {
+      // A new reader must not wait for, or be updated by, the previous reader's decision.
+      cardVisit++
+      submitting.value = ''
+    }
     if (loadErrorKey.value === 'linkExpired') {
       clearCard()
       return
