@@ -126,11 +126,61 @@ it.each(['page', 'quick', 'denied', 'search', 'switch'])('reserves space only du
 })
 
 
+it.each([false, true])('focuses the new page summary on next and previous (quick=%s)', async quick => {
+  const page = (name: string) => Response.json({
+    ok: true, data: { items: [{ ...member, name }], total: 2, pageSize: 1, departments: [] },
+  })
+  request.mockResolvedValueOnce(page('首位')).mockResolvedValueOnce(page('次位')).mockResolvedValueOnce(page('首位'))
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  mount(quick)
+  await vi.waitFor(() => expect(root.querySelector('nav')).not.toBeNull())
+  expect(document.activeElement).not.toBe(root.querySelector('.count'))
+  for (const [which, number, name] of [['last', 2, '次位'], ['first', 1, '首位']] as const) {
+    const control = root.querySelector<HTMLButtonElement>(`nav button:${which}-child`)!
+    control.focus()
+    control.click()
+    await vi.waitFor(() => expect(root.querySelector('h2')?.textContent).toBe(name))
+    const summary = root.querySelector('.count')!
+    expect(summary.textContent).toContain(`第 ${number} 页`)
+    expect(summary.getAttribute('tabindex')).toBe('-1')
+    expect(document.activeElement).toBe(summary)
+  }
+  expect(request.mock.calls.map(([url]) => new URL(String(url), window.location.href).searchParams.get('page'))).toEqual(['1', '2', '1'])
+})
+
+it.each(['input', 'search'] as const)('leaves focus alone when a page request is overtaken by %s', async action => {
+  let finish!: (response: Response) => void
+  request.mockResolvedValueOnce(Response.json({
+    ok: true, data: { items: [member], total: 2, pageSize: 1, departments: [] },
+  })).mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValueOnce(card())
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  mount()
+  await vi.waitFor(() => expect(root.querySelector('nav')).not.toBeNull())
+  root.querySelector<HTMLButtonElement>('nav button:last-child')!.click()
+  await nextTick()
+  const input = root.querySelector<HTMLInputElement>('input[type=search]')!
+  input.focus()
+  if (action === 'search') {
+    root.querySelector('.filters')!.dispatchEvent(new Event('submit'))
+    await vi.waitFor(() => expect(root.querySelector('h2')?.textContent).toBe(member.name))
+    input.blur()
+  }
+  finish(card(false, [{ ...member, name: '次位' }]))
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(document.activeElement).toBe(action === 'input' ? input : document.body)
+  expect(root.querySelector('h2')?.textContent).toBe(action === 'input' ? '次位' : member.name)
+})
+
+
 it('returns to page one when the last member on page two is removed', async () => {
   const page = (items: typeof member[], total: number) => Response.json({
     ok: true, data: { canPublish: false, departments: ['装配'], items, total, pageSize: 1 },
   })
   request.mockResolvedValueOnce(page([member], 2)).mockResolvedValueOnce(page([], 1)).mockResolvedValueOnce(card())
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
   mount()
   await vi.waitFor(() => expect(root.querySelector('nav')).toBeTruthy())
   root.querySelector<HTMLButtonElement>('nav button:last-child')!.click()
@@ -139,6 +189,7 @@ it('returns to page one when the last member on page two is removed', async () =
   expect(pages).toEqual(['1', '2', '1'])
   expect(root.querySelector('nav')).toBeNull()
   expect(root.querySelector('h2')?.textContent).toBe(member.name)
+  expect(document.activeElement).toBe(root.querySelector('.count'))
 })
 
 it.each(['GET', 'PUT'])('ignores late %s authentication failures after a session switch', async method => {

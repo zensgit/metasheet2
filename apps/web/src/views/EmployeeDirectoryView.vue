@@ -16,7 +16,9 @@
     <template v-else>
       <p v-if="!members.length">没有找到符合条件的成员。</p>
       <template v-else>
-        <p class="count">共 {{ total }} 位成员</p>
+        <p ref="summary" class="count" tabindex="-1">
+          <span v-if="total > pageSize">第 {{ page }} 页 · </span>共 {{ total }} 位成员
+        </p>
         <ul class="members">
           <li v-for="member in members" :key="member.id">
             <h2>{{ member.name || '未填写姓名' }}</h2>
@@ -52,6 +54,7 @@ const props = defineProps<{ quickSearch?: boolean }>()
 
 type Member = { id: string; name: string | null; department: string | null; position: string | null; workEmail: string | null }
 const panel = ref<HTMLElement>()
+const summary = ref<HTMLElement | null>(null)
 const minHeight = ref('')
 const members = ref<Member[]>([])
 const departments = ref<string[]>([])
@@ -96,11 +99,11 @@ async function cancelEmail() {
   emailButtons.get(id)?.focus()
 }
 
-async function load(keepPosition = false) {
+async function load(reason?: 'refresh' | 'page') {
   generation++
   const { current, assertSession } = directoryRequest()
   // Keep the scroll range while stale contacts are absent from the DOM.
-  minHeight.value = keepPosition && panel.value ? `${panel.value.offsetHeight}px` : ''
+  minHeight.value = reason === 'refresh' && panel.value ? `${panel.value.offsetHeight}px` : ''
   loading.value = true
   members.value = []
   canPublish.value = false
@@ -120,11 +123,11 @@ async function load(keepPosition = false) {
     if (department.value && !departments.value.includes(department.value)) {
       department.value = ''
       page.value = 1
-      return void load()
+      return void load(reason === 'page' ? 'page' : undefined)
     }
     if (page.value > 1 && !payload.data.items.length) {
       page.value = 1
-      return void load()
+      return void load(reason === 'page' ? 'page' : undefined)
     }
     members.value = payload.data.items
     total.value = payload.data.total
@@ -138,6 +141,15 @@ async function load(keepPosition = false) {
       minHeight.value = ''
     }
   }
+
+  if (reason !== 'page') return
+  await nextTick()
+  const el = summary.value
+  if (!current() || !el) return
+  // The pager unmounts while loading. Respect any focus the user moved in the meantime.
+  if (document.activeElement !== document.body && document.activeElement !== panel.value?.closest('dialog')) return
+  el.focus({ preventScroll: true })
+  if (document.activeElement === el) el.scrollIntoView?.({ block: 'start', inline: 'nearest' })
 }
 function search() {
   page.value = 1
@@ -145,7 +157,7 @@ function search() {
   appliedKeyword = keyword.value
   void load()
 }
-function turn(step: number) { page.value += step; void load() }
+function turn(step: number) { page.value += step; void load('page') }
 async function edit(member: Member, event: Event) {
   const card = (event.currentTarget as HTMLElement).closest('li')
   editing.value = member.id
@@ -184,7 +196,7 @@ function syncSession() {
   saving.value = false
   search()
 }
-function focused() { syncSession(); if (!loading.value && !editing.value) void load(true) }
+function focused() { syncSession(); if (!loading.value && !editing.value) void load('refresh') }
 const unsubscribe = onAuthSessionSwitch(syncSession)
 onMounted(() => {
   window.addEventListener('storage', syncSession)
