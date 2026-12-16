@@ -126,6 +126,74 @@ it.each(['page', 'quick', 'denied', 'search', 'switch'])('reserves space only du
 })
 
 
+it.each([503, 403, 409])('shows an active department filter while retrying a failed page (%s)', async status => {
+  const list = () => Response.json({
+    ok: true, data: { departments: ['装配', '销售'], items: [member], total: 2, pageSize: 1 },
+  })
+  const failure = status === 409 ? new Response(null, { status }) : Response.json({ ok: false }, { status })
+  request.mockResolvedValueOnce(list()).mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(failure).mockResolvedValueOnce(list())
+  mount(status === 403)
+  await vi.waitFor(() => expect(root.querySelector('li')).toBeTruthy())
+  const filter = root.querySelector('select')!
+  filter.value = '装配'
+  filter.dispatchEvent(new Event('change'))
+  await nextTick()
+  await vi.waitFor(() => expect(root.querySelector('nav')).not.toBeNull())
+  root.querySelector<HTMLButtonElement>('nav button:last-child')!.click()
+  await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).toBeTruthy())
+  expect(root.querySelector('.members')).toBeNull()
+  expect(filter.selectedOptions).toHaveLength(1)
+  expect(filter.selectedIndex).toBeGreaterThan(0)
+  expect(filter.options[0].value).toBe('')
+  if (status === 503) {
+    expect(filter.value).toBe('装配')
+    expect(Array.from(filter.options, option => option.text)).toEqual(['全部部门', '装配', '销售'])
+  } else {
+    expect(filter.selectedOptions[0].text).toBe('已按部门筛选')
+    expect(filter.outerHTML).not.toContain('装配')
+    expect(filter.outerHTML).not.toContain('销售')
+  }
+  root.querySelector<HTMLButtonElement>('[role="alert"] button')!.click()
+  await vi.waitFor(() => expect(root.querySelector('.count')?.textContent).toContain('第 2 页'))
+  expect(filter.value).toBe('装配')
+  expect(request).toHaveBeenCalledTimes(4)
+  const query = new URL(String(request.mock.calls[2][0]), window.location.href).searchParams
+  expect(Object.fromEntries(query)).toEqual({ q: '', department: '装配', page: '2' })
+  expect(request.mock.calls[3][0]).toBe(request.mock.calls[2][0])
+})
+
+it.each(['storage', 'location'])('clears the prior filter when the organization changes via %s and the read fails', async source => {
+  const previous = location.href
+  onTestFinished(() => window.history.replaceState({}, '', previous))
+  function changeOrg(id: string) {
+    if (source === 'location') window.history.replaceState({}, '', '?tenantId=' + id)
+    else {
+      localStorage.setItem('tenantId', id)
+      window.dispatchEvent(new Event('storage'))
+    }
+  }
+  changeOrg('org-a')
+  request.mockResolvedValueOnce(card()).mockResolvedValueOnce(card())
+    .mockResolvedValueOnce(Response.json({ ok: false }, { status: 503 }))
+  mount()
+  await vi.waitFor(() => expect(root.querySelector('li')).toBeTruthy())
+  const filter = root.querySelector('select')!
+  filter.value = '装配'
+  filter.dispatchEvent(new Event('change'))
+  await nextTick()
+  await vi.waitFor(() => expect(root.querySelector('li')).toBeTruthy())
+  changeOrg('org-b')
+  window.dispatchEvent(new Event('focus'))
+  await vi.waitFor(() => expect(root.querySelector('[role="alert"]')).toBeTruthy())
+  expect(filter.outerHTML).not.toContain('装配')
+  expect(filter.selectedOptions[0].text).toBe('全部部门')
+  expect(request).toHaveBeenCalledTimes(3)
+  const [url, init] = request.mock.calls[2]
+  expect(new Headers(init?.headers).get('x-tenant-id')).toBe('org-b')
+  expect(new URL(String(url), window.location.href).searchParams.get('department')).toBe('')
+})
+
 it.each([false, true])('focuses the new page summary on next and previous (quick=%s)', async quick => {
   const page = (name: string) => Response.json({
     ok: true, data: { items: [{ ...member, name }], total: 2, pageSize: 1, departments: [] },

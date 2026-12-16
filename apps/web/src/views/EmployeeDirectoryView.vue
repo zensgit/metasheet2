@@ -4,8 +4,9 @@
     <h1 v-if="!quickSearch">内部通讯录</h1>
     <form class="filters" @submit.prevent="search">
       <label>查找同事<input :autofocus="quickSearch" v-model.trim="keyword" type="search" maxlength="100" placeholder="输入姓名、部门或岗位"></label>
-      <label>部门<select aria-label="部门" v-model="department" @change="search">
+      <label>部门<select aria-label="部门" v-model="departmentChoice" @change="search">
         <option value="">全部部门</option>
+        <option v-if="departmentChoice === null" :value="null" disabled>已按部门筛选</option>
         <option v-for="name in departments" :key="name">{{ name }}</option>
       </select></label>
       <button>查询</button>
@@ -46,8 +47,9 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { apiFetch } from '../utils/api'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { apiFetch, authHeaders } from '../utils/api'
+import { subscribeToLocationChanges } from '../utils/browserLocation'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../composables/authPrincipal'
 
 const props = defineProps<{ quickSearch?: boolean }>()
@@ -60,6 +62,11 @@ const members = ref<Member[]>([])
 const departments = ref<string[]>([])
 const keyword = ref('')
 const department = ref('')
+// Keep the retry filter out of the DOM when the department list is unavailable.
+const departmentChoice = computed({
+  get: () => department.value && !departments.value.length ? null : department.value,
+  set: (value: string | null) => { department.value = value ?? '' },
+})
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(30)
@@ -72,12 +79,17 @@ const message = ref('')
 const saving = ref(false)
 let appliedKeyword = ''
 let generation = 0
-let session = readAuthSessionSignature()
+// An ordinary session can switch the organization hint without changing tokens.
+function directorySession() {
+  const signature = readAuthSessionSignature()
+  return signature === 'invalid' ? signature : JSON.stringify([signature, authHeaders()['x-tenant-id']])
+}
+let session = directorySession()
 
 function directoryRequest() {
   const owner = session
   const request = generation
-  const current = () => request === generation && owner === readAuthSessionSignature()
+  const current = () => request === generation && owner === directorySession()
   function assertSession() {
     if (!current()) throw new Error('DIRECTORY_SESSION_CHANGED')
   }
@@ -112,11 +124,11 @@ async function load(reason?: 'refresh' | 'page') {
   try {
     const params = new URLSearchParams({ q: appliedKeyword, department: department.value, page: String(page.value) })
     const response = await apiFetch('/api/employee-directory?' + params, { cache: 'no-store', assertSession })
-    const payload = await response.json()
+    const payload = response.ok ? await response.json() : null
     if (!current()) return
     if (!response.ok || !payload.ok) {
       readError.value = response.status === 409 ? '请先选择当前组织。' : response.status === 403 ? '当前账号不属于此组织或已停用。' : '暂时无法读取通讯录。'
-      departments.value = []
+      if (response.status !== 503) departments.value = []
       return
     }
     departments.value = payload.data.departments
@@ -188,7 +200,7 @@ async function publish(member: Member) {
   }
 }
 function syncSession() {
-  const next = readAuthSessionSignature()
+  const next = directorySession()
   if (session === next) return
   session = next
   departments.value = []
@@ -198,6 +210,7 @@ function syncSession() {
 }
 function focused() { syncSession(); if (!loading.value && !editing.value) void load('refresh') }
 const unsubscribe = onAuthSessionSwitch(syncSession)
+const stopLocationSync = subscribeToLocationChanges(syncSession)
 onMounted(() => {
   window.addEventListener('storage', syncSession)
   window.addEventListener('focus', focused)
@@ -207,6 +220,7 @@ onUnmounted(() => {
   generation++
   session = ''
   unsubscribe()
+  stopLocationSync()
   window.removeEventListener('storage', syncSession)
   window.removeEventListener('focus', focused)
 })
