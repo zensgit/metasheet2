@@ -180,10 +180,11 @@ describe('MultitableCommentInboxView', () => {
     expect(container!.textContent).not.toContain('user_missing')
   })
 
-  it('renders inbox items, opens multitable, and clears unread state locally', async () => {
+  it('opens multitable without marking a comment read before the target has loaded', async () => {
     app = createApp(MultitableCommentInboxView)
     app.mount(container!)
-    await flushUntil(() => container?.textContent?.includes('Jamie') === true)
+    await flushUntil(() => container?.querySelector('.mt-comment-inbox__stat strong')?.textContent === '1')
+    expect(container!.querySelector('.mt-comment-inbox__stat strong')?.textContent).toBe('1')
 
     expect(container?.textContent).toContain('Comment Inbox')
     expect(container?.textContent).toContain('Jamie')
@@ -212,10 +213,7 @@ describe('MultitableCommentInboxView', () => {
 
     const openButton = Array.from(container!.querySelectorAll('button')).find((element) => element.textContent?.includes('Open')) as HTMLButtonElement | undefined
     openButton?.click()
-    await flushUntil(() => (
-      container?.querySelector('.mt-comment-inbox__badge--unread') == null
-      && container?.querySelector('.mt-comment-inbox__stat strong')?.textContent === '0'
-    ))
+    await flushUntil(() => pushSpy.mock.calls.length === 1 && openButton?.textContent?.trim() === 'Open')
 
     expect(pushSpy).toHaveBeenCalledWith({
       name: 'multitable',
@@ -232,8 +230,8 @@ describe('MultitableCommentInboxView', () => {
       },
     })
 
-    expect(container!.querySelector('.mt-comment-inbox__badge--unread')).toBeNull()
-    expect(container!.querySelector('.mt-comment-inbox__stat strong')?.textContent).toBe('0')
+    expect(container!.querySelector('.mt-comment-inbox__badge--unread')?.textContent).toBe('Unread')
+    expect(container!.querySelector('.mt-comment-inbox__stat strong')?.textContent).toBe('1')
     expect(apiFetchMock).not.toHaveBeenCalledWith('/api/comments/c1/read', { method: 'POST' })
     expect(ioMock).toHaveBeenCalledTimes(1)
   })

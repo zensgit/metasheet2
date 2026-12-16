@@ -41,7 +41,10 @@ export function useMultitableComments(api: CommentsApiClient) {
       const data = await api.listComments(params)
       if (generation === loadGeneration) comments.value = data.comments ?? []
     } catch (e: any) {
-      if (generation === loadGeneration) error.value = e.message ?? fallback('comment.errorLoad')
+      if (generation === loadGeneration) {
+        if (e.status === 401 || e.status === 403) comments.value = []
+        error.value = e.message ?? fallback('comment.errorLoad')
+      }
     } finally {
       if (generation === loadGeneration) loading.value = false
     }

@@ -538,7 +538,7 @@ export class CommentService {
     const totalObj = await query.select(({ fn }) => fn.countAll<number>().as('c')).executeTakeFirst()
     const total = totalObj ? Number((totalObj as { c: string | number }).c) : 0
 
-    const rows = await query.selectAll().orderBy('created_at', 'asc').limit(limit).offset(offset).execute()
+    const rows = await query.selectAll().orderBy('created_at', 'asc').orderBy('id', 'asc').limit(limit).offset(offset).execute()
 
     const items = rows.map((row) => this.mapRowToComment(row))
     // Hydrate emoji reactions (B6). Single grouped query over the page's ids;

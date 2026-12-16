@@ -940,6 +940,16 @@ describe('CommentService', () => {
   // ── getComments ───────────────────────────────────────────────────────
 
   describe('getComments', () => {
+    it('uses a stable order for equal timestamps across comment pages', async () => {
+      pushTakeFirst({ c: 51 })
+      pushExec([])
+      const { db } = await import('../../src/db/db') as unknown as { db: { selectFrom: ReturnType<typeof vi.fn> } }
+      await service.getComments('sheet-1', { rowId: 'row-1', offset: 50 })
+      const chain = db.selectFrom.mock.results.at(-1)?.value as Chain
+      expect(chain.orderBy.mock.calls).toEqual([['created_at', 'asc'], ['id', 'asc']])
+      expect(chain.offset).toHaveBeenCalledWith(50)
+    })
+
     it('returns mapped items and total', async () => {
       // getComments does: executeTakeFirst (total count), execute (rows)
       pushTakeFirst({ c: 2 })
