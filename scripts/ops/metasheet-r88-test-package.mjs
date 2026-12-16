@@ -581,6 +581,10 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
         conflicts.join(', ') + '; remove those lines first; nothing changed')
     }
     const running = switchEnv(instance, {}, caseInsensitive)
+    // On Windows a spelling can remain only in pm2_env, outside pm2_env.env.
+    // Use the reconciled view for the seven original values, never as the CLI environment.
+    if (caseInsensitive && !instance.processEnv) throw new Error('Conflicting PM2 process and application environments; nothing changed')
+    const runningNow = runningSwitches(caseInsensitive ? instance.processEnv : instance.appEnv, caseInsensitive)
     const record = readAppEnvBackup()
     if (record) sameConfigFile(record)
     const hash = sha256(raw)
@@ -592,7 +596,7 @@ export async function applyPackage({ mode, bundle, root, port = 8900, dryRun = f
     }
     const { text, changed } = setEnvFlags(before, YIDA_PUSH_FLAGS)
     return { raw, before, text, changed, record, fileMode: fs.statSync(appEnv).mode & 0o777, baseline: running,
-      runningNow: runningSwitches(instance.appEnv, caseInsensitive) }
+      runningNow }
   }
 
 

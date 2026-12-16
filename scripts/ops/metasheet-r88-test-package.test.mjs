@@ -1173,6 +1173,27 @@ test('Windows rollback keeps a switch enabled under a lowercase name alone and p
   assert.equal(ctx.running().INTEGRATION_YIDA_OWNER_SEND_ENABLED, 'false')
 })
 
+test('Windows captures a switch reported only in the PM2 process environment', async t => {
+  const ctx = yidaFixture(t)
+  const topEnv = { integration_yida_setup_drafts_enabled: 'true' }
+  const pm2 = () => JSON.stringify([ctx.instance({ appEnv: ctx.running(), topEnv })])
+  const options = { caseInsensitive: true, pm2 }
+  const checked = await ctx.go('check', options)
+  assert.equal(checked.yidaPush.runningNow.INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED, 'true')
+  await ctx.go('install', options)
+  await ctx.go('rollback', { ...options, yidaPush: false })
+  assert.equal(ctx.running().INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED, 'true')
+})
+
+test('Windows rejects inconsistent PM2 process and application data before publishing', async t => {
+  const ctx = yidaFixture(t)
+  const topEnv = { INTEGRATION_YIDA_OWNER_SEND_ENABLED: 'true' }
+  const pm2 = () => JSON.stringify([ctx.instance({ appEnv: ctx.running(), topEnv })])
+  await assert.rejects(ctx.go('install', { caseInsensitive: true, pm2 }), /conflicting PM2/i)
+  assert.equal(fs.existsSync(path.join(ctx.root, 'output')), false)
+  assert.deepEqual(ctx.restarts, [])
+})
+
 test('Windows automatic recovery preserves an enabled mixed-case-only switch after a failed restart', async t => {
   const ctx = yidaFixture(t)
   const original = ctx.appEnv()
