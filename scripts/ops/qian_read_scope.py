@@ -33,6 +33,11 @@ _SUBSET = re.compile(
 )
 # "I need this for handover" is context. "Added since handover" is a filter.
 _TIME_WINDOW = re.compile(
+    r'(?:早班|白班|晚班|中班|夜班|上个班|这个班|本班|上一班|下一班)(?!的?(?:例?会|交接会|汇报|报告|交班会))'
+    r'(?:所|才|期间|里|内|时|负责|经手|完成|提交|新增|加的|填的|存|做|录入|归档|的(?:备料|数据|记录|采购|任务|交接|快照|批次|仓库|外购|待确认|归档))|'
+    r'\b(?:by|from|during|on|in|for|since|over) (?:the |our |this |last )?'
+    r'(?:day |evening |early |late |second |first |night |morning |previous |current )?shift\b'
+    r'(?! (?:meeting|briefing|report|update|call|change|handover|log\b))|'
     r'(?:接班|交班|换班|到岗|上班|下班|交接班?|接手|盘点)(?:之|以)?[前后][^,。?!]{0,6}'
     r'(?:才|刚|新增|冒出|发生|产生|加进|增加|录入|存进|出现|建的|归档的)|'
     r'\b(?:since|(?:added|raised|opened|created|filed|archived|logged|changed) (?:after|before)) '
@@ -43,7 +48,7 @@ _TIME_WINDOW = re.compile(
 # A request to route work to a named destination is distinct from asking
 # which department currently has it. Likewise a flag can be read, not erased.
 _FLAG = r'(?:标记|标志|标识|勾选|[勾钩]|对号|标签|红点)'
-_CLEAR = r'(?:消掉|消去|消除|清除|清掉|清空|清理|擦掉|撤掉|抹掉|抹去|取消|去掉|移除|删掉|删除|撤销)'
+_CLEAR = r'(?:摘掉|摘了|摘下|拿掉|拿下|解除|划掉|清零|去除|撤下|消掉|消去|消除|清除|清掉|清空|清理|擦掉|撤掉|抹掉|抹去|取消|去掉|移除|删掉|删除|撤销)'
 _ACTION = re.compile(
     _CLEAR + r'[^,。?!]{0,10}' + _FLAG + r'|' + _FLAG + r'[^,。?!]{0,8}' + _CLEAR + r'|'
     r'(?:转到|转交给|交给|移交给|推给|转给|转至|转交至|派给|分给|交到)(?!了?(?:哪|谁|什么|何))'

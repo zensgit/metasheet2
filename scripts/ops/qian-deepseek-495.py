@@ -89,7 +89,8 @@ if __name__ == '__main__':
     # Older deployments need no optional runtime. A damaged bundle must
     # fail the startup check instead of silently running a different policy.
     assets = ROOT / 'qian-e5-v1'
-    if assets.exists() or assets.is_symlink():
+    probe = ROOT / 'qian-probe-v1'
+    if any(p.exists() or p.is_symlink() for p in (assets, probe)):
         from qian_confidence import installed
         gateway.resolver = installed(assets)
     if args.check:

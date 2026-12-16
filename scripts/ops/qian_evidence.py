@@ -81,7 +81,7 @@ _REVISION = term(
 )
 _REVIEW = _either(c.REVIEW, term(
     r'再捋一遍|重审|过一遍|校对|复查|重新检查|重验|重看|再过目|重新查验',
-    r'reassess|revalidate|reevaluate|another pass|revisit|fresh look|closer look',
+    r'reassess|revalidate|reevaluate|another pass|revisit|fresh look|closer look|go back over',
 ))
 _REVIEW_CONTEXT = term(r'之后|以后|后|因(?:为)?|涉及|出来|待|需(?:要)?|应|得|要|候选|一遍|再|重新',
                        r'after|since|following|due|need(?:s|ing)?|require(?:s|d)?|flagged|up|again|candidates?')
@@ -94,7 +94,7 @@ _MISSING = term(
     r'缺件|缺少|缺失|缺档|缺了|缺|漏了|没(?:有)?(?:建档|记录|查到|找到|匹配|对应)|未(?:建档|匹配|找到|识别)|'
     r'查不到|找不到|不存在|没有|无对应|无记录|不在|对不上|匹配不上|空缺|查无此|没查着|未查到',
     r"missing|absent|unmatched|unknown|unregistered|unrecognized|not found|not (?:listed|registered|in)|"
-    r"no(?: matching| corresponding)?|without|lack(?:ing)?|cannot (?:find|locate|match)|not on file",
+    r"no(?: matching| corresponding)?|without|lack(?:ing)?|(?:cannot|fail(?:ed)? to) (?:find|locate|match)|not on file",
 )
 _HANDOFF = term(
     r'交接|移交|流转|接手|交到|传到|派到|轮到|接棒|接管|接办|接收|环节|步骤|部门|科室|哪一?组|岗位',
@@ -111,7 +111,7 @@ _WORK = term(
     r"next|up|its|already|how far along",
 )
 _PROGRESS = _either(c.WAREHOUSE_STATE, term(
-    r'完成(?:了)?|干完|做完|忙好|收好尾|收工|收口|办完|完结|办妥|完没完|搞定|办利索|收妥|完事|(?:彻底)?弄妥',
+    r'完成(?:了)?|干完|做完|忙好|收好尾|收工|收口|办完|完结|办妥|完没完|搞定|(?:办|干|做)利索|收妥|完事|(?:彻底)?弄妥',
     r'done|completed?|all done|wrapped up|finished|over|through|all set|wrapped|complete yet',
 ))
 _PURCHASE = _either(c.BUYER, term(
@@ -132,12 +132,13 @@ _OPEN = term(
 )
 _ABSENT = term(
     r'空(?:白|着)?|未|没(?:有)?|等(?:待|着)?|无|尚未|尚无|待|欠|缺|留白|(?:仍在|还在)(?=办理中)',
-    r"not|no|none|nothing|unanswered|without|yet to|haven't|hasn't|isn't|aren't|waiting|awaiting|"
+    r"not|no|none|nothing|unanswered|without|yet to|haven't|hasn't|isn't|aren't|waiting|awaiting|still have to|"
     r"lack(?:ing)?|missing|blank|empty|outstanding|owed|still open|remain open|incomplete|unclosed|unfinished|unchecked|unticked|still in progress",
 )
 _PURCHASE_CONTEXT = term(
-    r'物料|料件|栏|列|格|状态|标记|框|复选框|还是|收到|得到|给出|见到|等到|等来|任何|至今|一直',
-    r'cell|field|box(?:es)?|checkbox(?:es)?|column|marked|as|parts?|components?|team|back|got|received|ever',
+    r'物料|料件|栏|列|格|状态|标记|框|复选框|还是|收到|得到|给出|见到|等到|等来|任何|至今|一直|'
+    r'供应商|供货商|询问|问过|问了一圈|连|笔|条目',
+    r'cell|field|box(?:es)?|checkbox(?:es)?|column|marked|as|parts?|components?|team|back|got|received|ever|orders?|through',
 )
 
 
@@ -152,7 +153,7 @@ _READS = {
     'live_changes': ((c.LIVE, _DIFF), (_COMPARE, _LIST, _ROWS, _COUNT)),
     'bom_review_candidates': ((_BOM, _REVISION, _REVIEW), (_LIST, _ROWS, _COUNT, _REVIEW_CONTEXT)),
     'missing_components': ((_REFERENCE, _PART, _MISSING), (_LIST, _ROWS, _COUNT, term(
-        r'拉取|失败|卡住', r'pull|failed|needed|go through',
+        r'拉取|失败|卡住|系统|提示', r'pull|failed|needed|go through|system|register|when|tried',
     ))),
     'handoff_status': ((_HANDOFF, _OWNER), (_WORK,)),
     'warehouse_status': ((c.WAREHOUSE, _PROGRESS), (_WORK,)),

@@ -23,7 +23,7 @@ PURCHASE_TOPIC = re.compile(
 )
 REPLY = re.compile(
     r'回[应复音话信答覆馈执]|答复|反馈|答信|表态|没回|未回|没答|未答|没给.{0,4}说法'
-    r'|\b(repl\w+|respons\w*|respond\w*|answer\w*|feedback|unanswered|heard back|hear back|got back|gotten back)\b', re.I,
+    r'|\b(repl\w+|responses?|respond\w*|answer\w*|feedback|unanswered|heard back|hear back|got back|gotten back)\b', re.I,
 )
 COMPLETION = re.compile(
     r'完成|完结|办完|勾选|做完|办结|搞定|收尾|打勾|没勾|未勾|结案'

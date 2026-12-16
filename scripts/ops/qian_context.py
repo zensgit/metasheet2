@@ -19,15 +19,17 @@ _ZH_LEAD = re.compile(
     rf'(?:{_MEETING}|开会|会上|交班|资料交接)(?:上|时)?(?:要|得)?'
     r'(?:报(?:个数|数|进度)|用(?:一?个(?:基数|数|准数))?|说一?下|核对批数|报数用)|'
     r'我(?:先|想|要)?记个数|(?:跟|和)(?:主管|同事)对进度时要用|我好安排参会人员|'
+    r'(?:本次|这次)交接(?:涉及|涵盖)的整个项目|(?:档案|备料)这块我刚接手|'
+    r'(?:来|刚来)?(?:交班|接班|交接)的同事(?:问|想知道)|'
     rf'{_SPEAKER}(?:在)?(?:问|想知道|问起进度)'
     r')[，,：:。] *'
 )
 # Retain the object of a reported question, even if it occurs before the
 # first comma. For example "主管问采购反馈，..." must keep "采购反馈".
 _ZH_SPEECH = re.compile(
-    rf'^(?:{_SPEAKER}(?:在)?问(?:起|到|的是)?|交接班说|'
+    rf'^(?:{_SPEAKER}(?:在)?问(?:起|到|的是)?|交接班说|交接单上|开交接会时要讲|'
     rf'(?:{_MEETING}|交班)(?:上|时)(?:我)?(?:要|想|得)(?:说一?下|讲|看|逐行过一遍))'
-    r'(?=咱|本|这|当前|项目|采购|外购|买料|备料|仓库|库房|还有|有多少|最近|最新|因|BOM)',
+    r'(?=咱|本|这|当前|项目|采购|外购|买料|备料|仓库|库房|归档|存档|还有|有多少|最近|最新|因|BOM)',
     re.I,
 )
 _ZH_TAIL = re.compile(r'[，,] *(?:交班|汇报|例会)(?:用|要说|要用)[。.]?$')
@@ -38,11 +40,13 @@ _EVENT = (
 )
 _EN_LEAD = re.compile(
     rf"^(?:(?:quick check )?for (?:my |the |our )?{_EVENT}|"
-    rf"(?:i )?need (?:a|the) (?:figure|tally|count|number) for (?:my |the |our )?{_EVENT}|"
+    rf"(?:i )?need (?:a|one|the) (?:figure|tally|count|number) for (?:my |the |our )?{_EVENT}|"
     r"i(?: am|['’]m) briefing the team|as i hand over this project)[,:.] +",
     re.I,
 )
 _EN_TAIL = re.compile(
+    r' +for (?:the |our )?(?:shift |team )?hand[- ]?(?:over|off) (?:meeting|briefing|report|log)'
+    r'(?=[?.] *(?:what (?:has )?changed[?])?$)|'
     rf'(?<=[?.]) +i need (?:the (?:figure|number|count) for (?:my |the |our )?{_EVENT}|'
     r'to update (?:my|the) (?:shift )?supervisor)[.]?$|'
     r' +i should quote at handover(?=[?]$)',
