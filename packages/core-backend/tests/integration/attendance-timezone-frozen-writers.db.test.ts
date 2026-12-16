@@ -647,7 +647,7 @@ describe('frozen timezone context survives legacy writers (real HTTP/PostgreSQL)
         expectedVersion: Number(projection.rows[0].version),
       })
       expect(applied.status, applied.raw).toBe(200)
-      expect((await recordOn(employee.userId, day)).record).toMatchObject({ timezone: 'UTC', has_manual_marker: true })
+      expect((await recordOn(employee.userId, day)).record).toMatchObject({ timezone: 'UTC', status: 'normal', has_manual_marker: true })
       await expectHealthy(employee, day, 'UTC', 'Asia/Shanghai')
     } finally {
       await live.configure(admin.token, { attendanceMultitableCleaningPolicy: { enabled: false } })
