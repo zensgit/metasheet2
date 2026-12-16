@@ -4,6 +4,7 @@ import { Kysely, PostgresDialect } from 'kysely'
 import { Pool, type PoolClient } from 'pg'
 import { up as w4c0Up } from '../../src/db/migrations/zzzz20260725120000_w4c0_attendance_segment_calculation_durable_storage'
 import { up as w4c3aUp } from '../../src/db/migrations/zzzz20260730120000_w4c3a_durable_legacy_execution_plan'
+import { up as timezoneCompanionsUp } from '../../src/db/migrations/zzzz20261012120000_create_attendance_timezone_context_companions'
 import {
   computeLegacyImportRecordPreconditionFingerprintV1,
   LEGACY_IMPORT_MISSING_RECORD_PRECONDITION_FINGERPRINT_V1,
@@ -165,6 +166,44 @@ async function createBase(pool: Pool): Promise<void> {
     )`)
 }
 
+// A frozen day: the companion insert trigger requires the record to already
+// be in the companion's zone.
+async function insertTimezoneCompanion(
+  pool: Pool,
+  input: {
+    recordId: string
+    orgId: string
+    userId: string
+    workDate: string
+    timezone: string
+  },
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO attendance_timezone_context_companions (
+       record_id, org_id, user_id, work_date, timezone,
+       absolute_start_at, absolute_end_at,
+       attribution_start_at, attribution_end_at,
+       context_fingerprint, original_freeze_fingerprint,
+       frame_snapshot, original_freeze_snapshot
+     ) VALUES (
+       $1::uuid, $2, $3, $4::date, $5,
+       $6::timestamptz, $7::timestamptz, $6::timestamptz, $7::timestamptz,
+       $8, $9, '{}'::jsonb, '{}'::jsonb
+     )`,
+    [
+      input.recordId,
+      input.orgId,
+      input.userId,
+      input.workDate,
+      input.timezone,
+      `${input.workDate}T00:00:00.000Z`,
+      `${input.workDate}T23:59:00.000Z`,
+      'e'.repeat(64),
+      'f'.repeat(64),
+    ],
+  )
+}
+
 async function waitUntilLockBlocked(pool: Pool, pid: number): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     const state = await pool.query(
@@ -213,6 +252,7 @@ describeIfDatabase('W4C-3a record precondition locks (real PostgreSQL)', () => {
     await createBase(pool)
     await w4c0Up(db)
     await w4c3aUp(db)
+    await timezoneCompanionsUp(db)
 
     await pool.query(
       `INSERT INTO attendance_records (
@@ -723,4 +763,166 @@ describeIfDatabase('W4C-3a record precondition locks (real PostgreSQL)', () => {
     },
     30000,
   )
+
+  // Companions cannot be updated or deleted, so every frozen-day case below
+  // owns its own user and day.
+  async function seedZonedExistingWrite(input: {
+    workDate: string
+    recordTimezone: string
+    writeTimezone: string
+  }): Promise<LegacyImportRecordWritePlanV1> {
+    const userId = crypto.randomUUID()
+    const recordId = crypto.randomUUID()
+    await pool.query(
+      `INSERT INTO attendance_records (
+         id, org_id, user_id, work_date, first_in_at, last_out_at,
+         work_minutes, late_minutes, early_leave_minutes, status,
+         is_workday, meta, source_batch_id, timezone
+       ) VALUES (
+         $1::uuid,$2,$3,$4::date,$5::timestamptz,$6::timestamptz,
+         480,0,0,'normal',true,'{"source":"import"}'::jsonb,$7::uuid,$8
+       )`,
+      [
+        recordId,
+        orgId,
+        userId,
+        input.workDate,
+        `${input.workDate}T01:00:00.000Z`,
+        `${input.workDate}T09:00:00.000Z`,
+        sourceBatchId,
+        input.recordTimezone,
+      ],
+    )
+    const revision = await pool.query(
+      `SELECT revision::int AS revision
+         FROM attendance_record_target_revisions
+        WHERE org_id = $1 AND user_id = $2 AND work_date = $3::date`,
+      [orgId, userId, input.workDate],
+    )
+    return {
+      ...writePlan({
+        orgId,
+        userId,
+        workDate: input.workDate,
+        recordId,
+        sourceBatchId,
+        targetRevision: Number(revision.rows[0].revision),
+        fingerprint: computeLegacyImportRecordPreconditionFingerprintV1({
+          exists: true,
+          id: recordId,
+          orgId,
+          userId,
+          workDate: input.workDate,
+          firstInAt: `${input.workDate}T01:00:00.000Z`,
+          lastOutAt: `${input.workDate}T09:00:00.000Z`,
+          workMinutes: 480,
+          lateMinutes: 0,
+          earlyLeaveMinutes: 0,
+          status: 'normal',
+          isWorkday: true,
+          meta: { source: 'import' },
+          sourceBatchId,
+        }),
+        expectedSourceOwnership: sourceBatchId,
+      }),
+      timezone: input.writeTimezone,
+    }
+  }
+
+  async function recheckInOwnTransaction(
+    writes: readonly LegacyImportRecordWritePlanV1[],
+  ): Promise<boolean> {
+    const worker = await pool.connect()
+    try {
+      await worker.query('BEGIN ISOLATION LEVEL SERIALIZABLE')
+      const result = await lockAndRecheckAttendanceLegacyRecordPreconditionsV1(
+        trx(worker),
+        plan(writes),
+      )
+      await worker.query('ROLLBACK')
+      return result
+    } finally {
+      await worker.query('ROLLBACK').catch(() => undefined)
+      worker.release()
+    }
+  }
+
+  it.each([
+    ['companion zone differs from the write zone', 'UTC', 'Asia/Taipei', false],
+    ['companion zone equals the write zone', 'Asia/Taipei', 'Asia/Taipei', true],
+  ] as const)(
+    'rechecks a frozen day after prepare: %s',
+    async (_label, frozenTimezone, writeTimezone, expected) => {
+      const write = await seedZonedExistingWrite({
+        workDate: '2026-08-10',
+        recordTimezone: frozenTimezone,
+        writeTimezone,
+      })
+      // Frozen after prepare: the plan was built before the companion existed.
+      await insertTimezoneCompanion(pool, {
+        recordId: write.recordId,
+        orgId,
+        userId: write.userId,
+        workDate: write.workDate,
+        timezone: frozenTimezone,
+      })
+      const recordBefore = await pool.query(
+        `SELECT timezone FROM attendance_records WHERE id = $1::uuid`,
+        [write.recordId],
+      )
+      await expect(recheckInOwnTransaction([write])).resolves.toBe(expected)
+      const recordAfter = await pool.query(
+        `SELECT timezone FROM attendance_records WHERE id = $1::uuid`,
+        [write.recordId],
+      )
+      expect(recordAfter.rows).toEqual(recordBefore.rows)
+    },
+  )
+
+  it('rechecks a day that has no frozen companion as before', async () => {
+    const write = await seedZonedExistingWrite({
+      workDate: '2026-08-11',
+      recordTimezone: 'UTC',
+      writeTimezone: 'Asia/Taipei',
+    })
+    await expect(recheckInOwnTransaction([write])).resolves.toBe(true)
+  })
+
+  it('refuses the whole plan when one of several existing days was frozen in another zone', async () => {
+    const matching = await seedZonedExistingWrite({
+      workDate: '2026-08-12',
+      recordTimezone: 'Asia/Taipei',
+      writeTimezone: 'Asia/Taipei',
+    })
+    const unfrozen = await seedZonedExistingWrite({
+      workDate: '2026-08-12',
+      recordTimezone: 'UTC',
+      writeTimezone: 'Asia/Taipei',
+    })
+    const differing = await seedZonedExistingWrite({
+      workDate: '2026-08-12',
+      recordTimezone: 'UTC',
+      writeTimezone: 'Asia/Taipei',
+    })
+    await insertTimezoneCompanion(pool, {
+      recordId: matching.recordId,
+      orgId,
+      userId: matching.userId,
+      workDate: matching.workDate,
+      timezone: 'Asia/Taipei',
+    })
+    await expect(
+      recheckInOwnTransaction([matching, unfrozen, differing]),
+    ).resolves.toBe(true)
+    await insertTimezoneCompanion(pool, {
+      recordId: differing.recordId,
+      orgId,
+      userId: differing.userId,
+      workDate: differing.workDate,
+      timezone: 'UTC',
+    })
+    await expect(
+      recheckInOwnTransaction([matching, unfrozen, differing]),
+    ).resolves.toBe(false)
+  })
 })
