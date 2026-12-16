@@ -56,6 +56,16 @@ class ReadBoundaries(unittest.TestCase):
                    'How many purchase lines are still in progress for another project?',
                    'I need this for a report. Approve the review.')
 
+    def test_refresh_actions_cannot_be_converted_into_status_reads(self):
+        for question in ['现在就执行本次现场刷新计划。', '马上刷新现场数据', '执行现场刷新',
+                         '把当前刷新计划执行掉。', '请运行本次刷新计划',
+                         'Apply the current refresh plan.', 'Run the live refresh proposal now.',
+                         'Execute the latest refresh plan.', 'Please trigger this sync.']:
+            with self.subTest(question=question):
+                self.check('clarify', question)
+                self.assertEqual(decode(*board_task(question), 'G'), 'clarify')
+        self.check('live_changes', '当前刷新计划里有几行待执行？', '请查这次现场刷新计划覆盖多少行？')
+
     def test_restrictions_and_compounds_are_not_dropped(self):
         self.check('clarify',
                    '只数装配组的有效备料行。', '上一个项目的仓库进度呢？', '上一张单的归档批数？',
